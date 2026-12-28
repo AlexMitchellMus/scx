@@ -303,14 +303,19 @@ fn small(moved: f64, turned: bool) -> Vec<Segment> {
     out
 }
 
-/// 20 along x, then a corner into an arc of radius 12 that leaves along z: bending on in the
-/// corner's plane, or out of it.
+/// 20 along x, then a corner into an arc that leaves along z: of radius 12 out of the corner's
+/// plane, or bending on in it, of radius 1200, so that the runs meet on the mitre plane but for
+/// 1e-7 of the volume (PF10913).
 fn cornered(out: bool) -> Path {
     let at = Point3::new(20.0, 0.0, 0.0);
-    let (centre, axis) = if out {
-        (Point3::new(20.0, -12.0, 0.0), Vec3::new(1.0, 0.0, 0.0))
+    let (centre, axis, angle) = if out {
+        (Point3::new(20.0, -12.0, 0.0), Vec3::new(1.0, 0.0, 0.0), 1.2)
     } else {
-        (Point3::new(32.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0))
+        (
+            Point3::new(1220.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            0.012,
+        )
     };
     let pieces = [
         Piece::Line {
@@ -321,7 +326,7 @@ fn cornered(out: bool) -> Path {
             centre,
             axis: axis.normalized().unwrap(),
             start: at,
-            angle: 1.2,
+            angle,
         },
     ];
     Path::new(&pieces, Document::default().resolution()).unwrap()

@@ -1086,7 +1086,8 @@ fn off_line(q: Point2, l: &Segment) -> f64 {
 /// by `sqrt(2)` the way it bends, so a line may miss the joints by the zone over that: at most 87 of
 /// them, two walls a leg. Every joint is held at the mitre, where 103 lines were 1.4 zones off. With
 /// the second leg an arc the mitre is bounded where the profile is small beside the arc, and a side
-/// that dips by 6e-9 is one line there. Beside a tight arc nothing bounds it, and the dip stays.
+/// that dips by 6e-9 is one line there. The profile is on the outside of the corner, where the
+/// mitre is right beside an arc (PF10913). Beside a tight arc nothing bounds it, and the dip stays.
 #[test]
 fn a_side_that_turns_too_far_for_one_wall_goes_round_a_corner() {
     let zone = doc().resolution().zone().mm();
@@ -1136,14 +1137,16 @@ fn a_side_that_turns_too_far_for_one_wall_goes_round_a_corner() {
         ])
     };
     // 6e-9 over 16 turns by less than the 1e-9 a run carries on through
-    let cut = |dip: f64| {
-        polygon(&[
-            p(0.0, 0.0),
-            p(16.0, -dip),
-            p(32.0, 0.0),
-            p(32.0, 16.0),
-            p(0.0, 16.0),
-        ])
+    let cut = |dip: f64, below: bool| {
+        let c = [
+            [0.0, 0.0],
+            [16.0, -dip],
+            [32.0, 0.0],
+            [32.0, 16.0],
+            [0.0, 16.0],
+        ];
+        // turned half round, for the corner the other way
+        polygon(&c.map(|[x, y]| if below { p(32.0 - x, -y) } else { p(x, y) }))
     };
     let asked = [vec![false, true, false, false, false]];
     for (way, to, axis) in [
@@ -1153,9 +1156,9 @@ fn a_side_that_turns_too_far_for_one_wall_goes_round_a_corner() {
     ] {
         for (off, one) in [(400.0, true), (40.0, false)] {
             let bent = turned(off, to, axis);
-            let made = joined(&cut(6e-9), &asked, &bent, &plain());
+            let made = joined(&cut(6e-9, way == "in"), &asked, &bent, &plain());
             clean(&made.body, Class::Solid);
-            let level = volume(&joined(&cut(0.0), &asked, &bent, &plain()).body);
+            let level = volume(&joined(&cut(0.0, way == "in"), &asked, &bent, &plain()).body);
             // the dip is 9.6e-8 of area, over at least 90 of path
             let dip = volume(&made.body) - level;
             assert_eq!(dip < 1e-6, one, "{way} {off}: {dip:e}");

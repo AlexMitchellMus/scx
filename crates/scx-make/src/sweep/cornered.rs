@@ -141,9 +141,9 @@ use scx_brep::{Absent, Brep, Changes, Entity, FaceId, Operand, Origin, VertexId}
 use scx_num::budget::{Budget, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Polycurve, Region, RegionOp, Segment};
 use scx_stitch::{StitchError, Want, stitch};
@@ -152,6 +152,7 @@ use scx_surface::Surface;
 use super::bent;
 use super::ends::{kept, taken};
 use super::gap;
+use super::locus;
 use super::started;
 use super::touch::Route;
 use super::walls::crossing::{Asked, Asks, Met, Swept};
@@ -515,7 +516,7 @@ fn behind_walls(
 }
 
 /// A piece's start and end.
-fn ends(p: &Piece) -> (Point3, Point3) {
+pub(super) fn ends(p: &Piece) -> (Point3, Point3) {
     match *p {
         Piece::Line { from, to } => (from, to),
         Piece::Arc {
@@ -2275,6 +2276,252 @@ fn through(
         .collect()
 }
 
+/// How far, of the whole, the volume of a sweep may be off by its corners' flat cuts: what the
+/// tests of a sweep hold it to.
+const FLAT_CUTS: f64 = 1e-6;
+
+/// How wide `region` is where `level.0 . q + level.1` is `at`, measured by `along` the same way:
+/// the lengths of its chords there. `None` for a loop of other curves than lines and circles.
+fn across(region: &Region, level: (Vec2, f64), along: (Vec2, f64), at: f64) -> Option<f64> {
+    let mut stops = Vec::new();
+    let of = |(v, c): (Vec2, f64), q: Point2| v.dot(q.to_vec()) + c;
+    for l in core::iter::once(region.outer()).chain(region.holes()) {
+        for s in l.segments() {
+            let (a, b) = (s.start(), s.end());
+            match *s {
+                Segment::Line { .. } => {
+                    let (p, q) = (of(level, a) - at, of(level, b) - at);
+                    if (p < 0.0) != (q < 0.0) {
+                        let t = p / (p - q);
+                        stops.push(of(along, a) * (1.0 - t) + of(along, b) * t);
+                    }
+                }
+                Segment::Arc { centre, sense, .. } | Segment::Circle { centre, sense, .. } => {
+                    let radius = (a - centre).length();
+                    let n = level.0.normalized()?;
+                    let off = (at - of(level, centre)) / level.0.length();
+                    let half = (radius - off) * (radius + off);
+                    if half <= 0.0 {
+                        continue;
+                    }
+                    let turned = |p: Vec2| {
+                        let from = a - centre;
+                        let t = fmath::atan2(from.cross(p), from.dot(p));
+                        let t = if sense == Sense::Forward { t } else { -t };
+                        if t < 0.0 {
+                            t + core::f64::consts::TAU
+                        } else {
+                            t
+                        }
+                    };
+                    let whole = if matches!(s, Segment::Circle { .. }) {
+                        core::f64::consts::TAU
+                    } else {
+                        turned(b - centre)
+                    };
+                    let (foot, side) = (n.as_vec() * off, n.as_vec().perp() * half.sqrt());
+                    for p in [foot + side, foot - side] {
+                        if turned(p) < whole {
+                            stops.push(of(along, centre + p));
+                        }
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+    stops.sort_by(f64::total_cmp);
+    Some(
+        stops
+            .iter()
+            .zip(stops.iter().skip(1))
+            .step_by(2)
+            .map(|(p, q)| q - p)
+            .sum(),
+    )
+}
+
+/// The corner of `path`, but for those `spared`, where a cut on the plane halving it loses the
+/// most, if such cuts put the sweep's volume off by more than [`FLAT_CUTS`] of it: the profile
+/// `region`, placed in the axes `(x, y)` at the path's start, reaches inside the corner to where
+/// the runs' walls meet off that plane (module `locus`). A corner whose side leaves its plane is
+/// not told.
+pub(super) fn cut_flat_wrong(
+    path: &Path,
+    region: &Region,
+    (x, y): (Vec3, Vec3),
+    spared: &[usize],
+    res: Resolution,
+) -> Result<Option<usize>, MakeError> {
+    let zone = res.zone().mm();
+    let pieces: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
+    if !pieces.iter().any(|(p, _)| matches!(p, Piece::Arc { .. })) {
+        return Ok(None);
+    }
+    let Some(all) = cuts(path, res, &[], true) else {
+        return Ok(None);
+    };
+    let n = pieces.len();
+    let stops: Vec<Stop> = pieces.iter().map(|&(_, f)| Stop::At(f)).collect();
+    let stations = frames(path, &stops).map_err(|e| MakeError::Defect(Defect::Station(e)))?;
+    let outer = region.outer().segments();
+    let (mut lost, mut worst) = (0.0, None);
+    let section = |i: usize| {
+        stations.get(i).map(|st| Section {
+            outer,
+            origin: st.at,
+            x: st.turn.apply(x),
+            y: st.turn.apply(y),
+            zone,
+        })
+    };
+    // the volume but for the corners: the profile's area times the way its centroid takes
+    let centroid = region
+        .centroid()
+        .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    let mut whole = 0.0;
+    for (i, (p, _)) in pieces.iter().enumerate() {
+        let way = match (p, section(i)) {
+            (
+                Piece::Arc {
+                    centre,
+                    axis,
+                    angle,
+                    ..
+                },
+                Some(s),
+            ) => {
+                let at = s.origin + s.x * centroid.x + s.y * centroid.y;
+                (at - *centre).cross(axis.as_vec()).length() * angle.abs()
+            }
+            _ => p.length(),
+        };
+        whole += region.area() * way;
+    }
+    let before_of = |i: usize| i.checked_sub(1).or_else(|| all.closed.then(|| n - 1));
+    let after_of = |i: usize| {
+        (i + 1 < n)
+            .then_some(i + 1)
+            .or_else(|| all.closed.then_some(0))
+    };
+    let corner_at = |i: usize| {
+        if i == 0 {
+            all.closing
+        } else {
+            all.before.get(i).copied().flatten()
+        }
+    };
+    // how far a run is swept on past the corner at piece `k`'s start, the same on both its sides
+    let lead = |k: Option<usize>| -> Result<Option<f64>, MakeError> {
+        match k.and_then(|k| Some((corner_at(k)?, section(k)?))) {
+            Some((m, sec)) => sec.lead(&m, false).map(Some),
+            None => Ok(None),
+        }
+    };
+    for i in 0..n {
+        let (Some(m), Some(last), Some(sec)) = (corner_at(i), before_of(i), section(i)) else {
+            continue;
+        };
+        if spared.contains(&m.corner) {
+            continue;
+        }
+        // each side, from the corner away, to the next corner or the path's end
+        let (mut before, mut after) = (vec![last], vec![i]);
+        while let Some(&k) = before.last()
+            && corner_at(k).is_none()
+            && let Some(j) = before_of(k)
+            && j != last
+        {
+            before.push(j);
+        }
+        while let Some(&k) = after.last()
+            && let Some(j) = after_of(k)
+            && corner_at(j).is_none()
+            && j != i
+        {
+            after.push(j);
+        }
+        let piece = |k: &usize| pieces.get(*k).map(|p| &p.0);
+        let Some(corner) = locus::Corner::new(
+            m.at,
+            (m.from, m.to),
+            before.iter().filter_map(piece),
+            after.iter().filter_map(piece),
+            zone,
+        ) else {
+            continue;
+        };
+        let past = [
+            lead(before.last().copied())?,
+            lead(after.last().copied().and_then(after_of))?,
+        ];
+        let inward = corner.inward(m.to);
+        let reach = [-sec.reach(m.at, -inward), sec.reach(m.at, inward)];
+        let up = m.to.as_vec().cross(inward);
+        let height = sec.reach(m.at, up) + sec.reach(m.at, -up);
+        let width = |level: f64| {
+            let line = |v: Vec3| {
+                (
+                    Vec2::new(sec.x.dot(v), sec.y.dot(v)),
+                    (sec.origin - m.at).dot(v),
+                )
+            };
+            across(region, line(inward), line(up), level).unwrap_or(height)
+        };
+        // the profile as the run into the corner carries it
+        let (axis, into) = (corner.axis(), m.from.as_vec());
+        let back = |v: Vec3| {
+            corner.inward(m.from) * v.dot(inward) + axis * v.dot(axis) + into * v.dot(m.to.as_vec())
+        };
+        let arriving = Section {
+            origin: m.at + back(sec.origin - m.at),
+            x: back(sec.x),
+            y: back(sec.y),
+            ..sec
+        };
+        let cut = |k: usize, exit: bool| -> Result<locus::Cut, MakeError> {
+            let dir = if exit {
+                m.from.as_vec()
+            } else {
+                -m.to.as_vec()
+            };
+            let arc = pieces.get(k).and_then(|(p, _)| match *p {
+                Piece::Arc {
+                    centre,
+                    axis,
+                    angle,
+                    ..
+                } => Some((centre, axis, angle)),
+                _ => None,
+            });
+            // the same box the run is cut by ([`swept`]), in the corner's plane
+            let sec = if exit { arriving } else { sec };
+            let (frame, size) = sec.cutter(&m, exit, dir, sec.lead(&m, exit)?, arc)?;
+            let [_, dv, dn] = size.map(Length::mm);
+            let from = frame.origin() - m.at;
+            let (v, n) = (frame.y().as_vec(), frame.z().as_vec());
+            let side = |d: Vec3, most: f64| (corner.flat(d), most);
+            Ok([
+                side(v, from.dot(v) + dv),
+                side(-v, -from.dot(v)),
+                side(n, from.dot(n) + dn),
+                side(-n, -from.dot(n)),
+            ])
+        };
+        let cuts = [cut(last, true)?, cut(i, false)?];
+        let off = corner.off_flat(reach, past, &cuts, &width, zone);
+        let here = off.map_or(0.0, |o| o.by);
+        whole -= off.map_or(0.0, |o| o.taken);
+        lost += here;
+        if worst.is_none_or(|(most, _)| here > most) {
+            worst = Some((here, m.corner));
+        }
+    }
+    Ok(worst
+        .filter(|_| lost > FLAT_CUTS * whole.max(0.0))
+        .map(|(_, corner)| corner))
+}
+
 /// `path` swept by the walls in one piece, a region's asked whether it runs into itself
 /// ([`crossing`]).
 fn whole_path(
@@ -2287,7 +2534,14 @@ fn whole_path(
 ) -> Result<Swept, MakeError> {
     let made = walls::built(profile, joins, plane, path, *cx.doc)?;
     match profile {
-        Profile::Region(r) => crossing::clear(made, r, plane, path, asks, cx),
+        Profile::Region(r) => {
+            let axes = (plane.x().as_vec(), plane.y().as_vec());
+            let res = cx.doc.resolution();
+            if let Some(corner) = cut_flat_wrong(path, r, axes, &[], res)? {
+                return Err(MakeError::Unsupported(Unsupported::CornerCurved { corner }));
+            }
+            crossing::clear(made, r, plane, path, asks, cx)
+        }
         Profile::Chain(_) => Ok(Swept::Made(made)),
     }
 }
@@ -3421,6 +3675,25 @@ fn swept(
         })
     {
         return whole_path(profile, joins, plane, path, asks, cx);
+    }
+    // a corner cut on its plane where the runs' walls meet off it (PF10913): refused, before any
+    // sweep. A corner that keeps the swept points instead is not cut there.
+    if let Profile::Region(r) = profile {
+        let spared: Vec<usize> = planned
+            .iter()
+            .zip(prepared.iter().zip(&mitred_at))
+            .filter(|(_, (r, _))| !r.leads_past.is_empty())
+            .flat_map(|(p, (_, at))| {
+                [p.entry, p.exit]
+                    .into_iter()
+                    .flatten()
+                    .map(|m| m.corner)
+                    .filter(|k| !at.contains(k))
+            })
+            .collect();
+        if let Some(corner) = cut_flat_wrong(path, r, (x, y), &spared, res)? {
+            return Err(MakeError::Unsupported(Unsupported::CornerCurved { corner }));
+        }
     }
     // by piece of a run cut by its mitres, by loop and segment: whether the mitre-trimmed body
     // keeps none of its wall (PF3469), decided from the geometry before any sweep
@@ -4622,7 +4895,7 @@ mod tests {
             let disc = [Segment::circle(
                 Point2::new(0.0, 0.0),
                 (a * y + b * z) / fmath::hypot(a, b) + 2.5e-10,
-                scx_num::frame::Sense::Forward,
+                Sense::Forward,
             )];
             let sec = Section {
                 outer: &disc,
@@ -4647,11 +4920,7 @@ mod tests {
     #[test]
     fn a_leaning_section_past_its_hull_is_not_ruled_out() {
         let (sin, cos) = fmath::sin_cos(8e-9);
-        let disc = [Segment::circle(
-            Point2::new(0.0, 0.0),
-            20.0,
-            scx_num::frame::Sense::Forward,
-        )];
+        let disc = [Segment::circle(Point2::new(0.0, 0.0), 20.0, Sense::Forward)];
         let sec = Section {
             outer: &disc,
             origin: Point3::ORIGIN,

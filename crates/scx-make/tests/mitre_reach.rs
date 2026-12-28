@@ -20,7 +20,7 @@ use core::f64::consts::{FRAC_PI_2, SQRT_2};
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_check::{Class, Scope};
-use scx_make::{Path, PathFrame, Piece, Shape, sweep};
+use scx_make::{MakeError, Path, PathFrame, Piece, Shape, Unsupported, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{atan2, cos, sin};
@@ -553,7 +553,9 @@ fn an_exact_pipe_with_its_seam_in_the_bends_plane_is_built_at_every_size() {
 /// to a free end whose rim stands 5.7e-8 past the corner's mitre plane, inside the cutter's
 /// padding. The corner keeps every swept point and says so, whichever way the profile leans;
 /// with the end 2e-7 the other side of the plane the corner is mitred. One and the other are the
-/// cutter's decision whole: its hulls, the section and what the sweep makes of them.
+/// cutter's decision whole: its hulls, the section and what the sweep makes of them. A mitred
+/// corner is refused here: on its plane the body is 210 short of the one whose runs meet on the
+/// parabola inside the corner, of 147,224 for the first two pieces alone (PF10913).
 #[test]
 fn a_corner_is_not_mitred_through_the_rim_a_later_run_ends_on() {
     let half = 21.0 * core::f64::consts::FRAC_1_SQRT_2;
@@ -567,7 +569,7 @@ fn a_corner_is_not_mitred_through_the_rim_a_later_run_ends_on() {
     let start = p3(0.0, -100.0, 0.0);
     let mut wrong = Vec::new();
     for lean in [8e-9, -8e-9] {
-        for (end, unmitred) in [(-23.000_000_08, &[0][..]), (-22.999_999_8, &[][..])] {
+        for (end, unmitred) in [(-23.000_000_08, true), (-22.999_999_8, false)] {
             let path = [
                 line(start, Point3::ORIGIN),
                 arc(p3(0.0, 21.0, 0.0), Point3::ORIGIN, 1.0),
@@ -597,7 +599,12 @@ fn a_corner_is_not_mitred_through_the_rim_a_later_run_ends_on() {
                     .filter_map(|w| named(w.kind))
                     .collect::<Vec<_>>()
             });
-            if !matches!(&got, Ok(v) if v == unmitred) {
+            let held = match &got {
+                Ok(v) => unmitred && *v == [0],
+                Err(MakeError::Unsupported(Unsupported::CornerCurved { corner: 0 })) => !unmitred,
+                Err(_) => false,
+            };
+            if !held {
                 wrong.push(format!("{lean} {end}: {got:?}"));
             }
         }

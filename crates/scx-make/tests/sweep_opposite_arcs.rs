@@ -224,12 +224,14 @@ fn wrong_seamed(
     out
 }
 
-/// Two arcs of opposite bend, radii 8 and 10, at the corners of the issue, turning both ways.
+/// Two arcs of opposite bend, radii 8 and 10, at the corners of the issue, turning both ways. At 0.5
+/// the volume up to the mitre plane, 226.193494, is 1.9e-3 short of the body whose runs meet on the
+/// ellipse where they are equally far from both arcs, 226.195378: refused (PF10913). At 0.1 the two
+/// are 1.3e-5 apart.
 #[test]
 fn two_arcs_of_opposite_bend_are_united_at_any_corner() {
     let place = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
     let corners = [
-        (0.5, 7),
         (0.1, 7),
         (1e-2, 7),
         (1e-3, 6),
@@ -247,6 +249,13 @@ fn two_arcs_of_opposite_bend_are_united_at_any_corner() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+    for corner in [0.5, -0.5] {
+        let e = made(&arcs(corner, [-8.0, 10.0]), &place, 2.0, None).unwrap_err();
+        assert!(
+            e.starts_with("inside corner 0 of the path, beside an arc"),
+            "{e}"
+        );
+    }
 }
 
 /// The same with a hole, with other radii and bends, with a line, and turned in space.

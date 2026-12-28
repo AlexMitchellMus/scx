@@ -175,6 +175,22 @@ fn make(loops: &[Vec<Seg>], pieces: &[Piece]) -> (Brep, SweepFaces) {
     (m.body, m.faces)
 }
 
+/// The cut on the plane halving a corner beside an arc, `flat`, loses material inside the corner
+/// (PF10913): `right` is the volume of the body whose runs meet where they are equally far from both
+/// sides of the path. The sweep is refused by name until it is cut there.
+#[track_caller]
+fn refused_at_the_corner(
+    made: Result<scx_make::Made<SweepFaces>, MakeError>,
+    flat: f64,
+    right: f64,
+    what: &str,
+) {
+    assert!(right - flat > 1e-6 * right, "{what}: {flat} is right");
+    let e = made.map(|m| m.faces.warnings).unwrap_err();
+    let curved = matches!(e, MakeError::Unsupported(Unsupported::CornerCurved { .. }));
+    assert!(curved, "{what}: {e:?}");
+}
+
 fn refusal(loops: &[Vec<Seg>], frame: &Frame, pieces: &[Piece]) -> MakeError {
     sweep(
         &region(loops),
@@ -1003,9 +1019,10 @@ fn mitre_bite(r: f64, outer: bool) -> f64 {
 /// of a region of the `xz` plane, mitred (PF3469): the arm cut back to the mitre
 /// `z - x = 10` (area 10, the mitre's wedges trade), the quarter annulus (5 pi) less the bit
 /// of its outer half behind the mitre (all inside the arm, [`mitre_bite`]), plus the arc
-/// run's lead triangle past the mitre (1/8).
+/// run's lead triangle past the mitre (1/8). That is 6.8e-5 short of the body whose runs meet on
+/// the parabola inside the corner, 25.709948, so it is refused (PF10913).
 #[test]
-fn a_corner_on_an_arc_is_mitred_by_its_runs() {
+fn a_corner_on_an_arc_is_refused_where_its_mitre_loses_a_sliver() {
     let pieces = [
         line(Point3::ORIGIN, p3(0.0, 0.0, 10.0)),
         Piece::Arc {
@@ -1015,14 +1032,15 @@ fn a_corner_on_an_arc_is_mitred_by_its_runs() {
             angle: FRAC_PI_2,
         },
     ];
-    let (b, faces) = make(&[square(1.0)], &pieces);
+    let made = sweep(
+        &region(&[square(1.0)]),
+        &plain(),
+        &path(&pieces),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    );
     let want = 10.0 + 5.0 * PI + 0.125 - mitre_bite(10.5, true);
-    assert_volume(&b, want, "corner on an arc");
-    assert_eq!(b.shells().len(), 2);
-    let bad = violations(&b.edit(), Tolerance::default());
-    assert!(bad.is_empty(), "{bad:?}");
-    assert_eq!(faces.walls.len(), 2);
-    assert!(faces.start.len() == 1 && faces.end.len() == 1);
+    refused_at_the_corner(made, want, 25.709_948, "corner on an arc");
 }
 
 /// SolidCraft's `non_coplanar_arc_corner_trims_cleanly_along_corner_axis`: up `+y` to the
@@ -1090,9 +1108,10 @@ fn a_corner_on_an_arc_bending_along_the_corner_axis_is_mitred() {
 /// a corner at each end of the arc (the closing corner one of them). A 1 x 1 square, mitred
 /// (PF3469): the bar cut back to both mitres (area 20), the half annulus (10 pi) less the bit
 /// of its inner half behind each mitre ([`mitre_bite`]), plus each arc lead's triangle past
-/// its mitre (1/8), all 1 high.
+/// its mitre (1/8), all 1 high. That is 1.8e-4 short of the body whose runs meet on the
+/// parabolas inside the corners, 51.411539, so it is refused (PF10913).
 #[test]
-fn a_closed_path_closing_on_an_arc_corner_is_mitred_by_its_runs() {
+fn a_closed_path_closing_on_an_arc_corner_is_refused_where_its_mitres_lose_slivers() {
     let pieces = [
         line(p3(-10.0, 0.0, 0.0), p3(10.0, 0.0, 0.0)),
         Piece::Arc {
@@ -1108,19 +1127,15 @@ fn a_closed_path_closing_on_an_arc_corner_is_mitred_by_its_runs() {
         Vec3::new(0.0, 0.0, 1.0),
     )
     .unwrap();
-    let m = sweep(
+    let made = sweep(
         &region(&[square(1.0)]),
         &frame,
         &path(&pieces),
         &PLAIN,
         &mut PlainCx::new().cx(&doc()),
-    )
-    .unwrap();
+    );
     let want = 20.0 + 10.0 * PI + 2.0 * (0.125 - mitre_bite(9.5, false));
-    assert_volume(&m.body, want, "closed D");
-    let bad = violations(&m.body.edit(), Tolerance::default());
-    assert!(bad.is_empty(), "{bad:?}");
-    assert!(m.faces.start.is_empty() && m.faces.end.is_empty());
+    refused_at_the_corner(made, want, 51.411_539, "closed D");
 }
 
 /// PF3572, PF3469: a circular segment, an arc of radius 3 about `+z` through `phi` closed by
@@ -1134,7 +1149,9 @@ fn a_closed_path_closing_on_an_arc_corner_is_mitred_by_its_runs() {
 /// that line (`w / sin` of half the corner's inner angle along it) to where it first meets the
 /// circle of radius `R - w`, and that circle round between them ([`segment_mitre_hole`]):
 /// each arc run's sweep is cut by its mitre next to its corner only. The pin builds the same
-/// (37.412621 for `w = 1` at 300 degrees, 74.770175 for `w = 2`, 35.487449 at 240 degrees).
+/// (37.412621 for `w = 1` at 300 degrees, 74.770175 for `w = 2`, 35.487449 at 240 degrees). All
+/// three are short of the body whose runs meet on the parabolas inside the corners (`right`), so
+/// they are refused (PF10913).
 /// At `w = 2.5` (300 degrees) the mitre lines miss the circle of radius `R - w`: the mitre
 /// does not say how far it cuts the arc run, which turns back round its axis, so both corners
 /// are built as their runs' union, decided before any sweep and named by a
@@ -1142,12 +1159,12 @@ fn a_closed_path_closing_on_an_arc_corner_is_mitred_by_its_runs() {
 /// by `w`, the disc of radius `R - w` less its part past the chord moved in by `w`
 /// (93.450651; the pin's box also takes the arc's sweep by its far end, 92.483867).
 #[test]
-fn a_circular_segment_is_mitred_at_its_corners() {
-    for (deg, w, pin) in [
-        (300.0, 1.0, 37.412_621),
-        (300.0, 2.0, 74.770_175),
-        (240.0, 1.0, 35.487_449),
-        (300.0, 2.5, 92.483_867),
+fn a_circular_segment_is_refused_or_united_at_its_corners() {
+    for (deg, w, pin, right) in [
+        (300.0, 1.0, 37.412_621, 37.413_171),
+        (300.0, 2.0, 74.770_175, 74.799_338),
+        (240.0, 1.0, 35.487_449, 35.496_137),
+        (300.0, 2.5, 92.483_867, 93.450_651),
     ] {
         let (radius, phi): (f64, f64) = (3.0, f64::to_radians(deg));
         let tau = (2.0 * PI - phi) / 2.0;
@@ -1164,43 +1181,43 @@ fn a_circular_segment_is_mitred_at_its_corners() {
         ];
         let frame = Frame::new(start, Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
         let bar = polygon(&[[0.0, -w], [1.0, -w], [1.0, w], [0.0, w]]);
-        let m = sweep(
+        let made = sweep(
             &region(&[bar]),
             &frame,
             &path(&pieces),
             &PLAIN,
             &mut PlainCx::new().cx(&doc()),
-        )
-        .unwrap();
+        );
         let area = radius * radius * (phi - fmath::sin(phi)) / 2.0;
         let length = radius * phi + 2.0 * radius * fmath::sin(tau);
         let caps = w * w * (phi / 2.0 + 2.0 * fmath::tan(tau / 2.0));
         let grown = area + w * length + caps;
-        let unmitred = m
-            .faces
-            .warnings
-            .iter()
-            .filter(|x| matches!(x.kind, WarningKind::CornerNotMitred { .. }))
-            .count();
         if let Some(hole) = segment_mitre_hole(radius, phi, w) {
             let want = grown - hole;
-            assert_volume(&m.body, want, "circular segment");
+            refused_at_the_corner(made, want, right, "circular segment");
             assert!((want - pin).abs() < 1e-6, "the pin's {pin} vs {want}");
-            assert_eq!(unmitred, 0);
         } else {
+            let m = made.unwrap();
             let (r, d) = (radius - w, radius * fmath::cos(tau) - w);
             let hole = r * r * fmath::acos(d / r) - d * (r * r - d * d).sqrt();
             let want = grown - (PI * r * r - hole);
             assert_volume(&m.body, want, "circular segment, its corners united");
             assert!(want - pin > 0.9, "the pin's {pin} vs {want}");
+            assert!((want - right).abs() < 1e-6, "{want}");
+            let unmitred = m
+                .faces
+                .warnings
+                .iter()
+                .filter(|x| matches!(x.kind, WarningKind::CornerNotMitred { .. }))
+                .count();
             assert_eq!(unmitred, 2);
+            let bad = violations(&m.body.edit(), Tolerance::default());
+            assert!(bad.is_empty(), "{bad:?}");
         }
-        let bad = violations(&m.body.edit(), Tolerance::default());
-        assert!(bad.is_empty(), "{bad:?}");
     }
 }
 
-/// The hole of [`a_circular_segment_is_mitred_at_its_corners`]'s mitred body in the plane
+/// The hole of [`a_circular_segment_is_refused_or_united_at_its_corners`]'s mitred body in the plane
 /// (Green's theorem over its boundary): `None` where a corner's mitre line misses the circle
 /// of radius `R - w` or meets it before the chord moved in by `w`.
 fn segment_mitre_hole(radius: f64, phi: f64, w: f64) -> Option<f64> {
@@ -1254,7 +1271,9 @@ fn segment_mitre_hole(radius: f64, phi: f64, w: f64) -> Option<f64> {
 /// between those two mitres past the bar's inner wall on each side (a hole through the body,
 /// `(1 + sqrt 3)(z - w)^2 / 2` each); plus each radius's band outside the sector, `5 o`, with
 /// the corner pieces past its two ends, the square `o^2` at the arc's end and `o^2 sqrt 3 / 2`
-/// at the apex. The pin builds the same (28.002375, 141.979629).
+/// at the apex. The pin builds the same (28.002375, 141.979629). The first is right. The second is
+/// 0.12 short of the body whose runs meet on the parabolas at the arc's ends, 142.101369, and is
+/// refused (PF10913).
 #[test]
 fn a_sector_is_mitred_where_its_arc_ends_mitres_reach_across_the_apex() {
     let (radius, phi) = (5.0_f64, PI / 3.0);
@@ -1280,19 +1299,23 @@ fn a_sector_is_mitred_where_its_arc_ends_mitres_reach_across_the_apex() {
     let meet = radius / (1.0 + root3);
     for (w, o, pin) in [(2.0, 0.8, 28.002_375), (1.6, 4.0, 141.979_629)] {
         let bar = polygon(&[[0.0, -w], [1.0, -w], [1.0, o], [0.0, o]]);
-        let m = sweep(
+        let made = sweep(
             &region(&[bar]),
             &frame,
             &path(&pieces),
             &PLAIN,
             &mut PlainCx::new().cx(&doc()),
-        )
-        .unwrap();
+        );
         let short = (meet - w).max(0.0);
         let want = (radius + o) * (radius + o) * phi / 2.0 - (1.0 + root3) * short * short
             + 2.0 * (radius * o + o * o + o * o * root3 / 2.0);
-        assert_volume(&m.body, want, "sector");
         assert!((want - pin).abs() < 1e-6, "the pin's {pin} vs {want}");
+        if short > 0.0 {
+            refused_at_the_corner(made, want, 142.101_369, "sector");
+            continue;
+        }
+        let m = made.unwrap();
+        assert_volume(&m.body, want, "sector");
         let bad = violations(&m.body.edit(), Tolerance::default());
         assert!(bad.is_empty(), "{bad:?}");
         assert!(m.faces.warnings.is_empty(), "{:?}", m.faces.warnings);
@@ -1307,7 +1330,7 @@ fn a_sector_is_mitred_where_its_arc_ends_mitres_reach_across_the_apex() {
 /// Boolean's `Defect(Seeds)`; main and the pin build these short): refused `TightArc` at the
 /// arc, decided before any sweep, with the arc's radius and the bar's reach to its axis. The
 /// same bar at 300 degrees and `w = 2.5`, its leads clear of the plane, builds
-/// (`a_circular_segment_is_mitred_at_its_corners`).
+/// (`a_circular_segment_is_refused_or_united_at_its_corners`).
 #[test]
 fn a_bar_round_a_circular_segment_is_refused_where_its_lead_reaches_past_the_far_end() {
     for (deg, w) in [(330.0, 2.5), (300.0, 2.8), (300.0, 3.0)] {
@@ -6859,11 +6882,13 @@ fn a_square_short_of_a_lone_half_or_three_quarter_bends_axis_by_the_zone_is_deci
 /// `r = 2 - w` past the line `w` in from the diameter. The mitre then takes from it, at each
 /// corner, the sliver between that line, the mitre line and the circle: on the line's side of
 /// the mitre and past its band, it is no run's. Main's "loss" of 0.012 against the swept set
-/// at `w = 0.5` is these two slivers, and the pin builds the same (10.242805).
+/// at `w = 0.5` is these two slivers, and the pin builds the same (10.242805). The slivers are
+/// material: they lie inside the corner, short of the parabola where the two runs are equally far
+/// from both sides (`right`, the swept set here). So the sweep is refused (PF10913).
 #[test]
-fn a_bar_round_the_d_loses_the_slivers_past_its_mitres() {
+fn a_bar_round_the_d_is_refused_where_its_mitres_lose_slivers() {
     let d = d_with_legs(0.0, &[]);
-    for w in [0.25_f64, 0.4, 0.5] {
+    for (w, right) in [(0.25_f64, 5.138_607), (0.4, 8.213_087), (0.5, 10.254_925)] {
         let r = 2.0 - w;
         let grown = (4.0 + 2.0 * w) * w + PI * (2.0 + w) * (2.0 + w) / 2.0;
         let hole = r * r * fmath::acos(w / r) - w * (r * r - w * w).sqrt();
@@ -6882,22 +6907,18 @@ fn a_bar_round_the_d_loses_the_slivers_past_its_mitres() {
         }
         for (pieces, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
             let what = format!("w {w}, {way}");
-            let m = sweep(
+            let made = sweep(
                 &region(&[across(w, 1.0)]),
                 &at_start(&pieces),
                 &path(&pieces),
                 &PLAIN,
                 &mut PlainCx::new().cx(&doc()),
-            )
-            .unwrap();
-            assert_volume(&m.body, want, &what);
-            assert_full(&m.body, &what);
-            assert_eq!(m.body.shells().len(), 2, "{what}");
-            assert!(
-                m.faces.warnings.is_empty(),
-                "{what}: {:?}",
-                m.faces.warnings
             );
+            assert!(
+                (right - (grown - hole)).abs() < 1e-6,
+                "{what}: the swept set"
+            );
+            refused_at_the_corner(made, want, right, &what);
         }
     }
 }
@@ -8256,16 +8277,18 @@ fn a_refused_sweep_started_inside_a_piece_names_the_given_pieces() {
 /// truth is the mitre-trimmed body (each section point running along its piece's offset from
 /// where it first crosses the corner's mitre plane), 1 high, by scanline integration (to 1e-8;
 /// it gives main's own figures where main builds the mitre, up to 280 degrees): no corner is
-/// unmitred.
+/// unmitred. Under `[-1, 4.5]` that is 0.0222 short of the body whose runs meet on the
+/// parabolas inside the arc's corners (`right`), so it is refused (PF10913); under `[0, 4.5]`,
+/// outside them, it is right.
 #[test]
 fn a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred() {
-    for (deg, bar, want) in [
-        (285.0_f64, [-1.0, 4.5], 252.973_284),
-        (296.0, [-1.0, 4.5], 254.381_421),
-        (305.0, [-1.0, 4.5], 254.040_537),
-        (290.0, [0.0, 4.5], 221.709_967),
-        (296.0, [0.0, 4.5], 221.639_672),
-        (302.5, [0.0, 4.5], 220.836_759),
+    for (deg, bar, want, right) in [
+        (285.0_f64, [-1.0, 4.5], 252.973_284, 252.995_522),
+        (296.0, [-1.0, 4.5], 254.381_421, 254.403_659),
+        (305.0, [-1.0, 4.5], 254.040_537, 254.062_774),
+        (290.0, [0.0, 4.5], 221.709_967, 221.709_967),
+        (296.0, [0.0, 4.5], 221.639_672, 221.639_672),
+        (302.5, [0.0, 4.5], 220.836_759, 220.836_759),
     ] {
         let (radius, phi) = (5.0_f64, f64::to_radians(deg));
         let start = p3(radius, 0.0, 0.0);
@@ -8288,7 +8311,7 @@ fn a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred() {
                 let mut pieces = round.clone();
                 pieces.rotate_left(s);
                 let what = format!("{deg} degrees, {bar:?}, {way}, from piece {s}");
-                let m = sweep(
+                let made = sweep(
                     &region(&[polygon(&[
                         [bar[0], 0.0],
                         [bar[1], 0.0],
@@ -8299,8 +8322,12 @@ fn a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred() {
                     &path(&pieces),
                     &PLAIN,
                     &mut PlainCx::new().cx(&doc()),
-                )
-                .unwrap();
+                );
+                if right > want {
+                    refused_at_the_corner(made, want, right, &what);
+                    continue;
+                }
+                let m = made.unwrap();
                 let got = measure_to(&m.body, 1e-9).unwrap().volume;
                 assert!((got - want).abs() <= 1e-5, "{what}: volume {got} vs {want}");
                 assert_full(&m.body, &what);
@@ -8366,10 +8393,10 @@ fn a_bar_wider_than_the_arch_it_goes_round_fills_it() {
 /// `[0.3, 0.7]`. A holed bar kept main's boxes, which take each arc corner's wedge from the
 /// other lead: 196.2585 at 296 degrees with no warning, as an earlier pin gave (the pin now
 /// refuses it). The outer loop decides the route, as for the plain bar. The truth is the
-/// mitre-trimmed body by scanline integration of each layer's bands.
+/// mitre-trimmed body by scanline integration of each layer's bands, but for the 0.0222 it is
+/// short inside the arc's corners, where the runs meet on parabolas: so it is refused (PF10913).
 #[test]
-fn a_holed_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred() {
-    let mut wrong = Vec::new();
+fn a_holed_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_refused() {
     for (deg, want) in [
         (280.0_f64, 206.063),
         (283.0, 206.622),
@@ -8405,22 +8432,10 @@ fn a_holed_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred() {
                 &PLAIN,
                 &mut PlainCx::new().cx(&doc()),
             );
-            let m = match made {
-                Ok(m) => m,
-                Err(e) => {
-                    wrong.push(format!("{what}: {e:?}"));
-                    continue;
-                }
-            };
-            let got = measure_to(&m.body, 1e-9).unwrap().volume;
-            if (got - want).abs() > 5e-3 {
-                wrong.push(format!("{what}: volume {got} vs {want}"));
-                continue;
-            }
-            assert_full(&m.body, &what);
+            // the hole is outside the corners
+            refused_at_the_corner(made, want, want + 0.022_2, &what);
         }
     }
-    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// PF4040 fix round (mitre-arc-fix-1): the leads of a run past defined mitres may reach each
@@ -8431,12 +8446,14 @@ fn a_holed_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred() {
 /// The first PF4040 route swept those leads alone too, 22% dearer at 280 degrees and, at
 /// 270 degrees under `[0, 8]` started inside a radius, refused `MitresMeet` where main built
 /// the truth. The truth is the mitre-trimmed body, 1 high, by scanline integration (to 1e-8),
-/// as in `a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred`.
+/// as in `a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred`. At 280 degrees that
+/// is 0.0222 short of the body whose runs meet on the parabolas inside the arc's corners
+/// (`right`), so it is refused from every start (PF10913).
 #[test]
 fn a_bar_round_a_sector_whose_boxes_take_no_lead_keeps_the_boxes_from_any_start() {
-    for (deg, bar, want) in [
-        (280.0_f64, [-1.0, 4.5], 251.879_352),
-        (270.0, [0.0, 8.0], 483.292_013),
+    for (deg, bar, want, right) in [
+        (280.0_f64, [-1.0, 4.5], 251.879_352, 251.901_587),
+        (270.0, [0.0, 8.0], 483.292_013, 483.292_013),
     ] {
         let (radius, phi) = (5.0_f64, f64::to_radians(deg));
         let start = p3(radius, 0.0, 0.0);
@@ -8470,7 +8487,7 @@ fn a_bar_round_a_sector_whose_boxes_take_no_lead_keeps_the_boxes_from_any_start(
             }
             for (from, pieces) in starts {
                 let what = format!("{deg} degrees, {bar:?}, {way}, {from}");
-                let m = sweep(
+                let made = sweep(
                     &region(&[polygon(&[
                         [bar[0], 0.0],
                         [bar[1], 0.0],
@@ -8481,8 +8498,12 @@ fn a_bar_round_a_sector_whose_boxes_take_no_lead_keeps_the_boxes_from_any_start(
                     &path(&pieces),
                     &PLAIN,
                     &mut PlainCx::new().cx(&doc()),
-                )
-                .unwrap();
+                );
+                if right > want {
+                    refused_at_the_corner(made, want, right, &what);
+                    continue;
+                }
+                let m = made.unwrap();
                 let got = measure_to(&m.body, 1e-9).unwrap().volume;
                 assert!((got - want).abs() <= 1e-5, "{what}: volume {got} vs {want}");
                 assert_full(&m.body, &what);

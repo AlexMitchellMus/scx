@@ -287,6 +287,9 @@ impl Restart {
                 Unsupported::CornerOnArc { corner } => Unsupported::CornerOnArc {
                     corner: self.corner(corner),
                 },
+                Unsupported::CornerCurved { corner } => Unsupported::CornerCurved {
+                    corner: self.corner(corner),
+                },
                 Unsupported::EndsWallLost { piece } => Unsupported::EndsWallLost {
                     piece: self.piece(piece),
                 },
