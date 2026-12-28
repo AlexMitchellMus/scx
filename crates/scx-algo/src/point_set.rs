@@ -29,7 +29,11 @@
 //! fit (three passes over the points and a 3x3 eigen solve) and one pass for both boxes.
 //! [`PointSet::with_normal`] skips the eigen solve (one pass for the centroid, one for the
 //! boxes). [`PointSet::tight_pbox`] is not cached: one pass to project the points, a sort for
-//! their convex hull, a linear rotating-calipers walk over the hull and one box pass.
+//! their convex hull, a rotating-calipers walk over the hull and one box pass. The walk gives
+//! a lower bound of the area for each edge. One more pass over the hull measures each edge
+//! whose bound is less than the best area: usually one or two edges. If many vertices of a
+//! round hull are doubled one rounding step apart, it can be almost all edges. Then the cost
+//! is quadratic in the vertices of the hull.
 //! [`PointLoop::area`] is one pass, [`PointLoop::containment`] one pass after the box test.
 //!
 //! Deviations:
@@ -52,10 +56,10 @@
 //! - A set with no points has no boxes (`None`; upstream's are empty extents).
 //! - `SetUpTightPseudoBox` tried five rotations about the normal and, for planar sets, one
 //!   that was meant to lay a hull edge on the box, so its base was only roughly the least
-//!   (a rectangle turned 53° in its plane got 13.44 for 10). The tight box here is exact
-//!   (`TV3b`): rotating calipers over the convex hull of the points projected along the
-//!   box's third vector, for every set type. A turned basis that `SetBasis` refuses keeps
-//!   the start box.
+//!   (a rectangle turned 53° in its plane got 13.44 for 10). The tight box here lies along
+//!   the edge with the least rectangle (`TV3b`) of the convex hull of the points projected
+//!   along the box's third vector, for every set type. Areas are rounded. A turned basis that
+//!   `SetBasis` refuses keeps the start box.
 //! - The plane fit's gap is the largest absolute distance ([`best_fit_plane`]), so a set
 //!   bent to one side of its plane is [`PointSetType::Scattered`], with the frame and box
 //!   that follow.
@@ -259,8 +263,8 @@ impl PointSet {
     }
 
     /// `SetUpTightPseudoBox`: `start` turned about its third vector to the least base
-    /// area, by rotating calipers over the convex hull of the points projected along it
-    /// (the least-area rectangle about a convex polygon has a side on a hull edge).
+    /// area, over the edges of the convex hull of the points projected along it (the
+    /// least-area rectangle about a convex polygon has a side on a hull edge).
     fn tighten(&self, start: PseudoBox) -> PseudoBox {
         let points = &self.points;
         let [x0, y0, z] = start.basis().vectors();
@@ -323,8 +327,9 @@ fn convex_hull(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
 }
 
 /// The unit direction of the hull edge that the least-area bounding rectangle of the
-/// counter-clockwise convex polygon `hull` lies along (rotating calipers, linear in the
-/// vertices); `None` for fewer than two vertices.
+/// counter-clockwise convex polygon `hull` lies along: rotating calipers for a bound of each
+/// edge, then [`rectangle_area`] for the edges that the bounds leave open. `None` for fewer
+/// than two vertices.
 fn least_area_direction(hull: &[[f64; 2]]) -> Option<[f64; 2]> {
     let m = hull.len();
     let at = |i: usize| hull.get(i % m).copied().unwrap_or([0.0; 2]);
@@ -349,7 +354,8 @@ fn least_area_direction(hull: &[[f64; 2]]) -> Option<[f64; 2]> {
     let mut far = arg(&|i| dot(at(i), e0));
     let mut top = arg(&|i| dot(at(i), n0));
     let mut back = arg(&|i| -dot(at(i), e0));
-    let mut best: Option<(f64, [f64; 2])> = None;
+    let mut bounds = Vec::with_capacity(m);
+    let mut least = (f64::INFINITY, e0);
     for i in 0..m {
         let e = edge(i);
         let n = [-e[1], e[0]];
@@ -375,12 +381,44 @@ fn least_area_direction(hull: &[[f64; 2]]) -> Option<[f64; 2]> {
                 break;
             }
         }
-        let area = (dot(at(far), e) - dot(at(back), e)) * (dot(at(top), n) - dot(at(i), n));
-        if best.is_none_or(|(a, _)| area < a) {
-            best = Some((area, e));
+        // Two vertices one rounding step apart can tie and stop a walk too early, and the
+        // edge between them has a direction of its own. But each walk stops at a vertex, so
+        // this is at most the area around all vertices.
+        let bound = (dot(at(far), e) - dot(at(back), e)) * (dot(at(top), n) - dot(at(i), n));
+        if bound < least.0 {
+            least = (bound, e);
+        }
+        bounds.push((bound, e));
+    }
+    // Only an edge whose bound is less than the best area can have a smaller one. A NaN is
+    // no bound.
+    let mut best = (rectangle_area(hull, least.1), least.1);
+    for (bound, e) in bounds {
+        if bound < best.0 || bound.is_nan() {
+            let area = rectangle_area(hull, e);
+            if area < best.0 {
+                best = (area, e);
+            }
         }
     }
-    best.map(|(_, e)| e)
+    Some(best.1)
+}
+
+/// The area of the rectangle along the unit direction `e` around all vertices of `hull`.
+fn rectangle_area(hull: &[[f64; 2]], e: [f64; 2]) -> f64 {
+    let dot = |a: [f64; 2], d: [f64; 2]| a[0] * d[0] + a[1] * d[1];
+    let n = [-e[1], e[0]];
+    let [p, ..] = hull[..] else { return 0.0 };
+    let (along, across) = (dot(p, e), dot(p, n));
+    let (mut far, mut back, mut top, mut low) = (along, along, across, across);
+    for &q in hull {
+        let (along, across) = (dot(q, e), dot(q, n));
+        far = if along > far { along } else { far };
+        back = if along < back { along } else { back };
+        top = if across > top { across } else { top };
+        low = if across < low { across } else { low };
+    }
+    (far - back) * (top - low)
 }
 
 /// A closed loop of points, each joined to the next and the last to the first

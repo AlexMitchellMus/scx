@@ -765,6 +765,56 @@ fn turned_rectangle() {
     assert!(about.intervals()[2].length() <= 1e-9);
 }
 
+/// A corner given two times, one rounding step apart, makes an edge with any direction, and
+/// the places of its two vertices along another edge can tie. The box counts all vertices.
+#[test]
+fn a_corner_given_twice_does_not_widen_the_tight_box() {
+    let area = |flat: &[[f64; 2]]| {
+        let pts = flat.iter().map(|&[x, y]| pt(x, y, 0.0)).collect();
+        let tight = PointSet::with_normal(pts, 1e-6, UnitVec3::Z).tight_pbox();
+        tight.unwrap().xy_area()
+    };
+    // a 10 by 5 rectangle, its sides along (0.8, 0.6) and (-0.6, 0.8), and a 10 by 1 one
+    let square_on = [
+        [0.0, 0.0],
+        [8.0, 6.0],
+        [8.0, 6.0_f64.next_up()],
+        [5.0, 10.0],
+        [-3.0, 4.0],
+    ];
+    let thin = [
+        [0.0, 0.0],
+        [3.4928610634749457, 9.37016123614],
+        [2.555844939860946, 9.719447342487495],
+        [-0.9370161236139999, 0.3492861063474946],
+        [-0.937016123614, 0.3492861063474945],
+    ];
+    assert!((area(&square_on) - 50.0).abs() <= 1e-9);
+    assert!((area(&thin) - 10.0).abs() <= 1e-9);
+    // rectangles at any turn, each corner moved by at most a rounding step in a second copy
+    let mut rng = Rng::new(0xc3);
+    for _ in 0..CASES {
+        let (w, h) = (ri(&mut rng, 1, 9), ri(&mut rng, 1, 9));
+        let (s, c) = scx_num::fmath::sin_cos(ri(&mut rng, 1, 1000) / 640.0);
+        let mut flat = Vec::new();
+        for [u, v] in [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]] {
+            let q = [u * c - v * s, u * s + v * c];
+            let step = |x: f64, k: u64| match k {
+                0 => x,
+                1 => x.next_up(),
+                _ => x.next_down(),
+            };
+            flat.push(q);
+            flat.push([
+                step(q[0], rng.next_u64() % 3),
+                step(q[1], rng.next_u64() % 3),
+            ]);
+        }
+        let got = area(&flat);
+        assert!((got - w * h).abs() <= 1e-9 * w * h, "{got}: {flat:?}");
+    }
+}
+
 // ----- closed loops -----------------------------------------------------------------------
 
 /// The shoelace sum of an integer polygon in the plane z = 0.
