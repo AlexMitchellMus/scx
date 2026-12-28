@@ -413,16 +413,15 @@ fn one_section_tolerance_is_no_room_for_one_face_or_two() {
     }
 }
 
-/// The read of the faces round a turned edge is paid for and can be stopped: a tube of many
-/// narrow faces, on every short grant tried, never comes out otherwise than whole or out of
-/// budget, and its work grows with its faces.
+/// The read of the faces round a turned edge is paid for and can be stopped: the least grant that
+/// lets a tube of narrow faces grow rises with the faces, and every shorter one is out of budget.
+/// The far side, the last edge met, is met.
 #[test]
 fn the_faces_round_a_turned_edge_are_paid_for() {
     let s = tube(false);
     let doc = doc();
-    let run = |n: u32, d: f64, limit: u64, stopped: bool| {
-        let b = cut_round(&s, [0.0, PI], [0.0, H], n);
-        let e = [edge_through(&b, on(&s, 0.0, 5.0))];
+    let run = |b: &Brep, d: f64, limit: u64, stopped: bool| {
+        let e = [edge_through(b, on(&s, 0.0, 5.0))];
         let settings = Settings::new().with_budget(limit);
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         if stopped {
@@ -430,35 +429,42 @@ fn the_faces_round_a_turned_edge_are_paid_for() {
         }
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         extend_sheet(
-            &b,
+            b,
             &e,
             mm(d),
             Continuation::Natural,
             Measure::AllAlong,
             &mut cx,
         )
-        .map(|x| x.report.work)
+        .map(|_| ())
     };
-    let [few, many] = [8, 64].map(|n| run(n, 1.0, u64::MAX, false).unwrap());
-    // three edges a face more, and their fins
-    assert!(many >= few + 56 * 6, "{few} {many}");
-    // the far side is the last thing met, and is met
+    let [few, many] = [8, 64].map(|n| cut_round(&s, [0.0, PI], [0.0, H], n));
+    let least = |b: &Brep| {
+        let (mut short, mut enough) = (0, 1 << 24);
+        run(b, 1.0, enough, false).unwrap();
+        while enough - short > 1 {
+            let mid = short + (enough - short) / 2;
+            match run(b, 1.0, mid, false) {
+                Ok(()) => enough = mid,
+                Err(e) => {
+                    assert_eq!(e.kind(), ErrorKind::Exhausted, "{mid}: {e:?}");
+                    short = mid;
+                }
+            }
+        }
+        enough
+    };
+    // a face more is four uses, their fins and three edges
+    let [few, all] = [&few, &many].map(least);
+    assert!(all >= few + 56 * 8, "{few} {all}");
     assert!(matches!(
-        run(64, PI * R + 0.1, u64::MAX, false),
+        run(&many, PI * R + 0.1, u64::MAX, false),
         Err(LocalError::Refused(LocalRefusal::Extend(
             ExtendRefusal::Wraps(_)
         )))
     ));
-    let mut limit = many;
-    while limit > 0 {
-        limit = limit * 3 / 4;
-        let got = run(64, 1.0, limit, false);
-        let kind = got.as_ref().map(|_| ()).map_err(LocalError::kind);
-        assert_eq!(kind, Err(ErrorKind::Exhausted), "{limit}: {got:?}");
-    }
-    assert!(run(64, 1.0, many, false).is_ok());
     assert!(matches!(
-        run(64, 1.0, u64::MAX, true),
+        run(&many, 1.0, u64::MAX, true),
         Err(LocalError::Stopped)
     ));
 }

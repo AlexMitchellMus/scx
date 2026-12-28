@@ -473,3 +473,64 @@ impl Grow<'_, '_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn round(along: Along) -> Round {
+        Round {
+            base: Point3::ORIGIN,
+            axis: Vec3::new(0.0, 0.0, 1.0),
+            from: Vec3::new(1.0, 0.0, 0.0),
+            out: Vec3::new(0.0, 1.0, 0.0),
+            along,
+            low: 0.0,
+            high: 0.0,
+        }
+    }
+
+    /// The least and the greatest radius over a length of a ring's tube of 10 and 2 and of a ball
+    /// of 10: at the ends, or at the inside, the outside or the equator where one is between.
+    #[test]
+    fn the_radii_are_over_all_that_is_shared() {
+        let ring = round(Along::Tube {
+            spine: 10.0,
+            tube: 2.0,
+        });
+        let near = |got: [f64; 2], want: [f64; 2]| {
+            let off = (got[0] - want[0]).abs().max((got[1] - want[1]).abs());
+            assert!(off < 1e-12, "{got:?} {want:?}");
+        };
+        let at = |a: f64| 2.0 * a * PI;
+        near(ring.radii(at(0.0), at(4.0 / 3.0)), [8.0, 12.0]);
+        near(
+            ring.radii(at(0.5), at(0.75)),
+            [10.0 + 2.0 * fmath::cos(0.75 * PI), 10.0],
+        );
+        near(
+            ring.radii(at(-1.25), at(-0.75)),
+            [8.0, 10.0 + 2.0 * fmath::cos(0.75 * PI)],
+        );
+        near(ring.radii(at(1.5), at(2.5)), [10.0, 12.0]);
+        let ball = round(Along::Meridian(10.0));
+        near(ball.radii(-5.0, 2.0), [10.0 * fmath::cos(0.5), 10.0]);
+    }
+
+    /// Over the tube's cut both parts shared count, the inside in the far one too.
+    #[test]
+    fn a_length_over_the_tubes_cut_is_shared_twice() {
+        let mut ring = round(Along::Tube {
+            spine: 10.0,
+            tube: 2.0,
+        });
+        let at = |a: f64| 2.0 * a * PI;
+        [ring.low, ring.high] = [at(0.1), at(1.9)];
+        // from 1.8 on over the cut to 2.2: 1.8 to 1.9 and 0.1 to 0.2
+        let got = ring.shared([at(1.8), at(2.2)], 1e-5).unwrap();
+        assert!((got[0] - (10.0 + 2.0 * fmath::cos(0.2 * PI))).abs() < 1e-12);
+        assert!((got[1] - (10.0 + 2.0 * fmath::cos(0.1 * PI))).abs() < 1e-12);
+        assert!(ring.shared([at(1.95), at(2.05)], 1e-5).is_none());
+    }
+}
