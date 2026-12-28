@@ -176094,3 +176094,17 @@ scx-local `replace/seam_end.rs`, on PF9303 slice 2.
 - Limits as before: the support is three copies of the net, a rail that leaves them is charged for what it leaves by, and one that leaves them by a whole length is refused (`unroll::past_copies`).
 - Tests: scx-blend `spindle_band_rim.rs`: the hole's seam at 35.13, 180 and 270 degrees, each arc alone and both in either order, radii 0.01, 1 and 2, in Prove and Sample, against the closed form by Pappus; turned, and 2,000 mm out. In `unroll.rs`: each joint and the floats beside it, both ways, on domains off zero too, with a cubic's far end; a run over both joints, piece by piece; a run past the copies refused; a grant too short and a stop on a net of 4,001 rows.
 - sampled: none. retries: none. slow-downs: a face kept as its blend is now walked where it was not: its end rows once per face in the rail writer and once in each other reader, and, where a rail is moved, its knots and control points once. Not measured in instructions; it is paid for at one unit for 16 points or knots.
+
+## PF11237 as built (2026-12-28), #2188: a chamfer on the band of a spindle torus
+
+- An earlier round about a hole narrower than twice its ball is a band of a spindle torus, kept as its net. A chamfer at the foot of a post on that face was right, and cost more the larger it was: 14,080 M instructions at 0.5 and 96,808 M at 2.9 (Sample), against 69 M for the same chamfer where the first round is 0.0001 smaller and so a ring. The chamfer had no closed form there, and its net was marched. Five things stood in the way:
+  - **The class.** Such a band's section is the ball's circle, and a chamfer is measured along it. A support on an earlier round is that round's net, which does not say so; for a chamfer it carries the spindle's view of the face (`Support::on_spindle_of`). A round keeps its reading as before.
+  - **The rail on the band.** A circle about the axis runs unevenly in the net's rational parameter, so no exact curve in it was found. It is fitted with a certified bound (`fitted_on`), as the rail writer does.
+  - **A rail beside the band's far edge.** At 2.92 the rail ends 0.001 short of the edge where the cone goes on tangent, and so is on the cone within the resolution. It was read as running along it. A rail proved clear of the edge itself crosses nothing there.
+  - **A foot in two arcs.** Each arc has the band across the other's edge, which alone turned the closed run away; and two links on a spindle's band were never one blend (`one_blend`).
+  - **A rim stored as a spline.** The post's foot is a spline 5e-8 off its circle, and the rail its copy, off by as much at the rail's radius. That is counted as geometry (`Closed::fit`) and not held to the rounding's share. It is seen at 17 stations: it opens the closed run and proves nothing; the rails are proved on their faces as before.
+- The sizes 0.01 to 2.92 are the reporter's volumes, in Prove and Sample. The chamfer uses the round's face up at 2.921; 2.93 and 3 are refused as before. Where it is refused by the pin or differs: docs/12.
+- A foot in two arcs is off by up to 2.2e-6 mm3 of 4888 where the marched net was off by 5e-8 to 1.5e-7: the cone is read from the stored edge at an arc's middle.
+- Tests: scx-blend `spindle_band_rim.rs`: a whole foot, turned and far out; the foot in two arcs with the seams 35, 180 and 270 degrees apart; a post of 2 on a ring (first round 1.545) and on a spindle's band (1.5451).
+- No new sampling. retries: none. slow-downs: none known.
+

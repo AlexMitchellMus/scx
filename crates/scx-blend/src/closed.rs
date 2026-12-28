@@ -1988,7 +1988,7 @@ fn chord(
         if s.spindle().is_some()
             && let Some((o, z, _)) = axis
         {
-            budget.charge(1)?;
+            budget.charge(u64::from(COAXIAL_CHECKS) + 2)?;
             strays = strays.max(strayed(&rail, (o, z), [lo, ask.tm, hi]));
         }
         for t in [lo, ask.tm, hi] {
