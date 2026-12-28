@@ -50,8 +50,8 @@ fn a_high_cap_offset_outward_meets_the_rod_below_its_rim() {
         let ball = (r * r + h * h) / (2.0 * h);
         let (big, centre) = (ball + d, l + h - ball);
         let under = (big * big - r * r).sqrt();
-        let want =
-            PI * r * r * (centre - under) + PI * (big + under).powi(2) * (2.0 * big - under) / 3.0;
+        let high = big + under;
+        let want = PI * r * r * (centre - under) + PI * high * high * (2.0 * big - under) / 3.0;
         let got = volume(
             &grown,
             RelAccuracy::new(1e-10).unwrap(),
