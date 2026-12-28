@@ -47,16 +47,34 @@ fn place(x: f64, z: f64, y: f64) -> [f64; 3] {
 }
 
 /// The tube of the half width `r`, its last row `g` short, over `v` up to `top`, or down where
-/// `down`.
-fn tube(r: f64, g: f64, top: f64, down: bool) -> Surface {
-    let vs = if down { [-top, 0.0] } else { [0.0, top] };
-    let points = ROWS.iter().flat_map(|&(u, [x, z])| {
+/// `down`; its height has a knot at every `1 / spans` of it. Where `turned`, `v` runs round the
+/// tube and `u` along it.
+fn tube(r: f64, g: f64, top: f64, down: bool, (spans, turned): (u32, bool)) -> Surface {
+    let from = if down { -top } else { 0.0 };
+    let vs: Vec<f64> = (0..=spans)
+        .map(|i| from + top * f64::from(i) / f64::from(spans))
+        .collect();
+    let at = |(u, [x, z]): (f64, [f64; 2]), v: f64| {
         let x = if u == 1.0 { g } else { r * x };
-        vs.map(|v| place(x, r * z, if down { -v } else { v }))
-    });
-    let net = Net::new(6, 2, points.collect()).unwrap();
-    let net = NurbsSurface::new(knots(&ROWS.map(|r| r.0)), knots(&vs), net, None).unwrap();
-    Surface::Nurbs(Arc::new(net.with_stated_period(ParamAxis::U).unwrap()))
+        place(x, r * z, if down { -v } else { v })
+    };
+    let (round, along) = (knots(&ROWS.map(|r| r.0)), knots(&vs));
+    let net = if turned {
+        let points = vs.iter().flat_map(|&v| ROWS.map(|row| at(row, v)));
+        let net = Net::new(vs.len(), 6, points.collect()).unwrap();
+        NurbsSurface::new(along, round, net, None)
+            .unwrap()
+            .with_stated_period(ParamAxis::V)
+    } else {
+        let points = ROWS
+            .iter()
+            .flat_map(|&row| vs.iter().map(move |&v| at(row, v)));
+        let net = Net::new(6, vs.len(), points.collect()).unwrap();
+        NurbsSurface::new(round, along, net, None)
+            .unwrap()
+            .with_stated_period(ParamAxis::U)
+    };
+    Surface::Nurbs(Arc::new(net.unwrap()))
 }
 
 /// The point of the tube of the half width `r` at `u` turns and the height `v`.
@@ -77,8 +95,9 @@ fn lines(u0: f64, u1: f64) -> Vec<f64> {
     [vec![u0], inside.collect(), vec![u1]].concat()
 }
 
-/// The strip of `turns`, the outside's net open by `g`: the unit block bent round the tube.
-fn strip(turns: f64, g: f64) -> Brep {
+/// The strip of `turns`, the outside's net open by `g`: the unit block bent round the tube, whose
+/// nets are laid as `net` says ([`tube`]).
+fn strip(turns: f64, g: f64, net: (u32, bool)) -> Brep {
     let doc = Document::default();
     let mut d = generate(Kind::Block, 0, 1).unwrap().draft;
     let b = generate(Kind::Block, 0, 1).unwrap().draft;
@@ -134,11 +153,12 @@ fn strip(turns: f64, g: f64) -> Brep {
             let (p, q) = (uv[i], uv[(i + 1) % 4]);
             p[0] * q[1] - q[0] * p[1]
         };
-        let turn = (0..4).map(cross).sum::<f64>().signum();
+        let turned = net.1 && still[2];
+        let turn = (0..4).map(cross).sum::<f64>().signum() * if turned { -1.0 } else { 1.0 };
         let r = d.face_mut(f.id()).unwrap();
         r.surface = if still[2] {
             let g = if c0[2] > 2.5 { g } else { 0.0 };
-            tube(c0[2], g, turns + 2.0, turn < 0.0)
+            tube(c0[2], g, turns + 2.0, turn < 0.0, net)
         } else {
             let us = if still[1] {
                 lines(from, to)
@@ -168,7 +188,7 @@ fn strip(turns: f64, g: f64) -> Brep {
                 let (a, z) = (interval.min(), interval.max());
                 let ps = [a, z].map(|t| {
                     let [x, y] = chart(of(curve.point(t)));
-                    [x, turn * y]
+                    if turned { [turn * y, x] } else { [x, turn * y] }
                 });
                 let c = NurbsCurve::new(knots(&[a, z]), ps.to_vec(), None).unwrap();
                 ru.geom = UseGeom::Pcurve {
@@ -183,7 +203,7 @@ fn strip(turns: f64, g: f64) -> Brep {
 
 /// The enclosure of the strip's volume at `ask`, which holds it.
 fn held(turns: f64, g: f64, ask: f64) -> VolumeEnclosure {
-    let b = strip(turns, g);
+    let b = strip(turns, g, (1, false));
     let v = enclose_volume(&b, ask, &mut Budget::unlimited(), &Stop::new()).unwrap();
     let exact = 12.0 * turns;
     assert!(v.lo <= exact && exact <= v.hi, "{v:?} misses {exact}");
@@ -195,6 +215,18 @@ fn held(turns: f64, g: f64, ask: f64) -> VolumeEnclosure {
 #[test]
 fn a_cell_of_many_turns_is_not_read_by_one_patch() {
     assert_eq!(held(66.4, 0.0, 10.0).settle, Settle::Reached);
+}
+
+/// Turns that run along `v`, on a tube with knot lines across its height: a cell beside such a line
+/// passes many turns by its `s` alone, and none of the net's own knots. It was split along `t` for
+/// ever, and the range stayed the whole line.
+#[test]
+fn a_cell_of_many_turns_along_v_is_split_along_them() {
+    let (turns, ask) = (80.4, 4e6);
+    let b = strip(turns, 0.0, (7, true));
+    let v = enclose_volume(&b, ask, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert_eq!(v.settle, Settle::Reached, "{v:?}");
+    assert!(v.holds(12.0 * turns), "{v:?}");
 }
 
 /// The slit of a face over 64 turns counts as that of one just under them does: it was in no range

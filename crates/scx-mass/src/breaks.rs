@@ -31,18 +31,19 @@ pub(crate) enum Dir {
 /// They are places to split at: that none is given does not say that none lies there
 /// ([`sure_breaks`] does).
 pub(crate) fn surface_breaks(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
-    sure_breaks(s, dir, lo, hi, Lines::Breaks)
+    sure_breaks(s, dir, (lo, hi), Lines::Breaks, usize::MAX)
         .unwrap_or_else(|| own_lines(s, dir, (lo, hi), Lines::Breaks))
 }
 
 /// Every break line of `s` across `dir` in `(lo, hi)`, in order, a net's as `which` says; `None`
-/// where they cannot all be told ([`net_lines`], [`Arcs::breaks`]).
+/// where they cannot all be told ([`net_lines`], [`Arcs::breaks`]). Of a net with more than `most`
+/// more than `most` are given, not all: the walk ends there.
 pub(crate) fn sure_breaks(
     s: &Surface,
     dir: Dir,
-    lo: f64,
-    hi: f64,
+    (lo, hi): (f64, f64),
     which: Lines,
+    most: usize,
 ) -> Option<Vec<f64>> {
     let domain = s.domain();
     let arcs = match (s, dir) {
@@ -53,7 +54,7 @@ pub(crate) fn sure_breaks(
         (Surface::Sphere(_), Dir::V) => Some(Arcs::half()),
         (Surface::Torus(_), Dir::V) => domain.v.period().map(Arcs::turn),
         (Surface::Nurbs(_) | Surface::Procedural(_), _) => {
-            return net_lines(s, dir, (lo, hi), which);
+            return net_lines(s, dir, (lo, hi), which, most);
         }
         _ => None,
     };
@@ -69,7 +70,7 @@ pub(crate) fn cell_lines(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
     if s.net().is_none() {
         return surface_breaks(s, dir, lo, hi);
     }
-    net_lines(s, dir, (lo, hi), Lines::Cells)
+    net_lines(s, dir, (lo, hi), Lines::Cells, usize::MAX)
         .unwrap_or_else(|| own_lines(s, dir, (lo, hi), Lines::Cells))
 }
 
@@ -99,23 +100,25 @@ pub(crate) enum Lines {
 /// Two copies meet at an end knot, `last` of one a rounding off `first` of the next: it is
 /// taken once, the net's own where it is one of them, and otherwise the copy's nearer the net.
 /// `None` where the copies cannot all be told ([`copies_over`]): an empty list says that no line
-/// lies in the range.
+/// lies in the range. Over more than `most` lines the walk ends with more than `most`, so that its
+/// work is a search on each copy and that many lines, whatever the net has.
 pub(crate) fn net_lines(
     s: &Surface,
     dir: Dir,
     (lo, hi): (f64, f64),
     which: Lines,
+    most: usize,
 ) -> Option<Vec<f64>> {
-    let mut out = own_lines(s, dir, (lo, hi), which);
     let axis = axis_of(dir);
     let ParamDomain::Periodic { period, base, .. } = patch::copies(s, axis) else {
-        return Some(out);
+        return Some(lines_up_to(s, dir, (lo, hi), which, most));
     };
     let knots = s.net().map_or(&[][..], |n| n.knots(axis));
     let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
-        return Some(out);
+        return Some(Vec::new());
     };
     let copies = copies_over(period, [base, last], (lo, hi))?;
+    let mut out = lines_up_to(s, dir, (lo, hi), which, most);
     let own = out.len();
     // perf: a copy that starts past the range has no line in it but its start, which is the
     // copy's below it.
@@ -123,6 +126,9 @@ pub(crate) fn net_lines(
     for m in copies.map(|m| m as f64).take_while(|&m| m <= top) {
         if m == 0.0 {
             continue;
+        }
+        if out.len() > most {
+            break;
         }
         let at = m * period;
         // A copy above the net's keeps its last end knot, one below its first: the end
@@ -132,9 +138,16 @@ pub(crate) fn net_lines(
             Lines::Breaks | Lines::Cells if m > 0.0 => first + at < x && x <= last + at,
             Lines::Breaks | Lines::Cells => first + at <= x && x < last + at,
         };
-        out.extend(
-            (knots.iter().map(|&k| k + at)).filter(|&x| on_copy(x) && which.holds((lo, hi), x)),
-        );
+        let mut before = None;
+        for x in between(knots, at, (lo, hi)).iter().map(|&k| k + at) {
+            if before != Some(x) && on_copy(x) && which.holds((lo, hi), x) {
+                out.push(x);
+                if out.len() > most {
+                    break;
+                }
+            }
+            before = Some(x);
+        }
     }
     if which == Lines::Inner {
         out.extend(cuts_within(period, [base, last], (lo, hi))?);
@@ -163,14 +176,30 @@ impl Lines {
     }
 }
 
+/// The `knots` that lie in `[lo, hi]` once moved by `at`, repeated ones too: found by a search, as
+/// a sum's rounding keeps the order.
+pub(crate) fn between(knots: &[f64], at: f64, (lo, hi): (f64, f64)) -> &[f64] {
+    let from = knots.partition_point(|&k| k + at < lo);
+    let to = knots.partition_point(|&k| k + at <= hi);
+    knots.get(from..to).unwrap_or_default()
+}
+
 /// [`net_lines`] on the net's own knots alone.
 fn own_lines(s: &Surface, dir: Dir, over: (f64, f64), which: Lines) -> Vec<f64> {
+    lines_up_to(s, dir, over, which, usize::MAX)
+}
+
+/// [`own_lines`], ended with more than `most`.
+fn lines_up_to(s: &Surface, dir: Dir, over: (f64, f64), which: Lines, most: usize) -> Vec<f64> {
     let mut out: Vec<f64> = Vec::new();
     let knots = s.net().map_or(&[][..], |n| n.knots(axis_of(dir)));
     let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
         return out;
     };
-    for &k in knots {
+    for &k in between(knots, 0.0, over) {
+        if out.len() > most {
+            break;
+        }
         let kept = which != Lines::Inner || (first < k && k < last);
         if kept && which.holds(over, k) && out.last().is_none_or(|&l| l < k) {
             out.push(k);
@@ -980,6 +1009,56 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_surface::Torus;
+
+    /// Of a dense net over many of its copies a walk that is asked for the first lines ends with
+    /// them, each a line of the full walk; asked for more than there are, it gives them all.
+    #[test]
+    fn a_walk_ends_with_the_lines_that_are_asked_for() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        const N: usize = 2048;
+        // Every fourth inner knot twice.
+        let inner = (1..N).flat_map(|i| vec![i as f64 / N as f64; if i % 4 == 0 { 2 } else { 1 }]);
+        let u: Vec<f64> = [0.0; 3].into_iter().chain(inner).chain([1.0; 3]).collect();
+        let n = u.len() - 3;
+        let points = (0..n).flat_map(|i| {
+            let x = if i == n - 1 {
+                0.0
+            } else {
+                scx_num::fmath::sin(i as f64) * (i.min(1) as f64)
+            };
+            [0.0, 1.0].map(|z| [x, 0.0, z])
+        });
+        let net = Net::new(n, 2, points.collect()).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(KnotVector::new(2, u).unwrap(), v, net, None).unwrap();
+        let s = Surface::Nurbs(std::sync::Arc::new(net.with_period(ParamAxis::U).unwrap()));
+        for (lo, hi) in [(-7.3, 24.6), (0.1, 0.9), (3.0, 4.0), (5.2, 5.2), (1.0, 0.0)] {
+            for which in [Lines::Inner, Lines::Breaks, Lines::Cells] {
+                let all = net_lines(&s, Dir::U, (lo, hi), which, usize::MAX).unwrap();
+                assert!(all.windows(2).all(|w| w[0] < w[1]));
+                if hi - lo > 0.5 {
+                    // Each step of a 2048th, and the cuts.
+                    let steps = |x: f64| (x * N as f64).ceil();
+                    let want = steps(hi) - (lo * N as f64).floor() - 1.0;
+                    let ends = if which == Lines::Cells { 2.0 } else { 0.0 };
+                    let on = lo.fract() == 0.0;
+                    let want = want + if on { ends } else { 0.0 };
+                    assert_eq!(all.len() as f64, want, "{lo} {hi} {which:?}");
+                }
+                for most in [0, 1, 64, 5000] {
+                    let some = net_lines(&s, Dir::U, (lo, hi), which, most).unwrap();
+                    assert!(some.iter().all(|x| all.contains(x)));
+                    assert!(some.len() == all.len() || some.len() > most);
+                    assert!(
+                        some.len() <= all.len().min(most + 1 + 33),
+                        "{} {most}",
+                        some.len()
+                    );
+                }
+            }
+        }
+    }
 
     /// Where a copy cannot be told from the next, by its number or by the float it starts at, and
     /// over too many periods, no list is given: an empty one would say that nothing is crossed.

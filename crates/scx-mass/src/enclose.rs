@@ -43,6 +43,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, VecDeque};
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use scx_brep::op::Scratch;
@@ -65,8 +66,8 @@ use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::{NetProof, Surface};
 
 use crate::breaks::{
-    Corners, Dir, Extent, Lines, POLL, axis_of, base_v, bracket, control_range, crossings, cuts,
-    edge_joins, edge_knots, in_order, inner_lines_within, knots_of, line_hits, looked_at,
+    Corners, Dir, Extent, Lines, POLL, axis_of, base_v, between, bracket, control_range, crossings,
+    cuts, edge_joins, edge_knots, in_order, inner_lines_within, knots_of, line_hits, looked_at,
     spline_knots, sure_breaks, sure_joins, surface_breaks, untold,
 };
 use crate::closed;
@@ -801,8 +802,10 @@ fn strip_box_within(
     let trim = curve.enclose_over(lo, hi);
     let whole = Extent2d::from_bounds(trim.x.lo, trim.y.lo, trim.x.hi, trim.y.hi)
         .or_else(|| whole_turn(surface, curve, (lo, hi), trim.y))
-        .map(|uv| within_ends(surface, uv))
-        .and_then(|uv| surface.box_over(uv));
+        .and_then(|uv| {
+            let on = surface.box_over(within_ends(surface, uv))?;
+            with_past_ends(surface, uv, on)
+        });
     if whole.is_some() {
         return whole;
     }
@@ -862,6 +865,61 @@ pub(crate) fn within_ends(surface: &Surface, uv: Extent2d) -> Extent2d {
     let (u0, u1) = cut(d.u, uv.min().x, uv.max().x);
     let (v0, v1) = cut(d.v, uv.min().y, uv.max().y);
     Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(uv)
+}
+
+/// `on`, a box of `s` over [`within_ends`] of `uv`, with the net over the parts of `uv` past its open
+/// ends, which that cuts off: a trim may pass an end, by a tolerance or between two samples of it, and the net runs on there by
+/// its end span's formula, however steep. For another surface `on` as it is. `None` where such a part
+/// cannot be enclosed.
+fn with_past_ends(s: &Surface, uv: Extent2d, on: Extent3d) -> Option<Extent3d> {
+    if s.net().is_none() {
+        return Some(on);
+    }
+    let d = s.domain();
+    let (u, v) = (
+        Ivl::new(uv.min().x, uv.max().x),
+        Ivl::new(uv.min().y, uv.max().y),
+    );
+    let past = |d: ParamDomain, x: Ivl| match d {
+        ParamDomain::Bounded(e) => [(x.lo, x.hi.min(e.min())), (x.lo.max(e.max()), x.hi)],
+        _ => [(0.0, 0.0); 2],
+    };
+    let mut out = on;
+    let parts =
+        (past(d.u, u).map(|x| (x, true)).into_iter()).chain(past(d.v, v).map(|x| (x, false)));
+    for ((lo, hi), along_u) in parts {
+        if lo < hi {
+            let x = Ivl::new(lo, hi);
+            let [u, v] = if along_u { [x, v] } else { [u, x] };
+            let there = formula_box(s, [u, v]).or_else(|| poles_box(s, [u, v]))?;
+            out = out.union(there);
+        }
+    }
+    Some(out)
+}
+
+/// A box holding a net over `[u] x [v]`, past an open end too, by all its poles: where that is on
+/// more patches than [`formula_box`] reads, as along a side of a net of thousands of spans.
+fn poles_box(s: &Surface, [u, v]: [Ivl; 2]) -> Option<Extent3d> {
+    let [a, b] = s.net()?.box_of_poles_over((u.lo, u.hi), (v.lo, v.hi))?;
+    Extent3d::from_corners(a, b)
+}
+
+/// A box holding a net over `[u] x [v]`, by the formula of each patch it meets, continued past an
+/// open end as the net is. `None` where that has no bound.
+fn formula_box(s: &Surface, [u, v]: [Ivl; 2]) -> Option<Extent3d> {
+    let mut out = None::<Extent3d>;
+    for q in patches(s, u, v)? {
+        let (x, y) = (Ser::<SMALL>::constant(q.u, 0), Ser::constant(q.v, 0));
+        let [x, y, z] = patch::eval(s, &x, &y, q.near()).ok()?.map(|c| c.at(0, 0));
+        if !(x.is_finite() && y.is_finite() && z.is_finite()) {
+            return None;
+        }
+        let b =
+            Extent3d::from_corners(Point3::new(x.lo, y.lo, z.lo), Point3::new(x.hi, y.hi, z.hi))?;
+        out = Some(out.map_or(b, |a| a.union(b)));
+    }
+    out
 }
 
 /// `max |z - z0|` over a box.
@@ -977,7 +1035,7 @@ struct Room {
 /// the same inner knots, a whole period over (PF826): a box on one is cut there as on the net's
 /// own. `None` where the lines cannot all be told, which does not say that none is crossed.
 fn rough(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Option<Vec<f64>> {
-    sure_breaks(s, dir, lo, hi, Lines::Inner)
+    sure_breaks(s, dir, (lo, hi), Lines::Inner, usize::MAX)
 }
 
 /// [`rough`] along `u`, for tests elsewhere in the crate.
@@ -1021,7 +1079,12 @@ fn patches(s: &Surface, u: Ivl, v: Ivl) -> Option<Vec<Patch>> {
     }
     let parts = |dir, x: Ivl| {
         let mut ends = vec![x.lo];
-        ends.extend(rough(s, dir, x.lo, x.hi)?);
+        // perf: more lines than parts are not walked.
+        let lines = sure_breaks(s, dir, (x.lo, x.hi), Lines::Inner, MAX_PATCHES)?;
+        if lines.len() >= MAX_PATCHES {
+            return None;
+        }
+        ends.extend(lines);
         ends.push(x.hi);
         let part = |w: &[f64]| match *w {
             [a, b] => Some(Ivl::new(a, b)),
@@ -1233,7 +1296,9 @@ fn span_g(n: &NurbsSurface<3>, i: usize, j: usize, flux: Flux) -> Option<Ivl> {
 
 /// Whether a line across which `s` may not be smooth lies strictly inside `x`, or may.
 fn crosses(s: &Surface, dir: Dir, x: Ivl) -> bool {
-    !x.is_finite() || rough(s, dir, x.lo, x.hi).is_none_or(|lines| !lines.is_empty())
+    // perf: one line tells.
+    !x.is_finite()
+        || sure_breaks(s, dir, (x.lo, x.hi), Lines::Inner, 0).is_none_or(|lines| !lines.is_empty())
 }
 
 /// One loop as the enclosure reads it: its pieces, its uses' strips, its corners' cap
@@ -2135,6 +2200,11 @@ impl<'a> Engine<'a, '_> {
                 // by a rounding however far `t` is split, so splitting `t` alone never ends
                 // (PF2314: a G2 fill's 128-span net, its trim along a knot line).
                 if from_s > from_t && u.is_finite() && vr.is_finite() {
+                    let walk = |axis, x: Ivl| copies_knots(surface, axis, x.hi - x.lo);
+                    self.pay(
+                        face,
+                        walked(walk(ParamAxis::U, u).saturating_add(walk(ParamAxis::V, vr))),
+                    )?;
                     let lines = |dir, x: Ivl| {
                         rough(surface, dir, x.lo, x.hi).map_or(usize::MAX, |lines| lines.len())
                     };
@@ -2552,6 +2622,9 @@ impl<'a> Engine<'a, '_> {
         };
         let c = memo.coeffs(&path, boxed, 1);
         let [mut u, mut v] = c.first().copied().unwrap_or([Ivl::whole(); 2]);
+        // A range can have an end below where its series has none (a rational trim's over a wide
+        // cell): then no formula is read over the series, only over each patch's part of it.
+        let told = u.is_finite() && v.is_finite();
         let s = fc.surface();
         // The series' range is rounded out: a trim on a line seems to pass it.
         if (crosses(s, Dir::U, u) || crosses(s, Dir::V, v))
@@ -2620,13 +2693,20 @@ impl<'a> Engine<'a, '_> {
                 return Ok((Ivl::whole(), Ivl::whole()));
             };
             let (mut d0, mut d1) = (Ivl::from(0.0), Ivl::from(0.0));
+            let mut read = false;
             for q in &parts {
                 if let Some(d) = diff(memo, t, n, q, true)? {
                     d0 = d0.hull(coeff(&d, 0));
                     d1 = d1.hull(coeff(&d, 1));
+                    read = true;
                 }
             }
-            Ok((d0, d1))
+            // A range read at its face's end can miss the series' own: nothing read is no bound.
+            Ok(if read {
+                (d0, d1)
+            } else {
+                (Ivl::whole(), Ivl::whole())
+            })
         };
         let cp = match target {
             Target::Curve(_) => {
@@ -2686,7 +2766,7 @@ impl<'a> Engine<'a, '_> {
         // The formula of one patch over the whole cell, though the cell pass some lines: a
         // cell that ends on a line, or whose pcurve runs along one, has its range's rounding
         // straddle it however far it is split, and by the bound above it would not narrow.
-        let Some(past) = past.filter(|_| !(coarse || tears)) else {
+        let Some(past) = past.filter(|_| told && !(coarse || tears)) else {
             cell.value = by_parts(memo)?;
             return Ok(());
         };
@@ -2944,7 +3024,9 @@ impl<'a> Engine<'a, '_> {
         );
         self.evaluate(&mut x)?;
         self.evaluate(&mut y)?;
-        x.stuck = c.depth >= STUCK_DEPTH && little_progress(&c, &[x, y]) && self.on_a_line(&c);
+        x.stuck = c.depth >= STUCK_DEPTH
+            && little_progress(&c, &[x, y])
+            && (self.on_a_line(&c) || self.over_a_slit(&c));
         y.stuck = x.stuck;
         self.replace(i, x);
         self.insert(y);
@@ -2989,10 +3071,40 @@ impl<'a> Engine<'a, '_> {
         along(Dir::U, ParamAxis::U, u) || along(Dir::V, ParamAxis::V, v)
     }
 
-    /// Whether the corners' bound (the lines' slips in it) and the stuck cells (a trim along a line
-    /// that its rounding passes, a corner of a moved pcurve at no float) are together wider than
-    /// `asked`, and the rest is small beside them. Then little progress was observed, and an early
-    /// stop is taken: no proof that more cells would not reach the width.
+    /// Whether a strip's cell `c` passes a cut whose sides are apart: it holds the triangle between
+    /// them, as wide however far the cell is split.
+    fn over_a_slit(&mut self, c: &Cell) -> bool {
+        let Kind::Strip { face, strip } = c.kind else {
+            return false;
+        };
+        let Some((f, st)) =
+            (self.set.faces.get(face)).and_then(|f| f.strips.get(strip).map(|s| (f, s)))
+        else {
+            return false;
+        };
+        if f.slits.open == [0.0; 2] {
+            return false;
+        }
+        let piece = Piece {
+            path: Path::Curve(st.pcurve),
+            held: st.held,
+            lo: c.t0,
+            hi: c.t1,
+            sign: 1.0,
+        };
+        let (u, v, _) = self.memo.ranges(&piece, c.t0, c.t1);
+        let s = f.face.surface();
+        let [u, v] = f.slits.read([u, v]);
+        [(Dir::U, u), (Dir::V, v)]
+            .into_iter()
+            .any(|(dir, x)| of(f.slits.open, dir) != 0.0 && cuts(s, dir, ends_too(x)) > 0.0)
+    }
+
+    /// Whether the corners' bound (the lines' slips and the slits in it) and the stuck cells (a
+    /// trim along a line that its rounding passes or over a slit, a corner of a moved pcurve at no
+    /// float) are together wider than `asked`, and the rest is small beside them. Then little
+    /// progress was observed, and an early stop is taken: no proof that more cells would not reach
+    /// the width.
     fn floored(&self, asked: f64) -> bool {
         let (mut fixed, mut rest) = (2.0 * self.set.corners, 0.0);
         for c in &self.cells {
@@ -3547,37 +3659,61 @@ fn rim(
 /// copies of a closed net it borders: `k + m period` is written in one float, and the two copies'
 /// formulas are read there `m` and `m - 1` whole periods back. Zero where nothing rounds: the range
 /// is inside the net's own knots, or every move is exact.
-fn slip(s: &Surface, dir: Dir, (lo, hi): (f64, f64)) -> f64 {
-    let axis = match dir {
-        Dir::U => ParamAxis::U,
-        Dir::V => ParamAxis::V,
-    };
+///
+/// `poll` is asked at each copy and before each [`POLL`] of its knots; its error ends the walk.
+fn slip<E>(
+    s: &Surface,
+    dir: Dir,
+    (lo, hi): (f64, f64),
+    mut poll: impl FnMut() -> Result<(), E>,
+) -> Result<f64, E> {
+    let axis = axis_of(dir);
     let (Some(n), Some(period)) = (s.net(), patch::copies(s, axis).period()) else {
-        return 0.0;
+        return Ok(0.0);
     };
     let (first, last) = n.knot_vector(axis).ends();
     if first < lo && hi < last {
-        return 0.0;
+        return Ok(0.0);
     }
     let (m0, m1) = (
         ((lo - first) / period).floor() - 1.0,
         ((hi - first) / period).ceil() + 1.0,
     );
-    let exact = |m: f64| {
+    let mut exact = |m: f64| -> Result<bool, E> {
         let (at, rest) = two_prod(m, period);
-        let near = |k: f64| lo <= k + at && k + at <= hi;
-        rest == 0.0 && (n.knots(axis).iter()).all(|&k| !near(k) || two_sum(k, at).1 == 0.0)
+        poll()?;
+        if rest != 0.0 {
+            return Ok(false);
+        }
+        for (i, block) in between(n.knots(axis), at, (lo, hi))
+            .chunks(POLL)
+            .enumerate()
+        {
+            if i > 0 {
+                poll()?;
+            }
+            if block.iter().any(|&k| two_sum(k, at).1 != 0.0) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     };
     // From `2^53` on, `m + 1.0` can be `m`, and the walk would not end.
     if two_sum(last, -first) == (period, 0.0)
         && m0.abs().max(m1.abs()) < 9_007_199_254_740_992.0
         && m1 - m0 <= MAX_PATCHES as f64
-        && core::iter::successors(Some(m0), |m| (*m < m1).then(|| m + 1.0)).all(exact)
     {
-        return 0.0;
+        let (mut m, mut all) = (m0, true);
+        while all && m <= m1 {
+            all = exact(m)?;
+            m += 1.0;
+        }
+        if all {
+            return Ok(0.0);
+        }
     }
     let far = lo.abs().max(hi.abs()).max(first.abs()).max(last.abs());
-    4.0 * f64::EPSILON * far
+    Ok(4.0 * f64::EPSILON * far)
 }
 
 /// How far apart the two sides of a line are where a face passes it: a closed net's copies round
@@ -3593,9 +3729,12 @@ struct Slits {
     /// How far apart the two sides of a cut are at most, along `u` and along `v`: zero where they
     /// meet, and where the face lies on one side of each cut that it reaches.
     open: [f64; 2],
-    /// The ranges of the face's loops along `u` and along `v`, their joins included. `None` where
-    /// no cut has its sides apart, or no range is known.
+    /// The ranges of the face's loops along `u` and along `v`, their joins included and what of them
+    /// runs past an open end. `None` where no cut has its sides apart, or no range is known.
     range: Option<[Ivl; 2]>,
+    /// The ranges of the face's loops, whether a cut has its sides apart or not. `None` where they
+    /// are not known.
+    reach: Option<[Ivl; 2]>,
 }
 
 impl Slits {
@@ -3605,6 +3744,7 @@ impl Slits {
         beside: 0.0,
         open: [0.0; 2],
         range: None,
+        reach: None,
     };
 
     /// Whether the two sides of each line that the face passes meet.
@@ -3612,71 +3752,88 @@ impl Slits {
         [self.slips, self.open] == [[0.0; 2]; 2]
     }
 
-    /// Of `face`. `pay` is asked before each walk ([`lines_paid`]).
+    /// Of `face`. `pay` is asked before the net's ends are read, and before each [`BLOCK`] of the
+    /// numbers of the loops, their uses counted too, those of a trim before it is read
+    /// ([`Toll`]).
     fn of(
         face: Face<'_>,
         mut pay: impl FnMut(u64) -> Result<(), MassError>,
     ) -> Result<Self, MassError> {
         let s = face.surface();
         let axes = [ParamAxis::U, ParamAxis::V];
-        if axes.map(|axis| patch::copies(s, axis).period()) == [None; 2] {
+        let closed = axes.map(|axis| patch::copies(s, axis).period().is_some());
+        if closed == [false; 2] {
             return Ok(Self::NONE);
         }
-        // The end rows, and the trims' points, which their ranges are read from.
-        let trims = (face.loops().flat_map(loop_uses))
-            .fold(0_usize, |n, (p, ..)| n.saturating_add(p.path.points()));
-        pay(1 + walked(trims.saturating_add(surface_knots(s))))?;
+        pay(1 + walked(surface_knots(s)))?;
         // The proof of a period bounds the gap: without a bound it would be one of any width.
-        let gaps = axes.map(|axis| match (s.net(), patch::copies(s, axis).period()) {
-            (Some(n), Some(_)) => n.cut_gap(axis).unwrap_or(f64::INFINITY),
-            _ => 0.0,
-        });
-        let beside = match gaps {
-            [0.0, 0.0] => 0.0,
-            [a, b] => up(a + b),
+        let gap_over = |k: usize, along: Option<Ivl>| {
+            let ends = |x: Ivl| (x.lo, x.hi);
+            match (s.net(), axes.get(k), closed.get(k)) {
+                (Some(n), Some(&axis), Some(true)) => along
+                    .map_or_else(|| n.cut_gap(axis), |x| n.cut_gap_over(axis, ends(x)))
+                    .unwrap_or(f64::INFINITY),
+                _ => 0.0,
+            }
         };
+        let gaps = [0, 1].map(|k| gap_over(k, None));
+        // The box of the loops is made of all their numbers where nothing has read it yet.
+        let mut toll = Toll::new(&mut pay);
+        for u in face.loops().flat_map(Loop::uses) {
+            toll.add(1 + numbers(u.geom()))?;
+        }
+        toll.settle()?;
         // Not `uv_box`, which takes off what passes a cut by a rounding's bar: those lines count.
-        let Some(uv) = face.uv_cover() else {
+        // Nor a box cut to an open end: the net runs on past it, and a trim may too. No check of a
+        // body refuses that where it is no farther from its edge than a tolerance, or between two
+        // samples.
+        let uv = face.uv_reach_by(|n| toll.add(usize::try_from(n).unwrap_or(usize::MAX)))?;
+        toll.settle()?;
+        let Some(uv) = uv else {
+            let open = gaps.map(|gap| if gap == 0.0 { 0.0 } else { f64::INFINITY });
             return Ok(Self {
                 slips: [f64::INFINITY; 2],
-                beside,
-                open: gaps,
+                beside: open[0].max(open[1]),
+                open,
                 range: None,
+                reach: None,
             });
         };
         let mut u = Ivl::new(uv.x_min(), uv.x_max());
         let mut v = Ivl::new(uv.y_min(), uv.y_max());
-        let mut slips = |u: Ivl, v: Ivl| {
-            let long = |axis, x: Ivl| copies_knots(s, axis, x.hi - x.lo);
-            pay(walked(
-                long(ParamAxis::U, u).saturating_add(long(ParamAxis::V, v)),
-            ))?;
-            Ok([slip(s, Dir::U, (u.lo, u.hi)), slip(s, Dir::V, (v.lo, v.hi))])
-        };
+        if gaps != [0.0; 2] {
+            joined(face, [&mut u, &mut v], &mut toll)?;
+        }
+        toll.settle()?;
+        let long = |axis, x: Ivl| copies_knots(s, axis, x.hi - x.lo);
+        pay(walked(
+            long(ParamAxis::U, u).saturating_add(long(ParamAxis::V, v)),
+        ))?;
+        let slips = [
+            slip(s, Dir::U, (u.lo, u.hi), || pay(1))?,
+            slip(s, Dir::V, (v.lo, v.hi), || pay(1))?,
+        ];
         if gaps == [0.0; 2] {
             return Ok(Self {
-                slips: slips(u, v)?,
+                slips,
+                reach: Some([u, v]),
                 ..Self::NONE
             });
         }
-        let periods = face_periods(face);
-        for lp in face.loops() {
-            let uses = loop_uses(lp);
-            let plain = loop_joins(&uses, (None, None));
-            for ((e, d), (_, raw)) in loop_joins(&uses, periods).into_iter().zip(plain) {
-                for (x, at, d, raw) in [(&mut u, e.x, d.x, raw.x), (&mut v, e.y, d.y, raw.y)] {
-                    if d != 0.0 {
-                        *x = x.hull(Ivl::from(at) + Ivl::from(d));
-                    }
-                    // A join over whole periods, which no finished body has: the face passes a
-                    // cut that no trim shows. As far each way, each cut near is inside.
-                    if d != raw {
-                        let over = Ivl::from(raw) - Ivl::from(d);
-                        *x = x.hull(*x + over).hull(*x - over);
-                    }
-                }
-            }
-        }
+        // The ends of a net part by more past an open end of the other direction.
+        pay(walked(surface_knots(s)))?;
+        let gaps = [
+            if gaps[0] == 0.0 {
+                0.0
+            } else {
+                gap_over(0, Some(v))
+            },
+            if gaps[1] == 0.0 {
+                0.0
+            } else {
+                gap_over(1, Some(u))
+            },
+        ];
         let open = |gap: f64, dir, x: Ivl| {
             if gap == 0.0 || cuts(s, dir, (x.lo, x.hi)) == 0.0 {
                 0.0
@@ -3685,10 +3842,11 @@ impl Slits {
             }
         };
         Ok(Self {
-            slips: slips(u, v)?,
-            beside,
+            slips,
+            beside: up(gaps[0] + gaps[1]),
             open: [open(gaps[0], Dir::U, u), open(gaps[1], Dir::V, v)],
             range: Some([u, v]),
+            reach: Some([u, v]),
         })
     }
 
@@ -3720,7 +3878,12 @@ impl Slits {
             if of(self.slips, dir) == 0.0 && of(self.open, dir) == 0.0 {
                 return 0.0;
             }
-            let Some(passed) = Passed::over(s, dir, (x.lo, x.hi), of(self.slips, dir)) else {
+            // A box on more patches than that is on none ([`patches`]).
+            let most = 2 * MAX_PATCHES;
+            let Ok(passed) = Passed::over(s, dir, (x.lo, x.hi), of(self.slips, dir), most, || {
+                Ok::<_, Infallible>(())
+            });
+            let Some(passed) = passed.filter(|p| !p.many) else {
                 return f64::INFINITY;
             };
             let gaps = passed.lines.iter().map(|&c| self.apart(s, dir, c, y));
@@ -3766,15 +3929,6 @@ impl Slits {
         (Ivl::from(2.0 * slip) * fast + Ivl::from(open)).hi
     }
 
-    /// The ranges `cover` of a face's loops with their joins, `(lo, hi)` along `u` and along `v`.
-    fn widened(&self, cover: Extent2d) -> [(f64, f64); 2] {
-        let of = [
-            (cover.x_min(), cover.x_max()),
-            (cover.y_min(), cover.y_max()),
-        ];
-        self.range.map_or(of, |r| r.map(|x| (x.lo, x.hi)))
-    }
-
     /// The gap of the line `c` across `dir`: nothing where it is no open cut, or where the whole
     /// face is on one side of it. In a face too many periods long to tell its lines ([`untold`]) `c`
     /// stands for the lines of all copies ([`Passed`]).
@@ -3788,6 +3942,103 @@ impl Slits {
             open
         }
     }
+}
+
+/// The most numbers that [`Slits::of`] reads between two looks at the stop flag and the budget, but
+/// for those of one trim, which are paid whole before it is read.
+const BLOCK: usize = 1 << 10;
+
+/// Counts the numbers of a walk and pays for them block by block: a walk over many small things is
+/// charged as one over their numbers, and ends in the block where the budget does.
+struct Toll<'x, P> {
+    pay: &'x mut P,
+    owed: usize,
+}
+
+impl<'x, P: FnMut(u64) -> Result<(), MassError>> Toll<'x, P> {
+    fn new(pay: &'x mut P) -> Self {
+        Self { pay, owed: 0 }
+    }
+
+    /// `n` numbers more, about to be read.
+    fn add(&mut self, n: usize) -> Result<(), MassError> {
+        self.owed = self.owed.saturating_add(n);
+        if self.owed < BLOCK {
+            return Ok(());
+        }
+        self.settle()
+    }
+
+    /// Pays what is counted so far.
+    fn settle(&mut self) -> Result<(), MassError> {
+        let owed = core::mem::take(&mut self.owed);
+        (self.pay)(walked(owed))
+    }
+}
+
+/// How many numbers a use's pcurve is read from, or the curve seen through its chart.
+fn numbers(u: &UseGeom) -> usize {
+    let of = |points: usize, rational: bool| points.saturating_mul(if rational { 2 } else { 1 });
+    match u {
+        UseGeom::Point(_) => 0,
+        UseGeom::Pcurve { curve, .. } => match curve {
+            Curve2::Nurbs(n) => of(n.points().len(), n.weights().is_some()),
+            Curve2::OnChart(c) => match c.curve() {
+                Curve::Nurbs(n) => of(n.points().len(), n.weights().is_some()),
+                _ => 0,
+            },
+            _ => 0,
+        },
+    }
+}
+
+/// Widens the ranges `of` the loops of `face` by the joins between their uses.
+fn joined<P: FnMut(u64) -> Result<(), MassError>>(
+    face: Face<'_>,
+    [u, v]: [&mut Ivl; 2],
+    toll: &mut Toll<'_, P>,
+) -> Result<(), MassError> {
+    let periods = face_periods(face);
+    let mut join = |e: Point2, to: Point2| {
+        let raw = to - e;
+        let (dx, dy) = (reduce(raw.x, periods.0), reduce(raw.y, periods.1));
+        for (x, at, d, raw) in [(&mut *u, e.x, dx, raw.x), (&mut *v, e.y, dy, raw.y)] {
+            if d != 0.0 {
+                *x = x.hull(Ivl::from(at) + Ivl::from(d));
+            }
+            // A join over whole periods, which no finished body has: the face passes a
+            // cut that no trim shows. As far each way, each cut near is inside.
+            if d != raw {
+                let over = Ivl::from(raw) - Ivl::from(d);
+                *x = x.hull(*x + over).hull(*x - over);
+            }
+        }
+    };
+    for lp in face.loops() {
+        // Where the loop's first pcurve starts, and where the last one read ends.
+        let mut ends = None::<(Point2, Point2)>;
+        for a in lp.uses() {
+            // Two points of its pcurve.
+            toll.add(16)?;
+            let UseGeom::Pcurve { curve, interval } = a.geom() else {
+                continue;
+            };
+            let (lo, hi) = (curve.point(interval.min()), curve.point(interval.max()));
+            let (from, to) = match a.sense() {
+                Sense::Forward => (lo, hi),
+                Sense::Reversed => (hi, lo),
+            };
+            let first = ends.map_or(from, |(first, e)| {
+                join(e, from);
+                first
+            });
+            ends = Some((first, to));
+        }
+        if let Some((first, e)) = ends {
+            join(e, first);
+        }
+    }
+    Ok(())
 }
 
 /// The one of `[along u, along v]` that is along `dir`.
@@ -3812,6 +4063,8 @@ struct Passed {
     over: (f64, f64),
     /// How many copies the range meets at most: one where the lines are all told.
     times: f64,
+    /// Whether there are more lines than were asked for: then `lines` has none of them.
+    many: bool,
 }
 
 impl Passed {
@@ -3822,27 +4075,46 @@ impl Passed {
     /// `L / period + 2` copies. A line's float is in the range only where its place is in the range
     /// with `slip` added at each end. `None` where one copy cannot be told from the next at an end
     /// of the range: what stands for all of them is then a bound of none.
-    fn over(s: &Surface, dir: Dir, (lo, hi): (f64, f64), slip: f64) -> Option<Self> {
+    ///
+    /// The list never grows past `most` lines, and `poll` is asked as [`inner_lines_within`] does.
+    fn over<E>(
+        s: &Surface,
+        dir: Dir,
+        (lo, hi): (f64, f64),
+        slip: f64,
+        most: usize,
+        poll: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<Self>, E> {
         let (a, b) = ends_too(Ivl::new(lo, hi));
         let axis = axis_of(dir);
         let period = patch::copies(s, axis).period();
+        let of = |lines: Option<Vec<f64>>, over, times| Self {
+            many: lines.is_none(),
+            lines: lines.unwrap_or_default(),
+            over,
+            times,
+        };
         let (true, Some(n), Some(period)) = (untold(s, dir, (a, b)), s.net(), period) else {
-            return Some(Self {
-                lines: rough(s, dir, a, b)?,
-                over: (lo, hi),
-                times: 1.0,
-            });
+            let lines = inner_lines_within(s, dir, (a, b), most, poll)?;
+            return Ok(Some(of(lines, (lo, hi), 1.0)));
         };
         if untold(s, dir, (a, a)) || untold(s, dir, (b, b)) {
-            return None;
+            return Ok(None);
         }
         let (first, last) = n.knot_vector(axis).ends();
         let length = Ivl::from(b) - Ivl::from(a) + Ivl::from(2.0 * slip);
-        Some(Self {
-            lines: rough(s, dir, first, last.next_up())?,
-            over: (first, last),
-            times: (length / Ivl::from(period) + Ivl::from(2.0)).hi,
-        })
+        let lines = inner_lines_within(s, dir, (first, last.next_up()), most, poll)?;
+        let times = (length / Ivl::from(period) + Ivl::from(2.0)).hi;
+        Ok(Some(of(lines, (first, last), times)))
+    }
+
+    /// How many lines there are, for a count of the parts between them.
+    const fn count(&self) -> usize {
+        if self.many {
+            usize::MAX
+        } else {
+            self.lines.len()
+        }
     }
 }
 
@@ -3883,25 +4155,29 @@ fn seams(
         return Ok((Ivl::from(0.0), 0.0));
     }
     let whole = (Ivl::whole(), f64::INFINITY);
-    let Some(uv) = face.uv_cover() else {
+    let Some([u, v]) = slits.reach else {
         return Ok(whole);
     };
-    let [us, vs] = slits.widened(uv);
-    let uv = Extent2d::from_bounds(us.0, vs.0, us.1, vs.1).unwrap_or(uv);
+    let Some(uv) = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi) else {
+        return Ok(whole);
+    };
     // The box may read every control point of the net.
     let points = s.net().map_or(0, |n| {
         (n.knots(ParamAxis::U).len()).saturating_mul(n.knots(ParamAxis::V).len())
     });
     pay(walked(points))?;
+    // Of what lies past an open end each part below adds its own height.
     let Some(far) = s.box_over(within_ends(s, uv)) else {
         return Ok(whole);
     };
+    let mut far = reach(&far, flux);
     let (mut area, mut widest) = (Ivl::from(0.0), [Ivl::from(0.0); 2]);
-    let mut passed = |dir, x: (f64, f64)| {
-        pay(1 + walked(copies_knots(s, axis_of(dir), x.1 - x.0)))?;
-        Ok(Passed::over(s, dir, x, of(slits.slips, dir)))
+    let mut passed = |dir, x: Ivl| {
+        pay(1 + walked(copies_knots(s, axis_of(dir), x.hi - x.lo)))?;
+        let slip = of(slits.slips, dir);
+        Passed::over(s, dir, (x.lo, x.hi), slip, MAX_SEAM_PARTS, || pay(1))
     };
-    let (Some(pu), Some(pv)) = (passed(Dir::U, us)?, passed(Dir::V, vs)?) else {
+    let (Some(pu), Some(pv)) = (passed(Dir::U, u)?, passed(Dir::V, v)?) else {
         return Ok(whole);
     };
     let (pu, pv) = (&pu, &pv);
@@ -3911,7 +4187,7 @@ fn seams(
         .iter()
         .filter(|(dir, ..)| sides(*dir))
         .fold(0_usize, |n, (_, a, b)| {
-            n.saturating_add(a.lines.len().saturating_mul(b.lines.len() + 1))
+            n.saturating_add(a.count().saturating_mul(b.count().saturating_add(1)))
         });
     if parts > MAX_SEAM_PARTS {
         return Ok(whole);
@@ -3924,6 +4200,10 @@ fn seams(
         }
         let pad = of(slits.slips, dir);
         let (lo, hi) = along.over;
+        let open_ends = match if k == 0 { s.domain().v } else { s.domain().u } {
+            ParamDomain::Bounded(d) => (d.min(), d.max()),
+            _ => (f64::NEG_INFINITY, f64::INFINITY),
+        };
         let mut ends = vec![lo];
         ends.extend(along.lines.iter().filter(|&&x| lo < x && x < hi));
         ends.push(hi);
@@ -3948,6 +4228,14 @@ fn seams(
                 }
                 let [fast, slow] = speeds(face, if k == 0 { [x, y] } else { [y, x] })?;
                 let (fast, slow) = if k == 0 { (fast, slow) } else { (slow, fast) };
+                for (a, b) in [(a, b.min(open_ends.0)), (a.max(open_ends.1), b)] {
+                    if a < b {
+                        pay(a_part)?;
+                        let y = Ivl::new(a, b);
+                        let there = formula_box(s, if k == 0 { [x, y] } else { [y, x] });
+                        far = far.max(there.map_or(f64::INFINITY, |b| reach(&b, flux)));
+                    }
+                }
                 let mut gap = Ivl::from(2.0 * pad) * fast;
                 if open != 0.0 {
                     gap = gap + Ivl::from(open);
@@ -3967,7 +4255,7 @@ fn seams(
     if (pu.times, pv.times) != (1.0, 1.0) {
         area = area * Ivl::from(pu.times) * Ivl::from(pv.times);
     }
-    let far = (Ivl::from(reach(&far, flux)) + gu + gv).hi;
+    let far = (Ivl::from(far) + gu + gv).hi;
     Ok((area, far))
 }
 
@@ -5760,7 +6048,7 @@ mod tests {
         for turns in [1.0, 31.0, 32.0, 33.0, 64.0, 65.0, 200.0] {
             for from in [0.0, -96.0, -7.5 * 32.0] {
                 let over = (from, from + 32.0 * turns);
-                let passed = Passed::over(&s, Dir::U, over, 0.0).unwrap();
+                let passed = passed(&s, Dir::U, over, 0.0).unwrap();
                 let first = (over.0 / 32.0).ceil() as i64;
                 let last = (over.1 / 32.0).floor() as i64;
                 let want: Vec<f64> = (first..=last).map(|k| k as f64 * 32.0).collect();
@@ -5772,6 +6060,105 @@ mod tests {
                 let n = want.len() as f64;
                 assert!(n <= counted && counted < n + 2.5, "{over:?}: {counted}");
             }
+        }
+    }
+
+    /// The one cell from `v = 0` to the path through four `points`, on `face`, at each order, and
+    /// whether the path's joins are told: once the plain path, and once on another parameter.
+    fn cells_over(face: Face<'_>, points: &[[f64; 2]]) -> Vec<(bool, usize, Ivl)> {
+        use scx_curve::{Chart, ChartKind, OnChart, ParamShift, shifted_nurbs};
+        let plain = polyline(points.to_vec());
+        // The same path through a plane's chart, on the parameter that `shift` gives.
+        let shift = ParamShift::try_affine(0.1, 1.0 / 3.0).unwrap();
+        let Curve2::Nurbs(n) = &plain else { panic!() };
+        let c = scx_nurbs::NurbsCurve::new(
+            n.knot_vector().clone(),
+            points.iter().map(|&[u, v]| [u, v, 0.0]).collect(),
+            None,
+        );
+        let c = shifted_nurbs(&c.unwrap(), ParamShift::NONE).unwrap();
+        let chart = Chart::new(
+            scx_num::frame::Frame::WORLD,
+            Sense::Forward,
+            ChartKind::Plane,
+        );
+        let ends = [points[0], points[3]].map(|[u, v]| Point2::new(u, v));
+        let over = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+        let on = OnChart::new(Curve::Nurbs(Arc::new(c)), chart.unwrap(), over, ends).unwrap();
+        let moved = Curve2::OnChart(Arc::new(on.reparametrized(shift).unwrap()));
+        let mut out = Vec::new();
+        for (c, told) in [(&plain, true), (&moved, false)] {
+            let (lo, hi) = if told {
+                (0.0, 1.0)
+            } else {
+                (shift.apply(0.0), shift.apply(1.0))
+            };
+            let mut set = one_face(face, vec![piece_of(c, (lo, hi))], Vec::new());
+            let joins = if told {
+                sure_joins(c, lo, hi)
+            } else {
+                Vec::new()
+            };
+            let corners = Corners::of(c, lo, hi, ORDER);
+            assert_eq!(joins.len() == 2, told);
+            assert_eq!(corners.within(lo, hi, 1), !told);
+            set.faces[0].piece_joins = vec![joins];
+            set.faces[0].piece_corners = vec![Arc::new(corners)];
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut e = unlaid(set, Meter::new(&mut budget, &stop));
+            for order in [FIRST_ORDER, ORDER] {
+                let mut cell = Cell {
+                    kind: Kind::Span {
+                        face: 0,
+                        piece: 0,
+                        a: End::Const(0.0),
+                        b: End::Curve,
+                        s0: 0.0,
+                        s1: 1.0,
+                        order,
+                    },
+                    t0: lo,
+                    t1: hi,
+                    depth: 0,
+                    value: Ivl::whole(),
+                    rem: 0.0,
+                    split_t: true,
+                    stuck: false,
+                };
+                e.evaluate(&mut cell).unwrap();
+                out.push((told, order, cell.value));
+            }
+        }
+        out
+    }
+
+    /// The same where the trim passes the crease by less than `cut_rounding`, so that one formula
+    /// reads the cell and [`rim`] bounds what it leaves out: without that bound the cell of the
+    /// moved trim misses.
+    #[test]
+    fn a_rim_past_a_crease_holds_what_its_formula_leaves_out() {
+        let (d, short, steep) = (6e-13, 1e-10, 1e6);
+        let s = creased(
+            &[(0.0, 0.0), (1.0, 1.0), (1.0 + short, 1.0 + short * steep)],
+            Dir::V,
+            false,
+        );
+        let (b, top) = topped(s);
+        let face = b.faces().find(|f| f.id() == top).unwrap();
+        let points: Vec<[f64; 2]> = [-d, d, d, -d]
+            .into_iter()
+            .zip(0..)
+            .map(|(y, i)| [f64::from(i) / 3.0, 1.0 + y])
+            .collect();
+        // `h` times the mean place across the crease: `v` before it, `steep` times as far past it.
+        let exact = -4.0 * (1.0 + d / 3.0 + (steep - 1.0) * d / 2.0);
+        for (told, order, v) in cells_over(face, &points) {
+            assert!(
+                v.lo <= exact && exact <= v.hi,
+                "{told} {order}: {v:?} {exact}"
+            );
+            // By its parts it is as wide as the two slopes are apart.
+            assert!(v.hi - v.lo < 1e-4, "{told} {order}: {v:?}");
         }
     }
 
@@ -5936,7 +6323,7 @@ mod tests {
             assert!(surface_breaks(s, Dir::U, lo, hi).len() <= 1);
         }
         let far = (32.0 * (M - 2.0), 32.0 * (M - 1.0));
-        assert!(Passed::over(&s, Dir::U, far, 1.0).is_none());
+        assert!(passed(&s, Dir::U, far, 1.0).is_none());
         // Lines from the base that cannot be told: one span, which is found to cross them.
         let long = turned_on_v();
         let v = Ivl::new(5000.0, 5000.5);
@@ -6100,6 +6487,44 @@ mod tests {
         assert_eq!(read, 32);
     }
 
+    /// A trim along the side of a net of 4,400 spans that passes its open end by a rounding, as the
+    /// side of an imported lid does: more patches than a box's formulas take, however it is halved
+    /// ([`SPLIT_BUDGET`]), have a box all the same, no farther off than the net's own.
+    #[test]
+    fn a_trim_past_the_side_of_a_long_net_has_a_box() {
+        use scx_nurbs_surface::Net;
+        let n = 4_400_usize;
+        let knots = |ends: usize| {
+            let inner = (0..=ends).map(|i| i as f64);
+            KnotVector::new(
+                1,
+                [0.0]
+                    .into_iter()
+                    .chain(inner)
+                    .chain([ends as f64])
+                    .collect(),
+            )
+        };
+        let points = (0..=n).flat_map(|i| [0.0, 1.0].map(|y| [i as f64, y, (i % 2) as f64]));
+        let net = Net::new(n + 1, 2, points.collect()).unwrap();
+        let net = NurbsSurface::new(knots(n).unwrap(), knots(1).unwrap(), net, None).unwrap();
+        let s = Surface::Nurbs(Arc::new(net));
+        let (past, long) = (-f64::EPSILON, n as f64);
+        let ends = vec![[0.0, past], [long, past]];
+        let k = KnotVector::new(1, vec![0.0, 0.0, long, long]).unwrap();
+        let trim = Curve2::Nurbs(Arc::new(scx_nurbs::NurbsCurve::new(k, ends, None).unwrap()));
+        let b = strip_box(&s, &trim, 0.0, long, SPLITS).unwrap();
+        assert!(b.y_min() <= past && b.y_min() > -1e-9, "{b:?}");
+        assert!(
+            b.x_min() <= 0.0 && long <= b.x_max() && b.x_max() < long + 1e-6,
+            "{b:?}"
+        );
+        assert!(
+            b.z_min() <= 0.0 && 1.0 <= b.z_max() && b.z_max() < 1.0 + 1e-9,
+            "{b:?}"
+        );
+    }
+
     /// A net at `z = 1` closed both ways with the period 1.3 from 0.1, `n` spans each way, a
     /// multiple of 13: over the square from 0 to 1, which its cuts cross, the point `(u, v)`.
     fn closed_both_ways(n: usize) -> Surface {
@@ -6128,6 +6553,19 @@ mod tests {
         Surface::Nurbs(Arc::new(net.with_period(ParamAxis::V).unwrap()))
     }
 
+    /// [`Passed::over`] with room for every line.
+    fn passed(s: &Surface, dir: Dir, over: (f64, f64), slip: f64) -> Option<Passed> {
+        let most = usize::MAX;
+        let Ok(passed) = Passed::over(s, dir, over, slip, most, || Ok::<_, Infallible>(()));
+        passed
+    }
+
+    /// [`slip`], never stopped.
+    fn slip_of(s: &Surface, dir: Dir, over: (f64, f64)) -> f64 {
+        let Ok(slip) = slip(s, dir, over, || Ok::<_, Infallible>(()));
+        slip
+    }
+
     /// The slips of a net's lines, both ways dense: each part is paid before it is read, a stop or
     /// a short grant ends the walk where it is, and too many parts are not begun.
     #[test]
@@ -6147,7 +6585,7 @@ mod tests {
             "{slits:?} {all:?}"
         );
         let count = |dir, over| {
-            let passed = Passed::over(face.surface(), dir, over, 0.0).unwrap();
+            let passed = passed(face.surface(), dir, over, 0.0).unwrap();
             assert_eq!(passed.times, 1.0);
             passed.lines.len()
         };
@@ -6201,6 +6639,253 @@ mod tests {
         })
         .unwrap();
         assert!(!whole.0.is_finite() && asked < 10, "{whole:?} {asked}");
+    }
+
+    /// A net at `z = 1` closed along `u` with the period 1.3 from 0.1, `n` spans round, a multiple of
+    /// 13: over the square from 0 to 1 the point `(u, v)`.
+    fn closed_along_u(n: usize) -> Surface {
+        let at = |i: usize| 0.1 + 1.3 * i as f64 / n as f64;
+        let (top, foot) = (9 * n / 13, 12 * n / 13);
+        let way = |i: usize| match i % n {
+            i if i <= top => at(i),
+            i if i <= foot => (foot - i) as f64 / (foot - top) as f64,
+            i => at(i) - 1.3,
+        };
+        let rows: Vec<_> = (0..=n).map(|i| (at(i), way(i))).collect();
+        creased(&rows, Dir::U, true)
+    }
+
+    /// A net of 200,005 spans over 60 of its periods, which are few enough to tell its 12 million
+    /// lines one by one: the list of them ends at the count of the parts that a bound is made of, a
+    /// stop is heard in it, and the area has no bound then.
+    #[test]
+    fn the_lines_of_a_dense_net_are_listed_to_a_limit() {
+        let (b, top) = topped(closed_along_u(200_005));
+        let face = b.face(top).unwrap();
+        let s = face.surface();
+        let long = (0.0, 60.0 * 1.3);
+        assert!(!untold(s, Dir::U, long));
+        let mut polls = 0;
+        let all = Passed::over(s, Dir::U, long, 0.0, MAX_SEAM_PARTS, || {
+            polls += 1;
+            Ok::<_, Infallible>(())
+        });
+        let Ok(all) = all;
+        let all = all.unwrap();
+        assert!(all.many && all.lines.is_empty() && all.count() == usize::MAX);
+        assert!((200..300).contains(&polls), "{polls}");
+        for last in [1, 100] {
+            let mut asked = 0;
+            let ended = Passed::over(s, Dir::U, long, 0.0, MAX_SEAM_PARTS, || {
+                asked += 1;
+                if asked == last { Err("stop") } else { Ok(()) }
+            });
+            assert!(ended.is_err() && asked == last, "{last} {asked}");
+        }
+        // The same over the face, were it so long; and with the lines of the other direction alone.
+        let flux = Flux::z(-3.0);
+        let slits = Slits {
+            slips: [1e-14, 0.0],
+            reach: Some([Ivl::new(long.0, long.1), Ivl::new(0.0, 1.0)]),
+            ..Slits::NONE
+        };
+        let whole = seams(face, flux, &slits, |_| Ok(())).unwrap();
+        assert!(!whole.0.is_finite() && whole.1 == f64::INFINITY);
+        let across = Slits {
+            slips: [0.0, 1e-14],
+            ..slits
+        };
+        let none = seams(face, flux, &across, |_| Ok(())).unwrap();
+        assert!(none.0.is_finite() && none.0.hi < 1e-290, "{none:?}");
+    }
+
+    /// `closed` along `dir`, its two ends meeting up to `last` across and `g` apart at its open end 1,
+    /// the cut in the middle of the square from 0 to 1.
+    fn opening(dir: Dir, last: f64, g: f64) -> Surface {
+        use scx_nurbs_surface::Net;
+        let along = [(0.5, 0.5), (1.0, 1.0), (2.0, 0.0), (2.5, 0.5)];
+        let across = [0.0, last, 1.0];
+        let ends =
+            |k: &[f64]| KnotVector::new(1, [&k[..1], k, &k[k.len() - 1..]].concat()).unwrap();
+        let at = |i: usize, j: usize| {
+            let open = if i == 3 && j == 2 { g } else { 0.0 };
+            [along[i].1 - open, across[j]]
+        };
+        let (a, b) = (ends(&along.map(|r| r.0)), ends(&across));
+        let net = match dir {
+            Dir::U => {
+                let points = (0..4).flat_map(|i| (0..3).map(move |j| (i, j)));
+                let points = points.map(|(i, j)| at(i, j)).map(|[x, y]| [x, y, 1.0]);
+                let net = Net::new(4, 3, points.collect()).unwrap();
+                NurbsSurface::new(a, b, net, None).unwrap()
+            }
+            Dir::V => {
+                let points = (0..3).flat_map(|j| (0..4).map(move |i| (i, j)));
+                let points = points.map(|(i, j)| at(i, j)).map(|[y, x]| [x, y, 1.0]);
+                let net = Net::new(3, 4, points.collect()).unwrap();
+                NurbsSurface::new(b, a, net, None).unwrap()
+            }
+        };
+        Surface::Nurbs(Arc::new(net.with_period(axis_of(dir)).unwrap()))
+    }
+
+    /// The seed-0 block with `s` for its top, each trim there a polyline of 32 steps with `bend` of
+    /// its points: the odd ones are between the samples that a body is checked at.
+    fn bent(s: Surface, bend: impl Fn(usize, [f64; 2]) -> [f64; 2]) -> (Brep, FaceId) {
+        let top = topped(s.clone()).1;
+        let mut d = scx_testkit::bodies::generate(scx_testkit::bodies::Kind::Block, 0, 1)
+            .unwrap()
+            .draft;
+        let face = d.face_mut(top).unwrap();
+        face.surface = s;
+        for u in face.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                continue;
+            };
+            let (lo, hi) = (interval.min(), interval.max());
+            let (p, q) = (curve.point(lo), curve.point(hi));
+            let on = |a: f64, b: f64, i: usize| {
+                if a == b {
+                    a
+                } else {
+                    a + (b - a) * i as f64 / 32.0
+                }
+            };
+            let points = (0..=32).map(|i| bend(i, [on(p.x, q.x, i), on(p.y, q.y, i)]));
+            let knots = [lo]
+                .into_iter()
+                .chain((0..=32).map(|i| on(lo, hi, i)))
+                .chain([hi]);
+            let knots = KnotVector::new(1, knots.collect()).unwrap();
+            let c = scx_nurbs::NurbsCurve::new(knots, points.collect(), None).unwrap();
+            u.geom = UseGeom::Pcurve {
+                curve: Curve2::Nurbs(Arc::new(c)),
+                interval: *interval,
+            };
+        }
+        let b = d.finish(&scx_brep::Document::default());
+        (b.map_err(|u| u.cause).unwrap().0, top)
+    }
+
+    /// A trim that passes the open end of a net closed the other way, between two samples of it, is
+    /// read where it is, and the cut's two sides are as far apart there as the end span's formula
+    /// takes them: twice their distance at the end where the trim is one short last span past it.
+    /// One that is past the end by a rounding alone keeps the distance of the end rows.
+    #[test]
+    fn a_slit_is_as_wide_as_it_is_past_an_open_end() {
+        let (g, h) = (1e-9, 1.0 / 1_073_741_824.0);
+        for (dir, k) in [(Dir::U, 1), (Dir::V, 0)] {
+            // Twice as wide there, and the bound is three times.
+            for (last, past, times, most) in [(1.0 - h, h, 2.0, 3.0), (0.5, f64::EPSILON, 1.0, 1.0)]
+            {
+                let (b, top) = bent(opening(dir, last, g), |i, mut p| {
+                    if i % 2 == 1 && p[k] == 1.0 {
+                        p[k] += past;
+                    }
+                    p
+                });
+                let face = b.face(top).unwrap();
+                let s = face.surface();
+                let slits = Slits::of(face, |_| Ok(())).unwrap();
+                let range = slits.range.unwrap()[k];
+                assert!(
+                    (1.0 + past..=1.0 + 1.01 * past).contains(&range.hi),
+                    "{range:?}"
+                );
+                let open = of(slits.open, dir);
+                assert!((times * g..=1.001 * most * g).contains(&open), "{open:e}");
+                assert!(slits.beside >= open && slits.beside < 1.001 * open);
+                let mut at = [Ivl::from(0.25); 2];
+                at[k] = Ivl::new(1.0, 1.0 + past);
+                assert_eq!(slits.read(at), at);
+                // A join across the cut out there takes that step.
+                let (mut e, mut d) = ([0.4; 2], [0.2; 2]);
+                (e[k], d[k]) = (1.0 + past, 0.0);
+                let [e, d] = [e, d].map(|x| Vec2::new(x[0], x[1]));
+                let way = image_length(s, &slits, Point2::new(e.x, e.y), d).unwrap();
+                assert!(way.hi >= 0.2 + 0.9 * times * g, "{way:?}");
+                let (area, _) = seams(face, Flux::z(0.0), &slits, |_| Ok(())).unwrap();
+                assert!(area.hi >= g / 4.0 && area.hi < 3.0 * times * g, "{area:?}");
+            }
+        }
+    }
+
+    /// A disk of 3,000 straight edges with `s` for its top at `z = 1`, the last edge ending at `(0, 1)`.
+    fn many_sided(s: Surface) -> (Brep, FaceId) {
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::Vec3;
+        use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
+        let doc = scx_brep::Document::default();
+        let n = 3000;
+        let at = |i: usize| {
+            let (sin, cos) = scx_num::fmath::sin_cos(core::f64::consts::TAU * i as f64 / n as f64);
+            Point2::new(if i.is_multiple_of(n) { 0.0 } else { -sin }, cos)
+        };
+        let sides = (0..n).map(|i| Segment::line(at(i), at((i + 1) % n)));
+        let region = Region::new(sides.collect(), Vec::new(), doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        let b = extrude(&region, &frame, span, &doc).unwrap().body;
+        let top = (b.faces())
+            .find(|f| f.bounding_box().is_some_and(|b| b.z_min() > 0.5))
+            .unwrap()
+            .id();
+        let mut d = b.edit();
+        d.face_mut(top).unwrap().surface = s;
+        (d.finish(&doc).map_err(|u| u.cause).unwrap().0, top)
+    }
+
+    /// The uses of a face are counted and paid block by block before and while they are read, straight
+    /// ones too, which have no points: a stop or a short grant ends the walk in its block. The one
+    /// vertex of 3,000 that is past the net's open end, by less than a tolerance, is found.
+    #[test]
+    fn many_straight_uses_are_paid_block_by_block() {
+        use scx_nurbs_surface::Net;
+        let ends =
+            |k: &[f64]| KnotVector::new(1, [&k[..1], k, &k[k.len() - 1..]].concat()).unwrap();
+        let (rows, top) = ([(-1.5, -1.5), (1.5, 1.5), (4.5, -1.5 - 1e-9)], 1.0 - 1e-6);
+        let points = rows.iter().flat_map(|r| [-1.5, top].map(|y| [r.1, y, 1.0]));
+        let net = NurbsSurface::new(
+            ends(&rows.map(|r| r.0)),
+            ends(&[-1.5, top]),
+            Net::new(3, 2, points.collect()).unwrap(),
+            None,
+        );
+        let net = net.unwrap().with_period(ParamAxis::U).unwrap();
+        let (b, id) = many_sided(Surface::Nurbs(Arc::new(net)));
+        let face = b.face(id).unwrap();
+        assert_eq!(face.uses().count(), 3000);
+        assert!(face.uses().all(|u| numbers(u.geom()) == 0));
+        let mut paid = Vec::new();
+        let slits = Slits::of(face, |work| {
+            paid.push(work);
+            Ok(())
+        });
+        let v = slits.unwrap().range.unwrap()[1];
+        assert!((1.0..1.0 + 1e-12).contains(&v.hi), "{v:?}");
+        // Each use once, and its two ends.
+        assert!(paid.len() > 45 && paid.iter().sum::<u64>() >= 17 * 3000 / 16 - 60);
+        assert!(paid.iter().all(|&w| w <= 2 * BLOCK as u64 / 16), "{paid:?}");
+        for last in 1..=paid.len() {
+            let mut asked = 0;
+            let ended = Slits::of(face, |_| {
+                asked += 1;
+                if asked == last {
+                    return Err(MassError::Cancelled);
+                }
+                Ok(())
+            });
+            assert!(matches!(ended, Err(MassError::Cancelled)) && asked == last);
+        }
+        let used: u64 = paid.iter().sum();
+        for limit in [0, 1, used / 4, used / 2, used - 1, used] {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let mut meter = Meter::new(&mut budget, &stop);
+            let got = Slits::of(face, lines_paid(face, &mut meter));
+            let short = matches!(got, Err(MassError::Exhausted { .. }));
+            assert_eq!(short, limit < used, "{limit}");
+        }
     }
 
     /// The change between two bodies pays for the lines of its closed nets too, before any cell.
@@ -6385,10 +7070,10 @@ mod tests {
         let s = period_32();
         // `2^58`.
         let far = 288_230_376_151_711_744.0;
-        let found = slip(&s, Dir::U, (far + 64.0, far + 128.0));
+        let found = slip_of(&s, Dir::U, (far + 64.0, far + 128.0));
         assert!(found >= f64::EPSILON * far, "{found}");
         // Exact copies near the net have none.
-        assert_eq!(slip(&s, Dir::U, (-40.0, 70.0)), 0.0);
+        assert_eq!(slip_of(&s, Dir::U, (-40.0, 70.0)), 0.0);
     }
 
     /// A net closed along `u`, out and back over a triangle, its period `last`, its last row `g` off
@@ -6405,6 +7090,102 @@ mod tests {
         Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()))
     }
 
+    /// A net closed both ways, a square ring of a square section: a box of too many turns along
+    /// either direction, forward or back from the net's own copy, has no parts, whatever it does
+    /// along the other; one of three turns over the seams has each patch it meets, and no part of
+    /// it holds a line.
+    #[test]
+    fn a_box_of_many_turns_of_a_net_closed_both_ways_has_no_parts() {
+        let ring = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]];
+        let points = ring
+            .iter()
+            .flat_map(|&[x, y]| ring.map(|[r, z]| [(3.0 + r) * x, (3.0 + r) * y, z]));
+        let kv = || KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
+        let net = scx_nurbs_surface::Net::new(5, 5, points.collect()).unwrap();
+        let net = NurbsSurface::new(kv(), kv(), net, None).unwrap();
+        let net = net.with_period(ParamAxis::U).unwrap();
+        let s = Surface::Nurbs(Arc::new(net.with_period(ParamAxis::V).unwrap()));
+        let short = Ivl::new(-0.1, 0.1);
+        for from in [0.3, -70.3] {
+            let long = Ivl::new(from, from + 66.0);
+            assert!(crosses(&s, Dir::U, long) && crosses(&s, Dir::V, long));
+            assert!(patches(&s, long, short).is_none() && patches(&s, short, long).is_none());
+            let three = Ivl::new(from, from + 3.0);
+            for (u, v) in [(three, short), (short, three)] {
+                let parts = patches(&s, u, v).unwrap();
+                assert_eq!(parts.len(), 13 * 2);
+                assert!(
+                    (parts.iter()).all(|q| !crosses(&s, Dir::U, q.u) && !crosses(&s, Dir::V, q.v))
+                );
+            }
+        }
+    }
+
+    /// Over a thousand turns of a cylinder no arc join is given one by one: a range there is not
+    /// one arc's, and it is not read by the patches of a list that is empty.
+    #[test]
+    fn a_range_of_too_many_turns_of_a_cylinder_is_on_no_one_arc() {
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        let s = Surface::Cylinder(
+            scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap(),
+        );
+        let turn = s.domain().u.period().unwrap();
+        for (turns, told) in [(1000.0, true), (1100.0, false)] {
+            let u = Ivl::new(0.1, 0.1 + turns * turn);
+            assert_eq!(rough(&s, Dir::U, u.lo, u.hi).is_some(), told, "{turns}");
+            assert!(crosses(&s, Dir::U, u), "{turns}");
+            assert!(patches(&s, u, Ivl::new(0.0, 1.0)).is_none(), "{turns}");
+        }
+        assert!(!crosses(&s, Dir::U, Ivl::new(0.1, 0.1 + 0.125 * turn)));
+    }
+
+    /// A square ring's wall about the unit square's corners, closed along `u` with the period 1.
+    fn ring() -> Surface {
+        use scx_nurbs_surface::Net;
+        let ring = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]];
+        let points = ring
+            .iter()
+            .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]));
+        let u = KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(5, 2, points.collect()).unwrap();
+        let net = NurbsSurface::new(u, v, net, None).unwrap();
+        Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()))
+    }
+
+    /// A box about a cut has the part on each side of it, each read by its own formula, on a copy
+    /// `2^40` periods off as on the first: there the box was read as one part, `4.4e12` off.
+    #[test]
+    fn a_box_about_a_cut_far_out_is_read_on_both_sides() {
+        let (s, h) = (ring(), 1.0 / 2048.0);
+        let far = (1_u64 << 40) as f64;
+        // `x` grows to 1 at the cut and falls behind it, `y` rises over it.
+        for cut in [1.0, 2.0, far, -far] {
+            let u = Ivl::new(cut - h, cut + h);
+            assert!(crosses(&s, Dir::U, u), "{cut}");
+            let parts = patches(&s, u, Ivl::from(0.5)).unwrap();
+            let read = parts.iter().map(|q| {
+                let (x, y) = (Ser::<SMALL>::var_t(q.u, 1), Ser::var_s(q.v, 1));
+                patch::eval(&s, &x, &y, q.near()).unwrap()
+            });
+            let read: Vec<_> = read.collect();
+            assert_eq!(read.len(), 2, "{cut}");
+            for (p, slopes) in read.iter().zip([[4.0, 4.0], [-4.0, 4.0]]) {
+                // A float is `h / 2` there: the place on the copy is one wide each way.
+                let float = if cut.abs() == far { 2.0 * h } else { 0.0 };
+                let wide = Ivl::new(1.0 - 4.1 * h - float, 1.0 + 0.1 * h + float);
+                let x = p[0].at(0, 0);
+                assert!(x.lo <= 1.0 && 1.0 <= x.hi, "{cut}: {x:?}");
+                assert!(wide.lo <= x.lo && x.hi <= wide.hi, "{cut}: {x:?}");
+                for (c, slope) in p.iter().zip(slopes) {
+                    let d = c.at(1, 0);
+                    assert!((d.mid() - slope).abs() < 1e-9, "{cut}: {d:?}");
+                }
+            }
+        }
+    }
+
     /// Over 64 periods and more the lines are not told one by one: a box so long is never read by
     /// one patch, though it holds no knot of the net's own copy, and the count of the copies that
     /// stands for its lines is no less than they are, and no more than a few above it.
@@ -6413,8 +7194,8 @@ mod tests {
         let s = closed_net(2.2, 0.0);
         for (lo, turns) in [(2.3, 64.0), (-0.1, 63.9), (6.6, 64.0), (-300.1, 200.3)] {
             let hi = lo + turns * 2.2;
-            let slip = slip(&s, Dir::U, (lo, hi));
-            let passed = Passed::over(&s, Dir::U, (lo, hi), slip).unwrap();
+            let slip = slip_of(&s, Dir::U, (lo, hi));
+            let passed = passed(&s, Dir::U, (lo, hi), slip).unwrap();
             let far = untold(&s, Dir::U, ends_too(Ivl::new(lo, hi)));
             // Each line on its own, of the cut and of the two inner knots.
             let (from, to) = ends_too(Ivl::new(lo, hi));
@@ -6480,7 +7261,7 @@ mod tests {
         let c = NurbsCurve::new(KnotVector::new(1, ks).unwrap(), ps.to_vec(), None).unwrap();
         let c = Curve2::Nurbs(Arc::new(c));
         let slits = Slits {
-            slips: [slip(&s, Dir::U, (6.0, 7.0)), 0.0],
+            slips: [slip_of(&s, Dir::U, (6.0, 7.0)), 0.0],
             ..Slits::NONE
         };
         assert!(slits.slips[0] > 0.0);

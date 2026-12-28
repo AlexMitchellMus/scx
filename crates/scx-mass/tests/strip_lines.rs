@@ -46,6 +46,9 @@ struct Body {
     /// The net closed along `v` too: from the face's middle up, back over all of it, and up again
     /// to this much short of the middle.
     fold: Option<f64>,
+    /// Whether that slit has its width at the net's last row alone and none at the rows before, its
+    /// place then where a trim's spike is ([`spikes`]).
+    late: bool,
     /// How far the body leans along `x` per unit of `y`, its net and trims with it.
     lean: f64,
 }
@@ -105,16 +108,24 @@ impl Body {
             // The lines in `v`, and the `v` of the face at each.
             let (kv, on) = match self.fold {
                 Some(g) => {
-                    let mid = vs[0] + l / 2.0;
-                    let lines = vec![mid, vs[1], vs[1] + l, vs[1] + 1.5 * l];
+                    let mid = vs[0] + if self.late { l * 17.0 / 32.0 } else { l / 2.0 };
+                    let lines = vec![mid, vs[1], vs[1] + l, vs[1] + l + (mid - vs[0])];
                     (lines, vec![mid, vs[1], vs[0], mid - g])
                 }
                 None => (vs.to_vec(), vs.to_vec()),
             };
-            let pts = (self.rows.iter())
-                .flat_map(|&[_, x, dz]| {
-                    (on.iter()).map(move |v| [x + self.lean * (q * v), q * v, z + dz])
-                })
+            let row = |i: usize, [_, x, dz]: [f64; 3]| {
+                let mut on = on.clone();
+                if let (true, Some(end)) =
+                    (self.late && i + 1 < self.rows.len(), on.first().copied())
+                {
+                    *on.last_mut().unwrap() = end;
+                }
+                on.into_iter()
+                    .map(move |v| [x + self.lean * (q * v), q * v, z + dz])
+            };
+            let pts = (self.rows.iter().enumerate())
+                .flat_map(|(i, &r)| row(i, r))
                 .collect();
             let us: Vec<f64> = self.rows.iter().map(|r| r[0]).collect();
             let ku = [&us[..1], &us[..], &us[us.len() - 1..]].concat();
@@ -201,6 +212,7 @@ fn past_a_line(size: [f64; 3], step: f64, both: bool) -> Body {
         trim: spikes(e),
         both,
         fold: None,
+        late: false,
         lean: 0.0,
     }
 }
@@ -224,6 +236,7 @@ fn past_a_cut(d: f64, step: f64, copy: f64) -> Body {
         trim: spikes(d),
         both: false,
         fold: None,
+        late: false,
         lean: 0.0,
     }
 }
@@ -376,6 +389,7 @@ fn a_trim_of_many_points_on_a_crease_takes_few_cells() {
         both: false,
         lean: 0.0,
         fold: None,
+        late: false,
     };
     let mut d = body.draft();
     lean(&mut d, 0.0);
@@ -420,6 +434,7 @@ fn slit_inside(g: f64) -> Body {
         trim: vec![(0.0, 0.0), (1.0, 0.0)],
         both: false,
         fold: None,
+        late: false,
         lean: 0.0,
     }
 }
@@ -568,6 +583,7 @@ fn two_cuts_that_cross_in_a_face_hold_its_volume_in_few_cells() {
             ],
             u0: 2.5 * w,
             fold: Some(g),
+            late: false,
             ..slit_inside(g)
         };
         let b = body.build();
@@ -822,4 +838,39 @@ fn a_trim_that_stops_on_a_net_s_corner_keeps_a_bound() {
         [[0.0, 0.0], [0.0, 0.0], [-1.0, 1.0], [-2.0, 2.0]],
     ];
     corner_holds(&path, 1e-6);
+}
+
+/// A net closed along `v` whose two ends meet up to `x = 0` and are `g` apart at its open end, a last
+/// span as short as [`past_a_line`]'s, `step` long: a trim that passes that end between two samples by
+/// `k` such spans has the slit `k + 1` times as wide there.
+fn slit_past_an_end(step: f64, g: f64, k: f64) -> Body {
+    let e = 8.0 * f64::EPSILON;
+    let trim = spikes(e)
+        .into_iter()
+        .map(|(s, u)| (s, if u > 0.0 { (k + 1.0) * e } else { u }));
+    Body {
+        trim: trim.collect(),
+        fold: Some(g),
+        late: true,
+        ..past_a_line(BOX, step, false)
+    }
+}
+
+/// Case 2 past an open end: a trim that runs past it between two samples is read there, and the slit
+/// beside it is as wide as the net's end span goes on to make it. Read at the end itself, the last of
+/// these finished bodies of 120 had the range 127.0 to 128.0, told as reached; with end rows that
+/// meet, the control, it held.
+#[test]
+fn a_trim_past_the_open_end_of_a_slit_net_holds_its_volume() {
+    let exact: f64 = BOX.iter().product();
+    for g in [0.0, 5e-9] {
+        for k in [0.0, 1.0, 10.0, 1000.0] {
+            let b = slit_past_an_end(1e-3, g, k).build();
+            for ask in [1e2, 1.0] {
+                let v = enclose_volume(&b, ask, &mut Budget::unlimited(), &Stop::new()).unwrap();
+                assert_eq!(v.settle, Settle::Reached, "{g} {k} {ask}: {v:?}");
+                assert!(v.lo <= exact && exact <= v.hi, "{g} {k} {ask}: {v:?}");
+            }
+        }
+    }
 }
