@@ -1007,6 +1007,42 @@ fn fell_back(
     made
 }
 
+/// The work of attempts made one after another, for the budget of the next. A scratch counts what was
+/// charged in it and what no report carries, and the two overlap: of a stretch that tells no more,
+/// at least the larger was done.
+struct Tried {
+    /// The scratch's two counts at the end of what `done` holds.
+    since: (u64, u64),
+    done: u64,
+}
+
+impl Tried {
+    fn new(cx: &Cx<'_>) -> Self {
+        Self {
+            since: (cx.scratch.charged(), cx.scratch.unreported()),
+            done: 0,
+        }
+    }
+
+    /// The work up to now.
+    fn work(&self, cx: &Cx<'_>) -> u64 {
+        let charged = cx.scratch.charged().saturating_sub(self.since.0);
+        let lost = cx.scratch.unreported().saturating_sub(self.since.1);
+        self.done.saturating_add(charged.max(lost))
+    }
+
+    /// `f`, an attempt that tells all it did.
+    fn told<T>(&mut self, cx: &mut Cx<'_>, f: impl FnOnce(&mut u64, &mut Cx<'_>) -> T) -> T {
+        let mut done = self.work(cx);
+        let made = f(&mut done, cx);
+        *self = Self {
+            done,
+            ..Self::new(cx)
+        };
+        made
+    }
+}
+
 /// `body` with the open faces that meet on one sphere, cylinder or net merged into one, and
 /// the changes of it; `None` where no two do. The wall's rim on an open dome or round is where
 /// the wall's offset meets its surface, wherever on it that is, so a split of the face must not
@@ -1471,7 +1507,8 @@ pub(crate) fn hollow_on(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let t = thickness.mm();
-    let since = (cx.scratch.charged(), cx.scratch.unreported(), look.used());
+    let looked = look.used();
+    let mut tried = Tried::new(cx);
     let pair = pair(body)?;
     let opened = asked_open(body, open)?;
     let asks: Vec<(FaceId, Length)> = body
@@ -1675,7 +1712,9 @@ pub(crate) fn hollow_on(
                         None => {
                             match shell_without_consumed(body, &opened, outer, thickness, cx)? {
                                 Some(done) => Ok(done),
-                                None => match by_terms(body, &opened, outer, t, cx)? {
+                                None => match tried.told(cx, |spent, cx| {
+                                    by_terms(body, &opened, outer, t, spent, cx)
+                                })? {
                                     Some(done) => Ok(done),
                                     // A pocket whose grown walls break through the body's own
                                     // offset (`crate::features`, PF1277).
@@ -1687,18 +1726,11 @@ pub(crate) fn hollow_on(
                                             // bars whose open ends overlap (#905). Only past a refusal
                                             // by name: a stop, a spent budget or a defect is the answer.
                                             Err(e) if e.declines() => {
-                                                // On one budget with the attempts before: what `look` paid,
-                                                // and the scratch's two counts, which overlap: at least the
-                                                // larger was done.
+                                                // On one budget with the attempts before.
                                                 let mut budget = cx.budget();
-                                                let charged =
-                                                    cx.scratch.charged().saturating_sub(since.0);
-                                                let lost =
-                                                    cx.scratch.unreported().saturating_sub(since.1);
-                                                let looked = look.used().saturating_sub(since.2);
-                                                budget.record(
-                                                    charged.max(lost).saturating_add(looked),
-                                                );
+                                                let looked = look.used().saturating_sub(looked);
+                                                budget
+                                                    .record(tried.work(cx).saturating_add(looked));
                                                 by_more_terms(
                                                     body,
                                                     &opened,
@@ -1920,14 +1952,19 @@ pub(crate) fn hollow_on(
     // The body's faces other than the open ones are the wall's outer faces as they were
     // (`inward` and `outward` turn their sides only), and an inward rim proved a part of its
     // open face crosses none of them; the cavity's copies and the other rims are new.
-    let kept: BTreeSet<FaceId> = body
-        .faces()
-        .map(scx_brep::Face::id)
-        .filter(|&f| match rims.get(&f) {
+    let mut unsure = false;
+    let mut kept: BTreeSet<FaceId> = BTreeSet::new();
+    for f in body.faces().map(scx_brep::Face::id) {
+        let stays = match rims.get(&f) {
             None => true,
             Some(rim) => t < 0.0 && part_of_its_face(body, &made, f, rim),
-        })
-        .collect();
+        };
+        if stays {
+            kept.insert(f);
+        } else {
+            unsure = true;
+        }
+    }
     let gated = |made: &Brep| {
         passed.map_or_else(BTreeSet::new, |p| unchanged(made, &other.body, &p, &copies))
     };
@@ -1942,8 +1979,7 @@ pub(crate) fn hollow_on(
             let mut budget = cx.budget();
             let Report { work: before, .. } = other.report;
             budget.record(before);
-            let asked = t < 0.0 && rims.keys().any(|f| !kept.contains(f));
-            let leaves = if asked {
+            let leaves = if t < 0.0 && unsure {
                 a_hole_leaves((body, &made), &rims, &kept, &mut budget, cx.stop)
             } else {
                 Ok(false)

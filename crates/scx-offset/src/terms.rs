@@ -70,7 +70,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_boolean::{BooleanError, BooleanOp, NoItems};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, Fin, Origin};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, Fin, Origin, UseGeom};
+use scx_curve::Curve2;
 use scx_make::{MakeError, block, cone, cylinder, sphere, torus};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
@@ -134,6 +135,10 @@ struct Purse<'b> {
     /// Whether everything is on the one budget, a Boolean having what is left of it. Else the
     /// convexity reads alone are, and each Boolean has the settings' limit.
     one: bool,
+    /// Where it is not on the one budget: what the steps did, each its report's work and the work it
+    /// noted as unreported, or what it charged the scratch where that is more, as
+    /// [`crate::join::counted`] tells it.
+    steps: u64,
     report: Report<NoItems>,
 }
 
@@ -143,6 +148,7 @@ impl<'b> Purse<'b> {
             before: budget.used(),
             budget,
             one,
+            steps: 0,
             report: Report::empty(0),
         }
     }
@@ -158,10 +164,40 @@ impl<'b> Purse<'b> {
         }
     }
 
+    /// All that was done with it, whether a report carries it or not.
+    fn spent(&self) -> u64 {
+        let own = self.budget.used().saturating_sub(self.before);
+        own.saturating_add(self.steps)
+    }
+
+    /// Notes the work done with it, where that is not on the one budget and no report will carry it.
+    /// What a failed step did is noted by the step.
+    fn lost(&self, cx: &mut Cx<'_>) {
+        if !self.one {
+            cx.scratch.note_unreported(self.work());
+        }
+    }
+
+    /// `f`, a step that is not on the one budget, counted in `steps`.
+    fn step<T, E>(
+        &mut self,
+        cx: &mut Cx<'_>,
+        f: impl FnOnce(&mut Cx<'_>) -> Result<T, E>,
+        said: impl FnOnce(&T) -> u64,
+    ) -> Result<T, E> {
+        let since = (cx.scratch.charged(), cx.scratch.unreported());
+        let made = f(cx);
+        let charged = cx.scratch.charged().saturating_sub(since.0);
+        let lost = cx.scratch.unreported().saturating_sub(since.1);
+        let said = made.as_ref().map_or(0, said).saturating_add(lost);
+        self.steps = self.steps.saturating_add(charged.max(said));
+        made
+    }
+
     /// What it has to report, with all of its work.
-    fn reported<K>(self) -> Report<K> {
+    fn reported<K>(&mut self) -> Report<K> {
         let work = self.work();
-        let mut report = self.report;
+        let mut report = core::mem::replace(&mut self.report, Report::empty(0));
         report.work = work;
         report.kind()
     }
@@ -185,7 +221,7 @@ impl<'b> Purse<'b> {
         let made = if self.one {
             cx.metered(self.budget, f)
         } else {
-            f(cx)
+            self.step(cx, f, |_| 0)
         };
         made.map_err(|e| made_err(&e))
     }
@@ -207,7 +243,14 @@ impl<'b> Purse<'b> {
                 |d| Some(&d.report),
             )?
         } else {
-            boolean(a, b, o, cx)
+            self.step(
+                cx,
+                |cx| boolean(a, b, o, cx),
+                |d| {
+                    let Report { work, .. } = &d.report;
+                    *work
+                },
+            )
         };
         let made = made.map_err(boolean_err)?;
         self.report.extend(made.report);
@@ -1007,7 +1050,9 @@ fn union_of(
 }
 
 /// The shell of `body` by the inward wall `t < 0` with `opened` faces open, read as a union
-/// of terms of its faces' sides (module docs); `None` when the reading is not proved.
+/// of terms of its faces' sides (module docs); `None` when the reading is not proved. `spent` grows by
+/// all it did, whatever it answers: where it makes no shell its own work is noted in the scratch too,
+/// as no report carries it.
 ///
 /// # Errors
 ///
@@ -1017,9 +1062,30 @@ pub(crate) fn by_terms(
     opened: &BTreeSet<FaceId>,
     outer: Outer<'_>,
     t: f64,
+    spent: &mut u64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
-    sampled(body, opened, outer, t, Samples::of, cx)
+    let (made, did) = on_own_budget(cx, |purse, cx| {
+        sampled(body, opened, outer, t, Samples::of, purse, cx)
+    });
+    *spent = spent.saturating_add(did);
+    made
+}
+
+/// `f` with a purse of its own budget, and all it did. Where it makes nothing its own work is noted in
+/// the scratch, as no report carries it.
+fn on_own_budget<T>(
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Purse<'_>, &mut Cx<'_>) -> Result<Option<T>, OffsetError>,
+) -> (Result<Option<T>, OffsetError>, u64) {
+    let mut budget = cx.budget();
+    let mut purse = Purse::new(&mut budget, false);
+    let made = f(&mut purse, cx);
+    if !matches!(made, Ok(Some(_))) {
+        purse.lost(cx);
+    }
+    let did = purse.spent();
+    (made, did)
 }
 
 /// [`by_terms`] of a body it does not read: with more concave pairs, or with open planes in them
@@ -1074,7 +1140,7 @@ fn by_two_terms(
     if !still_joined(&cavity, &reading, two, &at, &mut purse, cx.stop)? {
         return Ok(None);
     }
-    less_cavity(outer, &cavity, purse, cx)
+    less_cavity(outer, &cavity, &mut purse, cx)
 }
 
 /// Two of the reading's terms that are the body and whose cavity is [`whole`]: the first such, in
@@ -1189,8 +1255,9 @@ fn whole(
         let own = ids.iter().filter_map(|&i| reading.sides.get(i).copied());
         own.collect::<Vec<_>>()
     });
-    for p in all().filter(|&s| in_a(s) && !in_b(s)) {
-        for q in all().filter(|&s| in_b(s) && !in_a(s)) {
+    let [only_a, only_b] = alone(two, |units| purse.pay(cx.stop, units))?;
+    for &p in &only_a {
+        for &q in &only_b {
             purse.pay(cx.stop, 1)?;
             if open(p) && open(q) || reading.joined(p, q) {
                 continue;
@@ -1250,6 +1317,70 @@ fn whole(
         }
     }
     Ok(true)
+}
+
+/// The sides of each term that the other has not, each term's in rising order: one walk of the two,
+/// paid as it goes.
+fn alone(
+    [a, b]: [&[usize]; 2],
+    mut pay: impl FnMut(usize) -> Result<(), OffsetError>,
+) -> Result<[Vec<usize>; 2], OffsetError> {
+    let mut out = [Vec::new(), Vec::new()];
+    let (mut i, mut j) = (0, 0);
+    loop {
+        pay(1)?;
+        let order = match (a.get(i), b.get(j)) {
+            (None, None) => return Ok(out),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(p), Some(q)) => p.cmp(q),
+        };
+        if order == Ordering::Less {
+            out[0].extend(a.get(i));
+        } else if order == Ordering::Greater {
+            out[1].extend(b.get(j));
+        }
+        i += usize::from(order != Ordering::Greater);
+        j += usize::from(order != Ordering::Less);
+    }
+}
+
+/// Whether two of `sides` answer `apart`, up to the first that do. The pairs are paid for before;
+/// `poll` is asked at each side's row of them.
+fn two_apart(
+    sides: &[Side],
+    apart: impl Fn(&Side, &Side) -> bool,
+    mut poll: impl FnMut() -> Result<(), OffsetError>,
+) -> Result<bool, OffsetError> {
+    for (i, a) in sides.iter().enumerate() {
+        poll()?;
+        if sides.iter().skip(i + 1).any(|b| apart(a, b)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Pays for the first reading of `face`'s boxes, which takes its trims whole: each use, and the
+/// numbers its pcurve holds.
+fn pay_trims(
+    face: Face<'_>,
+    mut pay: impl FnMut(usize) -> Result<(), OffsetError>,
+) -> Result<(), OffsetError> {
+    for l in &face.record().loops {
+        pay(1)?;
+        for u in &l.uses {
+            pay(match &u.geom {
+                UseGeom::Pcurve { curve, interval } => match curve {
+                    Curve2::Nurbs(net) => net.points().len(),
+                    Curve2::OnChart(c) => 1 + c.spans_over(interval.min(), interval.max()),
+                    _ => 1,
+                },
+                UseGeom::Point(_) => 1,
+            })?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether the term `ids` without its open side `g` has anything past that side.
@@ -1349,12 +1480,10 @@ fn hollow_box(
             return Ok(Some(false));
         }
         // the sum of two depths is off by less than the slack of each
-        let pair = |(i, a): (usize, &Side)| {
-            let rest = sides.iter().skip(i + 1);
-            rest.into_iter()
-                .any(|b| a.apart_all_over(b, c, reach, 2.0 * (deep - slack)))
-        };
-        if sides.iter().enumerate().any(pair) {
+        let apart = |a: &Side, b: &Side| a.apart_all_over(b, c, reach, 2.0 * (deep - slack));
+        if two_apart(sides, apart, || {
+            stop.check().map_err(|_| OffsetError::Stopped)
+        })? {
             continue;
         }
         let d = hi - lo;
@@ -1446,6 +1575,8 @@ fn still_joined(
     let tol = cavity.resolution().zone().mm();
     let flat = |i: usize| matches!(reading.sides.get(i), Some(Side::Plane { .. }));
     let side = |i: usize| at.get(i).copied().flatten();
+    // the cavity's faces' sides, read once, for the first pair that asks
+    let mut stands: Option<BTreeMap<FaceId, Option<Side>>> = None;
     for &(p, q) in &reading.pairs {
         purse.pay(stop, 1 + a.len() + b.len())?;
         let apart = [(p, q), (q, p)]
@@ -1457,11 +1588,22 @@ fn still_joined(
         let (Some(p), Some(q)) = (side(p), side(q)) else {
             return Ok(false);
         };
+        let stands = match &mut stands {
+            Some(read) => read,
+            none @ None => {
+                let mut read = BTreeMap::new();
+                for f in cavity.faces() {
+                    pay_trims(f, |units| purse.pay(stop, units))?;
+                    read.insert(f.id(), side_of(f));
+                }
+                none.insert(read)
+            }
+        };
         let mut found = false;
         for edge in cavity.edges() {
             purse.pay(stop, 1)?;
             let faces = cavity.edge_face_pair(edge.id());
-            let on = faces.map(|f| f.map(|f| cavity.face(f).and_then(side_of)));
+            let on = faces.map(|f| f.map(|f| stands.get(&f).copied().flatten()));
             let Some([Some(f), Some(g)]) = on else {
                 continue;
             };
@@ -1502,6 +1644,11 @@ pub(crate) fn plane_pieces(
     {
         return Ok(None);
     }
+    let mut budget = cx.budget();
+    let mut purse = Purse::new(&mut budget, false);
+    let read = read(body, opened, (t, Reach::Few), Samples::of, &mut purse, cx);
+    // what it answers has no report either
+    purse.lost(cx);
     let Some(Reading {
         sides,
         of_face,
@@ -1509,14 +1656,7 @@ pub(crate) fn plane_pieces(
         pairs,
         kept,
         ..
-    }) = read(
-        body,
-        opened,
-        (t, Reach::Few),
-        Samples::of,
-        &mut Purse::new(&mut cx.budget(), false),
-        cx,
-    )?
+    }) = read?
     else {
         return Ok(None);
     };
@@ -1578,11 +1718,10 @@ fn sampled(
     outer: Outer<'_>,
     t: f64,
     samples: fn(&Brep) -> Samples,
+    purse: &mut Purse<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
-    let mut budget = cx.budget();
-    let mut purse = Purse::new(&mut budget, false);
-    let Some(reading) = read(body, opened, (t, Reach::Few), samples, &mut purse, cx)? else {
+    let Some(reading) = read(body, opened, (t, Reach::Few), samples, purse, cx)? else {
         return Ok(None);
     };
     let at = reading.standing(t);
@@ -1591,7 +1730,7 @@ fn sampled(
         .collect();
     // No cavity: the wall fills the body; left to the caller's refusal, as is a cavity or
     // difference whose Boolean refuses (the stop and the budget are passed on).
-    let cavity = union_of(&moved, &reading.bx, reading.big, &mut purse, cx);
+    let cavity = union_of(&moved, &reading.bx, reading.big, purse, cx);
     let Some(Some(cavity)) = purse.unproved(cavity)? else {
         return Ok(None);
     };
@@ -1602,7 +1741,7 @@ fn sampled(
 fn less_cavity(
     outer: Outer<'_>,
     cavity: &Brep,
-    mut purse: Purse<'_>,
+    purse: &mut Purse<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
     let made = purse.boolean(outer.body, cavity, BooleanOp::Subtract, cx);
@@ -1680,8 +1819,16 @@ pub(crate) fn inset(
     d: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
-    let mut budget = cx.budget();
-    let mut purse = Purse::new(&mut budget, false);
+    on_own_budget(cx, |purse, cx| inset_with(body, d, purse, cx)).0
+}
+
+/// [`inset`] with its `purse`.
+fn inset_with(
+    body: &Brep,
+    d: f64,
+    purse: &mut Purse<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
     let Some(Reading {
         sides,
         of_face,
@@ -1694,7 +1841,7 @@ pub(crate) fn inset(
         &BTreeSet::new(),
         (d, Reach::Few),
         Samples::of,
-        &mut purse,
+        purse,
         cx,
     )?
     else {
@@ -1704,7 +1851,7 @@ pub(crate) fn inset(
         return Ok(None);
     }
     let moved: Vec<Side> = sides.iter().map(|s| s.moved(-d)).collect();
-    let Some(made) = term(&moved, &bx, big, &mut purse, cx)? else {
+    let Some(made) = term(&moved, &bx, big, purse, cx)? else {
         return Err(OffsetError::NoSolid);
     };
     let (brep, changes) = derived(body, &made, &moved, &of_face, &BTreeSet::new(), cx)?;
@@ -1775,8 +1922,17 @@ pub(crate) fn cavity(
     if !opened.iter().all(plane) {
         return Ok(None);
     }
-    let mut budget = cx.budget();
-    let mut purse = Purse::new(&mut budget, false);
+    on_own_budget(cx, |purse, cx| cavity_with(body, opened, d, purse, cx)).0
+}
+
+/// [`cavity`] with its `purse`.
+fn cavity_with(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    d: f64,
+    purse: &mut Purse<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
     let Some(Reading {
         sides,
         of_face,
@@ -1785,7 +1941,7 @@ pub(crate) fn cavity(
         bx,
         big,
         ..
-    }) = read(body, opened, (d, Reach::Few), Samples::of, &mut purse, cx)?
+    }) = read(body, opened, (d, Reach::Few), Samples::of, purse, cx)?
     else {
         return Ok(None);
     };
@@ -1798,7 +1954,7 @@ pub(crate) fn cavity(
         .iter()
         .map(|ids| ids.iter().filter_map(|&i| moved.get(i).copied()).collect())
         .collect();
-    let Some(made) = union_of(&terms, &bx, big, &mut purse, cx)? else {
+    let Some(made) = union_of(&terms, &bx, big, purse, cx)? else {
         return Err(OffsetError::NoSolid);
     };
     let (brep, changes) = derived(body, &made, &moved, &of_face, opened, cx)?;
@@ -1839,6 +1995,9 @@ fn read(
     let mut of_face: BTreeMap<FaceId, usize> = BTreeMap::new();
     for face in body.faces() {
         purse.pay(cx.stop, 1 + sides.len())?;
+        if more {
+            pay_trims(face, |units| purse.pay(cx.stop, units))?;
+        }
         let Some(s) = side_of(face) else {
             return Ok(None);
         };
@@ -2077,7 +2236,7 @@ mod tests {
             (0.4, 0.0),
         ] {
             let body = domed(r, &mut cx);
-            let made = by_terms(&body, &shut, Outer::own(&body, &shut), -w, &mut cx)
+            let made = by_terms(&body, &shut, Outer::own(&body, &shut), -w, &mut 0, &mut cx)
                 .unwrap()
                 .unwrap_or_else(|| panic!("dome {r}: no reading"));
             let ball = 4.0 / 3.0 * PI * left * left * left;
@@ -2099,7 +2258,8 @@ mod tests {
         let shut = BTreeSet::new();
         let body = domed(3.0, &mut cx);
         for w in [5.0, 10.0] {
-            let made = by_terms(&body, &shut, Outer::own(&body, &shut), -w, &mut cx).unwrap();
+            let made =
+                by_terms(&body, &shut, Outer::own(&body, &shut), -w, &mut 0, &mut cx).unwrap();
             assert!(made.is_none(), "wall {w}");
         }
     }
@@ -2123,30 +2283,43 @@ mod tests {
             };
             let through = cylinder(&at(3.0, 3.0, -1.0), mm(0.02), mm(20.0), &mut cx);
             let covered = cut(&base, &through.unwrap().body, &mut cx);
-            let made =
-                by_terms(&covered, &shut, Outer::own(&covered, &shut), -0.1, &mut cx).unwrap();
-            assert!(made.is_some(), "the hole right through reads");
-            let body = cut(&base, &hole.unwrap().body, &mut cx);
-            let body = cut(&body, &ball.unwrap().body, &mut cx);
-            assert!(Samples::of(&body).0.len() > 12);
-            let made = by_terms(&body, &shut, Outer::own(&body, &shut), -0.1, &mut cx).unwrap();
-            assert!(made.is_none(), "gap {gap}");
-            let none = |_: &Brep| Samples(Vec::new());
-            let made = sampled(
+            let made = by_terms(
                 &covered,
                 &shut,
                 Outer::own(&covered, &shut),
                 -0.1,
-                none,
+                &mut 0,
                 &mut cx,
             )
             .unwrap();
+            assert!(made.is_some(), "the hole right through reads");
+            let body = cut(&base, &hole.unwrap().body, &mut cx);
+            let body = cut(&body, &ball.unwrap().body, &mut cx);
+            assert!(Samples::of(&body).0.len() > 12);
+            let made = by_terms(
+                &body,
+                &shut,
+                Outer::own(&body, &shut),
+                -0.1,
+                &mut 0,
+                &mut cx,
+            )
+            .unwrap();
+            assert!(made.is_none(), "gap {gap}");
+            let none = |_: &Brep| Samples(Vec::new());
+            let bare = |body: &Brep, cx: &mut Cx<'_>| {
+                let outer = Outer::own(body, &shut);
+                let run = |purse: &mut Purse<'_>, cx: &mut Cx<'_>| {
+                    sampled(body, &shut, outer, -0.1, none, purse, cx)
+                };
+                on_own_budget(cx, run).0.unwrap()
+            };
+            let made = bare(&covered, &mut cx);
             assert!(
                 made.is_some(),
                 "the hole right through reads without points"
             );
-            let made =
-                sampled(&body, &shut, Outer::own(&body, &shut), -0.1, none, &mut cx).unwrap();
+            let made = bare(&body, &mut cx);
             assert!(made.is_none(), "gap {gap} without points");
         }
     }
@@ -2229,9 +2402,16 @@ mod tests {
             (4, 2)
         );
         assert!(plane_pieces(&body, &shut, -0.5, &mut cx).unwrap().is_some());
-        let made = by_terms(&body, &shut, Outer::own(&body, &shut), -0.5, &mut cx)
-            .unwrap()
-            .unwrap();
+        let made = by_terms(
+            &body,
+            &shut,
+            Outer::own(&body, &shut),
+            -0.5,
+            &mut 0,
+            &mut cx,
+        )
+        .unwrap()
+        .unwrap();
         // the section less the U 1 thick inside it, 4 long
         let want = (100.0 - 48.0) * 5.0 - (9.0 * 9.0 - 7.0 * 8.0) * 4.0;
         assert!(
@@ -2466,12 +2646,126 @@ mod tests {
             "{need}: {short:?}"
         );
 
+        // with what the first reading of the terms did before it left the body to this one: its bends,
+        // which no report has and which are noted once
+        let count = |f: &mut dyn FnMut(&mut Cx<'_>)| {
+            let mut p = PlainCx::new();
+            let mut cx = p.cx(&doc);
+            f(&mut cx);
+            (cx.scratch.charged(), cx.scratch.unreported())
+        };
+        let mut bends = 0;
+        let (charged, noted) = count(&mut |cx| {
+            let outer = Outer::own(&body, &opened);
+            let made = by_terms(&body, &opened, outer, -2.0, &mut bends, cx);
+            assert!(made.unwrap().is_none());
+        });
+        assert!(
+            bends > 0 && charged == 0 && noted == bends,
+            "{bends} {charged} {noted}"
+        );
+        let all = count(&mut |cx| {
+            let made =
+                crate::shell::hollow(&body, &ends, mm(-2.0), crate::join::Join::Extend, None, cx);
+            assert!(made.is_ok());
+        });
+        let last = count(&mut |cx| {
+            assert!(run(&mut Budget::unlimited(), cx).unwrap().is_some());
+        });
+        let before = (all.0 - last.0).max(all.1 - last.1 - bends) + bends;
+        let short = shell(need + before - 1);
+        assert!(
+            matches!(&short, Err(e) if e.kind() == ErrorKind::Exhausted),
+            "{need} {before} {bends}: {short:?}"
+        );
+
         let stop = Stop::new();
         stop.set();
         let mut p = PlainCx::new();
         let mut cx = p.cx_stopping(&doc, &stop);
         let halted = run(&mut Budget::unlimited(), &mut cx);
         assert!(matches!(halted, Err(OffsetError::Stopped)));
+    }
+
+    /// The walks of the proof tell all they read, also where what they look for comes last or not at
+    /// all; a grant of one unit less leaves them, and a stop in the middle is seen there.
+    #[test]
+    fn the_walks_of_the_proof_are_paid_and_stop_on_the_way() {
+        /// `walk` with no limit and what it paid, then short of one unit and stopped half way.
+        fn asked<T: core::fmt::Debug>(
+            walk: impl Fn(&mut dyn FnMut(usize) -> Result<(), OffsetError>) -> Result<T, OffsetError>,
+        ) -> (T, usize) {
+            let mut need = 0;
+            let mut calls = 0_u32;
+            let made = walk(&mut |units| {
+                need += units;
+                calls += 1;
+                Ok(())
+            });
+            let mut left = need - 1;
+            let short = walk(&mut |units| {
+                left = left.checked_sub(units).ok_or(OffsetError::Exhausted)?;
+                Ok(())
+            });
+            assert!(matches!(short, Err(OffsetError::Exhausted)), "{short:?}");
+            let mut before = calls / 2;
+            let halted = walk(&mut |_| {
+                before = before.checked_sub(1).ok_or(OffsetError::Stopped)?;
+                Ok(())
+            });
+            assert!(calls > 3 && matches!(halted, Err(OffsetError::Stopped)));
+            (made.unwrap(), need)
+        }
+        // a hundred sides in both terms but the last of each, and in both to the last
+        let a: Vec<usize> = (0..100).collect();
+        let mut b = a.clone();
+        b[99] = 200;
+        let (own, paid) = asked(|pay| alone([&a, &b], pay));
+        assert_eq!((own, paid), ([vec![99], vec![200]], 102));
+        let (own, paid) = asked(|pay| alone([&a, &a], pay));
+        assert_eq!((own, paid), ([vec![], vec![]], 101));
+        // the last pair of a hundred sides, and none
+        let sides: Vec<Side> = (0..100_u8)
+            .map(|k| Side::Plane {
+                p: Point3::new(0.0, 0.0, f64::from(k)),
+                n: Vec3::Z,
+            })
+            .collect();
+        let height = |s: &Side| match s {
+            Side::Plane { p, .. } => p.z,
+            _ => 0.0,
+        };
+        for (least, found, rows) in [(197.0, true, 99), (198.0, false, 100)] {
+            let apart = |a: &Side, b: &Side| height(a) + height(b) >= least;
+            let read = asked(|pay| two_apart(&sides, apart, || pay(1)));
+            assert_eq!(read, (found, rows));
+        }
+        // a wall whose trim is a net's image: a bar with a thinner one leaning out of it
+        let doc = Document::default();
+        let mut p = PlainCx::new();
+        let mut cx = p.cx(&doc);
+        let lean = frame_along(Point3::ORIGIN, Vec3::new(0.6, 0.0, 0.8)).unwrap();
+        let bar = |f: &Frame, r: f64, cx: &mut Cx<'_>| cylinder(f, mm(r), mm(80.0), cx);
+        let thick = bar(&at(0.0, 0.0, -20.0), 13.0, &mut cx).unwrap().body;
+        let thin = bar(&lean, 9.0, &mut cx).unwrap().body;
+        let body = boolean(&thick, &thin, BooleanOp::Union, &mut cx)
+            .unwrap()
+            .body;
+        let dense = |f: &Face<'_>| {
+            f.record().loops.iter().flat_map(|l| &l.uses).any(|u| {
+                matches!(
+                    &u.geom,
+                    UseGeom::Pcurve {
+                        curve: Curve2::Nurbs(_) | Curve2::OnChart(_),
+                        ..
+                    }
+                )
+            })
+        };
+        let wall = body.faces().find(dense).unwrap();
+        let uses = wall.uses().count();
+        let ((), paid) = asked(|pay| pay_trims(wall, pay));
+        assert!(paid > 4 * uses, "{paid} for {uses}");
     }
 
     /// After a refusal by name another construction may be tried, after a defect, a stop or a spent
@@ -2549,7 +2843,14 @@ mod tests {
             let open = BTreeSet::from([on_plane(&body, x, riser)]);
             let shut = BTreeSet::new();
             // the riser at 6 holds the whole body: main's reading takes it, and not this one
-            let few = by_terms(&body, &open, Outer::own(&body, &open), -1.0, &mut cx);
+            let few = by_terms(
+                &body,
+                &open,
+                Outer::own(&body, &open),
+                -1.0,
+                &mut 0,
+                &mut cx,
+            );
             let more = more(&body, &open, -1.0, &mut cx);
             assert_eq!(few.unwrap().is_some(), built, "{riser}");
             assert!(more.unwrap().is_none(), "{riser}");
