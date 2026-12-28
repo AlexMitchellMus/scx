@@ -498,59 +498,88 @@ fn own_workspace_lints(root: &Path) -> Result<String, String> {
     }
 }
 
+/// A dependency table's kind and, for a subtable, the dependency key. A target
+/// qualifier can precede any of the three kinds.
+fn dependency_table(section: &str) -> Option<(Kind, Option<&str>)> {
+    let mut parts = section.split('.').map(str::trim);
+    let kind = parts.find_map(|part| match part {
+        "dependencies" => Some(Kind::Normal),
+        "dev-dependencies" => Some(Kind::Dev),
+        "build-dependencies" => Some(Kind::Build),
+        _ => None,
+    })?;
+    Some((kind, parts.next().map(manifest_name)))
+}
+
+fn manifest_name(value: &str) -> &str {
+    value.trim().trim_matches(['"', '\''])
+}
+
+fn package_field<'a>((key, value): (&str, &'a str)) -> Option<&'a str> {
+    (manifest_name(key) == "package").then(|| manifest_name(value))
+}
+
 /// A member's package name, the crate names it depends on (every dependency table) and
 /// its `publish` setting.
 fn manifest_deps(manifest: &str) -> Manifest {
-    let mut section = String::new();
     let mut out = Manifest::default();
-    let kind_of = |section: &str| {
-        if section.contains("dev-dependencies") {
-            Kind::Dev
-        } else if section.contains("build-dependencies") {
-            Kind::Build
-        } else {
-            Kind::Normal
-        }
-    };
-    for raw in manifest.lines() {
-        let line = strip_comment(raw).trim();
-        if line.is_empty() {
+    let mut lines = manifest
+        .lines()
+        .map(strip_comment)
+        .map(str::trim)
+        .peekable();
+    while let Some(header) = lines.next() {
+        let Some(section) = header.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
             continue;
-        }
-        if line.starts_with('[') {
-            section = line.trim_matches(|c| c == '[' || c == ']').to_string();
-            // `[dependencies.foo]`: the first table that matches, as `dependencies.` is
-            // inside the other two.
-            let table = ["dev-dependencies.", "build-dependencies.", "dependencies."]
-                .into_iter()
-                .find_map(|t| section.find(t).map(|pos| pos + t.len()));
-            if let Some(dep) = table.and_then(|start| section.get(start..)) {
-                out.deps
-                    .push((dep.trim_matches('"').to_string(), kind_of(&section)));
+        };
+        let mut fields = std::iter::from_fn(|| lines.next_if(|line| !line.starts_with('[')))
+            .filter_map(|line| line.split_once('='))
+            .map(|(key, value)| (key.trim(), value.trim()));
+        if section.trim() == "package" {
+            for (key, value) in fields {
+                match key {
+                    "name" => out.name = Some(manifest_name(value).to_string()),
+                    "publish" => out.publish = Some(value.to_string()),
+                    _ => {}
+                }
             }
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else {
+        let Some((kind, subtable)) = dependency_table(section) else {
             continue;
         };
-        let key = key.trim();
-        if section == "package" && key == "name" {
-            out.name = Some(value.trim().trim_matches('"').to_string());
+        if let Some(alias) = subtable {
+            let name = fields.find_map(package_field).unwrap_or(alias);
+            out.deps.push((name.to_string(), kind));
+            continue;
         }
-        if section == "package" && key == "publish" {
-            out.publish = Some(value.trim().to_string());
+        // Dotted fields of one dependency can straddle another dependency. Keep the
+        // first-seen order and let only a package field override the key.
+        let mut names: Vec<(&str, &str)> = Vec::new();
+        for (key, value) in fields {
+            let (alias, package) = if let Some((alias, field)) = key.split_once('.') {
+                (alias, package_field((field, value)))
+            } else {
+                let package = value.strip_prefix('{').and_then(|table| {
+                    table
+                        .trim_end_matches('}')
+                        .split(',')
+                        .filter_map(|f| f.split_once('='))
+                        .find_map(package_field)
+                });
+                (key, package)
+            };
+            let alias = manifest_name(alias);
+            if let Some((_, name)) = names.iter_mut().find(|(a, _)| *a == alias) {
+                if let Some(package) = package {
+                    *name = package;
+                }
+            } else {
+                names.push((alias, package.unwrap_or(alias)));
+            }
         }
-        if section.ends_with("dependencies") {
-            let dep = key.split('.').next().unwrap_or(key).trim_matches('"');
-            let renamed = value
-                .split_once("package")
-                .and_then(|(_, p)| p.split('"').nth(1))
-                .map(str::to_string);
-            out.deps.push((
-                renamed.unwrap_or_else(|| dep.to_string()),
-                kind_of(&section),
-            ));
-        }
+        out.deps
+            .extend(names.into_iter().map(|(_, name)| (name.to_string(), kind)));
     }
     out
 }
@@ -2336,6 +2365,80 @@ mod tests {
             m.deps,
             [("a".to_string(), Kind::Dev), ("b".to_string(), Kind::Build)]
         );
+    }
+
+    #[test]
+    fn renamed_dependencies_have_one_entry_in_every_spelling() {
+        for (table, kind) in [
+            ("dependencies", Kind::Normal),
+            ("dev-dependencies", Kind::Dev),
+            ("build-dependencies", Kind::Build),
+        ] {
+            for declaration in [
+                format!("[{table}]\nn = {{ package = \"scx-num\", path = \"../scx-num\" }}"),
+                format!("[{table}.n]\npath = \"../scx-num\"\npackage = \"scx-num\""),
+                format!("[{table}]\nn.package = \"scx-num\"\nn.path = \"../scx-num\""),
+            ] {
+                let m = manifest_deps(&declaration);
+                assert_eq!(m.deps, [("scx-num".to_string(), kind)], "{declaration}");
+            }
+        }
+    }
+
+    #[test]
+    fn dotted_fields_share_a_key_only_within_their_table() {
+        let m = manifest_deps(
+            "[dependencies]\nn.path = \"../scx-num\"\nb.path = \"../b\"\n\
+             n.package = \"scx-num\"\nb.optional = true\n\
+             local = { path = \"../package\", features = [\"x\"] }\n\
+             [target.'cfg(unix)'.dev-dependencies]\nn.path = \"../n\"\n\
+             [target.'cfg(windows)'.build-dependencies.n]\npackage = \"c\"\npath = \"../c\"",
+        );
+        assert_eq!(
+            m.deps,
+            [
+                ("scx-num".to_string(), Kind::Normal),
+                ("b".to_string(), Kind::Normal),
+                ("local".to_string(), Kind::Normal),
+                ("n".to_string(), Kind::Dev),
+                ("c".to_string(), Kind::Build),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_renamed_testkit_is_still_only_a_dev_dependency_of_the_lab() {
+        let layers = parse_layers("scx-num\n[testkit]\nscx-testkit\n[lab]\nscx-lab\n").unwrap();
+        let check = |declaration: &str| {
+            let mut members = crates(&[("scx-num", &[]), ("scx-testkit", &[])]);
+            members.push(manifest_deps(&format!(
+                "[package]\nname = \"scx-lab\"\npublish = false\n{declaration}"
+            )));
+            check_layers(&layers, &members)
+        };
+        assert_eq!(
+            check("[dependencies.n]\npackage = \"scx-num\"\npath = \"../scx-num\""),
+            ""
+        );
+        // The alias itself names an allowed library.
+        for table in ["dependencies", "dev-dependencies"] {
+            for declaration in [
+                format!("[{table}.scx-num]\npackage = \"scx-testkit\"\npath = \"../scx-testkit\""),
+                format!(
+                    "[{table}]\nscx-num.path = \"../scx-testkit\"\nscx-num.package = \"scx-testkit\""
+                ),
+            ] {
+                let errors = check(&declaration);
+                if table == "dependencies" {
+                    assert!(
+                        errors.contains("scx-lab may not depend on scx-testkit"),
+                        "{errors}"
+                    );
+                } else {
+                    assert_eq!(errors, "");
+                }
+            }
+        }
     }
 
     /// Manifests: each dependency `"x"` is normal, `"dev:x"` a dev-dependency; every crate
