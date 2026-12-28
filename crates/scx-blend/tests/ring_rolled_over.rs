@@ -8,6 +8,8 @@
 //!   `z = 4 - sqrt 7`. The ring ends at radius 8, so a round of 3 or more leaves it.
 //! - The drum: radius 10, 20 high, its top rim rounded 4, turned down to radius 9: the same
 //!   section on the outside.
+//! - The ridge: two rounds of 4, one ending on the plate and one on the wall, meeting in a circle:
+//!   a round of more than 3 leaves a ring on each side.
 //!
 //! The volumes are closed form, by Pappus: the section between the walls and the blend, times the
 //! circle its centroid runs. A chamfer's distance is measured along the faces (research 88), so
@@ -77,12 +79,16 @@ fn edge_through(b: &Brep, p: Point3) -> EdgeId {
 }
 
 fn blended(b: &Brep, e: EdgeId, size: Size, proofs: Proofs) -> Result<Brep, String> {
+    blended_all(b, vec![e], size, proofs)
+}
+
+fn blended_all(b: &Brep, edges: Vec<EdgeId>, size: Size, proofs: Proofs) -> Result<Brep, String> {
     let section = match size {
         Size::Chamfer(_) => Section::Chord,
         _ => Section::Circle,
     };
     let ask = BlendAsk {
-        edges: vec![e],
+        edges,
         size,
         section,
     };
@@ -260,6 +266,68 @@ fn a_posts_round_wider_than_the_ring_lands_on_the_cone() {
         for proofs in MODES {
             let got = blended(&b, e, round(r), proofs);
             bad.extend(wrong(&format!("r {r} {proofs:?}"), got, want, faces));
+        }
+    }
+    none_wrong(&bad);
+}
+
+/// Where the two rings of [`ridge`] meet: as far out from the wall as up from the plate.
+fn ridge_at() -> f64 {
+    0.25 * (14.0 - 124.0_f64.sqrt())
+}
+
+/// The boss of 4 with its foot rounded 4, and a boss of 5 on a plate 1 lower with its foot rounded
+/// 4 as well, its seam `turn` degrees round. The first round ends on the plate at radius 8, the
+/// second on the wall at `z = 3`, and they meet in a circle, the rim: a ball of more than 3 leaves
+/// both, for the wall and the plate. With the rim's two arcs, one alone where the seams are one.
+fn ridge(turn: f64) -> (Brep, [EdgeId; 2]) {
+    // a boss on a plate from `z = -5`, its foot rounded
+    let foot = |[bottom, top]: [f64; 2], r: f64, plate: f64, seam: f64| {
+        let plate = cyl(-5.0, seam, plate, 5.0 + bottom);
+        let b = join(
+            &plate,
+            &cyl(bottom, seam, r, top - bottom),
+            BooleanOp::Union,
+        );
+        let e = edge_through(&b, aside(r, bottom));
+        blended(&b, e, round(4.0), Proofs::Prove).unwrap()
+    };
+    let wide = foot([-1.0, 20.0], 5.0, 15.0, turn);
+    let b = join(&foot([0.0, 15.0], 4.0, 20.0, 0.0), &wide, BooleanOp::Union);
+    let (t, (s, c)) = (ridge_at(), fmath::sin_cos((0.5 * turn).to_radians()));
+    let between = Point3::new((5.0 + t) * c, (5.0 + t) * s, t);
+    let arcs = [
+        edge_through(&b, aside(5.0 + t, t)),
+        edge_through(&b, between),
+    ];
+    (b, arcs)
+}
+
+/// Each arc has a piece of the plate ring's far rim and one of the wall ring's.
+#[test]
+fn a_round_that_leaves_a_ring_on_each_side_lands_on_both_walls() {
+    let mut bad = Vec::new();
+    let d = 3.5;
+    let left = 3.0 + d - 4.0 * fmath::asin(0.25 * (3.0 - ridge_at()));
+    let cut = (0.5 * left * left, left / 3.0);
+    for turn in [0.0, 35.0, 90.0, 180.0] {
+        let (b, [one, other]) = ridge(turn);
+        assert_eq!(one == other, turn == 0.0);
+        for (size, section) in [
+            (round(3.01), round_section(3.01)),
+            (round(3.5), round_section(3.5)),
+            (round(6.0), round_section(6.0)),
+            (chamfer(d), cut),
+        ] {
+            for proofs in MODES {
+                for picks in [vec![one], vec![other], vec![one, other], vec![other, one]] {
+                    let mut picks = picks;
+                    picks.dedup();
+                    let what = format!("seam {turn} {size:?} {picks:?} {proofs:?}");
+                    let got = blended_all(&b, picks, size.clone(), proofs);
+                    bad.extend(wrong(&what, got, boss_volume(section), 6));
+                }
+            }
         }
     }
     none_wrong(&bad);
