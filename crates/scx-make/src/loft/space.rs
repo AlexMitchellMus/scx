@@ -85,15 +85,18 @@ use super::build::{LoftCertificate, LoftEnd, creases, skin_between};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
 use super::guide::{
-    Around, Rounds, Start, WireAt, check_tolerance, rounds, turned_sections, turned_skin,
+    Around, Rounds, Start, WireAt, check_tolerance, rail_corners, rounds, turned_sections,
+    turned_skin,
 };
 use super::held::HeldSections;
 use super::rails::{
     Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, direction_at, in_slab, loft_side,
     met_on, one_way, owe_choices, section_normals, slab_between,
 };
+use super::rolled::Rolled;
 use super::runs::{Unified, unify_column};
 use super::sheet::ring_area;
+use super::slab::At;
 use super::two_rails::{sheet, unit};
 use super::warp::{WARP_SPANS, point_at, points_of, refine};
 use crate::Made;
@@ -403,15 +406,7 @@ fn held(
     if rails.len() >= 3 {
         compatible = refine(&compatible, WARP_SPANS.max(rails.len()))?;
     }
-    let net = Net::new(
-        compatible.count(),
-        compatible.knot_vector().point_count(),
-        compatible.points().to_vec(),
-    )
-    .map_err(LoftError::from)?;
-    let v = grid_parameters(&net, Param::ChordLength)
-        .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
-        .0;
+    let v = parameters(&compatible)?;
     let skin_of = |wires: &CompatibleCurves<3>,
                    v: &[f64],
                    corners: &[usize]|
@@ -571,8 +566,22 @@ fn held(
     if let Some(keeps) = &keeps {
         plain = keeps.plain(&compatible, &v)?.surface;
     }
+    let corners = match (rails, anchors.as_slice()) {
+        ([rail], [met]) if closed => {
+            let met: Vec<f64> = met.iter().map(|a| a.t).collect();
+            rail_corners(rail, &met, tolerance.length().mm(), budget, stop)?
+        }
+        _ => Vec::new(),
+    };
+    let lay = |curves: &CompatibleCurves<3>, _: &Rolled| -> Result<At, LoftError> {
+        let v = parameters(curves)?;
+        let skin = skin_of(curves, &v, &[])?;
+        Ok((v, skin, None))
+    };
     let guides = Railed::of(
         Parts {
+            drawn: planes.iter().map(Option::is_some).collect(),
+            corners,
             rails,
             crossed,
             plain,
@@ -588,6 +597,9 @@ fn held(
             held,
         },
         &compatible,
+        &lay,
+        budget,
+        stop,
     )?;
     let count = v.len();
     let mut start = Vec::with_capacity(count);
@@ -1257,6 +1269,18 @@ pub struct SegmentsNearest {
     pub along: f64,
     /// The distance between the two nearest points.
     pub distance: f64,
+}
+
+/// The parameters the skin through `curves` has them at: their chord lengths.
+fn parameters(curves: &CompatibleCurves<3>) -> Result<Vec<f64>, LoftError> {
+    let net = Net::new(
+        curves.count(),
+        curves.knot_vector().point_count(),
+        curves.points().to_vec(),
+    )?;
+    Ok(grid_parameters(&net, Param::ChordLength)
+        .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
+        .0)
 }
 
 /// The nearest points of the segments `p0 p1` and `q0 q1`: the share along the first, and

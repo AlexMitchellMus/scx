@@ -79,11 +79,13 @@ use super::build::{Loft, LoftEnd, LoftFaces, Plan, RailHeld};
 use super::error::{LoftError, LoftRefusal};
 use super::free::{Free, GAUSS_8};
 use super::guide::{
-    Guides, MAX_WIRES, RailNode, Wire, WireAt, check_tolerance, guided, turned_sections,
-    turned_skin,
+    Guides, MAX_WIRES, RailNode, Wire, WireAt, check_tolerance, guided, rail_corners,
+    turned_sections, turned_skin,
 };
-use super::held::HeldSections;
+use super::held::{HeldSections, LAID};
+use super::rolled::{Corner, Rolled};
 use super::section::{Holds, Piece, Placed, Section};
+use super::slab::At;
 use super::space::nearest;
 use super::warp::{WARP_SPANS, point_at, points_of, refine, warp_station, with_points};
 use crate::Made;
@@ -751,6 +753,11 @@ pub(super) struct Railed<'a> {
     size: f64,
     /// The planes the stations keep ([`side_planes`]): none for three or more rails.
     planes: Vec<SidePlane>,
+    /// One rail along sections that lean to each other: how they turn. `plain` and `v` are then the
+    /// loft's laid out without the turns.
+    rolled: Option<Rolled>,
+    /// What the unrolled loft's parameters owe.
+    laid: Option<Owed>,
     res: f64,
     /// The larger of the resolution and the loft's tolerance: how far two rails meeting on
     /// the skin may ask for different points ([`Railed::meetings`]).
@@ -780,6 +787,9 @@ pub(super) struct Railed<'a> {
     kept_built: OnceLock<()>,
 }
 
+/// Makes the plain loft through sections laid out without their turns ([`Rolled::unrolled`]).
+pub(super) type Lay<'l> = dyn Fn(&CompatibleCurves<3>, &Rolled) -> Result<At, LoftError> + 'l;
+
 /// What a [`Railed`] is made of, past its anchors.
 pub(super) struct Parts<'a> {
     pub(super) rails: &'a [NurbsCurve<3>],
@@ -798,6 +808,10 @@ pub(super) struct Parts<'a> {
     pub(super) within: f64,
     /// The rails held through a section's point past the resolution.
     pub(super) held: Vec<RailHeld>,
+    /// Of each wire met, whether it is a section with a plane (or the apex after one).
+    pub(super) drawn: Vec<bool>,
+    /// What one rail does at the sections it turns a corner at, and by how much it turns.
+    pub(super) corners: Vec<(usize, Corner, f64)>,
 }
 
 /// What a span's stations turn about.
@@ -991,8 +1005,21 @@ impl<'a> Railed<'a> {
         {
             normals.push(last);
         }
+        let mut drawn = vec![true; plan.placed.len()];
+        drawn.extend(plan.apex.map(|_| true));
+        let corners = match (rails, anchors.as_slice()) {
+            ([rail], [met]) if plan.ends.iter().all(LoftEnd::is_free) => {
+                let met: Vec<f64> = met.iter().map(|a: &Anchor| a.t).collect();
+                rail_corners(rail, &met, reach.within, budget, stop)?
+            }
+            _ => Vec::new(),
+        };
+        let lay =
+            |curves: &CompatibleCurves<3>, rolled: &Rolled| plan.unrolled(curves, rolled, stop);
         Self::of(
             Parts {
+                drawn,
+                corners,
                 rails,
                 crossed,
                 plain: plan.plain.surface.clone(),
@@ -1008,12 +1035,21 @@ impl<'a> Railed<'a> {
                 held,
             },
             &plan.curves,
+            &lay,
+            budget,
+            stop,
         )
     }
 
     /// The guides of `parts`, the loft's size read off `curves`' control points; two rails
     /// meeting a section within the resolution are refused.
-    pub(super) fn of(parts: Parts<'a>, curves: &CompatibleCurves<3>) -> Result<Self, LoftError> {
+    pub(super) fn of(
+        parts: Parts<'a>,
+        curves: &CompatibleCurves<3>,
+        lay: &Lay<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, LoftError> {
         let Parts {
             rails,
             crossed,
@@ -1028,6 +1064,8 @@ impl<'a> Railed<'a> {
             res,
             within,
             held,
+            drawn,
+            corners,
         } = parts;
         for (r, a) in anchors.iter().enumerate() {
             for b in anchors.iter().skip(r + 1) {
@@ -1056,7 +1094,44 @@ impl<'a> Railed<'a> {
             Vec::new()
         };
         let centred = guided_at_the_middles(&plain, &v, &anchors, sections, size)?;
+        let (mut plain, mut v, mut laid) = (plain, v, None);
+        let rolled = match anchors.as_slice() {
+            [met] => {
+                let at: Vec<(usize, Corner)> = corners.iter().map(|&(k, c, _)| (k, c)).collect();
+                let apex = v.len() > sections;
+                Rolled::of(curves, &normals, &drawn, &at, apex)?
+                    // (a flat side the rail runs in stays flat: only turned in its own plane)
+                    .filter(|r| {
+                        planes.iter().all(|p| {
+                            r.axes()
+                                .all(|axis| axis.cross(p.normal).length() <= side_planes::ANGLE)
+                        })
+                    })
+                    .map(|r| (r, met))
+            }
+            _ => None,
+        };
+        let rolled = if let Some((rolled, met)) = rolled {
+            let flat = rolled.unrolled(curves)?;
+            let shares = laid_shares(&rolled, met, &corners);
+            let (at, skin, owed) = lay(&flat, &rolled)?;
+            let equal = HeldSections::within(&flat, &at, &shares, LAID)?;
+            plain = if let Some(equal) = equal {
+                equal.plain(&flat, &at)?.surface
+            } else if shares.is_empty() {
+                laid = owed;
+                skin.surface
+            } else {
+                turned_skin(&flat, &at, &shares, budget, stop)?.surface
+            };
+            v = at;
+            Some(rolled)
+        } else {
+            None
+        };
         let mut railed = Self {
+            rolled,
+            laid,
             rails,
             crossed,
             plain,
@@ -1330,7 +1405,7 @@ impl<'a> Railed<'a> {
     pub(super) fn choices(&self) -> Vec<Owed> {
         let kept = self.kept_built.get().map(|()| Owed::KeptSpan);
         let axis = self.axis_built.get().map(|()| Owed::StationAxis);
-        kept.into_iter().chain(axis).collect()
+        kept.into_iter().chain(axis).chain(self.laid).collect()
     }
 
     /// Records the loft's sampled choices on `body`, its result ([`owe_choices`]).
@@ -1340,6 +1415,20 @@ impl<'a> Railed<'a> {
 
     fn row(&self, v: f64) -> Result<NurbsCurve<3>, LoftError> {
         Ok(self.plain.iso(ParamAxis::V, v)?)
+    }
+
+    /// The plain loft's row `f` of the way across `span`, at its parameter `v`, turned with the
+    /// sections ([`Rolled`]).
+    fn row_at(&self, span: usize, f: f64, v: f64) -> Result<NurbsCurve<3>, LoftError> {
+        let row = self.row(v)?;
+        let Some(motion) = self.rolled.as_ref().and_then(|r| r.at(span, f)) else {
+            return Ok(row);
+        };
+        let points: Vec<Point3> = points_of(&row)
+            .into_iter()
+            .map(|p| motion.point(p))
+            .collect();
+        with_points(&row, &points)
     }
 
     /// The station `f` of the way across `span`, before its map.
@@ -1354,8 +1443,12 @@ impl<'a> Railed<'a> {
             return Err(bad);
         };
         let v = v0 + f * (v1 - v0);
-        let row = self.row(v)?;
-        let normal = (n0 + (n1 - n0) * f)
+        let row = self.row_at(span, f, v)?;
+        let between = match &self.rolled {
+            Some(rolled) => rolled.normal(span, f, [n0, n1]),
+            None => n0 + (n1 - n0) * f,
+        };
+        let normal = between
             .normalized()
             .ok_or(LoftError::Refused(LoftRefusal::Turning { span }))?;
         let count = self.crossed.len();
@@ -1443,7 +1536,8 @@ impl<'a> Railed<'a> {
 
     /// `span`'s normal where the loft's own direction is known to be it ([`half_turned`]).
     fn common(&self, span: usize) -> Option<Vec3> {
-        self.parallel(span).filter(|&n| half_turned(&self.plain, n))
+        self.parallel(span)
+            .filter(|&n| self.rolled.is_none() && half_turned(&self.plain, n))
     }
 
     /// Whether a trial station of `span` turned about the loft's direction is found behind the
@@ -1456,7 +1550,7 @@ impl<'a> Railed<'a> {
         for i in 0..=TIPPED {
             let f = f64::from(i) / f64::from(TIPPED);
             let row = if i == 0 || i == TIPPED {
-                self.row(v0 + f * (v1 - v0))
+                self.row_at(span, f, v0 + f * (v1 - v0))
             } else {
                 self.built(span, f).map(|(row, _)| row)
             };
@@ -1538,8 +1632,33 @@ impl<'a> Railed<'a> {
         {
             return Ok((centroid(row, span)?, normal));
         }
-        middle(&self.plain, &self.v, row, v, span)
+        let (middle, way) = middle(&self.plain, &self.v, row, v, span)?;
+        let motion = self.rolled.as_ref().and_then(|r| {
+            let (&a, &b) = (self.v.get(span)?, self.v.get(span + 1)?);
+            r.at(span, (v - a) / (b - a))
+        });
+        Ok((middle, motion.map_or(way, |m| m.way(way))))
     }
+}
+
+/// By how much the plain loft through the sections laid out without the turns of `rolled` turns a corner
+/// at each of `corners`: the rail's turn there over its turn from the section before to the one after,
+/// chord to chord, both laid out ([`turned_sections`]'s share). The rail meets the sections at `met`.
+fn laid_shares(
+    rolled: &Rolled,
+    met: &[Anchor],
+    corners: &[(usize, Corner, f64)],
+) -> Vec<(usize, f64)> {
+    let at = |k: usize| met.get(k).map(|a| rolled.point_back(k, a.on));
+    corners
+        .iter()
+        .filter_map(|&(k, _, turn)| {
+            let (a, b, c) = (at(k.checked_sub(1)?)?, at(k)?, at(k + 1)?);
+            let (into, on) = (b - a, c - b);
+            let whole = fmath::atan2(into.cross(on).length(), into.dot(on));
+            Some((k, if turn < whole { turn / whole } else { 1.0 }))
+        })
+        .collect()
 }
 
 /// Whether there is one rail and, at each of the first `sections` sections, the point it
@@ -1694,6 +1813,12 @@ impl Guides for Railed<'_> {
                     .collect())
             }
         }
+    }
+
+    fn wide(&self, span: usize, f: f64) -> bool {
+        self.rolled
+            .as_ref()
+            .is_some_and(|r| r.wide(span, f, self.within, self.size))
     }
 
     fn station(

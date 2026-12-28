@@ -35,6 +35,10 @@ use super::error::{LoftDefect, LoftError};
 /// coordinates that size (the pin's `PLACED`).
 const PLACED: f64 = 64.0 * f64::EPSILON;
 
+/// [`PLACED`] for sections that were turned back into parallel planes too, one turn after another
+/// ([`rolled`](super::rolled)).
+pub(super) const LAID: f64 = 1024.0 * f64::EPSILON;
+
 /// The plain loft across sections with equal neighbours (the [module](self)).
 pub(super) struct HeldSections {
     /// The derivatives of each section's control points in homogeneous space, as the loft comes in
@@ -56,10 +60,20 @@ impl HeldSections {
         v: &[f64],
         corners: &[(usize, f64)],
     ) -> Result<Option<Self>, LoftError> {
+        Self::within(sections, v, corners, PLACED)
+    }
+
+    /// [`HeldSections::of`] of sections whose equal ones are equal within `placed` of their coordinates.
+    pub(super) fn within(
+        sections: &CompatibleCurves<3>,
+        v: &[f64],
+        corners: &[(usize, f64)],
+        placed: f64,
+    ) -> Result<Option<Self>, LoftError> {
         let rows = rows(sections);
         let equal: Vec<bool> = rows
             .windows(2)
-            .map(|w| matches!(w, [a, b] if only_shifted(a, b)))
+            .map(|w| matches!(w, [a, b] if only_shifted(a, b, placed)))
             .collect();
         if !equal.contains(&true) || equal.iter().all(|e| *e) {
             return Ok(None);
@@ -362,9 +376,9 @@ fn monotone_slope((dl, hl): (f64, f64), (dr, hr): (f64, f64)) -> f64 {
     (l + r) / (l / dl + r / dr)
 }
 
-/// Whether `b` is `a` shifted: every control point by the same way, within [`PLACED`], and of the
+/// Whether `b` is `a` shifted: every control point by the same way, within `placed`, and of the
 /// same weight.
-fn only_shifted(a: &Row<'_>, b: &Row<'_>) -> bool {
+fn only_shifted(a: &Row<'_>, b: &Row<'_>, placed: f64) -> bool {
     let place = |p: &[f64; 3]| Point3::from_array(*p);
     let pairs = || a.0.iter().zip(b.0).map(|(p, q)| (place(p), place(q)));
     let Some(shift) = pairs().next().map(|(p, q)| q - p) else {
@@ -373,7 +387,7 @@ fn only_shifted(a: &Row<'_>, b: &Row<'_>) -> bool {
     let size = pairs().fold(0.0_f64, |m, (p, q)| {
         m.max(p.to_vec().length()).max(q.to_vec().length())
     });
-    pairs().all(|(p, q)| (q - p - shift).length() <= PLACED * size) && same_weights(a, b)
+    pairs().all(|(p, q)| (q - p - shift).length() <= placed * size) && same_weights(a, b)
 }
 
 /// Whether two rows have the same weights, to the rounding of placing them.

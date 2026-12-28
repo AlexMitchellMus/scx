@@ -89,11 +89,10 @@ fn volume(m: &Made<LoftFaces>) -> f64 {
 /// as far off the arc as the loft's tolerance, 0.9 times and a quarter. A joint of the chords lies at
 /// every section.
 ///
-/// Pappus: the volume is `36 pi * 20 pi`. The loft's own middle is a cubic through the four, `R h^4 /
-/// 24 = 0.125` off the bend at most, `h` a sixth of pi, and a station is sized by the rail's distance
-/// from it, 6: its area is out by at most `2 * 0.125 / 6`, 4.2 %. The chords are no corners: the
-/// pipe is one wall. Taken for corners, they gave 31 to 34 % too much outside and 27 % too little
-/// inside.
+/// Pappus: the volume is `36 pi * 20 pi`. The loft's middle runs round the bend with its sections
+/// (PF11321), and a station is sized by the rail's distance from it, 6: chords two tolerances off, 0.002
+/// of 6, change its area by 0.4 % at most. The chords are no corners: the pipe is one wall. Taken for
+/// corners, they gave 31 to 34 % too much outside and 27 % too little inside.
 #[test]
 fn a_pipe_round_a_bend_keeps_its_size_however_its_rail_is_drawn() {
     let quarter = PI / 2.0;
@@ -117,7 +116,7 @@ fn a_pipe_round_a_bend_keeps_its_size_however_its_rail_is_drawn() {
                 let what = format!("size {k}, rail {out}, {n} chords");
                 assert_eq!(made.faces.walls.len(), 1, "{what}");
                 let v = volume(&made);
-                assert!((v - right).abs() < 0.042 * right, "{what}: {v} for {right}");
+                assert!((v - right).abs() < 0.005 * right, "{what}: {v} for {right}");
                 sizes.push(v / right);
             }
         }
@@ -127,6 +126,41 @@ fn a_pipe_round_a_bend_keeps_its_size_however_its_rail_is_drawn() {
                 .iter()
                 .fold((f64::INFINITY, 0.0_f64), |(l, h), &x| (l.min(x), h.max(x)));
             assert!(hi - lo < 0.01, "size {k}: {sizes:?}");
+        }
+    }
+}
+
+/// A pipe of radius 5 that runs 40 straight and then round a bend of radius 30, through three circles:
+/// at its start, where the bend begins, and at its end. One rail along its outer or its inner side.
+///
+/// The volume is the area times the middle's way, `25 pi (40 + 30 a)`. The first two sections are equal,
+/// so the run between them is straight (PF10908); the bend past it turns with its sections (PF11321).
+/// Each of the two alone left the bend's middle off its arc, and one rail sizes by the distance from it.
+#[test]
+fn a_straight_run_into_a_bend_keeps_its_size() {
+    for degrees in [30.0, 60.0, 90.0] {
+        let turn = PI * degrees / 180.0;
+        let ring = |x: f64, y: f64, a: f64| {
+            let ring = Segment::circle(Point2::new(0.0, 0.0), 5.0, Sense::Forward);
+            standing(x, y, a, vec![ring])
+        };
+        let end = [30.0 * fmath::cos(turn), 30.0 * fmath::sin(turn)];
+        let sections = [
+            ring(30.0, -40.0, 0.0),
+            ring(30.0, 0.0, 0.0),
+            ring(end[0], end[1], turn),
+        ];
+        let right = PI * 25.0 * (40.0 + 30.0 * turn);
+        for r in [35.0, 25.0] {
+            for n in [30, 300] {
+                let mut rail = vec![[r, -40.0, 0.0]];
+                rail.extend(arc([0.0; 2], r, 0.0, turn, n));
+                let v = volume(&lofted(&sections, &chords(&rail), 5e-3));
+                assert!(
+                    (v - right).abs() < 0.005 * right,
+                    "{degrees} degrees, rail {r}, {n} chords: {v} for {right}"
+                );
+            }
         }
     }
 }
@@ -216,10 +250,10 @@ fn a_kink_beside_a_short_leg_is_a_corner() {
 /// rail up the middle of its outer or its inner side, the bend's part of it in 300 chords.
 ///
 /// The area, 100, times the middle's way: a mitre takes from one leg what it gives the other. Straight
-/// on, the loft is ruled and exact. Round the bend the sections are 15 degrees apart, and the middle's
-/// cubic `40 h^4 / 24 = 0.0078` off, of 5 from the rail: 0.31 % of the area; the piece past the corner
-/// has its end free there, for which the bound is taken twice. The corner cuts each wall in two. Run
-/// through smooth, the bend at 10 degrees had 12 % too much inside.
+/// on, the loft is ruled and exact. Round the bend the middle turns with the sections. Inside, the rail
+/// runs from the mitre straight onto the bend's side, off it by `hypot(35, 5 tan 30) - 35 = 0.12` of 5 at
+/// most, for the corner of 60 degrees, and only at the bend's start: 0.62 % is allowed. The corner
+/// cuts each wall in two. Run through smooth, the bend at 10 degrees had 12 % too much inside.
 #[test]
 fn a_bar_round_a_true_corner_keeps_its_size() {
     let h = 5.0;
@@ -335,31 +369,15 @@ fn a_span_between_equal_sections_keeps_its_size_before_a_taper() {
                 let what = format!("round {round}, smooth {smooth}, {} rails", rails.len());
                 let made = along(&sections, &rails, 4e-3);
                 let mut seen = 0;
-                for &wall in &made.faces.walls {
-                    // (a flat wall is its plane; the volume below holds it)
-                    let Surface::Nurbs(net) = made.body.face(wall).unwrap().surface() else {
-                        continue;
+                // (a flat wall is its plane; the volume below holds it)
+                for p in on_walls(&made).into_iter().filter(|p| p.z <= 30.0) {
+                    let from = if round {
+                        (p.x * p.x + p.y * p.y).sqrt()
+                    } else {
+                        p.x.abs().max(p.y.abs())
                     };
-                    let d = net.domain();
-                    for i in 0..=16 {
-                        for j in 0..=64 {
-                            let u = d.x_min() + (d.x_max() - d.x_min()) * f64::from(i) / 16.0;
-                            let v = d.y_min() + (d.y_max() - d.y_min()) * f64::from(j) / 64.0;
-                            let p = Point3::from_array(
-                                net.point([u, v], [Approach::Above; 2]).unwrap(),
-                            );
-                            if p.z > 30.0 {
-                                continue;
-                            }
-                            let from = if round {
-                                (p.x * p.x + p.y * p.y).sqrt()
-                            } else {
-                                p.x.abs().max(p.y.abs())
-                            };
-                            assert!((from - 5.0).abs() < 4e-3, "{what}: {p:?}");
-                            seen += 1;
-                        }
-                    }
+                    assert!((from - 5.0).abs() < 4e-3, "{what}: {p:?}");
+                    seen += 1;
                 }
                 assert!(seen > 0, "{what}");
                 let past = volume(&made) - 30.0 * area(5.0);
@@ -461,5 +479,74 @@ fn past_a_corner_after_an_equal_span_the_loft_is_ruled() {
         let rail = chords(&[[d, 0.0, 0.0], [d, 0.0, 30.0], [to, 0.0, 42.0]]);
         let v = volume(&lofted(&sections, &rail, 4e-3));
         assert!((v - 3784.0).abs() < 1e-6, "{d}: {v}");
+    }
+}
+
+/// Every point of a grid on the NURBS walls of `m`.
+fn on_walls(m: &Made<LoftFaces>) -> Vec<Point3> {
+    let mut out = Vec::new();
+    for &wall in &m.faces.walls {
+        let Surface::Nurbs(net) = m.body.face(wall).unwrap().surface() else {
+            continue;
+        };
+        let d = net.domain();
+        for i in 0..=16 {
+            for j in 0..=64 {
+                let u = d.x_min() + (d.x_max() - d.x_min()) * f64::from(i) / 16.0;
+                let v = d.y_min() + (d.y_max() - d.y_min()) * f64::from(j) / 64.0;
+                let p = net.point([u, v], [Approach::Above; 2]).unwrap();
+                out.push(Point3::from_array(p));
+            }
+        }
+    }
+    out
+}
+
+/// A quarter bend of radius 40 of a pipe of radius 6 (PF11321), from its two end circles, or with one
+/// or two sections between, evenly or not, along one rail outside, inside or on top, from either end.
+///
+/// Pappus: `36 pi * 20 pi = 720 pi^2`. Every point of the wall is 6 from the bend's circle: the sections
+/// between are circles, not only as large. The rail is in chords a quarter of the tolerance, 6e-3, off
+/// its arc, and the wall is held along it alone, so a few tolerances are allowed. The loft's middle ran
+/// straight between two sections: outside the pipe had 7 times its volume, inside half or none.
+#[test]
+fn a_quarter_bend_along_one_rail_is_the_pipe_from_any_sections_and_side() {
+    let quarter = PI / 2.0;
+    let right = 720.0 * PI * PI;
+    let ring = |a: f64| {
+        let ring = Segment::circle(Point2::new(0.0, 0.0), 6.0, Sense::Forward);
+        standing(40.0 * fmath::cos(a), 40.0 * fmath::sin(a), a, vec![ring])
+    };
+    for shares in [
+        vec![0.0, 1.0],
+        vec![0.0, 0.5, 1.0],
+        vec![0.0, 0.2, 1.0],
+        vec![0.0, 0.25, 0.6, 1.0],
+    ] {
+        for (r, z) in [(46.0, 0.0), (34.0, 0.0), (40.0, 6.0)] {
+            // Chords of the angle `a` stand `46 a^2 / 8` off, 0.0014 for 100 of them; a joint at every
+            // section above.
+            let mut points = arc([0.0; 2], r, 0.0, quarter, 100);
+            for p in &mut points {
+                p[2] = z;
+            }
+            for back in [false, true] {
+                let mut sections: Vec<Section> = shares.iter().map(|s| ring(s * quarter)).collect();
+                let mut points = points.clone();
+                if back {
+                    sections.reverse();
+                    points.reverse();
+                }
+                let what = format!("sections at {shares:?}, rail {r} {z}, back {back}");
+                let made = lofted(&sections, &chords(&points), 6e-3);
+                let v = volume(&made);
+                assert!((v - right).abs() < 2e-3 * right, "{what}: {v} for {right}");
+                for p in on_walls(&made) {
+                    let out = (p.x * p.x + p.y * p.y).sqrt() - 40.0;
+                    let from = (out * out + p.z * p.z).sqrt();
+                    assert!((from - 6.0).abs() < 0.02, "{what}: {p:?} {from}");
+                }
+            }
+        }
     }
 }

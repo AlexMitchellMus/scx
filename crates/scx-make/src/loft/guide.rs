@@ -82,6 +82,7 @@
 use scx_brep::Document;
 use scx_brep::op::Cx;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Accuracy;
@@ -99,6 +100,7 @@ use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::free::GAUSS_8;
 use super::grid::Flat;
 use super::passes::passes;
+use super::rolled::Corner;
 use super::section::Section;
 use crate::Made;
 use crate::error::MakeError;
@@ -167,6 +169,13 @@ pub trait Guides {
         f: f64,
         skin: &NurbsCurve<3>,
     ) -> Result<NurbsCurve<3>, LoftError>;
+
+    /// Whether two wires `f` of the step between sections `span` and `span + 1` apart are too far
+    /// apart for the skin to follow what the guide makes between them, the rails held or not; the loop
+    /// then puts a station there. Never by default: a station is where a rail asks for one.
+    fn wide(&self, _span: usize, _f: f64) -> bool {
+        false
+    }
 
     /// The rails held through a section's point farther than the resolution from where they
     /// meet it ([`LoftCertificate::held`]); none by default.
@@ -264,7 +273,7 @@ pub(super) fn turned_sections(
         for (i, rail) in rails.iter().enumerate() {
             let t = met(i, k).ok_or(LoftError::Defect(LoftDefect::Matching))?;
             let beside = [k - 1, k + 1].map(|k| met(i, k).unwrap_or_else(|| rail.domain().max()));
-            let Some(turn) = drawn_corner(rail, t, beside, tol, budget, stop)? else {
+            let Some((_, turn)) = drawn_corner(rail, t, beside, tol, budget, stop)? else {
                 continue;
             };
             let mut at = [Point3::ORIGIN; 3];
@@ -305,6 +314,66 @@ pub(super) fn turned_skin(
     })
 }
 
+/// The inner sections a loft along the one `rail` turns a corner at ([`turned_sections`]), what the rail
+/// does there and by how much it turns, meeting section `k` at the parameter `met[k]`.
+// perf: `turned_sections`', and the control points of the rail beside each corner.
+pub(super) fn rail_corners(
+    rail: &NurbsCurve<3>,
+    met: &[f64],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(usize, Corner, f64)>, LoftError> {
+    let mut out = Vec::new();
+    for (k, w) in met.windows(3).enumerate() {
+        let &[before, t, after] = w else { continue };
+        let Some((at, turn)) = drawn_corner(rail, t, [before, after], tol, budget, stop)? else {
+            continue;
+        };
+        let (Some((back, _)), Some((on, _))) = (
+            way_out(rail, at, false, budget, stop)?,
+            way_out(rail, at, true, budget, stop)?,
+        ) else {
+            continue;
+        };
+        let mut straight = [false; 2];
+        for (s, end) in straight.iter_mut().zip([before, after]) {
+            *s = runs_straight(rail, at, end, tol)?;
+        }
+        out.push((
+            k + 1,
+            Corner {
+                into: -back,
+                on,
+                straight,
+            },
+            turn,
+        ));
+    }
+    Ok(out)
+}
+
+/// Whether `rail` stays within `tol` of the line between its points at `a` and `b`, by its control
+/// points.
+fn runs_straight(rail: &NurbsCurve<3>, a: f64, b: f64, tol: f64) -> Result<bool, LoftError> {
+    if a == b {
+        return Ok(true);
+    }
+    let range = Extent1d::new(a.min(b), a.max(b)).ok_or(LoftError::Defect(LoftDefect::Matching))?;
+    let part = rail.trimmed(range)?;
+    let points = part.points();
+    let (Some(&p), Some(&q)) = (points.first(), points.last()) else {
+        return Ok(true);
+    };
+    let p = Point3::from_array(p);
+    let Some(way) = (Point3::from_array(q) - p).normalized() else {
+        return Ok(false);
+    };
+    Ok(points
+        .iter()
+        .all(|&x| (Point3::from_array(x) - p).cross(way.as_vec()).length() <= tol))
+}
+
 /// Whether `rail` turns a corner within `tol` of its point at `t`, however slight past [`CORNER`].
 // perf: a point per breakpoint within `tol` of the rail's point, a control point either side of each full one,
 // each charged.
@@ -327,13 +396,15 @@ fn corner_at(
 /// more than the bend it is drawn along does; `None` where it turns none. `beside` are the parameters
 /// it meets the sections before and after at.
 ///
-/// - **A corner turns more than the bend beside it.** A curve of curvature `c` drawn in chords turns by
-///   `c (a + b) / 2` where chords `a` and `b` long meet, whatever their lengths, and one way. So the
-///   next joint on either side says how the rail bends there: the way it turns, by its turn over half
-///   its two chords ([`beside_joint`]). Each side explains its own chord's half, and what is left of
-///   the turn, as a vector along its axis, is the corner. An arc has none left at chords even or
-///   uneven, nor where one arc runs into another or into a line. A line and an arc that meet at an
-///   angle keep that angle, and a turn the other way explains nothing.
+/// - **A corner turns more than the bend beside it.** The bend is estimated from the neighbouring turns. A
+///   curve of curvature `c` drawn in short chords turns by about `c (a + b) / 2` where chords `a` and
+///   `b` long meet, and one way. So the next joint on either side says how the rail bends there: the
+///   way it turns, by its turn over half its two chords ([`beside_joint`]). Each side explains its own
+///   chord's half, and what is left of the turn, as a vector along its axis, is the corner. A line and
+///   an arc that meet at an angle keep that angle.
+/// - **How far the estimate holds.** Measured on pipes round a bend: even chords 0.25 to 2 tolerances
+///   off the arc, uneven ones up to 1.9, are no corners. Uneven chords far coarser than the tolerance,
+///   and neighbours that differ by more than [`ALIKE`], can still be read as corners (PF11382).
 /// - **One side's circle may explain the whole turn**, run on through the other chord: then there is no
 ///   corner. So it is at an arc's first and last joint, and beside the joint where its radius changes.
 ///   Short of that, a side that says nothing bends by nothing. Joints at the sections alone all
@@ -356,7 +427,7 @@ fn drawn_corner(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<f64>, LoftError> {
+) -> Result<Option<(f64, f64)>, LoftError> {
     let ends = [beside[0].min(beside[1]), beside[0].max(beside[1])];
     let mut found = None;
     joints(rail, t, tol, budget, stop, |k, turn, budget, stop| {
@@ -388,7 +459,7 @@ fn drawn_corner(
             }
             left = left.or(Some(over));
         }
-        found = left;
+        found = left.map(|over| (k, over));
         Ok(found.is_some())
     })?;
     Ok(found)
@@ -984,6 +1055,18 @@ pub(super) fn rounds(
             .filter(|s| !within(s.bound, tol))
             .map(|s| s.wires[0])
             .collect();
+        for (i, pair) in wires.windows(2).enumerate() {
+            let [a, b] = pair else { continue };
+            let end = if b.place.0 == a.place.0 {
+                b.place.1
+            } else {
+                1.0
+            };
+            if guides.wide(a.place.0, end - a.place.1) {
+                failing.push(i);
+            }
+        }
+        failing.sort_unstable();
         failing.dedup();
         beside_corners(&mut failing, rails, &wires, &corners, tol, budget, stop)?;
         if !failing.is_empty() && wires.len() >= MAX_WIRES {
@@ -1312,7 +1395,8 @@ mod tests {
         let ask = |points: &[[f64; 2]], k: f64, beside: [f64; 2]| {
             let rail = polyline(points).expect("a polyline");
             let budget = &mut Budget::unlimited();
-            drawn_corner(&rail, k, beside, 1e-3, budget, &Stop::new()).expect("read")
+            let found = drawn_corner(&rail, k, beside, 1e-3, budget, &Stop::new());
+            found.expect("read").map(|(_, turn)| turn)
         };
         let arc: Vec<[f64; 2]> = (0..=12).map(on).collect();
         assert_eq!(ask(&arc, 6.0, [0.0, 12.0]), None);
@@ -1359,7 +1443,8 @@ mod tests {
         for (points, k, beside) in four_ways(points, k, beside) {
             let rail = polyline(&points).expect("a polyline");
             let budget = &mut Budget::unlimited();
-            found.push(drawn_corner(&rail, k, beside, tol, budget, &Stop::new()).expect("read"));
+            let one = drawn_corner(&rail, k, beside, tol, budget, &Stop::new()).expect("read");
+            found.push(one.map(|(_, turn)| turn));
         }
         let same = |f: &Option<f64>| match (f, found[0]) {
             (Some(a), Some(b)) => (a - b).abs() < 1e-9,

@@ -39,6 +39,7 @@ mod pierce;
 mod points;
 mod rails;
 mod reverse;
+mod rolled;
 mod runs;
 mod scale;
 mod section;
