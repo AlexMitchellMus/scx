@@ -2463,7 +2463,7 @@ fn corners(planes: &[(Vec3, f64)]) -> Vec<Point3> {
                 continue;
             }
             let at = Point3::ORIGIN + (m.cross(run) * c + run.cross(n) * e) / run.dot(run);
-            for &(w, f) in &planes[j + 1..] {
+            for &(w, f) in planes.iter().skip(j + 1) {
                 let rate = w.dot(run);
                 if rate.abs() > 1e-9 {
                     let p = at + run * ((f - w.dot(at.to_vec())) / rate);
@@ -2488,9 +2488,7 @@ fn corners(planes: &[(Vec3, f64)]) -> Vec<Point3> {
 /// The end `pick` of [`leaning_end`] and how far it goes to stand `past` the tip of the side
 /// `side`, on the end of its chord that `sign` names.
 fn to_tip(planes: &[(Vec3, f64)], pick: usize, side: usize, sign: f64) -> f64 {
-    let (n, c) = planes[pick];
-    let (m, e) = planes[2 - pick];
-    let (w, off) = planes[side];
+    let [(n, c), (m, e), (w, off)] = [pick, 2 - pick, side].map(|i| *planes.get(i).unwrap());
     let across = Vec3::new(-w.y, w.x, 0.) * sign;
     let at = w * off + across * (100. - off * off).sqrt();
     let tip = at + Vec3::Z * ((e - m.dot(at)) / m.z);
@@ -2507,6 +2505,19 @@ fn end_of(b: &Brep, (n, c): (Vec3, f64)) -> FaceId {
     id
 }
 
+/// Lean and turn, sides, the end picked, the side and which end of its chord, how far past
+/// the tip, corners, how far off, whether the way back is built.
+type Case<'a> = (
+    [f64; 2],
+    &'a [[f64; 2]],
+    usize,
+    (usize, f64),
+    f64,
+    usize,
+    f64,
+    bool,
+);
+
 /// Beside the tip of a side's chord every corner stands where the planes and the wall meet, the
 /// two ends of an edge of one to two resolutions apart too. Only corners within the resolution
 /// of each other are one.
@@ -2514,18 +2525,6 @@ fn end_of(b: &Brep, (n, c): (Vec3, f64)) -> FaceId {
 fn an_end_beside_a_tip_keeps_every_corner() {
     let two: &[[f64; 2]] = &[[90., 9.5], [-90., 7.]];
     let slight = 0.04_f64.to_degrees();
-    // Lean and turn, sides, the end picked, the side and which end of its chord, how far past
-    // the tip, corners, how far off, whether the way back is built.
-    type Case<'a> = (
-        [f64; 2],
-        &'a [[f64; 2]],
-        usize,
-        (usize, f64),
-        f64,
-        usize,
-        f64,
-        bool,
-    );
     let cases: [Case<'_>; 7] = [
         // A chord of 1.8e-5 on the leaning end, which the cut puts there.
         ([slight, 35.], two, 0, (4, 1.), 6e-7, 10, 1e-6, true),
