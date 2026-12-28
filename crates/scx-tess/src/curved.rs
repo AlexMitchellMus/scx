@@ -38,7 +38,9 @@
 //! its centroid as a new point and the face is triangulated again, at most [`ROUNDS`] times.
 
 mod history;
+mod sections;
 pub(crate) use history::{Bounds as TriangleBounds, Checks, Samples};
+pub(crate) use sections::Sections;
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::collections::{HashMap, VecDeque};
@@ -1685,24 +1687,35 @@ pub(crate) fn middle(uv: [Point2; 3], pole: [bool; 3]) -> Point2 {
     if n > 0.0 { Point2::new(u / n, g.y) } else { g }
 }
 
-/// A circular cross section with a varying radius and strictly positive Bernstein values.
-pub(crate) fn positive_round(surface: &Surface) -> bool {
+/// The Bernstein radii of a varying circular cross section, in spine order.
+fn round_radii(surface: &Surface) -> Option<&[f64]> {
     use scx_surface::blend::{LawRound, Measure, Section, Size};
     let Surface::Procedural(p) = surface else {
-        return false;
+        return None;
     };
     let scx_surface::Definition::Blend(b) = p.definition() else {
-        return false;
+        return None;
     };
     let blend = b.base().blend();
     let Size::Law(law) = blend.size() else {
-        return false;
+        return None;
     };
-    blend.section() == Section::Circle
+    (blend.section() == Section::Circle
         && law.measure() == Measure::Radius
         && law.round() == LawRound::CrossSection
-        && law.varies()
-        && law.values().iter().all(|&v| v > 0.0)
+        && law.varies())
+    .then(|| law.values())
+}
+
+/// Only a positive section has an end arc on which to keep the interior samples.
+pub(crate) fn positive_round(surface: &Surface) -> bool {
+    round_radii(surface).is_some_and(|r| r.iter().all(|&v| v > 0.0))
+}
+
+/// A circular section closing quadratically at one end. The other two Bernstein
+/// coefficients must be positive, so there is no second zero inside the span.
+pub(crate) fn flat_tip(surface: &Surface) -> bool {
+    matches!(round_radii(surface), Some([0.0, 0.0, p, q] | [p, q, 0.0, 0.0]) if *p > 0.0 && *q > 0.0)
 }
 
 /// Whether the triangle `c` faces away from its surface at its [`middle`] (the bound's
@@ -2198,6 +2211,8 @@ pub(crate) struct Points {
     /// Area thresholds that reproduce a flat display's refinement walk.
     pub(crate) flat_areas: Option<crate::face::FlatAreas>,
     pub(crate) structured: Option<Structured>,
+    /// A proved round to a point, available only before the first triangulation.
+    pub(crate) sections: Option<Box<Sections>>,
     /// Size decisions of the structured lattice.
     pub(crate) spacing: Option<crate::sampled::Spacing>,
     /// One repeated chart and its first insertion rounds.
@@ -2694,6 +2709,7 @@ impl Points {
 
     fn clear(&mut self) {
         self.spacing = None;
+        self.sections = None;
         self.uv.clear();
         self.at.clear();
         self.mesh.clear();
@@ -4113,7 +4129,7 @@ pub(crate) fn refine(
     let surface = face.surface();
     // A torus bounded apart ([`Rules::is_apart`]).
     let narrow = matches!(surface, Surface::Torus(t) if tighter_round_axis(t));
-    let taper = !rims && cap.is_none() && positive_round(surface);
+    let taper = !rims && cap.is_none() && (positive_round(surface) || flat_tip(surface));
     let mut tris;
     let mut worst: f64;
     let mut round = 0;
@@ -4217,6 +4233,11 @@ pub(crate) fn refine(
         capped = false;
         loop {
             stop.check()?;
+            let sections = s.sections.take();
+            let panels = sections
+                .as_ref()
+                .map(|r| r.join(s, surface, budget, stop, &lost))
+                .transpose()?;
             s.keep_surface_points();
             let held = live
                 .as_ref()
@@ -4241,7 +4262,9 @@ pub(crate) fn refine(
             // A sloping rim can give Delaunay a long chord on the rim alone.
             // Keep the strip even where a rung needs splitting.
             let l = live.get_or_insert_default();
-            tris = if let Some(cdt) = l.cdt.as_mut() {
+            tris = if let Some(t) = panels {
+                t
+            } else if let Some(cdt) = l.cdt.as_mut() {
                 s.advance(cdt, budget).map_err(failed)?;
                 s.chart_triangles(cdt).map_err(failed)?
             } else if let Some(strip) = paired_rims(s, surface).or_else(|| ruled_strip(s, surface))
@@ -4271,6 +4294,10 @@ pub(crate) fn refine(
                 pass = None;
             }
             let mut added = Vec::new();
+            // A whole row can ask for the same two rail cuts at each
+            // column. Keep one request per wire segment as we go.
+            let mut shared = std::collections::BTreeSet::new();
+            let mut blocked = false;
             // Whether every failure is a fold to mend by inner bisection.
             let mut only_away = true;
             // Whether a fold's inner side was halved.
@@ -4292,7 +4319,7 @@ pub(crate) fn refine(
             if !cached {
                 l.fresh.reserve(tris.len());
             }
-            for t in &tris {
+            for (ti, t) in tris.iter().enumerate() {
                 // A triangle read in an earlier round of this triangulation passed then, and
                 // its reading is a function of its corners (and of the boundary's sides,
                 // which a round does not change).
@@ -4341,12 +4368,23 @@ pub(crate) fn refine(
                         }
                     }
                     Read::Cut(k) => {
-                        if !s.cut_folds {
+                        if !s.cut_folds || sections.is_some() {
                             failing.push(*t);
                         }
                         cuts.extend(k);
                     }
                     Read::Fails => {
+                        if let Some(r) = &sections {
+                            // A centroid separates aligned stations and leaves the
+                            // failing diagonal. Divide the panel at its shared edges.
+                            let mut needed = r.cuts(s, ti, zone).peekable();
+                            // One uncuttable panel can end this pass. Read all
+                            // the misses before naming the worst one (#934).
+                            blocked |= needed.peek().is_none();
+                            failing.push(*t);
+                            shared.extend(needed);
+                            continue;
+                        }
                         if strip {
                             failing.push(*t);
                             continue;
@@ -4421,6 +4459,8 @@ pub(crate) fn refine(
                             // At the small end of a varying round a fold can walk along the
                             // rim one cell per centroid. Bisect its long inner side too, only
                             // on a fold at the middle where the grid checks it (#701).
+                            // The same fold can run beside a flat tip (#700). Keep the
+                            // pole fan itself intact: longest_inner excludes its triangles.
                             let away = (taper && faces_away(&c, surface))
                                 || (narrow && {
                                     let [p, q, r] = c.at;
@@ -4460,15 +4500,21 @@ pub(crate) fn refine(
             }
             // While the edges may be cut, the run is made again on those sides halved, this
             // face meshed as it is till then, as for a fold against the boundary.
+            cuts.extend(shared);
+            if blocked || (!s.cut_folds && !cuts.is_empty()) {
+                return Err(refinement_error(id, s, &reader, &failing, bound, false));
+            }
             if !cuts.is_empty() {
-                if !s.cut_folds {
-                    return Err(refinement_error(id, s, &reader, &failing, bound, false));
-                }
                 cuts.sort_unstable();
                 cuts.dedup();
                 s.splits
                     .extend(cuts.drain(..).map(|ends| Split { ends, at: 0.5 }));
                 s.awaiting.push(id);
+                // A section pass with a pending wire cut cannot be reused.
+                // Do not write its triangles or compute their pole normals.
+                if sections.is_some() {
+                    return Ok(());
+                }
                 break 'mesh;
             }
             // Under a cap ([`Capping`]), past its points or rounds no point is added and no side
@@ -9050,6 +9096,249 @@ mod tests {
             rim.rotate_right(1);
         }
     }
+    /// One fan triangle per real arc segment, however many parameters
+    /// the collapsed edge has. Reversing the patch keeps its winding.
+    #[test]
+    fn joining_a_tip_charges_only_the_real_sections() {
+        let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.), Sense::Forward)
+            .unwrap()
+            .into();
+        for reverse in [false, true] {
+            for cuts in [2, 1024] {
+                let mut rim = vec![
+                    [0., 0.],
+                    [0.5, 0.],
+                    [1., 0.],
+                    [1., 0.25],
+                    [1., 0.5],
+                    [1., 0.75],
+                    [1., 1.],
+                    [0.5_f64.next_up(), 1.],
+                    [0., 1.],
+                ];
+                rim.extend(
+                    (1..cuts)
+                        .rev()
+                        .map(|j| [0., f64::from(j) / f64::from(cuts)]),
+                );
+                if reverse {
+                    for p in &mut rim {
+                        p[0] = 1. - p[0];
+                    }
+                    rim.reverse();
+                }
+                let mut s = gathered(&[rim]);
+                let tip = if reverse { 1. } else { 0. };
+                let id = s.uv.iter().position(|p| p.x == tip).unwrap() as u32;
+                for (i, p) in s.uv.iter().enumerate() {
+                    if p.x == tip {
+                        s.pole[i] = true;
+                        s.mesh[i] = Some(id);
+                        s.at[i] = Point3::new(tip, 0., 0.);
+                    }
+                }
+                let r = Sections::of(&s, [2, 4, 2]).unwrap();
+                assert!(r.align(&s, 1e-5).unwrap().is_empty());
+                let n = s.uv.len();
+                let join = |s: &mut Points, work: &mut Budget, stop: &Stop| {
+                    r.join(s, &surface, work, stop, &|| TessError::Cancelled)
+                };
+                let stop = Stop::new();
+                assert!(matches!(
+                    join(&mut s, &mut Budget::new(11), &stop),
+                    Err(TessError::Exhausted { limit: 11 })
+                ));
+                assert_eq!(s.uv.len(), n);
+                let cancelled = Stop::new();
+                cancelled.set();
+                assert!(matches!(
+                    join(&mut s, &mut Budget::new(12), &cancelled),
+                    Err(TessError::Cancelled)
+                ));
+                assert_eq!(s.uv.len(), n);
+                let mut work = Budget::new(12);
+                let tris = join(&mut s, &mut work, &stop).unwrap();
+                assert_eq!(tris.len(), 12);
+                assert_eq!(work.used(), 12);
+                assert_eq!(s.mesh.iter().filter(|m| m.is_none()).count(), 3);
+                assert!(s.uv.len() <= n + 3 + 4);
+                for (i, &tri) in tris.iter().enumerate() {
+                    let [a, b, c] = tri.map(|k| s.uv[k as usize]);
+                    assert!((b.x - a.x) * (c.y - a.y) > (b.y - a.y) * (c.x - a.x));
+                    assert_eq!(
+                        tri.iter()
+                            .filter(|&&k| s.mesh[k as usize] == Some(id))
+                            .count(),
+                        usize::from(i < 4)
+                    );
+                    if i < 4 {
+                        assert_eq!(a.y, b.y.midpoint(c.y));
+                    }
+                    assert_eq!(r.cuts(&s, i, 1e-5).count(), 3);
+                }
+                assert!(r.cuts(&s, 4, 1e-5).eq(r.cuts(&s, 5, 1e-5)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_trimmed_end_keeps_its_own_samples_and_must_not_cross_the_last_row() {
+        let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.), Sense::Forward)
+            .unwrap()
+            .into();
+        for reverse in [false, true] {
+            let mut rim = vec![
+                [0., 0.],
+                [0.5, 0.],
+                [0.95, 0.],
+                [0.875, 0.125],
+                [1., 0.625],
+                [0.95, 1_f64.next_down()],
+                [0.5, 1.],
+                [0., 1.],
+                [0., 0.5],
+            ];
+            if reverse {
+                for p in &mut rim {
+                    p[0] = 1. - p[0];
+                }
+                rim.reverse();
+            }
+            for _ in 0..rim.len() {
+                rim.rotate_left(1);
+                let mut s = gathered(&[rim.clone()]);
+                let tip = if reverse { 1. } else { 0. };
+                for (i, p) in s.uv.iter().enumerate() {
+                    if p.x == tip {
+                        s.pole[i] = true;
+                        s.mesh[i] = Some(20);
+                    }
+                }
+                let sections = |s: &Points| Sections::of(s, [2, 3, 2]);
+                let r = sections(&s).unwrap();
+                assert!(r.align(&s, 1e-5).unwrap().is_empty());
+                let trim = s.uv.iter().position(|p| p.y == 0.125).unwrap();
+                let original = s.uv[trim];
+                s.uv[trim].x = 0.5;
+                assert!(sections(&s).is_none());
+                s.uv[trim] = Point2::new(original.x, 0.75);
+                assert!(sections(&s).is_none());
+                s.uv[trim] = original;
+                assert!(Sections::of(&s, [2, 2, 2]).is_none());
+                let boundary = s.uv.clone();
+                let mut work = Budget::new(9);
+                let tris = r
+                    .join(&mut s, &surface, &mut work, &Stop::new(), &|| {
+                        TessError::Cancelled
+                    })
+                    .unwrap();
+                assert_eq!(tris.len(), 9);
+                assert_eq!(work.used(), 9);
+                assert_eq!(&s.uv[..boundary.len()], boundary);
+                assert!(tris.iter().any(|t| t.contains(&(trim as u32))));
+            }
+        }
+    }
+
+    /// Returning at the first uncuttable panel would lose the larger
+    /// miss on the second fan triangle. The same cell must be reported
+    /// when the wire can be cut but its last cut round has been spent.
+    #[test]
+    fn a_stopped_section_pass_names_its_worst_triangle() {
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let body = scx_testkit::bodies::made::cylinder(&Frame::WORLD, mm(1.), mm(5.), &doc)
+            .unwrap()
+            .body;
+        let face = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        for blocked in [false, true] {
+            let mut s = gathered(&[vec![[0., 0.], [1., 0.], [1., 0.5], [1., 1.], [0., 1.]]]);
+            s.pole[0] = true;
+            s.pole[4] = true;
+            s.mesh[4] = s.mesh[0];
+            s.at[4] = s.at[0];
+            s.cut_folds = blocked;
+            if blocked {
+                for &[i, j] in &s.segments {
+                    s.unresolved
+                        .push(side_key(s.at[i as usize], s.at[j as usize]));
+                }
+                s.unresolved.sort_unstable();
+            }
+            s.sections = Some(Box::new(Sections::of(&s, [1, 2, 1]).unwrap()));
+            let mut mesh = Mesh {
+                positions: s.at.clone(),
+                ..Mesh::default()
+            };
+            let mut work = Budget::new(2);
+            let error = refine(
+                &mut mesh,
+                face,
+                &mut s,
+                &Chart::Scaled(1., 1.),
+                mm(0.02),
+                &|c| {
+                    let sag = if c.uv.iter().any(|p| p.y == 1.) {
+                        0.06
+                    } else {
+                        0.03
+                    };
+                    Err(Miss::over(Check::Chord, sag, 0.02))
+                },
+                &|_, _, _| false,
+                None,
+                false,
+                1e-5,
+                None,
+                None,
+                None,
+                false,
+                &mut work,
+                &Stop::new(),
+            )
+            .unwrap_err();
+            let TessError::Defect(TessDefect::Refinement { face: f, cell }) = error else {
+                panic!("{error}");
+            };
+            assert_eq!(f, face_index(face.id()));
+            assert_eq!(cell.check, Check::Chord);
+            assert_eq!(cell.reading, Some((0.06, 0.02)));
+            assert_eq!(cell.uv, [[0., 0.75], [1., 0.5], [1., 1.]]);
+            assert_eq!(work.used(), 2);
+            assert!(s.splits.is_empty() && mesh.triangles.is_empty());
+        }
+    }
+
+    #[test]
+    fn only_a_missing_rail_station_asks_for_a_shared_cut() {
+        let mut s = gathered(&[vec![
+            [0., 0.],
+            [0.25, 0.],
+            [1., 0.],
+            [1., 1.],
+            [0.75, 1.],
+            [0.25_f64.next_up(), 1.],
+            [0., 1.],
+        ]]);
+        s.pole[0] = true;
+        s.pole[6] = true;
+        s.mesh[6] = s.mesh[0];
+        let r = Sections::of(&s, [2, 1, 3]).unwrap();
+        let cuts = r.align(&s, 1e-5).unwrap();
+        assert_eq!(
+            cuts,
+            [Split {
+                ends: [1, 2],
+                at: 2. / 3.
+            }]
+        );
+        s.uv[3] = Point2::new(0.9, 0.9);
+        assert!(Sections::of(&s, [2, 1, 3]).is_none());
+    }
+
     #[test]
     fn cylinder_strip_needs_two_runs_and_distinct_mesh_points() {
         let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.), Sense::Forward)
