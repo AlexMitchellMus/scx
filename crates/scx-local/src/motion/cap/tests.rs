@@ -167,6 +167,7 @@ fn a_reading_past_its_budget_is_refused_by_name() {
                 face: made_face(128),
             });
             if work > limit {
+                assert!(short.spent());
                 assert_eq!(made.unwrap_err(), short);
                 assert_eq!(work, limit + 1);
             } else {
