@@ -2374,8 +2374,9 @@ const STRAY_SLACK: f64 = 1.5;
 ///
 /// Each piece between two knots is read by the Bernstein form of its own stored poles
 /// ([`NurbsCurve::axis_sq_range`]), so a copy's rounding is in it, and nothing rests on stations: those
-/// at the pieces' ends only say when a hull is close enough. Each knot and each piece is paid for,
-/// and the stop read at each piece.
+/// at the pieces' ends only say when a hull is close enough. The knots are read as they are come to:
+/// each piece's end is paid for, and so is each piece, and the stop is read before each. A budget or
+/// a stop that ends it is an error, never `None`.
 fn strayed(
     curve: &Curve,
     (o, z): (Point3, Vec3),
@@ -2386,6 +2387,7 @@ fn strayed(
     let Curve::Nurbs(n) = curve else {
         return Ok(Some(0.0));
     };
+    stop.check()?;
     let split = |t: f64| {
         let q = curve.point(t) - o;
         let h = q.dot(z);
@@ -2397,44 +2399,65 @@ fn strayed(
         let (h, r) = split(t);
         fmath::hypot(h - h0, r - r0)
     };
-    budget.charge(n.knot_vector().knots().len() as u64)?;
-    let inside = (n.knot_vector().breakpoints().map(|(k, _)| k))
-        .filter(|&k| k > over.min() && k < over.max());
-    let cuts: Vec<f64> = core::iter::once(over.min())
-        .chain(inside)
-        .chain([over.max()])
-        .collect();
-    let mut seen = cuts.iter().map(|&t| seen_at(t)).fold(0.0, f64::max);
-    let mut pieces: Vec<(f64, f64, u32)> = (cuts.iter().zip(cuts.iter().skip(1)))
-        .map(|(&a, &b)| (a, b, 0))
-        .collect();
+    // the pieces' far ends, read off the knots as they are asked for
+    let ends = || {
+        let breaks = n.knot_vector().breakpoints_from(over.min());
+        (breaks.map(|(k, _)| k).skip_while(|&k| k <= over.min()))
+            .take_while(|&k| k < over.max())
+            .chain([over.max()])
+    };
+    let first = core::iter::once(over.min());
+    let mut seen = most_seen(first.chain(ends()), seen_at, budget, stop)?;
     let price = (n.degree() as u64 + 1).pow(2);
     let mut most = 0.0_f64;
-    while let Some((a, b, depth)) = pieces.pop() {
-        budget.charge(price)?;
-        stop.check()?;
-        let (Some(radius), Some(height)) = (
-            n.axis_sq_range(a, b, at, z),
-            // the height alone: nothing is read along the second direction
-            n.radial_sq_range(a, b, at, z, Vec3::ZERO),
-        ) else {
-            return Ok(None);
-        };
-        let (near, far) = (radius.lo.max(0.0).sqrt(), radius.hi.sqrt());
-        let off = up(fmath::hypot(height.hi.sqrt(), (far - r0).max(r0 - near)));
-        if !off.is_finite() {
-            return Ok(None);
+    let mut from = over.min();
+    // the halves of one piece still to be read: no more than `STRAY_HALVINGS` and one
+    let mut halves: Vec<(f64, f64, u32)> = Vec::new();
+    for to in ends() {
+        halves.push((from, to, 0));
+        from = to;
+        while let Some((a, b, depth)) = halves.pop() {
+            budget.charge(price)?;
+            stop.check()?;
+            let (Some(radius), Some(height)) = (
+                n.axis_sq_range(a, b, at, z),
+                // the height alone: nothing is read along the second direction
+                n.radial_sq_range(a, b, at, z, Vec3::ZERO),
+            ) else {
+                return Ok(None);
+            };
+            let (near, far) = (radius.lo.max(0.0).sqrt(), radius.hi.sqrt());
+            let off = up(fmath::hypot(height.hi.sqrt(), (far - r0).max(r0 - near)));
+            if !off.is_finite() {
+                return Ok(None);
+            }
+            let mid = 0.5 * (a + b);
+            let close = STRAY_SLACK * seen + rounding(r0 + at.to_vec().length());
+            if off <= close || depth >= STRAY_HALVINGS || !(a < mid && mid < b) {
+                most = most.max(off);
+                continue;
+            }
+            seen = seen.max(seen_at(mid));
+            halves.extend([(a, mid, depth + 1), (mid, b, depth + 1)]);
         }
-        let mid = 0.5 * (a + b);
-        let close = STRAY_SLACK * seen + rounding(r0 + at.to_vec().length());
-        if off <= close || depth >= STRAY_HALVINGS || !(a < mid && mid < b) {
-            most = most.max(off);
-            continue;
-        }
-        seen = seen.max(seen_at(mid));
-        pieces.extend([(a, mid, depth + 1), (mid, b, depth + 1)]);
     }
     Ok(Some(most))
+}
+
+/// The most of `seen_at` over `at`, each paid for and the stop read before it.
+fn most_seen(
+    at: impl Iterator<Item = f64>,
+    mut seen_at: impl FnMut(f64) -> f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, TraceError> {
+    let mut most = 0.0_f64;
+    for t in at {
+        budget.charge(1)?;
+        stop.check()?;
+        most = most.max(seen_at(t));
+    }
+    Ok(most)
 }
 
 /// The most edges a face may have for its rails to be cut with every one, unboxed: boxing
@@ -3861,6 +3884,59 @@ mod tests {
             let got = strayed(&spine, axis, (over, tm), &mut Budget::unlimited(), &stop);
             assert!(matches!(got, Err(TraceError::Stopped)));
         }
+    }
+
+    /// Row PF11237: the work of [`strayed`] on an arc in many spans is paid for by span, twice the
+    /// spans twice the work, and a short run late on it costs as much on the longer arc; a stop set
+    /// before the call is read before any point, and one set while the ends are read ends it there.
+    #[test]
+    fn the_stray_of_an_arc_in_many_spans_is_paid_for_and_stops() {
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let poles = vec![[1.5, 0.0, 7.0], [1.5, 1.5, 7.0], [0.0, 1.5, 7.0]];
+        let whole = NurbsCurve::<3>::new(kv, poles, Some(vec![1.0, s, 1.0])).unwrap();
+        let axis = (Point3::ORIGIN, Vec3::Z);
+        let cut = |n: u32| {
+            let mut c = whole.clone();
+            for k in 1..n {
+                c = c.insert_knot(f64::from(k) / f64::from(n), 1).unwrap();
+            }
+            Curve::Nurbs(Arc::new(c))
+        };
+        let spent = |c: &Curve, [lo, hi]: [f64; 2]| {
+            let over = Extent1d::new(lo, hi).unwrap();
+            let mut budget = Budget::unlimited();
+            let off = strayed(c, axis, (over, over.mid()), &mut budget, &Stop::new());
+            assert!(off.unwrap().unwrap() < 1e-12);
+            budget.used()
+        };
+        let (few, many) = (cut(256), cut(512));
+        // no piece is halved: its two ends (each shared) and its nine
+        assert_eq!(spent(&few, [0.0, 1.0]), 1 + 256 * 10);
+        assert_eq!(spent(&many, [0.0, 1.0]), 1 + 512 * 10);
+        let late = |n: f64| [1.0 - 4.5 / n, 1.0 - 2.5 / n];
+        assert_eq!(spent(&few, late(256.0)), 1 + 3 * 10);
+        assert_eq!(spent(&many, late(512.0)), 1 + 3 * 10);
+
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let (mut some, stop) = (Budget::unlimited(), Stop::new());
+        stop.set();
+        let got = strayed(&many, axis, (over, 0.5), &mut some, &stop);
+        assert!(matches!(got, Err(TraceError::Stopped)));
+        assert_eq!(some.used(), 0);
+        let (stop, mut read) = (Stop::new(), 0);
+        let ends = (0..512).inspect(|&k| {
+            if k == 7 {
+                stop.set();
+            }
+        });
+        let seen_at = |t: f64| {
+            read += 1;
+            t
+        };
+        let got = most_seen(ends.map(f64::from), seen_at, &mut some, &stop);
+        assert!(matches!(got, Err(TraceError::Stopped)));
+        assert_eq!((read, some.used()), (7, 8));
     }
 
     /// A foot on the edge out of a join is on the face; one a little more than the edge's
