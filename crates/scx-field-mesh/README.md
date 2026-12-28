@@ -37,6 +37,26 @@ cargo run --release -p scx-field-mesh --example mesh_bench
 - Builds on [scx-num](../scx-num/README.md) and [scx-field](../scx-field/README.md).
 - Used by [scx-hybrid](../scx-hybrid/README.md).
 
+## Slivers near a crease
+
+A long, narrow triangle can give an otherwise straight crease a jagged
+outline. On a preview, call `Mesh::improve_slivers` with the original
+negative-inside field, a probe distance in model units, a work budget and
+a stop flag. It returns the number of diagonals changed. A failure leaves
+the mesh untouched. Vertex positions, face count and unresolved cells
+are unchanged.
+
+Each proposed triangle needs a normal consistent with the larger
+neighbor and the gradient at its center. The field must change sign in
+the right direction across its center and near each edge. Choose a
+probe distance small enough to stay inside the thinnest wall. The
+method can miss folds, especially when the field lacks gradients or
+the probes cross two surfaces. It cannot recover a missing feature.
+
+Check self-contact independently after the pass. When exporting, repeat
+the checks on the serialized triangles because rounding can introduce
+a new contact or collapse a face.
+
 ## Panels with a known layout
 
 Use `panel::preview` when the stock is a rectangular box and each tile in a
