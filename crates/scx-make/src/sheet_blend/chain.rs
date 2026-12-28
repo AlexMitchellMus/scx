@@ -18,6 +18,7 @@
 
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::units::Resolution;
@@ -29,6 +30,7 @@ use scx_surface::frames::{is_smooth_joint, smooth_within};
 
 use super::error::{SheetBlendError, SheetBlendRefusal, refused};
 use super::frames::{Leave, Station, Walk, Within, across, frame_and_sides, frame_at};
+use super::uses::Uses;
 use crate::blend::{EndOrder, MIN_STATIONS, SectionFrame};
 
 /// A point of a chain: where it lies along it and the point there.
@@ -109,6 +111,8 @@ pub struct ChainLine<'b> {
     /// Each run's support face.
     faces: Vec<FaceId>,
     toward: Vec3,
+    /// Whether a blend square to the chain leaves the faces outward ([`Walk::leaves_outward`]).
+    out: bool,
     leave: Leave,
 }
 
@@ -152,7 +156,8 @@ impl<'b> ChainLine<'b> {
     /// # Errors
     ///
     /// As [`section_frames`](crate::section_frames), with [`SheetBlendRefusal::NotFinite`] for a
-    /// chain of no length.
+    /// chain of no length and, for [`Leave::Across`], [`SheetBlendError::Surface`] where `budget`
+    /// runs out or `stop` is asked while the support faces and the side are chosen.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         body: &'b Brep,
@@ -163,31 +168,46 @@ impl<'b> ChainLine<'b> {
         min_in_plane: f64,
         order: EndOrder,
         res: Resolution,
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Self, SheetBlendError> {
         let toward = Some(toward)
             .filter(|t| t.x.is_finite() && t.y.is_finite() && t.z.is_finite())
             .and_then(Vec3::normalized)
             .map(Vec3::from)
             .ok_or(refused(SheetBlendRefusal::NotFinite))?;
-        let walk = Walk::new(body, chain)?.holding(order);
+        // along a given direction no side is chosen, and nothing is charged
+        let (mut free, never) = (Budget::unlimited(), Stop::new());
+        let (budget, stop) = match leave {
+            Leave::Along => (&mut free, &never),
+            Leave::Across => (budget, stop),
+        };
+        let mut uses = Uses::new(body, budget, stop);
+        let walk = Walk::paid(body, chain, &mut uses.work)?.holding(order);
         let middle = walk.first_middle();
-        let common = match walk.support(body, &walk.faces, &middle, toward, min_in_plane) {
+        let common = match walk.support(&mut uses, &walk.faces, &middle, toward, min_in_plane) {
             Ok(f) => Some(f),
-            Err(e) if e.is_no_way() => return Err(e),
+            Err(e) if e.ends_the_choice() => return Err(e),
             Err(_) => None,
         };
-        let faces = (0..walk.runs.len())
-            .map(|run| match common {
-                Some(f) => Ok(f),
-                None => walk.own_support(body, run, toward, min_in_plane),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut faces = Vec::new();
         let mut starts = vec![0.0];
         let mut total = 0.0;
-        for r in &walk.runs {
+        for (run, r) in walk.runs.iter().enumerate() {
+            uses.work.charge(1)?;
+            faces.push(match common {
+                Some(f) => f,
+                None => walk.own_support(&mut uses, run, toward, min_in_plane)?,
+            });
             total += r.length();
             starts.push(total);
         }
+        let out = match leave {
+            Leave::Along => true,
+            Leave::Across => {
+                walk.leaves_outward(&mut uses, faces.iter().copied().map(Some), toward)?
+            }
+        };
         if !(total.is_finite() && total > 0.0) {
             return Err(refused(SheetBlendRefusal::NotFinite));
         }
@@ -201,6 +221,7 @@ impl<'b> ChainLine<'b> {
             res,
             faces,
             toward,
+            out,
             leave,
         })
     }
@@ -500,7 +521,7 @@ impl<'b> ChainLine<'b> {
         let normal = on.normal().ok_or(refused(SheetBlendRefusal::NoSupport))?;
         let own = match self.leave {
             Leave::Along => unit(self.toward - normal * self.toward.dot(normal))?,
-            Leave::Across => across(&on, self.toward)?,
+            Leave::Across => across(&on, self.out)?,
         };
         let side = normal.cross(own);
         let ahead = if side.dot(self.tangent(s)?) < 0.0 {

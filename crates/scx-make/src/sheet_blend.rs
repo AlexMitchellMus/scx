@@ -40,7 +40,9 @@ mod error;
 mod fillet;
 mod frames;
 mod nurbs_face;
+mod side;
 mod trim;
+mod uses;
 mod within;
 
 pub use chain::{ChainLine, ChainPoint, CornerLeave};
