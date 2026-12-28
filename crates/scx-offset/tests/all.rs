@@ -11,6 +11,7 @@ mod ball_pocket_band;
 mod ball_side_shell;
 mod ball_strip;
 mod band_rims;
+mod bar_a_hair_over_a_bottom;
 mod bent_rod_shell;
 mod between_faces_shelled;
 mod bevel_under_foot;
