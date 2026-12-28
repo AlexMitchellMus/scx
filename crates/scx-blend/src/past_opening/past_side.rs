@@ -69,7 +69,7 @@ use scx_surface::{Plane, Surface};
 use super::past_face::contacts_along;
 use super::{
     Columns, FIND, Meter, OUTSIDE, PastOpening, Quadric, Step, Support, columns, edge_middle,
-    faces_of, support, then,
+    support, then,
 };
 use crate::carry_on::{own, stops};
 use crate::insert::{Blended, InsertError, OverOpeningWhy};
@@ -92,7 +92,8 @@ const ROUNDING: f64 = 64.0 * f64::EPSILON;
 /// How far the column reaches past the contacts read, in largest radii of the law.
 const PAST: f64 = 0.5;
 
-/// How many contacts are read for one payment and one look at the stop.
+/// How many contacts are read for one payment and one look at the stop. A pass over them pays one
+/// a contact, for all it asks of it: its place over the edge and what is kept of those before.
 const BLOCK: usize = 64;
 
 /// One contact of a chain's rail on a flat face.
@@ -126,7 +127,7 @@ struct Pass {
     /// The end faces it is bounded by.
     ends: Vec<FaceId>,
     /// The other faces of the round where it passes the edge.
-    others: Vec<FaceId>,
+    others: BTreeSet<FaceId>,
     /// The contacts past the edge.
     feet: Vec<Point3>,
     /// The highest of them over the face past the edge, and its height.
@@ -141,6 +142,41 @@ fn pay(budget: &mut Budget, work: usize, cx: &Cx<'_>) -> Result<(), InsertError>
     tests::sets_the_stop(cx.stop);
     budget.charge(u64::try_from(work).unwrap_or(u64::MAX))?;
     cx.stop.check().map_err(|_| InsertError::Stopped)
+}
+
+/// The `faces` of an edge's uses, those past the second paid for one by one with `pay`: the first
+/// two go with the edge.
+fn uses_paid(
+    faces: impl Iterator<Item = FaceId>,
+    mut pay: impl FnMut() -> Result<(), InsertError>,
+) -> Result<Vec<FaceId>, InsertError> {
+    let mut out = Vec::new();
+    for (k, f) in faces.enumerate() {
+        if k >= 2 {
+            pay()?;
+        }
+        out.push(f);
+    }
+    Ok(out)
+}
+
+/// The faces of `e`'s uses ([`uses_paid`]).
+fn faces_beside(
+    body: &Brep,
+    e: EdgeId,
+    pay: impl FnMut() -> Result<(), InsertError>,
+) -> Result<Vec<FaceId>, InsertError> {
+    let fins = body.edge(e).into_iter().flat_map(scx_brep::Edge::fins);
+    uses_paid(fins.map(|f| f.face), pay)
+}
+
+/// The two faces of an edge of two uses, each of another face; `None` for any other edge.
+fn pair_of(e: scx_brep::Edge<'_>) -> Option<[FaceId; 2]> {
+    let mut fins = e.fins();
+    match (fins.next(), fins.next(), fins.next()) {
+        (Some(a), Some(b), None) if a.face != b.face => Some([a.face, b.face]),
+        _ => None,
+    }
 }
 
 /// The numbers a curve is held by, for what a read of it costs.
@@ -158,6 +194,8 @@ struct Flats {
     /// The flat ones among all of them, each with its plane, and whether it is written as a net:
     /// those are read as planes and stay nets.
     planes: BTreeMap<FaceId, (Plane, bool)>,
+    /// Whether any is such a net.
+    nets: bool,
     /// The edges of each support to one other face, with that face.
     sides: BTreeMap<FaceId, Vec<(EdgeId, FaceId)>>,
 }
@@ -171,29 +209,28 @@ impl Flats {
         cx: &Cx<'_>,
         budget: &mut Budget,
     ) -> Result<Self, InsertError> {
-        let mut supports = BTreeSet::new();
+        let (mut supports, mut about) = (BTreeSet::new(), BTreeSet::new());
         for &e in edges {
             pay(budget, 1, cx)?;
-            supports.extend(faces_of(body, e));
+            for f in faces_beside(body, e, || pay(budget, 1, cx))? {
+                supports.insert(f);
+                about.insert(f);
+            }
         }
-        let mut about = supports.clone();
         let mut sides: BTreeMap<FaceId, Vec<(EdgeId, FaceId)>> = BTreeMap::new();
         for &f in &supports {
             for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
                 pay(budget, 1, cx)?;
                 let e = u.edge().id();
-                let of = faces_of(body, e);
-                about.extend(of.iter().copied());
-                let past = match of[..] {
-                    [a, b] if a == f => b,
-                    [a, b] if b == f => a,
-                    _ => continue,
-                };
-                sides.entry(f).or_default().push((e, past));
+                about.extend(faces_beside(body, e, || pay(budget, 1, cx))?);
+                if let Some([a, b]) = pair_of(u.edge()) {
+                    let past = if a == f { b } else { a };
+                    sides.entry(f).or_default().push((e, past));
+                }
             }
         }
         let tol = cx.doc.resolution().approx().mm();
-        let mut planes = BTreeMap::new();
+        let (mut planes, mut nets) = (BTreeMap::new(), false);
         for f in about {
             pay(budget, 1, cx)?;
             match body.face(f).map(scx_brep::Face::surface) {
@@ -202,6 +239,7 @@ impl Flats {
                 }
                 Some(Surface::Nurbs(_)) => {
                     let plane = crate::flat::whole_plane(body, f, tol, budget, cx.stop)?;
+                    nets |= plane.is_some();
                     planes.extend(plane.map(|(p, _)| (f, (p, true))));
                 }
                 _ => {}
@@ -210,6 +248,7 @@ impl Flats {
         Ok(Self {
             supports,
             planes,
+            nets,
             sides,
         })
     }
@@ -222,11 +261,6 @@ impl Flats {
     /// Whether `f` is such a net.
     fn is_net(&self, f: FaceId) -> bool {
         self.planes.get(&f).is_some_and(|(_, net)| *net)
-    }
-
-    /// Whether any is.
-    fn has_nets(&self) -> bool {
-        self.planes.values().any(|(_, net)| *net)
     }
 }
 
@@ -270,20 +304,19 @@ pub(crate) fn carried(
     if opts.past_side == PastSide::Filled {
         return Err(refused());
     }
-    if passes
-        .iter()
-        .any(|(p, ..)| p.along.iter().any(|x| x.is_nan()))
-    {
-        return Err(refused());
-    }
+    // every box of the body is made on the first read of one
+    pay(budget, body.faces().len() + body.edges().len(), cx)?;
     let Some(ext) = body.bounding_box() else {
         return Err(refused());
     };
     let near = ext.min().distance(ext.max()) * FIND;
     let mut plans = Vec::with_capacity(passes.len());
     for (p, reach, bend) in &passes {
-        pay(budget, p.feet.len(), cx)?;
-        let Some(planned) = column_of(body, p, (*reach, near), *bend, cx) else {
+        pay(budget, 1, cx)?;
+        if p.along.iter().any(|x| x.is_nan()) {
+            return Err(refused());
+        }
+        let Some(planned) = column_of(body, p, (*reach, near), *bend, cx, budget)? else {
             return Err(refused());
         };
         plans.push(planned);
@@ -355,8 +388,11 @@ fn found(
     let mut found: Vec<(Pass, f64, Bend)> = Vec::new();
     let mut passing: BTreeSet<usize> = BTreeSet::new();
     let mut first = None;
+    // the faces passed
+    let mut past: BTreeSet<FaceId> = BTreeSet::new();
     for (c, chain) in plan.chains().iter().enumerate() {
         // the size's kind first: a constant round has nothing read for this
+        pay(budget, 0, cx)?;
         let Some(ask) = asks.get(chain.ask()) else {
             continue;
         };
@@ -388,24 +424,37 @@ fn found(
             edge,
             face: p.on,
         };
-        let on_net = |p: &Pass| {
-            let of = [p.on, p.past].into_iter().chain(p.ends.iter().copied());
-            of.chain(p.others.iter().copied()).any(|f| flats.is_net(f))
-        };
-        if passes.iter().any(on_net) {
+        if flats.nets {
             // the column is of planes: a pass no thicker than the resolution is the plan's
             let least = cx.doc.resolution().approx().mm();
-            if passes.iter().all(|p| p.top.1 <= least) {
+            let (mut on_net, mut thick) = (false, false);
+            for p in &passes {
+                pay(budget, 1, cx)?;
+                thick |= p.top.1 > least;
+                let of = [p.on, p.past].into_iter().chain(p.ends.iter().copied());
+                on_net |= of.into_iter().any(|f| flats.is_net(f));
+                for &f in &p.others {
+                    pay(budget, 1, cx)?;
+                    on_net |= flats.is_net(f);
+                }
+            }
+            if on_net && !thick {
                 return Ok(None);
             }
-            return Err(InsertError::Unrolled {
-                overflow: Box::new(off),
-                why: RollWhy::Partway,
-            });
+            if on_net {
+                return Err(InsertError::Unrolled {
+                    overflow: Box::new(off),
+                    why: RollWhy::Partway,
+                });
+            }
         }
         first.get_or_insert(off);
         passing.insert(c);
-        found.extend(passes.into_iter().map(|p| (p, reach, chain.bend())));
+        for p in passes {
+            pay(budget, 1, cx)?;
+            past.insert(p.past);
+            found.push((p, reach, chain.bend()));
+        }
     }
     let Some(first) = first else {
         return Ok(None);
@@ -421,10 +470,10 @@ fn found(
         }
     }
     // a face passed that another pick rounds is no plain wall to cut the round at
-    let past: BTreeSet<FaceId> = found.iter().map(|(p, ..)| p.past).collect();
     for &e in asks.iter().flat_map(|a| &a.edges) {
         pay(budget, 1, cx)?;
-        if faces_of(body, e).iter().any(|f| past.contains(f)) {
+        let of = faces_beside(body, e, || pay(budget, 1, cx))?;
+        if of.iter().any(|f| past.contains(f)) {
             return Ok(None);
         }
     }
@@ -457,15 +506,20 @@ fn passes(
     // the rail beside a wall not square to its flat face is traced where it may pass an edge;
     // a part with flat nets has none traced: a pass there is refused
     // perf: PF10879: with 65 sections, unproved, and only there
-    let nets = flats.has_nets();
     let mut rims: Option<crate::closed::Rims<'_>> = None;
-    for link in links.iter_mut().filter(|l| !l.square) {
+    for link in &mut links {
+        pay(budget, 1, cx)?;
+        if link.square {
+            continue;
+        }
         let mut may = false;
-        for n in near.iter().filter(|_| !nets) {
-            pay(budget, link.stations.len(), cx)?;
-            if n.may_pass(link, least) {
-                may = true;
-                break;
+        if !flats.nets {
+            for n in &near {
+                pay(budget, link.stations.len(), cx)?;
+                if n.may_pass(link, least) {
+                    may = true;
+                    break;
+                }
             }
         }
         if may {
@@ -486,13 +540,19 @@ fn passes(
     let Feet { on: feet, ends } = feet_of(body, chain, &links, &mut stars, cx, budget)?;
     let mut out = Vec::new();
     for n in &near {
+        pay(budget, 1, cx)?;
+        let height = |at: Point3| n.height(at);
         let on = feet.get(&n.on).map_or(&[][..], Vec::as_slice);
         // a foot passes the edge from this side of it: the far wall of a hole has the round's
         // own edge past it too
         let mut feet: Vec<Foot> = Vec::new();
+        let mut tops: BTreeMap<usize, Foot> = BTreeMap::new();
         for block in on.chunks(BLOCK) {
             pay(budget, block.len(), cx)?;
-            feet.extend(block.iter().filter(|f| n.height(f.from) <= least));
+            for f in block.iter().filter(|f| height(f.from) <= least) {
+                feet.push(*f);
+                top_of(f, height, &mut tops);
+            }
         }
         if feet.is_empty() {
             continue;
@@ -501,13 +561,9 @@ fn passes(
         let Some(frame) = Frame::new(p, n.n, q - p) else {
             return Ok(None);
         };
-        let height = |at: Point3| n.height(at);
-        let mut all = feet.clone();
-        let mut tops: BTreeMap<usize, Foot> = BTreeMap::new();
-        for block in feet.chunks(BLOCK) {
-            pay(budget, block.len(), cx)?;
-            tops_of(block, height, &mut tops);
-        }
+        let Some(tops) = near_tops(body, tops, height, &links, cx, budget)? else {
+            return Ok(None);
+        };
         let mut solve = |k: usize, at: &[f64]| match (links.get(k), &rims) {
             (Some(l), _) if l.square => l.read(body, at, cx, budget).map(Some),
             (Some(l), Some(rims)) if l.traced => {
@@ -515,12 +571,11 @@ fn passes(
             }
             _ => Ok(None),
         };
-        let edge = |k: usize| links.get(k).map(|l| l.edge);
-        let Some(more) = peaks(body, n.on, tops, height, &mut solve, edge)? else {
+        let Some(more) = peaks(n.on, tops, height, &mut solve)? else {
             return Ok(None);
         };
-        all.extend(more);
-        let pass = pass_over(n, &frame, &all, reach, (least, flats), &ends, cx, budget)?;
+        feet.extend(more);
+        let pass = pass_over(n, &frame, &feet, reach, (least, flats), &ends, cx, budget)?;
         let Some(pass) = pass else {
             continue;
         };
@@ -596,8 +651,11 @@ fn feet_of(
         }
     }
     let mut free = BTreeMap::new();
-    for (v, _) in ends.into_iter().filter(|(_, n)| *n == 1) {
-        free.insert(v, stars.around(body, v, cx, budget)?);
+    for (v, uses) in ends {
+        pay(budget, 1, cx)?;
+        if uses == 1 {
+            free.insert(v, stars.around(body, v, cx, budget)?);
+        }
     }
     let mut on: BTreeMap<FaceId, Vec<Foot>> = BTreeMap::new();
     for (k, link) in links.iter().enumerate() {
@@ -748,7 +806,8 @@ fn links_of(
         };
         // the law's places, one an edge of the chain, its pieces, and the curve read for a line
         pay(budget, chain.len() + law.pieces() + size_of(curve), cx)?;
-        let of = faces_of(body, e);
+        // no ball rolls on another edge than one of two faces: it has no station
+        let Some(of) = pair_of(edge) else { continue };
         let planes: Vec<Plane> = of.iter().filter_map(|&f| flats.plane(f)).collect();
         let [plane, ..] = planes[..] else { continue };
         let wall = |f: &FaceId| match body.face(*f).map(scx_brep::Face::surface) {
@@ -930,10 +989,10 @@ fn edges_about(
     Ok(out)
 }
 
-/// Takes the highest of `feet` on each straight link by `height` into `tops`, by link: the first of
+/// Takes `f` into `tops`, the highest foot on each straight link by `height`, by link: the first of
 /// those level.
-fn tops_of(feet: &[Foot], height: impl Fn(Point3) -> f64, tops: &mut BTreeMap<usize, Foot>) {
-    for f in feet.iter().filter(|f| f.straight) {
+fn top_of(f: &Foot, height: impl Fn(Point3) -> f64, tops: &mut BTreeMap<usize, Foot>) {
+    if f.straight {
         let top = tops.entry(f.link).or_insert(*f);
         if height(f.at) > height(top.at) {
             *top = *f;
@@ -941,34 +1000,45 @@ fn tops_of(feet: &[Foot], height: impl Fn(Point3) -> f64, tops: &mut BTreeMap<us
     }
 }
 
-/// The contacts about the highest foot on each straight link by `height` (`tops`), sought on between
-/// its neighbours by golden sections where it lies within a step of the edge or past it: a law that
-/// peaks at a joint of two links, or between two stations, passes the edge between them. The
+/// Those of `tops` within a step of the edge or past it, in link order, each with its link's
+/// interval. `None` where a link has no curve.
+fn near_tops(
+    body: &Brep,
+    tops: BTreeMap<usize, Foot>,
+    height: impl Fn(Point3) -> f64,
+    links: &[Link],
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Step<Vec<(Foot, Extent1d)>> {
+    let mut out = Vec::new();
+    for top in tops.into_values() {
+        pay(budget, 1, cx)?;
+        let edge = links.get(top.link).and_then(|l| body.edge(l.edge));
+        let Some(EdgeShape::Curve { curve, interval }) = edge.map(scx_brep::Edge::shape) else {
+            return Ok(None);
+        };
+        let way = (curve.point(top.t + top.step) - curve.point(top.t)).length();
+        if height(top.at) >= -way {
+            out.push((top, *interval));
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The contacts about the highest foot on each straight link by `height` ([`near_tops`]), sought on
+/// between its neighbours by golden sections: a law that peaks at a joint of two links, or between two stations, passes the edge between them. The
 /// height rises by less than the way along the link, since no ball of the law holds the next. Only
 /// the highest station of a link is refined: of several peaks between stations the others are read
 /// at the stations alone.
 fn peaks(
-    body: &Brep,
     on: FaceId,
-    tops: BTreeMap<usize, Foot>,
+    tops: Vec<(Foot, Extent1d)>,
     height: impl Fn(Point3) -> f64,
     read: &mut impl FnMut(usize, &[f64]) -> Step<Vec<Section>>,
-    edge: impl Fn(usize) -> Option<EdgeId>,
 ) -> Step<Vec<Foot>> {
     const GOLDEN: f64 = 0.618_033_988_749_894_9;
     let mut out = Vec::new();
-    for top in tops.into_values() {
-        let Some(EdgeShape::Curve { curve, interval }) = edge(top.link)
-            .and_then(|e| body.edge(e))
-            .map(scx_brep::Edge::shape)
-        else {
-            return Ok(None);
-        };
-        let way = (curve.point(top.t + top.step) - curve.point(top.t)).length();
-        let h = height(top.at);
-        if h < -way {
-            continue;
-        }
+    for (top, interval) in tops {
         let mut a = (top.t - top.step).max(interval.min());
         let mut b = (top.t + top.step).min(interval.max());
         // 40 sections shrink two steps to 1e-8 of them
@@ -1093,6 +1163,17 @@ fn read<T>(got: Result<T, TraceError>) -> Step<T> {
     }
 }
 
+/// A side of a pass along the edge: the place of the outermost contact over the edge and the way out
+/// (its sign), the nearest contact past it that is short of the edge, and the chain's free end where
+/// one over the edge is there.
+#[derive(Clone, Copy)]
+struct Side {
+    outer: f64,
+    sign: f64,
+    next: Option<f64>,
+    free: Option<VertexId>,
+}
+
 /// Where the contacts `feet` on the face `on` pass its edge from `p` to `q` onto the plane of
 /// `past`, in whose `frame` x runs along the edge; `None` where none is past it.
 #[allow(clippy::too_many_arguments)] // the edge, the feet and what they are paid from
@@ -1121,51 +1202,74 @@ fn pass_over(
     // the chain's free end may stand level with the edge's own end, where another does stand over
     // it
     // (an end of the chain lies in its end face's plane, to rounding)
-    let is_past = |f: &&Foot| height(f) > if f.end.is_some() { least } else { 0.0 };
-    let inside = |f: &&Foot| along(f) > least && along(f) < length - least;
-    let beside = |f: &&Foot| along(f) >= -least && along(f) <= length + least;
-    let mut over: Vec<&Foot> = Vec::new();
-    let mut within = false;
-    for block in feet.chunks(BLOCK) {
-        pay(budget, block.len(), cx)?;
-        for f in block.iter().filter(is_past) {
-            within |= inside(&f);
-            if inside(&f) || (f.end.is_some() && beside(&f)) {
-                over.push(f);
-            }
-        }
-    }
-    let highest = over.iter().max_by(|a, b| height(a).total_cmp(&height(b)));
-    let Some(highest) = highest.filter(|_| within) else {
-        return Ok(None);
-    };
+    let is_past = |f: &Foot| height(f) > if f.end.is_some() { least } else { 0.0 };
+    let inside = |f: &Foot| along(f) > least && along(f) < length - least;
+    let beside = |f: &Foot| along(f) >= -least && along(f) <= length + least;
     // past the chain's own end face up to that end: the end's cut, not a pass
-    let ends_on = |f: &&Foot| {
+    let ends_on = |f: &Foot| {
         let around = f.end.and_then(|v| round_ends.get(&v));
         around.is_some_and(|a| a.all.contains(&past))
     };
-    if over.iter().any(ends_on) {
-        return Ok(None);
+    // the feet over the edge; the last of the highest, the outermost, whether one is inside its
+    // ends, at such an end or on an arc
+    let mut over: Vec<Point3> = Vec::new();
+    let mut others: BTreeSet<FaceId> = BTreeSet::new();
+    let mut highest: Option<(f64, Foot)> = None;
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut within, mut at_end, mut bent) = (false, false, false);
+    for block in feet.chunks(BLOCK) {
+        pay(budget, block.len(), cx)?;
+        for f in block.iter().filter(|f| is_past(f)) {
+            let over_it = inside(f) || (f.end.is_some() && beside(f));
+            if !over_it {
+                continue;
+            }
+            let (h, x) = (height(f), along(f));
+            if highest.is_none_or(|(top, _)| h.total_cmp(&top).is_ge()) {
+                highest = Some((h, *f));
+            }
+            (lo, hi) = (lo.min(x), hi.max(x));
+            within |= inside(f);
+            at_end |= ends_on(f);
+            bent |= !f.straight;
+            others.insert(f.other);
+            over.push(f.at);
+        }
     }
-    let lo = over.iter().map(|f| along(f)).fold(f64::INFINITY, f64::min);
-    let hi = over
-        .iter()
-        .map(|f| along(f))
-        .fold(f64::NEG_INFINITY, f64::max);
+    let Some((top, highest)) = highest.filter(|_| within && !at_end) else {
+        return Ok(None);
+    };
+    // on each side the first contact short of the edge past the outermost one over it, and the
+    // chain's free end where one over it is there
+    let mut sides = [(lo, -1.0), (hi, 1.0)].map(|(outer, sign)| Side {
+        outer,
+        sign,
+        next: None,
+        free: None,
+    });
+    for block in feet.chunks(BLOCK) {
+        pay(budget, block.len(), cx)?;
+        for f in block {
+            let (x, past) = (along(f), is_past(f));
+            for s in &mut sides {
+                if past {
+                    if s.free.is_none() && beside(f) && (x - s.outer).abs() <= least {
+                        s.free = f.end;
+                    }
+                } else if (x - s.outer) * s.sign >= 0.0
+                    && s.next.is_none_or(|n| (x - n) * s.sign < 0.0)
+                {
+                    s.next = Some(x);
+                }
+            }
+        }
+    }
     let mut ends = Vec::new();
-    let mut side = |outer: f64, sign: f64| -> Result<f64, InsertError> {
-        // the first contact short of the edge past the outermost one over it
-        let next = feet
-            .iter()
-            .filter(|f| !is_past(f))
-            .map(along)
-            .filter(|x| (x - outer) * sign >= 0.0)
-            .min_by(|a, b| (a * sign).total_cmp(&(b * sign)));
+    let mut side = |s: Side| -> Result<f64, InsertError> {
+        let Side {
+            sign, next, free, ..
+        } = s;
         let corner = if sign > 0.0 { length } else { 0.0 };
-        let free = over
-            .iter()
-            .filter(|f| (along(f) - outer).abs() <= least)
-            .find_map(|f| f.end);
         if let Some(v) = free {
             // past the edge up to the chain's end: its end face is carried on
             let [low, high] = corners;
@@ -1186,20 +1290,20 @@ fn pass_over(
             _ => f64::NAN,
         })
     };
-    let mut extent = [side(lo, -1.0)?, side(hi, 1.0)?];
-    if over.iter().any(|f| !f.straight) {
+    let [low, high] = sides;
+    let mut extent = [side(low)?, side(high)?];
+    if bent {
         extent = [f64::NAN; 2];
     }
-    let others: BTreeSet<FaceId> = over.iter().map(|f| f.other).collect();
     Ok(Some(Pass {
         on,
         past,
         frame: *frame,
         along: extent,
         ends,
-        others: others.into_iter().collect(),
-        feet: over.iter().map(|f| f.at).collect(),
-        top: (highest.at, height(highest)),
+        others,
+        feet: over,
+        top: (highest.at, top),
         at: (highest.link, highest.t),
     }))
 }
@@ -1212,22 +1316,28 @@ fn column_of(
     (reach, near): (f64, f64),
     bend: Bend,
     cx: &Cx<'_>,
-) -> Option<PastOpening> {
+    budget: &mut Budget,
+) -> Step<PastOpening> {
     let past = reach * PAST;
     let (o, y, z): (Point3, Vec3, Vec3) =
         (p.frame.origin(), p.frame.y().into(), p.frame.z().into());
     let x: Vec3 = p.frame.x().into();
-    let out = crate::cliff::outward_at(body, p.on, p.top.0)?;
+    let Some(out) = crate::cliff::outward_at(body, p.on, p.top.0) else {
+        return Ok(None);
+    };
     // the round lies on the material's side of its face, a concave one on the other
     let away = match bend {
         Bend::Convex => [-(reach + past), past],
         Bend::Concave => [-past, reach + past],
     };
     let mut across = [0.0_f64; 2];
-    for f in &p.feet {
-        for h in away {
-            let v = (*f + out * h - o).dot(y);
-            across = [across[0].min(v), across[1].max(v)];
+    for block in p.feet.chunks(BLOCK) {
+        pay(budget, block.len(), cx)?;
+        for f in block {
+            for h in away {
+                let v = (*f + out * h - o).dot(y);
+                across = [across[0].min(v), across[1].max(v)];
+            }
         }
     }
     let top = p.top.1 + past;
@@ -1239,27 +1349,42 @@ fn column_of(
         .zip(at.iter().cycle().skip(1))
         .map(|(a, b)| Segment::line(*a, *b))
         .collect();
-    let profile = Region::new(sides, Vec::new(), cx.doc.resolution()).ok()?;
+    let Ok(profile) = Region::new(sides, Vec::new(), cx.doc.resolution()) else {
+        return Ok(None);
+    };
     let corners: Vec<Point3> = at
         .iter()
         .flat_map(|q| [0.0, top].map(|h| o + x * q.x + y * q.y + z * h))
         .collect();
-    let wide = corners.first()?.distance(*corners.last()?) + x1 - x0 + top + reach;
+    let (Some(first), Some(last)) = (corners.first(), corners.last()) else {
+        return Ok(None);
+    };
+    let wide = first.distance(*last) + x1 - x0 + top + reach;
     let behind = |f: FaceId| {
         let Some(Quadric::Plane { origin, .. }) = Quadric::of(body, f) else {
             return None;
         };
         support(body, f, origin, &corners, wide)
     };
-    let held = behind(p.on)?;
-    let mut lids: Vec<Support> = p.ends.iter().map(|&f| behind(f)).collect::<Option<_>>()?;
+    let Some(held) = behind(p.on) else {
+        return Ok(None);
+    };
+    // an end face a side at most
+    let lids: Option<Vec<Support>> = p.ends.iter().map(|&f| behind(f)).collect();
+    let Some(mut lids) = lids else {
+        return Ok(None);
+    };
     // a convex round's part lies behind its other face too
     if bend == Bend::Convex {
         for &f in &p.others {
-            lids.push(behind(f)?);
+            pay(budget, 1, cx)?;
+            let Some(lid) = behind(f) else {
+                return Ok(None);
+            };
+            lids.push(lid);
         }
     }
-    Some(PastOpening {
+    Ok(Some(PastOpening {
         frame: p.frame,
         profile,
         levels: [0.0, top],
@@ -1275,7 +1400,7 @@ fn column_of(
         caps: Vec::new(),
         rest: Vec::new(),
         gives: Vec::new(),
-    })
+    }))
 }
 
 /// The asks blended on the part filled within the `plans`' columns, the columns cut away again but
@@ -1323,8 +1448,11 @@ fn on_columns_built(
         };
         interval(body).is_some() && interval(body) == interval(&filled)
     };
-    if !asks.iter().flat_map(|a| &a.edges).all(|&e| same(e)) {
-        return Ok(None);
+    for &e in asks.iter().flat_map(|a| &a.edges) {
+        walk(m, 1, cx)?;
+        if !same(e) {
+            return Ok(None);
+        }
     }
     // the columns' own sides and tops: the flat faces no face of the part went to
     let index = before.faces.kept_index(|n| walk(m, n, cx))?;
@@ -1339,7 +1467,10 @@ fn on_columns_built(
     let mut faces: Vec<FaceId> = Vec::new();
     for &f in earlier.faces {
         walk(m, 1, cx)?;
-        faces.extend(index.of(f));
+        for now in index.of(f) {
+            walk(m, 1, cx)?;
+            faces.push(now);
+        }
     }
     let earlier = Earlier::of(opts, &faces, &[]);
     // no column stands on a column: a rail that still passes an edge there is refused ([`carried`])
@@ -1422,7 +1553,10 @@ fn went_to(
     let mut out = BTreeSet::new();
     for f in body.faces() {
         walk(m, 1, cx)?;
-        out.extend(index.of(f.id()));
+        for now in index.of(f.id()) {
+            walk(m, 1, cx)?;
+            out.insert(now);
+        }
     }
     Ok(out)
 }
@@ -1450,16 +1584,15 @@ fn clear_of(
         for u in face.uses() {
             let e = u.edge();
             walk(m, 1, cx)?;
-            if !faces_of(after, e.id()).iter().all(|g| went.contains(g)) {
+            let of = faces_beside(after, e.id(), || walk(m, 1, cx))?;
+            if !of.iter().all(|g| went.contains(g)) {
                 return Ok(false);
             }
             for v in e.ends().into_iter().filter_map(|v| after.vertex(v)) {
                 for beside in v.edges() {
                     walk(m, 1, cx)?;
-                    if !faces_of(after, beside.id())
-                        .iter()
-                        .all(|g| went.contains(g))
-                    {
+                    let of = faces_beside(after, beside.id(), || walk(m, 1, cx))?;
+                    if !of.iter().all(|g| went.contains(g)) {
                         return Ok(false);
                     }
                 }
@@ -1550,22 +1683,23 @@ fn in_any(
 
 /// Whether `e` parts two faces on one surface: no other edge can go in a merge.
 fn parts_one_surface(body: &Brep, e: scx_brep::Edge<'_>) -> bool {
-    let mut fins = e.fins();
-    let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
-        return false;
-    };
     let on = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
-    a.face != b.face && on(a.face) == on(b.face)
+    pair_of(e).is_some_and(|[a, b]| on(a) == on(b))
 }
 
-/// Whether two edges and no more meet at `v`, beside the same faces.
+/// Whether two edges and no more meet at `v`, beside the same faces and of two uses at most: any
+/// other vertex stays as it is.
 fn runs_on(v: scx_brep::Vertex<'_>) -> bool {
     let mut edges = v.edges();
     let (Some(a), Some(b), None) = (edges.next(), edges.next(), edges.next()) else {
         return false;
     };
-    let faces = |e: scx_brep::Edge<'_>| -> BTreeSet<FaceId> { e.fins().map(|f| f.face).collect() };
-    faces(a) == faces(b)
+    // no more than three uses are read of an edge, however many it has
+    let faces = |e: scx_brep::Edge<'_>| -> Option<BTreeSet<FaceId>> {
+        let of: Vec<FaceId> = e.fins().take(3).map(|f| f.face).collect();
+        (of.len() <= 2).then(|| of.into_iter().collect())
+    };
+    faces(a).is_some_and(|a| faces(b) == Some(a))
 }
 
 /// The `draft` of `body` finished where `any` edit went into it, else `body` as it is; a defect of
@@ -1823,6 +1957,116 @@ mod tests {
         assert_eq!((b - a, c - b), (3 * 64, 3 * 128), "{works:?}");
         let (body, asks, _) = fanned(64, 5.5);
         assert_eq!(finds_asked(&body, &asks, u64::MAX, None).0.unwrap(), 1);
+    }
+
+    /// [`pass_over`] on 10,000 contacts of as many links over an edge: of two equally high the last
+    /// is the top, and the extent runs halfway to the first contact short of the edge on each side,
+    /// for two a contact. A stop set after the pass over them, or within the second, is met at the
+    /// next block, and so is a grant that ends there.
+    #[test]
+    fn a_long_list_of_contacts_is_polled_to_its_end() {
+        const N: usize = 10_000;
+        let doc = Document::default();
+        let body = plate(1, 0);
+        let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        let [on, past, other] = faces[..3] else {
+            panic!()
+        };
+        let (p, q) = (Point3::ORIGIN, Point3::new(100.0, 0.0, 0.0));
+        let near = Near {
+            on,
+            past,
+            ends: [p, q],
+            corners: [Rc::default(), Rc::default()],
+            n: Vec3::Z,
+        };
+        let frame = Frame::new(p, Vec3::Z, Vec3::X).unwrap();
+        let foot = |k: usize, x: f64, h: f64| Foot {
+            at: Point3::new(x, 0.0, h),
+            from: Point3::new(x, 0.0, -1.0),
+            other,
+            link: k,
+            t: 0.5,
+            step: 0.1,
+            straight: true,
+            end: None,
+        };
+        let mut feet: Vec<Foot> = (0..N)
+            .map(|k| foot(k, 20.0 + 60.0 * k as f64 / N as f64, 1.0))
+            .collect();
+        feet[7] = foot(7, 30.0, 2.0);
+        feet[N / 2] = foot(N / 2, 50.0, 2.0);
+        feet.extend(
+            [(5.0, N), (10.0, N + 1), (90.0, N + 2), (95.0, N + 3)].map(|(x, k)| foot(k, x, -1.0)),
+        );
+        let empty = BTreeSet::new();
+        let flats = Flats {
+            supports: empty,
+            planes: BTreeMap::new(),
+            nets: false,
+            sides: BTreeMap::new(),
+        };
+        let over = |limit: u64, stop_after: Option<usize>| {
+            let settings = Settings::new();
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            if let Some(k) = stop_after {
+                *STOPS.lock().unwrap() = Some((key(&stop), k));
+            }
+            let mut budget = Budget::new(limit);
+            let ends = BTreeMap::new();
+            let got = pass_over(
+                &near,
+                &frame,
+                &feet,
+                100.0,
+                (1e-5, &flats),
+                &ends,
+                &cx,
+                &mut budget,
+            );
+            (got, budget.used())
+        };
+        let (got, work) = over(u64::MAX, None);
+        let got = got.unwrap().unwrap();
+        assert_eq!((got.at.0, got.top.1, got.feet.len()), (N / 2, 2.0, N));
+        assert_eq!(got.along, [5.0, 95.0]);
+        assert_eq!(work, 2 * feet.len() as u64);
+        let blocks = feet.len().div_ceil(BLOCK);
+        for k in [blocks - 1, blocks, blocks + 1, 2 * blocks - 1] {
+            let (got, used) = over(u64::MAX, Some(k));
+            assert!(matches!(got, Err(InsertError::Stopped)), "{k}");
+            let read = (k / blocks) * feet.len() + (k % blocks + 1) * BLOCK;
+            assert!(used <= read as u64, "{k}: {used}");
+        }
+        let limit = feet.len() as u64 + 500;
+        let (got, used) = over(limit, None);
+        assert!(matches!(got, Err(InsertError::Exhausted(_))));
+        assert!(used <= limit + BLOCK as u64, "{used}");
+    }
+
+    /// The uses of an edge of 1,000: those past the second are paid for one by one, and a stop or
+    /// a grant that ends among them ends the read there. An edge of two costs nothing more.
+    #[test]
+    fn the_uses_of_an_edge_of_many_are_paid_one_by_one() {
+        let (doc, settings) = (Document::default(), Settings::new());
+        let face = plate(1, 0).faces().next().unwrap().id();
+        let read = |uses: usize, limit: u64, stop_after: Option<usize>| {
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            if let Some(k) = stop_after {
+                *STOPS.lock().unwrap() = Some((key(&stop), k));
+            }
+            let mut budget = Budget::new(limit);
+            let got = uses_paid(std::iter::repeat_n(face, uses), || pay(&mut budget, 1, &cx));
+            (got.map(|f| f.len()), budget.used())
+        };
+        assert!(matches!(read(2, 0, None), (Ok(2), 0)));
+        assert!(matches!(read(1000, u64::MAX, None), (Ok(1000), 998)));
+        let stopped = read(1000, u64::MAX, Some(900));
+        assert!(matches!(stopped, (Err(InsertError::Stopped), 901)));
+        let short = read(1000, 500, None);
+        assert!(matches!(short, (Err(InsertError::Exhausted(_)), 501)));
     }
 
     /// The front of a plate cut into 40 pieces of one plane, its back a zigzag of 40 teeth, made whole within a column
