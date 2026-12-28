@@ -1651,7 +1651,15 @@ fn planned(
     let rulings = checked(r)?;
     let d = r.distance;
     let handles = &r.handles;
-    if handles.len() > 10_000 || handles.iter().flatten().any(|h| h.len() > 100_000) {
+    if handles.len() > 10_000 {
+        return refused(StripRefusal::Handles { strip: 0, want: 0 });
+    }
+    // the entries themselves, those with no list or an empty one too
+    follow::pay_list(handles.len(), budget, stop)?;
+    if tol.is_some() && handles.iter().any(Option::is_some) {
+        return refused(StripRefusal::HandlesForClose);
+    }
+    if handles.iter().flatten().any(|h| h.len() > 100_000) {
         return refused(StripRefusal::Handles { strip: 0, want: 0 });
     }
     let listed = handles.iter().flatten().map(Vec::len).sum::<usize>();
@@ -1985,9 +1993,6 @@ pub fn ruled_strip_close(
 ) -> Result<Ruled, StripError> {
     if !(tol.is_finite() && tol > 0.0) {
         return refused(StripRefusal::Tolerance(tol));
-    }
-    if r.handles.iter().any(Option::is_some) {
-        return refused(StripRefusal::HandlesForClose);
     }
     built(body, edges, r, Some(tol), cx)
 }

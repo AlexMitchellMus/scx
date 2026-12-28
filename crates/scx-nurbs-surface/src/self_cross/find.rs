@@ -5,7 +5,7 @@
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 
-use super::sheet::Sheet;
+use super::sheet::{Sheet, holds};
 use super::{Cell, Work};
 use crate::{NurbsSurface, ParamAxis, Result};
 
@@ -183,6 +183,10 @@ impl<'a> Mesh<'a> {
                 .point([u, v], [Approach::Above; 2])
                 .map_or(Vec3::ZERO, Vec3::from)
         };
+        // Read once more where there are too many of them.
+        for breaks in sheet.breaks.iter().filter(|b| b.len() > LINES) {
+            work.step(breaks.len())?;
+        }
         let begun = [0, 1].map(|k: usize| -> Vec<f64> {
             let breaks = sheet.breaks.get(k).map_or(&[][..], Vec::as_slice);
             thinned(breaks, parts(sheet.straight.get(k) == Some(&true), k))
@@ -219,7 +223,7 @@ impl<'a> Mesh<'a> {
                 let mut cut = vec![false; all.len()];
                 for (i, w) in all.windows(3).enumerate() {
                     if let [a, b, c] = w
-                        && !corners.contains(&b.0)
+                        && !holds(corners, b.0, |t| *t)
                         && turns(&a.1, &b.1, &c.1)
                     {
                         for c in cut.iter_mut().skip(i).take(2) {

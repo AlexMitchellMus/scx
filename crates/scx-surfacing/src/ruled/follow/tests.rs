@@ -6,7 +6,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_nurbs::{KnotVector, NurbsCurve};
 
 use super::super::clear::{Asked, clear};
-use super::super::{StripError, without_smooth_joints};
+use super::super::{RuledStrip, Rulings, StripError, StripRefusal, planned, without_smooth_joints};
 use super::knots_for;
 
 /// A grant of all there is less this much or less sets the stop on the way ([`late`]).
@@ -100,4 +100,40 @@ fn preparation_of_a_dense_strip_ends_where_told() {
     };
     // what two of its curves' meetings take, which poll the stop themselves but do not set it here
     ends_where_told(400, &|budget, stop| clear(&asked, budget, stop));
+}
+
+/// Ten thousand lists of handles, none given or all empty, are entries to walk and are paid for
+/// before the edges, of which there are none, are looked at.
+#[test]
+fn a_long_list_of_no_handles_is_paid_for() {
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+
+    let doc = scx_brep::Document::default();
+    let sides = [Length::from_mm(1.0); 3];
+    let body = scx_make::block(&Frame::WORLD, sides, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    for list in [None, Some(Vec::new())] {
+        let r = RuledStrip {
+            handles: vec![list; 10_000],
+            ..RuledStrip::new(1.0, Rulings::Normal)
+        };
+        let ask = |budget: &mut Budget| {
+            let made = planned(&body, &[], &r, None, doc.resolution(), budget, &Stop::new());
+            made.map(|_| ()).unwrap_err()
+        };
+        assert_eq!(
+            ask(&mut Budget::unlimited()),
+            StripError::Refused(StripRefusal::Edges(0))
+        );
+        let e = ask(&mut Budget::new(624));
+        assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted, "{e}");
+        let mut open = Budget::new(u64::MAX - 1);
+        open.charge(1).unwrap();
+        let e = ask(&mut open);
+        assert_eq!(e.kind(), scx_num::error::ErrorKind::Cancelled, "{e}");
+        assert_eq!(open.used(), 1);
+    }
 }

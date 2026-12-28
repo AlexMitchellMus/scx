@@ -134,7 +134,8 @@ impl NurbsSurface<3> {
 
     /// [`NurbsSurface::crosses_itself`] over all of a surface of any number of spans: where it has
     /// too many for the mesh, the mesh begins with lines spread evenly over the domain, not one on
-    /// each knot line, and is finer where the surface turns as ever.
+    /// each knot line, and is finer where the surface turns as ever. The mesh covers the domain, and
+    /// may have no line in a span.
     ///
     /// # Errors
     ///

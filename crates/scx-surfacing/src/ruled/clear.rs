@@ -13,14 +13,17 @@
 //!
 //! **A strip along one direction** off its plane meets itself where its edge, seen along that
 //! direction, meets itself at two places nearer along it than the strip is wide ([`seen_along`]).
+//! What the far edge as stored is off the edge moved, and the rounding, count against both answers.
 //!
 //! **Any other strip** whose rulings stand square to its edge folds where its far edge runs back
 //! against its edge ([`runs_with`], on control points too); one on given handles folds where a flat
 //! piece of it does. Whether it passes through itself is searched by samples
 //! ([`NurbsSurface::crosses_itself_anywhere`]).
 //!
-//! What is found refuses the strip. What stays undecided is no fold: the strip is built and owes the
-//! proof ([`scx_num::cert::Owed::RuledStripClear`]).
+//! A fold or an overlap that is detected refuses the strip. What stays undecided does not: the strip
+//! is built and owes the proof ([`scx_num::cert::Owed::RuledStripClear`]). So two flat parts of a
+//! strip on handles that lie on each other in one plane can remain under that debt: each is asked by
+//! itself, and the search finds sheets that cross, not sheets that lie on each other (`PF11437`).
 //!
 //! **Poles.** A far edge that is one point is the tip the rulings meet in, and one that stands still
 //! for a piece of a given strip is a fan: the strip ends there, so its area is asked along the edge
@@ -388,6 +391,8 @@ struct Stretch {
     room: Extent3d,
     from: Vec3,
     turned: [f64; 2],
+    /// The heights it lies between, of a curve seen along a direction; none else.
+    up: [f64; 2],
 }
 
 /// The angle from `a` to `b` about `normal`.
@@ -459,6 +464,7 @@ impl Flat {
                 room,
                 from,
                 turned,
+                up: [0.0; 2],
             };
             if let Some(last) = stretches.last_mut() {
                 let with = last.cone_with(&own, normal);
@@ -468,6 +474,7 @@ impl Flat {
                         room: last.room.union(room),
                         from: last.from,
                         turned: with,
+                        up: last.up,
                     };
                     continue;
                 }
@@ -497,6 +504,7 @@ impl Flat {
                 room,
                 from: b - a,
                 turned: [0.0; 2],
+                up: [0.0; 2],
             }],
             curve: Curve::Nurbs(Arc::new(line)),
             ends: [0.0, 1.0],
@@ -512,6 +520,8 @@ type Judge<'a> = &'a dyn Fn([f64; 2]) -> Option<bool>;
 struct Meets<'a> {
     normal: Vec3,
     reach: f64,
+    /// Stretches farther than this apart in height do not meet.
+    wide: f64,
     judge: Judge<'a>,
     /// Whether every answer so far was proved.
     proved: bool,
@@ -533,7 +543,8 @@ impl Meets<'_> {
         stop: &Stop,
     ) -> Result<Option<f64>, StripError> {
         pay(1, budget, stop)?;
-        if s.room.min_distance(&t.room) > self.reach {
+        let above = (s.up[0] - t.up[1]).max(t.up[0] - s.up[1]);
+        if s.room.min_distance(&t.room) > self.reach || above > self.wide {
             return Ok(None);
         }
         let met = a
@@ -651,6 +662,7 @@ fn outline(
         normal,
         // nearer than the resolution, not at it: what is exactly as wide stays
         reach: s.zone * (1.0 - 1e-6),
+        wide: 0.0,
         judge: &|_| Some(true),
         proved: true,
     };
@@ -704,40 +716,94 @@ fn seen_along(
     let Some(way) = unit(v) else {
         return Ok(false);
     };
-    pay_list(8 * s.base.points().len(), budget, stop)?;
-    let level: Vec<Point3> = s
+    let count = s.base.points().len();
+    pay_list(16 * count, budget, stop)?;
+    let place = |p: &[f64; 3]| Point3::from_array(*p);
+    // all of it read from a place on the edge, so that no error grows with how far out it lies
+    let Some(o) = s.base.points().first().map(place) else {
+        return Err(not_a_number());
+    };
+    let near: Vec<Vec3> = s.base.points().iter().map(|p| place(p) - o).collect();
+    let size = near.iter().fold(v.length(), |m: f64, p| m.max(p.length()));
+    // how far the far edge as it is stored is from the edge moved by `v`
+    let moved = s
         .base
         .points()
         .iter()
-        .map(|p| {
-            let p = Point3::from_array(*p);
-            p - way * p.to_vec().dot(way)
-        })
+        .zip(s.top.points())
+        .fold(0.0, |m: f64, (p, q)| {
+            m.max((place(q) - place(p) - v).length())
+        });
+    // the points of a rational curve are read off its weighted ones
+    let read = s.base.weights().map_or(0.0, |_| {
+        let far = s.base.points().iter().flatten();
+        far.fold(0.0, |m: f64, x| m.max(x.abs()))
+    });
+    // what two places of the strip may be off the distance they are seen at, along `v` or square
+    // to it: the far edge's place at both, and the rounding of what is read and projected here
+    let stray = 2.0 * moved + 4.0 * ROUNDING * (size + read);
+    let level: Vec<Point3> = near
+        .iter()
+        .map(|p| Point3::ORIGIN + (*p - way * p.dot(way)))
         .collect();
-    let seen = Flat::new(&with_points(s.base, &level)?, way, budget, stop)?;
+    let up: Vec<f64> = near.iter().map(|p| p.dot(way)).collect();
+    let near: Vec<Point3> = near.into_iter().map(|p| Point3::ORIGIN + p).collect();
+    let mut seen = Flat::new(&with_points(s.base, &level)?, way, budget, stop)?;
+    let (knots, p) = (s.base.knots(), s.base.degree());
+    for t in &mut seen.stretches {
+        // the control points whose pieces reach into the stretch
+        let first = knots.partition_point(|k| *k <= t.over.min());
+        let last = knots.partition_point(|k| *k < t.over.max()).min(count);
+        let held = first.saturating_sub(p + 1)..last;
+        pay_list(held.len(), budget, stop)?;
+        t.up = up
+            .get(held)
+            .unwrap_or(&up)
+            .iter()
+            .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], x| {
+                [lo.min(*x), hi.max(*x)]
+            });
+    }
     let [a, z] = ends(s.base)?;
-    let (edge, wide) = (Curve::Nurbs(Arc::new(s.base.clone())), v.length());
+    let (edge, wide) = (
+        Curve::Nurbs(Arc::new(with_points(s.base, &near)?)),
+        v.length(),
+    );
+    let (reach, seen_at) = (s.zone * (1.0 - 1e-6), seen.curve.clone());
     let apart = |[p, q]: [f64; 2]| {
         let by = (edge.point(p) - edge.point(q)).dot(way).abs();
-        if by < wide - s.zone {
-            Some(true)
-        } else if by > wide + s.zone {
+        if by > wide + s.zone + stray {
             Some(false)
+        } else if by < wide - s.zone - stray
+            && seen_at.point(p).distance(seen_at.point(q)) <= reach - stray
+        {
+            Some(true)
         } else {
             None
         }
     };
     let mut meets = Meets {
         normal: way,
-        reach: s.zone * (1.0 - 1e-6),
+        reach: reach + stray,
+        wide: wide + s.zone + stray,
         judge: &apart,
         proved: true,
     };
     match meets.itself(&seen, a.distance(z) <= s.zone, budget, stop)? {
         Some(t) => refused(StripRefusal::CrossesItself {
             strip: s.place,
-            at: edge.point(t),
+            at: point_on(s.base, t),
         }),
         None => Ok(meets.proved),
     }
 }
+
+/// The point of `c` at its parameter `t`.
+fn point_on(c: &NurbsCurve<3>, t: f64) -> Point3 {
+    c.point(t, Approach::Above)
+        .map_or(Point3::ORIGIN, Point3::from_array)
+}
+
+#[cfg(test)]
+#[path = "clear/tests.rs"]
+mod tests;
