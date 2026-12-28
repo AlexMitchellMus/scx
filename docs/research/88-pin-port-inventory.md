@@ -176659,3 +176659,10 @@ Open: both pairs close and a spoke is periodic (`Ambiguous`; PF10402). Where the
 - An edge that also gives its line in the patch's parameters (`PCURVE`) keeps its curve in space: `Associated::Unread` in scx-p21 names what was not read, and writing it is refused by name.
 - Refused by name, with the face, the surface and the form: higher degrees, T-splines, periodic patches, a trim, offset or replica of a local patch, functions that do not add up to one, weights that are not positive, and weights or scale factors that the stored numbers cannot give exactly. The other faces are still read.
 - Tests: scx-step `geom/refined/tests.rs`, scx-p21 `part42_read.rs` and `part42_round_trip.rs`. sampled: none. retries: none. slow-downs: none for a file without such a surface.
+
+## PF10619 step 1 as built (2026-12-28), PR #2315 (maxwxyz), part of #933: free planes, axes and points in a STEP file
+- `write::Part::construction` takes named planes, directed axes and points in the part's frame (`write::Construction`), with or without bodies beside them. The writer makes one `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` a part, tied to the part's shape as the PMI writer ties a centre's axis, in every edition of AP242. Read back they are the part's list in `ProductTree::construction`, never bodies: the mirror of decision 5 of #436.
+- In a split export the list is in the part's own file, or in the structure file where the part has no body. A file of construction geometry alone is a file.
+- Refused by name, with the part and the item, in the plan as in the write: a number that is not finite, and the first item past `MAX_CONSTRUCTION` (100,000 a file, what the reader lists). The stop is looked at before each item.
+- Two items alike stay two. PMI does not refer to these items yet, and curves are the next step (PF11258).
+- Tests: scx-step `tests/write/construction.rs`; `tests/write/shared_plate.rs` is PR #2278 (PF11189), the first test of #935. sampled: none. retries: none. slow-downs: none.
