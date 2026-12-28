@@ -4,5 +4,5 @@ chamfer's face and the wall reached its own cap, or a limit of its own, without 
 of the resolution itself, which stands at the test's allowance). It stands for "not proved",
 never for a crossing that was found: a proved crossing is refused, and a test that the caller's
 budget cut short is the budget's end. Taken in every mode, Prove too, with the sampled warning on
-an edge of the chamfer's face. There is no pin method: the pin does not ask. Owed: that proof
-(row PF11465).
+an edge of the chamfer's face, or on the outside region where each edge of that face owes something
+already. There is no pin method: the pin does not ask. Owed: that proof (row PF11465).

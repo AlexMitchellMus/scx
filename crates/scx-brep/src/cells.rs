@@ -221,6 +221,27 @@ impl FaceCell for Boundary {
     }
 }
 
+impl Boundary {
+    /// Fills `rec`'s boundary cell, asking `on` before every enclosure; `false`, the cell left
+    /// empty, as soon as `on` answers `false`. The bits kept are those [`FaceCell::of`] fills.
+    pub(crate) fn fill_while(rec: &FaceRecord, on: &mut impl FnMut() -> bool) -> bool {
+        let slot = Self::slot(&rec.cells);
+        if slot.get().is_some() {
+            return true;
+        }
+        let mut whole = true;
+        let made = Self::made_while(rec, rec.cells.seed.as_deref(), &mut |_| {
+            whole = whole && on();
+            whole
+        });
+        if whole {
+            // a concurrent reader can only have kept the same bits
+            slot.get_or_init(|| Box::new(made));
+        }
+        whole
+    }
+}
+
 /// A box that holds the face's surface over its uv region: its pcurves' image, not grown
 /// by any accuracy. `None` for a face that reaches infinity or a box that cannot be
 /// enclosed.

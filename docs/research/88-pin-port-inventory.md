@@ -176832,20 +176832,22 @@ Not a port: scx's own grazing rule (row PF2434) held to what the chamfer does be
 - **The rule** (`graze::breaks_wall`): a held foot of a chord section is off its face where the chord goes through the wall's
   own face the resolution or more from the edge (exactly the resolution stays a notch, D190). A plane is cut in closed form,
   any other wall as it is (`intersect_curve` with the chord, at 1/65536 of the resolution): at a radius of 100 resolutions the
-  tangent plane reads 0.998 of the resolution where the wall is met at 1.024. The answer is through, clear or not told; what is not
-  known (the feet's bound over the sine to the wall, the edge's accuracy past the resolution, the cut's tolerance) is kept
-  apart from the limit.
+  tangent plane reads 0.998 of the resolution where the wall is met at 1.024. The answer is through, clear or not told; what is
+  measured (the feet's bound over the sine to the wall, the edge's accuracy past the resolution, the cut's tolerance) is kept
+  apart from the limit and from rounding: it leaves a place across the limit not told, and only rounding counts as exactly the
+  resolution. A place met so near a foot that the foot's bound may take it off the chord is not told, nor is a chord whose foot may stand
+  on the wall; the side of the wall's face is told for all the places the one met may be at.
 - **Who asks.** The closed form (`closed::stands_past`): one place between two crossings may witness a break and clears
   nothing; the general trace decides. The general trace (`Tracer::held_by`): through is off the face; clear and not told are held, and the run
   records the wall (`Run::held`), as the feet between the places it reads are told by nothing.
-- **The finished body** (`insert::clear_of_walls`), whichever route made it: each chamfer face against the walls its run was held at
+- **The finished body** (`insert::clear_of_walls`), whichever route made it: each chamfer face against the walls its own chain was held at
   and, for a closed chain, every wall beside its supports (the sampled trace may pass a dip without a foot in it), by the certified crossing test (at most 65,536 units a
-  pair on average, paid and polled a pair at a time). Proved to cross: refused, `RunsOff` or `BreaksThrough`. Open at that cap: the body
-  stands and owes `Owed::WallBeside` (127) on the chamfer's face, a warning in the report in both modes; the proof is PF11465. Cut short by the caller's budget: `Exhausted`.
+  pair on average, paid and polled a pair at a time; the walks before it are indexed, paid and polled a step at a time). A chamfer face with no box is asked with every face. Proved to cross: refused, `RunsOff` or `BreaksThrough`. Open at that cap: the body
+  stands and owes `Owed::WallBeside` (127) for the chamfer's face, a warning in the report in both modes, on an edge of that face that owes nothing yet, else on the outside region; the proof is PF11465. Cut short by the caller's budget: `Exhausted`.
 - **Told apart** (`closed::told_apart`, chamfers only): a touch, or a hit at the run's end, whose rail is past the edge or not
   told to be held there is read again at a quarter of its distance or of the resolution, whichever is less. Only the hit in
   question is replaced, by the crossings half way to its neighbours; with none there the general trace decides.
-- **At the rail's own vertex** (`insert::to_the_vertex`): a closed rail whose vertex lies in a dip thinner than that was met
+- **At the rail's own vertex** (`insert::to_the_vertex`): a closed rail, a chamfer's or a round's, whose vertex lies in a dip thinner than that was met
   on both sides of the vertex and refused `LeavesFace`. Where the certified gap from the rail to the edge is within the reach all the
   way on both sides it is one touch there, joined by the touches at a vertex (row PF11009).
 - **Open:** the split of the sheet by the walls ends in a defect where the notch is within about a fifth of the resolution of

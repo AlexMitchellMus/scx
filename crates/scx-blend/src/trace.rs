@@ -18303,7 +18303,12 @@ impl<'a> Tracer<'a> {
             return Ok(false);
         };
         if cands.is_none() {
-            *cands = Some(crate::leave::candidates_of(self.body, None, face).unwrap_or_default());
+            // a face whose edges cannot all be read has none told
+            let list = crate::leave::candidates_within(self.body, face, budget, stop);
+            *cands = Some(match list {
+                Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                list => list.unwrap_or_default(),
+            });
         }
         let mut held = false;
         for c in cands.iter().flatten() {
@@ -18339,6 +18344,8 @@ impl<'a> Tracer<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, TraceError> {
+        // a line's inversion hears no stop
+        stop.check().map_err(|_| TraceError::Stopped)?;
         budget.charge(1)?;
         let domain = Extent1d::new(c.interval[0], c.interval[1]);
         match c.curve.invert_within(foot, domain.as_ref(), budget, stop) {

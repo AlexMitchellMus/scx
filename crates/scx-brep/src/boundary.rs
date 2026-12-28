@@ -376,6 +376,15 @@ fn part_work(curve: &Curve2, a: f64, b: f64) -> usize {
     }
 }
 
+/// [`part_work`] of the whole of a use, at least 1.
+pub(crate) fn use_work(geom: &UseGeom) -> usize {
+    match geom {
+        UseGeom::Pcurve { curve, interval } => part_work(curve, interval.min(), interval.max()),
+        UseGeom::Point(_) => 1,
+    }
+    .max(1)
+}
+
 /// What the point of `curve` at `t` ([`at`]) comes to past one span, which goes with its part: a shifted
 /// chart curve's is read over a range as well. 0 for any other curve.
 fn point_work(curve: &Curve2, t: f64) -> usize {
@@ -415,8 +424,18 @@ impl Boundary {
     /// The boundary of `rec`, the same bits as [`Boundary::build`], each loop `seed` kept
     /// taking its pieces (and its part of the area, where the centre is the same) from it.
     pub(crate) fn made(rec: &FaceRecord, seed: Option<&Seed>) -> Self {
+        Self::made_while(rec, seed, &mut |_| true)
+    }
+
+    /// [`Boundary::made`], `each` as in [`is_bounded`]. Once it has answered `false` the result is
+    /// of no use and must not be kept: it tells less of the face than its record does.
+    pub(crate) fn made_while(
+        rec: &FaceRecord,
+        seed: Option<&Seed>,
+        each: &mut impl FnMut(usize) -> bool,
+    ) -> Self {
         let window = window(&rec.surface);
-        let Some(mut tree) = Tree::build(rec, seed, &mut |_| true) else {
+        let Some(mut tree) = Tree::build(rec, seed, each) else {
             return Self {
                 uv_box: None,
                 tree: None,
@@ -427,7 +446,7 @@ impl Boundary {
             Some(Ordering::Less)
         } else {
             let seed = seed.filter(|s| s.c == centre(tree.hull));
-            tree.area_sign(rec, seed, &mut |_| true)
+            tree.area_sign(rec, seed, each)
         };
         if sign == Some(Ordering::Greater) {
             tree.w_in = 1;
@@ -1761,6 +1780,7 @@ mod tests {
     use scx_surface::{Cylinder, Plane, Surface};
 
     use super::*;
+    use crate::cells::FaceCell;
     use crate::id::{EdgeId, ShellId};
     use crate::record::{EdgeUse, LoopRecord};
 
@@ -1838,6 +1858,33 @@ mod tests {
                 interval: Extent1d::new(0.0, n as f64).unwrap(),
             },
         )])
+    }
+
+    /// Row PF11295: a dense boundary is paid for by its record, more for a longer one, before it is
+    /// filled, and a stop set while it is being filled ends it there with nothing kept.
+    #[test]
+    fn a_dense_region_is_paid_and_a_late_stop_keeps_nothing() {
+        let dense = || face(plane(), vec![zigzag(400)]);
+        // level with none of the loop's points
+        let within = Point2::new(0.0123, 0.0171);
+        let work = use_work(&dense().loops[0].uses[0].geom);
+        assert!(work > 20, "{work}");
+        let (f, mut asked) = (dense(), 0_i32);
+        assert!(Boundary::fill_while(&f, &mut || {
+            asked += 1;
+            true
+        }));
+        assert!(asked > 50, "{asked}");
+        assert_eq!(f.contains_uv(within), Some(UvSide::Inside));
+        for k in [0, 1, asked / 2, asked - 1] {
+            let (f, mut left) = (dense(), k);
+            let whole = Boundary::fill_while(&f, &mut || {
+                left -= 1;
+                left >= 0
+            });
+            assert!(!whole && Boundary::slot(&f.cells).get().is_none(), "{k}");
+            assert_eq!(f.contains_uv(within), Some(UvSide::Inside));
+        }
     }
 
     /// The circle of radius 3 about (1000, 1000) as one rational quadratic NURBS of four

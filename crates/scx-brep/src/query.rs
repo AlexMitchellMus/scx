@@ -644,6 +644,27 @@ impl<S: Stage> Face<'_, S> {
         Boundary::of(self.rec).uv_box()
     }
 
+    /// Pays for reading the face's region ([`Face::uv_box`], [`Face::contains_uv`],
+    /// [`Face::side_of_cell`]) and fills what those keep, so that the reads after it are short:
+    /// a unit a use and, for one of many knot spans, what enclosing all of its pcurve once comes to,
+    /// whether or not an earlier read has filled it. `stop` is polled at each use and before each enclosure of a pcurve's part; an
+    /// interrupted fill keeps nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] or [`CurveError::Stopped`] if interrupted.
+    pub fn read_region_within(self, budget: &mut Budget, stop: &Stop) -> Result<(), CurveError> {
+        for u in self.rec.loops.iter().flat_map(|l| &l.uses) {
+            stop.check()?;
+            budget.charge(crate::boundary::use_work(&u.geom) as u64)?;
+        }
+        if Boundary::fill_while(self.rec, &mut || !stop.is_set()) {
+            Ok(())
+        } else {
+            Err(CurveError::Stopped)
+        }
+    }
+
     /// [`Face::uv_box`] for a caller that proves something of the whole face from it: nothing
     /// of the face is left out at the cut of a closed net. The uv box takes off what passes the
     /// cut by a rounding's bar, and that bar grows with the parameters: on a net of period 1

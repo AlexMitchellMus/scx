@@ -96,6 +96,7 @@ use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::interval::{Ivl, round_up};
 use scx_num::math::EFF_ZERO_RAD;
@@ -12523,10 +12524,11 @@ fn leaves_closed_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
 ///   crease to the rail beside it and leave the wall uncut there.
 ///
 /// A pair the test leaves open at its own cap is not proved clear: the body stands and owes
-/// [`Owed::WallBeside`] on the chamfer's face, with its warning in the report, in every mode.
+/// [`Owed::WallBeside`] for the chamfer's face, with its warning in the report, in every mode.
 ///
-/// perf: one capped crossing test for each made face and such a wall whose boxes meet; a box query
-/// for each face of a closed chamfer, and the uses of the faces it gives.
+/// perf: one capped crossing test for each made face and such a wall whose boxes meet; a walk of the
+/// box tree for each face of a chamfer asked for, and the uses of the faces it gives. Every step of
+/// the walks before the test is paid, and `stop` polled at it.
 ///
 /// # Errors
 ///
@@ -12540,28 +12542,37 @@ fn clear_of_walls(
 ) -> Result<Blended, InsertError> {
     let stop = cx.stop;
     let before = budget.used();
+    let mut pay = || spend(budget, stop);
     // each chain's walls, of the body given
     let mut asked: Vec<(usize, &crate::plan::Planned, BTreeSet<FaceId>)> = Vec::new();
     let mut left = None;
     for (i, one) in plan.chains().iter().enumerate() {
-        spend(budget, stop)?;
+        pay()?;
         if !chord_ask(asks, one.ask()) {
             continue;
         }
         let mut walls = BTreeSet::new();
         for run in one.trace().into_iter().flat_map(crate::Trace::runs) {
-            spend(budget, stop)?;
-            walls.extend(run.held().iter().copied());
-        }
-        if plan.chains().len() == 1
-            && one.chain().is_closed()
-            && let Some(off) = left_face(body, plan)
-        {
-            left = Some(off);
-            for u in body.face(off.0).into_iter().flat_map(scx_brep::Face::uses) {
-                spend(budget, stop)?;
-                walls.extend(u.edge().fins().map(|f| f.face).filter(|&f| f != off.0));
+            pay()?;
+            for &wall in run.held() {
+                pay()?;
+                walls.insert(wall);
             }
+        }
+        if plan.chains().len() == 1 && one.chain().is_closed() {
+            let every = on_every_link(body, one.chain(), &mut pay)?;
+            left = left_by(body, plan, |f| pay().map(|()| every.contains(&f)))?;
+            for u in
+                (left.and_then(|off| body.face(off.0)).into_iter()).flat_map(scx_brep::Face::uses)
+            {
+                for f in u.edge().fins() {
+                    pay()?;
+                    walls.insert(f.face);
+                }
+            }
+            left.inspect(|off| {
+                walls.remove(&off.0);
+            });
         }
         if !walls.is_empty() || one.chain().is_closed() {
             asked.push((i, one, walls));
@@ -12572,63 +12583,51 @@ fn clear_of_walls(
         return Ok(made);
     }
     let out = &made.done.body;
-    let kept = (made.done.changes.faces).kept_index(|_| spend(budget, stop))?;
-    // the made faces are left out: their crossings of each other are the room check's
-    let mine: BTreeSet<FaceId> = made.made.iter().map(MadeFace::face).collect();
-    // the chain that runs over each edge: a face is asked for its own chain's walls, not for
-    // those another chain of the ask was held at (its own supports among them). A face whose
-    // edge no chain runs over is asked for every chain's
-    let mut over: BTreeMap<EdgeId, usize> = BTreeMap::new();
-    for (i, one) in plan.chains().iter().enumerate() {
-        for l in one.chain().links() {
-            spend(budget, stop)?;
-            over.extend(l.pieces().iter().map(|e| (e, i)));
-        }
+    let kept = (made.done.changes.faces).kept_index(|_| pay())?;
+    // the made faces are left out of the walls: their crossings of each other are the room check's
+    let mut mine: BTreeMap<FaceId, &MadeFace> = BTreeMap::new();
+    for m in &made.made {
+        pay()?;
+        mine.insert(m.face(), m);
     }
-    let mut pairs: Vec<(FaceId, FaceId)> = Vec::new();
+    let index = ByChain::of(plan, &made.made, &mut pay)?;
+    let mut pairs: BTreeSet<(FaceId, FaceId)> = BTreeSet::new();
     for (i, one, walls) in asked {
-        let mut here: BTreeSet<FaceId> = BTreeSet::new();
-        for w in walls {
-            spend(budget, stop)?;
-            here.extend(kept.of(w).filter(|f| !mine.contains(f)));
-        }
         // the chamfer's own supports meet it along its rails
-        let mut supports: BTreeSet<FaceId> = BTreeSet::new();
-        for l in one.chain().links() {
-            spend(budget, stop)?;
-            for e in l.pieces().iter().filter_map(|e| body.edge(e)) {
-                spend(budget, stop)?;
-                for f in e.fins() {
-                    supports.extend(kept.of(f.face));
-                }
+        let supports = supports_of(body, one.chain(), &kept, &mut pay)?;
+        let here = images(&kept, &walls, &mut pay)?;
+        for m in index.faces(i, one.ask()) {
+            pay()?;
+            // its box reads the records about its rim
+            for _ in out
+                .face(m.face())
+                .into_iter()
+                .flat_map(scx_brep::Face::uses)
+            {
+                pay()?;
             }
-        }
-        for m in made.made.iter().filter(|m| m.ask() == one.ask()) {
-            spend(budget, stop)?;
-            if over.get(&m.edge()).is_some_and(|&c| c != i) {
-                continue;
-            }
-            let Some(bx) = out.face(m.face()).and_then(scx_brep::Face::bounding_box) else {
-                continue;
-            };
-            for w in out.faces_meeting(bx) {
-                spend(budget, stop)?;
-                if supports.contains(&w.id()) || mine.contains(&w.id()) {
-                    continue;
+            // one with no box may meet any
+            let bx = out.face(m.face()).and_then(scx_brep::Face::bounding_box);
+            each_meeting(out, bx, &mut pay, |w, pay| {
+                let id = w.id();
+                if supports.contains(&id) || mine.contains_key(&id) {
+                    return Ok(());
                 }
-                let mut asks = here.contains(&w.id());
+                let mut asks = here.contains(&id);
                 if !asks && one.chain().is_closed() {
-                    for u in w.uses() {
-                        spend(budget, stop)?;
-                        asks |= u.edge().fins().any(|f| supports.contains(&f.face));
+                    for f in w.uses().flat_map(|u| u.edge().fins()) {
+                        pay()?;
+                        asks |= supports.contains(&f.face);
                     }
                 }
                 if asks {
-                    pairs.push((m.face(), w.id()));
+                    pairs.insert((m.face(), id));
                 }
-            }
+                Ok(())
+            })?;
         }
     }
+    let pairs: Vec<_> = pairs.into_iter().collect();
     let beside = crate::room::cross_beside(out, &pairs, budget, stop)?;
     if let Some((face, at)) = beside.crossed {
         if let Some((face, at, onto)) = left
@@ -12639,8 +12638,7 @@ fn clear_of_walls(
                 why: RollWhy::RunsOff { face, at, onto },
             });
         }
-        let by = made.made.iter().find(|m| m.face() == face);
-        return Err(by.map_or(InsertError::Stopped, |m| {
+        return Err(mine.get(&face).map_or(InsertError::Stopped, |m| {
             crate::room::reached(m.edge(), m.ask(), at)
         }));
     }
@@ -12653,6 +12651,159 @@ fn clear_of_walls(
     }
     made.done.report.work += budget.used() - before;
     Ok(made)
+}
+
+/// The made faces by the chain they are of ([`clear_of_walls`]).
+struct ByChain<'a> {
+    /// Those whose edge a chain runs over, by that chain.
+    of: BTreeMap<usize, Vec<&'a MadeFace>>,
+    /// The others, by their ask: each is asked for the walls of every chain of it.
+    loose: BTreeMap<usize, Vec<&'a MadeFace>>,
+}
+
+impl<'a> ByChain<'a> {
+    /// The index of `made`: a step a piece of a chain's link and a step a face.
+    fn of(
+        plan: &Plan,
+        made: &'a [MadeFace],
+        pay: &mut impl FnMut() -> Result<(), InsertError>,
+    ) -> Result<Self, InsertError> {
+        let edges = (plan.chains().iter().enumerate()).flat_map(|(i, one)| {
+            let links = one.chain().links().iter();
+            links.flat_map(move |l| l.pieces().iter().map(move |e| (e, i)))
+        });
+        Self::over(edges, made, pay)
+    }
+
+    /// [`ByChain::of`], `edges` each edge a chain runs over with the chain.
+    fn over(
+        edges: impl Iterator<Item = (EdgeId, usize)>,
+        made: &'a [MadeFace],
+        pay: &mut impl FnMut() -> Result<(), InsertError>,
+    ) -> Result<Self, InsertError> {
+        let mut over: BTreeMap<EdgeId, usize> = BTreeMap::new();
+        for (e, i) in edges {
+            pay()?;
+            over.insert(e, i);
+        }
+        let (mut of, mut loose) = (BTreeMap::new(), BTreeMap::new());
+        for m in made {
+            pay()?;
+            match over.get(&m.edge()) {
+                Some(&i) => of.entry(i).or_insert_with(Vec::new).push(m),
+                None => loose.entry(m.ask()).or_insert_with(Vec::new).push(m),
+            }
+        }
+        Ok(Self { of, loose })
+    }
+
+    /// The faces to ask for the walls of chain `chain`, of ask `ask`.
+    fn faces(&self, chain: usize, ask: usize) -> impl Iterator<Item = &'a MadeFace> + '_ {
+        let sets = [self.of.get(&chain), self.loose.get(&ask)];
+        sets.into_iter().flatten().flatten().copied()
+    }
+}
+
+/// Where the faces beside the links of `chain` went: a face many links share is looked up once.
+fn supports_of(
+    body: &Brep,
+    chain: &crate::Chain,
+    kept: &scx_brep::KeptIndex<FaceId>,
+    pay: &mut impl FnMut() -> Result<(), InsertError>,
+) -> Result<BTreeSet<FaceId>, InsertError> {
+    let mut from: BTreeSet<FaceId> = BTreeSet::new();
+    for e in chain.links().iter().flat_map(|l| l.pieces().iter()) {
+        pay()?;
+        for f in body.edge(e).into_iter().flat_map(scx_brep::Edge::fins) {
+            pay()?;
+            from.insert(f.face);
+        }
+    }
+    images(kept, &from, pay)
+}
+
+/// Where the faces `from` went, for a step a face and one more each place it went.
+fn images(
+    kept: &scx_brep::KeptIndex<FaceId>,
+    from: &BTreeSet<FaceId>,
+    pay: &mut impl FnMut() -> Result<(), InsertError>,
+) -> Result<BTreeSet<FaceId>, InsertError> {
+    let mut to = BTreeSet::new();
+    for &f in from {
+        pay()?;
+        for g in kept.of(f) {
+            pay()?;
+            to.insert(g);
+        }
+    }
+    Ok(to)
+}
+
+/// `see` for each face of `out` whose box meets `bx`, and each with no box
+/// ([`Brep::faces_meeting`]); for every face where `bx` is `None`. A step is paid a node of the box
+/// tree and a face looked at, before it is.
+fn each_meeting<P: FnMut() -> Result<(), InsertError>>(
+    out: &Brep,
+    bx: Option<Extent3d>,
+    pay: &mut P,
+    mut see: impl FnMut(scx_brep::Face<'_>, &mut P) -> Result<(), InsertError>,
+) -> Result<(), InsertError> {
+    let Some(bx) = bx else {
+        for f in out.faces() {
+            pay()?;
+            see(f, pay)?;
+        }
+        return Ok(());
+    };
+    let meets = |b: Extent3d| {
+        let (a0, a1, b0, b1) = (bx.min(), bx.max(), b.min(), b.max());
+        a0.x <= b1.x && b0.x <= a1.x && a0.y <= b1.y && b0.y <= a1.y && a0.z <= b1.z && b0.z <= a1.z
+    };
+    let tree = out.face_tree();
+    for &f in tree.unboxed() {
+        pay()?;
+        out.face(f).map_or(Ok(()), |f| see(f, pay))?;
+    }
+    let mut left: Vec<_> = tree.root().into_iter().collect();
+    while let Some(node) = left.pop() {
+        pay()?;
+        if !meets(node.bounding_box()) {
+            continue;
+        }
+        if let Some(two) = node.children() {
+            left.extend(two);
+            continue;
+        }
+        for &(f, b) in node.faces() {
+            pay()?;
+            if meets(b) {
+                out.face(f).map_or(Ok(()), |f| see(f, pay))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The faces that are a face of every link of `chain` ([`along_every_link`]), each link's edges read
+/// once.
+fn on_every_link(
+    body: &Brep,
+    chain: &crate::Chain,
+    pay: &mut impl FnMut() -> Result<(), InsertError>,
+) -> Result<BTreeSet<FaceId>, InsertError> {
+    let mut every: Option<BTreeSet<FaceId>> = None;
+    for e in chain.links().iter().flat_map(|l| l.pieces().iter()) {
+        pay()?;
+        let mut on = BTreeSet::new();
+        for f in body.edge(e).into_iter().flat_map(scx_brep::Edge::fins) {
+            pay()?;
+            if every.as_ref().is_none_or(|all| all.contains(&f.face)) {
+                on.insert(f.face);
+            }
+        }
+        every = Some(on);
+    }
+    Ok(every.unwrap_or_default())
 }
 
 /// Whether `e` is the crease's refusal of an open convex chain whose rails leave a face of every
@@ -12696,22 +12847,40 @@ fn face_of_a_link(body: &Brep, chain: &crate::Chain, face: FaceId) -> bool {
 /// every link that holds the edge the first leave crosses, with the point where the rail
 /// leaves it and the face it leaves onto (`None` for a rail off the face from the start).
 /// `None` for any other plan.
-fn left_face(body: &Brep, plan: &Plan) -> Option<(FaceId, Option<Point3>, Option<FaceId>)> {
+fn left_face(body: &Brep, plan: &Plan) -> Option<LeftFace> {
     let [one] = plan.chains() else {
         return None;
     };
-    plan.overflows().iter().find_map(|o| match o {
-        Overflow::Leaves { leave, .. } => body
-            .edge(leave.edge)?
-            .fins()
-            .map(|f| f.face)
-            .find(|&f| f != leave.onto && along_every_link(body, one.chain(), f))
-            .map(|f| (f, Some(leave.point), Some(leave.onto))),
-        Overflow::Off { face, .. } => {
-            along_every_link(body, one.chain(), *face).then_some((*face, None, None))
+    let on = |f| Ok::<_, core::convert::Infallible>(along_every_link(body, one.chain(), f));
+    left_by(body, plan, on).unwrap_or_else(|never| match never {})
+}
+
+/// [`left_face`]'s answer.
+type LeftFace = (FaceId, Option<Point3>, Option<FaceId>);
+
+/// [`left_face`] of a plan of one chain, `on` whether a face is one of every link of it.
+fn left_by<E>(
+    body: &Brep,
+    plan: &Plan,
+    mut on: impl FnMut(FaceId) -> Result<bool, E>,
+) -> Result<Option<LeftFace>, E> {
+    for o in plan.overflows() {
+        match o {
+            Overflow::Leaves { leave, .. } => {
+                // a leave over an edge the body does not have names nothing
+                for f in (body.edge(leave.edge).into_iter()).flat_map(scx_brep::Edge::fins) {
+                    if on(f.face)? && f.face != leave.onto {
+                        return Ok(Some((f.face, Some(leave.point), Some(leave.onto))));
+                    }
+                }
+            }
+            Overflow::Off { face, .. } if on(*face)? => {
+                return Ok(Some((*face, None, None)));
+            }
+            _ => {}
         }
-        _ => None,
-    })
+    }
+    Ok(None)
 }
 
 /// Whether `face` is a face of every link of `chain`: the face the chain runs off, whose
@@ -49290,5 +49459,197 @@ mod ring_rim_tests {
             let stopped = ins.ends_at(&BTreeSet::from([v]), &mut Budget::unlimited());
             assert!(matches!(stopped, Err(InsertError::Stopped)), "{stopped:?}");
         });
+    }
+}
+
+/// Row PF11295, review 1375D: the walks before the test of the walls ([`clear_of_walls`]).
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::unreachable)]
+mod beside_tests {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::{NoTrace, Settings};
+    use scx_brep::{Document, EntityChanges, Split};
+    use scx_num::frame::Frame;
+    use scx_testkit::bodies::made;
+
+    use super::*;
+
+    fn block() -> Brep {
+        let doc = Document::default();
+        let size = [Length::from_mm(4.0); 3];
+        made::block(&Frame::WORLD, size, &doc).unwrap().body
+    }
+
+    /// `walk` run whole, then ended at each of its steps by the budget's end and by the stop: it
+    /// ends there, with that error, and goes no step further. Its answer and its steps.
+    fn at_every_step<T>(
+        walk: impl Fn(&mut dyn FnMut() -> Result<(), InsertError>) -> Result<T, InsertError>,
+    ) -> (T, u64) {
+        let mut all = Budget::unlimited();
+        let whole = walk(&mut || spend(&mut all, &Stop::new())).unwrap();
+        for k in (0..all.used()).step_by(1 + all.used() as usize / 64) {
+            let mut short = Budget::new(k);
+            let got = walk(&mut || spend(&mut short, &Stop::new()));
+            assert!(matches!(got, Err(InsertError::Exhausted(_))), "{k}");
+            assert_eq!(short.used(), k + 1);
+            // the stop is set while the walk runs, after `k` steps
+            let (mut free, stop) = (Budget::unlimited(), Stop::new());
+            let got = walk(&mut || {
+                if free.used() == k {
+                    stop.set();
+                }
+                spend(&mut free, &stop)
+            });
+            assert!(matches!(got, Err(InsertError::Stopped)), "{k}");
+            assert_eq!(free.used(), k);
+        }
+        (whole, all.used())
+    }
+
+    /// Chamfers each of an ask of its own: a face is looked at once, not once a chain. A face whose
+    /// edge no chain runs over is asked for the walls of every chain of its ask, and one whose chain
+    /// is known only for that one's, whatever its ask.
+    #[test]
+    fn made_faces_are_indexed_by_their_chain_once() {
+        let body = block();
+        let asks = [BlendAsk {
+            edges: vec![body.edges().next().unwrap().id()],
+            size: crate::Size::Radius(Length::from_mm(0.1)),
+            section: scx_surface::blend::Section::Circle,
+        }];
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let one = blend_step(&body, &asks, &BlendOptions::default(), &mut cx).unwrap();
+        let like = &one.made[0];
+        for n in [64_usize, 512] {
+            let face = |i: usize, edge: usize, ask: usize| MadeFace {
+                face: FaceId::from_raw(i as u32),
+                edge: EdgeId::from_raw(edge as u32),
+                ask,
+                ..like.clone()
+            };
+            let mut made: Vec<_> = (0..n).map(|i| face(i, i, i)).collect();
+            made.push(face(n, 9 * n, 3));
+            let (index, steps) = at_every_step(|mut pay| {
+                let edges = (0..n).map(|i| (EdgeId::from_raw(i as u32), i));
+                ByChain::over(edges, &made, &mut pay)
+            });
+            assert_eq!(steps, 2 * n as u64 + 1);
+            let of = |chain, ask| -> Vec<_> {
+                index
+                    .faces(chain, ask)
+                    .map(|m| m.face().raw() as usize)
+                    .collect()
+            };
+            assert!((0..n).all(|i| of(i, i) == if i == 3 { vec![3, n] } else { vec![i] }));
+            assert_eq!(of(7, 3), [7, n]);
+        }
+    }
+
+    /// A top beside all the arcs of a rim and split into many: its pieces are listed once.
+    #[test]
+    fn a_split_support_is_looked_up_once_for_all_its_links() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let [r, h] = [3.0, 2.0].map(Length::from_mm);
+        let post = scx_make::cylinder(&Frame::WORLD, r, h, &mut cx)
+            .unwrap()
+            .body;
+        let on_top = |b: &Brep| {
+            let mut all = b.faces();
+            let top = all.find(|f| f.bounding_box().unwrap().min().z > 1.9);
+            top.unwrap().id()
+        };
+        let rim = |b: &Brep| -> Vec<EdgeId> {
+            let top = on_top(b);
+            let on = b.edges().filter(|e| e.fins().any(|f| f.face == top));
+            on.map(scx_brep::Edge::id).collect()
+        };
+        let whole = rim(&post)[0];
+        let EdgeShape::Curve { interval, .. } = post.edge(whole).unwrap().shape() else {
+            unreachable!("a rim is a circle")
+        };
+        let (n, over) = (8_u32, *interval);
+        let mut draft = post.edit();
+        for k in (1..n).rev() {
+            let t = over.min() + over.length() * f64::from(k) / f64::from(n);
+            draft.split_edge(whole, t).unwrap();
+        }
+        let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let top = on_top(&body);
+        let asks = [BlendAsk {
+            edges: rim(&body),
+            size: crate::Size::Chamfer(crate::Chamfer::Equal(Length::from_mm(0.1))),
+            section: scx_surface::blend::Section::Chord,
+        }];
+        let tol = body.resolution().approx();
+        let plan = crate::plan::plan(&body, &asks, tol, &mut Budget::unlimited(), &Stop::new());
+        let plan = plan.unwrap();
+        assert_eq!(plan.chains().len(), 1);
+        let chain = plan.chains()[0].chain();
+        let edges = chain.links().iter().flat_map(|l| l.pieces().iter()).count() as u64;
+        assert_eq!(edges, u64::from(n));
+        let pieces: Vec<_> = (0..1000).map(|i| FaceId::from_raw(100 + i)).collect();
+        let mut changes = EntityChanges::default();
+        changes.removed = vec![top];
+        changes.split = vec![Split {
+            from: top,
+            pieces: pieces.clone(),
+        }];
+        let kept = changes.kept_index(|_| Ok::<_, InsertError>(())).unwrap();
+        let (to, steps) = at_every_step(|mut pay| supports_of(&body, chain, &kept, &mut pay));
+        assert!(pieces.iter().all(|f| to.contains(f)) && to.len() == 1001);
+        // each edge and its two uses, then the top, the wall and where the two went
+        assert_eq!(steps, 3 * edges + 2 + 1001);
+        let (every, steps) = at_every_step(|mut pay| on_every_link(&body, chain, &mut pay));
+        assert!(every.contains(&top) && every.len() == 2);
+        assert_eq!(steps, 3 * edges);
+    }
+
+    /// The faces a box meets are those [`Brep::faces_meeting`] lists; one far from all costs one
+    /// look, and a chamfer's face with no box is asked with every face.
+    #[test]
+    fn a_face_with_no_box_is_asked_with_every_face() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut body = block();
+        for k in 0..12 {
+            let at = Point3::new(
+                0.6 + 0.9 * f64::from(k % 4),
+                0.7 + 1.2 * f64::from(k / 4),
+                -1.0,
+            );
+            let axis = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            let [r, h] = [0.2, 9.0].map(Length::from_mm);
+            let hole = scx_make::cylinder(&axis, r, h, &mut cx).unwrap().body;
+            body = boolean(&body, &hole, BooleanOp::Subtract, &mut cx)
+                .unwrap()
+                .body;
+        }
+        let seen = |bx: Option<Extent3d>| {
+            let (mut seen, steps) = at_every_step(|mut pay| {
+                let mut seen = Vec::new();
+                each_meeting(&body, bx, &mut pay, |f, _| {
+                    seen.push(f.id());
+                    Ok(())
+                })?;
+                Ok(seen)
+            });
+            seen.sort();
+            (seen, steps)
+        };
+        let all: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
+        assert!(all.len() >= 18);
+        assert_eq!(seen(None), (all.clone(), all.len() as u64));
+        for f in body.faces() {
+            let bx = f.bounding_box().unwrap();
+            let want: Vec<_> = body.faces_meeting(bx).map(scx_brep::Face::id).collect();
+            assert_eq!(seen(Some(bx)).0, want);
+        }
+        let far = Extent3d::from_point(Point3::new(99.0, 0.0, 0.0));
+        assert_eq!(seen(far), (Vec::new(), 1));
     }
 }

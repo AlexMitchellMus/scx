@@ -16,8 +16,9 @@ use scx_brep::{Brep, UvSide};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::units::{Length, Resolution};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, Section};
@@ -30,8 +31,8 @@ use crate::leave::Candidate;
 /// open is small against the resolution the answer turns on.
 const FINER: f64 = 1.0 / 65536.0;
 
-/// The share of the resolution up to which the uncertainty of a place is rounding alone: a
-/// strip of exactly the resolution stays (D190), so one that this little leaves open counts as it.
+/// The share of the resolution the rounding of a place may come to where exactly the resolution is
+/// to count as it (D190). Rounding alone: nothing measured is let off by it.
 const EXACT: f64 = 1.0 / 1024.0;
 
 /// What the chamfer's chord does at a wall ([`breaks_wall`]).
@@ -50,16 +51,22 @@ pub(crate) enum Wall {
 /// grazing rule's reach of it. Exactly the resolution is through (D190). The point met must lie on
 /// the wall's own face: past a concave edge the chord rises off the wall and breaks nothing.
 ///
-/// What is not known is kept apart from that limit: the feet to `bound` each, the edge to its
-/// accuracy past the resolution, the cut's own tolerance and rounding. Where they
-/// reach across the limit the answer is [`Wall::NotTold`], as it is where a wall cannot be cut.
+/// What is measured is kept apart from that limit and from rounding: the feet to `bound` each, the
+/// edge to its accuracy past the resolution, and the cut's own tolerance. Where they reach across
+/// the limit the answer is [`Wall::NotTold`], as it is where a wall cannot be cut. Only a place
+/// known but for the rounding of its numbers may be exactly at the limit, and is then through.
+/// - The chord ends at its feet. A place met so near one of them, or past it, that the foot's own
+///   uncertainty may take it off the chord is not told to be met; nor is it told that a foot that
+///   may stand on the wall meets it nowhere.
+/// - The side of the wall's own face is told for all the places the one met may be at.
 ///
 /// A plane is cut in closed form. Any other wall is cut as it is, not by its tangent plane: at a
 /// small radius the two part by more than the answer turns on.
 ///
 /// [`Wall::Clear`] for any other section (module docs).
 ///
-/// perf: one cut and an inversion a place met, for a held foot of a chamfer; none elsewhere.
+/// perf: one cut and an inversion a place met, for a held foot of a chamfer; none elsewhere. A wall
+/// that is no plane inverts both feet as well. Reading the wall's region is paid by its uses, filled or not ([`scx_brep::Face::read_region_within`]).
 ///
 /// # Errors
 ///
@@ -103,57 +110,67 @@ fn chord_at(
         .flat_map(|x| [x.x, x.y, x.z])
         .fold(1.0_f64, |m, x| m.max(x.abs()));
     let slop = 64.0 * f64::EPSILON * size;
-    let (met, cut) = match wall.surface() {
+    let long = (q - p).length();
+    // the places met, and those a foot may stand on the wall at
+    let mut met: Vec<(Point3, Point2)> = Vec::new();
+    let (mut told, mut read) = (Wall::Clear, false);
+    let cut = match wall.surface() {
         Surface::Plane(plane) => {
             let n = plane.normal(Point2::ORIGIN).as_vec();
             let (past, fall) = ((p - plane.frame().origin()).dot(n), (p - q).dot(n));
-            let s = past / fall;
             // a chord on one side of the plane by more than its feet are known to meets it nowhere
             let off = bound + slop;
-            let same = (past > off && past - fall > off) || (past < -off && past - fall < -off);
-            if same {
-                (Vec::new(), 0.0)
-            } else if s.is_finite() {
-                let point = p + (q - p) * s;
-                let hit = CurveSurfaceHit::Point {
-                    t: s,
-                    uv: plane.invert(point, None).foot().at,
-                    point,
-                    contact: Contact::Crossing,
-                };
-                (vec![hit], 0.0)
-            } else {
+            if (past > off && past - fall > off) || (past < -off && past - fall < -off) {
+                return Ok(Wall::Clear);
+            }
+            let point = p + (q - p) * (past / fall);
+            if !point.is_finite() {
                 return Ok(Wall::NotTold);
             }
+            met.push((point, plane.invert(point, None).foot().at));
+            0.0
         }
         s => {
-            let Ok(chord) = Line::through(p, q) else {
-                return Ok(Wall::NotTold);
-            };
+            region(wall, budget, stop)?;
+            read = true;
             let cut = FINER * limit;
-            let (Some(se), Some(fine), Some(along)) = (
+            let (Ok(chord), Some(se), Some(fine), Some(along)) = (
+                Line::through(p, q),
                 wall.uv_box().and_then(|b| crate::closed::padded(&b)),
                 Resolution::new(Length::from_mm(cut)),
-                Extent1d::new(-(bound + cut) / (q - p).length(), 1.0),
+                Extent1d::new(-(bound + cut) / long, 1.0),
             ) else {
                 return Ok(Wall::NotTold);
             };
             match intersect_curve(&Curve::Line(chord), &along, s, &se, fine, budget, stop) {
-                Ok(hits) => (hits, cut),
+                Ok(hits) => {
+                    for h in hits {
+                        match h {
+                            CurveSurfaceHit::Point {
+                                point,
+                                uv,
+                                contact: Contact::Crossing,
+                                ..
+                            } => met.push((point, uv)),
+                            // a touch, or a chord that lies in the wall: through nowhere told
+                            _ => told = Wall::NotTold,
+                        }
+                    }
+                }
                 Err(e) => return crate::closed::surface_err(e).map_or(Ok(Wall::NotTold), Err),
             }
+            for x in [p, q] {
+                let near = crate::foot::on_surface(s.invert(x, None, None, budget, stop))?;
+                match near.map(|n| *n.foot()) {
+                    Some(f) if f.distance > bound + cut + slop => {}
+                    Some(f) => met.push((x, f.at)),
+                    None => told = Wall::NotTold,
+                }
+            }
+            cut
         }
     };
-    let mut told = Wall::Clear;
-    for h in met {
-        let CurveSurfaceHit::Point {
-            point, contact, uv, ..
-        } = h
-        else {
-            // the chord lies in the wall: it goes through nowhere that is told
-            told = Wall::NotTold;
-            continue;
-        };
+    for (point, uv) in met {
         budget.charge(1)?;
         let near = crate::foot::on_curve(c.curve.invert_within(point, Some(&over), budget, stop))?;
         let d = near.foot().distance;
@@ -162,22 +179,53 @@ fn chord_at(
         let sine = wall
             .surface()
             .normal(uv, [Approach::Above; 2])
-            .map_or(0.0, |n| ((q - p).dot(n.as_vec()) / (q - p).length()).abs());
-        let off = (bound + cut + slop) / sine + (c.accuracy - limit).max(0.0) + slop;
-        if d + off < limit {
+            .map_or(0.0, |n| ((q - p).dot(n.as_vec()) / long).abs());
+        let (known, round) = ((bound + cut) / sine, slop / sine + slop);
+        let measured = known + (c.accuracy - limit).max(0.0);
+        // no angle at all (or NaN) passes none of these, and is not told
+        if d + measured + round < limit {
             continue;
         }
-        // no angle at all (or NaN) is not told
-        let far = d - off >= limit || off <= limit * EXACT;
-        match crate::trace::side_told(wall, uv) {
-            Some(UvSide::Outside) => {}
-            Some(UvSide::Inside) if far && contact == Contact::Crossing => {
-                return Ok(Wall::Broken);
-            }
-            _ => told = Wall::NotTold,
+        if !read {
+            region(wall, budget, stop)?;
+            read = true;
         }
+        let side = about(wall.surface(), uv, known + round)
+            .map_or(UvSide::Near, |cell| crate::trace::cell_on(wall, cell));
+        if side == UvSide::Outside {
+            continue;
+        }
+        let on = (point - p).dot(q - p) / long;
+        let ends = known + round;
+        let far = d - measured - round >= limit
+            || (measured == 0.0 && round <= limit * EXACT && d + round >= limit);
+        if side == UvSide::Inside && far && on > ends && long - on > ends {
+            return Ok(Wall::Broken);
+        }
+        told = Wall::NotTold;
     }
     Ok(told)
+}
+
+/// Pays for reading `wall`'s region, and fills it.
+fn region(wall: scx_brep::Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), TraceError> {
+    Ok(crate::foot::on_curve(
+        wall.read_region_within(budget, stop),
+    )?)
+}
+
+/// The uv cell about `uv` that holds the feet of every place on `s` within `off` of the one there:
+/// twice what the tangent plane gives, as `off` is small against the surface's bends. `None` where
+/// that is no size (a pole, an `off` that is not known).
+fn about(s: &Surface, uv: Point2, off: f64) -> Option<Extent2d> {
+    let jet = s.jet::<1>(uv, [Approach::Above; 2]);
+    let (u, v) = (jet.get(1, 0)?, jet.get(0, 1)?);
+    let by = 2.0 * off / u.cross(v).length();
+    let by = Vec2::new(by * v.length(), by * u.length());
+    if !(by.x.is_finite() && by.y.is_finite()) {
+        return None;
+    }
+    Extent2d::from_point(uv)?.expanded_vec(by)
 }
 
 #[cfg(test)]
@@ -239,6 +287,18 @@ mod tests {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Wall, TraceError> {
+        let at = |h: f64| Point3::new(0.2 * (down - h) * T, 0.0, -h * T);
+        of_chord(bend, [at(0.0), at(5.0)], bound, budget, stop)
+    }
+
+    /// The straight chord between two places.
+    fn of_chord(
+        bend: i32,
+        feet: [Point3; 2],
+        bound: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Wall, TraceError> {
         let doc = Document::with_resolution(Resolution::new(mm(T)).unwrap());
         let (settings, mut scratch, own) = (Settings::new(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &own, &NoTrace);
@@ -260,8 +320,7 @@ mod tests {
             })
             .expect("the top and its edge");
         let c = &crate::leave::candidates_of(&body, None, top).unwrap()[k];
-        let at = |h: f64| Point3::new(0.2 * (down - h) * T, 0.0, -h * T);
-        chord_at(&body, c, [at(0.0), at(5.0)], bound, budget, stop)
+        chord_at(&body, c, feet, bound, budget, stop)
     }
 
     fn told(bend: i32, down: f64, bound: f64) -> Wall {
@@ -306,11 +365,50 @@ mod tests {
         }
     }
 
+    /// What counts as exactly the resolution is a place known but for rounding: feet known to
+    /// 0.00012 of it leave one 0.9995 down open, by however little.
+    #[test]
+    fn a_small_uncertainty_of_the_feet_is_no_rounding() {
+        assert_eq!(told(0, 0.9995, 0.0), Wall::Clear);
+        assert_eq!(told(0, 0.9995, 0.00012 * T), Wall::NotTold);
+        assert_eq!(told(0, 1.0, 1e-6 * T), Wall::NotTold);
+        assert_eq!(told(0, 1.0005, 1e-6 * T), Wall::Broken);
+    }
+
+    /// A chord whose far foot stands on this side of the wall by less than it is known to: it may
+    /// go through or may not. So does one that ends as little beyond it. A foot well beyond breaks
+    /// it, and one well before it does not.
+    #[test]
+    fn a_wall_met_at_a_foot_that_is_not_known_well_enough_is_not_told() {
+        let bound = 0.00012 * T;
+        for bend in [-1, 0, 1] {
+            // where the wall is, 1.5 resolutions down
+            let x = f64::from(bend) * ((1.0 - 2.25 * T * T).sqrt() - 1.0);
+            for (past, want) in [
+                (0.0001, Wall::NotTold),
+                (-0.0001, Wall::NotTold),
+                (0.01, Wall::Clear),
+                (-0.01, Wall::Broken),
+            ] {
+                let q = Point3::new(x + past * T, 0.0, -1.5 * T);
+                let feet = [Point3::new(0.3 * T, 0.0, 0.0), q];
+                let got = of_chord(bend, feet, bound, &mut Budget::unlimited(), &Stop::new());
+                assert_eq!(got.unwrap(), want, "{bend} {past}");
+            }
+        }
+    }
+
     #[test]
     fn the_wall_test_is_paid_and_polled() {
         for bend in [0, 1] {
-            let none = asked(bend, 1.5, 0.0, &mut Budget::new(0), &Stop::new());
-            assert!(matches!(none, Err(TraceError::Exhausted(_))), "{none:?}");
+            let mut all = Budget::unlimited();
+            asked(bend, 1.5, 0.0, &mut all, &Stop::new()).unwrap();
+            // the wall's four uses are among it
+            assert!(all.used() > 4, "{bend} {}", all.used());
+            for grant in 0..all.used() {
+                let none = asked(bend, 1.5, 0.0, &mut Budget::new(grant), &Stop::new());
+                assert!(matches!(none, Err(TraceError::Exhausted(_))), "{none:?}");
+            }
             let stop = Stop::new();
             stop.set();
             let none = asked(bend, 1.5, 0.0, &mut Budget::unlimited(), &stop);
