@@ -471,12 +471,11 @@ pub mod pinf {
         use crate::pin_err::PinError;
         use scx_num::tol::are_same;
 
-        /// The pin's own refusal of a control that is not finite, for an infinite end, and for
-        /// an infinite first step where the ends differ: its early return answers 0 before
-        /// that test is made.
+        /// The pin's own refusal of a control that is not finite, for an end that is not finite,
+        /// and for an infinite first step where the ends differ: its early return answers 0
+        /// before that test is made.
         fn finite_range(a: f64, b: f64, initial_step: f64) -> Result<(), Fp> {
-            if a.is_infinite() || b.is_infinite() || (initial_step.is_infinite() && !are_same(a, b))
-            {
+            if !a.is_finite() || !b.is_finite() || (initial_step.is_infinite() && !are_same(a, b)) {
                 return Err(Fp::Local(PinError::InvalidInput {
                     operation: "mass::integrator",
                     reason: "non-finite integration control",

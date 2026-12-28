@@ -72,9 +72,12 @@
 //! regardless of the initial values (except its early return, which gives zero here).
 //! Scalar integration propagates failures from [`OdeIntegrator::integrate`] (WR-94), where
 //! upstream returns zero with success; intervals shorter than `EFF_ZERO` still return zero
-//! without evaluating. Algorithm selection is ignored upstream. Disabled Romberg/Simpson
-//! and Bulirsch–Stoer paths are not exposed. No recursion; dimensions are bounded at 4096,
-//! steps at 1,000,000, and rejected step retries at 1024 to bound malformed caller input.
+//! without evaluating. A range with one infinite end, a range from minus to plus infinity and
+//! an infinite first step between two ends that differ are refused, where the pin returns
+//! zero with success (`bug:integral-to-infinity-read-as-zero`). Algorithm selection is
+//! ignored upstream. Disabled Romberg/Simpson and Bulirsch–Stoer paths are not exposed. No
+//! recursion; dimensions are bounded at 4096, steps at 1,000,000, and rejected step retries
+//! at 1024 to bound malformed caller input.
 //! Infinite error scales/accuracy retain their upstream behaviour. Not upstream:
 //! [`OdeIntegrator::rate`] holds each step to its share of the whole range, not to the
 //! integral so far, so the steps' errors together stay within the accuracy (the curve
@@ -977,16 +980,19 @@ mod tests {
             operation: OP,
             reason: "non-finite integration control",
         });
-        let ode = OdeIntegrator::<1>::new(1e-6, 0.1, 0.0);
         let quadrature = Quadrature::new(1e-6);
         for bad in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
             for (a, b) in [(0.0, bad), (bad, 0.0), (bad, bad), (-bad, bad)] {
-                let r = ode.integrate(a, b, |_, _| Err(Stop));
-                assert_eq!(
-                    r.map(|s| s.values),
-                    refused.clone().map(|v: f64| [v]),
-                    "{a}..{b}"
-                );
+                // `are_same` takes the last two for `EFF_ZERO`
+                for step in [0.1, 0.0, f64::INFINITY] {
+                    let r =
+                        OdeIntegrator::<1>::new(1e-6, step, 0.0).integrate(a, b, |_, _| Err(Stop));
+                    assert_eq!(
+                        r.map(|s| s.values),
+                        refused.clone().map(|v: f64| [v]),
+                        "{a}..{b}, first step {step}"
+                    );
+                }
                 let r = quadrature.integrate(a, b, |_| Err(Stop));
                 assert_eq!(r, refused, "quadrature {a}..{b}");
             }
