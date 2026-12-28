@@ -671,8 +671,10 @@ pub fn write_bodies(
         }
         let items = layout(b, &mut budget, cx.stop).map_err(fail)?;
         // the first colour named for a face is its own
-        let painted: BTreeMap<FaceId, &Colour> =
-            eb.faces.iter().rev().map(|(f, c)| (*f, c)).collect();
+        let mut painted: BTreeMap<FaceId, &Colour> = BTreeMap::new();
+        for (f, c) in eb.faces {
+            painted.entry(*f).or_insert(c);
+        }
         for (outer, voids) in items.solids {
             let params = shell(&mut w, b, &solid_faces(outer), &painted).map_err(fail)?;
             let outer = w.add(514, 1, params);

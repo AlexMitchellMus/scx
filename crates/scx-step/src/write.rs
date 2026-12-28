@@ -1031,7 +1031,11 @@ fn loosest(b: &Brep) -> f64 {
 /// The entity written first for each face of `written`, where any is `asked` for.
 fn first_of_each(written: &[(FaceId, u64)], asked: bool) -> BTreeMap<FaceId, u64> {
     let of = if asked { written } else { &[] };
-    of.iter().rev().copied().collect()
+    let mut first = BTreeMap::new();
+    for &(face, entity) in of {
+        first.entry(face).or_insert(entity);
+    }
+    first
 }
 
 /// Writes the part tree under `root` as one AP242 file.

@@ -906,9 +906,10 @@ fn count_of<T>(points: &[T]) -> f64 {
     points.len() as f64
 }
 
-/// The sum of `terms` as if added in twice the precision and then rounded. A plain sum of many
-/// terms drifts by more than the rounding of one: many copies of a point then move the centroid
-/// off the line they lie on, and a set repeated is no longer as wide one way as another.
+/// Compensated sum. Accumulate each addition's residual in a second f64 and add that correction
+/// once at the end. A plain sum of many terms drifts by more than the rounding of one: many copies
+/// of a point then move the centroid off the line they lie on, and a set repeated is no longer as
+/// wide one way as another.
 fn sum_of(terms: impl Iterator<Item = f64>) -> f64 {
     let (sum, lost) = terms.fold((0.0, 0.0), |(sum, lost), term| {
         let (sum, error) = two_sum(sum, term);
@@ -1044,8 +1045,8 @@ pub fn plane_nearest_points(points: &[Point3], tol: &Tolerances) -> Result<Fitte
         return FittedPlane::measured(plane_through_points(*a, *b, *c, tol)?, points);
     }
 
-    // All below is from the first point, times the power of two that brings the farthest to about
-    // 1: exact, and no product overflows or is lost.
+    // All below is from the first point, times a power of two: the largest differences stay near
+    // unit size.
     let farthest = |of: &dyn Fn(&Point3) -> Vec3| {
         let sizes = points.iter().map(|p| of(p).max_dimension());
         sizes.fold(0.0, f64::max)
