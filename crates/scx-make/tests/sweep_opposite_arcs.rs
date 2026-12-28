@@ -224,8 +224,7 @@ fn wrong_seamed(
     out
 }
 
-/// Two arcs of opposite bend, radii 8 and 10, turning both ways. The case where the outer
-/// rim stands the full resolution off the plane is tested with a hole below.
+/// Two arcs of opposite bend, radii 8 and 10, at the corners of the issue, turning both ways.
 #[test]
 fn two_arcs_of_opposite_bend_are_united_at_any_corner() {
     let place = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
@@ -235,6 +234,8 @@ fn two_arcs_of_opposite_bend_are_united_at_any_corner() {
         (1e-2, 7),
         (1e-3, 6),
         (1e-4, 6),
+        // the rims stand the full resolution off the plane: 6 once a strip of exactly that stays (PF10945)
+        (1e-5, 4),
         (5e-6, 4),
         (1e-6, 4),
     ];
@@ -276,7 +277,8 @@ fn other_sections_and_paths_are_united_at_a_small_corner() {
         (arcs(1e-2, [-8.0, 10.0]), &flat, ring, 11),
         (arcs(1e-3, [-8.0, 10.0]), &flat, ring, 10),
         // The last ring in #753 and its reflection put the exposed half on opposite
-        // sides of the circle's seam. Neither corner leaves a straight wall.
+        // sides of the circle's seam. Neither corner leaves a straight wall, until a strip of
+        // exactly the resolution stays (PF10945): then there are 8 faces.
         (arcs(-1e-5, [8.0, -10.0]), &reported, ring, 6),
         (arcs(1e-5, [-8.0, 10.0]), &flat, ring, 6),
         (arcs(5e-6, [-8.0, 10.0]), &flat, ring, 6),
@@ -308,7 +310,8 @@ fn rims_that_lie_on_the_other_wall_in_part_are_united() {
         let c = arcs(corner, [-8.0, 10.0]);
         failed.extend(wrong(&c, &place, (2.0, Some(1.0)), faces));
     }
-    // the seam in the exposed arc and out of it: stage 2 tells one of these rims as a whole turn
+    // The seam in the exposed arc and out of it: stage 2 tells one of these rims as a whole turn. These
+    // counts change to 8 with PF10945 too, for the same strip.
     for corner in [1e-5, -1e-5] {
         for seam in [30.0, 180.0] {
             let c = arcs(corner, [-8.0, 10.0]);
