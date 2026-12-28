@@ -82,12 +82,14 @@ use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Origin};
 use scx_curve::Curve;
+use scx_num::budget::Budget;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Surface, SurfaceError};
 
 use crate::error::OffsetError;
+use crate::features::BandedPocket;
 use crate::join::{Join, offset_body_by};
 use crate::shell::{Outer, Shelled, by_boolean, operands_as, solid_boolean};
 
@@ -642,18 +644,25 @@ pub(crate) fn net_hull(
 /// ([`thin_pins`]) left solid (module docs): the body less the offset of the body without
 /// them. `None` when there is no such pin, or a step refuses (the caller's refusal stands);
 /// a stop or an exhausted budget is returned. Where what is left has a thread whose turns run
-/// into each other its cavity is chosen up front ([`crate::features::cavity_in_bands`]), and from
-/// there on whatever a step refuses is the shell's refusal.
+/// into each other its cavity is chosen up front ([`crate::features::cavity_in_bands`], its reading
+/// out of `look`), and from there on whatever a step refuses is the shell's refusal.
+///
+/// `chosen` is such a thread's pocket, read with the pins still on: then `None` says that there is
+/// no pin, and nothing else. A pin whose deletion refuses is the shell's refusal, and what is left
+/// without that thread to be taken off in bands is refused by its name
+/// ([`crate::features::BandedPocket::lost`]).
 ///
 /// # Errors
 ///
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from any step; any error of a step
-/// after such a choice.
+/// after such a choice, or with `chosen`.
 pub(crate) fn shell_without_pins(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
     outer: Outer<'_>,
     thickness: Length,
+    chosen: Option<&BandedPocket>,
+    look: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
     let mut pins = thin_pins(body, opened, thickness, cx)?;
@@ -678,12 +687,21 @@ pub(crate) fn shell_without_pins(
     };
     let base = match scx_local::delete_picks_alone(body, &pins, cx) {
         Ok(d) => d,
-        Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
+        Err(e) => {
+            return match OffsetError::of_spent(e.kind()) {
+                Some(spent) => Err(spent),
+                None if chosen.is_some() => Err(OffsetError::Local(e)),
+                None => Ok(None),
+            };
+        }
     };
     // What is left is hollowed as a body of its own: bores whose grown interiors are proved to
     // overlap take the feature split, chosen from the body (row `PF7690`, `crate::features`).
-    let banded = crate::features::cavity_in_bands(&base.body, opened, thickness, cx)
+    let banded = crate::features::cavity_in_bands(&base.body, opened, thickness, look, cx)
         .map_err(|e| crate::shell::wall(e, thickness, body))?;
+    if let (None, Some(pocket)) = (&banded, chosen) {
+        return Err(pocket.lost());
+    }
     let in_bands = banded.is_some();
     let kept = |e: OffsetError| if in_bands { Err(e) } else { kept(e) };
     let other = if let Some(other) = banded {

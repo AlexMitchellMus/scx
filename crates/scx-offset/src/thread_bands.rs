@@ -59,9 +59,7 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_surface::one_to_one::Halted;
-use scx_surface::{
-    OverRadii, ScrewLine, Surface, ThreadGroove, as_screw, net_screw_cost, screw_line,
-};
+use scx_surface::{OverRadii, ScrewLine, Surface, ThreadGroove, as_screw_within, screw_line};
 
 use crate::error::OffsetError;
 
@@ -166,22 +164,22 @@ struct Gaps {
 }
 
 impl Flank {
-    /// The flank `face` is, or `None`. A net laid out as a screw's is read by building one like it,
-    /// paid for by its points whether it proves one or not ([`net_screw_cost`]).
+    /// The flank `face` is, or `None`: a net pays for its knots and points as they are read
+    /// ([`scx_surface::net_screw_within`]).
     fn of(face: Face<'_>, groove: Groove, work: &mut Work<'_>) -> Result<Option<Self>, Halted> {
-        work.pay(match face.surface() {
-            Surface::Nurbs(n) => net_screw_cost(n),
-            Surface::Procedural(_) => 1,
-            _ => return Ok(None),
-        })?;
-        Ok(Self::read(face, groove))
+        if !matches!(face.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
+            return Ok(None);
+        }
+        work.pay(1)?;
+        let read = as_screw_within(face.surface(), work.budget, work.stop)?;
+        Ok(read.and_then(|(sweep, input)| Self::swept(face, groove, &sweep, input)))
     }
 
-    fn read(face: Face<'_>, groove: Groove) -> Option<Self> {
-        let (read, input) = as_screw(face.surface())?;
+    /// The flank `face` is, read as the sweep `read` its net stands `input` from.
+    fn swept(face: Face<'_>, groove: Groove, read: &Surface, input: Option<f64>) -> Option<Self> {
         // `read` is the sweep, so the net is not built again here
-        let line = screw_line(&read)?;
-        let Surface::Procedural(sweep) = &read else {
+        let line = screw_line(read)?;
+        let Surface::Procedural(sweep) = read else {
             return None;
         };
         let net = sweep.bound();
@@ -250,7 +248,8 @@ fn beside(
         let along = c.frame().z().as_vec();
         let w = c.frame().origin() - origin;
         let (tilt, aside) = (
-            along.cross(axis).length(),
+            // and what the cross of two all but equal directions rounds
+            along.cross(axis).length() + 4.0 * f64::EPSILON,
             (w - axis * w.dot(axis)).length(),
         );
         if tilt > 1.0e-9 || aside > zone {
@@ -279,8 +278,8 @@ fn beside(
 /// # Errors
 ///
 /// [`OffsetError::Stopped`], and [`OffsetError::Exhausted`] where `work`'s budget runs out: a unit
-/// for each face and each use of a flank's edges, one for each point of a net laid out as a screw's, and those of
-/// [`ThreadGroove`]'s questions.
+/// for each face, each net and each use of a flank's edges, those of a net's reading
+/// ([`scx_surface::net_screw_within`]) and of [`ThreadGroove`]'s questions.
 pub(crate) fn turns(
     body: &Brep,
     groove: Groove,
@@ -456,18 +455,24 @@ impl Thread {
     }
 }
 
-/// The moves `asks` of a tool with those of its thread's `flanks` as `band` says.
+/// The moves `asks` of a tool with those of its thread's `flanks` as `band` says: a unit for each,
+/// paid before the list is made.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
 pub(crate) fn band_of(
     asks: &[(FaceId, Length)],
     flanks: [FaceId; 2],
     band: [f64; 2],
-) -> Vec<(FaceId, Length)> {
-    asks.iter()
-        .map(|&(f, d)| {
-            let of = flanks.iter().zip(band).find(|(g, _)| **g == f);
-            (f, of.map_or(d, |(_, by)| Length::from_mm(by)))
-        })
-        .collect()
+    work: &mut Work<'_>,
+) -> Result<Vec<(FaceId, Length)>, OffsetError> {
+    work.pay(asks.len() as u64).map_err(halted)?;
+    let moves = asks.iter().map(|&(f, d)| {
+        let of = flanks.iter().zip(band).find(|(g, _)| **g == f);
+        (f, of.map_or(d, |(_, by)| Length::from_mm(by)))
+    });
+    Ok(moves.collect())
 }
 
 #[cfg(test)]

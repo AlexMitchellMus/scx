@@ -837,7 +837,8 @@ fn after(
 
 /// The inward shell of `body` by `thickness` with `dropped` deleted from the cavity's source
 /// (module docs): the body less the offset of `delete(body, dropped)`, a slot whose moved floor
-/// lands there (as `choose` says) split off it (`crate::landing`); cut from `outer`. A refusal of the deletion or of that offset is
+/// lands there (as `choose` says) split off it (`crate::landing`); cut from `outer`. A thread's reading there comes out of `look`,
+/// for the caller to report. A refusal of the deletion or of that offset is
 /// the shell's.
 ///
 /// # Errors
@@ -852,6 +853,7 @@ pub(crate) fn hollow_dropped(
     dropped: &Dropped,
     thickness: Length,
     choose: Choose,
+    look: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let others = dropped.run_on.is_some() || dropped.faces.len() > dropped.strips.len();
@@ -904,7 +906,7 @@ pub(crate) fn hollow_dropped(
             ))?;
             after(source, other)
         }
-        None => match crate::features::cavity_in_bands(&source.body, &open, thickness, cx)
+        None => match crate::features::cavity_in_bands(&source.body, &open, thickness, look, cx)
             .map_err(|e| wall(e, thickness, body))?
         {
             Some(other) => after(source, other),

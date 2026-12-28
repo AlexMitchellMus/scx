@@ -103,6 +103,7 @@ use scx_curve::Curve;
 use scx_local::{
     LocalCause, LocalDefect, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported,
 };
+use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -566,7 +567,7 @@ fn on_faces(
     made: &Brep,
     on: &[scx_brep::Face<'_>],
     p: Point3,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Option<bool> {
     let mut side = |f: &scx_brep::Face<'_>| {
@@ -609,7 +610,7 @@ fn enters(
     body: &Brep,
     face: scx_brep::Face<'_>,
     e: &EdgeShape,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Option<bool> {
     /// The points tried before it is left unknown: an effort bound, no tolerance.
@@ -1449,6 +1450,26 @@ pub(crate) fn hollow_choosing(
     outer: Option<Outer<'_>>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
+    // Every reading of a thread's turns on the way (`crate::thread_bands`), found or not, comes out of
+    // one balance, which the shell reports whatever route it took.
+    cx.own_budget(|look, cx| {
+        let mut done = hollow_on(body, open, thickness, join, choose, outer, look, cx)?;
+        done.report.extend(Report::empty(look.used()));
+        Ok(done)
+    })
+}
+
+/// [`hollow_choosing`], the threads' readings out of `look`.
+pub(crate) fn hollow_on(
+    body: &Brep,
+    open: &[FaceId],
+    thickness: Length,
+    join: Join,
+    choose: Choose,
+    outer: Option<Outer<'_>>,
+    look: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Shelled>, OffsetError> {
     let t = thickness.mm();
     let pair = pair(body)?;
     let opened = asked_open(body, open)?;
@@ -1513,6 +1534,7 @@ pub(crate) fn hollow_choosing(
                 &dropped,
                 thickness,
                 choose,
+                look,
                 cx,
             );
         }
@@ -1542,13 +1564,14 @@ pub(crate) fn hollow_choosing(
     // (`crate::thin`), which reads what is left for its thread again.
     // perf: every body's faces are read for a thread's two flanks.
     if join == Join::Extend
-        && let Some(pocket) = crate::features::banded_pocket(body, &opened, thickness, cx)?
+        && let Some(pocket) = crate::features::banded_pocket(body, &opened, thickness, look, cx)?
     {
-        if let Some(done) = shell_without_pins(body, &opened, outer, thickness, cx)? {
+        let pins = shell_without_pins(body, &opened, outer, thickness, Some(&pocket), look, cx)?;
+        if let Some(done) = pins {
             return Ok(done);
         }
-        let other =
-            (pocket.cavity(body, &opened, thickness, cx)).map_err(|e| wall(e, thickness, body))?;
+        let other = (pocket.cavity(body, &opened, thickness, look, cx))
+            .map_err(|e| wall(e, thickness, body))?;
         return by_boolean(outer, &other, t, Report::empty(0), cx);
     }
     // An open face's step along a round run on past an edge whose offsets part: the cavity's
@@ -1641,20 +1664,26 @@ pub(crate) fn hollow_choosing(
                 // A boss the wall reaches through holds no cavity (research 80 `OF9`, `thin`);
                 // a body with a concave edge is read as a union of terms of its sides
                 // (research 80 `OF15`, `terms`).
-                None => match shell_without_pins(body, &opened, outer, thickness, cx)? {
-                    Some(done) => Ok(done),
-                    // A protrusion beyond a shoulder the wall consumes (`consumed`, the pin's
-                    // regularized inner source).
-                    None => match shell_without_consumed(body, &opened, outer, thickness, cx)? {
+                None => {
+                    match shell_without_pins(body, &opened, outer, thickness, None, look, cx)? {
                         Some(done) => Ok(done),
-                        None => match by_terms(body, &opened, outer, t, cx)? {
-                            Some(done) => Ok(done),
-                            // A pocket whose grown walls break through the body's own
-                            // offset (`crate::features`, PF1277).
-                            None => by_features(body, &opened, outer, thickness, join, e, cx),
-                        },
-                    },
-                },
+                        // A protrusion beyond a shoulder the wall consumes (`consumed`, the pin's
+                        // regularized inner source).
+                        None => {
+                            match shell_without_consumed(body, &opened, outer, thickness, cx)? {
+                                Some(done) => Ok(done),
+                                None => match by_terms(body, &opened, outer, t, cx)? {
+                                    Some(done) => Ok(done),
+                                    // A pocket whose grown walls break through the body's own
+                                    // offset (`crate::features`, PF1277).
+                                    None => {
+                                        by_features(body, &opened, outer, thickness, join, e, cx)
+                                    }
+                                },
+                            }
+                        }
+                    }
+                }
             };
             return fell_back(made, cx);
         }
@@ -1677,10 +1706,12 @@ pub(crate) fn hollow_choosing(
             )?;
             let done = match regions {
                 Some(done) => Some(done),
-                None => match shell_without_pins(body, &opened, outer, thickness, cx)? {
-                    Some(done) => Some(done),
-                    None => shell_without_consumed(body, &opened, outer, thickness, cx)?,
-                },
+                None => {
+                    match shell_without_pins(body, &opened, outer, thickness, None, look, cx)? {
+                        Some(done) => Some(done),
+                        None => shell_without_consumed(body, &opened, outer, thickness, cx)?,
+                    }
+                }
             };
             return fell_back(done.ok_or_else(|| wall(e, thickness, body)), cx);
         }
@@ -1689,7 +1720,7 @@ pub(crate) fn hollow_choosing(
         // shells what is left (`thin_features.rs` `shell_brep`, `refused_for_a_thin_feature`
         // reads `Folds`, #31523, and `NotCertified`, #36335). The pin's own retry: Owed::PinRetry.
         Err(e) if opened.is_empty() && t < 0.0 && screw_may_fold(&e) => {
-            return match shell_without_pins(body, &opened, outer, thickness, cx)? {
+            return match shell_without_pins(body, &opened, outer, thickness, None, look, cx)? {
                 Some(done) => {
                     cx.scratch.owe(Owed::PinRetry, None);
                     Ok(done)
@@ -1766,7 +1797,7 @@ pub(crate) fn hollow_choosing(
                 return Err(refused);
             };
             let mut budget = cx.budget();
-            let reach = |at: &[(FaceId, Length)], budget: &mut scx_num::budget::Budget| {
+            let reach = |at: &[(FaceId, Length)], budget: &mut Budget| {
                 crate::reach::union_reach(source, &pieces, at, budget)
                     .map_err(|_| OffsetError::Exhausted)
             };
@@ -4005,7 +4036,7 @@ mod tests {
         };
         assert!(moved.iter().any(|&f| sides(f) > 1), "{moved:?}");
         let fit = |draft: &Draft, on: &Surface, loops: &[Vec<(EdgeId, Sense)>]| {
-            let (mut budget, stop) = (scx_num::budget::Budget::unlimited(), Stop::new());
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             draft.fitted_loops(on, loops, &[], &doc, Proofs::Prove, &mut budget, &stop)
         };
         let one = on_one_ball(&read, &balls, none, doc, |d, _, on, loops| {
@@ -4684,7 +4715,7 @@ mod tests {
                 b,
                 &faces,
                 p,
-                &mut scx_num::budget::Budget::unlimited(),
+                &mut Budget::unlimited(),
                 &PlainCx::new().cx(&doc),
             )
         };
