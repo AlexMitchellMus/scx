@@ -94,7 +94,8 @@ fn list(ids: Vec<u64>) -> Param {
 /// What a body wrote.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Out {
-    /// The `MANIFOLD_SOLID_BREP` or `BREP_WITH_VOIDS` of each solid region, in region order.
+    /// The `MANIFOLD_SOLID_BREP` or `BREP_WITH_VOIDS` of each solid region, in region order,
+    /// or the single `CSG_SOLID` where a checked primitive takes their place.
     pub solids: Vec<u64>,
     /// The `SHELL_BASED_SURFACE_MODEL` of the open shells, if there are any.
     pub sheets: Option<u64>,

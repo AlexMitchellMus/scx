@@ -21,8 +21,15 @@ them.
   part: a block's three lengths, for example. Of a tree with operations, or a copy, it keeps the
   last operation or copy. A sweep names its area, face or directrix by entity id, an operation or a copy what
   it is made of, so keep the `Exchange` to look that up. `ProductTree::placements_of` gives the
-  places of the body in the assembly. The writer writes the faces of such a body, not its
-  construction.
+  places of the body in the assembly.
+- By default the writer writes the faces of a solid. For a block, cylinder, cone, sphere,
+  torus or wedge, `WriteOptions::with_primitive(part, body, source.solid)` asks for a
+  `CSG_SOLID` in their place. The writer rebuilds the primitive in the part's frame and
+  compares the whole body with `Brep::same_content`. An edit, even a move, can make the
+  construction stale. Different numbering or seams can also fail the check. If the check
+  fails or other records need the boundary, the writer keeps the faces and reports
+  `Omitted::Primitive`. Ask for it only where the reader is known to take such solids: another
+  program can leave the body out and not say so, as Open CASCADE 7.8.1 and 8.0.1 do.
 - Assemblies: each part is built once, and the product tree places it. Parts in external files are
   joined from text the caller has read.
 - Tessellated shapes, kept as meshes beside the bodies.
