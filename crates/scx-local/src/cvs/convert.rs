@@ -26,14 +26,20 @@
 //! is the one read for a flaw, and each edge is proved within its accuracy of its pcurve there.
 //!
 //! **Work.** One grant for the whole call, asked-again faces and declined ones too, and the stop
-//! polled at each charge: a unit a pick; then for each face a unit a use, the Coons patch's own
-//! work, a unit a net point for each reading of the net, and the same again to write it.
+//! polled at each charge. Each read is paid before it is made, from the size of what it reads: a
+//! unit a pick; a face's loops one by one as they are reached, each with its uses, and each use with
+//! the control points of its curves ([`trims`]); its net or its image as large as its surface, or a
+//! plane's edges, can make it ([`net_size`], [`image_size`]); its uv box as far as it may be refined.
+//! The patch's certificates and the extent's searches charge what they did.
 
 use scx_bodyq::{Kept, nurbs_image};
-use scx_curve::CurveError;
+use scx_curve::{Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Basis;
 use scx_num::error::ErrorKind;
+use scx_num::expansion::{cross3, difference3, dot3, vec3};
+use scx_num::interval::Ivl;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{
     Aim, GapError, Plane, Short, Standing, SurfaceError, nurbs_health, pcurve_edge_gap,
     pcurve_standing,
@@ -44,7 +50,7 @@ use super::{
     Arc, Brep, Cx, Done, Draft, EdgeShape, EditableUnsupported, FaceId, FaceNet, Form, LocalDefect,
     LocalError, LocalRefusal, NetMoved, NetUnsupported, NurbsSurface, Owed, Point3, Report,
     Surface, UseGeom, absent, add_pole, affine_side, coons_ends, coons_pcurve, domain_box,
-    edit_net, marked, note_owed, pcurve_ends, plane_distance, pole_use, side_in, zone,
+    edit_net, marked, note_owed, pcurve_ends, pole_use, side_in, zone,
 };
 use crate::error::LocalCause;
 
@@ -216,6 +222,105 @@ fn points_of(net: &NurbsSurface<3>) -> usize {
     net.points().nrows() * net.points().ncols()
 }
 
+/// How many control points `curve` holds: none for a kind of closed form.
+fn points_on(curve: &Curve) -> usize {
+    match curve {
+        Curve::Nurbs(n) => n.points().len(),
+        _ => 0,
+    }
+}
+
+/// Walks the loops of `f`, paying for each as it is reached: one unit and one a use, then each use's
+/// control points, its edge's and its pcurve's. So a face of many loops, or of a few long splines,
+/// is left where the grant ends. Returns what the face's uv box costs at most, with the sign of its
+/// area: for a curved pcurve the cuts that may be made until the sign shows (512 boxes, 16 to a
+/// unit), and its points at each of the eight cuts.
+fn trims(f: scx_brep::Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<usize, LocalError> {
+    let mut boxes = 0_usize;
+    for lp in f.loops() {
+        #[cfg(test)]
+        tests::reached(tests::Read::Loop);
+        pay(budget, stop, 1 + lp.uses().len())?;
+        for u in lp.uses() {
+            let along = match u.edge().shape() {
+                EdgeShape::Curve { curve, .. } => points_on(curve),
+                EdgeShape::Collapsed => 0,
+            };
+            let (pcurve, cuts) = match u.geom() {
+                UseGeom::Pcurve { curve, .. } => match curve {
+                    Curve2::Line(_) => (0, 0),
+                    Curve2::Nurbs(n) => (n.points().len(), 32),
+                    Curve2::OnChart(c) => (points_on(c.curve()), 32),
+                    _ => (0, 32),
+                },
+                UseGeom::Point(_) => (0, 0),
+            };
+            if along + pcurve > 0 {
+                pay(budget, stop, along + pcurve)?;
+            }
+            boxes = boxes.saturating_add(1 + cuts + pcurve.saturating_mul(8));
+        }
+    }
+    Ok(boxes)
+}
+
+/// The most control points the image of `s` over a face's box can have, read from `s` alone. A
+/// procedural surface's is cut from its net, or from that net over two turns where the box passes
+/// it: twice the net's, with a cut's rows at either end.
+fn image_size(s: &Surface) -> usize {
+    match s {
+        Surface::Plane(_) => 4,
+        Surface::Nurbs(n) => points_of(n),
+        Surface::Procedural(p) => {
+            let n = p.net();
+            let lines = |count: usize, axis| count + 2 * n.knot_vector(axis).degree();
+            2_usize
+                .saturating_mul(lines(n.points().nrows(), ParamAxis::U))
+                .saturating_mul(lines(n.points().ncols(), ParamAxis::V))
+        }
+        // two turns of quarter arcs one way at most, one the other
+        _ => 17 * 9,
+    }
+}
+
+/// The most control points the net of the face `f` can have, read from its surface, or for a plane
+/// from the edges its Coons spline is made of; none where it has more loops or edges than a net has
+/// sides, which is told without reading them.
+fn net_size(f: scx_brep::Face<'_>) -> usize {
+    let mut loops = f.loops();
+    let (Some(lp), None) = (loops.next(), loops.next()) else {
+        return 0;
+    };
+    if !matches!(f.surface(), Surface::Plane(_)) {
+        return image_size(f.surface());
+    }
+    if !(3..=4).contains(&lp.uses().len()) {
+        return 0;
+    }
+    // Each side's points and degree; the fourth of a three-sided face is a point.
+    let mut sides = [(2_usize, 1_usize); 4];
+    for (side, u) in sides.iter_mut().zip(lp.uses()) {
+        *side = match u.edge().shape() {
+            EdgeShape::Curve { curve, .. } => match curve {
+                Curve::Line(_) => (2, 1),
+                Curve::Nurbs(n) => (n.points().len(), n.degree()),
+                // a turn of quarter arcs at most
+                _ => (9, 2),
+            },
+            EdgeShape::Collapsed => return 0,
+        };
+    }
+    let [a, b, c, d] = sides;
+    // Two sides opposite each other, raised to one degree, on the knots of both.
+    let both = |(m, p): (usize, usize), (n, q): (usize, usize)| {
+        let top = p.max(q);
+        let raised =
+            |n: usize, p: usize| n.saturating_add(n.saturating_sub(p).saturating_mul(top - p));
+        raised(m, p).saturating_add(raised(n, q))
+    };
+    both(a, c).saturating_mul(both(b, d))
+}
+
 /// How face `face` of `body` is converted.
 fn plan(
     body: &Brep,
@@ -227,12 +332,13 @@ fn plan(
     if matches!(f.surface(), Surface::Nurbs(_)) {
         return Ok(Plan::Already);
     }
-    // The net's reading and the image's each walk the face's uses.
-    pay(budget, cx.stop, 2 * f.uses().count())?;
+    let boxes = trims(f, budget, cx.stop)?;
+    // The net's form, its sheet and its ties.
+    pay(budget, cx.stop, net_size(f).saturating_mul(3))?;
+    #[cfg(test)]
+    tests::reached(tests::Read::Net);
     let why = match cx.metered(budget, |cx| edit_net(body, face, cx)) {
         Ok((net, form)) => {
-            // Its ties, then its flaws.
-            pay(budget, cx.stop, 2 * points_of(&net.surface))?;
             let Surface::Plane(plane) = f.surface() else {
                 return Ok(Plan::Net {
                     surface: net.surface,
@@ -255,22 +361,27 @@ fn plan(
         Err(LocalError::Unsupported(LocalCause::Net(why))) => why,
         Err(e) => return Err(e),
     };
+    // The box and the extent of the face in uv, then its image over them.
+    pay(budget, cx.stop, boxes)?;
+    #[cfg(test)]
+    tests::reached(tests::Read::Box);
+    f.uv_enclosure_within(budget, cx.stop)?;
+    pay(budget, cx.stop, image_size(f.surface()))?;
+    #[cfg(test)]
+    tests::reached(tests::Read::Image);
     let image = nurbs_image(body, face).map_err(|e| match e.kind() {
         ErrorKind::Cancelled => LocalError::Stopped,
         _ => LocalDefect::Image(Box::new(e)).into(),
     })?;
     match image {
-        Ok(image) => {
-            pay(budget, cx.stop, points_of(&image))?;
-            Ok(Plan::Image(Arc::new(image), why))
-        }
+        Ok(image) => Ok(Plan::Image(Arc::new(image), why)),
         Err(Kept::NoBox) => Err(none(face, EditableUnsupported::NotBox)),
         Err(_) => Err(none(face, EditableUnsupported::NoForm)),
     }
 }
 
 /// The Coons spline `net` of the plane face `f` with its points on `plane`, and its uses there:
-/// the net as it is stored, read for a flaw, with every edge within its accuracy of its pcurve.
+/// the net as it is stored, read for a flaw, with every edge held to its pcurve ([`held`]).
 ///
 /// # Errors
 ///
@@ -285,7 +396,8 @@ fn on_plane_net(
     stop: &Stop,
 ) -> Result<(Arc<NurbsSurface<3>>, Vec<UseGeom>), LocalError> {
     let face = f.id();
-    pay(budget, stop, points_of(&net.surface))?;
+    // Its points put on the plane, then its flaws.
+    pay(budget, stop, 2 * points_of(&net.surface))?;
     let stored = on_plane(&net.surface, plane)?;
     let surface = stored.as_ref().unwrap_or(&net.surface);
     if let Some(&flaw) = nurbs_health(surface).flaws.first() {
@@ -305,8 +417,8 @@ fn on_plane_net(
     Ok((Arc::clone(surface), uses))
 }
 
-/// Whether `edge` is proved within its accuracy (the resolution where it records none) of its
-/// pcurve `geom` on `surface`.
+/// Whether `edge` is proved within the larger of its recorded accuracy and the body's resolution of
+/// its pcurve `geom` on `surface`.
 fn held(
     body: &Brep,
     surface: &Surface,
@@ -372,7 +484,7 @@ fn side_uses(
             out.push(coons_pcurve(domain, side, sense, *interval)?);
             continue;
         }
-        pay(budget, stop, points_of(&net.surface))?;
+        pay(budget, stop, points_of(&net.surface) + points_on(curve))?;
         let trimmed = NetUnsupported::Trimmed { face: f.id(), edge };
         // No closed form there, or one not proved on the side: the edge has no exact pcurve on it.
         let Ok((pcurve, Standing::Exact)) =
@@ -395,21 +507,30 @@ fn side_uses(
     Ok(out)
 }
 
-/// `net` with each point that is not on `plane` put square on it; `None` where all are. A point's
-/// place is its own alone, so points that were one (a pole's, a seam's) stay one, and two that
-/// were a little apart are not drawn together.
+/// `net` with each point that is not on `plane` put square on it; `None` where all are, exactly.
+/// A point off it by less than its doubles can show counts as moved though it stays, so that the
+/// edges are proved then too. A point's place is its own alone, so points that were one (a pole's,
+/// a seam's) stay one, and two that were a little apart are not drawn together.
+///
+/// The plane is the one its frame's `x` and `y` span, as it is evaluated: the frame's `z` is square to
+/// them to rounding only, which far from the origin is a distance. The height is summed exactly and
+/// rounded once, so an origin far out in the plane hides none of it.
 fn on_plane(
     net: &Arc<NurbsSurface<3>>,
     plane: &Plane,
 ) -> Result<Option<Arc<NurbsSurface<3>>>, LocalError> {
-    let (o, n) = (plane.frame().origin(), plane.frame().z().as_vec());
+    let frame = plane.frame();
+    let square = cross3(&vec3(*frame.x()), &vec3(*frame.y()));
+    let length = dot3(&square, &square).enclosure().sqrt();
+    let n = frame.z().as_vec();
     let mut points = net.points().clone();
     let mut moved = false;
     for i in 0..points.nrows() {
         for p in points.row_mut(i).into_iter().flatten() {
-            let off = plane_distance(o, n.to_array(), *p);
-            if off != 0.0 {
-                *p = (Point3::from_array(*p) - n * off).to_array();
+            let at = Point3::from_array(*p);
+            let off = dot3(&difference3(at, frame.origin()), &square).enclosure();
+            if off != Ivl::from(0.0) {
+                *p = (at - n * (off / length).mid()).to_array();
                 moved = true;
             }
         }
