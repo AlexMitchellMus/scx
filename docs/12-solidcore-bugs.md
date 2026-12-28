@@ -756,9 +756,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth: what lies under y = 0, the integral of the side's own polynomial: 0.143195 mm3.
 - solidcore (pin d917cbe37f, every fix on, run through SolidCraft's boolean: operands read back from their records, `session::settling_contacts_held`): 0.142115286, valid, with "Certify geometry" on. Off, the check refuses that body. The bare `solidcore_ops::boolean::boolean` on native operands gives 0.135480941, valid. SolidCraft's own test asks for the integral within 1e-4 or a refusal, with the setting off only.
 - scx: builds the integral within 1e-4 (probed on an older base; the test lands with PF8063).
-- Pin 0b976da3bc: SolidCraft's boolean the same, 0.142115286, valid. The bare call refuses it (`Status(1001)`).
+- Pins 0b976da3bc and a892a8b7ea: SolidCraft's boolean the same, 0.142115286, valid. The bare call refuses it in both (`Status(1001)`).
 - Evidence: scx-lab-pin `tests/booleans.rs`.
-- Row: none (scx right). Seen: pin d917cbe37f, 0b976da3bc.
+- Row: none (scx right). Seen: pin d917cbe37f, 0b976da3bc, a892a8b7ea.
 
 ### `rod-sliver-over-top-dropped`
 
