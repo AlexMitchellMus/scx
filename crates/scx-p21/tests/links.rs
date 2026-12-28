@@ -230,6 +230,9 @@ fn a_tag_after_an_anchors_item_does_not_change_what_it_names() {
             "#42 {a:'}; <x>=#1;'} /* } */ {b:(#1,<c#d>)} {c:\"0F\"}",
             Some(42),
         ),
+        // Only the braces of a tag are looked at: this is no check of the syntax.
+        ("#42{}", Some(42)),
+        ("#42{junk}", Some(42)),
         // Not a whole tag, or something beside one.
         ("#42 {a:#1", None),
         ("#42 }", None),
@@ -361,4 +364,35 @@ fn the_sections_are_written_back_byte_for_byte() {
     let text = write(&ex).unwrap();
     assert!(text.contains(anchor) && text.contains(reference));
     reopen(&ex);
+}
+
+#[test]
+fn an_entry_that_is_no_assignment_is_left_out() {
+    // The second #1 and the third have no resource, so #1 is not repeated.
+    let ex = exchange(
+        "ANCHOR;<x>=#5;<y>;<z>#5;ENDSEC;REFERENCE;#1=<#x>;#1=7;#1;#=<#x>;ENDSEC;\
+         DATA;#5=A();ENDSEC;",
+    );
+    assert_eq!(anchors(&ex).count(), 1);
+    assert_eq!(references(&ex).count(), 1);
+    let resolver = Resolver::new(BTreeMap::from([("file", &ex)]));
+    assert_eq!(resolver.resolve("file", 1).unwrap().id, 5);
+}
+
+#[test]
+fn one_exchange_under_two_keys_answers_under_the_key_it_was_asked_by() {
+    let part = exchange(
+        "ANCHOR;<tip>=#1;<end>=#2;ENDSEC;REFERENCE;#1=<#end>;#7=<b#tip>;#8=<#loop>;ENDSEC;\
+         DATA;#2=A();ENDSEC;",
+    );
+    let resolver = Resolver::new(BTreeMap::from([("a", &part), ("b", &part)]));
+    for (key, id, document) in [("a", 1, "a"), ("b", 1, "b"), ("a", 7, "b"), ("b", 7, "b")] {
+        let hit = resolver.resolve(key, id).unwrap();
+        assert_eq!((hit.document, hit.id), (document, 2), "{key} {id}");
+    }
+    let bad = resolver.resolve("b", 8).unwrap_err();
+    assert_eq!(
+        (bad.document, bad.problem),
+        ("b", Problem::MissingAnchor("loop"))
+    );
 }

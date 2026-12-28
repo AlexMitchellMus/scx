@@ -11,6 +11,26 @@
 //! whose entire item is a single `#n` can supply an entity. Tags after the item
 //! (`<tip>=#42{unit:'mm'};`) don't change what it names, and are not listed here.
 //!
+//! This is a view of the well-formed assignments, not a check of the syntax. Of tags only the
+//! braces are looked at, so `<tip>=#42{junk};` names `#42` too. An entry that is no assignment of
+//! the section's kind is left out, and an id is not repeated for standing in one.
+//!
+//! # Work
+//!
+//! Nothing here takes a budget or a stop: the caller limits the work by the exchanges it hands in,
+//! whose size [`Limits`](crate::Limits) bounds as they are read.
+//!
+//! - [`Resolver::new`] goes through the two sections of each exchange once, however many keys the
+//!   exchange (the same one in memory) stands under, sorts their names, and binds each reference to
+//!   its anchor once. It compares at most about the bytes of those sections, and of the keys, times
+//!   the logarithm of how many names there are. It keeps an entry of fixed size for each reference
+//!   and borrows every name.
+//! - [`Resolver::resolve`] finds the caller's key, and from there on compares numbers alone: at most
+//!   [`MAX_HOPS`] references, for each a search among the ids of the exchange's references and one
+//!   among its instances. How long a name in a file is does not matter to it.
+//! - The first search among the instances of an exchange that was put together or changed by hand,
+//!   with two DATA sections or more, sorts their ids. One that was read has them sorted.
+//!
 //! ```
 //! use std::collections::BTreeMap;
 //! use scx_p21::{Exchange, links::Resolver};
@@ -100,44 +120,142 @@ pub enum Problem<'a> {
 /// Maximum number of REFERENCE entries followed by one [`Resolver::resolve`].
 pub const MAX_HOPS: usize = 64;
 
-/// Index of exchanges supplied by the caller. Build once for any number of lookups.
+/// The exchanges supplied by the caller, their references bound. Build once for any number of
+/// lookups (the [module](self)'s Work).
 pub struct Resolver<'a> {
-    documents: BTreeMap<&'a str, Document<'a>>,
+    /// By key.
+    documents: Vec<Document<'a>>,
+    files: Vec<File<'a>>,
 }
 
+/// A key of the caller's map, and which of the files it stands for.
 struct Document<'a> {
-    exchange: &'a Exchange,
-    // None marks a repeated key. Never choose a winner according to file order.
-    anchors: BTreeMap<&'a str, Option<Anchor<'a>>>,
-    references: BTreeMap<u64, Option<Reference<'a>>>,
+    key: &'a str,
+    file: usize,
 }
 
-fn index<K: Ord, V>(entries: impl Iterator<Item = (K, V)>) -> BTreeMap<K, Option<V>> {
-    let mut by_key = BTreeMap::new();
-    for (key, entry) in entries {
-        by_key
-            .entry(key)
-            .and_modify(|v| *v = None)
-            .or_insert(Some(entry));
-    }
-    by_key
+/// An exchange, once for all the keys it stands under.
+struct File<'a> {
+    exchange: &'a Exchange,
+    /// By id, each id once.
+    references: Vec<(u64, Bound<'a>)>,
+}
+
+/// Where a reference leads, found once.
+#[derive(Clone, Copy)]
+enum Bound<'a> {
+    /// To this id, in the document at this place of [`Resolver::documents`], or in its own (which
+    /// of a file's keys that is depends on the lookup).
+    To { document: Option<usize>, id: u64 },
+    /// Nowhere.
+    Not(Problem<'a>),
+}
+
+/// What an anchor's name stands for.
+#[derive(Clone, Copy)]
+enum Named {
+    Entity(u64),
+    Other,
+    /// More than one anchor has the name. Never choose a winner according to file order.
+    Repeated,
+}
+
+/// The entry of `list`, sorted by name, that is `name`. `compared` is told the most bytes each
+/// comparison reads.
+fn find<'l, T>(
+    list: &'l [T],
+    of: impl Fn(&T) -> &str,
+    name: &str,
+    compared: &mut impl FnMut(usize),
+) -> Option<(usize, &'l T)> {
+    let at = list
+        .binary_search_by(|entry| {
+            let entry = of(entry);
+            compared(entry.len().min(name.len()));
+            entry.cmp(name)
+        })
+        .ok()?;
+    Some((at, list.get(at)?))
+}
+
+/// The anchors of `exchange` by name, each name once.
+fn named<'a>(exchange: &'a Exchange, compared: &mut impl FnMut(usize)) -> Vec<(&'a str, Named)> {
+    let mut list: Vec<_> = anchors(exchange)
+        .map(|a| (a.name, a.id.map_or(Named::Other, Named::Entity)))
+        .collect();
+    list.sort_unstable_by(|(a, _), (b, _)| {
+        compared(a.len().min(b.len()));
+        a.cmp(b)
+    });
+    list.dedup_by(|(later, _), (first, what)| {
+        compared(later.len().min(first.len()));
+        let same = later == first;
+        if same {
+            *what = Named::Repeated;
+        }
+        same
+    });
+    list
 }
 
 impl<'a> Resolver<'a> {
-    /// Index the names within each exchange separately.
+    /// Index the names within each exchange separately, and bind each reference.
     pub fn new(exchanges: BTreeMap<&'a str, &'a Exchange>) -> Self {
-        let documents = exchanges
+        Self::counted(exchanges, &mut |_| ())
+    }
+
+    /// [`Self::new`], telling `compared` the most bytes that each comparison of two names reads (the
+    /// tests count them).
+    fn counted(
+        exchanges: BTreeMap<&'a str, &'a Exchange>,
+        compared: &mut impl FnMut(usize),
+    ) -> Self {
+        // An exchange that stands under several keys is one file. Its address tells that alone:
+        // no order of addresses is seen outside.
+        let mut places = BTreeMap::new();
+        let mut each: Vec<&'a Exchange> = Vec::new();
+        let documents: Vec<_> = exchanges
             .into_iter()
             .map(|(key, exchange)| {
-                let doc = Document {
-                    exchange,
-                    anchors: index(anchors(exchange).map(|a| (a.name, a))),
-                    references: index(references(exchange).map(|r| (r.id, r))),
-                };
-                (key, doc)
+                let file = *places
+                    .entry(core::ptr::from_ref(exchange))
+                    .or_insert_with(|| {
+                        each.push(exchange);
+                        each.len() - 1
+                    });
+                Document { key, file }
             })
             .collect();
-        Self { documents }
+        let names: Vec<_> = each.iter().map(|ex| named(ex, compared)).collect();
+        let files = each
+            .iter()
+            .enumerate()
+            .map(|(own, &exchange)| {
+                let mut list: Vec<_> = references(exchange).map(|r| (r.id, Some(r))).collect();
+                list.sort_unstable_by_key(|(id, _)| *id);
+                list.dedup_by(|(later, _), (first, reference)| {
+                    let same = later == first;
+                    if same {
+                        *reference = None;
+                    }
+                    same
+                });
+                let references = list
+                    .into_iter()
+                    .map(|(id, reference)| {
+                        let bound = reference.map_or(Bound::Not(Problem::RepeatedId), |r| {
+                            bind(r, own, &documents, &names, compared).unwrap_or_else(Bound::Not)
+                        });
+                        (id, bound)
+                    })
+                    .collect();
+                File {
+                    exchange,
+                    references,
+                }
+            })
+            .collect();
+        Self { documents, files }
     }
 
     /// Look up an entity by its local id. Follow references iteratively, including
@@ -147,23 +265,46 @@ impl<'a> Resolver<'a> {
         document: &'s str,
         source: u64,
     ) -> Result<Target<'a>, Finding<'s>> {
-        let mut seen = BTreeSet::new();
-        let mut id = source;
-        let (mut key, mut doc) = self.documents.get_key_value(document).ok_or(Finding {
+        self.follow(document, source, &mut |_| ())
+    }
+
+    /// [`Self::resolve`], telling `compared` as [`Self::counted`] does.
+    fn follow<'s>(
+        &'s self,
+        document: &'s str,
+        source: u64,
+        compared: &mut impl FnMut(usize),
+    ) -> Result<Target<'a>, Finding<'s>> {
+        let unknown = Finding {
             source,
             document,
-            id,
+            id: source,
             problem: Problem::MissingDocument(document),
-        })?;
+        };
+        let mut seen = BTreeSet::new();
+        let mut id = source;
+        let (mut at, _) = find(&self.documents, |d| d.key, document, compared).ok_or(unknown)?;
         loop {
+            let Some((key, file)) = self
+                .documents
+                .get(at)
+                .and_then(|d| Some((d.key, self.files.get(d.file)?)))
+            else {
+                return Err(unknown);
+            };
             let finding = |problem| Finding {
                 source,
                 document: key,
                 id,
                 problem,
             };
-            let instance = doc.exchange.get(id);
-            let Some(reference) = doc.references.get(&id) else {
+            let instance = file.exchange.get(id);
+            let bound = file
+                .references
+                .binary_search_by_key(&id, |(id, _)| *id)
+                .ok()
+                .and_then(|k| file.references.get(k));
+            let Some((_, bound)) = bound else {
                 return instance
                     .map(|instance| Target {
                         document: key,
@@ -172,37 +313,52 @@ impl<'a> Resolver<'a> {
                     })
                     .ok_or_else(|| finding(Problem::MissingInstance));
             };
-            let (Some(reference), None) = (reference, instance) else {
+            if instance.is_some() || matches!(bound, Bound::Not(Problem::RepeatedId)) {
                 return Err(finding(Problem::RepeatedId));
-            };
-            if !seen.insert((key, id)) {
+            }
+            if !seen.insert((at, id)) {
                 return Err(finding(Problem::Cycle));
             }
             if seen.len() > MAX_HOPS {
                 return Err(finding(Problem::TooDeep));
             }
-            let target = if reference.document.is_empty() {
-                *key
-            } else {
-                reference.document
-            };
-            let (next_key, next) = self
-                .documents
-                .get_key_value(target)
-                .ok_or_else(|| finding(Problem::MissingDocument(target)))?;
-            let name = reference
-                .fragment
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| finding(Problem::MissingFragment))?;
-            let anchor = next
-                .anchors
-                .get(name)
-                .ok_or_else(|| finding(Problem::MissingAnchor(name)))?
-                .ok_or_else(|| finding(Problem::RepeatedAnchor(name)))?;
-            id = anchor.id.ok_or_else(|| finding(Problem::NotEntity(name)))?;
-            key = next_key;
-            doc = next;
+            match *bound {
+                Bound::Not(problem) => return Err(finding(problem)),
+                Bound::To { document, id: next } => {
+                    at = document.unwrap_or(at);
+                    id = next;
+                }
+            }
         }
+    }
+}
+
+/// Where `reference`, of the file at `own`, leads: `names` are the anchors of each file.
+fn bind<'a>(
+    reference: Reference<'a>,
+    own: usize,
+    documents: &[Document<'_>],
+    names: &[Vec<(&'a str, Named)>],
+    compared: &mut impl FnMut(usize),
+) -> Result<Bound<'a>, Problem<'a>> {
+    let missing = Problem::MissingDocument(reference.document);
+    let (document, file) = if reference.document.is_empty() {
+        (None, own)
+    } else {
+        let (at, d) = find(documents, |d| d.key, reference.document, compared).ok_or(missing)?;
+        (Some(at), d.file)
+    };
+    let name = reference
+        .fragment
+        .filter(|s| !s.is_empty())
+        .ok_or(Problem::MissingFragment)?;
+    let anchors = names.get(file).ok_or(missing)?;
+    let (_, (_, what)) =
+        find(anchors, |(name, _)| *name, name, compared).ok_or(Problem::MissingAnchor(name))?;
+    match *what {
+        Named::Entity(id) => Ok(Bound::To { document, id }),
+        Named::Other => Err(Problem::NotEntity(name)),
+        Named::Repeated => Err(Problem::RepeatedAnchor(name)),
     }
 }
 
@@ -321,3 +477,6 @@ fn token<'a>(text: &mut &'a str) -> Option<Token<'a>> {
         _ => Token::Other,
     })
 }
+
+#[cfg(test)]
+mod tests;
