@@ -196,8 +196,8 @@ type ([01 §5.2](01-architecture.md#52-partial-success)).
 
 Each crate has one error type named after it (`MakeError`, `BooleanError`, `MassError`, ...),
 with typed `#[non_exhaustive]` causes. Every error has `kind()`, which returns
-`scx_num::error::ErrorKind`, and `name()`, a stable string for the cause. Both are computed from
-the cause and never stored. The kind tells the caller what to do next:
+`scx_base::error::ErrorKind` (`scx_num::error` re-exports it for now), and `name()`, a stable
+string for the cause. Both are computed from the cause and never stored. The kind tells the caller what to do next:
 
 | Kind | Meaning | The caller |
 |---|---|---|

@@ -23,12 +23,13 @@
 // for solidcorex (research 62): `ErrorKind` is the five kinds of 01 §5 (`Refused`,
 // `Unsupported`, `Exhausted`, `Cancelled`, `Defect`), not the pin's classes, and each cause's
 // kind is its own (62 §3.1); the pin's class and text of each cause are the difftest
-// facade's mapping, not this file's. Written here: `ErrorKind::name`, the `Display` impls'
+// facade's mapping, not this file's. `ErrorKind` and `chain` live in `scx_base::error` since
+// #874 and are re-exported here. Written here: the `Display` impls'
 // `fmt`, `NumFailure::kind`, `NumError::invalid_input`, `NumError::failed`,
 // `NumError::call`, `Limit` and `NumError::Exhausted` (62 T13: the fixed caps and soft
 // allocation failures solidcore reports as `InvalidInput`), `NumError::kind`,
 // `NumError::limit`, `NumError::operation`, `NumError::failure`,
-// `NumError::cause`, `Error::source`, `chain` (research 62 §2.4: each `Display` prints
+// `NumError::cause`, `Error::source` (research 62 §2.4: each `Display` prints
 // one frame, where solidcore's `CallFailed` printed its cause too), `Invalid` (62 T4: the
 // typed reason of an invalid input, where solidcore's is text), each cause's `name` and
 // `NumError::name` (62 D6), and the tests.
