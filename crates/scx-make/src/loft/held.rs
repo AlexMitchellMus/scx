@@ -30,7 +30,7 @@ use scx_nurbs_surface::skin::{Across, Joint, Skinned, skin_hermite, skin_joined}
 
 use super::build::MAX_DEGREE;
 use super::error::{LoftDefect, LoftError};
-use super::guide::pay;
+use super::guide::{paid, pay};
 
 /// How far two equal sections' control points may be from one shift, relative to the sections'
 /// coordinates: the rounding of placing one drawn shape on two planes, a few sums and products of
@@ -87,12 +87,12 @@ impl HeldSections {
         if !equal.contains(&true) || equal.iter().all(|e| *e) {
             return Ok(None);
         }
-        pay(sections.points().len(), budget, stop)?;
-        let ways: Vec<Way> = rows
-            .windows(2)
-            .zip(v.windows(2))
-            .filter_map(|(r, v)| Some(Way::of(r.first()?, r.get(1)?, v.get(1)? - v.first()?)))
-            .collect();
+        let ways: Vec<Way> = paid(sections.points().len(), budget, stop, || {
+            rows.windows(2)
+                .zip(v.windows(2))
+                .filter_map(|(r, v)| Some(Way::of(r.first()?, r.get(1)?, v.get(1)? - v.first()?)))
+                .collect()
+        })?;
         let bad = LoftError::Defect(LoftDefect::Matching);
         let inner = |k: usize| -> Result<Way, LoftError> {
             let (a, b) = (ways.get(k - 1).ok_or(bad)?, ways.get(k).ok_or(bad)?);
@@ -200,10 +200,13 @@ impl HeldSections {
             else {
                 continue;
             };
-            let way = Way::of(from, to, vb - va);
+            let way = paid(from.0.len(), budget, stop, || Way::of(from, to, vb - va))?;
             let mut on = true;
-            for (row, v) in rows.iter().zip(v).take(b + 1).skip(a) {
-                pay(from.0.len(), budget, stop)?;
+            for (k, (row, v)) in rows.iter().zip(v).enumerate().take(b + 1).skip(a) {
+                // (the first is paid for with the way)
+                if k > a {
+                    pay(from.0.len(), budget, stop)?;
+                }
                 on = way.meets(from, row, v - va, zone);
                 if !on {
                     break;
@@ -497,6 +500,18 @@ mod tests {
             stop.set();
             let stopped = ask(&mut Budget::new(1 << 20), &stop);
             assert!(matches!(stopped, Err(LoftError::Stopped(_))), "{stopped:?}");
+        }
+    }
+
+    // What reads rows is not begun before they are paid for: with no grant, or stopped, it does not run.
+    #[test]
+    fn nothing_is_read_before_it_is_paid_for() {
+        let stop = Stop::new();
+        stop.set();
+        for (grant, stop, runs) in [(5, Stop::new(), 1), (0, Stop::new(), 0), (5, stop, 0)] {
+            let mut ran = 0;
+            let got = paid(5, &mut Budget::new(grant), &stop, || ran += 1);
+            assert_eq!((got.is_ok(), ran), (runs == 1, runs), "{grant}");
         }
     }
 

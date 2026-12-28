@@ -29,7 +29,8 @@
 //! by half the turn and nothing bends. Along a leg the rail runs straight there is no turn. Along one that
 //! bends, a mitre counts as far turned as the rail comes in, or goes on ([`Corner`]). A section that is
 //! square to one leg is no mitre and turns by nothing. Parallel sections keep the loft they had there,
-//! mitres or not.
+//! mitres or not. That is a step (PF11445): the least lean past [`PARALLEL`] bends the leg after a mitre by
+//! the whole mitre, and the loft's volume can change by a tenth there.
 //!
 //! What stays a choice: a flat side that the rail runs in stays flat
 //! ([`side_planes`](super::rails::side_planes)), so nothing turns where the turn would take it out of its

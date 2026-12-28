@@ -628,3 +628,54 @@ fn a_bend_leaves_a_square_or_drafted_end_as_the_straight_loft_does() {
         );
     }
 }
+
+/// Circles of radius 5 at y = -30, 0 and 20, each with its middle 5 beside one rail that comes in straight
+/// at 0.4 to the y axis, turns by 0.8 at the middle circle, its mitre, and bends back to the y axis: a
+/// choice that steps (PF11445).
+///
+/// With the last circle parallel to the middle one the loft between them does not bend, and up to the
+/// 1e-9 radians that count as parallel it is that loft. Leaning by twice that, the span turns by the whole
+/// mitre at once: its volume is that of a loft leaning a millionth, and another than the parallel one's.
+#[test]
+fn a_leg_past_a_mitre_bends_as_soon_as_its_sections_lean() {
+    let (y, z) = (
+        volumes_past_a_mitre(&[0.0, 5e-10]),
+        volumes_past_a_mitre(&[2e-9, 1e-6]),
+    );
+    assert!((y[1] - y[0]).abs() < 1e-7 * y[0], "{y:?}");
+    assert!((z[1] - z[0]).abs() < 1e-5 * z[0], "{z:?}");
+    assert!((z[0] - y[1]).abs() > 1e-2 * y[1], "{y:?} {z:?}");
+}
+
+/// The volume of the loft of [`a_leg_past_a_mitre_bends_as_soon_as_its_sections_lean`] for each `lean` of
+/// its last circle.
+fn volumes_past_a_mitre(leans: &[f64]) -> Vec<f64> {
+    let turn = 0.4;
+    let radius = 20.0 / fmath::sin(turn);
+    let mut rail = vec![[5.0 - 30.0 * fmath::sin(turn) / fmath::cos(turn), -30.0, 0.0]];
+    // from the mitre round to the y axis, about a point on the line y = 20
+    let middle = 5.0 + radius * fmath::cos(turn);
+    rail.extend((0..=40).map(|i| {
+        let a = turn * (1.0 - f64::from(i) / 40.0);
+        [
+            middle - radius * fmath::cos(a),
+            20.0 - radius * fmath::sin(a),
+            0.0,
+        ]
+    }));
+    let ring = |x: f64, y: f64, a: f64| {
+        let ring = Segment::circle(Point2::new(0.0, 0.0), 5.0, Sense::Forward);
+        standing(x - 5.0, y, a, vec![ring])
+    };
+    leans
+        .iter()
+        .map(|&lean| {
+            let sections = [
+                ring(rail[0][0], -30.0, 0.0),
+                ring(5.0, 0.0, 0.0),
+                ring(rail[41][0], 20.0, lean),
+            ];
+            volume(&lofted(&sections, &chords(&rail), 5e-3))
+        })
+        .collect()
+}

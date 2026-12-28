@@ -357,7 +357,8 @@ pub(super) fn rail_corners(
 /// points.
 ///
 /// Only the control points over that stretch are read, however long the rail is beside it: each is paid
-/// for as it is taken out, and again before either cut and the look along the line.
+/// for as it is taken out, and again before the cut at either end, the copy it is made on and the look
+/// along the line.
 fn runs_straight(
     rail: &NurbsCurve<3>,
     a: f64,
@@ -371,8 +372,10 @@ fn runs_straight(
     }
     let range = Extent1d::new(a.min(b), a.max(b)).ok_or(LoftError::Defect(LoftDefect::Matching))?;
     let part = over(rail, range, budget, stop)?;
-    pay(part.points().len().saturating_mul(3), budget, stop)?;
-    let part = part.trimmed(range)?;
+    pay(part.points().len().saturating_mul(4), budget, stop)?;
+    // (an end that is a knot of the rail's is no cut of the piece: clamped, it ends on the rail there, as
+    // the whole rail cut there does)
+    let part = part.trimmed(range)?.clamped()?;
     let points = part.points();
     let (Some(&p), Some(&q)) = (points.first(), points.last()) else {
         return Ok(true);
@@ -589,6 +592,17 @@ pub(super) fn pay(count: usize, budget: &mut Budget, stop: &Stop) -> Result<(), 
     let count = u64::try_from(count).unwrap_or(u64::MAX);
     budget.charge(count).map_err(LoftError::Exhausted)?;
     stop.check().map_err(LoftError::Stopped)
+}
+
+/// What `read` makes of `count` control points, not begun before [`pay`] has taken their charge.
+pub(super) fn paid<T>(
+    count: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+    read: impl FnOnce() -> T,
+) -> Result<T, LoftError> {
+    pay(count, budget, stop)?;
+    Ok(read())
 }
 
 /// One place looked at on a rail or a wire: a unit of `budget`, and `stop` polled.
@@ -1635,7 +1649,7 @@ mod tests {
             let knots = KnotVector::new(degree, knots).expect("knots");
             NurbsCurve::new(knots, points, None).expect("a curve")
         };
-        for (degree, [a, b], most) in [(1, [16.0, 0.0], 80), (3, [12.25, 12.75], 20)] {
+        for (degree, [a, b], most) in [(1, [16.0, 0.0], 90), (3, [12.25, 12.75], 20)] {
             let mut each = Vec::new();
             for n in [140, 10_040] {
                 let mut budget = Budget::new(1 << 20);
@@ -1660,6 +1674,56 @@ mod tests {
             let budget = &mut Budget::unlimited();
             let got = runs_straight(&bowed, 0.0, 30.0, tol, budget, &Stop::new());
             assert_eq!(got, Ok(right), "{tol}");
+        }
+    }
+
+    /// A rail smooth at the next section runs on past it with its control points: whether the leg to there
+    /// is straight is the answer of the whole rail cut there. Up to the simple knot 2 the first rail stands
+    /// 0.0008 off its line, where its control point past the knot makes that 0.0012; the second turns back
+    /// 1 off its line, where the point past the knot hides it. The same from either end, and with the leg's
+    /// ends just inside the knots.
+    #[test]
+    fn a_leg_that_ends_at_a_smooth_knot_is_the_rail_s_up_to_there() {
+        let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 3.0, 3.0, 3.0];
+        let rail = |points: [[f64; 2]; 6], back: bool| {
+            let mut points = points.map(|[x, y]| [x, 0.0, y]).to_vec();
+            let mut knots = knots.to_vec();
+            if back {
+                points.reverse();
+                knots = knots.iter().rev().map(|k| 3.0 - k).collect();
+            }
+            let knots = KnotVector::new(2, knots).expect("knots");
+            NurbsCurve::new(knots, points, None).expect("a curve")
+        };
+        let slight = [
+            [-2.0, -2.0],
+            [-1.0, -1.0],
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [2.0, 0.0024],
+            [3.0, 0.0048],
+        ];
+        let turning = [
+            [-2.0, -2.0],
+            [-1.0, -1.0],
+            [0.0, 0.0],
+            [1.0, 0.0005],
+            [-1.0, 0.0],
+            [-3.0, 0.0],
+        ];
+        for (points, right) in [(slight, true), (turning, false)] {
+            for back in [false, true] {
+                let rail = rail(points, back);
+                for near in [0.0, 1e-9] {
+                    let ends = [1.0 + near, 2.0 - near];
+                    let [a, b] = if back { ends.map(|t| 3.0 - t) } else { ends };
+                    for (a, b) in [(a, b), (b, a)] {
+                        let budget = &mut Budget::new(100);
+                        let got = runs_straight(&rail, a, b, 1e-3, budget, &Stop::new());
+                        assert_eq!(got, Ok(right), "{points:?} {back} {near}");
+                    }
+                }
+            }
         }
     }
 
