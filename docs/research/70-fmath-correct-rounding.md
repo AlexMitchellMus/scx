@@ -130,6 +130,35 @@ The results have the same bits as before.
   The results of the slow paths alone were compared with MPFR at 1,400 bits: about 61,000 arguments of each function
   with the vendored worst cases, 31,000 of `erfc` and `ln_gamma`, and 151,000 of `powf` with `|y|` from `2^13` to
   `2^18`, where its test changed. Every result was the nearest double.
+- **`sin`, `cos`, `tan`, the functions of degrees and the inverse functions, by hand and measured** (§4.3, §4.4). We
+  did not run the proofs of these phases either. Our own check of the text: each radius is larger than the bounds that
+  the text states, added up. Every constant is right when it is computed again with integers. The rest of `2^s` mod 360
+  has the period 12 from `s = 3` for every `s` that a double has. `pi/2 - t` and `pi - t` round to the results that
+  `atan2` and `acos` give at once for each `t` below `2^-60`. MEASURED 2026-12-28 against MPFR, on 230,000 to 400,000
+  arguments each, on x86-64 and x86-64-v3, the largest relative error and the stated bound:
+
+  | Phase | Largest error seen | Bound |
+  |---|---|---|
+  | fast kernel, sine and cosine | `2^-65.5` and `2^-66.0` | `2^-61.3` and `2^-62.2` |
+  | `precise`, sine and cosine | `2^-83.4` and `2^-84.3` | `2^-82.4` and `2^-83.5` |
+  | `r pi/180` in degrees | `2^-105.7` | `2^-103` |
+  | `atan`, `asin`, `atan2`, fast | `2^-66.5` | `2^-65.3` |
+  | the same and `acos`, precise | `2^-81.2` | `2^-79.2` |
+
+  The reduced argument was within 0.79 of its bound `2^-102 |y| + 2^-127`. That includes the three doubles nearest to
+  a multiple of `pi/2` for each exponent, which we searched for again with integers. The nearest one is
+  `6381956970095103 2^797`, at `2^-60.89`. The results of the slow paths alone were compared with MPFR at 1,400 bits:
+  about 61,000 arguments of each function, with the vendored worst cases, and these nearest doubles for `sin`, `cos` and
+  `tan`. Every result was the nearest double.
+- **The product without an FMA, by hand and measured.** We did not run its proof. Our own check: a factor below
+  `2^996` does not overflow in the split. A product from `2^-966` up has factors whose last places multiply to
+  `2^-1071` or more, so no partial product loses a digit. Up to `3 2^1020`, none overflows. Then Dekker's theorem
+  gives the exact error. Of 760,000 products in that range, 500,000 of them near its ends, all were exact against
+  fractions. Each function of `fmath` was also run with the split forced on x86-64: 100 million arguments of each gave
+  the bits of the FMA. In 1.4 million arguments of each, of every size, the split left the range only in two
+  functions. `exp2` reached the case below it, for `|x|` below `2^-965`. `powi` left it where the power is outside
+  `2^-900` to `2^900`, and there it does not use the pair. This is a check of the callers in `fmath`. All other code
+  calls `two_prod`, which tests the range itself.
 - **What changed.** Each closure of `ziv` is a function with a name, so that a promise can speak about it. The
   reduction by the bits of `2/pi` (`reduce`) uses whole words. The division, the root and the multiplication of `Big`
   have fewer steps. No constant of the last phases changed: `C`, the ladder and the series are those of before.
