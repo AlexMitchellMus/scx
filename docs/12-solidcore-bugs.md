@@ -541,6 +541,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`rolled-past-round-refused-again`](#rolled-past-round-refused-again): a round higher than the wall under a disc's rim with a bite in it is refused where it was built.
 - [`square-ended-round-refused-on-a-body-read-back`](#square-ended-round-refused-on-a-body-read-back): a round of a front edge either side of a boss is refused once the body has been stored and read back.
 - [`grazing-union-invalid-on-operands-read-back`](#grazing-union-invalid-on-operands-read-back): the acid test's near-touching union is valid on the bodies as built and fails solidcore's check on the same bodies read back.
+- [`bevel-between-two-moved-walls-refused`](#bevel-between-two-moved-walls-refused): a bevel whose two walls, or a wall and an end, are offset together is refused once they pass the place where it closes.
 
 **Looked at and not bugs** (application API gap, no kernel comparison)
 
@@ -9913,3 +9914,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (58b1877ee3): right up to 0.75. At 0.750001 it is 0.400 too large, at 0.875 0.677 too large. With flats at 9.5 and a chamfer of 0.125 it is 0.048 too small 5e-7 past the contact and 0.074 too large 5e-4 past it. The body passes solidcore's own check. The same bevel cut on the moved stock is refused there (`TooLarge`).
 - scx: right on both sides of the contact (PF10735), and back again on this plain stock. Refused by name: a stop about a resolution long, and with a bore in the cap the move back, or any move where the bore is wide (`Delete(MeetsOtherFaces)`, PF10855).
 - Evidence: crates/scx-offset/tests/direct/reclip.rs.
+
+### `bevel-between-two-moved-walls-refused`
+
+**A bevel whose two walls, or one wall and an end, are offset together past the place where it closes is refused.**
+
+- Input: a block 40 x 40 x 20 with an L-shaped notch, or a bar 20 x 20 x 20; a bevel of 0.25 x 0.25 or 1 x 0.3 along the inside or the outside corner. The wall beside it is offset together with the other wall, with one or both ends, or with all of them, by 1.001, 1.4 and 2.5 times the distance at which the bevel closes.
+- Truth: the bevel closes to an edge where the corner of the two walls comes to its plane; past it the body is the one without a bevel, its walls and ends moved.
+- solidcore (pin 58b1877ee3, every fix on, run): all 60 refused ("an edge of its offset closes to nothing"). With the one wall alone all 12 are right. Up to the closing 138 of 140 are right, and 2 are refused, 1e-5 short of it.
+- scx (PF10121; PF10784, #1014, for 1e-5 short of the closing): `direct::move_faces` and `offset_faces` build them, Full clean.
+- Row: none (scx right). Evidence: scx-offset `tests/closes_on_the_way.rs`, `an_inside_bevel_closes_with_a_moving_end_or_two_moving_sides`.
