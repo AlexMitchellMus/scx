@@ -62,9 +62,10 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::units::Resolution;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, numerator_off};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     Cone, Cylinder, PcurveAim, PcurveFit, PcurveFitError, Plane, Sphere, Surface, Torus, fit_pcurve,
 };
@@ -853,37 +854,49 @@ fn shared_end(
     if !(dx.is_finite() && dy.is_finite()) || (dx == 0.0 && dy == 0.0) {
         return Ok(None);
     }
-    // each curve's range next to its end, halved until it moves steadily away along its way
-    let near = |curve: &Curve2, span: Extent1d, at: f64, sign: f64, way: f64| -> Option<[f64; 2]> {
-        let whole = [span.min(), span.max()];
-        let mut w = whole[1] - whole[0];
-        for _ in 0..=DEPTH {
-            let r = if sign > 0.0 {
-                [at, (at + w).min(whole[1])]
-            } else {
-                [(at - w).max(whole[0]), at]
-            };
-            let j = curve.enclose_jet_over(r[0], r[1]).d[0];
-            let along = j.x.times_point(sign * way * dx) + j.y.times_point(sign * way * dy);
-            if along.lo > 0.0 {
-                return Some(r);
-            }
-            w *= 0.5;
-        }
-        None
-    };
     let [ta, tb] = t;
     let other = c[1].enclose_jet_over(u, u).d[0];
     if sb * (other.x.mid() * dx + other.y.mid() * dy) > 0.0 {
         return bends_apart(c, t, end, surface, coin, budget, stop);
     }
-    let na = near(c[0], ta, s, sa, 1.0);
-    let nb = near(c[1], tb, u, sb, -1.0);
+    let na = moves_off(c[0], ta, (s, sa), [dx, dy], budget, stop)?;
+    let nb = moves_off(c[1], tb, (u, sb), [-dx, -dy], budget, stop)?;
     Ok(na.zip(nb).map(|(na, nb)| SharedEnd {
         at: (s, u),
         also: None,
         near: [na, nb],
     }))
+}
+
+/// The range of `curve` next to its end `at`, halved until the curve is proved to move steadily
+/// along `way` over it from the end; `None` where it is not in [`DEPTH`] halvings. Each one is
+/// charged before it is read, with the knots its box goes over.
+fn moves_off(
+    curve: &Curve2,
+    span: Extent1d,
+    (at, sign): (f64, f64),
+    [dx, dy]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[f64; 2]>, BooleanError> {
+    let mut w = span.length();
+    for halved in 0..=DEPTH {
+        let r = if sign > 0.0 {
+            [at, (at + w).min(span.max())]
+        } else {
+            [(at - w).max(span.min()), at]
+        };
+        // (the first box itself is in the caller's charge)
+        budget.charge(u64::from(halved > 0) + knots_read(curve, r))?;
+        stop.check()?;
+        let j = curve.enclose_jet_over(r[0], r[1]).d[0];
+        let along = j.x.times_point(sign * dx) + j.y.times_point(sign * dy);
+        if along.lo > 0.0 {
+            return Ok(Some(r));
+        }
+        w *= 0.5;
+    }
+    Ok(None)
 }
 
 /// The one meet of two curves over the ranges `r` of their spans `t` where one, ending in its
@@ -1046,6 +1059,13 @@ fn one_slope(c: &Curve2, r: [f64; 2]) -> bool {
 /// The cells each curve's range is read in by [`bends_apart`].
 const CELLS: u8 = 32;
 
+/// The most knots of the two curves inside the ranges [`bends_apart`] reads them over: past it the
+/// ranges are halved unread.
+const KNOTS: usize = 512;
+
+/// The most pieces of a net [`fastest`] reads.
+const PIECES: usize = 1024;
+
 /// A stretch of one curve read as a graph over the shared tangent ([`bends_apart`]).
 struct Bent {
     /// Where it lies along the tangent, enclosed.
@@ -1112,59 +1132,77 @@ fn end_point(c: &Curve2, t: f64) -> Option<Point2> {
     Some(Point2::new(x, y))
 }
 
-/// Where `c` is at `t`, from `o`, enclosed. A NURBS curve's by de Boor's halvings of its control
-/// points taken from `o`: near the point `o` they round by their own spacing and not by how far the
-/// curve lies from the origin, where 3e-13 of rounding at 60 hid whether two curves cross within
-/// 2e-5 of their end (row PF8924).
-fn seen_from(c: &Curve2, t: f64, o: Point2) -> Point2<Ivl> {
+/// Where `c` is at `t`, from `o`, enclosed; `None` where it is not. A NURBS curve's by de Boor's
+/// halvings of its control points taken from `o`: near the point `o` they round by their own spacing
+/// and not by how far the curve lies from the origin, where 3e-13 of rounding at 60 hid whether two
+/// curves cross within 2e-5 of their end (row PF8924). With weights they are the stored numerators
+/// `H`, which every point is read from, less `w o` with that product's own rounding: `w P` is only
+/// near `H`, by 2.5e-13 at 4000, which is as much as a crossing 6e-5 on turns on. A line and a circle
+/// are taken from `o` by their origin and centre.
+fn seen_from(c: &Curve2, t: f64, o: Point2) -> Option<Point2<Ivl>> {
     let away = |p: Point2<Ivl>| Point2::new(p.x - Ivl::from(o.x), p.y - Ivl::from(o.y));
     if let Some(p) = end_point(c, t) {
-        return away(Point2::new(p.x.into(), p.y.into()));
+        return Some(away(Point2::new(p.x.into(), p.y.into())));
     }
-    let halved = || -> Option<Point2<Ivl>> {
-        let Curve2::Nurbs(n) = c else {
-            return None;
-        };
-        let (knots, degree) = (n.knots(), n.degree());
-        let count = n.points().len();
-        // the span of `t`, the last one at the curve's end
-        let span = (knots.partition_point(|k| *k <= t).checked_sub(1)?).min(count.checked_sub(1)?);
-        let first = span.checked_sub(degree)?;
-        let one = Ivl::from(1.0);
-        let mut d: Vec<[Ivl; 3]> = (first..=span)
-            .map(|i| {
-                let [x, y] = *n.points().get(i)?;
-                let w = match n.weights() {
-                    Some(w) => Ivl::from(*w.get(i)?),
-                    None => one,
-                };
-                let p = away(Point2::new(x.into(), y.into()));
-                Some([p.x * w, p.y * w, w])
-            })
-            .collect::<Option<_>>()?;
-        for level in 1..=degree {
-            for j in (level..=degree).rev() {
-                let (lo, hi) = (
-                    *knots.get(first + j)?,
-                    *knots.get(first + j + degree + 1 - level)?,
-                );
-                let wide = Ivl::from(hi) - Ivl::from(lo);
-                if !wide.is_positive() {
-                    return None;
-                }
-                let part = (Ivl::from(t) - Ivl::from(lo)) / wide;
-                let ([x0, y0, w0], [x1, y1, w1]) = (*d.get(j - 1)?, *d.get(j)?);
-                let mix = |a: Ivl, b: Ivl| a + part * (b - a);
-                *d.get_mut(j)? = [mix(x0, x1), mix(y0, y1), mix(w0, w1)];
-            }
+    let on = |p: Point2<Ivl>| (p.x.is_finite() && p.y.is_finite()).then_some(p);
+    let n = match c {
+        Curve2::Nurbs(n) => n,
+        Curve2::Line(l) => {
+            let (from, d, t) = (away(l.origin().map(Ivl::from)), l.direction(), Ivl::from(t));
+            return on(Point2::new(
+                from.x + t.times_point(d.x),
+                from.y + t.times_point(d.y),
+            ));
         }
-        let [x, y, w] = *d.last()?;
-        w.is_positive().then(|| match n.weights() {
-            Some(_) => Point2::new(x / w, y / w),
-            None => Point2::new(x, y),
-        })
+        Curve2::Circle(k) => {
+            // over its angle a circle's place from its centre is its second derivative turned round
+            let [_, d2] = k.jet_over::<Ivl, 2>(Ivl::from(t)).d;
+            let from = away(k.frame().origin().map(Ivl::from));
+            return on(Point2::new(from.x - d2.x, from.y - d2.y));
+        }
+        _ => return on(away(c.enclose_derivs_over::<1>(Ivl::from(t)).point)),
     };
-    halved().unwrap_or_else(|| away(c.enclose_derivs_over::<1>(Ivl::from(t)).point))
+    let (knots, degree) = (n.knots(), n.degree());
+    let count = n.points().len();
+    // the span of `t`, the last one at the curve's end
+    let span = (knots.partition_point(|k| *k <= t).checked_sub(1)?).min(count.checked_sub(1)?);
+    let first = span.checked_sub(degree)?;
+    let mut d: Vec<[Ivl; 3]> = (first..=span)
+        .map(|i| {
+            if let (Some(h), Some(w)) = (n.weighted_points(), n.weights()) {
+                let ([x, y], w) = (*h.get(i)?, *w.get(i)?);
+                // (none is exactly 0)
+                let less =
+                    |h: f64, o: f64| numerator_off(h, w, o).unwrap_or_else(|| Ivl::from(0.0));
+                return Some([less(x, o.x), less(y, o.y), Ivl::from(w)]);
+            }
+            let [x, y] = *n.points().get(i)?;
+            let p = away(Point2::new(x.into(), y.into()));
+            Some([p.x, p.y, Ivl::from(1.0)])
+        })
+        .collect::<Option<_>>()?;
+    for level in 1..=degree {
+        for j in (level..=degree).rev() {
+            let (lo, hi) = (
+                *knots.get(first + j)?,
+                *knots.get(first + j + degree + 1 - level)?,
+            );
+            let wide = Ivl::from(hi) - Ivl::from(lo);
+            if !wide.is_positive() {
+                return None;
+            }
+            let part = (Ivl::from(t) - Ivl::from(lo)) / wide;
+            let ([x0, y0, w0], [x1, y1, w1]) = (*d.get(j - 1)?, *d.get(j)?);
+            let mix = |a: Ivl, b: Ivl| a + part * (b - a);
+            *d.get_mut(j)? = [mix(x0, x1), mix(y0, y1), mix(w0, w1)];
+        }
+    }
+    let [x, y, w] = *d.last()?;
+    match n.weights() {
+        Some(_) if w.is_positive() => on(Point2::new(x / w, y / w)),
+        Some(_) => None,
+        None => on(Point2::new(x, y)),
+    }
 }
 
 /// The knots of `c` strictly inside `r`, each as often as it is there.
@@ -1176,6 +1214,21 @@ fn knots_in(c: &Curve2, r: [f64; 2]) -> &[f64] {
     let from = knots.partition_point(|k| *k <= r[0]);
     let to = knots.partition_point(|k| *k < r[1]);
     knots.get(from..to).unwrap_or_default()
+}
+
+/// How many knots a box of `c` over `r` reads past: those strictly inside, of a curve on a chart its
+/// 3-D curve's.
+fn knots_read(c: &Curve2, r: [f64; 2]) -> u64 {
+    if let Curve2::OnChart(o) = c {
+        let Curve::Nurbs(n) = o.curve() else {
+            return 0;
+        };
+        // the shift keeps their order
+        let at = |k: f64| o.shift().apply(k);
+        let from = n.knots().partition_point(|k| at(*k) <= r[0]);
+        return (n.knots().partition_point(|k| at(*k) < r[1])).saturating_sub(from) as u64;
+    }
+    knots_in(c, r).len() as u64
 }
 
 /// `curve` over the cells of `r` from its end `at` on, cut at its knots, each a graph over `along`
@@ -1262,7 +1315,7 @@ fn graph(
     }
     Some(Graph {
         start,
-        seen: seen_from(curve, at, o),
+        seen: seen_from(curve, at, o)?,
         slope: first,
         cells,
         steps,
@@ -1295,7 +1348,8 @@ fn graph(
 /// ranges are halved toward the end until it is proved, at most [`DEPTH`] times; `None` where it
 /// never is (the halving search then decides). The answer is for the widest ranges it holds on:
 /// two that part slowly are within `coin` of each other a long way on, where the search takes the
-/// corner of its ranges for a meet. Each halving is charged the cells and knots it reads.
+/// corner of its ranges for a meet. Each halving is charged the cells and knots it reads, and reads
+/// no more than [`KNOTS`].
 fn bends_apart(
     c: [&Curve2; 2],
     t: [Extent1d; 2],
@@ -1330,13 +1384,17 @@ fn bends_apart(
         let near = [next(t[0], s, sa, w[0]), next(t[1], u, sb, w[1])];
         w = w.map(|x| 0.5 * x);
         let read = knots_in(c[0], near[0]).len() + knots_in(c[1], near[1]).len();
-        budget.charge(2 * u64::from(CELLS) + read as u64)?;
         stop.check()?;
+        if read > KNOTS {
+            budget.charge(1)?;
+            continue;
+        }
+        budget.charge(2 * u64::from(CELLS) + read as u64)?;
         if let (Some(a), Some(b)) = (
             graph(c[0], near[0], (s, sa), along, o),
             graph(c[1], near[1], (u, sb), along, o),
         ) && let Some(common) = last_common(&a, &b, along)
-            && let Some(speed) = fastest(surface, c, near)
+            && let Some(speed) = fastest(surface, c, near, budget)?
         {
             let at = (s, u);
             // what the wider ranges have in common lies on these where it is no farther than
@@ -1365,22 +1423,57 @@ fn bends_apart(
 }
 
 /// No less than how far apart on the surface two points of `c` over the ranges `r` lie for each unit
-/// between them in uv; `None` where its derivatives there have no enclosure.
-fn fastest(surface: &Surface, c: [&Curve2; 2], r: [[f64; 2]; 2]) -> Option<f64> {
+/// between them in uv; `None` where its derivatives there have no enclosure. A net's pieces there
+/// are charged before they are read, and more than [`PIECES`] are not.
+fn fastest(
+    surface: &Surface,
+    c: [&Curve2; 2],
+    r: [[f64; 2]; 2],
+    budget: &mut Budget,
+) -> Result<Option<f64>, BooleanError> {
     if matches!(surface, Surface::Plane(_)) {
-        return Some(1.0);
+        return Ok(Some(1.0));
     }
     let [[lo, hi], [from, to]] = r;
     let (a, b) = (c[0].enclose_over(lo, hi), c[1].enclose_over(from, to));
     let (x, y) = (a.x.hull(b.x), a.y.hull(b.y));
-    let j = surface.jet_over(Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi)?)?;
+    if let Surface::Nurbs(n) = surface {
+        let pieces =
+            (pieces_along(n, ParamAxis::U, x)).saturating_mul(pieces_along(n, ParamAxis::V, y));
+        if pieces > PIECES {
+            return Ok(None);
+        }
+        budget.charge(pieces as u64)?;
+    }
+    let Some(j) =
+        Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi).and_then(|over| surface.jet_over(over))
+    else {
+        return Ok(None);
+    };
     let dot = |a: Vec3<Ivl>, b: Vec3<Ivl>| a.x * b.x + a.y * b.y + a.z * b.z;
     // the greater eigenvalue of the metric is no more than its longer row
     let (uu, vv, uv) = (dot(j.su, j.su), dot(j.sv, j.sv), dot(j.su, j.sv));
     let speed = (Ivl::from(uu.hi.max(vv.hi)) + Ivl::from(uv.mag()))
         .sqrt()
         .hi;
-    speed.is_finite().then_some(speed)
+    Ok(speed.is_finite().then_some(speed))
+}
+
+/// No fewer than the knot spans of `n` along `axis` that `x` goes over, told without reading them;
+/// past its ends, where a net with a period is read a turn on, every knot for each turn.
+fn pieces_along(n: &NurbsSurface<3>, axis: ParamAxis, x: Ivl) -> usize {
+    let (knots, (lo, hi)) = (n.knots(axis), n.knot_vector(axis).ends());
+    if lo <= x.lo && x.hi <= hi {
+        let from = knots.partition_point(|k| *k < x.lo);
+        return knots.partition_point(|k| *k <= x.hi) - from + 1;
+    }
+    let turns = ((x.hi - x.lo) / (hi - lo)).ceil() + 1.0;
+    // (one past every whole number is none too many, and one not told is)
+    if turns.is_finite() {
+        knots.len().saturating_mul(turns as usize)
+    } else {
+        usize::MAX
+    }
 }
 
 /// The height over the tangent and the slope of the graph of `cells`, `rise` high and `slope`
@@ -1452,9 +1545,20 @@ fn crossing_past(
         (at + (past.from + past.width) / (d.x * dx + d.y * dy)).clamp(lo, hi)
     };
     let from = (start(c[0], end[0], near[0]), start(c[1], end[1], near[1]));
-    let (s, u) = newton_from(c[0], c[1], from, near)?;
-    let o = c[0].point(s);
-    let (p, q) = (seen_from(c[0], s, o), seen_from(c[1], u, o));
+    let (mut s, mut u) = newton_from(c[0], c[1], from, near)?;
+    let seen = |s: f64, u: f64| {
+        let o = c[0].point(s);
+        Some((o, seen_from(c[0], s, o)?, seen_from(c[1], u, o)?))
+    };
+    // on from there by the gap as it is seen from near by: far out the points themselves round by
+    // more than two curves at a hair's angle part in the coincidence
+    for _ in 0..CLOSER {
+        let (_, p, q) = seen(s, u)?;
+        let gap = Vec2::new((p.x - q.x).mid(), (p.y - q.y).mid());
+        let d = [(c[0], s), (c[1], u)].map(|(c, t)| c.jet::<1>(t, Approach::Above).d[0]);
+        (s, u) = newton_step((s, u), d, gap, near)?;
+    }
+    let (o, p, q) = seen(s, u)?;
     let on = |x: Ivl, y: Ivl| x.times_point(dx) + y.times_point(dy);
     let off = |x: Ivl, y: Ivl| y.times_point(dx) - x.times_point(dy);
     let later = Ivl::new(past.shift.lo.max(0.0), past.shift.hi.max(0.0));
@@ -1471,6 +1575,9 @@ fn crossing_past(
     (away.hi <= 0.5 * coin).then_some((s, u))
 }
 
+/// How many steps [`crossing_past`] takes by the gap seen from near by.
+const CLOSER: usize = 3;
+
 /// No less than the slope of `g` anywhere on it, in size.
 fn steepest(g: &Graph) -> f64 {
     let (long, bent) = g.cells.iter().fold((0.0_f64, 0.0_f64), |(l, k), p| {
@@ -1480,9 +1587,12 @@ fn steepest(g: &Graph) -> f64 {
 }
 
 /// The hull of `q`'s bend less `p`'s over the places both graphs have, the second `shift` on from
-/// the first. Both graphs' cells rise ([`graph`]), so the two are walked side by side.
+/// the first. Both graphs' cells rise ([`graph`]), so the two are walked side by side. `None` where
+/// so many lie over each other that more than 16 pairs for each cell would be read (their places
+/// are then little but rounding).
 fn turning(a: &[Bent], b: &[Bent], shift: Ivl) -> Option<Ivl> {
     let mut turn: Option<Ivl> = None;
+    let mut left = 16 * (a.len() + b.len());
     let mut b = b;
     for p in a {
         while let Some((q, rest)) = b.split_first()
@@ -1491,6 +1601,7 @@ fn turning(a: &[Bent], b: &[Bent], shift: Ivl) -> Option<Ivl> {
             b = rest;
         }
         for q in b.iter().take_while(|q| (q.x + shift).lo <= p.x.hi) {
+            left = left.checked_sub(1)?;
             let d = q.bend - p.bend;
             turn = Some(turn.map_or(d, |t| t.hull(d)));
         }
@@ -1805,13 +1916,10 @@ fn nearest(c: &Curve2, r: [f64; 2], whole: Extent1d, surface: &Surface, pole: Po
 /// Whether the curves are proved to meet nowhere over the ranges `r`, from their middles `m`: with
 /// the derivatives over the ranges in `d`, whose determinant `det` is clear of 0, a meet lies at
 /// `m - J^-1 (a(m) - b(m))` for some `J` in `[a', -b']` (the mean value theorem for each coordinate,
-/// joints and all), and all of that lies outside a range of one of the two.
-fn none_in(
-    [a, b]: [&Curve2; 2],
-    r: [[f64; 2]; 2],
-    [da, db]: [scx_num::vector2d::Vec2<Ivl>; 2],
-    det: Ivl,
-) -> bool {
+/// joints and all), and all of that lies outside a range of one of the two. An empty pair is all
+/// this tells: where a crossing is, how many there are, and pairs whose determinant is not clear
+/// of 0 are the search's own.
+fn none_in([a, b]: [&Curve2; 2], r: [[f64; 2]; 2], [da, db]: [Vec2<Ivl>; 2], det: Ivl) -> bool {
     let [s, u] = r.map(|r| 0.5 * (r[0] + r[1]));
     let (p, q) = (a.enclose_over(s, s), b.enclose_over(u, u));
     let (x, y) = (p.x - q.x, p.y - q.y);
@@ -1848,22 +1956,14 @@ fn newton(
 
 /// [`newton`] from the parameters `from`, each step held to the ranges `r`.
 fn newton_from(a: &Curve2, b: &Curve2, from: (f64, f64), r: [[f64; 2]; 2]) -> Option<(f64, f64)> {
-    let hold = |x: f64, r: [f64; 2]| x.clamp(r[0], r[1]);
     let (mut s, mut u) = from;
     for _ in 0..STEPS {
         let (ja, jb) = (
             a.jet::<1>(s, Approach::Above),
             b.jet::<1>(u, Approach::Above),
         );
-        let (gap, da, db) = (ja.point - jb.point, ja.d[0], jb.d[0]);
-        // [da, -db] (ds, du) = -gap
-        let det = -da.x * db.y + da.y * db.x;
-        if det == 0.0 || !det.is_finite() {
-            return None;
-        }
-        let ds = (-gap.x * -db.y - -db.x * -gap.y) / det;
-        let du = (da.x * -gap.y - da.y * -gap.x) / det;
-        let (ns, nu) = (hold(s + ds, r[0]), hold(u + du, r[1]));
+        let gap = ja.point - jb.point;
+        let (ns, nu) = newton_step((s, u), [ja.d[0], jb.d[0]], gap, r)?;
         let done =
             (ns - s).abs() <= 1e-15 * (1.0 + s.abs()) && (nu - u).abs() <= 1e-15 * (1.0 + u.abs());
         (s, u) = (ns, nu);
@@ -1872,6 +1972,24 @@ fn newton_from(a: &Curve2, b: &Curve2, from: (f64, f64), r: [[f64; 2]; 2]) -> Op
         }
     }
     Some((s, u))
+}
+
+/// One step of it, from the places `(s, u)` whose points stand `gap` apart.
+fn newton_step(
+    (s, u): (f64, f64),
+    [da, db]: [Vec2; 2],
+    gap: Vec2,
+    r: [[f64; 2]; 2],
+) -> Option<(f64, f64)> {
+    // [da, -db] (ds, du) = -gap
+    let det = -da.x * db.y + da.y * db.x;
+    if det == 0.0 || !det.is_finite() {
+        return None;
+    }
+    let ds = (-gap.x * -db.y - -db.x * -gap.y) / det;
+    let du = (da.x * -gap.y - da.y * -gap.x) / det;
+    let hold = |x: f64, r: [f64; 2]| x.clamp(r[0], r[1]);
+    Some((hold(s + ds, r[0]), hold(u + du, r[1])))
 }
 
 /// The index of the mark at `uv` (the one within `coin` of it on the surface, else a new
@@ -2045,9 +2163,9 @@ mod tests {
     use core::f64::consts::PI;
     use std::sync::Arc;
 
-    use scx_num::frame::Sense;
+    use scx_curve::Circle2;
+    use scx_num::frame::{Frame2, Sense};
     use scx_num::units::Length;
-    use scx_num::vector2d::Vec2;
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::*;
@@ -2487,7 +2605,8 @@ mod tests {
         assert!(told as f64 > 1.5 * f64::from(CURVES) && crossed > CURVES / 2);
     }
 
-    /// The splines [`no_change_of_side_past_a_shared_end_is_lost`] reads.
+    /// The splines [`no_change_of_side_past_a_shared_end_is_lost`] reads, and
+    /// [`no_change_of_side_of_a_weighted_curve_far_out_is_lost`].
     const CURVES: i32 = 400;
 
     /// Row `PF8924`: a curve seen from a point near it is enclosed as the curve itself is, on spline
@@ -2505,13 +2624,384 @@ mod tests {
             for t in [0.0, 0.1, 0.3, 0.77, 1.0] {
                 let o = c.point(t);
                 let (p, q) = (
-                    seen_from(&c, t, o),
+                    seen_from(&c, t, o).unwrap(),
                     c.enclose_derivs_over::<1>(Ivl::from(t)).point,
                 );
                 for (p, q, o) in [(p.x, q.x, o.x), (p.y, q.y, o.y)] {
                     let q = q - Ivl::from(o);
                     assert!(p.lo <= q.hi && q.lo <= p.hi, "{t}: {p:?} {q:?}");
                     assert!(p.mag() < 4e-12 && p.hi - p.lo < 2e-14, "{t}: {p:?}");
+                }
+            }
+        }
+    }
+
+    /// Row `PF8924` (t2 1361S): of a curve with weights the place seen is the stored numerators', to
+    /// the last bit of theirs: `sum b_i (H_i - w_i o)` over `sum b_i w_i`, both taken here in whole
+    /// numbers, lies in it. At 4000 `H` is off `w P` by more than the crossings below turn on.
+    #[test]
+    fn a_weighted_curve_is_seen_where_its_numerators_lie() {
+        let o = [4000.0, -6000.0];
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        // `x` in units of `2^-e`, which hold it exactly
+        let units = |x: f64, e: i32| {
+            let y = x * scx_num::fmath::powi(2.0, e);
+            assert!(y == y.trunc() && y.abs() < 1e30, "{x} {e}");
+            y as i128
+        };
+        let mut off = 0;
+        for w in [
+            [0.7, 0.7, 0.7],
+            [0.55, 0.55, 0.55],
+            [0.7, 1.3, 0.55],
+            [0.9, 0.3, 1.0],
+        ] {
+            let points = [[0.0, 0.0], [3e-8, 0.0], [7e-8, 1e-7]].map(|[x, y]| [o[0] + x, o[1] + y]);
+            let n = NurbsCurve::new(kv.clone(), points.to_vec(), Some(w.to_vec())).unwrap();
+            let h = n.weighted_points().unwrap().to_vec();
+            let c = Curve2::Nurbs(Arc::new(n));
+            for j in 0..=8_i32 {
+                let p = seen_from(&c, f64::from(j) / 8.0, Point2::new(o[0], o[1])).unwrap();
+                let b = [(8 - j) * (8 - j), 2 * j * (8 - j), j * j].map(i128::from);
+                let below: i128 = (0..3).map(|i| b[i] * units(w[i], 54)).sum();
+                for (axis, p) in [p.x, p.y].into_iter().enumerate() {
+                    let over: i128 = (0..3)
+                        .map(|i| b[i] * (units(h[i][axis], 54) - units(w[i], 54) * o[axis] as i128))
+                        .sum();
+                    // rounded outward to 2^-68, 3e-21
+                    let fine = scx_num::fmath::powi(2.0, 68);
+                    let (lo, hi) = ((p.lo * fine).floor() as i128, (p.hi * fine).ceil() as i128);
+                    let at = over << 68;
+                    assert!(lo * below <= at && at <= hi * below, "{w:?} {j}: {p:?}");
+                    assert!(p.hi - p.lo < 1e-20, "{w:?} {j}: {p:?}");
+                    off += i32::from(j == 0 && over != 0);
+                }
+            }
+        }
+        assert!(off > 3, "{off}");
+    }
+
+    /// Row `PF8924` (t2 1361S): a line at `y = 4000` and a quadratic of weights below 1 that starts on
+    /// it along it: its stored numerators start 2.5e-13 under the line, so it crosses 3e-5 to 6e-5
+    /// on. That crossing is told, in either order.
+    #[test]
+    fn a_weighted_curve_far_out_meets_a_line_past_their_shared_end() {
+        let at = 4000.0;
+        let net = |points: Vec<[f64; 2]>, weights: Option<Vec<f64>>| {
+            let degree = points.len() - 1;
+            let knots = [vec![0.0; degree + 1], vec![1.0; degree + 1]].concat();
+            let kv = KnotVector::new(degree, knots).unwrap();
+            Curve2::Nurbs(Arc::new(NurbsCurve::new(kv, points, weights).unwrap()))
+        };
+        let a = net(vec![[0.0, at], [1.0, at]], None);
+        let (plane, coin) = (Surface::Plane(Plane::new(Frame::WORLD)), 1e-5);
+        for (w, past) in [(0.55, 5.683_08e-5), (0.8, 4.712_16e-5), (0.9, 3.141_44e-5)] {
+            let b = vec![[0.0, at], [0.5, at], [1.0, at + 1e-4]];
+            let b = net(b, Some(vec![w; 3]));
+            for c in [[&a, &b], [&b, &a]] {
+                let (mut budget, stop) = (Budget::unlimited(), &Stop::new());
+                let t = [span(0.0, 1.0); 2];
+                let slack = Some(4.0 * coin);
+                let found = meets(c, t, &plane, slack, coin, &mut budget, stop).unwrap();
+                let found = found.expect("undecided");
+                assert_eq!(found.len(), 2, "{w}: {found:?}");
+                assert_eq!(found[0], (0.0, 0.0));
+                let (s, u) = found[1];
+                assert!((s - past).abs() < 0.5 * coin, "{w}: {found:?}");
+                assert!((u - past).abs() < 0.5 * coin, "{w}: {found:?}");
+            }
+        }
+    }
+
+    /// Row `PF8924` (t2 1361S): splines with weights below 1 beside the line `y = 4000`, or 0 or -6000,
+    /// from a common end almost along it. Which side of the line one is on is its stored numerators'
+    /// less the weights times 4000: wherever that changes sign, read ever finer toward the end, a
+    /// meet of its own is told, or the pair is not decided. In either order. It is told within the
+    /// coincidence, or where the two stay within a few roundings of one another all the way from it.
+    #[test]
+    fn no_change_of_side_of_a_weighted_curve_far_out_is_lost() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / WHOLE
+        };
+        let (plane, coin) = (Surface::Plane(Plane::new(Frame::WORLD)), 1e-5);
+        let (mut told, mut crossed, mut near, mut lost) = (0, 0, 0, Vec::new());
+        for case in 0..CURVES {
+            let degree = if next() < 0.7 { 2 } else { 3 };
+            let mut knots = vec![0.0; degree + 1];
+            let mut at = 0.0;
+            for _ in 0..(3.0 * next()) as usize {
+                at += 0.2 + 2.0 * next();
+                let times = 1 + (next() * degree as f64) as usize;
+                knots.extend(vec![at; times]);
+            }
+            at += 0.2 + 2.0 * next();
+            knots.extend(vec![at; degree + 1]);
+            let count = knots.len() - degree - 1;
+            let y0 = [4000.0, 4000.0, 0.0, -6000.0][(4.0 * next()) as usize];
+            let size = [1.0, 0.1, 1e-2, 1e-3, 1e-4][(5.0 * next()) as usize];
+            let one = 0.3 + 0.7 * next();
+            let same = next() < 0.5;
+            let weights: Vec<f64> = (0..count)
+                .map(|_| if same { one } else { 0.3 + 0.7 * next() })
+                .collect();
+            let mut heights: Vec<f64> = (0..count).map(|_| size * (2.0 * next() - 1.0)).collect();
+            heights[0] = [0.0, 0.0, 1e-11, -1e-9][(4.0 * next()) as usize];
+            let slopes = [0.0, 0.0, 1e-9, -1e-9, 1e-7, -1e-6, 1e-5];
+            heights[1] = heights[0] + slopes[(7.0 * next()) as usize];
+            let points = (0..count).map(|i| {
+                let k = &knots[i + 1..=i + degree];
+                [k.iter().sum::<f64>() / degree as f64, y0 + heights[i]]
+            });
+            let kv = KnotVector::new(degree, knots.clone()).unwrap();
+            let n = NurbsCurve::new(kv.clone(), points.collect(), Some(weights.clone())).unwrap();
+            let less = (n.weighted_points().unwrap().iter().zip(&weights))
+                .map(|(h, w)| [numerator_off(h[1], *w, y0).map_or(0.0, Ivl::mid), 0.0]);
+            let side = Curve2::Nurbs(Arc::new(NurbsCurve::new(kv, less.collect(), None).unwrap()));
+            let side = |t: f64| side.point(t).x;
+            let a = line([0.0, y0], [1.0, 0.0]);
+            let b = Curve2::Nurbs(Arc::new(n));
+            let t = [span(0.0, at), span(0.0, at)];
+            let mut answers = Vec::new();
+            for turned in [false, true] {
+                let c = if turned { [&b, &a] } else { [&a, &b] };
+                let (mut budget, stop) = (Budget::unlimited(), &Stop::new());
+                let slack = Some(4.0 * coin);
+                let found = meets(c, t, &plane, slack, coin, &mut budget, stop).unwrap();
+                let on_b = |&(s, u): &(f64, f64)| if turned { s } else { u };
+                answers.push(found.map(|f| f.iter().map(on_b).collect::<Vec<f64>>()));
+            }
+            // the same share of the way on at each step, from 1e-6 of it
+            let n = 4000;
+            let t = |i: i32| {
+                at * scx_num::fmath::powf(10.0, -6.0 * (1.0 - f64::from(i) / f64::from(n)))
+            };
+            for i in 0..n {
+                let (mut lo, mut hi) = (t(i), t(i + 1));
+                if side(lo) * side(hi) >= 0.0 {
+                    continue;
+                }
+                for _ in 0..60 {
+                    let mid = 0.5 * (lo + hi);
+                    if side(lo) * side(mid) <= 0.0 {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                let x = b.point(lo).x;
+                // the end's own coincidence, and past the line's
+                if x < 1.1e-5 || x > at {
+                    continue;
+                }
+                crossed += 1;
+                near += i32::from(x < 1e-3);
+                // the meet of another place than the end, there or where the two are no farther apart
+                // all the way there than places at 4000 round by
+                let there = |m: f64| {
+                    let far = b.point(m).x;
+                    let one = |i: i32| side(m + (lo - m) * f64::from(i) / 50.0).abs() < 2e-12;
+                    far > 1.1e-5 && ((far - x).abs() <= 1.1e-5 || (0..=50).all(one))
+                };
+                for f in answers.iter().flatten() {
+                    if !f.iter().any(|m| there(*m)) {
+                        lost.push(format!(
+                            "case {case}: {x} in {f:?}, {y0} {knots:?} {heights:?} {weights:?}"
+                        ));
+                    }
+                }
+            }
+            told += answers.iter().flatten().count();
+        }
+        println!(
+            "{told} of {} told, {crossed} changes of side, {near} within 1e-3 of the end",
+            2 * CURVES
+        );
+        assert!(
+            lost.is_empty(),
+            "{}: {:?}",
+            lost.len(),
+            &lost[..lost.len().min(4)]
+        );
+        assert!(told as f64 > 1.5 * f64::from(CURVES) && crossed > CURVES / 2 && near > 10);
+    }
+
+    /// Row `PF8924` (t2 1361S): two cuts of the unit wall by leaning planes joined in a corner, as one
+    /// curve through the wall's chart, beside the circle at height 0 written up to two turns off.
+    /// Where it is past the circle by `d` at the joint, the crossing of each part is met, however
+    /// near the joint and however unlike the two parts lean.
+    #[test]
+    fn a_corner_through_a_chart_hides_no_crossing_a_turn_away() {
+        let q = core::f64::consts::FRAC_1_SQRT_2;
+        let (wall, coin) = (wall(), 1e-5);
+        let radius = Length::from_mm(1.0);
+        let chart = scx_curve::ChartKind::Cylinder { radius };
+        let chart = scx_curve::Chart::new(Frame::WORLD, Sense::Forward, chart).unwrap();
+        let mut met = 0;
+        for [m0, m1] in [
+            [1.0, 1.0],
+            [0.02, 1.0],
+            [1.0, 0.02],
+            [1.0, -0.02],
+            [0.02, -1.0],
+            [-0.3, 7.0],
+        ] {
+            for d in [0.01, -0.01, 1e-3, -1e-3, 1e-4, -1e-4] {
+                let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0];
+                let points = vec![
+                    [1.0, 0.0, m0 - d],
+                    [1.0, 1.0, m0 - d],
+                    [0.0, 1.0, -d],
+                    [-1.0, 1.0, m1 - d],
+                    [-1.0, 0.0, m1 - d],
+                ];
+                let kv = KnotVector::new(2, knots).unwrap();
+                let n = NurbsCurve::new(kv, points, Some(vec![1.0, q, 1.0, q, 1.0])).unwrap();
+                let ends = [Point2::new(0.0, m0 - d), Point2::new(PI, m1 - d)];
+                let curve = Curve::Nurbs(Arc::new(n));
+                let b = scx_curve::OnChart::new(curve, chart, span(0.0, 2.0), ends).unwrap();
+                let b = Curve2::OnChart(Arc::new(b));
+                let at = |m: f64| (0.0 < d / m && d / m < 1.0).then_some(d / m);
+                let on = |x: f64| chart.inverse(Point3::new(x, (1.0 - x * x).sqrt(), 0.0)).x;
+                let places: Vec<f64> = (at(m0).map(on).into_iter())
+                    .chain(at(m1).map(|x| on(-x)))
+                    .collect();
+                for turn in [-2.0, -1.0, 0.0, 1.0] {
+                    let a = line([turn * TAU, 0.0], [1.0, 0.0]);
+                    for turned in [false, true] {
+                        let (c, t) = if turned {
+                            ([&b, &a], [span(0.0, 2.0), span(-0.1, PI + 0.1)])
+                        } else {
+                            ([&a, &b], [span(-0.1, PI + 0.1), span(0.0, 2.0)])
+                        };
+                        let reach = [0, 1].map(|i| reach_of(c[i], t[i], &wall, coin));
+                        let (mut budget, stop) = (Budget::unlimited(), &Stop::new());
+                        let slack = Some(4.0 * coin);
+                        let found =
+                            lifted_meets(c, t, reach, &wall, slack, coin, &mut budget, stop);
+                        let found = found.unwrap().expect("undecided");
+                        let u = |&(s, u): &(f64, f64)| if turned { u } else { s };
+                        for p in &places {
+                            assert!(
+                                found.iter().any(|f| (u(f) - p).abs() <= 1.1 * coin),
+                                "{m0} {m1} {d} {turn}: {p} in {found:?}"
+                            );
+                            met += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(met > 200, "{met}");
+    }
+
+    /// The quadratic `y = k x^2` over `[0, 16]` in `n` spans.
+    fn in_spans(n: u32, k: f64) -> Curve2 {
+        let mut knots = vec![0.0; 2];
+        knots.extend((0..=n).map(|i| 16.0 * f64::from(i) / f64::from(n)));
+        knots.extend([16.0; 2]);
+        let points = (knots[1..knots.len() - 1].windows(2))
+            .map(|w| [0.5 * (w[0] + w[1]), k * w[0] * w[1]])
+            .collect();
+        let kv = KnotVector::new(2, knots).unwrap();
+        Curve2::Nurbs(Arc::new(NurbsCurve::new(kv, points, None).unwrap()))
+    }
+
+    /// Row `PF8924` (t2 1361S): what the proofs at a shared end read is bounded or paid. A curve of
+    /// 16,384 spans that bends off a line is read over no more than [`KNOTS`] of them, and one that
+    /// leaves the other way pays each knot its boxes go over; both ask the budget and the stop.
+    #[test]
+    fn a_curve_of_many_spans_is_read_in_part_or_paid_for() {
+        let (plane, coin) = (Surface::Plane(Plane::new(Frame::WORLD)), 1e-5);
+        let whole = span(0.0, 16.0);
+        let read = |a: &Curve2, b: &Curve2, limit: u64, stop: &Stop| {
+            let (c, t, end) = ([a, b], [whole; 2], [(0.0, 1.0); 2]);
+            let mut budget = Budget::new(limit);
+            let found = shared_end(c, t, end, &plane, coin, &mut budget, stop);
+            (found, budget.used())
+        };
+        let (on, off) = (line([0.0, 0.0], [1.0, 0.0]), line([0.0, 0.0], [-1.0, 0.0]));
+        let go = Stop::new();
+        let (few, many) = (in_spans(4, 0.01), in_spans(16_384, 0.01));
+        let (found, _) = read(&on, &few, 1 << 20, &go);
+        assert_eq!(found.unwrap().unwrap().near, [[0.0, 16.0]; 2]);
+        let (found, spent) = read(&on, &many, 1 << 20, &go);
+        let near = found.unwrap().unwrap().near[1];
+        assert!(
+            knots_in(&many, near).len() <= KNOTS && near[1] >= 0.25,
+            "{near:?}"
+        );
+        assert!(spent < 1000, "{spent}");
+        let (found, spent) = read(&off, &many, 1 << 20, &go);
+        assert_eq!(found.unwrap().unwrap().near, [[0.0, 16.0]; 2]);
+        assert_eq!(spent, 1 + 16_383);
+        let stop = Stop::new();
+        stop.set();
+        for a in [&on, &off] {
+            let (found, _) = read(a, &many, 1, &go);
+            assert!(matches!(found, Err(BooleanError::Exhausted { .. })));
+            let (found, _) = read(a, &many, 1 << 20, &stop);
+            assert!(matches!(found, Err(BooleanError::Cancelled)));
+        }
+    }
+
+    /// Row `PF8924` (t2 1361S): a net's speed is read over no more than [`PIECES`] of its pieces, each
+    /// paid for before; one that would read more is not told.
+    #[test]
+    fn a_net_of_many_pieces_is_not_read_for_its_speed() {
+        let n = 200_u32;
+        let kv = {
+            let mut knots = vec![0.0];
+            knots.extend((0..=n).map(f64::from));
+            knots.push(f64::from(n));
+            KnotVector::new(1, knots).unwrap()
+        };
+        let points = (0..=n)
+            .flat_map(|i| (0..=n).map(move |j| [3.0 * f64::from(i), f64::from(j), 0.0]))
+            .collect();
+        let points = scx_nurbs_surface::Net::new(201, 201, points).unwrap();
+        let net = NurbsSurface::new(kv.clone(), kv, points, None).unwrap();
+        let net = Surface::Nurbs(Arc::new(net));
+        let (a, b) = (line([0.5, 0.5], [1.0, 0.0]), line([0.5, 0.5], [0.0, 1.0]));
+        let told = |far: f64, limit: u64| {
+            let mut budget = Budget::new(limit);
+            let speed = fastest(&net, [&a, &b], [[0.0, far]; 2], &mut budget);
+            (speed, budget.used())
+        };
+        let (speed, spent) = told(3.0, 100);
+        let speed = speed.unwrap().unwrap();
+        assert!((3.0..3.2).contains(&speed), "{speed}");
+        assert!((16..=25).contains(&spent), "{spent}");
+        assert_eq!(told(3.0, 10).0, Err(BooleanError::Exhausted { limit: 10 }));
+        assert_eq!(told(100.0, 100), (Ok(None), 0));
+        // many of its cells over each other: not walked
+        let cells = |n: usize| -> Vec<Bent> {
+            let (x, bend) = (Ivl::new(0.0, 1.0), Ivl::from(1.0));
+            (0..n).map(|_| Bent { x, bend }).collect()
+        };
+        assert!(turning(&cells(32), &cells(32), Ivl::from(0.0)).is_some());
+        assert!(turning(&cells(500), &cells(500), Ivl::from(0.0)).is_none());
+    }
+
+    /// A line and a circle far out are seen from near them as they lie, and as narrowly.
+    #[test]
+    fn a_line_and_a_circle_are_seen_from_near_them_narrowly() {
+        let round = Frame2::new(Point2::new(4000.0, -6000.0), Vec2::new(0.6, 0.8)).unwrap();
+        let round = Circle2::new(round, Length::from_mm(0.5), Sense::Reversed).unwrap();
+        for c in [Curve2::Circle(round), line([4000.0, -6000.0], [0.3, 0.7])] {
+            for t in [0.0, 0.3, 2.0] {
+                let o = c.point(t);
+                let (p, q) = (
+                    seen_from(&c, t, o).unwrap(),
+                    c.enclose_derivs_over::<1>(Ivl::from(t)).point,
+                );
+                for (p, q, o) in [(p.x, q.x, o.x), (p.y, q.y, o.y)] {
+                    let q = q - Ivl::from(o);
+                    assert!(p.lo <= q.hi && q.lo <= p.hi, "{t}: {p:?} {q:?}");
+                    assert!(p.mag() < 4e-12 && p.hi - p.lo < 1e-14, "{t}: {p:?}");
                 }
             }
         }
@@ -2572,7 +3062,7 @@ mod tests {
             .map(|[u, v]| [fast * u, v, 0.0])
             .to_vec();
         let net = scx_nurbs_surface::Net::new(2, 2, net).unwrap();
-        let made = scx_nurbs_surface::NurbsSurface::new(knots(1.0), knots(1.0 / slow), net, None);
+        let made = NurbsSurface::new(knots(1.0), knots(1.0 / slow), net, None);
         let made = Surface::Nurbs(Arc::new(made.unwrap()));
         let at = made.point(Point2::new(0.5, 0.25 / slow));
         assert!(
@@ -2647,7 +3137,7 @@ mod tests {
         let net = (0..7).flat_map(|j| [[row(j), -1.0, 0.0], [row(j), 1.0, 0.0]]);
         let net = scx_nurbs_surface::Net::new(7, 2, net.collect()).unwrap();
         let (ku, kv) = (knots(6, 0.0, far), knots(1, -1.0, 1.0));
-        let made = scx_nurbs_surface::NurbsSurface::new(ku, kv, net, None);
+        let made = NurbsSurface::new(ku, kv, net, None);
         let steep = Surface::Nurbs(Arc::new(made.unwrap()));
         let along = |u: f64| steep.point(Point2::new(u, 0.0)).x;
         let crossing = along(1.2 * q);

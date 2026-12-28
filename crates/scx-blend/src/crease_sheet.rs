@@ -87,8 +87,8 @@ use scx_curve::{Curve, Curve2, Inversion, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
-use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -899,9 +899,10 @@ fn along_an_edge(
     Ok(None)
 }
 
-/// The most halvings, and the most stretches, [`runs_along`] reads an edge by.
+/// The most halvings, and the most reads (a point's foot, a stretch, each knot either goes over),
+/// [`runs_along`] tells an edge by.
 const ALONG_DEPTH: u32 = 24;
-const ALONG_STRETCHES: u32 = 4096;
+const ALONG_READS: u64 = 1 << 14;
 
 /// Whether every point of the edge's `curve` over `interval` is proved to lie within `tol` of the
 /// cut's own part of its curve (row PF8924): the stretch between two of their meets where no piece
@@ -912,9 +913,12 @@ const ALONG_STRETCHES: u32 = 4096;
 /// way between its two ends by no more than `h / 4` of how much its derivative varies there, a
 /// corner too; so do the two parts between the ends of the edge's stretch and their feet, and the
 /// straight ways stand no farther apart than their ends do. Where the three together are within
-/// `tol` the stretch is told. One end farther than `tol` tells that it does not run along, and one
-/// not told in [`ALONG_DEPTH`] halvings or [`ALONG_STRETCHES`] is not taken, nor one beside a cut
-/// whose curve gives no foot (a NURBS curve's). Each is charged.
+/// `tol` the stretch is told: each is enclosed, the ends at the parameters as they are held, so an
+/// edge far out, whose places round by more than it runs past the cut, is not. A foot is only a
+/// choice of parameter, and any on the cut's part will do. An end not proved within `tol` of its
+/// foot ends it, and an edge not told in [`ALONG_DEPTH`] halvings or [`ALONG_READS`] is not taken,
+/// nor one beside a cut whose curve gives no foot (a NURBS curve's of degree 2 or more). Each read
+/// is charged before it is made.
 ///
 /// # Errors
 ///
@@ -930,40 +934,66 @@ fn runs_along(
         return Ok(false);
     };
     let on = cut.curve();
-    // the parameter of the cut's own point nearest to the edge's at `t`, and how far that is
+    let mut left = ALONG_READS;
+    let mut pay = |reads: u64| -> Result<bool, InsertError> {
+        cx.stop.check()?;
+        let Some(rest) = left.checked_sub(reads) else {
+            return Ok(false);
+        };
+        left = rest;
+        budget.charge(reads)?;
+        Ok(true)
+    };
+    // the foot on a polyline goes over all of it, on another NURBS curve there is none
+    let to_foot = match on {
+        Curve::Nurbs(n) if n.degree() == 1 => 1 + n.points().len() as u64,
+        _ => 1,
+    };
+    // the knots a box of the curve goes over
+    let knots = |c: &Curve, a: f64, b: f64| match c {
+        Curve::Nurbs(n) => {
+            let from = n.knots().partition_point(|k| *k <= a.min(b));
+            (n.knots().partition_point(|k| *k < a.max(b))).saturating_sub(from) as u64
+        }
+        _ => 0,
+    };
+    // a parameter of the cut's own part, near its point nearest to the edge's at `t`, and no less
+    // than how far apart the two points are
     let foot = |t: f64| -> Option<(f64, f64, f64)> {
         let p = curve.point(t);
         let far = |at: f64| on.point(at).distance(p);
         let at = match on.invert(p, Some(&over)).ok()? {
-            Inversion::Inside(f) => f.at,
+            Inversion::Inside(f) => f.at.max(over.min()).min(over.max()),
             Inversion::Outside(_) if far(over.min()) <= far(over.max()) => over.min(),
             Inversion::Outside(_) => over.max(),
         };
-        let away = far(at);
+        let (p, q) = (curve.enclose_over(t, t), on.enclose_over(at, at));
+        let away = norm3_upper([(p.x - q.x).mag(), (p.y - q.y).mag(), (p.z - q.z).mag()]);
         (away <= tol).then_some((t, at, away))
     };
     let bow = |c: &Curve, a: f64, b: f64| {
         let d = c.enclose_jet_over(a.min(b), a.max(b)).d[0];
-        let wide = [d.x, d.y, d.z].map(|x| x.hi - x.lo);
-        let [x, y, z] = wide;
-        0.25 * (b - a).abs() * fmath::hypot(fmath::hypot(x, y), z)
+        let wide = [d.x, d.y, d.z].map(|x| (Ivl::from(x.hi) - Ivl::from(x.lo)).mag());
+        ((Ivl::from(b) - Ivl::from(a)) * Ivl::from(norm3_upper(wide)))
+            .times_point(0.25)
+            .mag()
     };
-    budget.charge(2)?;
-    cx.stop.check()?;
+    if !pay(2 * to_foot)? {
+        return Ok(false);
+    }
     let (Some(a), Some(b)) = (foot(interval.min()), foot(interval.max())) else {
         return Ok(false);
     };
     let mut stack = vec![(a, b, 0_u32)];
-    let mut read = 0_u32;
     while let Some((a, b, depth)) = stack.pop() {
-        budget.charge(1)?;
-        cx.stop.check()?;
-        read += 1;
-        let off = a.2.max(b.2) + bow(curve, a.0, b.0) + bow(on, a.1, b.1);
-        if off * (1.0 + 1e-9) <= tol {
+        if !pay(1 + knots(curve, a.0, b.0) + knots(on, a.1, b.1))? {
+            return Ok(false);
+        }
+        let bows = Ivl::from(bow(curve, a.0, b.0)) + Ivl::from(bow(on, a.1, b.1));
+        if (Ivl::from(a.2.max(b.2)) + bows).hi <= tol {
             continue;
         }
-        if depth >= ALONG_DEPTH || read >= ALONG_STRETCHES {
+        if depth >= ALONG_DEPTH || !pay(to_foot)? {
             return Ok(false);
         }
         let Some(m) = foot(0.5 * (a.0 + b.0)) else {
@@ -1317,6 +1347,7 @@ impl Inside {
                     .map(|(e, _)| *e),
             );
             // the stretches of the face's own edges that a cut runs along stand as its imprint
+            budget.charge(edges.len() as u64)?;
             let mut taken: BTreeSet<EdgeId> = edges.iter().copied().collect();
             for lp in out.face(f).into_iter().flat_map(scx_brep::Face::loops) {
                 for u in lp.uses() {
@@ -3029,12 +3060,7 @@ mod tests {
             Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
         };
         let along = |edge: (&Curve, Extent1d), cut: Extent1d, limit: u64| {
-            let doc = scx_brep::Document::default();
-            let settings = scx_brep::op::Settings::new();
-            let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
-            let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
-            let cut = BoolCut::over(line.clone(), cut);
-            runs_along(edge, &cut, 1e-5, &mut Budget::new(limit), &cx)
+            told_along(edge, &BoolCut::over(line.clone(), cut), 1e-5, limit).0
         };
         let (half, whole) = (over(0.0, 0.5), over(0.0, 1.0));
         assert!(along((&line, over(0.1, 0.4)), half, 1000).unwrap());
@@ -3049,6 +3075,68 @@ mod tests {
         // paid before it is read
         let short = along((&line, half), whole, 1);
         assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+    }
+
+    /// Row `PF8924` (t2 1361S): an edge that runs past the cut's end by more than the tolerance does not
+    /// run along it, wherever the two lie: at 1e6 and at 2^34 the places round by more than it is
+    /// too long by. One well inside the tolerance at 1e6 does.
+    #[test]
+    fn an_edge_that_runs_past_a_cut_far_out_does_not_run_along_it() {
+        let over = |hi: f64| Extent1d::new(0.5, hi).unwrap();
+        let along = |x: f64, to: f64, tol: f64| {
+            let (from, on) = (Point3::new(x, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+            let line = Curve::Line(scx_curve::Line::new(from, on).unwrap());
+            let cut = BoolCut::over(line.clone(), Extent1d::new(0.0, 1.0).unwrap());
+            told_along((&line, over(to)), &cut, tol, 1000).0.unwrap()
+        };
+        for x in [0.0, 1e6, 17_179_869_184.0] {
+            assert!(!along(x, 1.000_005_25, 5e-6), "{x}");
+            assert!(!along(x, 1.0 + 1.000_000_05e-5, 1e-5), "{x}");
+        }
+        for x in [0.0, 1e6] {
+            assert!(along(x, 1.000_005_25, 1e-5), "{x}");
+        }
+    }
+
+    /// Row `PF8924` (t2 1361S): beside a cut held as a polyline each foot goes over all of it: paid
+    /// before, and one of more than [`ALONG_READS`] is not read.
+    #[test]
+    fn an_edge_beside_a_cut_of_many_spans_pays_for_them() {
+        let line = scx_curve::Line::through(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)).unwrap();
+        let line = Curve::Line(line);
+        let cut = |n: u32| {
+            let at = |i: u32| f64::from(i) / f64::from(n);
+            let knots = [vec![0.0], (0..=n).map(at).collect(), vec![1.0]].concat();
+            let points = (0..=n).map(|i| [at(i), 0.0, 0.0]).collect();
+            let net = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+            let whole = Extent1d::new(0.0, 1.0).unwrap();
+            BoolCut::over(Curve::Nurbs(Arc::new(net)), whole)
+        };
+        let edge = (&line, Extent1d::new(0.0, 1.0).unwrap());
+        let (found, spent) = told_along(edge, &cut(2), 1e-5, 100);
+        assert!(found.unwrap() && spent == 2 * 4 + 2, "{spent}");
+        let (found, spent) = told_along(edge, &cut(1024), 1e-5, 10_000);
+        assert!(found.unwrap() && spent == 2 * 1026 + 1024, "{spent}");
+        let (found, _) = told_along(edge, &cut(1024), 1e-5, 2000);
+        assert!(matches!(found, Err(InsertError::Exhausted(_))), "{found:?}");
+        let (found, spent) = told_along(edge, &cut(16_384), 1e-5, 100_000);
+        assert!(!found.unwrap() && spent == 0, "{spent}");
+    }
+
+    /// What [`runs_along`] tells, and the work spent.
+    fn told_along(
+        edge: (&Curve, Extent1d),
+        cut: &BoolCut,
+        tol: f64,
+        limit: u64,
+    ) -> (Result<bool, InsertError>, u64) {
+        let doc = scx_brep::Document::default();
+        let settings = scx_brep::op::Settings::new();
+        let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        let mut budget = Budget::new(limit);
+        let found = runs_along(edge, cut, tol, &mut budget, &cx);
+        (found, budget.used())
     }
 
     /// Row `PF7501`: a step is merged only where it is one face with its own wall. Two pieces of
