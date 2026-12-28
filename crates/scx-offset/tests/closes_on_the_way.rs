@@ -13,6 +13,7 @@ use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::Finding;
+use scx_local::Motion;
 use scx_make::{Span, extrude};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -22,7 +23,7 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, direct, offset_faces};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
@@ -87,6 +88,14 @@ fn turned(b: &Brep) -> Brep {
     draft.finish(&doc).unwrap().0
 }
 
+fn volume_of(b: &Brep) -> f64 {
+    let accuracy = scx_mass::RelAccuracy::new(1e-10).unwrap();
+    let (scratch, budget) = (&mut Scratch::new(), &mut Budget::unlimited());
+    scx_mass::volume(b, accuracy, scratch, budget, &Stop::new())
+        .unwrap()
+        .value
+}
+
 /// `asks` offset under both proof modes: checked in full, one lump, and the volume.
 fn builds(b: &Brep, asks: &[(FaceId, f64)], volume: f64) {
     parts(b, asks, volume, 1, 0);
@@ -119,15 +128,7 @@ fn parts(
                     && check.list.iter().all(touch),
                 "{asks:?}: {check:?}"
             );
-            let got = scx_mass::volume(
-                &made,
-                scx_mass::RelAccuracy::new(1e-10).unwrap(),
-                &mut Scratch::new(),
-                &mut Budget::unlimited(),
-                &Stop::new(),
-            )
-            .unwrap()
-            .value;
+            let got = volume_of(&made);
             assert_eq!(made.lumps().count(), lumps, "{asks:?}");
             assert!((got - volume).abs() < 1e-5, "{asks:?}: {got} for {volume}");
             made.faces().len()
@@ -993,4 +994,100 @@ fn a_gabled_throat_closes_in_turn() {
         let side = 40. + 2. * d;
         side * side * (38. + 2. * d) - 18. * area(-8., d) - (20. + 2. * d) * area(-3., d)
     });
+}
+
+/// A notch with a bevel in its corner, moved by Move Face: one wall and an end, both walls, or all
+/// three, short of the place where the bevel closes, at it and past it. When both walls advance
+/// the bevel's width goes down twice as fast.
+#[test]
+fn an_inside_bevel_closes_with_a_moving_end_or_two_moving_sides() {
+    let b = prism(
+        &[
+            [0., 0.],
+            [20., 0.],
+            [20., 10.],
+            [10.25, 10.],
+            [10., 10.25],
+            [10., 20.],
+            [0., 20.],
+        ],
+        0.,
+        20.,
+    );
+    let at = |n: Vec3, d: f64| {
+        let mut on = b.faces().filter(|f| {
+            let (o, m) = f.outward_flat().unwrap();
+            (m - n).length() < 1e-9 && (o.to_vec().dot(n) - d).abs() < 1e-9
+        });
+        on.next().unwrap().id()
+    };
+    let (wall, other, end) = (at(Vec3::X, 10.), at(Vec3::Y, 10.), at(-Vec3::Z, 0.));
+    let half = 0.5_f64.sqrt();
+    let bevel = at(Vec3::new(half, half, 0.), 20.25 * half);
+    for (both, cap) in [(false, true), (true, false), (true, true)] {
+        let mut picks = vec![wall];
+        if both {
+            picks.push(other);
+        }
+        if cap {
+            picks.push(end);
+        }
+        let width = if both { 0.125 } else { 0.25 };
+        for d in [-0.3, width - 1e-5, width, width + 1e-5, 0.5] {
+            let y = if both { d } else { 0. };
+            let lower = if cap { d } else { 0. };
+            let left = (0.25_f64 - d - y).max(0.);
+            let area = 400. - (10. - d) * (10. - y) + left * left / 2.;
+            for _ in 0..2 {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    run(proofs, |cx| {
+                        let by = Motion::Offset(mm(d));
+                        let out = direct::move_faces(&b, &picks, by, cx).unwrap();
+                        let check = scx_check::check(&out.body, cx, scx_check::Scope::Full);
+                        assert!(check.unwrap().is_clean(), "{picks:?} by {d}");
+                        let got = volume_of(&out.body);
+                        let want = area * (20. + lower);
+                        assert!(
+                            (got - want).abs() < 1e-6,
+                            "{picks:?} by {d}: {got} for {want}"
+                        );
+                        // Two walls take the bevel out already the zone short of the closing.
+                        let gone = d >= width || both && d > 0.;
+                        assert_eq!(out.body.faces().len(), if gone { 8 } else { 9 });
+                        assert_eq!(out.changes.faces.kept(bevel).is_empty(), gone);
+                        assert_eq!(out.report.warnings.len(), usize::from(gone));
+                        for &id in &picks {
+                            assert_eq!(out.changes.faces.kept(id), [id]);
+                        }
+                    });
+                }
+                picks.reverse();
+            }
+        }
+    }
+}
+
+/// A block 20 x 20 x 20 with a bevel 1 x 3 along an edge, and a groove across it half as deep as
+/// the bevel. The bevelled side comes in, and the bevel closes on the way. Up to the zone before
+/// or after that, the corners left lie where the faces left meet. One stood on the bevel's old
+/// edge, up to the zone off the side: the volume was off by it, and at the zone itself the check
+/// could not decide.
+#[test]
+fn a_bevel_closes_with_a_groove_across_it() {
+    let bar = prism(
+        &[[-10., -10.], [10., -10.], [10., 7.], [9., 10.], [-10., 10.]],
+        -10.,
+        10.,
+    );
+    let groove = block([-11., 8.5, -2.], [11., 11., 3.]);
+    let b = all(&bar, &[groove], BooleanOp::Subtract);
+    let mut on = b.faces().filter(|f| {
+        f.outward_flat()
+            .is_some_and(|(_, n)| (n - Vec3::X).length() < 1e-9)
+    });
+    let side = on.next().unwrap().id();
+    for by in [-1e-6, 0., 1e-7, 1e-6, 1e-5, 0.4] {
+        let d = 1. + by;
+        builds(&b, &[(side, -d)], (20. - d) * (400. - 5. * 1.5));
+    }
 }

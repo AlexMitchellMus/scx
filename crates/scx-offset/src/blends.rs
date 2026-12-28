@@ -2465,8 +2465,8 @@ fn at_an_angle([n1, n2]: [Vec3; 2]) -> bool {
 }
 
 /// [`scx_local::blend::identify`], where a tangency left undecided because the work ran out is no
-/// answer about the body (row `PF10409`). The crate's one call of it: every reader of a round here
-/// goes through this.
+/// answer about the body (row `PF10409`). Every reader of a round here goes
+/// through this or [`identified_as_stored`].
 ///
 /// # Errors
 ///
@@ -2476,8 +2476,31 @@ pub(crate) fn identified(
     f: FaceId,
     cx: &mut Cx<'_>,
 ) -> Result<Recognised<FilletChain>, OffsetError> {
+    told(scx_local::blend::identify, body, f, cx)
+}
+
+/// [`identified`] by [`scx_local::blend::identify_as_stored`]: of rounds of which nothing would be
+/// left alone (row PF10281).
+///
+/// # Errors
+///
+/// As [`identified`].
+pub(crate) fn identified_as_stored(
+    body: &Brep,
+    f: FaceId,
+    cx: &mut Cx<'_>,
+) -> Result<Recognised<FilletChain>, OffsetError> {
+    told(scx_local::blend::identify_as_stored, body, f, cx)
+}
+
+fn told(
+    identify: fn(&Brep, FaceId, &mut Cx<'_>) -> Result<Recognised<FilletChain>, LocalError>,
+    body: &Brep,
+    f: FaceId,
+    cx: &mut Cx<'_>,
+) -> Result<Recognised<FilletChain>, OffsetError> {
     let before = cx.scratch.overruns();
-    let read = scx_local::blend::identify(body, f, cx).map_err(OffsetError::Local)?;
+    let read = identify(body, f, cx).map_err(OffsetError::Local)?;
     let undecided = matches!(
         read,
         Recognised::NotRecognised {
@@ -3371,7 +3394,7 @@ pub(crate) use mitre::Neighbour;
 pub(crate) use relied::Relied;
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
 pub(crate) use turn::{
-    LeftBehind, Turn, a_round_stops, charged, cut_at_mitre, heal, heal_picked, left_behind,
+    LeftBehind, Recut, Turn, a_round_stops, charged, cut_at_mitre, heal, heal_picked, left_behind,
     prepare_turn, reach_of, rolls_on,
 };
 

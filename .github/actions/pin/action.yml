@@ -4,7 +4,7 @@ description: Check out the pinned solidcore beside the workspace, where scx-diff
 runs:
   using: composite
   steps:
-    - run: ${{ github.workspace }}/.github/scripts/pin.sh "${{ github.workspace }}/../sc-wt/scx-pin-1551075095"
+    - run: ${{ github.workspace }}/.github/scripts/pin.sh "${{ github.workspace }}/../sc-wt/scx-pin-a892a8b7ea"
       shell: bash
-    - run: ln -sfn "${{ github.workspace }}/../sc-wt/scx-pin-1551075095" "${{ github.workspace }}/.scx-pin"
+    - run: ln -sfn "${{ github.workspace }}/../sc-wt/scx-pin-a892a8b7ea" "${{ github.workspace }}/.scx-pin"
       shell: bash

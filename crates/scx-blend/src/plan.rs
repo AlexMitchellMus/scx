@@ -6964,7 +6964,7 @@ fn run_on_read<'a>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<RunOnRead<'a>>, PlanError> {
-    let read_err = |edge: EdgeId| move |cause: TraceError| PlanError::Read { edge, cause };
+    let read_err = |edge: EdgeId| move |cause: TraceError| plan_read(edge, cause);
     let Some(a) = run_on_face(body, e, o)? else {
         return Ok(None);
     };

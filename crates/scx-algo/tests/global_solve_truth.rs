@@ -435,6 +435,128 @@ fn perspective_culling_keeps_what_overlaps_and_drops_distinct_points() {
     assert!(may(whole, p));
 }
 
+/// The image of a sphere is an ellipse, and it can be larger than the images of the offsets of
+/// the center in the plane. The corner `(1, 1, 2)` of the cube and the point `(0.5, 0.5, 1)` are
+/// on one line through the eye, thus their images are the same point and the pair is kept. The
+/// point `(1.5, 1.5, 1)` is outside the image of the cube, which ends at `(0.5, 0.5, 1)`.
+#[test]
+fn perspective_test_keeps_a_corner_on_the_line_of_a_point() {
+    let op = Operation::PerspectiveIntersect {
+        plane_point: Point3::new(0.0, 0.0, 1.0),
+        normal: UnitVec3::Z,
+        eye: Point3::new(0.0, 0.0, 0.0),
+    };
+    let cube = boxed([-1.0, -1.0, 2.0], [1.0, 1.0, 4.0]);
+    let point = |x: f64| boxed([x, x, 1.0], [x, x, 1.0]);
+    assert!(may_contain(&op, &[cube, point(0.5)], 0.0, f64::INFINITY));
+    assert!(may_contain(&op, &[point(0.5), cube], 0.0, f64::INFINITY));
+    assert!(!may_contain(&op, &[cube, point(1.5)], 0.0, f64::INFINITY));
+    assert!(!may_contain(&op, &[point(1.5), cube], 0.0, f64::INFINITY));
+}
+
+/// Two corners `eye + k v` and `eye + l v` have the same image. All numbers are whole numbers
+/// times a power of two, thus the corners are exact. A box at each corner, in each direction
+/// and also through the plane of the eye, is kept with the tolerance 0. Small boxes are dropped
+/// when one of them moves to the side by its depth: its image moves by the 16 units between the
+/// eye and the plane, and the two images are smaller. Above 1e138 no pair is dropped.
+#[test]
+fn perspective_test_keeps_boxes_with_corners_on_one_line_through_the_eye() {
+    let mut state = 7_u64;
+    let mut whole = |low: i32, high: i32| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let steps = u64::from(low.abs_diff(high)) + 1;
+        f64::from(low) + f64::from(u32::try_from((state >> 33) % steps).unwrap())
+    };
+    for scale in [-400, 0, 40, 400, 480, 1000].map(|e| 2_f64.powi(e)) {
+        let at = |p: [f64; 3], side: [f64; 3]| {
+            let end = [p[0] + side[0], p[1] + side[1], p[2] + side[2]];
+            boxed(
+                std::array::from_fn(|i| p[i].min(end[i]) * scale),
+                std::array::from_fn(|i| p[i].max(end[i]) * scale),
+            )
+        };
+        for i in 0..2000 {
+            let eye = [whole(-64, 64), whole(-64, 64), whole(-64, 64)];
+            let v = [whole(-64, 64), whole(-64, 64), whole(16, 64)];
+            let (k, l) = (whole(1, 8), whole(1, 8));
+            let op = Operation::PerspectiveIntersect {
+                plane_point: Point3::new(0.0, 0.0, (eye[2] + 16.0) * scale),
+                normal: UnitVec3::Z,
+                eye: Point3::new(eye[0] * scale, eye[1] * scale, eye[2] * scale),
+            };
+            let on_line = |k: f64| [eye[0] + k * v[0], eye[1] + k * v[1], eye[2] + k * v[2]];
+            let (p, q) = (on_line(k), on_line(l));
+            let mut sides =
+                |most: i32| [whole(-most, most), whole(-most, most), whole(-most, most)];
+            let pair = [at(p, sides(64)), at(q, sides(64))];
+            assert!(
+                may_contain(&op, &pair, 0.0, f64::INFINITY),
+                "{scale:e} {i}: {op:?} {pair:?}"
+            );
+            if scale < 1e130 {
+                let aside = [q[0] + l * v[2], q[1], q[2]];
+                let inward = |s: [f64; 3]| [s[0], s[1], s[2].abs()];
+                let pair = [at(p, inward(sides(1))), at(aside, inward(sides(1)))];
+                assert!(
+                    !may_contain(&op, &pair, 0.0, f64::INFINITY),
+                    "{scale:e} {i}: {op:?} {pair:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Points of one line through a far eye have the same image, and no box around them hides the
+/// rounding: only the margin holds them. It follows the size of the eye, not that of the points.
+#[test]
+fn perspective_test_keeps_points_on_one_line_through_a_far_eye() {
+    let normal = Vec3::new(2.0, 1.0, 2.0).normalized().unwrap();
+    for far in [1.0, 1e3, 1e6, 1e9] {
+        for i in 1..=200 {
+            let v = [f64::from(i % 7), f64::from(i % 11), f64::from(i % 13 + 1)];
+            let on_line = |k: f64| v.map(|x| k * x);
+            let eye = on_line(-8.0 * far);
+            let op = Operation::PerspectiveIntersect {
+                plane_point: Point3::new(1.0, 2.0, 3.0),
+                normal,
+                eye: Point3::new(eye[0], eye[1], eye[2]),
+            };
+            let point = |k: f64| boxed(on_line(k), on_line(k));
+            let pair = [point(1.0), point(f64::from(i % 5 + 2))];
+            assert!(may_contain(&op, &pair, 0.0, f64::INFINITY), "{far:e} {i}");
+        }
+    }
+}
+
+/// A thin box beside the plane through the eye has an image at `1e12` times its size. The square
+/// of that is above the doubles from the size 1e142, and a distance that is infinite is above
+/// each radius. The box and its own corner are kept at each size.
+#[test]
+fn perspective_test_keeps_a_corner_of_a_thin_box_beside_the_eye_at_any_size() {
+    for size in [1e-130, 1.0, 1e100, 1e137, 1e139, 1e145, 1e152, 1e300] {
+        let op = Operation::PerspectiveIntersect {
+            plane_point: Point3::new(0.0, 0.0, size),
+            normal: UnitVec3::Z,
+            eye: Point3::new(0.0, 0.0, 0.0),
+        };
+        for depth in [1e-13, 2e-13, 4e-13, 1e-12, 1e-10].map(|part| part * size) {
+            let (low, high) = (0.7 * depth, 1.3 * depth);
+            let thin = boxed([size, 0.0, low], [size, 0.0, high]);
+            let corner = boxed([size, 0.0, low], [size, 0.0, low]);
+            assert!(
+                may_contain(&op, &[thin, corner], 0.0, f64::INFINITY),
+                "{size:e} {depth:e}"
+            );
+            assert!(
+                may_contain(&op, &[corner, thin], 0.0, f64::INFINITY),
+                "{size:e} {depth:e}"
+            );
+        }
+    }
+}
+
 /// The projected distance of `(x, 0, 7)` along `N = (0, 0, s)` is `|N x V x N| = s^2 x`; the
 /// segment `x in [2, 4]` from the origin so has its least projected distance `2 s^2` and its
 /// greatest `4 s^2`. A branch is kept when it may beat the incumbent by less than the tolerance
@@ -467,6 +589,587 @@ fn projected_extremes_are_bounded_in_the_units_of_the_objective() {
     for normal in [Vec3::ZERO, Vec3::new(f64::INFINITY, 0.0, 0.0)] {
         assert!(may(min, normal, 1.0, 0.0));
         assert!(may(max, normal, 1.0, 0.0));
+    }
+}
+
+/// The three directed operations.
+fn directed_operations(normal: Vec3, direction: Vec3) -> [Operation; 3] {
+    [
+        Operation::DirectedMinimize { normal, direction },
+        Operation::SignedDirectedMinimize { normal, direction },
+        Operation::DirectedMaximize { normal, direction },
+    ]
+}
+
+/// Two cubes with a common corner have two points at the distance 0, so no directed test may
+/// refuse them, at any size and with the tolerance 0. The line of the centres is across the
+/// plane that the first test measures from, so the two spheres only touch there: the rounding
+/// alone decides.
+#[test]
+fn directed_tests_keep_cubes_that_share_a_corner() {
+    // the cross product of the two is along (1, 1, 1)
+    let (normal, direction) = (Vec3::new(1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, -2.0));
+    for size in [1e-9, 1e-3, 1.0, 1e5, 1e6, 1e9, 1e12] {
+        for (k, op) in directed_operations(normal, direction).iter().enumerate() {
+            let mut refused = 0;
+            for i in 1..=200 {
+                let t = f64::from(i) * 0.37 / 74.0;
+                let c = [0.31 * t * size, -0.17 * t * size, 0.23 * size];
+                let (h, g) = (t * size, (1.0 - 0.7 * t) * size);
+                let a = boxed(c.map(|x| x - h), c);
+                let b = boxed(c, c.map(|x| x + g));
+                refused += u32::from(!may_contain(op, &[a, b], 0.0, 0.0));
+            }
+            assert_eq!(refused, 0, "operation {k}, size {size:e}");
+        }
+    }
+}
+
+/// Two points `k d` apart along a whole direction `d`, seen along a whole normal across it: the
+/// square of their distance is the whole number `k^2 |d|^2`. At the tolerance 0 no directed
+/// test may refuse the pair at that best, and each refuses it at a best 1% better.
+#[test]
+fn directed_tests_keep_a_pair_at_the_best_distance() {
+    let mut refused = [0; 4];
+    for i in 1..=500_i32 {
+        let whole = |x: i32| Vec3::new(f64::from(x), f64::from(x * 7 % 101 - 50), 3.0);
+        let direction = whole(i % 89 - 44);
+        let normal = direction.cross(whole(i % 97 + 50));
+        let k = f64::from(i % 8 + 1);
+        let at = |t: f64| {
+            let p = Point3::new(f64::from(i * 1000), -77_777.0, f64::from(i * 31)) + direction * t;
+            boxed([p.x, p.y, p.z], [p.x, p.y, p.z])
+        };
+        let (a, b) = (at(0.0), at(k));
+        let square = k * k * direction.length_squared();
+        let [min, signed, max] = directed_operations(normal, direction);
+        for (r, (op, boxes, best, better)) in refused.iter_mut().zip([
+            (min, [a, b], square, 0.99),
+            (signed, [a, b], square, 0.99),
+            (signed, [b, a], -square, 1.01),
+            (max, [a, b], square, 1.01),
+        ]) {
+            *r += i32::from(!may_contain(&op, &boxes, 0.0, best));
+            assert!(!may_contain(&op, &boxes, 0.0, best * better), "{op:?} {i}");
+        }
+    }
+    assert_eq!(refused, [0; 4]);
+}
+
+/// The directed tests read the tolerance: a distance within it of the best is kept, and so is a
+/// pair that misses the direction by less; farther ones are refused, also for small boxes.
+#[test]
+fn directed_tests_widen_by_the_tolerance() {
+    let at = |x: f64, y: f64| boxed([x, y, 0.0], [x, y, 0.0]);
+    let [min, signed, max] = directed_operations(Vec3::Z, Vec3::X);
+    let may =
+        |op: &Operation, x: f64, y: f64| may_contain(op, &[at(0.0, 0.0), at(x, y)], 1e-3, 1.0);
+    for op in [min, signed] {
+        assert!(may(&op, 1.0005, 0.0));
+        assert!(!may(&op, 1.0015, 0.0));
+    }
+    assert!(may(&max, 0.9995, 0.0));
+    assert!(!may(&max, 0.9985, 0.0));
+    for op in [min, signed, max] {
+        assert!(may(&op, 1.0, 0.0005));
+        assert!(!may(&op, 1.0, 0.0015));
+        // a miss of 1e-4, with no tolerance
+        let small = [at(0.0, 0.0), at(0.0, 1e-4)];
+        assert!(!may_contain(&op, &small, 0.0, 0.0));
+    }
+}
+
+fn bits(b: [u64; 3]) -> Vec3 {
+    let [x, y, z] = b.map(f64::from_bits);
+    Vec3::new(x, y, z)
+}
+
+/// The box from two corners and the answer of `op` for it, all from bits: the least corner and
+/// the greatest corner of each box, then the tolerance and the best squared value.
+fn kept(op: &Operation, a: [[u64; 3]; 2], b: [[u64; 3]; 2], tol: u64, best_sq: u64) -> bool {
+    let at = |c: [u64; 3]| Point3::ORIGIN + bits(c);
+    let of = |c: [[u64; 3]; 2]| Extent3d::spanning(at(c[0]), at(c[1])).unwrap();
+    let (tol, best_sq) = (f64::from_bits(tol), f64::from_bits(best_sq));
+    may_contain(op, &[of(a), of(b)], tol, best_sq)
+}
+
+const NO_BEST: u64 = 0x7ff0000000000000;
+
+/// Pairs that a search found: each has a point of each box at the tolerance or at the best, by
+/// arithmetic with 106 bits. The start of the ray is far from the second box (1e3, 1e5, 1e7).
+#[test]
+fn rayfire_keeps_a_pair_at_the_limit_with_a_far_start() {
+    // direction, first box, second box, tolerance, best
+    let pairs = [
+        (
+            [0x3fe2094744046eff, 0x3fe18a1269bdefd4, 0xbfe3c67eca9478a1],
+            [
+                [0xc0813c850207c044, 0xc080c3223d2f12cc, 0x4082e9ad4d867ccb],
+                [0xc081305320460c0c, 0xc080b6f05b6d5e94, 0x4082f5df2f483103],
+            ],
+            [
+                [0xbfc8ca24bd07e85e, 0xbfd0b330e807b5e0, 0xbfd478b9baca61a7],
+                [0x3fc17cadacdc7e06, 0x3fbc441b5d55968a, 0x3fd3e30ce0594fe7],
+            ],
+            0x3e136e8a38000000,
+            NO_BEST,
+        ),
+        (
+            [0xbfe786c8bcbd589e, 0xbfe58f5a891d9ab3, 0x3fb30d2ee49e58d9],
+            [
+                [0x4086faf7d310cb01, 0x40850a6f383d7360, 0xc0528d87fa58a60a],
+                [0x408709397a571a62, 0x408518b0df83c2c1, 0xc0521b7ac0262b03],
+            ],
+            [
+                [0xbfcbb2d21a00a848, 0xbfe98186968eb910, 0x3fcaafa1d27eb700],
+                [0x3fc57cac0cc4f846, 0xbfdc798d44fb25e0, 0x3fcfaa303837371e],
+            ],
+            0x3e112e0be826d695,
+            0x412e847ffffd4fae,
+        ),
+        (
+            [0xbfe714878d031541, 0x3fc987cd38cc0ed6, 0xbfe539ffd7505a89],
+            [
+                [0x40f17ef7d46c7c02, 0xc0d35a7c1ebcfefc, 0x40f0173e0aba6160],
+                [0x40f17ef95f1d64c7, 0xc0d35a75f3f95bea, 0x40f0173f956b4a25],
+            ],
+            [
+                [0x3fb129ec1cbde01f, 0xbfb15efb2f34d022, 0xbfaea162a96e79fd],
+                [0x3fb129ec1dd21fc0, 0xbfb15efb2ef89b72, 0xbfaea162a6f18681],
+            ],
+            0x3e14a4033c86da53,
+            NO_BEST,
+        ),
+        (
+            [0x3f89a7ef6b1a3a75, 0x3fe8a701bec669e3, 0x3fe46605e9f64f8c],
+            [
+                [0xc0936b804ce7b722, 0xc0f2ac7af790fd36, 0xc0eee71558a16ded],
+                [0xc0936485074dc4f9, 0xc0f2ac5f0a7a956d, 0xc0eee6dd7e749e5c],
+            ],
+            [
+                [0x3feca15a6e440c00, 0xbfd2f91a00d6e5c5, 0x3fe2c6915021056d],
+                [0x3fedac48f02d3f02, 0x3ffb5164efb4b971, 0x4001f558ed47fea4],
+            ],
+            0x3e112e0be826d695,
+            0x42025c5f912bb898,
+        ),
+        (
+            [0x3fdda139a1d73c64, 0xbfec2baa7500a560, 0x3fba75436fdbafaa],
+            [
+                [0xc150dfb240977939, 0x41600af5356bff0f, 0xc12e229701e80418],
+                [0xc150dfb21b1bac8d, 0x41600af54829e565, 0xc12e2295d6099eb5],
+            ],
+            [
+                [0xbfefe6b6096af17a, 0x3fc4cd6b35fffecc, 0xbfe16839a056501a],
+                [0xbfefe6b6096af16b, 0x3fc4cd6b35fffeeb, 0xbfe16839a056501a],
+            ],
+            0x3e355f5b2f54ea59,
+            NO_BEST,
+        ),
+        (
+            [0x3fe2c668598d3ebd, 0xbfe990568ad9d419, 0x3fc0f72d5937543d],
+            [
+                [0xc1560255c772512f, 0x415df7a242d1e0ef, 0xc133e3504a91b5ac],
+                [0xc15602556ee7159d, 0x415df7a29b5d1c81, 0xc133e34ee864c763],
+            ],
+            [
+                [0x3fdf6f9f35d6ff39, 0x3fd741a860ddd3f3, 0xbfe32e5271300000],
+                [0x3fe4a8678e948065, 0x3fe25aae94111605, 0xbfe210a4af67392c],
+            ],
+            0x3e112e0be826d695,
+            0x42d5fca62377debe,
+        ),
+    ];
+    for (i, (direction, a, b, tol, best_sq)) in pairs.into_iter().enumerate() {
+        let direction = bits(direction);
+        let op = Operation::Rayfire { direction };
+        assert!(kept(&op, a, b, tol, best_sq), "pair {i}");
+    }
+}
+
+/// Boxes with a common corner that a search found, with the pivot far from them (1e3, 1e5, 1e7).
+/// The corner is in the two boxes, at one distance from the axis.
+#[test]
+fn pivot_test_keeps_boxes_that_share_a_corner_with_a_far_pivot() {
+    // axis, pivot, first box, second box, tolerance
+    let pairs = [
+        (
+            [0x3fc0a1c4a7d5e992, 0xbfef989d98ea13e7, 0xbfb72da1711576c3],
+            [0xc090f0aa93ccf012, 0x408a158160d27826, 0x4075b2851b028f0c],
+            [
+                [0xc001ac64ac5d910f, 0x3fca3e38f71709ac, 0x3f9f3d9746d7284e],
+                [0x3fb29c8d83f4e1b6, 0x3fe1f8d099edf8a0, 0x3fe4a078ef13726a],
+            ],
+            [
+                [0x3fb29c8d83f4e1b6, 0x3fe1f8d099edf8a0, 0xbfdc58ca665fbfdc],
+                [0x3ffd4f8f31e34de5, 0x3feac4f88972a212, 0x3f9f3d9746d7284e],
+            ],
+            0x3d6c1a0000000000,
+        ),
+        (
+            [0x3fdcd6d579adc625, 0xbfc770e0b83ae3ef, 0xbfebf5a0e9045c31],
+            [0x40dc8a9f3d8b48d8, 0x40f6d4f7736cd9f4, 0xc0dd14a2bbaa5b79],
+            [
+                [0x3fdf1a5dc6ebb448, 0x3fdb1ac31d1d44d0, 0xbfe13b9aec3851d5],
+                [0x3fe23a705761412f, 0x3feb17fb07575d97, 0xbfdf8cd8d7f3a232],
+            ],
+            [
+                [0x3fd26b84793832ce, 0xbfe28743d248a26a, 0xbfdf8cd8d7f3a232],
+                [0x3fdf1a5dc6ebb448, 0x3fdb1ac31d1d44d0, 0xbfd8a4a765c0e6a6],
+            ],
+            0x3dd93a8900000000,
+        ),
+        (
+            [0x3fb6dff4884d615c, 0x3fb1b5d1e647dbf3, 0xbfefcb866a1e9bbd],
+            [0x41627ce7d2fe0960, 0x41518a50b0b72f60, 0xc156f2959240f40e],
+            [
+                [0x3fd107771c699def, 0x3fd00cd61f75715f, 0x3fd3bfdd280d315b],
+                [0x3fe48a449ecb310a, 0x3fdaf3157e0b9328, 0x3fd6abd997093048],
+            ],
+            [
+                [0xbfd56363da699def, 0xbf95c19eb917e990, 0x3fce2a2bcf3cbed4],
+                [0x3fd107771c699def, 0x3fd00cd61f75715f, 0x3fd3bfdd280d315b],
+            ],
+            0x3e4649d92dffffff,
+        ),
+    ];
+    for (i, (axis, pivot, a, b, tol)) in pairs.into_iter().enumerate() {
+        let pivot = Point3::ORIGIN + bits(pivot);
+        let axis = bits(axis);
+        let op = Operation::SignedPivotMinimize { axis, pivot };
+        assert!(kept(&op, a, b, tol, NO_BEST), "pair {i}");
+    }
+}
+
+/// The same for the test that turns the boxes into a plane around an axis: a common corner, and
+/// a point of the axis far from the boxes.
+#[test]
+fn rotated_test_keeps_boxes_that_share_a_corner_with_a_far_point() {
+    // axis, x axis, point, first box, second box, tolerance
+    let pairs = [
+        (
+            [0x3fe03bcd98d99779, 0xbfd81e32462f3c24, 0xbfe8ccdb79265d60],
+            [0x3fe5368b1053d3d7, 0x3fe7d94ba54dfe61, 0x3fb2503dba0eaf86],
+            [0xc08ed727eed3c12a, 0xc08e2b901d83c77d, 0xc076397c05aa9e5d],
+            [
+                [0xbfdd360487abe633, 0x3fe2d65a1104705d, 0xbfdfbdbd674b59b4],
+                [0x3fef2628ddfa1fe8, 0x4000a99aea1e0ce8, 0xbfdc38752cca37d4],
+            ],
+            [
+                [0xc003c7669b04c2bb, 0xbff84990654f2630, 0xbfe25a3c8489da17],
+                [0xbfdd360487abe633, 0x3fe2d65a1104705d, 0xbfdfbdbd674b59b4],
+            ],
+            0x3d71b88000000000,
+        ),
+        (
+            [0x3fd8bb2c8556338e, 0xbfd958833d468f9b, 0x3feaa7b03e8583cb],
+            [0xbfe75e49a495f6d7, 0xbfe5db5809b235b0, 0x3f8cbffaaf433490],
+            [0x40f7d0068c07f6b2, 0x40f642ca4b5463ff, 0xc0f0899bc5dec6d2],
+            [
+                [0xc0009e7613cea1f5, 0xc000128b518ad4b1, 0xbfd8498eff473a88],
+                [0x3fd38e3100510fa1, 0x3fdc8dbef16a833a, 0xbfb51d6129e02fb0],
+            ],
+            [
+                [0x3fd38e3100510fa1, 0x3fdc8dbef16a833a, 0xbfe101a109b3a677],
+                [0x3ff8654b64b6bc17, 0x3ffb3ca747489b80, 0xbfd8498eff473a88],
+            ],
+            0x3ddf1c69ffffffff,
+        ),
+        (
+            [0x3fea7fafa9d7245e, 0xbfd5a56930f42e34, 0xbfdc9cee94a97c3d],
+            [0xbfe1ca8d03a63463, 0xbfe32065f4086d66, 0xbfe27bd4787c7c93],
+            [0x4162c0e31ce0b897, 0x4162a37c9b63562a, 0x4162b7dd5439598d],
+            [
+                [0xbfee18a990bd39ba, 0x3fe153325b5292c5, 0xbfaff2a8272b3e58],
+                [0x3fc4942ac73c5270, 0x3ffe0560f5dfff26, 0x3ff3e0f111b959f2],
+            ],
+            [
+                [0xc0007e3f0e9982c0, 0xbfea297b0c6bebff, 0xbff64071bd46a60d],
+                [0xbfee18a990bd39ba, 0x3fe153325b5292c5, 0xbfaff2a8272b3e58],
+            ],
+            0x3e48c97773ffffff,
+        ),
+    ];
+    for (i, (axis, x_axis, point, a, b, tol)) in pairs.into_iter().enumerate() {
+        let op = Operation::RotatedProjectedIntersect {
+            point: Point3::ORIGIN + bits(point),
+            axis: bits(axis).normalized().unwrap(),
+            x_axis: bits(x_axis).normalized().unwrap(),
+        };
+        assert!(kept(&op, a, b, tol, NO_BEST), "pair {i}");
+    }
+}
+
+/// The pair of the same search for a directed test: a common corner, coordinates up to 18023.
+#[test]
+fn directed_minimum_keeps_large_boxes_that_share_a_corner() {
+    let x = 2475.997369070776;
+    let z = -44.6048106816753;
+    let a = boxed(
+        [-18023.02452163581, -2021.2287968685043, -17373.31034501551],
+        [x, 16882.335928979326, z],
+    );
+    let b = boxed(
+        [x, -16358.216953717156, z],
+        [18023.024521608593, -2021.2287968685043, 13097.96642500795],
+    );
+    let op = Operation::DirectedMinimize {
+        normal: Vec3::new(-0.37708131890268226, 0.3695864983821603, 0.8492440751328365),
+        direction: Vec3::new(0.684065962489507, 0.7292925101813719, -0.013645275983209488),
+    };
+    assert!(may_contain(&op, &[a, b], 1e-9, f64::INFINITY));
+}
+
+/// Two cubes with a common corner, on the diagonal of the cubes, with the tolerance 0. The
+/// spheres only touch, so the rounding alone decides, and it grows with the distance of the
+/// pivot, of the point and of the boxes from the origin. Cubes that are apart are refused.
+#[test]
+fn sphere_tests_keep_cubes_that_share_a_corner_at_any_distance() {
+    // across the diagonal (1, 1, 1) of the cubes
+    let across = Vec3::new(1.0, -1.0, 0.0).normalized().unwrap();
+    let diagonal = Vec3::new(1.0, 1.0, 1.0).normalized().unwrap();
+    for far in [1.0, 1e3, 1e5, 1e7] {
+        for i in 1..=200 {
+            let t = f64::from(i) * 0.37 / 74.0;
+            let away = Point3::new(-far * (0.3 + t), -far * (1.1 - 0.4 * t), -0.7 * far);
+            let cubes = |c: Point3, gap: f64| {
+                let (h, g) = (0.2 + t, 1.3 - t);
+                let low = c - Vec3::new(h, h, h);
+                let high = c + Vec3::new(gap, gap, gap);
+                [
+                    Extent3d::spanning(low, c).unwrap(),
+                    Extent3d::spanning(high, high + Vec3::new(g, g, g)).unwrap(),
+                ]
+            };
+            let near = Point3::new(0.31 * t, -0.17 * t, 0.23);
+            for (op, c) in [
+                (
+                    Operation::SignedPivotMinimize {
+                        axis: *across,
+                        pivot: away,
+                    },
+                    near,
+                ),
+                (
+                    Operation::RotatedProjectedIntersect {
+                        point: away,
+                        // the rotated test compares heights along the axis only
+                        axis: diagonal,
+                        x_axis: across,
+                    },
+                    near,
+                ),
+                (Operation::ProjectedIntersect { normal: across }, away),
+                (Operation::ProjectedMinimize { normal: *across }, away),
+                (
+                    Operation::Signed3dDirectedMinimize { direction: *across },
+                    away,
+                ),
+            ] {
+                assert!(
+                    may_contain(&op, &cubes(c, 0.0), 0.0, 0.0),
+                    "{op:?} {far:e} {i}"
+                );
+                // the pivot is not on the diagonal: the distances differ by less than the gap
+                assert!(
+                    !may_contain(&op, &cubes(c, 1.0), 0.0, 0.0),
+                    "{op:?} {far:e} {i}, apart"
+                );
+            }
+        }
+    }
+}
+
+/// A box of one rounding step whose middle rounds to its high corner: each sphere test keeps
+/// it with its low corner, a point of the box.
+#[test]
+fn sphere_tests_keep_a_box_of_one_rounding_step_with_its_corner() {
+    let e = f64::EPSILON;
+    let whole = boxed([1.0 + e; 3], [1.0 + 2.0 * e; 3]);
+    let corner = boxed([1.0 + e; 3], [1.0 + e; 3]);
+    let across = Vec3::new(1.0, -1.0, 0.0).normalized().unwrap();
+    for op in [
+        Operation::ProjectedMinimize { normal: *across },
+        Operation::ProjectedIntersect { normal: across },
+        Operation::Signed3dDirectedMinimize { direction: *across },
+        Operation::Rayfire { direction: *across },
+        Operation::DirectedMinimize {
+            normal: Vec3::Z,
+            direction: *across,
+        },
+    ] {
+        assert!(may_contain(&op, &[corner, whole], 0.0, 0.0), "{op:?}");
+    }
+}
+
+/// Two boxes that share the origin are kept at each size: from about 1e154 the square of the
+/// distance of their centres is infinite, and more than any radius. The same where only the point
+/// on the axis is that far. Boxes that are apart are refused at an ordinary size.
+#[test]
+fn sphere_tests_keep_boxes_that_share_a_point_at_any_size() {
+    let (z, x) = (UnitVec3::Z, UnitVec3::X);
+    let turned = |point| Operation::RotatedProjectedIntersect {
+        point,
+        axis: z,
+        x_axis: x,
+    };
+    let pivoted = |pivot| Operation::SignedPivotMinimize { axis: *z, pivot };
+    let o = Point3::ORIGIN;
+    let mut operations = vec![
+        Operation::ProjectedIntersect { normal: z },
+        turned(o),
+        pivoted(o),
+        Operation::Signed3dDirectedMinimize { direction: *z },
+        Operation::Rayfire { direction: *x },
+        Operation::ProjectedMinimize { normal: *z },
+    ];
+    operations.extend(directed_operations(Vec3::Y, *z));
+    let line = |a: f64, b: f64| boxed([a, 0.0, 0.0], [b, 0.0, 0.0]);
+    for op in &operations {
+        for s in [1.0, 1e100, 1e149, 1e151, 2_f64.powi(512), 1e200, 1e300] {
+            // no best yet
+            let best = if op.maximizes() { 0.0 } else { f64::INFINITY };
+            for pair in [[line(-s, 0.0), line(0.0, s)], [line(0.0, s), line(-s, 0.0)]] {
+                // the ray starts at the lowest corner of the first box: only the first order meets
+                if matches!(op, Operation::Rayfire { .. }) && pair[0].x_min() == 0.0 {
+                    continue;
+                }
+                assert!(may_contain(op, &pair, 0.0, best), "{op:?} {s:e}");
+            }
+        }
+    }
+    for far in [1e151, 1e200, 1e300] {
+        let away = Point3::new(far, far, 0.0);
+        for op in [turned(away), pivoted(away)] {
+            let pair = [line(-1.0, 0.0), line(0.0, 1.0)];
+            assert!(may_contain(&op, &pair, 0.0, f64::INFINITY), "{op:?}");
+        }
+    }
+    let apart = [line(-1.0, 0.0), line(1.0, 2.0)];
+    let seen = Operation::ProjectedIntersect { normal: z };
+    assert!(!may_contain(&seen, &apart, 0.0, f64::INFINITY));
+}
+
+/// A turn about the axis brings together two points that are as far along it and as far from it.
+/// So the boxes from -1 to 0 and from 1 to 2 across the axis meet after half a turn, whichever
+/// way the picture's x axis points, also where that is not square to the axis. Boxes apart along
+/// the axis never meet.
+#[test]
+fn rotated_test_keeps_boxes_that_a_turn_brings_together() {
+    let line = |a: f64, b: f64| boxed([a, 0.0, 0.0], [b, 0.0, 0.0]);
+    let at = |x: f64, y: f64| boxed([x, y, 0.0], [x, y, 0.0]);
+    let unit = |x: f64, y: f64, z: f64| Vec3::new(x, y, z).normalized().unwrap();
+    let may = |axis, x_axis, a: Extent3d, b: Extent3d| {
+        let op = Operation::RotatedProjectedIntersect {
+            point: Point3::ORIGIN,
+            axis,
+            x_axis,
+        };
+        let [one, other] = [[a, b], [b, a]].map(|p| may_contain(&op, &p, 0.0, f64::INFINITY));
+        assert_eq!(one, other, "{op:?} {a:?} {b:?}");
+        one
+    };
+    let pictures = [
+        UnitVec3::X,
+        UnitVec3::Y,
+        unit(-1.0, 0.0, 0.0),
+        unit(3.0, 4.0, 0.0),
+        unit(-5.0, 12.0, 0.0),
+        unit(1.0, -1.0, 0.0),
+    ];
+    for x_axis in pictures {
+        let z = UnitVec3::Z;
+        assert!(may(z, x_axis, line(-1.0, 0.0), line(1.0, 2.0)));
+        assert!(may(z, x_axis, at(-1.0, 0.0), at(1.0, 0.0)));
+        // a quarter turn, and another
+        assert!(may(z, x_axis, at(1.0, 0.0), at(0.0, -1.0)));
+        assert!(may(z, x_axis, at(5.0, 0.0), at(-3.0, 4.0)));
+        // apart along the axis
+        let low = boxed([-1.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
+        let high = boxed([-1.0, 0.0, 1.5], [0.0, 0.0, 1.5]);
+        assert!(!may(z, x_axis, low, high));
+    }
+    // a picture axis that is not square to the axis: the two hold the origin
+    for x_axis in [unit(0.6, 0.8, 0.0), unit(1e-6, 1.0, 0.0), UnitVec3::Y] {
+        assert!(may(UnitVec3::X, x_axis, line(-1.0, 0.0), line(0.0, 1.0)));
+    }
+    // seen along a line, with no turn, the boxes from -1 to 0 and from 2 to 3 are apart
+    let seen = Operation::ProjectedIntersect {
+        normal: UnitVec3::Z,
+    };
+    for pair in [
+        [line(-1.0, 0.0), line(2.0, 3.0)],
+        [line(2.0, 3.0), line(-1.0, 0.0)],
+    ] {
+        assert!(!may_contain(&seen, &pair, 0.0, f64::INFINITY));
+    }
+}
+
+/// The same for the perspective test, also where only the eye or the plane's point is that far.
+#[test]
+fn perspective_test_keeps_a_common_corner_at_any_size() {
+    for s in [1e130, 1e137, 1e139, 2_f64.powi(512), 1e300] {
+        for (pair, plane, eye) in [
+            (s, [0.0, 0.0, 1.0], [0.0; 3]),
+            (1.0, [s, 0.0, 1.0], [0.0; 3]),
+            (1.0, [0.0, 0.0, 1.0], [s, 0.0, 0.0]),
+            (1.0, [0.0, 0.0, 1.0], [0.0, 0.0, -s]),
+        ] {
+            let op = Operation::PerspectiveIntersect {
+                plane_point: Point3::new(plane[0], plane[1], plane[2]),
+                normal: UnitVec3::Z,
+                eye: Point3::new(eye[0], eye[1], eye[2]),
+            };
+            let boxes = [
+                boxed([-pair, 0.0, 1.0], [0.0, 0.0, 2.0]),
+                boxed([0.0, 0.0, 1.0], [pair, 0.0, 2.0]),
+            ];
+            assert!(
+                may_contain(&op, &boxes, 0.0, f64::INFINITY),
+                "{op:?} {pair:e}"
+            );
+        }
+    }
+}
+
+/// Two points one apart along the direction are kept, however short or long the direction is:
+/// one with no usable length gives no foot, which is not a foot at the start. Across the
+/// direction they are refused at an ordinary length.
+#[test]
+fn signed_direction_test_keeps_points_along_a_direction_of_any_length() {
+    let at = |x: f64| boxed([x, 0.0, 0.0], [x, 0.0, 0.0]);
+    for length in [
+        1e-300, 1e-160, 1e-14, 1e-12, 1.0, 1e12, 1e99, 1e101, 1e160, 1e300,
+    ] {
+        let along = Operation::Signed3dDirectedMinimize {
+            direction: Vec3::X * length,
+        };
+        assert!(
+            may_contain(&along, &[at(0.0), at(1.0)], 0.0, 4.0),
+            "{length:e}"
+        );
+        assert!(
+            may_contain(&along, &[at(1.0), at(0.0)], 0.0, -0.5),
+            "{length:e}"
+        );
+        let ray = Operation::Rayfire {
+            direction: Vec3::X * length,
+        };
+        if length <= 1e-14 || length >= 1e101 {
+            assert!(
+                may_contain(&ray, &[at(0.0), at(1.0)], 0.0, 4.0),
+                "{length:e}"
+            );
+        }
+    }
+    for length in [1e-11, 1.0, 1e12, 1e99] {
+        let across = Operation::Signed3dDirectedMinimize {
+            direction: Vec3::Y * length,
+        };
+        assert!(
+            !may_contain(&across, &[at(0.0), at(1.0)], 0.0, 4.0),
+            "{length:e}"
+        );
     }
 }
 

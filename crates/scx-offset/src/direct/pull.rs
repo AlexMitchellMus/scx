@@ -775,6 +775,44 @@ pub(super) fn leans(b: &Brep, asks: &[(FaceId, Length)]) -> bool {
     past
 }
 
+/// Whether ends of a body of planes, all moved into the stock, run on past the end of a face
+/// beside them ([`scx_local::only_a_lip`], row `PF10599`): the slope of a pocket sunk past the
+/// floor beside it. Where the end has other ways on, as at a corner of
+/// four sloping faces, the move is left as it was. The local edit has no place for the lip it cuts there, and the space it
+/// sweeps would leave the stock behind that corner standing. The winding route cuts it.
+///
+/// perf: every move of flat faces into the stock reads the corners of the faces moved. The rest of the
+/// body is read only where one of them has no way on but a lip.
+pub(super) fn runs_past(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let zone = b.resolution().zone().mm();
+    let mut budget = cx.budget();
+    let mut meter = scx_local::Meter::new(&mut budget, cx.stop);
+    let past = runs_past_on(b, asks, zone, &mut meter);
+    cx.scratch.note_charged(budget.used());
+    past.map_err(OffsetError::of_read)
+}
+
+fn runs_past_on(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    zone: f64,
+    meter: &mut scx_local::Meter<'_>,
+) -> Result<bool, scx_local::LocalError> {
+    let mut goes = Vec::new();
+    for &(f, d) in asks {
+        meter.spend(1)?;
+        if d.mm() >= -zone {
+            return Ok(false);
+        }
+        goes.push((f, scx_local::Goes::Out(d.mm())));
+    }
+    Ok(scx_local::only_a_lip(b, &goes, meter)? && crate::planar::all_flat(b, meter)?)
+}
+
 /// `travel`, or the level within the zone of it that the end lands on: a
 /// face it becomes flush with, or the far end of its walls.
 pub(super) fn landed(b: &Brep, id: FaceId, travel: f64, foot: Option<&Foot>) -> f64 {

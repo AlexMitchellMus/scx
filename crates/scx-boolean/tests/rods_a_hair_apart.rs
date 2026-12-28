@@ -9,13 +9,19 @@
 //! The volume is a rod's, `80 pi`, less the common part of the two: over each height the
 //! common part of two strips and the slabs between their ends, a polygon, summed over 40000
 //! heights by the substitution `z = r sin t` (the figures of [`CASES`]).
+//!
+//! And two coaxial cylinders whose radii are a hair apart (issue #809, PF10284).
+//!
+//! And two large bars crossing square with their axes a hair apart (issue #804, PF10282
+//! and PF10947).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Scope, check};
+use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -23,6 +29,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_testkit::bodies::made::{cylinder, sphere};
 
 /// The turn in degrees, how far the second rod is raised, the volume left.
@@ -145,4 +152,172 @@ fn a_cavity_that_meets_the_wall_along_an_edge_stays_one() {
             .count();
         assert_eq!(voids, 1, "{proofs:?}");
     }
+}
+
+/// A cylinder joined with one on top of it that is a hair wider or narrower (issue #809): the two
+/// walls are one within the resolution, so the join is a plain cylinder of three faces, at every
+/// seam and in either order. The walls' own rims stay where they are, so the joined wall keeps one
+/// radius over the whole height, and the volume is within the film between the two.
+#[test]
+fn coaxial_walls_a_hair_apart_join_at_every_seam() {
+    let mut recorded = 0;
+    for r in [0.1, 10.0, 10_000.0] {
+        for step in [-1e-5, -1e-6, 1e-6, 1e-5] {
+            for seam in [0.0, 0.3, 0.6131, 2.5, 5.5] {
+                let post = |z: f64, r: f64, h: f64| {
+                    let (s, c) = fmath::sin_cos(seam);
+                    let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::new(c, s, 0.0))
+                        .unwrap();
+                    let mm = Length::from_mm;
+                    cylinder(&frame, mm(r), mm(h), &Document::default())
+                        .unwrap()
+                        .body
+                };
+                let (low, top) = (post(0.0, r, 3.0 * r), post(3.0 * r, r + step, 3.0 * r));
+                for (x, y) in [(&low, &top), (&top, &low)] {
+                    for proofs in [Proofs::Prove, Proofs::Sample] {
+                        let what = format!("r {r}, {step:e}, seam {seam}, {proofs:?}");
+                        let body = with(proofs, |cx| boolean(x, y, BooleanOp::Union, cx))
+                            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                            .body;
+                        assert_eq!(body.faces().count(), 3, "{what}");
+                        recorded += rims_recorded(&body, &what);
+                        let found =
+                            with(Proofs::Prove, |cx| check(&body, cx, Scope::Full)).unwrap();
+                        assert!(found.is_clean(), "{what}: {found:?}");
+                        let v = volume(
+                            &body,
+                            RelAccuracy::new(1e-10).unwrap(),
+                            &mut Scratch::new(),
+                            &mut Budget::unlimited(),
+                            &Stop::new(),
+                        )
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                        .value;
+                        let area = core::f64::consts::PI * 6.0 * r;
+                        let ends = [r * r, (r + step) * (r + step)].map(|q| area * q);
+                        let room = 1e-9 * ends[0];
+                        let (least, most) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
+                        assert!(
+                            v >= least - room && v <= most + room,
+                            "{what}: {v} not in {ends:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(recorded > 0, "no rim records how far it stands off");
+}
+
+/// How many rims of the joined wall record how far they stand off it: a rim read past the
+/// resolution, by a rounding. The record is no less than the two radii are apart, and no more than
+/// a 64th of the resolution past that.
+fn rims_recorded(body: &Brep, what: &str) -> usize {
+    let walls = body.faces().filter_map(|f| match f.surface() {
+        Surface::Cylinder(c) => Some(c.radius().mm()),
+        _ => None,
+    });
+    let wall = walls.fold(0.0, f64::max);
+    let mut recorded = 0;
+    for e in body.edges() {
+        let EdgeShape::Curve {
+            curve: Curve::Circle(rim),
+            ..
+        } = &e.geometry().shape
+        else {
+            continue;
+        };
+        if let Some(held) = e.accuracy().map(|a| a.acc.length().mm()) {
+            let off = (rim.radius().mm() - wall).abs();
+            assert!(
+                held >= off && held <= off + 1e-5 / 64.0,
+                "{what}: {held:e} recorded, {off:e} off"
+            );
+            recorded += 1;
+        }
+    }
+    recorded
+}
+
+/// A bar of radius `r`, `6 r` long, its middle `z` over the origin.
+fn bar(r: f64, along: Vec3, up: Vec3, z: f64, seam: f64) -> Brep {
+    let (s, c) = fmath::sin_cos(seam);
+    let start = Point3::new(0.0, 0.0, z) - along * (3.0 * r);
+    let frame = Frame::new(start, along, up * c + along.cross(up) * s).unwrap();
+    let mm = Length::from_mm;
+    cylinder(&frame, mm(r), mm(6.0 * r), &Document::default())
+        .unwrap()
+        .body
+}
+
+/// The three Booleans of two bars of radius `r` along x and y, the second `d` higher, their seams
+/// at `seams`, in both orders and modes: built, clean under the full check, no edge off its walls,
+/// and the volume. The common part's is `16 r^3 / 3`, which `d` changes by less than `d^2 r` times
+/// a small number, and it has two faces.
+fn bars_are_right(r: f64, d: f64, seams: [f64; 2]) {
+    let common = 16.0 * r * r * r / 3.0;
+    let rod = 6.0 * core::f64::consts::PI * r * r * r;
+    let a = bar(r, Vec3::X, Vec3::Y, 0.0, seams[0]);
+    let b = bar(r, Vec3::Y, Vec3::Z, d, seams[1]);
+    for (order, x, y) in [("a, b", &a, &b), ("b, a", &b, &a)] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (op, want) in [
+                (BooleanOp::Intersect, common),
+                (BooleanOp::Subtract, rod - common),
+                (BooleanOp::Union, 2.0 * rod - common),
+            ] {
+                let what = format!("r {r}, {d:e}, seams {seams:?}, {order}, {op:?}, {proofs:?}");
+                let body = with(proofs, |cx| boolean(x, y, op, cx))
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                    .body;
+                if op == BooleanOp::Intersect {
+                    assert_eq!(body.faces().count(), 2, "{what}");
+                }
+                for e in body.edges() {
+                    let off = e.accuracy().map_or(0.0, |a| a.acc.length().mm());
+                    assert!(off <= 1e-5, "{what}: an edge {off:e} off its walls");
+                }
+                let found = with(Proofs::Prove, |cx| check(&body, cx, Scope::Full)).unwrap();
+                assert!(found.is_clean(), "{what}: {found:?}");
+                let v = volume(
+                    &body,
+                    RelAccuracy::new(1e-9).unwrap(),
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                .value;
+                assert!((v - want).abs() < 1e-8 * want, "{what}: {v} against {want}");
+            }
+        }
+    }
+}
+
+/// Two bars of radius 5000, 30000 long, square to each other with their axes `1e-6` apart (issue
+/// #804). The walls pass each other 0.2 mm apart beside `(0, 0, +-5000)`, so the common part has
+/// one closed edge and two faces, wherever either bar's seam lies. It came back with a third face
+/// and edges 0.13 mm off their walls at every seam but 0.
+#[test]
+fn large_bars_a_hair_apart_have_one_common_body_at_every_seam() {
+    for seams in [[0.0, 0.0], [0.6131, 0.6131], [2.5, 0.3]] {
+        bars_are_right(5000.0, 1e-6, seams);
+    }
+}
+
+/// The first bar's seam at a quarter turn, the second's away from its own: the seam runs over the
+/// neck where the walls pass each other, and dips through the other bar by the axes' distance
+/// between two crossings (PF10947). Read as one touch, the seam ran on uncut through the piece
+/// the second bar takes away, and the full check found the loops crossing.
+#[test]
+fn a_seam_over_the_neck_of_two_bars_is_cut_at_both_crossings() {
+    let quarter = core::f64::consts::FRAC_PI_2;
+    for (r, d) in [(0.05, 1e-6), (5.0, 1e-6), (5.0, 1e-5), (5000.0, 1e-6)] {
+        bars_are_right(r, d, [quarter, quarter]);
+    }
+    // The first bar's seam underneath, and the second's over its own neck.
+    bars_are_right(5.0, 1e-6, [3.0 * quarter, quarter]);
+    bars_are_right(5.0, 1e-6, [0.6131, 0.0]);
+    bars_are_right(5.0, 1e-6, [0.6131, 2.0 * quarter]);
 }

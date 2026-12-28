@@ -119,8 +119,10 @@ impl scx_brep::op::NoSkips for Offset {
 ///
 /// The work in the report is the replacement's intersections plus the reach's units. A face
 /// used up on the way is said, once for each event (`FaceUsedUp`, row `PF7500`), and so is a
-/// face a flat one went past and left where it was (`LeftStanding`, row `PF8520`); the shells
-/// and thickens made of the same steps say nothing of either. An offset that leaves nothing is
+/// face a flat one went past and left where it was (`LeftStanding`, row `PF8520`), and one whose end
+/// it ran on past (`EndRunsOn`, row `PF10599`); the shells
+/// and thickens made of the same steps say nothing of either. The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
+/// outside the work reported; where it ends early `EndRunsOnUnread` says so. An offset that leaves nothing is
 /// refused, read off the body it made whatever route made it (row `PF8394`), and so
 /// is one that brings two of its shells to touch where nothing joins them (row `PF9487`).
 ///
@@ -153,6 +155,7 @@ pub fn offset_faces(
     let goes = |&(f, d): &(FaceId, Length)| (f, scx_local::Goes::Out(d.mm()));
     let goes: Vec<_> = asks.iter().map(goes).collect();
     let done = scx_local::say_left_standing(done, body, &goes, cx);
+    let done = scx_local::say_runs_on(done, body, &goes, cx).map_err(OffsetError::of_read)?;
     // A result that touches itself at one point alone says so, as a Boolean's does (PF9027).
     Ok(done.say_pinched(&[body]))
 }
@@ -1997,6 +2000,27 @@ pub(crate) fn resolve(
         Err(e) if changes(&e) && !changes(&refused) => Err(refused),
         Err(e) => Err(e),
     }
+}
+
+/// [`offset_faces_by`] by winding number from the start, for a move read to change the topology before
+/// anything is built.
+///
+/// # Errors
+///
+/// As [`resolve`]'s.
+pub(crate) fn wound(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    let changes = OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+        faces: asks.iter().map(|a| a.0).collect(),
+        cause: None,
+    });
+    let mut budget = cx.budget();
+    let done = resolve(body, asks, changes, &mut budget, cx)?;
+    let picked: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
+    scx_local::without_cut_open(body, &picked, done, cx).map_err(OffsetError::of_move)
 }
 
 /// What the winding path built, gated and reported.

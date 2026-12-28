@@ -278,3 +278,102 @@ fn a_gusset_bracket_with_unequal_root_rounds_drafts_its_planar_walls() {
         same(&got, &want, (13, pin), &format!("rb {rb} rw {rw}"));
     }
 }
+
+/// #647. Keep the round upright when just the neighbouring plane is drafted.
+mod fixed_round {
+    use super::*;
+    use scx_brep::op::Proofs;
+
+    /// Integrate the removed strip and circular segments over the height.
+    /// x is the chord's distance to the centre, x = r - (z + below) tan(a).
+    /// The primitive below differentiates to r² acos(x/r) - x sqrt(r² - x²).
+    fn removed(flat: f64, r: f64, segments: f64, below: f64, angle: f64) -> f64 {
+        let t = fmath::tan(angle);
+        let primitive = |x: f64| {
+            let y = ((r - x) * (r + x)).sqrt();
+            r * r * (x * fmath::acos(x / r) - y) + y * y * y / 3.0
+        };
+        flat * t * (50.0 + 10.0 * below)
+            + segments * (primitive(r - below * t) - primitive(r - (10.0 + below) * t)) / t
+    }
+
+    fn check(b: &Brep, y: f64, below: f64, angle: f64, want: f64) {
+        let wall = b
+            .faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(p)
+            if p.frame().z().y.abs()>0.999_999 && (p.frame().origin().y-y).abs()<1e-9)
+            })
+            .unwrap()
+            .id();
+        let plane =
+            Plane::new(Frame::new(Point3::new(0.0, 0.0, -below), Vec3::Z, Vec3::X).unwrap());
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let settings = Settings::new().with_proofs(proofs);
+            let mut scratch = Scratch::new();
+            let doc = Document::default();
+            let stop = Stop::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let body = scx_local::draft_faces(b, &[wall], &plane, UnitVec3::Z, angle, &mut cx)
+                .unwrap()
+                .body;
+            assert_eq!(class(&body), Class::Solid);
+            assert_eq!(body.faces().len(), b.faces().len());
+            let got = vol(&body);
+            assert!(
+                (got - want).abs() <= 1e-6,
+                "{proofs:?}, angle {angle}, below {below}: {got} vs {want}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_rounded_corner_and_a_level_or_lower_hinge() {
+        let stock = block([0.; 3], [20., 20., 10.]);
+        let edge = stock
+            .edges()
+            .find(|e| {
+                [e.start(), e.end()].iter().all(|v| {
+                    let p = v.point();
+                    (p.x - 20.).abs() < 1e-9 && (p.y - 20.).abs() < 1e-9
+                })
+            })
+            .unwrap()
+            .id();
+        let b = rounded_at(&stock, vec![(vec![edge], 2.)]);
+        assert_eq!(b.faces().len(), 7);
+        for deg in [0.5, 2., 5.] {
+            let angle = deg * PI / 180.;
+            for below in [0., 0.001, 0.1, 2.] {
+                let want = 3960. + 10. * PI - removed(18., 2., 0.5, below, angle);
+                check(&b, 20., below, angle, want);
+            }
+        }
+    }
+
+    #[test]
+    fn one_straight_wall_between_two_half_cylinders() {
+        for seam in [0., 37., 90., 180.] {
+            let (s, c) = fmath::sin_cos(seam * PI / 180.);
+            let mut b = block([-10., -5., 0.], [20., 10., 10.]);
+            for x in [10., -10.] {
+                let frame =
+                    Frame::new(Point3::new(x, 0., 0.), Vec3::Z, Vec3::new(c, s, 0.)).unwrap();
+                let end = made::cylinder(&frame, mm(5.), mm(10.), &Document::default())
+                    .unwrap()
+                    .body;
+                b = op(&b, &end, BooleanOp::Union);
+            }
+            for deg in [0.5, 5.] {
+                let angle = deg * PI / 180.;
+                check(
+                    &b,
+                    5.,
+                    0.,
+                    angle,
+                    2000. + 250. * PI - removed(20., 5., 1., 0., angle),
+                );
+            }
+        }
+    }
+}

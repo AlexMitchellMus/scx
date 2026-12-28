@@ -1,0 +1,115 @@
+// Written for solidcorex. Apache-2.0.
+//! Two bars of radius 13 and length 80 from one point, their far ends open and overlapping (issue
+//! #905, row PF10834). Below about 18.5 degrees each end is two faces: a crescent, and a segment in
+//! the V between the mouths.
+//!
+//! With every one of them open the shell is the joined bars less two bars of radius 13 less the
+//! wall, from the wall to the ends. The volumes are that difference, integrated over slices square
+//! to y, each the area of two rectangles joined, less that of two smaller ones.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
+use scx_make::cylinder;
+use scx_num::budget::Stop;
+use scx_num::fmath::{cos, sin};
+use scx_num::vector3d::Vec3;
+use scx_offset::{Join, OffsetError, OffsetUnsupported, ShellWhy, shell};
+use scx_surface::Surface;
+
+use crate::sc_b11::{frame, mm, p3, rel, sound, vol};
+
+/// The joined bars `angle` degrees apart, with the faces in the planes of their far ends. A bar's
+/// seam lies in the plane of the two, or square to it where `turned`.
+fn bars(angle: f64, turned: [bool; 2]) -> (Brep, Vec<FaceId>) {
+    let a = angle.to_radians();
+    let ways = [[0.0, 0.0, 1.0], [sin(a), 0.0, cos(a)]];
+    let across = [[1.0, 0.0, 0.0], [cos(a), 0.0, -sin(a)]];
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let [one, two] = [0, 1].map(|i| {
+        let seam = if turned[i] {
+            [0.0, 1.0, 0.0]
+        } else {
+            across[i]
+        };
+        let f = frame([0.0; 3], ways[i], seam);
+        cylinder(&f, mm(13.0), mm(80.0), &mut cx).unwrap().body
+    });
+    let body = boolean(&one, &two, BooleanOp::Union, &mut cx).unwrap().body;
+    let ends = body.faces().filter(|f| {
+        let Surface::Plane(p) = f.surface() else {
+            return false;
+        };
+        ways.iter().any(|&[x, y, z]| {
+            let d = Vec3::new(x, y, z);
+            let off = (p.frame().origin() - p3([0.0; 3])).dot(d) - 80.0;
+            p.frame().z().as_vec().cross(d).length() < 1e-9 && off.abs() < 1e-7
+        })
+    });
+    let ends = ends.map(scx_brep::Face::id).collect();
+    (body, ends)
+}
+
+fn shelled(body: &Brep, open: &[FaceId], wall: f64, proofs: Proofs) -> Result<Brep, OffsetError> {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    shell(body, open, mm(-wall), Join::Extend, &mut cx).map(|d| d.body)
+}
+
+#[test]
+fn both_mouths_open_all_over_are_one_opening() {
+    for (angle, wall, want) in [
+        (12.7, 0.5, 4208.885856),
+        (12.7, 2.0, 15877.811805),
+        (12.7, 3.0, 22892.913969),
+    ] {
+        let (body, ends) = bars(angle, [false; 2]);
+        assert_eq!(ends.len(), 4, "{angle}: two faces at each end");
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let case = format!("{angle} degrees, wall {wall}, {proofs:?}");
+            let made = shelled(&body, &ends, wall, proofs).unwrap();
+            sound(&case, &made);
+            assert!(rel(vol(&made), want) < 1e-9, "{case}: {}", vol(&made));
+        }
+    }
+}
+
+/// With the V's two faces closed a wall stands behind them, and the filling of the V must not grow
+/// out under the open crescents: 16052.216 at wall 2, where 16133.826 came back.
+#[test]
+fn a_v_left_closed_narrows_no_mouth() {
+    for (angle, turned) in [
+        (12.7, [false; 2]),
+        (13.0, [false; 2]),
+        (12.7, [true; 2]),
+        (12.7, [false, true]),
+    ] {
+        let (body, ends) = bars(angle, turned);
+        let across = |f: FaceId| {
+            let b = body.face(f).unwrap().bounding_box().unwrap();
+            b.max().y - b.min().y
+        };
+        let mouths: Vec<FaceId> = ends.into_iter().filter(|&f| across(f) > 25.0).collect();
+        assert_eq!(mouths.len(), 2);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for wall in [0.5, 2.0] {
+                let made = shelled(&body, &mouths, wall, proofs);
+                let Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+                    ShellWhy::OpeningLost { face },
+                ))) = made
+                else {
+                    panic!(
+                        "{angle} degrees, {turned:?}, wall {wall}: {:?}",
+                        made.map(|b| vol(&b))
+                    );
+                };
+                assert!(mouths.contains(&face));
+            }
+        }
+    }
+}
