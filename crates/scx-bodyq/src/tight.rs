@@ -11,7 +11,7 @@
 //! - **The boundary.** Each edge's curve over its interval is searched in one parameter: a
 //!   cell is dropped when its enclosure lies at or below the best end so far, or when the
 //!   enclosure of the derivative excludes 0 (a monotone cell's largest value is at an end of
-//!   the cell, which a neighbour or the interval end holds); a cell whose range is within the
+//!   the cell, whose value was read where it was cut); a cell whose range is within the
 //!   tolerance is taken whole, else narrowed to its turning point by an interval Newton step
 //!   on the derivative (the pin solves for these points), or halved where no step applies.
 //!   Across a knot of a NURBS curve the derivative's enclosure holds both sides, so a kink
@@ -22,7 +22,8 @@
 //!   ([`conic_span_max`]), so it is never searched.
 //! - **The interior.** The face's uv hull is searched the same way with
 //!   [`Surface::along`], which also encloses the two partials of the coordinate. A cell with a
-//!   partial that excludes 0 has no critical point; a cell [`Face::side_of_cell`] proves
+//!   partial that excludes 0 has no critical point, nor a ridge, for one that ends on a line
+//!   where a partial may step is read past it ([`Surface::past_steps`]); a cell [`Face::side_of_cell`] proves
 //!   outside the face holds no point of it. What is left is halved on the partial whose
 //!   enclosure moves the range most, until its range is within the tolerance. A trim that is
 //!   itself the maximum (a cut of a cylinder at `z = 0.3`) leaves no cell at all: the
@@ -1162,6 +1163,13 @@ impl Run<'_> {
                 if !can_halve {
                     return Ok(None);
                 }
+                // As below: a cell's end is read where it is cut.
+                let m = value(curve.point_over(Ivl::from(mid)));
+                if m.is_finite() {
+                    best = best.max(m.hi);
+                    reached = reached.max(m.mid());
+                    held = held.max(m.lo);
+                }
                 stack.push((mid, b, depth + 1));
                 stack.push((a, mid, depth + 1));
                 continue;
@@ -1173,8 +1181,8 @@ impl Run<'_> {
             let d = curve.jet_over::<Ivl, 1>(cell, Approach::Above).d[0];
             let slope = signed(pick(d.x, d.y, d.z, axis), sign);
             if slope.lo > 0.0 || slope.hi < 0.0 {
-                // Monotone: the largest is at an end of the cell, which the interval's ends
-                // or the neighbouring cell hold.
+                // Monotone: the largest is at an end of the cell, which was read when it was
+                // cut there, or is an end of the interval or of a scanned span.
                 continue;
             }
             // The mean-value form about the middle, met with the natural range: second order
@@ -1183,6 +1191,9 @@ impl Run<'_> {
             let r = if slope.is_finite() {
                 let m = value(curve.point_over(Ivl::from(mid)));
                 if m.is_finite() {
+                    // A kink at the cut has a slope of one sign in either half, so neither
+                    // holds it: the cut's own value does (PF10912).
+                    best = best.max(m.hi);
                     reached = reached.max(m.mid());
                     held = held.max(m.lo);
                 }
@@ -1220,6 +1231,14 @@ impl Run<'_> {
                     continue;
                 }
                 Turning::Halve => {}
+            }
+            if !slope.is_finite() {
+                let m = value(curve.point_over(Ivl::from(mid)));
+                if m.is_finite() {
+                    best = best.max(m.hi);
+                    reached = reached.max(m.mid());
+                    held = held.max(m.lo);
+                }
             }
             stack.push((mid, b, depth + 1));
             stack.push((a, mid, depth + 1));
@@ -1730,7 +1749,10 @@ impl Run<'_> {
         let mut stack = vec![(uv, 0u32)];
         while let Some((cell, depth)) = stack.pop() {
             self.charge(1)?;
-            let Some(a) = face.surface().along(dir, cell) else {
+            // A cell that ends on a line where the slope may step is read past it, so a ridge
+            // there is in the cell below it (PF10912).
+            let read = face.surface().past_steps(cell, uv);
+            let Some(a) = face.surface().along(dir, read) else {
                 // A cell the surface cannot enclose (a rational patch whose weights are
                 // not proved positive): halve it.
                 let (lo, hi) = (cell.min(), cell.max());
