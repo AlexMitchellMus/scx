@@ -703,6 +703,10 @@ pub struct BlendOptions {
     /// callers.
     #[doc(hidden)]
     pub past_side: PastSide,
+    /// The pairs of vertices that opening a line two rounds touch along made of one (row `PF10807`):
+    /// the new vertices made at the two of a pair stay two. The blend sets it; not for callers.
+    #[doc(hidden)]
+    pub opened: Vec<[VertexId; 2]>,
     /// The choice of single edges (row `PF9455`): a round of a listed edge ends as listed, any other
     /// as [`BlendOptions::surface_extension`]. For a blend that makes rounds of earlier operations
     /// again with a new one: each keeps the choice it was made with. Refused before anything is
@@ -1133,6 +1137,7 @@ impl BlendOptions {
             extension: self.surface_extension,
             listed: self.edge_extensions.as_slice(),
             ends: self.ends,
+            opened: self.opened.as_slice(),
         }
     }
 
