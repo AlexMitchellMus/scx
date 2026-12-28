@@ -11,18 +11,32 @@
 //! flanks have not moved. Turns of the moved groove stand apart at a radius exactly where the
 //! width there is under the pitch, and the groove is open exactly where it is above nought.
 //!
+//! **Two readings of one screw.** The heights are those of the first flank's screw. A second screw
+//! that is not that one to the last bit, read back from a net of its own for one, carries its line
+//! away from where the first would: a pitch a little greater adds up over the turns. How far, over
+//! every turn of its flank and one more at each end, is enclosed ([`apart`]), and the flank is read
+//! at every distance that far to either side of the one asked. So is the little by which a line
+//! stands out of the half-plane. The enclosure holds for each turn of one flank against each turn
+//! of the other, not for the first pair alone. How near two screws must be to be tried at all is
+//! asked beside the lines, not from the screws' own origins: where they stand along the axis says
+//! nothing of how well they agree.
+//!
 //! Deviations: the pin proves the gap's sign by its rate along the radius, one sign over the
 //! whole band, and refuses a thread without; here the radii are covered by cells, halved until
 //! each is decided, so a square thread, whose width hardly changes, is read too. The pin moves
 //! both flanks by one distance; here each has its own.
 
-use scx_num::budget::{Stop, Stopped};
+use core::f64::consts::TAU;
+
+use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 
 use super::ScrewLine;
 use super::order::{Affine, Flank, STOPPED};
 use super::section::LineSection;
+use crate::one_to_one::Halted;
+use crate::procedural::Screw;
 
 /// The most cells the radii are cut into, and the most times one is halved (the pin's caps).
 const CELLS: usize = 4096;
@@ -50,6 +64,23 @@ struct Side {
     grows: f64,
     /// The radius at the line's start, and its rate.
     radius: [f64; 2],
+    /// How far the flank's own sweep may stand from this section carried by the first flank's
+    /// screw, for a point of the line between its two ends.
+    off: f64,
+}
+
+/// How far from where `screw` carries it a point within `size` of `at`, a point of `screw`'s axis,
+/// may be carried by `other`, over every turn of `other`'s stations and one more at each end: over
+/// a turn by `t` the axes' directions `k`, `j` with a difference `e` turn it at most `5 e size`
+/// apart, axes `g` apart `2 g`, and the lifts `|l k - m j| |t|`.
+fn apart(screw: &Screw, other: &Screw, at: Point3, size: f64) -> f64 {
+    let (k, j) = (screw.axis().as_vec(), other.axis().as_vec());
+    let to = other.origin() - at;
+    let across = (to - j * to.dot(j)).length();
+    let lift = (k * (screw.pitch() / TAU) - j * (other.pitch() / TAU)).length();
+    let turn = other.turn();
+    let most = turn.min().abs().max(turn.max().abs()) + TAU;
+    5.0 * (k - j).length() * size + 2.0 * across + lift * most
 }
 
 /// Whether a condition holds over a range of radii.
@@ -63,9 +94,23 @@ pub enum OverRadii {
     Undecided,
 }
 
+/// Why a flank's height is not given.
+enum Unread {
+    /// It is not enclosed over so wide a range.
+    Not,
+    /// The search was cut short.
+    Halted(Halted),
+}
+
 impl Side {
     /// The height of the flank moved by `by` out of the groove, over the radii `r`.
-    fn height(&self, by: f64, r: Ivl, radial: Vec3, stop: &Stop) -> Result<Ivl, &'static str> {
+    fn height(
+        &self,
+        by: f64,
+        r: Ivl,
+        radial: Vec3,
+        (budget, stop): (&mut Budget, &Stop),
+    ) -> Result<Ivl, Unread> {
         let d = self.grows * by;
         let [start, rate] = self.radius;
         // A point moves by `|d|`, so its radius changes by no more; the ends of the line's piece
@@ -73,25 +118,47 @@ impl Side {
         let past = d.abs() + 1.0e-6 * r.hi;
         let (near, far) = (r.lo - past, r.hi + past);
         if near <= 0.0 {
-            return Err("the flank's line would run on to the axis");
+            return Err(Unread::Not);
         }
         let (a, b) = ((near - start) / rate, (far - start) / rate);
+        // Past the line's ends what its two points are off by grows as the line runs on.
+        let on = |t: f64| t.abs() + (1.0 - t).abs();
+        let off = (Ivl::from(self.off) * Ivl::from(on(a).max(on(b)))).hi;
+        if off.is_nan() || off > 1.0e-7 * r.hi {
+            return Err(Unread::Not);
+        }
+        let d = Ivl::from(d) + Ivl::new(-off, off);
+        let mut work = 0;
         let flank = Flank {
             section: &self.section,
             radius: Affine {
                 origin: Ivl::from(start),
                 rate: Ivl::from(rate),
             },
-            distance: Affine::fixed(Ivl::from(d)),
+            distance: Affine::fixed(d),
             radial,
             stop,
         };
         let family = Ivl::from(0.0);
-        let at = flank.inverse(Ivl::new(a.min(b), a.max(b)), Affine::fixed(r), family)?;
-        let found = (self.section).family_bounds(at.lo, at.hi, radial, Ivl::from(d))?;
-        found
-            .map(|b| b.section.height)
-            .ok_or("the flank's height is not enclosed")
+        let at = flank.inverse(
+            Ivl::new(a.min(b), a.max(b)),
+            Affine::fixed(r),
+            family,
+            &mut work,
+        );
+        // The search is capped (4096 cells and 48 steps); what it took is paid for once it is known.
+        budget
+            .charge(work)
+            .map_err(|e| Unread::Halted(Halted::Exhausted(e)))?;
+        let at = at.map_err(|why| {
+            if why == STOPPED {
+                Unread::Halted(Halted::Stopped)
+            } else {
+                Unread::Not
+            }
+        })?;
+        let found = (self.section).family_bounds(at.lo, at.hi, radial, d);
+        (found.ok().flatten().map(|b| b.section.height)).ok_or(Unread::Not)
     }
 }
 
@@ -105,37 +172,54 @@ impl ThreadGroove {
         let [(first, _), (second, _)] = flanks;
         let (screw, other) = (&first.screw, &second.screw);
         let (origin, axis, pitch) = (screw.origin(), screw.axis().as_vec(), screw.pitch());
-        let size = (first.points.iter().chain(&second.points))
-            .map(|&p| (p - origin).length())
+        // The axis beside the first line: where a screw's own origin stands along it is no matter.
+        let at = origin + axis * (first.points[0] - origin).dot(axis);
+        let lines = || first.points.iter().chain(&second.points);
+        let size = lines()
+            .map(|&p| (p - at).length())
             .fold(pitch.abs(), f64::max);
+        // Reading the points and the origins rounds each coordinate, and their differences.
+        let rounding = 32.0
+            * f64::EPSILON
+            * lines().map(|p| p.to_vec().length()).fold(
+                origin.to_vec().length() + other.origin().to_vec().length(),
+                f64::max,
+            );
         let near = ONE_SCREW * size;
         let out = |v: Vec3| v - axis * v.dot(axis);
         let one = (other.axis().as_vec() - axis).length() <= ONE_SCREW
             && (other.pitch() - pitch).abs() <= near
-            && out(other.origin() - origin).length() <= near;
+            && out(other.origin() - at).length() <= near + rounding;
+        let off = if other == screw {
+            [0.0; 2]
+        } else {
+            [0.0, apart(screw, other, at, size)]
+        };
         let radial = out(first.points[0] - origin);
         let far = radial.length();
         if !one || pitch == 0.0 || far <= near {
             return None;
         }
         let radial = radial * (1.0 / far);
-        let side = |(line, grows): (&ScrewLine, f64)| {
+        let side = |(line, grows): (&ScrewLine, f64), off: f64| {
             let [a, b] = line.points;
             // Both ends on the half-plane, so the radius runs evenly along the line.
             let on = |p| {
                 let v = out(p - origin);
                 let r = v.dot(radial);
-                (r > 0.0 && (v - radial * r).length() <= near).then_some(r)
+                let beside = (v - radial * r).length();
+                (r > 0.0 && beside <= near + rounding).then_some((r, beside))
             };
-            let (from, to) = (on(a)?, on(b)?);
+            let ((from, a_off), (to, b_off)) = (on(a)?, on(b)?);
             let section = LineSection::new((a, b), (0.0, 1.0), (origin, axis, pitch), 0.0)?;
             ((to - from).abs() > near).then_some(Side {
                 section,
                 grows,
                 radius: [from, to - from],
+                off: off + a_off.max(b_off) + rounding,
             })
         };
-        let [a, b] = [side(flanks[0])?, side(flanks[1])?];
+        let [a, b] = [side(flanks[0], off[0])?, side(flanks[1], off[1])?];
         // Which way each flank's height goes as the groove grows, and where it stands, halfway.
         let read = |s: &Side| {
             let b = s
@@ -175,21 +259,31 @@ impl ThreadGroove {
     }
 
     /// Over the radii `r` the width along the axis of the groove with its flanks, in the order
-    /// they were given, moved out of it by `moves`: enclosed, and below nought where the flanks
+    /// they were given, moved out of it by `moves`: enclosed at every turn, and below nought where the flanks
     /// have passed each other. `Ok(None)` where it is not read over so wide a range.
     ///
     /// # Errors
     ///
-    /// The operation's stop.
-    pub fn width(&self, moves: [f64; 2], r: Ivl, stop: &Stop) -> Result<Option<Ivl>, Stopped> {
-        let [a, b] = &self.flanks;
-        let heights =
-            [(a, moves[0]), (b, moves[1])].map(|(side, by)| side.height(by, r, self.radial, stop));
-        let (first, second) = match heights {
-            [Ok(a), Ok(b)] => (a, b),
-            [Err(STOPPED), _] | [_, Err(STOPPED)] => return Err(Stopped),
-            _ => return Ok(None),
-        };
+    /// The stop, and the budget: a unit for the question and one for each cell and step of the two
+    /// flanks' searches.
+    pub fn width(
+        &self,
+        moves: [f64; 2],
+        r: Ivl,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Ivl>, Halted> {
+        stop.check().map_err(|_| Halted::Stopped)?;
+        budget.charge(1).map_err(Halted::Exhausted)?;
+        let mut heights = [Ivl::from(0.0); 2];
+        for ((height, side), by) in heights.iter_mut().zip(&self.flanks).zip(moves) {
+            *height = match side.height(by, r, self.radial, (&mut *budget, stop)) {
+                Ok(h) => h,
+                Err(Unread::Not) => return Ok(None),
+                Err(Unread::Halted(h)) => return Err(h),
+            };
+        }
+        let [first, second] = heights;
         let (low, high) = if self.lower == 0 {
             (first, second)
         } else {
@@ -200,7 +294,8 @@ impl ThreadGroove {
     }
 
     /// Whether the groove with its flanks moved by `moves` is narrower than the pitch at every
-    /// radius of `radii`, so that no two of its turns touch.
+    /// radius of `radii`, so that no two of its turns touch. The flanks are the sweeps: a net that
+    /// stands for one is allowed for by the caller, in the moves.
     ///
     /// # Errors
     ///
@@ -209,9 +304,10 @@ impl ThreadGroove {
         &self,
         moves: [f64; 2],
         radii: [f64; 2],
+        budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<OverRadii, Stopped> {
-        self.held(moves, radii, stop, |w| Ivl::from(self.pitch) - w)
+    ) -> Result<OverRadii, Halted> {
+        self.held(moves, radii, (budget, stop), |w| Ivl::from(self.pitch) - w)
     }
 
     /// Whether the groove with its flanks moved by `moves` is wider than nought at every radius
@@ -224,9 +320,10 @@ impl ThreadGroove {
         &self,
         moves: [f64; 2],
         radii: [f64; 2],
+        budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<OverRadii, Stopped> {
-        self.held(moves, radii, stop, |w| w)
+    ) -> Result<OverRadii, Halted> {
+        self.held(moves, radii, (budget, stop), |w| w)
     }
 
     /// Whether `room` of the width is above nought at every radius (module docs).
@@ -234,9 +331,9 @@ impl ThreadGroove {
         &self,
         moves: [f64; 2],
         [from, to]: [f64; 2],
-        stop: &Stop,
+        (budget, stop): (&mut Budget, &Stop),
         room: impl Fn(Ivl) -> Ivl,
-    ) -> Result<OverRadii, Stopped> {
+    ) -> Result<OverRadii, Halted> {
         let mut pending = vec![(Ivl::new(from.min(to), from.max(to)), 0_u32)];
         let mut decided = true;
         for _ in 0..CELLS {
@@ -247,7 +344,7 @@ impl ThreadGroove {
                     OverRadii::Undecided
                 });
             };
-            let room = self.width(moves, cell, stop)?.map(&room);
+            let room = self.width(moves, cell, budget, stop)?.map(&room);
             if room.is_some_and(|x| x.lo > 0.0) {
                 continue;
             }

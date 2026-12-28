@@ -1538,11 +1538,17 @@ pub(crate) fn hollow_choosing(
             ));
     }
     // So it is for a pocket with a thread whose turns run into each other (row `PF10713`).
+    // A thin pin beside it holds no cavity and is taken off first, as after an offset's refusal
+    // (`crate::thin`), which reads what is left for its thread again.
     // perf: every body's faces are read for a thread's two flanks.
     if join == Join::Extend
-        && let Some(other) = crate::features::cavity_in_bands(body, &opened, thickness, cx)
-            .map_err(|e| wall(e, thickness, body))?
+        && let Some(pocket) = crate::features::banded_pocket(body, &opened, thickness, cx)?
     {
+        if let Some(done) = shell_without_pins(body, &opened, outer, thickness, cx)? {
+            return Ok(done);
+        }
+        let other =
+            (pocket.cavity(body, &opened, thickness, cx)).map_err(|e| wall(e, thickness, body))?;
         return by_boolean(outer, &other, t, Report::empty(0), cx);
     }
     // An open face's step along a round run on past an edge whose offsets part: the cavity's

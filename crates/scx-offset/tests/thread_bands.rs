@@ -9,16 +9,18 @@
 
 use core::f64::consts::{FRAC_PI_6, PI, TAU};
 
-use scx_brep::Brep;
-use scx_brep::op::Proofs;
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope, check};
 use scx_make::{Screw, ScrewAxis, screw};
+use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_offset::{Join, shell};
 use scx_planar::Region;
 
 use crate::blunt_end::with;
-use crate::sc_b11::{block, cut, cylinder, frame, mm, polygon, solid_shells, vol, with_cx};
+use crate::sc_b11::{block, cut, cylinder, frame, mm, polygon, solid_shells, union, vol, with_cx};
 
 /// The bore's radius, the groove's floor, half its floor's width, where its middle starts, and the
 /// block's height.
@@ -116,13 +118,17 @@ impl Thread {
 
     /// What is wrong with the closed shell of wall `w`, or the number of faces of its void.
     pub fn shelled(self, w: f64, proofs: Proofs) -> Result<usize, String> {
-        let body = self.body();
+        self.shelled_of(&self.body(), w, proofs)
+    }
+
+    /// The same of `body`, this thread's with something on it that holds no cavity.
+    fn shelled_of(self, body: &Brep, w: f64, proofs: Proofs) -> Result<usize, String> {
         let made = with(proofs, |cx| {
-            shell(&body, &[], mm(-w), Join::Extend, cx).map(|d| d.body)
+            shell(body, &[], mm(-w), Join::Extend, cx).map(|d| d.body)
         });
         let made = made.map_err(|e| format!("refused {e:?}"))?;
         let report = with(proofs, |cx| check(&made, cx, Scope::Full).unwrap());
-        let (got, want) = (vol(&body) - vol(&made), self.void(w));
+        let (got, want) = (vol(body) - vol(&made), self.void(w));
         let shells = solid_shells(&made);
         if !report.is_clean() || report.class != Class::Solid || shells != 2 {
             return Err(format!("WRONG {shells} shells, volume {got}, {report:?}"));
@@ -191,4 +197,60 @@ fn a_left_hand_thread_and_a_coarser_one_shell_so_too() {
         Proofs::Sample,
         &[(-1.0, 2.6, 37.0, 0.5), (1.5, 2.6, 37.0, 1.2)],
     );
+}
+
+/// The thread's body with a thin round pin on its top, which every wall here leaves solid.
+fn with_pin(thread: Thread) -> Brep {
+    let pin = cylinder([9.0, 9.0, HIGH], [0.0, 0.0, 1.0], 0.15, 2.0);
+    union(&thread.body(), &pin)
+}
+
+/// A thin pin beside the thread comes off first, and what is left is shelled in bands.
+#[test]
+fn a_thin_pin_beside_the_thread_stays_solid() {
+    let thread = Thread {
+        pitch: 1.0,
+        turns: 1.1,
+        start: 37.0,
+    };
+    assert_eq!(
+        thread.shelled_of(&with_pin(thread), 0.5, Proofs::Sample),
+        Ok(14)
+    );
+}
+
+/// Once the bands are chosen a step's refusal, or a budget spent inside one, is the shell's, with a
+/// thin pin beside the thread as without: no other route is tried after it.
+#[test]
+fn a_band_refused_or_out_of_budget_is_the_shell_s_own_answer() {
+    let thread = Thread {
+        pitch: 1.0,
+        turns: 1.1,
+        start: 37.0,
+    };
+    let bodies = [thread.body(), with_pin(thread)];
+    let refused = |body: &Brep, w: f64, limit: Option<u64>| {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let settings = limit.map_or(settings, |n| settings.with_budget(n));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        shell(body, &[], mm(-w), Join::Extend, &mut cx)
+            .map(|_| ())
+            .map_err(|e| (e.kind(), e.name()))
+    };
+    let [alone, pinned] = bodies.each_ref().map(|b| refused(b, 3.0, None));
+    assert_eq!(alone, pinned);
+    assert_eq!(alone.unwrap_err().0, ErrorKind::Unsupported);
+    // the budget of the reading, of a band's local edit and of its Boolean
+    for (w, limit, name) in [
+        (0.5, 1_000, "offset_exhausted"),
+        (3.0, 400_000, "offset_local"),
+        (0.5, 200_000, "exhausted"),
+    ] {
+        for body in &bodies {
+            let got = refused(body, w, Some(limit)).unwrap_err();
+            assert_eq!(got, (ErrorKind::Exhausted, name), "wall {w}, {limit}");
+        }
+    }
 }

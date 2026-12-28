@@ -5,11 +5,12 @@
 
 use core::f64::consts::{FRAC_PI_6, TAU};
 
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::one_to_one::Halted;
 use scx_surface::{
     Generator, Motion, OverRadii, Procedural, Screw, ScrewLine, Surface, Sweep, ThreadGroove,
     screw_line,
@@ -108,7 +109,10 @@ fn the_width_is_the_moved_lines_wherever_the_flanks_stand() {
                 } else {
                     [w, 0.3 * w]
                 };
-                let got = g.width(moves, Ivl::from(r), &stop).unwrap().unwrap();
+                let got = g
+                    .width(moves, Ivl::from(r), &mut Budget::unlimited(), &stop)
+                    .unwrap()
+                    .unwrap();
                 let want = height(r, w, pitch.abs()) + height(r, 0.3 * w, pitch.abs());
                 assert!(
                     got.lo - 1e-9 < want && want < got.hi + 1e-9 && got.hi - got.lo < 1e-8,
@@ -138,14 +142,22 @@ fn the_turns_of_an_m6_groove_meet_from_the_wall_worked_out_by_hand() {
     };
     assert!((meets - 0.2157).abs() < 1e-4, "{meets}");
     let apart = |w: f64| {
-        g.turns_apart([w, w], [2.4585 + w, FLOOR + w], &stop)
-            .unwrap()
+        g.turns_apart(
+            [w, w],
+            [2.4585 + w, FLOOR + w],
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap()
     };
     assert_eq!(apart(meets - 1e-6), OverRadii::Everywhere);
     assert_eq!(apart(meets + 1e-6), OverRadii::Fails);
     assert_eq!(apart(1.2), OverRadii::Fails);
     // the two flanks moved in past each other leave no groove at the floor
-    let open = |by: f64| g.open([by, by], [2.4585, FLOOR], &stop).unwrap();
+    let open = |by: f64| {
+        g.open([by, by], [2.4585, FLOOR], &mut Budget::unlimited(), &stop)
+            .unwrap()
+    };
     assert_eq!(open(-0.05), OverRadii::Everywhere);
     assert_eq!(open(-0.06), OverRadii::Fails);
 }
@@ -161,4 +173,96 @@ fn two_flanks_of_other_screws_or_of_one_side_are_no_groove() {
     assert!(ThreadGroove::new([(&low, down), (&high, up)]).is_some());
     assert!(ThreadGroove::new([(&low, down), (&other, up)]).is_none());
     assert!(ThreadGroove::new([(&low, down), (&high, -up)]).is_none());
+}
+
+/// A square flank at height `at` from radius 3 in to 2.3, by `turns` turns of a screw of `pitch`
+/// about the z axis; and the way it grows.
+fn square(at: f64, pitch: f64, turns: i32, up: f64) -> (ScrewLine, f64) {
+    let screw = Screw::stationed(
+        Point3::ORIGIN,
+        Vec3::Z.normalized().unwrap(),
+        pitch,
+        None,
+        (0..=10 * turns)
+            .map(|i| TAU * f64::from(i) / 10.0)
+            .collect(),
+    )
+    .unwrap();
+    let line = Generator::Line {
+        origin: Point3::new(3.0, 0.0, at),
+        direction: Vec3::new(-0.7, 0.0, 0.0),
+    };
+    let range = Extent1d::new(0.0, 1.0).unwrap();
+    let sweep = Sweep::from_generator(&line, range, Motion::Screw(screw)).unwrap();
+    let made = Procedural::new(scx_surface::Definition::Sweep(sweep)).unwrap();
+    let line = screw_line(&Surface::Procedural(std::sync::Arc::new(made))).unwrap();
+    let grows = grows(&line, up);
+    (line, grows)
+}
+
+/// Whether the turns between two square flanks are proved apart, in both orders; `None` for no
+/// groove.
+fn both_orders(low: &(ScrewLine, f64), high: &(ScrewLine, f64), by: f64) -> [Option<OverRadii>; 2] {
+    let (low, high) = ((&low.0, low.1), (&high.0, high.1));
+    [[low, high], [high, low]].map(|flanks| {
+        let g = ThreadGroove::new(flanks)?;
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        Some(
+            g.turns_apart([by, by], [2.4, 2.9], &mut budget, &stop)
+                .unwrap(),
+        )
+    })
+}
+
+/// A second screw whose pitch is a little greater runs into the next turn of the first after some
+/// turns, though at the first turn they stand apart (t2 1357I): far along the axis, where the
+/// places' own size had let that pass for one screw.
+#[test]
+fn a_second_screw_that_gains_on_the_first_is_not_called_apart() {
+    let low = square(1.0e6, 1.0, 3, -1.0);
+    let gaining = square(1.0e6 + 0.999_75, 1.0001, 3, 1.0);
+    for got in both_orders(&low, &gaining, 0.000_09) {
+        assert_ne!(got, Some(OverRadii::Everywhere));
+    }
+    // the same with one screw is apart: 0.99975 and 0.00018 of 1
+    let one = square(1.0e6 + 0.999_75, 1.0, 3, 1.0);
+    for got in both_orders(&low, &one, 0.000_09) {
+        assert_eq!(got, Some(OverRadii::Everywhere));
+    }
+}
+
+/// So near that the two are tried as one screw: what the pitches differ by adds up over the turns,
+/// 1e-9 a turn, and the room left is 1e-7.
+#[test]
+fn what_two_readings_of_a_screw_differ_by_adds_up_over_the_turns() {
+    for (turns, apart) in [(3, true), (400, false)] {
+        let low = square(0.0, 1.0, turns, -1.0);
+        let high = square(1.0 - 1.0e-7, 1.0 + 1.0e-9, turns, 1.0);
+        for got in both_orders(&low, &high, 0.0) {
+            let got = got.unwrap();
+            assert_eq!(
+                got == OverRadii::Everywhere,
+                apart,
+                "{turns} turns: {got:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_question_ends_with_its_budget_and_its_stop() {
+    let g = groove(1.0, 0.0, false);
+    let ask = |budget: &mut Budget, stop: &Stop| g.turns_apart([0.2; 2], [2.66, 3.2], budget, stop);
+    let mut whole = Budget::unlimited();
+    assert_eq!(
+        ask(&mut whole, &Stop::new()).unwrap(),
+        OverRadii::Everywhere
+    );
+    assert!(whole.used() > 4);
+    let short = ask(&mut Budget::new(whole.used() - 1), &Stop::new());
+    assert!(matches!(short, Err(Halted::Exhausted(_))), "{short:?}");
+    let stop = Stop::new();
+    stop.set();
+    let stopped = ask(&mut Budget::unlimited(), &stop);
+    assert!(matches!(stopped, Err(Halted::Stopped)), "{stopped:?}");
 }

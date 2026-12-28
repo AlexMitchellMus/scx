@@ -72,7 +72,12 @@ impl Flank<'_> {
     /// The graph's derivative, proved on a covering of `source` (the pin's
     /// `graph_derivative`): one wide interval may lose the normal's dependencies, so an
     /// undecided cell is halved, up to the pin's 4096 cells and depth 32.
-    fn graph_derivative(&self, source: Ivl, family: Ivl) -> Result<GraphDerivative, &'static str> {
+    fn graph_derivative(
+        &self,
+        source: Ivl,
+        family: Ivl,
+        work: &mut u64,
+    ) -> Result<GraphDerivative, &'static str> {
         let increasing = self.radius.rate.lo > 0.0;
         if !increasing && self.radius.rate.hi >= 0.0 {
             return Err("thread source radial direction is unresolved");
@@ -82,6 +87,7 @@ impl Flank<'_> {
         let mut result: Option<Ivl> = None;
         while let Some((cell, depth)) = pending.pop() {
             self.stop.check().map_err(|_| STOPPED)?;
+            *work = work.saturating_add(1);
             budget = budget
                 .checked_sub(1)
                 .ok_or("thread graph certificate budget exceeded")?;
@@ -116,13 +122,19 @@ impl Flank<'_> {
     }
 
     /// The line parameter where the section's radius is `radius`, enclosed, within `x` (the
-    /// pin's `inverse`).
+    /// pin's `inverse`). The cells and steps it took are added to `work`, however it ends.
     ///
     /// # Errors
     ///
     /// No unique regular crossing is isolated, or the graph is not proved.
-    pub(crate) fn inverse(&self, x: Ivl, radius: Affine, family: Ivl) -> Result<Ivl, &'static str> {
-        self.inverse_cell(x, radius, family)?
+    pub(crate) fn inverse(
+        &self,
+        x: Ivl,
+        radius: Affine,
+        family: Ivl,
+        work: &mut u64,
+    ) -> Result<Ivl, &'static str> {
+        self.inverse_cell(x, radius, family, work)?
             .ok_or("thread radial inverse chart is unresolved")
     }
 
@@ -134,12 +146,13 @@ impl Flank<'_> {
         mut x: Ivl,
         radius: Affine,
         family: Ivl,
+        work: &mut u64,
     ) -> Result<Option<Ivl>, &'static str> {
         let enclose = |source: Ivl| {
             self.section
                 .family_bounds(source.lo, source.hi, self.radial, self.distance.at(family))
         };
-        let derivative = self.graph_derivative(x, family)?;
+        let derivative = self.graph_derivative(x, family, work)?;
         let increasing = derivative.radius.lo > 0.0;
         let target = radius.at(family);
         let (Some(left), Some(right)) = (enclose(Ivl::from(x.lo))?, enclose(Ivl::from(x.hi))?)
@@ -156,6 +169,7 @@ impl Flank<'_> {
             return Ok(None);
         }
         for _ in 0..48 {
+            *work = work.saturating_add(1);
             let mid = x.mid();
             let Some(at) = enclose(Ivl::from(mid))? else {
                 return Ok(None);

@@ -281,7 +281,7 @@ impl Separator<'_> {
             return Ok(None);
         }
         let range = Ivl::new(-past, 1.0 + past);
-        let root = |radius| flank.inverse(range, Affine::fixed(radius), Ivl::from(0.0));
+        let root = |radius| flank.inverse(range, Affine::fixed(radius), Ivl::from(0.0), &mut 0);
         let (root_a, root_b) = (root(self.radii[0])?, root(self.radii[1])?);
         let range = root_a.hull(root_b);
         let phase = section.meridian_bounds(range.lo, range.hi, radial)?.phase;

@@ -18,20 +18,34 @@
 //!   left between them.
 //!
 //! Both are proved over the whole range of radii, from the screw sweeps themselves
-//! ([`scx_surface::ThreadGroove`]), each flank's stored net allowed for by its own distance from
-//! the sweep. The outermost flanks are the true ones, moved by `w`; every other flank lies
-//! inside a neighbour and is gone.
+//! ([`scx_surface::ThreadGroove`]). The outermost flanks are the true ones, moved by `w`; every
+//! other flank lies inside a neighbour and is gone.
+//!
+//! **What a made flank may be off by** ([`Flank::allowed`]), each flank for itself: the distance
+//! of the body's own net from the sweep it is read as; the fit of the moved line, no more than
+//! the body's fitting bound, or the offset is refused; and the new sweep's net's distance from
+//! that sweep. The last is the source sweep's own, whose lift between two stations hangs on the
+//! pitch and the stations alone and whose rounding grows with the size, taken as much larger as
+//! the moved groove reaches out past the line's least radius. Both proofs hold with every flank
+//! that far off either way.
+//!
+//! **Apart** is another matter: it says that the sweeps' turns stand apart, so that the body goes
+//! the way of any other. It does not say that stored walls do; the ordinary offset's own checks
+//! answer for those.
 //!
 //! **How many.** With `P` the pitch, `D` how much wider the grown groove is at its widest
 //! radius than at its narrowest, and `X` how far its greatest width passes the pitch, `k + 1`
 //! bands of equal width share the room `P - D` evenly between the strip left between the turns
 //! of one band and the overlap of two when each is `((P - D) k - X) / (2 k + 1)`. The count is
-//! the least with a tenth of the room in each: fewer bands leave thinner strips, more cost
-//! more Booleans, and the body is the same.
+//! the least that gives each a tenth of the room by the widths at the two end radii: fewer bands
+//! leave thinner strips, more cost more Booleans, and the body is the same. The tenth is what the
+//! plan aims at; proved is that both are there. At most [`BANDS`] are planned, each made when it is
+//! asked for.
 //!
 //! **Where.** Whether the turns meet is read up front ([`Turns`]), never from an offset's
 //! refusal. A thread not read (a flank that is no line's sweep, one in pieces, several starts,
-//! a groove without a floor, whose room is nought) goes the way of any other body.
+//! a groove without a floor, whose room is nought), or whose bands are not proved, goes the way
+//! of any other body.
 //!
 //! The pin refuses such a thread: its section certificate finds that the land between two turns
 //! is "replaced by a helical crossing" and asks for other adjacency (`section_order::Band::certify`).
@@ -40,10 +54,11 @@ use core::f64::consts::TAU;
 use std::collections::BTreeSet;
 
 use scx_brep::{Brep, Face, FaceId, FaceSide};
-use scx_num::budget::{Stop, Stopped};
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
+use scx_surface::one_to_one::Halted;
 use scx_surface::{OverRadii, ScrewLine, Surface, ThreadGroove, as_screw, screw_line};
 
 use crate::error::OffsetError;
@@ -51,18 +66,67 @@ use crate::error::OffsetError;
 /// The least share of the room each strip and each overlap has (module docs, **How many**).
 const SHARE: f64 = 0.1;
 
+/// The most bands a thread is taken off in. One that needs more passes its pitch by over fifty
+/// times the room it has (module docs, **How many**).
+const BANDS: u32 = 64;
+
 /// The turns of a thread's groove once its faces have moved.
 pub(crate) enum Turns {
     /// They stand apart: the move is any other body's.
     Apart,
-    /// They run into each other, or are not proved apart: the bands the groove is taken off in,
-    /// each with how far the two flanks move out of the groove.
+    /// They run into each other, or are not proved apart: the bands the groove is taken off in.
     Meet {
         /// The groove's two flanks.
         flanks: [FaceId; 2],
-        /// The two moves of each band.
-        bands: Vec<[f64; 2]>,
+        /// The bands, proved.
+        bands: Bands,
     },
+}
+
+/// The bands of a thread: how far the two flanks of each move out of the groove.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Bands {
+    wall: f64,
+    /// The second flank's move in the first band.
+    high: f64,
+    /// One less than there are bands.
+    steps: u32,
+}
+
+impl Bands {
+    /// The moves of each band, the first to the last.
+    pub(crate) fn moves(self) -> impl Iterator<Item = [f64; 2]> {
+        let step = (self.wall - self.high) / f64::from(self.steps);
+        (0..=self.steps).map(move |i| {
+            // the last flank's move is the wall itself, to the last bit
+            if i == self.steps {
+                [self.high, self.wall]
+            } else {
+                let done = step * f64::from(i);
+                [self.wall - done, self.high + done]
+            }
+        })
+    }
+}
+
+/// What a reading of a body's thread spends, and what stops it.
+pub(crate) struct Work<'a> {
+    pub(crate) budget: &'a mut Budget,
+    pub(crate) stop: &'a Stop,
+}
+
+impl Work<'_> {
+    fn pay(&mut self, units: u64) -> Result<(), Halted> {
+        self.stop.check().map_err(|_| Halted::Stopped)?;
+        self.budget.charge(units).map_err(Halted::Exhausted)
+    }
+}
+
+const fn halted(h: Halted) -> OffsetError {
+    match h {
+        Halted::Stopped => OffsetError::Stopped,
+        Halted::Exhausted(_) => OffsetError::Exhausted,
+    }
 }
 
 /// Which side of its faces a thread's groove is.
@@ -82,47 +146,96 @@ fn solid_in_front(face: Face<'_>) -> Option<bool> {
 }
 
 /// One flank: its face, its line, which way along the line's normal the groove grows, and how
-/// far the face's stored surface may stand from the line's sweep.
+/// far its nets may stand from the sweeps they are of.
 struct Flank {
     face: FaceId,
     line: ScrewLine,
     grows: f64,
-    gap: f64,
+    gaps: Gaps,
+}
+
+/// How far a flank's nets may stand from their sweeps.
+#[derive(Clone, Copy, Debug)]
+struct Gaps {
+    /// The face's own net from the sweep it is read as.
+    input: f64,
+    /// The net of that sweep from it.
+    net: f64,
 }
 
 impl Flank {
-    fn of(face: Face<'_>, groove: Groove) -> Option<Self> {
-        let line = screw_line(face.surface())?;
-        let (read, gap) = as_screw(face.surface())?;
-        let gap = match (gap, &read) {
-            (Some(gap), _) => gap,
-            (None, Surface::Procedural(p)) => p.bound(),
-            _ => return None,
+    /// The flank `face` is, or `None`. A net is read by building one like it, paid for by its
+    /// points whether it proves a screw's or not.
+    fn of(face: Face<'_>, groove: Groove, work: &mut Work<'_>) -> Result<Option<Self>, Halted> {
+        work.pay(match face.surface() {
+            Surface::Nurbs(n) => n.points().points().len() as u64,
+            Surface::Procedural(_) => 1,
+            _ => return Ok(None),
+        })?;
+        Ok(Self::read(face, groove))
+    }
+
+    fn read(face: Face<'_>, groove: Groove) -> Option<Self> {
+        let (read, input) = as_screw(face.surface())?;
+        // `read` is the sweep, so the net is not built again here
+        let line = screw_line(&read)?;
+        let Surface::Procedural(sweep) = &read else {
+            return None;
         };
+        let net = sweep.bound();
         // Out of the solid is to the front where the solid is behind.
         let front = solid_in_front(face)? == (groove == Groove::Space);
         Some(Self {
             face: face.id(),
             line,
             grows: if front { 1.0 } else { -1.0 },
-            gap,
+            gaps: Gaps {
+                input: input.unwrap_or(net),
+                net,
+            },
         })
+    }
+
+    /// How far off the flank made of this one, moved out to the radius `far`, may be
+    /// (module docs); `fit` is the most the fit of a moved line may be.
+    fn allowed(&self, far: f64, fit: f64) -> f64 {
+        allowed(&self.line, self.gaps, far, fit)
     }
 }
 
+/// [`Flank::allowed`].
+fn allowed(line: &ScrewLine, gaps: Gaps, far: f64, fit: f64) -> f64 {
+    let (origin, axis) = (line.screw.origin(), line.screw.axis().as_vec());
+    let least = line
+        .points
+        .iter()
+        .map(|&p| {
+            let v = p - origin;
+            (v - axis * v.dot(axis)).length()
+        })
+        .fold(f64::INFINITY, f64::min);
+    gaps.input + fit + gaps.net * (1.0 + far / least)
+}
+
 /// The radii about the screw of `line` of the cylinders beside `face`, each moved as `moved`
-/// says a face goes out of the solid.
+/// says a face goes out of the solid, and how far from those a point of the cylinder beside the
+/// thread may be: its axis need not be the screw's to the last bit.
 fn beside(
     body: &Brep,
     face: Face<'_>,
     line: &ScrewLine,
     moved: &impl Fn(FaceId) -> f64,
     zone: f64,
-) -> Vec<f64> {
+    work: &mut Work<'_>,
+) -> Result<(Vec<f64>, f64), Halted> {
     let (origin, axis) = (line.screw.origin(), line.screw.axis().as_vec());
     let mut seen = BTreeSet::new();
     let mut radii = Vec::new();
+    let mut off = 0.0_f64;
+    let turn = line.screw.turn();
+    let rise = line.screw.pitch().abs() * (turn.min().abs().max(turn.max().abs()) / TAU + 1.0);
     for x in face.uses().flat_map(|u| u.edge().fins()) {
+        work.pay(1)?;
         if x.face == face.id() || !seen.insert(x.face) {
             continue;
         }
@@ -134,9 +247,17 @@ fn beside(
         };
         let along = c.frame().z().as_vec();
         let w = c.frame().origin() - origin;
-        if along.cross(axis).length() > 1.0e-9 || (w - axis * w.dot(axis)).length() > zone {
+        let (tilt, aside) = (
+            along.cross(axis).length(),
+            (w - axis * w.dot(axis)).length(),
+        );
+        if tilt > 1.0e-9 || aside > zone {
             continue;
         }
+        let reach = (line.points.iter())
+            .map(|&p| (p - c.frame().origin()).length())
+            .fold(rise + c.radius().mm(), |a, b| a + b);
+        off = off.max(aside + 2.0 * tilt * reach);
         let out = if crate::features::hollow_round(other) {
             -1.0
         } else {
@@ -146,7 +267,8 @@ fn beside(
     }
     radii.sort_by(f64::total_cmp);
     radii.dedup_by(|a, b| (*a - *b).abs() <= zone);
-    radii
+    // of two radii within a zone the lesser is kept
+    Ok((radii, off + zone))
 }
 
 /// The turns of the thread in `body` once each face `f` has moved `moved(f)` out of the solid;
@@ -154,26 +276,50 @@ fn beside(
 ///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`].
+/// [`OffsetError::Stopped`], and [`OffsetError::Exhausted`] where `work`'s budget runs out: a unit
+/// for each face and each use of a flank's edges, one for each point of a net read, and those of
+/// [`ThreadGroove`]'s questions.
 pub(crate) fn turns(
     body: &Brep,
     groove: Groove,
     moved: impl Fn(FaceId) -> f64,
-    stop: &Stop,
+    work: &mut Work<'_>,
 ) -> Result<Option<Turns>, OffsetError> {
-    let mut flanks = body.faces().filter_map(|f| Flank::of(f, groove));
-    let (Some(a), Some(b), None) = (flanks.next(), flanks.next(), flanks.next()) else {
+    read(body, groove, moved, work).map_err(halted)
+}
+
+fn read(
+    body: &Brep,
+    groove: Groove,
+    moved: impl Fn(FaceId) -> f64,
+    work: &mut Work<'_>,
+) -> Result<Option<Turns>, Halted> {
+    let mut flanks: [Option<Flank>; 2] = [None, None];
+    for face in body.faces() {
+        work.pay(1)?;
+        let Some(flank) = Flank::of(face, groove, work)? else {
+            continue;
+        };
+        // a third flank is a thread of several starts, or one in pieces
+        let Some(free) = flanks.iter_mut().find(|f| f.is_none()) else {
+            return Ok(None);
+        };
+        *free = Some(flank);
+    }
+    let [Some(a), Some(b)] = flanks else {
         return Ok(None);
     };
     let zone = body.resolution().zone().mm();
-    let beside = [&a, &b].map(|x| {
-        body.face(x.face)
-            .map_or_else(Vec::new, |f| beside(body, f, &x.line, &moved, zone))
-    });
-    let ([r0, r1], [s0, s1]) = (beside[0].as_slice(), beside[1].as_slice()) else {
+    let mut near = |x: &Flank| match body.face(x.face) {
+        Some(f) => beside(body, f, &x.line, &moved, zone, work),
+        None => Ok((Vec::new(), 0.0)),
+    };
+    let ((of_a, off_a), (of_b, off_b)) = (near(&a)?, near(&b)?);
+    let ([r0, r1], [s0, s1]) = (of_a.as_slice(), of_b.as_slice()) else {
         return Ok(None);
     };
-    let radii = [r0.min(*s0), r1.max(*s1)];
+    let off = off_a.max(off_b);
+    let radii = [r0.min(*s0) - off, r1.max(*s1) + off];
     let sign = if groove == Groove::Material {
         1.0
     } else {
@@ -190,8 +336,10 @@ pub(crate) fn turns(
         groove: read,
         radii,
         wall: wall[0],
-        slack: a.gap.max(b.gap) * grown_by(&a.line, radii[1]) + zone,
-        stop,
+        slack: {
+            let fit = body.resolution().approx().mm();
+            [&a, &b].map(|x| x.allowed(radii[1], fit) + zone)
+        },
     };
     // Less than a turn, its ends moved out too, has nothing over it to run into.
     let round = |x: &Flank| x.line.screw.turn().max() - x.line.screw.turn().min();
@@ -200,54 +348,43 @@ pub(crate) fn turns(
     if round + ends < TAU * (1.0 - 1.0e-9) {
         return Ok(Some(Turns::Apart));
     }
-    (thread.turns([a.face, b.face])).map_err(|_| OffsetError::Stopped)
-}
-
-/// How much farther from the axis a net's rows may come to stand, moved out to the radius `far`:
-/// a net's distance from its screw grows with its radius.
-fn grown_by(line: &ScrewLine, far: f64) -> f64 {
-    let (origin, axis) = (line.screw.origin(), line.screw.axis().as_vec());
-    let least = line
-        .points
-        .iter()
-        .map(|&p| {
-            let v = p - origin;
-            (v - axis * v.dot(axis)).length()
-        })
-        .fold(f64::INFINITY, f64::min);
-    1.0 + far / least
+    thread.turns([a.face, b.face], work)
 }
 
 /// A thread read for its bands.
-struct Thread<'a> {
+struct Thread {
     groove: ThreadGroove,
     /// The radii of the moved bore and floor, the lesser first.
     radii: [f64; 2],
     wall: f64,
-    /// How far a stored flank may stand from the sweep it is of, before the move and after.
-    slack: f64,
-    stop: &'a Stop,
+    /// How far off each flank may be once made ([`Flank::allowed`]).
+    slack: [f64; 2],
 }
 
-impl Thread<'_> {
+impl Thread {
     /// The turns of the thread with the flanks `flanks`; `None` where its bands are not proved.
-    fn turns(&self, flanks: [FaceId; 2]) -> Result<Option<Turns>, Stopped> {
+    fn turns(&self, flanks: [FaceId; 2], work: &mut Work<'_>) -> Result<Option<Turns>, Halted> {
         let (w, pitch) = (self.wall, self.groove.pitch());
-        if self.groove.turns_apart([w, w], self.radii, self.stop)? == OverRadii::Everywhere {
+        let (budget, stop) = (&mut *work.budget, work.stop);
+        // of the sweeps, not of the walls stored for them (module docs, **Apart**)
+        if (self.groove).turns_apart([w, w], self.radii, budget, stop)? == OverRadii::Everywhere {
             return Ok(Some(Turns::Apart));
         }
-        let Some(bands) = self.planned(pitch)? else {
+        let Some(bands) = self.planned(pitch, work)? else {
             return Ok(None);
         };
+        let (budget, stop) = (&mut *work.budget, work.stop);
+        let [sa, sb] = self.slack;
         // The plan is reckoned at the two ends of the radii; here it is proved between them too.
-        for (i, &[a, b]) in bands.iter().enumerate() {
-            let wide = [a + self.slack, b + self.slack];
-            if self.groove.turns_apart(wide, self.radii, self.stop)? != OverRadii::Everywhere {
+        let mut before: Option<f64> = None;
+        for [a, b] in bands.moves() {
+            let wide = [a + sa, b + sb];
+            if (self.groove).turns_apart(wide, self.radii, budget, stop)? != OverRadii::Everywhere {
                 return Ok(None);
             }
-            if let Some(&[next, _]) = bands.get(i + 1) {
-                let shared = [next - self.slack, b - self.slack];
-                if self.groove.open(shared, self.radii, self.stop)? != OverRadii::Everywhere {
+            if let Some(over) = before.replace(b) {
+                let shared = [a - sa, over - sb];
+                if (self.groove).open(shared, self.radii, budget, stop)? != OverRadii::Everywhere {
                     return Ok(None);
                 }
             }
@@ -255,12 +392,17 @@ impl Thread<'_> {
         Ok(Some(Turns::Meet { flanks, bands }))
     }
 
-    /// The moves of the bands, reckoned from the widths at the two ends of the radii (module
-    /// docs, **How many**).
-    fn planned(&self, pitch: f64) -> Result<Option<Vec<[f64; 2]>>, Stopped> {
+    /// The bands, reckoned from the widths at the two ends of the radii (module docs, **How
+    /// many**): numbers alone, no band is made. `None` past [`BANDS`].
+    ///
+    /// # Errors
+    ///
+    /// The stop; the budget, also where it has less left than the least the bands' proofs ask.
+    fn planned(&self, pitch: f64, work: &mut Work<'_>) -> Result<Option<Bands>, Halted> {
         let w = self.wall;
-        let at = |moves: [f64; 2], r: f64| {
-            (self.groove.width(moves, Ivl::from(r), self.stop)).map(|x| x.map(Ivl::mid))
+        let (budget, stop) = (&mut *work.budget, work.stop);
+        let mut at = |moves: [f64; 2], r: f64| {
+            (self.groove.width(moves, Ivl::from(r), budget, stop)).map(|x| x.map(Ivl::mid))
         };
         let [near, far] = self.radii;
         let (Some(a), Some(b)) = (at([w, w], near)?, at([w, w], far)?) else {
@@ -271,9 +413,12 @@ impl Thread<'_> {
         if room <= 0.0 {
             return Ok(None);
         }
-        let steps = ((over + SHARE * room) / (room * (1.0 - 2.0 * SHARE)))
-            .ceil()
-            .max(1.0);
+        let (needed, each) = (over + SHARE * room, room * (1.0 - 2.0 * SHARE));
+        // Counted, not divided out: a room of next to nothing asks for more than can be counted.
+        let Some(count) = (1..BANDS).find(|&k| each * f64::from(k) >= needed) else {
+            return Ok(None);
+        };
+        let steps = f64::from(count);
         let strip = (room * steps - over) / (2.0 * steps + 1.0);
         // The upper move of the first band, for its width to be the pitch less the strip; the
         // width runs almost evenly with the move, so a few secants give it.
@@ -296,15 +441,16 @@ impl Thread<'_> {
         if !(high.is_finite() && high < w) {
             return Ok(None);
         }
-        let step = (w - high) / steps;
-        let mut bands = Vec::new();
-        let mut done = 0.0;
-        while done < steps {
-            bands.push([w - step * done, high + step * done]);
-            done += 1.0;
+        // Each band asks one question of its own and one with the next.
+        let least = 2 * u64::from(count) + 1;
+        if work.budget.remaining() < least {
+            work.budget.charge(least).map_err(Halted::Exhausted)?;
         }
-        bands.push([high, w]);
-        Ok(Some(bands))
+        Ok(Some(Bands {
+            wall: w,
+            high,
+            steps: count,
+        }))
     }
 }
 
@@ -321,3 +467,6 @@ pub(crate) fn band_of(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

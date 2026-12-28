@@ -79,7 +79,7 @@ use crate::error::something_left;
 pub(crate) mod along;
 pub(crate) mod blend_end;
 mod end;
-mod feature;
+pub(crate) mod feature;
 mod lip;
 pub(crate) mod pull;
 mod return_bevel;

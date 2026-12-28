@@ -82,7 +82,6 @@ use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Origin};
 use scx_curve::Curve;
-use scx_local::LocalError;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -642,11 +641,14 @@ pub(crate) fn net_hull(
 /// The inward shell of `body` by the wall `thickness` with `opened` open, its thin pins
 /// ([`thin_pins`]) left solid (module docs): the body less the offset of the body without
 /// them. `None` when there is no such pin, or a step refuses (the caller's refusal stands);
-/// a stop or an exhausted budget is returned.
+/// a stop or an exhausted budget is returned. Where what is left has a thread whose turns run
+/// into each other its cavity is chosen up front ([`crate::features::cavity_in_bands`]), and from
+/// there on whatever a step refuses is the shell's refusal.
 ///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from any step.
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from any step; any error of a step
+/// after such a choice.
 pub(crate) fn shell_without_pins(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
@@ -676,15 +678,14 @@ pub(crate) fn shell_without_pins(
     };
     let base = match scx_local::delete_picks_alone(body, &pins, cx) {
         Ok(d) => d,
-        Err(LocalError::Stopped) => return Err(OffsetError::Stopped),
-        Err(_) => return Ok(None),
+        Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
     };
     // What is left is hollowed as a body of its own: bores whose grown interiors are proved to
     // overlap take the feature split, chosen from the body (row `PF7690`, `crate::features`).
-    let banded = match crate::features::cavity_in_bands(&base.body, opened, thickness, cx) {
-        Ok(banded) => banded,
-        Err(e) => return kept(e),
-    };
+    let banded = crate::features::cavity_in_bands(&base.body, opened, thickness, cx)
+        .map_err(|e| crate::shell::wall(e, thickness, body))?;
+    let in_bands = banded.is_some();
+    let kept = |e: OffsetError| if in_bands { Err(e) } else { kept(e) };
     let other = if let Some(other) = banded {
         other
     } else if crate::features::bores_meet(&base.body, opened, thickness.mm(), cx)? {
@@ -720,11 +721,18 @@ pub(crate) fn shell_without_pins(
         // O(1) per dome: one sphere and one Boolean, as the pin.
         let ball = match scx_make::sphere(&frame, Length::from_mm(radius), cx) {
             Ok(ball) => ball,
-            Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
+            Err(e) => match OffsetError::of_spent(e.kind()) {
+                Some(spent) => return Err(spent),
+                None if in_bands => return Err(crate::direct::feature::construction(&e)),
+                None => return Ok(None),
+            },
         };
         let cut = match solid_boolean(&done.body, &ball.body, BooleanOp::Subtract, cx) {
             Ok(cut) => cut,
-            Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
+            Err(e) => match OffsetError::of_spent(e.kind()) {
+                Some(spent) => return Err(spent),
+                None => return kept(OffsetError::Boolean(e)),
+            },
         };
         // The ball's faces are the dome's inset; its edges and vertices are new.
         let own = operands_as(cut.changes, |x| match x {

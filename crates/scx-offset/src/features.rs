@@ -162,7 +162,7 @@ use crate::join::{Join, Offset, offset_body_by, offset_faces_opened, plane_loops
 use crate::landing::Landed;
 use crate::shell::{Outer, Shelled, solid_boolean};
 use crate::thin::outward_plane;
-use crate::thread_bands::{Groove, Turns, band_of, turns};
+use crate::thread_bands::{Groove, Turns, Work, band_of, turns};
 
 /// Whether `lp` is a hole of its face that leaves the face its outer loop when dropped: it
 /// runs as a hole does (`is_outer` is `Some(false)`) and another loop of the face runs as the
@@ -517,7 +517,7 @@ pub(crate) fn cavity(
         .into_iter()
         .filter(|p| p.faces.iter().all(|f| !opened.contains(f)))
         .collect();
-    match split(body, opened, thickness, join, pieces, &[], cx) {
+    match split(body, opened, thickness, join, pieces, Chosen::Not, cx) {
         Ok(made) => Ok(Some(made)),
         Err(Unsplit::NoFeature) => Ok(None),
         Err(Unsplit::Step(e)) => kept(e),
@@ -566,7 +566,17 @@ pub(crate) fn cavity_less(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let pieces = landed.iter().map(|l| l.feature.clone()).collect();
-    split(body, opened, thickness, Join::Extend, pieces, landed, cx).map_err(chosen)
+    let chosen_for = Chosen::Landed(landed);
+    split(
+        body,
+        opened,
+        thickness,
+        Join::Extend,
+        pieces,
+        chosen_for,
+        cx,
+    )
+    .map_err(chosen)
 }
 
 /// Why a split chosen from the body made no cavity, as the shell's refusal: there is no other
@@ -580,17 +590,34 @@ fn chosen(e: Unsplit) -> OffsetError {
     }
 }
 
-/// [`cavity`] less the features `pieces`; `landed` are those of them chosen up front
-/// ([`cavity_less`]), empty where the offset's refusal chose the split.
+/// What a split was chosen for up front, so that the feature it was chosen for must come off.
+#[derive(Clone, Copy)]
+enum Chosen<'a> {
+    /// Nothing: the offset's refusal chose the split.
+    Not,
+    /// These features, which land ([`cavity_less`]).
+    Landed(&'a [Landed]),
+    /// The pocket with the thread of these two flanks, its turns run into each other
+    /// ([`cavity_in_bands`]).
+    Thread([FaceId; 2]),
+}
+
+/// [`cavity`] less the features `pieces`, `chosen_for` what is said there.
 fn split(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
     thickness: Length,
     join: Join,
     pieces: Vec<Feature>,
-    landed: &[Landed],
+    chosen_for: Chosen<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, Unsplit> {
+    let (landed, thread) = match chosen_for {
+        Chosen::Not => (&[][..], None),
+        Chosen::Landed(landed) => (landed, None),
+        Chosen::Thread(flanks) => (&[][..], Some(flanks)),
+    };
+    let threaded = |faces: &[FaceId]| thread.is_some_and(|t| t.iter().all(|f| faces.contains(f)));
     let delete = |faces: &[FaceId], cx: &mut Cx<'_>| {
         scx_local::delete_picks_alone(body, faces, cx).map_err(OffsetError::Local)
     };
@@ -609,7 +636,7 @@ fn split(
                 alone.push(piece.faces);
                 deleted.extend(one.report.kind());
             }
-            Err(e) if !landed.is_empty() => return Err(e.into()),
+            Err(e) if !landed.is_empty() || threaded(&piece.faces) => return Err(e.into()),
             Err(e) => {
                 kept::<()>(e)?;
             }
@@ -696,6 +723,7 @@ fn split(
     made.report.extend(Report::empty(scanned));
     made.report.extend(material.report.kind());
     let lumps: Vec<RegionId> = material.body.lumps().collect();
+    let mut in_bands = false;
     for &lump in &lumps {
         let (b, _) = material.body.part(&[lump], cx.doc).map_err(parted)?;
         let stay = resting(&b, &material.changes, opened, out, cx)?;
@@ -710,17 +738,24 @@ fn split(
         // with a thread the reading of its turns, and for the rest nothing.
         let moved = |f| if stay.contains(&f) { 0.0 } else { out.mm() };
         let read = match join {
-            Join::Extend => turns(&b, Groove::Material, moved, cx.stop)?,
+            Join::Extend => cx.own_budget(|budget, cx| {
+                let stop = cx.stop;
+                turns(&b, Groove::Material, moved, &mut Work { budget, stop })
+            })?,
             // Rounded edges take one distance on all faces.
             Join::Round => None,
         };
-        let bands = match read {
-            Some(Turns::Meet { flanks, bands }) => (bands.into_iter())
-                .map(|band| band_of(&b_asks, flanks, band))
-                .collect(),
-            Some(Turns::Apart) | None => vec![b_asks],
+        let (flanks, mut bands) = match read {
+            Some(Turns::Meet { flanks, bands }) => (Some(flanks), Some(bands.moves())),
+            Some(Turns::Apart) | None => (None, None),
         };
-        for asks in bands {
+        in_bands |= flanks.is_some();
+        let mut whole = flanks.is_none().then_some(b_asks.clone());
+        // One band's moves at a time.
+        while let Some(asks) = match (flanks, &mut bands) {
+            (Some(flanks), Some(bands)) => bands.next().map(|by| band_of(&b_asks, flanks, by)),
+            _ => whole.take(),
+        } {
             let grown = offset_body_by(&b, &asks, join, cx)?;
             let grown = crate::apex::capped(&b, &asks, join, grown, cx)?;
             made.report.extend(grown.report);
@@ -728,6 +763,11 @@ fn split(
                 .map_err(OffsetError::Boolean)?;
             made = made.then(less.kind());
         }
+    }
+    if let Some([face, _]) = thread
+        && !in_bands
+    {
+        return Err(Unsplit::Named(ShellWhy::ThreadTurnsMeet { face }));
     }
     for wall in walls {
         made.report.extend(wall.report);
@@ -1399,24 +1439,76 @@ pub(crate) fn bores_meet(
 /// The cavity of `body`'s inward shell by the wall `thickness` (negative), open through `opened`,
 /// where a thread in it is a pocket whose turns run into each other once the faces have moved
 /// (row `PF10713`): read from the thread's sweeps before any offset (`crate::thread_bands`), the
-/// split is then the shell's only route, and takes the thread off in bands. `None` for any other
-/// body, a thread that is no pocket too: its shell goes the way it goes without this.
+/// split is then the shell's only route. The thread's pocket must come off, and its filling is
+/// read again for its own bands; other pockets are split off as in any split. `None` for any
+/// other body, a thread that is no pocket or whose bands are not proved too: its shell goes the
+/// way it goes without this.
 ///
 /// # Errors
 ///
-/// As [`cavity_less`]: what a step refuses is the shell's refusal, by its own name.
+/// As [`cavity_less`]: what a step refuses is the shell's refusal, by its own name, to be handed on
+/// by every caller; [`ShellWhy::ThreadTurnsMeet`] where no filling was taken off in bands; the
+/// budget of the reading.
 pub(crate) fn cavity_in_bands(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
     thickness: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
+    match banded_pocket(body, opened, thickness, cx)? {
+        Some(pocket) => pocket.cavity(body, opened, thickness, cx).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The pocket of a body whose thread's turns run into each other ([`cavity_in_bands`]).
+pub(crate) struct BandedPocket {
+    /// The thread's two flanks.
+    flanks: [FaceId; 2],
+    /// Every pocket of the body with no open face, that one among them.
+    pieces: Vec<Feature>,
+}
+
+impl BandedPocket {
+    /// [`cavity_in_bands`] of the body it was read from.
+    ///
+    /// # Errors
+    ///
+    /// Said there.
+    pub(crate) fn cavity(
+        self,
+        body: &Brep,
+        opened: &BTreeSet<FaceId>,
+        thickness: Length,
+        cx: &mut Cx<'_>,
+    ) -> Result<Done<Offset>, OffsetError> {
+        let chosen_for = Chosen::Thread(self.flanks);
+        let join = Join::Extend;
+        split(body, opened, thickness, join, self.pieces, chosen_for, cx).map_err(chosen)
+    }
+}
+
+/// The reading of [`cavity_in_bands`], before anything is made.
+///
+/// # Errors
+///
+/// The stop, and the budget of the reading.
+pub(crate) fn banded_pocket(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    thickness: Length,
+    cx: &mut Cx<'_>,
+) -> Result<Option<BandedPocket>, OffsetError> {
     let t = thickness.mm();
     if t >= 0.0 {
         return Ok(None);
     }
     let moved = |f| if opened.contains(&f) { 0.0 } else { t };
-    let Some(Turns::Meet { flanks, .. }) = turns(body, Groove::Space, moved, cx.stop)? else {
+    let read = cx.own_budget(|budget, cx| {
+        let stop = cx.stop;
+        turns(body, Groove::Space, moved, &mut Work { budget, stop })
+    })?;
+    let Some(Turns::Meet { flanks, .. }) = read else {
         return Ok(None);
     };
     let found = pockets(body, cx);
@@ -1427,12 +1519,7 @@ pub(crate) fn cavity_in_bands(
         .filter(|p| p.faces.iter().all(|f| !opened.contains(f)))
         .collect();
     let threaded = |p: &Feature| flanks.iter().all(|f| p.faces.contains(f));
-    if !pieces.iter().any(threaded) {
-        return Ok(None);
-    }
-    split(body, opened, thickness, Join::Extend, pieces, &[], cx)
-        .map(Some)
-        .map_err(chosen)
+    Ok((pieces.iter().any(threaded)).then_some(BandedPocket { flanks, pieces }))
 }
 
 /// Points tried across a face each way by [`breaks_out`], and the halvings of their spacing that
