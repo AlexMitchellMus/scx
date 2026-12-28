@@ -1507,16 +1507,23 @@ fn whole_crossing(
     let (Curve::Circle(c), Curve::Circle(e)) = (a.curve, b.curve) else {
         return None;
     };
-    let f = plane.frame();
-    if [a, b]
-        .iter()
-        .any(|rail| rail.over.length() < core::f64::consts::TAU)
-        || [c, e]
-            .iter()
-            .any(|k| k.frame().z().cross(*f.z()).length() != 0.0)
-    {
+    // a turn from a start past zero may round to a hair less than one
+    let whole = |rail: &Sampled<'_>| {
+        let (lo, hi) = (rail.over.min(), rail.over.max());
+        let rounding = 4.0 * f64::EPSILON * lo.abs().max(hi.abs());
+        hi - lo >= core::f64::consts::TAU - rounding
+    };
+    if !(whole(a) && whole(b)) {
         return None;
     }
+    let f = plane.frame();
+    // seen along the plane's normal, a circle whose own axis leans off it by an angle lies
+    // within its radius times that angle's sine of the round circle taken below
+    let lean = |k: &Circle| {
+        let [u, n] = [k.frame().z(), f.z()].map(|z| z.as_vec().map(Ivl::from));
+        let across = u.cross(n);
+        Ivl::from(k.radius().mm()) * across.dot(across).sqrt()
+    };
     let origin = c.frame().origin();
     let v = e.frame().origin().map(Ivl::from) - origin.map(Ivl::from);
     let (x, y) = (
@@ -1525,7 +1532,7 @@ fn whole_crossing(
     );
     let d = (x.square() + y.square()).sqrt();
     let (r, s) = (Ivl::from(c.radius().mm()), Ivl::from(e.radius().mm()));
-    let margin = Ivl::from(reach);
+    let margin = Ivl::from(reach) + lean(c) + lean(e);
     if !(d.lo > (Ivl::from((r - s).mag()) + margin).hi && d.hi < (r + s - margin).lo) {
         return None;
     }
