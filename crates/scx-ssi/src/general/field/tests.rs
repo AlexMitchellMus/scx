@@ -15,7 +15,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
@@ -2506,6 +2506,66 @@ fn a_run_that_touches_its_extent_s_side_keeps_its_cubics() {
             let cubic: Vec<bool> = c.spans.iter().map(|s| s.cubic).collect();
             assert_eq!(cubic, [true; 6], "{beyond:e} {after}");
         }
+    }
+}
+
+/// The control beside it (review 1365P): a straight run that passes through vertices `5e-7` apart
+/// beside a side of its extent, on through every one, keeps its slope across that side, at home and
+/// `2^30` off along the plane's normal, where that distance is under a coordinate's rounding.
+#[test]
+fn a_run_that_passes_beside_its_extent_s_side_keeps_its_slope() {
+    let e = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for off in [0.0, 2.0_f64.powi(30)] {
+        let at = |x: f64, y: f64| Point3::new(x, y, off);
+        let ns = Surface::Plane(Plane::new(
+            Frame::new(at(0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+        ));
+        let vs: Vec<Placed> = (1..=3)
+            .map(|k| {
+                let uv = Point2::new(5e-7 * f64::from(k), 0.1 * f64::from(k));
+                Placed {
+                    uv,
+                    p: at(uv.x, uv.y),
+                    q: uv,
+                    inside: true,
+                    past: 0,
+                    err: 0.0,
+                    residual: 0.0,
+                    apart: 0.0,
+                }
+            })
+            .collect();
+        assert_eq!(ns.point(vs[1].uv), vs[1].p);
+        let c = super::Cubic::new(&out(&ns, &e, &ns, &e), &vs, false, &|_| 1e-6);
+        assert!(c.spans.iter().all(|s| s.cubic), "{off}");
+        for (k, p) in c.pn.iter().enumerate() {
+            // the vertices and the thirds between them, the middle vertex implied
+            let third = if k < 3 { k } else { k + 1 };
+            let want = 5e-7 * (1.0 + third as f64 / 3.0);
+            assert!((p[0] - want).abs() < 1e-15, "{off} {k}: {p:?}");
+        }
+    }
+}
+
+/// Only the side a run turns back from holds its slope, and only as far as its controls need:
+/// a vertex nearer the side than both its neighbours, at the least and the greatest end, and the
+/// same places passed on through.
+#[test]
+fn a_slope_is_held_only_where_the_run_turns_back() {
+    let e = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let held = |x: [f64; 3], slope: f64| {
+        let near = [(Point2::new(x[0], 0.4), 0.1), (Point2::new(x[2], 0.6), 0.1)];
+        let v = super::along_side(&e, Point2::new(x[1], 0.5), near, Vec2::new(slope, 1.0));
+        assert_eq!(v.y, 1.0);
+        v.x
+    };
+    for s in [1e-3, -1e-3] {
+        assert_eq!(held([1e-3, 0.0, 1e-3], s), 0.0);
+        assert_eq!(held([0.75, 1.0, 0.75], s), 0.0);
+        // room for the slope: left as it is
+        assert_eq!(held([0.5, 0.25, 0.5], s), s);
+        assert_eq!(held([0.0, 1e-9, 2e-9], s), s);
+        assert_eq!(held([1.0, 1.0 - 1e-9, 1.0 - 2e-9], s), s);
     }
 }
 
