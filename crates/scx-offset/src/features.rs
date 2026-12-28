@@ -1672,7 +1672,7 @@ fn records(
 
 /// The caps of the lump `b` that stay where they are while its other faces move out by the wall
 /// (module docs, **Caps**): each flat face that came of the filled body, by the lump's records `came`,
-/// and that no pocket wall leans past. The cap of an open face stays only where it is a step, the
+/// and that no pocket wall leans past. The cap of an open face stays only where it may be a step, the
 /// lump running on past its plane, and no other face is open: `several` says whether one is.
 ///
 /// # Errors
@@ -1700,6 +1700,7 @@ fn resting(
             if several {
                 continue;
             }
+            // whether a face may run past the plane: an upper bound, no proof of a step
             let mut past = false;
             for w in b.faces() {
                 pay(work, 1)?;

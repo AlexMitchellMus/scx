@@ -308,32 +308,34 @@ impl EndWall {
         let all = self.past.is_none() && matches!(self.run, Some((_, true)));
         if past && !all {
             let outline = self.past_outline();
-            let (from, way) = self.beyond;
-            let from = seen(&column.frame, from);
-            let way = way_seen(&column.frame, way);
-            let (Some(wall), Some(way)) = (made(outline, &[]), way.normalized().map(Vec2::from))
-            else {
-                return Ok(None);
-            };
-            // the half-plane past the edge's end, as far as the outline reaches and more
-            let far = 2.0
-                * outline
-                    .iter()
-                    .map(|s| (s.start() - from).length())
-                    .fold(column.above, f64::max);
-            let side = Vec2::new(-way.y, way.x) * far;
-            let (a, b) = (from - side, from + side);
-            let ahead = [
-                Segment::line(a, a + way * far),
-                Segment::line(a + way * far, b + way * far),
-                Segment::line(b + way * far, b),
-                Segment::line(b, a),
-            ];
-            let Some(ahead) = made(&ahead, &[]) else {
+            let Some(wall) = made(outline, &[]) else {
                 return Ok(None);
             };
             let mut found = vec![wall];
             if !self.on_plane {
+                let (from, way) = self.beyond;
+                let from = seen(&column.frame, from);
+                let way = way_seen(&column.frame, way);
+                let Some(way) = way.normalized().map(Vec2::from) else {
+                    return Ok(None);
+                };
+                // the half-plane past the edge's end, as far as the outline reaches and more
+                let far = 2.0
+                    * outline
+                        .iter()
+                        .map(|s| (s.start() - from).length())
+                        .fold(column.above, f64::max);
+                let side = Vec2::new(-way.y, way.x) * far;
+                let (a, b) = (from - side, from + side);
+                let ahead = [
+                    Segment::line(a, a + way * far),
+                    Segment::line(a + way * far, b + way * far),
+                    Segment::line(b + way * far, b),
+                    Segment::line(b, a),
+                ];
+                let Some(ahead) = made(&ahead, &[]) else {
+                    return Ok(None);
+                };
                 let Some(past) = op(&found, &ahead, RegionOp::Intersect)? else {
                     return Ok(None);
                 };

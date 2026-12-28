@@ -54,9 +54,10 @@ pub fn fast_two_sum(a: f64, b: f64) -> (f64, f64) {
 /// is shorter in throughput but longer in latency, and the Horner loops that use `two_prod`
 /// are latency bound). Elsewhere (wasm32), where `mul_add` is a software `fma` (about 15 ns
 /// against 2), it is Dekker's product of Veltkamp halves ([`two_prod_split`]) whenever that
-/// is exact, and the `mul_add` otherwise. Both give the exact `a * b - p` (one number) with a
-/// zero as `+0`, so the bits do not depend on the path. A proof covers this for all doubles
-/// (research note 70, section 4.0).
+/// is exact, and the `mul_add` otherwise. The checked implementation gives the pair of the fused
+/// instruction, so the bits do not depend on the path (research note 70, section 4.0). The
+/// identity `a * b = p + e` is exact under the module's range assumptions, not for every double.
+/// An exactly zero residual is `+0`.
 #[inline]
 #[must_use]
 pub fn two_prod(a: f64, b: f64) -> (f64, f64) {

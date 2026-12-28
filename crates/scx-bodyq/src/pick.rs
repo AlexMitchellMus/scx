@@ -1715,7 +1715,7 @@ mod tests {
         let far = at(1.0, [0.9, 1.3], 1.2);
         assert_eq!(of(deep, far), [Some((2.0, deep.1.lo, deep.1.hi)); 2]);
         // As deep: the one better known.
-        let beside = at(2.0, [0.5, 1.3], 0.3);
+        let beside = at(2.0 - 0.5 * ZONE, [0.5, 1.3], 0.6);
         assert_eq!(of(deep, beside), [Some((2.0, deep.1.lo, deep.1.hi)); 2]);
     }
 
