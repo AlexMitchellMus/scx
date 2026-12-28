@@ -116,8 +116,8 @@ pub fn mesh_with_budget(
 /// the active zero surfaces. All patches share one position per vertex
 /// throughout three fitting sweeps. Missing gradients or samples,
 /// ill-conditioned constraints or a triangle reversal skip the proposed
-/// move. For multiple fields, contact between fitted patches can shorten
-/// or discard moves. This does not certify residuals or repair contacts of
+/// move. Contacts can shorten or discard moves even within a single fitted
+/// field. This does not certify residuals or repair contacts of
 /// the unfitted mesh. [`mesh_with_budget`] cuts two walls from the same
 /// simplices and keeps them apart, but for the rounding of coordinates.
 /// Check [`Mesh::self_contact`] on the result.

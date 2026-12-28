@@ -187,15 +187,15 @@ impl Build<'_, '_> {
             }
         }
 
-        if moved && self.fields.len() > 1 {
-            self.guard_seams(&original, &masks, &fans)?;
+        if moved {
+            self.guard_contacts(&original, &masks, &fans)?;
         }
         Ok(())
     }
 
-    // A seam move can affect adjacent patches through later slides. Even
+    // A move can affect adjacent patches through later slides. Even
     // nonincident triangles can now cross without reversing either face.
-    fn guard_seams(
+    fn guard_contacts(
         &mut self,
         original: &[Vec3],
         masks: &[u64],
@@ -343,7 +343,7 @@ fn stationary_tiny_face_still_checks_its_second_partner() -> Result<(), MeshErro
         index: BTreeMap::new(),
         search: super::Search::new(0),
     };
-    build.guard_seams(&original, &[1; 9], &fans)?;
+    build.guard_contacts(&original, &[1; 9], &fans)?;
     assert_eq!(build.mesh.self_contact(usize::MAX)?, Contact::Clear);
     Ok(())
 }
