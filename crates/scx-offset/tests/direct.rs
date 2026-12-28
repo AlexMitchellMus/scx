@@ -34,6 +34,7 @@ mod notch;
 mod parted;
 mod parting;
 mod post;
+mod reclip;
 mod resize;
 mod ridge_arc;
 mod rim;

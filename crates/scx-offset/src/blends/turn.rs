@@ -22,10 +22,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod end_bevel;
 pub(super) mod mixed;
+mod reclip;
 mod stop;
 use super::mitre::{Mitred, Neighbour, rounding, stored};
 use super::onward::{self, Allowance, Opened};
 use super::relied::{Claim, Relied};
+pub(crate) use reclip::Recut;
 pub(crate) use stop::a_round_stops;
 
 /// A fixed selection during a drag. The original body stays borrowed by
