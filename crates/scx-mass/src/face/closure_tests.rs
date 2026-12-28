@@ -872,7 +872,10 @@ fn a_strip_beside_a_crease_states_its_own_sides_rounding() {
                 )
             };
             let r = Some(&mut rounding[..]);
-            closure::strip_at(Set::Volume, (&rail, &edge), 1.0, at, 0.5, &mut value, r).unwrap();
+            let mut apart = [0.0; 2];
+            let into = (&mut value[..], &mut apart[..]);
+            closure::strip_at(Set::Volume, (&rail, &edge), 1.0, at, 0.5, into, r).unwrap();
+            assert_eq!(apart, [0.0; 2]);
             (value[0], rounding[0])
         };
         let (below, above) = (stated(Approach::Below), stated(Approach::Above));
@@ -882,6 +885,73 @@ fn a_strip_beside_a_crease_states_its_own_sides_rounding() {
         let least = f64::EPSILON * f64::from(1 << 18);
         assert!(below.1 > least, "{along_u}: {:e}", below.1);
         assert!(above.1 < 1e-3 * below.1, "{along_u}: {below:?} {above:?}");
+    }
+}
+
+/// A straight strip a float past a crease that its face runs on past, the edge `1e-6` over it: read on the
+/// crease from the window's side the whole gap is area and none of it stands off the face, and read
+/// where it is the other way round. What the two differ by is stated, for every component, and the larger
+/// gap is told.
+#[test]
+fn a_strip_beside_an_inner_crease_states_its_two_sides() {
+    let (hair, gap) = (f64::EPSILON, 1e-6);
+    let line = Line::new(Point3::new(1.0 + hair, 0.0, gap), Vec3::new(0.0, 1.0, 0.0));
+    let line = Curve::from(line.unwrap());
+    let strip = Strip {
+        edge: &line,
+        tol: 1e-5,
+        proved: true,
+        start: Point3::new(1.0 + hair, 1.0, gap),
+        end: Point3::new(1.0 + hair, 2.0, gap),
+        terms: closure::EdgeTerms::of(&line),
+    };
+    let zero = Vec3::new(0.0, 0.0, 0.0);
+    let edge = EdgeRail::of(&strip, zero, false);
+    let bent = KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
+    let even = KnotVector::new(1, vec![1.0, 1.0, 2.0, 2.0]).unwrap();
+    // a wall down to the crease, and level from it on
+    let across = [[1.0, 1.0], [1.0, 0.0], [2.0, 0.0]];
+    for along_u in [true, false] {
+        let net = if along_u {
+            let points = [1.0, 2.0].map(|y| across.map(|[x, z]| [x, y, z])).concat();
+            let net = Net::new(2, 3, points).unwrap();
+            NurbsSurface::new(even.clone(), bent.clone(), net, None)
+        } else {
+            let points = across.map(|[x, z]| [[x, 1.0, z], [x, 2.0, z]]).concat();
+            let net = Net::new(3, 2, points).unwrap();
+            NurbsSurface::new(bent.clone(), even.clone(), net, None)
+        };
+        let surface = Surface::from(net.unwrap());
+        let rail = FaceRail::of(&surface, zero, None);
+        let (run, face) = ((1.0, 2.0), (-1.0, hair));
+        let (extent, q, d) = if along_u {
+            ([run, face], Point2::new(1.5, hair), Vec2::new(1.0, 0.0))
+        } else {
+            ([face, run], Point2::new(hair, 1.5), Vec2::new(0.0, 1.0))
+        };
+        let none = [0.0; 2];
+        let lines = Across::of(&surface, extent, none, |_| Ok::<(), ()>(())).unwrap();
+        let inferred = Across::read(lines.cells(q, none), q);
+        let own = inferred.map(|p| StripPlace::at(p.x, p.side));
+        assert_ne!(inferred, own);
+        let read = |places| {
+            let (mut value, mut apart) = ([0.0; MAX_COMPONENTS], [0.0; MAX_COMPONENTS]);
+            let n = Set::Full.len();
+            let into = (&mut value[..n], &mut apart[..n]);
+            let of = (&rail, &edge);
+            let gaps = closure::strip_at(Set::Full, of, 1.0, (places, d), 1.5, into, None);
+            (value, apart, gaps.unwrap())
+        };
+        let (both, own) = (read(inferred), read(own));
+        assert!(own.0[0].abs() < 1e-3 * gap && own.1 == [0.0; MAX_COMPONENTS]);
+        assert!((both.0[0].abs() - gap).abs() < 1e-3 * gap, "{along_u}");
+        for ((a, b), stated) in both.0.iter().zip(&own.0).zip(&both.1) {
+            assert!((a - b).abs() <= *stated, "{along_u}: {a} {b} {stated}");
+        }
+        assert!(both.1[0] < 1.001 * gap);
+        let (wide, off) = both.2;
+        assert!((wide - gap).abs() < 1e-3 * gap && (off - gap).abs() < 1e-3 * gap);
+        assert_eq!(own.2, (wide, off), "{along_u}");
     }
 }
 
@@ -912,7 +982,8 @@ fn a_strip_past_its_nets_end_states_the_grown_rail() {
         let at = (above, Vec2::new(0.0, 0.0));
         let of = (&rail, &edge);
         let r = Some(&mut rounding[..]);
-        closure::strip_at(Set::Volume, of, 1.0, at, t, &mut value, r).unwrap();
+        let into = (&mut value[..], &mut [][..]);
+        closure::strip_at(Set::Volume, of, 1.0, at, t, into, r).unwrap();
         (value[0], rounding[0])
     };
     let pole = 1.0 / PAST;

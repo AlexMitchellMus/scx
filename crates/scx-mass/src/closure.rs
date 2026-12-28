@@ -71,7 +71,7 @@ use crate::face::{
 };
 use crate::integrand::{FIRST_MONOMIAL, MONOMIALS, Set};
 use crate::kronrod::{Fail, MAX_COMPONENTS};
-use crate::rounding::gamma;
+use crate::rounding::{gamma, larger};
 
 /// The face's unit normal (the natural one's way) from its partials, or `None` where they
 /// span no plane: there a gap has no part known to lie in the face.
@@ -787,13 +787,14 @@ pub(crate) struct FaceRail<'a> {
     whole: Vec3,
     /// The net read, for its derivatives' errors on the span each place is read on.
     net: Option<NetRead<'a>>,
-    /// The largest coordinate of the net's control points, zero where the surface has no net.
+    /// The largest coordinate of that net's control points; zero with none, a procedural fit's too, whose
+    /// points nothing has gone over yet and nobody paid for.
     size: f64,
 }
 
-/// How far a strip's sample may be moved onto a line it stands a rounding off, of the net's size: a
-/// few roundings of a point where the parameters' base is far above their range. The move is
-/// measured, and stated ([`FaceRail::settled`]).
+/// How far apart, of the net's size, a strip's sample and its place on a line it stands a rounding off
+/// may be for the line to be read for it: a few roundings of a point where the parameters' base is far
+/// above their range. What the two readings differ by is stated ([`strip_at`]).
 const MOVED: f64 = 1.0 / (1_u64 << 42) as f64;
 
 impl<'a> FaceRail<'a> {
@@ -808,13 +809,7 @@ impl<'a> FaceRail<'a> {
         let (surface, reference, off) = read.unwrap_or((own, whole, Vec3::new(0.0, 0.0, 0.0)));
         // (a net's move rounds alike on every axis)
         let net = NetRead::on(surface, off.x);
-        let largest = |n: &NurbsSurface<3>| {
-            (n.points().points().iter().flatten()).fold(0.0_f64, |m, x| m.max(x.abs()))
-        };
-        let size = match &net {
-            Some(n) => n.size(),
-            None => surface.net().map_or(0.0, largest),
-        };
+        let size = net.as_ref().map_or(0.0, NetRead::size);
         Self {
             surface,
             reference,
@@ -826,29 +821,28 @@ impl<'a> FaceRail<'a> {
         }
     }
 
-    /// Where a sample at `places` is read, from which sides, and how far per axis that is from the
-    /// surface at the sample itself.
+    /// The place on the lines its `places` name that a sample may be read at for its own, or `None`.
     ///
-    /// A sample past its cell's line by a rounding of the parameter is read on the line, from the
-    /// cell's side, only where the surface's own point there is the sample's to [`MOVED`]: heavy
-    /// weights or a tiny span make any distance of the same rounding, and there the sample keeps
-    /// its place.
+    /// A sample past its cell's line by a rounding of the parameter may be, where the surface's point on
+    /// the line is the sample's own to [`MOVED`]: heavy weights or a tiny span make any distance of the
+    /// same rounding. The normal and the partials there may still be others, which is what a crease is.
     // perf: two points for each axis of a sample that left its cell, none for another
-    pub(crate) fn settled(&self, [u, v]: [StripPlace; 2]) -> (Point2, [Approach; 2], Vec3) {
+    pub(crate) fn on_line(&self, [u, v]: [StripPlace; 2]) -> Option<Point2> {
         let own = Point2::new(u.x, v.x);
-        let (mut uv, mut moved) = (own, Vec3::new(0.0, 0.0, 0.0));
+        let mut at = None;
         for axis in [ParamAxis::U, ParamAxis::V] {
+            let from = at.unwrap_or(own);
             let to = match axis {
-                ParamAxis::U => u.line.map(|x| Point2::new(x, uv.y)),
-                ParamAxis::V => v.line.map(|y| Point2::new(uv.x, y)),
+                ParamAxis::U => u.line.map(|x| Point2::new(x, from.y)),
+                ParamAxis::V => v.line.map(|y| Point2::new(from.x, y)),
             };
             let Some(to) = to else { continue };
             let by = abs3(self.surface.point(to) - self.surface.point(own));
             if [by.x, by.y, by.z].iter().all(|&d| d <= MOVED * self.size) {
-                (uv, moved) = (to, by);
+                at = Some(to);
             }
         }
-        (uv, [u.side, v.side], moved)
+        at
     }
 
     /// The point at `uv` about the face's reference, and per axis how far it is from the exact
@@ -1042,13 +1036,46 @@ pub(crate) fn ruled_rounding(
     }
 }
 
+/// The strip's integrand at `t`, into `out`, as [`strip_from`] reads it at the sample's `places`.
+///
+/// A sample a rounding past a crease inside the face is read twice: on the line from its window's own
+/// side ([`FaceRail::on_line`]), as its neighbours are, which is the value; and where it is. The two may
+/// have another normal, so another area for the same gap and another part of the gap in the face. What
+/// they differ by, each component, is kept in `apart` where it is the most so far; the `rounding` is the
+/// sample's own reading's; and of the two widths and of the two distances off the surface the larger is
+/// returned.
+// perf: a second reading for a sample that left its cell alone
+pub(crate) fn strip_at(
+    set: Set,
+    rails: (&FaceRail<'_>, &EdgeRail<'_>),
+    sign: f64,
+    (places, duv): ([StripPlace; 2], Vec2),
+    t: f64,
+    (out, apart): (&mut [f64], &mut [f64]),
+    rounding: Option<&mut [f64]>,
+) -> Result<(f64, f64), Fail> {
+    let [u, v] = places;
+    let (own, sides) = (Point2::new(u.x, v.x), [u.side, v.side]);
+    let Some(line) = rails.0.on_line(places) else {
+        return strip_from(set, rails, sign, (own, sides, duv), t, out, rounding);
+    };
+    let mut there = [0.0; MAX_COMPONENTS];
+    let there = there.get_mut(..out.len()).unwrap_or_default();
+    let (wide, off) = strip_from(set, rails, sign, (own, sides, duv), t, there, rounding)?;
+    let on = strip_from(set, rails, sign, (line, sides, duv), t, out, None)?;
+    for ((most, a), b) in apart.iter_mut().zip(there.iter()).zip(out.iter()) {
+        *most = larger((a - b).abs().next_up(), *most);
+    }
+    Ok((larger(on.0, wide), larger(on.1, off)))
+}
+
 /// The strip's integrand at `t`, into `out`: minus the flux through the ruled patch from the
-/// face's image at `places` ([`FaceRail::settled`]) to the edge at `t`, taken along the loop (`duv` the pcurve's
+/// face's image at `uv`, read from `sides`, to the edge at `t`, taken along the loop (`duv` the pcurve's
 /// derivative and `sign` the use's, in the loop's direction). Minus, because the patch lies
 /// beyond the face's boundary, on the side its normal does not point to.
 ///
 /// With `rounding`, also the value's rounding from the two points' and the two derivatives'
-/// ([`ruled_rounding`]), the sample's move onto a line and the reference's subtraction. The points' is stated for the rails in
+/// ([`ruled_rounding`]) and the reference's subtraction. The points' is stated for the rails in
 /// the world whichever way they are read, their moves' roundings added: the world's rounding is
 /// the floor of what a far face's closure claims. Where a net's rail is read past the net's end,
 /// its point's rounding and its move's are the grown ones, if larger. The derivatives' is that of the rails as read,
@@ -1056,16 +1083,15 @@ pub(crate) fn ruled_rounding(
 ///
 /// Returns the strip's width there, which the records promise is within its `tol`, and how
 /// far of it the edge stands off the surface, along the normal (all of it where there is none).
-pub(crate) fn strip_at(
+fn strip_from(
     set: Set,
     (face, edge): (&FaceRail<'_>, &EdgeRail<'_>),
     sign: f64,
-    (places, duv): ([StripPlace; 2], Vec2),
+    (uv, sides, duv): (Point2, [Approach; 2], Vec2),
     t: f64,
     out: &mut [f64],
     rounding: Option<&mut [f64]>,
 ) -> Result<(f64, f64), Fail> {
-    let (uv, sides, moved) = face.settled(places);
     let j = face.surface.jet::<1>(uv, sides);
     let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
         return Err(Fail::NotFinite);
@@ -1101,7 +1127,7 @@ pub(crate) fn strip_at(
         let turn = edge.slope(t, de);
         let slope = slope(eu, su, duv.x) + slope(ev, sv, duv.y) + Vec3::new(turn, turn, turn);
         let on = edge.world.rounding(e.point + (edge.whole - edge.reference));
-        let d = at + moved + on + edge.off + (abs3(p) + abs3(c)) * gamma(1);
+        let d = at + on + edge.off + (abs3(p) + abs3(c)) * gamma(1);
         ruled_rounding(set, facing, (p, dp), (c, de * sign), (d, slope), r);
     }
     let wide = (c - p).length();

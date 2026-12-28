@@ -1809,7 +1809,7 @@ pub(crate) struct StripPlace {
     pub(crate) x: f64,
     pub(crate) side: Approach,
     /// The line a rounding away that the sample may stand for, where the surface is the same there
-    /// to rounding: only the surface can tell ([`FaceRail::settled`]).
+    /// to rounding: only the surface can tell ([`FaceRail::on_line`]).
     pub(crate) line: Option<f64>,
 }
 
@@ -3669,6 +3669,8 @@ fn attempt(
                     within_rounding: true,
                     travel: None,
                 };
+                // the most a sample read on a crease for one beside it is off by
+                let mut apart = [0.0_f64; MAX_COMPONENTS];
                 kronrod::integrate(
                     outer(b - a <= SMALL * width),
                     (a, b),
@@ -3686,7 +3688,7 @@ fn attempt(
                             sign,
                             at,
                             t,
-                            out.value,
+                            (out.value, &mut apart),
                             rounding,
                         )?;
                         found = found.max(w);
@@ -3695,6 +3697,10 @@ fn attempt(
                     },
                 )
                 .map_err(|f| fail(at, f))?;
+                // held by its largest over the window, for it comes and goes with the rounding
+                for (e, d) in error.iter_mut().zip(&apart).take(n) {
+                    *e += d * (b - a).next_up();
+                }
             }
             // a share of the asked accuracy, as the cells have
             let asked = (set.area_terms() > 0)
@@ -4050,8 +4056,9 @@ mod tests {
                         let other = StripPlace::at(0.5, Approach::Above);
                         let (at, along) = (cell.read(t), usize::from(!along_u));
                         let places = if along_u { [at, other] } else { [other, at] };
-                        let (uv, sides, _) = rail.settled(places);
-                        let read = (if along_u { uv.x } else { uv.y }, sides[along]);
+                        let at = Point2::new(places[0].x, places[1].x);
+                        let uv = rail.on_line(places).unwrap_or(at);
+                        let read = (if along_u { uv.x } else { uv.y }, places[along].side);
                         assert_eq!(slope(read), own, "{end:?} {extent:?} {t:?}");
                     }
                 }
@@ -4062,7 +4069,7 @@ mod tests {
     /// The roof `(i, height i)` over the knots `bent` of `dir`, its rows across weighing `weights`, level
     /// along the other direction, whose parameter runs from 1 to 2: how the face up to `end`, or from
     /// it, reads a sample at `t` of the strip along `end`. The point's place across the roof, its slope
-    /// there, and how far the sample was moved.
+    /// there, and how far its parameters were moved.
     fn weighed_read(
         (bent, weights): (&[f64], Option<&[f64]>),
         dir: Dir,
@@ -4115,7 +4122,9 @@ mod tests {
         let across = Across::of(&surface, whole, none, |_| Ok::<(), ()>(())).unwrap();
         let rail = FaceRail::of(&surface, Vec3::new(0.0, 0.0, 0.0), None);
         let places = Across::read(across.cells(place(end), none), place(t));
-        let (uv, sides, moved) = rail.settled(places);
+        let own = Point2::new(places[0].x, places[1].x);
+        let uv = rail.on_line(places).unwrap_or(own);
+        let (sides, moved) = (places.map(|p| p.side), uv - own);
         let jet = surface.jet::<1>(uv, sides);
         let d = if along_u {
             jet.get(1, 0)
@@ -4133,7 +4142,7 @@ mod tests {
 
     /// PF11304: a rounding of the parameter is no rounding of the point where the weights or a tiny
     /// span stretch the surface: such a sample is read where it is, and one beside a crease the
-    /// surface is level to is on it, by no more than it states.
+    /// surface is level to is on it.
     #[test]
     fn a_sample_is_moved_no_farther_than_the_surface_allows() {
         let hair = f64::EPSILON;
@@ -4162,11 +4171,11 @@ mod tests {
             let one = 1.0_f64;
             let bent = [0.0, 0.0, one, one.next_up(), 2.0, 2.0];
             assert_eq!(roof_read(&bent, dir, ((one, 2.0), one), one), (1.0, 0.0));
-            // moved, and by as much as is stated
+            // moved
             let bent = [-1.0, -1.0, 0.0, 1.0, 1.0];
             let got = weighed_read((&bent, None), dir, ((-1.0, hair), hair), hair);
             assert_eq!((got.0, got.1), (1.0, -1.0), "{dir:?}");
-            assert!(got.2 >= hair && got.2 < 4.0 * hair, "{dir:?}: {got:?}");
+            assert_eq!(got.2, hair, "{dir:?}: {got:?}");
         }
     }
 
