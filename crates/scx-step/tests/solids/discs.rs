@@ -1711,3 +1711,230 @@ fn an_ellipse_tube_written_and_read_again() {
     };
     comes_back(&b.body, 1, "a tube along an ellipse");
 }
+
+/// C(t) = (10t, 5t², 0), in either direction. The supplied span is in
+/// the original t, even when written with reversed controls and other knots.
+fn parabola(place: Place, r: f64, [a, b]: [f64; 2], reverse: bool) -> String {
+    let mut controls = [[0., 0., 0.], [5., 0., 0.], [10., 5., 0.]];
+    let (knots, span) = if reverse {
+        controls.reverse();
+        ("5.,7.", [7. - 2. * b, 7. - 2. * a])
+    } else {
+        ("0.,1.", [a, b])
+    };
+    quadratic_file(place, controls, r, knots, span)
+}
+
+fn quadratic_file(
+    place: Place,
+    controls: [[f64; 3]; 3],
+    r: f64,
+    knots: &str,
+    span: [f64; 2],
+) -> String {
+    let mut d = Drawing::new(place);
+    let points = d.list(&controls);
+    let path = d.add(&format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',2,({points}),.UNSPECIFIED.,.F.,.F.,(3,3),({knots}),.UNSPECIFIED.)"
+    ));
+    part(Unit::Mm, "#40", &d.disc(40, path, (r, None), span))
+}
+
+fn check_parabola(place: Place, r: f64, span: [f64; 2], reverse: bool) {
+    use scx_num::fmath::asinh;
+    use scx_surface::Surface;
+
+    let got = read(&parabola(place, r, span, reverse));
+    assert!(got.unbuilt.is_empty(), "{:?}", got.unbuilt);
+    let [b] = got.built.as_slice() else {
+        panic!("one solid")
+    };
+    assert_eq!(b.findings.class, scx_check::Class::Solid);
+    assert!(
+        b.findings.list.is_empty() && b.findings.undecided.is_empty(),
+        "{:?}",
+        b.findings
+    );
+    let [Note::DirectrixMoved { solid: 40, by }] = b.notes[..] else {
+        panic!("{:?}", b.notes)
+    };
+    assert!(
+        by > 0. && by <= Document::default().resolution().zone().mm(),
+        "{by}"
+    );
+    let body = &b.body;
+    assert_eq!(body.lumps().count(), 1);
+    assert_eq!(body.faces().len(), 3);
+    check_parabola_wall(body, place, r, span, reverse, by);
+
+    // Check each cap separately, including the direction of its outside,
+    // the area enclosed by its rim and the centre of that area.
+    let [x, y] = [X, Y].map(|d| Vec3::from(place.direction(d)));
+    let mut caps = [false; 2];
+    let disk = PI * r * r;
+    for face in body.faces() {
+        let Surface::Plane(plane) = face.surface() else {
+            continue;
+        };
+        assert_eq!(face.loops().len(), 1);
+        let front = face.shell(scx_brep::FaceSide::Front).region().id() == body.outside().id();
+        let outward = plane.frame().z().as_vec() * if front { 1. } else { -1. };
+        let end = usize::from(outward.dot(x) > 0.);
+        assert!(!caps[end]);
+        caps[end] = true;
+        let t = span[end];
+        let centre = Point3::from(place.point([10. * t, 5. * t * t, 0.]));
+        let tangent = (x + y * t).normalized().unwrap().as_vec();
+        let want = if end == 0 { -tangent } else { tangent };
+        assert!((outward - want).length() < 1e-9);
+        assert!(outward.dot(centre - plane.frame().origin()).abs() < 1e-9);
+        let cap = scx_mass::face_area_moment(
+            face,
+            centre,
+            RelAccuracy::new(1e-11).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!((cap.area.value - disk).abs() < 1e-9 * disk);
+        assert!(cap.first.length() < 1e-9 * disk);
+    }
+    assert_eq!(caps, [true; 2]);
+
+    let arc = |t: f64| 5. * (t * (1. + t * t).sqrt() + asinh(t));
+    let length = arc(span[1]) - arc(span[0]);
+    let (volume, area) = (disk * length, TAU * r * length + 2. * disk);
+    let m = measure(body);
+    assert!(
+        (m.volume - volume).abs() < 1e-7 * volume,
+        "{} vs {volume}",
+        m.volume
+    );
+    assert!((m.area - area).abs() < 1e-7 * area, "{} vs {area}", m.area);
+}
+
+/// Independent of the mass integral and the Bernstein bound. Recover t from
+/// the two poles and compare points all round the normal circle, including
+/// between stations. The loft's v need not be the parabola's parameter.
+fn check_parabola_wall(body: &Brep, place: Place, r: f64, span: [f64; 2], reverse: bool, by: f64) {
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::Approach;
+    use scx_nurbs_surface::ParamAxis;
+    use scx_surface::Surface;
+    let face = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .unwrap();
+    let wall = face.surface();
+    let Surface::Nurbs(n) = wall else {
+        unreachable!()
+    };
+    let [x, y, z] = [X, Y, [0., 0., 1.]].map(|d| Vec3::from(place.direction(d)));
+    let origin = Point3::from(place.at);
+    let pole = if reverse { -z } else { z };
+    let point = |u, v| wall.point(Point2::new(u, v));
+    let centre = |v| point(0., v) + (point(0.5, v) - point(0., v)) * 0.5;
+    let parameter = |v| (centre(v) - origin).dot(x) / 10.;
+    let [a, b] = span;
+    let [start, end] = if reverse { [b, a] } else { span };
+    assert!((parameter(0.) - start).abs() < 1e-10);
+    assert!((parameter(1.) - end).abs() < 1e-10);
+    let front = face.shell(scx_brep::FaceSide::Front).region().id() == body.outside().id();
+    let side = if front { 1. } else { -1. };
+    let section = |v, t: f64| {
+        let c = origin + x * (10. * t) + y * (5. * t * t);
+        let equator = (x * t - y).normalized().unwrap().as_vec();
+        assert!(centre(v).distance(c) <= by);
+        for i in 0..=8 {
+            let u = f64::from(i) / 8.;
+            let radial = pole * cos(TAU * u) + equator * sin(TAU * u);
+            let off = point(u, v).distance(c + radial * r);
+            assert!(off <= by, "at {u} {v} (t={t}): {off} > {by}");
+            let normal = wall
+                .normal(Point2::new(u, v), [Approach::Above; 2])
+                .unwrap();
+            assert!(normal.as_vec().dot(radial) * side > 0.999);
+        }
+    };
+    section(0., start);
+    section(1., end);
+    for k in n.knots(ParamAxis::V).windows(2).filter(|k| k[0] < k[1]) {
+        let v = (k[0] + k[1]) * 0.5;
+        let t = parameter(v);
+        assert!(t > a && t < b);
+        section(v, t);
+    }
+    // Locate the prescribed interior section independently of the knots.
+    let mid = (a + b) * 0.5;
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..54 {
+        let v = (lo + hi) * 0.5;
+        if (parameter(v) < mid) != reverse {
+            lo = v;
+        } else {
+            hi = v;
+        }
+    }
+    section((lo + hi) * 0.5, mid);
+}
+
+#[test]
+fn open_quadratic_disc() {
+    check_parabola(PLAIN, 1., [0., 1.], false);
+    check_parabola(TURNED, 1., [0., 1.], true);
+    check_parabola(TURNED, 1., [0.25, 0.75], true);
+    // Removing the tightest part raises the minimum above 10 mm.
+    check_parabola(PLAIN, 10., [0.25, 0.75], false);
+}
+
+#[test]
+fn quadratic_just_clear_of_the_pinch() {
+    check_parabola(PLAIN, 9.99, [0., 1.], false);
+}
+
+#[test]
+fn quadratic_first_pinch_and_beyond() {
+    // Shift the vertex to t = 1/2 as well. Both ends of that trim
+    // have a radius greater than 10 mm but the middle still pinches.
+    let shifted = [[0., 1.25, 0.], [5., -1.25, 0.], [10., 1.25, 0.]];
+    for file in [
+        parabola(PLAIN, 10., [0., 1.], false),
+        parabola(PLAIN, 10.01, [0., 1.], false),
+        parabola(PLAIN, 10., [0., 1.], true),
+        quadratic_file(PLAIN, shifted, 10., "0.,1.", [0.25, 0.75]),
+    ] {
+        let why = why_not(&file);
+        let BuildError::Directrix {
+            entity: 403,
+            cause: DirectrixFault::Tight(bend),
+        } = why
+        else {
+            panic!("{why:?}")
+        };
+        assert!((bend - 10.).abs() < 1e-10, "{bend}");
+    }
+}
+
+#[test]
+fn quadratic_outside_and_out_of_work() {
+    let why = why_not(&parabola(PLAIN, 1., [0., 1.1], false));
+    assert!(
+        matches!(
+            why,
+            BuildError::Directrix {
+                cause: DirectrixFault::Outside,
+                ..
+            }
+        ),
+        "{why:?}"
+    );
+
+    let ex = exchange(&parabola(PLAIN, 1., [0., 1.], false));
+    let read = scx_step::read(&ex, &ReadOptions::default()).unwrap();
+    let (doc, settings) = (Document::default(), Settings::new().with_budget(100));
+    let (mut scratch, stop) = (Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let why = scx_step::build(&ex, &read.bodies[0], &mut cx).unwrap_err();
+    assert!(matches!(why, BuildError::Exhausted(_)), "{why:?}");
+}

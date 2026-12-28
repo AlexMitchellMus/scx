@@ -9,6 +9,9 @@
 //! `REPARAMETRISED_COMPOSITE_CURVE_SEGMENT` says.
 
 mod at;
+mod quadratic;
+
+pub(crate) use quadratic::Quadratic;
 
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -58,9 +61,9 @@ impl Stretch {
     /// at its first point, or at its `last`, over so much (`part`, 1 for all) of it next to that. `None`
     /// where that is not known.
     ///
-    /// On a circle the disc turns about the centre, so its rim goes farther than the curve. A spline is
-    /// one where a disc is swept along it, and else is refused for what it is: there it is the curve
-    /// alone that is asked.
+    /// On a circle the disc turns about the centre, so its rim goes farther than the curve.
+    /// On a polynomial quadratic, `pace` includes the turn. Other splines have to stand
+    /// for circular arcs to be swept along.
     fn reaches(&self, part: f64, last: bool, [radius, zone]: [f64; 2]) -> Option<f64> {
         let CurvePiece { curve, range: r } = &self.piece;
         let of = r.length() * part;
@@ -450,7 +453,7 @@ fn straight(piece: &CurvePiece) -> impl Iterator<Item = Extent1d> + '_ {
 }
 
 /// How many millimetres any point of the disc of `radius` that faces along `piece` goes at most for one
-/// of its own parameter, where it is of a circle or straight, and somewhere at all.
+/// of its own parameter on a line, circle, ellipse or single polynomial quadratic.
 fn pace(piece: &CurvePiece, radius: f64) -> Option<f64> {
     let pace = match &piece.curve {
         Curve::Circle(c) => c.radius().mm() + radius,
@@ -459,7 +462,7 @@ fn pace(piece: &CurvePiece, radius: f64) -> Option<f64> {
             let (a, b) = (e.semi_x().mm(), e.semi_y().mm());
             a.max(b) * (1.0 + radius / a.min(b))
         }
-        Curve::Nurbs(n) if n.degree() != 1 => return None,
+        Curve::Nurbs(n) if n.degree() != 1 => Quadratic::of(piece)?.pace(radius, piece),
         Curve::Line(_) | Curve::Nurbs(_) => {
             let [a, b] = piece.ends();
             a.distance(b) / piece.range.length()
@@ -633,6 +636,14 @@ fn cut(
     if out.is_empty() {
         return fault(id, DirectrixFault::Outside);
     }
+    // A fitted quadratic reports the wall bound even below the zone. Include
+    // uncertainty in the interior cuts as well as a snap to a curve end.
     let by = moved.into_iter().zip(is_ends).filter(|(_, end)| *end);
-    Ok((out, by.map(|(by, _)| by).fold(0.0, f64::max)))
+    let mut most = by.map(|(by, _)| by).fold(0.0, f64::max);
+    if let [s] = out.as_slice()
+        && Quadratic::of(&s.piece).is_some()
+    {
+        most = most.max(doubt[0]).max(doubt[1]);
+    }
+    Ok((out, most))
 }

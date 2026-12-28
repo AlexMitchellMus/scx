@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The disc of a `SWEPT_DISK_SOLID` and what it is swept along: a region, and the path of lines and
-//! circular arcs that `scx-make` sweeps it on, or a full ellipse ([`ellipse`]).
+//! circular arcs that `scx-make` sweeps it on, a full ellipse ([`ellipse`]) or an open
+//! quadratic ([`quadratic`]).
 //!
 //! The curve may be of any kind that is made of such ([`directrix`]). It has no corner: what rounded
 //! numbers leave of one is taken out of it, where no point of the solid is moved for that by more than
@@ -8,6 +9,7 @@
 
 mod closed;
 mod ellipse;
+mod quadratic;
 
 use std::f64::consts::{PI, TAU};
 
@@ -73,7 +75,7 @@ pub(super) fn read(
 impl Disc {
     /// Sweep the disc of `#node` on what is left of `work`, reporting how far
     /// (mm) any point of the solid was moved for it at most: with the ends ([`directrix::part`]),
-    /// the fit of an ellipse or what follows a joint ([`aligned`]). That is no more than is [`allowed`], all taken
+    /// the fit of a wall or what follows a joint ([`aligned`]). That is no more than is [`allowed`], all taken
     /// together.
     ///
     /// # Errors
@@ -145,6 +147,12 @@ impl Disc {
                 return Err(fault(s.entity, DirectrixFault::Wall));
             }
             return Ok((body, vec![Note::DirectrixMoved { solid: node, by }]));
+        }
+        if let [s] = stretches.as_slice()
+            && self.radii.1.is_none()
+            && let Some(path) = directrix::Quadratic::of(&s.piece)
+        {
+            return quadratic::tube(&path, radius, [ends, near], cx, work, node, s.entity);
         }
         // Two points of a polyline that are one, or what a rounded parameter leaves of a curve: as
         // many as take the disc no farther than the zone, one after another.
