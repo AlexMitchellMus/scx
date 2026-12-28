@@ -176388,3 +176388,18 @@ A bar's wall moved sideways past the narrow end of a bevel that stays (`direct/e
 - solidcore (pin e5dbdcde30, every fix on): builds up to the bevel's end and refuses past it (`bug:wall-moved-past-its-bevels-end-refused`).
 - Tests: `scx-offset/tests/direct/rim.rs` (two of the author's; the foot and the spire; a hair short on both seams; unlike seams; what is left of the bevel; a wall moved along itself by 2^40), `eccentric.rs` (the width against measured rulings; one plane stored two ways, at both ends), `scx-boolean/tests/bevel_past_wall.rs`, and `geom.rs` for the count of branches.
 - sampled: none. retries: none. slow-downs: none in Booleans with net sections, by instructions; a move of this kind takes about a second under Prove.
+
+## PF9991 as built (12-28, PR #714, voki6): an end pushed in past the last of a bevel that is off the axis
+
+A bar's wall stands off its bevel's axis (PF9959), so the bevel covers part of the rim only. The end is pushed in until nothing of it is left (`direct/eccentric.rs`, `eccentric/disk.rs`).
+
+- **On main**: refused `GapDoesNotClose` from the last contact on. A bevel round the bar's own axis was taken off there already (`rim::heal`).
+- **The rule** (the author's): the last of the bevel lies on the generator farthest from its axis. Once the wall's whole disc fits into the bevel at the cap it fits at every wider section farther in, so the end is that disc. One end asked: the cap, the wall's seam and the rim are changed in place and the other end keeps its edges. Both asked, or a wall whose seam is not one straight edge: PF9959's construction with the bevels that are left.
+- **When the bevel goes** (`Left::gone`): where what is left at its widest, along its slope, is proved thinner than the resolution, enclosed as PF9959's narrowest place is. A piece of just the resolution is never dropped (D190).
+- **What it is read from**: the axis, the flats and the way between the axes as PF9959 reads them, beside the part. The in-place edit measures the new corner, the rim and the moved plane against the asked ones before it drops a face; past 1e-4 of the resolution the other construction has it, which builds its planes near.
+- **A piece from exactly 1e-5 wide** along its slope stays, and the move goes by the ordinary route as before. That route refuses most pieces between 1e-5 and about 1.1e-5 by name; it did on main.
+- Reported: `FaceUsedUp`, with how far the end had gone at the last contact.
+- **Not taken:** a wall asked together with the end; a bar so short that the other bevel does not hold the wall's disc halfway along it.
+- solidcore (pin e5dbdcde30, every fix on): refuses the last contact and all past it (`bug:end-pushed-past-an-open-bevel-refused`).
+- Tests: `scx-offset/tests/direct/rim.rs` (two of the author's; `the_last_of_a_partial_bevel_goes_only_below_the_resolution`, `an_end_pushed_along_itself_too_passes_the_last_of_the_bevel`), `eccentric.rs` (the limit itself).
+- sampled: none. retries: none. slow-downs: none, by instructions, for moves that were taken before (three tests of `rim.rs`, equal within 0.01%).
