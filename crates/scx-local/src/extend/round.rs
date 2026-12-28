@@ -14,8 +14,10 @@
 //!
 //! What two edges share is measured along the ruling or meridian itself: along the axis a band by
 //! a sphere's pole, or on a flat cone, has next to no height. A length no longer than one section
-//! tolerance is no contact, but a side cut into short edges is still one side: short lengths that
-//! run on from each other count together, whichever edges they are of.
+//! tolerance is no contact, but a side cut into short edges is still one side: lengths along one
+//! ruling that run on from each other, gone the same way by as much, are joined first, whichever
+//! edges they are of, and the length and its narrowest rest are asked of the whole. Different
+//! rulings stay apart.
 //!
 //! The pin asks it of cylinders, and tells nothing where an edge that is no ruling stands in the
 //! way (it builds). Here cones, spheres and tori are read too, and any other edge in the way is
@@ -230,13 +232,11 @@ impl Round {
             .filter(|[a, b]| b > a)
     }
 
-    /// How far round a ruling that shares `[a, b]` with the edge is where the two are nearest the
-    /// axis, given it is `way` round, `0` for one where the edge stands; and that radius.
-    fn narrowest(&self, way: f64, [a, b]: [f64; 2], tol: f64) -> (f64, f64) {
+    /// The radius where `[a, b]` is nearest the axis.
+    fn narrowest(&self, [a, b]: [f64; 2], tol: f64) -> f64 {
         let [least, most] = self.radii(a, b);
         // what ends on the axis meets every other there
-        let rho = if least > tol { least } else { most };
-        (if (TAU - way) * rho <= tol { 0.0 } else { way }, rho)
+        if least > tol { least } else { most }
     }
 
     /// Whether every place within `by` of `at` is off the turned edge, or within `near` of its
@@ -343,8 +343,9 @@ fn enclosing(curve: &Curve) -> u64 {
     }
 }
 
-/// What reading `face`'s box costs, paid before it is asked: its outline, for the records on it,
-/// and every point of the nets behind it.
+/// Pays for a read of the box of `face`, before it is asked: a unit a use, for the records on its
+/// outline are read each time, and one a point of a net behind it. A guard on reading outlines
+/// over and over; no price for a boundary never read before, nor for a procedural definition.
 fn pay_box(face: Face<'_, Finished>, budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
     let units = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
     step(
@@ -370,45 +371,163 @@ fn pay_box(face: Face<'_, Finished>, budget: &mut Budget, stop: &Stop) -> Result
     Ok(())
 }
 
-/// Short lengths two edges share, along one ruling: too short to count each alone.
-struct Contacts {
-    /// Reads every length of one sheet the same, whichever face an edge is of.
-    home: Round,
-    /// Each with the turned edge it is on.
-    spans: Vec<([f64; 2], EdgeId)>,
+/// What a turned edge has in common with a ruling or a meridian of its sheet.
+#[derive(Clone, Copy, Debug)]
+struct Contact {
+    /// The turned edge.
+    edge: EdgeId,
+    /// The length they share.
+    span: [f64; 2],
+    /// Where the two stand, angles about the axis from one place for the whole sheet.
+    at: [f64; 2],
+    /// How far round the second is from the first, in `[0, 2 pi)`, the way the first is turned.
+    way: f64,
+    /// How far the two go to meet each other.
+    gone: f64,
 }
 
-/// The longest run of `spans` that go on from each other, none more than `gap` from the last: the
-/// length covered, and an edge of it. With `whole`, a turn, places that far apart are one.
-fn longest(spans: &[([f64; 2], EdgeId)], whole: Option<f64>, gap: f64) -> Option<(f64, EdgeId)> {
-    let mut all: Vec<([f64; 2], EdgeId)> = spans.to_vec();
-    if let Some(whole) = whole {
-        for ([a, b], _) in &mut all {
-            let by = (*a / whole).floor() * whole;
-            (*a, *b) = (*a - by, *b - by);
+/// All contacts of the edges turned over one sheet.
+struct Contacts {
+    /// The first of the sheets read that has their faces.
+    sheet: usize,
+    /// Reads every length and angle of the sheet the same, whichever face an edge is of.
+    home: Round,
+    all: Vec<Contact>,
+}
+
+/// Which of `angles`, each with the radius it is seen at, are the same: a number for each, equal
+/// for those that run on from each other by no more than `gap` there. `round`: angles about the
+/// axis, in `[0, 2 pi)`, the last beside the first.
+fn alike(angles: impl Iterator<Item = (f64, f64)>, gap: f64, round: bool) -> Vec<usize> {
+    let mut sorted: Vec<(f64, f64, usize)> =
+        angles.enumerate().map(|(k, (a, r))| (a, r, k)).collect();
+    sorted.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut out = vec![0; sorted.len()];
+    let (mut label, mut last) = (0, None);
+    for &(a, r, k) in &sorted {
+        if last.is_some_and(|(b, q): (f64, f64)| (a - b) * r.max(q) > gap) {
+            label += 1;
         }
-        let again: Vec<_> = all
-            .iter()
-            .map(|&([a, b], e)| ([a + whole, b + whole], e))
-            .collect();
-        all.extend(again);
+        last = Some((a, r));
+        if let Some(x) = out.get_mut(k) {
+            *x = label;
+        }
     }
-    all.sort_by(|x, y| x.0[0].total_cmp(&y.0[0]).then(x.1.cmp(&y.1)));
-    let mut best: Option<(f64, EdgeId)> = None;
-    let mut run: Option<(f64, f64, EdgeId)> = None;
-    for ([a, b], e) in all {
-        let (covered, end, e) = match run {
-            Some((covered, end, first)) if a <= end + gap => {
-                (covered + (b - a.max(end)).max(0.0), end.max(b), first)
+    if let (true, Some(&(a, r, _)), Some((b, q))) = (round, sorted.first(), last)
+        && (a + TAU - b) * r.max(q) <= gap
+    {
+        for x in &mut out {
+            if *x == label {
+                *x = 0;
             }
-            _ => (b - a, b, e),
-        };
-        run = Some((covered, end, e));
-        if best.is_none_or(|x| covered > x.0) {
-            best = Some((covered, e));
         }
     }
-    best
+    out
+}
+
+impl Contacts {
+    /// A turned edge that is left no more than `tol` of room by a ruling it shares more than `tol`
+    /// with. Contacts along the same two rulings, gone as much, are one where each runs on from
+    /// the last with a gap of at most `gap`; rulings nearer each other than that are the same.
+    fn blocked(
+        &self,
+        tol: f64,
+        gap: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<EdgeId>, LocalError> {
+        let n = u64::try_from(self.all.len()).unwrap_or(u64::MAX);
+        step(n.saturating_mul(4), budget, stop)?;
+        let labels = |of: fn(&Contact) -> f64, round: bool| {
+            let seen = |c: &Contact| (of(c), self.home.radii(c.span[0], c.span[1])[1]);
+            alike(self.all.iter().map(seen), gap, round)
+        };
+        let [one, two] = [labels(|c| c.at[0], true), labels(|c| c.at[1], true)];
+        let [way, gone] = [labels(|c| c.way, true), labels(|c| c.gone, false)];
+        let mut sides: BTreeMap<[usize; 4], Vec<Contact>> = BTreeMap::new();
+        for ((((c, a), b), w), g) in self.all.iter().zip(one).zip(two).zip(way).zip(gone) {
+            sides.entry([a, b, w, g]).or_default().push(*c);
+        }
+        let mut blocked: Option<EdgeId> = None;
+        let mut block = |r: &Run| {
+            if r.blocks(&self.home, tol) {
+                blocked = Some(blocked.map_or(r.edge, |e| e.min(r.edge)));
+            }
+        };
+        for mut side in sides.into_values() {
+            step(u64::try_from(side.len()).unwrap_or(u64::MAX), budget, stop)?;
+            // over the place where a whole turn comes round again too
+            if let Some(whole) = self.home.whole() {
+                for c in &mut side {
+                    let by = (c.span[0] / whole).floor() * whole;
+                    c.span = c.span.map(|x| x - by);
+                }
+                side.extend_from_within(..);
+                let half = side.len() / 2;
+                for c in side.iter_mut().skip(half) {
+                    c.span = c.span.map(|x| x + whole);
+                }
+            }
+            side.sort_by(|x, y| x.span[0].total_cmp(&y.span[0]).then(x.edge.cmp(&y.edge)));
+            let mut run: Option<Run> = None;
+            for c in &side {
+                match &mut run {
+                    Some(r) if c.span[0] <= r.span[1] + gap => r.add(c),
+                    _ => {
+                        if let Some(r) = run.replace(Run::of(c)) {
+                            block(&r);
+                        }
+                    }
+                }
+            }
+            if let Some(r) = run {
+                block(&r);
+            }
+        }
+        Ok(blocked)
+    }
+}
+
+/// Contacts along the same two rulings that run on from each other.
+struct Run {
+    edge: EdgeId,
+    span: [f64; 2],
+    /// The length shared, without the gaps.
+    covered: f64,
+    /// The least and the greatest way round, and the furthest gone.
+    way: [f64; 2],
+    gone: f64,
+}
+
+impl Run {
+    fn of(c: &Contact) -> Self {
+        Self {
+            edge: c.edge,
+            span: c.span,
+            covered: c.span[1] - c.span[0],
+            way: [c.way; 2],
+            gone: c.gone,
+        }
+    }
+
+    fn add(&mut self, c: &Contact) {
+        self.covered += (c.span[1] - c.span[0].max(self.span[1])).max(0.0);
+        self.span[1] = self.span[1].max(c.span[1]);
+        self.way = [self.way[0].min(c.way), self.way[1].max(c.way)];
+        self.gone = self.gone.max(c.gone);
+    }
+
+    /// Whether it is a contact and leaves no room where it is nearest the axis.
+    fn blocks(&self, home: &Round, tol: f64) -> bool {
+        let rho = home.narrowest(self.span, tol);
+        // one a hair short of a whole turn stands where the edge does
+        let way = if (TAU - self.way[1]) * rho <= tol {
+            0.0
+        } else {
+            self.way[0]
+        };
+        self.covered > tol && (way - self.gone) * rho <= tol
+    }
 }
 
 /// The faces on one surface joined across the edges they share.
@@ -491,19 +610,23 @@ impl Grow<'_, '_> {
         // Read once for all the edges turned on it: the same face, or one of its own on the
         // very same surface, for "the same" within a tolerance is not passed on.
         let mut read: Vec<(FaceId, Joined)> = Vec::new();
-        // By the first of `read` that has the turned edge's face.
-        let mut contacts: BTreeMap<usize, Contacts> = BTreeMap::new();
+        let mut contacts: Vec<Contacts> = Vec::new();
+        // The faces something not settled stands in the way of, said if nothing refuses.
+        let mut open: Vec<FaceId> = Vec::new();
         for (&e, m) in moved {
             let (budget, stop) = (&mut *self.work.budget, self.work.stop);
             step(1, budget, stop)?;
             let Some(turn) = m.turn else { continue };
             let surface = |f: FaceId| body.face(f).map(Face::surface);
-            let mut known = None;
+            let (mut known, mut home) = (None, None);
             for (k, (f, sheet)) in read.iter().enumerate() {
                 step(1, budget, stop)?;
-                if sheet.faces.contains(&m.face) && surface(*f) == surface(m.face) {
-                    known = Some(k);
-                    break;
+                if sheet.faces.contains(&m.face) {
+                    home.get_or_insert(k);
+                    if surface(*f) == surface(m.face) {
+                        known = Some(k);
+                        break;
+                    }
                 }
             }
             let known = if let Some(k) = known {
@@ -524,13 +647,30 @@ impl Grow<'_, '_> {
             };
             let s = self.work.surface_of(m.face)?;
             let round = Round::of(s, &turn, curve, *interval).ok_or(ExtendUnsupported::Curve(e))?;
-            let home = read.iter().position(|(_, s)| s.faces.contains(&m.face));
             let home = home.unwrap_or(known);
-            contacts.entry(home).or_insert_with(|| Contacts {
-                home: round,
-                spans: Vec::new(),
-            });
-            let mine = (curve, *interval);
+            let mut held = None;
+            for (k, c) in contacts.iter().enumerate() {
+                step(1, &mut *self.work.budget, self.work.stop)?;
+                // on a ball two faces may be read about different axes
+                if c.sheet == home && c.home.axis.cross(round.axis).length() <= SQUARE {
+                    held = Some(k);
+                    break;
+                }
+            }
+            let held = held.unwrap_or(contacts.len());
+            if held == contacts.len() {
+                contacts.push(Contacts {
+                    sheet: home,
+                    home: round,
+                    all: Vec::new(),
+                });
+            }
+            let Some(contacts) = contacts.get_mut(held) else {
+                continue;
+            };
+            let home = contacts.home;
+            let mine = home.lies(curve, *interval);
+            let stood = home.way(curve.point(interval.mid()));
             for &n in &sheet.edges {
                 step(1, &mut *self.work.budget, self.work.stop)?;
                 if n == e {
@@ -556,27 +696,26 @@ impl Grow<'_, '_> {
                             }
                             // on a ball read about another axis: how near it comes isn't known
                             Some(_) => {
-                                self.unsettled(m.face, proofs)?;
+                                open.push(m.face);
                                 0.0
                             }
                         };
-                        let lies = round.lies(curve, *interval);
-                        let mut short = false;
-                        for span in round.common(lies, [round.low, round.high]) {
-                            let (way, rho) = round.narrowest(way, span, tol);
-                            if (way - theirs - turn.by.abs()) * rho > tol {
+                        let gone = theirs + turn.by.abs();
+                        let at = [stood, home.way(curve.point(interval.mid()))];
+                        for span in home.common(home.lies(curve, *interval), mine) {
+                            // the next edge of the same side only touches this one
+                            let rho = home.narrowest(span, tol);
+                            if beside && span[1] - span[0] <= tol && way.min(TAU - way) * rho <= tol
+                            {
                                 continue;
                             }
-                            if span[1] - span[0] > tol {
-                                return Err(ExtendRefusal::Wraps(e).into());
-                            }
-                            // the next edge of the same side only touches this one
-                            short |= !(way <= 0.0 && beside);
-                        }
-                        if short && let Some(c) = contacts.get_mut(&home) {
-                            let a = c.home.lies(mine.0, mine.1);
-                            let b = c.home.lies(curve, *interval);
-                            c.spans.extend(c.home.common(b, a).map(|s| (s, e)));
+                            contacts.all.push(Contact {
+                                edge: e,
+                                span,
+                                at,
+                                way,
+                                gone,
+                            });
                         }
                     }
                     // the turned edge's own neighbour runs on to it
@@ -590,21 +729,20 @@ impl Grow<'_, '_> {
                         match swept {
                             Some(true) => return Err(ExtendRefusal::Wraps(e).into()),
                             Some(false) => {}
-                            None => self.unsettled(m.face, proofs)?,
+                            None => open.push(m.face),
                         }
                     }
                 }
             }
         }
         let gap = body.resolution().zone().mm();
-        for c in contacts.values() {
-            let n = u64::try_from(c.spans.len()).unwrap_or(u64::MAX);
-            step(n, &mut *self.work.budget, self.work.stop)?;
-            if let Some((covered, e)) = longest(&c.spans, c.home.whole(), gap)
-                && covered > tol
-            {
+        for c in &contacts {
+            if let Some(e) = c.blocked(tol, gap, &mut *self.work.budget, self.work.stop)? {
                 return Err(ExtendRefusal::Wraps(e).into());
             }
+        }
+        for f in open {
+            self.unsettled(f, proofs)?;
         }
         Ok(())
     }
@@ -696,32 +834,111 @@ mod tests {
                 .max((got[1] - at(want[1])).abs());
             assert!(off < 1e-12, "{got:?}");
         }
-        let (_, rho) = ring.narrowest(3.0, got[0], 1e-5);
+        let rho = ring.narrowest(got[0], 1e-5);
         assert!((rho - (10.0 + 2.0 * fmath::cos(0.2 * PI))).abs() < 1e-12);
         assert_eq!(ring.common([at(1.95), at(2.05)], mine).count(), 0);
     }
-    /// Four lengths of 1.5e-5 that go on from each other are the one of 6e-5; with a gap wider
-    /// than the resolution they are not, and one counted twice is counted once. Over the tube's
-    /// cut a run goes on.
+    /// Angles a rounding apart are one, over the place where a turn ends as well; those further
+    /// apart than the gap at their radius are not.
     #[test]
-    fn short_lengths_that_run_on_are_one() {
-        let e = EdgeId::from_raw;
-        let four: Vec<_> = (0..4_u32)
-            .map(|i| {
-                let a = f64::from(i) * 1.5e-5;
-                ([a, a + 1.5e-5], e(i))
-            })
-            .collect();
-        let covers = |spans: &[([f64; 2], EdgeId)], whole, want: f64| {
-            let (got, _) = longest(spans, whole, 1e-5).unwrap();
-            assert!((got - want).abs() < 1e-12, "{got} {want}");
+    fn angles_are_alike_over_the_end_of_a_turn() {
+        let of = |angles: &[f64], r: f64, round: bool| {
+            alike(angles.iter().map(|&a| (a, r)), 1e-5, round)
         };
-        covers(&four, None, 6e-5);
-        covers(&[([0.0, 6e-5], e(0))], None, 6e-5);
-        covers(&[four.clone(), four.clone()].concat(), None, 6e-5);
-        covers(&[four[0], ([2.6e-5, 4e-5], e(1))], None, 1.5e-5);
-        covers(&[([12.0 - 1.5e-5, 12.0], e(0)), four[0]], Some(12.0), 3e-5);
-        assert!(longest(&[], None, 1e-5).is_none());
+        let angles = [TAU - 1e-9, 1.0, 1e-9, 1.0 + 1e-9, 1.0 + 1e-4];
+        assert_eq!(of(&angles, 1.0, true), [0, 1, 0, 1, 2]);
+        assert_eq!(of(&angles, 1.0, false), [3, 1, 0, 1, 2]);
+        assert_eq!(of(&angles, 0.01, true), [0, 1, 0, 1, 1]);
+        assert!(of(&[], 1.0, true).is_empty());
+    }
+
+    /// A cone narrow at one end, a ruling of it 6e-5 long opposite the turned edge, whole and as
+    /// four: the rest is asked where the whole of it is nearest the axis, so both leave none with
+    /// 0.0199 rad to go and both leave room with 0.021. Pieces of rulings apart, gone by different
+    /// angles or with a gap between them are no one length.
+    #[test]
+    fn a_ruling_cut_in_pieces_is_asked_as_one() {
+        let e = EdgeId::from_raw;
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        // place 0 at the radius 0.001
+        let home = round(Along::Slant {
+            rho: 0.002,
+            sin: half,
+            cos: half,
+        });
+        let low = 0.0;
+        assert!((home.radii(low, low)[0] - 0.001).abs() < 1e-15);
+        let piece = |i: u32, a: f64, b: f64, left: f64| Contact {
+            edge: e(i),
+            span: [low + a, low + b],
+            at: [0.0, PI],
+            way: PI,
+            gone: PI - left,
+        };
+        let asked = |home: Round, all: &[Contact]| {
+            let c = Contacts {
+                sheet: 0,
+                home,
+                all: all.to_vec(),
+            };
+            let blocked = c.blocked(2e-5, 1e-5, &mut Budget::unlimited(), &Stop::new());
+            blocked.unwrap().is_some()
+        };
+        let step = 1.5e-5;
+        let four = |left: f64| -> Vec<Contact> {
+            (0..4_u32)
+                .map(|i| piece(i, f64::from(i) * step, f64::from(i + 1) * step, left))
+                .collect()
+        };
+        for (left, blocks) in [(0.0199, true), (0.021, false)] {
+            assert_eq!(asked(home, &[piece(0, 0.0, 6e-5, left)]), blocks);
+            let mut all = four(left);
+            assert_eq!(asked(home, &all), blocks);
+            all.reverse();
+            assert_eq!(asked(home, &all), blocks);
+            // counted twice they are no longer
+            assert_eq!(asked(home, &[four(left), four(left)].concat()), blocks);
+        }
+        let one = four(0.0199)[0];
+        assert!(!asked(home, &[one, one]));
+        // the second piece on another ruling, turned further, or past a gap
+        let next = four(0.0199)[1];
+        assert!(asked(home, &[one, next]));
+        let past = Contact {
+            span: [2.6e-5, 4.1e-5],
+            ..next
+        };
+        assert!(!asked(home, &[one, past]));
+        for other in [
+            Contact {
+                at: [0.0, PI + 0.1],
+                way: PI + 0.1,
+                gone: next.gone + 0.1,
+                ..next
+            },
+            Contact {
+                at: [0.1, PI],
+                ..next
+            },
+            Contact {
+                gone: next.gone + 0.1,
+                ..next
+            },
+        ] {
+            assert!(!asked(home, &[one, other]), "{other:?}");
+        }
+        // over the tube's cut a run goes on, in one round and the next
+        let ring = round(Along::Tube {
+            spine: 10.0,
+            tube: 2.0,
+        });
+        let whole = 2.0 * TAU;
+        let over = [
+            piece(0, whole - step, whole, 1e-7),
+            piece(1, 0.0, step, 1e-7),
+        ];
+        assert!(asked(ring, &over));
+        assert!(!asked(ring, &over[..1]));
     }
 
     /// A cone's sense and slope: the place along its ruling is the length there, and its radius

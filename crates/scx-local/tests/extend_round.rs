@@ -574,3 +574,40 @@ fn a_long_faces_box_is_paid_for_once() {
     let (first, second) = (two - one, four - two);
     assert!(10 * second < 25 * first, "{one} {two} {four}");
 }
+
+/// Two quarters of a cone 0.001 wide at one end and 6e-5 long, the far ruling whole and in four
+/// edges of 1.5e-5: with 0.0199 rad left, 1.99e-5 at the narrow end, neither has room, though
+/// beside three of the four there is more than a section tolerance. With 0.021 both have.
+#[test]
+fn a_cones_far_ruling_in_short_edges_leaves_the_same_room() {
+    let k = Cone::new(Frame::WORLD, mm(0.001), 0.25 * PI, Sense::Forward).unwrap();
+    let s = Surface::Cone(k);
+    let long = 6e-5 * core::f64::consts::FRAC_1_SQRT_2;
+    let near = part(&s, [0.0, 0.5 * PI], [0.0, long]);
+    let far = |v: [f64; 2]| part(&s, [0.5 * PI, PI], v);
+    let rows: Vec<Brep> = (0..4_u32)
+        .map(|i| far([f64::from(i), f64::from(i + 1)].map(|i| 0.25 * i * long)))
+        .collect();
+    let whole = sewn(&[near.clone(), far([0.0, long])]);
+    let split = sewn(&[vec![near], rows].concat());
+    let rho = 0.001 + 0.5 * long;
+    for (b, sides) in [(&whole, 1), (&split, 4)] {
+        let on_far = b.edges().filter(|e| {
+            let far = |p: Point3| p.x < -9e-4 && p.y.abs() < 1e-9;
+            far(e.start().point()) && far(e.end().point())
+        });
+        assert_eq!(on_far.count(), sides);
+        let e = [edge_through(b, [rho, 0.0, 0.5 * long])];
+        wraps(b, &e, rho * (PI - 0.0199), Measure::AtMiddle);
+        for proofs in BOTH {
+            let got = grown(b, &e, rho * (PI - 0.021), Measure::AtMiddle, proofs);
+            let refused = matches!(
+                got,
+                Err(LocalError::Refused(LocalRefusal::Extend(
+                    ExtendRefusal::Wraps(_)
+                )))
+            );
+            assert!(!refused, "{sides}");
+        }
+    }
+}
