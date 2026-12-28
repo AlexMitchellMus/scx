@@ -65,6 +65,7 @@ use scx_num::vector3d::{Alignment, Point3, Vec3, sqrt};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::Surface;
+use scx_tess_model::FaceIndex;
 
 use crate::cdt::{CdtError, Lenient, Triangulation};
 use crate::chart::{Chart, Warp};
@@ -2293,7 +2294,7 @@ pub(crate) struct Points {
     /// in any round of the run or meshing again, each as often as it did: kept across faces
     /// and rounds (not cleared with a face's points), as a point so found may have asked an
     /// edge cut the final mesh is made on.
-    pub(crate) searched: Vec<crate::FaceIndex>,
+    pub(crate) searched: Vec<FaceIndex>,
     /// What limited the face's shaping, each once, in the order met ([`crate::ShapeLimit`]).
     pub(crate) limits: Vec<crate::ShapeLimit>,
     /// Where the face [`refine`] last meshed was under a cap ([`Capping`]): how it ended.
@@ -3108,7 +3109,12 @@ pub(crate) fn curved_face(
         chart
     } else {
         let chart = scale(rules, lo, hi).ok_or_else(lost)?;
-        lattice(rules, surface, lo, hi, chart, s);
+        let cost = &mut Cost {
+            face: face_index(id),
+            budget: &mut *budget,
+            stop,
+        };
+        lattice(rules, surface, lo, hi, chart, s, cost)?;
         chart
     };
     let stored = match surface {
@@ -3121,8 +3127,15 @@ pub(crate) fn curved_face(
     let scale = display_scale(rules, chart, rho_max, s.spacing);
     // A cylinder strip is split in place. Other walls with no initial
     // rows take them if the boundary triangulation fails.
-    let rows = |s: &mut Points| cylinder_rows(rules, surface, lo, hi, scale, s);
-    let fallback: Option<&dyn Fn(&mut Points)> = match rules.kind {
+    let rows = |s: &mut Points, budget: &mut Budget| {
+        let cost = &mut Cost {
+            face: face_index(id),
+            budget,
+            stop,
+        };
+        cylinder_rows(rules, surface, lo, hi, scale, s, cost)
+    };
+    let fallback: Option<&LayRows<'_>> = match rules.kind {
         Kind::Ruled { r0, slope, .. }
             if rules.spacing([lo.y, hi.y]).is_none()
                 && no_cone_rows(rules, r0, slope, lo.y, hi.y) =>
@@ -3914,7 +3927,7 @@ pub(crate) fn refine(
     rims: bool,
     zone: f64,
     stored: Option<&Stored<'_>>,
-    fallback: Option<&dyn Fn(&mut Points)>,
+    fallback: Option<&LayRows<'_>>,
     cap: Option<&Capping<'_>>,
     keep_folds: bool,
     budget: &mut Budget,
@@ -4379,7 +4392,7 @@ pub(crate) fn refine(
             // The first triangulation failing where a lattice was left out: lay it, once,
             // in place of the centroids.
             if let Some(lay) = fallback.take() {
-                lay(s);
+                lay(s, budget)?;
                 live = None;
                 round += 1;
                 continue;
@@ -5882,6 +5895,16 @@ fn scale(rules: &Rules, lo: Point2, hi: Point2) -> Option<(f64, f64)> {
     (su.is_finite() && sv.is_finite() && su > 0.0 && sv > 0.0).then_some((su, sv))
 }
 
+/// Lays a face's rows after its first triangulation failed ([`cylinder_rows`]).
+type LayRows<'a> = dyn Fn(&mut Points, &mut Budget) -> Result<(), TessError> + 'a;
+
+/// What laying a face's rows may spend, and the face a refusal names.
+struct Cost<'a> {
+    face: FaceIndex,
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+}
+
 /// The face's inner points: rows over the box, each kept clear of the boundary.
 fn lattice(
     rules: &Rules,
@@ -5890,11 +5913,12 @@ fn lattice(
     hi: Point2,
     scale: (f64, f64),
     s: &mut Points,
-) {
+    cost: &mut Cost<'_>,
+) -> Result<(), TessError> {
     let (phi0, phi1) = (rules.u.angle(lo.x), rules.u.angle(hi.x));
     let span_u = phi1 - phi0;
     if span_u.is_nan() || span_u <= 0.0 {
-        return;
+        return Ok(());
     }
     let du_per_rad = (hi.x - lo.x) / span_u;
     // A step in `u` at most `WIDE` row spacings, both in the triangulation's `uv`.
@@ -5912,7 +5936,7 @@ fn lattice(
         for uv in points {
             s.push(uv, surface.point(uv), None, false);
         }
-        return;
+        return Ok(());
     }
     match rules.kind {
         Kind::Ruled { r0, slope, slant } => {
@@ -5925,30 +5949,42 @@ fn lattice(
             // face's size apart in an isometric chart are bands many steps tall, whose centroid
             // fronts never close (PF4069's `Defect(Refinement)` on that body's wall at 0.001).
             if rules.shaped && rules.most.is_finite() {
-                return cylinder_rows(rules, surface, lo, hi, scale, s);
+                return cylinder_rows(rules, surface, lo, hi, scale, s, cost);
             }
             let Some(e) = rules.spacing([lo.y, hi.y]) else {
                 cone_rows(rules, r0, slope, lo.y, hi.y, &mut rows);
-                // A cone with rows of its own, shaped to a smallest angle: rows about
-                // isometric instead ([`cylinder_rows`], at its wider rim), the triangulation
-                // shaping ends near. The cone's rows are far apart (a radius ratio between
-                // them), right for the chord alone, but a node shaping asks on its seam then
-                // lies between two of them and is fanned to many points of each by triangles
-                // over several steps in `u`, past the chord; each round's centroids run a front
-                // round the face, past its rounds (PF3167). Between rows a step apart a node
-                // is joined to its neighbours only.
-                if s.shape.is_some() && !rows.is_empty() {
-                    return cylinder_rows(rules, surface, lo, hi, scale, s);
+                // A cone with rows of its own, shaped to a smallest angle or with a boundary
+                // across those rows ([`crosses_rows`]): rows about isometric instead
+                // ([`cylinder_rows`], at its wider rim). The cone's rows are far apart (a radius
+                // ratio between them), right for the chord alone, but a node shaping asks on its
+                // seam, or one of a slanted rim or a hole (#740), then lies between two of them
+                // and is fanned to many points of each by triangles over several steps in `u`,
+                // past the chord; each round's centroids run a front round the face, past its
+                // rounds (PF3167). Between rows a step apart a node is joined to its neighbours
+                // only.
+                if !rows.is_empty()
+                    && (s.shape.is_some() || crosses_rows(rules, s, scale, lo.y, hi.y))
+                {
+                    return cylinder_rows(rules, surface, lo, hi, scale, s, cost);
                 }
                 for row in &mut rows {
                     row.2 = wide(row.2, row.1);
                 }
-                return place(rules, surface, &rows, phi0, phi1, du_per_rad, s);
+                return place(
+                    rules,
+                    surface,
+                    rows,
+                    (phi0, phi1),
+                    du_per_rad,
+                    s,
+                    cost,
+                    false,
+                );
             };
             let dv = SIDE * ROW * e / slant;
             let n = ((hi.y - lo.y) / dv).ceil();
             if !(n.is_finite() && n >= 2.0) {
-                return;
+                return Ok(());
             }
             let rho_max = (r0 + slope * lo.y).abs().max((r0 + slope * hi.y).abs());
             let dphi_at = |v: f64| {
@@ -6050,11 +6086,11 @@ fn lattice(
                 && (rules.most.is_finite() || centre == 0.0) =>
         {
             division_grid(rules, surface, lo, hi, s);
-            return;
+            return Ok(());
         }
         Kind::Round { tube, v, .. } => {
             let Some(row) = rules.round_rows() else {
-                return;
+                return Ok(());
             };
             let (psi0, psi1) = (v.angle(lo.y), v.angle(hi.y));
             let n = match row.turn {
@@ -6062,7 +6098,7 @@ fn lattice(
                 None => ((psi1 - psi0) * tube / (ROW * row.side)).ceil(),
             };
             if !(n.is_finite() && n >= 2.0) {
-                return;
+                return Ok(());
             }
             let step = (psi1 - psi0) / n;
             let mut k = 1.0;
@@ -6075,7 +6111,16 @@ fn lattice(
             }
         }
     }
-    place(rules, surface, &rows, phi0, phi1, du_per_rad, s);
+    place(
+        rules,
+        surface,
+        rows,
+        (phi0, phi1),
+        du_per_rad,
+        s,
+        cost,
+        false,
+    )
 }
 
 /// The `v` of each boundary node of `s` on the box's sides in `u` (`u` exactly `lo.x` or
@@ -6487,8 +6532,60 @@ impl RoundRows {
     }
 }
 
+/// How far apart in `v` a ruled face's rows about isometric lie ([`cylinder_rows`]): by the step
+/// the chord allows at the wider rim, so a triangle between two rows passes at its larger radius.
+/// The angle step and the row spacing.
+fn isometric_step(rules: &Rules, y0: f64, y1: f64) -> Option<(f64, f64)> {
+    let Kind::Ruled { r0, slope, slant } = rules.kind else {
+        return None;
+    };
+    let rho = (r0 + slope * y0).abs().max((r0 + slope * y1).abs());
+    let dphi = SIDE * rules.ruled_step(rho);
+    Some((dphi, ROW * dphi * rho / slant))
+}
+
+/// Whether a cone's boundary runs across its rows (#740): it has a side, no ruling (to within the
+/// resolution), further than an isometric row from the end of the face, `y0` or `y1`, that lies
+/// past it. A rim nearer than that, level or not, has its nodes reach the first row, and the cone
+/// keeps its few rows. A hole, however small and near an end, has the face all round it: a side
+/// of it faces the far end. A step in a rim, or a window of rulings and level sides, counts too:
+/// its nodes lie between the rows as a slanted side's do.
+///
+/// This chooses a spacing and proves nothing: every triangle is held to its bound on either rows.
+fn crosses_rows(rules: &Rules, s: &Points, scale: (f64, f64), y0: f64, y1: f64) -> bool {
+    let Some((_, row)) = isometric_step(rules, y0, y1) else {
+        return false;
+    };
+    // The sides that are no ruling.
+    let sides = || {
+        s.segments.iter().filter_map(|&[a, b]| {
+            let (a, b) = (*s.uv.get(a as usize)?, *s.uv.get(b as usize)?);
+            ((a.x - b.x).abs() * scale.0 > rules.zone).then_some((a, b))
+        })
+    };
+    // Which way round the loops run: the outer one's area is more than its holes'.
+    let area: f64 = sides()
+        .map(|(a, b)| (a.x - b.x) * (a.y + b.y - 2.0 * y0))
+        .sum();
+    sides().any(|(a, b)| {
+        // Above the side, at the larger `v`, lies the face or what is outside it.
+        let past = if (b.x > a.x) == (area > 0.0) {
+            a.y.max(b.y) - y0
+        } else {
+            y1 - a.y.min(b.y)
+        };
+        past > row
+    })
+}
+
 /// A cylinder face's rows: about isometric, each row's step the angle the chord allows (a
 /// triangle between staggered rows spans at most that), one row spacing the same length.
+///
+/// A long face has any number of them (#740: 5.1 million on a cone 1 km long at a chord of
+/// 0.002). The whole walk is sized first, and refused before any row is made where it passes the
+/// points a mesh indexes or the budget left; the rows are then made one at a time. Under a size
+/// field that size is a lower estimate: the field may ask more places of any row, which only
+/// reading it there tells, so [`row_sites`] counts and charges each row again as it comes.
 fn cylinder_rows(
     rules: &Rules,
     surface: &Surface,
@@ -6496,33 +6593,51 @@ fn cylinder_rows(
     hi: Point2,
     scale: (f64, f64),
     s: &mut Points,
-) {
-    let Kind::Ruled { r0, slope, slant } = rules.kind else {
-        return;
+    cost: &mut Cost<'_>,
+) -> Result<(), TessError> {
+    let Some((dphi, dv)) = isometric_step(rules, lo.y, hi.y) else {
+        return Ok(());
     };
     let (phi0, phi1) = (rules.u.angle(lo.x), rules.u.angle(hi.x));
     let span_u = phi1 - phi0;
     if span_u.is_nan() || span_u <= 0.0 {
-        return;
+        return Ok(());
     }
     let du_per_rad = (hi.x - lo.x) / span_u;
-    // A cone's at its wider rim, so a triangle between two rows passes at its larger radius.
-    let rho = (r0 + slope * lo.y).abs().max((r0 + slope * hi.y).abs());
-    let dphi = SIDE * rules.ruled_step(rho);
-    let dv = ROW * dphi * rho / slant;
     let n = ((hi.y - lo.y) / dv).ceil();
-    if !(n.is_finite() && n >= 2.0 && n < f64::from(u32::MAX / 4)) {
-        return;
+    if n.is_nan() || n < 2.0 {
+        return Ok(());
     }
     let step = (hi.y - lo.y) / n;
     let wide = dphi.min(WIDE * step * scale.1 / (du_per_rad * scale.0));
-    let mut rows = Vec::new();
-    let mut k = 1.0;
-    while k < n {
-        rows.push((lo.y + k * step, step, wide));
-        k += 1.0;
+    let sites = (span_u / wide).ceil();
+    let points = (n - 1.0) * sites;
+    if points.is_nan() || points >= f64::from(u32::MAX / 4) {
+        return Err(TessError::Refused(TessRefusal::FaceTooFine {
+            face: cost.face,
+            needed: points,
+        }));
     }
-    place(rules, surface, &rows, phi0, phi1, du_per_rad, s);
+    let walk = (n as u64 - 1).saturating_mul(row_work(sites, s));
+    if walk > cost.budget.remaining() {
+        cost.budget.charge(walk)?;
+    }
+    let rows = (1..n as u32).map(|k| (lo.y + f64::from(k) * step, step, wide));
+    place(
+        rules,
+        surface,
+        rows,
+        (phi0, phi1),
+        du_per_rad,
+        s,
+        cost,
+        true,
+    )
+}
+
+/// The work of a row of `sites` places: each is tried, and the row is cut with each boundary side.
+fn row_work(sites: f64, s: &Points) -> u64 {
+    (sites as u64).saturating_add(s.segments.len() as u64)
 }
 
 /// Whether a ruled face asked no edge length has no rows of its own: a cylinder, or a cone
@@ -6570,28 +6685,64 @@ fn cone_rows(
     }
 }
 
+/// How many places the row at `y` has at the angle step `dphi` over `phi0..phi1`, the step cut
+/// first to what a size field asks there ([`Rules::narrowed`]), added to `laid`, the places of
+/// the rows before it. Asked once a row, before the row is walked: a field asking the least side
+/// it can at one spot of a wide cone gives that row alone billions of places. A count that is not
+/// finite, or that takes `laid` to the points a mesh indexes, is refused; `charged` then charges
+/// the row's work ([`row_work`]).
+fn row_sites(
+    rules: &Rules,
+    surface: &Surface,
+    (y, dphi): (f64, f64),
+    (phi0, phi1): (f64, f64),
+    laid: &mut f64,
+    s: &Points,
+    cost: &mut Cost<'_>,
+    charged: bool,
+) -> Result<f64, TessError> {
+    let dphi = if rules.ask.is_set() {
+        rules.narrowed(surface, y, phi0, phi1, dphi)
+    } else {
+        dphi
+    };
+    let n = ((phi1 - phi0) / dphi).ceil();
+    *laid += n;
+    if !laid.is_finite() || *laid >= f64::from(u32::MAX / 4) {
+        return Err(TessError::Refused(TessRefusal::FaceTooFine {
+            face: cost.face,
+            needed: *laid,
+        }));
+    }
+    if charged {
+        cost.budget.charge(row_work(n, s))?;
+    }
+    Ok(n)
+}
+
 /// The rows' points, each row's spaced evenly over the face's angle span (every other row
-/// half a step on), kept where they are clear of the boundary.
+/// half a step on), kept where they are clear of the boundary. The places of all rows together
+/// stay below the points a mesh indexes, and `charged` charges each row before it is walked
+/// ([`row_sites`]).
 fn place(
     rules: &Rules,
     surface: &Surface,
-    rows: &[(f64, f64, f64)],
-    phi0: f64,
-    phi1: f64,
+    rows: impl IntoIterator<Item = (f64, f64, f64)>,
+    (phi0, phi1): (f64, f64),
     du_per_rad: f64,
     s: &mut Points,
-) {
+    cost: &mut Cost<'_>,
+    charged: bool,
+) -> Result<(), TessError> {
     let span_u = phi1 - phi0;
     let mut samples = Samples::new(s, surface);
     let mut near = Vec::new();
-    for (r, &(y, dy, dphi)) in rows.iter().enumerate() {
-        let dphi = if rules.ask.is_set() {
-            rules.narrowed(surface, y, phi0, phi1, dphi)
-        } else {
-            dphi
-        };
-        let n = (span_u / dphi).ceil();
-        if !n.is_finite() || n < 1.0 {
+    let mut laid = 0.0;
+    for (r, (y, dy, dphi)) in rows.into_iter().enumerate() {
+        cost.stop.check()?;
+        let (row, turn) = ((y, dphi), (phi0, phi1));
+        let n = row_sites(rules, surface, row, turn, &mut laid, s, cost, charged)?;
+        if n < 1.0 {
             continue;
         }
         let dphi = span_u / n;
@@ -6607,6 +6758,7 @@ fn place(
         let shift = if r % 2 == 0 { 0.5 } else { 0.0 };
         let mut j = 0.0;
         while j <= n {
+            cost.stop.check()?;
             let phi = phi0 + (j + shift) * dphi;
             j += 1.0;
             if phi >= phi1 {
@@ -6621,6 +6773,7 @@ fn place(
             }
         }
     }
+    Ok(())
 }
 
 /// The `x` where the rings cross the line at `y`, ascending, into `s.cross[c]`.
@@ -7508,6 +7661,314 @@ mod tests {
         );
         assert_eq!(first.len(), 6);
         assert_eq!(s.chart_triangles(&first).unwrap(), before);
+    }
+
+    /// [`lattice`] with all the work it asks.
+    fn lay(
+        rules: &Rules,
+        on: &Surface,
+        (lo, hi): (Point2, Point2),
+        by: (f64, f64),
+        s: &mut Points,
+    ) {
+        let cost = &mut Cost {
+            face: FaceIndex::new(0),
+            budget: &mut Budget::unlimited(),
+            stop: &Stop::new(),
+        };
+        lattice(rules, on, lo, hi, by, s, cost).unwrap();
+    }
+
+    #[test]
+    fn only_a_boundary_across_its_rows_gives_a_cone_isometric_ones() {
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let cone = scx_testkit::bodies::made::cone(&f, [mm(5.0), mm(1.0)], mm(8.0), &doc)
+            .unwrap()
+            .body;
+        let surface = cone
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap()
+            .surface();
+        let spec = TessSpec::new(mm(0.01), doc.resolution()).unwrap();
+        let rules = Rules::of(surface, &spec).unwrap();
+        let (_, row) = isometric_step(&rules, 0.0, 8.0).unwrap();
+        assert!(row > 0.1 && row < 1.0, "{row}");
+        // A level foot, the seam cut in two, and a rim from 8 down to `8 - drop` and back.
+        let chart = |drop| Points {
+            uv: vec![
+                Point2::new(0., 0.),
+                Point2::new(1., 0.),
+                Point2::new(1., 3.),
+                Point2::new(1., 8.),
+                Point2::new(0.5, 8. - drop),
+                Point2::new(0., 8.),
+            ],
+            segments: vec![[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0]],
+            ..Points::default()
+        };
+        let scale = (5., 1.25);
+        let across = |s: &Points| crosses_rows(&rules, s, scale, 0.0, 8.0);
+        for drop in [0.0, 1e-3, 0.9 * row] {
+            assert!(!across(&chart(drop)), "{drop}");
+        }
+        assert!(across(&chart(1.1 * row)));
+        // A hole far smaller than a row, half way up and nearer the rim or the foot than a row:
+        // the face is on its outer side, whichever way round the loops run.
+        for v in [4.0, 8.0 - 0.5 * row, 0.5 * row] {
+            let mut hole = chart(0.0);
+            let k = hole.uv.len() as u32;
+            hole.uv.extend(
+                [[0.5, 0.0], [0.499, 0.001], [0.5, 0.002]].map(|[u, d]| Point2::new(u, v + d)),
+            );
+            hole.segments
+                .extend([[k, k + 1], [k + 1, k + 2], [k + 2, k]]);
+            assert!(across(&hole), "{v}");
+            for s in &mut hole.segments {
+                s.reverse();
+            }
+            assert!(across(&hole), "{v}, the other way round");
+        }
+        let mut turned = chart(0.9 * row);
+        for s in &mut turned.segments {
+            s.reverse();
+        }
+        assert!(!across(&turned));
+        // A window of two rulings and two level sides, and a slant of two rows cut into sides
+        // that rise less than the resolution each.
+        let mut window = chart(0.0);
+        let k = window.uv.len() as u32;
+        window.uv.extend(
+            [[0.4, 3.0], [0.6, 3.0], [0.6, 5.0], [0.4, 5.0]].map(|[u, v]| Point2::new(u, v)),
+        );
+        window
+            .segments
+            .extend([[k, k + 1], [k + 1, k + 2], [k + 2, k + 3], [k + 3, k]]);
+        assert!(across(&window));
+        let fine = (2.0 * row * scale.1 / (0.5 * rules.zone)).ceil() as u32;
+        let mut slant = Points {
+            uv: vec![Point2::new(0., 0.), Point2::new(1., 0.)],
+            ..Points::default()
+        };
+        slant.uv.extend((0..=fine).map(|i| {
+            let t = f64::from(i) / f64::from(fine);
+            Point2::new(1.0 - t, 8.0 - 2.0 * row * t)
+        }));
+        let n = slant.uv.len() as u32;
+        slant.segments = (0..n).map(|i| [i, (i + 1) % n]).collect();
+        assert!(across(&slant));
+        // The same rising less than a row in all.
+        for p in &mut slant.uv {
+            if p.y > 0.0 {
+                p.y = 8.0 - (8.0 - p.y) * 0.45;
+            }
+        }
+        assert!(!across(&slant));
+    }
+
+    /// PR #966's review: a cone 1 km long whose foot is 1 off level asks for 5.1 million rows of
+    /// 139 places. They are sized before any is made, and the walk hears a stop.
+    #[test]
+    fn a_long_cones_rows_are_paid_for_before_they_are_laid() {
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let spec = TessSpec::new(mm(0.002), doc.resolution()).unwrap();
+        let run = |height: f64, budget: &mut Budget, stop: &Stop| {
+            let cone = scx_testkit::bodies::made::cone(&f, [mm(5.0), mm(2.0)], mm(height), &doc)
+                .unwrap()
+                .body;
+            let surface = cone
+                .faces()
+                .find(|f| matches!(f.surface(), Surface::Cone(_)))
+                .unwrap()
+                .surface();
+            let rules = Rules::of(surface, &spec).unwrap();
+            let mut s = Points {
+                uv: [[0., 1.], [0.5, 0.], [1., 1.], [1., height], [0., height]]
+                    .map(|[u, v]| Point2::new(u, v))
+                    .into(),
+                segments: (0..5).map(|i| [i, (i + 1) % 5]).collect(),
+                ..Points::default()
+            };
+            let (lo, hi) = (Point2::new(0., 0.), Point2::new(1., height));
+            let by = scale(&rules, lo, hi).unwrap();
+            let cost = &mut Cost {
+                face: FaceIndex::new(7),
+                budget,
+                stop,
+            };
+            let done = lattice(&rules, surface, lo, hi, by, &mut s, cost);
+            (done, s.uv.len() - 5)
+        };
+        let go = Stop::new();
+        let mut short = Budget::new(1_000_000);
+        let (done, laid) = run(1e6, &mut short, &go);
+        assert!(matches!(done, Err(TessError::Exhausted { .. })), "{done:?}");
+        assert_eq!(laid, 0);
+        // The refusal asks for the whole walk at once.
+        assert!(short.used() > 500_000_000, "{}", short.used());
+        // More places than a mesh indexes are refused by name, whatever the budget.
+        let (done, laid) = run(1e7, &mut Budget::unlimited(), &go);
+        let Err(TessError::Refused(TessRefusal::FaceTooFine { face, needed })) = done else {
+            panic!("{done:?}");
+        };
+        assert_eq!(face, FaceIndex::new(7));
+        assert!(needed > 5e9 && laid == 0, "{needed} asked, {laid} laid");
+        let halt = Stop::new();
+        halt.set();
+        let (done, laid) = run(1e6, &mut Budget::unlimited(), &halt);
+        assert_eq!(done, Err(TessError::Cancelled));
+        assert_eq!(laid, 0);
+        // A short one: what it is charged is what it needs, and one unit less lays nothing.
+        let mut all = Budget::unlimited();
+        let (done, laid) = run(20.0, &mut all, &go);
+        done.unwrap();
+        assert!(laid > 1000 && all.used() >= laid as u64, "{laid}");
+        assert_eq!(run(20.0, &mut Budget::new(all.used()), &go), (Ok(()), laid));
+        let (done, laid) = run(20.0, &mut Budget::new(all.used() - 1), &go);
+        assert!(matches!(done, Err(TessError::Exhausted { .. })), "{done:?}");
+        assert_eq!(laid, 0);
+    }
+
+    /// PR #966's review: a size field cuts a row's step after the walk was sized. On a cone 8,000
+    /// to 3,200 over 32,000 with a window in it, the least side asked at one spot gives one row
+    /// billions of places: it is counted, and refused by name, before it is walked, and the field
+    /// is read for it once.
+    #[test]
+    fn a_row_a_size_field_narrows_is_counted_before_it_is_walked() {
+        use core::sync::atomic::{AtomicU32, Ordering};
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let height = 32_000.0;
+        let cone = scx_testkit::bodies::made::cone(&f, [mm(8e3), mm(3.2e3)], mm(height), &doc)
+            .unwrap()
+            .body;
+        let surface = cone
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap()
+            .surface();
+        let plain = TessSpec::new(mm(3.2), doc.resolution()).unwrap();
+        // The chart with a window from 8,000 to 12,000 up, clear of the seam and of the spot.
+        let window = || Points {
+            uv: [[0., 0.], [1., 0.], [1., height], [0., height]]
+                .into_iter()
+                .chain([[0.1, 8e3], [0.1, 1.2e4], [0.2, 1.2e4], [0.2, 8e3]])
+                .map(|[u, v]| Point2::new(u, v))
+                .collect(),
+            segments: vec![
+                [0, 1],
+                [1, 2],
+                [2, 3],
+                [3, 0],
+                [4, 5],
+                [5, 6],
+                [6, 7],
+                [7, 4],
+            ],
+            ..Points::default()
+        };
+        let (lo, hi) = (Point2::new(0., 0.), Point2::new(1., height));
+        let rules = Rules::of(surface, &plain).unwrap();
+        let by = scale(&rules, lo, hi).unwrap();
+        let (phi0, phi1) = (rules.u.angle(lo.x), rules.u.angle(hi.x));
+        let walk = |rules: &Rules, budget: &mut Budget| {
+            let mut s = window();
+            let cost = &mut Cost {
+                face: FaceIndex::new(7),
+                budget,
+                stop: &Stop::new(),
+            };
+            let done = cylinder_rows(rules, surface, lo, hi, by, &mut s, cost);
+            (done, s.uv.len() - 8)
+        };
+        // Without a field the count up front is the whole walk, and a modest one.
+        let mut whole = Budget::unlimited();
+        let (done, places) = walk(&rules, &mut whole);
+        done.unwrap();
+        assert!(places > 1000 && whole.used() < 100_000, "{places}");
+
+        // The spot: on the row nearest a radius of 6,000, halfway between two of the places the
+        // field is read from.
+        let (_, dv) = isometric_step(&rules, 0.0, height).unwrap();
+        let n = (height / dv).ceil();
+        let y = (6e3 - 8e3) / (3.2e3 - 8e3) * height;
+        let y = (y * n / height).round() * height / n;
+        let at = |k: f64| {
+            let phi = phi0 + k * (phi1 - phi0) / f64::from(FIELD_SAMPLES);
+            surface.point(Point2::new(rules.u.parameter(phi), y))
+        };
+        let spot = at(3.0) + (at(4.0) - at(3.0)) * 0.5;
+        let reads = Arc::new(AtomicU32::new(0));
+        let seen = Arc::clone(&reads);
+        let field = crate::SizeField::new(move |p| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            ((p - spot).length() < 1.0).then_some(mm(1e-9))
+        });
+        let asked = Rules::of(surface, &plain.clone().with_size_field(field)).unwrap();
+
+        // The count itself, on a grant that would pay for the row: nothing is walked here.
+        let s = window();
+        let mut grant = Budget::unlimited();
+        let cost = &mut Cost {
+            face: FaceIndex::new(7),
+            budget: &mut grant,
+            stop: &Stop::new(),
+        };
+        let mut count = |y: f64, dphi: f64, laid: &mut f64| {
+            row_sites(
+                &asked,
+                surface,
+                (y, dphi),
+                (phi0, phi1),
+                laid,
+                &s,
+                cost,
+                true,
+            )
+        };
+        let mut laid = 100.0;
+        let Err(TessError::Refused(TessRefusal::FaceTooFine { face, needed })) =
+            count(y, 0.05, &mut laid)
+        else {
+            panic!("{laid} places accepted");
+        };
+        // A turn of eight chords of `2 r sin(pi / 8)`, at 0.8 of the least side.
+        let turn = 16.0 * 6e3 * sin(FRAC_PI_4 / 2.0);
+        let least = turn / (SIDE * asked.zone);
+        assert_eq!(face, FaceIndex::new(7));
+        assert!(
+            needed > 4e9 && (needed / least - 1.0).abs() < 0.02,
+            "{needed}"
+        );
+        // One reading of the row: each chord's middle, and its start where that asks nothing.
+        assert!(reads.load(Ordering::Relaxed) <= 2 * FIELD_SAMPLES);
+        // Rows the field leaves alone add up, and the one that passes the limit is refused.
+        let mut laid = 0.0;
+        let one = count(100.0, 0.05, &mut laid).unwrap();
+        assert_eq!((one, laid), (126.0, 126.0));
+        let mut laid = f64::from(u32::MAX / 4) - 127.0;
+        count(100.0, 0.05, &mut laid).unwrap();
+        assert!(count(100.0, 0.05, &mut laid).is_err());
+        // A count that is not finite is refused, never a row left out.
+        assert!(count(100.0, 0.0, &mut 0.0).is_err());
+        assert!(count(100.0, f64::NAN, &mut 0.0).is_err());
+
+        // The walk asks it: refused by name before the row is charged or laid, though the count
+        // up front passed. (Were the row charged first, this grant would run out.)
+        let (done, laid) = walk(&asked, &mut Budget::new(1_000_000));
+        assert!(
+            matches!(
+                done,
+                Err(TessError::Refused(TessRefusal::FaceTooFine { needed, .. })) if needed > 4e9
+            ),
+            "{done:?}"
+        );
+        assert!(laid < places, "{laid} of {places}");
     }
 
     #[test]
@@ -8672,7 +9133,7 @@ mod tests {
                 sampled,
                 rules.zone,
                 None,
-                Some(&|_| panic!("a strip never lays the lattice")),
+                Some(&|_, _| panic!("a strip never lays the lattice")),
                 sampled.then_some(&cap),
                 false,
                 &mut Budget::unlimited(),
@@ -9216,7 +9677,7 @@ mod tests {
                 for rules in [proved, display] {
                     let mut s = rim();
                     let scale = scale(&rules, lo, hi).unwrap();
-                    lattice(&rules, &surface, lo, hi, scale, &mut s);
+                    lay(&rules, &surface, (lo, hi), scale, &mut s);
                     // The rows' own points: about the face's area over a triangle's at the
                     // chord, far under the million a row at a corner laid.
                     let laid = s.uv.len() - n;
@@ -9350,7 +9811,7 @@ mod tests {
             .with_most(crate::sampled::longest(68.0, chord));
         let mut s = rim();
         let scale = scale(&display, lo, hi).unwrap();
-        lattice(&display, &surface, lo, hi, scale, &mut s);
+        lay(&display, &surface, (lo, hi), scale, &mut s);
         assert_eq!(s.uv.len(), uv.len(), "the display lattice laid points");
     }
 
