@@ -180,6 +180,30 @@ fn intersection_coincidences_on_new_edges_round_trip_in_both_orders() {
     }
 }
 
+/// A bar with a notch across its top, cut down to its front half: the cutter's long top edge
+/// lies on both parts of the bar's. The record was written and then refused.
+#[test]
+fn an_operand_edge_on_two_of_the_body_s_round_trips() {
+    let (bar, _) = op(
+        &blk([0.0; 3], [6.0, 2.0, 2.0]),
+        &blk([2.0, -1.0, 1.0], [2.0, 4.0, 2.0]),
+        BooleanOp::Subtract,
+    );
+    let front = blk([0.0; 3], [6.0, 1.0, 2.0]);
+    let (result, changes) = op(&bar, &front, BooleanOp::Intersect);
+    let twice = changes
+        .edges
+        .coincident
+        .windows(2)
+        .filter(|w| (w[0].operand, w[0].entity) == (w[1].operand, w[1].entity))
+        .count();
+    assert!(twice > 0, "{:?}", changes.edges.coincident);
+    let mut h = History::new(&bar);
+    h.push(Step::new(changes)).unwrap();
+    h.check_head(&result).unwrap();
+    round_trips(&h);
+}
+
 #[test]
 fn a_fold_drops_a_deleted_coincidence_and_follows_a_merge() {
     let (bodies, changes) = chain();

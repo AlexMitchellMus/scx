@@ -495,7 +495,8 @@ fn take_kind<I: Raw, R: Source>(r: &mut R) -> Result<EntityChanges<I>, ReadError
     check(
         at,
         "coincident",
-        ascending(&k.coincident, |c| (c.operand, c.entity), true),
+        // An operand's entity can lie on several of the body's: one long edge on two.
+        ascending(&k.coincident, |c| (c.operand, c.entity, c.onto), true),
     )?;
     let at = r.at();
     k.removed = take_ids(r)?;
