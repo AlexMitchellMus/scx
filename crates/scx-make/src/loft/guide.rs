@@ -53,7 +53,8 @@
 //! that the bend of the chords beside it explains, or that is too slight for the tolerance to show, is
 //! run through smooth ([`drawn_corner`]). A corner cut by a step that the tolerance hides is the whole
 //! corner, not one part at each joint ([`walked`]); a section on a step it shows is refused by name
-//! ([`wide_step`]), as neither of the step's corners has a section across it (PF11335).
+//! ([`wide_step`]), as neither of the step's corners has a section across it (PF11335). Where the chords
+//! may be a bend's or a corner's, the loft runs smooth and says so ([`smooth_corners`]).
 //!
 //! **Beside a rail's corner elsewhere.** The skin runs smooth through a station where a rail turns
 //! a corner, and bows off the rail on both sides of it by about the turn times
@@ -1063,6 +1064,165 @@ pub(super) fn wide_step(
     Ok(None)
 }
 
+/// The sections, by index, that the loft along the one `rail` runs through smooth though the rail may turn a
+/// corner there: not one of `turned`, in order, which it does turn at. `rail` meets the sections at `met`;
+/// `normals` and `middles` are theirs.
+///
+/// Chords say nothing of what they were drawn for: a leg, a step across a corner and a leg are also a bend
+/// in three chords. So this refuses nothing. It says where the two would differ (PF11526):
+///
+/// - the rail turns on either side of the section, between the longest straight stretches there up to the
+///   sections beside ([`straight_beside`]);
+/// - both of those are too long for a bend: one that turns as much over its length as the rail does
+///   between them would stand off a chord that long by more than `tol`, `turn / long * chord^2 / 8`. The
+///   chords of a bend that `tol` hides are not. This is an estimate, by the bend's mean over a length found
+///   by quadrature: a bend that turns much faster in one place than another may be named or missed;
+/// - the loft goes round there with the rail ([`goes_round`]).
+///
+/// With a section at each end of the turn neither has it on both sides.
+// perf: the breakpoints and the control points of the rail between the sections beside each section, twice
+// at most, and eight points of it a knot span where it turns, each charged as it is come to; none where the
+// sections beside are parallel.
+#[allow(clippy::too_many_arguments)] // the rail, the sections and the run's
+pub(super) fn smooth_corners(
+    rail: &NurbsCurve<3>,
+    met: &[f64],
+    normals: &[Vec3],
+    middles: &[Point3],
+    turned: &[usize],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<usize>, LoftError> {
+    let mut out = Vec::new();
+    let sections = met
+        .windows(3)
+        .zip(normals.windows(3).zip(middles.windows(3)));
+    for (k, (w, (n, m))) in sections.enumerate() {
+        let (&[before, t, after], &[n0, n1, n2], &[m0, m1, m2]) = (w, n, m) else {
+            continue;
+        };
+        let lean = n0.cross(n2).length();
+        if lean <= CORNER || turned.binary_search(&(k + 1)).is_ok() {
+            continue;
+        }
+        let up = before <= after;
+        let (Some((from, first)), Some((to, last))) = (
+            straight_beside(rail, t, !up, before, tol, budget, stop)?,
+            straight_beside(rail, t, up, after, tol, budget, stop)?,
+        ) else {
+            continue;
+        };
+        let (Some((back, _)), Some((on, _))) = (
+            way_out(rail, from, !up, budget, stop)?,
+            way_out(rail, to, up, budget, stop)?,
+        ) else {
+            continue;
+        };
+        let into = -back;
+        if !goes_round(into, on, [n0, n1, n2], [m0, m1, m2]) {
+            continue;
+        }
+        let turn = fmath::atan2(into.cross(on).length(), into.dot(on));
+        let off = |chord: f64, long: f64| turn / long * chord * chord / 8.0;
+        let long = way_by(rail, from, to, || pay(GAUSS_8.len(), budget, stop))?;
+        if long > 0.0 && off(first, long) > tol && off(last, long) > tol {
+            out.push(k + 1);
+        }
+    }
+    Ok(out)
+}
+
+/// The longest straight stretch of `rail` from its point at `t`, `up` or down, to the one at `end`, that does
+/// not begin at `t`: the full knot it begins at, seen from `t`, and its length. `None` where there is none.
+///
+/// Pieces between full knots that stay within `tol` of their chord and go on the same way are one stretch.
+fn straight_beside(
+    rail: &NurbsCurve<3>,
+    t: f64,
+    up: bool,
+    end: f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, f64)>, LoftError> {
+    /// A stretch: where it begins, the way it goes and how long it is.
+    struct Stretch {
+        from: f64,
+        way: Vec3,
+        long: f64,
+    }
+    let place = |t: f64| -> Result<Point3, LoftError> {
+        Ok(Point3::from_array(rail.point(t, Approach::Above)?))
+    };
+    let inside = |x: f64| {
+        if up {
+            t < x && x < end
+        } else {
+            end < x && x < t
+        }
+    };
+    let mut best: Option<(f64, f64)> = None;
+    let mut here: Option<Stretch> = None;
+    read(budget, stop)?;
+    let (mut from, mut at) = (t, place(t)?);
+    let mut knots = breakpoints(rail, t, up)
+        .skip_while(|&(x, _)| x == t)
+        .take_while(|&(x, _)| inside(x));
+    loop {
+        let next = next_full(&mut knots, rail.degree(), || read(budget, stop))?;
+        let to = next.unwrap_or(end);
+        read(budget, stop)?;
+        let there = place(to)?;
+        let chord = there - at;
+        if let Some(way) = chord.normalized() {
+            let way = way.as_vec();
+            let straight = runs_straight(rail, from, to, tol, budget, stop)?;
+            here = match here {
+                Some(s)
+                    if straight && s.way.cross(way).length() <= CORNER && s.way.dot(way) > 0.0 =>
+                {
+                    Some(Stretch {
+                        long: s.long + chord.length(),
+                        ..s
+                    })
+                }
+                _ => straight.then(|| Stretch {
+                    from,
+                    way,
+                    long: chord.length(),
+                }),
+            };
+            if let Some(s) = &here
+                && s.from != t
+                && best.is_none_or(|(_, long)| s.long > long)
+            {
+                best = Some((s.from, s.long));
+            }
+        }
+        if next.is_none() {
+            return Ok(best);
+        }
+        (from, at) = (to, there);
+    }
+}
+
+/// The next of `knots` that is full for `degree`; `each` comes before the look at every one, those passed
+/// over too.
+fn next_full(
+    knots: &mut impl Iterator<Item = (f64, usize)>,
+    degree: usize,
+    mut each: impl FnMut() -> Result<(), LoftError>,
+) -> Result<Option<f64>, LoftError> {
+    for (x, m) in knots {
+        each()?;
+        if m >= degree {
+            return Ok(Some(x));
+        }
+    }
+    Ok(None)
+}
+
 /// Whether `rail` runs on past the step `run`, `long`, either way before it turns by `turn` again as far
 /// as [`walked`] asks. `chords` are the next chord either way.
 #[allow(clippy::too_many_arguments)] // the step, what stands beside it and the run's
@@ -1482,6 +1642,16 @@ impl Ways {
 // perf: eight derivatives a knot span between the two; a certified length
 // (`NurbsCurve::length_bracket`) halved a curved rail's spans thousands of times over.
 fn way(rail: &NurbsCurve<3>, a: f64, b: f64) -> Result<f64, LoftError> {
+    way_by(rail, a, b, || Ok(()))
+}
+
+/// [`way`], with `each` before the points of every knot span.
+fn way_by(
+    rail: &NurbsCurve<3>,
+    a: f64,
+    b: f64,
+    mut each: impl FnMut() -> Result<(), LoftError>,
+) -> Result<f64, LoftError> {
     let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
     let mut sum = 0.0;
     let mut from = lo;
@@ -1492,6 +1662,7 @@ fn way(rail: &NurbsCurve<3>, a: f64, b: f64) -> Result<f64, LoftError> {
         .skip_while(|&k| k <= lo)
         .take_while(|&k| k < hi);
     for to in inside.chain([hi]) {
+        each()?;
         let (mid, half) = (0.5 * (from + to), 0.5 * (to - from));
         for &(x, w) in &GAUSS_8 {
             let [_, d] = rail.derivs::<2>(mid + half * x, Approach::Above)?;
@@ -2065,11 +2236,11 @@ fn looser(a: SpanBound, b: SpanBound) -> bool {
 #[cfg(test)]
 mod tests {
     use scx_num::budget::{Budget, Stop};
-    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
     use super::{
         Around, CORNER, Held, LoftError, LoftRefusal, RailNode, corner_at, drawn_corner,
-        edges_along, goes_round, runs_straight, turn_at, wide_step,
+        edges_along, goes_round, runs_straight, smooth_corners, turn_at, wide_step,
     };
     use scx_num::vector3d::{Point3, Vec3};
 
@@ -2533,6 +2704,275 @@ mod tests {
                 assert!(matches!(stopped, Err(LoftError::Stopped(_))), "{stopped:?}");
             }
         }
+    }
+
+    /// What may be a corner is named: a long step on legs of three steps and a bit, a rounded corner in
+    /// chords, whether a joint is at the section or not, one drawn as a curve, and a zigzag too short to
+    /// show. Not a bend in chords that the tolerance hides, however uneven, nor one that runs straight into
+    /// a section; not a corner the loft turns at, a straight loft, or a turn with a section at each end.
+    #[test]
+    fn a_section_that_may_straddle_a_corner_is_named() {
+        let way = |degrees: f64| {
+            let a = degrees.to_radians();
+            Vec3::new(scx_num::fmath::sin(a), 0.0, scx_num::fmath::cos(a))
+        };
+        let round = |lead: f64, r: f64, n: u32, tail: f64| {
+            let each = 60.0 / f64::from(n);
+            let long = 2.0 * r * scx_num::fmath::sin(0.5 * each.to_radians());
+            let mut all = vec![(lead, 0.0)];
+            all.extend((0..n).map(|i| (long, each * (f64::from(i) + 0.5))));
+            all.push((tail, 60.0));
+            legs(&all)
+        };
+        let line = |p: &[[f64; 2]]| polyline(p).expect("a polyline");
+        let step = legs(&[(26.0, 0.0), (8.0, 30.0), (26.0, 60.0)]);
+        let zigzag = legs(&[(30.0, 0.0), (0.012, -40.0), (0.001, 10.0), (30.0, 60.0)]);
+        // a line, a quarter of a circle of radius 2 as a conic, a line
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        let drawn = NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 3.0])
+                .expect("knots"),
+            [
+                [0.0, -30.0],
+                [0.0, -15.0],
+                [0.0, 0.0],
+                [0.0, 2.0],
+                [2.0, 2.0],
+                [17.0, 2.0],
+                [32.0, 2.0],
+            ]
+            .map(|[x, z]| [x, 0.0, z])
+            .to_vec(),
+            Some(vec![1.0, 1.0, 1.0, half, 1.0, 1.0, 1.0]),
+        )
+        .expect("a rail");
+        // up to 2e-3 off the circle
+        let uneven = on_circle(10.0, &[0.0, 0.02, 0.05, 0.06, 0.1, 0.13, 0.14, 0.18, 0.2]);
+        for (what, rail, met, to, turned, want) in [
+            (
+                "a step",
+                line(&step),
+                vec![0.0, 1.5, 3.0],
+                60.0,
+                vec![],
+                vec![1],
+            ),
+            (
+                "a step, a level loft",
+                line(&step),
+                vec![0.0, 1.5, 3.0],
+                0.0,
+                vec![],
+                vec![],
+            ),
+            (
+                "a step turned at",
+                line(&step),
+                vec![0.0, 1.5, 3.0],
+                60.0,
+                vec![1],
+                vec![],
+            ),
+            (
+                "a section at each joint",
+                line(&step),
+                vec![0.0, 1.0, 2.0, 3.0],
+                60.0,
+                vec![],
+                vec![],
+            ),
+            (
+                "round, 3",
+                line(&round(30.0, 2.0, 3, 30.0)),
+                vec![0.0, 2.5, 5.0],
+                60.0,
+                vec![],
+                vec![1],
+            ),
+            (
+                "round, 4",
+                line(&round(30.0, 2.0, 4, 30.0)),
+                vec![0.0, 3.0, 6.0],
+                60.0,
+                vec![],
+                vec![1],
+            ),
+            (
+                "round, 10",
+                line(&round(30.0, 2.0, 10, 30.0)),
+                vec![0.0, 6.2, 12.0],
+                60.0,
+                vec![],
+                vec![1],
+            ),
+            (
+                "round, its ends",
+                line(&round(30.0, 2.0, 10, 30.0)),
+                vec![0.0, 1.0, 11.0, 12.0],
+                60.0,
+                vec![],
+                vec![],
+            ),
+            (
+                "round, a curve",
+                drawn,
+                vec![0.0, 1.5, 3.0],
+                90.0,
+                vec![],
+                vec![1],
+            ),
+            (
+                "zigzag",
+                line(&zigzag),
+                vec![0.0, 1.0 + 7.0 / 12.0, 4.0],
+                60.0,
+                vec![],
+                vec![1],
+            ),
+            // chords of 0.7 on a radius of 40 are 1.5e-3 off it
+            (
+                "a bend",
+                line(&round(0.7, 40.0, 60, 0.7)),
+                vec![0.0, 20.0, 40.5, 62.0],
+                60.0,
+                vec![],
+                vec![],
+            ),
+            (
+                "a run into a bend",
+                line(&round(30.0, 40.0, 60, 0.7)),
+                vec![0.0, 1.0, 30.0, 62.0],
+                60.0,
+                vec![],
+                vec![],
+            ),
+            (
+                "an uneven bend",
+                line(&uneven),
+                vec![0.0, 3.5, 8.0],
+                60.0,
+                vec![],
+                vec![],
+            ),
+        ] {
+            let last = rail.domain().max();
+            for back in [false, true] {
+                let n = met.len();
+                let share = |k: usize| to * k as f64 / (n - 1) as f64;
+                let mut normals: Vec<Vec3> = (0..n).map(|k| way(share(k))).collect();
+                let mut at = Point3::new(0.0, 0.0, 0.0);
+                let mut middles = vec![at];
+                for k in 1..n {
+                    // each step along the way halfway between its two sections', and at the ends along theirs
+                    let a = if n == 3 {
+                        to * (k - 1) as f64
+                    } else {
+                        0.5 * (share(k - 1) + share(k))
+                    };
+                    at += way(a) * 10.0;
+                    middles.push(at);
+                }
+                let mut met = met.clone();
+                let mut want = want.clone();
+                let mut turned = turned.clone();
+                if back {
+                    met.reverse();
+                    normals.reverse();
+                    middles.reverse();
+                    for k in want.iter_mut().chain(&mut turned) {
+                        *k = n - 1 - *k;
+                    }
+                }
+                assert!(met.iter().all(|&t| t <= last), "{what}");
+                let ask = |budget: &mut Budget, stop: &Stop| {
+                    smooth_corners(&rail, &met, &normals, &middles, &turned, 4e-3, budget, stop)
+                };
+                let budget = &mut Budget::new(1 << 20);
+                assert_eq!(ask(budget, &Stop::new()), Ok(want), "{what}, back {back}");
+                if budget.used() > 0 {
+                    let short = ask(&mut Budget::new(budget.used() - 1), &Stop::new());
+                    assert!(matches!(short, Err(LoftError::Exhausted(_))), "{short:?}");
+                    let stop = Stop::new();
+                    stop.set();
+                    let stopped = ask(&mut Budget::new(1 << 20), &stop);
+                    assert!(matches!(stopped, Err(LoftError::Stopped(_))), "{stopped:?}");
+                }
+            }
+        }
+    }
+
+    /// A stretch of 1000 knot spans between two full knots costs a unit a knot passed over, also where it ends
+    /// at the point it begins at and nothing else of it is read, and eight a span for its length. A stop
+    /// raised in either walk ends it there.
+    #[test]
+    fn a_dense_stretch_beside_a_section_is_charged_and_polled_as_it_is_walked() {
+        const SPANS: u32 = 1000;
+        let last = f64::from(SPANS) + 1.0;
+        // Two straight legs of 30 and an arc of radius 5 between them, by `turn`.
+        let rail = |turn: f64| {
+            let mut points = vec![[0.0; 3], [0.0, 0.0, 15.0]];
+            points.extend((0..=SPANS + 1).map(|i| {
+                let a = turn * f64::from(i) / last;
+                let (sin, cos) = (scx_num::fmath::sin(a), scx_num::fmath::cos(a));
+                [5.0 - 5.0 * cos, 0.0, 30.0 + 5.0 * sin]
+            }));
+            points.extend([[20.0, 0.0, 35.0], [35.0, 0.0, 35.0]]);
+            let mut knots = vec![0.0, 0.0, 0.0, 1.0];
+            knots.extend((1..=SPANS + 1).map(f64::from));
+            knots.extend([last, last + 1.0, last + 1.0, last + 1.0]);
+            let knots = KnotVector::new(2, knots).expect("knots");
+            NurbsCurve::new(knots, points, None).expect("a rail")
+        };
+        let round = rail(core::f64::consts::TAU);
+        let beside = |budget: &mut Budget| {
+            super::straight_beside(&round, 1.0, true, last, 4e-3, budget, &Stop::new())
+        };
+        let mut budget = Budget::new(1 << 20);
+        assert_eq!(beside(&mut budget), Ok(None));
+        assert!(budget.used() >= u64::from(SPANS) - 1, "{}", budget.used());
+        let short = beside(&mut Budget::new(10));
+        assert!(matches!(short, Err(LoftError::Exhausted(_))), "{short:?}");
+
+        for which in ["knots", "length"] {
+            let (stop, mut seen) = (Stop::new(), 0);
+            let each = || {
+                seen += 1;
+                if seen == 5 {
+                    stop.set();
+                }
+                super::read(&mut Budget::unlimited(), &stop)
+            };
+            let got = if which == "knots" {
+                let mut knots = super::breakpoints(&round, 1.0, true).skip(1);
+                super::next_full(&mut knots, 2, each).map(|_| ())
+            } else {
+                super::way_by(&round, 1.0, last, each).map(|_| ())
+            };
+            assert!(
+                matches!(got, Err(LoftError::Stopped(_))),
+                "{which}: {got:?}"
+            );
+            assert_eq!(seen, 5, "{which}");
+        }
+
+        let bend = rail(core::f64::consts::FRAC_PI_2);
+        let met = [0.0, 0.5 * (last + 1.0), last + 1.0];
+        let middles =
+            met.map(|t| Point3::from_array(bend.point(t, Approach::Above).expect("on the rail")));
+        let normals = [
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2,
+            Vec3::new(1.0, 0.0, 0.0),
+        ];
+        let named = |budget: &mut Budget| {
+            let stop = &Stop::new();
+            smooth_corners(&bend, &met, &normals, &middles, &[], 4e-3, budget, stop)
+        };
+        let mut budget = Budget::new(1 << 20);
+        assert_eq!(named(&mut budget), Ok(vec![1]));
+        assert!(budget.used() >= 9 * u64::from(SPANS), "{}", budget.used());
+        let short = named(&mut Budget::new(budget.used() - 1));
+        assert!(matches!(short, Err(LoftError::Exhausted(_))), "{short:?}");
     }
 
     /// The places read on a rail are work: 1000 points on a straight leg are each charged, and a

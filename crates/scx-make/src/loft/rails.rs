@@ -56,8 +56,8 @@
 //! middle, or two rails meeting); three or more
 //! rails along one line, or too close for the field's solve; and [`loft`](super::loft)'s own.
 
-use scx_brep::Brep;
-use scx_brep::op::{Cx, note_owed};
+use scx_brep::op::{Cx, Warning, WarningKind, note_owed};
+use scx_brep::{Brep, Entity, RegionId};
 use std::sync::{Arc, OnceLock};
 
 use scx_curve::Curve;
@@ -80,7 +80,7 @@ use super::error::{LoftError, LoftRefusal};
 use super::free::{Free, GAUSS_8};
 use super::guide::{
     Guides, MAX_WIRES, RailNode, Wire, WireAt, any_lean, check_tolerance, guided, paid, pay,
-    rail_corners, turned_sections, turned_skin, wide_step,
+    rail_corners, smooth_corners, turned_sections, turned_skin, wide_step,
 };
 use super::held::{HeldSections, LAID};
 use super::rolled::{Corner, Rolled};
@@ -288,6 +288,10 @@ fn ready(
                 if let Some(refusal) = step {
                     return Err(LoftError::Refused(refusal));
                 }
+                let turned: Vec<usize> = shares.iter().map(|&(k, _)| k).collect();
+                let smooth =
+                    smooth_corners(rail, &met, &normals, &middles, &turned, tol, budget, stop)?;
+                plan.warnings.extend(smooth.into_iter().map(may_straddle));
             }
         }
         plan.corners = shares.iter().map(|&(k, _)| k).collect();
@@ -307,6 +311,15 @@ fn ready(
         plan.plain = plan.skin(&plan.curves, &plan.v, &[])?;
     }
     Ok(())
+}
+
+/// The warning of a section the loft runs through smooth where its rail may turn a corner
+/// ([`smooth_corners`]).
+pub(super) fn may_straddle(section: usize) -> Warning {
+    Warning {
+        entity: Entity::Region(RegionId::OUTSIDE),
+        kind: WarningKind::SectionMayStraddleCorner { section },
+    }
 }
 
 /// The rails as their crossings are found.
