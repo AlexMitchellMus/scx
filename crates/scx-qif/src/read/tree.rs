@@ -310,6 +310,11 @@ impl<'t, 'a> At<'t, 'a> {
         self.node().is_some_and(|n| n.holds)
     }
 
+    /// The unqualified attributes, with the same values as `given`.
+    pub(super) fn attributes(self) -> &'t [(String, String)] {
+        self.node().map_or(&[], |n| n.given.as_slice())
+    }
+
     pub fn given(self, name: &str) -> Option<&'t str> {
         self.node()?
             .given

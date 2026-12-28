@@ -1,0 +1,248 @@
+// Written for solidcorex. Apache-2.0.
+//! The plan an inspection names, among documents the caller supplies (QIF 3.0
+//! `QPIdFullReferenceType`, `PlanType` and `VersionType`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::error::{Malformed, ReadError};
+use super::tree::{At, Tree, Wrong, id};
+use super::{PlanReference, ReadOptions};
+use crate::Uuid;
+
+/// One document available to [resolve a plan reference](PlanReference::resolve).
+/// A document with no plan still tells the caller that the file was supplied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanDocument {
+    document: Uuid,
+    plan: Option<Plan>,
+}
+
+impl PlanDocument {
+    /// The document's own `QPId`.
+    #[must_use]
+    pub const fn document(&self) -> &Uuid {
+        &self.document
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Plan {
+    instance: Option<Uuid>,
+    definition: Vec<Element>,
+}
+
+// A flat comparison of the Plan subtree. Keep the child counts so even a move between
+// groups that leaves the order of the actions unchanged changes the definition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Element {
+    name: String,
+    attributes: Vec<(String, String)>,
+    text: String,
+    children: usize,
+}
+
+/// Read a document once for use with any number of result sets. Keep its `QPId` and
+/// `Plan`, identifying external targets by document identifier. No address is opened.
+///
+/// # Errors
+///
+/// [`ReadError`] for a document outside the reader's limits, invalid XML, a missing or
+/// ambiguous document identifier, a repeated plan, an invalid instance identifier or a
+/// plan without exactly one plan root. This is not schema validation.
+pub fn plan_document(bytes: &[u8], options: &ReadOptions) -> Result<PlanDocument, ReadError> {
+    let text = super::xml::decode(bytes, options.limits.bytes)?;
+    let tree = Tree::read(&text, &options.limits, |parent, name| match parent {
+        "QIFDocument" => matches!(name, "QPId" | "Plan" | "ExternalQIFReferences"),
+        "ExternalQIFDocument" => name == "QPId",
+        _ => true,
+    })?;
+    let read = |root: At<'_, '_>| {
+        let document = root
+            .only("QPId")?
+            .ok_or_else(|| root.wrong(Malformed::Missing("QPId")))?
+            .uuid()?;
+        let plan = match root.only("Plan")? {
+            Some(at) => Some(plan(at, &super::results::others(root)?)?),
+            None => None,
+        };
+        Ok(PlanDocument { document, plan })
+    };
+    read(tree.root()).map_err(|w| tree.place(w))
+}
+
+fn plan(at: At<'_, '_>, others: &BTreeMap<u32, Uuid>) -> Result<Plan, Wrong> {
+    let mut roots = at.children().filter(|c| {
+        matches!(
+            c.name(),
+            "OrderedPlanRoot"
+                | "UnorderedPlanRoot"
+                | "PartiallyOrderedPlanRoot"
+                | "OneOfPlanRoot"
+                | "PickSomePlanRoot"
+        )
+    });
+    if roots.next().is_none() {
+        return Err(at.wrong(Malformed::Missing("PlanRoot")));
+    }
+    if let Some(second) = roots.next() {
+        return Err(second.wrong(Malformed::Repeated("PlanRoot")));
+    }
+    let instance = match at.only("Version")? {
+        Some(version) => version
+            .only("ThisInstanceQPId")?
+            .map(At::uuid)
+            .transpose()?,
+        None => None,
+    };
+    let mut definition = Vec::new();
+    let mut pending = vec![at];
+    while let Some(e) = pending.pop() {
+        let start = pending.len();
+        pending.extend(e.children());
+        let mut attributes = e.attributes().to_vec();
+        attributes.sort_unstable();
+        // With xId the text is a local number for another document. The same number
+        // in two files can mean different documents, and two numbers can mean one.
+        let text = if let Some(target) = e.given("xId") {
+            let number = id(e.text()).ok_or_else(|| e.wrong(Malformed::Id))?;
+            id(target).ok_or_else(|| e.wrong(Malformed::Id))?;
+            others
+                .get(&number)
+                .ok_or_else(|| e.wrong(Malformed::Missing("ExternalQIFDocument")))?
+                .as_str()
+                .to_ascii_lowercase()
+        } else if matches!(e.name(), "ThisInstanceQPId" | "ItemQPId" | "DocumentQPId") {
+            e.text().to_ascii_lowercase()
+        } else {
+            e.text().to_owned()
+        };
+        definition.push(Element {
+            name: e.name().to_owned(),
+            attributes,
+            text,
+            children: pending.len() - start,
+        });
+    }
+    Ok(Plan {
+        instance,
+        definition,
+    })
+}
+
+/// What the supplied documents establish for one result set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlanResolution {
+    /// One plan, with all the documents that agree on it.
+    Resolved {
+        /// `Plan/Version/ThisInstanceQPId`. Only a plan in this file can have none.
+        instance: Option<Uuid>,
+        /// The distinct document identifiers, in identifier order.
+        documents: Vec<Uuid>,
+    },
+    /// No plan is selected, even if some of the documents agree.
+    Unresolved {
+        /// The documents that contain the requested plan, in identifier order.
+        candidates: Vec<Uuid>,
+        /// All the problems found, including any disagreement between the candidates.
+        findings: Vec<PlanFinding>,
+    },
+}
+
+/// Why a plan reference could not be resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PlanFinding {
+    /// This named document was not supplied.
+    MissingDocument(Uuid),
+    /// More than one supplied document has this identifier.
+    RepeatedDocument(Uuid),
+    /// This named document has no plan, or its plan does not have the requested identifier.
+    NoSuchPlan(Uuid),
+    /// No documents were named and none supplied has the requested plan instance.
+    UnknownInstance,
+    /// The candidates carry different definitions of the same instance.
+    Conflict,
+}
+
+impl PlanReference {
+    /// Resolve this reference from a result set in `here` ([`Results::document`](super::Results::document)).
+    /// Supply that document too for [`ThisFile`](Self::ThisFile). An instance with no document
+    /// identifiers is sought in all supplied documents. Otherwise only the documents named
+    /// count, each once, and every one must supply that instance.
+    ///
+    /// Agreement compares the QIF elements of `Plan` in order, their unqualified attributes
+    /// and their text as read, ignoring attribute order and case in persistent identifiers.
+    /// External references with `xId` compare by document identifier and target number.
+    /// Local numbers compare as written. This checks the plan definition, including the
+    /// version and action references. It does not check the objects they point to.
+    #[must_use]
+    pub fn resolve(&self, here: &Uuid, supplied: &[PlanDocument]) -> PlanResolution {
+        let (item, mut wanted): (_, BTreeSet<_>) = match self {
+            Self::ThisFile => (None, BTreeSet::from([here])),
+            Self::Instance { item, documents } => (Some(item), documents.iter().collect()),
+        };
+        let unscoped = wanted.is_empty();
+        let mut by_id = BTreeMap::new();
+        for doc in supplied {
+            if !unscoped && !wanted.contains(&doc.document) {
+                continue;
+            }
+            if unscoped && doc.plan.as_ref().and_then(|p| p.instance.as_ref()) == item {
+                wanted.insert(&doc.document);
+            }
+            by_id
+                .entry(&doc.document)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(doc));
+        }
+        let mut findings = Vec::new();
+        if wanted.is_empty() {
+            findings.push(PlanFinding::UnknownInstance);
+        }
+        let mut candidates = Vec::new();
+        let mut first = None;
+        let mut conflict = false;
+        for id in wanted {
+            let doc = match by_id.get(id) {
+                None => {
+                    findings.push(PlanFinding::MissingDocument(id.clone()));
+                    continue;
+                }
+                Some(None) => {
+                    findings.push(PlanFinding::RepeatedDocument(id.clone()));
+                    continue;
+                }
+                Some(Some(doc)) => doc,
+            };
+            let Some(plan) = doc
+                .plan
+                .as_ref()
+                .filter(|p| item.is_none() || p.instance.as_ref() == item)
+            else {
+                findings.push(PlanFinding::NoSuchPlan(id.clone()));
+                continue;
+            };
+            candidates.push(id.clone());
+            if let Some(other) = first {
+                conflict |= plan != other;
+            } else {
+                first = Some(plan);
+            }
+        }
+        if conflict {
+            findings.push(PlanFinding::Conflict);
+        }
+        if let Some(plan) = first
+            && findings.is_empty()
+        {
+            return PlanResolution::Resolved {
+                instance: plan.instance.clone(),
+                documents: candidates,
+            };
+        }
+        PlanResolution::Unresolved {
+            candidates,
+            findings,
+        }
+    }
+}
