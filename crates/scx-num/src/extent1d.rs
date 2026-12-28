@@ -808,6 +808,10 @@ impl Extent1d {
     /// a place of `v` whole periods `turn` away, or the copy one period to either side of it.
     /// The place is in `min - tol..=max + tol`, also where the exact copy rounds past it.
     fn copy_held(&self, v: f64, turn: f64, map: f64, tol: f64) -> Option<f64> {
+        // Past 2^50 periods out, the counts beside each other are not told apart: the copies are
+        // counted from the remainder there, itself a copy and exact.
+        let far = (map - v).abs() > (1_u64 << 50) as f64 * turn;
+        let v = if far { v % turn } else { v };
         let count = ((map - v) / turn).round();
         let (low, high) = (self.min - tol, self.max + tol);
         // not `clamp`: that panics for ends out of order
@@ -1183,6 +1187,22 @@ mod tests {
                 let (at, limits) = (c.periodic_value, lo - tol..=hi + tol);
                 assert!(limits.contains(&at), "{at} for {v} by {period}");
             }
+        }
+    }
+
+    /// Past `2^53` periods out, the count of the periods and the counts beside it are one double.
+    /// The copies at an end are found there too, and one that is past the tolerance is not.
+    #[test]
+    fn a_copy_at_an_end_is_found_where_the_count_is_not_exact() {
+        for (lo, hi, v, period, tol, place) in [
+            (1.5, 2.0, 36_028_797_018_963_964.0, 2.5, 1e-12, Some(1.5)),
+            (1.5, 2.0, -36_028_797_018_963_964.0, 2.5, 1e-12, None),
+            (1.5, 2.0, -36_028_797_018_963_968.0, 2.5, 1e-12, Some(2.0)),
+            (0.0, 0.0, 11_251_408_322_657_126.0, 1.0, 1e-12, Some(0.0)),
+        ] {
+            let e = Extent1d::new(lo, hi).unwrap();
+            let c = e.contains_periodic_value(v, period, tol);
+            assert_eq!(c.contained.then_some(c.periodic_value), place, "{v}");
         }
     }
 
