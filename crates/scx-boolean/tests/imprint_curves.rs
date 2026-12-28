@@ -1381,6 +1381,56 @@ fn two_arcs_of_a_tiny_circle_share_at_most_the_resolution() {
     }
 }
 
+/// A circle of ten resolutions tilted to the face, all of it within the resolution of it, in two arcs that
+/// share `k` of the resolution at one end and leave a gap of 0.6 at the other. Which way the second arc's
+/// frame is turned in the circle's own plane, or that it is seen from below, tells nothing else: the
+/// tilted circle, seen from above, is an oval, on which the angles are not the parameters'.
+#[test]
+fn arcs_of_a_tilted_circle_share_what_they_do_on_the_circle() {
+    let (body, top) = cube();
+    let zone = body.resolution().zone().mm();
+    let r = 10.0 * zone;
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    for (tilt, ks) in [
+        (0.08, vec![(0.5, true), (0.995, true), (1.005, false)]),
+        (
+            1e-4,
+            vec![(0.5, true), (0.999_999_99, true), (1.000_000_01, false)],
+        ),
+    ] {
+        let n = Vec3::new(fmath::sin(tilt), 0.0, fmath::cos(tilt));
+        let u = Vec3::new(fmath::cos(tilt), 0.0, -fmath::sin(tilt));
+        let arc = |n: Vec3, phi: f64, a: f64, b: f64| {
+            let x = u * fmath::cos(phi) + y * fmath::sin(phi);
+            let f = Frame::new(Point3::new(0.5, 0.5, 1.0), n, x).unwrap();
+            let c = Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+            Cut::over(Curve::Circle(c), Extent1d::new(a, b).unwrap())
+        };
+        for (k, joins) in ks {
+            for phi in [0.0, 0.25 * PI, 0.5 * PI, 2.0] {
+                let first = || arc(n, 0.0, 0.0, 0.88 + 0.1 * k);
+                let above = arc(n, phi, 0.88 - phi, TAU - 0.06 - phi);
+                let below = arc(-n, phi, 0.06 - TAU + phi, phi - 0.88);
+                for cuts in [
+                    [first(), above.clone()],
+                    [above, first()],
+                    [first(), below.clone()],
+                    [below, first()],
+                ] {
+                    let made = run(&body, top, &cuts);
+                    let what = format!("{tilt} {k} {phi}");
+                    if joins {
+                        assert_eq!(made.map(|m| m.regions.len()).ok(), Some(2), "{what}");
+                    } else {
+                        let twice = BooleanRefusal::Cut(CutRefusal::Overlap([0, 1]));
+                        assert_eq!(made.err(), Some(BooleanError::Refused(twice)), "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Two half circles that go on as one another, bent opposite ways or the same way, and a line closing
 /// them: tangent at the join, where neither passes from one side of the other to the other. In all
 /// directions, so that the ends are rounded either way.

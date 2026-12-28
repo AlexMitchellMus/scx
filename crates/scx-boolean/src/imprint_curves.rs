@@ -300,9 +300,10 @@ fn imprinted_on(
                 note(&mut marks, &mut pts, i, at, coin);
                 note(&mut marks, &mut pts, j, at, coin);
             }
-            // What the two run along together is told over all their atoms: a stretch over an
+            // What the two run along together, as seen from above, is told over all their atoms: a stretch over an
             // atom's end is in parts.
             let told = join.is_some_and(|x| x.told);
+            let least = joins::seen(c, &frame).min(joins::seen(d, &frame));
             let mut along = 0.0;
             for p in &c.atoms {
                 for q in &d.atoms {
@@ -310,7 +311,7 @@ fn imprinted_on(
                         note(&mut marks, &mut pts, i, at, coin);
                         note(&mut marks, &mut pts, j, at, coin);
                     }
-                    if !told && along > res.zone().mm() {
+                    if !told && along > res.zone().mm() * least {
                         return Err(refuse(CutRefusal::Overlap([i, j])));
                     }
                 }

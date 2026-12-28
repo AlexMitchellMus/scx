@@ -112,6 +112,34 @@ fn what_two_lines_share_is_told_alike_far_from_the_origin() {
     }
 }
 
+/// A line of four resolutions that leans to the plane by a slope of a third, in two pieces: seen from above
+/// an overlap of 1.03 is one of 0.98. It is measured along the line. So where one piece leans and the
+/// other is level: the longer of the two ways counts.
+#[test]
+fn what_two_leaning_lines_share_is_measured_along_them() {
+    let u = Vec3::new(0.3, 0.0, 0.1).normalized().unwrap().as_vec();
+    let at = Point3::new(0.5, 0.5, 1.0);
+    let line = |u: Vec3, a: f64, b: f64| {
+        let l = Line::new(at, u).unwrap();
+        cut(Curve::Line(l), a * ZONE, b * ZONE)
+    };
+    let level = 1.0 / u.x;
+    for (k, joins) in [(0.5, true), (0.995, true), (1.005, false), (1.03, false)] {
+        for (what, cuts) in [
+            ("both", [line(u, -2.0, k), line(u, 0.0, 2.0)]),
+            ("turned", [line(u, 0.0, 2.0), line(-u, -k, 2.0)]),
+            ("one", [line(u, -2.0, k), line(Vec3::X, 0.0, 2.0 * level)]),
+        ] {
+            let [a, b] = cuts;
+            for (order, cuts) in [("ab", [&a, &b]), ("ba", [&b, &a])] {
+                let cuts = cuts.map(|c| cut(c.curve.clone(), c.span.min(), c.span.max()));
+                let made = pair(0.0, &cuts, what);
+                assert_eq!(made.is_some(), joins, "{what} {order} {k}");
+            }
+        }
+    }
+}
+
 /// Where the way along a line is itself so long that rounding hides the limit, the pair is not joined: a
 /// line that starts at the origin, parted 2^33 along it, has its ends to a tenth of the resolution.
 #[test]
