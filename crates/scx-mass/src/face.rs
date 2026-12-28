@@ -334,7 +334,7 @@ pub(crate) fn rim(face: Face<'_>, meter: &mut Meter<'_>) -> Result<f64, MassErro
     let surface = face.surface();
     let domain = surface.domain();
     let periods = (domain.u.period(), domain.v.period());
-    let boundary = pieces_over(face, periods, &[], |_| Ok(()))?;
+    let boundary = pieces_over(face, periods, &[], strip, |_| Ok(()))?;
     let (mut far, mut length) = (0.0_f64, 0.0);
     for p in &boundary.pieces {
         meter
@@ -355,11 +355,13 @@ pub(crate) fn rim(face: Face<'_>, meter: &mut Meter<'_>) -> Result<f64, MassErro
 /// The face's loops as pieces, joined; refuses the windings the integral cannot close. The
 /// trims are the face's own, or `trims`' where one is moved ([`local_trims`]). `count` is told of
 /// each use before it is taken up and of each two ends before they are read, and its error ends the
-/// walk.
+/// walk. `strip` gives what a use is closed onto, which walks its edge's uses and all points of its
+/// curve, uncounted.
 fn pieces_over<'a>(
     face: Face<'a>,
     periods: Periods,
     trims: &'a [Option<Curve2>],
+    strip: impl Fn(scx_brep::Use<'a>) -> Option<Strip<'a>>,
     mut count: impl FnMut(usize) -> Result<(), MassError>,
 ) -> Result<Boundary<'a>, MassError> {
     let mut trims = trims.iter();
@@ -444,7 +446,30 @@ fn pieces_over<'a>(
 
 /// The face's loops as pieces, its trims read in the world ([`pieces_over`]).
 pub(crate) fn pieces(face: Face<'_>, periods: Periods) -> Result<Boundary<'_>, MassError> {
-    pieces_over(face, periods, &[], |_| Ok(()))
+    pieces_over(face, periods, &[], strip, |_| Ok(()))
+}
+
+/// The paths of the face's loops and of their joins alone, with the same windings refused: no strip
+/// is made, so no edge's curve is read. What is counted is paid before a refusal too.
+fn paths<'a, P: FnMut(u64) -> Result<(), MassError>>(
+    face: Face<'a>,
+    periods: Periods,
+    toll: &mut Toll<'_, P>,
+) -> Result<Vec<Piece<'a>>, MassError> {
+    let read = pieces_over(face, periods, &[], |_| None, |n| toll.add(n));
+    Ok(refused_once_paid(read, toll)?.pieces)
+}
+
+/// `read`, with what `toll` still counts paid first where it is a refusal: a stop or a short grant is
+/// then told in its place. An error of the toll's own goes out as it is.
+fn refused_once_paid<T, P: FnMut(u64) -> Result<(), MassError>>(
+    read: Result<T, MassError>,
+    toll: &mut Toll<'_, P>,
+) -> Result<T, MassError> {
+    if matches!(read, Err(MassError::Unsupported(_))) {
+        toll.settle()?;
+    }
+    read
 }
 
 /// The points a strip's least bend is read at ([`least_bend`]), and the most parts it is first
@@ -2969,10 +2994,10 @@ pub(crate) fn passed_by(
     };
     // The trims as they are stored: the attempts' may be moved to the net's origin.
     let periods = (domain.u.period(), domain.v.period());
-    let boundary = pieces_over(face, periods, &[], |n| toll.add(n))?;
+    let pieces = paths(face, periods, &mut toll)?;
     let samples = usize::try_from(SAMPLES).unwrap_or(usize::MAX) + 1;
-    let mut trims = Vec::with_capacity(boundary.pieces.len());
-    for p in &boundary.pieces {
+    let mut trims = Vec::with_capacity(pieces.len());
+    for p in &pieces {
         // Its samples, and an enclosure between each two, which reads the whole curve.
         toll.add(2 * samples + path_numbers(&p.path).saturating_mul(samples))?;
         trims.push(Trim::of(p));
@@ -3290,7 +3315,7 @@ fn attempt(
     let periods = (domain.u.period(), domain.v.period());
     let Boundary {
         pieces, corners, ..
-    } = pieces_over(face, periods, &near.trims, |_| Ok(()))?;
+    } = pieces_over(face, periods, &near.trims, strip, |_| Ok(()))?;
 
     // Each piece's samples: the extents, the base, the lengths and the crossings.
     let mut sampled = Vec::with_capacity(pieces.len());
@@ -4881,5 +4906,88 @@ mod tests {
             assert_eq!(along.along(0.625, wide, own, (0.0, 1.0)), 0.5, "{base}");
             assert!(along.along(0.625, wide, 0.0, (0.0, 1.0)) < 1e-6);
         }
+    }
+
+    /// The paths that the look for short spans reads have no strip, though every edge has a record
+    /// and the integral's own have one each: no point of an edge's curve is read for them. They are
+    /// the same paths else.
+    #[test]
+    fn the_paths_alone_read_no_edge_curve() {
+        use scx_num::cert::{Basis, Recorded};
+        use scx_num::units::Accuracy;
+        use scx_testkit::bodies::{Kind, generate};
+        let doc = scx_brep::Document::default();
+        let mut d = generate(Kind::Block, 0, 1).unwrap().draft;
+        let b = generate(Kind::Block, 0, 1).unwrap().draft;
+        let b = b.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        for e in b.edges() {
+            d.edge_mut(e.id()).unwrap().accuracy = Some(Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(1e-6)).unwrap(),
+                basis: Basis::Measured,
+            }));
+        }
+        let b = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        for face in b.faces() {
+            let all = pieces(face, (None, None)).unwrap();
+            assert!(all.pieces.len() == 4 && all.pieces.iter().all(|p| p.strip.is_some()));
+            let mut paid = 0;
+            let mut pay = |work: u64| {
+                paid += work;
+                Ok(())
+            };
+            let mut toll = Toll::new(&mut pay);
+            let alone = paths(face, (None, None), &mut toll).unwrap();
+            toll.settle().unwrap();
+            assert_eq!(paid, walked(4 + 2 * 4));
+            assert_eq!(alone.len(), 4);
+            for (p, q) in all.pieces.iter().zip(&alone) {
+                assert!(q.strip.is_none());
+                assert_eq!((p.start(), p.end()), (q.start(), q.end()));
+            }
+        }
+    }
+
+    /// A winding is refused after what was looked at is paid: a stop there is told in its place. An
+    /// error of the payment itself goes out with no other asked.
+    #[test]
+    fn a_winding_is_refused_once_its_look_is_paid() {
+        use scx_testkit::bodies::{Kind, generate};
+        let face = generate(Kind::Block, 0, 1)
+            .unwrap()
+            .draft
+            .finish(&scx_brep::Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0
+            .faces()
+            .next()
+            .unwrap()
+            .id();
+        let after = |refused: MassError, halt: bool| {
+            let mut paid = Vec::new();
+            let mut pay = |work: u64| {
+                paid.push(work);
+                if halt {
+                    return Err(MassError::Cancelled);
+                }
+                Ok(())
+            };
+            let mut toll = Toll::new(&mut pay);
+            toll.add(100).unwrap();
+            let done = refused_once_paid::<(), _>(Err(refused), &mut toll).unwrap_err();
+            (done, paid)
+        };
+        for winding in [
+            MassUnsupported::VWrap { face },
+            MassUnsupported::NetWinding { face },
+        ] {
+            let (done, paid) = after(MassError::Unsupported(winding), false);
+            assert!(matches!(done, MassError::Unsupported(w) if w == winding));
+            assert_eq!(paid, [walked(100)]);
+            let (done, paid) = after(MassError::Unsupported(winding), true);
+            assert!(matches!(done, MassError::Cancelled) && paid.len() == 1);
+        }
+        let (done, paid) = after(MassError::Cancelled, false);
+        assert!(matches!(done, MassError::Cancelled) && paid.is_empty());
     }
 }
