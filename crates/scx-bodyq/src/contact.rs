@@ -1742,6 +1742,7 @@ fn no_inner_least(c: &Cell<'_>, other: &Extent3d) -> bool {
 
 /// The box a cell's partials are read over: past a side on a line where one may step
 /// ([`Surface::past_steps`]), so that of the cells meeting there one holds both sides' partials.
+/// Not in a direction with a period, whose sides stay.
 fn past_steps(c: &Cell<'_>) -> Extent2d {
     let region = c.face.uv_box().unwrap_or(c.uv);
     c.face.surface().past_steps(c.uv, region)

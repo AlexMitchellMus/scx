@@ -255,7 +255,7 @@ fn a_ridge_that_ends_inside_the_outline_is_boxed() {
     let doc = Document::default();
     let net = tent(0.5, 2.0, false, &Place::PLAIN);
     // a corner is cut off beyond `u = end`, from `v = 0.3` up
-    for (end, top) in [(0.7, 1.0), (0.4, 0.96)] {
+    for (end, top) in [(0.7, 1.0), (0.5, 1.0), (0.4, 0.96)] {
         let outline = [
             [0.0, 0.0],
             [1.0, 0.0],
@@ -271,6 +271,27 @@ fn a_ridge_that_ends_inside_the_outline_is_boxed() {
         });
         let want = [0.0, 0.0, 0.0, 10.0, 10.0, top];
         holds(&format!("cut at {end}"), &got, want, 3e-5);
+    }
+}
+
+/// A face whose outline ends on the crease: the ridge is its edge, from either side of it.
+#[test]
+fn a_face_that_ends_on_its_ridge_is_boxed() {
+    let doc = Document::default();
+    let net = tent(0.5, 2.0, false, &Place::PLAIN);
+    for (from, to, y) in [(0.0, 0.5, [0.0, 5.0]), (0.5, 1.0, [5.0, 10.0])] {
+        let outline = [[0.0, from], [1.0, from], [1.0, to], [0.0, to]];
+        let (draft, _) = net_lid(&net, &outline, None, &doc).unwrap();
+        let body = draft.finish(&doc).unwrap().0;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let want = [0.0, y[0], 0.0, 10.0, y[1], 1.0];
+            holds(
+                &format!("{from} to {to}"),
+                &boxed(&body, proofs),
+                want,
+                3e-5,
+            );
+        }
     }
 }
 
