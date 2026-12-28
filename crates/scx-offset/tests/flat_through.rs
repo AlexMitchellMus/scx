@@ -455,10 +455,10 @@ fn no_offset_reports_more_work_than_its_limit() {
     // An offset looks for rounds that rest on an edge along the floor, 5 units: the pick and its 4 uses.
     // Each reads for a second stop passed after it (row PF11267): 18 units, or 27.
     let pinned = [
-        ("slot past a bore", "offset", 596, 0),
-        ("slot past a bore", "move", 952, 0),
-        ("pocket past a bore", "offset", 490, 2),
-        ("pocket past a bore", "move", 811, 0),
+        ("slot past a bore", "offset", 708, 0),
+        ("slot past a bore", "move", 1064, 0),
+        ("pocket past a bore", "offset", 506, 2),
+        ("pocket past a bore", "move", 827, 0),
         ("slot over a bore", "offset", 410, 0),
         ("slot over a bore", "move", 595, 0),
         ("slot", "offset", 537, 0),

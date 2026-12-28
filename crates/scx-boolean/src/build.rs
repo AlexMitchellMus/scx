@@ -68,8 +68,8 @@ use scx_surface::{
     Aim, Closed, GapError, Growth, Short, Surface, SurfaceError, curve_surface_gap, extend,
 };
 
-use crate::cells::{self, Labels, Membership, Partner, Rule, pick};
-use crate::classify::{Class, Classes, Joins, material_back};
+use crate::cells::{self, Labels, Membership, Partner, Pick, Rule, pick};
+use crate::classify::{Class, Classes, Joins, material_back, step};
 use crate::contact::size_of;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, flat_within, one_run, poles};
@@ -413,16 +413,20 @@ pub(crate) fn build(
 /// keep ([`Classes::apart`]) read as one place, a strip ([`Classes::strips`], each piece
 /// [`Class::On`] the other with the materials on one side); `None` where there is none.
 ///
-/// Each strip takes its witness's class, so the selection keeps both only where one piece
+/// Where both strips have their witness's class, a Boolean keeps both only where one piece
 /// is out of the other operand and the other in it, and the operation keeps the first's
 /// outside and the second's inside (`a - b` where `a`'s strip stands over `b`'s): then the
-/// two bound, between them, a lump of the first operand that their edges close, every point
-/// of it within the zone of both planes (each strip's vertices lie within the intersection
-/// tolerance of the other's plane). Kept, the pieces meet their neighbours four to an edge;
-/// as a strip it is gone with its record ([`crate::removed::strip_copies`]), as any lump
-/// thinner than the zone (12-12). In every other selection one piece or none is kept and
-/// the witnesses' classes stand.
-fn kept_apart(
+/// two bound, between them, a lump of the first operand that their edges close, as thick as
+/// [`Classes::strip_gaps`] says at most. That is the coincidence the strip was read in, past
+/// the zone where a face's own accuracy widens it. Kept, the pieces meet their neighbours four
+/// to an edge; as a strip it is gone with its record ([`crate::removed::strip_copies`]).
+///
+/// Where one witness is not proved, that piece's class is a seed's or a point's, read within
+/// the tolerance of the other plane, and the two need not agree. The pair is one place only
+/// where they show such a lump themselves ([`film_between`], PF9846: a witness in a strip two
+/// zones high is no farther than the zone from its rims, and may be read on them). With no
+/// witness, and in every other selection, the pieces' own classes stand.
+pub(crate) fn kept_apart(
     ops: Operands<'_>,
     cls: &Classes,
     rule: &Rule<'_>,
@@ -430,25 +434,32 @@ fn kept_apart(
 ) -> Result<Option<Classes>, BooleanError> {
     let defect = || BooleanError::Defect(BooleanDefect::Build);
     let mut out: Option<Classes> = None;
-    for &([pa, pb], i) in &cls.apart {
-        let mut kept = true;
+    for apart in &cls.apart {
+        let [pa, pb] = apart.pieces;
+        if apart.witnessed == [false; 2] {
+            continue;
+        }
+        let mut read = Vec::with_capacity(2);
         for p in [pa, pb] {
             let &(side, of) = cls.owner.get(&p).ok_or_else(defect)?;
             let c = cls.class.get(&p).copied().ok_or_else(defect)?;
             let back = material_back(ops.of(side), of)?;
-            kept &= labels
+            let picked = labels
                 .sides(ops, side, of, c, back)?
-                .and_then(|sides| pick(rule, sides, back))
-                .is_some();
+                .and_then(|sides| pick(rule, sides, back));
+            read.extend(picked.map(|k| (c, k, back)));
         }
-        if !kept {
+        let &[on_a, on_b] = read.as_slice() else {
+            continue;
+        };
+        if apart.witnessed != [true; 2] && !film_between(apart.a_out, on_a, on_b) {
             continue;
         }
         let settled = out.get_or_insert_with(|| cls.clone());
         if !settled.strips.contains(&[pa, pb]) {
             settled.strips.push([pa, pb]);
         }
-        settled.strip_edges.insert(i);
+        settled.strip_edges.extend(&apart.lying);
         for [p, q] in [[pa, pb], [pb, pa]] {
             settled.class.insert(p, Class::On { same: true });
             let &(_, g) = cls.owner.get(&q).ok_or_else(defect)?;
@@ -456,6 +467,22 @@ fn kept_apart(
         }
     }
     Ok(out)
+}
+
+/// Whether two kept pieces of planes bounding their operands' materials on one side bound a film
+/// between them, `a`'s farther out of the materials where `a_out`: each its class, how it is
+/// kept and whether its operand's material is behind it.
+///
+/// The one farther out is out of the other operand and the other in it, as the planes stand; and
+/// each is a boundary of the result, solid on both sides of the film or on neither.
+fn film_between(a_out: bool, a: (Class, Pick, bool), b: (Class, Pick, bool)) -> bool {
+    let (outer, inner) = if a_out { (a, b) } else { (b, a) };
+    // Whether the result's material is on the operands' material side of the piece.
+    let inward = |(_, kept, back): (Class, Pick, bool)| kept.back == back;
+    matches!((outer.0, inner.0), (Class::Out(_), Class::In(_)))
+        && outer.1.both.is_none()
+        && inner.1.both.is_none()
+        && inward(outer) != inward(inner)
 }
 
 /// The partner of `side`'s lone piece `f` (a piece of its face `of`) found on the other
@@ -722,6 +749,80 @@ impl Place {
                     .any(|b| b.min_distance(&at) <= reach)
             }),
         }
+    }
+}
+
+/// What the records and warnings above a strip's lump say already, each read once (PF9846): the
+/// pieces a record names, with its pair of faces, and the removals said of each entity.
+///
+/// A record covers what goes with the dropped copy of a strip where it is on the strip's pair and
+/// names that piece, and so is of all it held. One at one place of the pair ([`Place::Ball`]: a
+/// weld's, a dip's) or on other pieces of it is of another lump.
+///
+/// Each entry and each question is charged, and the stop asked, before it is read.
+#[derive(Debug, Default)]
+pub(crate) struct Told {
+    pieces: BTreeSet<([FaceId; 2], FaceId)>,
+    removals: BTreeSet<(Entity, Removal)>,
+}
+
+impl Told {
+    pub(crate) fn read(
+        recorded: &[([FaceId; 2], Place)],
+        warnings: &[Warning],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, BooleanError> {
+        let mut told = Self::default();
+        for (pair, place) in recorded {
+            step(budget, stop)?;
+            let Place::Pieces(named) = place else {
+                continue;
+            };
+            for &p in named {
+                step(budget, stop)?;
+                told.pieces.insert((*pair, p));
+            }
+        }
+        for w in warnings {
+            step(budget, stop)?;
+            if let WarningKind::FeatureRemoved { how } = w.kind {
+                told.removals.insert((w.entity, how));
+            }
+        }
+        Ok(told)
+    }
+
+    /// Whether a record on the pair `faces` names the dropped piece `goes`.
+    pub(crate) fn covers(
+        &self,
+        faces: [FaceId; 2],
+        goes: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, BooleanError> {
+        step(budget, stop)?;
+        Ok(self.pieces.contains(&(faces, goes)))
+    }
+
+    /// Says after `warnings` that `piece` went, `how`, unless that is said already.
+    pub(crate) fn say(
+        &mut self,
+        warnings: &mut Vec<Warning>,
+        piece: FaceId,
+        how: Removal,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BooleanError> {
+        step(budget, stop)?;
+        let entity = Entity::Face(piece);
+        if self.removals.insert((entity, how)) {
+            warnings.push(Warning {
+                entity,
+                kind: WarningKind::FeatureRemoved { how },
+            });
+        }
+        Ok(())
     }
 }
 
@@ -1075,18 +1176,8 @@ fn selected(
     // PF3958: the copy of each strip that stands for it, where the cells beside it differ in
     // kind: the one whose face goes on past the strip, of either operand
     // ([`crate::removed::strip_copies`]).
-    let strip_copies = crate::removed::strip_copies(
-        ops,
-        &m.draft,
-        (&cls.strips, &cls.strip_gaps),
-        &cls.owner,
-        &cls.class,
-        &m.pieces,
-        rule,
-        labels,
-        budget,
-        stop,
-    )?;
+    let strip_copies =
+        crate::removed::strip_copies(ops, &m.draft, cls, &m.pieces, rule, labels, budget, stop)?;
     // `b`'s pieces standing for a strip, each with `a`'s piece and whether `b`'s normal is with
     // `a`'s; `a`'s pieces they stand for go as `b`'s copy of a coincident pair does.
     // PF5236: likewise `b`'s copy of a parted pair where it, not `a`'s, bounds the exact
@@ -1874,42 +1965,44 @@ fn selected(
         }
     }
     // PF3958 (the 12-12 sub-resolution rule): each strip's lump goes, a solid one left out
-    // and a void one filled ([`crate::removed::strip_copies`]). Where no reading above named
-    // a dropped copy (a dent's, PF3875, a tangent strip's, PF3006) or recorded the same pair
-    // of faces, the dropped copies are named and the result records the lumps of each pair of
-    // faces once, their areas summed, the volume bounded as a film's (PF7598), as thick as the
-    // strips' own gap where that is past the zone (PF6749). A removal named on another piece of
-    // either face (a corner's sliver, PF3279) does not stand for the lump.
+    // and a void one filled ([`crate::removed::strip_copies`]). But for a lump a record above
+    // covers ([`Told`]: a film's, a dent's, PF3875), the dropped copies are named and the
+    // result records the lumps of each pair of faces once, their areas summed, the volume
+    // bounded as a film's (PF7598), as thick as the strips' own gap where that is past the zone
+    // (PF6749). A removal named on another piece of either face (a corner's sliver, PF3279), or
+    // in one place of the pair, does not stand for the lump.
     let mut lumps: BTreeMap<([FaceId; 2], Removal), Lumps> = BTreeMap::new();
+    let mut told = if strip_copies.is_empty() {
+        Told::default()
+    } else {
+        Told::read(&recorded, &warnings, budget, stop)?
+    };
     for copy in &strip_copies {
-        let Some(how) = copy.how else {
-            continue;
-        };
         let [pa, pb] = copy.pieces;
         let (stands, goes) = if copy.b_stands { (pb, pa) } else { (pa, pb) };
         if !kept.contains_key(&stands) || kept.contains_key(&goes) {
             continue;
         }
-        let lump = lumps
-            .entry((copy.faces, how))
-            .or_insert(([0.0; 2], zone, Vec::new()));
-        for (sum, area) in lump.0.iter_mut().zip(copy.areas) {
-            *sum += area;
-        }
-        lump.1 = lump.1.max(copy.gap);
-        lump.2.push(goes);
-    }
-    for ((faces, how), (areas, depth, goes)) in lumps {
-        let named = goes
-            .iter()
-            .any(|p| warnings.iter().any(|w| w.entity == Entity::Face(*p)));
-        if named || recorded.iter().any(|(pair, _)| *pair == faces) {
+        // Read before any lump is noted: a pair may lose one lump and have another filled, where
+        // its planes cross inside a strip (PF9846), and each has a record.
+        if said.contains(&copy.faces) || told.covers(copy.faces, goes, budget, stop)? {
             continue;
         }
-        warnings.extend(goes.iter().map(|&p| Warning {
-            entity: Entity::Face(p),
-            kind: WarningKind::FeatureRemoved { how },
-        }));
+        for how in copy.how.into_iter().flatten() {
+            let lump = lumps
+                .entry((copy.faces, how))
+                .or_insert(([0.0; 2], zone, Vec::new()));
+            for (sum, area) in lump.0.iter_mut().zip(copy.areas) {
+                *sum += area;
+            }
+            lump.1 = lump.1.max(copy.gap);
+            lump.2.push(goes);
+        }
+    }
+    for ((faces, how), (areas, depth, goes)) in lumps {
+        for &p in &goes {
+            told.say(&mut warnings, p, how, budget, stop)?;
+        }
         recorded.push((faces, Place::Pieces(goes)));
         lump_volume(ops, faces, areas, depth).note(&mut m.draft, how, areas.iter().sum());
     }
