@@ -651,7 +651,8 @@ fn a_plain_dimension_is_written_as_before() {
     let tail: String = text
         .lines()
         .skip_while(|l| !l.contains("DIMENSIONAL_SIZE("))
-        .take_while(|l| !l.contains("APPLICATION_CONTEXT("))
+        // Without a standard no context follows, but the part's category (#2344).
+        .take_while(|l| !l.contains("PRODUCT_RELATED_PRODUCT_CATEGORY("))
         .map(|l| l.split_once('=').unwrap().1.trim())
         .collect::<Vec<_>>()
         .join("\n");

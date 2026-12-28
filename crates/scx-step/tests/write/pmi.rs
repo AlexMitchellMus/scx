@@ -41,6 +41,8 @@ mod nets;
 mod placements;
 #[path = "standard_numbers.rs"]
 mod standard_numbers;
+#[path = "standard_rounds.rs"]
+mod standard_rounds;
 #[path = "standards.rs"]
 mod standards;
 #[path = "tolerances.rs"]
