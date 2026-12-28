@@ -175967,3 +175967,15 @@ No count of a present case changes: each one takes its inputs from `same`, from 
 - The pin decides per rail from its trace and trims one sheet (`concave_blend_walls_past`), so it has no such step.
 - Limits: refused as too large once the wall's contact leaves the boss's top (r 10.955 here). NURBS twins past the edge as before (PF9922). A three-sided boss past the edge at its corner (PF10771) is another cause: the cube's side does not run along the rounded edge, so no wall trims that region (`line_fill_walls`) and it really stands out over the side. A foot that is no line or circle: PF10786.
 - Tests: scx-blend `foot_in_arcs_past_sides.rs`, `end_section.rs` (a lip beside good edges), and the unit tests of `crease/sides.rs`. sampled: none new. retries: none new in the blend; the unions of the arcs' regions go through the Boolean's own second walk (`Owed::ScxRetry`, PF1251) and say so. slow-downs: the joins, the pairs of ends and the body's net faces are indexed once, and each union's changes read once, charged and polled; a foot in four arcs is four unions, about four times the work units of the foot in one circle.
+
+## PF10796 as built (2026-12-28): the plane nearest a set of points
+
+`geom::datum::plane_nearest_points` (#1019): the least-squares plane of three or more points with a frame read off their order, and the root mean square and largest distance from that frame's own plane, rounded. No caller yet; the pin has no counterpart. The points are turned, not the matrix of their squares, so a long thin set keeps its normal. Sizes that differ by no more than the rounding of the coordinates count as one; the order of the points then picks among the planes as near. Points on one line but for some 64 times their rounding are refused. The frame jumps where a point passes 0.37 of the farthest's distance; the doc says so.
+
+The sums (centroid, turns, sizes, root mean square) carry the rounding of each addition along. Plainly added, 100,000 copies of a point 2^32 mm out gave a line a plane, and a cube repeated 1,000 times turned its plane by 90 degrees. A coordinate all points share has no rounding of its own, so a level square at 1e308 has its plane.
+
+What the trials saw, no proof for every set:
+
+- lines: none of 10,900 random sets taken for a plane, 4 to 100,000 points, up to 1e300 mm long or far, 3,520 of them mostly copies of one to three points;
+- turned and moved up to 1e6 mm, and repeated up to 10,000 times: the frames of a cube, a tetrahedron, a square bar, rod and slab and a box went with their points to 1e-10. A box that is a cube but for 1e-9 of its size did not (up to 0.05 at 1e6 mm): its nearest plane is that unsteady;
+- bent sets 1e10 times as long as wide: normal off by at most 5.1e-6.
