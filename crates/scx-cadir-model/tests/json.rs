@@ -502,6 +502,33 @@ fn text_with_space_and_keys_in_another_order_reads_and_unknown_keys_are_ignored(
 }
 
 #[test]
+fn a_repeated_key_names_the_byte_of_its_second_opening_quote() {
+    // Both vertices have an id. The description before them contains multibyte UTF-8.
+    let good = round_trip(&every_kind());
+    for id in ["v0", "v1"] {
+        let first = format!(r#""id":"{id}""#);
+        for second in [r#""id":"extra""#, r#""\u0069d":"extra""#] {
+            let bad = good.replacen(&first, &format!("{first},\n  {second}"), 1);
+            let offset = bad.find(second).unwrap();
+            let err = refused(&bad);
+            assert_eq!(err.cause, ReadCause::DuplicateKey("id".into()));
+            assert_eq!(err.at, format!("byte {offset}"));
+            assert_eq!(
+                err.to_string(),
+                format!("byte {offset}: the key `id` is given twice")
+            );
+        }
+    }
+
+    // The outer key does not count towards the inner object's two occurrences.
+    let nested = r#"{"π":1,"inner":{"π":2, "\u03c0":3}}"#;
+    let err = refused(nested);
+    assert_eq!(err.cause, ReadCause::DuplicateKey("π".into()));
+    let offset = nested.find(r#""\u03c0""#).unwrap();
+    assert_eq!(err.at, format!("byte {offset}"));
+}
+
+#[test]
 fn hostile_text_is_refused_naming_where_and_why() {
     let good = write(&every_kind()).unwrap();
 
@@ -543,10 +570,9 @@ fn hostile_text_is_refused_naming_where_and_why() {
         refused(&good.replace(FORMAT, "scx-cadir-model/3")).cause,
         ReadCause::Format(Some("scx-cadir-model/3".into()))
     );
-    assert_eq!(
-        refused(r#"{"format":"x","format":"x"}"#).cause,
-        ReadCause::DuplicateKey("format".into())
-    );
+    let root = refused(r#"{"format":"x","format":"x"}"#);
+    assert_eq!(root.cause, ReadCause::DuplicateKey("format".into()));
+    assert_eq!(root.at, "byte 14");
 
     // A required field missing, of the wrong kind, of a kind the form lacks, of the wrong length.
     let e = refused(&good.replacen("\"owner_loop\":", "\"owner\":", 1));
