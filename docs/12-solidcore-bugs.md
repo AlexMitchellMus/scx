@@ -553,6 +553,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`grazing-union-invalid-on-operands-read-back`](#grazing-union-invalid-on-operands-read-back): the acid test's near-touching union is valid on the bodies as built and fails solidcore's check on the same bodies read back.
 - [`end-past-the-last-of-its-sloping-cut`](#end-past-the-last-of-its-sloping-cut): a bar end moved out to where a sloping cut takes the last of it gives the bar without the cut, without a word.
 - [`bevel-between-two-moved-walls-refused`](#bevel-between-two-moved-walls-refused): a bevel whose two walls, or a wall and an end, are offset together is refused once they pass the place where it closes.
+- [`cap-past-a-chord-s-end-refused`](#cap-past-a-chord-s-end-refused): a sloping end of a clipped bar offset towards or past the end of the flat's chord is refused.
 
 **Looked at and not bugs** (application API gap, no kernel comparison)
 
@@ -10150,6 +10151,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 58b1877ee3, every fix on, run): all 60 refused ("an edge of its offset closes to nothing"). With the one wall alone all 12 are right. Up to the closing 138 of 140 are right, and 2 are refused, 1e-5 short of it.
 - scx (PF10121; PF10784, #1014, for 1e-5 short of the closing): `direct::move_faces` and `offset_faces` build them, Full clean.
 - Row: none (scx right). Evidence: scx-offset `tests/closes_on_the_way.rs`, `an_inside_bevel_closes_with_a_moving_end_or_two_moving_sides`.
+
+### `cap-past-a-chord-s-end-refused`
+
+**A sloping end of a clipped bar, offset towards or past the end of the flat's chord, is refused.**
+
+- Input: a bar of radius 5 and height 10 with a flat at y = 3; its top is the lower of z = 10 and z = 10 + (x - t) / 2. The slope is offset from t = 4.5 to 4.01, 4.00001, 4, 3.99999, 3.99, 3.5 and 2, and from t = 3.5 to 3.99, 3.99999, 4, 4.00001, 4.01, 4.5 and 4.7. The chord ends at x = 4.
+- Truth: 10 times the section less half the integral of (t - x) over it, in closed form: 521.872665 at 4.5 and 553.464202 at 3.5.
+- solidcore (pin 1551075095, every fix on, `offset_faces`, run): all seven from 4.5 refused ("the face can't be moved by this amount"), though the one to 4.01 meets no corner. From 3.5 right up to and at 4, refused past it.
+- scx (PF11240, #2214): right, but for moves that would leave an edge of 1e-5 or less, refused.
+- Row: none (scx right). Evidence: scx-local `tests/chord_moved.rs`.
 
 ### `boss-upright-chamfer-ends-on-one-foot-only`
 
