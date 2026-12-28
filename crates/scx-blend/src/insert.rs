@@ -11275,13 +11275,12 @@ pub(crate) fn edge_ball<'b>(
     Ok(Some((ball, m)))
 }
 
-/// Whether meeting `m`'s two edges are rounded between walls facing opposite ways: each
-/// edge's other face (not the face the bands meet on) a plane, their outward normals opposite
+/// Whether two edges are rounded between walls facing opposite ways: each
+/// edge's other face (not `face`, which the bands meet on) a plane, their outward normals opposite
 /// ([`other_faces_parallel`]), as the floor of a slot between its walls or the side of a post
 /// between its neighbours. There the bands' meeting is the fit of the face both share (row
 /// `PF4208`); where the walls meet at an angle it may not be (row `PF3962`'s corner round).
-fn between_walls(body: &Brep, m: &Meeting, tol: f64) -> bool {
-    let [a, b] = m.edges;
+fn between_walls(body: &Brep, [a, b]: [EdgeId; 2], face: FaceId, tol: f64) -> bool {
     let long = |e: EdgeId| {
         body.edge(e)
             .map_or(0.0, |x| (x.end().point() - x.start().point()).length())
@@ -11290,9 +11289,7 @@ fn between_walls(body: &Brep, m: &Meeting, tol: f64) -> bool {
         crate::flat_corner::two_faces(body, a),
         crate::flat_corner::two_faces(body, b),
     ) {
-        (Some(fa), Some(fb)) => {
-            other_faces_parallel(body, fa, fb, m.site.face, long(a).max(long(b)), tol)
-        }
+        (Some(fa), Some(fb)) => other_faces_parallel(body, fa, fb, face, long(a).max(long(b)), tol),
         _ => false,
     }
 }
@@ -11357,7 +11354,7 @@ fn bands_fit_within(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
-    let found = bands_meetings(body, asks, opts, budget, cx)?;
+    let found = bands_meetings(body, asks, |_, _| true, opts, budget, cx)?;
     named_meeting(body, asks, &found, carry, budget, cx)
 }
 
@@ -11371,6 +11368,8 @@ enum Fits {
 }
 
 /// [`bands_fit`] of the bands between walls that face opposite ways alone ([`between_walls`]).
+// perf: the walls are read before a pair is searched: beside twisted walls a pair's search takes
+// some 1e9 instructions, and all the caps' pairs were searched to be dropped (row PF11538)
 fn walls_meeting(
     body: &Brep,
     asks: &[BlendAsk],
@@ -11379,8 +11378,9 @@ fn walls_meeting(
     cx: &Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
     let mut budget = cx.budget();
-    let mut found = bands_meetings(body, asks, opts, &mut budget, cx)?;
-    found.retain(|m| between_walls(body, m, cx.doc.resolution().approx().mm()));
+    let tol = cx.doc.resolution().approx().mm();
+    let walls = |edges, face| between_walls(body, edges, face, tol);
+    let found = bands_meetings(body, asks, walls, opts, &mut budget, cx)?;
     named_meeting(body, asks, &found, carry, &mut budget, cx)
 }
 
@@ -11449,11 +11449,13 @@ fn run_vertices(
     Ok(on)
 }
 
-/// [`bands_fit`]'s every meeting of two asked edges' bands: the rounds' (and chamfers'
-/// whose offsets are one) by the search, then the chamfers' closed forms.
+/// [`bands_fit`]'s every meeting of two asked edges' bands on a face where `of` says yes to the
+/// two and the face: the rounds' (and chamfers' whose offsets are one) by the search, then the
+/// chamfers' closed forms.
 fn bands_meetings(
     body: &Brep,
     asks: &[BlendAsk],
+    of: impl Fn([EdgeId; 2], FaceId) -> bool,
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &Cx<'_>,
@@ -11518,7 +11520,7 @@ fn bands_meetings(
             }
             for (mine, fa) in this.ball.faces.iter().enumerate() {
                 for (theirs, fb) in other.ball.faces.iter().enumerate() {
-                    if fa != fb {
+                    if fa != fb || !of([*ea, *eb], *fa) {
                         continue;
                     }
                     // two chamfer bands on a plane meet in closed form, never by the search
@@ -11553,9 +11555,8 @@ fn bands_meetings(
     }
     // the rounds' meetings first, then the chamfers' closed forms: the least of either, the
     // rounds' on a tie, as before
-    found.extend(chamfer_bands_meet(
-        body, asks, &chamfers, every, budget, cx.stop,
-    )?);
+    let chamfered = chamfer_bands_meet(body, asks, &chamfers, every, budget, cx.stop)?;
+    found.extend((chamfered.into_iter()).filter(|m| of(m.edges, m.site.face)));
     past_rims(body, asks, opts, &mut found, budget, cx)?;
     Ok(found)
 }
