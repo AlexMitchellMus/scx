@@ -176730,3 +176730,13 @@ Open: both pairs close and a spoke is periodic (`Ambiguous`; PF10402). Where the
 - Limit, as before: a line drawn over the boss's wall along its seam, both on the touch, is refused `blend_split_back`.
 - Open, older than this: `Crevice::open` takes a stopped or spent fitting for one that stays closed, and the local route works from an allowance of its own, not the insert's balance. Under Sample 16 of the 71 measured rows no longer owe `RoomCross`; why was not traced.
 - Reach: touches on both sides, one side, three sides, a corner's arc; leaning bosses; the foot's circle in arcs goes the crease's way (PF10754); sizes within 1e-5 of the touch are the touch.
+
+## PF10617, first step, as built (2026-12-28), PR #2329 (maxwxyz), part of #931: entity links across Part 21 exchanges
+- scx-p21 `links`: `anchors` and `references` list the entries of the two sections, and `Resolver` follows a reference (`#91=<part.stp#tip>;`) through the exchanges the caller hands in, by an index of each. Nothing is opened or fetched. Document keys and fragments match exactly: no path handling, no URI decoding.
+- Each lookup ends with an instance or one finding: missing document, fragment, anchor or instance, a repeated anchor or id, an anchor that is no single entity, a cycle, or more than 64 references. The sections are still written back byte for byte.
+- Tags after an anchor's item (`<tip>=#42{unit:'mm'};`) don't change what it names; they are not listed.
+- It is a view of the well-formed assignments, not a check of the syntax: of a tag only the braces are looked at, and an entry that is no assignment is left out.
+- Work: each exchange is gone through once, whatever number of keys it stands under, and each reference is bound to its anchor once, for about the bytes of the sections times the logarithm of the number of names. A lookup compares numbers alone after the caller's key. There is no budget and no stop: the caller limits the work by what it hands in.
+- Of an id that two DATA sections define, the instance is the first, as everywhere in the crate.
+- Not here: `scx-step`, value names, signatures. solidcore keeps neither section.
+- Tests: scx-p21 `tests/links.rs`, and `src/links/tests.rs`, which counts the bytes compared. sampled: none. retries: none. slow-downs: none.
