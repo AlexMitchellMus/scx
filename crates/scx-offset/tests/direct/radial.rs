@@ -485,3 +485,120 @@ fn low_arc(b: &Brep, right: bool, r: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
     };
     (scx_blend::blend(b, &[ask], cx).unwrap().done.body, wall)
 }
+
+/// A wide round on the long arc, its flats reaching far up the wall: the flat's tip is as far
+/// from one crossing of its stop as from the other, and only the near one restores the edge.
+#[test]
+fn a_wide_round_turned_with_its_wall_comes_off_at_the_near_crossing() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = blank(0.04, cx);
+    let long = |b: &Brep| {
+        b.edges()
+            .filter(|e| {
+                matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(_) | Curve::Ellipse(_),
+                        ..
+                    }
+                ) && [e.start(), e.end()]
+                    .iter()
+                    .all(|v| v.point().z < -6. && v.point().y < 0.)
+            })
+            .map(scx_brep::Edge::id)
+            .collect::<Vec<_>>()
+    };
+    let arc = long(&stock);
+    let wall = stock
+        .edge(arc[0])
+        .unwrap()
+        .fins()
+        .map(|f| f.face)
+        .find(|f| matches!(stock.face(*f).unwrap().surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let by = Motion::Rotate {
+        point: Point3::ORIGIN,
+        axis: Vec3::X.normalized().unwrap(),
+        angle: -0.008,
+    };
+    let sharp = direct::move_faces(&stock, &[wall], by, cx).unwrap().body;
+    let ask = BlendAsk {
+        edges: long(&sharp),
+        size: Size::Radius(mm(3.)),
+        section: Section::Circle,
+    };
+    let b = scx_blend::blend(&sharp, &[ask], cx).unwrap().done.body;
+    let added = b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| sharp.face(*f).is_none())
+        .collect::<Vec<_>>();
+    assert!(added.len() > 1);
+    let healed = direct::delete_faces(&b, &added, cx).unwrap();
+    same(&sharp, &healed.body, cx);
+}
+
+/// Moving the drum's wall out takes it past the block's side, which parts the one arc that was picked.
+/// Both pieces are that arc, so both are round: as when the wall is moved first and the two are asked.
+#[test]
+fn an_arc_its_stop_parts_stays_round_on_both_pieces() {
+    use scx_brep::op::{NoTrace, Proofs, Settings};
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let (doc, stop, mut s) = (Document::default(), Stop::new(), Scratch::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut s, &stop, &NoTrace);
+    let (sin, cos) = scx_num::fmath::sin_cos(-0.1);
+    let along = Vec3::new(0., -sin, cos);
+    let frame = Frame::new(
+        Point3::new(0.5, 2., 0.4) - along * 8.5,
+        along,
+        Vec3::new(0., cos, sin),
+    )
+    .unwrap();
+    let drum = scx_make::cylinder(&frame, mm(10.6), mm(17.), cx)
+        .unwrap()
+        .body;
+    let base = Frame::new(Point3::new(-10., -11.875, -9.5), Vec3::Z, Vec3::X).unwrap();
+    let block = scx_make::block(&base, [mm(20.), mm(23.75), mm(19.)], cx)
+        .unwrap()
+        .body;
+    let stock = boolean(&block, &drum, BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let arc = stock
+        .edges()
+        .find(|e| e.middle().is_some_and(|p| p.y > 11. && p.z < -5.))
+        .unwrap();
+    let wall = arc
+        .fins()
+        .map(|f| f.face)
+        .find(|f| matches!(stock.face(*f).unwrap().surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let round = |b: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>| {
+        let ask = BlendAsk {
+            edges: edges.to_vec(),
+            size: Size::Radius(mm(0.5)),
+            section: Section::Circle,
+        };
+        scx_blend::blend(b, &[ask], cx).unwrap().done.body
+    };
+    let out = |b: &Brep, cx: &mut Cx<'_>| {
+        scx_offset::offset_faces(b, &[(wall, mm(0.2))], scx_offset::Join::Extend, cx).unwrap()
+    };
+    let sharp = out(&stock, cx);
+    let pieces = sharp
+        .changes
+        .edges
+        .split_of(arc.id())
+        .unwrap()
+        .pieces
+        .clone();
+    assert_eq!(pieces.len(), 2);
+    let built = out(&round(&stock, &[arc.id()], cx), cx).body;
+    same(&built, &round(&sharp.body, &pieces, cx), cx);
+    for piece in pieces {
+        let one = round(&sharp.body, &[piece], cx);
+        assert!(one.faces().len() < built.faces().len());
+    }
+}
