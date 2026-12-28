@@ -10,7 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    EdgeShape, FaceId, Insert, InsertError, Point3, VertexId, record_end, vertex_curve_gap,
+    EdgeShape, FaceId, Insert, InsertError, NewVertex, Point3, VertexId, record_end,
+    vertex_curve_gap,
 };
 use scx_brep::{Brep, Draft, Vertex};
 use scx_num::budget::{Budget, Stop};
@@ -203,11 +204,32 @@ fn refused(draft: &Draft, end: VertexId, old: VertexId) -> InsertError {
     }
 }
 
+/// The old vertices one vertex would be the new one of.
+#[derive(Default)]
+struct Sources {
+    /// The first read.
+    one: Option<VertexId>,
+    /// Whether another was read.
+    two: bool,
+    /// The first in order of those an opened line parted.
+    parted: Option<VertexId>,
+}
+
+impl Sources {
+    fn add(&mut self, v: VertexId, parted: bool) {
+        self.two |= *self.one.get_or_insert(v) != v;
+        if parted {
+            self.parted = Some(self.parted.map_or(v, |p| p.min(v)));
+        }
+    }
+}
+
 impl Insert<'_> {
     /// Looks, before any end is moved, at what the vertices of `kept` would be new vertices of, once
     /// each end of `into` is the old one it stands on: the entries moved there and those that have that
     /// id already. One of two vertices an opened line parted ([`super::taken`]) shares its new vertex
-    /// with no other, its partner or a third. An old vertex that is one of two counts as its own.
+    /// with no other, its partner or a third. A vertex that is itself one of two counts as its own,
+    /// the one kept and the one that goes.
     ///
     /// # Errors
     ///
@@ -222,27 +244,69 @@ impl Insert<'_> {
         if self.opened.is_empty() {
             return Ok(());
         }
-        let mut of: BTreeMap<VertexId, BTreeSet<VertexId>> = BTreeMap::new();
+        let mut of: BTreeMap<VertexId, Sources> = BTreeMap::new();
         for (k, &w) in kept.iter().enumerate() {
             step(k, kept.len(), pay)?;
-            let own = self.opened.contains_key(&w).then_some(w);
-            of.insert(w, own.into_iter().collect());
+            let mut own = Sources::default();
+            if self.opened.contains_key(&w) {
+                own.add(w, true);
+            }
+            of.insert(w, own);
+        }
+        for (k, (&gone, w)) in into.iter().enumerate() {
+            step(k, into.len(), pay)?;
+            if self.opened.contains_key(&gone)
+                && let Some(of) = of.get_mut(w)
+            {
+                of.add(gone, true);
+            }
         }
         for (k, n) in self.verts.iter().enumerate() {
             step(k, self.verts.len(), pay)?;
             if let Some(of) = of.get_mut(into.get(&n.id).unwrap_or(&n.id)) {
-                of.insert(n.at);
+                of.add(n.at, self.opened.contains_key(&n.at));
             }
         }
-        for (w, of) in of {
-            pay(of.len().max(1) as u64)?;
-            let parted = of.iter().find(|v| self.opened.contains_key(v));
-            if let Some(&v) = parted.filter(|_| of.len() > 1) {
+        let n = of.len();
+        for (k, (w, of)) in of.into_iter().enumerate() {
+            step(k, n, pay)?;
+            if let Some(v) = of.parted.filter(|_| of.two) {
                 let at = self.body.vertex(w).map(Vertex::point);
                 return Err(self.two_at_one(v, at.unwrap_or(Point3::ORIGIN)));
             }
         }
         Ok(())
+    }
+
+    /// Makes `gone` the vertex `keep`, where a rail on `support` touches an edge that ends there, if
+    /// [`Self::parted_stay_two`] lets it. A `gone` that is itself one of two an opened line parted
+    /// is kept in mind as `keep`'s, for the merges after this one.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::parted_stay_two`] and [`Insert::merge_vertex`].
+    // perf: with an opened line, one read of the vertices made for each such touch
+    pub(super) fn merge_touching(
+        &mut self,
+        [gone, keep]: [VertexId; 2],
+        support: FaceId,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let into = BTreeMap::from([(gone, keep)]);
+        let mut pay = paying(budget, self.stop);
+        self.parted_stay_two(&into, &BTreeSet::from([keep]), &mut pay)?;
+        if self.opened.contains_key(&gone)
+            && let Some(point) = self.draft.vertex(keep).map(Vertex::point)
+        {
+            self.verts.push(NewVertex {
+                at: gone,
+                id: keep,
+                point,
+                faces: vec![support],
+                local: None,
+            });
+        }
+        self.merge_vertex(gone, keep)
     }
 
     /// Makes each new rail end of `met` that stands on an old vertex ([`recipients`]) that vertex,
@@ -361,6 +425,7 @@ mod tests {
     use scx_num::frame::Sense;
     use scx_num::units::{Accuracy, Length};
     use scx_num::vector3d::Point3;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
     /// A loop of one closed edge at `v`, put last on `face` or first; its curve is `like`'s.
@@ -501,6 +566,153 @@ mod tests {
         stop.set();
         let (got, ..) = run(Case::OneOld, [a, b], u64::MAX, &stop);
         assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
+    }
+
+    /// PF10807: rails' ends made a side's own vertex `w` one at a time, as where a round rail touches
+    /// it there. The second of two an opened line parted is refused whichever is first, though the
+    /// first has `w`'s id by then; so is one where a third has it, and two with no entry of their own
+    /// that are the parted ones themselves. Nothing is moved by a refusal or a short grant. The merge
+    /// is made for one parted end, for an old vertex each, and for both where no line was opened.
+    #[test]
+    fn ends_an_opening_parted_are_not_merged_into_one_vertex_in_turn() {
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Case {
+            Parted,
+            Third,
+            Bare,
+            Unmarked,
+            TwoOld,
+        }
+        let (body, [f, _]) = cube();
+        let like = body.face(f).unwrap().record().loops[0].uses[0].edge;
+        let shape = body.edge(like).unwrap().geometry().shape.clone();
+        let [w, w2] = body.edge(like).unwrap().ends();
+        let others: Vec<VertexId> = (body.vertices().map(scx_brep::Vertex::id))
+            .filter(|&v| v != w && v != w2)
+            .collect();
+        let &[a, b, c, ..] = others.as_slice() else {
+            panic!("a cube")
+        };
+        let asks = [BlendAsk {
+            edges: vec![body.edges().next().unwrap().id()],
+            size: crate::Size::Radius(Length::from_mm(0.1)),
+            section: scx_surface::blend::Section::Circle,
+        }];
+        let tol = body.resolution().approx();
+        // the answers to the two merges, the vertices each new edge ends at, and the work done
+        let run = |case: Case, turned: bool, limit: u64| {
+            let (mut free, stop) = (Budget::unlimited(), Stop::new());
+            let mut plan = crate::plan::plan(&body, &asks, tol, &mut free, &stop).unwrap();
+            plan.open(&[[a, b]]);
+            let rolls = OverflowPlan::default();
+            let mut draft = body.edit();
+            let reach = vertex_reach(tol.mm(), 0.0);
+            let mut ins = Insert::over(&mut draft, &body, &plan, &asks, &rolls, &[], reach, &stop);
+            let point = body.vertex(w).unwrap().point();
+            let entry = |at, id| super::super::NewVertex {
+                at,
+                id,
+                point,
+                faces: vec![f],
+                local: None,
+            };
+            let mut made = Vec::new();
+            for at in [a, b] {
+                let id = ins.draft.add_vertex(VertexRecord::new(point)).unwrap();
+                let e = EdgeGeom::new(shape.clone(), [id, w2]);
+                made.push((id, ins.draft.add_edge(e).unwrap()));
+                if case != Case::Bare {
+                    ins.verts.push(entry(at, id));
+                }
+            }
+            match case {
+                Case::Third => ins.verts.push(entry(c, w)),
+                Case::Bare => {
+                    let [x, y] = [made[0].0, made[1].0];
+                    ins.opened =
+                        BTreeMap::from([(x, BTreeSet::from([y])), (y, BTreeSet::from([x]))]);
+                }
+                Case::Unmarked => ins.opened.clear(),
+                Case::Parted | Case::TwoOld => {}
+            }
+            if turned {
+                made.reverse();
+            }
+            let to = [w, if case == Case::TwoOld { w2 } else { w }];
+            let mut budget = Budget::new(limit);
+            let got = [0, 1].map(|k| ins.merge_touching([made[k].0, to[k]], f, &mut budget));
+            let ends = [0, 1].map(|k| ins.draft.edge(made[k].1).unwrap().ends()[0]);
+            (got, ends, [made[0].0, made[1].0], budget.used())
+        };
+        let refused = |got: &Result<(), InsertError>, of: [VertexId; 2]| matches!(got, Err(InsertError::TouchLine { vertex, .. }) if of.contains(vertex));
+        for turned in [false, true] {
+            for case in [Case::Unmarked, Case::TwoOld] {
+                let (got, ends, _, _) = run(case, turned, u64::MAX);
+                let to = [w, if case == Case::TwoOld { w2 } else { w }];
+                assert!(got.iter().all(Result::is_ok), "{case:?} {turned}: {got:?}");
+                assert_eq!(ends, to, "{case:?} {turned}");
+            }
+            for case in [Case::Parted, Case::Bare] {
+                let (got, ends, was, used) = run(case, turned, u64::MAX);
+                let of = if case == Case::Bare { was } else { [a, b] };
+                let right = got[0].is_ok() && refused(&got[1], of);
+                assert!(right, "{case:?} {turned}: {got:?}");
+                assert_eq!(ends, [w, was[1]], "{case:?} {turned}: the second stays");
+                let (got, ends, was, _) = run(case, turned, used - 1);
+                assert!(matches!(got[1], Err(InsertError::Exhausted(_))), "{got:?}");
+                assert_eq!(ends, [w, was[1]], "{case:?} {turned}");
+            }
+            let (got, ends, was, _) = run(Case::Third, turned, u64::MAX);
+            assert!(got.iter().all(|g| refused(g, [a, b])), "{turned}: {got:?}");
+            assert_eq!(ends, was, "{turned}: neither is moved");
+        }
+    }
+
+    /// Every walk of the look before the ends are moved is paid for in blocks, the last over the
+    /// vertices kept too: a stop set at any of them ends it there.
+    #[test]
+    fn the_look_for_parted_ends_is_paid_for_in_blocks() {
+        const KEPT: u32 = 200;
+        let (body, _) = cube();
+        let ids: Vec<VertexId> = body.vertices().map(scx_brep::Vertex::id).collect();
+        let asks = [BlendAsk {
+            edges: vec![body.edges().next().unwrap().id()],
+            size: crate::Size::Radius(Length::from_mm(0.1)),
+            section: scx_surface::blend::Section::Circle,
+        }];
+        let tol = body.resolution().approx();
+        let (mut free, stop) = (Budget::unlimited(), Stop::new());
+        let mut plan = crate::plan::plan(&body, &asks, tol, &mut free, &stop).unwrap();
+        plan.open(&[[ids[0], ids[1]]]);
+        let rolls = OverflowPlan::default();
+        let mut draft = body.edit();
+        let kept: BTreeSet<VertexId> = (0..KEPT)
+            .map(|_| draft.add_vertex(VertexRecord::new(Point3::ORIGIN)).unwrap())
+            .collect();
+        let reach = vertex_reach(tol.mm(), 0.0);
+        let ins = Insert::over(&mut draft, &body, &plan, &asks, &rolls, &[], reach, &stop);
+        let look = |asked: usize| {
+            let mut paid: Vec<u64> = Vec::new();
+            let got = ins.parted_stay_two(&BTreeMap::new(), &kept, &mut |n| {
+                if paid.len() == asked {
+                    return Err(InsertError::Stopped);
+                }
+                paid.push(n);
+                Ok(())
+            });
+            (got, paid)
+        };
+        let (got, paid) = look(usize::MAX);
+        assert!(got.is_ok(), "{got:?}");
+        // the vertices kept walked twice, nothing moved and nothing made
+        assert_eq!(paid, [64, 64, 64, 8, 64, 64, 64, 8]);
+        for k in 0..paid.len() {
+            let (got, before) = look(k);
+            assert!(
+                matches!(got, Err(InsertError::Stopped)) && before.len() == k,
+                "{k}: {got:?}"
+            );
+        }
     }
 
     /// Two old vertices within the coincidence of one rail end, on one support or on one each, are

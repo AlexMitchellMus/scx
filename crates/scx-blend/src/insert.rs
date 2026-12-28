@@ -27171,7 +27171,7 @@ impl Insert<'_> {
                 _ => (vr, ve),
             };
             if gone != v {
-                self.merge_vertex(gone, v)?;
+                self.merge_touching([gone, v], touch.support, budget)?;
             }
             if !touch.proved {
                 self.owe(v, touch.gap, Owed::RailMeetings);
@@ -48326,6 +48326,154 @@ mod ring_rim_tests {
         .unwrap();
         let owed = |v: scx_brep::Vertex<'_, _>| v.accuracy().and_then(|r| r.basis.owed()).is_some();
         !made.is_empty() || draft.vertices().any(owed)
+    }
+
+    /// PF10807: a side of a block is two edges that meet at `w`, and a round rail in each of the
+    /// side's two faces touches it there, each rail's own vertex at the touch. The two are the new
+    /// ends of old vertices `a` and `b`. Where an opened line parted those, `w` would make them one:
+    /// refused at the line's point, whichever rail is first, and so is one with a third's that is
+    /// `w` already, and so are two rails that end at the parted vertices themselves. With no line
+    /// opened both rails end at `w`, the side not split again, and so does one parted end alone.
+    #[test]
+    fn ends_an_opening_parted_do_not_meet_where_their_rails_touch_a_side() {
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Case {
+            Parted,
+            Third,
+            Bare,
+            Unmarked,
+            Alone,
+        }
+        let doc = Document::default();
+        let whole = made::block(&Frame::WORLD, [mm(1.0); 3], &doc).unwrap().body;
+        let side = whole.edges().next().unwrap();
+        let EdgeShape::Curve { interval, .. } = side.geometry().shape.clone() else {
+            panic!("a straight side")
+        };
+        let mut draft = whole.edit();
+        let (w, _) = draft.split_edge(side.id(), interval.mid()).unwrap();
+        let body = draft.finish(&doc).unwrap().0;
+        let mid = body.vertex(w).unwrap().point();
+        let faces: Vec<FaceId> = (body.edge(side.id()).unwrap().fins())
+            .map(|f| f.face)
+            .collect();
+        let far: Vec<VertexId> = (body.vertices().map(scx_brep::Vertex::id))
+            .filter(|v| body.vertex(*v).unwrap().point().distance(mid) > 1.0)
+            .collect();
+        let (&[f, g], &[a, b, c, ..]) = (faces.as_slice(), far.as_slice()) else {
+            panic!("a side of two faces and three corners off it: {faces:?} {far:?}")
+        };
+        // into a face from the middle of the side: to the mean of its corners
+        let into = |face: FaceId| {
+            let (mut sum, mut n) = (Vec3::ZERO, 0.0);
+            for u in &body.face(face).unwrap().record().loops[0].uses {
+                for v in body.edge(u.edge).unwrap().ends() {
+                    if v != w {
+                        sum += body.vertex(v).unwrap().point() - mid;
+                        n += 1.0;
+                    }
+                }
+            }
+            scx_num::certified::unit(sum * (1.0 / n)).unwrap()
+        };
+        let asks = [BlendAsk {
+            edges: vec![body.edges().last().unwrap().id()],
+            size: crate::Size::Radius(mm(0.1)),
+            section: scx_surface::blend::Section::Circle,
+        }];
+        let tol = body.resolution().approx();
+        let run = |case: Case, order: [usize; 2]| {
+            let (mut free, stop) = (Budget::unlimited(), Stop::new());
+            let mut plan = crate::plan::plan(&body, &asks, tol, &mut free, &stop).unwrap();
+            if !matches!(case, Case::Unmarked | Case::Bare) {
+                plan.open(&[[a, b]]);
+            }
+            let rolls = OverflowPlan::default();
+            let mut draft = body.edit();
+            let mut rails = Vec::new();
+            for (face, at) in [(f, a), (g, b)] {
+                if matches!(case, Case::Third | Case::Alone) && at == b {
+                    continue;
+                }
+                let Surface::Plane(plane) = body.face(face).unwrap().record().surface.clone()
+                else {
+                    panic!("a block")
+                };
+                let way = into(face);
+                let frame =
+                    Frame::new(mid + way * 0.2, plane.frame().z().into(), way * -1.0).unwrap();
+                let circle = Circle::new(frame, mm(0.2), Sense::Forward).unwrap();
+                let v = draft
+                    .add_vertex(VertexRecord::new(circle.point(0.0)))
+                    .unwrap();
+                let shape = EdgeShape::Curve {
+                    curve: Curve::Circle(circle),
+                    interval: Extent1d::new(0.0, TAU).unwrap(),
+                };
+                let e = draft.add_edge(EdgeGeom::new(shape, [v, v])).unwrap();
+                let line = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+                let geom = UseGeom::Pcurve {
+                    curve: Curve2::Line(line),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
+                };
+                let hole = LoopRecord::new(vec![EdgeUse::new(e, Sense::Reversed, geom)]);
+                draft.edit_face(face, |f| f.loops.push(hole)).unwrap();
+                let wall = Cylinder::new(frame, mm(0.2), Sense::Forward).unwrap();
+                self::face(&mut draft, Surface::Cylinder(wall), &[(e, Sense::Forward)]);
+                rails.push((e, v, at, face));
+            }
+            if let ([x, y], [1, 0]) = (rails.as_mut_slice(), order) {
+                core::mem::swap(x, y);
+            }
+            let reach = vertex_reach(tol.mm(), 0.0);
+            let mut ins = Insert::over(&mut draft, &body, &plan, &asks, &rolls, &[], reach, &stop);
+            let entry = |at, id, face| NewVertex {
+                at,
+                id,
+                point: mid,
+                faces: vec![face],
+                local: None,
+            };
+            ins.verts = rails.iter().map(|r| entry(r.2, r.1, r.3)).collect();
+            match (case, rails.as_slice()) {
+                (Case::Third, _) => ins.verts.push(entry(c, w, f)),
+                (Case::Bare, &[(_, x, ..), (_, y, ..)]) => {
+                    ins.verts.clear();
+                    ins.opened = partners(&[[x, y]]);
+                }
+                _ => {}
+            }
+            let edges: Vec<EdgeId> = rails.iter().map(|r| r.0).collect();
+            let (mut touched, mut made) = (Vec::new(), Vec::new());
+            let mut budget = Budget::unlimited();
+            let got = ins.touch_edges_across(&edges, &mut touched, &mut made, &mut budget);
+            let ends: Vec<VertexId> = (edges.iter())
+                .flat_map(|e| draft.edge(*e).unwrap().ends())
+                .collect();
+            assert!(made.is_empty(), "{case:?}: the side has its vertex there");
+            let starts: Vec<VertexId> = rails.iter().map(|r| r.1).collect();
+            (got, ends, starts)
+        };
+        for order in [[0, 1], [1, 0]] {
+            for case in [Case::Unmarked, Case::Alone] {
+                let (got, ends, starts) = run(case, order);
+                assert!(got.is_ok(), "{case:?} {order:?}: {got:?}");
+                assert!(!starts.contains(&w), "{case:?}: each rail had its own");
+                assert!(ends.iter().all(|v| *v == w), "{case:?} {order:?}: {ends:?}");
+            }
+            for case in [Case::Parted, Case::Third, Case::Bare] {
+                let (got, ends, starts) = run(case, order);
+                let of = if case == Case::Bare {
+                    starts
+                } else {
+                    vec![a, b]
+                };
+                assert!(
+                    matches!(got, Err(InsertError::TouchLine { vertex, .. }) if of.contains(&vertex)),
+                    "{case:?} {order:?}: {got:?}, the rails end at {ends:?}, w is {w:?}"
+                );
+            }
+        }
     }
 
     /// The rims of a ring that stays are let off only where they are proved farther apart than two
