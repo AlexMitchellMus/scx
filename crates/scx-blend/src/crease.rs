@@ -1318,7 +1318,7 @@ fn walled_off(
                 Fill::Unread => None,
             };
             if let Some(face) = face
-                && !only_touches(body, plan, &r, tol, budget)?
+                && !only_touches(body, plan, &r, tol, budget, cx)?
             {
                 return Ok(Some(Overflow::Off { chain, edge, face }));
             }
@@ -12166,20 +12166,22 @@ fn fill_walls(body: &Brep, plan: &Plan, r: &Round, joins: &BTreeSet<VertexId>, t
 }
 
 /// Row `PF11330`: whether the turned round `r` is past no rim of its flat faces by the resolution or
-/// more ([`Swath::past_touching`]): a rail that touches one at the most stays on its face, and the touch is the insert's
+/// more ([`Swath::clears`]): the document's own, not `tol`, by which the swath is grown. A rail that touches one at the most stays on its face, and the touch is the insert's
 /// to make (`Insert::touches_at_ends`, row `PF11009`), for an arc of a ring as for a whole one. The
 /// ring kept behind such a wall would be cut along no width. `false` where a rim or an end is not read.
 ///
 /// # Errors
 ///
-/// A spent budget.
+/// A spent budget and a stop.
 fn only_touches(
     body: &Brep,
     plan: &Plan,
     r: &Round,
     tol: f64,
     budget: &mut Budget,
+    cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
+    let zone = cx.doc.resolution().zone().mm();
     let Some(t) = r.turned else {
         return Ok(false);
     };
@@ -12199,19 +12201,22 @@ fn only_touches(
         let Some(swath) = Swath::new(centre, t.axis, (r.start, rail), sweep, tol) else {
             return Ok(false);
         };
+        // the walk of the face's rims in `ends_run_out`
+        for _ in face.uses() {
+            crate::insert::spend(budget, cx.stop)?;
+        }
         let (swath, true) = ends_run_out(body, plan, *f, r, &t, swath) else {
             return Ok(false);
         };
-        let Some(swath) = swath.past_touching() else {
-            return Ok(false);
-        };
+        let radii = [r.start, rail].map(|p| (p - centre).length());
         for u in face.uses() {
-            budget.charge(1)?;
+            crate::insert::spend(budget, cx.stop)?;
             let e = u.record().edge;
             if e == r.edge || !t.whole && at_ends(body, r, e) {
                 continue;
             }
-            if !body.edge(e).is_some_and(|x| rim_clear(x, &swath, t.axis)) {
+            let rim = body.edge(e).and_then(|x| rim_trace(x, &swath, t.axis));
+            if !rim.is_some_and(|x| swath.clears(&x, radii, zone)) {
                 return Ok(false);
             }
         }
@@ -12411,12 +12416,17 @@ fn ends_run_out(
 /// Whether the rim `e`, a line or a circle in the plane of `swath` (square to `axis`), stays outside
 /// it.
 fn rim_clear(e: scx_brep::Edge<'_>, swath: &Swath, axis: Vec3) -> bool {
+    rim_trace(e, swath, axis).is_some_and(|t| matches!(swath.met(&t), Rim::Clear))
+}
+
+/// The rim `e` in the plane of `swath` (square to `axis`); `None` for any but a line or a circle in it.
+fn rim_trace(e: scx_brep::Edge<'_>, swath: &Swath, axis: Vec3) -> Option<Trace> {
     let EdgeShape::Curve { curve, interval } = e.shape() else {
-        return false;
+        return None;
     };
     let ends = [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
     let [a, _, b] = ends;
-    let trace = match curve {
+    match curve {
         Curve::Line(_) => swath.line(a, b),
         Curve::Circle(c)
             if Vec3::from(c.frame().z()).cross(axis).length() <= crate::fill_past_rim::SQUARE =>
@@ -12425,8 +12435,7 @@ fn rim_clear(e: scx_brep::Edge<'_>, swath: &Swath, axis: Vec3) -> bool {
             Some(swath.circle((c.frame().origin(), c.radius().mm()), ends, closed))
         }
         _ => None,
-    };
-    trace.is_some_and(|t| matches!(swath.met(&t), Rim::Clear))
+    }
 }
 
 /// What the edge `e` of the round's face `f` is to the round over `swath` ([`fill_walls`]);
@@ -14411,6 +14420,109 @@ mod tests {
         let (a, b) = ends(2.05);
         let shared = |s: EndSection| EndSection { shares: true, ..s };
         assert!(full_round_halves(&shared(a), &shared(b), Vec3::Y, gap));
+    }
+
+    /// Row `PF11330`: the route of a foot in two arcs, asked where it is decided. The boss has radius 10
+    /// and the foot is rounded 2 and `past`: the ring passes the plate's side, straight or with a vertex
+    /// where it is nearest, or the rim of a hole of radius 0.1, whole or cut there, by `past`. Within the
+    /// resolution it is the insert's; from exactly the resolution on it is the crease trim's, as it was.
+    #[test]
+    fn an_arc_goes_to_the_crease_trim_from_the_resolution_on() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let post = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::Y).unwrap();
+        let post = scx_testkit::bodies::made::cylinder(&post, mm(10.0), mm(20.0), &doc);
+        let post = post.unwrap().body;
+        // a bare vertex on the edge of the top that passes `p`
+        let pricked = |b: &Brep, p: Point3| {
+            let (e, t) = (b.edges())
+                .find_map(|e| {
+                    let EdgeShape::Curve { curve, interval } = e.shape() else {
+                        return None;
+                    };
+                    let foot = curve
+                        .invert_within(p, Some(interval), &mut Budget::unlimited(), &Stop::new())
+                        .ok()?;
+                    let foot = curve.foot_within(interval, p, foot);
+                    (foot.distance < 1e-9).then_some((e.id(), foot.at))
+                })
+                .unwrap();
+            let mut plain = scx_brep::op::PlainCx::new();
+            let done = scx_local::split_edge(b, e, t, &mut plain.cx(&doc));
+            done.unwrap().done.body
+        };
+        let near = Point3::new(0.0, -12.0, 0.0);
+        let bare = |side: f64| {
+            let plate = cuboid([-30.0, side, -10.0], [60.0, 30.0 - side, 10.0]);
+            let done = boolean(
+                &plate,
+                &post,
+                BooleanOp::Union,
+                &mut scx_brep::op::PlainCx::new().cx(&doc),
+            );
+            pricked(&done.unwrap().body, Point3::new(0.0, -10.0, 0.0))
+        };
+        // its seam at the far side
+        let drill = Frame::new(Point3::new(0.0, -12.1, -20.0), Vec3::Z, -Vec3::Y).unwrap();
+        let drill = scx_testkit::bodies::made::cylinder(&drill, mm(0.1), mm(30.0), &doc);
+        let holed = minus(&bare(-30.0), &drill.unwrap().body).0;
+        let side = bare(-12.0);
+        let bodies = [
+            ("a cut side", pricked(&side, near)),
+            ("a side", side),
+            ("a cut hole", pricked(&holed, near)),
+            ("a hole", holed),
+        ];
+        for (what, body) in &bodies {
+            let feet: Vec<EdgeId> = (body.edges())
+                .filter(|e| match e.shape() {
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(c),
+                        interval,
+                    } => c.radius().mm() == 10.0 && curve_z(e, interval.mid()).abs() < 1e-9,
+                    _ => false,
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            assert_eq!(feet.len(), 2, "{what}");
+            for (past, crease) in [
+                (0.0, false),
+                (4e-6, false),
+                (6e-6, false),
+                (9.9999e-6, false),
+                (1e-5, true),
+                (1.0001e-5, true),
+                (2e-5, true),
+            ] {
+                let asks = [BlendAsk {
+                    edges: feet.clone(),
+                    size: Size::Radius(mm(2.0 + past)),
+                    section: Section::Circle,
+                }];
+                let approx = doc.resolution().approx();
+                let budget = &mut Budget::unlimited();
+                let plan = crate::plan::plan(body, &asks, approx, budget, &Stop::new()).unwrap();
+                let mut plain = scx_brep::op::PlainCx::new();
+                let cx = plain.cx(&doc);
+                let got = walled_off(body, &plan, &asks, approx.mm(), budget, &cx).unwrap();
+                assert_eq!(got.is_some(), crease, "{what}, past by {past:e}");
+                let stop = Stop::new();
+                stop.set();
+                let settings = Settings::new();
+                let mut scratch = Scratch::new();
+                let stopped = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let got = walled_off(body, &plan, &asks, approx.mm(), budget, &stopped);
+                assert!(matches!(got, Err(InsertError::Stopped)), "{what}");
+            }
+        }
+    }
+
+    /// The height of the edge `e` at `t`.
+    fn curve_z(e: &scx_brep::Edge<'_>, t: f64) -> f64 {
+        match e.shape() {
+            EdgeShape::Curve { curve, .. } => curve.point(t).z,
+            EdgeShape::Collapsed => f64::NAN,
+        }
     }
 
     /// A block of `size` with its least corner at `lo`.

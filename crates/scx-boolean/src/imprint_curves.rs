@@ -248,7 +248,12 @@ fn imprinted_on(
     let region = match face_region_reading(view, Side::A, &frame, res, Reads::WithCubics) {
         Ok(region) => Some(region),
         Err(BooleanError::Unsupported(BooleanUnsupported::PlanarEdge { .. })) => None,
-        Err(BooleanError::Refused(BooleanRefusal::BadProfile { .. })) if pinched(view) => None,
+        Err(e @ BooleanError::Refused(BooleanRefusal::BadProfile { .. })) => {
+            if !pinched(view, budget, stop)? {
+                return Err(e);
+            }
+            None
+        }
         Err(e) => return Err(e),
     };
     let Some(region) = region.filter(|r| {
@@ -339,9 +344,24 @@ fn imprinted_on(
 }
 
 /// Whether the boundary of `view` passes one of its vertices more than once.
-fn pinched(view: scx_brep::Face<'_>) -> bool {
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn pinched(
+    view: scx_brep::Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
     let mut seen = std::collections::BTreeSet::new();
-    view.uses().any(|u| !seen.insert(u.start().id()))
+    for u in view.uses() {
+        stop.check()?;
+        budget.charge(1).map_err(BooleanError::of_budget)?;
+        if !seen.insert(u.start().id()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `curves` with each whole line bounded to the plane face's uv box (widened by its own

@@ -668,6 +668,7 @@ fn in_touches(
                 if on.is_some() {
                     break;
                 }
+                spend(budget, stop)?;
                 if let Some(last) = hits.get(last) {
                     on = beside([g.over[1], from], [last, next], budget)?;
                 }
@@ -707,6 +708,7 @@ fn in_touches(
                 if on.is_some() {
                     break;
                 }
+                spend(budget, stop)?;
                 if let Some(last) = hits.get(last) {
                     on = beside(between, [last, next], budget)?;
                 }
@@ -837,6 +839,79 @@ fn end_met(
         && best.is_none_or(|b| gap < b.1)
     {
         best = Some(([to, e], gap));
+    }
+    Ok(best)
+}
+
+/// What a stretch covers of a rail and of an edge, the rail's first, and its gap.
+type Along = ([[f64; 2]; 2], f64);
+
+/// Row `PF11330`: the stretch and gap of a meeting at one place (`along`, `gap`) of an open rail and an
+/// edge (each curve with its range, the rail's first) where the rail is proved within `reach` of the
+/// edge from there to an end of its own, further from the place than that: a rail that ends past the
+/// edge, by less than the reach, comes in over it a little on (0.014, for a ring of 12 past a line by
+/// 8e-6), and that is where the next arc goes on, no way out of the face. `None` where it is not so,
+/// and where the rail is on one side of the edge both ways from the place: that is a touch.
+fn run_to_end(
+    on: [(&Curve, Extent1d); 2],
+    (along, gap): Along,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Along>, InsertError> {
+    let [(rail, ri), (edge, ei)] = on;
+    let [[r, _], [e, _]] = along;
+    let mut best: Option<Along> = None;
+    for (k, end) in [ri.min(), ri.max()].into_iter().enumerate() {
+        spend(budget, stop)?;
+        if rail.point(end).distance(edge.point(e)) <= reach {
+            return Ok(None);
+        }
+        // from the edge to the rail at `t`, and the edge's parameter there
+        let mut off = |t: f64| {
+            let p = rail.point(t);
+            match edge.invert_within(p, Some(&ei), budget, stop) {
+                Ok(to) => {
+                    let at = edge.foot_within(&ei, p, to).at;
+                    Ok(Some((p - edge.point(at), at)))
+                }
+                Err(CurveError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+                Err(CurveError::Stopped) => Err(InsertError::Stopped),
+                Err(_) => Ok(None),
+            }
+        };
+        // half way first: nearly every rail is off the edge there
+        if off(0.5 * (r + end))?.is_none_or(|(by, _)| by.length() > reach) {
+            continue;
+        }
+        let Some((by, foot)) = off(end)? else {
+            continue;
+        };
+        let last = by.length();
+        let p = rail.point(end);
+        let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
+        // an end on the edge itself is a meeting of its own
+        if last > reach || last <= rounding_of_copies(size).mm() {
+            continue;
+        }
+        let beyond = (2.0 * r - end).clamp(ri.min(), ri.max());
+        if off(beyond)?.is_none_or(|(there, _)| there.dot(by) >= 0.0)
+            || best.as_ref().is_some_and(|b| b.1 <= last)
+        {
+            continue;
+        }
+        let Some(piece) = Extent1d::new(r.min(end), r.max(end)) else {
+            continue;
+        };
+        if gap_within((edge, &ei), (rail, &piece), [reach; 2], budget, stop)? != Some(true) {
+            continue;
+        }
+        let over = if k == 0 {
+            [[end, r], [foot, e]]
+        } else {
+            [[r, end], [e, foot]]
+        };
+        best = Some((over, gap.max(last)));
     }
     Ok(best)
 }
@@ -27161,6 +27236,18 @@ impl Insert<'_> {
                         {
                             (along, gap) = (at.map(|t| [t; 2]), to);
                         }
+                        if along[0][0] == along[0][1]
+                            && rail_verts.is_some_and(|[a, b]| a != b)
+                            && let Some(run) = run_to_end(
+                                [(&rc, ri), (&ec, ei)],
+                                (along, gap),
+                                reach,
+                                budget,
+                                self.stop,
+                            )?
+                        {
+                            (along, gap) = run;
+                        }
                         let [tr, te] = along.map(|[a, b]| 0.5 * (a + b));
                         // a stretch's gap is read at its ends; its touch is held to the
                         // coincidence where it is placed
@@ -27297,6 +27384,7 @@ impl Insert<'_> {
                     proved_to,
                 } = self.touches_at_ends(r, (&rc, ri), (&hits, &meets), (face, &rec), budget)?;
                 for (i, u) in on_samples {
+                    spend(budget, self.stop)?;
                     // row PF11330: owed, but where the stretch to that end is proved after all
                     let proved = proved_to.get(i).copied().flatten();
                     if !proved.is_some_and(|q| coincide(q.distance(u.at), &q)) {
@@ -27325,6 +27413,7 @@ impl Insert<'_> {
             // a touch where two rails join, once each has found it: at the edge's own vertex, where
             // either has it on its stretch
             if let Some(v) = touch.joint {
+                spend(budget, self.stop)?;
                 let key = (v, touch.support);
                 let Some(other) = joints.remove(&key) else {
                     joints.insert(key, touch);
@@ -27570,6 +27659,7 @@ impl Insert<'_> {
                         continue;
                     }
                     for &h in &of {
+                        spend(budget, self.stop)?;
                         let foot = h
                             .curve
                             .invert_within(q, Some(&h.interval), budget, self.stop);
@@ -27944,6 +28034,7 @@ impl Insert<'_> {
         budget: &mut Budget,
     ) -> Result<Option<f64>, InsertError> {
         for h in hits {
+            spend(budget, self.stop)?;
             match h
                 .curve
                 .invert_within(p, Some(&h.interval), budget, self.stop)
@@ -47258,8 +47349,13 @@ mod end_touch_tests {
                 assert_eq!(asked, n - 1, "{case} {n}");
                 used.push(budget.used());
             }
-            assert_eq!(used[1], 2 * used[0], "{case}: {used:?}");
-            assert_eq!(used[2], 2 * used[1], "{case}: {used:?}");
+            // so much a place: 500 more of them, then 1000 more
+            assert_eq!(
+                used[2] - used[1],
+                2 * (used[1] - used[0]),
+                "{case}: {used:?}"
+            );
+            assert!(used[1] <= 2 * used[0] + 1, "{case}: {used:?}");
         }
         let mut budget = Budget::unlimited();
         let apart = in_touches(&many(500), None, |_, _, _| Ok(None), &mut budget, &stop).unwrap();
@@ -47288,6 +47384,55 @@ mod end_touch_tests {
                 .unwrap();
                 assert_eq!(got.len(), 1, "{order:?} {turn:?}");
                 assert_eq!(got[0].of.len(), 4, "{order:?} {turn:?}");
+            }
+        }
+    }
+
+    /// Two vertices with `n` edges each, one after the other or over a closed rail's seam: each of the
+    /// pairs asked about is paid for first and polls the stop, where the last one alone is the touch's and
+    /// where none is.
+    #[test]
+    fn the_pairs_of_two_vertices_are_paid_for() {
+        const N: u32 = 12;
+        let hits: Vec<Hit> = (0..2 * N)
+            .map(|i| hit(i, if i < N { 1.0 } else { 2.0 }))
+            .collect();
+        let pairs = u64::from(N * N);
+        for (turn, hit_last) in [(None, true), (None, false), (Some(10.0), false)] {
+            // no pair is asked about over the seam once the first are one touch
+            let walk = |budget: &mut Budget, stop: &Stop, stop_at: u64| {
+                let mut asked = 0;
+                let got = in_touches(
+                    &hits,
+                    turn,
+                    |_, _, _| {
+                        asked += 1;
+                        if asked == stop_at {
+                            stop.set();
+                        }
+                        // the neighbours at each vertex overlap and are not asked about
+                        Ok((hit_last && asked == pairs).then_some(ON))
+                    },
+                    budget,
+                    stop,
+                );
+                (got.map(|g| g.len()), asked)
+            };
+            let mut budget = Budget::unlimited();
+            let (got, asked) = walk(&mut budget, &Stop::new(), u64::MAX);
+            assert_eq!(got.unwrap(), if hit_last { 1 } else { 2 });
+            let whole = budget.used();
+            assert_eq!(asked, if turn.is_some() { 2 * pairs } else { pairs });
+            assert!(whole >= asked, "{whole} for {asked}");
+            for grant in [0, whole / 2, whole - 1] {
+                let (got, asked) = walk(&mut Budget::new(grant), &Stop::new(), u64::MAX);
+                assert!(matches!(got, Err(InsertError::Exhausted(_))), "{grant}");
+                assert!(asked <= grant, "{asked} on {grant}");
+            }
+            for at in [1, pairs / 2, pairs - 1] {
+                let (got, asked) = walk(&mut Budget::unlimited(), &Stop::new(), at);
+                assert!(matches!(got, Err(InsertError::Stopped)), "{at}");
+                assert_eq!(asked, at);
             }
         }
     }

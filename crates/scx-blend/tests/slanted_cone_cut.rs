@@ -122,9 +122,10 @@ fn a_round_past_the_base_is_refused() {
 /// The chamfers fit until the arc's foot reaches the base at the wall's highest place: the wall
 /// is `(3 - 0.3 y) / cos 20` = 8.635 long there. Volumes with the distance held, as below, each
 /// integral settled to 5e-4. Away from that place the wall is shorter, so close under the limit the
-/// foot's rail crosses the base's rim twice near it, and that is refused by name (at 0.04 under it
-/// and nearer). Built before with one ball over the whole arc: 1614.1473 at 0.01 under it, where
-/// 1444.7220 is left.
+/// foot's rail ends on the base's rim on either side of it. From 0.04 under it the fitted rail ends
+/// past the rim by up to 3e-6 and comes in over it 1e-4 on: that is where it ends, no way out of the
+/// base (row `PF11330`; refused before). With one ball over the whole arc it was 1614.1473 at 0.01
+/// under the limit, where 1444.7220 is left.
 #[test]
 fn chamfers_build_to_the_walls_length() {
     let b = body();
@@ -139,17 +140,17 @@ fn chamfers_build_to_the_walls_length() {
             (8.0, 1_662.740_4, 1e-3),
             (most - 0.2, 1_510.234_1, 5e-4 + 3.5e-3),
             (most - 0.06, 1_461.867_6, 5e-4 + 3.5e-3),
+            (most - 0.01, 1_444.722_0, 5e-4 + 3.5e-3),
         ] {
             let out = blended(&b, &both, flat(d), proofs).unwrap();
             sound(&format!("{proofs:?} d {d}"), &out);
             let v = vol(&out);
             assert!((v - truth).abs() < off, "{proofs:?} d {d}: {v}");
         }
-        let near = blended(&b, &both, flat(most - 0.01), proofs);
-        assert!(
-            matches!(near, Err(InsertError::LeavesFace { .. })),
-            "{proofs:?}: {near:?}"
-        );
+        for under in [0.04, 0.02, 0.001] {
+            let out = blended(&b, &both, flat(most - under), proofs).unwrap();
+            sound(&format!("{proofs:?} {under} under"), &out);
+        }
         assert!(blended(&b, &both, flat(most + 0.01), proofs).is_err());
     }
 }
