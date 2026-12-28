@@ -978,16 +978,21 @@ fn resolved(
     kinds(body, asks, rounds)?;
     // A union can already have sewn the tip of a shelf into the
     // floor. Resume that sweep before trying to close a thin wall
-    // beside the joint. There is no longer a gap to cross.
+    // beside the joint. There is no longer a gap to cross. Out of the
+    // stock the walls run on with the end, which is the sweep as long
+    // as they are square to it.
     if matches!(offsetting, Offsetting::Faces)
         && rounds.is_empty()
-        && matches!(asks, [(_, d)] if d.mm() < -body.resolution().zone().mm())
+        && matches!(asks, [(_, d)] if d.mm().abs() > body.resolution().zone().mm())
     {
         let mut budget = cx.budget();
         let split = counted(
             &mut budget,
             cx,
-            |cx| crate::direct::shoulder::across_shelf(body, asks, cx),
+            |cx| {
+                let out = asks.iter().any(|(_, d)| d.mm() > 0.);
+                crate::direct::shoulder::across_shelf(body, asks, out, cx)
+            },
             |d| d.as_ref().map(|d| &d.report),
         )?;
         if let Some(done) = split? {

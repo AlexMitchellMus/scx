@@ -1123,21 +1123,25 @@ pub(super) fn move_end(
 ///
 /// Where an edge at the joint or the tip rises from the end by no more
 /// than the resolution, its other corner is within reach of the tool's
-/// own cap, and a Boolean can't tell the two apart. That rim is left to
-/// the other routes.
+/// own cap, and a Boolean can't tell the two apart: such a rim is `low`,
+/// and left to the other routes. So is one that is as low as that once the end has gone `on` out of
+/// the stock: a union to there takes the strip away with the split.
 fn split_shelf(
     b: &Brep,
     end: Face<'_>,
     out: Vec3,
+    on: f64,
     tick: &mut dyn FnMut() -> Option<()>,
-) -> Option<()> {
+) -> Option<Rim> {
     let eps = 64. * f64::EPSILON;
-    let film = b.resolution().zone().mm() + rounding_at(end.uses().next()?.start().point());
+    let rounding = rounding_at(end.uses().next()?.start().point());
+    let film = b.resolution().zone().mm() + rounding;
     let other = |u: Use<'_>| {
         let f = u.edge().fins().find(|f| f.face != u.face().id())?;
         b.face(f.face)
     };
-    let mut at_joint = false;
+    let mut at_joint = None;
+    let mut slopes = BTreeSet::new();
     let mut along = None;
     let mut tips = BTreeSet::new();
     for rim in end.uses() {
@@ -1163,31 +1167,148 @@ fn split_shelf(
                     continue;
                 }
                 let ends = edge.edge().ends();
-                if (ends.contains(&joint) || ends.contains(&tip))
-                    && (edge.start().point() - edge.end().point()).dot(out).abs() <= film
-                {
-                    return None;
+                if ends.contains(&joint) || ends.contains(&tip) {
+                    let rise = (edge.start().point() - edge.end().point()).dot(out).abs();
+                    if rise <= film || (on + rounding < rise && rise <= on + film) {
+                        return Some(Rim::Low);
+                    }
                 }
                 let (_, slope) = outward_plane(slant)?;
                 if slope.dot(out) <= eps || slope.cross(out).length() <= eps {
                     continue;
                 }
-                at_joint |= ends.contains(&joint);
+                if ends.contains(&joint) || ends.contains(&tip) {
+                    slopes.insert(slant.id());
+                }
+                if ends.contains(&joint) {
+                    let far = [edge.start(), edge.end()]
+                        .into_iter()
+                        .find(|v| v.id() != joint)?;
+                    let ahead = (far.point() - rim.end().point()).dot(out) < 0.;
+                    at_joint = Some(ahead && at_joint != Some(false));
+                }
                 if ends.contains(&tip) {
                     tips.insert(slant.id());
                 }
             }
         }
     }
-    along.map_or(at_joint, |f| tips.contains(&f)).then_some(())
+    // Whether a slope runs on past the wall it splits, through one that is not parallel to it.
+    let mut walls = BTreeSet::new();
+    if !slopes.is_empty() {
+        for rim in end.uses() {
+            tick()?;
+            walls.insert(other(rim)?.id());
+        }
+    }
+    let mut through = false;
+    for &slope in &slopes {
+        let mut met: Option<Vec3> = None;
+        for edge in b.face(slope)?.uses() {
+            tick()?;
+            let wall = other(edge)?;
+            if walls.contains(&wall.id()) {
+                let (_, n) = outward_plane(wall)?;
+                through |= met.is_some_and(|m| m.cross(n).length() > eps);
+                met.get_or_insert(n);
+            }
+        }
+    }
+    match along {
+        None => at_joint.map(|ahead| Rim::Square { ahead, through }),
+        Some(f) => tips.contains(&f).then_some(Rim::Sloped { through }),
+    }
+}
+
+/// Whether a sweep of an end at `p` by `d` is no thicker than `times` the resolution, to the
+/// rounding.
+fn thin(b: &Brep, d: Length, times: f64, p: Point3) -> bool {
+    d.mm().abs() <= times * b.resolution().zone().mm() + rounding_at(p)
+}
+
+/// A rim that a slope splits ([`split_shelf`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rim {
+    /// Every wall is square to the end, and the slope starts at the joint: into the stock where it
+    /// is `ahead`, else the end has passed it. The slope may run `through` another wall as well.
+    Square { ahead: bool, through: bool },
+    /// The slope is itself a wall of the end.
+    Sloped { through: bool },
+    /// An edge at the split is no higher than the resolution.
+    Low,
+}
+
+impl Rim {
+    /// How many times the resolution a move of the end, `outward` or in, may be for the sweep to
+    /// have no tool for it.
+    fn no_tool(self, outward: bool) -> f64 {
+        let corner = match self {
+            Self::Square { ahead, through } => {
+                if outward {
+                    through
+                } else {
+                    ahead
+                }
+            }
+            Self::Sloped { through } => outward && through,
+            Self::Low => false,
+        };
+        if corner { 2. } else { 1. }
+    }
+}
+
+/// Whether `asks` moves an end along a rim that a slope splits by too little for the sweep of
+/// [`across_shelf`], which leaves just these moves: the tool would be [`thin`]. The face offset
+/// winds the planes and needs no tool.
+///
+/// Towards a slope that starts at the joint, and back from one that runs through another wall, the
+/// tool has a corner on the slope itself, whose reach and that of the cap across from it touch up
+/// to twice the resolution. Into the stock a rim that
+/// is `Low` is the ordinary steps': they take the split out as well.
+pub(super) fn too_thin_to_sweep(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<bool, OffsetError> {
+    let &[(id, d)] = asks else { return Ok(false) };
+    let Some(end) = b.face(id) else {
+        return Ok(false);
+    };
+    let Some((_, out)) = outward_plane(end) else {
+        return Ok(false);
+    };
+    let Some(at) = end.uses().next().map(|u| u.start().point()) else {
+        return Ok(false);
+    };
+    if d == Length::ZERO || end.loops().count() != 1 || !thin(b, d, 2., at) {
+        return Ok(false);
+    }
+    let rim = super::end::scan(cx, budget, |tick| split_shelf(b, end, out, 0., tick))?;
+    let outward = d.mm() > 0.;
+    let offset =
+        rim.is_some_and(|rim| (outward || rim != Rim::Low) && thin(b, d, rim.no_tool(outward), at));
+    if !offset {
+        return Ok(false);
+    }
+    let planar = super::end::scan(cx, budget, |tick| {
+        crate::planar::takes_counted(b, asks, tick).then_some(())
+    })?;
+    Ok(planar.is_some())
 }
 
 /// Resume the sweep of a split rim in either direction, up to the
 /// next parallel level. The ordinary step rules own that level, and a
-/// sweep of no more than the resolution, too thin a tool to be made.
+/// sweep by so little that the tool is too thin to be told from the
+/// stock ([`too_thin_to_sweep`]).
+///
+/// `extends` says that the walls run on with the end, as an offset out
+/// of the stock has them: a wall that slopes then leaves the sweep, so
+/// only a rim whose walls are all square is taken.
 pub(crate) fn across_shelf(
     b: &Brep,
     asks: &[(FaceId, Length)],
+    extends: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
     let &[(id, d)] = asks else { return Ok(None) };
@@ -1199,16 +1320,22 @@ pub(crate) fn across_shelf(
     };
     let zone = b.resolution().zone().mm();
     let distance = d.mm();
-    let thin = |p: Point3| distance.abs() <= zone + rounding_at(p);
-    if !distance.is_finite()
-        || end.loops().count() != 1
-        || end.uses().next().is_none_or(|u| thin(u.start().point()))
-    {
+    let Some(at) = end.uses().next().map(|u| u.start().point()) else {
+        return Ok(None);
+    };
+    if !distance.is_finite() || end.loops().count() != 1 || thin(b, d, 1., at) {
         return Ok(None);
     }
     let mut budget = cx.budget();
     // A search cut short has not found that there is no shelf.
-    if super::end::scan(cx, &mut budget, |tick| split_shelf(b, end, out, tick))?.is_none() {
+    let on = if extends { d.mm() } else { 0. };
+    let rim = super::end::scan(cx, &mut budget, |tick| split_shelf(b, end, out, on, tick))?;
+    let sweeps = match rim {
+        None | Some(Rim::Low) => false,
+        Some(rim @ Rim::Square { .. }) => !thin(b, d, rim.no_tool(distance > 0.), at),
+        Some(rim @ Rim::Sloped { .. }) => !extends && !thin(b, d, rim.no_tool(distance > 0.), at),
+    };
+    if !sweeps {
         return Ok(None);
     }
     let planar = super::end::scan(cx, &mut budget, |tick| {
@@ -1344,14 +1471,14 @@ fn a_declined_shelf_probe_counts_its_walk_and_obeys_a_stop() {
     assert_eq!(budget.used(), 4 + 4 * 4);
     assert_eq!(pc.charged(), budget.used());
     assert!(
-        across_shelf(&body, &asks, &mut pc.cx(&doc))
+        across_shelf(&body, &asks, false, &mut pc.cx(&doc))
             .unwrap()
             .is_none()
     );
     assert_eq!(pc.charged(), budget.used() + 4);
     let mut limited = PlainCx::with_budget(1);
     assert!(matches!(
-        across_shelf(&body, &asks, &mut limited.cx(&doc)),
+        across_shelf(&body, &asks, false, &mut limited.cx(&doc)),
         Err(OffsetError::Exhausted)
     ));
     assert_eq!(limited.charged(), 2);
@@ -1402,7 +1529,7 @@ fn a_declined_shelf_probe_counts_its_walk_and_obeys_a_stop() {
         Err(OffsetError::Stopped)
     ));
     assert!(matches!(
-        across_shelf(&body, &asks, cx),
+        across_shelf(&body, &asks, false, cx),
         Err(OffsetError::Stopped)
     ));
     assert!(matches!(

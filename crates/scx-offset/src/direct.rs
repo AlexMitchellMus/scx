@@ -1812,7 +1812,20 @@ fn without_corners(
         && let Some(asks) = levels(body, faces, request)
     {
         let prior = remaining.used();
-        if let Some(made) = cx.metered(remaining, |cx| shoulder::across_shelf(body, &asks, cx))? {
+        if shoulder::too_thin_to_sweep(body, &asks, cx, remaining)? {
+            let prior = remaining.used();
+            let made: Done<Moved> = stage(
+                cx,
+                remaining,
+                |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
+                |d| Some(&d.report),
+            )?
+            .kind();
+            return Ok(include(followed(made), prior));
+        }
+        if let Some(made) = cx.metered(remaining, |cx| {
+            shoulder::across_shelf(body, &asks, false, cx)
+        })? {
             if asks.iter().any(|(_, d)| d.mm() < 0.) {
                 let parted = cx.metered(remaining, |cx| pull::parted(body, &asks, &made, cx))?;
                 if !parted.is_empty() {
@@ -2318,7 +2331,11 @@ fn window_work(before: &Brep, face: scx_brep::Face<'_>) -> u64 {
 #[allow(clippy::unwrap_used)]
 fn declined_shelves(body: &Brep, id: FaceId, request: Request<'_>, cx: &mut Cx<'_>) {
     let asks = levels(body, &[id], request).unwrap();
-    assert!(shoulder::across_shelf(body, &asks, cx).unwrap().is_none());
+    assert!(
+        shoulder::across_shelf(body, &asks, false, cx)
+            .unwrap()
+            .is_none()
+    );
     let mut budget = scx_num::budget::Budget::unlimited();
     assert!(
         shoulder::at_shelf(body, &asks, cx, &mut budget)

@@ -4817,6 +4817,243 @@ fn a_floor_the_resolution_from_a_shelfs_tip_is_built() {
     }
 }
 
+/// A block of side `20 s` with a bar through its wall at `y = 20 s`, its floor and its right wall, and
+/// its volume with the floor in by a depth and the wall by another; turned, and `far` away. The
+/// underside of the bar starts at `(9, 1) s` in x and z and rises by `slope` through the right wall.
+fn turned_shelf(
+    s: f64,
+    slope: f64,
+    far: Vec3,
+    cx: &mut Cx<'_>,
+) -> (
+    Brep,
+    [FaceId; 2],
+    [Vec3; 2],
+    impl Fn(f64, f64) -> f64 + use<>,
+) {
+    let turn = |a: f64| scx_num::fmath::sin_cos(a);
+    let ((sa, ca), (sb, cb), (sc, cc)) = (turn(0.7), turn(-0.4), turn(1.1));
+    let x = Vec3::new(ca * cb, sa * cb, -sb);
+    let y = Vec3::new(ca * sb * sc - sa * cc, sa * sb * sc + ca * cc, cb * sc);
+    let z = x.cross(y);
+    let o = Point3::ORIGIN + far;
+    let block = scx_make::block(&Frame::new(o, z, x).unwrap(), [mm(20. * s); 3], cx)
+        .unwrap()
+        .body;
+    let (sn, cs) = turn(slope);
+    let (along, up) = (x * cs + z * sn, z * cs - x * sn);
+    let at = o + (x * 9. + y * 9. + z) * s;
+    let bar = scx_make::block(
+        &Frame::new(at, up, along).unwrap(),
+        [mm(14. * s), mm(15. * s), mm(3. * s)],
+        cx,
+    )
+    .unwrap()
+    .body;
+    let b = scx_boolean::boolean(&block, &bar, scx_boolean::BooleanOp::Union, cx)
+        .unwrap()
+        .body
+        .compact()
+        .0;
+    let faces = [-z, x].map(|n| {
+        b.faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n) > 0.99999999))
+            .unwrap()
+            .id()
+    });
+    // The bar's part in the block is 11 long in y, between its lower and upper side up to the wall.
+    let within = move |wall: f64| {
+        let w = 11. * s - wall;
+        let slab = 3. * s / cs * w;
+        let corner = 9. * s * s * sn / cs / 2.;
+        11. * s * (slab + corner)
+    };
+    let volume = move |floor: f64, wall: f64| {
+        let w = 20. * s;
+        (w - wall) * w * (w - floor) + 14. * 15. * 3. * s * s * s - within(wall)
+    };
+    (b, faces, [z, -x], volume)
+}
+
+/// A step of exactly the resolution is a step. The floor of a turned block goes to the tip of a
+/// shelf together with the right wall, then on by `1e-5`, and back by as much. The floor by itself
+/// stood still for the second step, `1e-5` of stock left over all of it, or was refused the third.
+#[test]
+fn a_step_of_the_resolution_at_a_shelfs_tip_is_made() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let far = Vec3::new(1e5, -3.5e4, 1.1e5);
+    let near = Vec3::new(3., -7., 2.);
+    for (s, slope, at, slides) in [
+        (0.5, 0.03, far, true),
+        (0.5, 0.2, far, true),
+        (0.5, 0.39479111969976155, far, true),
+        (0.5, 0.2, near, false),
+        (0.5, 0.39479111969976155, near, false),
+        (10., 0.2, near, false),
+        (10., 0.39479111969976155, near, false),
+    ] {
+        let what = format!("{s} {slope} {slides}");
+        let (b, [floor, right], [up, inward], volume) = turned_shelf(s, slope, at, cx);
+        let zone = b.resolution().zone().mm();
+        let near_tol = 1e-8 * s * s * s.max(1.) + 2e-8;
+        assert!((valid(&b, cx) - volume(0., 0.)).abs() < near_tol, "{what}");
+        let mut go = |b: &Brep, ids: &[FaceId], by: f64, wall: bool, want: f64| {
+            let how = if slides {
+                Motion::Translate((if wall { up + inward } else { up }) * by)
+            } else {
+                Motion::Offset(mm(-by))
+            };
+            let r = direct::move_faces(b, ids, how, cx)
+                .unwrap_or_else(|e| panic!("{what} {by}: {e:?}"));
+            assert!((valid(&r.body, cx) - want).abs() < near_tol, "{what} {by}");
+            let [kept] = r.changes.faces.kept(*ids.last().unwrap())[..] else {
+                panic!("{what} {by}")
+            };
+            (r.body, kept)
+        };
+        let (first, floor) = go(&b, &[right, floor], s, true, volume(s, s));
+        let (on, floor) = go(&first, &[floor], zone, false, volume(s + zone, s));
+        let (back, _) = go(&on, &[floor], -zone, false, volume(s, s));
+        assert_eq!(back.vertices().len(), first.vertices().len(), "{what}");
+    }
+}
+
+fn size(b: &Brep) -> f64 {
+    scx_mass::volume(
+        b,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// Steps about the resolution, on from a shelf's tip and back: no answer jumps between a step just
+/// too thin for a tool and the next. Each volume is off the exact one by no more than a layer of the
+/// step over the floor, and from the resolution itself on by rounding alone.
+#[test]
+fn steps_about_the_resolution_at_a_shelfs_tip_do_not_jump() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let mut told = Vec::new();
+    for s in [0.5, 1., 10.] {
+        for far in [Vec3::new(3., -7., 2.), Vec3::new(1e5, -3.5e4, 1.1e5)] {
+            let (b, [floor, _], [up, _], volume) = turned_shelf(s, 0.2, far, cx);
+            let zone = b.resolution().zone().mm();
+            let first =
+                scx_offset::offset_faces(&b, &[(floor, mm(-s))], scx_offset::Join::Extend, cx)
+                    .unwrap();
+            let [floor] = first.changes.faces.kept(floor)[..] else {
+                panic!("{s}")
+            };
+            let first = first.body;
+            let tol = 1e-8 * s * s * s.max(1.) + 2e-8;
+            for by in [
+                0.9 * zone,
+                zone.next_down(),
+                zone,
+                zone.next_up(),
+                1.1 * zone,
+                1.5 * zone,
+                (2. * zone).next_down(),
+                2. * zone,
+                (2. * zone).next_up(),
+                2.1 * zone,
+                3. * zone,
+            ] {
+                for way in ["move", "translate", "offset"] {
+                    let mut go = |b: &Brep, floor: FaceId, by: f64| match way {
+                        "move" => direct::move_faces(b, &[floor], Motion::Offset(mm(-by)), cx)
+                            .map(|r| (r.body.clone(), r.changes.faces.kept(floor))),
+                        "translate" => {
+                            direct::move_faces(b, &[floor], Motion::Translate(up * by), cx)
+                                .map(|r| (r.body.clone(), r.changes.faces.kept(floor)))
+                        }
+                        _ => scx_offset::offset_faces(
+                            b,
+                            &[(floor, mm(-by))],
+                            scx_offset::Join::Extend,
+                            cx,
+                        )
+                        .map(|r| (r.body.clone(), r.changes.faces.kept(floor))),
+                    };
+                    let on = go(&first, floor, by);
+                    let back = on.as_ref().ok().map(|(on, kept)| go(on, kept[0], -by));
+                    let mut off = |r: &Brep, floor: f64| {
+                        let c = scx_check::check(r, cx, scx_check::Scope::Full).unwrap();
+                        // At twice the resolution a corner stands off an edge by the two reaches
+                        // themselves, and no check can say on which side of that it is.
+                        let open = |u: &scx_check::Undecided| {
+                            matches!(u, scx_check::Undecided::VertexOffEdge { gap, allowed, .. }
+                                if gap.lower() <= allowed.mm() && allowed.mm() <= gap.upper())
+                        };
+                        let twice = (by - 2. * zone).abs() < 1e-3 * zone;
+                        if !c.list.is_empty() || !c.undecided.iter().all(|u| twice && open(u)) {
+                            return Err(format!("{:?} {:?}", c.list, c.undecided));
+                        }
+                        assert_eq!(c.class, scx_check::Class::Solid);
+                        Ok(size(r) - volume(floor, 0.))
+                    };
+                    let layer = 400. * s * s * by + tol;
+                    let allowed = if by >= zone.next_down() { tol } else { layer };
+                    let mut tell = |what: &str, r: Result<f64, String>| {
+                        if !r.as_ref().is_ok_and(|v| v.abs() <= allowed) {
+                            told.push(format!("{s} {:e} {way} {by:e} {what}: {r:?}", far.x));
+                        }
+                    };
+                    tell(
+                        "on",
+                        on.as_ref()
+                            .map_err(|e| format!("{e:?}"))
+                            .and_then(|(r, _)| off(r, s + by)),
+                    );
+                    if let Some(back) = back {
+                        tell(
+                            "back",
+                            back.as_ref()
+                                .map_err(|e| format!("{e:?}"))
+                                .and_then(|(r, _)| off(r, s)),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(told.is_empty(), "{}", told.join("\n"));
+}
+
+/// An offset out of the stock goes on from a rim that a slope splits, as the move does: from just
+/// past the far end of the slope, on and back.
+#[test]
+fn a_split_rim_is_offset_out_as_it_is_moved() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, [floor, _], _, volume) = turned_shelf(1., 0.03, Vec3::new(3., -7., 2.), cx);
+    let zone = b.resolution().zone().mm();
+    let far = 1. + 11. * scx_num::fmath::tan(0.03) + 2. * zone;
+    let mut offset = |b: &Brep, floor: FaceId, by: f64, want: f64| {
+        let r = scx_offset::offset_faces(b, &[(floor, mm(-by))], scx_offset::Join::Extend, cx)
+            .unwrap_or_else(|e| panic!("{by}: {e:?}"));
+        assert!((valid(&r.body, cx) - want).abs() < 1e-7, "{by}");
+        let [kept] = r.changes.faces.kept(floor)[..] else {
+            panic!("{by}")
+        };
+        (r.body, kept)
+    };
+    let (first, floor) = offset(&b, floor, far, volume(far, 0.));
+    for by in [2e-4, 0.03] {
+        let (on, floor) = offset(&first, floor, by, volume(far + by, 0.));
+        let (back, _) = offset(&on, floor, -by, volume(far, 0.));
+        assert_eq!(back.vertices().len(), first.vertices().len(), "{by}");
+    }
+}
+
 /// The floor stands the resolution past the far end of a shelf. A tool that starts from there has
 /// a cap within reach of that end's corner. The next offset goes on all the same, and so does one
 /// of the resolution itself, too thin for a tool.
