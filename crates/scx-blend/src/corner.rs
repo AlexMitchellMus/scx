@@ -1115,6 +1115,7 @@ impl BlendOptions {
             extension: self.surface_extension,
             listed: self.edge_extensions.as_slice(),
             ends: self.ends,
+            wall_foot: self.wall_foot,
         }
     }
 

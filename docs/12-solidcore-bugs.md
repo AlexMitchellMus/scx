@@ -5312,6 +5312,27 @@ Evidence: `scx_algo::krawczyk::tests::an_unbounded_entry_proves_no_contraction`;
 - scx: builds it at the truth.
 - Row: none (scx right). Seen: pin 0b976da3bc.
 
+### `blend-past-the-one-beside-it-refused`
+
+**solidcore refuses a blend that reaches further down the inside edge of two walls than the blend already on the other wall, and builds the same two blends the other way round.**
+
+- Input: the case lab's `tilted_notch`, `design`: a cube of 20 with a tilted notch, the top edge of its back wall rounded 1, then that of its side wall 2. Also `other_lean`, 0.5 then 1.
+- Truth: 6728.653508146 and 6756.111456870. The slices at each depth open where a point is in front of both walls, each moved back by its own blend, so the order can't matter; the integral over them gives the two upper blends.
+- solidcore 0b976da3bc and 58b1877ee3: `NoRoom`, with a chamfer `TooLarge`. The larger one first: the truth to 1e-9.
+- scx: builds it at the truth in both orders since PF9585.
+- Two plain walls beside the blend do the same: its case `27668-round-window-past-filled-corners-r2-8` states a round of 2.8 as too large past 2.59. It ends on both walls carried on, 50.895202 taken off, as the chamfer of 2.8 there does (PF5612).
+- Row: PF9585.
+
+### `smaller-round-beside-a-larger-one-on-a-hollow-wall`
+
+**solidcore leaves material standing where a round on a hollow, leaning wall ends beside a larger round on the flat wall next to it.**
+
+- Input: a cube of 20 with a notch tilted -8, -5 and 1 degrees, its side wall a hollow cylinder of radius 17: the flat back wall's top edge rounded 2, then the side wall's 1.
+- Truth: 9.859 mm3 taken off, by integration over level slices to 0.005 (each round alone and 1 with 1 come out right by the same sum).
+- solidcore 58b1877ee3: 9.685837, valid, with one face more than the two rounds make. With a hollow cone 0.137 too little in the same way. Cause not traced.
+- scx: 9.855219 the other way round (PF9585); this way round it refuses beside the cylinder (`geom_past_side_edge`).
+- Row: none.
+
 ### `square-ended-round-refused-on-a-body-read-back`
 
 **solidcore refuses to round a block's front edge either side of a boss on the body read back from its record, and builds the same round on the NURBS form of the body as it made it.**
