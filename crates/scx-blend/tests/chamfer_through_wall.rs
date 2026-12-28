@@ -175,7 +175,12 @@ fn a_test_of_the_wall_cut_short_gives_no_body() {
             let settings = Settings::new().with_proofs(proofs).with_budget(limit);
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            blend_with(&body, &[ask.clone()], &BlendOptions::default(), &mut cx)
+            blend_with(
+                &body,
+                core::slice::from_ref(&ask),
+                &BlendOptions::default(),
+                &mut cx,
+            )
         };
         let short = |limit: u64| {
             made(limit).is_err_and(|e| e.kind() == scx_num::error::ErrorKind::Exhausted)
