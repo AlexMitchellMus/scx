@@ -194,7 +194,7 @@ impl Pair {
         let slope = q.map(|[x, y, z]| [-self.k * x, -self.k * y, z]);
         let near = Level {
             off: off / self.r,
-            level,
+            most: level,
             slope: &slope,
             blur: ROUND * slope.iter().map(|v| norm(*v)).fold(0.0, f64::max),
             bend: self.k.max(1.0),

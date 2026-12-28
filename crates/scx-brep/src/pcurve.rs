@@ -2490,7 +2490,7 @@ fn lifted(surface: &Surface, pc: &Curve2, pc2: &Curve2, over: Extent1d, d: Vec2)
 fn speeds(surface: &Surface, over: Extent2d, by: [f64; 2]) -> Option<f64> {
     let (su, sv) = (surface.jet1_over(over).map(|j| (j.su, j.sv)))
         .or_else(|| surface.swept_jet_over(over).map(|j| (j.su, j.sv)))?;
-    let size = |v: scx_num::vector3d::Vec3<Ivl>| {
+    let size = |v: Vec3<Ivl>| {
         let sq = |c: Ivl| Ivl::from(c.mag()).mul_ulp(Ivl::from(c.mag()));
         sq(v.x).add_ulp(sq(v.y)).add_ulp(sq(v.z)).sqrt()
     };
@@ -3890,8 +3890,7 @@ fn turns_beside_pole(
         };
         let end = pc.point(s);
         let jet = surface.jet::<1>(end, [Approach::Above; 2]);
-        let len =
-            |d: Option<scx_num::vector3d::Vec3>| d.map_or(0.0, scx_num::vector3d::Vec3::length);
+        let len = |d: Option<Vec3>| d.map_or(0.0, Vec3::length);
         let speed = len(jet.get(1, 0)).max(len(jet.get(0, 1)));
         if apart(end, own) * speed <= sum {
             return false;
@@ -4554,7 +4553,7 @@ fn joint(
         return Ok(());
     }
     let jet = surface.jet::<1>(end, [Approach::Above; 2]);
-    let len = |d: Option<scx_num::vector3d::Vec3>| d.map_or(0.0, scx_num::vector3d::Vec3::length);
+    let len = |d: Option<Vec3>| d.map_or(0.0, Vec3::length);
     let speed = len(jet.get(1, 0)).max(len(jet.get(0, 1)));
     let allowed = if speed > 0.0 { budget / speed } else { 0.0 };
     if gap <= allowed || crate::check::joint_off_pole(surface, end, start, budget) {

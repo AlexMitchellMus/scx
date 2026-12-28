@@ -660,7 +660,7 @@ impl Pair {
         let blur = ROUND * (self.d + terms + self.s * (terms + largest(&y)));
         let near = Level {
             off: e,
-            level,
+            most: level,
             slope: &slope,
             blur,
             bend: self.s,
@@ -754,7 +754,7 @@ pub(super) struct Level<'a> {
     /// How far the cubic stands from the cylinder.
     pub(super) off: f64,
     /// The most of `|D|` along the cubic.
-    pub(super) level: f64,
+    pub(super) most: f64,
     /// Half the gradient of `D` at the cubic's control points.
     pub(super) slope: &'a [[f64; 3]],
     /// The rounding of a part of the gradient.
@@ -795,7 +795,7 @@ impl Level<'_> {
             / r
             + 2.0 * e / r;
         let k = rate - g * lean - 2.0 * self.bend * e - self.blur;
-        let start = self.level + g * e + self.bend * e * e;
+        let start = self.most + g * e + self.bend * e * e;
         let reach = 2.0 * start / k;
         // The gradient over the run, `2 bend` its greatest rate of change.
         let bend = 2.0 * self.bend + (g + 2.0 * self.bend * (e + reach)) / r;
