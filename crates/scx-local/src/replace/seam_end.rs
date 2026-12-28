@@ -510,8 +510,10 @@ impl Work<'_, '_> {
             if face != other || v0 == v1 {
                 continue;
             }
+            // A rigid image keeps the seam's trimmed line. The divider
+            // at its end can still move off that line during replacement.
             let line = match (curves.get(&seam), edge.shape()) {
-                (Some(NewCurve::Seam(c)), _) => c.clone(),
+                (Some(NewCurve::Seam(c) | NewCurve::Carried(c, _)), _) => c.clone(),
                 (None, EdgeShape::Curve { curve, .. }) => curve.clone(),
                 _ => continue,
             };
@@ -655,6 +657,7 @@ impl Work<'_, '_> {
     pub(super) fn met_arcs(
         &self,
         touched: &BTreeSet<EdgeId>,
+        curves: &BTreeMap<EdgeId, NewCurve>,
         decided: &BTreeSet<VertexId>,
         vertices: &BTreeMap<VertexId, Point3>,
     ) -> Result<BTreeSet<EdgeId>, LocalError> {
@@ -664,7 +667,16 @@ impl Work<'_, '_> {
             let [v0, v1] = edge.ends();
             let turns = matches!(edge.shape(), EdgeShape::Curve { curve, .. }
                 if curve.domain().period().is_some());
-            if v0 == v1 || !turns || decided.contains(&v0) || decided.contains(&v1) {
+            if v0 == v1 || decided.contains(&v0) || decided.contains(&v1) {
+                continue;
+            }
+            // A transverse move can leave a bounded trace between the
+            // divider and the seam. On the way back the section closes
+            // again. Only take an unambiguous new periodic section here.
+            if !turns
+                && !matches!(curves.get(&e), Some(NewCurve::Pieces(ps, false))
+                if matches!(ps.as_slice(), [piece] if piece.curve.domain().period().is_some()))
+            {
                 continue;
             }
             let apart = self
@@ -835,7 +847,7 @@ impl Work<'_, '_> {
         };
         let seam = body.edge(l.seam).ok_or_else(|| absent(l.seam.into()))?;
         let line = match (curves.get(&l.seam), seam.shape()) {
-            (Some(NewCurve::Seam(c)), _) => c.clone(),
+            (Some(NewCurve::Seam(c) | NewCurve::Carried(c, _)), _) => c.clone(),
             (None, EdgeShape::Curve { curve, .. }) => curve.clone(),
             _ => return Ok(None),
         };
