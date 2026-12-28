@@ -645,8 +645,8 @@ impl<const D: usize> NurbsSurface<D> {
     /// for an end that is not clamped.
     ///
     /// For a search with a budget (row PF10695): only the row is read and nothing is kept of it.
-    /// `pay` is called before every [`ROW_BLOCK`] controls read, also of a candidate that is not the
-    /// point, and its error ends the reading.
+    /// `pay` is called before every block of [`ROW_BLOCK`] controls or fewer, with how many it is, also
+    /// for a candidate that is not the point, and its error ends the reading.
     ///
     /// # Errors
     ///
@@ -655,7 +655,7 @@ impl<const D: usize> NurbsSurface<D> {
         &self,
         (axis, high): (ParamAxis, bool),
         within: f64,
-        pay: &mut dyn FnMut() -> Result<()>,
+        pay: &mut dyn FnMut(usize) -> Result<()>,
     ) -> Result<Option<f64>> {
         let Some(row) = self.end_row(axis, high) else {
             return Ok(None);
@@ -671,8 +671,8 @@ impl<const D: usize> NurbsSurface<D> {
         // whether the row's controls from the one numbered `from` on all pass `holds`
         let mut all = |from: usize, holds: &mut dyn FnMut([f64; D], f64) -> bool| -> Result<bool> {
             for start in (from..count).step_by(ROW_BLOCK) {
-                pay()?;
                 let block = start..count.min(start + ROW_BLOCK);
+                pay(block.len())?;
                 for j in block {
                     if !read(j).is_some_and(|(h, w)| holds(h, w)) {
                         return Ok(false);
@@ -775,7 +775,7 @@ pub struct RowsRounding<const D: usize> {
     pub points: Vec<[f64; D]>,
 }
 
-/// The controls of a row [`NurbsSurface::end_row_stands`] reads for one payment.
+/// The most controls of a row [`NurbsSurface::end_row_stands`] reads for one payment.
 pub(crate) const ROW_BLOCK: usize = 64;
 
 /// The numbers a stored product by a weight may be of, whose quotient by it is `x`: within two of

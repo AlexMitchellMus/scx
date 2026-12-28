@@ -73,6 +73,7 @@ use super::overlap::{Ask, Overlap, overlap};
 use super::planar::{Piece, TrimSide, Turn, charge, form_work};
 use super::regular::{MAX_REGULARITY_PATCHES, reduced_normal};
 use super::steps::{ALIKE, NOTHING, Ways};
+use crate::collapse::ROW_BLOCK;
 use crate::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
 
 /// The answer of [`NurbsSurface::curved_fold`].
@@ -1878,17 +1879,25 @@ impl NurbsSurface<3> {
     /// For the net's row at the low and the high end of u, and of v, how far it stands off one
     /// point ([`Self::end_row_stands`]): 0 where it is one as numbers; where it is one point's
     /// products by the weights, rounded, what they stand off it, if that is less than [`ROUNDED`]
-    /// zones; `None` for any other row. `budget` is charged a unit a block of controls, about
-    /// what one is elsewhere in the search, and `stop` asked, before each is read.
+    /// zones; `None` for any other row. `budget` is charged a unit for every [`ROW_BLOCK`] controls of
+    /// the four together, about what one is elsewhere in the search, before they are read, and `stop`
+    /// asked before each block.
     fn ends_at_one_point(
         &self,
         zone: f64,
         stop: &Stop,
         budget: &mut Budget,
     ) -> Result<[[Option<f64>; 2]; 2]> {
-        let mut pay = || {
+        // the controls paid for and not yet read
+        let mut left = 0;
+        let mut pay = |controls: usize| {
             stop.check().map_err(NurbsSurfaceError::Stopped)?;
-            charge(budget, 1)
+            if left < controls {
+                charge(budget, 1)?;
+                left += ROW_BLOCK;
+            }
+            left -= controls;
+            Ok(())
         };
         let mut stands = [[None; 2]; 2];
         // the row at an end of u runs along v, and the other way round
@@ -2491,9 +2500,11 @@ mod tests {
             for (turned, s) in [(false, s.clone()), (true, s.swapped())] {
                 let what = format!("{name}, turned {turned}");
                 let side = (if turned { ParamAxis::V } else { ParamAxis::U }, false);
-                let read = |pay: &mut dyn FnMut() -> Result<()>| s.end_row_stands(side, 1e-12, pay);
+                let read =
+                    |pay: &mut dyn FnMut(usize) -> Result<()>| s.end_row_stands(side, 1e-12, pay);
                 let mut paid = 0;
-                let got = read(&mut || {
+                let got = read(&mut |controls| {
+                    assert!(controls <= ROW_BLOCK);
                     paid += 1;
                     Ok(())
                 });
@@ -2506,7 +2517,7 @@ mod tests {
                 // stopped at any block, it reads no further
                 for at in [1, 2, paid / 2, paid] {
                     let mut asked = 0;
-                    let got = read(&mut || {
+                    let got = read(&mut |_| {
                         asked += 1;
                         if asked == at {
                             return Err(NurbsSurfaceError::Stopped(scx_num::budget::Stopped));
@@ -2521,7 +2532,11 @@ mod tests {
                     |stop: &Stop, budget: &mut Budget| s.ends_at_one_point(ZONE, stop, budget);
                 let mut all = Budget::unlimited();
                 ends(&Stop::new(), &mut all).unwrap();
-                assert!(all.used() >= paid, "{what}");
+                assert!(
+                    all.used() >= paid - paid / 32,
+                    "{what}: {}, {paid}",
+                    all.used()
+                );
                 ends(&Stop::new(), &mut Budget::new(all.used())).unwrap();
                 let short = ends(&Stop::new(), &mut Budget::new(paid / 2));
                 assert!(
@@ -2554,8 +2569,8 @@ mod tests {
             assert!(left.is_none_or(|l| !l.is_empty()), "settled with no search");
             let mut ends = Budget::unlimited();
             s.ends_at_one_point(ZONE, &Stop::new(), &mut ends).unwrap();
-            assert!(ends.used() > 1);
-            for more in [1, ends.used() - 1, ends.used()] {
+            assert_eq!(ends.used(), 1, "rows of three controls");
+            for more in [0, 1] {
                 let got = fold(&mut Budget::new(before.used() + more));
                 assert!(
                     matches!(got, Err(NurbsSurfaceError::Exhausted(_))),
