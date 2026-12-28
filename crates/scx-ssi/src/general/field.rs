@@ -5443,8 +5443,8 @@ fn chords_cosine(a: Point3, m: Point3, b: Point3) -> f64 {
 /// ([`super::march::middle_point`]), and the run is read again; a halved chord's cubic stands a
 /// quarter as far off it, so a smooth bend's spans come within the limit.
 ///
-/// So are the spans at a vertex that turns that far with a radius under [`TIGHT_BEND`] times the
-/// least the curve check allows the run, cubic or not, down to [`TIGHT_SPAN`] (row PF11281). The
+/// So is each span over [`TIGHT_SPAN`] at a vertex that turns that far between cubics with a radius
+/// under [`TIGHT_BEND`] times the least the curve check allows the run (row PF11281). The
 /// parabola's slopes leave the cubic's curvature out by as much as the bend's changes over a span,
 /// so at 8 degrees a vertex a bend of least radius `1.03e-4` was written with `9.86e-5`, under the
 /// check's `1e-4`.
@@ -5466,7 +5466,8 @@ fn chords_cosine(a: Point3, m: Point3, b: Point3) -> f64 {
 /// Work: nothing but a pass over the run where no two chords turn so far. Otherwise a
 /// unit of the budget a point solved (and a net's copies where its extent is off its own knots,
 /// [`super::march::middle_point`]), two at most a vertex so turned in each round, and
-/// [`BEND_ROUNDS`] rounds at most.
+/// [`BEND_ROUNDS`] rounds at most; and in a round with such a cubic to split, a unit for each
+/// [`RUN_BLOCK`] vertices of the run ([`least_radius`]).
 fn bent_through(
     out: &Out<'_>,
     mut vs: Vec<Placed>,
@@ -5490,34 +5491,12 @@ fn bent_through(
             .map(|(i, _)| i + 1)
             .collect()
     };
-    // Whether the run bends at a vertex near the least radius the curve check allows it.
-    let tight = |vs: &[Placed]| {
-        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        let mut len = 0.0;
-        for w in vs.windows(2) {
-            let [a, b] = w else { continue };
-            len += (b.p - a.p).length();
-        }
-        for v in vs {
-            for ((l, h), x) in lo.iter_mut().zip(&mut hi).zip(v.p.to_array()) {
-                (*l, *h) = (l.min(x), h.max(x));
-            }
-        }
-        let size = (Point3::from_array(hi) - Point3::from_array(lo)).length();
-        let least = scx_curve::bounded_radius_tol(size, len);
-        let radii: Vec<f64> = (vs.windows(3))
-            .map(|w| match w {
-                [a, m, b] => {
-                    let (x, y, z) = (m.p - a.p, b.p - m.p, b.p - a.p);
-                    x.length() * y.length() * z.length() / (2.0 * x.cross(y).length())
-                }
-                _ => f64::INFINITY,
-            })
-            .collect();
-        move |i: usize| (radii.get(i - 1)).is_some_and(|&r| r < TIGHT_BEND * least)
-    };
     // The point halving the chord from `a` to `b`, with its bound (above).
-    let mut halved = |a: &Placed, b: &Placed, least: f64| -> Result<Option<Placed>, SsiError> {
+    let halved = |a: &Placed,
+                  b: &Placed,
+                  least: f64,
+                  budget: &mut Budget|
+     -> Result<Option<Placed>, SsiError> {
         if (b.p - a.p).length() <= least {
             return Ok(None);
         }
@@ -5550,10 +5529,11 @@ fn bent_through(
     };
     let mut halves: Vec<bool> = Vec::new();
     // The vertices halving did not help, by their places.
-    let mut kept_turns: Vec<Point3> = Vec::new();
+    let mut kept_turns: BTreeSet<[u64; 3]> = BTreeSet::new();
+    let place = |v: &Placed| v.p.to_array().map(f64::to_bits);
     for _ in 0..BEND_ROUNDS {
         let mut at = turned(&vs);
-        at.retain(|&i| vs.get(i).is_some_and(|v| !kept_turns.contains(&v.p)));
+        at.retain(|&i| vs.get(i).is_some_and(|v| !kept_turns.contains(&place(v))));
         if at.is_empty() {
             break;
         }
@@ -5562,8 +5542,26 @@ fn bent_through(
         let chord = |k: usize| spans.get(k).is_some_and(|s| !s.cubic);
         // By the span it halves.
         let mut add: BTreeMap<usize, Placed> = BTreeMap::new();
-        let near_least = tight(&vs);
-        for i in (at.into_iter()).filter(|&i| chord(i - 1) || chord(i) || near_least(i)) {
+        // A tight bend's cubics are split only past `TIGHT_SPAN`; the run is measured only where
+        // some vertex has such a span to split.
+        let cubic = |i: usize| {
+            let long = |w: &[Placed]| matches!(w, [a, b] if (b.p - a.p).length() > TIGHT_SPAN);
+            !chord(i - 1)
+                && !chord(i)
+                && (vs.get(i - 1..=i + 1)).is_some_and(|w| w.windows(2).any(long))
+        };
+        let tight = if at.iter().any(|&i| cubic(i)) {
+            TIGHT_BEND * least_radius(&vs, budget, stop)?
+        } else {
+            0.0
+        };
+        let bends = |i: usize| {
+            cubic(i)
+                && (vs.get(i - 1..=i + 1)).is_some_and(
+                    |w| matches!(w, [a, m, b] if through_radius(a.p, m.p, b.p) < tight),
+                )
+        };
+        for i in (at.into_iter()).filter(|&i| chord(i - 1) || chord(i) || bends(i)) {
             let (Some(a), Some(m), Some(b)) = (vs.get(i - 1), vs.get(i), vs.get(i + 1)) else {
                 continue;
             };
@@ -5578,7 +5576,7 @@ fn bent_through(
                 let span = i - 1 + k;
                 let got = match add.get(&span) {
                     Some(v) => Some(*v),
-                    None => halved(x, y, least)?,
+                    None => halved(x, y, least, budget)?,
                 };
                 if let (Some(v), Some(p), Some(slot)) = (got, near.get_mut(k), new.get_mut(k)) {
                     (*p, *slot) = (v.p, Some((span, v)));
@@ -5589,7 +5587,7 @@ fn bent_through(
             if angle(near) <= 0.75 * angle([a.p, b.p]) {
                 add.extend(new.into_iter().flatten());
             } else {
-                kept_turns.push(m.p);
+                kept_turns.insert(place(m));
             }
         }
         if add.is_empty() {
@@ -5614,13 +5612,45 @@ fn bent_through(
     Ok((vs, halves))
 }
 
+/// The vertices [`least_radius`] measures for one unit of work.
+const RUN_BLOCK: usize = 1024;
+
+/// The least radius the curve check allows the run through `vs`, as near as its vertices tell: its
+/// box over its length. A unit of work, and the stop polled, for each [`RUN_BLOCK`] of them begun.
+fn least_radius(vs: &[Placed], budget: &mut Budget, stop: &Stop) -> Result<f64, SsiError> {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    let mut len = 0.0;
+    let mut last: Option<Point3> = None;
+    for block in vs.chunks(RUN_BLOCK) {
+        budget.charge(1)?;
+        stop.check()?;
+        for v in block {
+            len += last.map_or(0.0, |p| (v.p - p).length());
+            last = Some(v.p);
+            for ((l, h), x) in lo.iter_mut().zip(&mut hi).zip(v.p.to_array()) {
+                (*l, *h) = (l.min(x), h.max(x));
+            }
+        }
+    }
+    let size = (Point3::from_array(hi) - Point3::from_array(lo)).length();
+    Ok(scx_curve::bounded_radius_tol(size, len))
+}
+
+/// The radius of the circle through three points; infinite or NaN where they are in line.
+fn through_radius(a: Point3, m: Point3, b: Point3) -> f64 {
+    let (x, y, z) = (m - a, b - m, b - a);
+    x.length() * y.length() * z.length() / (2.0 * x.cross(y).length())
+}
+
 /// How many times the curve check's least radius a bend may be for [`bent_through`] to halve its
 /// spans whether they are chords or not: well past the few percent a cubic on spans of eight
 /// degrees is out by.
 const TIGHT_BEND: f64 = 2.0;
 
-/// The longest span [`bent_through`] leaves in such a bend, mm: its halves are four of the check's
-/// inner pole zones and up. A bend cut off as an edge of its own ([`scx_curve::bend_pieces`]) is cut
+/// The chord above which [`bent_through`] tries to split a cubic's span in such a bend once more,
+/// mm: its halves are four of the check's inner pole zones and up. Not a bound on the spans left:
+/// one whose split cannot be solved or does not help the turn, or that the last round leaves, is
+/// longer. A bend cut off as an edge of its own ([`scx_curve::bend_pieces`]) is cut
 /// inside a span, and with spans of `1.2e-6` there no cut left both its parts out of that zone.
 const TIGHT_SPAN: f64 = 8.0 * INNER_POLE_ZONE;
 

@@ -24795,10 +24795,11 @@ impl Insert<'_> {
             // is left whole; one it does not pass is cut (row PF10355)
             if e.accuracy()
                 .is_some_and(|r| scx_check::reads_knees(&r.basis))
-                && scx_check::knees_pass(e, budget).map_err(|x| match x {
+                && scx_check::knees_pass(e, self.res, budget, self.stop).map_err(|x| match x {
                     scx_check::CheckError::Exhausted { limit } => {
                         InsertError::Exhausted(Exhausted { limit })
                     }
+                    scx_check::CheckError::Cancelled => InsertError::Stopped,
                     _ => InsertError::Rib { vertex },
                 })?
             {

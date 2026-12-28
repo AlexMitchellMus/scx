@@ -175436,7 +175436,7 @@ A bar out of a block's side, or a slot in it, whose top cuts the round over that
 | post, refused | 1 | 1 |
 
   No row of these that was clean has a finding, and no measured volume moved by more than 1e-6.
-- Refusals, over 14,400 rounds beside the kinked wall (arc radius 5, 7.3 and 10, ten kinks from -1e-2 to 5e-3, 240 radii from 0.0301 to 0.4364, plain and far tilted, Prove): main refuses 117, this row 6, all six among main's. The 110 that go for `CapShort` are far tilted ones at kinks of 1e-3 and 5e-3; the six left are `RibTrace` at kinks of -2e-3. One `RibTrace` of main's (arc 7.3, -3e-3, radius 0.0301) goes too. Only refusals were counted there: the 111 were not checked.
+- Refusals, counted at e6c93c0ff3 and not again since, over 14,400 rounds beside the kinked wall (arc radius 5, 7.3 and 10, ten kinks from -1e-2 to 5e-3, 240 radii from 0.0301 to 0.4364, plain and far tilted, Prove): main refuses 117, this row 6, all six among main's. The 110 that go for `CapShort` are far tilted ones at kinks of 1e-3 and 5e-3; the six left are `RibTrace` at kinks of -2e-3. One `RibTrace` of main's (arc 7.3, -3e-3, radius 0.0301) goes too. Only refusals were counted there: the 111 were not checked.
 - Tests: `kinked_wall_past_arc::a_march_ends_at_the_arc_s_end_at_every_size`, seven of those sizes against the closed volume; `a_step_too_long_is_shortened_and_a_rail_that_runs_out_is_refused` in `trace.rs`: an end 0, 1e-12 and 1e-10 off the line is taken, on either side and marched either way; 1e-8 and 1e-6 off, the line keeps a knot of its own; an even step to
   the same parameter and a refused aim leave no mark, and a wall's foot and a floor's of unlike speeds are each judged by their own. `kinked_wall_past_arc::an_exit_at_the_arc_s_end_stays_as_measured`: at both ends, the exit's two feet one place, the rail's end at one of them.
 - sampled: none. retries: none. slow-downs: one station more on a step that ends at such a line beside the edge's end; not measured. splits: none.
@@ -175447,10 +175447,11 @@ A bar out of a block's side, or a slot in it, whose top cuts the round over that
 
 - **A chord beside a cubic (PF10356).** The cut touches the end of its wall's extent at `J1`. The slope of its pcurve there is a parabola's through three vertices, zero across the wall's end but for rounding; the next control fell 2.4e-12 past the extent, the span was refused as a cubic, and 7.5e-5 was read for 1.5e-4.
   `field::along_side`: at a vertex nearer a side than both its neighbours the run turns back from that side, so its slope across it is cut to what keeps the controls beside it in the extent. A run that passes on through the vertex keeps its slope, however near the side; no coordinate's size is read.
-- **Spans too long for the bend (PF11281).** On 8 degrees a vertex the parabola's slopes leave the cubic's curvature out by up to 7 %: 9.86e-5 written where the crossing turns by 1.06e-4. Main read this round right only because its spans there were chords first, which `bent_through` halves. It now halves the spans of a bend under twice the check's least radius whether they are chords or not, down to `TIGHT_SPAN` (8e-6): shorter, and `bend_pieces` finds no cut that leaves both parts out of the check's inner pole zone.
+- **Spans too long for the bend (PF11281).** On 8 degrees a vertex the parabola's slopes leave the cubic's curvature out by up to 7 %: 9.86e-5 written where the crossing turns by 1.06e-4. Main read this round right only because its spans there were chords first, which `bent_through` halves. It now halves the spans of a bend under twice the check's least radius whether they are chords or not. A cubic's span is split again only while it is over `TIGHT_SPAN` (8e-6): split further, and `bend_pieces` finds no cut that leaves both parts out of the check's inner pole zone. That is a threshold for trying, not a bound: a split that cannot be solved or does not help the turn, and the last round, leave longer spans.
 - **A halving point left on its chord (PF11281).** `march::middle_point` solved to the march's coincidence only, a gap times the sine of the crossing angle (2e-3 here): the middle of a chord of 1.1e-5 passed unsolved, 1.2e-7 off the curve, and the bend beside it read 4.7e-5 for 1.29e-4. It is solved in stages, as near as the corrections get.
 - **A bend left whole for a check that does not pass it (PF10355).** `Insert` cuts a marched cut's tight end off as its own edge (PF4052) but left a certified or decided crossing to the check's true knee (PF2147), which needs the crossing known to an eighth of the bend's radius. Which of the two a round's cut is goes with the last digits: arc 5, `-4e-4`, radius 0.0435 is marched on main and cut, and a rounding further it is a crossing known to 2.3e-6 with a bend of 1.74e-5.
-  So main hides no bend: its own edge there holds 1.7474e-5. `scx_check::knees_pass` asks what the check will ask, and the bend is cut off where the answer is no.
+  So main hides no bend: its own edge there holds 1.7474e-5. `scx_check::knees_pass` asks the check's own radius questions (test 13 of each pcurve against the recorded trim's tolerance, the certified test 14 of the curve, each on the spans over the edge's interval, a reading below passed only as a true knee), and the bend is cut off where the answer is no.
+  It says no more often than the check does: what the check clears by a trim's image, an end's stretch or tangent faces at an end is not asked. The finished check still decides.
 
 | beside a kinked wall, Full check | main 060e1ef338 | here |
 |---|---|---|
@@ -175459,10 +175460,19 @@ A bar out of a block's side, or a slot in it, whose top cuts the round over that
 | 480 more (24 radii from 0.04 to 0.1205, kinks -5e-3 to -4e-4), Prove | 472, 8 | 477, 3 |
 | a torus's equator, 100, and beside a post, 25: refused | 53, 1 | 53, 1 |
 
-No round that main has clean gets a finding, and no volume moves by more than 1e-6. The three left of the 480 have a finding on main too: two bends of 9.95e-5, under the check's 1e-4, that no cut takes off, and a `Kink` far out (arc 5, -2e-3, radius 0.089).
+No round that main has clean gets a finding, and no volume moves by more than 1e-6. Counted again with the check's own radius tests in `knees_pass`: the same. The three left of the 480 have a finding on main too: two bends of 9.95e-5, under the check's 1e-4, that no cut takes off, and a `Kink` far out (arc 5, -2e-3, radius 0.089).
 - Tests: scx-ssi `field::tests::{a_run_that_touches_its_extent_s_side_keeps_its_cubics, a_run_that_passes_beside_its_extent_s_side_keeps_its_slope, a_slope_is_held_only_where_the_run_turns_back}`, and `a_tight_bend_s_chords_are_halved_on_the_curve` now holds the points to rounding; scx-blend
-  `kinked_wall_past_arc::{a_thin_round_s_cut_turns_at_the_wall_s_end, a_bend_just_over_the_least_radius_is_written_with_it, a_far_bend_s_halves_stand_on_the_curve, a_crossing_s_bend_the_check_cannot_pass_is_its_own_edge}`, and `a_wall_kinked_in_runs_on` takes the one size it left out (0.3 at -4e-4).
-- sampled: none. retries: none. splits: none. slow-downs: a unit of work a point halving a tight bend, and the check's radius readings on a crossing whose end is that tight; not measured.
+  `kinked_wall_past_arc::{a_thin_round_s_cut_turns_at_the_wall_s_end, a_bend_just_over_the_least_radius_is_written_with_it, a_far_bend_s_halves_stand_on_the_curve, a_crossing_s_bend_the_check_cannot_pass_is_its_own_edge}`, and `a_wall_kinked_in_runs_on` takes the one size it left out (0.3 at -4e-4); scx-check `knee::tests` (three) and `knee_sharper::a_draft_s_knees_pass_where_the_check_passes_them`; scx-ssi `field::tests::a_run_s_least_radius_pays_as_it_is_read`.
+- sampled: none. retries: none. splits: none. slow-downs: a unit of work a point halving a tight bend, a unit for each 1,024 vertices of a run measured for it, and the check's radius tests on a crossing whose end `bend_pieces` would cut. One operation in instructions (one core, test profile, main 060e1ef338 against this row on it, equal faces):
+
+| | main, Prove | here | main, Sample | here |
+|---|---|---|---|---|
+| a block's edge, radius 2 | 4.95 M | 4.94 M | 3.36 M | 3.36 M |
+| the closed top chain of a block with four round corners, radius 1 | 77.4 M | 77.4 M | 61.7 M | 61.7 M |
+| a torus less a slanted cylinder | 1,043 M | 1,043 M | 455 M | 455 M |
+| arc 5, kink -1e-3, radius 0.103 | 4,332 M | 4,558 M (+5.2 %) | 824 M | 824 M (+0.1 %) |
+| arc 5, kink -4e-4, radius 0.0435 | 2,778 M | 1,882 M (-32 %) | 1,113 M | 1,113 M |
+
 
 ### PF10533 as built (12-27, PR #872, issue #871): a round that leaves a closed side and comes back
 

@@ -2468,6 +2468,31 @@ fn a_tight_bend_s_chords_are_halved_on_the_curve() {
     assert_eq!((same.len(), work), (9, 0));
 }
 
+/// Row PF11281: the run's least radius is paid for and stopped as its vertices are read, and a run
+/// whose tight cubics are all too short to split is not measured.
+#[test]
+fn a_run_s_least_radius_pays_as_it_is_read() {
+    let xs: Vec<f64> = (0..3000).map(|i| 1e-3 * f64::from(i)).collect();
+    let vs = along_x(&xs, 0.0);
+    let ask = |limit, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let got = super::least_radius(&vs, &mut budget, stop);
+        (got, budget.used())
+    };
+    let (got, work) = ask(3, &Stop::new());
+    assert!((got.unwrap() - 1e-4).abs() < 1e-15);
+    assert_eq!(work, 3);
+    for limit in 0..3 {
+        assert!(matches!(
+            ask(limit, &Stop::new()).0,
+            Err(SsiError::Budget(_))
+        ));
+    }
+    let stop = Stop::new();
+    stop.set();
+    assert!(matches!(ask(9, &stop), (Err(SsiError::Stopped), 1)));
+}
+
 /// Row PF10356: a run that touches the side of its extent at a vertex, in a bend of `1.5e-4`,
 /// keeps cubic spans there whatever its spacing either side: its slope across that side is zero,
 /// and no control point falls past it by a rounding. The side stands on the vertex or a rounding

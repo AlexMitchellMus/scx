@@ -52,6 +52,7 @@ use scx_curve::{Curve, EndSupport, PropertyError, ShapeCheck, ShapeTest, ShapeVe
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Mark, Proofs};
 use scx_num::extent1d::Extent1d;
+use scx_num::units::Resolution;
 use scx_nurbs::NurbsCurve;
 use scx_record::{Record, Writer};
 
@@ -59,7 +60,7 @@ use crate::error::CheckError;
 use crate::findings::{Finding, ShapeOpen, Undecided};
 use crate::gaps::Found;
 use crate::knee::{self, Knee};
-use crate::trims::{bounds_plane, faces_tangent};
+use crate::trims::{BLOCK, bounds_plane, faces_tangent, pay};
 
 /// The shape answers of the body's NURBS edge curves, by edge order, the edges sharing what
 /// is left of `budget`.
@@ -347,6 +348,41 @@ fn knee_at(edge: Edge<'_>, test: ShapeTest, at: f64) -> Option<Knee> {
     })
 }
 
+/// Whether the certified test 14 passes `curve` over `interval`, read on the piece the check reads
+/// ([`spans_over`]) with nothing granted at its ends, where `passes(t)` may pass over a failure at
+/// `t`. The other tests' failures are passed over; one left undecided is `false`.
+pub(crate) fn radius_pass(
+    curve: &Arc<NurbsCurve<3>>,
+    interval: Extent1d,
+    res: Resolution,
+    mut passes: impl FnMut(f64) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CheckError> {
+    // the piece's copy of the curve, and the tests' own pass over its points
+    pay((curve.points().len() / BLOCK) as u64, budget, stop)?;
+    let (lo, hi) = spans_over(curve, interval);
+    let piece = match Extent1d::new(lo, hi) {
+        Some(over) if over != curve.domain() => match curve.trimmed(over) {
+            Ok(p) => Arc::new(p),
+            Err(_) => return Ok(false),
+        },
+        _ => Arc::clone(curve),
+    };
+    let check = ShapeCheck {
+        curve: piece,
+        ends: [EndSupport::Free; 2],
+        res,
+    };
+    let mut pass = |test, at| test != ShapeTest::Radius || passes(at);
+    match check.run_passing(&mut pass, budget, stop) {
+        Ok((verdict, _)) => Ok(verdict == ShapeVerdict::Passes),
+        Err(PropertyError::Stopped) => Err(CheckError::Cancelled),
+        Err(PropertyError::Exhausted(e)) => Err(CheckError::Exhausted { limit: e.limit }),
+        Err(_) => Ok(false),
+    }
+}
+
 /// The inner ends of test 14's runs on `edge`'s NURBS curve, strictly inside its interval,
 /// at which the run before ends below the check's tolerance
 /// ([`ShapeCheck::radius_run_ends`], on the piece of the curve the check reads: its whole
@@ -388,15 +424,12 @@ pub fn radius_run_ends(body: &Brep, edge: EdgeId) -> Vec<f64> {
 pub(crate) fn spans_over<const D: usize>(curve: &NurbsCurve<D>, interval: Extent1d) -> (f64, f64) {
     let domain = curve.domain();
     let knots = curve.knots();
-    let lo = knots
-        .iter()
-        .copied()
-        .filter(|&k| k <= interval.min())
-        .fold(domain.min(), f64::max);
-    let hi = knots
-        .iter()
-        .copied()
-        .filter(|&k| k >= interval.max())
-        .fold(domain.max(), f64::min);
-    (lo, hi)
+    let before = knots.partition_point(|&k| k <= interval.min());
+    let past = knots.partition_point(|&k| k < interval.max());
+    let lo = before.checked_sub(1).and_then(|i| knots.get(i));
+    let hi = knots.get(past);
+    (
+        lo.map_or_else(|| domain.min(), |&k| k.max(domain.min())),
+        hi.map_or_else(|| domain.max(), |&k| k.min(domain.max())),
+    )
 }
