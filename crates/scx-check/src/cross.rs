@@ -585,7 +585,7 @@
 //! there is no side to tell: the pair is read by the coincident rule above, as it was
 //! before the faces shared the edge, and the tie is no [`Undecided::FacesTangent`]. Any
 //! other tied pair stays [`Undecided::FacesTangent`], unless the two normals are proved
-//! transverse along a meridian screw's edge ([`transverse_screw_edge`]) or a net shows the two parting
+//! transverse along a meridian screw's edge ([`flank::transverse_screw_edge`]) or a net shows the two parting
 //! (below).
 //!
 //! **A slow parting at higher order** (row `PF7486`). A plane and a NURBS face that leaves it

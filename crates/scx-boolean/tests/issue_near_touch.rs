@@ -46,7 +46,8 @@ fn a_rod_joins_a_ring_of_its_own_bore_a_hair_off_centre() {
         let want = PI * (31.75 * 31.75 - r * r) * r + PI * r * r * 152.4 - out * r;
         let b = run(&ring, &bar, BooleanOp::Union);
         // where the walls lie within the resolution, 1e-5, they are one wall, and the sliver
-        // between them stays: at an angle a from the shift they are d cos(a) apart
+        // between them stays: at an angle a from the shift, measured from the midpoint of the two
+        // axes, they are d cos(a) apart
         let near = (1e-5 / d.max(1e-5)).min(1.0);
         let sliver = out * r * (1.0 - (1.0 - near * near).sqrt());
         let (over, by) = (volume(&b) - want, 1e-9 * want);
