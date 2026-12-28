@@ -815,6 +815,39 @@ fn a_corner_given_twice_does_not_widen_the_tight_box() {
     }
 }
 
+/// A copy of a point two rounding steps away gives turns that are all rounding, and an edge of a
+/// few of the smallest numbers has a length with no digits. Neither loses the least rectangle:
+/// the areas are those of exact arithmetic.
+#[test]
+fn the_tight_box_of_points_given_twice_is_the_least_one() {
+    let area = |flat: &[[f64; 2]]| {
+        let pts = flat.iter().map(|&[x, y]| pt(x, y, 0.0)).collect();
+        let tight = PointSet::with_normal(pts, 1e-6, UnitVec3::Z).tight_pbox();
+        tight.unwrap().xy_area()
+    };
+    let scattered = [
+        [6413.532324341972, 75421.02917141603],
+        [23297.014111606648, 55285.01017869788],
+        [23297.01411160665, 55285.01017869787],
+        [57129.47906790492, 7178.48543479066],
+        [68927.07265498002, 5599.829564520835],
+        [90034.96326396696, 8096.6543612373125],
+        [92777.98115662177, 9836.265846827713],
+        [86124.36834514582, 74757.7390488645],
+        [34381.97998247332, 93961.0109196008],
+        [11492.465462189255, 81820.62952937584],
+    ];
+    let least = 6756362927.817931;
+    let got = area(&scattered);
+    assert!((got - least).abs() <= 1e-9 * least, "{got}");
+    // a corner at 0, with copies one step of the smallest number away
+    let e = f64::from_bits(1);
+    let cornered = [[0.0, 1.0], [1.0, 0.0], [4.0, 4.0], [e, -e], [-e, e]];
+    let least = 7.84;
+    let got = area(&cornered);
+    assert!((got - least).abs() <= 1e-9 * least, "{got}");
+}
+
 // ----- closed loops -----------------------------------------------------------------------
 
 /// The shoelace sum of an integer polygon in the plane z = 0.

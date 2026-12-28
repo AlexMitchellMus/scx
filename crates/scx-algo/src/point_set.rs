@@ -32,8 +32,8 @@
 //! their convex hull, a rotating-calipers walk over the hull and one box pass. The walk gives
 //! a lower bound of the area for each edge. One more pass over the hull measures each edge
 //! whose bound is less than the best area: usually one or two edges. If many vertices of a
-//! round hull are doubled one rounding step apart, it can be almost all edges. Then the cost
-//! is quadratic in the vertices of the hull.
+//! round hull are there three times or more, one rounding step apart, it can be almost all
+//! edges. Then the cost is quadratic in the vertices of the hull.
 //! [`PointLoop::area`] is one pass, [`PointLoop::containment`] one pass after the box test.
 //!
 //! Deviations:
@@ -64,8 +64,12 @@
 //!   bent to one side of its plane is [`PointSetType::Scattered`], with the frame and box
 //!   that follow.
 
+use core::cmp::Ordering;
+
 use scx_num::error::Result;
 use scx_num::extent3d::Extent3d;
+use scx_num::predicates::orient2d;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3};
 
 use crate::geom::fit::{PointSetType, best_fit_plane, best_fit_point};
@@ -293,9 +297,10 @@ fn convex_hull(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     if pts.len() < 3 {
         return pts;
     }
-    let turn = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| {
-        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-    };
+    // Exact: a point given twice, one rounding step apart, gives a turn that is all rounding,
+    // and the wrong sign keeps a point inside the hull and loses an edge.
+    let at = |[x, y]: [f64; 2]| Point2::new(x, y);
+    let left = |o, a, b| orient2d(at(o), at(a), at(b)) == Ordering::Greater;
     let mut hull: Vec<[f64; 2]> = Vec::with_capacity(pts.len() + 1);
     // the lower chain left to right, then the upper one back
     for pass in [pts.as_slice(), &[]] {
@@ -303,7 +308,7 @@ fn convex_hull(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     }
     for &p in &pts {
         while let [.., a, b] = hull[..] {
-            if turn(a, b, p) > 0.0 {
+            if left(a, b, p) {
                 break;
             }
             hull.pop();
@@ -314,7 +319,7 @@ fn convex_hull(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     for &p in pts.iter().rev().skip(1) {
         while hull.len() >= lower {
             let [.., a, b] = hull[..] else { break };
-            if turn(a, b, p) > 0.0 {
+            if left(a, b, p) {
                 break;
             }
             hull.pop();
@@ -338,6 +343,10 @@ fn least_area_direction(hull: &[[f64; 2]]) -> Option<[f64; 2]> {
         let (a, b) = (at(i), at(i + 1));
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
         let len = scx_num::fmath::hypot(dx, dy);
+        if len < f64::MIN_POSITIVE {
+            // such a length has few digits: scaled first, or the direction is not unit
+            return scx_num::math::unit_2d([dx, dy]).unwrap_or([f64::NAN; 2]);
+        }
         [dx / len, dy / len]
     };
     match m {
@@ -354,34 +363,31 @@ fn least_area_direction(hull: &[[f64; 2]]) -> Option<[f64; 2]> {
     let mut far = arg(&|i| dot(at(i), e0));
     let mut top = arg(&|i| dot(at(i), n0));
     let mut back = arg(&|i| -dot(at(i), e0));
+    // The next vertex from `k` on where the key stops growing. It looks past one vertex, because
+    // a corner given twice ties with its copy. At most m steps.
+    let climb = |mut k: usize, key: &dyn Fn(usize) -> f64| {
+        for _ in 0..m {
+            let here = key(k);
+            if key(k + 1) > here {
+                k += 1;
+            } else if key(k + 2) > here {
+                k += 2;
+            } else {
+                break;
+            }
+        }
+        k
+    };
     let mut bounds = Vec::with_capacity(m);
     let mut least = (f64::INFINITY, e0);
     for i in 0..m {
         let e = edge(i);
         let n = [-e[1], e[0]];
-        // each extreme only moves forward as the edge turns; m steps bound each walk
-        for _ in 0..m {
-            if dot(at(far + 1), e) > dot(at(far), e) {
-                far += 1;
-            } else {
-                break;
-            }
-        }
-        for _ in 0..m {
-            if dot(at(top + 1), n) > dot(at(top), n) {
-                top += 1;
-            } else {
-                break;
-            }
-        }
-        for _ in 0..m {
-            if dot(at(back + 1), e) < dot(at(back), e) {
-                back += 1;
-            } else {
-                break;
-            }
-        }
-        // Two vertices one rounding step apart can tie and stop a walk too early, and the
+        // each extreme only moves forward as the edge turns
+        far = climb(far, &|k| dot(at(k), e));
+        top = climb(top, &|k| dot(at(k), n));
+        back = climb(back, &|k| -dot(at(k), e));
+        // Vertices one rounding step apart can tie and stop a walk too early, and the
         // edge between them has a direction of its own. But each walk stops at a vertex, so
         // this is at most the area around all vertices.
         let bound = (dot(at(far), e) - dot(at(back), e)) * (dot(at(top), n) - dot(at(i), n));
