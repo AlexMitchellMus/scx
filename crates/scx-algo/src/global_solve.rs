@@ -92,7 +92,8 @@ pub enum Operation {
     Find,
     /// The nearest intersections along a ray from the first tree's box (`SM_SO_RAYFIRE`).
     Rayfire {
-        /// The ray direction (`opt_vectors[0]`).
+        /// The ray direction, of unit length (`opt_vectors[0]`): the box test reads the
+        /// distance along the ray in its lengths.
         direction: Vec3,
     },
     /// Minimise the 3D signed distance along `direction` (`SM_SO_3D_SIGNED_DIRECTED_MINIMIZE`).
@@ -171,7 +172,8 @@ pub enum Operation {
     ProjectedTangency,
     /// The minimum pivot angle about `pivot` (`SM_SO_SIGNED_PIVOT_MINIMIZE`).
     SignedPivotMinimize {
-        /// The pivot axis (`opt_vectors[0]`).
+        /// The pivot axis, of unit length (`opt_vectors[0]`): the box test reads the distance
+        /// from it in the square of its length.
         axis: Vec3,
         /// The pivot point (`opt_vectors[1]`).
         pivot: Point3,
@@ -1049,8 +1051,19 @@ const AXIS_PAD: f64 = 128.0 * f64::EPSILON;
 /// underflows (a length below 1e-161).
 const LEAST_SIZE: f64 = 1e-135;
 
-/// The size from which [`directed`] prunes nothing.
+/// The size from which the sphere tests prune nothing: the square of a distance between points
+/// of a larger one can overflow, and an infinite distance is more than any radius.
 const LARGEST_SIZE: f64 = 1e150;
+
+/// The parameter of the foot of `q` on the line `p + t v` for a sphere test, `None` where the
+/// test must keep its pair: `v` has no direction ([`geom::line::line_closest_point`]), or is so
+/// long that `t` can lose digits, or a product with it overflow.
+fn foot_parameter(p: Point3, v: Vec3, q: Point3) -> Option<f64> {
+    if !(v.length_squared() < 1e200) {
+        return None;
+    }
+    geom::line::line_closest_point(p, v, q)
+}
 
 /// The size that bounds the rounding of a test of `b`: its largest coordinate, and at least
 /// [`LEAST_SIZE`].
@@ -1145,16 +1158,26 @@ fn may_contain_two(
             let s2 = enclosing_sphere(b1);
             let v1 = axis.cross(s1.center - pivot).cross(axis);
             let v2 = axis.cross(s2.center - pivot).cross(axis);
-            let tol = tol + AXIS_PAD * pair_size(b0, b1).max(pivot.max_dimension());
+            let size = pair_size(b0, b1).max(pivot.max_dimension());
+            if !(size < LARGEST_SIZE) {
+                return true;
+            }
+            let tol = tol + AXIS_PAD * size;
             !((v1.length() - v2.length()).abs() - tol > s1.radius + s2.radius)
         }
         Operation::Rayfire { direction } => rayfire(direction, b0, b1, tol, best_sq),
         Operation::Signed3dDirectedMinimize { direction } => {
             let s1 = enclosing_sphere(b0);
             let s2 = enclosing_sphere(b1);
-            let t = closest_t(s1.center, direction, s2.center);
+            let size = pair_size(b0, b1);
+            if !(size < LARGEST_SIZE) {
+                return true;
+            }
+            let Some(t) = foot_parameter(s1.center, direction, s2.center) else {
+                return true;
+            };
             let closest = s1.center + t * direction;
-            let tol = tol + LINE_PAD * pair_size(b0, b1).max(tol);
+            let tol = tol + LINE_PAD * size.max(tol);
             // the spheres do not meet along the direction
             if closest.distance(s2.center) > s1.radius + s2.radius + tol {
                 return false;
@@ -1203,9 +1226,13 @@ fn projected_extreme(
     let Some(projected) = point_project_to_plane(s2.center, s1.center, normal) else {
         return true;
     };
+    let size = pair_size(b0, b1);
+    if !(size < LARGEST_SIZE) {
+        return true;
+    }
     let centres = s1.center.distance(projected) * scale;
     // the tolerance is in the objective's units, and so is the margin
-    let tol = tol + LINE_PAD * (pair_size(b0, b1) * scale).max(tol);
+    let tol = tol + LINE_PAD * (size * scale).max(tol);
     let r1 = s1.radius * scale + tol;
     let r2 = s2.radius * scale;
     let bound = if maximizes {
@@ -1226,6 +1253,11 @@ fn projected_extreme(
 
 /// The projected, rotated and perspective intersection tests: the spheres projected to a
 /// common plane do not meet.
+///
+/// The perspective test can refuse boxes that hold an answer: it bounds a sphere's image by
+/// four offsets from its centre, and those can all lie along the sight line. Seen from the
+/// origin on the plane z = 1, the cube `[-1, 1]^2 x [2, 4]` holds a point behind
+/// (0.5, 0.5, 1), and the two are refused.
 fn projected_intersect(op: &Operation, b0: &Extent3d, b1: &Extent3d, tol: f64) -> bool {
     let s1 = enclosing_sphere(b0);
     let s2 = enclosing_sphere(b1);
@@ -1238,7 +1270,11 @@ fn projected_intersect(op: &Operation, b0: &Extent3d, b1: &Extent3d, tol: f64) -
             axis,
             x_axis,
         } => {
-            r1 += AXIS_PAD * pair_size(b0, b1).max(point.max_dimension());
+            let size = pair_size(b0, b1).max(point.max_dimension());
+            if !(size < LARGEST_SIZE) {
+                return true;
+            }
+            r1 += AXIS_PAD * size;
             (
                 s1.center
                     .rotate_project_point_to_plane(point, *axis, *x_axis),
@@ -1274,7 +1310,11 @@ fn projected_intersect(op: &Operation, b0: &Extent3d, b1: &Extent3d, tol: f64) -
             (p1, p2)
         }
         Operation::ProjectedIntersect { normal } => {
-            r1 += LINE_PAD * pair_size(b0, b1);
+            let size = pair_size(b0, b1);
+            if !(size < LARGEST_SIZE) {
+                return true;
+            }
+            r1 += LINE_PAD * size;
             match point_project_to_plane(s2.center, s1.center, *normal) {
                 Some(p2) => (s1.center, p2),
                 None => return true,
@@ -1359,10 +1399,16 @@ fn directed(
 fn rayfire(direction: Vec3, b0: &Extent3d, b1: &Extent3d, tol: f64, best_sq: f64) -> bool {
     let start = b0.min();
     let s = enclosing_sphere(b1);
-    let t = closest_t(start, direction, s.center);
-    let closest = start + t * direction;
     // the size includes the start, a corner of the first box
-    let margin = LINE_PAD * pair_size(b0, b1);
+    let size = pair_size(b0, b1);
+    if !(size < LARGEST_SIZE) {
+        return true;
+    }
+    let Some(t) = foot_parameter(start, direction, s.center) else {
+        return true;
+    };
+    let closest = start + t * direction;
+    let margin = LINE_PAD * size;
     let tol = tol + margin;
     // the sphere misses the line
     if closest.distance(s.center) > s.radius + tol {

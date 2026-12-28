@@ -879,6 +879,96 @@ fn sphere_tests_keep_a_box_of_one_rounding_step_with_its_corner() {
     }
 }
 
+/// Two boxes that share the origin are kept at each size: from about 1e154 the square of the
+/// distance of their centres is infinite, and more than any radius. The same where only the point
+/// on the axis is that far. Boxes that are apart are refused at an ordinary size.
+#[test]
+fn sphere_tests_keep_boxes_that_share_a_point_at_any_size() {
+    let (z, x) = (UnitVec3::Z, UnitVec3::X);
+    let turned = |point| Operation::RotatedProjectedIntersect {
+        point,
+        axis: z,
+        x_axis: x,
+    };
+    let pivoted = |pivot| Operation::SignedPivotMinimize { axis: *z, pivot };
+    let o = Point3::ORIGIN;
+    let mut operations = vec![
+        Operation::ProjectedIntersect { normal: z },
+        turned(o),
+        pivoted(o),
+        Operation::Signed3dDirectedMinimize { direction: *z },
+        Operation::Rayfire { direction: *x },
+        Operation::ProjectedMinimize { normal: *z },
+    ];
+    operations.extend(directed_operations(Vec3::Y, *z));
+    let line = |a: f64, b: f64| boxed([a, 0.0, 0.0], [b, 0.0, 0.0]);
+    for op in &operations {
+        for s in [1.0, 1e100, 1e149, 1e151, 2_f64.powi(512), 1e200, 1e300] {
+            // no best yet
+            let best = if op.maximizes() { 0.0 } else { f64::INFINITY };
+            for pair in [[line(-s, 0.0), line(0.0, s)], [line(0.0, s), line(-s, 0.0)]] {
+                // the ray starts at the lowest corner of the first box: only the first order meets
+                if matches!(op, Operation::Rayfire { .. }) && pair[0].x_min() == 0.0 {
+                    continue;
+                }
+                assert!(may_contain(op, &pair, 0.0, best), "{op:?} {s:e}");
+            }
+        }
+    }
+    for far in [1e151, 1e200, 1e300] {
+        let away = Point3::new(far, far, 0.0);
+        for op in [turned(away), pivoted(away)] {
+            let pair = [line(-1.0, 0.0), line(0.0, 1.0)];
+            assert!(may_contain(&op, &pair, 0.0, f64::INFINITY), "{op:?}");
+        }
+    }
+    let apart = [line(-1.0, 0.0), line(1.0, 2.0)];
+    for op in &operations[..2] {
+        assert!(!may_contain(op, &apart, 0.0, f64::INFINITY), "{op:?}");
+    }
+}
+
+/// Two points one apart along the direction are kept, however short or long the direction is:
+/// one with no usable length gives no foot, which is not a foot at the start. Across the
+/// direction they are refused at an ordinary length.
+#[test]
+fn signed_direction_test_keeps_points_along_a_direction_of_any_length() {
+    let at = |x: f64| boxed([x, 0.0, 0.0], [x, 0.0, 0.0]);
+    for length in [
+        1e-300, 1e-160, 1e-14, 1e-12, 1.0, 1e12, 1e99, 1e101, 1e160, 1e300,
+    ] {
+        let along = Operation::Signed3dDirectedMinimize {
+            direction: Vec3::X * length,
+        };
+        assert!(
+            may_contain(&along, &[at(0.0), at(1.0)], 0.0, 4.0),
+            "{length:e}"
+        );
+        assert!(
+            may_contain(&along, &[at(1.0), at(0.0)], 0.0, -0.5),
+            "{length:e}"
+        );
+        let ray = Operation::Rayfire {
+            direction: Vec3::X * length,
+        };
+        if length <= 1e-14 || length >= 1e101 {
+            assert!(
+                may_contain(&ray, &[at(0.0), at(1.0)], 0.0, 4.0),
+                "{length:e}"
+            );
+        }
+    }
+    for length in [1e-11, 1.0, 1e12, 1e99] {
+        let across = Operation::Signed3dDirectedMinimize {
+            direction: Vec3::Y * length,
+        };
+        assert!(
+            !may_contain(&across, &[at(0.0), at(1.0)], 0.0, 4.0),
+            "{length:e}"
+        );
+    }
+}
+
 /// A maximising search keeps the true maximum whichever of two nearly equal candidates arrives
 /// first, and the best squared value is that maximum's square. The candidates differ in value
 /// by less than the tolerance and in parameter by less than a ten thousandth of the interval, so
