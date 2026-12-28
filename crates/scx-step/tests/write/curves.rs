@@ -304,12 +304,16 @@ fn the_two_components_keep_their_own_sets_also_in_separate_files() {
 #[test]
 fn an_unwritable_member_is_refused_at_the_same_place_in_plan_and_write() {
     let opts = WriteOptions::default();
-    let (line, spline) = (line(), spline());
+    let (line, circle, spline) = (line(), circle(), spline());
     let parabola = Curve::Parabola(Parabola::new(at([0.0; 3]), mm(2.0), Sense::Forward).unwrap());
     let good = member("valid", &line, 0.0, 1.0);
     for (bad, cause) in [
         (member("zero", &line, 1.0, 1.0), CurveCause::Interval),
         (member("outside", &spline, 1.0, 4.0), CurveCause::Interval),
+        (
+            member("a turn and a half", &circle, 1.0, 1.0 + 3.0 * PI),
+            CurveCause::Interval,
+        ),
         (
             member("other", &parabola, 0.0, 1.0),
             CurveCause::Unsupported,
@@ -346,5 +350,109 @@ fn an_unwritable_member_is_refused_at_the_same_place_in_plan_and_write() {
                 cause: CurveCause::Empty
             }
         );
+    }
+}
+
+/// The sets of the one part of `sets` after a write and a read.
+fn reread(sets: Vec<CurveSet<'_>>) -> Vec<scx_step::CurveSet> {
+    let parts = [Part {
+        name: "sketch",
+        curves: sets,
+        ..Part::default()
+    }];
+    let (_, got) = roundtrip(&parts, Ap242Edition::Second);
+    assert!(got.built.is_empty());
+    for (given, set) in parts[0].curves.iter().zip(&got.curves) {
+        check(given, set);
+    }
+    assert_eq!(got.curves.len(), parts[0].curves.len());
+    got.curves
+}
+
+/// What is read has the intervals that were given, and written again from what was read it is
+/// the same: whole turns from any start, a closed spline whole, a piece of a micrometre.
+#[test]
+fn the_intervals_read_are_those_given_and_stay_on_a_second_way() {
+    let (line, circle, spline) = (line(), circle(), spline());
+    let oval = Curve::Ellipse(
+        Ellipse::new(at([1.0, 2.0, 3.0]), mm(7.0), mm(2.0), Sense::Reversed).unwrap(),
+    );
+    let tall = Curve::Ellipse(
+        Ellipse::new(at([1.0, 2.0, 3.0]), mm(2.0), mm(7.0), Sense::Forward).unwrap(),
+    );
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap();
+    let corners = vec![[0.0; 3], [4.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0; 3]];
+    let closed = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, corners, None).unwrap()));
+    let given = vec![
+        CurveSet {
+            name: "one",
+            curves: vec![
+                member("line", &line, -0.5, 0.75),
+                member("short", &line, 1.0, 1.0 + 2e-4),
+                member("arc", &circle, 1.75 * PI, 2.25 * PI),
+                member("arc below", &circle, -7.0, -6.5),
+                member("whole", &circle, 0.1, 0.1 + TAU),
+                member("oval", &oval, -0.2, 1.3),
+            ],
+        },
+        CurveSet {
+            name: "two",
+            curves: vec![
+                member("spline", &spline, 2.5, 5.25),
+                member("closed", &closed, 0.0, 3.0),
+            ],
+        },
+        CurveSet {
+            name: "turned",
+            curves: vec![
+                member("tall", &tall, 0.4, 0.4 + TAU),
+                CurveUse {
+                    reversed: true,
+                    ..member("back", &spline, 2.5, 5.25)
+                },
+            ],
+        },
+    ];
+    let first = reread(given.clone());
+    // A line is read by the millimetre along it, and this one's vector is 5 mm long. An
+    // ellipse written by its longer axis is read by that one, and a reversed use along its own
+    // way: the third set has the points given, and intervals of its own.
+    for (a, b) in given.iter().zip(&first).take(2) {
+        for (a, b) in a.curves.iter().zip(&b.curves) {
+            let scale = if matches!(a.curve, Curve::Line(_)) {
+                5.0
+            } else {
+                1.0
+            };
+            let (want, got) = (a.range, b.pieces[0].range);
+            close(got.min(), scale * want.min(), 1e-15);
+            close(got.max(), scale * want.max(), 1e-15);
+        }
+    }
+    let again: Vec<_> = first
+        .iter()
+        .map(|set| CurveSet {
+            name: &set.name,
+            curves: set
+                .curves
+                .iter()
+                .map(|c| CurveUse {
+                    name: &c.name,
+                    curve: &c.pieces[0].curve,
+                    range: c.pieces[0].range,
+                    reversed: false,
+                })
+                .collect(),
+        })
+        .collect();
+    let second = reread(again);
+    for (a, b) in first.iter().zip(&second) {
+        assert_eq!(a.name, b.name);
+        for (a, b) in a.curves.iter().zip(&b.curves) {
+            assert_eq!(a.name, b.name);
+            let (want, got) = (a.pieces[0].range, b.pieces[0].range);
+            close(got.min(), want.min(), 1e-15);
+            close(got.max(), want.max(), 1e-15);
+        }
     }
 }

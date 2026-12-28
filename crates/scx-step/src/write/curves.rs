@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Named sets of bounded curves in a part's wireframe representation (ISO 10303-42).
 
-use core::f64::consts::FRAC_PI_2;
+use core::f64::consts::{FRAC_PI_2, TAU};
 use core::fmt;
 
 use scx_curve::Curve;
@@ -29,13 +29,18 @@ pub struct CurveSet<'a> {
 /// One bounded use of a line, circle, ellipse or B-spline, in millimetres and radians.
 /// A circular arc is a use of a circle over part of a turn. A full turn can start at
 /// any angle. Uses may share a basis and run opposite ways.
+///
+/// Read back it has the same points, in the order of the use. Its interval is the same on a
+/// circle, a spline and an ellipse whose x axis is the longer, unless the use is reversed. A
+/// line is read by the millimetre along it, and an ellipse by its longer axis.
 #[derive(Clone, Copy, Debug)]
 pub struct CurveUse<'a> {
     /// Name of this use, empty for an unnamed member.
     pub name: &'a str,
     /// The basis in the part's frame.
     pub curve: &'a Curve,
-    /// An interval of positive length on the given curve, within the knots for a spline.
+    /// An interval of positive length on the given curve, within the knots for a spline and of
+    /// one turn at most on a circle or an ellipse.
     pub range: Extent1d,
     /// Run from the high parameter to the low one.
     pub reversed: bool,
@@ -49,7 +54,8 @@ pub enum CurveCause {
     Empty,
     /// A curve other than the supported kinds, or one with no exact file form.
     Unsupported,
-    /// No positive interval, an end outside the spline domain, or unrepresentable trims.
+    /// No positive interval, an end outside the spline domain, more than one turn of a circle
+    /// or an ellipse, or unrepresentable trims.
     Interval,
     /// The file would exceed the reader's [`MAX_CURVE_SETS`] or [`MAX_CURVES`].
     Limit,
@@ -119,6 +125,13 @@ impl CurveUse<'_> {
             Curve::Circle(_) | Curve::Ellipse(_) => {
                 let turn = matches!(self.curve, Curve::Ellipse(e) if e.semi_y() > e.semi_x());
                 let shift = if turn { FRAC_PI_2 } else { 0.0 };
+                // The trims of a closed curve are points of it (ISO 10303-42), so a file cannot
+                // say how many times round, and readers differ on a turn and a half. A whole turn
+                // from any start may be a rounding of its ends longer.
+                let rounding = 2.0 * f64::EPSILON * lo.abs().max(hi.abs()).max(TAU);
+                if hi - lo > TAU + rounding {
+                    return Err(CurveCause::Interval);
+                }
                 if (lo - shift).abs().max((hi - shift).abs()) > FURTHEST_ANGLE
                     || lo - shift >= hi - shift
                 {
