@@ -2530,8 +2530,97 @@ fn off_its_plane(
     Ok(None)
 }
 
+/// Before the asks are parted, whether two unequal rounds must go to the crease trim
+/// together (#649). Only the ask whose first foot is off the flat would go first.
+/// Read the same two sections as [`cut_rounds`] without building either blend.
+///
+/// # Errors
+///
+/// A failed section read, a spent budget or a stop.
+pub(crate) fn unequal_rims_meet(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let [a, b] = asks else { return Ok(false) };
+    if plan.chains().len() != 2
+        || a.section != Section::Circle
+        || b.section != Section::Circle
+        || !matches!((&a.size, &b.size), (Size::Radius(r), Size::Radius(s)) if r != s)
+    {
+        return Ok(false);
+    }
+    let mut flat = None;
+    for o in plan.overflows() {
+        match *o {
+            Overflow::Off { face, .. } if flat.is_none() => flat = Some(face),
+            Overflow::Leaves { .. } => {}
+            _ => return Ok(false),
+        }
+    }
+    let Some(face) = flat else { return Ok(false) };
+    let surface = |f| body.face(f).map(scx_brep::Face::surface);
+    if !matches!(surface(face), Some(Surface::Plane(_))) {
+        return Ok(false);
+    }
+    let rim = |e| {
+        let wall = match body.edge_face_pair(e)? {
+            [f, w] | [w, f] if f == face => w,
+            _ => return None,
+        };
+        let Surface::Cylinder(_) = surface(wall)? else {
+            return None;
+        };
+        let EdgeShape::Curve {
+            curve: Curve::Circle(_),
+            ..
+        } = body.edge(e)?.shape()
+        else {
+            return None;
+        };
+        Some(e)
+    };
+    let mut rounds = Vec::with_capacity(2);
+    let mut flats = Flats::default();
+    for (i, c) in plan.chains().iter().enumerate() {
+        let ([link], Some(ask)) = (c.chain().links(), asks.get(c.ask())) else {
+            return Ok(false);
+        };
+        let Some(edge) = link.pieces().single().and_then(rim) else {
+            return Ok(false);
+        };
+        if c.bend() != Bend::Convex || !c.chain().is_closed() {
+            return Ok(false);
+        }
+        cx.stop.check()?;
+        budget.charge(1)?;
+        let Ok(mut r) = section(
+            body,
+            i,
+            c.ask(),
+            ask,
+            edge,
+            false,
+            &Nets::default(),
+            &mut flats,
+            budget,
+            cx,
+        )?
+        else {
+            return Ok(false);
+        };
+        r.off = turned_off(body, plan, &r, ask, budget, cx)?;
+        rounds.push(r);
+    }
+    let zone = cx.doc.resolution().zone().mm();
+    Ok(returning_rims(body, &rounds, face, zone)
+        && walls_past(body, &rounds, face, zone, budget, cx.stop)?)
+}
+
 /// Whether `rounds` are the two whole rims of a disc and of a hole off its centre in the plane
-/// `face`, of one radius, that cross at the thin end and leave flat between them at the wide end
+/// `face`, crossing at the thin end and leaving flat between them at the wide end
 /// (#649, row `PF9841`). A closed rail that starts off the flat there comes back to it, and the two
 /// regions are the ones taken away where the first stations lie on the flat and the trace records
 /// two leaves: neither has end cuts to be parted at in [`all_apart`].
@@ -2540,7 +2629,9 @@ fn off_its_plane(
 /// and the resolution, where a rail that is off the flat only touches the other rim. Both walls are
 /// cylinders square to the face; [`walls_past`] says that they reach down past the rounds.
 fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> bool {
-    let [a, b] = rounds else { return false };
+    let [first, second] = rounds else {
+        return false;
+    };
     let Some(flat) = body.face(face) else {
         return false;
     };
@@ -2563,13 +2654,13 @@ fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> boo
         let radial = between(r.start, t.centre).dot(held(foot));
         Some((t, size, radial))
     };
-    let (Some((a, r, da)), Some((b, s, db))) = (rim(a), rim(b)) else {
+    let (Some((a, r, da)), Some((b, s, db))) = (rim(first), rim(second)) else {
         return false;
     };
-    let (outer, hole) = if da.hi < 0. && db.lo > 0. {
-        (a, b)
+    let (outer, hole, outer_size) = if da.hi < 0. && db.lo > 0. {
+        (a, b, r)
     } else if db.hi < 0. && da.lo > 0. {
-        (b, a)
+        (b, a, s)
     } else {
         return false;
     };
@@ -2578,12 +2669,22 @@ fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> boo
     let thin = width - distance;
     let wide = width + distance;
     let margin = Ivl::from(zone);
-    let radius = Ivl::from(r);
-    r == s
-        && thin.lo > zone
-        && thin.hi < (radius + margin).lo
-        && wide.lo > (radius + radius + margin).hi
-        && (Ivl::from(outer.radius) - radius).lo > zone
+    let rail = Ivl::from(outer.radius) - Ivl::from(outer_size);
+    // Each foot that starts off the flat must reach past the opposite rim.
+    // The other may stay on the flat throughout. At the wide end the two
+    // insets together must leave some flat. For unequal sizes also check
+    // that the outer rail has not shrunk clear of the bore on its near side.
+    let off = match (first.off.contains(&true), second.off.contains(&true)) {
+        (true, true) => r.min(s),
+        (true, false) => r,
+        (false, true) => s,
+        (false, false) => return false,
+    };
+    thin.lo > zone
+        && thin.hi < (Ivl::from(off) + margin).lo
+        && wide.lo > (Ivl::from(r) + Ivl::from(s) + margin).hi
+        && rail.lo > zone
+        && (r == s || (rail + Ivl::from(hole.radius) - distance).lo > zone)
 }
 
 /// Whether the wall of each of `rounds` at the plane `face` reaches down past the round's foot all
@@ -13976,13 +14077,13 @@ mod tests {
             .find(|f| rims.iter().all(|r| f.uses().any(|u| u.edge().id() == *r)))
             .unwrap()
             .id();
-        let rounds = |size: f64| -> Vec<Round> {
-            let ask = BlendAsk {
-                edges: rims.to_vec(),
-                size: Size::Radius(mm(size)),
-                section: Section::Circle,
-            };
-            let one = |(i, &e): (usize, &EdgeId)| {
+        let rounds = |sizes: [f64; 2]| -> Vec<Round> {
+            let one = |(i, (e, size)): (usize, (EdgeId, f64))| {
+                let ask = BlendAsk {
+                    edges: vec![e],
+                    size: Size::Radius(mm(size)),
+                    section: Section::Circle,
+                };
                 let (nets, mut flats) = (Nets::default(), Flats::default());
                 let mut free = Budget::unlimited();
                 section(
@@ -13991,7 +14092,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
             };
-            rims.iter().enumerate().map(one).collect()
+            rims.into_iter().zip(sizes).enumerate().map(one).collect()
         };
         let walls = body.faces().filter(|f| f.id() != top);
         let uses: usize = walls
@@ -13999,8 +14100,15 @@ mod tests {
             .map(|f| f.uses().count())
             .sum();
         assert!(uses >= 25, "{uses}");
-        for (size, clears) in [(1.0, true), (4.0, false)] {
-            let rounds = rounds(size);
+        // The hole is only 3 deep. A 4 mm round fits on the disc alone.
+        for (outer, inner, clears) in [
+            (1.0, 1.0, true),
+            (4.0, 4.0, false),
+            (4.0, 1.0, true),
+            (1.0, 4.0, false),
+        ] {
+            let size = format!("{outer}/{inner}");
+            let rounds = rounds([outer, inner]);
             let walk = |budget: &mut Budget, stop: &Stop| {
                 walls_past(&body, &rounds, top, 1e-5, budget, stop)
             };
