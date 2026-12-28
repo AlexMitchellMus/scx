@@ -241,3 +241,17 @@ fn a_round_past_the_base_s_rim_builds_wherever_the_seam_is() {
         rounds_past_the_base(&b, at, (2.0, 11_211.688_680), &format!("seam {seam}"));
     }
 }
+
+/// Row `PF8923`: the same with every face an exact net. The round's run crosses the wall's seam
+/// on the net, and its trace owes a proof there; so does its own net.
+#[test]
+fn a_round_past_the_base_s_rim_builds_on_nets() {
+    for seam in [0.0, 95.0] {
+        let (b, at) = clear_of_the_base(0.575, seam);
+        let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap();
+        assert!(twin.kept.is_empty(), "{:?}", twin.kept);
+        for size in [(2.0, 11_211.688_680), (3.0, 11_148.419_025)] {
+            rounds_past_the_base(&twin.body, at, size, &format!("nets, seam {seam}"));
+        }
+    }
+}

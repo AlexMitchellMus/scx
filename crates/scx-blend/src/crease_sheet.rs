@@ -2305,7 +2305,7 @@ pub(crate) fn sheet_of(
             if near(b) && near(0.5 * (a + b)) {
                 continue;
             }
-            let Some(one) = place(&p, run.lead(), link.is_forward(), tol, budget, cx)? else {
+            let Some(one) = place(&p, run, link.is_forward(), tol, budget, cx)? else {
                 return Ok(None);
             };
             these.push(one);
@@ -2501,7 +2501,7 @@ fn section_plane(c: Cut) -> Option<Surface> {
 /// `tol` or has no normal at its middle.
 fn place(
     piece: &Piece,
-    edge: EdgeId,
+    run: &crate::trace::Run,
     forward: bool,
     tol: f64,
     budget: &mut Budget,
@@ -2528,16 +2528,19 @@ fn place(
     // with no enclosure, and the certified net's series holds them still along the spine,
     // so its rows leave the supports by more than its bound (row PF5366: the_toilet's rail
     // on the round 1.006e-5 off it at d 9 under a bound of 2.1e-6)
-    let owed = piece.blend.held_along().then_some(Owed::ChamferAlong);
+    // so is the net of a run traced by samples across a net wall's seam, as its face's net is
+    // (row PF8923): it runs on the support unrolled there, where no span of a net is certified.
+    // A run that owes its trace another proof has a certified net all the same
+    let held = piece.blend.held_along().then_some(Owed::ChamferAlong);
+    let owed = held.or_else(|| run.sampled().filter(|o| *o == Owed::TraceAtSeam));
+    let (joints, exact) = (if piece.own { run.joints() } else { &[] }, NetFit::Exact);
     let built = match owed {
-        Some(_) => {
-            piece
-                .blend
-                .to_nurbs_sampled(along, &[], &[], fit, NetFit::Exact, budget, cx.stop)
-        }
+        Some(_) => piece
+            .blend
+            .to_nurbs_sampled(along, joints, &[], fit, exact, budget, cx.stop),
         None => piece
             .blend
-            .to_nurbs(along, fit, NetFit::Exact, budget, cx.stop),
+            .to_nurbs_across(along, joints, &[], fit, exact, budget, cx.stop),
     };
     let net = match built {
         Ok(n) => n,
@@ -2581,7 +2584,7 @@ fn place(
         surface: Surface::Procedural(Arc::new(p)),
         u,
         v,
-        edge,
+        edge: run.lead(),
         faces: piece.faces,
         over: piece.over,
         bound,
