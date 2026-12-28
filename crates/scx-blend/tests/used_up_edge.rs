@@ -519,9 +519,9 @@ fn walls_that_lean_apart_end_as_a_longer_part_cut_to_length() {
 fn rounds_wider_than_their_walls_keep_the_far_edges() {
     const END: f64 = 10.0;
     const R: f64 = 10.0;
-    let l = fmath::sqrt(1.04);
+    let l = 1.04_f64.sqrt();
     // the ball's centre from each wall: 10 from the bottom plane and 10 from the wall's far edge
-    let ay = fmath::sqrt(R * R - (R - END / l).powi(2));
+    let ay = (R * R - (R - END / l).powi(2)).sqrt();
     let (mut lo, mut hi) = (0.0, R);
     for _ in 0..100 {
         let x = 0.5 * (lo + hi);
@@ -531,17 +531,17 @@ fn rounds_wider_than_their_walls_keep_the_far_edges() {
     let (ax, az) = (lo, 0.2 * lo + R * l);
     let foot = ax + 0.2 * R / l;
     // under a circle's arc from its middle to `t`, and the round at y = 0 taken from 0 to `y`
-    let arc = |t: f64| 0.5 * (t * fmath::sqrt(R * R - t * t) + R * R * fmath::asin(t / R));
+    let arc = |t: f64| 0.5 * (t * (R * R - t * t).sqrt() + R * R * fmath::asin(t / R));
     let taken = |y: f64| l * (R * y - arc(y - ay) + arc(-ay));
     let mut off = (60.0 - foot) * taken(ay);
     for (t, w) in gauss(60) {
         let x = 0.5 * foot * (1.0 + t);
-        let deep = az - fmath::sqrt(R * R - (x - ax).powi(2)) - 0.2 * x;
-        let level = ay - fmath::sqrt(R * R - (R - deep / l).powi(2));
+        let deep = az - (R * R - (x - ax).powi(2)).sqrt() - 0.2 * x;
+        let level = ay - (R * R - (R - deep / l).powi(2)).sqrt();
         off += 0.5 * foot * w * (taken(level) + (60.0 - level) * deep);
     }
     let want = 60.0 * 60.0 * END - off;
-    assert!((want - 32952.882_012).abs() < 1e-5, "{want}");
+    assert!((want - 32_952.882_012).abs() < 1e-5, "{want}");
 
     let b = uneven(END);
     let rim = edges_at(&b, &[[30.0, 0.0, 6.0], [0.0, 30.0, 0.0]]);
