@@ -49,13 +49,20 @@ fn knots(k: &[f64]) -> KnotVector {
 /// The box whose top is a net closed along `x`, with the period 1: the wall stands over the knots
 /// 0.625 and 0.625 + `gap`, on the copy `copy`. `x` runs along `u`, or along `v` where `turned`.
 fn walled(gap: f64, copy: f64, turned: bool) -> Brep {
+    walled_at(gap, copy, turned, [0.3, 0.6, 0.4, 0.95], 0.0)
+}
+
+/// [`walled`] with the box from `x[0]`, `x[1]` long, the tent's foot at `x[2]` and the net's last
+/// line at `x[3]`, and the parameter along `x` moved by `base`, its knots and trims alike.
+fn walled_at(gap: f64, copy: f64, turned: bool, x: [f64; 4], base: f64) -> Brep {
+    let [start, long, foot, last] = x;
     let doc = Document::default();
     let v = |p| place(p) - Point3::ORIGIN;
     let map = Affine::from_axes(
-        v([0.6, 0.0, 0.0]),
+        v([long, 0.0, 0.0]),
         v([0.0, 1.0, 0.0]),
         v([0.0, 0.0, 1.0]),
-        place([0.3, 0.0, 0.0]),
+        place([start, 0.0, 0.0]),
     );
     let draft = || {
         let mut d = generate(Kind::Block, 0, 1).unwrap().draft;
@@ -78,10 +85,10 @@ fn walled(gap: f64, copy: f64, turned: bool) -> Brep {
         let rows = [
             (0.0, 0.0, 0.0),
             (0.25, 0.25, 0.0),
-            (0.4, 0.4, 0.0),
+            (foot, foot, 0.0),
             (0.625, 0.625, 0.5),
             (0.625 + gap, 0.625, 0.0),
-            (0.95, 0.95, 0.0),
+            (last, last, 0.0),
             (1.0, 0.0, 0.0),
         ];
         let mut cols = [(0.0, 0.0), (0.3, 0.0), (0.5, 1.0), (0.7, 0.0), (1.0, 0.0)];
@@ -93,7 +100,7 @@ fn walled(gap: f64, copy: f64, turned: bool) -> Brep {
             let p = place([x, y, 1.0 + h * s]);
             [p.x, p.y, p.z]
         };
-        let along = knots(&rows.map(|r| r.0));
+        let along = knots(&rows.map(|r| base + r.0));
         let across = knots(&cols.map(|c| q * c.0));
         let (net, axis) = if turned {
             let points = (0..5).flat_map(|j| (0..7).map(move |i| (i, j)));
@@ -116,7 +123,7 @@ fn walled(gap: f64, copy: f64, turned: bool) -> Brep {
                 let t = [interval.min(), interval.max()];
                 let ends = t.map(|t| {
                     let [x, y, _] = back(curve.point(t));
-                    let [x, y] = [x + copy, q * y];
+                    let [x, y] = [base + (x + copy), q * y];
                     if turned { [y, x] } else { [x, y] }
                 });
                 let trim = NurbsCurve::new(knots(&t), ends.to_vec(), None).unwrap();
@@ -171,4 +178,41 @@ fn a_wall_over_two_neighbouring_knots_is_in_the_volume_s_error() {
         }
     }
     assert!(refused <= 3, "{refused}");
+}
+
+/// The same box with its parameters moved by `2^33` either way, all its places along `x` dyadic: the
+/// wall stands over one spacing of the floats there, `2^-19`, which is more than a millionth of the
+/// net's whole range. No node is inside it, and the error holds the exact volume, or none is given.
+#[test]
+fn a_wall_over_one_spacing_far_from_zero_is_in_the_volume_s_error() {
+    let (x, far) = ([0.3125, 0.5625, 0.375, 0.9375], 8_589_934_592.0_f64);
+    let exact = 0.5625 + 0.5 * 0.25 / 2.0 * 0.2;
+    let gap = 1.0 / 524_288.0;
+    assert_eq!((far + 0.625).next_up(), far + (0.625 + gap));
+    let mut told = 0;
+    for turned in [false, true] {
+        for base in [far, -far - 1.0] {
+            for wide in [1.0, 2.0, 4.0] {
+                let v = volume(
+                    &walled_at(wide * gap, 0.0, turned, x, base),
+                    RelAccuracy::new(1e-6).unwrap(),
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                match v {
+                    Ok(v) => {
+                        told += 1;
+                        assert!(
+                            (v.value - exact).abs() <= v.error,
+                            "{base} {turned} {wide}: {v:?}"
+                        );
+                    }
+                    Err(MassError::Defect(MassDefect::StepControl { .. })) => {}
+                    Err(e) => panic!("{base} {turned} {wide}: {e:?}"),
+                }
+            }
+        }
+    }
+    assert!(told > 0);
 }

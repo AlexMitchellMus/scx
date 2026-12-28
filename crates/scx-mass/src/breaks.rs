@@ -336,33 +336,34 @@ pub(crate) type ShortSpan = (f64, [f64; 2]);
 /// The spans across `dir` of the net that `s` is or reads, up to `short` long, with the place of
 /// each on every copy that `(lo, hi)` reaches, the net's own with them: the spans that an integral
 /// over samples can pass by. `None` where there are some and the copies cannot be told
-/// ([`untold`]), and over more than `most`. `poll` is asked before each [`POLL`] knots and places;
-/// its error ends the walk.
+/// ([`untold`]), and over more than `most`. Each knot looked at counts, and each copy of a span, one
+/// that the range misses too: `pay` is asked at the start and with each [`POLL`] of them, then with
+/// the rest, and its error ends the walk.
 pub(crate) fn short_spans<E>(
     s: &Surface,
     dir: Dir,
     (lo, hi): (f64, f64),
     short: f64,
     most: usize,
-    mut poll: impl FnMut() -> Result<(), E>,
+    mut pay: impl FnMut(usize) -> Result<(), E>,
 ) -> Result<Option<Vec<ShortSpan>>, E> {
     let knots = s.net().map_or(&[][..], |n| n.knots(axis_of(dir)));
     let (period, copies) = match closed_ends(s, dir) {
         Some((period, ends)) => (period, copies_over(period, ends, (lo, hi))),
         None => (0.0, Some(0..=0)),
     };
-    let mut walked = 0_usize;
-    let mut step = || {
-        walked += 1;
-        if (walked - 1).is_multiple_of(POLL) {
-            poll()
-        } else {
-            Ok(())
+    pay(0)?;
+    let mut owed = 0_usize;
+    let mut step = |pay: &mut dyn FnMut(usize) -> Result<(), E>| {
+        owed += 1;
+        if owed < POLL {
+            return Ok(());
         }
+        pay(core::mem::take(&mut owed))
     };
     let mut out = Vec::new();
     for w in knots.windows(2) {
-        step()?;
+        step(&mut pay)?;
         let [a, b] = *w else { continue };
         if !(a < b && b - a <= short) {
             continue;
@@ -371,7 +372,7 @@ pub(crate) fn short_spans<E>(
             return Ok(None);
         };
         for m in copies {
-            step()?;
+            step(&mut pay)?;
             let at = m as f64 * period;
             if a + at <= hi && lo <= b + at {
                 if out.len() >= most || out.try_reserve(1).is_err() {
@@ -381,6 +382,7 @@ pub(crate) fn short_spans<E>(
             }
         }
     }
+    pay(owed)?;
     Ok(Some(out))
 }
 
@@ -1408,27 +1410,35 @@ mod tests {
         };
         let s = net(5_000);
         let list = |over, most, last: u32| {
-            let mut asked = 0;
-            let all = short_spans(&s, Dir::U, over, 1e-13, most, || {
+            let (mut asked, mut paid) = (0, 0);
+            let all = short_spans(&s, Dir::U, over, 1e-13, most, |n| {
                 asked += 1;
+                paid += n;
                 if asked == last { Err("stop") } else { Ok(()) }
             });
-            (all, asked)
+            (all, asked, paid)
         };
-        let (all, asked) = list((0.0, 30.0), usize::MAX, u32::MAX);
+        let (all, asked, paid) = list((0.0, 30.0), usize::MAX, u32::MAX);
         assert_eq!(
             all,
-            Ok(short_spans(&s, Dir::U, (0.0, 30.0), 1e-13, 150_000, || Ok::<_, ()>(())).unwrap())
+            Ok(short_spans(&s, Dir::U, (0.0, 30.0), 1e-13, 150_000, |_| Ok::<_, ()>(())).unwrap())
         );
         assert_eq!(all.unwrap().unwrap().len(), 150_000);
         assert!(asked > 30, "{asked}");
+        // Each window of the knots, and each span on each copy asked for.
+        assert!(paid >= 10_000 + 150_000, "{paid}");
+        // One place reached: its copies either side are missed, and paid for too.
+        let (one, _, paid) = list((3.0, 3.1), usize::MAX, u32::MAX);
+        assert_eq!(one, Ok(Some(Vec::new())));
+        assert!(paid >= 10_000 + 5_000, "{paid}");
         assert_eq!(list((0.0, 30.0), 149_999, u32::MAX).0, Ok(None));
         for last in [1, 20] {
-            assert_eq!(list((0.0, 30.0), usize::MAX, last), (Err("stop"), last));
+            let (all, asked, _) = list((0.0, 30.0), usize::MAX, last);
+            assert_eq!((all, asked), (Err("stop"), last));
         }
         // Over more periods than are told one by one: none, but where there is no such span.
         assert_eq!(list((0.0, 100.0), usize::MAX, u32::MAX).0, Ok(None));
-        let long = short_spans(&s, Dir::U, (0.0, 100.0), 1e-17, 9, || Ok::<_, ()>(()));
+        let long = short_spans(&s, Dir::U, (0.0, 100.0), 1e-17, 9, |_| Ok::<_, ()>(()));
         assert_eq!(long, Ok(Some(Vec::new())));
     }
 }

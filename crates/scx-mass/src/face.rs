@@ -47,6 +47,7 @@ use scx_num::eft::two_sum_error;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -2294,9 +2295,9 @@ impl Terms {
         (s, su, sv): (Vec3, Vec3, Vec3),
     ) -> Self {
         let j = offset.partials_enclosed(Point2::new(u, v), [side, Approach::Above]);
-        let far = |at: Option<[scx_num::interval::Ivl; 3]>, x: Vec3| -> Option<Vec3> {
+        let far = |at: Option<[Ivl; 3]>, x: Vec3| -> Option<Vec3> {
             let [a, b, c] = at?;
-            let e = |i: scx_num::interval::Ivl, x: f64| (x - i.lo).abs().max((i.hi - x).abs());
+            let e = |i: Ivl, x: f64| (x - i.lo).abs().max((i.hi - x).abs());
             let d = Vec3::new(e(a, x.x), e(b, x.y), e(c, x.z));
             (d.x.is_finite() && d.y.is_finite() && d.z.is_finite()).then_some(d)
         };
@@ -2853,12 +2854,15 @@ pub(crate) fn integrate_on(
         done => done,
     };
     let mut integral = done?;
-    passed_by(face, set, (max - min).length(), &mut integral.error, meter)?;
+    let at = Entity::from(face.id());
+    let pay = |work| meter.charge(work).map_err(|f| fail(at, f));
+    passed_by(face, set, (max - min).length(), &mut integral.error, pay)?;
     Ok(integral)
 }
 
-/// The part of its face's range that a span of a net is looked at up to ([`passed_by`]). In a
-/// longer one what the samples pass by is the surface's own size times `1e-10` at most.
+/// The part of its face's range that a span of a net is looked at up to ([`passed_by`]), or
+/// [`INSIDE`] floats of the greatest parameter that the face reaches, whichever is longer: far from
+/// zero a span of one float is no small part of the range. Longer ones are left to the rules.
 const PASSED: f64 = 1e-6;
 
 /// The most short spans that a face's error counts ([`passed_by`]).
@@ -2872,12 +2876,15 @@ const MOST_SHORT: usize = 1 << 20;
 /// integral is cut at the wall. So the wall's area, a bound over the span ([`span_area`]), counts
 /// for the part of the span that the roundings of the places can hide, times the size as often as
 /// each component has it.
-fn passed_by(
+///
+/// It is an estimate, as the integral's own error is, and no proof that every such miss is in it: how
+/// often a trim crosses a span is read at its samples and from the enclosures between them.
+pub(crate) fn passed_by(
     face: Face<'_>,
     set: Set,
     size: f64,
     error: &mut [f64],
-    meter: &mut Meter<'_>,
+    mut pay: impl FnMut(u64) -> Result<(), MassError>,
 ) -> Result<(), MassError> {
     let surface = face.surface();
     let at = Entity::from(face.id());
@@ -2887,34 +2894,45 @@ fn passed_by(
     if knots == 0 {
         return Ok(());
     }
-    meter.charge(walked(knots)).map_err(|f| fail(at, f))?;
     // perf: every other net's work ends here, a walk over its knots.
-    let least = |axis: ParamAxis| {
-        net_of(surface).map_or(f64::INFINITY, |n| {
-            (n.knots(axis).windows(2))
-                .filter_map(|w| match *w {
-                    [a, b] if a < b => Some(b - a),
-                    _ => None,
-                })
-                .fold(f64::INFINITY, f64::min)
-        })
+    let mut toll = Toll::new(&mut pay);
+    let mut least = |axis: ParamAxis| -> Result<f64, MassError> {
+        let (mut least, mut before) = (f64::INFINITY, None);
+        for block in net_of(surface)
+            .map_or(&[][..], |n| n.knots(axis))
+            .chunks(BLOCK)
+        {
+            toll.add(block.len())?;
+            for &k in block {
+                if let Some(a) = before.replace(k).filter(|&a| a < k) {
+                    least = least.min(k - a);
+                }
+            }
+        }
+        Ok(least)
     };
-    let least = [least(ParamAxis::U), least(ParamAxis::V)];
+    let least = [least(ParamAxis::U)?, least(ParamAxis::V)?];
+    toll.settle()?;
     if least == [f64::INFINITY; 2] {
         return Ok(());
     }
     let domain = surface.domain();
-    let short = |long: [f64; 2]| {
-        let short = long.map(|x| PASSED * x);
+    let short = |over: [(f64, f64); 2]| {
+        let short = over.map(|(lo, hi)| {
+            let float = lo.abs().max(hi.abs()) * f64::EPSILON;
+            (PASSED * (hi - lo)).max(INSIDE * float)
+        });
         (least[0] <= short[0] || least[1] <= short[1]).then_some(short)
     };
     let whole = |d: ParamDomain| match d {
-        ParamDomain::Bounded(d) => d.max() - d.min(),
-        _ => d.period().unwrap_or(f64::INFINITY),
+        ParamDomain::Bounded(d) => (d.min(), d.max()),
+        ParamDomain::Periodic { period, base, .. } => (base, base + period),
+        _ => (f64::NEG_INFINITY, f64::INFINITY),
     };
-    // No less than the loops' range below, and read already.
+    // No less than the loops' range below, and read already. A face without one is refused below if
+    // its net's own copy has such spans.
     let about = match face.uv_uncut() {
-        Some(b) => [b.x_max() - b.x_min(), b.y_max() - b.y_min()],
+        Some(b) => [(b.x_min(), b.x_max()), (b.y_min(), b.y_max())],
         None => [whole(domain.u), whole(domain.v)],
     };
     if short(about).is_none() {
@@ -2922,7 +2940,6 @@ fn passed_by(
     }
     // The range of the loops with what of them runs past an open end, and their pieces below: their
     // uses and numbers are paid block by block, before and while they are read.
-    let mut pay = |work| meter.charge(work).map_err(|f| fail(at, f));
     let mut toll = Toll::new(&mut pay);
     for u in face.uses() {
         toll.add(1 + numbers(u.geom()))?;
@@ -2933,82 +2950,41 @@ fn passed_by(
     // Without a range no wall is known to be read.
     let uv = uv.ok_or(MassError::Defect(MassDefect::StepControl { at }))?;
     let ranges = [(uv.x_min(), uv.x_max()), (uv.y_min(), uv.y_max())];
-    let Some(short) = short(ranges.map(|(lo, hi)| hi - lo)) else {
+    let Some(short) = short(ranges) else {
         return Ok(());
     };
     let boundary = pieces(face, (domain.u.period(), domain.v.period()))?;
-    // Each piece's place at its samples, with how far a float of its parameter moves it.
     let samples = usize::try_from(SAMPLES).unwrap_or(usize::MAX) + 1;
-    for some in boundary.pieces.chunks(BLOCK) {
-        meter
-            .charge(walked(some.len().saturating_mul(samples)))
-            .map_err(|f| fail(at, f))?;
+    let mut trims = Vec::with_capacity(boundary.pieces.len());
+    for p in &boundary.pieces {
+        // Its samples, and an enclosure between each two, which reads the whole curve.
+        toll.add(2 * samples + path_numbers(&p.path).saturating_mul(samples))?;
+        trims.push(Trim::of(p));
     }
-    let trims: Vec<(Vec<Point2>, f64)> = (boundary.pieces.iter())
-        .map(|p| {
-            let step = (p.hi - p.lo) / f64::from(SAMPLES);
-            let at: Vec<Point2> = (0..=SAMPLES)
-                .map(|i| p.point(p.lo + step * f64::from(i)))
-                .collect();
-            let fast = (at.windows(2)).fold(0.0_f64, |m, w| match w {
-                [a, b] => m.max((b.x - a.x).abs().max((b.y - a.y).abs())),
-                _ => m,
-            });
-            let far = p.lo.abs().max(p.hi.abs());
-            let float = if step > 0.0 {
-                fast / step * far * f64::EPSILON
-            } else {
-                0.0
-            };
-            let build = p.build();
-            let place = at
-                .iter()
-                .fold(0.0_f64, |m, &q| m.max(point_rounding(q, build)));
-            (at, 4.0 * (float + place))
-        })
-        .collect();
+    toll.settle()?;
     let mut area = 0.0_f64;
     for (dir, range, over, short) in [
         (Dir::U, ranges[0], ranges[1], short[0]),
         (Dir::V, ranges[1], ranges[0], short[1]),
     ] {
         // As far as the copies cannot be told apart, or with too many, no wall is known to be read.
-        let spans = short_spans(surface, dir, range, short, MOST_SHORT, || meter.charge(0))
-            .map_err(|f| fail(at, f))?
+        let spans = short_spans(surface, dir, range, short, MOST_SHORT, |n| pay(walked(n)))?
             .ok_or(MassError::Defect(MassDefect::StepControl { at }))?;
         for (place, [a, b]) in spans {
-            meter
-                .charge(1 + walked(trims.len().saturating_mul(samples)))
-                .map_err(|f| fail(at, f))?;
-            let wide = b - a;
+            pay(1)?;
+            let mut hidden = 0.0;
+            let mut toll = Toll::new(&mut pay);
             // Each trim integrates on its own from the base to where it is.
-            let hidden: f64 = (trims.iter())
-                .map(|(at, off)| match dir {
-                    Dir::U => {
-                        let side = |q: &Point2| q.x < place + 0.5 * wide;
-                        let turns = at
-                            .windows(2)
-                            .filter(|w| matches!(w, [p, q] if side(p) != side(q)));
-                        let near = at.iter().any(|q| (q.x - place).abs() <= off + wide);
-                        let turns = turns.count().max(usize::from(near)) as f64;
-                        turns * (off / wide).min(1.0)
-                    }
-                    Dir::V => {
-                        let (lo, hi) = (at.iter())
-                            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), q| {
-                                (l.min(q.x), h.max(q.x))
-                            });
-                        // A rule's last nodes round onto the span's ends where it is few floats long.
-                        let floats = wide / (place.abs().max(b.abs()) * f64::EPSILON);
-                        let part = if floats < INSIDE { 1.0 } else { 4.0 / floats };
-                        let whole = over.1 - over.0;
-                        part * if whole > 0.0 { (hi - lo) / whole } else { 1.0 }
-                    }
-                })
-                .sum();
+            for trim in &trims {
+                toll.add(2 * samples)?;
+                hidden += match dir {
+                    Dir::U => trim.across(place, b - a),
+                    Dir::V => trim.along(place, b - a, over),
+                };
+            }
+            toll.settle()?;
             if hidden > 0.0 {
-                let wall = span_area(surface, dir, [a, b], over, meter).map_err(|f| fail(at, f))?;
-                area += hidden * wall;
+                area += hidden * span_area(surface, dir, [a, b], over, &mut pay)?;
             }
         }
     }
@@ -3024,8 +3000,99 @@ fn passed_by(
     Ok(())
 }
 
+/// How many numbers a piece's path is read from.
+fn path_numbers(p: &Path<'_>) -> usize {
+    match p {
+        Path::Segment { .. } => 0,
+        Path::Curve { curve, .. } => match curve {
+            Curve2::Nurbs(n) => n.points().len().saturating_mul(2),
+            Curve2::OnChart(c) => match c.curve() {
+                Curve::Nurbs(n) => n.points().len().saturating_mul(2),
+                _ => 0,
+            },
+            _ => 0,
+        },
+    }
+}
+
+/// A piece of a face's boundary as [`passed_by`] looks at it.
+struct Trim {
+    /// Its place at even samples.
+    at: Vec<Point2>,
+    /// The range of its `u` between each two samples; without an end where it is not known.
+    between: Vec<Ivl>,
+    /// How far a place on it can be off: a float of its parameter, and its own rounding.
+    off: f64,
+}
+
+impl Trim {
+    fn of(p: &Piece<'_>) -> Self {
+        let step = (p.hi - p.lo) / f64::from(SAMPLES);
+        let t = |i: u32| p.lo + step * f64::from(i);
+        let at: Vec<Point2> = (0..=SAMPLES).map(|i| p.point(t(i))).collect();
+        let ends = at.windows(2).zip(0..SAMPLES);
+        let between = ends.map(|(w, i)| match (&p.path, w) {
+            (Path::Segment { .. }, [a, b]) => Ivl::from(a.x).hull(Ivl::from(b.x)),
+            (Path::Curve { curve, .. }, _) => {
+                let next = if i + 1 == SAMPLES { p.hi } else { t(i + 1) };
+                curve.enclose_over(t(i), next).x
+            }
+            _ => Ivl::whole(),
+        });
+        let between = between.collect();
+        let fast = (at.windows(2)).fold(0.0_f64, |m, w| match w {
+            [a, b] => m.max((b.x - a.x).abs().max((b.y - a.y).abs())),
+            _ => m,
+        });
+        let far = p.lo.abs().max(p.hi.abs());
+        let float = if step > 0.0 {
+            fast / step * far * f64::EPSILON
+        } else {
+            0.0
+        };
+        let build = p.build();
+        let place = (at.iter()).fold(0.0_f64, |m, &q| m.max(point_rounding(q, build)));
+        Self {
+            at,
+            between,
+            off: 4.0 * (float + place),
+        }
+    }
+
+    /// The part of a span across `u` at `place`, `wide`, that the roundings hide from the trim's
+    /// integral: for each time it crosses, or comes as near as its rounding. Between two samples on
+    /// one side of the span it can pass it and come back where its range there meets the span: two
+    /// times more.
+    fn across(&self, place: f64, wide: f64) -> f64 {
+        let side = |q: &Point2| q.x < place + 0.5 * wide;
+        let turns: u32 = (self.at.windows(2).zip(&self.between))
+            .map(|(w, x)| match w {
+                [p, q] if side(p) != side(q) => 1,
+                _ if x.hi < place || place + wide < x.lo => 0,
+                _ => 2,
+            })
+            .sum();
+        let near = |q: &Point2| (q.x - place).abs() <= self.off + wide;
+        let turns = turns.max(u32::from(self.at.iter().any(near)));
+        f64::from(turns) * (self.off / wide).min(1.0)
+    }
+
+    /// The part of a span across `v` at `place`, `wide`, that a rule along the trim can pass by, for
+    /// the part of the face's range `over` that the trim goes along.
+    fn along(&self, place: f64, wide: f64, over: (f64, f64)) -> f64 {
+        let (lo, hi) = (self.at.iter()).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), q| {
+            (l.min(q.x), h.max(q.x))
+        });
+        // A rule's last nodes round onto the span's ends where it is few floats long.
+        let floats = wide / (place.abs().max((place + wide).abs()) * f64::EPSILON);
+        let part = if floats < INSIDE { 1.0 } else { 4.0 / floats };
+        let whole = over.1 - over.0;
+        part * if whole > 0.0 { (hi - lo) / whole } else { 1.0 }
+    }
+}
+
 /// The floats a span has inside from which on every node of a rule over it lies strictly inside
-/// ([`passed_by`]): the first of 15 nodes is `0.0043` of half the span from its end.
+/// ([`passed_by`]): the first of 15 nodes is `0.0021` of the span from its end.
 const INSIDE: f64 = 512.0;
 
 /// The debt a measure names of two: a missed run's before a retry's, since its stated error is an
