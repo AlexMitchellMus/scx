@@ -372,6 +372,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **Low-level numbers**
 
 - [`arc-almost-straight-bends-the-wrong-way`](#arc-almost-straight-bends-the-wrong-way): an arc to a point 1e-9 to 1e-7 off straight ahead can get a wrong radius, even a negative one.
+- [`periodic-place-drifts`](#periodic-place-drifts): a value many periods out is moved to a wrong place in its interval, 1 % of a period off at 2^46.5 periods.
 - [`directed-search-drops-large-boxes`](#directed-search-drops-large-boxes): a search along a direction drops boxes that touch when they are large, and boxes that miss by less than the tolerance.
 - [`rotated-search-drops-turned-pairs`](#rotated-search-drops-turned-pairs): a search on curves turned into one plane drops boxes that only a turn of about half a circle brings together.
 - [`perspective-search-drops-near-boxes`](#perspective-search-drops-near-boxes): a search for points that one eye sees as one drops boxes near the eye that hold such points.
@@ -3663,6 +3664,19 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - solidcore: `[0.5, 0.5]`, a point; it takes the full period only where the spans overlap by more than its scaled zero.
 - scx: the full period, also where the ends meet to the scaled zero, as for the other cases of the same function.
 - Evidence: `pin_defects::pe_add_interval`; scx-num `periodic_extent1d::tests::two_spans_across_the_seam_that_meet_are_the_full_period`.
+- Row: none (scx right). Seen: current pin.
+
+### `periodic-place-drifts`
+
+**A value many periods out is moved to a wrong place in its interval.**
+
+- Input: `Extent1d::periodic_wrap` of 140737582803238.6 on `[-0.7, 0.7]`; `contains_periodic_value` of -998976.4 on `[1023.1, 1023.6]` at period 1.
+- Truth: the value less a whole number of periods, in exact arithmetic: 0.2027 and 1023.6 (less 2.3e-11).
+- solidcore: 0.1875, which is 0.015 off, and 1023.599999886, which is 1.1e-7 off. The count times the period rounds, and the period is taken again from the rounded ends of its interval. (The numbers are of scx's copy of it before the repair, which gave the pin's bits on every recorded input.)
+- Beside an end the rounded place also gives a wrong yes or no: 1.1 on `[0, 0.25]` at period 1, tolerance 0.1, is refused, though 0.1 lies inside the interval.
+- A negative period is laid below the interval's start: -7 is not found in `[0, 0.25]` at period -1. An interval of more than a turn is read as the arc between the places of its two ends, which can be a point or nothing, where it meets all of any other (`intersect_periodic`).
+- scx: the place worked out from the value itself with one rounding; beside an end the distance of its copies tells, from exact remainders; a period is read by its size, except one of 1e-12 or less, one lost in the interval's start or one that overflows from it, and an interval is the circle where its exact length is a turn or more, or one end is stored as the other a turn on.
+- Evidence: `pin_defects::e1_periodic_value`, `e1_periodic_wrap`, `e1_periodic_boundary`, `e1_are_disjoint_periodic`, `e1_intersect_periodic`, `e1_point_inversion`, `e2_contains_periodic_point`, `end_clamp_vector`.
 - Row: none (scx right). Seen: current pin.
 
 ### `unit-of-extreme-vector`
