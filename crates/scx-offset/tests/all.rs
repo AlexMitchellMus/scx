@@ -71,6 +71,7 @@ mod form_box_shell;
 mod gone_by_its_own_walls;
 mod gone_whole;
 mod half_ball_poles;
+mod high_dome;
 mod holed_block_reblend;
 mod holed_plate;
 mod hollow_corner;

@@ -607,8 +607,6 @@ impl<const D: usize> NurbsSurface<D> {
             let &(_, first, w0) = controls.first()?;
             let mut q = [0.0; D];
             for (d, (q, h0)) in q.iter_mut().zip(first).enumerate() {
-                let x = h0 / w0;
-                let (up, down) = (x.next_up(), x.next_down());
                 #[allow(clippy::float_cmp)] // the stored product itself, not one near it
                 let makes = |x: f64| {
                     controls.iter().all(|&(_, h, w)| {
@@ -617,9 +615,7 @@ impl<const D: usize> NurbsSurface<D> {
                             .is_some_and(|((p, _), &h)| p == h)
                     })
                 };
-                *q = [x, up, down, up.next_up(), down.next_down()]
-                    .into_iter()
-                    .find(|&x| makes(x))?;
+                *q = near_quotient(h0 / w0).into_iter().find(|&x| makes(x))?;
             }
             for (k, _, w) in controls {
                 let e = errors.get_mut(k)?;
@@ -627,11 +623,7 @@ impl<const D: usize> NurbsSurface<D> {
                     // `H - w Q`, exactly: `w Q` is its rounded product `H` and that product's error
                     *e = -product_and_error(q, w)?.1;
                 }
-                let far = e
-                    .iter()
-                    .map(|&e| (Ivl::from(e) / Ivl::from(w)).square())
-                    .fold(Ivl::from(0.0), |a, b| a + b);
-                by = by.max(far.sqrt().hi);
+                by = by.max(length_over(e, w));
             }
             points.push(q);
         }
@@ -644,6 +636,116 @@ impl<const D: usize> NurbsSurface<D> {
         .ok()?
         .with_periods_of(self.periods());
         by.is_finite().then_some(RowsRounding { net, by, points })
+    }
+
+    /// How far the net's row along `axis` at the low or the `high` end across it stands off one point,
+    /// as [`Self::one_point_exactly`] and [`Self::rows_rounding`] find it: 0 where it is one as
+    /// numbers; where the stored products are one point's, rounded, an upper bound of how far any
+    /// point of the row is from that point, if it is under `within`. `None` for any other row, and
+    /// for an end that is not clamped.
+    ///
+    /// For a search with a budget (row PF10695): only the row is read and nothing is kept of it.
+    /// `pay` is called before every block of [`ROW_BLOCK`] controls or fewer, with how many it is, also
+    /// for a candidate that is not the point, and its error ends the reading.
+    ///
+    /// # Errors
+    ///
+    /// Those of `pay`.
+    pub(crate) fn end_row_stands(
+        &self,
+        (axis, high): (ParamAxis, bool),
+        within: f64,
+        pay: &mut dyn FnMut(usize) -> Result<()>,
+    ) -> Result<Option<f64>> {
+        let Some(row) = self.end_row(axis, high) else {
+            return Ok(None);
+        };
+        let count = self.knot_vector(axis).point_count();
+        let read = |j: usize| -> Option<([f64; D], f64)> {
+            let (i, j) = along(axis, row, j);
+            match self.weighted_points().zip(self.weights()) {
+                Some((h, w)) => Some((*h.get(i, j)?, *w.get(i, j)?)),
+                None => Some((*self.points().get(i, j)?, 1.0)),
+            }
+        };
+        // whether the row's controls from the one numbered `from` on all pass `holds`
+        let mut all = |from: usize, holds: &mut dyn FnMut([f64; D], f64) -> bool| -> Result<bool> {
+            for start in (from..count).step_by(ROW_BLOCK) {
+                let block = start..count.min(start + ROW_BLOCK);
+                pay(block.len())?;
+                for j in block {
+                    if !read(j).is_some_and(|(h, w)| holds(h, w)) {
+                        return Ok(false);
+                    }
+                }
+            }
+            Ok(true)
+        };
+        let Some((first, w0)) = read(0) else {
+            return Ok(None);
+        };
+        let mut one = |h: [f64; D], w: f64| {
+            let mut each = h.iter().zip(first);
+            each.all(|(&x, x0)| same_product([x, w0], [x0, w]))
+        };
+        if all(1, &mut one)? {
+            return Ok(Some(0.0));
+        }
+        if self.weights().is_none() {
+            return Ok(None);
+        }
+        let mut q = [0.0; D];
+        for (d, (q, h0)) in q.iter_mut().zip(first).enumerate() {
+            let mut found = None;
+            for x in near_quotient(h0 / w0) {
+                #[allow(clippy::float_cmp)] // the stored product itself, not one near it
+                let mut makes = |h: [f64; D], w: f64| {
+                    product_and_error(x, w)
+                        .zip(h.get(d))
+                        .is_some_and(|((p, _), &h)| p == h)
+                };
+                if all(0, &mut makes)? {
+                    found = Some(x);
+                    break;
+                }
+            }
+            let Some(x) = found else {
+                return Ok(None);
+            };
+            *q = x;
+        }
+        let mut by = 0.0_f64;
+        let near = all(0, &mut |_, w| {
+            let mut e = [0.0; D];
+            for (e, q) in e.iter_mut().zip(q) {
+                let Some((_, error)) = product_and_error(q, w) else {
+                    return false;
+                };
+                *e = error;
+            }
+            let far = length_over(&e, w);
+            by = by.max(far);
+            far < within
+        })?;
+        Ok(near.then_some(by))
+    }
+
+    /// The row of the net along `axis` at the low or the `high` end across it, `None` where that end
+    /// is not clamped: [`Self::row_at`] there, found by search in the sorted knots.
+    fn end_row(&self, axis: ParamAxis, high: bool) -> Option<usize> {
+        let across = self.knot_vector(other(axis));
+        if !across.is_clamped() {
+            return None;
+        }
+        let (k, (lo, hi)) = (across.knots(), across.ends());
+        if high {
+            // the last span ends at the first knot there, and its last point is the row
+            k.partition_point(|&x| x < hi).checked_sub(1)
+        } else {
+            // the first span starts at the last knot there, and its first point is the row
+            k.partition_point(|&x| x <= lo)
+                .checked_sub(across.degree() + 1)
+        }
     }
 
     /// [`Self::boundary_collapsed`], worked out.
@@ -671,6 +773,23 @@ pub struct RowsRounding<const D: usize> {
     pub by: f64,
     /// Each row's `Q`, in the order asked.
     pub points: Vec<[f64; D]>,
+}
+
+/// The most controls of a row [`NurbsSurface::end_row_stands`] reads for one payment.
+pub(crate) const ROW_BLOCK: usize = 64;
+
+/// The numbers a stored product by a weight may be of, whose quotient by it is `x`: within two of
+/// it, the nearest first.
+const fn near_quotient(x: f64) -> [f64; 5] {
+    let (up, down) = (x.next_up(), x.next_down());
+    [x, up, down, up.next_up(), down.next_down()]
+}
+
+/// An upper bound of the length of `e / w`.
+fn length_over<const D: usize>(e: &[f64; D], w: f64) -> f64 {
+    let square = |&e: &f64| (Ivl::from(e) / Ivl::from(w)).square();
+    let sum = e.iter().map(square).fold(Ivl::from(0.0), |a, b| a + b);
+    sum.sqrt().hi
 }
 
 /// The index in the net of the `j`th point of its row `row` along `axis`.
