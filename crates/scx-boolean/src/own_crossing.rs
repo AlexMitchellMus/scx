@@ -126,6 +126,9 @@ pub(crate) struct OwnCrossings {
     /// given their section as the nodes or as the branches of the stored walls (row PF9974).
     /// `None` for two cylinder faces that are none such, or whose section is not said.
     necks: BTreeMap<(FaceId, FaceId), Option<Necks>>,
+    /// The straight seams of each face of a pair whose section `necks` says: what [`Self::seam_past`] reads
+    /// the other wall's seam against.
+    seams: BTreeMap<(Side, FaceId), Vec<EdgeId>>,
 }
 
 /// Where an edge of a chamfer past a wall's rim crosses the other wall, which runs on past that rim.
@@ -359,7 +362,8 @@ impl OwnCrossings {
     // seam or a chamfer within reach of the other, or a lens no thicker than it, a pass over both operands' faces and one closed form per pair of the two
     // walls' faces. Charged by the pair, the face scanned and the closed form;
     // the reading of a pair's necks before it is done, whether or not its walls were asked already, and so
-    // the section solved for one read as two nodes, once more where its faces hold a wider record.
+    // the section solved for one read as two nodes, once more where its faces hold a wider record; and the edges
+    // of each face of a pair so read, once a face.
     pub(crate) fn of(
         ops: Operands<'_>,
         pairs: &[(FaceId, FaceId)],
@@ -426,6 +430,28 @@ impl OwnCrossings {
                                 None => None,
                             };
                             said = said.filter(|_| at_most == said);
+                        }
+                    }
+                    if said.is_some() {
+                        for (side, face) in [(Side::A, a), (Side::B, b)] {
+                            if out.seams.contains_key(&(side, face.id())) {
+                                continue;
+                            }
+                            stop.check()?;
+                            budget.charge(face.uses().count() as u64)?;
+                            let body = ops.of(side);
+                            let own = face.uses().map(|u| u.edge()).filter(|&e| {
+                                matches!(
+                                    e.shape(),
+                                    EdgeShape::Curve {
+                                        curve: Curve::Line(_),
+                                        ..
+                                    }
+                                ) && crate::ball_ring::seam_surface(body, e).is_some()
+                            });
+                            let own: BTreeSet<EdgeId> = own.map(|e| e.id()).collect();
+                            out.seams
+                                .insert((side, face.id()), own.into_iter().collect());
                         }
                     }
                     out.necks.insert((fa, fb), said);
@@ -526,8 +552,9 @@ impl OwnCrossings {
 
     /// How the section of a wall `ed` bounds, of `side`, with the other side's face `f` is given, where the
     /// two all but meet in two nodes. A seam between two faces of its wall is read by the first, and as two nodes only
-    /// where the section of each is given so: over one of them it may be traced.
-    pub(crate) fn necks(&self, side: Side, ed: Edge<'_>, f: FaceId) -> Option<Necks> {
+    /// where the section of each is given so: over one of them it may be traced. Where the walls are parallel to the
+    /// tolerance over one, that is what is said.
+    fn necks(&self, side: Side, ed: Edge<'_>, f: FaceId) -> Option<Necks> {
         let mut said = ed.fins().filter_map(|x| {
             let pair = match side {
                 Side::A => (x.face, f),
@@ -536,10 +563,63 @@ impl OwnCrossings {
             self.necks.get(&pair).copied()
         });
         let first = said.next()?;
-        match said.find(|x| *x != first) {
-            Some(other) if first == Some(Necks::Nodes) => other,
-            _ => first,
-        }
+        said.fold(first, |got, x| match (got, x) {
+            (Some(Necks::Along), _) | (_, Some(Necks::Along)) => Some(Necks::Along),
+            (Some(Necks::Nodes), x) => x,
+            (got, _) => got,
+        })
+    }
+
+    /// How the line `l` over `span` of a seam `ed` of `side` stands to the section of its wall with the cylinder face
+    /// `f` of the other side ([`generator_past`]); `None` for any other pair, and where that is not told.
+    ///
+    /// **The two walls' seams at one neck are read together.** Nothing is said of a seam whose crossing is within the
+    /// reach of an end of its edge, or whose two are one past each end: it has no place of its own there. A crossing
+    /// that a seam of `f` runs within the reach of, itself not told, is on that one too (`shared`): the seam is cut
+    /// there, but what lies between its crossings is not said to be inside the other wall. And a seam is not said to
+    /// be clear of the section where the other wall's passes it and has no such place, nor where it is within the
+    /// reach of the other wall as far as that goes, to both its ends: it is on its rims there, a touch between them.
+    ///
+    /// # Errors
+    ///
+    /// The budget spent or a stop asked, before the other face's seams are read.
+    // perf: the seams of the other face, one or two, are read once each where this one is told. A unit each.
+    pub(crate) fn seam_past(
+        &self,
+        ops: Operands<'_>,
+        (side, ed): (Side, Edge<'_>),
+        (l, span): (&Line, Extent1d),
+        f: Face<'_>,
+        reach: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<SeamPast>, BooleanError> {
+        let Some(Surface::Cylinder(own)) = crate::ball_ring::seam_surface(ops.of(side), ed) else {
+            return Ok(None);
+        };
+        let Surface::Cylinder(other) = f.surface() else {
+            return Ok(None);
+        };
+        let necks = self.necks(side, ed, f.id());
+        let Some(got) = generator_past(own, (l, span), (other, necks), reach) else {
+            return Ok(None);
+        };
+        let body = ops.of(side.other());
+        let kept = self.seams.get(&(side.other(), f.id()));
+        let kept = kept
+            .filter(|_| necks.is_some())
+            .map_or(&[][..], Vec::as_slice);
+        stop.check()?;
+        budget.charge(kept.len() as u64)?;
+        let seams = kept.iter().filter_map(|&e| match body.edge(e)?.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Line(m),
+                interval,
+            } => Some((m, *interval)),
+            _ => None,
+        });
+        let seams: Vec<_> = seams.collect();
+        Ok(together((own, other, necks), (l, span), &seams, got, reach))
     }
 
     /// Whether the section of `a`'s face `fa` and `b`'s face `fb`, two walls that all but meet in two nodes, is
@@ -1496,7 +1576,7 @@ const NEARLY_ALONG: f64 = 1e-2;
 const ROUNDINGS: f64 = 16.0;
 
 /// How a cylinder's seam within the reach of another wall stands to the section of the two walls,
-/// as [`seam_past`] reads it.
+/// as [`OwnCrossings::seam_past`] reads it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SeamPast {
     /// It dips through the wall, and the section stands off it between its two crossings.
@@ -1511,12 +1591,16 @@ pub(crate) enum SeamPast {
         /// wall stand off these by more than the reach where that is far out. Each is known to within half the
         /// reach. `None` for walls of radii too unlike for the closed form: a caller reads those off the stored line.
         at: Option<[f64; 2]>,
+        /// Whether a seam of the other wall runs within the reach of one of those places and is itself not told
+        /// ([`OwnCrossings::seam_past`]): the two seams run along each other there, and the stretch between the
+        /// places is not this wall's alone.
+        shared: bool,
     },
     /// It is proved outside the wall, and the section stays off it.
     Clear,
 }
 
-/// How the line `l` of a cylinder's seam `ed` over `span`, near the wall `other`, stands to the
+/// How the line `l` over `span`, a generator of the cylinder `own` as a seam of it is, near the wall `other`, stands to the
 /// section of the two walls there, however shallow it dips or passes (#698, row `PF9974`); `None`
 /// where the section is by the seam within `reach`, or that is not decided: a touch, read as before.
 ///
@@ -1556,20 +1640,6 @@ pub(crate) enum SeamPast {
 /// each other there, and nearly parallel ones keep [`Leaning`]'s reading.
 // perf: a few products per tangent hit or stretch of a cylinder's seam, and a root's enclosure for one
 // that passes outside.
-pub(crate) fn seam_past(
-    body: &Brep,
-    ed: Edge<'_>,
-    (l, span): (&Line, Extent1d),
-    (other, necks): (&Cylinder, Option<Necks>),
-    reach: f64,
-) -> Option<SeamPast> {
-    let Some(Surface::Cylinder(own)) = crate::ball_ring::seam_surface(body, ed) else {
-        return None;
-    };
-    generator_past(own, (l, span), (other, necks), reach)
-}
-
-/// [`seam_past`] for the line `l` over `span`, given as a generator of the wall `own`.
 fn generator_past(
     own: &Cylinder,
     (l, span): (&Line, Extent1d),
@@ -1579,7 +1649,7 @@ fn generator_past(
     let [z, w] = [own, other].map(|c| c.frame().z().as_vec());
     let n = z.cross(w);
     let sine = n.length();
-    if sine <= NEARLY_ALONG {
+    if sine <= NEARLY_ALONG || necks == Some(Necks::Along) {
         return None;
     }
     let n = n / sine;
@@ -1692,7 +1762,7 @@ fn generator_past(
             Some(Necks::Nodes) => 0.0,
             Some(Necks::Branches) => doubt(a0).max(doubt(a1)),
             // Traced by the general method, which knows a height no closer than this, or nearly the tee.
-            Some(Necks::One) | None => grain,
+            Some(Necks::One | Necks::Along) | None => grain,
         };
         let under = [a0, a1].map(under);
         (under.map(|u| r - u), under.map(|u| u - past), round)
@@ -1739,7 +1809,11 @@ fn generator_past(
         // stage 3 takes one of them for that place.
         let node =
             meets && (up.into_iter().zip(ends).any(by_it) || shallow > 0.0 && chord() <= 2.0 * bar);
-        return (shallow > 0.0 && !node).then_some(SeamPast::Cuts { parted: !meets, at });
+        return (shallow > 0.0 && !node).then_some(SeamPast::Cuts {
+            parted: !meets,
+            at,
+            shared: false,
+        });
     }
     // Where the turning generators are, across from the crest, to the rounding of the height; how far an
     // end's own generator stands off them is asked by its height too, which tells more low on the wall.
@@ -1753,11 +1827,109 @@ fn generator_past(
     }
     if shallow > 0.0 {
         let parted = branches || turn(past) > reach;
-        Some(SeamPast::Cuts { parted, at })
+        Some(SeamPast::Cuts {
+            parted,
+            at,
+            shared: false,
+        })
     } else {
         (deepest < 0.0 && (!unlike || crate::faceface::line_outside_cylinder(l, other)))
             .then_some(SeamPast::Clear)
     }
+}
+
+/// What the reading `got` of the seam `l` over `span` of `own` comes to beside those of `seams`, the seams of `other`
+/// ([`OwnCrossings::seam_past`]).
+fn together(
+    (own, other, necks): (&Cylinder, &Cylinder, Option<Necks>),
+    (l, span): (&Line, Extent1d),
+    seams: &[(&Line, Extent1d)],
+    got: SeamPast,
+    reach: f64,
+) -> Option<SeamPast> {
+    let theirs = |m: &Line, on: Extent1d| generator_past(other, (m, on), (own, necks), reach);
+    match got {
+        SeamPast::Cuts { at: None, .. } => Some(got),
+        SeamPast::Cuts {
+            at: Some(at),
+            parted,
+            ..
+        } => placed((l, span), at, reach).then(|| {
+            let shared = seams.iter().any(|&(m, on)| {
+                at.iter().any(|&t| beside(m, on, l.point(t)) <= reach) && theirs(m, on).is_none()
+            });
+            SeamPast::Cuts {
+                parted,
+                at: Some(at),
+                shared,
+            }
+        }),
+        SeamPast::Clear => {
+            let touch = runs_along((l, span), other, seams, reach)
+                || seams.iter().any(|&(m, on)| {
+                    pass_within((l, span), (m, on), reach)
+                        && match theirs(m, on) {
+                            Some(SeamPast::Cuts { at: Some(at), .. }) => {
+                                !placed((m, on), at, reach)
+                            }
+                            _ => false,
+                        }
+                });
+            (!touch).then_some(got)
+        }
+    }
+}
+
+/// Whether the places `at` of the line `l` can be used over `span`: neither is within `reach` of an end of it, and
+/// they are not one past each end.
+fn placed((l, span): (&Line, Extent1d), [t0, t1]: [f64; 2], reach: f64) -> bool {
+    let slack = reach / l.direction().length();
+    let (lo, hi) = (span.min(), span.max());
+    let by_an_end = [t0, t1]
+        .iter()
+        .any(|t| (t - lo).abs() <= slack || (t - hi).abs() <= slack);
+    !by_an_end && !(t0 < lo && t1 > hi)
+}
+
+/// Whether the line `l` over `span` is within `reach` of the wall `other` at both ends of that wall, which its own
+/// `seams` run to, or as near them as the line comes.
+fn runs_along(
+    (l, span): (&Line, Extent1d),
+    other: &Cylinder,
+    seams: &[(&Line, Extent1d)],
+    reach: f64,
+) -> bool {
+    let (q, w) = (other.frame().origin(), other.frame().z().as_vec());
+    let rise = l.direction().dot(w);
+    let near = |p: Point3| {
+        let t = (p - l.origin()).dot(w) / rise;
+        let from = l.point(t.clamp(span.min(), span.max())) - q;
+        ((from - w * from.dot(w)).length() - other.radius().mm()).abs() <= reach
+    };
+    rise.abs() > 0.0
+        && seams
+            .iter()
+            .any(|(m, on)| near(m.point(on.min())) && near(m.point(on.max())))
+}
+
+/// How far `p` stands from the line `l` over `span`.
+fn beside(l: &Line, span: Extent1d, p: Point3) -> f64 {
+    let d = l.direction();
+    let t = (p - l.origin()).dot(d) / d.dot(d);
+    (p - l.point(t.clamp(span.min(), span.max()))).length()
+}
+
+/// Whether two lines pass within `reach` of each other where they are nearest, there on both their spans. Lines that
+/// run alike do not pass.
+fn pass_within((l, on): (&Line, Extent1d), (m, along): (&Line, Extent1d), reach: f64) -> bool {
+    let (d, e) = (l.direction(), m.direction());
+    let n = d.cross(e);
+    let nn = n.dot(n);
+    if nn <= 0.0 {
+        return false;
+    }
+    let near = l.point((m.origin() - l.origin()).cross(e).dot(n) / nn);
+    beside(l, on, near) <= reach && beside(m, along, near) <= reach
 }
 
 /// How far under the crest of a wall of radius `r` its generators `across` from there stand, `r - sqrt(r^2 - a^2)`:
@@ -2428,7 +2600,8 @@ mod tests {
                 ask(under, 0.0, from, y(under - 13.01)),
                 Some(SeamPast::Cuts {
                     parted: true,
-                    at: None
+                    at: None,
+                    shared: false,
                 })
             );
         }
@@ -2471,6 +2644,7 @@ mod tests {
                 let Some(SeamPast::Cuts {
                     parted: true,
                     at: Some(at),
+                    ..
                 }) = got
                 else {
                     panic!("{off} {sign}: {got:?}");
@@ -2528,6 +2702,7 @@ mod tests {
                 let Some(SeamPast::Cuts {
                     parted: true,
                     at: Some(at),
+                    ..
                 }) = got
                 else {
                     panic!("{off} {sign}: {got:?}");
@@ -2574,6 +2749,7 @@ mod tests {
                     let Some(SeamPast::Cuts {
                         parted: true,
                         at: Some(at),
+                        ..
                     }) = got
                     else {
                         panic!("{side} {a} {past}: {got:?}");
@@ -2623,6 +2799,7 @@ mod tests {
             let Some(SeamPast::Cuts {
                 parted: true,
                 at: Some(at),
+                ..
             }) = ask(from, 0.0)
             else {
                 panic!("{from}");
@@ -2637,8 +2814,8 @@ mod tests {
 
     /// Row `PF9974`: bars of 2e-4 and 2.04e-4, 0.02 rad to each other, that touch at one neck and pass each other at the
     /// other. A generator of the thicker by the open neck stays 5.8e-6 outside the thin one. Read as the seam of two
-    /// ellipses it would be cut there twice; over a thin bar 4e-4 long no ellipse is given ([`analytic::necks`]), so
-    /// it is not, in either order. Over long bars they are given, and it is cut where it meets them.
+    /// ellipses it would be cut there twice; over a thin bar 4e-4 long no ellipse is given, and the two
+    /// are parallel to the tolerance ([`analytic::necks`]), so nothing is said of it, in either order. Over long bars they are given, and it is cut where it meets them.
     #[test]
     fn a_seam_by_an_open_neck_is_cut_only_where_the_section_is_given_two_nodes() {
         let (thin, thick, d) = (2e-4, 2.04e-4_f64, 4e-6 - 1e-10);
@@ -2668,10 +2845,7 @@ mod tests {
                     analytic::necks(x, xe, y, ye, acc, res, places, || Ok::<_, ()>(())).unwrap();
                 let got = generator_past(&b, (&l, span), (&a, necks), 1e-5);
                 if !given {
-                    assert!(
-                        !matches!(got, Some(SeamPast::Cuts { .. })),
-                        "{necks:?} {got:?}"
-                    );
+                    assert_eq!((necks, got), (Some(Necks::Along), None));
                     continue;
                 }
                 let Some(SeamPast::Cuts { at: Some(at), .. }) = got else {

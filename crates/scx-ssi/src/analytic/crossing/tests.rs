@@ -669,9 +669,9 @@ fn the_necks_of_two_bars_are_as_their_section_is_given() {
 
 /// Two short bars, of 2e-4 and 2.04e-4 with their axes 4e-6 less 1e-10 apart, 0.02 rad to each other: one sphere
 /// fits both walls to the resolution, but over a first wall 4e-4 long the plane of one ellipse has no direction that
-/// can be told, and so no ellipse is given. [`necks`] says a node at the neck they touch at alone, in either order
-/// (over the shorter bar the two are parallel, which is asked first the other way round). With both bars long the
-/// ellipses are given, and it says two nodes. The section it solves to know that is paid for before, once.
+/// can be told, and so no ellipse is given: the two are parallel there to the resolution, and [`necks`] says that in
+/// either order. With both bars long the ellipses are given, and it says two nodes. The section it solves to know
+/// that is paid for before, once.
 #[test]
 fn two_nodes_are_said_only_of_a_section_given_so() {
     let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
@@ -681,11 +681,11 @@ fn two_nodes_are_said_only_of_a_section_given_so() {
         (a, Rod::new(o, 0.02, 0.0, 2.04e-4, 0.01))
     };
     for (h, want, points, asked) in [
-        (2e-4, Necks::One, None, [1, 0]),
-        (0.01, Necks::Nodes, Some(2), [1, 1]),
+        (2e-4, Necks::Along, None, 0),
+        (0.01, Necks::Nodes, Some(2), 1),
     ] {
         let (a, b) = bars(h);
-        for ((x, y), asked) in [(&a, &b), (&b, &a)].into_iter().zip(asked) {
+        for (x, y) in [(&a, &b), (&b, &a)] {
             let ((sx, ex), (sy, ey)) = (x.surface(), y.surface());
             let ask = |pay: &mut dyn FnMut() -> Result<(), ()>| {
                 let acc = [Accuracy::ZERO; 2];

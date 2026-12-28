@@ -8586,32 +8586,34 @@ fn ends_there(ops: Operands<'_>, side: Side, face: FaceId, on: &[On]) -> bool {
 /// with the same crossings, so the stage's kept answer serves it.
 ///
 /// A cylinder's seam in another cylinder is said to part the two branches there (`parted`, row `PF9974`)
-/// only where [`crate::own_crossing::seam_past`], which stage 2 split it by, reads that it cuts both and
+/// only where [`crate::own_crossing::OwnCrossings::seam_past`], which stage 2 split it by, reads that it cuts both and
 /// that they do not meet in a node at the neck beside it. Any other is left to the intersector's own test.
 fn rim_crossings(
     ops: Operands<'_>,
     ix: &Index,
     found: &[Point],
     faces: [FaceId; 2],
-) -> Vec<general::RimCrossing> {
-    let parts = |on: Side, e: EdgeId, face: FaceId| {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<general::RimCrossing>, BooleanError> {
+    let mut parts = |on: Side, e: EdgeId, face: FaceId| {
         let (Some(ed), Some(face)) = (ops.of(on).edge(e), ops.of(on.other()).face(face)) else {
-            return false;
+            return Ok(false);
         };
         let (
             EdgeShape::Curve {
                 curve: Curve::Line(l),
                 interval,
             },
-            Surface::Cylinder(k),
+            Surface::Cylinder(_),
         ) = (ed.shape(), face.surface())
         else {
-            return false;
+            return Ok(false);
         };
         let reach = ops.coincidence(recorded(ed.accuracy()), face.accuracy());
-        let necks = ix.crossings.necks(on, ed, face.id());
-        crate::own_crossing::seam_past(ops.of(on), ed, (l, *interval), (k, necks), reach)
-            .is_some_and(|p| matches!(p, SeamPast::Cuts { parted: true, .. }))
+        let past =
+            (ix.crossings).seam_past(ops, (on, ed), (l, *interval), face, reach, budget, stop)?;
+        Ok::<_, BooleanError>(matches!(past, Some(SeamPast::Cuts { parted: true, .. })))
     };
     let [fa, fb] = faces;
     let mut out = Vec::new();
@@ -8631,14 +8633,17 @@ fn rim_crossings(
             let on_rim = other.iter().any(|o| matches!(o, On::Edge { .. }));
             if let (Some(uv), true) = (inside, on_rim) {
                 let on_side = if side == 0 { Side::B } else { Side::A };
-                let parted = other
-                    .iter()
-                    .any(|o| matches!(*o, On::Edge { edge, .. } if parts(on_side, edge, face)));
+                let mut parted = false;
+                for o in other {
+                    if let On::Edge { edge, .. } = *o {
+                        parted = parted || parts(on_side, edge, face)?;
+                    }
+                }
                 out.push(general::RimCrossing::Through { side, uv, parted });
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// The nodes of the face pair `faces` that the stated tangent contacts `stated` name (row
@@ -9504,7 +9509,7 @@ fn pairs<'o>(
                     _ if sampled => Route::Sampled,
                     _ => Route::Proved,
                 };
-                let mut crossings = rim_crossings(ops, &ix, &found.points, [fa, fb]);
+                let mut crossings = rim_crossings(ops, &ix, &found.points, [fa, fb], budget, stop)?;
                 crossings.extend(stated_nodes(
                     ops,
                     &ix,
@@ -12692,7 +12697,17 @@ fn stretch(
     if let Some(w) = t
         && !weld
         && (inside_and_closed(ops, (side, ed), line, w, *other, reach, budget, stop)?
-            || seam_inside(ops, &ix.crossings, (side, ed), line, w, other.face, reach)
+            || seam_inside(
+                ops,
+                &ix.crossings,
+                (side, ed),
+                line,
+                w,
+                other.face,
+                reach,
+                budget,
+                stop,
+            )?
             || net_inside_between_crossings(*other, line, *interval, w, reach, budget, stop)?)
     {
         return Ok(None);
@@ -12943,7 +12958,9 @@ fn crossing_runs(
                             over,
                             other.face,
                             reach,
-                        )
+                            budget,
+                            stop,
+                        )?
                         || net_inside_between_crossings(
                             other, curve, *interval, over, reach, budget, stop,
                         )?
@@ -14085,7 +14102,7 @@ fn off_the_seam(faces: [Face<'_>; 2], ops: Operands<'_>, p: Point3, reach: f64) 
 /// against another ball `s`, where the two balls cross in a circle: the stretch `t` lies between
 /// the seam's two crossings ([`seam_dip`]), each end of `t` between them or within `reach` of one.
 /// PF8530, PF8672: the same for a seam of a ball or a ring against a plane `s` ([`seam_at_plane`]).
-/// #698: the same for a cylinder's seam against another cylinder ([`crate::own_crossing::seam_past`]),
+/// #698: the same for a cylinder's seam against another cylinder ([`crate::own_crossing::OwnCrossings::seam_past`]),
 /// and `true` too where the seam is outside it and clears the section.
 /// `false` for any other edge or surface: an edge that bounds its faces is read as before.
 // perf: one kind match per window or stretch; two closed forms for a ball's seam near a ball, and
@@ -14098,19 +14115,21 @@ fn seam_inside(
     t: Extent1d,
     face: Face<'_>,
     reach: f64,
-) -> bool {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
     let s = face.surface();
     // Between its two crossings a cylinder's seam (#698) is inside the other wall, and one that
     // clears the section is outside, though the whole stretch stays within the reach of it.
     if let (Curve::Line(l), Surface::Cylinder(k)) = (e, s) {
         let EdgeShape::Curve { interval, .. } = ed.shape() else {
-            return false;
+            return Ok(false);
         };
-        let necks = crossings.necks(side, ed, face.id());
         let past =
-            crate::own_crossing::seam_past(ops.of(side), ed, (l, *interval), (k, necks), reach);
-        return match past {
+            crossings.seam_past(ops, (side, ed), (l, *interval), face, reach, budget, stop)?;
+        return Ok(match past {
             Some(SeamPast::Clear) => true,
+            Some(SeamPast::Cuts { shared: true, .. }) => false,
             Some(SeamPast::Cuts { at, .. }) => at
                 .map_or_else(
                     || proved_cylinder_crossings(l, *interval, k, t.mid(), reach),
@@ -14121,10 +14140,10 @@ fn seam_inside(
                     a - slack <= t.min() && t.max() <= b + slack
                 }),
             None => false,
-        };
+        });
     }
     let Curve::Circle(c) = e else {
-        return false;
+        return Ok(false);
     };
     let read = (reach, ops.a.resolution().zone().mm());
     let dip = match s {
@@ -14137,10 +14156,10 @@ fn seam_inside(
             }),
         _ => None,
     };
-    dip.is_some_and(|dip| {
+    Ok(dip.is_some_and(|dip| {
         let slack = reach / c.radius().mm();
         dip[0] - slack <= t.min() && t.max() <= dip[1] + slack
-    })
+    }))
 }
 
 /// PF3434: [`inside_between_crossings`] for a line edge `e` (over `interval`) against a

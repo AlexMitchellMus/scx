@@ -5323,9 +5323,8 @@ fn on_face(
     // A seam can dip less than the reach between two branches of the section (#698): it is
     // split where each crosses it. One that passes as close outside, the section off it, meets
     // nothing: a place on it there would be on neither body's edge.
-    let past = if let (Curve::Line(l), Surface::Cylinder(k)) = (curve, fc.surface()) {
-        let necks = touched.apart().necks(side, ed, f);
-        crate::own_crossing::seam_past(ops.of(side), ed, (l, *interval), (k, necks), reach)
+    let past = if let (Curve::Line(l), Surface::Cylinder(_)) = (curve, fc.surface()) {
+        (touched.apart()).seam_past(ops, (side, ed), (l, *interval), fc, reach, budget, stop)?
     } else {
         None
     };

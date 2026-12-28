@@ -542,3 +542,74 @@ fn a_seam_beside_the_touch_of_two_bars_joins_no_ends_over_it() {
         }
     }
 }
+
+/// PF9974: a short bar along x and a long one that leans to it, near one size. The common part's volume is summed
+/// over 20000 heights, each two strips' polygon. One pair of each kind whose seams were read apart:
+///
+/// - the seam of one bar is cut 6.3e-5 along from the neck, and leaning by 0.05 that is 3e-6 from the other bar's
+///   seam, which is a touch there (0.05 by 4e-6), and the same at 2e-4 leaning by 0.3;
+/// - a seam would be cut past the ends of its own bar, and the other bar's was said to be clear (0.005), or 8.6e-6
+///   from its ends (2e-4 by 4e-6);
+/// - a seam is within the resolution of the short bar's wall from one end of it to the other (2e-4 leaning by 0.02).
+///
+/// Each was refused, the first two in one order alone.
+#[test]
+fn the_seams_of_two_leaning_bars_at_one_neck_are_read_together() {
+    let q = core::f64::consts::FRAC_PI_2;
+    let mm = Length::from_mm;
+    let up = |along: Vec3, up: Vec3, seam: f64| {
+        let (s, c) = fmath::sin_cos(seam);
+        up * c + along.cross(up) * s
+    };
+    let d = 4e-6 - 1e-10;
+    for (r, lean, wider, d, seams, common) in [
+        (0.05, 0.05, -4e-6, d, [q, 0.0], 7.733_126_770_3e-4),
+        (
+            2e-4,
+            0.3,
+            1e-6,
+            d,
+            [3.0 * q - 0.15, 2.0 * q],
+            4.656_145_645_3e-11,
+        ),
+        (0.005, 0.02, 4e-6, 1e-6, [q, 0.0], 7.810_536_741_9e-7),
+        (2e-4, 0.3, 4e-6, 4e-6, [q, 0.0], 4.717_171_776_6e-11),
+        (2e-4, 0.02, 1e-6, d, [3.0 * q, 0.0], 4.976_714_353_8e-11),
+    ] {
+        let start = Point3::new(-r, 0.0, 0.0);
+        let frame = Frame::new(start, Vec3::X, up(Vec3::X, Vec3::Y, seams[0])).unwrap();
+        let a = cylinder(&frame, mm(r), mm(2.0 * r), &Document::default());
+        let (s, c) = fmath::sin_cos(lean);
+        let (along, long) = (Vec3::new(c, s, 0.0), 50.0 * r);
+        let start = Point3::new(0.0, 0.0, d) - along * long;
+        let frame = Frame::new(start, along, up(along, Vec3::Z, seams[1])).unwrap();
+        let b = cylinder(&frame, mm(r + wider), mm(2.0 * long), &Document::default());
+        let (a, b) = (a.unwrap().body, b.unwrap().body);
+        let short = 4.0 * q * r * r * r;
+        let both = short + 200.0 * q * r * (r + wider) * (r + wider);
+        for (order, x, y) in [("a, b", &a, &b), ("b, a", &b, &a)] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for (op, want) in [
+                    (BooleanOp::Intersect, common),
+                    (BooleanOp::Union, both - common),
+                ] {
+                    let what = format!("r {r}, leaning by {lean}, {order}, {op:?}, {proofs:?}");
+                    let body = with(proofs, |cx| boolean(x, y, op, cx))
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                        .body;
+                    let found = with(Proofs::Prove, |cx| check(&body, cx, Scope::Full)).unwrap();
+                    assert!(found.is_clean(), "{what}: {found:?}");
+                    let mut budget = Budget::unlimited();
+                    let to = RelAccuracy::new(1e-9).unwrap();
+                    let v = volume(&body, to, &mut Scratch::new(), &mut budget, &Stop::new());
+                    let v = v.unwrap_or_else(|e| panic!("{what}: {e:?}")).value;
+                    // The resolution over the short bar's walls is 1e-5 / r of it.
+                    assert!(
+                        (v - want).abs() < 2e-6 * short,
+                        "{what}: {v} against {want}"
+                    );
+                }
+            }
+        }
+    }
+}

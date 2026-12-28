@@ -1233,6 +1233,9 @@ pub enum Necks {
     One,
     /// The section is where the stored walls cross: two curves that pass each other at both necks.
     Branches,
+    /// The axes lean so little over the shorter wall that the two are parallel within the tolerance there: the walls
+    /// stand within two tolerances of each other wherever both are, and no place of a neck can be told.
+    Along,
 }
 
 /// How far the axis of `a` stands from that of `b` along `z_a x z_b`, with its sign: the triple product of the
@@ -1257,9 +1260,8 @@ pub fn axes_apart(a: &Cylinder, b: &Cylinder) -> Option<f64> {
 ///
 /// [`Necks::Nodes`] puts a node where the walls may pass each other, so it is said only of a pair whose section
 /// **is** given so: the closed form is asked for it, over these extents, and a route before the ellipses' or a step
-/// of theirs that declines (a plane with no direction to tell over short walls, a clip) leaves the pair to the walls
-/// as stored. Walls parallel over their extents are read so too, whatever else they look like: that route is asked
-/// first, by the second operand's extent, so one pair may be read otherwise in the other order.
+/// of theirs that declines leaves the pair to the walls as stored. Walls parallel over the extent of either are said
+/// to be that alone ([`Necks::Along`]), in either order, though the closed form asks it of the second one's only.
 ///
 /// # Errors
 ///
@@ -1288,8 +1290,11 @@ pub fn necks<E>(
     };
     // The walls as stored: a node at the neck they touch at, if they do at one.
     let stored = pair.touches(tol).then_some(Necks::One);
-    if quadric::Parallel::of(&wa, &wb, tol, zone).is_some() {
-        return Ok(stored);
+    if [[&wa, &wb], [&wb, &wa]]
+        .iter()
+        .any(|[x, y]| quadric::Parallel::of(x, y, tol, zone).is_some())
+    {
+        return Ok(Some(Necks::Along));
     }
     let capture = match places {
         Places::Rounded { capture } => Some(capture.mm()),
