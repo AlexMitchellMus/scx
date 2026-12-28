@@ -328,8 +328,7 @@ fn corner_at(
 /// it meets the sections before and after at.
 ///
 /// - **A corner turns more than the bend beside it.** A curve of curvature `c` drawn in chords turns by
-///   `c (a + b) / 2` where chords `a` and `b` long meet, whatever their lengths, and one way. So the
-///   next joint on either side says how the rail bends there: the way it turns, by its turn over half
+///   about `c (a + b) / 2` where chords `a` and `b` long meet, and one way. So the next joint on either side says how the rail bends there: the way it turns, by its turn over half
 ///   its two chords ([`beside_joint`]). Each side explains its own chord's half, and what is left of
 ///   the turn, as a vector along its axis, is the corner. An arc has none left at chords even or
 ///   uneven, nor where one arc runs into another or into a line. A line and an arc that meet at an
@@ -340,6 +339,10 @@ fn corner_at(
 ///   count: no side says anything there.
 /// - **And by enough to show.** That angle `a` between legs of which the shorter is `l` long has
 ///   `a l / 8` over `tol`: about how far a circle through the ends of equal chords stands off them.
+///
+/// The bend is estimated from the neighbouring turns, tried on pipes with chords up to twice the loft's
+/// tolerance off the arc. Coarser and uneven chords of one circle, alike in length too, can still count
+/// a corner.
 ///
 /// It is a choice of what to model, not a proof that the rail was, or was not, drawn from a curve: a
 /// few points can be on a circle and be corners too, and are read as the circle. The rail is held

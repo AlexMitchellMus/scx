@@ -1727,7 +1727,9 @@ pub fn circle_row_gap(
 /// circle's own angle, and how far the two stand apart at most, as [`circle_row_gap`]. The forms are
 /// [`pcurve_of`]'s along a control row: one rational quadratic arc at a side of the domain, or up to
 /// four quarter arcs from parameter 0. `None` where the surface has no such row there, or it is not
-/// within `res.approx()` of the circle.
+/// told for the circle's within `res.approx()`. That is the tolerance of telling the row; the gap
+/// given back also counts the travel of the ends and the rounding, and may be more: the caller holds
+/// it against its own allowance.
 ///
 /// For a caller that knows the row: it is found from its knot, and no other is read.
 ///

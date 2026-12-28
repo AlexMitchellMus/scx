@@ -515,10 +515,10 @@ impl<'a> RingReader<'a> {
     /// Whether the stretches `n` and `o` run along each other from end to end, each `within` that of
     /// the other everywhere; `None` where that is not decided.
     ///
-    /// Two arcs about one axis in parallel planes ([`one_axis`]) are a constant gap apart, and each is
-    /// bounded over its own angles against the other's in closed form ([`circle_on_arc`]): a search
-    /// for that gap ends with a bracket too wide to say anything of two that are just the reach apart
-    /// (row `PF10289`). The gap of any other two, tilted or off one axis, changes along them, and what
+    /// Two arcs about one axis in parallel planes, but for a rounding ([`one_axis`]), are a gap apart
+    /// that is constant only where they are exactly coaxial, and each is bounded over its own angles
+    /// against the other's in closed form ([`circle_on_arc`]): a search for that gap ends with a
+    /// bracket too wide to say anything of two that are just the reach apart (row `PF10289`). The gap of any other two, tilted or off one axis, changes along them, and what
     /// holds at their ends and middles says nothing of the rest: it is searched for both ways.
     fn runs_with(
         &self,
@@ -590,7 +590,8 @@ impl<'a> RingReader<'a> {
 }
 
 /// Whether two circles stand about one axis in parallel planes, but for the rounding of their
-/// coordinates: the gap between them is then the same all round.
+/// coordinates. A screen: the gap between them is the same all round only where they are exactly
+/// coaxial, and the caller bounds it.
 fn one_axis(a: &Circle, b: &Circle) -> bool {
     let (p, q, z) = (
         a.frame().origin(),

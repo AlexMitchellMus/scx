@@ -66,6 +66,10 @@ pub(super) fn past_end(
     stop.check().ok()?;
     let whole = patch.uv_whole()?;
     let on = whole.intersect(net.domain())?;
+    // no width either way leaves no span of the net to read, and shows no gap
+    if on.min().x >= on.max().x || on.min().y >= on.max().y {
+        return None;
+    }
     let surface = Surface::Nurbs(Arc::clone(net));
     // perf: a round that runs along the wall, not past its end, has its middle beside what is left
     // of the wall: no gap along the axis, told by one point and not by every hull of its net.

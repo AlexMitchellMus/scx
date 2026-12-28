@@ -208,8 +208,10 @@ pub fn rims_show(
     rims_show_with_span(a, b, reach, known, &|_, _| None, budget, stop)
 }
 
-/// A proved parameter interval of the edge on the opposite face, indexed as in [`EdgeLies`].
-/// A closed edge's interval may run through its seam. Read from an index, in one work unit.
+/// An overlap span of the edge with the opposite face's surface, indexed as in [`EdgeLies`]: each
+/// point the edge and that face have in common is within the reach of a point on it. The whole
+/// span is not proved to be inside the face's trims. A closed edge's interval may run through its
+/// seam. Read from an index, in one work unit.
 pub type SpanOf<'a> = &'a dyn Fn(usize, EdgeId) -> Option<[f64; 2]>;
 
 /// [`rims_show`] with the span of a circular rim on the other wall, where one is known.
