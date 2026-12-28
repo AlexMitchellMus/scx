@@ -1,0 +1,404 @@
+// Written for solidcorex. Apache-2.0.
+//! Rail ends that stand on a vertex the body had (row PF9838, #641).
+//!
+//! One foot was rounded before, its rail starting at the contact, and the other foot's rail
+//! starts there too. Left two, the body has two vertices at one place. The rail end takes the
+//! old vertex: which one is settled for every support before the draft is changed, and the
+//! distance each edge's end is moved by is on the vertex's record.
+//! [`Insert::touch_edges_across`] takes the touches inside both edges.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{EdgeShape, FaceId, Insert, InsertError, Point3, VertexId, raise, vertex_curve_gap};
+use scx_brep::{Brep, Draft, Vertex};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::EdgeEnd;
+use scx_num::tol::{coincidence_reach_3d, within_coincidence_tol};
+use scx_num::units::Accuracy;
+
+/// How many steps of a walk are paid for at once, with one look at the stop.
+const BLOCK: usize = 64;
+
+/// How many rail ends of the insert stand on each vertex of a support.
+pub(super) type Ends = BTreeMap<(FaceId, VertexId), usize>;
+
+/// What takes the pay for the next steps: the budget, after a look at the stop.
+type Pay<'p> = dyn FnMut(u64) -> Result<(), InsertError> + 'p;
+
+/// A look at the stop, then `budget` charged.
+pub(super) fn paying<'p>(
+    budget: &'p mut Budget,
+    stop: &'p Stop,
+) -> impl FnMut(u64) -> Result<(), InsertError> + 'p {
+    move |units| {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        Ok(budget.charge(units)?)
+    }
+}
+
+/// Pays for the next block of a walk of `n` steps where step `k` starts one.
+pub(super) fn step(k: usize, n: usize, pay: &mut Pay<'_>) -> Result<(), InsertError> {
+    if k.is_multiple_of(BLOCK) {
+        pay(n.saturating_sub(k).min(BLOCK) as u64)?;
+    }
+    Ok(())
+}
+
+/// The old vertex each new rail end of `met` stands on, within the coincidence at the body's
+/// resolution: one on another loop of a support of that end. All its supports have a say, so the
+/// answer depends on neither their order nor their loops'.
+///
+/// # Errors
+///
+/// [`InsertError::RailEnd`] where an end stands on two of them.
+// perf: one read of each use of a support with a new rail end and another loop, then a distance
+// for each old vertex within reach along x
+fn recipients(
+    draft: &Draft,
+    old: &Brep,
+    met: &Ends,
+    pay: &mut Pay<'_>,
+) -> Result<BTreeMap<VertexId, VertexId>, InsertError> {
+    let res = old.resolution();
+    let mut on_face: BTreeMap<FaceId, BTreeMap<VertexId, BTreeSet<usize>>> = BTreeMap::new();
+    for (k, &(face, v)) in met.keys().enumerate() {
+        step(k, met.len(), pay)?;
+        if old.vertex(v).is_none() {
+            on_face.entry(face).or_default().insert(v, BTreeSet::new());
+        }
+    }
+    let mut stands: BTreeMap<VertexId, BTreeSet<VertexId>> = BTreeMap::new();
+    for (face, mut ends) in on_face {
+        pay(1)?;
+        let Some(face) = draft.face(face) else {
+            continue;
+        };
+        let loops = &face.record().loops;
+        if loops.len() < 2 {
+            continue;
+        }
+        let mut olds: BTreeMap<VertexId, BTreeSet<usize>> = BTreeMap::new();
+        for (l, uses) in loops.iter().map(|l| &l.uses).enumerate() {
+            for (k, u) in uses.iter().enumerate() {
+                step(k, uses.len(), pay)?;
+                for v in draft
+                    .edge(u.edge)
+                    .into_iter()
+                    .flat_map(scx_brep::Edge::ends)
+                {
+                    if let Some(on) = ends.get_mut(&v) {
+                        on.insert(l);
+                    } else if old.vertex(v).is_some() {
+                        olds.entry(v).or_default().insert(l);
+                    }
+                }
+            }
+        }
+        let mut places: Vec<(Point3, Accuracy, VertexId)> = Vec::with_capacity(olds.len());
+        for (k, &w) in olds.keys().enumerate() {
+            step(k, olds.len(), pay)?;
+            if let Some(at) = old.vertex(w) {
+                let own = at.accuracy().map_or(Accuracy::ZERO, |a| a.acc);
+                places.push((at.point(), own, w));
+            }
+        }
+        places.sort_by(|a, b| a.0.x.total_cmp(&b.0.x).then(a.2.cmp(&b.2)));
+        let widest = (places.iter().map(|p| p.1))
+            .max_by(|a, b| a.length().mm().total_cmp(&b.length().mm()))
+            .unwrap_or(Accuracy::ZERO);
+        for (v, on) in ends {
+            pay(1)?;
+            let Some(p) = draft.vertex(v).map(Vertex::point) else {
+                continue;
+            };
+            let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
+            // twice the reach: the window's own rounding leaves nobody out
+            let far = 2.0 * coincidence_reach_3d(res, Accuracy::ZERO, widest, size).mm();
+            let from = places.partition_point(|w| w.0.x < p.x - far);
+            for (at, own, w) in places.iter().skip(from) {
+                if at.x > p.x + far {
+                    break;
+                }
+                pay(1)?;
+                let gap = (*at - p).length();
+                let apart = olds.get(w).is_some_and(|loops| !loops.is_subset(&on));
+                if apart && within_coincidence_tol(res, gap, Accuracy::ZERO, *own, size) {
+                    stands.entry(v).or_default().insert(*w);
+                }
+            }
+        }
+    }
+    let mut into = BTreeMap::new();
+    for (v, olds) in stands {
+        pay(1)?;
+        let mut olds = olds.into_iter();
+        let Some(w) = olds.next() else {
+            continue;
+        };
+        if olds.next().is_some() {
+            return Err(refused(draft, v, w));
+        }
+        into.insert(v, w);
+    }
+    Ok(into)
+}
+
+/// Rail end `end` cannot be made the old vertex `old`.
+fn refused(draft: &Draft, end: VertexId, old: VertexId) -> InsertError {
+    match draft.vertex(end).map(Vertex::point) {
+        Some(at) => InsertError::RailEnd { vertex: old, at },
+        None => InsertError::Rib { vertex: old },
+    }
+}
+
+impl Insert<'_> {
+    /// Makes each new rail end of `met` that stands on an old vertex ([`recipients`]) that vertex,
+    /// and gives the one each was made. The vertex's record then covers every curve end there,
+    /// measured from it.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::RailEnd`], the draft unchanged, where an end stands on two old vertices,
+    /// where an edge that joined two vertices would be left at one, and where the distance a
+    /// moved end has from the vertex is not bounded.
+    // perf: one read of the draft's edge table and of the vertices made, where any end is moved
+    pub(super) fn onto_old_vertices(
+        &mut self,
+        met: &Ends,
+        budget: &mut Budget,
+    ) -> Result<BTreeMap<VertexId, VertexId>, InsertError> {
+        let mut pay = paying(budget, self.stop);
+        let into = recipients(self.draft, self.body, met, &mut pay)?;
+        if into.is_empty() {
+            return Ok(into);
+        }
+        let kept: BTreeSet<VertexId> = into.values().copied().collect();
+        let zone = self.res.zone().mm();
+        let mut moved = Vec::new();
+        let mut stands_off: BTreeMap<VertexId, (f64, EdgeEnd)> = BTreeMap::new();
+        let edges = self.draft.edges();
+        let n = edges.len();
+        for (k, e) in edges.enumerate() {
+            step(k, n, &mut pay)?;
+            let was = e.ends();
+            let ends = was.map(|v| into.get(&v).copied().unwrap_or(v));
+            if !ends.iter().any(|v| kept.contains(v)) {
+                continue;
+            }
+            pay(1)?;
+            let ways = [(0, EdgeEnd::Start), (1, EdgeEnd::End)];
+            for (((from, to), other), (side, end)) in
+                was.into_iter().zip(ends).zip([ends[1], ends[0]]).zip(ways)
+            {
+                if from != to && other == to && was[0] != was[1] {
+                    return Err(refused(self.draft, from, to));
+                }
+                let Some(at) = self.draft.vertex(to).filter(|_| kept.contains(&to)) else {
+                    continue;
+                };
+                let off = match e.shape() {
+                    Some(EdgeShape::Curve { curve, interval }) => {
+                        let t = if side == 0 {
+                            interval.min()
+                        } else {
+                            interval.max()
+                        };
+                        vertex_curve_gap(at.point(), curve, t).ok()
+                    }
+                    _ => None,
+                };
+                match off.map(|g| g.upper()) {
+                    Some(off) if off > zone => {
+                        let most = stands_off.entry(to).or_insert((off, end));
+                        if off > most.0 {
+                            *most = (off, end);
+                        }
+                    }
+                    None if from != to => return Err(refused(self.draft, from, to)),
+                    _ => {}
+                }
+            }
+            if ends != was {
+                moved.push((e.id(), ends));
+            }
+        }
+        for (k, (id, ends)) in moved.iter().enumerate() {
+            step(k, moved.len(), &mut pay)?;
+            if let Some(g) = self.draft.edge_mut(*id) {
+                g.ends = *ends;
+            }
+        }
+        let made = self.verts.len();
+        for (k, n) in self.verts.iter_mut().enumerate() {
+            step(k, made, &mut pay)?;
+            if let Some(&w) = into.get(&n.id) {
+                n.id = w;
+            }
+        }
+        for (&end, &w) in &into {
+            pay(1)?;
+            self.pass_on(end, w);
+            self.draft
+                .merge_vertex(end, w)
+                .ok_or(InsertError::Rib { vertex: w })?;
+        }
+        for (w, (off, end)) in stands_off {
+            raise(self.draft, w, off, end);
+        }
+        Ok(into)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::{BLOCK, Ends, InsertError, paying, recipients};
+    use scx_brep::{
+        Brep, Document, Draft, EdgeGeom, EdgeShape, EdgeUse, FaceId, LoopRecord, VertexId,
+        VertexRecord,
+    };
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{Basis, Owed, Recorded};
+    use scx_num::frame::Sense;
+    use scx_num::units::{Accuracy, Length};
+    use scx_num::vector3d::Point3;
+    use std::sync::Arc;
+
+    /// A loop of one closed edge at `v`, put last on `face` or first; its curve is `like`'s.
+    fn ring(d: &mut Draft, face: FaceId, v: VertexId, last: bool, like: &EdgeUse) {
+        let shape: EdgeShape = d.edge(like.edge).unwrap().geometry().shape.clone();
+        let e = d.add_edge(EdgeGeom::new(shape, [v; 2])).unwrap();
+        let l = LoopRecord::new(vec![EdgeUse::new(e, Sense::Forward, like.geom.clone())]);
+        let loops = &mut d.face_mut(face).unwrap().loops;
+        let at = if last { loops.len() } else { 0 };
+        loops.insert(at, l);
+    }
+
+    /// A block of side 20 and two of its faces.
+    fn cube() -> (Brep, [FaceId; 2]) {
+        let doc = Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let side = [Length::from_mm(20.0); 3];
+        let b = scx_make::block(&scx_num::frame::Frame::WORLD, side, &mut own.cx(&doc))
+            .unwrap()
+            .body;
+        let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+        (b, [faces[0], faces[1]])
+    }
+
+    fn asked(d: &Draft, old: &Brep, met: &Ends) -> Result<Vec<(VertexId, VertexId)>, InsertError> {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let into = recipients(d, old, met, &mut paying(&mut budget, &stop))?;
+        Ok(into.into_iter().collect())
+    }
+
+    /// Two old vertices within the coincidence of one rail end, on one support or on one each, are
+    /// refused whichever support and whichever loop is read first; one alone is taken, for both
+    /// supports, though only one of them has it.
+    #[test]
+    fn a_rail_end_takes_one_old_vertex_or_none_in_any_order() {
+        let (old, faces) = cube();
+        let [near, nearer] = old.edges().next().unwrap().ends();
+        let place = |v| old.vertex(v).unwrap().point();
+        let here = place(near) + (place(nearer) - place(near)) * 0.55;
+        // both record so much that the end between them is within the coincidence of either
+        let mut d = old.edit();
+        for v in [near, nearer] {
+            d.vertex_mut(v).unwrap().accuracy = Some(Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(14.0)).unwrap(),
+                basis: Basis::Sampled {
+                    owed: Owed::RailMeetings,
+                },
+            }));
+        }
+        let old = d.finish(&Document::default()).unwrap().0;
+        let like = old.face(faces[0]).unwrap().record().loops[0].uses[0].clone();
+        for flip in [false, true] {
+            for last in [false, true] {
+                let [f, g] = if flip { [faces[1], faces[0]] } else { faces };
+                // (the old vertices' supports, the answer)
+                let both = [(near, f), (nearer, g)];
+                let same = [(near, f), (nearer, f)];
+                for (on, one) in [
+                    (&both[..], None),
+                    (&same[..], None),
+                    (&both[1..], Some(nearer)),
+                ] {
+                    let mut d = old.edit();
+                    // only the loops put on here
+                    for x in faces {
+                        d.face_mut(x).unwrap().loops.clear();
+                    }
+                    let end = d.add_vertex(VertexRecord::new(here)).unwrap();
+                    for x in faces {
+                        ring(&mut d, x, end, true, &like);
+                    }
+                    for &(w, x) in on {
+                        ring(&mut d, x, w, last, &like);
+                    }
+                    let mut met = Ends::new();
+                    met.insert((f, end), 2);
+                    met.insert((g, end), 2);
+                    let got = asked(&d, &old, &met);
+                    let case = format!("flip {flip}, last {last}, {on:?}");
+                    match one {
+                        Some(w) => assert_eq!(got.unwrap(), [(end, w)], "{case}"),
+                        None => assert!(
+                            matches!(got, Err(InsertError::RailEnd { vertex, .. }) if vertex == near.min(nearer)),
+                            "{case}: {got:?}"
+                        ),
+                    }
+                }
+            }
+        }
+    }
+
+    /// A support of many uses is paid for before it is read, the search that finds nothing too: a
+    /// short grant runs out in it, and a stop set while it is read ends it at the next block.
+    #[test]
+    fn a_dense_support_is_paid_for_and_can_be_stopped() {
+        let (old, [f, _]) = cube();
+        let like = old.face(f).unwrap().record().loops[0].uses[0].clone();
+        let corner = old.vertices().next().unwrap().id();
+        let mut d = old.edit();
+        let end = d
+            .add_vertex(VertexRecord::new(Point3::new(3.0, 4.0, 5.0)))
+            .unwrap();
+        ring(&mut d, f, end, true, &like);
+        ring(&mut d, f, corner, true, &like);
+        let n = 40 * BLOCK;
+        let l = &mut d.face_mut(f).unwrap().loops[0].uses;
+        let first = l[0].clone();
+        l.resize(n, first);
+        let met = Ends::from([((f, end), 2)]);
+        let ask = |limit: u64, stop_after: usize| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let mut paid = 0;
+            let mut pay = paying(&mut budget, &stop);
+            let got = recipients(&d, &old, &met, &mut |units| {
+                pay(units)?;
+                paid += 1;
+                if paid == stop_after {
+                    stop.set();
+                }
+                Ok(())
+            });
+            drop(pay);
+            (got, budget.used())
+        };
+        let (got, whole) = ask(u64::MAX, usize::MAX);
+        assert!(got.unwrap().is_empty());
+        assert!(whole >= n as u64, "{whole}");
+        for limit in [0, 1, 65, n as u64 / 2, whole - 1] {
+            let (got, used) = ask(limit, usize::MAX);
+            assert!(matches!(got, Err(InsertError::Exhausted(_))), "{limit}");
+            assert!(used <= limit + BLOCK as u64, "{limit}: {used}");
+        }
+        assert!(ask(whole, usize::MAX).0.is_ok());
+        for after in [1, 3, 20] {
+            let (got, used) = ask(u64::MAX, after);
+            assert!(matches!(got, Err(InsertError::Stopped)), "{after}: {got:?}");
+            assert!(used <= (after * BLOCK) as u64, "{after}: {used}");
+        }
+    }
+}

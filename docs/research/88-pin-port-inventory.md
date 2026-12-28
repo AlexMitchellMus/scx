@@ -175698,7 +175698,10 @@ line with a flat triangle and past its end is at its distance, where both copies
 
 - **The fault.** Two feet touch in one point of the plate. A rail is split at the touch and the plate's two loops are joined there, but only where the touch lies inside a rail. With both posts' seams at the contact neither rail is split, so nothing joined the loops: `VertexOnTwoLoops`, or `TooLarge { fits: 0.0 }`.
 - **The rule** (scx-blend, `insert.rs`). The loops of a support are joined at every vertex that four rail ends of the insert share, whatever the curves are. A middle foot whose seam lies at one contact and whose rail is split at the other is covered too.
-- **One foot after the other.** The second foot's rail started on the vertex the first left and kept one of its own at the same place, a finding of the full check. `ends_at_old_vertices` gives a rail end the old vertex of another loop where the two coincide at the body's resolution. A foot that reaches the seam of a bare post or bore is the same case.
+- **One foot after the other.** The second foot's rail started on the vertex the first left and kept one of its own at the same place, a finding of the full check. A rail end takes the old vertex of another loop where the two coincide at the body's resolution (`insert/old_ends.rs`). A foot that reaches the seam of a bare post or bore is the same case.
+  - Which vertex is settled over all supports of the end before the draft is changed. Two within reach refuse the blend (`blend_rail_end`), and so does an edge that would be left with both ends at one vertex. Every support then reads the vertex kept.
+  - The curve ends at it are measured from it, and its record is raised to cover the farthest. One that cannot be measured refuses the blend.
+  - The walks are paid for in blocks of 64 uses with a look at the stop, the joining of the loops too.
 - Seams stay where they are.
 - Debts: with both seams at the contact the body owes `RailMeetings` there, as the search takes a meeting at two rail ends without proving it the only one.
-- Tests: scx-blend `touching_rails.rs`.
+- Tests: scx-blend `touching_rails.rs`, `insert/old_ends.rs`.

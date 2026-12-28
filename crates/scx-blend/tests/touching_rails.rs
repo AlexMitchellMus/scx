@@ -812,3 +812,89 @@ fn three_feet_in_a_row_touch_at_two_points() {
         }
     }
 }
+
+/// The body with a post of radius 5 at `x`, its seam on the side `way` along x, its foot rounded
+/// by 1.
+fn with_rounded_post(body: &Brep, x: f64, way: f64) -> Brep {
+    let towards = Vec3::new(way, 0.0, 0.0);
+    let frame = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), towards).unwrap();
+    let post = with_cx(|cx| cylinder(&frame, mm(5.0), mm(8.0), cx))
+        .unwrap()
+        .body;
+    let body = with_cx(|cx| boolean(body, &post, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let edges = edges_where(&body, |p| {
+        p.z.abs() < 1e-9 && (fmath::hypot(p.x - x, p.y) - 5.0).abs() < 1e-7
+    });
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| scx_blend::blend(&body, &[ask], cx))
+        .unwrap()
+        .done
+        .body
+}
+
+/// The second foot's rail starts off the vertex the first one left, within the coincidence: it
+/// takes the vertex, whose record then covers how far the rail was moved. The coincidence is the
+/// larger of the zone and the vertex's own record, and the rounding of copies at that size past
+/// it. So a record is raised only where the rail starts within that rounding, 3.7e-9 at 1e6 mm out.
+/// Where it starts on the vertex, or within what is recorded, nothing is added.
+#[test]
+fn a_rail_moved_onto_an_old_vertex_is_covered_by_its_record() {
+    let far_out = 1_048_576.0;
+    for (x, off, own, raised) in [
+        (0.0, 0.0, None, false),
+        (0.0, 2e-5, Some(3e-5), false),
+        (far_out, 1.0e-5 + 2e-9, None, true),
+        (far_out, 3.0e-5 + 2e-9, Some(3e-5), true),
+    ] {
+        let case = format!("x {x}, off {off}, own {own:?}");
+        let plate = boxed([x - 30.0, -20.0, -10.0], [60.0, 40.0, 10.0]);
+        let first = with_rounded_post(&plate, x - 6.0, 1.0);
+        let near =
+            |v: &scx_brep::Vertex<'_>| (v.point() - Point3::new(x, 0.0, 0.0)).length() < 1e-4;
+        let old = first.vertices().find(near).unwrap().id();
+        let mut d = first.edit();
+        if let Some(own) = own {
+            d.vertex_mut(old).unwrap().accuracy = Some(Arc::new(Recorded {
+                acc: Accuracy::new(mm(own)).unwrap(),
+                basis: Basis::Sampled {
+                    owed: Owed::RailMeetings,
+                },
+            }));
+        }
+        let first = d.finish(&Document::default()).unwrap().0;
+        let b = with_rounded_post(&first, x + 6.0 + off, -1.0);
+        let at: Vec<_> = b.vertices().filter(near).collect();
+        assert_eq!(at.len(), 1, "{case}: {at:?}");
+        let v = at[0];
+        assert!(loops_apart(&b), "{case}");
+        // the farthest end of an edge there
+        let mut far = 0.0_f64;
+        for e in v.edges() {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            for (end, t) in e.ends().into_iter().zip([interval.min(), interval.max()]) {
+                if end == v.id() {
+                    far = far.max((curve.point(t) - v.point()).length());
+                }
+            }
+        }
+        assert!((far - off).abs() < 1e-9, "{case}: {far}");
+        let had = own.unwrap_or(0.0);
+        let has = v.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        if raised {
+            assert!(far > had.max(1e-5), "{case}: {far}");
+            assert!(has >= far && has < far + 1e-8, "{case}: {has} for {far}");
+        } else {
+            assert_eq!(has, had, "{case}");
+        }
+        let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+        assert!(report.is_clean(), "{case}: {report:?}");
+    }
+}
