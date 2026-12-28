@@ -21,7 +21,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{LawRound, Measure, Section};
-use scx_tess::{Mesh, TessSpec, tessellate};
+use scx_tess::{Mesh, TessError, TessSpec, TessUnsupported, tessellate};
 use scx_testkit::mesh as oracle;
 
 /// The cube's edge along x rounded from radius `p` at x = 0 to `q` at x = 100, the radius level
@@ -399,4 +399,93 @@ fn a_round_of_two_arcs_meshes_to_a_point_under_a_turn_limit() {
             }
         }
     }
+}
+
+/// The cube with the edges of `picks` (their ends, the pointed one second) rounded from `r` to
+/// a point.
+fn pointed(r: f64, picks: &[[[f64; 3]; 2]]) -> Brep {
+    let mm = Length::from_mm;
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let cube = block(&Frame::WORLD, [mm(100.0); 3], cx).unwrap().body;
+    let vertex = |p: [f64; 3]| {
+        let at = Point3::new(p[0], p[1], p[2]);
+        let mut all = cube.vertices();
+        all.find(|v| (v.point() - at).length() < 1e-9).unwrap().id()
+    };
+    let asks = picks.iter().map(|&[thick, tip]| {
+        let ends = [vertex(thick), vertex(tip)];
+        let edge = cube.edges().find(|e| {
+            let on = [e.start().id(), e.end().id()];
+            on == ends || on == [ends[1], ends[0]]
+        });
+        let radii = [0.0, 0.0, r, r].map(mm);
+        let law = EdgeLaw::new(Measure::Radius, LawRound::CrossSection, &radii, ends[1]).unwrap();
+        BlendAsk {
+            edges: vec![edge.unwrap().id()],
+            size: Size::law(law),
+            section: Section::Circle,
+        }
+    });
+    let asks: Vec<_> = asks.collect();
+    blend(&cube, &asks, cx).unwrap().done.body
+}
+
+fn is_face_kind(e: &TessError) -> bool {
+    matches!(e, TessError::Unsupported(TessUnsupported::FaceKind { .. }))
+}
+
+/// A round of 0.01 along 100 needs over four million triangles at a turn of 0.05. It is refused
+/// by name with most of the work still there, so a drawing keeps every other face.
+#[test]
+fn a_round_too_fine_for_its_share_leaves_the_rest_of_the_drawing() {
+    let ends = [[0.0; 3], [100.0, 0.0, 0.0]];
+    for pick in [ends, [ends[1], ends[0]]] {
+        let body = pointed(0.01, &[pick]);
+        let spec = TessSpec::new(Length::from_mm(0.02), body.resolution())
+            .unwrap()
+            .with_angle(0.05)
+            .unwrap();
+        let mut work = Budget::new(1 << 23);
+        let (mesh, stats) = scx_tess::plan(&body, &spec, &mut work, &Stop::new()).unwrap();
+        assert!(work.used() < 1 << 22, "{}", work.used());
+        let [out] = stats.unmeshed.as_slice() else {
+            panic!("{stats:?}");
+        };
+        assert!(is_face_kind(&out.reason), "{:?}", out.reason);
+        for (i, f) in body.faces().enumerate() {
+            let round = f.surface().exact_net().is_some();
+            assert_eq!(out.face.index() == f.id().index(), round, "{i}");
+            let drawn = mesh.face_of.iter().any(|k| k.index() == f.id().index());
+            assert_eq!(drawn, !round, "{i}");
+        }
+        assert_eq!(body.faces().count(), 7);
+        let whole = tessellate(&body, &spec, &mut Budget::new(1 << 23), &Stop::new());
+        assert!(is_face_kind(&whole.unwrap_err()));
+        // A grant that is really too short, and a stop, end the drawing as ever.
+        let limit = 100_000;
+        let short = scx_tess::plan(&body, &spec, &mut Budget::new(limit), &Stop::new());
+        assert_eq!(short.unwrap_err(), TessError::Exhausted { limit });
+        let stop = Stop::new();
+        stop.set();
+        let stopped = scx_tess::plan(&body, &spec, &mut Budget::new(1 << 23), &stop);
+        assert_eq!(stopped.unwrap_err(), TessError::Cancelled);
+    }
+}
+
+/// Two rounds whose thick ends meet at a corner have no end arc from wall to wall, so no whole
+/// sections. Under a turn limit they are refused by name at once, not filled.
+#[test]
+fn rounds_to_a_point_without_whole_sections_are_refused_by_name() {
+    let corner = [100.0, 0.0, 0.0];
+    let body = pointed(20.0, &[[corner, [0.0; 3]], [corner, [100.0, 100.0, 0.0]]]);
+    let spec = TessSpec::new(Length::from_mm(0.02), body.resolution())
+        .unwrap()
+        .with_angle(0.05)
+        .unwrap();
+    let mut work = Budget::new(1 << 23);
+    let whole = tessellate(&body, &spec, &mut work, &Stop::new());
+    assert!(is_face_kind(&whole.unwrap_err()));
+    assert!(work.used() < 1 << 16, "{}", work.used());
 }

@@ -8,7 +8,7 @@
 //! directly. Only the real end arc determines the number of fan triangles.
 //! All of them still go through the ordinary triangle reader.
 
-use super::{Budget, Point2, Points, Split, Stop, Surface, TessError};
+use super::{Budget, Point2, Points, Split, Surface, TessError};
 use crate::shape::cuttable;
 
 /// How many zones apart two stations on a segment may be and still be one: past the one zone
@@ -19,6 +19,54 @@ const NEAR: f64 = 2.0;
 /// The same in units in the last place of the parameter: past what a curved edge takes for one
 /// of its samples ([`crate::edge::station_slack`]).
 const ULPS: f64 = 512.0;
+
+/// The most units the passes of one face's sections may take in all, each pass a unit a
+/// triangle: past it the face is refused by name, before the cuts for the pass that would go
+/// over are asked of the wire. The rest of a drawing is then still made out of the common
+/// budget. The most seen to build takes a quarter of it (0.01 mm on 100 at a turn of 0.2);
+/// at a turn of 0.05 that round asks for over eight times it.
+pub(crate) const MOST_WORK: u64 = 1 << 20;
+
+/// How many points or triangles go by between two looks at the caller's stop.
+pub(super) const BLOCK: usize = 1024;
+
+/// Reads the caller's stop once every [`BLOCK`] steps of a walk, and keeps what it said.
+pub(crate) struct Poll<'a> {
+    check: &'a dyn Fn() -> Result<(), TessError>,
+    left: usize,
+    ended: Option<TessError>,
+}
+
+impl<'a> Poll<'a> {
+    pub(crate) fn new(check: &'a dyn Fn() -> Result<(), TessError>) -> Self {
+        Self {
+            check,
+            left: 0,
+            ended: None,
+        }
+    }
+
+    /// One step: `None` once the caller has stopped ([`Poll::done`] says so).
+    fn tick(&mut self) -> Option<()> {
+        if self.left == 0 {
+            self.left = BLOCK;
+            self.ended = (self.check)().err();
+        }
+        self.left -= 1;
+        self.ended.is_none().then_some(())
+    }
+
+    /// `out`, unless the walk that gave it was stopped.
+    fn done<T>(&mut self, out: T) -> Result<T, TessError> {
+        self.ended.take().map_or(Ok(out), Err)
+    }
+
+    /// One step of a walk that ends in an error.
+    fn step(&mut self) -> Result<(), TessError> {
+        self.tick();
+        self.done(())
+    }
+}
 
 /// Local indices on both rails, from the tip out, and along the far arc
 /// from the first rail to the second. The pole runs the same way as the arc.
@@ -41,17 +89,22 @@ impl Sections {
         lines: &super::Lines<'_>,
         s: &Points,
         zone: f64,
-    ) -> Option<(Self, Vec<Split>)> {
+        budget: &mut Budget,
+        poll: &mut Poll<'_>,
+    ) -> Result<Option<(Self, Vec<Split>)>, TessError> {
         use scx_brep::{EdgeShape, UseGeom};
         use scx_curve::Curve2;
 
         let mut uses = face.uses().take(5).collect::<Vec<_>>();
-        let i = uses
+        let Some(i) = uses
             .iter()
-            .position(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))?;
+            .position(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
+        else {
+            return Ok(None);
+        };
         uses.rotate_left(i);
         let [_, a, end, b] = uses.as_slice() else {
-            return None;
+            return Ok(None);
         };
         let count = |u: &scx_brep::Use<'_>| {
             if !matches!(u.edge().shape(), EdgeShape::Curve { .. })
@@ -62,8 +115,15 @@ impl Sections {
             let line = *lines.line_of.get(u.edge().id().index())?;
             mesh.edges.get(line)?.points.len().checked_sub(1)
         };
-        let r = Self::of(s, [count(a)?, count(end)?, count(b)?])?;
-        let cuts = r.align(s, zone)?;
+        let (Some(a_count), Some(width), Some(b_count)) = (count(a), count(end), count(b)) else {
+            return Ok(None);
+        };
+        let Some(r) = Self::of(s, [a_count, width, b_count], budget, poll)? else {
+            return Ok(None);
+        };
+        let Some(cuts) = r.align(s, zone, budget, poll)? else {
+            return Ok(None);
+        };
         if !cuts.is_empty()
             && ![a, b].iter().all(|u| {
                 matches!(
@@ -75,16 +135,31 @@ impl Sections {
                 )
             })
         {
-            return None;
+            return Ok(None);
         }
-        Some((r, cuts))
+        Ok(Some((r, cuts)))
     }
 
     /// Walk one unbroken, unconstrained ring. Keep all its points,
     /// including a trimmed end section, in their original order.
     /// The end must run strictly across the two rails and stay wholly
     /// beyond the last interior row. Any other face is filled, or refused, as before.
-    pub(super) fn of(s: &Points, intervals: [usize; 3]) -> Option<Self> {
+    ///
+    /// A unit a point of the ring, the collapsed edge's too, is paid before the first is
+    /// read, whatever the answer: that edge's points do not count in [`Sections::join`]'s.
+    pub(super) fn of(
+        s: &Points,
+        intervals: [usize; 3],
+        budget: &mut Budget,
+        poll: &mut Poll<'_>,
+    ) -> Result<Option<Self>, TessError> {
+        budget.charge(s.uv.len() as u64)?;
+        let found = Self::walk(s, intervals, poll);
+        poll.done(found)
+    }
+
+    /// [`Sections::of`], paid; `None` too once `poll` has been stopped.
+    fn walk(s: &Points, intervals: [usize; 3], poll: &mut Poll<'_>) -> Option<Self> {
         let n = s.uv.len();
         if intervals.contains(&0)
             || s.rings.as_slice() != [(0, n)]
@@ -97,12 +172,14 @@ impl Sections {
             || !s.strips.is_empty()
             || !s.apart.is_empty()
             || !s.across.is_empty()
-            || s.segments
-                .iter()
-                .enumerate()
-                .any(|(i, &[a, b])| a as usize != i || b as usize != (i + 1) % n)
         {
             return None;
+        }
+        for (i, &[a, b]) in s.segments.iter().enumerate() {
+            poll.tick()?;
+            if a as usize != i || b as usize != (i + 1) % n {
+                return None;
+            }
         }
         let [a, width, b] = intervals;
         let far = a.checked_add(width)?;
@@ -110,15 +187,21 @@ impl Sections {
         if last >= n || s.pole.len() != n {
             return None;
         }
-        let start = (0..n)
-            .find(|&i| s.pole.get(i) == Some(&true) && s.pole.get((i + 1) % n) == Some(&false))?;
-        let indices = (0..=n)
-            .map(|k| u32::try_from((start + k) % n).ok())
-            .collect::<Option<Vec<_>>>()?;
+        let mut start = 0;
+        while !(s.pole.get(start)? & !s.pole.get((start + 1) % n)?) {
+            poll.tick()?;
+            start += 1;
+        }
+        let mut indices = Vec::with_capacity(n + 1);
+        for k in 0..=n {
+            poll.tick()?;
+            indices.push(u32::try_from((start + k) % n).ok()?);
+        }
         let point = |i: u32| s.uv.get(i as usize).copied();
         let tip = s.uv.get(start)?.x;
         let vertex = s.mesh.get(start)?.as_ref()?;
         for (k, &i) in indices.iter().enumerate() {
+            poll.tick()?;
             let on = k == 0 || k >= last;
             if *s.pole.get(i as usize)? != on
                 || (on && (point(i)?.x != tip || s.mesh.get(i as usize)?.as_ref()? != vertex))
@@ -156,6 +239,7 @@ impl Sections {
         for rail in [&bottom, &top] {
             let v = point(*rail.first()?)?.y;
             for pair in rail.windows(2) {
+                poll.tick()?;
                 let &[i, j] = pair else { return None };
                 let (p, q) = (point(i)?, point(j)?);
                 if (q.y - v).abs() > noise || along(p) >= along(q) {
@@ -166,6 +250,7 @@ impl Sections {
         }
         for side in [&pole, &arc] {
             for pair in side.windows(2) {
+                poll.tick()?;
                 let &[i, j] = pair else { return None };
                 if point(i)?.y >= point(j)?.y {
                     return None;
@@ -173,6 +258,7 @@ impl Sections {
             }
         }
         for &i in &arc {
+            poll.tick()?;
             if along(point(i)?) <= before {
                 return None;
             }
@@ -189,15 +275,28 @@ impl Sections {
     /// of the end arc between its ends, so a side of the strip lies along it from the first
     /// section on and no triangle crosses it: a fan triangle's foot is at the middle of its own
     /// arc segment. Those samples are put on the crease, as [`crate::grid::Grid::constrain`]
-    /// puts them.
-    pub(crate) fn hold(&self, s: &mut Points, creases: &[(f64, f64)]) -> bool {
+    /// puts them. A unit is paid for each sample read, those of every crease ahead of all.
+    pub(crate) fn hold(
+        &self,
+        s: &mut Points,
+        creases: &[(f64, f64)],
+        budget: &mut Budget,
+        poll: &mut Poll<'_>,
+    ) -> Result<bool, TessError> {
         let inner = self.arc.get(1..self.arc.len() - 1).unwrap_or(&[]);
+        budget.charge((inner.len() as u64).saturating_mul(creases.len() as u64))?;
         let mut on = Vec::with_capacity(creases.len());
         for &(v, tol) in creases {
-            let near = |&&i: &&u32| s.uv.get(i as usize).is_some_and(|p| (p.y - v).abs() <= tol);
-            let mut hits = inner.iter().filter(near);
-            let (Some(&i), None) = (hits.next(), hits.next()) else {
-                return false;
+            let mut hit = None;
+            for &i in inner {
+                poll.step()?;
+                let near = s.uv.get(i as usize).is_some_and(|p| (p.y - v).abs() <= tol);
+                if near && hit.replace(i).is_some() {
+                    return Ok(false);
+                }
+            }
+            let Some(i) = hit else {
+                return Ok(false);
             };
             on.push((i, v));
         }
@@ -206,17 +305,33 @@ impl Sections {
                 p.y = v;
             }
         }
-        true
+        Ok(true)
     }
 
     /// One rail can have an extra sample from the face on its other
     /// side. On straight pcurves only, the fraction in u is also the
     /// fraction of the edge parameter. Request the missing stations
-    /// on the shared wire first. A station the wire would take for the
-    /// sample beside it ([`NEAR`], [`ULPS`]) is that sample's: asked for
-    /// again it is never put in, and the asking uses up every other
-    /// face's rounds of cuts. No endpoint moves.
-    pub(crate) fn align(&self, s: &Points, zone: f64) -> Option<Vec<Split>> {
+    /// on the shared wire first. A station near the sample beside it
+    /// ([`NEAR`], [`ULPS`]) is that sample's: the wire refuses some of
+    /// those, and one asked for again and never put in uses up every
+    /// other face's rounds of cuts. The bound here is the wider: it also
+    /// takes as one a few the wire would have put in. No endpoint moves.
+    /// A unit is paid for each rail sample before the first is read.
+    pub(crate) fn align(
+        &self,
+        s: &Points,
+        zone: f64,
+        budget: &mut Budget,
+        poll: &mut Poll<'_>,
+    ) -> Result<Option<Vec<Split>>, TessError> {
+        let [a, b] = &self.rails;
+        budget.charge((a.len() + b.len()) as u64)?;
+        let cuts = self.stations(s, zone, poll);
+        poll.done(cuts)
+    }
+
+    /// [`Sections::align`], paid; `None` too once `poll` has been stopped.
+    fn stations(&self, s: &Points, zone: f64, poll: &mut Poll<'_>) -> Option<Vec<Split>> {
         let [a, b] = &self.rails;
         let mut cuts = Vec::new();
         let x = |k: u32| {
@@ -227,8 +342,10 @@ impl Sections {
         for (src, dst) in [(a, b), (b, a)] {
             let mut j = 0;
             for &k in src.iter().skip(1).take(src.len() - 2) {
+                poll.tick()?;
                 let u = x(k)?;
                 while x(*dst.get(j + 1)?)? < u {
+                    poll.tick()?;
                     j += 1;
                 }
                 let (i, l) = (*dst.get(j)?, *dst.get(j + 1)?);
@@ -257,14 +374,41 @@ impl Sections {
         sections as f64 * width as f64 + (width + 1) as f64
     }
 
-    /// One triangle per arc segment on the first strip, two thereafter.
-    /// Charge the complete strip before reserving any product of the counts.
+    /// The triangles of one pass on `rows` rail segments and `columns` arc segments: one a
+    /// column on the first strip, two thereafter. `None` past every count.
+    fn triangles(rows: usize, columns: usize) -> Option<usize> {
+        rows.checked_mul(2)?.checked_sub(1)?.checked_mul(columns)
+    }
+
+    /// The units the next pass takes once the wire has the cuts `ends` (sorted, each its mesh
+    /// points the lesser first, one entry a point put in): as many as this one's where there
+    /// are none. Both rails end with the stations of either, so the more cut one counts.
+    pub(crate) fn next_pass(&self, s: &Points, ends: &[[u32; 2]]) -> u64 {
+        let put = |line: &[u32]| {
+            line.windows(2)
+                .filter_map(|w| {
+                    let [a, b] = [*w.first()?, *w.get(1)?]
+                        .map(|i| s.mesh.get(i as usize).copied().flatten());
+                    let (a, b) = (a?, b?);
+                    let key = [a.min(b), a.max(b)];
+                    let from = ends.partition_point(|e| *e < key);
+                    Some(ends.get(from..)?.partition_point(|e| *e == key))
+                })
+                .sum::<usize>()
+        };
+        let [a, b] = &self.rails;
+        let rows = (a.len() - 1 + put(a)).max(b.len() - 1 + put(b));
+        Self::triangles(rows, self.arc.len() - 1 + put(&self.arc)).map_or(u64::MAX, |n| n as u64)
+    }
+
+    /// Charge the complete strip ([`Sections::triangles`]) before reserving any product of the
+    /// counts.
     pub(super) fn join(
         &self,
         s: &mut Points,
         surface: &Surface,
         budget: &mut Budget,
-        stop: &Stop,
+        poll: &mut Poll<'_>,
         lost: &dyn Fn() -> TessError,
     ) -> Result<Vec<[u32; 3]>, TessError> {
         let [bottom, top] = &self.rails;
@@ -272,23 +416,23 @@ impl Sections {
             return Err(lost());
         }
         let (nu, nv) = (bottom.len() - 1, self.arc.len() - 1);
-        let count = nu
-            .checked_mul(2)
-            .and_then(|n| (n - 1).checked_mul(nv))
-            .ok_or_else(lost)?;
+        let count = Self::triangles(nu, nv).ok_or_else(lost)?;
         budget.charge(count as u64)?;
-        stop.check()?;
+        poll.step()?;
         let uv = |i: u32| s.uv.get(i as usize).copied().ok_or_else(lost);
-        let v = |&i: &u32| Ok(uv(i)?.y);
+        let mut v = |&i: &u32| {
+            poll.step()?;
+            Ok(uv(i)?.y)
+        };
         let vs = self
             .arc
             .iter()
-            .map(v)
+            .map(&mut v)
             .collect::<Result<Vec<_>, TessError>>()?;
         let poles = self
             .pole
             .iter()
-            .map(v)
+            .map(&mut v)
             .collect::<Result<Vec<_>, TessError>>()?;
         let mut tris = Vec::with_capacity(count);
         let mut prev = Vec::new();
@@ -305,7 +449,6 @@ impl Sections {
             Ok(())
         };
         for (k, (&a, &b)) in bottom.iter().zip(top).enumerate().skip(1) {
-            stop.check()?;
             row.clear();
             if k == nu {
                 row.extend_from_slice(&self.arc);
@@ -314,6 +457,7 @@ impl Sections {
                 let q = *s.uv.get(b as usize).ok_or_else(lost)?;
                 row.push(a);
                 for &y in vs.iter().skip(1).take(nv - 1) {
+                    poll.step()?;
                     let x = p.x + (q.x - p.x) * ((y - p.y) / (q.y - p.y));
                     let uv = Point2::new(x, y);
                     row.push(u32::try_from(s.uv.len()).map_err(|_| lost())?);
@@ -322,6 +466,7 @@ impl Sections {
                 row.push(b);
             }
             for (j, w) in row.windows(2).enumerate() {
+                poll.step()?;
                 let &[c, d] = w else { return Err(lost()) };
                 if k == 1 {
                     // The limit normal is taken at the mean v of the

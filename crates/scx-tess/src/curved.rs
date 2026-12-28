@@ -40,7 +40,7 @@
 mod history;
 mod sections;
 pub(crate) use history::{Bounds as TriangleBounds, Checks, Samples};
-pub(crate) use sections::Sections;
+pub(crate) use sections::{MOST_WORK, Poll, Sections};
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::collections::{HashMap, VecDeque};
@@ -2213,6 +2213,9 @@ pub(crate) struct Points {
     pub(crate) structured: Option<Structured>,
     /// A proved round to a point, available only before the first triangulation.
     pub(crate) sections: Option<Box<Sections>>,
+    /// The units each round to a point has taken in its sections, over every round of the
+    /// body's cuts ([`MOST_WORK`]). Not cleared with the face.
+    pub(crate) section_work: HashMap<FaceId, u64>,
     /// Size decisions of the structured lattice.
     pub(crate) spacing: Option<crate::sampled::Spacing>,
     /// One repeated chart and its first insertion rounds.
@@ -2730,6 +2733,18 @@ impl Points {
         self.limits.clear();
         self.averaged.clear();
         self.strips.clear();
+    }
+
+    /// Adds `work` units to those `face` has taken in its sections.
+    pub(crate) fn took_sections(&mut self, face: FaceId, work: u64) {
+        let took = self.section_work.entry(face).or_default();
+        *took = took.saturating_add(work);
+    }
+
+    /// Whether `next` more units go past what one face's sections may take.
+    pub(crate) fn sections_over(&self, face: FaceId, next: u64) -> bool {
+        let took = self.section_work.get(&face).copied().unwrap_or(0);
+        took.saturating_add(next) > MOST_WORK
     }
 
     /// What shaping changes of the points ([`crate::shape`]), as it was before, to be put back
@@ -4236,8 +4251,14 @@ pub(crate) fn refine(
             let sections = s.sections.take();
             let panels = sections
                 .as_ref()
-                .map(|r| r.join(s, surface, budget, stop, &lost))
+                .map(|r| {
+                    let check = || Ok(stop.check()?);
+                    r.join(s, surface, budget, &mut Poll::new(&check), &lost)
+                })
                 .transpose()?;
+            if let Some(t) = &panels {
+                s.took_sections(id, t.len() as u64);
+            }
             s.keep_surface_points();
             let held = live
                 .as_ref()
@@ -4320,6 +4341,10 @@ pub(crate) fn refine(
                 l.fresh.reserve(tris.len());
             }
             for (ti, t) in tris.iter().enumerate() {
+                // perf: a load per 1,024 triangles; one pass can have millions.
+                if ti % sections::BLOCK == 0 {
+                    stop.check()?;
+                }
                 // A triangle read in an earlier round of this triangulation passed then, and
                 // its reading is a function of its corners (and of the boundary's sides,
                 // which a round does not change).
@@ -4505,6 +4530,14 @@ pub(crate) fn refine(
             if !cuts.is_empty() {
                 cuts.sort_unstable();
                 cuts.dedup();
+                if let Some(r) = &sections
+                    && s.sections_over(id, r.next_pass(s, &cuts))
+                {
+                    return Err(TessError::Unsupported(TessUnsupported::FaceKind {
+                        face: face_index(id),
+                        kind: scx_surface::SurfaceKind::of(surface),
+                    }));
+                }
                 s.splits
                     .extend(cuts.drain(..).map(|ends| Split { ends, at: 0.5 }));
                 s.awaiting.push(id);
@@ -7787,6 +7820,8 @@ mod tests {
     use scx_num::math::Affine;
     use scx_surface::Cylinder;
 
+    use std::sync::atomic::AtomicUsize;
+
     use super::*;
 
     /// The ring of radius 0.1 and tube 0.0035 about z at `o`, or its mirror image in the plane
@@ -9094,6 +9129,257 @@ mod tests {
             rim.rotate_right(1);
         }
     }
+    fn lost_face() -> TessError {
+        TessError::Refused(TessRefusal::NotFinite)
+    }
+
+    fn sections_of(s: &Points, intervals: [usize; 3]) -> Option<Sections> {
+        let poll = &mut Poll::new(&|| Ok(()));
+        Sections::of(s, intervals, &mut Budget::unlimited(), poll).unwrap()
+    }
+
+    fn aligned(r: &Sections, s: &Points) -> Option<Vec<Split>> {
+        let poll = &mut Poll::new(&|| Ok(()));
+        r.align(s, 1e-5, &mut Budget::unlimited(), poll).unwrap()
+    }
+
+    fn held(r: &Sections, s: &mut Points, creases: &[(f64, f64)]) -> bool {
+        let poll = &mut Poll::new(&|| Ok(()));
+        r.hold(s, creases, &mut Budget::unlimited(), poll).unwrap()
+    }
+
+    /// The ring of a strip from a tip at u = 0: `rails` segments a rail, `arc` across the end,
+    /// `pole` along the collapsed edge.
+    fn tip_ring(rails: u32, arc: u32, pole: u32) -> Points {
+        let part = |k: u32, n: u32| f64::from(k) / f64::from(n);
+        let mut rim: Vec<[f64; 2]> = (0..rails).map(|k| [part(k, rails), 0.]).collect();
+        rim.extend((0..arc).map(|k| [1., part(k, arc)]));
+        rim.extend((1..=rails).rev().map(|k| [part(k, rails), 1.]));
+        rim.extend((1..=pole).rev().map(|k| [0., part(k, pole)]));
+        let mut s = gathered(&[rim]);
+        for i in 0..s.uv.len() {
+            if s.uv[i].x == 0. {
+                s.pole[i] = true;
+                s.mesh[i] = Some(0);
+                s.at[i] = Point3::new(0., 0., 0.);
+            }
+        }
+        s
+    }
+
+    /// A stop that is seen at the `n`th look, and how many looks were made.
+    fn stops_at(n: usize, looks: &AtomicUsize) -> impl Fn() -> Result<(), TessError> {
+        move || {
+            if looks.fetch_add(1, Ordering::Relaxed) + 1 == n {
+                return Err(TessError::Cancelled);
+            }
+            Ok(())
+        }
+    }
+
+    /// The collapsed edge's points are paid for and polled though the end arc is one segment,
+    /// and so is a ring that is declined at its last points.
+    #[test]
+    fn a_long_collapsed_edge_is_paid_for_before_it_is_walked() {
+        let mut s = tip_ring(2, 1, 100_000);
+        let n = s.uv.len();
+        let looks = AtomicUsize::new(0);
+        let of = |s: &Points, limit: u64, stop: usize| {
+            looks.store(0, Ordering::Relaxed);
+            let mut work = Budget::new(limit);
+            let check = stops_at(stop, &looks);
+            let r = Sections::of(s, [2, 1, 2], &mut work, &mut Poll::new(&check));
+            (r.map(|r| r.is_some()), work.used())
+        };
+        let short = n as u64 - 1;
+        assert_eq!(
+            of(&s, short, 0),
+            (Err(TessError::Exhausted { limit: short }), n as u64)
+        );
+        assert_eq!(looks.load(Ordering::Relaxed), 0);
+        assert_eq!(of(&s, n as u64, 0), (Ok(true), n as u64));
+        let all = looks.load(Ordering::Relaxed);
+        assert!(all > n / 1024, "{all}");
+        for k in [1, 2, all / 2, all] {
+            assert_eq!(of(&s, n as u64, k).0, Err(TessError::Cancelled), "{k}");
+            assert_eq!(looks.load(Ordering::Relaxed), k);
+        }
+        // The rail's far point back past the one before it: found after every other test.
+        let far = s.uv.iter().position(|p| *p == Point2::new(1., 1.)).unwrap();
+        s.uv[far].x = 0.5;
+        assert_eq!(of(&s, n as u64, 0), (Ok(false), n as u64));
+        assert!(looks.load(Ordering::Relaxed) > n / 1024);
+    }
+
+    /// Every walk past the ring's is paid ahead and polled within one wide row.
+    #[test]
+    fn a_wide_row_is_paid_for_and_stops_partway() {
+        let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.), Sense::Forward)
+            .unwrap()
+            .into();
+        let (rails, wide) = (2_u32, 20_000_u32);
+        let looks = AtomicUsize::new(0);
+        let mut s = tip_ring(rails, wide, 1);
+        let r = sections_of(&s, [2, wide as usize, 2]).unwrap();
+        let count = u64::from((2 * rails - 1) * wide);
+        assert_eq!(r.next_pass(&s, &[]), count);
+        let mut arc =
+            [s.segments[2], s.segments[3]].map(|k| k.map(|i| s.mesh[i as usize].unwrap()));
+        arc.sort_unstable();
+        assert_eq!(r.next_pass(&s, &arc), count + 6);
+        let rail = s.segments[0].map(|i| s.mesh[i as usize].unwrap());
+        assert_eq!(r.next_pass(&s, &[rail]), u64::from(5 * wide));
+
+        let mut work = Budget::new(5);
+        let free = || Ok(());
+        let got = r.align(&s, 1e-5, &mut work, &mut Poll::new(&free));
+        assert_eq!(
+            got.map(|c| c.is_some()),
+            Err(TessError::Exhausted { limit: 5 })
+        );
+        let limit = u64::from(wide) - 2;
+        let crease = [(0.5, 1e-9)];
+        let hold = |s: &mut Points, limit: u64, stop: usize| {
+            looks.store(0, Ordering::Relaxed);
+            let check = stops_at(stop, &looks);
+            r.hold(s, &crease, &mut Budget::new(limit), &mut Poll::new(&check))
+        };
+        assert_eq!(hold(&mut s, limit, 0), Err(TessError::Exhausted { limit }));
+        assert_eq!(looks.load(Ordering::Relaxed), 0);
+        assert_eq!(hold(&mut s, limit + 1, 3), Err(TessError::Cancelled));
+        assert_eq!(hold(&mut s, limit + 1, 0), Ok(true));
+
+        let n = s.uv.len();
+        let mut join = |limit: u64, stop: usize| {
+            looks.store(0, Ordering::Relaxed);
+            s.uv.truncate(n);
+            s.at.truncate(n);
+            s.mesh.truncate(n);
+            s.surface.truncate(n);
+            s.pole.truncate(n);
+            let mut work = Budget::new(limit);
+            let check = stops_at(stop, &looks);
+            let t = r.join(
+                &mut s,
+                &surface,
+                &mut work,
+                &mut Poll::new(&check),
+                &lost_face,
+            );
+            (t.map(|t| t.len() as u64), s.uv.len() - n)
+        };
+        let limit = count - 1;
+        assert_eq!(join(limit, 0), (Err(TessError::Exhausted { limit }), 0));
+        assert_eq!(join(count, 0).0, Ok(count));
+        let all = looks.load(Ordering::Relaxed);
+        assert!(all as u64 > count / 1024);
+        // The arc is read in 20 looks; the ones after it are inside the one inner row.
+        let (stopped, put) = join(count, 25);
+        assert_eq!(stopped, Err(TessError::Cancelled));
+        assert!(0 < put && put < wide as usize / 2, "{put}");
+    }
+
+    /// The reading of one pass's triangles is polled too, not only the pass.
+    #[test]
+    fn a_stop_is_heard_between_the_triangles_of_one_pass() {
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let body = scx_testkit::bodies::made::cylinder(&Frame::WORLD, mm(1.), mm(5.), &doc)
+            .unwrap()
+            .body;
+        let face = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let mut s = tip_ring(1, 5000, 1);
+        s.sections = Some(Box::new(sections_of(&s, [1, 5000, 1]).unwrap()));
+        let mut mesh = Mesh {
+            positions: s.at.clone(),
+            ..Mesh::default()
+        };
+        let (stop, read) = (Stop::new(), AtomicUsize::new(0));
+        let error = refine(
+            &mut mesh,
+            face,
+            &mut s,
+            &Chart::Scaled(1., 1.),
+            mm(0.02),
+            &|_| {
+                if read.fetch_add(1, Ordering::Relaxed) == 10 {
+                    stop.set();
+                }
+                Err(Miss::over(Check::Chord, 0.03, 0.02))
+            },
+            &|_, _, _| false,
+            None,
+            false,
+            1e-5,
+            None,
+            None,
+            None,
+            false,
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap_err();
+        assert_eq!(error, TessError::Cancelled);
+        assert!(read.into_inner() <= 1024 && mesh.triangles.is_empty());
+    }
+
+    /// Past its own share a face's sections are refused by name with no cut asked of the wire,
+    /// what earlier passes took counted in.
+    #[test]
+    fn sections_past_their_share_ask_for_no_cut() {
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let body = scx_testkit::bodies::made::cylinder(&Frame::WORLD, mm(1.), mm(5.), &doc)
+            .unwrap()
+            .body;
+        let face = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        // This pass takes 2 and the next, on both rails and the arc halved, 12.
+        for (left, over) in [(14, false), (13, true)] {
+            let mut s = tip_ring(1, 2, 1);
+            s.cut_folds = true;
+            s.sections = Some(Box::new(sections_of(&s, [1, 2, 1]).unwrap()));
+            s.took_sections(face.id(), MOST_WORK - left);
+            let mut mesh = Mesh {
+                positions: s.at.clone(),
+                ..Mesh::default()
+            };
+            let done = refine(
+                &mut mesh,
+                face,
+                &mut s,
+                &Chart::Scaled(1., 1.),
+                mm(0.02),
+                &|_| Err(Miss::over(Check::Chord, 0.03, 0.02)),
+                &|_, _, _| false,
+                None,
+                false,
+                1e-5,
+                None,
+                None,
+                None,
+                false,
+                &mut Budget::new(2),
+                &Stop::new(),
+            );
+            if over {
+                assert!(matches!(
+                    done,
+                    Err(TessError::Unsupported(TessUnsupported::FaceKind { .. }))
+                ));
+                assert!(s.splits.is_empty() && s.awaiting.is_empty());
+            } else {
+                done.unwrap();
+                assert_eq!((s.splits.len(), s.awaiting.len()), (4, 1));
+            }
+        }
+    }
+
     /// One fan triangle per real arc segment, however many parameters
     /// the collapsed edge has. Reversing the patch keeps its winding.
     #[test]
@@ -9135,11 +9421,12 @@ mod tests {
                         s.at[i] = Point3::new(tip, 0., 0.);
                     }
                 }
-                let r = Sections::of(&s, [2, 4, 2]).unwrap();
-                assert!(r.align(&s, 1e-5).unwrap().is_empty());
+                let r = sections_of(&s, [2, 4, 2]).unwrap();
+                assert!(aligned(&r, &s).unwrap().is_empty());
                 let n = s.uv.len();
                 let join = |s: &mut Points, work: &mut Budget, stop: &Stop| {
-                    r.join(s, &surface, work, stop, &|| TessError::Cancelled)
+                    let check = || Ok(stop.check()?);
+                    r.join(s, &surface, work, &mut Poll::new(&check), &lost_face)
                 };
                 let stop = Stop::new();
                 assert!(matches!(
@@ -9212,9 +9499,9 @@ mod tests {
                         s.mesh[i] = Some(20);
                     }
                 }
-                let sections = |s: &Points| Sections::of(s, [2, 3, 2]);
+                let sections = |s: &Points| sections_of(s, [2, 3, 2]);
                 let r = sections(&s).unwrap();
-                assert!(r.align(&s, 1e-5).unwrap().is_empty());
+                assert!(aligned(&r, &s).unwrap().is_empty());
                 let trim = s.uv.iter().position(|p| p.y == 0.125).unwrap();
                 let original = s.uv[trim];
                 s.uv[trim].x = 0.5;
@@ -9222,13 +9509,17 @@ mod tests {
                 s.uv[trim] = Point2::new(original.x, 0.75);
                 assert!(sections(&s).is_none());
                 s.uv[trim] = original;
-                assert!(Sections::of(&s, [2, 2, 2]).is_none());
+                assert!(sections_of(&s, [2, 2, 2]).is_none());
                 let boundary = s.uv.clone();
                 let mut work = Budget::new(9);
                 let tris = r
-                    .join(&mut s, &surface, &mut work, &Stop::new(), &|| {
-                        TessError::Cancelled
-                    })
+                    .join(
+                        &mut s,
+                        &surface,
+                        &mut work,
+                        &mut Poll::new(&|| Ok(())),
+                        &lost_face,
+                    )
                     .unwrap();
                 assert_eq!(tris.len(), 9);
                 assert_eq!(work.used(), 9);
@@ -9266,7 +9557,7 @@ mod tests {
                 }
                 s.unresolved.sort_unstable();
             }
-            s.sections = Some(Box::new(Sections::of(&s, [1, 2, 1]).unwrap()));
+            s.sections = Some(Box::new(sections_of(&s, [1, 2, 1]).unwrap()));
             let mut mesh = Mesh {
                 positions: s.at.clone(),
                 ..Mesh::default()
@@ -9324,8 +9615,8 @@ mod tests {
         s.pole[0] = true;
         s.pole[6] = true;
         s.mesh[6] = s.mesh[0];
-        let r = Sections::of(&s, [2, 1, 3]).unwrap();
-        let cuts = r.align(&s, 1e-5).unwrap();
+        let r = sections_of(&s, [2, 1, 3]).unwrap();
+        let cuts = aligned(&r, &s).unwrap();
         assert_eq!(
             cuts,
             [Split {
@@ -9334,7 +9625,7 @@ mod tests {
             }]
         );
         s.uv[3] = Point2::new(0.9, 0.9);
-        assert!(Sections::of(&s, [2, 1, 3]).is_none());
+        assert!(sections_of(&s, [2, 1, 3]).is_none());
     }
 
     /// A crease down the round is a side of the sections where the end arc has a sample on it,
@@ -9351,12 +9642,12 @@ mod tests {
         s.pole[0] = true;
         s.pole[4] = true;
         s.mesh[4] = s.mesh[0];
-        let r = Sections::of(&s, [1, 2, 1]).unwrap();
+        let r = sections_of(&s, [1, 2, 1]).unwrap();
         for v in [0.25, 0., 1.] {
-            assert!(!r.hold(&mut s, &[(0.5, 1e-9), (v, 1e-9)]), "{v}");
+            assert!(!held(&r, &mut s, &[(0.5, 1e-9), (v, 1e-9)]), "{v}");
             assert_eq!(s.uv[2].y, 0.5_f64.next_down());
         }
-        assert!(r.hold(&mut s, &[]) && r.hold(&mut s, &[(0.5, 1e-9)]));
+        assert!(held(&r, &mut s, &[]) && held(&r, &mut s, &[(0.5, 1e-9)]));
         assert_eq!(s.uv[2], Point2::new(1., 0.5));
     }
 
@@ -9377,7 +9668,7 @@ mod tests {
             s.pole[0] = true;
             s.pole[5] = true;
             s.mesh[5] = s.mesh[0];
-            Sections::of(&s, [2, 1, 2]).unwrap().align(&s, 1e-5)
+            aligned(&sections_of(&s, [2, 1, 2]).unwrap(), &s)
         };
         for off in [1e-12, 1e-9, 9e-6, -9e-6] {
             assert_eq!(rim(off), Some(Vec::new()), "{off}");
@@ -9442,8 +9733,6 @@ mod tests {
 
     #[test]
     fn cylinder_strip_respects_short_edges_and_stops_during_splitting() {
-        use std::sync::atomic::AtomicUsize;
-
         let mm = Length::from_mm;
         let doc = scx_brep::Document::default();
         let body = scx_testkit::bodies::made::cylinder(&Frame::WORLD, mm(1.), mm(5.), &doc)

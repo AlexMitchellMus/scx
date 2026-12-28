@@ -13,14 +13,48 @@
 //! `n_uu` on the box grown to the side. Its u derivative lies in `n_uuu / 3`
 //! (the extra factor s in the integral), its v derivative in `n_uuv`. As for
 //! [`super::pole_turn`], a box that cannot exclude zero has no such bound.
+//!
+//! What is bounded is the net's own surface where its two rows are points, else
+//! the surface `S + E` beside it that [`Tip`] names. The gap between the two is a
+//! bound on places only: it does not carry the turn over to `S`, whose normal can
+//! turn at any rate within a rounding of the tip.
 
 use std::sync::Arc;
 
 use scx_num::eft::two_prod;
+use scx_num::interval::norm3_upper;
 
-use super::{About, Ivl, NurbsSurface, ParamAxis, Point2, cross, hypot, norm, sqrt};
+use super::{About, Ivl, NurbsSurface, ParamAxis, Point2, cross};
 
 type Vector = [Ivl; 3];
+
+/// The most points a net may have for its tip to be looked for: the two rows are read, and
+/// the net is copied at most twice, before any budget is at hand. The round of a cubic law
+/// has some 20.
+const MAX_NET: usize = 1 << 16;
+
+/// The upper bound of an interval vector's length, at any size of its components.
+fn most(v: Vector) -> f64 {
+    norm3_upper(v.map(Ivl::mag))
+}
+
+/// A lower bound of an interval vector's length, 0 where it may be zero: as [`norm3_upper`],
+/// the ends nearest zero are divided by the largest before they are squared, and each step is
+/// rounded one ulp outward. Squared as they are, two of 1e-162 round up to the least double.
+fn least(v: Vector) -> f64 {
+    let v = v.map(Ivl::mig);
+    let m = v[0].max(v[1]).max(v[2]);
+    if !(m > 0.0 && m.is_finite()) {
+        return 0.0;
+    }
+    let scale = Ivl::from(m);
+    let squared = |x: f64| {
+        let t = Ivl::from(x).div_ulp(scale);
+        t.mul_ulp(t)
+    };
+    let sum = squared(v[0]).add_ulp(squared(v[1])).add_ulp(squared(v[2]));
+    sum.sqrt_ulp().mul_ulp(scale).lo.max(0.0)
+}
 
 fn sum<const N: usize>(terms: [(f64, Vector); N]) -> Vector {
     let mut total = [Ivl::from(0.0); 3];
@@ -40,6 +74,7 @@ fn sum<const N: usize>(terms: [(f64, Vector); N]) -> Vector {
 /// Its gap is at most the largest control error divided by its weight,
 /// by convexity. The grid charges the gap and we enclose the derivatives
 /// of E too: a position bound alone gives no bound on a normal at a pole.
+/// The turn is so a bound on S + E's normal, not on S's.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Tip {
     span: (f64, f64),
@@ -51,7 +86,7 @@ impl Tip {
     pub(super) fn of(net: &NurbsSurface<3>, at: f64) -> Option<Self> {
         let kv = net.knot_vector(ParamAxis::U);
         let last = net.points().nrows() - 1;
-        if kv.degree() < 2 {
+        if kv.degree() < 2 || net.points().points().len() > MAX_NET {
             return None;
         }
         let (rows, span) = if at == net.domain().max().x {
@@ -63,10 +98,12 @@ impl Tip {
         };
         let mut gap = 0.0_f64;
         let homogeneous = net.weighted_points().unwrap_or_else(|| net.points());
-        let mut errors = net.points().map(|_| [0.0; 3]);
+        // The rows are read whole before the net is copied for the error's.
+        let mut errors = Vec::new();
         for i in rows {
             let first = *net.points().get(i, 0)?;
-            for (j, error) in errors.row_mut(i)?.iter_mut().enumerate() {
+            for j in 0..net.points().ncols() {
+                let mut error = [0.0; 3];
                 let w = match net.weights() {
                     Some(weights) => *weights.get(i, j)?,
                     None => 1.0,
@@ -81,18 +118,23 @@ impl Tip {
                     }
                     *e = residual;
                 }
-                if *error != [0.0; 3] {
-                    let distance = scx_num::interval::norm3_upper(*error);
+                if error != [0.0; 3] {
+                    let distance = norm3_upper(error);
                     gap = gap.max((Ivl::from(distance) / Ivl::from(w)).hi);
+                    errors.push((i, j, error));
                 }
             }
         }
         let error = if gap > 0.0 {
+            let mut net_of = net.points().map(|_| [0.0; 3]);
+            for (i, j, error) in errors {
+                *net_of.row_mut(i)?.get_mut(j)? = error;
+            }
             Some(Arc::new(
                 NurbsSurface::from_homogeneous(
                     kv.clone(),
                     net.knot_vector(ParamAxis::V).clone(),
-                    errors,
+                    net_of,
                     net.weights()?.clone(),
                 )
                 .ok()?,
@@ -133,10 +175,6 @@ impl Tip {
             (2.0, cross(uu, uv)),
             (1.0, cross(u, uuv)),
         ]);
-        let least = sqrt(n2.iter().map(|x| x.mig() * x.mig()).sum());
-        if least <= 0.0 || !least.is_finite() {
-            return None;
-        }
         let n3 = sum([
             (1.0, cross(d(4, 0)?, v)),
             (3.0, cross(uuu, uv)),
@@ -150,9 +188,15 @@ impl Tip {
             (2.0, cross(uu, uvv)),
             (1.0, cross(u, d(2, 2)?)),
         ]);
-        let up = (1.0 + 16.0 * f64::EPSILON) / least;
-        let rates = [norm(n3) * up / 3.0 / scale.0, norm(n2v) * up / scale.1];
-        let rate = hypot(rates[0], rates[1]);
+        // Each product and quotient is enclosed: a divisor that may round to zero, or a rate
+        // past every double, is the whole line, and there is no bound.
+        let least = Ivl::from(least(n2));
+        let over = |top: f64, by: Ivl| Ivl::from(top).div_ulp(least.mul_ulp(by)).hi;
+        let rates = [
+            over(most(n3), Ivl::from(3.0).mul_ulp(Ivl::from(scale.0))),
+            over(most(n2v), Ivl::from(scale.1)),
+        ];
+        let rate = norm3_upper([rates[0], rates[1], 0.0]);
         rate.is_finite().then_some((rate, rates, 0.0))
     }
 }
@@ -237,5 +281,97 @@ mod tests {
         let (_, [_, along], _) = rates(&net(1.0), 0.0625).unwrap();
         assert!(along >= 2.0);
         assert!(rates(&net(-1.0), 0.75).is_none());
+    }
+
+    /// The net of the test above with its coordinates by `size` and its `u` knots to `span`:
+    /// S = k(3x, 3x²v, 3x²v²), x = u / span, whose limiting normal turns 2 per v at x = v = 0.
+    fn sized(size: f64, span: f64) -> NurbsSurface<3> {
+        let points = [0.0, 0.0, 1.0, 3.0]
+            .into_iter()
+            .enumerate()
+            .flat_map(|(i, r)| {
+                let x = i as f64;
+                [[x, 0.0, 0.0], [x, 0.5 * r, 0.0], [x, r, r]].map(|p| p.map(|c| c * size))
+            })
+            .collect();
+        NurbsSurface::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, span, span, span, span]).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            Net::new(4, 3, points).unwrap(),
+            None,
+        )
+        .unwrap()
+    }
+
+    /// The squares of a normal's components can lie below the least normal double, where each
+    /// rounds by up to its half: 0.57 and 2.26 units to 1 and 2, so 2 a unit of v read as 1.41.
+    /// At any size there is a bound of at least 2 or none.
+    #[test]
+    fn a_turn_bound_holds_where_the_squares_underflow() {
+        let k = 37.0 / 64.0;
+        let long = scx_num::fmath::powi(2.0, 180);
+        let small = 37.0 / 32.0 * scx_num::fmath::powi(2.0, -271);
+        let part = 1.0 / 1024.0;
+        for (name, size, span, x, v) in [
+            ("normal size", k, 1.0, part, part),
+            ("long knots, at the corner", k, long, 0.0, 0.0),
+            ("long knots, a box", k, long, part, part),
+            ("small coordinates", small, 1.0, part, part),
+        ] {
+            let net = sized(size, span);
+            let turn = Tip::of(&net, 0.0).unwrap().turn(
+                &net,
+                Point2::new(0.0, 0.0),
+                Point2::new(x * span, v),
+                (3.0 * size / span, 1.0),
+            );
+            let along = turn.map(|(rate, [_, along], _)| (rate, along));
+            assert!(
+                along.is_none_or(|(rate, along)| along >= 2.0 && rate >= along),
+                "{name}: {along:?}"
+            );
+            if size == k && span == 1.0 {
+                assert!(along.unwrap().1 < 2.1, "{along:?}");
+            }
+        }
+    }
+
+    /// A rate past every double, and a divisor below them, give no bound.
+    #[test]
+    fn a_rate_out_of_range_is_no_bound() {
+        let net = sized(1.0, 1.0);
+        let tip = Tip::of(&net, 0.0).unwrap();
+        let (lo, hi) = (Point2::new(0.0, 0.0), Point2::new(0.0625, 0.0625));
+        assert!(tip.turn(&net, lo, hi, (3.0, 1.0)).is_some());
+        for scale in [(1e-310, 1.0), (3.0, 1e-310)] {
+            assert!(tip.turn(&net, lo, hi, scale).is_none(), "{scale:?}");
+        }
+        assert_eq!(least([Ivl::new(-1.0, 1.0); 3]), 0.0);
+        let tiny = f64::from_bits(1);
+        assert!(least([Ivl::from(tiny), Ivl::from(0.0), Ivl::from(0.0)]) <= tiny);
+    }
+
+    /// A net past the size read without a budget is not looked at.
+    #[test]
+    fn a_net_too_large_to_read_unpaid_has_no_tip() {
+        let net = |ncols: usize| {
+            let points = [0.0, 0.0, 1.0, 3.0]
+                .into_iter()
+                .enumerate()
+                .flat_map(|(i, r)| (0..ncols).map(move |j| [i as f64, r * j as f64, 0.0]))
+                .collect();
+            let mut knots = vec![0.0, 0.0];
+            knots.extend((1..ncols - 1).map(|j| j as f64));
+            knots.extend([(ncols - 1) as f64; 2]);
+            NurbsSurface::new(
+                KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+                KnotVector::new(1, knots).unwrap(),
+                Net::new(4, ncols, points).unwrap(),
+                None,
+            )
+            .unwrap()
+        };
+        assert!(Tip::of(&net(MAX_NET / 4), 0.0).is_some());
+        assert!(Tip::of(&net(MAX_NET / 4 + 1), 0.0).is_none());
     }
 }

@@ -2559,6 +2559,48 @@ enum Work<'b> {
     Grid(&'b Grid, Option<&'b FaceGuides>),
 }
 
+/// The whole sections of a round to a point with the `creases` down it held, and the stations
+/// its rails still ask of the wire; `None` where it has none. Refused by name where the pass
+/// they lead to goes past the face's own share of the work ([`crate::curved::MOST_WORK`]).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one face's wire, creases and points, and the caller's budget and stop"
+)]
+fn whole_sections(
+    mesh: &Mesh,
+    lines: &Lines<'_>,
+    face: Face<'_>,
+    zone: f64,
+    creases: &[(f64, f64)],
+    s: &mut Points,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(crate::curved::Sections, Vec<Split>)>, TessError> {
+    let check = || Ok(stop.check()?);
+    let mut poll = crate::curved::Poll::new(&check);
+    let used = budget.used();
+    let found = crate::curved::Sections::on_wire(face, mesh, lines, s, zone, budget, &mut poll)?;
+    let Some((r, cuts)) = found else {
+        return Ok(None);
+    };
+    if !r.hold(s, creases, budget, &mut poll)? {
+        return Ok(None);
+    }
+    s.took_sections(face.id(), budget.used().saturating_sub(used));
+    let mut ends: Vec<_> = cuts
+        .iter()
+        .map(|c| [c.ends[0].min(c.ends[1]), c.ends[0].max(c.ends[1])])
+        .collect();
+    ends.sort_unstable();
+    if s.sections_over(face.id(), r.next_pass(s, &ends)) {
+        return Err(TessError::Unsupported(TessUnsupported::FaceKind {
+            face: face_index(face.id()),
+            kind: SurfaceKind::of(face.surface()),
+        }));
+    }
+    Ok(Some((r, cuts)))
+}
+
 /// Triangulates the NURBS (or procedural) `face` onto `mesh` under `grid`.
 #[allow(clippy::too_many_arguments)]
 fn grid_face(
@@ -2605,8 +2647,8 @@ fn grid_face(
         && s.pole.contains(&true)
         && crate::curved::flat_tip(surface)
         && let Some(creases) = grid.creases_down()
-        && let Some((r, cuts)) = crate::curved::Sections::on_wire(face, mesh, lines, s, grid.zone)
-        && r.hold(s, &creases)
+        && let Some((r, cuts)) =
+            whole_sections(mesh, lines, face, grid.zone, &creases, s, budget, stop)?
     {
         if cuts.is_empty() {
             let needed = r.needed();
