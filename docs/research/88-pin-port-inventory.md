@@ -176087,3 +176087,13 @@ scx-local `replace/seam_end.rs`, on PF9303 slice 2.
 ## PF10837 as built (2026-12-28), PR #2322 (maxwxyz), closes #1021: where a CADIR JSON key is repeated
 - `ReadError::at` of a `DuplicateKey` is `byte N`, the zero-based offset of the second key's opening quote in the input; before, it was empty. Keys are compared decoded and within one object, as before, so an escaped spelling counts. Every other error is unchanged.
 - Tests: scx-cadir-model `tests/json.rs`. sampled: none. retries: none. slow-downs: none.
+
+## PF10749 as built (2026-12-28), PR #2331 (maxwxyz), closes #1005: a pin record that names a case twice
+- `pin_cache::parse` refuses the file with its path, the case, both line numbers and whether the two answers are identical or conflicting; the input hash is not part of the answer. Before, the last row won, and an incremental recording wrote the file back without the other.
+- Retired records too, and active ones under a stale header, where the duplicate is named before the header. Only a full recording (`--all`) starts without reading the old file.
+- As before, a line without a space is no row and is passed over. None of the 47 records has one, a repeated name or an empty one.
+- Tests: scx-difftest `pin_cache.rs`. sampled: none. retries: none. slow-downs: none.
+
+## PF10711 as built (2026-12-28), PR #2323 (maxwxyz), closes #971: the reach of a rounded midpoint in the trim gap prototype
+- `prototypes/trim-gap-bound` only. The first-order form and the centred `sup|g''|` take the distance from the point evaluated to the farther end, rounded outward, where they took half the width: on a piece one ulp wide the midpoint rounds to an end and half the width covers half the piece. The remainder `h^2/8` keeps the whole width.
+- Tests: `tests/rounded_midpoint.rs`, one in `src/gap.rs`. sampled: none. retries: none. slow-downs: none.
