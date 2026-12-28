@@ -23,7 +23,7 @@ use scx_brep::{
     Brep, Changes, Document, EdgeId, Entity, FaceId, Merge, Operand, Origin, Origins, Touch,
     VertexId,
 };
-use scx_fates::{End, FateError, History, LoadError, Part, Role, Roles, Step};
+use scx_fates::{Conflict, End, FateError, History, LoadError, Part, Role, Roles, Source, Step};
 use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
@@ -473,16 +473,125 @@ fn text_and_binary_are_the_same_record() {
 }
 
 #[test]
-fn a_start_table_ending_in_a_gap_is_not_canonical() {
-    // Faces: two slots, a live one then a deleted one. No history has this start.
+fn a_start_table_ending_in_a_gap_reserves_the_deleted_id() {
+    // Faces: two slots, a live one then a deleted one.
     let mut b = b"SCXH".to_vec();
-    b.extend_from_slice(&[1, 0]);
+    b.extend_from_slice(&scx_record::FORMAT_VERSION.to_le_bytes());
     b.extend_from_slice(&2u32.to_le_bytes());
     b.extend_from_slice(&[0, 1]);
+    let run = b.len();
     b.extend_from_slice(&1u32.to_le_bytes());
     b.extend_from_slice(&[0; 12]);
-    let err = read_cause(History::from_bytes(&b, limits()).unwrap_err());
-    assert_eq!(err, ReadCause::NonCanonical { record: "start" });
+    let mut h = History::from_bytes(&b, limits()).unwrap();
+    assert_eq!(round_trips(&h), b);
+    let f = FaceId::from_raw;
+    assert!(h.holds(f(0), 0).unwrap());
+    assert!(!h.holds(f(1), 0).unwrap());
+    assert_reuse_refused(&mut h, Entity::Face(f(1)));
+    h.push(create(Entity::Face(f(2)))).unwrap();
+
+    // A run must still be nonempty and fit in the table.
+    for bad in [0u32, 2] {
+        b[run..run + 4].copy_from_slice(&bad.to_le_bytes());
+        assert_eq!(
+            read_cause(History::from_bytes(&b, limits()).unwrap_err()),
+            ReadCause::BadRun
+        );
+    }
+}
+
+fn create(id: Entity) -> Step {
+    let mut c = Changes::default();
+    let free = Origins::new(vec![Origin::Free]);
+    match id {
+        Entity::Face(f) => c.faces.created.push((f, free)),
+        Entity::Edge(e) => c.edges.created.push((e, free)),
+        Entity::Vertex(v) => c.vertices.created.push((v, free)),
+        _ => panic!("untracked entity"),
+    }
+    Step::new(c)
+}
+
+fn assert_reuse_refused(h: &mut History, entity: Entity) {
+    let step = h.len();
+    assert_eq!(
+        h.push(create(entity)),
+        Err(FateError::Conflict {
+            step,
+            entity,
+            cause: Conflict::Reused
+        })
+    );
+}
+
+#[test]
+fn a_fold_keeps_the_next_id_even_when_a_kind_has_no_live_entities() {
+    let f = FaceId::from_raw;
+    let e = EdgeId::from_raw;
+    let v = VertexId::from_raw;
+    for (removed, kept) in [(1, 0), (0, 1)] {
+        let mut h = History::default();
+        let mut made = Changes::default();
+        let free = Origins::new(vec![Origin::Free]);
+        made.faces.created = vec![(f(0), free.clone()), (f(1), free.clone())];
+        made.edges.created = vec![(e(2), free.clone())];
+        made.vertices.created = vec![(v(4), free)];
+        h.push(Step::new(made)).unwrap();
+        let mut gone = Changes::default();
+        gone.faces.removed = vec![f(removed)];
+        gone.edges.removed = vec![e(2)];
+        gone.vertices.removed = vec![v(4)];
+        h.push(Step::new(gone)).unwrap();
+        let fold = h.fold(2, &[], |_, k| k).unwrap();
+        let bytes = round_trips(&fold);
+        let text = fold.to_text().unwrap();
+        for mut back in [
+            fold,
+            History::from_bytes(&bytes, limits()).unwrap(),
+            History::from_text(&text, limits()).unwrap(),
+        ] {
+            assert_eq!(back.follow(f(kept), 0, 1).unwrap(), [f(kept)]);
+            assert_eq!(
+                back.origins(f(kept), 1, 0).unwrap(),
+                [Source::Face(f(kept))]
+            );
+            for id in [
+                Entity::Face(f(removed)),
+                Entity::Edge(e(2)),
+                Entity::Vertex(v(4)),
+            ] {
+                assert_reuse_refused(&mut back, id);
+            }
+            for id in [Entity::Face(f(2)), Entity::Edge(e(3)), Entity::Vertex(v(5))] {
+                back.push(create(id)).unwrap();
+            }
+            round_trips(&back);
+        }
+    }
+}
+
+#[test]
+fn a_fold_with_a_step_after_the_gap_keeps_the_start_table() {
+    let block = blk([0.0; 3], [10.0; 3]);
+    let mut h = History::new(&block);
+    let extra = FaceId::from_raw(64);
+    h.push(create(Entity::Face(extra))).unwrap();
+    let mut gone = Changes::default();
+    gone.faces.removed.push(extra);
+    h.push(Step::new(gone)).unwrap();
+    let mut d = block.edit();
+    let doc = Document::default();
+    d.transform(
+        &scx_num::math::Affine::translation(Vec3::new(1.0, 0.0, 0.0)),
+        &doc,
+    )
+    .unwrap();
+    let (moved, changes) = d.finish(&doc).unwrap();
+    h.push(Step::new(changes)).unwrap();
+    let fold = h.fold(2, &[&moved], |_, k| k).unwrap();
+    let mut back = History::from_bytes(&round_trips(&fold), limits()).unwrap();
+    back.check_head(&moved).unwrap();
+    assert_reuse_refused(&mut back, Entity::Face(extra));
 }
 
 #[test]

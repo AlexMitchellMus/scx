@@ -2,7 +2,8 @@
 //! The history record (research 86 FA3): a [`History`] as bytes or text through `scx-record`'s
 //! primitives, under the magic `SCXH` and format version 1.
 //!
-//! - **What is stored.** The ids the start body held, by kind, as tables by id; then each step:
+//! - **What is stored.** The start's live ids and next id per kind, as tables by id.
+//!   Deleted slots count towards the length even at the end. Then each step:
 //!   its [`Changes`] (every list as the operation returned it, ids only) and its [`Roles`] when
 //!   it has them. Ids are never positions: a face is the number it has in its body, as in the
 //!   body record. The caller pairs the records by document, body and revision.
@@ -162,11 +163,7 @@ impl History {
         let mut start = Alive::default();
         for kind in 0..KINDS {
             r.line();
-            let at = r.at();
             let table = r.slots(limits.slots, |_, _| Ok(()))?;
-            if table.last().is_some_and(Option::is_none) {
-                return Err(not_canonical(at, "start").into());
-            }
             start.fill(kind, &table);
         }
         r.line();
