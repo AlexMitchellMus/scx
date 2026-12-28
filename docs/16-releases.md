@@ -2,15 +2,16 @@
 
 How scx's crates are published, and how a fix in scx reaches SolidCraft.
 
-**Agreed so far: only `scx-cadir-model`.** The rest of this page is a proposal. It waits for the SolidCraft maintainers' answer on [solidcraft#42580](https://github.com/tangency-labs/solidcraft/issues/42580#issuecomment-8164346431). Until then, take every other crate from the repository, as [11-api.md](11-api.md#depending-on-the-kernel) describes.
+`scx-cadir-model` is on crates.io. The 47 other crates that SolidCraft needs are being prepared; until their first release, take them from the repository, as [11-api.md](11-api.md#depending-on-the-kernel) describes. Whether SolidCraft takes them from crates.io is for its maintainers to decide, on [solidcraft#42580](https://github.com/tangency-labs/solidcraft/issues/42580#issuecomment-8164346431).
 
 ## What gets published
 
 | Crates | Version | Status |
 |---|---|---|
 | `scx-cadir-model` | Its own number, released when the crate changes | Published: 0.1.0, 2026-12-28 |
-| The 48 other crates that SolidCraft needs | One line of numbers for all of them, see [below](#version-numbers) | Proposed |
-| Tests, benchmarks, fuzzing, the case lab, prototypes, `xtask` | Never published | |
+| The 47 other crates that SolidCraft needs | One line of numbers for all of them, see [below](#version-numbers) | In preparation |
+| `scx-import-sc`, which opens bodies saved by solidcore | Not published: it moves to SolidCraft, as a package of its own there | |
+| Everything that serves tests, benchmarks, fuzzing, the case lab or the comparison with the pinned solidcore; prototypes; `xtask` | Never published | |
 
 ## Rules for every release
 
@@ -26,16 +27,22 @@ How scx's crates are published, and how a fix in scx reaches SolidCraft.
 
 - `cargo package --list` holds only what belongs in the crate, with `LICENSE` and `NOTICE`.
 - `cargo publish --dry-run` passes, no path into the workspace is left in the packed manifest, and the crate is under crates.io's 10 MB limit.
-- The unpacked crate builds and its tests pass.
+- The unpacked crate builds. Its tests pass, in the package where it holds them and otherwise in the repository at the same commit.
 - After publishing, an empty project downloads and builds the version.
 
-## The kernel crates (proposed)
+## The kernel crates
 
 ### Version numbers
 
-- **No API break since the last release:** 0.N.P becomes 0.N.P+1. Only the crates that changed are published, those whose requirements change with them, and `scx-epoch`.
-- **An API break:** 0.N becomes 0.N+1.0, and all 48 are published.
-- Kernel crates require each other by compatible ranges. `scx-epoch` requires the exact version of every other one. An application that depends on it gets one tested set, and its cache key matches the code it runs.
+- The 47 crates share the workspace's version, and every release publishes all of them. They require each other at exactly that version, so two releases never mix in one build. They require `scx-cadir-model` by a compatible version.
+- **No API break since the last release:** 0.N.P becomes 0.N.P+1. **An API break:** 0.N becomes 0.N+1.0, and the release notes list it. `cargo semver-checks` against the last release decides which.
+- Before 1.0, public fields and enums that can't grow without a break are allowed ([01 §7.4](01-architecture.md#74-platforms-semver-and-features) asks for more at 1.0).
+
+### Preparing one
+
+- `cargo xtask publish-manifests` writes what the manifests have to say, and the licence copies. `cargo xtask lint` fails where a new crate or dependency doesn't follow it. The list of published crates is in `xtask/src/publish.rs`.
+- `cargo xtask release VERSION` prepares the release commit: the version, the manifests, `Cargo.lock` and the results epoch. It lands on `main` through review and the gate like any other change. That commit is the one that is tested and published.
+- The packages hold no tests. The tests of many crates need `scx-testkit`, which isn't published, so they run in the repository on the same commit. The release check builds a program that uses every crate from its package, and compares `scx-epoch`'s key with the repository's.
 
 ### Tests against SolidCraft
 
@@ -48,12 +55,9 @@ How scx's crates are published, and how a fix in scx reaches SolidCraft.
 2. Send the scx pull request as [AGENTS.md](../AGENTS.md#sending-a-pull-request-for-review) describes, and say that SolidCraft waits for it.
 3. When it has landed and is released, move your SolidCraft pull request to the published version and take the patch out.
 
-### What has to change here first
+### Still to do
 
-- The crates depend on each other by path, without versions, and are marked `publish = false`.
-- `LICENSE` and `NOTICE` have to be in every published crate.
-- `scx-epoch` works out its digest from the whole repository's source when it is built, so it doesn't build from a package. The packed crate has to give the same digest as a checkout of the same commit.
-- `scx-blend` is close to the 10 MB limit, at about 9.8 MB packed.
-- [01 §7.4](01-architecture.md#74-platforms-semver-and-features) asks for `cargo semver-checks` and for types that can grow without a break. What holds before 1.0 is still to be decided.
+- The release check, and a regular release: about once a day, and sooner for an urgent fix.
+- `scx-blend` grows quickly. Without its tests its package is about 5.5 MB; it has to be split before it reaches 10 MB, with every public path kept.
 
-The first release of the 48 takes over seven hours, once: crates.io takes 5 new names at once from one account, then one every 10 minutes. New versions of existing crates go 30 at once, then one a minute.
+The first release of the 47 takes about seven hours, once: crates.io takes 5 new names at once from one account, then one every 10 minutes. New versions of existing crates go 30 at once, then one a minute.
