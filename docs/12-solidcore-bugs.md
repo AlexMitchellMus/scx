@@ -10301,3 +10301,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 58b1877ee3, every fix on, run): one of the 90 is built, right. The rest are refused (`OffsetRefused`, status 1001). The plain bevel, and one with a second bevel on the face's other side, are right at every depth.
 - scx (PF10696, #960): builds them, Full clean, by the direct move, but for the ball over the face's own rail, which it refuses too (`NoPoint`).
 - Row: none (scx right). Evidence: scx-offset `tests/direct/rim.rs`, `flat_bevels_run_out_on_their_far_rails`, `a_bore_through_the_far_rail_is_passed`.
+
+### `cap-past-an-arc-chamfer-refused`
+
+**A cap moved in by a chamfer's height or more is refused where the chamfer runs round an arc of 150 or 180 degrees.**
+
+- Input: a post 10 high whose outline has one arc of radius 0.45, 2 or 5 over 150 or 180 degrees between two tangent sides; the arc's edge on the cap chamfered by five pairs of widths, 0.1 to 1.1 of the radius; the cap offset in by the chamfer's height and by 1e-6, 1e-3 and half of it more.
+- Truth: the chamfer and the two triangular faces at its ends are used up at the chamfer's height; past it the body is the post cut at the new cap, its outline's area times what is left of the height.
+- solidcore (pin 58b1877ee3, every fix on, run): 39 of these 120 are built, right; the rest are refused ("an edge of its offset closes to nothing", or "the face can't be moved by this amount"). Over 30, 90 and 270 degrees it builds every one it was asked for, right.
+- scx (PF10718, #974): builds all of them, Full clean.
+- Row: none (scx right). Evidence: scx-offset `tests/direct/rim.rs`, `the_two_stops_go_with_the_chamfer_on_an_arc`.

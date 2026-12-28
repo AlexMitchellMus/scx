@@ -206,6 +206,7 @@ mod through;
 mod tips;
 mod touched_rim;
 mod underside;
+mod whole_arcs;
 
 /// Nothing is skipped by a deletion: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11636,14 +11637,22 @@ fn meet_edge(
     // the one whose middle is nearest the middle of either run's gap edge. One run's gap edge
     // may run far along the strip, its middle off the arc's side (a plane run along a slot
     // whose bore is the other run: extended_surface_7_LShape_I); the bore's own rim is on it.
+    // A run's first edge may be the short foot of a stop at an arc's end, or a short piece of the
+    // arc, nearer the arc the other way round (a deep chamfer three quarters round a post,
+    // PF10718): where both runs are arcs about the new edge's axis, whole arcs are read
+    // ([`whole_arcs::replaced`]).
     // The junctions' centroid is not that side when the strip turns more than half way round
     // (a round of three quarters of a post's rim, the pin's #17650): its ends' centroid lies
     // off the short arc's middle. With seams carried, the arc through their new points.
     let (curve, ivl) = if lifted.is_empty() {
-        let near = [
-            edge_middle(body, gap_edge)?,
-            edge_middle(body, self::gap_edge(body, nth(runs, at(t + 2))?)?)?,
-        ];
+        let sides = [nth(runs, t)?, nth(runs, at(t + 2))?];
+        let near = match whole_arcs::replaced(work, sides, &pc.curve, [pb, pa])? {
+            Some(mids) => mids,
+            None => [
+                edge_middle(body, gap_edge)?,
+                edge_middle(body, self::gap_edge(body, nth(runs, at(t + 2))?)?)?,
+            ],
+        };
         let Some(a) = arc_near(work, &pc.curve, pb, pa, &near)? else {
             return Ok(None);
         };

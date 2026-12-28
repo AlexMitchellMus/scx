@@ -3,7 +3,8 @@
 //! the cylinder behind it. At the shared parallel the cone has no
 //! area left. Remove it before asking for the move, which then goes on
 //! as it would on the post with a sharp end, however far: also past the
-//! cylinder's own far end (row PF7789).
+//! cylinder's own far end (row PF7789). A stopped arc is handled
+//! only while its cylindrical wall continues beyond the target.
 //! A receding plane can likewise use up a flat bevel at its far rail.
 use super::{Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use scx_brep::op::{Closure, Mm, UsedUp};
@@ -153,6 +154,161 @@ pub(super) fn target(
     }
 }
 
+// A chamfer on an arc can end in two triangular planes. Each runs
+// from the cap to one end of the far parallel. Both shrink to points
+// when that parallel is reached, so close them with the cone.
+struct Tip {
+    face: FaceId,
+    side: FaceId,
+    at: Point3,
+}
+
+struct Sector<'a> {
+    rim: EdgeId,
+    wall: FaceId,
+    ring: &'a Circle,
+    tips: [Tip; 2],
+}
+
+fn sector<'a>(
+    body: &'a Brep,
+    land: Face<'a>,
+    cap: FaceId,
+    from: EdgeId,
+    n: Vec3,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Sector<'a>> {
+    use super::step_bevel::{line, neighbour};
+    if land.loops().len() != 1 || land.loops().next()?.len() != 4 {
+        return None;
+    }
+    let mut rim = None;
+    let mut tips = Vec::new();
+    for u in land.uses() {
+        tick()?;
+        let edge = u.edge();
+        let other = neighbour(body, edge, land.id())?;
+        if let EdgeShape::Curve {
+            curve: scx_curve::Curve::Circle(c),
+            ..
+        } = edge.shape()
+        {
+            if c.frame().z().as_vec().cross(n).length() > EPS {
+                return None;
+            }
+            if edge.id() != from && rim.replace((edge, other, c)).is_some() {
+                return None;
+            }
+            continue;
+        }
+        let (_, v) = crate::thin::outward_plane(other)?;
+        if !line(edge)
+            || v.dot(n).abs() > EPS
+            || other.loops().len() != 1
+            || other.loops().next()?.len() != 3
+        {
+            return None;
+        }
+        let mut side = None;
+        let mut foot = None;
+        for t in other.uses() {
+            tick()?;
+            let e = t.edge();
+            if e.id() == edge.id() {
+                continue;
+            }
+            if !line(e) {
+                return None;
+            }
+            let f = neighbour(body, e, other.id())?;
+            if f.id() == cap {
+                let on = |a| [e.start().id(), e.end().id()].contains(&a);
+                foot = match (on(edge.start().id()), on(edge.end().id())) {
+                    (true, false) => Some(edge.end()),
+                    (false, true) => Some(edge.start()),
+                    _ => return None,
+                };
+            } else {
+                let (_, w) = crate::thin::outward_plane(f)?;
+                if w.dot(n).abs() > EPS || side.replace(f.id()).is_some() {
+                    return None;
+                }
+            }
+        }
+        tips.push((other.id(), side?, foot?));
+    }
+    let (edge, wall, ring) = rim?;
+    let ends = [edge.start().id(), edge.end().id()];
+    let [a, b] = tips.as_slice() else {
+        return None;
+    };
+    if a.0 == b.0
+        || a.1 == b.1
+        || a.2.id() == b.2.id()
+        || !ends.contains(&a.2.id())
+        || !ends.contains(&b.2.id())
+    {
+        return None;
+    }
+    let tips = [*a, *b].map(|(face, side, vertex)| Tip {
+        face,
+        side,
+        at: vertex.point(),
+    });
+    Some(Sector {
+        rim: edge.id(),
+        wall: wall.id(),
+        ring,
+        tips,
+    })
+}
+
+// The same two side planes must continue beside the cylinder.
+// Keep the opposite end intact and refuse a cut across this strip.
+fn on_wall(
+    wall: Face<'_>,
+    rim: EdgeId,
+    tips: [&Tip; 2],
+    target: &Target,
+    zone: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<bool> {
+    if wall.loops().len() != 1 || wall.loops().next()?.len() != 4 {
+        return Some(false);
+    }
+    let mut sides = 0;
+    let mut far = false;
+    for u in wall.uses() {
+        tick()?;
+        let e = u.edge();
+        if e.id() == rim {
+            continue;
+        }
+        if let EdgeShape::Curve {
+            curve: scx_curve::Curve::Circle(c),
+            ..
+        } = e.shape()
+        {
+            let above = target.above(c);
+            if far || !above.is_finite() || above.lo <= zone {
+                return Some(false);
+            }
+            far = true;
+        } else if super::step_bevel::line(e) && e.fins().len() == 2 {
+            let other = e.fins().find(|f| f.face != wall.id())?.face;
+            let Some(i) = tips.iter().position(|t| {
+                t.side == other && [e.start().point(), e.end().point()].contains(&t.at)
+            }) else {
+                return Some(false);
+            };
+            sides |= 1 << i;
+        } else {
+            return Some(false);
+        }
+    }
+    Some(far && sides == 3)
+}
+
 // Read a complete band. A seam has two uses on this face. A real
 // lateral trim, a hole or a split parallel rules out this construction.
 fn other_end<'a>(
@@ -204,6 +360,16 @@ struct Passed {
     beyond: bool,
 }
 
+/// The picked faces, to ask whether a face is one of them.
+fn indexed(faces: &[FaceId], tick: &mut dyn FnMut() -> Option<()>) -> Option<BTreeSet<FaceId>> {
+    let mut picks = BTreeSet::new();
+    for &face in faces {
+        tick()?;
+        picks.insert(face);
+    }
+    Some(picks)
+}
+
 fn passed(
     body: &Brep,
     faces: &[FaceId],
@@ -212,6 +378,7 @@ fn passed(
 ) -> Option<Passed> {
     let mut gone = BTreeMap::new();
     let mut beyond = false;
+    let picks = indexed(faces, tick)?;
     for (i, &id) in faces.iter().enumerate() {
         tick()?;
         let cap = body.face(id)?;
@@ -223,9 +390,17 @@ fn passed(
         for u in cap.uses() {
             tick()?;
             let edge = u.edge();
-            if edge.start().id() != edge.end().id() {
+            let arc = if edge.start().id() == edge.end().id() {
+                None
+            } else if let EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } = edge.shape()
+            {
+                Some(c)
+            } else {
                 continue;
-            }
+            };
             let other = edge.fins().take(2).find(|f| f.face != id)?.face;
             let land = body.face(other)?;
             let Surface::Cone(cone) = land.surface() else {
@@ -237,13 +412,50 @@ fn passed(
             if cone.frame().z().as_vec().cross(n).length() > EPS {
                 continue;
             }
-            let Some((rim, wall, ring)) = other_end(land, edge.id(), n, tick) else {
-                continue;
+            let (rim, wall, ring, tips) = if arc.is_some() {
+                let Some(s) = sector(body, land, id, edge.id(), n, tick) else {
+                    continue;
+                };
+                // Another cap may move with this one. What bounds the
+                // sector may not: it would not close where it is read.
+                let [a, b] = &s.tips;
+                let mut moves = false;
+                for f in [other, s.wall, a.face, b.face, a.side, b.side] {
+                    tick()?;
+                    moves |= picks.contains(&f);
+                }
+                if moves {
+                    continue;
+                }
+                (s.rim, s.wall, s.ring, Some(s.tips))
+            } else {
+                let Some((rim, wall, ring)) = other_end(land, edge.id(), n, tick) else {
+                    continue;
+                };
+                (rim, wall, ring, None)
             };
             let q = ring.frame().origin();
-            let reach = (p - q).dot(n);
+            // Measure a translating sector from its own cap arc. The
+            // plane's chart origin can be on the other side of a wide
+            // cap, rounded independently of both parallels. For an
+            // actual tilt keep the full height test in the target frame.
+            let shifted;
+            let (start, goal) = if let Some(c) = arc
+                && target.normal() == n
+            {
+                let origin = c.frame().origin();
+                shifted = Target {
+                    at: origin,
+                    out: n,
+                    by: -target.under(p, Vec3::ZERO),
+                };
+                (origin, &shifted)
+            } else {
+                (p, &target)
+            };
+            let reach = (start - q).dot(n);
             let zone = body.resolution().zone().mm();
-            let above = target.above(ring);
+            let above = goal.above(ring);
             if !reach.is_finite() || reach <= zone || !above.is_finite() || above.hi > zone {
                 continue;
             }
@@ -271,11 +483,31 @@ fn passed(
                     return None;
                 }
             }
-            beyond |= other_end(wall, rim, n, tick).is_none_or(|(_, _, stop)| {
-                let left = target.above(stop);
-                !left.is_finite() || left.lo <= zone
-            });
-            let at = q + ring.frame().x().as_vec() * ring.radius().mm();
+            let at = if let Some([a, b]) = tips {
+                if !on_wall(wall, rim, [&a, &b], &target, zone, tick)? {
+                    continue;
+                }
+                let at = a.at;
+                for tip in [a, b] {
+                    let p = tip.at;
+                    let used = UsedUp {
+                        face: tip.face,
+                        at: [p.x, p.y, p.z].map(Mm::new),
+                        // all three, so that it is said at their corner and not
+                        // half way along the side
+                        met: vec![id, tip.side, wall.id()],
+                        asked: None,
+                    };
+                    gone.insert(tip.face, (used, reach));
+                }
+                at
+            } else {
+                beyond |= other_end(wall, rim, n, tick).is_none_or(|(_, _, stop)| {
+                    let left = target.above(stop);
+                    !left.is_finite() || left.lo <= zone
+                });
+                q + ring.frame().x().as_vec() * ring.radius().mm()
+            };
             let used = UsedUp {
                 face: other,
                 at: [at.x, at.y, at.z].map(Mm::new),
@@ -301,12 +533,15 @@ pub(super) fn heal(
     cx: &mut Cx<'_>,
     budget: &mut scx_num::budget::Budget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    // Every qualifying parallel is a whole loop on its cap. A single
-    // polygonal loop rules this out without scanning any of its edges.
+    // A whole parallel is a loop. A stopped arc also needs the
+    // two feet and the two side rails on the cap.
     if let [id] = faces
         && let Some(cap) = body.face(*id)
         && cap.loops().len() == 1
-        && cap.loops().next().is_some_and(|ring| ring.len() != 1)
+        && cap
+            .loops()
+            .next()
+            .is_some_and(|ring| (2..5).contains(&ring.len()))
     {
         return Ok(None);
     }
@@ -343,12 +578,21 @@ fn close(
         |d| Some(&d.report),
     )?;
     // A private repair must leave the actual selected supports intact.
-    for &id in faces {
-        if healed.changes.faces.kept(id) != [id]
-            || healed.body.face(id).map(Face::surface) != body.face(id).map(Face::surface)
-        {
-            return Err(super::topology(faces));
+    let intact = super::end::scan(cx, budget, |tick| {
+        let mut read = |n| (0..n).try_for_each(|_| tick()).ok_or(());
+        let kept = healed.changes.faces.kept_index(&mut read).ok()?;
+        for &id in faces {
+            read(1).ok()?;
+            if !kept.of(id).eq([id])
+                || healed.body.face(id).map(Face::surface) != body.face(id).map(Face::surface)
+            {
+                return Some(false);
+            }
         }
+        Some(true)
+    })?;
+    if intact != Some(true) {
+        return Err(super::topology(faces));
     }
     cx.metered(budget, |cx| crate::join::gate_moved(&mut healed.body, cx))?;
     let zone = body.resolution().zone().mm();
@@ -537,11 +781,7 @@ pub(super) fn flats(
     let mut stock = None;
     let Some(lands) = super::end::scan(cx, budget, |tick| {
         let mut gone = Lands::new();
-        let mut picks = BTreeSet::new();
-        for &face in faces {
-            tick()?;
-            picks.insert(face);
-        }
+        let picks = indexed(faces, tick)?;
         for (i, &cap) in faces.iter().enumerate() {
             tick()?;
             let face = body.face(cap)?;
@@ -1133,5 +1373,120 @@ mod tests {
         stopped.set();
         let got = read_flats(&b, &ends, &mut Budget::unlimited(), &stopped);
         assert_eq!(got, Err(ErrorKind::Cancelled));
+    }
+}
+
+#[cfg(test)]
+mod arc_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use scx_blend::{BlendAsk, Size};
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::budget::Budget;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+
+    /// `n` blocks side by side, each with one upright edge rounded and the round part of its
+    /// bottom edge chamfered; and their bottoms.
+    fn pieces(n: u32, doc: Document) -> (Brep, Vec<FaceId>) {
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let mm = Length::from_mm;
+        let mut all: Option<Brep> = None;
+        for i in 0..n {
+            let at = Point3::new(10. * f64::from(i), 0., 0.);
+            let place = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            let block = scx_make::block(&place, [mm(4.); 3], cx).unwrap().body;
+            let upright = block
+                .edges()
+                .find(|e| (e.start().point().z - e.end().point().z).abs() > 3.)
+                .unwrap()
+                .id();
+            let blend = |b: &Brep, edge, size, section, cx: &mut Cx<'_>| {
+                let edges = vec![edge];
+                let ask = BlendAsk {
+                    edges,
+                    size,
+                    section,
+                };
+                scx_blend::blend(b, &[ask], cx).unwrap().done.body
+            };
+            let circle = scx_surface::blend::Section::Circle;
+            let b = blend(&block, upright, Size::Radius(mm(1.)), circle, cx);
+            let arc = b
+                .edges()
+                .find(|e| {
+                    let line = super::super::step_bevel::line(*e);
+                    !line && e.start().point().z.abs() < 1e-9
+                })
+                .unwrap()
+                .id();
+            let size = Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.25)));
+            let b = blend(&b, arc, size, scx_surface::blend::Section::Chord, cx);
+            all = Some(match all {
+                None => b,
+                Some(before) => {
+                    let mut draft = before.edit();
+                    draft.append(&b).unwrap();
+                    draft.finish(&doc).unwrap().0
+                }
+            });
+        }
+        let all = all.unwrap();
+        let caps: Vec<_> = all
+            .faces()
+            .filter(|f| f.uses().all(|u| u.start().point().z.abs() < 1e-9))
+            .map(Face::id)
+            .collect();
+        assert_eq!(u32::try_from(caps.len()), Ok(n));
+        (all, caps)
+    }
+
+    /// Whether a sector's faces are picked is asked of one index: each cap more costs what the
+    /// first did. A grant may run out and a stop may come at any unit.
+    #[test]
+    fn many_caps_on_arcs_are_read_at_one_cost_each() {
+        let doc = Document::default();
+        let request = Request::Motion(Motion::Offset(Length::from_mm(-0.3)));
+        let read = |n: u32| {
+            let (b, caps) = pieces(n, doc);
+            let mut asked = 0_u32;
+            let mut tick = || {
+                asked += 1;
+                Some(())
+            };
+            let gone = passed(&b, &caps, request, &mut tick).unwrap();
+            assert_eq!(gone.lands.len(), 3 * caps.len());
+            asked
+        };
+        let one = read(1);
+        for n in [2, 4, 8] {
+            assert_eq!(read(n), n * one);
+        }
+        let (b, caps) = pieces(3, doc);
+        for last in 0..3 * one {
+            let mut budget = Budget::new(last.into());
+            let mut pc = PlainCx::new();
+            let got = heal(&b, &caps, (request, false), &mut pc.cx(&doc), &mut budget);
+            assert!(matches!(got, Err(OffsetError::Exhausted)), "{last}");
+            assert_eq!(budget.used(), pc.charged());
+        }
+        for last in 1..=3 * one {
+            let (mut pc, mut budget) = (PlainCx::new(), Budget::unlimited());
+            let cx = &mut pc.cx(&doc);
+            let stop = cx.stop;
+            let mut asked = 0;
+            let got = super::super::end::scan(cx, &mut budget, |tick| {
+                passed(&b, &caps, request, &mut || {
+                    asked += 1;
+                    if asked == last {
+                        stop.set();
+                    }
+                    tick()
+                })
+            });
+            assert!(matches!(got, Err(OffsetError::Stopped)), "{last}");
+            assert_eq!(budget.used(), u64::from(last) - 1);
+        }
     }
 }
