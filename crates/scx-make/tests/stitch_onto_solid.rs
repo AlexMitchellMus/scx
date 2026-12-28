@@ -1390,7 +1390,14 @@ fn a_hoods_well_through_edges_printed_on_the_cube_is_not_filled() {
 /// The solid `solid` stitched with `loose`, in both orders, both proofs and for both wants: checked
 /// clean, of volume `want` in `n` solids, nothing left out.
 #[track_caller]
-fn fills_beside(solid: &[&Brep], loose: &[Brep], (want, n): (f64, usize)) {
+fn fills_beside(solid: &[&Brep], loose: &[Brep], right: (f64, usize)) {
+    fills(solid, loose, right, true);
+}
+
+/// [`fills_beside`]; not `clean`: the check has its findings where the two touch, those it has of
+/// two solids that do.
+#[track_caller]
+fn fills(solid: &[&Brep], loose: &[Brep], (want, n): (f64, usize), clean: bool) {
     let mut sheets: Vec<&Brep> = solid.iter().copied().chain(loose).collect();
     let faces: usize = sheets.iter().map(|s| s.faces().len()).sum();
     for _ in 0..2 {
@@ -1401,7 +1408,10 @@ fn fills_beside(solid: &[&Brep], loose: &[Brep], (want, n): (f64, usize)) {
                 let b = &s.done.body;
                 let found =
                     scx_check::check(b, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
-                assert!(found.is_clean() && found.class == Class::Solid, "{found:?}");
+                assert!(
+                    found.is_clean() == clean && found.class == Class::Solid,
+                    "{found:?}"
+                );
                 let v = vol(b);
                 assert!((v - want).abs() < 1e-9 * want, "{v} vs {want}");
                 assert_eq!((b.faces().len(), solids(b)), (faces, n));
@@ -1412,7 +1422,8 @@ fn fills_beside(solid: &[&Brep], loose: &[Brep], (want, n): (f64, usize)) {
 }
 
 /// Six loose faces that close beside a block are a solid as they are without it (row PF11389):
-/// beside it, standing on it, in its void, two of them at once, one in the other (a cavity).
+/// beside it, standing on it (the check finds they touch, as for two solids), in its void, two of
+/// them at once, one in the other (a cavity).
 #[test]
 fn loose_faces_that_close_beside_a_solid_are_filled() {
     for at in At::all() {
@@ -1423,10 +1434,20 @@ fn loose_faces_that_close_beside_a_solid_are_filled() {
         );
         let cube = |x: f64, y: f64, z: f64, s: f64| at.six([x, y, z], [s; 3]);
         fills_beside(&[&block], &cube(31.0, 5.0, 5.0, 3.0), (3888.0 + 27.0, 2));
-        fills_beside(&[&block], &cube(9.0, 5.0, 9.0, 3.0), (3888.0 + 27.0, 2));
+        fills(
+            &[&block],
+            &cube(9.0, 5.0, 9.0, 3.0),
+            (3888.0 + 27.0, 2),
+            false,
+        );
         let walls = 6912.0 - 3360.0;
         fills_beside(&[&hollow], &cube(9.0, 5.0, 5.0, 3.0), (walls + 27.0, 2));
-        fills_beside(&[&hollow], &cube(9.0, 5.0, 2.0, 3.0), (walls + 27.0, 2));
+        fills(
+            &[&hollow],
+            &cube(9.0, 5.0, 2.0, 3.0),
+            (walls + 27.0, 2),
+            false,
+        );
         let mut two = cube(9.0, 5.0, 5.0, 3.0);
         two.extend(cube(31.0, 5.0, 5.0, 4.0));
         fills_beside(&[&hollow], &two, (walls + 27.0 + 64.0, 3));

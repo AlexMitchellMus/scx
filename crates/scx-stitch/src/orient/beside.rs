@@ -94,8 +94,23 @@ impl Build<'_> {
         let (body, _) = trial.finish_unoriented(cx.doc).map_err(finish_defect)?;
         plan.base = self.placed(&body, &units, budget, cx.stop)?;
         let plan = self.plan(&body, &units, (&made, plan), cx, budget)?;
-        self.buries_nothing(&body, &units, &others, &plan, cx, budget)?;
-        label(&mut self.draft, &units, &plan, kept)?;
+        let about = self.buries_nothing(&body, &units, &others, &plan, cx, budget)?;
+        let made = label(&mut self.draft, &units, &plan, kept)?;
+        // What stands in a cavity of the units has that cavity about it.
+        for (o, k) in others.iter().zip(about) {
+            let Some(k) = k else { continue };
+            let base = *plan.base.get(k).ok_or_else(lost)?;
+            let (cavity, _) = *made.get(k).ok_or_else(lost)?;
+            for &(f, _) in &o.faces {
+                let sides = self.draft.face(f).ok_or_else(lost)?.record().sides;
+                for shell in sides {
+                    let rec = self.draft.shell_mut(shell).ok_or_else(lost)?;
+                    if rec.region == base {
+                        rec.region = cavity;
+                    }
+                }
+            }
+        }
         Ok(true)
     }
 
@@ -203,8 +218,8 @@ impl Build<'_> {
         Err(nesting(at, why))
     }
 
-    /// Refuses where a set of `others`, a lone vertex or a wire is in the material `plan` gives
-    /// the units.
+    /// The unit each set of `others` is in the cavity of, the deepest that has it, if one has.
+    /// Refuses where a set, a lone vertex or a wire is in the material `plan` gives the units.
     fn buries_nothing(
         &self,
         body: &Brep,
@@ -213,7 +228,7 @@ impl Build<'_> {
         plan: &Plan,
         cx: &Cx<'_>,
         budget: &mut Budget,
-    ) -> Result<(), StitchError> {
+    ) -> Result<Vec<Option<usize>>, StitchError> {
         let (res, stop) = (body.resolution(), cx.stop);
         let query = |f: Option<FaceId>| f.map_or_else(lost, |f| self.face_query(f));
         let boxes = |of: &[Unit]| -> Result<Vec<Extent3d>, StitchError> {
@@ -221,8 +236,8 @@ impl Build<'_> {
         };
         let (outer, inner) = (boxes(units)?, boxes(others)?);
         let loose = Loose::of(body);
-        // How many units each other set lies in: in an odd number it is in material.
-        let mut within = vec![0_usize; others.len()];
+        // The units each other set lies in: in an odd number it is in material.
+        let mut within: Vec<Vec<usize>> = vec![Vec::new(); others.len()];
         for (k, bx) in outer.iter().enumerate() {
             stop.check()?;
             let mut alone = None;
@@ -235,7 +250,9 @@ impl Build<'_> {
                     alone = Some(unit_alone(body, units, k, plan, *cx.doc)?);
                 }
                 let (alone, region) = alone.as_ref().ok_or_else(lost)?;
-                *within += usize::from(self.all_within(alone, *region, body, o, budget, stop)?);
+                if self.all_within(alone, *region, body, o, budget, stop)? {
+                    within.push(k);
+                }
             }
             for &x in &loose {
                 budget.charge(1)?;
@@ -252,16 +269,17 @@ impl Build<'_> {
                 self.keeps_out(alone, *region, body, x, budget, stop)?;
             }
         }
-        match within.iter().position(|n| n % 2 == 1) {
-            Some(k) => {
-                let (operand, face) = self.first_face(others, k)?;
-                Err(nesting(
-                    (operand, Entity::Face(face)),
-                    NestingPending::Buried,
-                ))
-            }
-            None => Ok(()),
+        if let Some(o) = within.iter().position(|w| w.len() % 2 == 1) {
+            let (operand, face) = self.first_face(others, o)?;
+            return Err(nesting(
+                (operand, Entity::Face(face)),
+                NestingPending::Buried,
+            ));
         }
+        Ok(within
+            .into_iter()
+            .map(|w| w.into_iter().max_by_key(|&k| plan.depth.get(k).copied()))
+            .collect())
     }
 
     /// Whether every vertex of `u` that tells a side is in the solid `region` of `alone`.
