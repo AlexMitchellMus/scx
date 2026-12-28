@@ -1683,6 +1683,7 @@ impl<'a, 'b> Pair<'a, 'b> {
             (b, a, (u.1, v.1), (u.0, v.0), [u.2, v.2]),
         ] {
             if let Some((length, gap)) = self.run_along(on, other, lo, hi, budget, stop)? {
+                let [from, to] = abreast(on, other, [lo, hi], [from, to], shared);
                 let joints = shared == [true; 2];
                 let ends = [(lo, from, shared[0]), (hi, to, shared[1])];
                 match self.past(on, other, ends, budget) {
@@ -2422,6 +2423,25 @@ pub fn loops_crossed(
         }
     }
     Ok(None)
+}
+
+/// The parameters on `other` of a run's two ends, where one is the vertex a closed `other` starts and
+/// ends at: of its two parameters there, the one the run is abreast of `other` from, told by the
+/// run's middle (row `PF11409`: a round's whole ring that touches a side at its own vertex).
+fn abreast(
+    on: &Bound<'_>,
+    other: &Bound<'_>,
+    [lo, hi]: [f64; 2],
+    [from, to]: [f64; 2],
+    shared: [bool; 2],
+) -> [f64; 2] {
+    if other.ends[0] != other.ends[1] || shared[0] == shared[1] {
+        return [from, to];
+    }
+    let mid = other.foot(on.curve.point(0.5 * (lo + hi)));
+    let far = if shared[0] { to } else { from };
+    let end = if mid < far { other.lo } else { other.hi };
+    if shared[0] { [end, to] } else { [from, end] }
 }
 
 /// Whether two circles do not meet: the points of the second are between `r2 - d` and `r2 + d`

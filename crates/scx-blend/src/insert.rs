@@ -496,8 +496,8 @@ struct ReadBeside {
 struct Group {
     over: [f64; 2],
     of: Vec<usize>,
-    /// The hit that reaches furthest along the rail.
-    last: usize,
+    /// The hits that reach furthest along the rail, more than one where the edges of a vertex do.
+    last: Vec<usize>,
     joined: ReadBeside,
 }
 
@@ -654,22 +654,33 @@ fn in_touches(
     }
     order.sort_by(|(_, a), (_, b)| a.along[0][0].total_cmp(&b.along[0][0]));
     let mut groups: Vec<Group> = Vec::new();
-    for (i, h) in order {
+    for (k, &(i, h)) in order.iter().enumerate() {
         spend(budget, stop)?;
         let [from, to] = h.along[0];
         let read = |gap, proved| ReadBeside { gap, proved };
         if let Some(g) = groups.last_mut() {
-            let on = match hits.get(g.last) {
-                _ if from <= g.over[1] => Some(read(0.0, true)),
-                Some(last) => beside([g.over[1], from], [last, h], budget)?,
-                None => None,
-            };
+            // from any of the edges that end there to any that begin here: where either place is a
+            // vertex, the rail goes along one edge of it and leaves the other (row `PF11409`)
+            let mut on = (from <= g.over[1]).then(|| read(0.0, true));
+            let here = order.iter().skip(k).map(|x| x.1);
+            let here = here.take_while(|n| n.along[0][0] <= from);
+            for (next, last) in here.flat_map(|n| g.last.iter().map(move |&l| (n, l))) {
+                if on.is_some() {
+                    break;
+                }
+                if let Some(last) = hits.get(last) {
+                    on = beside([g.over[1], from], [last, next], budget)?;
+                }
+            }
             if let Some(on) = on {
                 g.joined = g.joined.and(on);
                 g.of.push(i);
                 if to > g.over[1] {
                     g.over[1] = to;
-                    g.last = i;
+                    g.last.clear();
+                }
+                if to >= g.over[1] {
+                    g.last.push(i);
                 }
                 continue;
             }
@@ -677,16 +688,11 @@ fn in_touches(
         groups.push(Group {
             over: [from, to],
             of: vec![i],
-            last: i,
+            last: vec![i],
             joined: read(0.0, true),
         });
     }
-    if let (Some(turn), [first, .., last]) = (turn, groups.as_slice())
-        && let (Some(a), Some(b)) = (
-            hits.get(last.last),
-            first.of.first().and_then(|&i| hits.get(i)),
-        )
-    {
+    if let (Some(turn), [first, .., last]) = (turn, groups.as_slice()) {
         let between = [last.over[1] - turn, first.over[0]];
         let on = if between[1] <= between[0] {
             Some(ReadBeside {
@@ -694,7 +700,18 @@ fn in_touches(
                 proved: true,
             })
         } else {
-            beside(between, [a, b], budget)?
+            let mut on = None;
+            let here = first.of.iter().filter_map(|&k| hits.get(k));
+            let here = here.take_while(|n| n.along[0][0] <= first.over[0]);
+            for (next, last) in here.flat_map(|n| last.last.iter().map(move |&l| (n, l))) {
+                if on.is_some() {
+                    break;
+                }
+                if let Some(last) = hits.get(last) {
+                    on = beside(between, [last, next], budget)?;
+                }
+            }
+            on
         };
         if let Some(on) = on
             && let Some(last) = groups.pop()
@@ -27322,6 +27339,13 @@ impl Insert<'_> {
             let bad = InsertError::Loop {
                 face: touch.support,
             };
+            // row PF11409: the rail's own vertex may be on the edge already, where another rail that
+            // touches it from its other face has one within the reach
+            if let (Place::At(v), Place::Split(_)) = (touch.on_rail, touch.on_edge)
+                && self.on_a_piece(v, touch.edge, budget)?
+            {
+                touch.on_edge = Place::At(v);
+            }
             // both pieces before either is split
             let mut pieces = [None; 2];
             let mut stands = true;
@@ -27493,7 +27517,15 @@ impl Insert<'_> {
                 ),
             };
             let rounds = turn.map_or_else(|| vec![0.0], |p| vec![-p, 0.0, p]);
-            let between = [0.5 * (before + from), 0.5 * (to + after)];
+            let mut between = [0.5 * (before + from), 0.5 * (to + after)];
+            if let Some(p) = turn {
+                // a closed rail's only meeting has one place half way round on either side: no turn
+                // is told from there (row PF11409)
+                between = [
+                    between[0].max(from - 0.25 * p),
+                    between[1].min(to + 0.25 * p),
+                ];
+            }
             // the touch, on the edge of the group nearest it; where the rail is read as running
             // along one of them, only where it has one turn there
             let runs = of.iter().any(|h| h.runs());
@@ -27629,6 +27661,20 @@ impl Insert<'_> {
                 }
             }
             let near_end = joint.is_some();
+            // an open rail's own end that is a vertex of the support on the stretch already: the touch
+            // is there, whatever other corner is nearer (row PF11409)
+            if turn.is_none() && joint.is_none() {
+                let here = |at: f64, q: Point3| {
+                    from <= at && at <= to
+                        || [from, to].iter().any(|t| q.distance(point(*t)) <= reach)
+                };
+                joint = (ends.into_iter().zip([ri.min(), ri.max()]).enumerate())
+                    .filter(|(_, (v, _))| vertices.contains_key(v))
+                    .find_map(|(k, (v, at))| {
+                        let q = place(v).filter(|&q| here(at, q))?;
+                        Some((k, v, q, [at, te, gap], h))
+                    });
+            }
             // the support's vertex on the stretch may be the open rail's own end, or one with it
             if turn.is_none()
                 && joint.is_none()
@@ -27978,6 +28024,21 @@ impl Insert<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether `v` is an end of edge `e` or of a piece split off it.
+    fn on_a_piece(&self, v: VertexId, e: EdgeId, budget: &mut Budget) -> Result<bool, InsertError> {
+        let ends = |x: EdgeId| (self.draft.edge(x)).is_some_and(|g| g.ends().contains(&v));
+        if ends(e) {
+            return Ok(true);
+        }
+        for &(of, x) in &self.pieces {
+            spend(budget, self.stop)?;
+            if of == e && ends(x) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// `face` where its boundary passes through `v` twice (row `PF3143`): two loops through
@@ -47203,6 +47264,32 @@ mod end_touch_tests {
         let mut budget = Budget::unlimited();
         let apart = in_touches(&many(500), None, |_, _, _| Ok(None), &mut budget, &stop).unwrap();
         assert_eq!(apart.len(), 500);
+    }
+
+    /// Two vertices the rail passes, each a place on both its edges, are one touch where the rail stays
+    /// with the one edge between them, in whichever order the places come and over a closed rail's seam
+    /// too (row `PF11409`).
+    #[test]
+    fn a_touch_goes_on_along_any_edge_of_a_vertex() {
+        for order in [[0, 1, 2, 3], [1, 0, 3, 2], [0, 1, 3, 2], [3, 2, 1, 0]] {
+            for (turn, places) in [(None, [1.0, 2.0]), (Some(10.0), [9.5, 0.5])] {
+                let all = [(5, 0), (6, 0), (7, 1), (8, 1)];
+                let hits = order.map(|i: usize| hit(all[i].0, places[all[i].1]));
+                let got = in_touches(
+                    &hits,
+                    turn,
+                    |_, [a, b], _| {
+                        let pair = [a.edge, b.edge] == [6, 8].map(EdgeId::from_raw);
+                        Ok(pair.then_some(ON))
+                    },
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert_eq!(got.len(), 1, "{order:?} {turn:?}");
+                assert_eq!(got[0].of.len(), 4, "{order:?} {turn:?}");
+            }
+        }
     }
 
     /// Every grant short of the work ends in the budget's own answer, and a stop set in the midst

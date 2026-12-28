@@ -12,9 +12,11 @@
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
+use scx_blend::InsertError;
 use scx_boolean::{Cut, Imprint, imprint, imprint_curves};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face, VertexId};
+use scx_check::Scope;
 use scx_curve::{Curve, Line};
 use scx_num::budget::Stop;
 use scx_num::cert::Owed;
@@ -121,21 +123,26 @@ fn owes_its_touches(case: &str, out: &Brep, x: f64, owed: bool) {
     }
 }
 
+/// `b` with its edges `picks` rounded `r`.
+fn blended(b: &Brep, picks: &[EdgeId], r: f64, proofs: Proofs) -> Result<Brep, InsertError> {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let ask = scx_blend::BlendAsk {
+        edges: picks.to_vec(),
+        size: scx_blend::Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_blend::blend(b, &[ask], &mut cx).map(|made| made.done.body)
+}
+
 /// `b` with the foot at `c` rounded `r` in both modes: clean, one solid, `before` and the ring,
 /// within `off`. Gives the body of the last.
 fn rounded(case: &str, b: &Brep, c: [f64; 2], r: f64, before: f64, off: f64) -> Brep {
     let picks = foot(b, c);
     let bodies = [Proofs::Prove, Proofs::Sample].map(|proofs| {
-        let doc = Document::default();
-        let settings = Settings::new().with_proofs(proofs);
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let ask = scx_blend::BlendAsk {
-            edges: picks.clone(),
-            size: scx_blend::Size::Radius(mm(r)),
-            section: Section::Circle,
-        };
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let made = scx_blend::blend(b, &[ask], &mut cx).unwrap().done.body;
+        let made = blended(b, &picks, r, proofs).unwrap();
         sound(&format!("{case} {proofs:?}"), &made);
         let gap = vol(&made) - (before + ring(r));
         assert!(gap.abs() < off, "{case} {proofs:?}: volume off by {gap:e}");
@@ -385,4 +392,98 @@ fn a_short_grant_is_never_a_refusal_of_the_touch() {
         }
     }
     assert!(short > 2 && built > 2, "{short} short, {built} built");
+}
+
+/// Two bosses on adjoining faces of a block, one on the top at `x = 0` and one on the side at `x = d`,
+/// each foot's ring touching the edge between the two faces, their seams at the touch or away from
+/// it. `split`: the block's faces are cut at `x = 0` all round, so the edge has a vertex there.
+fn two_bosses(d: f64, seams: bool, split: bool) -> (Brep, Vec<EdgeId>) {
+    let (up, out) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, -1.0, 0.0));
+    let (a, c) = (Point3::new(0.0, 0.0, 0.0), Point3::new(d, -SIDE, -SIDE));
+    let turn = if seams { 1.0 } else { -1.0 };
+    let post = |o: Point3, z: Vec3, x: Vec3| {
+        let f = Frame::new(o, z, x * turn).unwrap();
+        made::cylinder(&f, mm(BOSS), mm(20.0), &Document::default())
+            .unwrap()
+            .body
+    };
+    let bare = block([-30.0, -SIDE, -40.0], [60.0, 42.0, 40.0]);
+    let mut b = union(&union(&bare, &post(a, up, out)), &post(c, out, up));
+    if split {
+        let tool = block([0.0, -80.0, -90.0], [100.0, 200.0, 200.0]);
+        b = with_cx(|cx| imprint(&b, &tool, Imprint::Edges, cx))
+            .unwrap()
+            .body;
+    }
+    let on = |o: Point3, z: Vec3| {
+        b.edges().filter(move |e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => [0.25, 0.5, 0.75].iter().all(|k| {
+                let p = curve.point(interval.min() + k * interval.length()) - o;
+                p.dot(z).abs() < 1e-6 && (p.length() - BOSS).abs() < 1e-3
+            }),
+            EdgeShape::Collapsed => false,
+        })
+    };
+    let picks = on(a, up).chain(on(c, out)).map(scx_brep::Edge::id);
+    let picks = picks.collect();
+    (b, picks)
+}
+
+/// Row `PF11409`: both feet rounded in one request, the two rings touching one edge from its two faces
+/// at one place or `d` apart.
+#[test]
+fn two_rings_may_touch_one_edge_from_its_two_faces() {
+    let mut wrong = Vec::new();
+    for d in [
+        0.0, 9e-6, 1.5e-5, 3e-5, 3e-4, 1e-3, 0.01, 0.02, -1.5e-5, -1e-3, -0.01,
+    ] {
+        for (seams, split) in [(true, false), (true, true), (false, false), (false, true)] {
+            let (b, picks) = two_bosses(d, seams, split);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let case = format!("{d:e} apart, seams {seams}, split {split}, {proofs:?}");
+                let got = std::panic::catch_unwind(|| {
+                    let made = blended(&b, &picks, 2.0, proofs)
+                        .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                    if (d, seams, split) == (3e-4, false, false) {
+                        // the check does not decide how the two rounds, both tangent to the edge here,
+                        // meet, and names no fault
+                        let full = |cx: &mut Cx<'_>| scx_check::check(&made, cx, Scope::Full);
+                        let told = with_cx(full).unwrap();
+                        assert!(told.list.is_empty(), "{case}: {told:?}");
+                    } else {
+                        sound(&case, &made);
+                    }
+                    let off = vol(&made) - (60.0 * 42.0 * 40.0 + 2.0 * (POST + ring(2.0)));
+                    assert!(off.abs() < 1e-8, "{case}: volume off by {off:e}");
+                });
+                if got.is_err() {
+                    wrong.push(case);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A ring that touches one side alone leaves the top one face whose outline passes the touch twice; a
+/// line drawn on the top is put back on it all the same.
+#[test]
+fn a_line_is_put_back_on_a_top_that_touches_itself() {
+    let b = union(&plate(20.0), &boss([0.0, 0.0], 0.6));
+    for x in [0.0, 0.01, 1.0] {
+        let foot = (BOSS * BOSS - x * x).sqrt();
+        let cuts = [[-SIDE, -foot], [foot, 20.0]].map(|[from, to]| {
+            let line = Line::new(Point3::new(x, from, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+            Cut::over(Curve::Line(line), Extent1d::new(0.0, to - from).unwrap())
+        });
+        let top = on_top(&b).find(|f| f.loops().count() == 2).unwrap().id();
+        let drawn = with_cx(|cx| imprint_curves(&b, top, &cuts, cx))
+            .unwrap()
+            .done
+            .body;
+        let case = format!("a line at {x}");
+        let out = rounded(&case, &drawn, [0.0, 0.0], 2.0, 19_200.0 + POST, 1e-8);
+        // at 1 the ring is 0.04 from the side, and the line cuts that strip too
+        assert_eq!(tops(&out), if x == 1.0 { 3 } else { 2 }, "{case}");
+    }
 }
