@@ -90,7 +90,7 @@ fn the_round_takes_only_its_unpicked_sections() {
                 .report
                 .warnings
                 .iter()
-                .filter(|w| matches!(w.kind, WarningKind::FaceUsedUp { .. }))
+                .filter(|w| matches!(w.kind, WarningKind::EndWentWithBlend { .. }))
                 .map(|w| w.entity)
                 .collect::<Vec<_>>();
             assert_eq!(

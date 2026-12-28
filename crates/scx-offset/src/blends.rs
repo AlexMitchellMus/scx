@@ -3461,7 +3461,6 @@ mod mitre;
 mod mitred;
 mod nets;
 mod onward;
-mod radial;
 mod relied;
 mod resting;
 mod turn;
@@ -3877,7 +3876,6 @@ fn rebuild<K>(
             .extend(scx_brep::op::Report::empty(work + styling));
         held?;
         restore(body, carried, (&new, &ends), &mut out);
-        radial::name(body, carried, &mut out);
         out.report.warnings.extend(unasked);
         out
     };

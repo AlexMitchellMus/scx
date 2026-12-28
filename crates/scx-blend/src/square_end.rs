@@ -26,6 +26,19 @@
 //! told from another blend beside it by the edge between the two, which goes from the one support to
 //! the line the other two meet in, and by the tip, which lies on the first support still.
 //!
+//! **Up to a stop.** On a round part whose rim runs into a slanting wall, the stop, the edge ends at
+//! the stop, and between the plane square to it there and the stop a sliver of the part is left. Two
+//! ends of the kind are read (row `PF10396`, first found and described in pull request #832):
+//!
+//! - the stop cuts the end's own arc: it takes the sharp edge off first, and the blend runs on under
+//!   it to where it comes closest, the plane square to the line of the stop and the other support. One
+//!   foot lies on the stop, and the end stands on the stop and on one support. It is an end of the
+//!   blend on both supports where the blend's edge on the stop leads from that foot to its rail on the
+//!   other one, and the tip is not outside that one ([`square_ends`], which is told the supports);
+//! - the end is a triangle that touches the stop at the tip alone, as after the wall is turned, or
+//!   along its side from the wall's foot to the tip, where the stop holds a line of the wall. No sharp
+//!   edge goes on from the tip: both supports end there on the one stop (`stops_at`).
+//!
 //! An end wall drawn on the part has no sharp edge going on through it, and a face that a later
 //! operation cut has lost its foot or its tip. Neither is read, and the caller does what it did before.
 
@@ -102,6 +115,9 @@ pub fn square_ends(
         if let Some(Read::End(mut end)) = whole(body, face, last, budget, stop)?
             && end.blend == blend
         {
+            if let Some(on) = cut_by_stop(body, &end, supports, budget, stop)? {
+                end.supports = on;
+            }
             let [a, b] = supports;
             if end.supports == [b, a] {
                 end.supports.swap(0, 1);
@@ -113,6 +129,111 @@ pub fn square_ends(
         }
     }
     Ok(out)
+}
+
+/// The supports of `end` with the stop that cuts its arc put back for the one of `supports` it
+/// stands in for (module docs, *Up to a stop*); `None` where the end is not cut so.
+fn cut_by_stop(
+    body: &Brep,
+    end: &SquareEnd,
+    supports: [FaceId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[FaceId; 2]>, BodyqError> {
+    let tol = body.resolution().approx().mm();
+    let on = |e: scx_brep::Edge<'_>, f: FaceId| e.fins().any(|n| n.face == f);
+    let [a, b] = end.supports;
+    for (kept, cuts) in [(b, a), (a, b)] {
+        let Some(&own) = supports.iter().find(|&&f| f != kept) else {
+            continue;
+        };
+        if !supports.contains(&kept) || supports.contains(&cuts) {
+            continue;
+        }
+        // the blend's edge on the stop, from the foot on the end to the rail on the support
+        let leads = |e: scx_brep::Edge<'_>| {
+            let at = |v: scx_brep::Vertex<'_>, f: FaceId| {
+                v.edges().any(|x| on(x, end.blend) && on(x, f))
+            };
+            (at(e.start(), end.face) && at(e.end(), own))
+                || (at(e.end(), end.face) && at(e.start(), own))
+        };
+        let uses = body
+            .face(end.blend)
+            .into_iter()
+            .flat_map(scx_brep::Face::uses);
+        if uses
+            .map(scx_brep::Use::edge)
+            .any(|e| on(e, cuts) && leads(e))
+            && within(body, own, end.at, tol, budget, stop)?
+        {
+            return Ok(Some(if kept == b { [own, b] } else { [a, own] }));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `p` is on the surface of `face` or on the side of it where the material is.
+fn within(
+    body: &Brep,
+    face: FaceId,
+    p: Point3,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    let Some(surface) = body.face(face).map(scx_brep::Face::surface) else {
+        return Ok(false);
+    };
+    let foot = match surface.invert(p, None, None, budget, stop) {
+        Ok(i) => i.foot().at,
+        Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
+        Err(SurfaceError::Stopped) => return Err(BodyqError::Cancelled),
+        Err(_) => return Ok(false),
+    };
+    let out = surface
+        .normal(foot, [Approach::Above; 2])
+        .and_then(|n| crate::chain::outward(body, face, n.as_vec()));
+    Ok(out.is_some_and(|n| (p - surface.point(foot)).dot(n) <= tol))
+}
+
+/// Whether both of `supports`, each with its foot, end by `v`, a corner of the triangle `end`, on one
+/// and the same plane that goes through it: the stop the blended edge ended at (module docs, *Up to a
+/// stop*). A support ends on it at `v` itself, or at its foot where the end's side from there to `v`
+/// is on the stop.
+fn stops_at(
+    body: &Brep,
+    end: FaceId,
+    v: scx_brep::Vertex<'_>,
+    supports: [(FaceId, VertexId); 2],
+) -> bool {
+    if body.face(end).is_none_or(|f| f.uses().take(4).count() != 3) || v.edges().take(5).count() > 4
+    {
+        return false;
+    }
+    let tol = body.resolution().approx().mm();
+    let meet = |at: scx_brep::Vertex<'_>, a: FaceId, b: FaceId| {
+        at.edges().any(|e| {
+            let on = |f: FaceId| e.fins().any(|n| n.face == f);
+            on(a) && on(b)
+        })
+    };
+    let beside: BTreeSet<FaceId> = v.edges().flat_map(|e| e.fins().map(|f| f.face)).collect();
+    let mut stops = beside.into_iter().filter(|&s| {
+        s != end
+            && !supports.iter().any(|(f, _)| *f == s)
+            && body
+                .face(s)
+                .is_some_and(|f| plane_of(f.surface(), tol).is_some())
+            && supports.iter().all(|&(f, foot)| {
+                meet(v, f, s)
+                    || (meet(v, end, s)
+                        && body
+                            .vertex(foot)
+                            .is_some_and(|x| meet(x, f, s) && meet(x, end, s)))
+            })
+    });
+    stops.next().is_some() && stops.next().is_none()
 }
 
 /// The square ends of whichever blends are among `faces`, that stand on none of `faces` themselves:
@@ -407,7 +528,9 @@ fn read(
         } else {
             line.as_vec()
         };
-        if !goes_on(v, &|way| crate::chain::within_tangency(way, line)) {
+        if !goes_on(v, &|way| crate::chain::within_tangency(way, line))
+            && !stops_at(body, end, v, [(a, feet[0]), (b, feet[1])])
+        {
             continue;
         }
         let Some((built, setbacks)) = built_plane(
