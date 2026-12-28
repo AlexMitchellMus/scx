@@ -82,6 +82,7 @@ mod half_balls;
 mod half_net_balls;
 mod half_tori;
 mod half_torus_coarse_meshes;
+mod hinged_blocks;
 mod honeycomb_plate;
 mod horn;
 mod imprint;

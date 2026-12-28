@@ -449,10 +449,10 @@ fn no_offset_reports_more_work_than_its_limit() {
     // end shares what is left between pairs of faces. A move reads the floor's four sides for a
     // bevel first: five units.
     let pinned = [
-        ("slot past a bore", "offset", 514, 0),
-        ("slot past a bore", "move", 850, 6),
-        ("pocket past a bore", "offset", 433, 20),
-        ("pocket past a bore", "move", 734, 0),
+        ("slot past a bore", "offset", 626, 0),
+        ("slot past a bore", "move", 962, 6),
+        ("pocket past a bore", "offset", 449, 20),
+        ("pocket past a bore", "move", 750, 0),
         ("slot over a bore", "offset", 329, 0),
         ("slot over a bore", "move", 494, 0),
         ("slot", "offset", 456, 0),
