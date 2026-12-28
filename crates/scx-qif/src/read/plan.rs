@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::error::{Malformed, ReadError};
-use super::tree::{At, Tree, Wrong, id};
+use super::tree::{At, Tree, Wrong, id, xml_space};
 use super::{PlanReference, ReadOptions};
 use crate::Uuid;
 
@@ -56,11 +56,12 @@ struct Element {
 /// plan without exactly one plan root. This is not schema validation.
 pub fn plan_document(bytes: &[u8], options: &ReadOptions) -> Result<PlanDocument, ReadError> {
     let text = super::xml::decode(bytes, options.limits.bytes)?;
-    let tree = Tree::read(&text, &options.limits, |parent, name| match parent {
+    let keep = |parent: &str, name: &str| match parent {
         "QIFDocument" => matches!(name, "QPId" | "Plan" | "ExternalQIFReferences"),
         "ExternalQIFDocument" => name == "QPId",
         _ => true,
-    })?;
+    };
+    let tree = Tree::read_with(&text, &options.limits, xml_space, keep)?;
     let read = |root: At<'_, '_>| {
         let document = root
             .only("QPId")?
@@ -206,7 +207,8 @@ impl PlanReference {
     /// version and action references. It does not check the objects they point to; the
     /// numbers of those outside the plan are in [`PlanResolution::Resolved`]. White space
     /// round a text counts where the schema has a string (a work instruction, a description),
-    /// and nowhere else.
+    /// and nowhere else. It is space, tab and line ends, as in XML: a no-break space is part of
+    /// the text everywhere.
     ///
     /// It takes no stop and has no limit of its own: each supplied document is looked up, and
     /// each candidate compared once with the first, so the work grows with what is supplied.

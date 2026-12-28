@@ -411,3 +411,56 @@ fn white_space_is_compared_where_the_schema_has_a_string() {
         "<Ids>\n <Id> 9\n</Id> </Ids>"
     ));
 }
+
+/// A token loses XML's white space at its ends and no other: with a no-break space the two sides
+/// of a condition differ, and so do the plans.
+#[test]
+fn a_no_break_space_is_part_of_a_token() {
+    let with = |doc, condition: &str| {
+        let xml = document(doc, 101)
+            .replace(
+                "<MeasureEvaluateSpecified>",
+                &format!("<IfActionGroup><If>{condition}<MeasureEvaluateSpecified>"),
+            )
+            .replace(
+                "</MeasureEvaluateSpecified>",
+                "</MeasureEvaluateSpecified></If></IfActionGroup>",
+            );
+        read(&xml)
+    };
+    let agree = |a: &str, b: &str| {
+        let docs = [with(41, a), with(42, b)];
+        match instance(&[41, 42]).resolve(&uuid(1), &docs) {
+            PlanResolution::Resolved { .. } => true,
+            PlanResolution::Unresolved { findings, .. } => {
+                assert_eq!(findings, [PlanFinding::Conflict]);
+                false
+            }
+        }
+    };
+    for form in [
+        "<TokenEqual><TokenConstant val=\"@\"/><TokenConstant val=\"A\"/></TokenEqual>",
+        "<TokenEqual><TokenParameterValue><Parameter>@</Parameter></TokenParameterValue>\
+         <TokenConstant val=\"A\"/></TokenEqual>",
+    ] {
+        let text = |t| form.replace('@', t);
+        for (one, other) in [
+            ("A", "&#xA0;A"),
+            ("A", "A\u{A0}"),
+            ("A", " \u{A0}A"),
+            ("", "&#xA0;"),
+            ("A", "\u{2003}A"),
+        ] {
+            assert!(!agree(&text(one), &text(other)), "{form}: {other:?}");
+            assert!(!agree(&text(other), &text(one)), "{form}: {other:?}");
+        }
+        for (one, other) in [
+            ("A", " A"),
+            ("A", "&#9;A&#10;&#13;"),
+            ("\u{A0}A", " &#xA0;A "),
+        ] {
+            assert!(agree(&text(one), &text(other)), "{form}: {other:?}");
+            assert!(agree(&text(other), &text(one)), "{form}: {other:?}");
+        }
+    }
+}
