@@ -1319,8 +1319,10 @@ const LINE_PAD: f64 = 64.0 * f64::EPSILON;
 /// The share of the size that a sphere test around an axis adds to the tolerance, for its own
 /// rounding: `256 u`, `u = 2^-53`. The size includes the point on the axis.
 ///
-/// With `S` the size, a centre turned around the axis is wrong by at most `50 u S`, so the two
-/// centres by `100 u S`. The length and the sums add at most `40 u S`.
+/// With `S` the size, the share leaves room for an error of `100 u S` in the distance of each
+/// centre from the pivot's axis, as the sums add at most `40 u S`. The largest error that a search
+/// found is `20 u S`. The rotated test compares heights along the axis only, and the same share is
+/// enough for it.
 ///
 /// The perspective test uses the same share of a size that includes the eye and the point of
 /// the plane ([`image_radius`]).
