@@ -29,7 +29,6 @@ doubt torus_box_corner one_curve_0_75
 doubt torus_box_corner one_curve_1
 doubt torus_box_corner one_curve_1_nurbs
 doubt torus_groove_rim after_rim_chamfer_0_1
-doubt tube_window_seam chamfer_convex
 doubt wedge_dimple_notch wide_chamfer_1_5_nurbs
 doubt wedge_dimple_notch wide_chamfer_2_nurbs
 pin acid_11_orrery just_over_shallow
@@ -51,7 +50,6 @@ pin slit_in_block blind_run_off_prove_nurbs
 pin slit_in_block blind_run_on_nurbs
 pin torus_box_corner one_curve_half_nurbs
 pin torus_box_corner one_curve_quarter_nurbs
-pin tube_window_seam round_convex
 pin variable_fillets boss_drawn_longer_nurbs
 pin wedge_dimple_notch wide_round_2_prove_nurbs
 scx acid_2_spline_tray final
@@ -540,6 +538,8 @@ scx torus_groove_rim with_rim_round_0_669
 scx torus_groove_rim with_rim_round_1
 scx tube_on_leg strip_left
 scx tube_on_leg strip_left_nurbs
+scx tube_window_seam chamfer_all
+scx tube_window_seam chamfer_convex
 scx tube_window_seam seam_clear
 scx tube_window_seam seam_clear_nurbs
 scx tube_window_seam seam_on_corner
