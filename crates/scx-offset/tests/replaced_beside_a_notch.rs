@@ -9,13 +9,13 @@
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
-use scx_local::Motion;
+use scx_local::{GapCause, LocalError, LocalRefusal, Motion, MoveRefusal, ReplaceRefusal};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::direct;
+use scx_offset::{OffsetError, direct};
 use scx_surface::{Plane, Surface};
 
 fn with<R>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
@@ -72,6 +72,26 @@ fn volume(b: &Brep, of: &str, cx: &mut Cx<'_>) -> f64 {
         .value
 }
 
+/// That the edit was refused because the edge of the bevel and the notch's side wall vanishes.
+fn vanishes(made: Result<Brep, OffsetError>, body: &Brep, of: &str) {
+    let why = made.map(|b| b.faces().count()).unwrap_err();
+    let edge = match &why {
+        OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
+            ReplaceRefusal::GapDoesNotClose {
+                cause: GapCause::EdgeVanishes { edge },
+                ..
+            },
+        ))) => Some(*edge),
+        _ => None,
+    };
+    assert!(edge.is_some(), "{of}: {why:?}");
+    let edge = edge.unwrap();
+    let ends = body.edge(edge).unwrap().ends();
+    let ends = ends.map(|v| body.vertex(v).unwrap().point());
+    let on = |p: Point3| (p.y - 5.0).abs() < 1e-9 && p.x > 9.4;
+    assert!(ends.into_iter().all(on), "{of}: {ends:?}");
+}
+
 /// How far the end goes in, as x at y = 0.
 const TO: [f64; 3] = [9.001, 9.00001, 9.000_001];
 
@@ -83,7 +103,11 @@ fn an_end_that_leaves_the_notchs_lip_in_front_of_it_is_refused() {
                 let (body, end) = notched(b, cx);
                 for c in TO {
                     let made = direct::replace_faces(&body, &[(end, plane(c, 0.05))], cx);
-                    assert!(made.is_err(), "{proofs:?} {b} {c}: replaced");
+                    vanishes(
+                        made.map(|d| d.body),
+                        &body,
+                        &format!("{proofs:?} {b} {c}: replaced"),
+                    );
                     // The same edit as a motion.
                     let by = Motion::TurnThenShift {
                         point: Point3::new(10.0, 0.0, 0.0),
@@ -92,7 +116,15 @@ fn an_end_that_leaves_the_notchs_lip_in_front_of_it_is_refused() {
                         shift: Vec3::new(c - 10.0, 0.0, 0.0),
                     };
                     let made = direct::move_faces(&body, &[end], by, cx);
-                    assert!(made.is_err(), "{proofs:?} {b} {c}: moved");
+                    // Refused before the flip is asked: the space the end sweeps leaves the lip.
+                    let why = made.map(|d| d.body.faces().count()).unwrap_err();
+                    let past = matches!(
+                        &why,
+                        OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                            MoveRefusal::PassesEnd { faces },
+                        ))) if *faces == [end]
+                    );
+                    assert!(past, "{proofs:?} {b} {c}: moved: {why:?}");
                 }
             }
         });

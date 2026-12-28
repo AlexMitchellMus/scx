@@ -988,7 +988,7 @@ impl Work<'_, '_> {
             let [pw, pa, s0, s1] = planes;
             if let (Some(pw), Some(pa), Some(s0), Some(s1)) = (pw?, pa?, s0?, s1?) {
                 let flip = self.flip(e, [v0, v1], &around, [pw, pa, s0, s1], [p0, p1]);
-                let lip = |f: &Flip| far.is_some_and(|v| leaves_a_lip(body, f, [w, a], v));
+                let lip = |f: &Flip| far.is_some_and(|v| leaves_a_lip(body, f, [first, second], v));
                 flips.extend(flip.filter(|f| !lip(f)));
                 continue;
             }
@@ -1388,46 +1388,53 @@ impl Work<'_, '_> {
 /// which is cut across and not turned over to the face at `far`: a flip would keep what
 /// stands in front of the plane along the whole edge, and run the face at `far` on under it (the
 /// roof of a notch through a bevel, past the notch's own wall, row PF11278).
-fn leaves_a_lip(body: &Brep, flip: &Flip, faces: [FaceId; 2], far: scx_brep::Vertex<'_>) -> bool {
+///
+/// Read from the edges' chords and the rounded corners, with no margin: it proves nothing of a
+/// corner a rounding off `far`, or of a face all but straight there.
+fn leaves_a_lip(body: &Brep, flip: &Flip, fins: [Fin; 2], far: scx_brep::Vertex<'_>) -> bool {
     let rail = |[a, b]: [EdgeId; 2]| if flip.ends[0] == far.id() { a } else { b };
-    let along = |e: EdgeId| {
-        let x = far.edges().find(|x| x.id() == e)?;
-        let to = if x.start().id() == far.id() {
-            x.end()
-        } else {
-            x.start()
-        };
-        Some(to.point() - far.point())
-    };
-    let [wall, across] = faces;
+    let [wall, across] = fins;
     [
         (wall, rail(flip.wall_edges), flip.p),
         (across, rail(flip.across_edges), flip.q),
     ]
     .into_iter()
-    .any(|(f, rail, corner)| {
-        let (Some(gone), Some(kept)) = (along(flip.edge), along(rail)) else {
-            return false;
-        };
-        let Some(face) = body.face(f) else {
-            return false;
-        };
-        let Some((_, up)) = plane(face.surface()) else {
-            return false;
-        };
-        // The face lies to the left of its loops, seen against its surface's own normal: it
-        // goes in where a loop turns right.
-        let comes = |e: EdgeId| {
-            let mut uses = face.uses();
-            uses.any(|u| u.edge().id() == e && u.start().id() != far.id())
-        };
-        let turn = if comes(flip.edge) {
-            kept.cross(gone)
-        } else {
-            gone.cross(kept)
-        };
-        (corner - far.point()).dot(kept) < 0.0 && turn.dot(up) < 0.0
+    .any(|(fin, rail, corner)| {
+        away(far, rail).is_some_and(|kept| (corner - far.point()).dot(kept) < 0.0)
+            && goes_in(body, flip.edge, fin, rail, far)
     })
+}
+
+/// From `far` to the other end of its edge `e`.
+fn away(far: scx_brep::Vertex<'_>, e: EdgeId) -> Option<Vec3> {
+    let x = far.edges().find(|x| x.id() == e)?;
+    let to = if x.start().id() == far.id() {
+        x.end()
+    } else {
+        x.start()
+    };
+    Some(to.point() - far.point())
+}
+
+/// Whether the plane face of `fin`, a use of edge `e`, goes in at `far`, an end of `e` where its
+/// loop has the edge `rail` too.
+fn goes_in(body: &Brep, e: EdgeId, fin: Fin, rail: EdgeId, far: scx_brep::Vertex<'_>) -> bool {
+    let up = body.face(fin.face).and_then(|f| plane(f.surface()));
+    let (Some(edge), Some((_, up))) = (body.edge(e), up) else {
+        return false;
+    };
+    let (Some(gone), Some(kept)) = (away(far, e), away(far, rail)) else {
+        return false;
+    };
+    // The face lies to the left of its loops, seen against its surface's own normal: it goes in
+    // where a loop turns right.
+    let arrives = (fin.sense == Sense::Forward) == (far.id() == edge.end().id());
+    let turn = if arrives {
+        kept.cross(gone)
+    } else {
+        gone.cross(kept)
+    };
+    turn.dot(up) < 0.0
 }
 
 /// The faces and edges round edge `e`, or `None` where its ends are not each a vertex of three
@@ -1988,6 +1995,58 @@ mod tests {
 
     /// A winding loop is refused by its own edge, whichever loop's edge was left first; by none
     /// where the edge left is another loop's, or two of its own were (review 1333D).
+    /// The prism over an L, its inner corner at (1, 1): of all its corners only the two of the
+    /// caps there go in, whichever edge of the two is asked. With a cap's ring given first the
+    /// caps have the edges forward, with the walls' first reversed, so an edge comes to the
+    /// corner and leaves it in either sense.
+    #[test]
+    fn a_face_goes_in_by_either_sense_at_either_end() {
+        let outline = [[0., 0.], [2., 0.], [2., 1.], [1., 1.], [1., 2.], [0., 2.]];
+        let points: Vec<Point3> = [0., 1.]
+            .iter()
+            .flat_map(|&z| outline.map(|[x, y]| Point3::new(x, y, z)))
+            .collect();
+        let caps = vec![(0..6).rev().collect::<Vec<_>>(), (6..12).collect()];
+        let walls = (0..6).map(|i| {
+            let j = (i + 1) % 6;
+            vec![i, j, j + 6, i + 6]
+        });
+        let walls: Vec<Vec<usize>> = walls.collect();
+        let mut seen = BTreeSet::new();
+        for rings in [
+            [caps.clone(), walls.clone()].concat(),
+            [walls, caps].concat(),
+        ] {
+            let doc = scx_brep::Document::default();
+            let mut set = scx_brep::op::PlainCx::new();
+            let made = scx_make::polyhedron(&points, &rings, &mut set.cx(&doc)).unwrap();
+            let body = made.body;
+            let mut inner = 0;
+            for edge in body.edges() {
+                for fin in edge.fins() {
+                    let (_, up) = plane(body.face(fin.face).unwrap().surface()).unwrap();
+                    for far in [edge.start(), edge.end()] {
+                        let mut others = far.edges().filter(|x| {
+                            x.id() != edge.id() && x.fins().any(|u| u.face == fin.face)
+                        });
+                        let rail = others.next().unwrap().id();
+                        assert!(others.next().is_none());
+                        let at = far.point();
+                        let want = up.z.abs() > 0.5 && (at.x, at.y) == (1., 1.);
+                        assert_eq!(goes_in(&body, edge.id(), fin, rail, far), want, "{at:?}");
+                        if want {
+                            inner += 1;
+                            let forward = fin.sense == Sense::Forward;
+                            seen.insert((forward, far.id() == edge.end().id()));
+                        }
+                    }
+                }
+            }
+            assert_eq!(inner, 4);
+        }
+        assert_eq!(seen.len(), 4, "{seen:?}");
+    }
+
     #[test]
     fn a_winding_loop_is_named_by_its_own_edge() {
         use scx_planar::{Region, Segment};
