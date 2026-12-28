@@ -1048,7 +1048,7 @@ impl fmt::Display for BooleanError {
             }
             Self::Refused(BooleanRefusal::ThinnerThanResolution { faces: [fa, fb] }) => write!(
                 f,
-                "{fa} and {fb} meet within the resolution and the result is the solid between them, thinner than it"
+                "{fa} and {fb} pass each other within the resolution (0.00001 mm unless set finer): the result would be, or be joined across there by, a skin of solid thinner than that, which counts as absent; move them apart, or through each other, by at least that much"
             ),
             Self::Refused(BooleanRefusal::ThinWall {
                 operand,

@@ -222,20 +222,25 @@ fn a_small_post_touching_a_ball_far_out_meets_it_as_at_the_origin() {
 
 /// A post short of the ball's wall by less than the resolution, cut out of the ball, would leave a
 /// wall that counts as absent, and a ball cut out of a post through that wall one of the post. The
-/// answer may not turn on where the seams lie: the wall is refused by name, never kept in a body.
+/// answer may not turn on where the seams lie, on the order or on the place: the wall is refused by
+/// name, never kept in a body, and the text says what is too thin and what to change.
 #[test]
 fn a_wall_thinner_than_the_resolution_is_refused_alike_at_every_seam() {
-    for (big, gap, turned) in [
-        (10.0, -1e-6, false),
-        (10.0, -3e-6, true),
-        (0.1, -1e-6, false),
-        (10.0, 1e-6, true),
+    let far = [100_000.0, -200_000.0, 50_000.0];
+    for (big, gap, centre, turned) in [
+        (10.0, -1e-6, [0.0; 3], false),
+        (10.0, -3e-6, [0.0; 3], true),
+        (0.1, -1e-6, [0.0; 3], false),
+        (10.0, -1e-6, far, true),
+        (10.0, 1e-6, [0.0; 3], true),
+        (0.1, 1e-6, [0.0; 3], false),
+        (10.0, 1e-6, far, false),
     ] {
         let pair = Pair {
             big,
             r: 0.5 * big,
             gap,
-            centre: [0.0; 3],
+            centre,
             turned,
         };
         for seams in [[0.0, 0.0], [0.0, 2.5], [0.6131, 2.5], [FRAC_PI_2, 0.0]] {
@@ -248,16 +253,57 @@ fn a_wall_thinner_than_the_resolution_is_refused_alike_at_every_seam() {
             let got = with(Proofs::Sample, |cx| {
                 boolean(from, tool, BooleanOp::Subtract, cx)
             });
-            assert!(
-                matches!(
-                    got.as_ref().map(|_| ()),
-                    Err(BooleanError::Refused(
-                        BooleanRefusal::ThinnerThanResolution { .. }
-                    ))
-                ),
-                "ball {big}, gap {gap:e}, turned {turned}, seams {seams:?}: {:?}",
-                got.map(|done| done.body.faces().count())
-            );
+            let what = format!("ball {big}, gap {gap:e}, turned {turned}, seams {seams:?}");
+            match got {
+                Err(e) => {
+                    let named = matches!(
+                        e,
+                        BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })
+                    );
+                    assert!(named, "{what}: {e}");
+                    let text = e.to_string();
+                    assert!(text.contains("0.00001 mm") && text.contains("move them apart"));
+                }
+                Ok(done) => panic!("{what}: built, {} faces", done.body.faces().count()),
+            }
+        }
+    }
+}
+
+/// A wall of exactly the resolution stays: a ball of 10 cut out of a post that comes 1e-5 through
+/// its wall leaves one body, whose two ends that skin of the post joins, at every seam. The other
+/// order is among the operations of [`a_post_a_hair_short_of_a_balls_wall_meets_it_alike_at_every_seam`].
+#[test]
+fn a_wall_of_the_resolution_itself_stays() {
+    for turned in [false, true] {
+        let pair = Pair {
+            big: 10.0,
+            r: 5.0,
+            gap: 1e-5,
+            centre: [0.0; 3],
+            turned,
+        };
+        for seam in SEAMS {
+            let what = format!("turned {turned}, seam {seam}");
+            let [ball, post] = pair.bodies([0.0, seam]);
+            let body = with(Proofs::Sample, |cx| {
+                boolean(&post, &ball, BooleanOp::Subtract, cx)
+            })
+            .unwrap_or_else(|e| panic!("{what}: {e}"))
+            .body;
+            let found = with(Proofs::Prove, |cx| check(&body, cx, Scope::Full)).unwrap();
+            assert!(found.is_clean(), "{what}: {found:?}");
+            let v = volume(
+                &body,
+                RelAccuracy::new(1e-10).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            let want = 750.0 * PI - 1_205.504_880_157;
+            assert!((v - want).abs() < 1e-6, "{what}: {v} against {want}");
         }
     }
 }
