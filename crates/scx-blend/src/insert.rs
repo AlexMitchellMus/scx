@@ -22575,6 +22575,14 @@ struct Knot {
     along: bool,
 }
 
+/// A rail end made one with a vertex the body had on another loop of its support
+/// ([`Insert::ends_at_old_vertices`]).
+struct KeptEnd {
+    support: FaceId,
+    gone: VertexId,
+    kept: VertexId,
+}
+
 /// Where a rail is cut at an edge that crosses it ([`Insert::crossings`]): its parameter, how
 /// far the edge is from it, and whether it is proved the two's only crossing.
 #[derive(Debug, Clone, Copy)]
@@ -23937,14 +23945,14 @@ impl Insert<'_> {
         let ends: Vec<(FaceId, VertexId)> = met.keys().copied().collect();
         let kept = self.ends_at_old_vertices(&ends, budget)?;
         for k in &mut knots {
-            if let Some(&(_, keep)) = kept.iter().find(|x| x.0.1 == k.vertex) {
-                k.vertex = keep;
+            if let Some(x) = kept.iter().find(|x| x.gone == k.vertex) {
+                k.vertex = x.kept;
             }
         }
         let mut pinched: Vec<(FaceId, VertexId)> =
             knots.iter().map(|k| (k.support, k.vertex)).collect();
         pinched.extend(met.into_iter().filter(|m| m.1 >= 4).map(|m| m.0));
-        pinched.extend(kept.iter().map(|&((face, _), keep)| (face, keep)));
+        pinched.extend(kept.iter().map(|x| (x.support, x.kept)));
         pinched.sort_unstable();
         pinched.dedup();
         for (face, v) in pinched {
@@ -26331,9 +26339,9 @@ impl Insert<'_> {
         &mut self,
         ends: &[(FaceId, VertexId)],
         budget: &mut Budget,
-    ) -> Result<Vec<((FaceId, VertexId), VertexId)>, InsertError> {
+    ) -> Result<Vec<KeptEnd>, InsertError> {
         let res = self.body.resolution();
-        let mut found: Vec<((FaceId, VertexId), VertexId)> = Vec::new();
+        let mut found: Vec<KeptEnd> = Vec::new();
         for &(face, v) in ends {
             let Some(rec) = self.draft.face(face).map(|f| f.record().clone()) else {
                 continue;
@@ -26342,7 +26350,7 @@ impl Insert<'_> {
                 continue;
             }
             // merged already, by its other support
-            if found.iter().any(|x| x.0.1 == v) {
+            if found.iter().any(|x| x.gone == v) {
                 continue;
             }
             let Some(p) = self.draft.vertex(v).map(scx_brep::Vertex::point) else {
@@ -26374,7 +26382,11 @@ impl Insert<'_> {
                 self.merge_vertex(v, w)?;
                 // the rail's end covered once the edges are in
                 self.joined_ends.push(w);
-                found.push(((face, v), w));
+                found.push(KeptEnd {
+                    support: face,
+                    gone: v,
+                    kept: w,
+                });
             }
         }
         Ok(found)
