@@ -5523,13 +5523,13 @@ mod tests {
             .collect();
         let value = |&(a, b): &(i128, i128)| Ivl::new(a as f64 * unit, b as f64 * unit);
         let exact = (cells.iter()).fold((0, 0), |s: (i128, i128), c| (s.0 + c.0, s.1 + c.1));
-        let looks = std::cell::Cell::new(0);
+        let mut looks = 0;
         let look = || {
-            looks.set(looks.get() + 1);
+            looks += 1;
             Ok::<_, ()>(())
         };
         let sum = summed(Ivl::from(0.0), cells.iter().map(value), look).unwrap();
-        assert_eq!(looks.get(), cells.len().div_ceil(POLL));
+        assert_eq!(looks, cells.len().div_ceil(POLL));
         let told = |x: f64| (x / unit) as i128;
         assert!(
             told(sum.lo) <= exact.0 && exact.1 <= told(sum.hi),
