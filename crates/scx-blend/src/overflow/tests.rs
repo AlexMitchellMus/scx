@@ -42,11 +42,11 @@ fn circles(b: &Brep, r: f64, z: f64) -> Vec<EdgeId> {
     let at = |e: &scx_brep::Edge<'_>| match e.shape() {
         EdgeShape::Curve { curve, interval } => [0.3, 0.6].iter().all(|k| {
             let p = curve.point(interval.min() + k * interval.length());
-            (p.z - z).abs() < 1e-3 && (p.x.hypot(p.y) - r).abs() < 1e-3
+            (p.z - z).abs() < 1e-3 && (scx_num::fmath::hypot(p.x, p.y) - r).abs() < 1e-3
         }),
         EdgeShape::Collapsed => false,
     };
-    b.edges().filter(at).map(|e| e.id()).collect()
+    b.edges().filter(at).map(scx_brep::Edge::id).collect()
 }
 
 /// A boss of radius `r` on a plate, its foot rounded 4.
