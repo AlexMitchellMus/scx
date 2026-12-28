@@ -725,3 +725,89 @@ fn the_loop_where_the_ribs_meet_is_not_a_pocket_in_the_corner() {
         }
     }
 }
+
+/// A box `20 x 20 x 10` whose top edge at `x = 0` is rounded by 2, then its upright at the
+/// origin blended by `d`: the end is the round, then the top beyond it. The top's part given up
+/// is the triangle `(2, 0)`, `(d, 0)`, `(2, d - 2)` for a chamfer.
+fn over_a_round(at: &At, tool: Option<&Brep>) -> (Brep, EdgeId) {
+    let stock = at.slab([0.0, 0.0], [20.0, 20.0], [0.0, 10.0]);
+    let top = at.edge(&stock, [0.0, 0.0, 10.0], [0.0, 20.0, 10.0]);
+    let mut body = round(&stock, top, 2.0).unwrap();
+    if let Some(tool) = tool {
+        body = op(&body, tool, BooleanOp::Subtract);
+    }
+    let upright = at.edge(&body, [0.0, 0.0, 0.0], [0.0, 0.0, 8.0]);
+    (body, upright)
+}
+
+/// A bar square to the top at `c`, its seam or first corner turned by `turn`.
+fn bar(at: &At, c: [f64; 2], r: f64, square: bool, turn: u32) -> Brep {
+    let [x, y] = c;
+    if square {
+        let q = [
+            [x - r, y - r],
+            [x + r, y - r],
+            [x + r, y + r],
+            [x - r, y + r],
+        ];
+        let k = turn as usize;
+        return at.prism(
+            &[q[k % 4], q[(k + 1) % 4], q[(k + 2) % 4], q[(k + 3) % 4]],
+            [-1.0, 11.0],
+        );
+    }
+    let a = f64::from(turn) * PI / 2.0 + 0.6;
+    let f = at.0;
+    let turned = Frame::new(
+        at.point([x, y, 0.0]),
+        Vec3::from(f.z()),
+        f.x() * a.cos() + f.y() * a.sin(),
+    )
+    .unwrap();
+    At(turned).post([0.0, 0.0], r, [-1.0, 11.0])
+}
+
+/// The corner of the top cut off is seen from the top's own vertex, not from the upright's end,
+/// which lies on the round below. A bore clear of the blend by a few tenths is no loop of the
+/// corner, wherever its loop starts: the blend is the one of the body not bored, less the bore.
+#[test]
+fn a_bore_beside_the_corner_past_a_round_is_not_in_it() {
+    // what the blend of 4 takes from the box with its round, read from the body not bored
+    let bore = PI * 0.04 * 10.0;
+    for at in [At::world(), At::turned()] {
+        let (plain, e) = over_a_round(&at, None);
+        for (blend, places) in [
+            (
+                chamfer as fn(&Brep, EdgeId, f64) -> _,
+                [[3.0, 1.6], [3.7, 1.7], [2.5, 2.1]],
+            ),
+            (round, [[3.0, 1.0], [3.7, 1.7], [2.5, 2.1]]),
+        ] {
+            let less = vol(&blend(&plain, e, 4.0).unwrap());
+            for c in places {
+                for (square, hole) in [(false, bore), (true, 1.6)] {
+                    for turn in 0..4 {
+                        let (body, e) = over_a_round(&at, Some(&bar(&at, c, 0.2, square, turn)));
+                        let what = format!("{c:?} square {square} turn {turn}");
+                        let out = blend(&body, e, 4.0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                        assert_solid(&out, less - hole, &what);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A bore through the part of the top given up is still seen there, wherever its loop starts,
+/// and refused as before: it is never lost, nor left as a loop of a face that is gone.
+#[test]
+fn a_bore_in_the_corner_past_a_round_is_refused() {
+    for at in [At::world(), At::turned()] {
+        for square in [false, true] {
+            for turn in 0..4 {
+                let (body, e) = over_a_round(&at, Some(&bar(&at, [2.6, 0.5], 0.2, square, turn)));
+                why(chamfer(&body, e, 4.0));
+            }
+        }
+    }
+}

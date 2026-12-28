@@ -34,8 +34,10 @@
 //! crease trim, which takes only a plane end face.
 //!
 //! **A loop with no contact** is wholly on one side of the rib. It is cut off where the segment
-//! from the end's vertex to a point of it starts between the supports and reaches the point
-//! before the blend: the corner cut off is seen whole from the vertex.
+//! from the end face's vertex in the corner to a point of it starts between the supports and
+//! reaches the point before the blend: the corner cut off is seen whole from there. That vertex
+//! is the end's own, or on an end of several faces the one [`At::given_up`] reads: from a vertex
+//! off the face the segment leaves the face and can pass the rib by.
 //!
 //! **A hollow met** (a pocket's mouth, a step down: the edge met is convex) would be opened by
 //! the blend. The insert asks the plain trim's room check ([`crate::room`]) first, which names
@@ -464,7 +466,8 @@ impl<'a> At<'a> {
         if face.loops().len() < 2 || !matches!(face.surface(), Surface::Plane(_)) {
             return Ok(false);
         }
-        let Some(corner) = Extent3d::from_point(self.vertex).map(|b| b.union(self.along)) else {
+        let from = self.given_up(face, vertex, shared).unwrap_or(self.vertex);
+        let Some(corner) = Extent3d::from_point(from).map(|b| b.union(self.along)) else {
             return Ok(false);
         };
         let mut sides = None;
@@ -493,8 +496,7 @@ impl<'a> At<'a> {
             if inward.iter().any(|n| n.dot(p - self.vertex) <= 0.0) {
                 continue;
             }
-            let (Ok(line), Some(over)) = (Line::through(self.vertex, p), Extent1d::new(0.0, 1.0))
-            else {
+            let (Ok(line), Some(over)) = (Line::through(from, p), Extent1d::new(0.0, 1.0)) else {
                 continue;
             };
             if !self.meets(&Curve::Line(line), &over, false, budget, stop)? {
@@ -502,6 +504,36 @@ impl<'a> At<'a> {
             }
         }
         Ok(false)
+    }
+
+    /// The vertex of `face` in the corner cut off: `vertex` where the face has it, else the end
+    /// of one of its `shared` edges that an edge at `vertex` leads to, a support's first (a rail
+    /// run past the end face beside `vertex` takes that face's edge with the support whole).
+    /// `None` where no edge at `vertex` leads to the face.
+    fn given_up(&self, face: Face<'_>, vertex: VertexId, shared: &[EdgeId]) -> Option<Point3> {
+        let point = |v: VertexId| self.body.vertex(v).map(scx_brep::Vertex::point);
+        let mut ends = face.uses().flat_map(|u| u.edge().ends());
+        if ends.any(|v| v == vertex) {
+            return point(vertex);
+        }
+        let supports: Vec<_> = self.body.edge(self.edge)?.fins().map(|f| f.face).collect();
+        let on_face: Vec<VertexId> = face
+            .uses()
+            .map(scx_brep::Use::edge)
+            .filter(|e| shared.contains(&e.id()))
+            .flat_map(Edge::ends)
+            .collect();
+        self.body
+            .vertex(vertex)?
+            .edges()
+            .filter(|e| e.id() != self.edge)
+            .flat_map(|e| {
+                let of_support = e.fins().any(|f| supports.contains(&f.face));
+                e.ends().map(|v| (!of_support, v))
+            })
+            .filter(|(_, v)| on_face.contains(v))
+            .min_by_key(|(other, _)| *other)
+            .and_then(|(_, v)| point(v))
     }
 
     /// The inward normals of the supports at the vertex, the sides the corner lies between;
