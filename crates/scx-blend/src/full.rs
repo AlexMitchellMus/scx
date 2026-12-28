@@ -82,7 +82,7 @@ pub use error::FullError;
 /// The share of the resolution the middle face's width may change over its length for its edges
 /// to be parallel: the two rounds then meet on it as [`blend`]'s full round of a hair more or
 /// less than half the width does.
-const STRAY: f64 = 0.1;
+pub(crate) const STRAY: f64 = 0.1;
 
 /// The share of the resolution within which a curved edge of a wall is read where it comes in under
 /// the middle face's edge ([`Under::curve_depths`]).

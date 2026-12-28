@@ -15,6 +15,7 @@ use scx_surface::Surface;
 use scx_surface::blend::{LawRound, Measure, Section};
 
 use crate::between::material;
+use crate::full::STRAY;
 use crate::{BlendAsk, EdgeLaw, Size, radius_supported};
 
 /// One middle face, bounded by two walls and either two plane ends or no ends.
@@ -46,7 +47,8 @@ pub enum Refusal {
     },
     /// The ball is smaller than the supported size.
     TooNarrow(Length),
-    /// A different construction is needed, including the parallel, flat case.
+    /// A different construction is needed, including the parallel, flat case: walls that run
+    /// together by less than a tenth of the resolution over the middle face.
     Other,
 }
 
@@ -223,12 +225,16 @@ fn wedge(
     let zone = body.resolution().zone().mm();
     let [a, b] = edges;
     let [na, nb] = [plane(body, walls[0])?, plane(body, walls[1])?];
-    let length = (a.end().point() - a.start().point())
-        .length()
-        .max((b.end().point() - b.start().point()).length());
+    // no two corners of the middle are farther apart along the round
+    let corners = edges.map(|e| [e.start().point(), e.end().point()]);
+    let length = corners
+        .iter()
+        .flatten()
+        .flat_map(|p| corners.iter().flatten().map(|q| (*q - *p).length()))
+        .fold(0.0, f64::max);
     if !edges.into_iter().all(line)
         || na.dot(normal).abs().max(nb.dot(normal).abs()) * length > zone
-        || na.cross(nb).length() * length <= zone
+        || na.cross(nb).length() * length <= STRAY * zone
     {
         return Err(Refusal::Other);
     }
