@@ -456,3 +456,145 @@ fn the_intervals_read_are_those_given_and_stay_on_a_second_way() {
         }
     }
 }
+
+fn ellipse(x: f64, y: f64, sense: Sense) -> Curve {
+    Curve::Ellipse(Ellipse::new(at([1.0, 2.0, 3.0]), mm(x), mm(y), sense).unwrap())
+}
+
+/// What one use of `curve` over `low` to `high` reads as, or why it does not write.
+fn one_way(
+    curve: &Curve,
+    [low, high]: [f64; 2],
+    reversed: bool,
+) -> Result<scx_step::CurvePiece, WriteError> {
+    let parts = [Part {
+        curves: vec![CurveSet {
+            name: "one",
+            curves: vec![CurveUse {
+                reversed,
+                ..member("use", curve, low, high)
+            }],
+        }],
+        ..Part::default()
+    }];
+    let opts = WriteOptions::default();
+    let planned = run(|cx| plan(&parts, 0, &opts, cx));
+    let written = match run(|cx| write(&parts, 0, &opts, cx)) {
+        Ok(written) => written,
+        Err(e) => {
+            assert_eq!(planned.unwrap_err(), e);
+            return Err(e);
+        }
+    };
+    assert!(planned.is_ok());
+    let (_, got) = read_back(&written.into_parts().0.text);
+    let left_out = &got.curves[0].left_out;
+    assert!(left_out.is_empty(), "{low} {high}: {left_out:?}");
+    let [piece] = &*got.curves[0].curves[0].pieces else {
+        panic!("expected one exact piece")
+    };
+    Ok(piece.clone())
+}
+
+/// A double at 2^29 is 1.2e-7 rad from the next: a quarter turn taken from the angle alone would
+/// move the end of an ellipse of 20 mm by 3e-7 mm. Its ends and its middle stay, either way round
+/// and either way along, as those of one near zero do.
+#[test]
+fn an_ellipse_longer_along_y_keeps_its_places_at_large_angles() {
+    let far = f64::from(1_u32 << 29);
+    let ranges = [
+        [0.4, 1.4],
+        [-0.2, 5.8],
+        [100.0, 101.0],
+        [far, far + 1.0],
+        [-far - 1.0, -far],
+        [far + 2.0, far + 8.0],
+        [999_999_996.0, 999_999_999.0],
+    ];
+    for (x, y) in [(10.0, 20.0), (20.0, 10.0)] {
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let curve = ellipse(x, y, sense);
+            for [low, high] in ranges {
+                for reversed in [false, true] {
+                    let piece = one_way(&curve, [low, high], reversed).unwrap();
+                    let [mut first, mut last] = [low, high];
+                    if reversed {
+                        std::mem::swap(&mut first, &mut last);
+                    }
+                    let middle = 0.5 * (piece.range.min() + piece.range.max());
+                    let [start, end] = piece.ends();
+                    for (got, t) in [
+                        (start, first),
+                        (piece.curve.point(middle), 0.5 * (first + last)),
+                        (end, last),
+                    ] {
+                        let off = (got - curve.point(t)).length();
+                        assert!(off < 1e-10, "{x} {y} {low} {high} {reversed} {t}: {off:e}");
+                    }
+                    close(piece.range.length(), high - low, 1e-12);
+                }
+            }
+        }
+    }
+}
+
+/// A turn whose end is rounded is a turn, reckoned from either end; the next double is not.
+#[test]
+fn a_whole_turn_may_be_rounded_and_no_more() {
+    let far = f64::from(1_u32 << 29);
+    let circle = circle();
+    let (wide, tall) = (
+        ellipse(20.0, 10.0, Sense::Forward),
+        ellipse(10.0, 20.0, Sense::Forward),
+    );
+    let refused = |curve: &Curve, range, reversed| {
+        let error = one_way(curve, range, reversed).unwrap_err();
+        let cause = CurveCause::Interval;
+        assert!(matches!(error, WriteError::Curve { cause: c, .. } if c == cause));
+    };
+    for reversed in [false, true] {
+        for curve in [&circle, &wide] {
+            for low in [0.5, 100.0, far] {
+                let high = low + TAU;
+                let piece = one_way(curve, [low, high], reversed).unwrap();
+                assert!(piece.range.length() == high - low);
+                refused(curve, [low, high.next_up()], reversed);
+            }
+        }
+        // Reckoned from the end: the start is rounded, and the end can be the double after
+        // the start and a turn.
+        let mut after = 0;
+        for k in 1..30 {
+            let high = 0.1 * f64::from(k);
+            let low = high - TAU;
+            after += i32::from(high > low + TAU);
+            for curve in [&circle, &wide, &tall] {
+                one_way(curve, [low, high], reversed).unwrap();
+                refused(curve, [low.next_down().next_down(), high], reversed);
+            }
+        }
+        assert!(after > 0);
+        // Along the longer axis y a whole turn is one, and is written again as one.
+        for low in [-7.0, 0.5, 100.0, 1e4] {
+            let piece = one_way(&tall, [low, low + TAU], reversed).unwrap();
+            let range = [piece.range.min(), piece.range.max()];
+            let again = one_way(&piece.curve, range, false).unwrap();
+            assert_eq!(again.range, piece.range);
+            let [start, end] = piece.ends();
+            close((start - end).length(), 0.0, 1e-12);
+            close((start - tall.point(low)).length(), 0.0, 1e-10);
+            refused(&tall, [low, low + TAU + 1e-10], reversed);
+        }
+        // Here the rounded turn is 5.6e-8 rad too long, and its end would not keep its place.
+        refused(&tall, [far, far + TAU], reversed);
+        refused(&tall, [far, (far + TAU).next_up()], reversed);
+        // No reader of ours takes a trim of 1e9 or more.
+        let further = 1024.0 * far;
+        for curve in [&circle, &wide, &tall, &line()] {
+            refused(curve, [further, further + 1.0], reversed);
+            refused(curve, [further, (further + TAU).next_up()], reversed);
+            refused(curve, [1e9 - 1.0, 1e9], reversed);
+            refused(curve, [-1e9, 1.0 - 1e9], reversed);
+        }
+    }
+}
