@@ -8,24 +8,32 @@ mod issue_kit;
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use issue_kit::{BOTH, Kit, Wrong, X, Y, circle, edge_at, face_at, frame, mm, polygon, short};
+use issue_kit::{
+    BOTH, Kit, Wrong, X, Y, circle, edge_at, face_at, frame, misses, mm, polygon, short,
+};
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::BooleanOp;
 use scx_brep::op::Proofs;
 use scx_brep::{Brep, FaceId};
-use scx_make::{Orientation, PathFrame, Shape};
+use scx_make::{MakeError, Orientation, PathFrame, Refusal, Shape};
 use scx_num::budget::Budget;
 use scx_num::fmath::{cos, sin};
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, offset_faces};
 use scx_paths::{
-    Caused, Helix, PathPiece, PathSeg, PointPath, SpaceBezier, sweep_helix, sweep_point_path,
+    Helix, PathPiece, PathSeg, PathSweepCause, PointPath, SpaceBezier, sweep_helix,
+    sweep_point_path,
 };
 use scx_planar::Segment;
 
 /// `outer` in the plane of `f` swept along `segs`, square to them.
-fn swept(k: Kit, f: &Frame, outer: Vec<Segment>, segs: Vec<PathSeg>) -> Result<Brep, String> {
+fn swept(
+    k: Kit,
+    f: &Frame,
+    outer: Vec<Segment>,
+    segs: Vec<PathSeg>,
+) -> Result<Brep, PathSweepCause> {
     let region = k.region(outer);
     let path = PointPath {
         pieces: vec![PathPiece::Segs(segs)],
@@ -36,9 +44,7 @@ fn swept(k: Kit, f: &Frame, outer: Vec<Segment>, segs: Vec<PathSeg>) -> Result<B
         end_scale: 1.0,
     });
     k.cx(|cx| {
-        sweep_point_path(&region, f, &path, &how, cx, &mut Budget::unlimited())
-            .map(|m| m.body)
-            .map_err(|e| format!("{}, {}", e.name(), short(&e)))
+        sweep_point_path(&region, f, &path, &how, cx, &mut Budget::unlimited()).map(|m| m.body)
     })
 }
 
@@ -105,12 +111,16 @@ fn a_disc_is_swept_up_to_the_paths_tightest_bend() {
             let o = swept(k, &frame([0.0; 3], Y, X), circle(r), segs.clone());
             if built {
                 // the walls are fitted: 1e-6 over some 16000 of wall
+                let o = o.map_err(|e| short(&e));
                 wrong.solid((&what, k), o, (PI * r * r * long, 0.02), None);
             } else {
                 match o {
                     Ok(_) => wrong.say(&what, k, "built"),
-                    Err(e) if e.contains("TightArc") => {}
-                    Err(e) => wrong.say(&what, k, e),
+                    Err(PathSweepCause::Make(MakeError::Refused(Refusal::TightArc {
+                        radius,
+                        ..
+                    }))) if !misses(radius, 18.763, 1e-3) => {}
+                    Err(e) => wrong.say(&what, k, short(&e)),
                 }
             }
         }
@@ -168,7 +178,7 @@ fn a_rebate_is_cut_round_a_corner_of_its_own_radius() {
                     let r = k.join(&b, &t, BooleanOp::Subtract);
                     wrong.solid((&what, k), r, (want, 1e-5), None);
                 }
-                Err(e) => wrong.say(&what, k, e),
+                Err(e) => wrong.say(&what, k, short(&e)),
             }
         }
     }

@@ -9,14 +9,17 @@ mod issue_kit;
 
 use core::f64::consts::PI;
 
-use issue_kit::{BOTH, Kit, Wrong, X, Y, Z, edge_at, face_at, frame, mm, p, polygon, short, world};
+use issue_kit::{
+    BOTH, Kit, Wrong, X, Y, Z, edge_at, face_at, frame, misses, mm, p, polygon, short, world,
+};
 use scx_blend::{BlendAsk, Size, blend};
 use scx_brep::Brep;
 use scx_brep::op::Proofs;
-use scx_num::fmath::{acos, cos, sin};
+use scx_num::fmath::{acos, cos, hypot, sin};
 use scx_num::frame::Sense;
 use scx_offset::{Join, direct::delete_faces, offset_faces, shell};
 use scx_planar::Segment;
+use scx_surface::Surface;
 
 /// `b` with the edges through `at` rounded by `r`.
 fn round(k: Kit, b: &Brep, at: &[[f64; 3]], r: f64) -> Brep {
@@ -160,7 +163,7 @@ fn a_tangent_chain_of_walls_moves_out_and_in_together() {
     for k in BOTH.map(Kit) {
         let b = k.prism(&world(), outline.clone(), h);
         let start = issue_kit::volume(&b);
-        if (start - 15762.80).abs() > 0.005 {
+        if misses(start, 15762.80, 0.005) {
             wrong.say("start", k, start);
         }
         for d in [2.0, -2.0] {
@@ -302,7 +305,8 @@ fn a_rod_bent_square_is_shelled_past_its_mitre() {
 
 /// A drum's hollow waist, a part of a ring torus, moved out and in (#104): the solid turned
 /// from the same profile with the arc's radius changed. The volumes are integrals over the
-/// height.
+/// height. The wall stays on a torus of the same axis, middle and major radius; moved by 2 its
+/// tube is 276, and the solid is larger: the wall faces the axis from outside the material.
 #[test]
 fn a_waist_on_a_torus_moves_out_and_in() {
     let (cx0, cy) = (328.6406162234571, -25.637499072667165);
@@ -329,7 +333,25 @@ fn a_waist_on_a_torus_moves_out_and_in() {
             (-2.0, 3209792.3677),
         ] {
             let r = pushed(k, &b, &[[278.0 - cx0, cy, 0.0]], d);
-            wrong.solid((&format!("by {d}"), k), r, (want, 1e-3), None);
+            let what = format!("by {d}");
+            let Some(o) = wrong.solid((&what, k), r, (want, 1e-3), None) else {
+                continue;
+            };
+            let tube = 278.0 - d;
+            let wall = face_at(&o, [tube - cx0, cy, 0.0]);
+            let Surface::Torus(t) = o.face(wall).unwrap().surface() else {
+                wrong.say(&what, k, "the wall is no torus");
+                continue;
+            };
+            let (o, z) = (t.frame().origin(), t.frame().z().as_vec());
+            if misses(t.minor().mm(), tube, 1e-9)
+                || misses(t.major().mm(), cx0, 1e-9)
+                || misses(hypot(o.x, o.z), 0.0, 1e-9)
+                || misses(o.y, cy, 1e-9)
+                || misses(z.y.abs(), 1.0, 1e-12)
+            {
+                wrong.say(&what, k, format!("{t:?}"));
+            }
         }
     }
     wrong.done();

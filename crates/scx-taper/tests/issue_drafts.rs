@@ -8,7 +8,7 @@ mod issue_kit;
 
 use core::f64::consts::PI;
 
-use issue_kit::{BOTH, Kit, Wrong, X, Z, circle, frame, p, polygon, short, volume, world};
+use issue_kit::{BOTH, Kit, Wrong, X, Z, circle, frame, misses, p, polygon, short, volume, world};
 use scx_boolean::BooleanOp;
 use scx_brep::Brep;
 use scx_brep::op::Proofs;
@@ -54,7 +54,9 @@ fn a_leaning_pockets_floor_ends_in_the_blocks_side_face() {
 }
 
 /// A circle lofted to a slot, and a cone from the same circle joined to it (#20). The union is
-/// the two less what they have in common, which is built apart.
+/// the two less what they have in common. The cone has a closed form; the common part has none
+/// and is built apart, by the same kernel's intersection, so the union is held to that body and
+/// not to a volume worked out by hand.
 #[test]
 fn a_cone_joins_a_loft_from_its_own_circle() {
     let mut wrong = Wrong::default();
@@ -83,7 +85,7 @@ fn a_cone_joins_a_loft_from_its_own_circle() {
     let c = drafted(k, &world(), circle(100.0), 600.0, 6.0);
     let top = 100.0 - 600.0 * tan(6f64.to_radians());
     let cone = PI * 200.0 * (1e4 + 100.0 * top + top * top);
-    if (volume(&c) - cone).abs() > 1e-3 {
+    if misses(volume(&c), cone, 1e-3) {
         wrong.say("cone", k, format!("{}, not {cone}", volume(&c)));
     }
     let both = k.join(&a, &c, BooleanOp::Intersect).map(|b| volume(&b));

@@ -132,6 +132,25 @@ pub fn short(e: &impl core::fmt::Debug) -> String {
     format!("refused: {e:?}").chars().take(400).collect()
 }
 
+/// Whether `got` misses `want` by more than `by`, or is no number.
+pub fn misses(got: f64, want: f64, by: f64) -> bool {
+    let off = (got - want).abs();
+    !off.is_finite() || off > by
+}
+
+/// The area of the face through `q`.
+pub fn area_at(b: &Brep, q: [f64; 3]) -> f64 {
+    scx_mass::face_area(
+        b.face(face_at(b, q)).unwrap(),
+        RelAccuracy::new(1e-11).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
 pub fn volume(b: &Brep) -> f64 {
     scx_mass::volume(
         b,
@@ -207,7 +226,7 @@ impl Wrong {
             }
         };
         let got = volume(&b);
-        if (got - want).abs() > by {
+        if misses(got, want, by) {
             self.say(what, k, format!("volume {got}, not {want}"));
         }
         if let Some(n) = faces.filter(|&n| n != b.faces().count()) {

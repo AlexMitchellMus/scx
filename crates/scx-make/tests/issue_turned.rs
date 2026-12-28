@@ -31,7 +31,9 @@ use scx_nurbs::fit::{End, Param, interpolate, parameters};
 use scx_planar::Segment;
 use scx_surface::Surface;
 
-use crate::issue_kit::{BOTH, Kit, Wrong, X, Y, Z, frame, mm, p, polygon, short, volume, world};
+use crate::issue_kit::{
+    BOTH, Kit, Wrong, X, Y, Z, area_at, frame, misses, mm, p, polygon, short, volume, world,
+};
 
 /// The plane of a meridian, `x` the distance from the world's z axis and `y` the height.
 fn meridian() -> Frame {
@@ -61,7 +63,7 @@ fn a_sheet_turned_from_a_region_drops_the_side_on_the_axis() {
         )
         .unwrap()
         .value;
-        if (got - want).abs() > 1e-7 {
+        if misses(got, want, 1e-7) {
             wrong.say("sheet", k, format!("area {got}, not {want}"));
         }
         let cones = b
@@ -152,7 +154,7 @@ fn a_spindle_is_cut_with_its_tips_on_a_pockets_corners() {
                 Segment::line(p(0.0, h), p(0.0, -h)),
             ],
         );
-        if (volume(&q) - spindle).abs() > 1e-6 {
+        if misses(volume(&q), spindle, 1e-6) {
             wrong.say("spindle", k, format!("{}, not {spindle}", volume(&q)));
         }
         let r = k.join(&tray, &q, BooleanOp::Subtract);
@@ -222,7 +224,7 @@ fn a_sheet_lofted_from_an_arc_to_a_spline_leaves_the_arc_square() {
 }
 
 /// A slot lofted to a circle along the straight line between their middles (#74): the same
-/// solid as without that line.
+/// solid as without that line, its ends the slot and the circle.
 #[test]
 fn a_slot_lofted_to_a_circle_along_a_straight_centerline_is_the_plain_loft() {
     let f = Sense::Forward;
@@ -255,7 +257,14 @@ fn a_slot_lofted_to_a_circle_along_a_straight_centerline_is_the_plain_loft() {
         // the volume the issue has for the loft without the line
         wrong.solid(("plain", k), Ok(plain.clone()), (66.616, 5e-4), None);
         let want = (volume(&plain), 1e-9);
-        wrong.solid(("along", k), along, want, Some(plain.faces().count()));
+        let along = wrong.solid(("along", k), along, want, Some(plain.faces().count()));
+        for (z, want) in [(0.0, 8.0 + PI), (10.0, PI)] {
+            let Some(b) = &along else { continue };
+            let got = area_at(b, [0.0, 0.0, z]);
+            if misses(got, want, 1e-8) {
+                wrong.say(&format!("end at {z}"), k, format!("area {got}, not {want}"));
+            }
+        }
     }
     wrong.done();
 }

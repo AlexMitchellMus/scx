@@ -63,7 +63,10 @@ mod quick {
         one(b, edges, size, Section::Chord)
     }
 
+    /// `b` is one solid the full check finds nothing in.
     pub(super) fn sound(case: &str, b: &Brep) {
+        let solids = b.regions().filter(|r| r.is_solid()).count();
+        assert_eq!(solids, 1, "{case}: solids");
         let r = cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
         assert!(r.is_clean() && r.class == Class::Solid, "{case}: {r:?}");
     }
@@ -103,7 +106,6 @@ fn drafted(at: [f64; 3], outer: Vec<scx_planar::Segment>, h: f64, draft: f64) ->
 fn near(what: &str, b: &Brep, want: f64, by: f64) {
     let got = vol(b);
     assert!((got - want).abs() <= by, "{what}: volume {got}, not {want}");
-    assert_eq!(b.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
     quick::sound(what, b);
 }
 
@@ -249,7 +251,8 @@ fn a_chamfer_at_a_pockets_ceiling_goes_down_the_wall_it_is_measured_on() {
 }
 
 /// The rim where a cylinder's top is hollowed by a ball takes one round, one torus the whole
-/// way round (#26).
+/// way round (#26). The body has four faces: the bottom, the cylinder, the ball and the torus.
+/// The issue says five, the count of the round split in two.
 #[test]
 fn a_hollowed_cylinders_rim_is_rounded_by_one_torus() {
     let b = cut(&post([0.0; 3], 15.0, 30.0), &ball([0.0, 0.0, 40.0], 20.0));
@@ -295,7 +298,9 @@ fn the_common_part_of_two_crossed_cylinders_is_rounded_along_all_its_edges() {
 }
 
 /// The foot of a boss on a face that narrows to a point where the two circles touch from
-/// inside (#38). The round's volume goes on evenly from a boss that stands a little lower.
+/// inside (#38). The gain falls as the boss moves up to the touch, since the crescent beside
+/// it narrows and leaves the round less room; the issue has it rise, which is backwards. The
+/// last, shorter step falls by less than the first: no jump at the touch.
 #[test]
 fn a_boss_that_touches_its_faces_rim_is_rounded_at_its_foot() {
     let shape = |z: f64| {
@@ -400,9 +405,12 @@ fn a_slabs_round_runs_out_on_two_cones_it_is_tangent_to() {
     let b = union(&union(&post(0.0), &post(30.0)), &slab);
     let o = round(&b, &edges_at(&b, &[[15.0, -side, 10.0]]), 3.0).unwrap();
     sound("round", &o);
+    assert_eq!(o.regions().filter(|r| r.is_solid()).count(), 1);
     assert_eq!(count(&o, |s| matches!(s, Surface::Plane(_))), 6);
     assert_eq!(count(&o, |s| matches!(s, Surface::Cone(_))), 2);
-    assert_eq!(count(&o, |s| matches!(s, Surface::Cylinder(_))), 1);
+    let rolled =
+        |s: &Surface| matches!(s, Surface::Cylinder(c) if (c.radius().mm() - 3.0).abs() < 1e-9);
+    assert_eq!(count(&o, rolled), 1);
     assert_eq!(o.faces().count(), 9);
     // a unit of the edge loses the corner of 95 degrees less the round in it, all of it where
     // the round's upper side lies clear of the cones' rims
