@@ -20,7 +20,7 @@ use scx_testkit::bodies::made;
 use super::face_face::{X, Z, cyl};
 use super::whole::{INTERSECT, SUBTRACT, UNION, checked, edge_from, near, volume};
 use super::{cuboid, pt};
-use crate::build::{backwards, line_gap, lines_run_on, run_on, same_sides};
+use crate::build::{backwards, joined_line, line_gap, lines_run_on, run_on, same_sides};
 
 /// The body with `picked` edges stored the other way: the same solid.
 fn stored_backwards(body: &Brep, doc: Document, picked: fn(&Edge<'_>) -> bool) -> Brep {
@@ -132,6 +132,73 @@ fn joining_lines_keeps_the_surviving_trim_for_the_next_join() {
         run_on(&Curve::Line(line), i, span(right, 0.), 0.),
         Some(span(-0.75, 0.))
     );
+}
+
+/// Row PF11094, review 1367B: of two lines along x, one is `2^-21` off the planes y = 0 and z = 0
+/// and starts near its piece; the other lies on both and starts `2^40` mm away, where numbers are
+/// `2^-12` apart. The far one has no parameter for the near piece's outer end, `2^-14` past a whole
+/// number, so the join takes the near one, whichever edge is kept and whichever piece comes first.
+/// Where the end is a number the far line has, that line is taken, being on both planes.
+#[test]
+fn a_line_that_cannot_hold_the_other_pieces_end_is_not_joined_on() {
+    let span = |a, b| Extent1d::new(a, b).unwrap();
+    let x = pt([1., 0., 0.]) - pt([0.; 3]);
+    let planes = [[0., 1., 0.], [0., 0., 1.]].map(|n| (pt([0.; 3]), pt(n) - pt([0.; 3])));
+    let far = fmath::powi(2.0, 40);
+    let off = fmath::powi(2.0, -21);
+    let near = Line::new(pt([0., off, 0.]), x).unwrap();
+    let bit = fmath::powi(2.0, -14);
+    for (at, past, lost) in [
+        (far, bit, true),
+        (-far, bit, true),
+        (far, 0.0, false),
+        (1_048_576.0, bit, false),
+    ] {
+        let away = Line::new(pt([at, 0., 0.]), x).unwrap();
+        for near_first in [true, false] {
+            let end = 1.0 + past;
+            let (pieces, outer, whole) = if near_first {
+                (
+                    [(&near, span(-end, 0.)), (&away, span(-at, 1. - at))],
+                    [pt([-end, off, 0.]), pt([1., 0., 0.])],
+                    [-end, 1.],
+                )
+            } else {
+                (
+                    [(&away, span(-1. - at, -at)), (&near, span(0., end))],
+                    [pt([-1., 0., 0.]), pt([end, off, 0.])],
+                    [-1., end],
+                )
+            };
+            for first_kept in [true, false] {
+                let what = format!("{at} {past} {near_first} {first_kept}");
+                let (line, i, first) =
+                    joined_line(pieces, outer, first_kept, Some(planes), 1e-5).expect(&what);
+                assert_eq!(first == near_first, lost, "{what}");
+                assert_eq!(
+                    [line.point(i.min()).x, line.point(i.max()).x],
+                    whole,
+                    "{what}"
+                );
+                // What the piece left out stood off the line taken, whichever that is.
+                let (gone, over) = pieces[usize::from(first)];
+                let gap = line_gap(gone, over, &line);
+                assert!(
+                    (off..=off * (1.0 + 1e-12)).contains(&gap),
+                    "{what}: {gap:e}"
+                );
+
+                // With a curved face there is no choice: the kept edge's line, or none.
+                let own = joined_line(pieces, outer, first_kept, None, 1e-5);
+                let near_kept = first_kept == near_first;
+                assert_eq!(
+                    own.map(|j| j.2),
+                    (near_kept || !lost).then_some(first_kept),
+                    "{what}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
