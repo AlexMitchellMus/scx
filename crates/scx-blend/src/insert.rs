@@ -1335,6 +1335,16 @@ pub enum InsertError {
         /// The point.
         at: Point3,
     },
+    /// A rail ends where the body had a vertex on another loop of the rail's support, and is not
+    /// made that vertex: two of them are within the coincidence of its end, an edge would be left
+    /// with both ends there, or how far its end stands off the vertex is not bounded (row
+    /// `PF9838`).
+    RailEnd {
+        /// The old vertex, the first of two.
+        vertex: VertexId,
+        /// The rail's end.
+        at: Point3,
+    },
     /// An edge at the chain's corner does not reach a rail's end, or cannot be trimmed
     /// there.
     Trim {
@@ -1816,6 +1826,7 @@ impl InsertError {
                 _ => ErrorKind::Defect,
             },
             Self::Pinched { .. }
+            | Self::RailEnd { .. }
             | Self::Trim { .. }
             | Self::CornerSolve { .. }
             | Self::Rib { .. }
@@ -1906,6 +1917,7 @@ impl InsertError {
             Self::Unbounded { .. } => "blend_unbounded",
             Self::AtSeam { .. } => "blend_rail_at_seam",
             Self::Pinched { .. } => "blend_pinched",
+            Self::RailEnd { .. } => "blend_rail_end",
             Self::Trim { .. } => "blend_trim",
             Self::PastFace { .. } => "blend_past_face",
             Self::IntoMaterial { .. } => "blend_into_material",
@@ -2368,6 +2380,10 @@ impl fmt::Display for InsertError {
             Self::Pinched { .. } => write!(
                 f,
                 "the rounds close a face down to one point, where its parts are not told apart"
+            ),
+            Self::RailEnd { .. } => write!(
+                f,
+                "a rail ends at a vertex the body had, and the two are not told to be one"
             ),
             Self::Trim { .. } => write!(
                 f,
@@ -9252,6 +9268,7 @@ pub(crate) fn ends_past_side_before_trace(
 mod chained;
 pub(crate) mod end_panel;
 mod net_floor;
+mod old_ends;
 mod over_feet;
 mod rim;
 mod ring;
@@ -22824,7 +22841,7 @@ impl Insert<'_> {
         let mut rails: Vec<Rails> = Vec::with_capacity(all.len());
         // rails of two blends meeting at a point on one support (row LP1-NG7): each is
         // split there, at one vertex, and the support's loops through it become one
-        let knots = self.touch_knots(all, budget)?;
+        let mut knots = self.touch_knots(all, budget)?;
         // the crest ends facing each other along their supports' one edge (row PF4802, the
         // pin's #32020 `facing_end`): each end's vertex, the edge and the vertex it meets
         let facing = facing_crests(self.body, all);
@@ -23932,12 +23949,52 @@ impl Insert<'_> {
         touched.sort_unstable();
         touched.dedup();
         touched.retain(|f| !self.gone.contains(f));
-        let mut pinched: Vec<(FaceId, VertexId)> =
-            knots.iter().map(|k| (k.support, k.vertex)).collect();
-        pinched.sort_unstable();
-        pinched.dedup();
+        // Two blends' rails can also meet at a vertex both have already, and then neither is
+        // split there and no knot says so (#641): two closed rails that both start at the
+        // contact, or one that starts where two pieces of the other join. A loop passes a vertex
+        // on two rail ends, so four are two loops, or one that is there twice ([`Self::pinch`]
+        // leaves that one).
+        let mut met = old_ends::Ends::new();
+        for (f, pair) in all.iter().flatten().zip(rails.iter().flatten()) {
+            for (rail, pieces) in f.rails().iter().zip(pair) {
+                if rail.is_pole() || self.gone.contains(&rail.face()) {
+                    continue;
+                }
+                for p in pieces {
+                    spend(budget, self.stop)?;
+                    for v in p.1 {
+                        *met.entry((rail.face(), v)).or_default() += 1;
+                    }
+                }
+            }
+        }
+        // or a vertex the body had, as where the other foot was rounded before: every support of
+        // the rail end has that vertex from here on
+        let into = self.onto_old_vertices(&met, budget)?;
+        let now = |v: VertexId| into.get(&v).copied().unwrap_or(v);
+        let mut passed = old_ends::Ends::new();
+        let mut pinched: BTreeSet<(FaceId, VertexId)> = BTreeSet::new();
+        {
+            let mut pay = old_ends::paying(budget, self.stop);
+            let n = knots.len();
+            for (i, k) in knots.iter_mut().enumerate() {
+                old_ends::step(i, n, &mut pay)?;
+                k.vertex = now(k.vertex);
+                pinched.insert((k.support, k.vertex));
+            }
+            let n = met.len();
+            for (i, ((face, v), ends)) in met.into_iter().enumerate() {
+                old_ends::step(i, n, &mut pay)?;
+                let w = now(v);
+                *passed.entry((face, w)).or_default() += ends;
+                if w != v {
+                    pinched.insert((face, w));
+                }
+            }
+        }
+        pinched.extend(passed.into_iter().filter(|m| m.1 >= 4).map(|m| m.0));
         for (face, v) in pinched {
-            self.pinch(face, v)?;
+            self.pinch(face, v, budget)?;
         }
         let rail_edges: Vec<EdgeId> = rails
             .iter()
@@ -26248,7 +26305,7 @@ impl Insert<'_> {
             faces.sort_unstable();
             faces.dedup();
             for &f in &faces {
-                self.part_at(f, ve, touched)?;
+                self.part_at(f, ve, touched, budget)?;
             }
             touched.extend(faces);
         }
@@ -26276,6 +26333,7 @@ impl Insert<'_> {
         face: FaceId,
         v: VertexId,
         touched: &mut Vec<FaceId>,
+        budget: &mut Budget,
     ) -> Result<(), InsertError> {
         let bad = InsertError::Loop { face };
         let Some(rec) = self.draft.face(face).map(|f| f.record().clone()) else {
@@ -26293,7 +26351,7 @@ impl Insert<'_> {
             })
             .collect();
         match starts.as_slice() {
-            [(la, _), (lb, _)] if la != lb => self.pinch(face, v),
+            [(la, _), (lb, _)] if la != lb => self.pinch(face, v, budget),
             [(l, ka), (_, kb)] if rec.loops.len() == 1 => {
                 let Some(lp) = rec.loops.get(*l) else {
                     return Err(bad);
@@ -26332,33 +26390,9 @@ impl Insert<'_> {
 
     /// `face`'s two loops through `v`, where two blends' rails meet (row `LP1-NG7`), made
     /// one: the first walked from `v` back to it, then the second.
-    fn pinch(&mut self, face: FaceId, v: VertexId) -> Result<(), InsertError> {
-        let bad = InsertError::Loop { face };
-        let rec = self
-            .draft
-            .face(face)
-            .ok_or_else(|| bad.clone())?
-            .record()
-            .clone();
-        let ends = self.use_ends(&rec);
-        let mut through = ends.iter().enumerate().filter_map(|(l, uses)| {
-            uses.iter()
-                .position(|e| e.is_some_and(|[s, _]| s == v))
-                .map(|k| (l, k))
-        });
-        let (Some((la, ka)), Some((lb, kb))) = (through.next(), through.next()) else {
-            return Ok(());
-        };
-        self.draft
-            .edit_face(face, |rec| {
-                let mut b = rec.loops.remove(lb).uses;
-                b.rotate_left(kb);
-                if let Some(a) = rec.loops.get_mut(la) {
-                    a.uses.rotate_left(ka);
-                    a.uses.extend(b);
-                }
-            })
-            .ok_or(bad)
+    fn pinch(&mut self, face: FaceId, v: VertexId, budget: &mut Budget) -> Result<(), InsertError> {
+        let mut pay = old_ends::paying(budget, self.stop);
+        old_ends::join_loops(self.draft, face, v, &mut pay)
     }
 
     /// Row `PF2639`: the reach of rail `r` of face `f` (of chain `chain`) at spine parameter
@@ -39762,7 +39796,9 @@ impl scx_brep::Located for InsertError {
             | Self::RollRefused { vertex, .. }
             | Self::CornerPick { vertex, .. } => vertex.loci(),
             Self::WrapKnot { arc, at } => [arc.loci(), at.loci()].concat(),
-            Self::NoHeight { vertex, at } => [vertex.loci(), at.loci()].concat(),
+            Self::NoHeight { vertex, at } | Self::RailEnd { vertex, at } => {
+                [vertex.loci(), at.loci()].concat()
+            }
             Self::WrapOffRound { arc, across, at } => {
                 [arc.loci(), across.loci(), at.loci()].concat()
             }
@@ -39983,6 +40019,7 @@ impl InsertError {
             | Self::CornerPick { vertex, .. }
             | Self::NoHeight { vertex, .. }
             | Self::RollRefused { vertex, .. }
+            | Self::RailEnd { vertex, .. }
             | Self::MixedSetback { vertex, .. } => vertex.loci(),
             Self::CliffTouch { vertex, cliff } => [vertex.loci(), cliff.loci()].concat(),
             Self::RailsCross { vertex, edges, .. }
