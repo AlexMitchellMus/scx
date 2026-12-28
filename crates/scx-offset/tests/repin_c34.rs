@@ -30,11 +30,11 @@ use scx_offset::{Join, shell};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
-fn mm(x: f64) -> Length {
+pub(crate) fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
 
-fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
+pub(crate) fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
     Frame::new(
         Point3::new(o[0], o[1], o[2]),
         Vec3::new(z[0], z[1], z[2]),
@@ -43,11 +43,11 @@ fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
     .unwrap()
 }
 
-fn up(o: [f64; 3]) -> Frame {
+pub(crate) fn up(o: [f64; 3]) -> Frame {
     frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
 }
 
-fn slab(o: [f64; 3], size: [f64; 3]) -> Brep {
+pub(crate) fn slab(o: [f64; 3], size: [f64; 3]) -> Brep {
     block(
         &up(o),
         size.map(mm),
@@ -57,7 +57,7 @@ fn slab(o: [f64; 3], size: [f64; 3]) -> Brep {
     .body
 }
 
-fn rod(f: &Frame, r: f64, h: f64) -> Brep {
+pub(crate) fn rod(f: &Frame, r: f64, h: f64) -> Brep {
     cylinder(
         f,
         mm(r),
@@ -68,13 +68,13 @@ fn rod(f: &Frame, r: f64, h: f64) -> Brep {
     .body
 }
 
-fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
+pub(crate) fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
     boolean(a, b, o, &mut PlainCx::new().cx(&Document::default()))
         .unwrap()
         .body
 }
 
-fn region(corners: &[[f64; 2]]) -> Region {
+pub(crate) fn region(corners: &[[f64; 2]]) -> Region {
     let next = corners.iter().cycle().skip(1);
     let p = |[x, y]: [f64; 2]| Point2::new(x, y);
     let sides = corners
@@ -99,7 +99,7 @@ fn size(b: &Brep) -> f64 {
 
 /// `b` is a sound solid of `faces` faces, its Full check without a finding, and `want` in volume,
 /// within `within`.
-fn holds(name: &str, b: &Brep, faces: usize, want: f64, within: f64) {
+pub(crate) fn holds(name: &str, b: &Brep, faces: usize, want: f64, within: f64) {
     let doc = Document::default();
     let report = scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     assert_eq!(report.class, Class::Solid, "{name}: {report:?}");
@@ -168,7 +168,7 @@ fn bottoms(b: &Brep) -> Vec<FaceId> {
 }
 
 /// Whether `on` holds at five points of the edge.
-fn on_edge(b: &Brep, e: EdgeId, on: impl Fn(Point3) -> bool) -> bool {
+pub(crate) fn on_edge(b: &Brep, e: EdgeId, on: impl Fn(Point3) -> bool) -> bool {
     let EdgeShape::Curve { curve, interval } = b.edge(e).unwrap().shape() else {
         return false;
     };

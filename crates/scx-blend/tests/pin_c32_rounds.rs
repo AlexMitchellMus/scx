@@ -1912,3 +1912,229 @@ fn a_full_round_beside_a_fin_rounds_it_at_every_size() {
     }
     wrong.done();
 }
+
+/// Check the actual polyline indices independently of the volume and closure
+/// checks. At an offset seam the distance *along* the side can exceed the
+/// resolution even though the gap across it is much smaller (#644). The side is
+/// one edge, or two that meet at the contact where the seam is further from it.
+fn check_rim_node(mesh: &scx_tess::Mesh, seam: Point3, side: [Point3; 2], zone: f64, what: &str) {
+    let point = |i: u32| mesh.positions[i as usize];
+    let lies = |p: Point3| (p.x - side[0].x).abs() <= zone && (p.z - side[0].z).abs() <= zone;
+    let lines: Vec<_> = mesh
+        .edges
+        .iter()
+        .filter(|e| {
+            let ends = [e.points[0], *e.points.last().unwrap()].map(point);
+            ends.iter().all(|&p| lies(p))
+                && ends
+                    .iter()
+                    .any(|&p| side.iter().any(|&c| (c - p).length() <= zone))
+        })
+        .collect();
+    assert!((1..=2).contains(&lines.len()), "{what}: plate edge");
+    let shared: Vec<_> = lines
+        .iter()
+        .flat_map(|l| l.points.iter().map(move |&i| (*l, i)))
+        .filter(|&(_, i)| (point(i) - seam).length() <= zone)
+        .collect();
+    if seam.x - side[0].x > zone {
+        assert!(shared.is_empty(), "{what}: bridged clearance");
+        return;
+    }
+    assert_eq!(shared.len(), 1, "{what}: plate edge at {seam:?}");
+    let (line, v) = shared[0];
+    assert!(
+        mesh.edges
+            .iter()
+            .any(|e| lines.iter().all(|l| l.edge != e.edge) && e.points.contains(&v)),
+        "{what}: unshared seam {v}"
+    );
+    let gap = (point(v).x - side[0].x).abs();
+    assert!(
+        gap <= line.chord.mm() && line.chord.mm() <= zone,
+        "{what}: gap {gap}, charged {:?}",
+        line.chord
+    );
+}
+
+/// A quarter-round reaches the side exactly. Its annular volume is the
+/// revolution of a square less a quarter disc about the post axis (#644).
+#[test]
+fn the_rounded_foot_or_bore_meshes_at_the_plates_side() {
+    use scx_num::budget::Budget;
+    use scx_tess::{TessSpec, tessellate};
+    let check = |r: f64, hole: bool, degrees: f64, scale: f64, clearance: f64| {
+        let (s, c) = match degrees {
+            90. => (1., 0.),
+            180. => (0., -1.),
+            _ => fmath::sin_cos(degrees.to_radians()),
+        };
+        let plate = block(
+            [
+                -(5. + r + clearance) * scale,
+                -10. * scale,
+                if hole { 0. } else { -10. * scale },
+            ],
+            [20. * scale, 20. * scale, 10. * scale],
+        );
+        let base = frame(
+            [0., 0., if hole { -scale } else { 0. }],
+            [0., 0., 1.],
+            [c, s, 0.],
+        );
+        let post = with_cx(|cx| {
+            scx_make::cylinder(
+                &base,
+                mm(5. * scale),
+                mm(if hole { 12. * scale } else { 8. * scale }),
+                cx,
+            )
+            .unwrap()
+            .body
+        });
+        let b = if hole {
+            cut(&plate, &post)
+        } else {
+            union(&plate, &post)
+        };
+        let edge = edge_at(&b, [0., 5. * scale, if hole { 10. * scale } else { 0. }]);
+        let ring = 2. * PI * r * r * (5. * (1. - FRAC_PI_4) + r * (5. / 6. - FRAC_PI_4));
+        let want = (if hole {
+            4000. - 250. * PI - ring
+        } else {
+            4000. + 200. * PI + ring
+        }) * scale
+            * scale
+            * scale;
+        for proofs in MODES {
+            let what = format!(
+                "r {r}, hole {hole}, seam {degrees}, scale {scale}, clearance {clearance}, {proofs:?}"
+            );
+            let part =
+                round(&b, &[edge], r * scale, proofs).unwrap_or_else(|e| panic!("{what}: {e}"));
+            sound(&what, &part);
+            assert!((vol(&part) - want).abs() < want * 1e-9, "{what}");
+            let surface = area(&part);
+            for chord in [0.5 * scale, 0.05 * scale, 0.001 * scale] {
+                let spec = TessSpec::new(mm(chord), part.resolution()).unwrap();
+                let mesh = tessellate(&part, &spec, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap_or_else(|e| panic!("{what}, chord {chord}: {e:?}"));
+                let radius = (5. + r) * scale;
+                let zone = part.resolution().zone().mm();
+                if (1. + c) * radius <= zone {
+                    let x = -radius - clearance * scale;
+                    let z = if hole { 10. * scale } else { 0. };
+                    check_rim_node(
+                        &mesh,
+                        Point3::new(radius * c, radius * s, z),
+                        [
+                            Point3::new(x, -10. * scale, z),
+                            Point3::new(x, 10. * scale, z),
+                        ],
+                        zone,
+                        &format!("{what}, chord {chord}"),
+                    );
+                }
+                let skin = mesh.faceted();
+                assert!(skin.is_closed(), "{what}, chord {chord}");
+                let got = skin.volume_mm3();
+                assert!(
+                    got > 0. && (got - want).abs() <= chord * surface,
+                    "{what}, chord {chord}: {got} vs {want}"
+                );
+            }
+        }
+    };
+    for seam in [0., 37., 90., 179., 179.999, 179.99999, 180., 180.001] {
+        check(1., false, seam, 1., 0.);
+        check(2., false, seam, 1., 0.);
+        check(1., true, seam, 1., 0.);
+    }
+    check(1., false, 180., 10., 0.);
+    check(1., false, 180., 1., 1e-4);
+}
+
+/// A plate `lo` to `hi`, 10 thick below z 0, with a post of radius 5 on it at each `at`, its
+/// seam at so many degrees, and every foot rounded by 1: its body and volume. Each foot adds
+/// `2 pi (5 (1 - pi/4) + 5/6 - pi/4)` (Pappus).
+fn posts_at_the_side(lo: [f64; 2], hi: [f64; 2], at: &[([f64; 2], f64)]) -> (Brep, f64) {
+    let size = [hi[0] - lo[0], hi[1] - lo[1]];
+    let mut b = block([lo[0], lo[1], -10.], [size[0], size[1], 10.]);
+    let mut want = size[0] * size[1] * 10.;
+    for &([x, y], degrees) in at {
+        let (s, c) = match degrees {
+            180. => (0., -1.),
+            _ => fmath::sin_cos(degrees.to_radians()),
+        };
+        let post = with_cx(|cx| {
+            let base = frame([x, y, 0.], [0., 0., 1.], [c, s, 0.]);
+            scx_make::cylinder(&base, mm(5.), mm(8.), cx).unwrap().body
+        });
+        b = union(&b, &post);
+        want += 200. * PI + 2. * PI * (5. * (1. - FRAC_PI_4) + 5. / 6. - FRAC_PI_4);
+    }
+    let edges: Vec<_> = at
+        .iter()
+        .map(|&([x, y], _)| edge_at(&b, [x + 3., y + 4., 0.]))
+        .collect();
+    (round(&b, &edges, 1., MODES[0]).unwrap(), want)
+}
+
+/// Meshes `b` at three chords: closed, its volume within the chord over its skin, and no
+/// triangle of a plane turned over.
+fn meshes_soundly(what: &str, b: &Brep, want: f64) {
+    use scx_num::budget::Budget;
+    use scx_tess::{TessSpec, tessellate};
+    let surface = area(b);
+    for chord in [0.5, 0.05, 0.001] {
+        let spec = TessSpec::new(mm(chord), b.resolution()).unwrap();
+        let mesh = tessellate(b, &spec, &mut Budget::unlimited(), &Stop::new())
+            .unwrap_or_else(|e| panic!("{what}, chord {chord}: {e:?}"));
+        let skin = mesh.faceted();
+        assert!(skin.is_closed(), "{what}, chord {chord}");
+        let got = skin.volume_mm3();
+        assert!(
+            (got - want).abs() <= chord * surface,
+            "{what}, chord {chord}: {got} vs {want}"
+        );
+        for (t, n) in mesh.triangles.iter().zip(&mesh.normals) {
+            if n[0] == n[1] && n[1] == n[2] {
+                let [p, q, r] = t.map(|i| mesh.positions[i as usize]);
+                let turned = (q - p).cross(r - p).dot(n[0]);
+                assert!(turned > 0., "{what}, chord {chord}: {t:?} turned over");
+            }
+        }
+    }
+}
+
+/// A seam far enough from the contact for the blend to split the rail and the side there: rim
+/// and side are one loop, and the rail between contact and seam runs along the side with a
+/// sample of its own (#644). Near 0.005 degrees only that sample leaves a triangle no height.
+/// Then the same with two feet at one side, and with one foot at two sides, whose contacts cut
+/// the rim open.
+#[test]
+fn a_foots_seam_beside_its_contact_with_the_side_meshes() {
+    for off in [0.0005, 0.001, 0.003, 0.005, 0.006, 0.01] {
+        for seam in [180. - off, 180. + off] {
+            let (b, want) = posts_at_the_side([-6., -10.], [14., 10.], &[([0., 0.], seam)]);
+            assert!((vol(&b) - want).abs() < want * 1e-9, "seam {seam}");
+            meshes_soundly(&format!("seam {seam}"), &b, want);
+        }
+    }
+    for [one, other] in [[180., 180.], [180., 180.001], [179.999, 180.001]] {
+        let at = [([0., -8.], one), ([0., 8.], other)];
+        let (b, want) = posts_at_the_side([-6., -20.], [14., 20.], &at);
+        meshes_soundly(&format!("two feet, seams {one} {other}"), &b, want);
+    }
+    for seam in [180., 180.001, 179.999] {
+        for hi in [[6., 20.], [14., 6.]] {
+            let lo = if hi[1] == 6. {
+                [-6., -14.]
+            } else {
+                [-6., -20.]
+            };
+            let (b, want) = posts_at_the_side(lo, hi, &[([0., 0.], seam)]);
+            meshes_soundly(&format!("two sides {hi:?}, seam {seam}"), &b, want);
+        }
+    }
+}

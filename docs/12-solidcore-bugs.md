@@ -352,8 +352,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`flat-boxes-that-cross-far-out-called-disjoint`](#flat-boxes-that-cross-far-out-called-disjoint): two flat boxes that cross far from the origin are said to be apart.
 - [`spans-that-meet-past-the-seam-become-a-point`](#spans-that-meet-past-the-seam-become-a-point): two spans of a circle that together cover it give the point where they meet.
 - [`arc-almost-straight-bends-the-wrong-way`](#arc-almost-straight-bends-the-wrong-way): an arc to a point 1e-9 to 1e-7 off straight ahead can get a wrong radius, even a negative one.
-- [`flat-boxes-that-cross-far-out-called-disjoint`](#flat-boxes-that-cross-far-out-called-disjoint): two flat boxes that cross far from the origin are said to be apart.
-- [`spans-that-meet-past-the-seam-become-a-point`](#spans-that-meet-past-the-seam-become-a-point): two spans of a circle that together cover it give the point where they meet.
+- [`directed-search-drops-large-boxes`](#directed-search-drops-large-boxes): a search along a direction drops boxes that touch when they are large, and boxes that miss by less than the tolerance.
+- [`rotated-search-drops-turned-pairs`](#rotated-search-drops-turned-pairs): a search on curves turned into one plane drops boxes that only a turn of about half a circle brings together.
+- [`perspective-search-drops-near-boxes`](#perspective-search-drops-near-boxes): a search for points that one eye sees as one drops boxes near the eye that hold such points.
 - [`unit-of-extreme-vector`](#unit-of-extreme-vector): the unit vector of a very long or non-finite vector is zero or NaN, with no error.
 - [`utilities-overflow-silently`](#utilities-overflow-silently): distances, feet and intersections of points, lines and planes overflow silently.
 - [`axis-lengths-leave-the-range`](#axis-lengths-leave-the-range): the length of a very long or very short axis of a transform is infinite or zero.
@@ -747,9 +748,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth: what lies under y = 0, the integral of the side's own polynomial: 0.143195 mm3.
 - solidcore (pin d917cbe37f, every fix on, run through SolidCraft's boolean: operands read back from their records, `session::settling_contacts_held`): 0.142115286, valid, with "Certify geometry" on. Off, the check refuses that body. The bare `solidcore_ops::boolean::boolean` on native operands gives 0.135480941, valid. SolidCraft's own test asks for the integral within 1e-4 or a refusal, with the setting off only.
 - scx: builds the integral within 1e-4 (probed on an older base; the test lands with PF8063).
-- Pin 0b976da3bc: SolidCraft's boolean the same, 0.142115286, valid. The bare call refuses it (`Status(1001)`).
+- Pins 0b976da3bc and a892a8b7ea: SolidCraft's boolean the same, 0.142115286, valid. The bare call refuses it in both (`Status(1001)`).
 - Evidence: scx-lab-pin `tests/booleans.rs`.
-- Row: none (scx right). Seen: pin d917cbe37f, 0b976da3bc.
+- Row: none (scx right). Seen: pin d917cbe37f, 0b976da3bc, a892a8b7ea.
 
 ### `rod-sliver-over-top-dropped`
 
@@ -3446,6 +3447,39 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - solidcore (by reading, geom/global_solver.rs): `sqrt(max) - tol < distance` and `sqrt(min) + tol > distance` drop the branch, which hold for any box the test before them lets through; the signs are the wrong way round, and the least and greatest distance tests have them right.
 - scx: the tolerance widens the distance (PR #883); no solve of the kernel uses the operation.
 - Evidence: scx-algo `global_solve::tests::at_distance_keeps_boxes_within_the_tolerance_of_the_distance`.
+- Row: none (scx right). Seen: current pin.
+
+### `directed-search-drops-large-boxes`
+
+**A search along a direction drops boxes that touch when they are large, and boxes that miss by less than the tolerance.**
+
+- Input: `GlobalSolver` with `DirectedMinimize`, `SignedDirectedMinimize` or `DirectedMaximize`. Example: two cubes of about 1e6 mm with a common corner, normal (1, -1, 0), direction (1, 1, -2), the cubes' diagonal square to both; or two points 0.05 off the direction at a tolerance of 0.1.
+- Truth: the common corner is at distance 0, and 0.05 is within 0.1, so both branches may hold an answer.
+- solidcore (current pin, run): of 200 pairs of cubes with a common corner, tolerance 1e-9, it drops none at 1e3 mm, 11 at 1e5, 53 at 1e6 and 52 at 1e9; it drops the two points too. `directed_may_contain_answers` compares the spheres round the boxes with a fixed margin of 1e-6 on a square, which the rounding passes from about 1e5 mm, and does not read the tolerance. Its other sphere tests have no margin for rounding either.
+- scx: right since PR #1061: each margin grows with the size of the points, and the directed tests read the tolerance. No solve of the kernel uses these operations.
+- Evidence: scx-algo `global_solve_truth::directed_tests_keep_cubes_that_share_a_corner`, `directed_tests_widen_by_the_tolerance`; research 88, PF10903.
+- Row: none (scx right). Seen: current pin.
+
+### `rotated-search-drops-turned-pairs`
+
+**A search on curves turned into one plane drops boxes that lie on opposite sides of the axis.**
+
+- Input: `GlobalSolver` with `RotatedProjectedIntersect` about Z through the origin, picture axis X: the boxes from -1 to 0 and from 1 to 2 on X, or the points -1 and 1.
+- Truth: half a turn takes -1 to 1, so both pairs meet.
+- solidcore: drops both. `projected_may_contain_answers` (geom/global_solver.rs) compares the centres by their signed place along the picture axis. With a picture axis that is not square to the axis it also drops boxes with a common point: about X, picture axis (0.6, 0.8, 0), the boxes from -1 to 0 and from 0 to 1.
+- scx: right since PR #1061: the test compares the places along the axis only. No solve of the kernel uses this operation.
+- Evidence: scx-algo `global_solve_truth::rotated_test_keeps_boxes_that_a_turn_brings_together`; research 88, PF10903.
+- Row: none (scx right). Seen: current pin.
+
+### `perspective-search-drops-near-boxes`
+
+**A search for points that one eye sees as one drops boxes near the eye that hold such points.**
+
+- Input: `GlobalSolver` with `PerspectiveIntersect`, the eye at the origin and the plane z = 1: the cube from (-1, -1, 2) to (1, 1, 4) and the point (0.5, 0.5, 1).
+- Truth: the cube's corner (1, 1, 2) and the point are on one line through the eye, so the branch holds an answer.
+- solidcore (current pin, run): the branch is dropped, also at a tolerance of 1e-9; the point (0, 0, 1) is kept. `projected_may_contain_answers` bounds the image of the sphere round a box by the images of four offsets from its centre, but the image of the centre is not the centre of the image, and the image can reach further.
+- scx: right since PR #1069. No solve of the kernel uses the operation.
+- Evidence: scx-algo `global_solve_truth::perspective_test_keeps_a_corner_on_the_line_of_a_point`; research 88, PF10946.
 - Row: none (scx right). Seen: current pin.
 
 ### `flat-boxes-that-cross-far-out-called-disjoint`
@@ -9923,3 +9957,23 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (58b1877ee3, run in the case lab): 32793.244682, valid.
 - scx: refuses by name.
 - Evidence: the case lab run of row PF10625 (2026-12-27); no test holds the pin's figure.
+
+### `wall-moved-off-a-divider-on-its-seam`
+
+**A round wall moved sideways off a bevel's divider that stands on the wall's seam is built one way and refused the other.**
+
+- Input: a post of radius 10 and height 17 with a bevel of 0.75 at its top, or at both rims, each bevel cut in two by the plane of the wall's seam. The wall is moved by 0.01, 0.12 or 0.5 across the seam, with and without 0.1 along it.
+- Truth: the same solid as the post without the cut, whichever way the wall goes; each divided rim has one edge more, where the seam now ends.
+- solidcore (58b1877ee3, `transform_face`): towards +y it is right in all twelve moves. Towards -y all twelve are refused by its own check (3 to 13 failures, or not a manifold solid). The post without the cut is refused in all 24 (`EdgeVanishes`, `LoopGapUncertified`).
+- scx: right both ways, and back (PF10939).
+- Evidence: `a_translated_seam_leaves_a_divider_on_the_bevel` and `a_seam_leaves_the_dividers_of_the_bevels_at_both_its_ends` in crates/scx-local/tests/replace.rs.
+
+### `pushed-face-past-its-neighbours-end`
+
+**A flat face pushed past the end of the face beside it is refused, though the body it makes is plain.**
+
+- Input: a block 20 by 20 by 17 with a step 5 deep and 3 high along a lower edge, which ends on the plane `y = x / 2 + 1`; that end pushed 3 along -y, past the block's side. The same with a chamfer for the step, with a slope `z = 1.5 y - 11` beside a flat top at 20 raised by 8, and with each of them the other way about, as a pocket.
+- Truth: the end keeps its plane and its neighbours', and a lip stands out: 54, 35.1 and 7360/3 mm3 more, by hand (a pocket loses as much). Stopping flush with the side is as valid, and is not the default (Brett's D188).
+- solidcore (58b1877ee3): refuses all six by the offset and by the move (`Unsound`, a failed check of the body it made, or `EdgeVanishes`), and of the slope and the chamfer it builds a push that stays short of the corner.
+- scx: builds them by `offset_faces` and `move_faces`, and says `EndRunsOn`. A slope that leaves the riser at one corner only is still refused as a pocket, and so is an end that starts exactly at the corner.
+- Row: PF10599. Evidence: crates/scx-offset/tests/ends_run_on.rs.

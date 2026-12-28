@@ -2357,6 +2357,30 @@ impl Arm<'_> {
 /// The proven arms of each two neighbouring uses, by their edges in the loop's order.
 type Partings<'a> = BTreeMap<(EdgeId, EdgeId), [Arm<'a>; 2]>;
 
+/// A circular rim is the constant-height case of a cylinder section.
+/// Keep the original angular parameter so a certified prefix still names
+/// the same part of the edge. A helix or a single-arc chart is not one.
+fn section_wave(curve: &Curve2) -> Option<scx_curve::AngleWave2> {
+    match curve {
+        Curve2::AngleWave(w) => Some(*w),
+        Curve2::AngleLine(l) if l.axis() == scx_curve::AngleAxis::U && l.rate() == 0.0 => {
+            scx_curve::AngleWave2::new(l.arcs(), l.start(), l.sense(), l.other(), 0.0, 0.0).ok()
+        }
+        _ => None,
+    }
+}
+
+/// At least one section must have varying height to prove strict separation.
+fn section_pair(p: &Curve2, q: &Curve2) -> bool {
+    matches!(
+        (p, q),
+        (
+            Curve2::AngleWave(_),
+            Curve2::AngleWave(_) | Curve2::AngleLine(_)
+        ) | (Curve2::AngleLine(_), Curve2::AngleWave(_))
+    )
+}
+
 /// Computed at most once per face. Never join across a chart shift
 /// or apply a proof to a different use of the same edge.
 ///
@@ -2393,7 +2417,10 @@ fn partings<'a>(
             else {
                 continue;
             };
-            let (Curve2::AngleWave(a), Curve2::AngleWave(b)) = (p, q) else {
+            if !section_pair(p, q) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (section_wave(p), section_wave(q)) else {
                 continue;
             };
             let ends = |i: &Extent1d, rev: bool| {
@@ -2427,7 +2454,7 @@ fn partings<'a>(
                 {
                     break;
                 }
-                if parting(a, first, b, second, scale, zone) {
+                if parting(&a, first, &b, second, scale, zone) {
                     out.insert(
                         (from, to),
                         [
@@ -2721,8 +2748,7 @@ pub(crate) fn uv_boxes_apart(
                                     if still
                                         && p.off == q.off
                                         && p.edge != q.edge
-                                        && matches!(p.curve, Curve2::AngleWave(_))
-                                        && matches!(q.curve, Curve2::AngleWave(_))
+                                        && section_pair(p.curve, q.curve)
                                     {
                                         let map = parted()?;
                                         let holds = |x: &Piece<'_>, y: &Piece<'_>| {
@@ -2808,7 +2834,7 @@ fn bisect(rings: &mut [Ring<'_>], suspect: Vec<Vec<bool>>, sc: [f64; 2], pad: f6
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use scx_brep::{Brep, Document, Draft, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, ShellRecord};
     use scx_brep::{FaceId, RegionId, VertexRecord};
     use scx_curve::{Curve, Line, Line2};
@@ -2853,8 +2879,8 @@ mod tests {
     /// The loop on the cylinder of radius `r` whose side `i` runs from corner `i` to the next: at
     /// the height `mean + x cos a + y sin a`, the angle `a` from `ends[i][0]` to `ends[i][1]`, or
     /// up the ruling where there is no wave. None where the face's own checks refuse it.
-    fn round_loop(r: f64, sides: &[(Option<[f64; 3]>, [f64; 2])]) -> Option<Brep> {
-        use scx_curve::{AngleWave2, Ellipse, arcs::Arcs};
+    pub(crate) fn round_loop(r: f64, sides: &[(Option<[f64; 3]>, [f64; 2])]) -> Option<Brep> {
+        use scx_curve::{AngleAxis, AngleLine2, AngleWave2, Ellipse, arcs::Arcs};
         use scx_num::units::Length;
 
         let high = |w: [f64; 3], a: f64| w[0] + w[1] * fmath::cos(a) + w[2] * fmath::sin(a);
@@ -2890,15 +2916,17 @@ mod tests {
                 let frame = Frame::new(Point3::new(0., 0., mean), normal, long).unwrap();
                 let radii = [fmath::hypot(r, amp), r].map(Length::from_mm);
                 let ellipse = Ellipse::new(frame, radii[0], radii[1], Sense::Forward).unwrap();
-                let wave = AngleWave2::new(arcs, top, Sense::Forward, mean, amp, 0.).unwrap();
+                // A level section is a rim, its pcurve as the kernel writes one.
+                let pcurve = if amp == 0. {
+                    let rim = AngleLine2::new(arcs, AngleAxis::U, top, Sense::Forward, mean, 0.);
+                    Curve2::AngleLine(rim.unwrap())
+                } else {
+                    let wave = AngleWave2::new(arcs, top, Sense::Forward, mean, amp, 0.);
+                    Curve2::AngleWave(wave.unwrap())
+                };
                 let (a, b) = (from.min(to) - top, from.max(to) - top);
                 let interval = Extent1d::new(a, b).unwrap();
-                (
-                    Curve::Ellipse(ellipse),
-                    Curve2::AngleWave(wave),
-                    interval,
-                    from < to,
-                )
+                (Curve::Ellipse(ellipse), pcurve, interval, from < to)
             } else {
                 let (z, rise) = (corners[i].1, corners[j].1 - corners[i].1);
                 let line = Line::new(on(corners[i]), Vec3::Z * rise).unwrap();
@@ -2955,6 +2983,30 @@ mod tests {
                     sign * e,
                     -sign
                 ));
+            }
+        }
+    }
+
+    /// A cut and a level rim that share a corner, closed by a ruling 1 radian on: the cut lies
+    /// along the rim there, or meets it again behind the corner, or `2 e` ahead of it.
+    #[test]
+    fn a_cut_leaves_a_level_rim_once() {
+        for r in [0.1, 1., 10.] {
+            for (joint, way) in [(0., 1.), (0., -1.), (1.2, 1.), (4., -1.)] {
+                for up in [-1., 1.] {
+                    let goes = |e: f64| {
+                        let (s, c) = fmath::sin_cos(joint + way * e);
+                        let cut = [up * r * fmath::cos(e), -up * r * c, -up * r * s];
+                        returns(r, [[0.; 3], cut], joint, joint + way)
+                            && returns(r, [cut, [0.; 3]], joint, joint + way)
+                    };
+                    let what = format!("{r} {joint} {way} {up}");
+                    assert!(goes(0.), "{what}: along it");
+                    assert!(goes(-0.1), "{what}: behind");
+                    for e in [0.4, 0.1, 0.01] {
+                        assert!(!goes(e), "{what}: again {e}");
+                    }
+                }
             }
         }
     }
@@ -3125,6 +3177,29 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn level_and_oblique_sections_must_part_on_the_certified_span() {
+        use scx_curve::{AngleAxis, AngleLine2, AngleWave2, arcs::Arcs};
+        let arcs = Arcs::turn(TAU);
+        let rim = |rate| {
+            Curve2::AngleLine(
+                AngleLine2::new(arcs, AngleAxis::U, 0., Sense::Reversed, 2., rate).unwrap(),
+            )
+        };
+        assert!(section_wave(&rim(0.01)).is_none());
+        let level = section_wave(&rim(0.)).unwrap();
+        let wave = |s| AngleWave2::new(arcs, 0., Sense::Forward, 3., -1., s).unwrap();
+        let zone = Resolution::DEFAULT.zone().mm();
+        // 1 - cos(t) leaves zero tangentially. Subtracting 0.1 sin(t)
+        // makes it cross again at 2 atan(0.1), away from the joint.
+        for (s, expected) in [(0., true), (-0.1, false)] {
+            assert_eq!(
+                parting(&level, [0., -0.4], &wave(s), [0., 0.4], 1., zone),
+                expected
+            );
         }
     }
 

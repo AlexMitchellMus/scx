@@ -69,8 +69,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Removal, Removed, Warning, WarningKind};
 use scx_brep::{
-    Brep, Changes, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide,
-    LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
+    Brep, Changes, Edge, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
+    FaceSide, LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
@@ -639,6 +639,33 @@ pub(crate) fn takes(body: &Brep, asks: &[(FaceId, Length)]) -> bool {
     inputs(body, asks).is_some()
 }
 
+/// Whether every face of `body` is a plane with solid on one side and every edge a line between two
+/// faces, as for [`takes`], each paid for before it is read.
+pub(crate) fn all_flat(
+    body: &Brep,
+    meter: &mut scx_local::Meter<'_>,
+) -> Result<bool, scx_local::LocalError> {
+    for face in body.faces() {
+        meter.spend(1)?;
+        let solid = |side| face.shell(side).region().is_solid();
+        if !matches!(face.surface(), Surface::Plane(_))
+            || solid(FaceSide::Front) == solid(FaceSide::Back)
+        {
+            return Ok(false);
+        }
+    }
+    for edge in body.edges() {
+        meter.spend(1)?;
+        let mut fins = edge.fins().map(|f| f.face);
+        let two =
+            matches!((fins.next(), fins.next(), fins.next()), (Some(a), Some(b), None) if a != b);
+        if !two || !is_line(edge) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Each face's outward plane and distance, or `None` when a face is not a plane with solid
 /// on one side, or an edge is not a line between two faces.
 fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
@@ -667,19 +694,22 @@ fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
         });
     }
     for edge in body.edges() {
-        let line = matches!(
-            edge.shape(),
-            EdgeShape::Curve {
-                curve: Curve::Line(_),
-                ..
-            }
-        );
         let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
-        if !line || fins.len() != 2 || fins.first() == fins.get(1) {
+        if !is_line(edge) || fins.len() != 2 || fins.first() == fins.get(1) {
             return None;
         }
     }
     Some(ins)
+}
+
+fn is_line(edge: Edge<'_>) -> bool {
+    matches!(
+        edge.shape(),
+        EdgeShape::Curve {
+            curve: Curve::Line(_),
+            ..
+        }
+    )
 }
 
 /// Whether `asks` grow the whole body of planes, or shrink it, at one speed for each direction: every
@@ -1539,7 +1569,7 @@ fn slides(v: scx_brep::Vertex<'_>, ins: &[In], tol: f64) -> Option<Split> {
         n: i.n,
         c: i.h + i.d,
     };
-    let to = |(e, a, _): &(scx_brep::Edge<'_>, In, In)| {
+    let to = |(e, a, _): &(Edge<'_>, In, In)| {
         let (from, along) = (e.start().point(), e.end().point() - e.start().point());
         let n = a.n.cross(along).normalized()?.as_vec();
         let step = Pl {
@@ -1550,7 +1580,7 @@ fn slides(v: scx_brep::Vertex<'_>, ins: &[In], tol: f64) -> Option<Split> {
     };
     let (at_p, at_q) = (to(p)?, to(q)?);
     let [r0, r1] = [runs.first()?, runs.get(1)?];
-    let slide = |e: &scx_brep::Edge<'_>, planes| Slide {
+    let slide = |e: &Edge<'_>, planes| Slide {
         edge: e.id(),
         planes,
     };
@@ -1709,13 +1739,13 @@ fn split(v: scx_brep::Vertex<'_>, ins: &[In], tol: f64) -> Split {
 /// default corners.
 fn mixed(
     v: scx_brep::Vertex<'_>,
-    edges: &[scx_brep::Edge<'_>],
+    edges: &[Edge<'_>],
     pairs: &[(FaceId, FaceId)],
     planes: &[In],
     tol: f64,
 ) -> Split {
     let plane = |f: FaceId| planes.iter().find(|p| p.id == f).copied();
-    let far = |e: &scx_brep::Edge<'_>| {
+    let far = |e: &Edge<'_>| {
         let end = if e.start().id() == v.id() {
             e.end()
         } else {
@@ -1832,7 +1862,7 @@ impl Builder {
     }
 
     /// The step plane of a line edge on faces of normal `n`: through it, square to them.
-    fn step(&mut self, e: &scx_brep::Edge<'_>, n: Vec3) -> Option<Key> {
+    fn step(&mut self, e: &Edge<'_>, n: Vec3) -> Option<Key> {
         let (a, b) = (e.start().point(), e.end().point());
         let s = n.cross(b - a).normalized()?.as_vec();
         Some(self.plane(Pl {

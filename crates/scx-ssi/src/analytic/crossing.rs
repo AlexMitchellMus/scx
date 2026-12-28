@@ -74,8 +74,13 @@ const SHALLOW: f64 = 1.0 / 32.0;
 /// The deepest halving of an arc: its parameter's last bit.
 const DEPTH: u32 = 52;
 
-/// The most cubics of a pair's section, past which the pair goes the general way.
-const MOST: usize = 4096;
+/// The most parts of one loop, cubics and dropped ones: only a stop for halvings that do not end,
+/// well past what a section takes. That grows with about the fourth root of the radius over the
+/// goal: at the least resolution used, 1e-5, axes square to each other `1e-6` apart take 752 cubics at a radius of 5 and 5072 at
+/// 5000, and the most of any pair proved up to a radius of 500,000 was 27,674. A pair sent away here
+/// is traced by the general method, which can close a neck of 0.2 mm into a node (row PF10282).
+// perf: the fit is 7 ms at 5072 cubics and 38 ms at 27,674.
+const MOST: usize = 1 << 15;
 
 /// The share of the tolerance, and of a neck, the curve may stand from the section.
 const SHARE: f64 = 1.0 / 16.0;
@@ -446,6 +451,33 @@ impl Pair {
             && (m / self.s).sqrt() <= ra / 128.0
     }
 
+    /// Whether the section crosses the ruling of a wall through `at` on both sides of the neck
+    /// beside `at`, by more than the tolerance; `first` says the wall is `a`. A ruling runs on over
+    /// the neck within twice the tolerance of the other wall, which an intersector reads as one
+    /// touch. `at` is a point of it by the neck.
+    ///
+    /// `y'^2 = y^2 + G`, `y` the ruling's own offset on `a`, `y'` on `b`. Where `G > 0` a ruling of `a`
+    /// has a root on either branch, and so has one of `b` where `G < 0`: the branches part there by
+    /// [`Self::necks`]. The other way round a ruling meets one branch twice or not at all: it stands
+    /// past the branch's nearest place, `sqrt |G|` out, by the difference of the two.
+    pub(super) fn ruling_crossed(&self, at: Point3, first: bool, tol: f64) -> bool {
+        let from = at - self.o;
+        let [n, y, z] = self.axes;
+        let up = from.dot(n);
+        let g = self.gap(up);
+        let [high, low] = self.necks();
+        if (g > 0.0) == first {
+            return (if up >= 0.0 { high } else { low }) > tol;
+        }
+        let along = from.dot(y);
+        let own = if first {
+            along
+        } else {
+            self.c * along + self.s * from.dot(z)
+        };
+        own.abs() - g.abs().sqrt() > tol + self.rounding
+    }
+
     /// Whether the branches cross, within the tolerance, at one neck and pass each other at the
     /// other: one rod inside the other and touching it, `d = r_b - r_a`.
     pub(super) fn touches(&self, tol: f64) -> bool {
@@ -678,12 +710,12 @@ impl Pair {
         depth: u32,
         runs: &mut Vec<Option<Cubic>>,
     ) -> Option<()> {
+        if runs.len() >= MOST {
+            return None;
+        }
         if self.outside(on, t0, t1) {
             runs.push(None);
             return Some(());
-        }
-        if runs.len() > MOST {
-            return None;
         }
         if let Some((q, length)) = hermite(&from, &to)
             && let Some(off) = self.proved(&q)
