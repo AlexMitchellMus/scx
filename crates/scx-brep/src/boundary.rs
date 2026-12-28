@@ -31,6 +31,7 @@
 //! point is an interval, so a lift by a period is certified too.
 
 use core::cmp::Ordering;
+use core::convert::Infallible;
 use std::collections::HashMap;
 
 use scx_base::hash::FixedState;
@@ -45,7 +46,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs::Approach;
 
 use crate::cells::parts;
-use crate::paying::{Free, Parts, Payer, READ_PER_UNIT, paid};
+use crate::paying::{Counted, Free, Parts, Payer, READ_PER_UNIT, paid};
 use crate::record::{EdgeUse, FaceRecord, LoopRecord, UseGeom};
 
 /// Where a uv point lies against a face's region, as far as the enclosures prove.
@@ -208,6 +209,9 @@ pub(crate) struct Boundary {
     tree: Option<Tree>,
     /// Every piece is enclosed and the area's sign showed: the tree answers queries.
     decided: bool,
+    /// What the enclosures made for it come to, as `each` of [`Boundary::made_by`] was told: a
+    /// function of the record alone, so a loop taken from a seed counts what it took to find.
+    work: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -217,8 +221,8 @@ struct Tree {
     runs: Vec<Run>,
     /// Each run's part of the signed area about the hull's centre, refinement by
     /// refinement as they were tried (in order): part `at * runs.len() + r` is run `r`'s at
-    /// refinement `at`.
-    areas: Vec<Ivl>,
+    /// refinement `at`, with what its enclosures came to.
+    areas: Vec<(Ivl, usize)>,
     /// The hull of every piece; `None` with no piece.
     hull: Option<Extent2d>,
     w_in: i32,
@@ -231,6 +235,8 @@ struct Run {
     end: u32,
     root: u32,
     lp: u32,
+    /// What the enclosures of its pieces came to.
+    work: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -284,7 +290,10 @@ pub(crate) struct Seed {
 #[derive(Debug, Clone)]
 struct Kept {
     pieces: Box<[Piece]>,
-    area: Vec<Ivl>,
+    /// What the pieces' enclosures came to.
+    work: usize,
+    /// Its part of the area by refinement, with what that came to.
+    area: Vec<(Ivl, usize)>,
     /// The loop's part of a ruled face's surface box, where it was found on this surface.
     bx: Option<RunBox>,
 }
@@ -309,6 +318,7 @@ impl Seed {
             let run = t.runs.get(i)?;
             Some(Kept {
                 pieces: t.pieces.get(run.first as usize..run.end as usize)?.into(),
+                work: run.work,
                 area: t
                     .areas
                     .iter()
@@ -498,11 +508,35 @@ impl Boundary {
     /// The boundary of `rec`, the same bits as [`Boundary::build`], each loop `seed` kept
     /// taking its pieces (and its part of the area, where the centre is the same) from it.
     pub(crate) fn made(rec: &FaceRecord, seed: Option<&Seed>) -> Self {
-        Self::made_paid(rec, seed, None, &mut Free)
+        let Ok(made) = Self::made_by(rec, seed, |_| Ok::<_, Infallible>(()));
+        made
     }
 
-    /// [`Boundary::made`], each step paid for first, and the ends of each use of its loops kept in
-    /// `ends`. Where `pay` ends it, it is no answer.
+    /// [`Boundary::made`] with `each` asked before every enclosure of a part of a curved pcurve, told
+    /// what it comes to ([`part_work`], [`area_work`]): the boxes' halvings, every refinement of the
+    /// area and the rounds past the last. A loop `seed` kept is asked for at once, for what it took to
+    /// find, so the sum is that of a read from nothing ([`Boundary::work`]).
+    ///
+    /// # Errors
+    ///
+    /// `each`'s, at once: nothing of the boundary is given then.
+    pub(crate) fn made_by<E>(
+        rec: &FaceRecord,
+        seed: Option<&Seed>,
+        mut each: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let (mut work, mut ended) = (0_usize, None);
+        // not asked again once it has refused
+        let mut pay = Parts::new(|w: usize| {
+            work = work.saturating_add(w);
+            each(w).map_err(|e| ended = Some(e)).is_ok()
+        });
+        let made = Self::made_paid(rec, seed, None, &mut pay);
+        ended.map_or(Ok(Self { work, ..made }), Err)
+    }
+
+    /// [`Boundary::made_by`]'s value but for its work, each step paid for first, and the ends of each
+    /// use of its loops kept in `ends`. Where `pay` ends it, it is no answer.
     fn made_paid(
         rec: &FaceRecord,
         seed: Option<&Seed>,
@@ -515,6 +549,7 @@ impl Boundary {
                 uv_box: None,
                 tree: None,
                 decided: false,
+                work: 0,
             };
         };
         let sign = if tree.runs.is_empty() {
@@ -532,7 +567,13 @@ impl Boundary {
             uv_box,
             tree: Some(tree),
             decided,
+            work: 0,
         }
+    }
+
+    /// What the enclosures made for it come to ([`Boundary::made_by`]).
+    pub(crate) const fn work(&self) -> usize {
+        self.work
     }
 
     /// [`Boundary::uv_box`] before it is cut to the surface's domain ([`within_domain`]).
@@ -593,7 +634,7 @@ impl Boundary {
                 t.pieces.capacity() * size_of::<Piece>()
                     + t.nodes.capacity() * size_of::<Node>()
                     + t.runs.capacity() * size_of::<Run>()
-                    + t.areas.capacity() * size_of::<Ivl>(),
+                    + t.areas.capacity() * size_of::<(Ivl, usize)>(),
             )
         })
     }
@@ -727,8 +768,12 @@ impl Tree {
                 continue;
             }
             let first = pieces.len();
+            let mut pay = Counted::new(&mut *pay);
             if let Some(kept) = seed.and_then(|s| s.loops.get(li)?.as_ref()) {
                 let li = li as u32;
+                if kept.work > 0 && !pay.takes(|| kept.work) {
+                    return None;
+                }
                 pieces.extend(kept.pieces.iter().map(|p| Piece {
                     src: match p.src {
                         Src::Part {
@@ -749,11 +794,12 @@ impl Tree {
                     end: pieces.len() as u32,
                     root: 0,
                     lp: li,
+                    work: pay.work(),
                 });
                 continue;
             }
             let ended: Vec<Ended> =
-                (lp.uses.iter().map(|u| use_ends(u, pay))).collect::<Option<_>>()?;
+                (lp.uses.iter().map(|u| use_ends(u, &mut pay))).collect::<Option<_>>()?;
             if let Some(kept) = &mut kept_ends {
                 kept.extend(ended.iter().map(|e| e.ends));
             }
@@ -769,7 +815,7 @@ impl Tree {
                     let hold = ended.get(ui)?.hold;
                     for (a, b) in parts(interval.min(), interval.max(), n) {
                         let mut left = SPLIT_BUDGET;
-                        enclosed(curve, a, b, SPLITS, &mut left, &mut cut, pay)?;
+                        enclosed(curve, a, b, SPLITS, &mut left, &mut cut, &mut pay)?;
                     }
                     if rev {
                         cut.reverse();
@@ -809,6 +855,7 @@ impl Tree {
                     end: pieces.len() as u32,
                     root: 0,
                     lp: li as u32,
+                    work: pay.work(),
                 });
             }
         }
@@ -979,11 +1026,16 @@ impl Tree {
                     .copied()
             });
             let part = match kept {
-                Some(a) => a,
-                None => self.run_area(rec, undone, run, c, (k, taylor), pay)?,
+                Some((_, work)) if work > 0 && !pay.takes(|| work) => return None,
+                Some(kept) => kept,
+                None => {
+                    let mut pay = Counted::new(&mut *pay);
+                    let a = self.run_area(rec, undone, run, c, (k, taylor), &mut pay)?;
+                    (a, pay.work())
+                }
             };
             self.areas.push(part);
-            total = total + part;
+            total = total + part.0;
         }
         total.is_finite().then_some(total)
     }
@@ -2333,6 +2385,34 @@ mod tests {
         assert!(Seed::of_boundary(&new, &got, None, &other).is_none());
     }
 
+    /// What a boundary comes to is the record's own, whether its loops were enclosed or taken from
+    /// what an edit kept: every grant short of it ends the read, from a seed too, and the whole of
+    /// it gives the boundary.
+    #[test]
+    fn a_carried_loop_counts_what_it_took_to_find() {
+        let outer = polygon(&[(-3.0, -3.0), (3.0, -3.0), (3.0, 3.0), (-3.0, 3.0)]);
+        let round = conic_circle(Sense::Reversed);
+        let old = face(plane(), vec![outer.clone(), round.clone(), hole(2.0, 2.0)]);
+        let new = face(plane(), vec![outer, round, hole(-2.0, 2.0)]);
+        let seed = Seed::of_boundary(&old, &Boundary::build(&old), None, &new).unwrap();
+        let built = Boundary::build(&new);
+        assert!(built.work() > PARTS, "{}", built.work());
+        for s in [None, Some(&seed)] {
+            for grant in 0..=built.work() {
+                let (mut left, mut refused) = (grant, 0);
+                let got = Boundary::made_by(&new, s, |w| {
+                    left = left.checked_sub(w).ok_or_else(|| refused += 1)?;
+                    Ok::<_, ()>(())
+                });
+                assert!(refused <= 1, "{grant}: asked again after its error");
+                assert_eq!(got.is_ok(), grant == built.work(), "{grant}");
+                if let Ok(got) = got {
+                    assert_eq!(format!("{got:?}"), format!("{built:?}"));
+                }
+            }
+        }
+    }
+
     #[test]
     fn cutting_the_last_kept_loop_drops_the_seed() {
         use crate::cells::FaceCell;
@@ -3001,7 +3081,7 @@ mod tests {
             let mut calls = 0;
             let mut pay = |_| {
                 calls += 1;
-                Ok::<_, core::convert::Infallible>(())
+                Ok::<_, Infallible>(())
             };
             let Ok(region) = PaidRegion::read(f.clone(), &mut pay);
             assert_eq!(region.is_bounded(), f.is_bounded_region());
@@ -3053,13 +3133,13 @@ mod tests {
     #[test]
     fn a_query_beside_clustered_knots_pays_at_each_halving() {
         let f = dense_square(5_000, 0.3, 0.3 + 1e-9);
-        let free = |_| Ok::<_, core::convert::Infallible>(());
+        let free = |_| Ok::<_, Infallible>(());
         let Ok(region) = PaidRegion::read(f, &mut { free });
         let cell = Extent2d::from_bounds(0.3, 0.03 + 1e-9, 0.3, 0.03 + 1e-9).unwrap();
         let mut asked = Vec::new();
         let Ok(side) = region.side_cell(cell, &mut |n| {
             asked.push(n);
-            Ok::<_, core::convert::Infallible>(())
+            Ok::<_, Infallible>(())
         });
         assert_eq!(side, Some(UvSide::Inside));
         let whole = |n: &&u64| **n >= 5_000 / READ_PER_UNIT as u64;
@@ -3083,7 +3163,7 @@ mod tests {
         let p = 5.0 * TAU;
         let at = [(0.0, 0.0), (0.25 * p, 0.0), (0.25 * p, 1.0), (0.0, 1.0)];
         let Ok(region) = PaidRegion::read(face(rod.into(), vec![polygon(&at)]), &mut |_| {
-            Ok::<_, core::convert::Infallible>(())
+            Ok::<_, Infallible>(())
         });
         let first = |u: f64| {
             let cell = Extent2d::from_bounds(0.0, 0.5, u, 0.5).unwrap();

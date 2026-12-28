@@ -63,6 +63,40 @@ impl<F: FnMut(usize) -> bool> Payer for Parts<F> {
     }
 }
 
+/// Passes every step on to `pay`, and counts what its enclosures take: that is kept with what was read,
+/// for a later reading that finds it.
+pub(crate) struct Counted<'a, P> {
+    pay: &'a mut P,
+    work: usize,
+}
+
+impl<'a, P> Counted<'a, P> {
+    pub(crate) const fn new(pay: &'a mut P) -> Self {
+        Self { pay, work: 0 }
+    }
+
+    /// What the enclosures took until now.
+    pub(crate) const fn work(&self) -> usize {
+        self.work
+    }
+}
+
+impl<P: Payer> Payer for Counted<'_, P> {
+    fn takes(&mut self, work: impl FnOnce() -> usize) -> bool {
+        let work = work();
+        self.work = self.work.saturating_add(work);
+        self.pay.takes(|| work)
+    }
+
+    fn stores(&mut self, work: impl FnOnce() -> usize) -> bool {
+        self.pay.stores(work)
+    }
+
+    fn ended(&self) -> bool {
+        self.pay.ended()
+    }
+}
+
 /// Pays for every step.
 pub(crate) struct All<'a, F, E> {
     pay: &'a mut F,

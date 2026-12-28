@@ -28352,7 +28352,7 @@ solidcore_ops::surface_cvs::tied	solidcore-ops	surface_cvs.rs	551	6	ops	ported	s
 solidcore_ops::surface_cvs::move_cvs	solidcore-ops	surface_cvs.rs	567	19	ops	ported	scx_local::cvs::move_face_cvs	MEASURED	PI-ops	move control points of a sheet net with seams shut: scx-local move_face_cvs and move_face_net (PT22)
 solidcore_ops::surface_cvs::face_sheet	solidcore-ops	surface_cvs.rs	597	7	ops	partial	scx_local::cvs::edit_net	MEASURED	PF2987	pin-shape: none. the face as a sheet the edit moves: analytic faces on their exact form (PF2961); plane faces on the Coons spline (PF2987), uses on its sides in loop order (sheet_sided_loop); kept lines and polynomial splines get exact affine pcurves, kept conics take the side as their curve; a three-sided face passes its pole as a collapsed edge; the pin refits kept pcurves; a kept conic on a curved neighbour is refused (follow-up row); changed at pin 1551075095 (repin-c37): port of the old behaviour, #34892, PF10643
 solidcore_ops::surface_cvs::face_net	solidcore-ops	surface_cvs.rs	633	3	ops	ported	scx_local::cvs::move_face_cvs	MEASURED	PI-ops	move control points of a sheet net with seams shut: scx-local move_face_cvs and move_face_net (PT22)
-solidcore_ops::surface_cvs::side_in	solidcore-ops	surface_cvs.rs	640	18	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit
+solidcore_ops::surface_cvs::side_in	solidcore-ops	surface_cvs.rs	640	18	ops	ported	scx_local::cvs::side_in	JUDGED	PI-ledger	PF11328: a line, a level angle line, or a spline of two points exactly on the side; the pin takes any polynomial spline with every control point there
 solidcore_ops::surface_cvs::sided_loop	solidcore-ops	surface_cvs.rs	683	13	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit; body changed at pin 0b976da3bc (repin-c32, behaviour change): #37477
 solidcore_ops::surface_cvs::sheet_sided_loop	solidcore-ops	surface_cvs.rs	709	23	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit; body changed at pin 6fc7c8262c (repin-c27, behaviour change): #36261
 solidcore_ops::surface_cvs::on_side	solidcore-ops	surface_cvs.rs	774	8	ops	replaced	scx typed API: &Brep and typed ids; no record order, record index or Order mapping	JUDGED	PI-ops	record side/loop helpers of the control net edit
@@ -50468,18 +50468,18 @@ solidcore_ops::form_cage::offset_aims	solidcore-ops	form_cage.rs	199	17	ops	unma
 solidcore_ops::form_cage::bound_aims	solidcore-ops	form_cage.rs	219	12	ops	unmapped			PI-ledger	new at pin 1551075095 (repin-c37): #40710, PF10643
 solidcore_ops::form_cage::offset_limit	solidcore-ops	form_cage.rs	234	11	ops	unmapped			PI-ledger	new at pin 1551075095 (repin-c37): #40710, PF10643
 solidcore_ops::stop::crosses_body_interior	solidcore-ops	stop.rs	377	30	ops	unmapped			PI-ledger	new at pin 1551075095 (repin-c37): #41828, PF10630
-solidcore_ops::surface_cvs::convert::FaceConverted::already	solidcore-ops	surface_cvs/convert.rs	72	3	ops	unmapped			PI-ledger	new at pin 1551075095 (repin-c37): #34892, PF10643
-solidcore_ops::surface_cvs::convert::<ConvertRefusal as From>::from	solidcore-ops	surface_cvs/convert.rs	116	3	ops	unmapped			PI-ledger	new at pin 1551075095 (repin-c37): #34892, PF10643
-solidcore_ops::surface_cvs::convert::pcurve_ends	solidcore-ops	surface_cvs/convert.rs	134	6	ops	unmapped			PI-ledger	new at pin 1551075095 (repin-c37): #34892, PF10643
-solidcore_ops::surface_cvs::convert::on_own_plane	solidcore-ops	surface_cvs/convert.rs	144	7	ops	unmapped			PI-ledger	new at pin 1551075095 (repin-c37): #34892, PF10643
-solidcore_ops::surface_cvs::convert::side_line	solidcore-ops	surface_cvs/convert.rs	169	25	ops	unmapped			PI-ledger	new at pin 1551075095 (repin-c37): #34892, PF10643
-solidcore_ops::surface_cvs::convert::net_passes	solidcore-ops	surface_cvs/convert.rs	199	10	ops	unmapped			PI-ledger	new at pin 1551075095 (repin-c37): #34892, PF10643
-solidcore_ops::surface_cvs::convert::stays_valid	solidcore-ops	surface_cvs/convert.rs	216	11	ops	unmapped			PI-ledger	new at pin 1551075095 (repin-c37): #34892, PF10643
-solidcore_ops::surface_cvs::convert::on_edit_net	solidcore-ops	surface_cvs/convert.rs	242	37	ops	unmapped			PI-ledger	new at pin 1551075095 (repin-c37): #34892, PF10643
-solidcore_ops::surface_cvs::convert::reach	solidcore-ops	surface_cvs/convert.rs	283	17	ops	unmapped			PI-ledger	new at pin 1551075095 (repin-c37): #34892, PF10643
-solidcore_ops::surface_cvs::convert::plan	solidcore-ops	surface_cvs/convert.rs	302	23	ops	unmapped			PI-ledger	new at pin 1551075095 (repin-c37): #34892, PF10643
-solidcore_ops::surface_cvs::convert::convert_faces	solidcore-ops	surface_cvs/convert.rs	343	6	ops	unmapped			PI-ledger	new at pin 1551075095 (repin-c37): #34892, PF10643
-solidcore_ops::surface_cvs::convert::convert_faces_unchecked	solidcore-ops	surface_cvs/convert.rs	357	81	ops	unmapped			PI-ledger	new at pin 1551075095 (repin-c37): #34892, PF10643
+solidcore_ops::surface_cvs::convert::FaceConverted::already	solidcore-ops	surface_cvs/convert.rs	72	3	ops	replaced	scx_local::NurbsForm::Already	JUDGED	PI-ledger	PF11032 (12-28): whole
+solidcore_ops::surface_cvs::convert::<ConvertRefusal as From>::from	solidcore-ops	surface_cvs/convert.rs	116	3	ops	replaced	scx_local::LocalError	JUDGED	PI-ledger	PF11032: the crate has one error
+solidcore_ops::surface_cvs::convert::pcurve_ends	solidcore-ops	surface_cvs/convert.rs	134	6	ops	replaced	scx_local::cvs::coons_ends	JUDGED	PI-ledger	PF11032: a side's corners from its box
+solidcore_ops::surface_cvs::convert::on_own_plane	solidcore-ops	surface_cvs/convert.rs	144	7	ops	ported	scx_local::cvs::convert::on_plane	JUDGED	PI-ledger	PF11032 (12-28): whole
+solidcore_ops::surface_cvs::convert::side_line	solidcore-ops	surface_cvs/convert.rs	169	25	ops	replaced	scx_local::cvs::convert::side_uses	JUDGED	PI-ledger	PF11032: a line or polynomial edge is affine on its side by construction, a conic takes its exact pcurve in its angle; no gap search
+solidcore_ops::surface_cvs::convert::net_passes	solidcore-ops	surface_cvs/convert.rs	199	10	ops	replaced	scx_surface::nurbs_health	JUDGED	PI-ledger	PF11032: the net as a surface alone
+solidcore_ops::surface_cvs::convert::stays_valid	solidcore-ops	surface_cvs/convert.rs	216	11	ops	not-needed		JUDGED	PI-ledger	PF11032: scx operations do not check their own results; no edge or vertex changes
+solidcore_ops::surface_cvs::convert::on_edit_net	solidcore-ops	surface_cvs/convert.rs	242	37	ops	ported	scx_local::cvs::convert::lay	JUDGED	PI-ledger	PF11032 (12-28): whole
+solidcore_ops::surface_cvs::convert::reach	solidcore-ops	surface_cvs/convert.rs	283	17	ops	replaced	scx_bodyq::nurbs_image	JUDGED	PI-ledger	PF11032: the box encloses the loops
+solidcore_ops::surface_cvs::convert::plan	solidcore-ops	surface_cvs/convert.rs	302	23	ops	ported	scx_local::cvs::convert::plan	JUDGED	PI-ledger	PF11032 (12-28): whole
+solidcore_ops::surface_cvs::convert::convert_faces	solidcore-ops	surface_cvs/convert.rs	343	6	ops	ported	scx_local::convert_faces	JUDGED	PI-ledger	PF11032 (12-28): whole
+solidcore_ops::surface_cvs::convert::convert_faces_unchecked	solidcore-ops	surface_cvs/convert.rs	357	81	ops	ported	scx_local::convert_faces	JUDGED	PI-ledger	PF11032: the mode is the context's
 solidcore_ops::surface_cvs::face_sheet_of	solidcore-ops	surface_cvs.rs	611	16	ops	unmapped			PI-ledger	new at pin 1551075095 (repin-c37): #34892, PF10643
 solidcore_ops::sweep::railed::closed_loft	solidcore-ops	sweep/railed.rs	651	69	ops	unmapped			PI-ledger	new at pin 1551075095 (repin-c37): #37918, PF10631
 solidcore_ops::sweep::railed::followed	solidcore-ops	sweep/railed.rs	729	63	ops	unmapped			PI-ledger	new at pin 1551075095 (repin-c37): #37918, PF10631

@@ -137,6 +137,20 @@ impl FaceRecord {
         extent.expanded(extent_tol(loose))?.intersect(loose)
     }
 
+    /// The record's boundary, `charge` told of its work ([`Face::uv_box_by`]).
+    fn boundary_by<E>(&self, mut charge: impl FnMut(u64) -> Result<(), E>) -> Result<&Boundary, E> {
+        let slot = Boundary::slot(&self.cells);
+        if let Some(made) = slot.get() {
+            if made.work() > 0 {
+                charge(made.work() as u64)?;
+            }
+            return Ok(made);
+        }
+        let made = Boundary::made_by(self, self.cells.seed(), |w| charge(w as u64))?;
+        // A concurrent reader can only have stored the same boundary.
+        Ok(slot.get_or_init(|| Box::new(made)))
+    }
+
     /// A cache hit must fail at the same unit as a cold search, even
     /// when the remaining grant covers only part of the recorded work.
     fn extent_within(
@@ -738,6 +752,24 @@ impl<S: Stage> Face<'_, S> {
     #[must_use]
     pub fn uv_box(self) -> Option<Extent2d> {
         Boundary::of(self.rec).uv_box()
+    }
+
+    /// [`Face::uv_box`] for a caller that pays for it or may stop it: the boundary it is read from is
+    /// what every other read of the face's uv starts with, and on a thin loop of many curves its area
+    /// takes hundreds of enclosures a curve before its sign shows.
+    ///
+    /// `charge` is told before each enclosure of a part of a curved pcurve what it comes to, 1 for a
+    /// part on a single knot span. A boundary read before, by any read, is charged whole at once: the
+    /// sum is the same. The rest is not told: a few passes over the uses and their stored poles.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the read; nothing of the boundary is kept then.
+    pub fn uv_box_by<E>(
+        self,
+        charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<Extent2d>, E> {
+        Ok(self.rec.boundary_by(charge)?.uv_box())
     }
 
     /// [`Face::uv_box`] for a caller that proves something of the whole face from it: nothing
