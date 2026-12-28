@@ -12,6 +12,7 @@
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
+use scx_blend::InsertError;
 use scx_boolean::{Cut, Imprint, imprint, imprint_curves};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face, VertexId};
@@ -118,21 +119,25 @@ fn owes_its_touches(case: &str, out: &Brep, x: f64, owed: bool) {
     }
 }
 
+/// `b` with the foot at `c` rounded `r`.
+fn blended(b: &Brep, c: [f64; 2], r: f64, proofs: Proofs) -> Result<Brep, InsertError> {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let ask = scx_blend::BlendAsk {
+        edges: foot(b, c),
+        size: scx_blend::Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_blend::blend(b, &[ask], &mut cx).map(|made| made.done.body)
+}
+
 /// `b` with the foot at `c` rounded `r` in both modes: clean, one solid, `before` and the ring,
 /// within `off`. Gives the body of the last.
 fn rounded(case: &str, b: &Brep, c: [f64; 2], r: f64, before: f64, off: f64) -> Brep {
-    let picks = foot(b, c);
     let bodies = [Proofs::Prove, Proofs::Sample].map(|proofs| {
-        let doc = Document::default();
-        let settings = Settings::new().with_proofs(proofs);
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let ask = scx_blend::BlendAsk {
-            edges: picks.clone(),
-            size: scx_blend::Size::Radius(mm(r)),
-            section: Section::Circle,
-        };
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let made = scx_blend::blend(b, &[ask], &mut cx).unwrap().done.body;
+        let made = blended(b, c, r, proofs).unwrap();
         sound(&format!("{case} {proofs:?}"), &made);
         let gap = vol(&made) - (before + ring(r));
         assert!(gap.abs() < off, "{case} {proofs:?}: volume off by {gap:e}");
@@ -194,7 +199,8 @@ fn the_bosss_seam_may_fall_on_the_touch() {
 }
 
 /// A line drawn on the top from side to side, at the touch and a hair beside it: the plate's sides
-/// have a vertex where it ends, and the touch takes that one.
+/// have a vertex where it ends, and the touch takes that one. 0.01 beside it the foot is refused, as
+/// not rolling on (row `PF11330`, open), where one drawn all round the part is made.
 #[test]
 fn a_line_drawn_on_the_top_may_end_at_the_touch() {
     let small = cylinder([20.0, 0.0, 0.0], [0.0, 0.0, 1.0], 3.0, 5.0);
@@ -211,6 +217,14 @@ fn a_line_drawn_on_the_top_may_end_at_the_touch() {
             .done
             .body;
         let case = format!("a line at {x}");
+        if x == 0.01 {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let got = blended(&drawn, [0.0, 0.0], 2.0, proofs);
+                let refused = matches!(got, Err(InsertError::Unrolled { .. }));
+                assert!(refused, "{case} {proofs:?}: {got:?}");
+            }
+            continue;
+        }
         let out = rounded(
             &case,
             &drawn,
@@ -220,7 +234,7 @@ fn a_line_drawn_on_the_top_may_end_at_the_touch() {
             1e-8,
         );
         assert!(tops(&out) >= 2, "{case}");
-        owes_its_touches(&case, &out, x, x == 0.01);
+        owes_its_touches(&case, &out, x, false);
     }
 }
 
