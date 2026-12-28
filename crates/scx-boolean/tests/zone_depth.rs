@@ -463,11 +463,12 @@ fn a_boss_over_the_side_by_the_resolution_joins_the_block_however_little_height_
 }
 
 /// That boss, flush on the top, at the one stored place 7e-14 past the resolution where its depth is the
-/// edges' reach to the last digit, and the places next to it (row PF10330, open): there the block given
-/// first is refused by name, its union, its difference and what the two share, which is nothing. The
-/// union with the boss first is refused too, at the block's side: an edge there stands off it by its
-/// ends' reach, to the last digits, and an edge is given that beside a merged end alone (PF10078). No
-/// body is wrong. A step to either side the union is right in both orders.
+/// edges' reach to the last digit, and the places next to it (row PF10330, open). There both orders are
+/// refused by name, each in its own way. The block given first is `Defect(Trace)`: its union, its
+/// difference and what the two share, which is nothing. The boss given first is `Unsupported(Pcurve)`
+/// at the block's side: an edge stands off it by its ends' reach, to the last digits, and an edge is
+/// given that beside a merged end alone (PF10078). No body is wrong. A step to either side the union is
+/// right in both orders.
 #[test]
 fn a_boss_at_the_very_reach_past_the_side_is_refused_and_a_step_beside_it_joins() {
     let doc = Document::default();
