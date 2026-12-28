@@ -5250,8 +5250,10 @@ pub(crate) fn split(s: &mut Points, sides: &[[u32; 2]], surface: &Surface) -> Op
     Some(())
 }
 
+// perf: the same cuts either way. Reading the places costs about what 60 looks through the lists
+// do, on lists of 1,000 sides as on lists of 16,000.
 /// The fewest sides cut at once worth reading [`Places`] for.
-const MANY_CUTS: usize = 16;
+const MANY_CUTS: usize = 64;
 
 /// Where the sides of a face's lists are, to cut many without a look through every list for each.
 /// A side is cut at a point added for it, so none made by a cut is cut after it.
@@ -7159,6 +7161,44 @@ mod tests {
         s.segments = (0..n + 2).map(|i| [i, (i + 1) % (n + 2)]).collect();
         let tris = (1..=n).map(|k| [0, k, k + 1]).collect();
         (s, surface, tris)
+    }
+
+    /// Many sides cut at once end as they do cut one at a time: every list the same, in the same
+    /// order. Sides on a segment twice, on a crease, guide, fan or ring, on several, on none, given
+    /// either way round and given twice.
+    #[test]
+    fn many_sides_cut_at_once_are_cut_as_one_by_one() {
+        let made = |n: u32| {
+            let (mut s, surface, _) = stack(n);
+            let lap = |i: u32| [i % (n + 2), (i + 1) % (n + 2)];
+            s.segments.extend((0..n).step_by(3).map(|i| [i + 1, i]));
+            s.creases = (0..n).step_by(4).map(lap).collect();
+            s.creases.extend((0..n).step_by(8).map(lap));
+            s.guides = vec![(0..n).collect(), (0..n).rev().step_by(2).collect()];
+            s.fans = (0..n).step_by(2).map(|i| [i, i + 1, n + 1]).collect();
+            s.fans.extend((1..n).step_by(5).map(|i| [n + 1, i + 1, i]));
+            s.ring = (0..n).step_by(5).map(|i| (lap(i), 3)).collect();
+            (s, surface)
+        };
+        for n in [MANY_CUTS, 40, 90].map(|n| u32::try_from(n).unwrap()) {
+            let mut sides: Vec<[u32; 2]> = (0..n + 2).map(|i| [i, (i + 1) % (n + 2)]).collect();
+            sides.extend((0..n / 2).map(|i| [i + 2, i]));
+            sides.extend((0..n).step_by(3).map(|i| [n + 1, i]));
+            sides.extend((0..n).step_by(8).map(|i| [i + 1, i]));
+            let (mut once, surface) = made(n);
+            let (mut each, _) = made(n);
+            split(&mut once, &sides, &surface).unwrap();
+            for &side in &sides {
+                split(&mut each, &[side], &surface).unwrap();
+            }
+            assert!(once.segments.len() > made(n).0.segments.len());
+            assert_eq!(once.uv, each.uv);
+            assert_eq!(once.segments, each.segments);
+            assert_eq!(once.creases, each.creases);
+            assert_eq!(once.guides, each.guides);
+            assert_eq!(once.fans, each.fans);
+            assert_eq!(once.ring, each.ring);
+        }
     }
 
     /// Ears stacked on one another are each tried twice, not once for every flip, and all are
