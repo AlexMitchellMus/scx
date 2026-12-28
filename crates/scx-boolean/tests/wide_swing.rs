@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Two cylinders crossed at right angles with offset axes, the section one closed curve that
-//! swings round a cylinder's wall by more than half a turn and back. Its pcurve there is exact, on one
-//! copy of the angle throughout, for any swing under a whole turn (rows `PF10324` and `PF11013`).
+//! swings round a cylinder's wall by more than half a turn and back. A swing under a
+//! whole turn is eligible for an exact pcurve there, on one copy of the angle throughout, and has it
+//! where that is proved, as on the walls here (rows `PF10324` and `PF11013`).
 //!
 //! **Truth.** `a`, radius `ra`, runs along `z`; `b`, radius `rb`, along `x`, its axis at
 //! `y = d`. The slice at `y` that they share is a rectangle of sides `2 sqrt(ra^2 - y^2)` and
