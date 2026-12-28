@@ -86,6 +86,8 @@ enum Least {
 
 /// The tolerances and stops of tests 12 and 14 ([`ShapeCheck::scan_with`]'s).
 pub(super) struct Tests<'a> {
+    /// Test 14 is decided independently on the used conic.
+    pub(super) conic: bool,
     /// Test 12's speed tolerance.
     pub(super) tol: f64,
     /// Test 14's radius tolerance (row PF4510).
@@ -139,8 +141,9 @@ pub(super) fn tests_12_14(
     // that fails is each test screened on its own, as the pin does
     let both = whole.enclosed_clears(breaks, tests.tol, tests.radius_tol, budget, stop)?;
     let speed_clears = both || whole.enclosed_clears(breaks, tests.tol, 0.0, budget, stop)?;
-    let radius_clears =
-        both || whole.enclosed_clears(breaks, f64::MIN_POSITIVE, tests.radius_tol, budget, stop)?;
+    let radius_clears = tests.conic
+        || both
+        || whole.enclosed_clears(breaks, f64::MIN_POSITIVE, tests.radius_tol, budget, stop)?;
 
     // Test 12: the answers in order, those on the curve's ends skipped.
     let speeds = if speed_clears {

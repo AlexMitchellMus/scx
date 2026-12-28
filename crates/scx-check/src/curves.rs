@@ -41,8 +41,13 @@
 //! after a crease (`crate::crease_turn`): that answer hangs on both faces.
 //!
 //! **Work.** The edges share what is left of the budget as the gaps do (74 R6): one unit per
-//! piece a property search looks at. Only NURBS edges are read, so a body of lines, arcs and
-//! procedural curves costs what it did.
+//! piece a property search looks at. In the full check, analytic ellipses and regular
+//! rational quadratic arcs have their own radius test on the used interval (issue #743).
+//! The latter still undergo all other shape tests on the enclosing spans. The repair
+//! reading and the other curves retain PF4510.
+
+pub(crate) mod conic;
+pub(crate) mod section;
 
 use core::convert::Infallible;
 use std::sync::Arc;
@@ -64,6 +69,18 @@ use crate::gaps::Found;
 use crate::knee::{self, Knee};
 use crate::trims::{BLOCK, bounds_plane, faces_tangent, pay};
 
+fn record_radius(out: &mut Found, edge: EdgeId, radius: conic::Radius) {
+    match radius {
+        conic::Radius::Clear => {}
+        conic::Radius::Below { at, .. } => out.list.push(Finding::CurveShape {
+            edge,
+            test: ShapeTest::Radius,
+            at,
+        }),
+        conic::Radius::Open(open) => out.undecided.push(Undecided::CurveShape { edge, open }),
+    }
+}
+
 /// The shape answers of the body's NURBS edge curves, by edge order, the edges sharing what
 /// is left of `budget`.
 /// Each test 14 failure passed over as a true knee is pushed to `knees` ([`crate::knee`]).
@@ -73,15 +90,38 @@ use crate::trims::{BLOCK, bounds_plane, faces_tangent, pay};
 pub(crate) fn run(
     body: &Brep,
     scratch: &mut Scratch,
+    sections: &mut section::Sections<'_>,
     proofs: Proofs,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
-    run_on(body, scratch, None, false, proofs, knees, budget, stop)
+    let mut out = run_on(
+        body,
+        scratch,
+        None,
+        Some(sections),
+        proofs,
+        knees,
+        budget,
+        stop,
+    )?;
+    for edge in body.edges() {
+        if let EdgeShape::Curve {
+            curve: Curve::Ellipse(e),
+            interval,
+        } = edge.shape()
+        {
+            stop.check().map_err(|_| CheckError::Cancelled)?;
+            let radius = conic::ellipse(e, *interval, body.resolution().zone().mm());
+            let radius = sections.edge_radius(edge, radius, budget, stop)?;
+            record_radius(&mut out, edge.id(), radius);
+        }
+    }
+    Ok(out)
 }
 
-/// [`run`] on the edges `only` (all where `None`); with `every`, each proved failure is a
+/// [`run`] on the edges `only` (all where `None`); without `sections`, each proved failure is a
 /// finding ([`ShapeCheck::failures_in`]: one per run for tests 12 and 14, one a test under
 /// [`Proofs::Sample`]), not only the first
 /// (`crate::shapes`, the cusp heal's reading).
@@ -90,7 +130,7 @@ pub(crate) fn run_on(
     body: &Brep,
     scratch: &mut Scratch,
     only: Option<&[EdgeId]>,
-    every: bool,
+    mut sections: Option<&mut section::Sections<'_>>,
     proofs: Proofs,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
@@ -146,7 +186,7 @@ pub(crate) fn run_on(
             }),
             res,
         };
-        if every {
+        let Some(sections) = sections.as_deref_mut() else {
             let all = check
                 .failures_in(proofs, &mut sub, stop)
                 .settle_with(|m| out.unchecked.push((id, m.site().owed())));
@@ -171,7 +211,7 @@ pub(crate) fn run_on(
             }
             budget.record(sub.used().min(share));
             continue;
-        }
+        };
         // a test 14 failure the edge's certificate and its faces' closed forms prove to be the
         // crossing's own knee is passed over (PF2147), and one of test 8 or 14 where the crossing
         // turns a corner on a crease (PF11407), test 14 then read on on both sides of it; asked only of a failure, and the knees
@@ -180,7 +220,16 @@ pub(crate) fn run_on(
         // resolution, the proofs and these answers, so a kept scan whose answers are asked
         // again and match is the scan (module docs, the memo).
         let zone = res.zone().mm();
-        let key = kept_bits(curve, [lo, hi], check.ends, res.zone().mm(), proofs);
+        // The conic decision reads the original homogeneous data and the exact
+        // interval. Keep it out of the memo keyed by enclosing knot spans.
+        let conic = conic::spatial(curve, interval, zone, &mut sub, stop)?;
+        let key = if let Some(radius) = conic {
+            let radius = sections.edge_radius(edge, radius, &mut sub, stop)?;
+            record_radius(&mut out, id, radius);
+            None
+        } else {
+            kept_bits(curve, [lo, hi], check.ends, zone, proofs)
+        };
         let mut miss = None;
         let mut kept = None;
         if let Some(bits) = key {
@@ -230,7 +279,11 @@ pub(crate) fn run_on(
                     Some((_, Some(over))) => Pass::Stretch(over),
                 })
             };
-            let decision = check.run_passing_in(proofs, &mut pass, &mut sub, stop);
+            let decision = if conic.is_some() {
+                check.run_except_radius_in(proofs, &mut pass, &mut sub, stop)
+            } else {
+                check.run_passing_in(proofs, &mut pass, &mut sub, stop)
+            };
             let mark = decision.mark();
             let scanned = decision.settle_with(|m| out.unchecked.push((id, m.site().owed())));
             // what a crease was asked for hangs on both faces, and is asked again at its cost
