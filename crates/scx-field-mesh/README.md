@@ -196,7 +196,9 @@ skip the search. When it runs out, extraction continues with the planes found
 so far. Inserting a plane can split distant cells too. Both passes spend the
 same work and cell budgets. Exhausting either limit aborts the operation.
 Set `fit` to true to project vertices on the final grid. These probes can miss
-features, and fitting can still introduce contacts.
+features, and fitting can still introduce contacts. The added planes can also
+break up a feature that the plain grid happened to get right, or meet a link
+error that ends the call. Compare with a mesh made without the search.
 
 Each finest cell uses six tetrahedra. Inside one tetrahedron each field
 interpolates linearly. The other fields split its zero polygon into patches.

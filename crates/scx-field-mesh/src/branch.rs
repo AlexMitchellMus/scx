@@ -171,6 +171,8 @@ pub struct Refinement {
 /// cell and shared work limits cover both passes. Unresolved cells refer to
 /// the final grid. Sampling can miss features even then. As with
 /// [`fitted_with_budget`], fitting can introduce contacts.
+/// The refined grid can also fail, or get a feature wrong, where the plain
+/// grid did not.
 ///
 /// # Errors
 ///
