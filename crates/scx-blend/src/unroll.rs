@@ -185,9 +185,9 @@ pub(crate) fn at_cut(s: &Surface, c: &Curve2, over: Extent1d, t: f64) -> Option<
 }
 
 /// The net `s` is, in its own `uv`: a NURBS face's, or that of a round kept as its blend
-/// ([`scx_surface::Procedural::exact_net`]). The band of a round rolled once about a circle closes on that net as a
-/// NURBS face does, and has no period to say so (row `PF11229`: the rail past its cut, traced on the
-/// unrolled net, stayed a turn outside the face).
+/// ([`scx_surface::Procedural::exact_net`]). The band of a round rolled once about a circle
+/// closes on that net as a NURBS face does, and has no period to say so (row `PF11229`: the
+/// rail past its cut, traced on the unrolled net, stayed a turn outside the face).
 fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
     match s {
         Surface::Nurbs(n) => Some(n),
@@ -197,9 +197,9 @@ fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
 }
 
 /// The axis `s` closes on, its length and its domain along it: that of a NURBS face or a round's
-/// band whose net ([`net_of`]) closes exactly ([`closed_axis`]), or an offset's whose definition has a period along one axis
-/// (its base closing smoothly, research 88 `PF960`), where a closed chamfer's support was
-/// a net of it unrolled ([`crate::trace`]).
+/// band whose net ([`net_of`]) closes exactly ([`closed_axis`]), or an offset's whose
+/// definition has a period along one axis (its base closing smoothly, research 88 `PF960`),
+/// where a closed chamfer's support was a net of it unrolled ([`crate::trace`]).
 fn closed_on(s: &Surface) -> Option<(ParamAxis, f64, Extent1d)> {
     if let Some(n) = net_of(s) {
         let (axis, l) = closed_axis(n)?;
