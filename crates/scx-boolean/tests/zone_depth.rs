@@ -464,8 +464,10 @@ fn a_boss_over_the_side_by_the_resolution_joins_the_block_however_little_height_
 
 /// That boss, flush on the top, at the one stored place 7e-14 past the resolution where its depth is the
 /// edges' reach to the last digit, and the places next to it (row PF10330, open): there the block given
-/// first is refused by name, its union, its difference and what the two share, which is nothing. No
-/// body is wrong. A step to either side, and with the boss first, the union is right.
+/// first is refused by name, its union, its difference and what the two share, which is nothing. The
+/// union with the boss first is refused too, at the block's side: an edge there stands off it by its
+/// ends' reach, to the last digits, and an edge is given that beside a merged end alone (PF10078). No
+/// body is wrong. A step to either side the union is right in both orders.
 #[test]
 fn a_boss_at_the_very_reach_past_the_side_is_refused_and_a_step_beside_it_joins() {
     let doc = Document::default();
@@ -490,14 +492,14 @@ fn a_boss_at_the_very_reach_past_the_side_is_refused_and_a_step_beside_it_joins(
         }
     }
     let b = boss(at);
-    hold(
-        [&b, &block],
-        BooleanOp::Union,
-        1,
-        want,
-        1e-5,
-        doc,
-        "boss first",
+    let got = boolean(&b, &block, BooleanOp::Union, &mut PlainCx::new().cx(&doc));
+    assert!(
+        matches!(
+            &got,
+            Err(BooleanError::Unsupported(BooleanUnsupported::Pcurve { .. }))
+        ),
+        "boss first: {:?}",
+        got.map(|d| d.body.faces().count())
     );
     for op in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect] {
         let got = boolean(&block, &b, op, &mut PlainCx::new().cx(&doc));
