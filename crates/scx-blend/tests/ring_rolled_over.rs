@@ -294,7 +294,8 @@ fn ridge(turn: f64) -> (Brep, [EdgeId; 2]) {
     };
     let wide = foot([-1.0, 20.0], 5.0, 15.0, turn);
     let b = join(&foot([0.0, 15.0], 4.0, 20.0, 0.0), &wide, BooleanOp::Union);
-    let (t, (s, c)) = (ridge_at(), fmath::sin_cos((0.5 * turn).to_radians()));
+    // 10 degrees is on the arc between the seams, 250 on the other
+    let (t, (s, c)) = (ridge_at(), fmath::sin_cos(10.0_f64.to_radians()));
     let between = Point3::new((5.0 + t) * c, (5.0 + t) * s, t);
     let arcs = [
         edge_through(&b, aside(5.0 + t, t)),
