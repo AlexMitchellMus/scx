@@ -8,7 +8,7 @@
 //! directly. Only the real end arc determines the number of fan triangles.
 //! All of them still go through the ordinary triangle reader.
 
-use super::{Budget, Point2, Points, Split, Surface, TessError};
+use super::{Budget, Point2, Points, Split, Surface, TessError, TessUnsupported};
 use crate::shape::cuttable;
 
 /// How many zones apart two stations on a segment may be and still be one: past the one zone
@@ -20,10 +20,11 @@ const NEAR: f64 = 2.0;
 /// of its samples ([`crate::edge::station_slack`]).
 const ULPS: f64 = 512.0;
 
-/// The most units the passes of one face's sections may take in all, each pass a unit a
-/// triangle: past it the face is refused by name, before the cuts for the pass that would go
-/// over are asked of the wire. The rest of a drawing is then still made out of the common
-/// budget. The most seen to build takes a quarter of it (0.01 mm on 100 at a turn of 0.2);
+/// The most units one face's sections may take in all, whatever the caller's grant: each
+/// pass's triangles and the walks that prepare it, a decline's too ([`Share`]). Past it the
+/// face is refused by name, where it can before the cuts for the pass that would go over are
+/// asked of the wire ([`Sections::next_pass`]). The rest of a drawing is then still made out
+/// of the common budget. The most seen to build takes a quarter of it (0.01 mm on 100 at a turn of 0.2);
 /// at a turn of 0.05 that round asks for over eight times it.
 pub(crate) const MOST_WORK: u64 = 1 << 20;
 
@@ -68,6 +69,47 @@ impl<'a> Poll<'a> {
     }
 }
 
+/// The common budget as one face's sections draw on it: every charge is held to what is left
+/// of the face's own [`MOST_WORK`] before it is taken.
+pub(crate) struct Share<'a> {
+    budget: &'a mut Budget,
+    took: u64,
+    over: TessUnsupported,
+}
+
+impl<'a> Share<'a> {
+    /// `took` units were taken before; `over` is the refusal past the share.
+    pub(crate) fn new(budget: &'a mut Budget, took: u64, over: TessUnsupported) -> Self {
+        Self { budget, took, over }
+    }
+
+    /// The units taken in all, those before this share's among them.
+    pub(crate) fn took(&self) -> u64 {
+        self.took
+    }
+
+    /// Takes `work` units off both. One too many for the face alone is not taken and refuses
+    /// the face; where the common budget has less left than the face, its end is the answer.
+    fn charge(&mut self, work: u64) -> Result<(), TessError> {
+        let left = MOST_WORK.saturating_sub(self.took);
+        if work > left && self.budget.remaining() >= left {
+            return Err(TessError::Unsupported(self.over));
+        }
+        self.budget.charge(work)?;
+        self.took = self.took.saturating_add(work);
+        Ok(())
+    }
+
+    /// Refuses the face where `work` units still to come go past its share: no budget however
+    /// large would make it, so what the common one has left is not read.
+    pub(crate) fn allows(&self, work: u64) -> Result<(), TessError> {
+        if self.took.saturating_add(work) > MOST_WORK {
+            return Err(TessError::Unsupported(self.over));
+        }
+        Ok(())
+    }
+}
+
 /// Local indices on both rails, from the tip out, and along the far arc
 /// from the first rail to the second. The pole runs the same way as the arc.
 pub(crate) struct Sections {
@@ -75,6 +117,8 @@ pub(crate) struct Sections {
     arc: Vec<u32>,
     pole: Vec<u32>,
     reverse: bool,
+    /// How many creases [`Sections::hold`] was asked for.
+    creases: usize,
 }
 
 impl Sections {
@@ -89,7 +133,7 @@ impl Sections {
         lines: &super::Lines<'_>,
         s: &Points,
         zone: f64,
-        budget: &mut Budget,
+        share: &mut Share<'_>,
         poll: &mut Poll<'_>,
     ) -> Result<Option<(Self, Vec<Split>)>, TessError> {
         use scx_brep::{EdgeShape, UseGeom};
@@ -118,10 +162,10 @@ impl Sections {
         let (Some(a_count), Some(width), Some(b_count)) = (count(a), count(end), count(b)) else {
             return Ok(None);
         };
-        let Some(r) = Self::of(s, [a_count, width, b_count], budget, poll)? else {
+        let Some(r) = Self::of(s, [a_count, width, b_count], share, poll)? else {
             return Ok(None);
         };
-        let Some(cuts) = r.align(s, zone, budget, poll)? else {
+        let Some(cuts) = r.align(s, zone, share, poll)? else {
             return Ok(None);
         };
         if !cuts.is_empty()
@@ -150,10 +194,10 @@ impl Sections {
     pub(super) fn of(
         s: &Points,
         intervals: [usize; 3],
-        budget: &mut Budget,
+        share: &mut Share<'_>,
         poll: &mut Poll<'_>,
     ) -> Result<Option<Self>, TessError> {
-        budget.charge(s.uv.len() as u64)?;
+        share.charge(s.uv.len() as u64)?;
         let found = Self::walk(s, intervals, poll);
         poll.done(found)
     }
@@ -268,6 +312,7 @@ impl Sections {
             arc,
             pole,
             reverse,
+            creases: 0,
         })
     }
 
@@ -277,14 +322,15 @@ impl Sections {
     /// arc segment. Those samples are put on the crease, as [`crate::grid::Grid::constrain`]
     /// puts them. A unit is paid for each sample read, those of every crease ahead of all.
     pub(crate) fn hold(
-        &self,
+        &mut self,
         s: &mut Points,
         creases: &[(f64, f64)],
-        budget: &mut Budget,
+        share: &mut Share<'_>,
         poll: &mut Poll<'_>,
     ) -> Result<bool, TessError> {
         let inner = self.arc.get(1..self.arc.len() - 1).unwrap_or(&[]);
-        budget.charge((inner.len() as u64).saturating_mul(creases.len() as u64))?;
+        share.charge((inner.len() as u64).saturating_mul(creases.len() as u64))?;
+        self.creases = creases.len();
         let mut on = Vec::with_capacity(creases.len());
         for &(v, tol) in creases {
             let mut hit = None;
@@ -321,11 +367,11 @@ impl Sections {
         &self,
         s: &Points,
         zone: f64,
-        budget: &mut Budget,
+        share: &mut Share<'_>,
         poll: &mut Poll<'_>,
     ) -> Result<Option<Vec<Split>>, TessError> {
         let [a, b] = &self.rails;
-        budget.charge((a.len() + b.len()) as u64)?;
+        share.charge((a.len() + b.len()) as u64)?;
         let cuts = self.stations(s, zone, poll);
         poll.done(cuts)
     }
@@ -380,25 +426,51 @@ impl Sections {
         rows.checked_mul(2)?.checked_sub(1)?.checked_mul(columns)
     }
 
-    /// The units the next pass takes once the wire has the cuts `ends` (sorted, each its mesh
-    /// points the lesser first, one entry a point put in): as many as this one's where there
-    /// are none. Both rails end with the stations of either, so the more cut one counts.
-    pub(crate) fn next_pass(&self, s: &Points, ends: &[[u32; 2]]) -> u64 {
-        let put = |line: &[u32]| {
-            line.windows(2)
-                .filter_map(|w| {
-                    let [a, b] = [*w.first()?, *w.get(1)?]
-                        .map(|i| s.mesh.get(i as usize).copied().flatten());
-                    let (a, b) = (a?, b?);
-                    let key = [a.min(b), a.max(b)];
-                    let from = ends.partition_point(|e| *e < key);
-                    Some(ends.get(from..)?.partition_point(|e| *e == key))
-                })
-                .sum::<usize>()
+    /// The units still to come once the wire has the cuts `ends` (sorted, each its mesh
+    /// points the lesser first, one entry a point put in): the next pass's triangles and,
+    /// where there are cuts, the walks before it ([`Sections::of`], [`Sections::align`],
+    /// [`Sections::hold`]). This one's triangles where there are none. Both rails end with the
+    /// stations of either, so the more cut one counts for the triangles. A further round that
+    /// only lines the rails up is not counted: [`Share::charge`] holds it when it comes.
+    pub(crate) fn next_pass(
+        &self,
+        s: &Points,
+        ends: &[[u32; 2]],
+        poll: &mut Poll<'_>,
+    ) -> Result<u64, TessError> {
+        let mut put = |line: &[u32]| {
+            let mut put = 0;
+            if ends.is_empty() {
+                return Ok(put);
+            }
+            for w in line.windows(2) {
+                poll.step()?;
+                let &[a, b] = w else { continue };
+                let mesh = |i: u32| s.mesh.get(i as usize).copied().flatten();
+                let (Some(a), Some(b)) = (mesh(a), mesh(b)) else {
+                    continue;
+                };
+                let key = [a.min(b), a.max(b)];
+                let from = ends.partition_point(|e| *e < key);
+                put += ends
+                    .get(from..)
+                    .map_or(0, |e| e.partition_point(|e| *e == key));
+            }
+            Ok::<_, TessError>(put)
         };
         let [a, b] = &self.rails;
-        let rows = (a.len() - 1 + put(a)).max(b.len() - 1 + put(b));
-        Self::triangles(rows, self.arc.len() - 1 + put(&self.arc)).map_or(u64::MAX, |n| n as u64)
+        let (a, b) = (a.len() + put(a)?, b.len() + put(b)?);
+        let arc = self.arc.len() + put(&self.arc)?;
+        let mut work = Self::triangles(a.max(b) - 1, arc - 1).map_or(u64::MAX, |n| n as u64);
+        if !ends.is_empty() {
+            // The ring's points: each of its four sides counts its last as the next one's.
+            let ring = (a + b + arc + self.pole.len() - 4) as u64;
+            let held = (arc as u64 - 2).saturating_mul(self.creases as u64);
+            work = work
+                .saturating_add(ring + (a + b) as u64)
+                .saturating_add(held);
+        }
+        Ok(work)
     }
 
     /// Charge the complete strip ([`Sections::triangles`]) before reserving any product of the
@@ -407,7 +479,7 @@ impl Sections {
         &self,
         s: &mut Points,
         surface: &Surface,
-        budget: &mut Budget,
+        share: &mut Share<'_>,
         poll: &mut Poll<'_>,
         lost: &dyn Fn() -> TessError,
     ) -> Result<Vec<[u32; 3]>, TessError> {
@@ -417,7 +489,7 @@ impl Sections {
         }
         let (nu, nv) = (bottom.len() - 1, self.arc.len() - 1);
         let count = Self::triangles(nu, nv).ok_or_else(lost)?;
-        budget.charge(count as u64)?;
+        share.charge(count as u64)?;
         poll.step()?;
         let uv = |i: u32| s.uv.get(i as usize).copied().ok_or_else(lost);
         let mut v = |&i: &u32| {

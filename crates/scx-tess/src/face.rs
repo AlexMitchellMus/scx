@@ -76,7 +76,10 @@ pub fn tessellate(
 /// On top of the wireframe, triangulation charges one unit of `budget` per point
 /// inserted and per flip, including each new triangulation during refinement.
 /// A cylinder strip, or a round to a point joined in whole sections, instead charges one
-/// unit per initial triangle. Refining
+/// unit per initial triangle. Preparing the sections of a round to a point charges a unit per
+/// boundary point, per point of its two long sides and per point of its end for each knot line
+/// down it. All its sections take at most 2^20 units a face, whatever `budget` allows: a round
+/// that needs more is refused ([`TessUnsupported::FaceKind`]). Refining
 /// an uncapped strip in place also charges one unit per
 /// triangle indexed, per queue entry taken, per neighbour examined while
 /// propagating a split and per triangle in the final scan. These scans cost
@@ -87,7 +90,7 @@ pub fn tessellate(
 /// [`TessRefusal::NoFace`] for an id that is not a live face; [`TessUnsupported::FaceKind`]
 /// for a listed NURBS or procedural face with no bound (no net over it, second partials
 /// that cannot be enclosed, or under an angle bound a pole's turn not proved or a C0 knot
-/// line not kept as triangle sides); [`TessRefusal::FaceTooFine`] when a curved face would need more
+/// line not kept as triangle sides) and for a round to a point past its 2^20 units; [`TessRefusal::FaceTooFine`] when a curved face would need more
 /// points than a mesh indexes; [`TessDefect::Crossing`] when two of a face's polyline
 /// segments cross: on a plane, two edges not proved apart, or still crossing after the most
 /// rounds of points put between; on a curved face, two edges closer than their chords
@@ -2560,8 +2563,9 @@ enum Work<'b> {
 }
 
 /// The whole sections of a round to a point with the `creases` down it held, and the stations
-/// its rails still ask of the wire; `None` where it has none. Refused by name where the pass
-/// they lead to goes past the face's own share of the work ([`crate::curved::MOST_WORK`]).
+/// its rails still ask of the wire; `None` where it has none. Refused by name where
+/// this or the pass it leads to goes past the face's own share of the work
+/// ([`crate::curved::Share`]).
 #[allow(
     clippy::too_many_arguments,
     reason = "one face's wire, creases and points, and the caller's budget and stop"
@@ -2578,27 +2582,22 @@ fn whole_sections(
 ) -> Result<Option<(crate::curved::Sections, Vec<Split>)>, TessError> {
     let check = || Ok(stop.check()?);
     let mut poll = crate::curved::Poll::new(&check);
-    let used = budget.used();
-    let found = crate::curved::Sections::on_wire(face, mesh, lines, s, zone, budget, &mut poll)?;
-    let Some((r, cuts)) = found else {
-        return Ok(None);
-    };
-    if !r.hold(s, creases, budget, &mut poll)? {
-        return Ok(None);
-    }
-    s.took_sections(face.id(), budget.used().saturating_sub(used));
-    let mut ends: Vec<_> = cuts
-        .iter()
-        .map(|c| [c.ends[0].min(c.ends[1]), c.ends[0].max(c.ends[1])])
-        .collect();
-    ends.sort_unstable();
-    if s.sections_over(face.id(), r.next_pass(s, &ends)) {
-        return Err(TessError::Unsupported(TessUnsupported::FaceKind {
-            face: face_index(face.id()),
-            kind: SurfaceKind::of(face.surface()),
-        }));
-    }
-    Ok(Some((r, cuts)))
+    s.on_share(face, budget, |s, share| {
+        let found = crate::curved::Sections::on_wire(face, mesh, lines, s, zone, share, &mut poll)?;
+        let Some((mut r, cuts)) = found else {
+            return Ok(None);
+        };
+        if !r.hold(s, creases, share, &mut poll)? {
+            return Ok(None);
+        }
+        let mut ends: Vec<_> = cuts
+            .iter()
+            .map(|c| [c.ends[0].min(c.ends[1]), c.ends[0].max(c.ends[1])])
+            .collect();
+        ends.sort_unstable();
+        share.allows(r.next_pass(s, &ends, &mut poll)?)?;
+        Ok(Some((r, cuts)))
+    })
 }
 
 /// Triangulates the NURBS (or procedural) `face` onto `mesh` under `grid`.
