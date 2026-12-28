@@ -137,7 +137,6 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::bezier::patches_within;
 use scx_nurbs_surface::{About, Boundary, NurbsSurface, ParamAxis};
 
 pub use flat::net_normal;
@@ -6086,22 +6085,21 @@ impl<'a> Search<'a> {
     /// is from the point told there ([`Self::nearest_in`] stops a rounding short of the end the
     /// distance falls to). The foot found at `t` bounds nothing from below: a Newton step cut back to a side
     /// is not the point nearest on it (row `PF9162`).
-    // perf: the net's patches over the clip and at most `DECIDE_PIECES` pieces of them, each charged
-    // and polled, only for a run held by the face's own seam side alone.
+    // perf: the net's patches over the clip, each cut when its turn comes, charged and polled first, and
+    // at most `DECIDE_PIECES`; only for a run held by the face's own seam side alone.
     fn farther_at(&self, t: f64, hit: &CurveSurfaceHit, budget: &mut Budget) -> Result<bool, Halt> {
         let CurveSurfaceHit::Point { t: at, uv, .. } = hit else {
             return Ok(false);
         };
         let [cu, cv] = self.clip;
         let clip = Extent2d::from_bounds(cu.lo, cv.lo, cu.hi, cv.hi);
-        let patches = clip.and_then(|clip| patches_within(self.n, &clip));
-        let (Some(patches), Some((p, off))) = (patches, nurbs_invert::enclosed_point(self.c, t))
-        else {
+        let (Some(clip), Some((p, off))) = (clip, nurbs_invert::enclosed_point(self.c, t)) else {
             return Ok(false);
         };
         let at_hit = self.gap_at([Ivl::from(uv.x), Ivl::from(uv.y)], *at).1;
         let d = (Ivl::from(at_hit.hi).sqrt() + Ivl::from(off)).hi;
-        match nurbs_invert::farther_than(&patches, p, d, budget, self.stop) {
+        let far = (p, d);
+        match nurbs_invert::clip_farther_than(self.n, &clip, far, budget, self.stop, &mut |_| ()) {
             Ok(far) => Ok(far == Some(true)),
             Err(SurfaceError::Exhausted(e)) => Err(Halt::Exhausted(e)),
             Err(SurfaceError::Stopped) => Err(Halt::Stopped),
