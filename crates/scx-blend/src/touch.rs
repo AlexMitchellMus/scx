@@ -37,8 +37,9 @@
 //! [`RailMeetings`](scx_num::cert::Owed::RailMeetings) (row `PF853`), as it does where none is
 //! found.
 //!
-//! **Search.** Such a pair is sampled at [`SAMPLES`] points each; a pair whose nearest samples
-//! lie further apart than the two
+//! **Search.** For two whole circles on a plane, [`whole_crossing`] first looks for a
+//! crossing independently of where either circle starts. Otherwise the search uses
+//! [`SAMPLES`] points per rail. A pair whose nearest samples lie further apart than the two
 //! sample spacings cannot meet, and one whose nearest samples are an end of both within the
 //! reach (neighbours on a chain, a corner's rails) meets there and is not searched for a
 //! touch. Otherwise the nearest pair is refined by golden-section
@@ -1485,14 +1486,76 @@ fn misses_line(l: [Point3; 2], s: [Point3; 2], reach: f64) -> bool {
     (p + e * t).length() > reach
 }
 
+/// One crossing of two complete circular rails on a plane (#649). The neighbours of
+/// the nearest pair of samples need not bracket either crossing. The seams decide
+/// where the samples fall and the nearest pair can lie between the crossings.
+///
+/// The distances from one centre to the other circle range from `|d - r|` to
+/// `d + r`. Both sides of the other rail must be reached by more than `reach`,
+/// i.e. `|r - s| + reach < d < r + s - reach`. Either crossing then witnesses the
+/// pair, even at a seam. The crease trim takes both complete regions. A partial
+/// arc, a possible touch or an uncertain point still goes to the ordinary search.
+fn whole_crossing(
+    a: &Sampled<'_>,
+    b: &Sampled<'_>,
+    plane: &scx_surface::Plane,
+    reach: f64,
+) -> Option<Point3> {
+    use scx_num::vector2d::Point2;
+    use scx_planar::sketch_geom::Circle as Disc;
+
+    let (Curve::Circle(c), Curve::Circle(e)) = (a.curve, b.curve) else {
+        return None;
+    };
+    let f = plane.frame();
+    if [a, b]
+        .iter()
+        .any(|rail| rail.over.length() < core::f64::consts::TAU)
+        || [c, e]
+            .iter()
+            .any(|k| k.frame().z().cross(*f.z()).length() != 0.0)
+    {
+        return None;
+    }
+    let origin = c.frame().origin();
+    let v = e.frame().origin().map(Ivl::from) - origin.map(Ivl::from);
+    let (x, y) = (
+        v.dot(f.x().as_vec().map(Ivl::from)),
+        v.dot(f.y().as_vec().map(Ivl::from)),
+    );
+    let d = (x.square() + y.square()).sqrt();
+    let (r, s) = (Ivl::from(c.radius().mm()), Ivl::from(e.radius().mm()));
+    let margin = Ivl::from(reach);
+    if !(d.lo > (Ivl::from((r - s).mag()) + margin).hi && d.hi < (r + s - margin).lo) {
+        return None;
+    }
+    let first = Disc {
+        centre: Point2::ORIGIN,
+        radius: c.radius().mm(),
+    };
+    let second = Disc {
+        centre: Point2::new(x.mid(), y.mid()),
+        radius: e.radius().mm(),
+    };
+    let at = scx_planar::loop_corner::circles_cross(first, second, 0.0, first.centre)?;
+    let point = origin + *f.x() * at.x + *f.y() * at.y;
+    let p = point.map(Ivl::from);
+    ((circle_distance(p, c) + circle_distance(p, e)).hi <= reach).then_some(point)
+}
+
 /// Where rails `a` and `b` touch, if they do, or the point they cross at. `on` is their
-/// support, asked only for a pair that may cross.
+/// support, with how it closes on itself.
 fn judge(
     a: &Sampled<'_>,
     b: &Sampled<'_>,
     on: Option<(&Surface, &Homing)>,
     reach: f64,
 ) -> Result<Option<Meeting>, Point3> {
+    if let Some((Surface::Plane(plane), _)) = on
+        && let Some(p) = whole_crossing(a, b, plane, reach)
+    {
+        return Err(p);
+    }
     let near = Near::of(a, b);
     let (met, judged) = meet(a, b, &near, reach);
     if judged
@@ -2151,6 +2214,41 @@ mod tests {
         let two = judge(&t, &s, Some((&plane, &Homing::read(&plane))), REACH);
         assert_eq!(one.is_err(), two.is_err(), "{one:?} {two:?}");
         one
+    }
+
+    /// The two rails on the flat of #649, in either order. The last seam pair
+    /// puts the start of each rail at the same crossing.
+    #[test]
+    fn a_crossing_of_whole_circles_is_not_a_meeting_of_two_ends() {
+        use core::f64::consts::{PI, TAU};
+
+        let circle = |x, r| {
+            let f = Frame::new(p(x, 0.0), Vec3::Z, Vec3::X).unwrap();
+            Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let (r, s) = (14.5, 5.5);
+        for d in [9.4, 9.49] {
+            let x = (d * d + r * r - s * s) / (2.0 * d);
+            let u = scx_num::fmath::acos(x / r);
+            let v = scx_num::fmath::acos((x - d) / s);
+            for (lo, from) in [(PI, 0.0), (PI, PI), (u, v)] {
+                let a = rail(circle(0.0, r), lo, lo + TAU);
+                let b = rail(circle(d, s), from, from + TAU);
+                let hit = both(&a, &b).unwrap_err();
+                assert!((hit.distance(p(0.0, 0.0)) - r).abs() < 1e-12);
+                assert!((hit.distance(p(d, 0.0)) - s).abs() < 1e-12);
+            }
+            // The same circles, but neither crossing lies on this half of the disc.
+            let half = rail(circle(0.0, r), 0.5 * PI, 1.5 * PI);
+            let hole = rail(circle(d, s), 0.0, TAU);
+            assert!(both(&half, &hole).unwrap().is_none());
+        }
+        // A touch and an overlap within the join still go to the touch search.
+        let disc = rail(circle(0.0, r), 0.0, TAU);
+        for d in [r - s, r - s + 0.5 * REACH] {
+            let hole = rail(circle(d, s), 0.0, TAU);
+            assert!(both(&disc, &hole).is_ok());
+        }
     }
 
     /// Row `PF7677`: a rail bulging `d` past a straight one crosses it at `y = +-sqrt(R^2 -

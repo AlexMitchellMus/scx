@@ -664,8 +664,9 @@ fn a_lens_with_a_post_or_a_hole_in_it() {
     }
 }
 
-/// #649. A hole 9.9 or 9.99 mm off centre in a disc, with both top
-/// rims rounded. At inset w the section is a disc of radius 15-w less
+/// #649. On a wall between one and two radii wide the rails cross each
+/// other without either leaving the flat. Below one radius each also
+/// crosses the opposite rim. At inset w the section is a disc of radius 15-w less
 /// its intersection with the hole of radius 5+w. Past first contact
 /// the intersection consists of the two circular segments.
 #[test]
@@ -687,7 +688,12 @@ fn the_two_rounds_on_an_eccentric_bore_do_not_depend_on_the_seams() {
         size: 0.5,
         round: true,
     };
-    for (d, expected) in [(9.9, 3_135.087_086), (9.99, 3_135.193_930)] {
+    for (d, expected) in [
+        (9.40, 3_134.863_600),
+        (9.49, 3_134.877_016),
+        (9.90, 3_135.087_086),
+        (9.99, 3_135.193_930),
+    ] {
         let area = |w: f64| {
             let (a, b) = (15. - w, 5. + w);
             let disc = |r: f64| 0.5 * TAU * r * r;
