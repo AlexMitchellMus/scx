@@ -8,7 +8,8 @@
 //! ([`EditionChoice::Named`]) is taken as it is, also where a lower one would do; what it does
 //! not hold is left out, with what would be wrong without it, and each is listed with its cause
 //! in [`Written::omitted`](super::Written::omitted), or refuses the file with
-//! [`OnUnwritable::Refuse`](super::OnUnwritable::Refuse). Never the shape: all of it is in edition 1.
+//! [`OnUnwritable::Refuse`](super::OnUnwritable::Refuse). Edition 1 holds the exact bodies and
+//! meshes. A scan needs edition 2 for both its dataset and its representation.
 //!
 //! It is settled before the first instance, since the second states the protocol's year. So
 //! whatever came with a later edition is reported to [`Needs::add`] first, with the first edition
@@ -21,7 +22,7 @@
 //! the year of its `APPLICATION_PROTOCOL_DEFINITION`. The schema's name is the same in every
 //! edition. Nothing else of a file depends on the edition.
 //!
-//! **What edition 1 holds.** Every entity the writer has a form for, with the same attributes in
+//! **PMI in edition 1.** The basic PMI records have the same attributes in
 //! the same order as in editions 2, 3 and 4 (docs/research/100-step-pmi.md, "The editions of
 //! AP242"). Two things are wider than its long form allows. Some words of a tolerance (its
 //! modifiers, its zone's form) came with a later edition, so such a tolerance needs that one
@@ -68,6 +69,11 @@ pub enum EditionChoice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Element {
+    /// A plain point cloud.
+    Scan {
+        /// Its index in [the scans](super::WriteOptions::scans).
+        scan: usize,
+    },
     /// A record of a part's semantic PMI.
     Pmi {
         /// The part.
