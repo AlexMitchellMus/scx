@@ -12,16 +12,16 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, boolean};
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document};
-use scx_check::{Scope, check};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
+use scx_brep::{Brep, Document, Entity};
+use scx_check::{Finding, Scope, check};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{cylinder, sphere};
+use scx_testkit::bodies::made::{block, cylinder, sphere};
 
 /// Turns of the post's seam: one that is not a quarter's, and the four that are.
 const SEAMS: [f64; 5] = [0.0, 0.6131, FRAC_PI_2, PI, 3.0 * FRAC_PI_2];
@@ -74,8 +74,17 @@ impl Pair {
     }
 
     /// The operations `ops` in both modes: each body is clean under the Full check and has its
-    /// volume within `slack`, `common` for the common part, which has `faces` faces.
-    fn holds(&self, ops: &[BooleanOp], seams: [f64; 2], (common, slack): (f64, f64), faces: usize) {
+    /// volume within `slack`, `common` for the common part, which has `faces` faces. At the origin
+    /// each is also as near as it states, past what the numbers here are stored to; the most any is
+    /// off is returned in multiples of that, so that past one a stated error of zero would fail.
+    fn holds(
+        &self,
+        ops: &[BooleanOp],
+        seams: [f64; 2],
+        (common, slack): (f64, f64),
+        faces: usize,
+    ) -> f64 {
+        let mut worst = 0.0_f64;
         let [ball, post] = self.bodies(seams);
         let balls = 4.0 * PI / 3.0 * self.big * self.big * self.big;
         let posts = 3.0 * PI * self.big * self.r * self.r;
@@ -108,17 +117,18 @@ impl Pair {
                 .unwrap_or_else(|e| panic!("{what}: {e:?}"));
                 let (v, stated) = (v.value, v.error);
                 assert!((v - want).abs() < slack, "{what}: {v} against {want}");
-                // As near as it states, past the digits `common` is given to. Far out the post's own
-                // place is rounded, and the pair is not quite the one `common` is of.
+                // As near as it states, past what `want` and the bodies are stored to: a ball's and
+                // a post's own volume to some units of rounding, and each wall to its place's. Far
+                // out the post's place is rounded, and the pair is not quite the one `common` is of.
                 if self.centre == [0.0; 3] {
                     let off = (v - want).abs();
-                    assert!(
-                        off <= stated + 1e-9 * want,
-                        "{what}: {off:e} past {stated:e}"
-                    );
+                    let held = 64.0 * f64::EPSILON * (balls + posts);
+                    assert!(off <= stated + held, "{what}: {off:e} past {stated:e}");
+                    worst = worst.max(off / held);
                 }
             }
         }
+        worst
     }
 }
 
@@ -152,16 +162,16 @@ fn alike(r: f64, gap: f64, common: f64, faces: usize) {
 /// it.
 #[test]
 fn a_post_a_hair_short_of_a_balls_wall_meets_it_alike_at_every_seam() {
-    alike(5.0, -1e-5, 1_205.507_546_824, 3);
-    alike(5.0, -1e-6, 1_205.506_346_838, 3);
-    alike(3.0, -1e-5, 372.567_329_598, 3);
+    alike(5.0, -1e-5, 1_205.507_546_823_58, 3);
+    alike(5.0, -1e-6, 1_205.506_346_837_48, 3);
+    alike(3.0, -1e-5, 372.567_329_597_711, 3);
 }
 
 /// A post that comes a hair through the ball's wall.
 #[test]
 fn a_post_a_hair_through_a_balls_wall_meets_it_alike_at_every_seam() {
-    alike(5.0, 1e-6, 1_205.506_080_171, 2);
-    alike(5.0, 1e-5, 1_205.504_880_157, 2);
+    alike(5.0, 1e-6, 1_205.506_080_170_81, 2);
+    alike(5.0, 1e-5, 1_205.504_880_156_91, 2);
     // the pin's volumes are wrong here (bug: `post-a-hair-through-a-small-ball-negative-cut`)
     let small = Pair {
         big: 0.1,
@@ -171,7 +181,7 @@ fn a_post_a_hair_through_a_balls_wall_meets_it_alike_at_every_seam() {
         turned: false,
     };
     for seam in SEAMS {
-        small.holds(&ALL, [0.0, seam], (1.205_492_879e-3, 1e-11), 2);
+        small.holds(&ALL, [0.0, seam], (1.205_492_878_995_08e-3, 1e-11), 2);
     }
 }
 
@@ -179,7 +189,10 @@ fn a_post_a_hair_through_a_balls_wall_meets_it_alike_at_every_seam() {
 /// ball's chart magnifies beside its pole. The volume is found there too.
 #[test]
 fn a_turned_pair_a_hair_off_touching_has_its_volume() {
-    for (gap, common, faces) in [(-1e-5, 1_205.507_546_824, 3), (1e-5, 1_205.504_880_157, 2)] {
+    for (gap, common, faces) in [
+        (-1e-5, 1_205.507_546_823_58, 3),
+        (1e-5, 1_205.504_880_156_91, 2),
+    ] {
         let pair = Pair {
             big: 10.0,
             r: 5.0,
@@ -187,10 +200,14 @@ fn a_turned_pair_a_hair_off_touching_has_its_volume() {
             centre: [0.0; 3],
             turned: true,
         };
+        let mut worst = 0.0_f64;
         for seam in SEAMS {
             let ops = [BooleanOp::Intersect, BooleanOp::Union];
-            pair.holds(&ops, [0.0, seam], (common, 1e-6), faces);
+            worst = worst.max(pair.holds(&ops, [0.0, seam], (common, 1e-6), faces));
         }
+        // The stated error is what covers these: turned, a volume is off by hundreds of times what
+        // its numbers are stored to, and an estimate of zero would fail in `holds`.
+        assert!(worst > 10.0, "gap {gap:e}: {worst}");
     }
 }
 
@@ -303,7 +320,7 @@ fn a_wall_of_the_resolution_itself_stays() {
             )
             .unwrap()
             .value;
-            let want = 750.0 * PI - 1_205.504_880_157;
+            let want = 750.0 * PI - 1_205.504_880_156_91;
             assert!((v - want).abs() < 1e-6, "{what}: {v} against {want}");
         }
     }
@@ -338,5 +355,123 @@ fn a_wall_of_the_resolution_far_out_is_not_called_thinner() {
                 ),
             }
         }
+    }
+}
+
+/// A ball with a notch cut out of it where a post a hair short of its wall comes nearest: the wall
+/// that would be thinner than the resolution is not there. The two faces still cross beside the
+/// notch, and the post is cut out. The volume is the ball's less the common part and the notch's
+/// share outside the post, by Gauss' rule.
+#[test]
+fn a_wall_that_is_cut_away_is_not_asked_for() {
+    let pair = Pair {
+        big: 10.0,
+        r: 5.0,
+        gap: -1e-6,
+        centre: [0.0; 3],
+        turned: false,
+    };
+    let doc = Document::default();
+    let corner = Frame::new(Point3::new(9.0, -1.3, -0.9), Vec3::Z, Vec3::X).unwrap();
+    let notch = block(&corner, [2.0, 2.6, 1.8].map(Length::from_mm), &doc);
+    let notch = notch.unwrap().body;
+    for seam in SEAMS {
+        let [ball, post] = pair.bodies([PI, seam]);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("seam {seam}, {proofs:?}");
+            let cut = |a: &Brep, b: &Brep| {
+                with(proofs, |cx| boolean(a, b, BooleanOp::Subtract, cx))
+                    .unwrap_or_else(|e| panic!("{what}: {e}"))
+                    .body
+            };
+            let body = cut(&cut(&ball, &notch), &post);
+            let found = with(Proofs::Prove, |cx| check(&body, cx, Scope::Full)).unwrap();
+            assert!(found.is_clean(), "{what}: {found:?}");
+            let v = volume(
+                &body,
+                RelAccuracy::new(1e-10).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            assert!((v - 2_983.191_186_163_25).abs() < 1e-6, "{what}: {v}");
+        }
+    }
+}
+
+/// A ball of 0.1 cut out of a post of half its radius that touches it, both turned by a radian
+/// about (1, 2, 3) and moved far out: the two ends of the post meet at the touch, one point. That is
+/// the body asked for, built with a warning that names the point, and the check finds the same
+/// vertex and nothing else, in either mode and with the same pieces. Under Sample it was refused
+/// with the post's seam at 0.6131.
+#[test]
+fn a_post_less_a_ball_it_touches_is_pinched_there_and_says_so() {
+    let k = Vec3::new(1.0, 2.0, 3.0) * (1.0 / f64::sqrt(14.0));
+    let (s, c) = fmath::sin_cos(1.0);
+    let turned = |v: Vec3| v * c + k.cross(v) * s + k * (k.dot(v) * (1.0 - c));
+    let centre = Vec3::new(100_000.0, -200_000.0, 50_000.0);
+    let at = |o: Vec3, seam: f64| {
+        let (s, c) = fmath::sin_cos(seam);
+        let x = Vec3::X * c + Vec3::Y * s;
+        let o = Point3::ORIGIN + (turned(o) + centre);
+        Frame::new(o, turned(Vec3::Z), turned(x)).unwrap()
+    };
+    let (mm, doc) = (Length::from_mm, Document::default());
+    let ball = sphere(&at(Vec3::ZERO, 0.0), mm(0.1), &doc).unwrap().body;
+    for seam in [0.0, 0.6131, FRAC_PI_2] {
+        let foot = at(Vec3::new(0.05, 0.0, -0.15), seam);
+        let post = cylinder(&foot, mm(0.05), mm(0.3), &doc).unwrap().body;
+        let mut pieces = Vec::new();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("seam {seam}, {proofs:?}");
+            let done = with(proofs, |cx| boolean(&post, &ball, BooleanOp::Subtract, cx))
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            // Beside it only what was sampled, or taken with its proof owed, is said of an edge.
+            let mut said = done.report.warnings;
+            said.retain(|w| {
+                !(matches!(w.entity, Entity::Edge(_))
+                    && matches!(
+                        w.kind,
+                        WarningKind::Sampled { .. } | WarningKind::Decided { .. }
+                    ))
+            });
+            let [
+                Warning {
+                    entity: Entity::Vertex(v),
+                    kind: WarningKind::Pinched { .. },
+                },
+            ] = said[..]
+            else {
+                panic!("{what}: {said:?}");
+            };
+            let body = done.body;
+            let found = with(Proofs::Prove, |cx| check(&body, cx, Scope::Full)).unwrap();
+            assert!(
+                matches!(found.list[..], [Finding::VertexNotManifold { vertex, .. }] if vertex == v),
+                "{what}: {found:?}"
+            );
+            assert!(found.undecided.is_empty(), "{what}: {found:?}");
+            let touch = Point3::ORIGIN + (turned(Vec3::X * 0.1) + centre);
+            let off = body.vertex(v).unwrap().point().distance(touch);
+            assert!(off < 1e-5, "{what}: {off} off the touch");
+            let v = volume(
+                &body,
+                RelAccuracy::new(1e-10).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            assert!((v - 1.150_688_277e-3).abs() < 1e-10, "{what}: {v}");
+            pieces.push([
+                body.faces().count(),
+                body.edges().count(),
+                body.vertices().count(),
+            ]);
+        }
+        assert_eq!(pieces[0], pieces[1], "seam {seam}");
     }
 }

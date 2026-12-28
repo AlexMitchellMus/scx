@@ -5446,23 +5446,25 @@ fn on_face(
     // PF10296: a ball's own seam past a post a hair off touching the ball from inside. The section
     // of the two crosses the seam on both sides of the touch, so the seam is cut there.
     if let (Curve::Circle(c), Surface::Cylinder(post)) = (curve, fc.surface()) {
-        let mut walls = ed.fins().map(|x| ops.of(side).face(x.face));
-        let one = walls.next().flatten();
-        if let Some(g) = one
+        let mut fins = ed.fins();
+        if let (Some(one), Some(two), None) = (fins.next(), fins.next(), fins.next())
+            && one.face == two.face
+            && let Some(g) = ops.of(side).face(one.face)
             && let Surface::Sphere(ball) = g.surface()
-            && walls.all(|w| w.is_some_and(|w| w.id() == g.id()))
         {
-            rim_crossings.extend(hits.iter().filter_map(|h| {
-                match *h {
-                    CurveSurfaceHit::Point {
-                        t,
-                        contact: HitContact::Tangent,
-                        ..
-                    } => scx_ssi::analytic::seam_crossings((ball, post), c, *interval, t, reach)
-                        .map(|ts| (t, ts)),
-                    _ => None,
+            for h in &hits {
+                budget.charge(1)?;
+                if let CurveSurfaceHit::Point {
+                    t,
+                    contact: HitContact::Tangent,
+                    ..
+                } = *h
+                {
+                    let ts =
+                        scx_ssi::analytic::seam_crossings((ball, post), c, *interval, t, reach);
+                    rim_crossings.extend(ts.map(|ts| (t, ts)));
                 }
-            }));
+            }
         }
     }
     // PF3410: a circle edge of a cone or cylinder touching the other across the crescent the

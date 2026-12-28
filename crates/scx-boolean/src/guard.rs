@@ -42,7 +42,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, PointClass};
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UvSide};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, UvSide};
 use scx_curve::CurveError;
 use scx_mass::{MassError, MassUnsupported, Sign};
 use scx_num::budget::{Budget, Stop};
@@ -581,8 +581,14 @@ pub(crate) fn thin_at_contacts(
 /// it lies on the other face, or is cut beside it. So it is asked at the touch itself, and the answer
 /// is one wherever the seams lie. A wall of the resolution or more stays, as does what stands within
 /// the feet's rounding, which is a touch.
-// perf: only for a ball and a post that cross within the tolerance of touching: two feet and the
-// place of each against its face.
+///
+/// A section elsewhere on the two faces does not say that they reach the touch: a wall proved thin
+/// there stands only where both do ([`stands`]). Where that is not told, or either boundary is too
+/// long to ask ([`TRIM_MOST`]), the pair is refused as not told apart ([`unproved`]).
+// perf: a look at two surfaces a section, a unit each 64 of them, and for each pair of a ball and a
+// post that cross within the tolerance of touching the pieces of both boundaries, which are enclosed
+// on their first read, and two feet. A wall proved thin there takes two feet more, with the place of
+// each against its face.
 fn film_at_near_touch(
     ops: Operands<'_>,
     ff: &FaceFace,
@@ -592,34 +598,35 @@ fn film_at_near_touch(
     stop: &Stop,
 ) -> Result<Option<[FaceId; 2]>, BooleanError> {
     let res = ops.a.resolution();
-    let pairs: BTreeSet<[FaceId; 2]> = ff.sections.iter().map(|s| s.faces).collect();
+    let mut pairs: BTreeSet<[FaceId; 2]> = BTreeSet::new();
+    for some in ff.sections.chunks(POLL) {
+        stop.check()?;
+        budget.charge(some.len() as u64 / 64)?;
+        pairs.extend(
+            some.iter()
+                .map(|s| s.faces)
+                .filter(|&f| nearly_touch(ops, f)),
+        );
+    }
     for faces in pairs {
-        let Some((a, b)) = ops.a.face(faces[0]).zip(ops.b.face(faces[1])) else {
+        let (Some(a), Some(b)) = (ops.a.face(faces[0]), ops.b.face(faces[1])) else {
             continue;
         };
-        if !matches!(
-            (a.surface(), b.surface()),
-            (Surface::Sphere(_), Surface::Cylinder(_)) | (Surface::Cylinder(_), Surface::Sphere(_))
-        ) {
-            continue;
-        }
-        let Some((ae, be)) = a.uv_box().zip(b.uv_box()) else {
-            continue;
+        let long = boundary_size(a, budget, stop)?.max(boundary_size(b, budget, stop)?);
+        let uv_box = |face: scx_brep::Face<'_>, side: Side| {
+            face.uv_box().ok_or_else(|| {
+                BooleanError::Defect(BooleanDefect::NoUvBox {
+                    operand: side.operand(),
+                    face: face.id(),
+                })
+            })
         };
+        let (ae, be) = (uv_box(a, Side::A)?, uv_box(b, Side::B)?);
         let acc = Accuracy::new(Length::from_mm(ops.coincidence(a.accuracy(), b.accuracy())))
             .ok_or(BooleanError::Defect(BooleanDefect::Build))?;
         let Some(near) = near_touch(a.surface(), &ae, b.surface(), &be, [acc; 2], res) else {
             continue;
         };
-        stop.check()?;
-        let mut on_both = true;
-        for (face, side) in [(a, Side::A), (b, Side::B)] {
-            on_both &=
-                face_foot(face, side, near.touch, budget, stop)?.side != Some(UvSide::Outside);
-        }
-        if !on_both {
-            continue;
-        }
         let reading = lost_sliver(
             ops,
             faces,
@@ -634,11 +641,91 @@ fn film_at_near_touch(
             budget,
             stop,
         )?;
-        if matches!(reading, Reading::Lost { depth, .. } if depth < res.zone().mm()) {
-            return Ok(Some(faces));
+        if !matches!(reading, Reading::Lost { depth, .. } if depth < res.zone().mm()) {
+            continue;
+        }
+        if long > TRIM_MOST {
+            return Err(unproved(ops, faces, near.touch));
+        }
+        let mut sides = [None; 2];
+        for (slot, (face, side)) in sides.iter_mut().zip([(a, Side::A), (b, Side::B)]) {
+            stop.check()?;
+            *slot = face_foot(face, side, near.touch, budget, stop)?.side;
+        }
+        match stands(sides) {
+            Some(true) => return Ok(Some(faces)),
+            Some(false) => {}
+            None => return Err(unproved(ops, faces, near.touch)),
         }
     }
     Ok(None)
+}
+
+/// The sections or boundary pieces read between two looks at the stop flag.
+const POLL: usize = 1024;
+
+/// The most pieces of one face's boundary a place is asked against in [`film_at_near_touch`].
+const TRIM_MOST: u64 = 1 << 20;
+
+/// Whether `faces` are a ball's and a post's whose walls pass each other, from inside the ball,
+/// within a few times what the pair is held together by: in plain arithmetic, so that no other
+/// pair's boundary is read. [`near_touch`] decides.
+fn nearly_touch(ops: Operands<'_>, faces: [FaceId; 2]) -> bool {
+    let (Some(a), Some(b)) = (ops.a.face(faces[0]), ops.b.face(faces[1])) else {
+        return false;
+    };
+    let ((Surface::Sphere(ball), Surface::Cylinder(post))
+    | (Surface::Cylinder(post), Surface::Sphere(ball))) = (a.surface(), b.surface())
+    else {
+        return false;
+    };
+    let (o, axis) = (ball.frame().origin(), post.frame());
+    let off = (o - axis.origin()).cross(axis.z().as_vec()).length();
+    let gap = off - (ball.radius().mm() - post.radius().mm());
+    let reach = ops.coincidence(a.accuracy(), b.accuracy());
+    gap.abs() <= 4.0 * reach + feet_rounding([a, b], o)
+}
+
+/// The pieces the boundary of `face` is enclosed in on its first read: one a use, and one for each
+/// control point of a spline. Each is charged as it is counted.
+fn boundary_size(
+    face: scx_brep::Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<u64, BooleanError> {
+    let mut size = 0_u64;
+    for (i, u) in face.uses().enumerate() {
+        if i % POLL == 0 {
+            stop.check()?;
+        }
+        let points = match u.geom() {
+            UseGeom::Pcurve {
+                curve: scx_curve::Curve2::Nurbs(c),
+                ..
+            } => c.points().len(),
+            UseGeom::Pcurve {
+                curve: scx_curve::Curve2::OnChart(c),
+                ..
+            } => match c.curve() {
+                scx_curve::Curve::Nurbs(c) => c.points().len(),
+                _ => 0,
+            },
+            _ => 0,
+        } as u64;
+        budget.charge(1 + points)?;
+        size = size.saturating_add(1 + points);
+    }
+    Ok(size)
+}
+
+/// Whether both faces reach a place, from where it lies against each: not where it is outside
+/// either, whatever is told of the other; `None` where neither says so and one is not told. A place
+/// at a face's boundary is reached: the wall runs on from it on the face's side.
+fn stands(sides: [Option<UvSide>; 2]) -> Option<bool> {
+    if sides.contains(&Some(UvSide::Outside)) {
+        return Some(false);
+    }
+    sides.iter().all(Option::is_some).then_some(true)
 }
 
 /// Whether a convex edge lying inside a face of the other side stands off it by more than
@@ -4129,5 +4216,79 @@ mod clear_of_tests {
                 assert_eq!(clear_of(f, b, a), clear, "{o:?} {z:?} reversed");
             }
         }
+    }
+}
+
+/// Row PF10296: what is asked of a wall at a near touch ([`film_at_near_touch`]).
+#[cfg(test)]
+mod near_touch_tests {
+    use scx_brep::Document;
+    use scx_brep::UvSide::{Inside, Near, Outside};
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_testkit::bodies::made::{cylinder, sphere};
+
+    use super::{boundary_size, stands};
+    use crate::error::BooleanError;
+    use crate::{BooleanOp, boolean};
+
+    /// A place outside either face is on no wall between them, whatever is told of the other; one
+    /// not told of a face that may hold it is no answer.
+    #[test]
+    fn a_place_not_told_is_no_witness() {
+        for reached in [Inside, Near] {
+            assert_eq!(stands([Some(reached), Some(Inside)]), Some(true));
+            assert_eq!(stands([Some(Near), Some(reached)]), Some(true));
+            assert_eq!(stands([Some(reached), Some(Outside)]), Some(false));
+            assert_eq!(stands([None, Some(reached)]), None);
+            assert_eq!(stands([Some(reached), None]), None);
+        }
+        assert_eq!(stands([None, Some(Outside)]), Some(false));
+        assert_eq!(stands([Some(Outside), None]), Some(false));
+        assert_eq!(stands([None, None]), None);
+    }
+
+    /// A boundary is charged by the pieces it is enclosed in, its splines' points among them, as
+    /// they are counted: a limit or a stop ends it.
+    #[test]
+    fn a_long_boundary_is_charged_as_it_is_counted() {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let at = |x: f64, z: f64| Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let ball = sphere(&at(0.0, 0.0), Length::from_mm(10.0), &doc)
+            .unwrap()
+            .body;
+        let [r, h] = [5.0, 30.0].map(Length::from_mm);
+        let post = cylinder(&at(5.0 - 1e-5, -15.0), r, h, &doc).unwrap().body;
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let part = boolean(&ball, &post, BooleanOp::Intersect, &mut cx)
+            .unwrap()
+            .body;
+        let mut most = 0;
+        for face in part.faces() {
+            let mut all = Budget::unlimited();
+            let size = boundary_size(face, &mut all, &stop).unwrap();
+            assert_eq!(size, all.used());
+            assert!(
+                size > face.uses().count() as u64,
+                "splines are counted by their points"
+            );
+            for grant in [0, 1, size - 1] {
+                let got = boundary_size(face, &mut Budget::new(grant), &stop);
+                assert!(
+                    matches!(got, Err(BooleanError::Exhausted { .. })),
+                    "{grant}"
+                );
+            }
+            let set = Stop::new();
+            set.set();
+            let got = boundary_size(face, &mut Budget::unlimited(), &set);
+            assert!(matches!(got, Err(BooleanError::Cancelled)));
+            most = most.max(size);
+        }
+        assert!(most > 100, "{most}");
     }
 }
