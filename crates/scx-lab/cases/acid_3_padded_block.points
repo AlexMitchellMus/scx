@@ -2,8 +2,8 @@ points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point final
-  note The full acid test, all 7 stages, with the M6x1 thread in the bore. Derived volume 22421, allowance 1. Measured failure at stage 6, the closed shell of 1.2: both kernels refuse it, with the thread alone too. The groove grown by the wall is wider than the pitch of 1. Stages 1 to 5 build on both.
-  row PF9743
+  note The full acid test, all 7 stages, with the M6x1 thread in the bore. Derived volume 22421, allowance 1. Measured failure at stage 6, the closed shell of 1.2: solidcore refuses it; scx refuses it for the thread that runs out through the top (PF10146) and builds it without. It needs besides: the notch's wall of 1e-5 kept (PF10945), and the rounds beside the notch (PF11098, a defect today).
+  row PF10945
   mode sample
   param drilled yes
   param notch 1e-5

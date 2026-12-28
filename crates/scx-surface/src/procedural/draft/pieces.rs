@@ -94,6 +94,23 @@ impl DraftWall {
         }
     }
 
+    /// No fewer than the lines [`DraftWall::pieces`] lists, counted without listing them: what a
+    /// caller pays before it asks for them.
+    #[must_use]
+    pub fn pieces_most(&self) -> usize {
+        match &self.profile.shape {
+            Shape::Closed(Closed::Line { .. }) => 2,
+            Shape::Closed(Closed::Conic { .. }) => {
+                let range = self.profile.range;
+                let past = 1.0 + 2.0 * TURN.span();
+                // four quarters a turn, and the ends
+                (4.0 * (range.max() - range.min() + 2.0 * past)).ceil() as usize + 2
+            }
+            Shape::Nurbs(n) => 3 * n.knots().len() + 2,
+            Shape::Meridian(_) => 0,
+        }
+    }
+
     /// The partials `S^(i,j)`, `i + j <= N`, over the box `u` x `v` of the piece `piece` of the
     /// wall (two neighbours of [`DraftWall::pieces`], or a stretch between them), certified:
     /// each interval holds that partial of the piece's formula, continued past the

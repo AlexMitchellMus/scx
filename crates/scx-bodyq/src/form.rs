@@ -50,6 +50,19 @@ impl<'a> Form<'a> {
         }
     }
 
+    /// No fewer than the lines [`Form::of`] lists of `surface` and one reading of the form looks
+    /// through: what a caller pays before the two.
+    pub(crate) fn lines_most(surface: &Surface) -> usize {
+        if let Surface::Procedural(p) = surface
+            && let Definition::DraftWall(wall) = p.definition()
+        {
+            return wall.pieces_most();
+        }
+        (surface.exact_net()).map_or(0, |n| {
+            n.knots(ParamAxis::U).len() + n.knots(ParamAxis::V).len()
+        })
+    }
+
     /// Whether `surface` has a form.
     pub(crate) fn reads(surface: &Surface) -> bool {
         match surface {
