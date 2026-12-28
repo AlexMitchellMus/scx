@@ -57,11 +57,12 @@ impl History {
         &self.steps
     }
 
-    /// `step` appended, an edit of the last body. It must fit: everything it changes,
-    /// removes, merges, splits or names as an origin is held by the last body, everything
-    /// it creates takes an id no body of the history has used, and every face its
-    /// [`Roles`] name is a face of the body it makes. Each split must list at least
-    /// two distinct pieces held by the result, including the source if still held.
+    /// Appends `step` to the history. The last body must hold everything the step
+    /// changes, removes, merges, splits or names as an origin. New entities take IDs
+    /// no body of the history has used. The result must hold each coincidence target
+    /// (kept or newly made) and every face named by [`Roles`].
+    /// Each split must list at least two distinct pieces held by the result, including
+    /// the source if still held.
     ///
     /// # Errors
     ///
@@ -77,18 +78,12 @@ impl History {
         apply(&c.faces, &mut next);
         apply(&c.edges, &mut next);
         apply(&c.vertices, &mut next);
-        check_splits(&c.faces, &next, at)?;
-        check_splits(&c.edges, &next, at)?;
-        check_splits(&c.vertices, &next, at)?;
+        check_result(&c.faces, &next, at)?;
+        check_result(&c.edges, &next, at)?;
+        check_result(&c.vertices, &next, at)?;
         if let Some(roles) = step.roles() {
             for (f, _) in roles.iter() {
-                if !next.has(f.into()) {
-                    return Err(FateError::Conflict {
-                        step: at,
-                        entity: f.into(),
-                        cause: Conflict::NotAlive,
-                    });
-                }
+                check_held(&next, at, f.into())?;
             }
         }
         self.head = next;
@@ -404,19 +399,21 @@ fn alive(start: &Alive, steps: &[Step], e: Entity) -> bool {
     held
 }
 
-/// Every entity of one kind that `k` names, checked against `head`.
+fn check_held(body: &Alive, step: usize, entity: Entity) -> Result<(), FateError> {
+    if body.has(entity) {
+        Ok(())
+    } else {
+        Err(FateError::Conflict {
+            step,
+            entity,
+            cause: Conflict::NotAlive,
+        })
+    }
+}
+
+/// Check the references to the body the step acts on.
 fn fits<I: Tracked>(k: &EntityChanges<I>, head: &Alive, step: usize) -> Result<(), FateError> {
-    let held = |e: Entity| -> Result<(), FateError> {
-        if head.has(e) {
-            Ok(())
-        } else {
-            Err(FateError::Conflict {
-                step,
-                entity: e,
-                cause: Conflict::NotAlive,
-            })
-        }
-    };
+    let held = |e| check_held(head, step, e);
     let origin = |o: Origin| -> Result<(), FateError> {
         match o {
             Origin::Face(_) | Origin::Edge(_) | Origin::Vertex(_) => {
@@ -441,9 +438,6 @@ fn fits<I: Tracked>(k: &EntityChanges<I>, head: &Alive, step: usize) -> Result<(
             origin(o)?;
         }
     }
-    for c in &k.coincident {
-        held(c.onto.into())?;
-    }
     for s in &k.split {
         held(s.from.into())?;
     }
@@ -465,11 +459,15 @@ fn fits<I: Tracked>(k: &EntityChanges<I>, head: &Alive, step: usize) -> Result<(
 
 /// Check the result before committing it. Reuse the marks across splits and clear
 /// only the pieces just visited. The order of the pieces belongs to the operation.
-fn check_splits<I: Tracked>(
+fn check_result<I: Tracked>(
     k: &EntityChanges<I>,
     next: &Alive,
     step: usize,
 ) -> Result<(), FateError> {
+    // The source belongs to the operand. Only the target belongs to this body.
+    for c in &k.coincident {
+        check_held(next, step, c.onto.into())?;
+    }
     let mut seen = Alive::default();
     for split in &k.split {
         let from = split.from.into();
@@ -483,13 +481,7 @@ fn check_splits<I: Tracked>(
         }
         for &piece in &split.pieces {
             let entity = piece.into();
-            if !next.has(entity) {
-                return Err(FateError::Conflict {
-                    step,
-                    entity,
-                    cause: Conflict::NotAlive,
-                });
-            }
+            check_held(next, step, entity)?;
             if seen.has(entity) {
                 return Err(invalid);
             }

@@ -139,6 +139,83 @@ fn a_chain_of_real_edits_round_trips_in_both_encodings() {
 }
 
 #[test]
+fn intersection_coincidences_on_new_edges_round_trip_in_both_orders() {
+    let a = blk([0.0; 3], [2.0; 3]);
+    let b = blk([1.0, 0.0, 0.0], [2.0; 3]);
+    for (body, tool) in [(&a, &b), (&b, &a)] {
+        let (result, changes) = op(body, tool, BooleanOp::Intersect);
+        let edges = &changes.edges;
+        let new: Vec<_> = edges
+            .coincident
+            .iter()
+            .filter(|c| body.edge(c.onto).is_none())
+            .collect();
+        assert_eq!(new.len(), 2);
+        for c in new {
+            assert_eq!(c.operand, Operand::from_raw(1));
+            assert!(tool.edge(c.entity).is_some());
+            assert!(edges.origins(c.onto).is_some());
+            assert!(result.edge(c.onto).is_some());
+        }
+        let mut h = History::new(body);
+        h.push(Step::new(changes.clone())).unwrap();
+        h.check_head(&result).unwrap();
+        assert_eq!(h.steps()[0].changes(), &changes);
+        round_trips(&h);
+
+        // Redirect one target to an edge this very intersection removes.
+        let gone = edges.removed[0];
+        let mut bad = changes;
+        bad.edges.coincident[0].onto = gone;
+        let mut before = History::new(body);
+        assert_eq!(
+            before.push(Step::new(bad)),
+            Err(FateError::Conflict {
+                step: 0,
+                entity: gone.into(),
+                cause: Conflict::NotAlive,
+            })
+        );
+        assert_eq!(before, History::new(body));
+    }
+}
+
+#[test]
+fn a_fold_drops_a_deleted_coincidence_and_follows_a_merge() {
+    let (bodies, changes) = chain();
+    let slot = &bodies[1];
+    let fill = &changes[1];
+    let gone = fill.faces.removed[0];
+    let merge = fill
+        .faces
+        .merged
+        .iter()
+        .find(|m| !m.absorbed.is_empty())
+        .unwrap();
+    let absorbed = merge.absorbed[0];
+
+    // Record a second copy's faces on the slotted block before filling the slot.
+    let mut draft = slot.edit();
+    for face in [gone, absorbed] {
+        draft.coincident(Operand::from_raw(1), face, face).unwrap();
+    }
+    let (same, marked) = draft.finish(&Document::default()).unwrap();
+    assert_eq!(marked.faces.coincident.len(), 2);
+    let h = history_from(slot, &[marked, fill.clone()]);
+    let folded = h.fold(0, &[&same, &bodies[2]], |_, k| k).unwrap();
+    folded.check_head(&bodies[2]).unwrap();
+    assert_eq!(
+        folded.steps()[0].changes().faces.coincident,
+        [scx_brep::Coincidence {
+            operand: Operand::from_raw(1),
+            entity: absorbed,
+            onto: merge.survivor,
+        }]
+    );
+    round_trips(&folded);
+}
+
+#[test]
 fn what_is_read_answers_every_query_as_what_was_written() {
     let (bodies, changes) = chain();
     let h = history_from(&bodies[0], &changes);

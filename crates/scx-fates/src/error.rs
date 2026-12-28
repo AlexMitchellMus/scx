@@ -10,8 +10,8 @@ use scx_num::error::ErrorKind;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Conflict {
     /// The step changes, removes, merges, splits or names as an origin an entity the
-    /// history's last body does not hold, or a split piece or role names an entity
-    /// missing from the result.
+    /// history's last body does not hold, or a split piece, coincidence target or
+    /// role names an entity missing from the result.
     NotAlive,
     /// The step creates an entity under an id the history's last body holds, or one an
     /// earlier body used: ids are never reused (01 §2.2).

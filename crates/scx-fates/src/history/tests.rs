@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! Split lists supplied through the API and in records.
+//! Split lists and coincidences supplied through the API and in records.
 #![allow(clippy::unwrap_used)]
 
-use scx_brep::{EdgeId, Origins, Split, VertexId};
+use scx_brep::{Coincidence, EdgeId, Merge, Origins, Split, VertexId};
 use scx_record::Limits;
 
 use super::*;
@@ -123,4 +123,56 @@ fn a_piece_can_belong_to_two_splits_but_only_once_to_each() {
         Conflict::InvalidSplit,
     );
     h.push(Step::new(c)).unwrap();
+}
+
+fn coincidences<I: Tracked>(id: fn(u32) -> I, kind: fn(&mut Changes) -> &mut EntityChanges<I>) {
+    let mut first = Changes::default();
+    kind(&mut first).created = (0..2)
+        .map(|n| (id(n), Origins::new(vec![Origin::Free])))
+        .collect();
+    let mut h = History::default();
+    h.push(Step::new(first)).unwrap();
+
+    let edit = |onto| {
+        let mut c = Changes::default();
+        let k = kind(&mut c);
+        k.created.push((id(2), Origins::new(vec![Origin::Free])));
+        k.coincident.push(Coincidence {
+            operand: Operand::from_raw(1),
+            entity: id(70), // The operand has its own ids.
+            onto,
+        });
+        c
+    };
+    refused(
+        &h,
+        Step::new(edit(id(99))),
+        id(99).into(),
+        Conflict::NotAlive,
+    );
+    let mut removed = edit(id(0));
+    kind(&mut removed).removed.push(id(0));
+    refused(&h, Step::new(removed), id(0).into(), Conflict::NotAlive);
+    let mut merged = edit(id(0));
+    kind(&mut merged).merged.push(Merge {
+        survivor: id(1),
+        absorbed: vec![id(0)],
+        taken: Vec::new(),
+    });
+    refused(
+        &h,
+        Step::new(merged.clone()),
+        id(0).into(),
+        Conflict::NotAlive,
+    );
+    kind(&mut merged).coincident.first_mut().unwrap().onto = id(1);
+    h.clone().push(Step::new(merged)).unwrap();
+    h.push(Step::new(edit(id(2)))).unwrap();
+}
+
+#[test]
+fn coincidence_targets_must_fit_the_result_in_each_kind() {
+    coincidences(FaceId::from_raw, |c| &mut c.faces);
+    coincidences(EdgeId::from_raw, |c| &mut c.edges);
+    coincidences(VertexId::from_raw, |c| &mut c.vertices);
 }
