@@ -6,6 +6,7 @@ mod axes_spindles;
 mod band_cross;
 mod bead_on_bead;
 mod bend_drill;
+mod bent_plate_holes;
 mod blended_revolve;
 mod block;
 mod block_in_a_lobe;
