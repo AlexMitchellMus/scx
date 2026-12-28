@@ -4493,6 +4493,16 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - solidcore (pin d917cbe37f, the application's fixes on, run): both in one call refused; the top's first and then the foot's 273.3072, and at 0.97 the top's round alone refused; `BlendOptions::paired_riser` 276.6928 and 275.6428.
 - scx: the top's stays at every height, for unequal radii and on narrow upper faces. On a lower face too narrow for that the foot's stays, with the notice `StepFootKeptItsPlace`. Evidence: `crates/scx-blend/tests/low_step_pairs.rs`.
 
+### `shaping-a-slender-horn`
+
+**A mesh with a smallest angle takes tens of seconds and leaves needles where a face is thinner than its triangles are long.**
+
+- Input: a loft from a circle of radius 10 at z 0 through one of radius 3 at z 6 to the point (40, 0) at z 12, meshed at a smallest angle of 25 degrees.
+- Truth: no triangle at the point can have the angle, and the rest of the wall can; a few thousand triangles hold a chord of 0.055.
+- solidcore (pin a892a8b7ea, run, release): 25 s and 110,234 triangles at 0.055, the smallest angle 9.4e-7 rad; 14.8 s and 22,492 at a chord of 1. With a second circle of radius 10, 5.8 s and 29,806. Without the angle 30 ms and 4,030.
+- scx (PF11286): did not end at all; now 5,536 triangles, the smallest angle 1.0e-3 rad (`crates/scx-tess/src/shape.rs`: a face whose flips join its two sheets over and over is shaped again from its start, held to the chord).
+- Row: PF11286. Evidence: scx-make `tests/horn_mesh.rs` `shaping_a_slender_horn_ends_and_names_its_limit`. Seen: pin a892a8b7ea.
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
