@@ -37,6 +37,26 @@ cargo run --release -p scx-field-mesh --example mesh_bench
 - Builds on [scx-num](../scx-num/README.md) and [scx-field](../scx-field/README.md).
 - Used by [scx-hybrid](../scx-hybrid/README.md).
 
+## Slivers near a crease
+
+A long, narrow triangle can give an otherwise straight crease a jagged
+outline. On a preview, call `Mesh::improve_slivers` with the original
+negative-inside field, a probe distance in model units, a work budget and
+a stop flag. It returns the number of diagonals changed. A failure leaves
+the mesh untouched. Vertex positions, face count and unresolved cells
+are unchanged.
+
+Each proposed triangle needs a normal consistent with the larger
+neighbor and the gradient at its center. The field must change sign in
+the right direction across its center and near each edge. Choose a
+probe distance small enough to stay inside the thinnest wall. The
+method can miss folds, especially when the field lacks gradients or
+the probes cross two surfaces. It cannot recover a missing feature.
+
+Check self-contact independently after the pass. When exporting, repeat
+the checks on the serialized triangles because rounding can introduce
+a new contact or collapse a face.
+
 ## Panels with a known layout
 
 Use `panel::preview` when the stock is a rectangular box and each tile in a
@@ -297,7 +317,9 @@ Use `mesh_adaptive_preview` for a lighter display mesh when the field cannot
 resolve every cell. Supply the same fine settings and coarsening controls
 as below and a positive `Length` for the probe offset. At each proposed
 edge contraction, check the field on both sides of each changed triangle
-at its center and two incident edge midpoints. If the signs do not bracket
+at its center and two incident edge midpoints. Repeat the center check
+at a quarter of the requested offset. A wide probe can cross a second
+wall and miss a reversed face. If the signs do not bracket
 the surface in the outward direction, keep the vertex. Smaller offsets
 tend to keep more triangles on curved regions. Keep the offset well below
 the thinnest wall and gap: a longer one can step over a neighboring sheet,
