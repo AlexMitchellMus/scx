@@ -51,7 +51,8 @@ use super::nodal::off_the_class;
 /// The deepest halving of a quarter turn.
 const DEPTH: u32 = 52;
 
-/// The most cubics of one loop: only a stop for halvings that do not end.
+/// The most cubics of one loop, of which a section has two at most: only a stop for halvings that
+/// do not end.
 const MOST: usize = 1 << 15;
 
 /// Whether the branches of a pair of `level` `F` and ratio `k` turn at the node no tighter than the
@@ -222,7 +223,7 @@ impl Pair {
         depth: u32,
         out: &mut Vec<Cubic>,
     ) -> Option<()> {
-        if depth >= DEPTH || out.len() > MOST {
+        if depth >= DEPTH || out.len() >= MOST {
             return None;
         }
         let size = 2.0 * (self.most() + self.level.max(0.0)).sqrt() + 4.0 * self.r;
@@ -325,7 +326,9 @@ const PLACED: f64 = 0.5;
 /// **Proved.** The square of the distance to the post's axis less `r^2` is a trigonometric
 /// polynomial of degree two in the circle's angle. Its second derivative is enclosed off zero over
 /// the stretch handed back, so it has two roots there at most, and it changes sign within
-/// [`PLACED`] of `reach` of each place, and the places stand farther apart than `reach`.
+/// [`PLACED`] of `reach` of each place, read at parameters that are no farther from it as stored
+/// ([`beside`]), and the places stand farther apart than `reach`. An arc whose parameters are too
+/// large to hold such a neighbour has no answer.
 // perf: once per touch of a ball's own circle on a post: arithmetic alone.
 #[must_use]
 pub fn seam_crossings(
@@ -394,17 +397,36 @@ pub fn seam_crossings(
     if !inside || (t1 - t0) * wide * fmath::cos(0.5 * (t1 - t0)) <= reach {
         return None;
     }
-    // Over the stretch the second derivative moves by no more than the third's bound allows.
+    let [out0, in0] = [-within, within].map(|by| beside(t0, by));
+    let [in1, out1] = [-within, within].map(|by| beside(t1, by));
+    let (out0, in0, in1, out1) = (out0?, in0?, in1?, out1?);
+    // Over the stretch the second derivative moves by no more than the third's bound allows, from
+    // where it is read: the middle as stored, the ends as they are taken.
     let third = b.abs() + d.abs() + 8.0 * (e.abs() + g.abs());
-    let run = 0.5 * (t1 - t0) + within;
-    let turn = bend(0.5 * (t0 + t1));
+    let middle = 0.5 * (t0 + t1);
+    let run = (middle - out0).max(out1 - middle) * (1.0 + 4.0 * f64::EPSILON);
+    let turn = bend(middle);
     let bent = Ivl::new(turn - third * run - slack, turn + third * run + slack);
     if bent.lo <= 0.0 && bent.hi >= 0.0 {
         return None;
     }
     let side = turn.signum();
     let changes = |out: f64, inner: f64| side * value(out) > slack && side * value(inner) < -slack;
-    (changes(t0 - within, t0 + within) && changes(t1 + within, t1 - within)).then_some(ts)
+    (changes(out0, in0) && changes(out1, in1)).then_some(ts)
+}
+
+/// The parameter `by` from `t`, or its neighbour next to `t` where it is stored farther than that
+/// (the difference of two parameters this near is exact); `None` where that neighbour is `t`.
+fn beside(t: f64, by: f64) -> Option<f64> {
+    let mut to = t + by;
+    if (to - t).abs() > by.abs() {
+        to = if by > 0.0 {
+            to.next_down()
+        } else {
+            to.next_up()
+        };
+    }
+    (to != t && (to - t).abs() <= by.abs()).then_some(to)
 }
 
 #[cfg(test)]

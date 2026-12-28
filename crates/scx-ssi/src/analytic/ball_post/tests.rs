@@ -14,6 +14,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Cylinder, Sphere, Surface};
 
+use super::beside;
 use super::turns_openly;
 use crate::analytic::{Intersection, IntersectionCurve, intersect, seam_crossings};
 
@@ -231,4 +232,35 @@ fn branches_that_turn_too_tightly_are_not_given() {
             }
         }
     }
+}
+
+/// A circle's arc whole turns on is the same arc, its parameters held more coarsely. Each place is
+/// proved at a neighbour that is no farther from it than allowed, as stored: from some turn on
+/// there is none, and the arc has no answer rather than one proved at places farther off.
+#[test]
+fn an_arc_far_along_its_circle_is_cut_only_where_its_parameters_hold_the_places() {
+    let [(ball, _), (post, _)] = pair(Point3::ORIGIN, Vec3::Z, [10.0, 5.0, -1e-6], [0.0, 0.0]);
+    let (Surface::Sphere(ball), Surface::Cylinder(post)) = (ball, post) else {
+        panic!("a ball and a post");
+    };
+    let at = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
+    let c = Circle::new(at, Length::from_mm(10.0), Sense::Forward).unwrap();
+    let asked = |turns: f64| {
+        let t = turns * TAU;
+        let whole = Extent1d::new(t - 1.0, t + 1.0).unwrap();
+        seam_crossings((&ball, &post), &c, whole, t, TOL)
+    };
+    let near = asked(0.0).unwrap();
+    // The allowance is 5e-7 of a radian: half a step of the parameters past 2^32 is under it, and
+    // the step they are stored to is not.
+    let far = asked(1e6).unwrap();
+    for (a, b) in near.into_iter().zip(far) {
+        assert!((a - (b - 1e6 * TAU)).abs() < 1e-6, "{a} {b}");
+    }
+    assert_eq!(asked(1e9), None);
+    let t = 6e9;
+    assert_ne!(t + 5e-7, t);
+    assert!((t + 5e-7) - t > 5e-7);
+    assert_eq!(beside(t, 5e-7), None);
+    assert_eq!(beside(1.0, 0.5), Some(1.5));
 }
