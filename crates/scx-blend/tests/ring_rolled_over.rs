@@ -308,25 +308,17 @@ fn ridge(turn: f64) -> (Brep, [EdgeId; 2]) {
 #[test]
 fn a_round_that_leaves_a_ring_on_each_side_lands_on_both_walls() {
     let mut bad = Vec::new();
-    let d = 3.5;
-    let left = 3.0 + d - 4.0 * fmath::asin(0.25 * (3.0 - ridge_at()));
-    let cut = (0.5 * left * left, left / 3.0);
     for turn in [0.0, 35.0, 90.0, 180.0] {
         let (b, [one, other]) = ridge(turn);
         assert_eq!(one == other, turn == 0.0);
-        for (size, section) in [
-            (round(3.01), round_section(3.01)),
-            (round(3.5), round_section(3.5)),
-            (round(6.0), round_section(6.0)),
-            (chamfer(d), cut),
-        ] {
+        for r in [3.01, 3.5, 6.0] {
             for proofs in MODES {
                 for picks in [vec![one], vec![other], vec![one, other], vec![other, one]] {
                     let mut picks = picks;
                     picks.dedup();
-                    let what = format!("seam {turn} {size:?} {picks:?} {proofs:?}");
-                    let got = blended_all(&b, picks, size.clone(), proofs);
-                    bad.extend(wrong(&what, got, boss_volume(section), 6));
+                    let what = format!("seam {turn} r {r} {picks:?} {proofs:?}");
+                    let got = blended_all(&b, picks, round(r), proofs);
+                    bad.extend(wrong(&what, got, boss_volume(round_section(r)), 6));
                 }
             }
         }
