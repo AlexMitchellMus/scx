@@ -256,15 +256,19 @@ fn an_unknown_interior_sample_does_not_hide_a_passage() -> Result<(), MeshError>
 
 #[test]
 fn a_rounded_endpoint_or_exhausted_grid_index_is_refused() {
-    let cuts = [(0, TICKS / 2)];
+    let cut = |units, slab, hi| {
+        let (mut budget, stop) = (Budget::new(units), Stop::new());
+        let mut work = super::Work::Shared(&mut budget, &stop);
+        segments(&mut work, &[(0, TICKS / 2)], slab, 0., hi)
+    };
     assert!(matches!(
-        segments(&cuts, 0, 1., 1f64.next_up()),
+        cut(2, 0, f64::from_bits(1)),
         Err(MeshError::Precision)
     ));
-    assert!(matches!(
-        segments(&cuts, u32::MAX, 0., 1.),
-        Err(MeshError::Precision)
-    ));
+    assert!(matches!(cut(2, u32::MAX, 1.), Err(MeshError::Precision)));
+    // One plane, two pieces, each paid for before the first cell is read.
+    assert!(cut(2, 0, 1.).is_ok_and(|parts| parts.len() == 2));
+    assert!(matches!(cut(1, 0, 1.), Err(MeshError::Field(Error::Limit))));
 }
 
 #[test]

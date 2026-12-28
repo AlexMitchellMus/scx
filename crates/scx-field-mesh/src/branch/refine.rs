@@ -328,7 +328,13 @@ fn seek(
 
 type Segment = (u32, f64, f64);
 
-fn segments(cuts: &[Cut], slab: u32, lo: f64, hi: f64) -> Result<Vec<Segment>, MeshError> {
+fn segments(
+    work: &mut Work<'_>,
+    cuts: &[Cut],
+    slab: u32,
+    lo: f64,
+    hi: f64,
+) -> Result<Vec<Segment>, MeshError> {
     let start = cuts.partition_point(|&(index, _)| index < slab);
     let mut id = slab
         .checked_add(u32::try_from(start).map_err(|_| MeshError::Precision)?)
@@ -342,6 +348,7 @@ fn segments(cuts: &[Cut], slab: u32, lo: f64, hi: f64) -> Result<Vec<Segment>, M
         .take_while(|&&(index, _)| index == slab)
         .map(|&(_, tick)| tick);
     for tick in interior.chain([TICKS]) {
+        work.step()?;
         let b = coordinate(lo, hi, tick);
         if b <= a || !b.is_finite() {
             return Err(MeshError::Precision);
@@ -368,9 +375,9 @@ impl Build<'_, '_> {
         let [a, b, c] = cell.min;
         let [d, e, f] = cell.max;
         let [xs, ys, zs] = plan;
-        let xs = segments(xs, x, a, d)?;
-        let ys = segments(ys, y, b, e)?;
-        let zs = segments(zs, z, c, f)?;
+        let xs = segments(&mut self.work, xs, x, a, d)?;
+        let ys = segments(&mut self.work, ys, y, b, e)?;
+        let zs = segments(&mut self.work, zs, z, c, f)?;
         let split = xs.len() > 1 || ys.len() > 1 || zs.len() > 1;
         for &(i, x0, x1) in &xs {
             for &(j, y0, y1) in &ys {
