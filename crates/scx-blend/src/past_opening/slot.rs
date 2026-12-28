@@ -29,7 +29,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Loop, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, Loop, Use, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::fmath;
@@ -82,6 +82,9 @@ pub(crate) struct Slot {
     /// How near the picks are found again on the filled part: a floor may lie less deep than places
     /// about the opening are matched to.
     fine: f64,
+    /// Whether the blend goes on over a face that closes the opening above, where one that ends on
+    /// the walls would be wrong.
+    pub(super) over: bool,
 }
 
 /// An end of a picked edge on a flat wall.
@@ -247,6 +250,22 @@ struct Reader<'a> {
     guessed: bool,
     /// Whether the blend is seen to pass under a floor on the way from wall to wall.
     under: bool,
+    /// Whether the blend of a foot goes on over a face that closes the opening above.
+    over: bool,
+}
+
+impl<'a> Reader<'a> {
+    /// Nothing read yet.
+    const fn new(body: &'a Brep, forms: &'a mut Forms, budget: &'a mut Budget) -> Self {
+        Self {
+            body,
+            forms,
+            budget,
+            guessed: false,
+            under: false,
+            over: false,
+        }
+    }
 }
 
 impl Reader<'_> {
@@ -386,7 +405,7 @@ pub(crate) fn slots(
     // read off the topology, so that a blend of closed or joined edges pays nothing more
     let picked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     let free = free_ends(body, &picked);
-    if free.len() < 2 {
+    if free.is_empty() {
         return Ok(Vec::new());
     }
     let ask_of: BTreeMap<EdgeId, &BlendAsk> = asks
@@ -410,8 +429,17 @@ pub(crate) fn slots(
     }
     let mut budget = cx.budget();
     budget.charge(spent)?;
-    let found = pairs(body, &ends, &mut budget, cx)
-        .and_then(|pairs| read_pairs(body, &pairs, forms, &mut budget, cx));
+    let found = pairs(body, &ends, &mut budget, cx).and_then(|pairs| {
+        let slots = read_pairs(body, (&pairs, &picked), forms, &mut budget, cx)?;
+        let paired = |e: &End<'_>| {
+            let is = |o: &End<'_>| o.edge == e.edge && o.v == e.v;
+            pairs.iter().any(|(a, b, _)| is(a) || is(b))
+        };
+        for end in ends.iter().filter(|e| !paired(e)) {
+            open_end(body, (end, &picked), forms, &mut budget, cx)?;
+        }
+        Ok(slots)
+    });
     cx.scratch.note_charged(budget.used().saturating_sub(spent));
     found
 }
@@ -472,7 +500,7 @@ fn pairs<'e, 'a>(
 /// As [`slots`].
 fn read_pairs(
     body: &Brep,
-    pairs: &[(&End<'_>, &End<'_>, Way)],
+    (pairs, picked): (&[(&End<'_>, &End<'_>, Way)], &[EdgeId]),
     forms: &mut Forms,
     budget: &mut Budget,
     cx: &Cx<'_>,
@@ -482,13 +510,7 @@ fn read_pairs(
         let Some(reach) = constant(&a.ask.size) else {
             continue;
         };
-        let mut reader = Reader {
-            body,
-            forms: &mut *forms,
-            budget: &mut *budget,
-            guessed: false,
-            under: false,
-        };
+        let mut reader = Reader::new(body, forms, budget);
         let slot = reader.slot((a, b, way), (&a.ask.size, reach), cx)?;
         // one that is read, and one the blend passes under whose ends along the run are not (a
         // floor that steps): the ordinary blend would stop at either wall, and may end wrong
@@ -499,9 +521,167 @@ fn read_pairs(
                 why: BesideWhy::FreeForm,
             });
         }
-        found.extend(slot);
+        // the ordinary blend ends on the two walls' planes and leaves out what lies over the
+        // opening: a wrong body, so an opening that is not read is named. Across a piece nobody
+        // picked each ends on its wall
+        if reader.over
+            && slot.is_none()
+            && !reader.goes_on(
+                a,
+                Some((b.at, way)),
+                (picked, allowance(body, a.at, reach, cx)),
+                cx,
+            )?
+        {
+            return Err(InsertError::BesideOpening {
+                edge: a.edge,
+                wall: a.wall,
+                why: BesideWhy::NotBuilt,
+            });
+        }
+        let over = reader.over;
+        found.extend(slot.map(|s| Slot { over, ..s }));
     }
     Ok(found)
+}
+
+/// An end no picked piece faces across two walls, at an opening that runs out past the edge's own
+/// end, or that one flat face bounds on both sides: under a ceiling the blend is higher than, where
+/// the edge's other face goes on past the end, it would go on over it. That is not built, and an
+/// end on the wall would leave it out. An edge that goes on past the opening is a piece picked
+/// alone, which ends on its wall.
+///
+/// # Errors
+///
+/// [`InsertError::BesideOpening`] at such an end, a spent budget and a stop.
+fn open_end(
+    body: &Brep,
+    (end, picked): (&End<'_>, &[EdgeId]),
+    forms: &mut Forms,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(), InsertError> {
+    let d = end.onward;
+    let Some(reach) = constant(&end.ask.size).filter(|_| !matches!(end.on, Carrier::Other)) else {
+        return Ok(());
+    };
+    let near = allowance(body, end.at, reach, cx);
+    let fine = resolved(body, end.at, reach, cx);
+    let mut reader = Reader::new(body, forms, budget);
+    // perf: PF11232: at each free end of a line or circle two normals; the rest beside a foot only
+    let (Some(n0), Some(n1)) = (
+        reader.out(end.faces[0], end.at, cx)?,
+        reader.out(end.faces[1], end.at, cx)?,
+    ) else {
+        return Ok(());
+    };
+    // the first face, on the left of its use of the edge, lies before the second beside a foot
+    let sense = body
+        .face(end.faces[0])
+        .into_iter()
+        .flat_map(scx_brep::Face::loops)
+        .flat_map(Loop::uses)
+        .find(|u| u.edge().id() == end.edge)
+        .map(Use::sense);
+    let starts = body.edge(end.edge).map(|e| e.ends()[0] == end.v);
+    let (Some(sense), Some(starts)) = (sense, starts) else {
+        return Ok(());
+    };
+    // `d` runs on past the end: back along the edge from its start
+    let along = (sense, if starts { -d } else { d });
+    if into_face(body, end.faces[0], n0, along).is_none_or(|v| v.dot(n1) <= FIND) {
+        return Ok(());
+    }
+    let Some(Quadric::Plane { .. }) = reader.form(end.wall, near, cx)? else {
+        return Ok(());
+    };
+    let Some(n) = reader.out(end.wall, end.at, cx)? else {
+        return Ok(());
+    };
+    if n.dot(end.onward) <= FIND {
+        return Ok(());
+    }
+    let mut sides: Vec<Side> = Vec::with_capacity(2);
+    for (f, n) in end.faces.into_iter().zip([n0, n1]) {
+        let Some(q) = reader.form(f, near, cx)? else {
+            return Ok(());
+        };
+        let side = match end.on {
+            Carrier::Circle(c, z, _) => round_side(&q, (c, z), n, near),
+            _ => Side::of(&q, d, end.at, n),
+        };
+        let Some(side) = side else { return Ok(()) };
+        sides.push(side);
+    }
+    let Ok(sides) = <[Side; 2]>::try_from(sides) else {
+        return Ok(());
+    };
+    let by = (&end.ask.size, reach);
+    let Some(corners) = about(&sides, end.onward, by, Bend::Concave) else {
+        return Ok(());
+    };
+    let Some(rails) = rails(&sides, &corners) else {
+        return Ok(());
+    };
+    // a ceiling along one face counts where the other goes on past the end
+    let [f0, f1] = end.faces;
+    let mut over = false;
+    for (walked, other) in [([true, false], f1), ([false, true], f0)] {
+        over = over
+            || (reader.goes_over(end, (rails, walked), fine, cx)?
+                && reader.goes_past(end, other, (near, fine), cx)?);
+    }
+    if !over {
+        return Ok(());
+    }
+    match character(body, end.edge, reach, reader.budget, cx.stop) {
+        Ok(Character::Sharp(Bend::Concave)) => {}
+        Err(x) if stops(x.kind()) => return Err(InsertError::Plan(x)),
+        Ok(_) | Err(_) => return Ok(()),
+    }
+    if reader.goes_on(end, None, (picked, near), cx)? {
+        return Ok(());
+    }
+    Err(InsertError::BesideOpening {
+        edge: end.edge,
+        wall: end.wall,
+        why: BesideWhy::NotBuilt,
+    })
+}
+
+/// The section of a face about the `axis` through `centre` of the edge's circle, whose outward normal
+/// at the edge is `n`: the plane through the axis cuts it in a line. `None` for any other face.
+fn round_side(q: &Quadric, (centre, axis): (Point3, Vec3), n: Vec3, near: f64) -> Option<Side> {
+    let about = match *q {
+        Quadric::Plane { normal, .. } => normal.cross(axis).length() <= FIND,
+        Quadric::Cone {
+            origin, axis: z, ..
+        } => z.cross(axis).length() <= FIND && (origin - centre).cross(axis).length() <= near,
+    };
+    about.then_some(Side::Flat(n))
+}
+
+/// The rails among the `corners` [`about`] gives: the last of each side.
+fn rails(sides: &[Side; 2], corners: &[Vec3]) -> Option<[Vec3; 2]> {
+    let first = if matches!(sides[0], Side::Flat(_)) {
+        1
+    } else {
+        2
+    };
+    Some([*corners.get(first)?, *corners.last()?])
+}
+
+/// The way into the face `f` from one of its borders, at a point where `out` points out of its
+/// material and its loop's use of the edge, by `sense`, has the edge run along `t`: a use has the
+/// face on its left seen from the front.
+fn into_face(body: &Brep, f: FaceId, out: Vec3, (sense, t): (Sense, Vec3)) -> Option<Vec3> {
+    let solid = body.face(f)?.shell(FaceSide::Front).region().is_solid();
+    let left = out.cross(t);
+    Some(if solid == (sense == Sense::Forward) {
+        -left
+    } else {
+        left
+    })
 }
 
 /// The way from the end `a` to the end `b` of a piece of the same line or circle, facing it;
@@ -604,16 +784,7 @@ impl Reader<'_> {
             // a face round the circle's axis is cut in a line by the plane through it
             let side = match way {
                 Way::Line(d) => Side::of(&q, d, a.at, n),
-                Way::Turn { centre, axis, .. } => match q {
-                    Quadric::Plane { normal, .. } => normal.cross(axis).length() <= FIND,
-                    Quadric::Cone {
-                        origin, axis: z, ..
-                    } => {
-                        z.cross(axis).length() <= FIND
-                            && (origin - centre).cross(axis).length() <= near
-                    }
-                }
-                .then_some(Side::Flat(n)),
+                Way::Turn { centre, axis, .. } => round_side(&q, (centre, axis), n, near),
             };
             let Some(side) = side else { return Ok(None) };
             faces.push((q, n));
@@ -625,7 +796,8 @@ impl Reader<'_> {
                     if p.same(&q, near, span)))
         };
         let ([f0, f1], [g0, g1]) = (a.faces, b.faces);
-        if !((one(f0, g0)? && one(f1, g1)?) || (one(f0, g1)? && one(f1, g0)?)) {
+        let in_order = one(f0, g0)? && one(f1, g1)?;
+        if !(in_order || (one(f0, g1)? && one(f1, g0)?)) {
             return Ok(None);
         }
         // one surface to a millionth of the gap, and no step between the pieces that is seen
@@ -647,6 +819,17 @@ impl Reader<'_> {
         let Some(corners) = about(&sides, a.onward, (size, reach), bend) else {
             return Ok(None);
         };
+        // the ordinary blend refuses to end so on a round wall, with the size that stays under it
+        if bend == Bend::Concave
+            && matches!(way, Way::Line(_))
+            && let Some(rails) = rails(&sides, &corners)
+        {
+            // `b` may name the two faces the other way round
+            let [r0, r1] = rails;
+            let of_b = if in_order { rails } else { [r1, r0] };
+            self.over = self.goes_over(a, (rails, [true; 2]), fine, cx)?
+                || self.goes_over(b, (of_b, [true; 2]), fine, cx)?;
+        }
         // the walk from wall to wall, over each edge of the first
         for (e, _) in self.across(a.wall) {
             let Some(run) = self.straight(e, near) else {
@@ -670,6 +853,208 @@ impl Reader<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether a piece of `end`'s edge that is not `picked` lies past the opening there: on the edge's
+    /// line past the end, or on its circle, between the same two surfaces; where the next end is
+    /// given, before it.
+    fn goes_on(
+        &mut self,
+        end: &End<'_>,
+        next: Option<(Point3, Way)>,
+        (picked, near): (&[EdgeId], f64),
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let body = self.body;
+        // perf: PF11232: a unit an edge of the part, only where the blend goes over a ceiling
+        for e in body.edges() {
+            self.budget.charge(1)?;
+            cx.stop.check()?;
+            if picked.contains(&e.id()) {
+                continue;
+            }
+            let points = self.points(e.id());
+            let on = |p: &Point3| {
+                if let Some((to, way)) = next {
+                    let ends = p.distance(end.at).min(p.distance(to)) <= near;
+                    return ends || way.over(end.at, to, *p, near);
+                }
+                match end.on {
+                    Carrier::Circle(c, z, r) => {
+                        let v = *p - c;
+                        let h = v.dot(z);
+                        h.abs() <= near && ((v - z * h).length() - r).abs() <= near
+                    }
+                    Carrier::Line(d, _) => {
+                        let v = *p - end.at;
+                        v.dot(d) > near && v.cross(d).length() <= near.max(FIND * v.length())
+                    }
+                    Carrier::Other => false,
+                }
+            };
+            if points.is_empty() || !points.iter().all(on) {
+                continue;
+            }
+            let size = points
+                .iter()
+                .map(|p| p.distance(end.at))
+                .fold(near, f64::max);
+            let mut same = [false; 2];
+            for f in faces_of(body, e.id()) {
+                let Some(q) = self.form(f, near, cx)? else {
+                    continue;
+                };
+                for (same, own) in same.iter_mut().zip(end.faces) {
+                    *same |= f == own
+                        || self
+                            .form(own, near, cx)?
+                            .is_some_and(|o| o.same(&q, near, size));
+                }
+            }
+            if same == [true; 2] {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The border of the face `f` that goes on from the edge `from` at its end `v`, not one of the
+    /// face's seams: with its ends, and the face across it.
+    #[allow(clippy::type_complexity)]
+    fn border_from(
+        &mut self,
+        f: FaceId,
+        (v, from): (VertexId, EdgeId),
+        cx: &Cx<'_>,
+    ) -> Result<Option<(EdgeId, [VertexId; 2], FaceId)>, InsertError> {
+        let body = self.body;
+        let uses = body
+            .face(f)
+            .into_iter()
+            .flat_map(scx_brep::Face::loops)
+            .flat_map(Loop::uses);
+        let mut next = None;
+        for u in uses {
+            // perf: PF11232: a unit a border of the face, a step of the walk
+            self.budget.charge(1)?;
+            cx.stop.check()?;
+            let e = u.edge();
+            if e.id() != from
+                && e.ends().contains(&v)
+                && let Some(g) = faces_of(body, e.id()).into_iter().find(|g| *g != f)
+            {
+                next = Some((e.id(), e.ends(), g));
+            }
+        }
+        Ok(next)
+    }
+
+    /// Whether the surface of the face `f` has a border point past the free end `end`, as a plate
+    /// about a window does, though the window may part it in two faces. One that ends with the edge, a
+    /// wing beside a step, bears no blend past it.
+    fn goes_past(
+        &mut self,
+        end: &End<'_>,
+        f: FaceId,
+        (near, fine): (f64, f64),
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let Some(own) = self.form(f, near, cx)? else {
+            return Ok(false);
+        };
+        let body = self.body;
+        // perf: PF11232: a unit a border point of the part, only where a ceiling is found
+        for g in body.faces().map(scx_brep::Face::id) {
+            self.budget.charge(1)?;
+            cx.stop.check()?;
+            let points = self.border(g);
+            self.budget.charge(points.len() as u64)?;
+            if !points.iter().any(|p| (*p - end.at).dot(end.onward) > fine) {
+                continue;
+            }
+            let size = points
+                .iter()
+                .map(|p| p.distance(end.at))
+                .fold(near, f64::max);
+            if g == f
+                || self
+                    .form(g, near, cx)?
+                    .is_some_and(|q| q.same(&own, near, size))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether the blend beside a foot, with these `rails` from the edge on `end`'s faces, is higher
+    /// than the opening at `end`: along one of the faces, from the end, the opening's sides come to a
+    /// face that looks back at the edge and leads on past the end, a window's ceiling, before the
+    /// rail. The blend goes on over it, where its end on the wall is none. Only the faces `walked` are
+    /// asked.
+    fn goes_over(
+        &mut self,
+        end: &End<'_>,
+        (rails, walked): ([Vec3; 2], [bool; 2]),
+        fine: f64,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let body = self.body;
+        // away from the edge, in the section through `p`: the way out from a circle's axis there,
+        // and how far `p` lies along it and along the axis
+        let away = |p: Point3| -> Option<Vec3> {
+            let v = p - end.at;
+            let Carrier::Circle(c, z, _) = end.on else {
+                return Some(v - end.onward * v.dot(end.onward));
+            };
+            let round = |p: Point3| (p - c) - z * (p - c).dot(z);
+            let (own, here) = (round(end.at), round(p));
+            let out = Vec3::from(here.normalized()?);
+            Some(out * (here.length() - own.length()) + z * v.dot(z))
+        };
+        for ((f, rail), walk) in end.faces.into_iter().zip(rails).zip(walked) {
+            if !walk {
+                continue;
+            }
+            let (mut v, mut from) = (end.v, end.edge);
+            for _ in 0..=FLOORS {
+                let next = self.border_from(f, (v, from), cx)?;
+                let Some((e, ends, g)) = next else { break };
+                let at = |v: VertexId| body.vertex(v).map(scx_brep::Vertex::point);
+                let (Some(here), Some(to)) = (at(v), ends.into_iter().find(|w| *w != v)) else {
+                    break;
+                };
+                let Some(there) = at(to) else { break };
+                let (Some(near), Some(far)) = (away(here), away(there)) else {
+                    break;
+                };
+                let out = |v: Vec3| v.dot(rail) / rail.length();
+                let back = -(there - here).dot(end.onward);
+                let runs_back = back > out(far) - out(near) + fine;
+                if v != end.v
+                    && let Some(n) = self.out(g, here, cx)?
+                    && n.dot(near) < -FIND * near.length()
+                {
+                    // a ceiling leads on over the opening; a face that looks back all along the
+                    // pick, a groove's far wall or a step, is where the support itself ends
+                    if back < -fine {
+                        return Ok(true);
+                    }
+                    if runs_back {
+                        break;
+                    }
+                }
+                // up to the rail, to what is seen: a border that ends there bounds the blend. One
+                // that leads off the other way, or from the end rather back along the pick than away
+                // from it, is no side of the opening past the end
+                if out(far) >= rail.length() - fine || out(far) < -fine || (v == end.v && runs_back)
+                {
+                    break;
+                }
+                (v, from) = (to, e);
+            }
+        }
+        Ok(false)
     }
 
     /// The faces from `a`'s wall over its edge `e` to `b`'s, each met in one straight edge along
@@ -1113,8 +1498,13 @@ impl Reader<'_> {
                             let v = p - origin;
                             v - axis * v.dot(axis)
                         };
-                        let way = if off(o).dot(*n) < 0.0 { -1.0 } else { 1.0 };
-                        off(middle).normalized().map_or(*n, |r| Vec3::from(r) * way)
+                        // the normal at the edge, turned about the axis with the point
+                        match (off(o).normalized(), off(middle).normalized()) {
+                            (Some(a), Some(b)) => {
+                                Vec3::from(b) * n.dot(a.into()) + axis * n.dot(axis)
+                            }
+                            _ => *n,
+                        }
                     }
                 }
             };
@@ -1175,6 +1565,7 @@ impl Reader<'_> {
             beyond,
             reach,
             fine,
+            over: false,
         }))
     }
 }
