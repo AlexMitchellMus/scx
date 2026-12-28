@@ -80,6 +80,7 @@ use super::error::{LoftError, LoftRefusal};
 use super::free::{Free, GAUSS_8};
 use super::guide::{
     Guides, MAX_WIRES, RailNode, Wire, WireAt, check_tolerance, guided, turned_sections,
+    turned_skin,
 };
 use super::section::{Holds, Piece, Placed, Section};
 use super::space::nearest;
@@ -258,7 +259,8 @@ pub(super) fn owe_choices(choices: &[Owed], body: &mut Brep, cx: &mut Cx<'_>) {
 /// Makes `plan` ready for `rails`: three or more warp each station, which moves its control points,
 /// so the sections (and the apex's collapsed row) take the spans the warp needs first
 /// (SolidCraft's `refined_for_rails`); and where a rail turns a corner at a section, so does the
-/// plain loft, whose rows the stations are ([`guide`](super::guide), "A rail that turns a corner").
+/// plain loft, whose rows the stations are, by the rail's share of its turn from section to section
+/// ([`turned_sections`]; [`guide`](super::guide), "A rail that turns a corner").
 fn ready(
     plan: &mut Plan,
     rails: &[NurbsCurve<3>],
@@ -266,16 +268,20 @@ fn ready(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), LoftError> {
+    let mut shares = Vec::new();
     if plan.ends.iter().all(LoftEnd::is_free) {
         let met = |rail: usize, k: usize| Some(plan.crossings.get(rail)?.get(k)?.t);
         let tol = tolerance.length().mm();
-        plan.corners = turned_sections(rails, plan.v.len(), met, tol, budget, stop)?;
+        shares = turned_sections(rails, plan.v.len(), met, tol, budget, stop)?;
+        plan.corners = shares.iter().map(|&(k, _)| k).collect();
     }
     if rails.len() >= 3 {
         plan.curves = refine(&plan.curves, WARP_SPANS.max(rails.len()))?;
     }
-    if rails.len() >= 3 || !plan.corners.is_empty() {
-        plan.plain = plan.skin(&plan.curves, &plan.v, &plan.corners)?;
+    if !shares.is_empty() {
+        plan.plain = turned_skin(&plan.curves, &plan.v, &shares, budget, stop)?;
+    } else if rails.len() >= 3 {
+        plan.plain = plan.skin(&plan.curves, &plan.v, &[])?;
     }
     Ok(())
 }
