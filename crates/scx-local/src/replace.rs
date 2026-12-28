@@ -7111,11 +7111,17 @@ impl Work<'_, '_> {
                 false,
             ),
             Some(NewCurve::Seam(c)) => (c.clone(), true),
-            // Both ends carried: the image as it is. Otherwise its run is kept (the map's
-            // shift is increasing) and its interval met at the new ends.
+            // Both ends where the map takes them: the image as it is. Otherwise its run is kept
+            // (the map's shift is increasing) and its interval met at the new ends: also at the
+            // end of a seam that goes on to another edge ([`seam_end`]), though the map moves
+            // every face round its old one.
             Some(NewCurve::Carried(c, ivl)) => {
                 let by_map = |w: &Self, v: VertexId| -> Result<bool, LocalError> {
-                    Ok(vertices.contains_key(&v) && w.carries_vertex(v)?)
+                    let (Some(carry), Some(&now)) = (&w.carry, vertices.get(&v)) else {
+                        return Ok(false);
+                    };
+                    let was = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
+                    Ok(carry.map.apply(was).distance(now) <= w.tol && w.carries_vertex(v)?)
                 };
                 if by_map(self, v0)? && by_map(self, v1)? {
                     return Ok((c.clone(), *ivl));
