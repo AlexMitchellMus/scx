@@ -40,7 +40,6 @@ pub(crate) mod tally;
 mod unit;
 pub mod validation;
 
-use std::collections::BTreeSet;
 use std::fmt;
 
 use scx_num::error::ErrorKind;
@@ -184,7 +183,8 @@ pub struct Ply {
     /// The share of a percentage ply: the number the file writes in a ratio unit, as it is.
     pub percentage: Option<f64>,
     /// Its fibre angles, each with its kind and basis. [`Composites::orientation`] gives the one
-    /// of a table where it is unambiguous.
+    /// of a table where it is unambiguous. Empty also where a limit ended their reading
+    /// ([`UnreadKind::TooMany`]).
     pub orientations: Vec<Orientation>,
     /// Its shapes, by the kind each is stated as.
     pub shapes: Vec<Shape>,
@@ -445,7 +445,7 @@ impl Composites {
     /// for the kind.
     #[must_use]
     pub fn orientation<'a>(&self, table: &LaminateTable, ply: &'a Ply) -> Option<&'a Orientation> {
-        let one = measured(table, ply)?;
+        let one = measured(table, &ply.orientations)?;
         let mut kinds = ply
             .orientations
             .iter()
@@ -459,36 +459,40 @@ impl Composites {
     /// [`transformed`](Rosette::transformed) is not in the part's coordinates: this is `None`.
     #[must_use]
     pub fn fibre(&self, table: &LaminateTable, ply: &Ply) -> Option<Vec3> {
-        let o = measured(table, ply)?;
+        let o = measured(table, &ply.orientations)?;
         self.rosettes.get(o.rosette?)?.fibre(o.angle)
     }
 }
 
-/// As [`Composites::orientation`], whatever kinds it is stated as: the first of them.
-/// An angle that has a basis in one relationship and none in another is the one with a basis.
-fn measured<'a>(table: &LaminateTable, ply: &'a Ply) -> Option<&'a Orientation> {
-    if let [only] = ply.orientations.as_slice() {
-        return Some(only);
+/// As [`Composites::orientation`], whatever kinds it is stated as: the first of them. An angle
+/// that has a basis in one relationship and none in another is the one with a basis.
+///
+/// It stops at the second angle on a basis of the table, and holds nothing of those it passes.
+fn measured<'a>(
+    table: &LaminateTable,
+    of: impl IntoIterator<Item = &'a Orientation>,
+) -> Option<&'a Orientation> {
+    // The one on a basis of the table, and the only one there is, on any basis or none.
+    let mut of_table: Option<&Orientation> = None;
+    let mut only: Option<&Orientation> = None;
+    let mut several = false;
+    for o in of {
+        let on_table = o
+            .rosette
+            .is_some_and(|r| table.rosettes.binary_search(&r).is_ok());
+        if on_table {
+            match of_table {
+                None => of_table = Some(o),
+                Some(p) if (p.entity, p.rosette) == (o.entity, o.rosette) => {}
+                Some(_) => return None,
+            }
+        }
+        match only {
+            None => only = Some(o),
+            Some(p) if p.entity != o.entity => several = true,
+            Some(p) if p.rosette.is_none() => only = Some(o),
+            Some(p) => several |= o.rosette.is_some() && o.rosette != p.rosette,
+        }
     }
-    let based: BTreeSet<u64> = ply
-        .orientations
-        .iter()
-        .filter(|o| o.rosette.is_some())
-        .map(|o| o.entity)
-        .collect();
-    let mut met = BTreeSet::new();
-    let ones: Vec<&Orientation> = ply
-        .orientations
-        .iter()
-        .filter(|o| o.rosette.is_some() || !based.contains(&o.entity))
-        .filter(|o| met.insert((o.entity, o.rosette)))
-        .collect();
-    if let [only] = ones[..] {
-        return Some(only);
-    }
-    let mut of_table = ones.into_iter().filter(|o| {
-        o.rosette
-            .is_some_and(|r| table.rosettes.binary_search(&r).is_ok())
-    });
-    of_table.next().filter(|_| of_table.next().is_none())
+    of_table.or_else(|| only.filter(|_| !several))
 }

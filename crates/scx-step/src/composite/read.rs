@@ -799,11 +799,14 @@ impl<'a> Reading<'a> {
         at
     }
 
-    /// The angles of definition `#d`, one per representation, kind and basis.
+    /// The angles of definition `#d`, one per representation, kind and basis. None of them where a
+    /// limit ends the reading: those read by then would pass for all there are.
     fn orientations(&mut self, d: u64) -> Vec<Orientation> {
         let graph = self.graph;
         let mut out = Vec::new();
         let mut said = BTreeSet::new();
+        // Taken and consumed once all is read.
+        let (mut takes, mut consumes) = (Vec::new(), Vec::new());
         for p in graph.properties_of(d) {
             let id = p.representation;
             let Some(rep) = self
@@ -820,8 +823,7 @@ impl<'a> Reading<'a> {
             for i in items(rep) {
                 if !self.steps.one() {
                     self.unread.say(d, UnreadKind::TooMany);
-                    one = false;
-                    break;
+                    return Vec::new();
                 }
                 if !met.insert(i) {
                     continue;
@@ -829,8 +831,7 @@ impl<'a> Reading<'a> {
                 let Some(e) = self.ex.get(i) else { continue };
                 let stated = angle(self.ex, e);
                 if stated.is_some() {
-                    self.unread.takes(id);
-                    self.unread.takes(i);
+                    takes.extend([id, i]);
                     stating.push(i);
                 }
                 match stated {
@@ -861,13 +862,13 @@ impl<'a> Reading<'a> {
             for link in bases {
                 if !self.steps.one() {
                     self.unread.say(d, UnreadKind::TooMany);
-                    break;
+                    return Vec::new();
                 }
                 let rosette = link.basis.and_then(|basis| self.rosette(basis));
                 if rosette.is_some() {
-                    self.unread.takes(link.entity);
+                    takes.push(link.entity);
                 }
-                own.push((link.kind, rosette));
+                own.extend(link.kinds.into_iter().flatten().map(|kind| (kind, rosette)));
             }
             if own.is_empty() {
                 own.push((orientation::OrientationKind::default(), None));
@@ -887,10 +888,14 @@ impl<'a> Reading<'a> {
             }
             // Another property of the ply that gives the same representation adds nothing here.
             if given {
-                for i in stating {
-                    self.unread.consumes((p.entity, id, i));
-                }
+                consumes.extend(stating.into_iter().map(|i| (p.entity, id, i)));
             }
+        }
+        for id in takes {
+            self.unread.takes(id);
+        }
+        for of in consumes {
+            self.unread.consumes(of);
         }
         out
     }

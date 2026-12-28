@@ -170,7 +170,8 @@ pub(super) struct Property<'a> {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct AngleLink {
     pub entity: u64,
-    pub kind: OrientationKind,
+    /// The kinds it states: one, or both subtypes.
+    pub kinds: [Option<OrientationKind>; 2],
     pub basis: Option<u64>,
 }
 
@@ -454,12 +455,11 @@ impl<'a> Graph<'a> {
             }
         } else if let Some((kinds, p)) = oriented(e) {
             if let Some(angle) = reference(p, 3) {
-                let links = kinds.into_iter().flatten().map(|kind| AngleLink {
+                self.bases.entry(angle).or_default().push(AngleLink {
                     entity: id,
-                    kind,
+                    kinds,
                     basis: reference(p, 2),
                 });
-                self.bases.entry(angle).or_default().extend(links);
             }
         } else if let Some(p) = aspect(ex, e) {
             if let Some(shape) = reference(p, 2) {
