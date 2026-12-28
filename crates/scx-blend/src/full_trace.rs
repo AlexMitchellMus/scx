@@ -27,6 +27,7 @@ use scx_surface::blend::Section;
 use scx_surface::{Surface, SurfaceError};
 
 use crate::between::material;
+use crate::full::STRAY;
 use crate::{Bend, BlendAsk, FullAsk, Size, radius_supported};
 
 /// A failure never returns a partial trace.
@@ -460,26 +461,75 @@ impl<'a> Strip<'a> {
     // A common translation carries the section, its centre and its contacts.
     // Equal radii at a few stations cannot establish this. In particular the
     // radius law and the extra construction range of a wedge belong to its
-    // own builder.
+    // own builder. The numbers of a turned part are rounded, so a support may
+    // leave the translation by a tenth of the resolution over the strip.
     fn translated(&self, work: &mut Work<'_>) -> Result<bool, Failure> {
+        let [p, q] = self.ends;
+        let long = (q - p).length();
+        let stray = STRAY * self.zone;
         for group in self.sides {
             let mut first = None;
             for &id in group {
                 work.step()?;
-                let surface = self.body.face(id).ok_or(Failure::Face(id))?.surface();
-                match surface {
-                    Surface::Plane(p) if p.frame().z().as_vec().dot(self.along) == 0.0 => {}
-                    Surface::Cylinder(c)
-                        if c.frame().z().as_vec().cross(self.along) == Vec3::ZERO => {}
+                let face = self.body.face(id).ok_or(Failure::Face(id))?;
+                let surface = face.surface();
+                let runs = match surface {
+                    Surface::Plane(s) => s.frame().z().as_vec().dot(self.along).abs(),
+                    Surface::Cylinder(c) => c.frame().z().as_vec().cross(self.along).length(),
                     _ => return Ok(false),
-                }
-                if *first.get_or_insert(surface) != surface {
+                };
+                if runs * long > stray || !on_support(first.get_or_insert(surface), face, stray) {
                     return Ok(false);
                 }
             }
         }
         Ok(true)
     }
+}
+
+/// Whether `face` lies on `support` within `stray`. A flat face does where its corners do.
+/// Corners do not settle a cylinder, so there the axes and the radii are compared.
+fn on_support(support: &Surface, face: scx_brep::Face<'_>, stray: f64) -> bool {
+    match (support, face.surface()) {
+        (Surface::Plane(s), Surface::Plane(_)) => {
+            let (at, n) = (s.frame().origin(), s.frame().z().as_vec());
+            face.uses().all(|u| {
+                let e = u.edge();
+                [e.start(), e.end()]
+                    .iter()
+                    .all(|v| (v.point() - at).dot(n).abs() <= stray)
+            })
+        }
+        (Surface::Cylinder(s), Surface::Cylinder(c)) => {
+            let axis = s.frame().z().as_vec();
+            let near = |p: Point3| (p - s.frame().origin()).cross(axis).length() <= stray;
+            // both ends of the face's own stretch of its axis
+            (s.radius().mm() - c.radius().mm()).abs() <= stray
+                && face.uses().all(|u| {
+                    let e = u.edge();
+                    [e.start(), e.end()].iter().all(|v| {
+                        let own = c.frame().z().as_vec();
+                        let from = c.frame().origin();
+                        near(from + own * (v.point() - from).dot(own))
+                    })
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Whether the strip of `ask` is one section carried along straight: what [`trace`] checks of
+/// the strip and its joins, without a station.
+pub(crate) fn one_section(
+    body: &Brep,
+    ask: &FullAsk,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Failure> {
+    let [a, b] = &ask.sides;
+    let mut work = Work { budget, stop };
+    let faces = [a.as_slice(), b.as_slice(), ask.middle.as_slice()];
+    Strip::read(body, faces, &mut work)?.translated(&mut work)
 }
 
 /// Trace the ball between the two sides and the middle of [`FullAsk`].

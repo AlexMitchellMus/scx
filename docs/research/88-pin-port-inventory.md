@@ -176760,3 +176760,14 @@ Open: both pairs close and a spoke is periodic (`Ambiguous`; PF10402). Where the
 - **Measured:** 74 rounds on wedges (ribs, open grooves, pockets; slanting ends, unequal walls, tips down to a ball of 8.25e-5) against an integral of the cone, all within 3e-8 mm³; rings of five sizes at 17 seam angles, rib and groove, both orders of the walls: 312 of 340 are built and right, the other 28 are the seams below.
 - **Left:** two seams between one and two resolutions apart on the rail are refused by name (`SeamUndecided`, `TooLarge`). The pin builds a ring 10 to 14 with its seams 1.26e-5 mm apart, and refuses the same ring with the seams 0.0006 to 180 degrees apart, all of which scx builds. Leaning walls that run together, middle faces with an opening and rings in parts are refused by name.
 - Tests: `full_wedge_ring.rs`, `full_round.rs`, `full_faces.rs`. sampled: none new. retries: none.
+
+## PF11235 as built (12-28): the contacts of a full round along curved or split walls (PR #840 by maxwxyz, issue #669 step 3)
+
+- **`full_trace::trace`** follows the ball between two sides and a middle, each one face or several that run on smoothly, between two parallel plane ends. It gives stations with the centre, the radius, the side of the material and the three contacts, and no bound between two stations. Nothing builds a face from it yet.
+- **`blend_full` between split walls.** One ask with one flat middle and square walls, each split into panels of one plane, gives the body of the unsplit walls. Every panel must reach the contact by itself: one that ends above it at a split is refused as `TooShort`, although its neighbour goes on below.
+- **Ours on top.**
+  - Square, opposite and on one plane were asked to the last bit, so a turned part was refused. They hold within a tenth of the resolution over the part now.
+  - The builder asked the trace for its stations, so an opening of a wall was refused where a station fell on it and built beside it. It reads the strip and its joins only; the planes settle the ball.
+- **Measured:** 160 calls, rib and groove, turned and 2e4 mm out, panels down to 1.01e-5 wide: the body of the unsplit walls wherever each panel reaches the contact.
+- **Left of step 3:** faces from a curved trace, several middle faces, leaning walls that run together, split walls in a call of several asks.
+- Tests: `full_split_walls.rs`, `full_round/tracing.rs`. sampled: none, the trace claims nothing between its stations and no body rests on it. retries: none.

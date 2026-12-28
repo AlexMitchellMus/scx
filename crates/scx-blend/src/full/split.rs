@@ -4,16 +4,26 @@
 use scx_brep::{Brep, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
+use scx_num::vector3d::Point3;
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use super::{Contacts, Corner, Flat, Full, FullAsk, FullError, Named, one_solid, outlines};
+use super::{
+    Contacts, Corner, Flat, Full, FullAsk, FullError, Named, STRAY, extent, one_solid, outlines,
+    pay,
+};
 use crate::full_exact::Plan;
-use crate::full_trace::{Failure, trace};
-use crate::{Bend, BlendAsk, Size, radius_supported};
+use crate::full_trace::{Failure, one_section};
+use crate::{BlendAsk, Size, radius_supported};
 
 /// A split changes the trims, not the planes. Restrict this construction to
 /// one straight strip with square sides. The end cuts must preserve the
 /// section. In particular neither a wedge nor a ring is built here.
+///
+/// Square, opposite and on one plane hold within [`STRAY`] of the resolution over the
+/// strip and its walls, as the numbers of a turned part are rounded. The section then
+/// settles the ball: no station of a trace is asked, as one can fall on an opening of a
+/// wall, which does not count against the contact.
 pub(super) fn read(
     body: &Brep,
     ask: &FullAsk,
@@ -24,34 +34,44 @@ pub(super) fn read(
     let &[middle] = ask.middle.as_slice() else {
         return Err(unsupported);
     };
-    let plane = |id: FaceId| body.face(id).map(scx_brep::Face::surface);
+    let zone = body.resolution().zone().mm();
+    let stray = STRAY * zone;
+    outlines(body, middle, budget, stop)?;
     let top = Flat::read(body, middle)?;
+    let from = corner_of(body, middle).ok_or(FullError::NotSolid { face: middle })?;
+    let mut long = far(body, middle, |p| (p - from).length());
     let mut walls = Vec::new();
     for group in &ask.sides {
         let &first = group.first().ok_or(FullError::NoFaces)?;
-        if group.iter().any(|&id| plane(id) != plane(first)) {
-            return Err(unsupported);
-        }
         let wall = Flat::read(body, first)?;
-        if wall.out.dot(top.out) != 0.0 {
-            return Err(unsupported);
+        let on = corner_of(body, first).ok_or(FullError::NotSolid { face: first })?;
+        for &face in group {
+            outlines(body, face, budget, stop)?;
+            long = long.max(far(body, face, |p| (p - from).length()));
+            // where it is one plane with the first, every corner of it is on that plane
+            if !matches!(
+                body.face(face).map(scx_brep::Face::surface),
+                Some(Surface::Plane(_))
+            ) || far(body, face, |p| (p - on).dot(wall.out).abs()) > stray
+            {
+                return Err(unsupported);
+            }
         }
         walls.push(wall);
     }
     let &[a, b] = walls.as_slice() else {
         return Err(unsupported);
     };
-    if a.out != -b.out {
+    let square = |w: &Flat| w.out.dot(top.out).abs() * long <= stray;
+    if !(square(&a) && square(&b) && (a.out + b.out).length() * long <= stray) {
         return Err(unsupported);
     }
     let sides = [a.face, b.face];
     one_solid(body, [a.face, b.face, middle])?;
-    outlines(body, middle, budget, stop)?;
     let ca = Corner::read(body, &top, &a, &b)?;
     let cb = Corner::read(body, &top, &b, &a)?;
     let width = (ca.at - cb.at).dot(a.out);
     let radius = width.abs() * 0.5;
-    let zone = body.resolution().zone().mm();
     if !radius.is_finite() || !radius_supported(radius, zone) {
         return Err(FullError::TooNarrow {
             radius: Length::from_mm(radius),
@@ -63,9 +83,10 @@ pub(super) fn read(
     // between two stations must be caught by the whole-outline check.
     for ((group, rim), (wall, other)) in ask.sides.iter().zip(&mut edges).zip([(a, b), (b, a)]) {
         for &face in group {
-            super::pay(1, budget, stop)?;
+            pay(1, budget, stop)?;
             let panel = Flat::read(body, face)?;
-            if panel.out != wall.out {
+            // a panel turned over bounds the material from its other side
+            if panel.out.dot(wall.out) <= 0.0 {
                 return Err(unsupported);
             }
             let corner = Corner::read(body, &top, &panel, &other)?;
@@ -82,17 +103,12 @@ pub(super) fn read(
         }
         rim.sort_unstable();
     }
-    let path = trace(body, ask, budget, stop).map_err(|e| match e {
+    let straight = one_section(body, ask, budget, stop).map_err(|e| match e {
         Failure::Stopped => FullError::Stopped,
         Failure::Exhausted(x) => FullError::Exhausted(x),
         e => FullError::Trace(e),
     })?;
-    if path.rounds.is_none()
-        || path
-            .stations
-            .iter()
-            .any(|s| (s.radius.mm() - radius).abs() > zone || (s.bend == Bend::Convex) != falls)
-    {
+    if !straight {
         return Err(unsupported);
     }
     let radius = Length::from_mm(radius);
@@ -112,4 +128,15 @@ pub(super) fn read(
         // A single ask cannot compete for its wall with another ask.
         contacts: Contacts::Flat([Vec::new(), Vec::new()]),
     })
+}
+
+/// A corner of `face`.
+fn corner_of(body: &Brep, face: FaceId) -> Option<Point3> {
+    let first = body.face(face)?.uses().next()?;
+    Some(first.edge().start().point())
+}
+
+/// The greatest of `measure` over the corners of `face`.
+fn far(body: &Brep, face: FaceId, measure: impl Fn(Point3) -> f64) -> f64 {
+    extent(body, face, measure)[1]
 }

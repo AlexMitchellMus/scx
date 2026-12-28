@@ -52,9 +52,10 @@
 //!
 //! **Split walls.** For one ask on a straight strip with a single flat middle,
 //! square walls on either side may each be split into faces of the same plane.
-//! [`crate::full_trace::trace`] checks the joins and follows the three contacts.
-//! The width determines the radius. Each wall piece must pass the same reach
-//! check as an unsplit wall. The trace alone never authorizes a cut.
+//! The joins and the ends are read as [`crate::full_trace::trace`] reads them, and the
+//! width determines the radius. Each wall piece must pass the same reach check as an
+//! unsplit wall: one that ends at a slanting split above the contact is too short,
+//! whatever its neighbour has below it.
 //!
 //! Other wedges and rings ([`FullError::Wedge`], [`FullError::Ring`]), other curved faces
 //! ([`FullError::NotFlat`]) and several faces outside that case
