@@ -2079,6 +2079,41 @@ fn a_straight_seam_is_crossed_past_its_edge_s_span() {
     assert!((back - 0.75).abs() < 1e-12, "{back}");
 }
 
+/// Row PF11352: a closed seam crossed by the station's plane at its own end. The seam is the unit
+/// circle in `z = 0`, its ends on the plane through the axis turned `k` degrees, the spine's point 0.5
+/// out and the foot 1.5: the section is 1 long, through the seam's ends. Read there the plane's
+/// residual is rounding, and where each end had the sign of its own side no interval changed sign
+/// but the one across the circle.
+#[test]
+fn a_closed_seam_is_crossed_at_its_own_ends() {
+    let mut hidden = 0;
+    for k in 0..360 {
+        let (sin, cos) = scx_num::fmath::sin_cos(f64::from(k).to_radians());
+        let (out, d) = (Vec3::new(cos, sin, 0.0), Vec3::new(-sin, cos, 0.0));
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, out).unwrap();
+        let flat = Surface::Plane(Plane::new(frame));
+        let one = Length::from_mm(1.0);
+        let seam = Curve::Circle(scx_curve::Circle::new(frame, one, Sense::Forward).unwrap());
+        let span = [0.0, core::f64::consts::TAU];
+        let off = span.map(|t| (seam.point(t) - Point3::ORIGIN).dot(d));
+        hidden += usize::from(off[0] > 0.0 && off[1] < 0.0);
+        let lead = super::super::RolledOff {
+            surface: Arc::new(flat.clone()),
+            seam,
+            span,
+            fin: Sense::Forward,
+            seed: Point2::new(1.0, 0.0),
+            on: [None; 2],
+            vertex: None,
+            before: None,
+        };
+        let foot = Point2::new(1.5, 0.0);
+        let l = led_len(&lead, &flat, 0.0, out * 0.5, d, foot).unwrap();
+        assert!((l - 1.0).abs() < 1e-12, "{k}: {l}");
+    }
+    assert!(hidden > 0);
+}
+
 /// t2's reproducer (1218zzEH, row PF5695): the edge ends at an interior C0 knot of its stored
 /// curve. A degree-one seam, knots `[0, 0, 1, 2, 2]`, poles `(1/8, -1)`, `(1/8, 0)`, `(1/4, q)`
 /// in the plane `z = 0`, its edge the trim `[0, 1]`: it runs up `y` and ends on the station's

@@ -9,7 +9,8 @@
 //! - The drum: radius 10, 20 high, its top rim rounded 4, turned down to radius 9: the same
 //!   section on the outside.
 //! - The ridge: two rounds of 4, one ending on the plate and one on the wall, meeting in a circle:
-//!   a round of more than 3 leaves a ring on each side.
+//!   a round of more than 3 leaves a ring on each side, and so does a chamfer of more than 2.43
+//!   (row `PF11352`).
 //!
 //! The volumes are closed form, by Pappus: the section between the walls and the blend, times the
 //! circle its centroid runs. A chamfer's distance is measured along the faces (research 88), so
@@ -319,6 +320,32 @@ fn a_round_that_leaves_a_ring_on_each_side_lands_on_both_walls() {
                     let what = format!("seam {turn} r {r} {picks:?} {proofs:?}");
                     let got = blended_all(&b, picks, round(r), proofs);
                     bad.extend(wrong(&what, got, boss_volume(round_section(r)), 6));
+                }
+            }
+        }
+    }
+    none_wrong(&bad);
+}
+
+/// Row PF11352: a chamfer of the ridge, its distance measured down each ring's arc and on along the
+/// wall or the plate, as far on both. The rim's own vertex is beside each ring's: the section there
+/// passes through the ends of both far edges.
+#[test]
+fn a_chamfer_that_leaves_a_ring_on_each_side_lands_on_both_walls() {
+    let mut bad = Vec::new();
+    for turn in [0.0, 35.0, 180.0] {
+        let (b, [one, other]) = ridge(turn);
+        // both arcs end at 2.43
+        for d in [2.45, 5.0] {
+            let far = 3.0 + d - 4.0 * fmath::asin(0.25 * (3.0 - ridge_at()));
+            let want = boss_volume((0.5 * far * far, far / 3.0));
+            for proofs in MODES {
+                for picks in [vec![one], vec![other, one]] {
+                    let mut picks = picks;
+                    picks.dedup();
+                    let what = format!("seam {turn} d {d} {picks:?} {proofs:?}");
+                    let got = blended_all(&b, picks, chamfer(d), proofs);
+                    bad.extend(wrong(&what, got, want, 6));
                 }
             }
         }

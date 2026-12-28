@@ -1903,9 +1903,19 @@ fn seam_met(
             best = Some((t, t, 0.0));
         }
     }
+    let mut take = |t0: f64, t1: f64, p0: Point3, p1: Point3| {
+        // the crossing nearest the foot: the plane may meet the seam more than once
+        let far = ((p0 - Point3::ORIGIN + (p1 - Point3::ORIGIN)) * 0.5 - f).length();
+        if best.is_none_or(|(_, _, m)| far < m) {
+            best = Some((t0, t1, far));
+        }
+    };
+    // the farthest a sample is from the origin
+    let mut size = 0.0_f64;
     for k in 0..n {
         let (t0, t1) = (at(k), at(k + 1));
         let ((g0, _, p0), (g1, _, p1)) = (g(t0), g(t1));
+        size = size.max((p0 - Point3::ORIGIN).length());
         // row PF5563: a sample in the plane is the crossing itself, an interval of no width.
         // Read by signs alone (`0.0`'s is `+`) the interval ending there was missed and the
         // one starting there taken, whose bisection read the zero at its start as the far
@@ -1921,11 +1931,18 @@ fn seam_met(
             None
         };
         if let Some((t0, t1, p0, p1)) = crossing {
-            // the crossing nearest the foot: the plane may meet the seam more than once
-            let far = ((p0 - Point3::ORIGIN + (p1 - Point3::ORIGIN)) * 0.5 - f).length();
-            if best.is_none_or(|(_, _, m)| far < m) {
-                best = Some((t0, t1, far));
-            }
+            take(t0, t1, p0, p1);
+        }
+    }
+    // row PF11352: a closed seam runs on from its end to its start, and the plane may cross it at
+    // that very point (the station at a rim's own vertex, its rings' vertices beside it). The ends
+    // read there are two roundings of zero: where each has the sign of the samples on its own side,
+    // no interval holds the crossing, and the plane's other one, across the ring, was taken
+    if n > 0 {
+        let ((ga, _, pa), (gb, _, pb)) = (g(a), g(b));
+        let closed = (pa - pb).length() <= 64.0 * f64::EPSILON * size;
+        if closed && (ga < 0.0) != (gb < 0.0) {
+            take(a, a, pa, pa);
         }
     }
     // a lead past a joint ([`super::RolledOff::on`]) whose station plane meets the seam
