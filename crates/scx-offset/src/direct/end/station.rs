@@ -59,7 +59,9 @@ fn interior(
                         None => ruling = Some(l),
                     }
                 } else {
-                    if near_end(curve, *interval, q, (p, n), contact, acc)? {
+                    let ends = [e.start(), e.end()].map(|w| w.id() == v.id());
+                    let acc = acc + e.accuracy().map_or(0., |a| a.acc.length().mm());
+                    if near_end(curve, *interval, ends, q, (p, n), [contact, acc])? {
                         return None;
                     }
                     arc = true;
@@ -186,31 +188,61 @@ fn crossed(
     Some(count)
 }
 
-/// Whether `curve` may meet the plane within `band` of its end at `q`: the heights of
-/// that much of it are enclosed, and one of them may be nought.
+/// Whether `curve` may meet the plane within `band` of its vertex at `q`, which stands at the
+/// `ends` told. The heights of all of the trim that can be that near are enclosed, and one of
+/// them may be nought. `acc` is how far the vertex and the edge may be off.
+///
+/// Near in space, not along the curve. Two points `d` apart in the parameter are at least
+/// `2 r |sin(d / 2)|` apart, `r` the shorter half axis, so those within `reach` lie within
+/// `2 asin(reach / 2 r)` of the end, one turn on too.
 fn near_end(
     curve: &scx_curve::Curve,
     t: scx_num::extent1d::Extent1d,
+    ends: [bool; 2],
     q: scx_num::vector3d::Point3,
     (p, n): (scx_num::vector3d::Point3, scx_num::vector3d::Vec3),
-    band: f64,
-    acc: f64,
+    [band, acc]: [f64; 2],
 ) -> Option<bool> {
-    let least = match curve {
-        scx_curve::Curve::Circle(c) => c.radius().mm(),
-        scx_curve::Curve::Ellipse(e) => e.semi_x().mm().min(e.semi_y().mm()),
+    use scx_num::extent1d::Extent1d;
+    // Above the few roundings of each line below.
+    const OUT: f64 = 1. + 1e-12;
+    let (frame, least) = match curve {
+        scx_curve::Curve::Circle(c) => (c.frame(), c.radius().mm()),
+        scx_curve::Curve::Ellipse(e) => (e.frame(), e.semi_x().mm().min(e.semi_y().mm())),
         _ => return None,
     };
-    // At least `band` of length, or all of the edge.
-    let step = (band / least).min(t.max() - t.min());
-    let [a, z] = [t.min(), t.max()].map(|s| curve.point(s).distance(q));
-    let piece = if a <= z {
-        scx_num::extent1d::Extent1d::new(t.min(), t.min() + step)?
-    } else {
-        scx_num::extent1d::Extent1d::new(t.max() - step, t.max())?
-    };
-    let held = scx_curve::circle_gap::conic_range(curve, piece, p, n)?.holds;
-    Some(held.lo <= acc && held.hi >= -acc)
+    // The axes as stored are unit and square only to a tolerance.
+    let [x, y] = [frame.x().as_vec(), frame.y().as_vec()];
+    let skew = (x.dot(x) - 1.).abs() + (y.dot(y) - 1.).abs() + 2. * x.dot(y).abs();
+    if skew.is_nan() || skew > 0.5 {
+        return None;
+    }
+    let least = least * (1. - skew).sqrt() / OUT;
+    let length = (t.max() - t.min()).next_up();
+    for (at_max, _) in [false, true].into_iter().zip(ends).filter(|(_, at)| *at) {
+        let end = if at_max { t.max() } else { t.min() };
+        let reach = (curve.point(end).distance(q) + band + acc) * OUT;
+        let half = reach / (2. * least);
+        // asin x is at most x / sqrt(1 - x x).
+        let turn = if half < 0.5 {
+            2. * half / (1. - half * half).sqrt() * OUT
+        } else {
+            f64::INFINITY
+        };
+        // A trim that comes round to its end again is near it twice.
+        let piece = if turn >= length || (length + turn).next_up() >= std::f64::consts::TAU {
+            t
+        } else if at_max {
+            Extent1d::new((end - turn).next_down().max(t.min()), end)?
+        } else {
+            Extent1d::new(end, (end + turn).next_up().min(t.max()))?
+        };
+        let held = scx_curve::circle_gap::conic_range(curve, piece, p, n)?.holds;
+        if held.lo <= acc && held.hi >= -acc {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 pub(super) fn recut(
@@ -271,4 +303,112 @@ pub(super) fn recut(
         ..made.report
     };
     Ok(Some(made))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::near_end;
+    use scx_curve::Curve;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    const BAND: f64 = 1e-5;
+
+    fn circle(r: f64) -> Curve {
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        Curve::Circle(scx_curve::Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+    }
+
+    /// Whether the arc of radius `r` over `t` is read as near its start, or its end, where a
+    /// plane crosses it `d` further in.
+    fn read(r: f64, t: [f64; 2], from_end: bool, d: f64) -> bool {
+        let c = circle(r);
+        let t = Extent1d::new(t[0], t[1]).unwrap();
+        let s = if from_end { t.max() } else { t.min() };
+        let q = c.point(s);
+        let along = Vec3::Z.cross(q.to_vec() / r) * if from_end { -1. } else { 1. };
+        let p = q + along * (r * scx_num::fmath::sin(d));
+        let n = along * 0.6 + Vec3::Z * 0.8;
+        near_end(&c, t, [!from_end, from_end], q, (p, n), [BAND, 1e-13]).unwrap()
+    }
+
+    /// Far along its own parameter an arc's ends are stored 7.6e-6 apart, and the step inwards
+    /// may not round towards the end.
+    #[test]
+    fn a_near_crossing_is_seen_wherever_the_trim_starts() {
+        let far = 2_f64.powi(35);
+        for from_end in [false, true] {
+            for a in [0., far, -far] {
+                assert!(read(1., [a, a + 1.], from_end, 9e-6), "{from_end} {a}");
+            }
+        }
+    }
+
+    /// On a small circle the arc is longer than its chord: 1.000002e-5 against 9.99998e-6.
+    #[test]
+    fn a_crossing_is_near_by_the_chord_not_by_the_arc() {
+        for from_end in [false, true] {
+            assert!(read(0.001, [0., 1.], from_end, 0.010_000_02), "{from_end}");
+            for r in [0.001, 0.003, 0.02, 1., 10., 1000.] {
+                let angle = |chord: f64| {
+                    2. * scx_num::fmath::atan2(chord, (4. * r * r - chord * chord).sqrt())
+                };
+                assert!(
+                    read(r, [0., 1.], from_end, angle(BAND * (1. - 1e-7))),
+                    "{from_end} {r}"
+                );
+                // A resolved arc stays the station's.
+                assert!(
+                    !read(r, [0., 1.], from_end, angle(BAND * 1.001)),
+                    "{from_end} {r}"
+                );
+            }
+        }
+    }
+
+    /// All but 5e-6 of a turn: the far end of the trim is as near as the end itself.
+    #[test]
+    fn a_trim_that_comes_round_is_near_its_end_twice() {
+        let c = circle(1.);
+        let turn = std::f64::consts::TAU;
+        let t = Extent1d::new(0., turn - 5e-6).unwrap();
+        // Through the arc 7e-6 short of the full turn, and leaning.
+        let p = c.point(turn - 7e-6);
+        let n = Vec3::Y * 0.6 + Vec3::Z * 0.8;
+        assert_eq!(
+            near_end(&c, t, [true, false], c.point(0.), (p, n), [BAND, 1e-13]),
+            Some(true)
+        );
+    }
+
+    /// The end of an ellipse's arc on its long axis, where the curve turns by its short one, and
+    /// a vertex that stands off the end of its curve.
+    #[test]
+    fn a_crossing_is_near_from_the_vertex_and_on_an_ellipse() {
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let [x, y] = [3., 0.002].map(Length::from_mm);
+        let e = Curve::Ellipse(scx_curve::Ellipse::new(f, x, y, Sense::Forward).unwrap());
+        let t = Extent1d::new(0., 1.).unwrap();
+        let q = e.point(0.);
+        let n = Vec3::Y * 0.6 + Vec3::Z * 0.8;
+        let near = |q: Point3, d: f64| {
+            let p = Point3::new(0., 0.002 * scx_num::fmath::sin(d), 0.);
+            near_end(&e, t, [true, false], q, (p, n), [BAND, 1e-13]).unwrap()
+        };
+        // At an angle d the point is 3 (1 - cos d) and 0.002 sin d away.
+        assert!(near(q, 0.0015));
+        assert!(!near(q, 0.02));
+        // 4e-6 off its curve's end towards the crossing at 1.2e-5, which is 8e-6 from it.
+        let c = circle(1.);
+        let off = c.point(0.) + Vec3::Y * 4e-6;
+        let at = |q: Point3| {
+            let p = c.point(1.2e-5);
+            near_end(&c, t, [true, false], q, (p, n), [BAND, 1e-13]).unwrap()
+        };
+        assert!(at(off));
+        assert!(!at(c.point(0.)));
+    }
 }
