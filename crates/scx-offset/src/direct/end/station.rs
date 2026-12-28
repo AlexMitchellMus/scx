@@ -95,8 +95,11 @@ fn interior(
                     // The cut takes the corner away and leaves the short
                     // chord on the target itself, up to the ruling. Both
                     // its ends move as the target is put back, and that
-                    // joins them within the intersection tolerance.
-                    ((*l / rate - a / along).length(), band)
+                    // joins them within the intersection tolerance, but
+                    // for a face of three edges, which keeps them all.
+                    let few = crossed(b, p, n, tick)? <= 3;
+                    let far = if few { contact } else { band };
+                    ((*l / rate - a / along).length(), far)
                 };
                 if (h.abs() - acc) * least <= far {
                     return None;
@@ -159,6 +162,31 @@ fn interior(
         return None;
     }
     Some(target.transformed(&Affine::translation(dir * step)).ok()?.0)
+}
+
+/// How often the edges cross the plane through `p`: the corners of the section there. No vertex
+/// lies on the plane.
+fn crossed(
+    b: &Brep,
+    p: scx_num::vector3d::Point3,
+    n: scx_num::vector3d::Vec3,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<usize> {
+    let mut count = 0;
+    for e in b.edges() {
+        tick()?;
+        let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+            return None;
+        };
+        let above = |v: scx_brep::Vertex<'_>| flat::travel(v.point(), p, n) > 0.;
+        if above(e.start()) != above(e.end()) {
+            count += 1;
+        } else if !matches!(curve, scx_curve::Curve::Line(_)) {
+            let held = scx_curve::circle_gap::conic_range(curve, *interval, p, n)?.holds;
+            count += 2 * usize::from(held.lo < 0. && held.hi > 0.);
+        }
+    }
+    Some(count)
 }
 
 /// Whether `curve` may meet the plane within `band` of its end at `q`: the heights of
