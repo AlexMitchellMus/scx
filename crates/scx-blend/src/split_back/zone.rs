@@ -29,7 +29,7 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 
-use super::floor::Step;
+use super::floor::{Meter, Step};
 use crate::plan::BlendAsk;
 use crate::wedge::{narrowest_wedge, widest_wedge};
 use crate::{InsertError, TraceError};
@@ -42,7 +42,8 @@ const HALVINGS: u32 = 12;
 
 /// All of a floor within `far` of an outline's edges.
 pub(super) struct Zone {
-    outline: Vec<(Curve, Extent1d)>,
+    /// Each edge with its box.
+    outline: Vec<(Curve, Extent1d, Point3<Ivl>)>,
     far: f64,
 }
 
@@ -57,13 +58,11 @@ impl Zone {
         body: &Brep,
         asks: &[BlendAsk],
         steps: &[Step],
-        budget: &mut Budget,
-        stop: &Stop,
+        m: &mut Meter<'_>,
     ) -> Result<Option<Self>, InsertError> {
         // every edge's convexity before any wedge is searched
         for s in steps {
-            stop.check()?;
-            budget.charge(1)?;
+            m.pay(1)?;
             let concave = body.edge(s.edge).is_some_and(|e| {
                 matches!(
                     scx_bodyq::convex_at(body, e.id(), e.start().id(), crate::corner::FLUSH),
@@ -77,17 +76,18 @@ impl Zone {
         let mut outline = Vec::with_capacity(steps.len());
         let mut reads = Vec::with_capacity(steps.len());
         for s in steps {
-            stop.check()?;
+            m.stop.check()?;
             let (Some(e), Some(ask)) = (body.edge(s.edge), asks.get(s.ask)) else {
                 return Ok(None);
             };
             let EdgeShape::Curve { curve, interval } = e.shape() else {
                 return Ok(None);
             };
-            let Some([d, r]) = size_at(body, e, ask, budget, stop)? else {
+            let Some([d, r]) = size_at(body, e, ask, m.budget, m.stop)? else {
                 return Ok(None);
             };
-            outline.push((curve.clone(), *interval));
+            let whole = boxed(curve, [interval.min(), interval.max()], m)?;
+            outline.push((curve.clone(), *interval, whole));
             reads.push((d, r, leaving(e, s.forward), leaving(e, !s.forward)));
         }
         // the furthest each edge's round is run on, past the corner to the next and to the one before
@@ -121,13 +121,8 @@ impl Zone {
     ///
     /// # Errors
     ///
-    /// A spent budget, a unit for each pair of boxes, and a stop.
-    pub(super) fn holds(
-        &self,
-        s: Edge<'_>,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<bool, InsertError> {
+    /// A spent budget, a unit for each pair of boxes and what each box reads ([`boxed`]), and a stop.
+    pub(super) fn holds(&self, s: Edge<'_>, m: &mut Meter<'_>) -> Result<bool, InsertError> {
         let EdgeShape::Curve { curve, interval } = s.shape() else {
             return Ok(false);
         };
@@ -136,27 +131,77 @@ impl Zone {
             let m = 0.5 * (lo + hi);
             [[lo, m], [m, hi]]
         };
-        for (of, over) in &self.outline {
-            let mut pairs = vec![(whole(interval), whole(over), 0)];
+        let first = boxed(curve, whole(interval), m)?;
+        for (of, over, there) in &self.outline {
+            let mut pairs = vec![((whole(interval), first), (whole(over), *there), 0)];
             while let Some((a, b, depth)) = pairs.pop() {
-                budget.charge(1)?;
-                stop.check()?;
-                let boxes = (curve.enclose_over(a[0], a[1]), of.enclose_over(b[0], b[1]));
-                if gap(&boxes.0, &boxes.1) > self.far {
+                m.pay(1)?;
+                if gap(&a.1, &b.1) > self.far {
                     continue;
                 }
                 if depth == HALVINGS {
                     return Ok(true);
                 }
                 if depth % 2 == 0 {
-                    pairs.extend(halves(a).map(|a| (a, b, depth + 1)));
+                    for half in halves(a.0) {
+                        pairs.push(((half, boxed(curve, half, m)?), b, depth + 1));
+                    }
                 } else {
-                    pairs.extend(halves(b).map(|b| (a, b, depth + 1)));
+                    for half in halves(b.0) {
+                        pairs.push((a, (half, boxed(of, half, m)?), depth + 1));
+                    }
                 }
             }
         }
         Ok(false)
     }
+}
+
+/// How many knots of a spline are read between two looks at the stop.
+const BLOCK: usize = 64;
+
+/// An enclosure of `curve` over `[a, b]`: a long spline's block by block, each paid before it is read.
+///
+/// # Errors
+///
+/// A spent budget, a unit for a box and one for each knot inside it, and a stop.
+pub(super) fn boxed(
+    curve: &Curve,
+    [a, b]: [f64; 2],
+    m: &mut Meter<'_>,
+) -> Result<Point3<Ivl>, InsertError> {
+    let knots = match curve {
+        Curve::Nurbs(n) => n.knots(),
+        _ => &[],
+    };
+    let inside = knots.partition_point(|&k| k <= a)..knots.partition_point(|&k| k < b);
+    let mut all: Option<Point3<Ivl>> = None;
+    let mut from = a;
+    let mut read = |to: f64, knots: usize, m: &mut Meter<'_>| {
+        m.pay(1 + knots as u64)?;
+        let next = curve.enclose_over(from, to);
+        from = to;
+        all = Some(all.map_or(next, |x| {
+            Point3::new(x.x.hull(next.x), x.y.hull(next.y), x.z.hull(next.z))
+        }));
+        Ok::<_, InsertError>(())
+    };
+    // a knot repeated over the end of a block takes it on into the next, and the last runs on to `b`
+    let mut left = knots.get(inside).unwrap_or(&[]);
+    let mut held = 0;
+    while left.len() > BLOCK {
+        let (block, rest) = left.split_at(BLOCK);
+        left = rest;
+        held += BLOCK;
+        if let (Some(&to), Some(&next)) = (block.last(), rest.first())
+            && to < next
+        {
+            read(to, held, m)?;
+            held = 0;
+        }
+    }
+    read(b, held + left.len(), m)?;
+    Ok(all.unwrap_or_else(|| curve.enclose_over(a, b)))
 }
 
 /// How far back from the edge `e` the blend `ask` stands on its faces at most, and the most it is

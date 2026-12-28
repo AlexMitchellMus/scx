@@ -43,10 +43,9 @@ use crate::swath::{Rim, Swath};
 /// # Errors
 ///
 /// A spent budget and a stop.
-// perf: PF9587, PF10768: the asked edges' ends indexed, uncharged as [`super::ahead`]'s reads are; only for
-// an edge others go on from at both ends, the edges of the flat faces beside it once; only where one of
-// those is a split, a unit for each pick, the ends at each vertex of its outline, and one section or the
-// outline's wedges; where a split is reached, the merges and an imprint
+// perf: PF9587, PF10768: a unit for each pick; only for an edge others go on from at both ends, the edges
+// of the flat faces beside it once; only where one of those is a split, the ends at each vertex of its
+// outline, and one section or the outline's wedges; where a split is reached, the merges and an imprint
 pub(crate) fn floor_splits(
     body: &Brep,
     asks: &[BlendAsk],
@@ -54,11 +53,58 @@ pub(crate) fn floor_splits(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<PutBack>, InsertError> {
-    let picks = Picks::of(body, asks, cx.stop)?;
+    splits_read(body, asks, opts, &mut Meter::new(budget, cx.stop), cx)
+}
+
+/// What the reading is paid from and stopped by: each step pays before it is taken.
+pub(super) struct Meter<'a> {
+    pub(super) budget: &'a mut Budget,
+    pub(super) stop: &'a Stop,
+    /// The work at which a test stops it from outside.
+    #[cfg(test)]
+    halt: u64,
+}
+
+impl<'a> Meter<'a> {
+    pub(super) const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
+        Self {
+            budget,
+            stop,
+            #[cfg(test)]
+            halt: u64::MAX,
+        }
+    }
+
+    /// Charges the next step of `units`.
+    ///
+    /// # Errors
+    ///
+    /// A stop and a spent budget.
+    pub(super) fn pay(&mut self, units: u64) -> Result<(), InsertError> {
+        self.stop.check()?;
+        self.budget.charge(units)?;
+        #[cfg(test)]
+        if self.budget.used() >= self.halt {
+            self.stop.set();
+        }
+        Ok(())
+    }
+}
+
+/// [`floor_splits`] on `m`.
+fn splits_read(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    m: &mut Meter<'_>,
+    cx: &Cx<'_>,
+) -> Result<Option<PutBack>, InsertError> {
+    let picks = Picks::of(body, asks, m)?;
     let mut walked: BTreeSet<(EdgeId, FaceId)> = BTreeSet::new();
     let mut parted: BTreeMap<FaceId, bool> = BTreeMap::new();
     let mut outlines: Vec<Outline> = Vec::new();
     for (&a, &i) in &picks.ask {
+        m.stop.check()?;
         let Some(ask) = asks.get(i) else { continue };
         if matches!(ask.size, crate::Size::Law(_)) || !picks.goes_on(body, a) {
             continue;
@@ -67,34 +113,29 @@ pub(crate) fn floor_splits(
             if walked.contains(&(a, floor)) {
                 continue;
             }
-            // a floor in one piece has nothing to take out, and costs a request no more than its reading
+            // a floor in one piece has nothing to take out
             let split = if let Some(&split) = parted.get(&floor) {
                 split
             } else {
-                cx.stop.check()?;
-                budget.charge(uses_of(body, floor))?;
-                let split = splits_of(body, floor).next().is_some();
+                let split = in_pieces(body, floor, m)?;
                 parted.insert(floor, split);
                 split
             };
             if !split {
                 continue;
             }
-            if walked.is_empty() {
-                budget.charge(picks.ask.len() as u64)?;
-            }
-            let (steps, closed) = ring(body, &picks, (a, floor), &walked, budget, cx.stop)?;
+            let (steps, closed) = ring(body, &picks, (a, floor), &walked, m)?;
             walked.extend(steps.iter().map(|s| (s.edge, s.face)));
             if !closed {
                 continue;
             }
             let pieces: BTreeSet<FaceId> = steps.iter().map(|s| s.face).collect();
             let reach = if whole_circle(body, i, &steps) {
-                crate::crease::turned_contact(body, (i, ask), a, floor, budget, cx)?
+                crate::crease::turned_contact(body, (i, ask), a, floor, m.budget, cx)?
                     .and_then(|foot| band_to(body, a, foot))
                     .map(Reach::Ring)
             } else {
-                Zone::beside(body, asks, &steps, budget, cx.stop)?.map(Reach::Zone)
+                Zone::beside(body, asks, &steps, m)?.map(Reach::Zone)
             };
             if let Some(reach) = reach {
                 outlines.push(Outline {
@@ -105,13 +146,14 @@ pub(crate) fn floor_splits(
             }
         }
     }
-    let crossed = reached(body, &mut outlines, budget, cx.stop)?;
+    let crossed = reached(body, &mut outlines, m)?;
     if crossed.is_empty() {
+        m.stop.check()?;
         return Ok(None);
     }
     let mut held = picks.edges();
     held.extend(opts.setbacks.iter().map(|s| s.edge));
-    taken_out(body, asks, &crossed, &held, budget, cx)
+    taken_out(body, asks, &crossed, &held, m, cx)
 }
 
 /// The picked edges, each once, and where their ends lie (module docs).
@@ -127,15 +169,15 @@ impl Picks {
     ///
     /// # Errors
     ///
-    /// A stop.
-    fn of(body: &Brep, asks: &[BlendAsk], stop: &Stop) -> Result<Self, InsertError> {
+    /// A spent budget, a unit for each time an edge is picked, and a stop.
+    fn of(body: &Brep, asks: &[BlendAsk], m: &mut Meter<'_>) -> Result<Self, InsertError> {
         let mut picks = Self {
             ask: BTreeMap::new(),
             at: BTreeMap::new(),
         };
         for (i, ask) in asks.iter().enumerate() {
             for &a in &ask.edges {
-                stop.check()?;
+                m.pay(1)?;
                 let Some(edge) = body.edge(a) else { continue };
                 if picks.ask.contains_key(&a) {
                     continue;
@@ -184,8 +226,7 @@ fn ring(
     picks: &Picks,
     (a, floor): (EdgeId, FaceId),
     walked: &BTreeSet<(EdgeId, FaceId)>,
-    budget: &mut Budget,
-    stop: &Stop,
+    m: &mut Meter<'_>,
 ) -> Result<(Vec<Step>, bool), InsertError> {
     let plane = body.face(floor).map(scx_brep::Face::surface);
     let beside = |e: EdgeId| {
@@ -207,13 +248,12 @@ fn ring(
         .into_iter()
         .collect();
     while let Some(&last) = steps.last() {
-        stop.check()?;
         let out = body.edge(last.edge).map(Edge::ends);
         let Some(v) = out.map(|[s, t]| if last.forward { t } else { s }) else {
             break;
         };
         let here = picks.at.get(&v).map_or(&[][..], Vec::as_slice);
-        budget.charge(here.len() as u64)?;
+        m.pay(here.len() as u64)?;
         // the end it came by is `(last.edge, !last.forward)`
         let mut others = here
             .iter()
@@ -243,10 +283,10 @@ enum Reach {
 
 impl Reach {
     /// Whether some of the split `s` lies in it; so taken where that is not told.
-    fn holds(&self, s: Edge<'_>, budget: &mut Budget, stop: &Stop) -> Result<bool, InsertError> {
+    fn holds(&self, s: Edge<'_>, m: &mut Meter<'_>) -> Result<bool, InsertError> {
         match self {
             Self::Ring(band) => Ok(met(band, s)),
-            Self::Zone(z) => z.holds(s, budget, stop),
+            Self::Zone(z) => z.holds(s, m),
         }
     }
 }
@@ -269,14 +309,14 @@ struct Outline {
 fn reached(
     body: &Brep,
     outlines: &mut [Outline],
-    budget: &mut Budget,
-    stop: &Stop,
+    m: &mut Meter<'_>,
 ) -> Result<Vec<EdgeId>, InsertError> {
     let mut todo: VecDeque<(usize, FaceId)> = VecDeque::new();
     // the outlines on each piece
     let mut on: BTreeMap<FaceId, BTreeSet<usize>> = BTreeMap::new();
     for (k, o) in outlines.iter().enumerate() {
         for &f in &o.pieces {
+            m.pay(1)?;
             todo.push_back((k, f));
             on.entry(f).or_default().insert(k);
         }
@@ -284,9 +324,11 @@ fn reached(
     let mut found = Vec::new();
     let mut crossed: BTreeSet<EdgeId> = BTreeSet::new();
     while let Some((k, f)) = todo.pop_front() {
-        budget.charge(uses_of(body, f))?;
-        for (s, sides) in splits_of(body, f) {
-            stop.check()?;
+        for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+            m.pay(1)?;
+            let Some((s, sides)) = split_at(body, u.record().edge) else {
+                continue;
+            };
             if !crossed.contains(&s.id()) {
                 let Some(o) = outlines.get_mut(k) else {
                     continue;
@@ -294,7 +336,7 @@ fn reached(
                 if o.clear.contains(&s.id()) {
                     continue;
                 }
-                if !o.reach.holds(s, budget, stop)? {
+                if !o.reach.holds(s, m)? {
                     o.clear.insert(s.id());
                     continue;
                 }
@@ -302,18 +344,18 @@ fn reached(
                 found.push(s.id());
             }
             // it is open to every outline on either side
-            let either: BTreeSet<usize> = sides
-                .iter()
-                .filter_map(|g| on.get(g))
-                .flatten()
-                .copied()
-                .collect();
-            budget.charge(either.len() as u64)?;
-            for k in either {
-                for g in sides {
-                    if on.entry(g).or_default().insert(k) {
-                        todo.push_back((k, g));
+            let [p, q] = sides;
+            for (from, to) in [(p, q), (q, p)] {
+                let mut new = Vec::new();
+                for &k in on.get(&from).into_iter().flatten() {
+                    m.pay(1)?;
+                    if !on.get(&to).is_some_and(|x| x.contains(&k)) {
+                        new.push(k);
                     }
+                }
+                for k in new {
+                    on.entry(to).or_default().insert(k);
+                    todo.push_back((k, to));
                 }
             }
         }
@@ -333,11 +375,15 @@ fn taken_out(
     asks: &[BlendAsk],
     crossed: &[EdgeId],
     held: &BTreeSet<EdgeId>,
-    budget: &mut Budget,
+    m: &mut Meter<'_>,
     cx: &Cx<'_>,
 ) -> Result<Option<PutBack>, InsertError> {
-    let whole = body.edges().count() as u64;
-    budget.charge(whole)?;
+    // the copy, and what each merge reads
+    let mut whole = 0;
+    for _ in body.edges() {
+        m.pay(1)?;
+        whole += 1;
+    }
     let mut draft = body.edit();
     let mut took: Vec<(FaceId, FaceId)> = Vec::new();
     let mut into: BTreeMap<FaceId, FaceId> = BTreeMap::new();
@@ -348,8 +394,7 @@ fn taken_out(
         if gone.contains(&s) {
             continue;
         }
-        cx.stop.check()?;
-        budget.charge(whole + held.len() as u64)?;
+        m.pay(whole + held.len() as u64)?;
         let Ok(made) = draft.merge_faces_across(s, held, cx.doc) else {
             continue;
         };
@@ -362,17 +407,17 @@ fn taken_out(
         took.push((made.absorbed, made.survivor));
         into.insert(made.absorbed, made.survivor);
     }
-    cx.stop.check()?;
     // each ask's faces are followed through every merge
-    budget.charge(whole + (asks.len() * took.len()) as u64)?;
+    m.pay(whole + (asks.len() * took.len()) as u64)?;
     let mut floors: BTreeMap<FaceId, Vec<Cut>> = BTreeMap::new();
     for (mut face, cut) in lines {
         while let Some(&next) = into.get(&face) {
-            budget.charge(1)?;
+            m.pay(1)?;
             face = next;
         }
         floors.entry(face).or_default().push(cut);
     }
+    m.stop.check()?;
     Ok(finished(draft, &took, asks, cx).map(|on| PutBack {
         on,
         floors: floors.into_iter().collect(),
@@ -423,27 +468,32 @@ fn whole_circle(body: &Brep, i: usize, steps: &[Step]) -> bool {
     (turned - core::f64::consts::TAU).abs() * of.radius().mm() <= zone
 }
 
-/// How many edges the loops of `f` run along, each once a use: the work of reading them.
-fn uses_of(body: &Brep, f: FaceId) -> u64 {
-    body.face(f).map_or(0, |f| f.uses().count() as u64)
+/// Whether an edge of `f` is a split of its surface ([`split_at`]).
+///
+/// # Errors
+///
+/// A spent budget, a unit for each edge read, and a stop.
+fn in_pieces(body: &Brep, f: FaceId, m: &mut Meter<'_>) -> Result<bool, InsertError> {
+    for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+        m.pay(1)?;
+        if split_at(body, u.record().edge).is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
-/// The splits of `f`'s surface among its edges ([`crate::split_support::splits_at`]), each once a use,
-/// with the two faces it lies between.
-fn splits_of(body: &Brep, f: FaceId) -> impl Iterator<Item = (Edge<'_>, [FaceId; 2])> {
-    body.face(f)
-        .into_iter()
-        .flat_map(scx_brep::Face::uses)
-        .filter_map(move |u| {
-            let e = body.edge(u.record().edge)?;
-            let fins: Vec<Fin> = e.fins().collect();
-            let &[a, b] = fins.as_slice() else {
-                return None;
-            };
-            let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
-            (a.face != b.face && a.sense != b.sense && surface(a.face)? == surface(b.face)?)
-                .then_some((e, [a.face, b.face]))
-        })
+/// The edge `e` with the two faces it lies between, where they are pieces of one surface
+/// ([`crate::split_support::splits_at`]).
+fn split_at(body: &Brep, e: EdgeId) -> Option<(Edge<'_>, [FaceId; 2])> {
+    let e = body.edge(e)?;
+    let fins: Vec<Fin> = e.fins().collect();
+    let &[a, b] = fins.as_slice() else {
+        return None;
+    };
+    let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+    (a.face != b.face && a.sense != b.sense && surface(a.face)? == surface(b.face)?)
+        .then_some((e, [a.face, b.face]))
 }
 
 /// The ring between the circular edge `a` and the circle about its axis through `foot`, in the

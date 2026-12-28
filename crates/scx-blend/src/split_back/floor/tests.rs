@@ -3,11 +3,11 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
-use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use scx_boolean::{BooleanOp, Cut, boolean, imprint_curves};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -17,11 +17,12 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
-use super::{Picks, Reach, Zone, reached, ring};
-use super::{PutBack, floor_splits};
+use super::super::zone::boxed;
+use super::{Meter, PutBack, floor_splits, splits_read};
 use crate::{BlendAsk, BlendOptions, InsertError, Size};
 
 fn mm(x: f64) -> Length {
@@ -209,45 +210,111 @@ fn a_long_outline_is_read_once_and_charged() {
     }
 }
 
-/// A stop ends the reading wherever it is met: in the index, in a walk, in the wedges and among a
-/// line's boxes.
-#[test]
-fn a_stop_ends_every_part_of_the_reading() {
-    let body = drawn(&prism(6), &[[[-20.0, 7.0], [20.0, 7.0]]]);
-    let asks = round(within(&body, 6.1));
-    let (go, stop) = (Stop::new(), Stop::new());
-    stop.set();
-    let stopped =
-        |e: Option<InsertError>| assert!(matches!(e, Some(InsertError::Stopped)), "{e:?}");
-    stopped(read(&body, &asks, u64::MAX, &stop).0.err());
+/// The whole reading, stopped from outside once `halt` units are spent: whether it takes lines out, and
+/// the work at its end.
+fn halted(body: &Brep, asks: &[BlendAsk], halt: u64) -> (Result<bool, InsertError>, u64) {
+    let (doc, settings, mut scratch) = (Document::default(), Settings::new(), Scratch::new());
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut m = Meter::new(&mut budget, &stop);
+    m.halt = halt;
+    let made = splits_read(body, asks, &BlendOptions::default(), &mut m, &cx);
+    (made.map(|x| x.is_some()), budget.used())
+}
 
-    let b = &mut Budget::unlimited();
-    stopped(Picks::of(&body, &asks, &stop).err());
-    let picks = Picks::of(&body, &asks, &go).unwrap();
-    let first = asks[0].edges[0];
-    let floor: FaceId = body
-        .edge(first)
-        .unwrap()
-        .fins()
-        .map(|x| x.face)
-        .find(|&f| body.face(f).unwrap().uses().all(|u| level(u.edge())))
-        .unwrap();
-    let none = BTreeSet::new();
-    stopped(ring(&body, &picks, (first, floor), &none, b, &stop).err());
-    let (steps, closed) = ring(&body, &picks, (first, floor), &none, b, &go).unwrap();
-    assert!(closed && steps.len() == 6);
-    stopped(Zone::beside(&body, &asks, &steps, b, &stop).err());
-    let zone = Zone::beside(&body, &asks, &steps, b, &go).unwrap().unwrap();
-    let line = super::splits_of(&body, floor).next().unwrap().0;
-    stopped(zone.holds(line, b, &stop).err());
-    assert!(zone.holds(line, b, &go).unwrap());
-    let mut outlines = [super::Outline {
-        reach: Reach::Zone(zone),
-        pieces: BTreeSet::from([floor]),
-        clear: BTreeSet::new(),
-    }];
-    stopped(reached(&body, &mut outlines, b, &stop).err());
-    assert_eq!(reached(&body, &mut outlines, b, &go).unwrap().len(), 1);
+/// A stop ends the reading wherever it falls: at every unit of its work, in the index, a walk, the reach,
+/// the boxes of a line, the crossing and the merges. So for an outline asked whole, one with a side not
+/// picked, which is told only at the end of a walk, and an open chain, which pays its index alone.
+#[test]
+fn a_stop_ends_the_reading_at_every_unit_of_its_work() {
+    let lines = [[[-20.0, 7.0], [20.0, 7.0]], [[-20.0, -8.0], [20.0, -8.0]]];
+    let body = drawn(&prism(16), &lines);
+    let foot = within(&body, 6.1);
+    for (asked, goes) in [
+        (foot.clone(), true),
+        (foot.iter().copied().skip(1).collect(), false),
+        (foot.iter().copied().take(1).collect::<Vec<_>>(), false),
+    ] {
+        let picks = asked.len() as u64;
+        let asks = round(asked);
+        let (made, all) = halted(&body, &asks, u64::MAX);
+        assert_eq!(made.unwrap(), goes);
+        assert!(all >= picks);
+        for halt in 1..=all {
+            let (made, used) = halted(&body, &asks, halt);
+            assert!(
+                matches!(made, Err(InsertError::Stopped)),
+                "{halt} of {all}: {made:?} at {used}"
+            );
+        }
+    }
+    // up before the first step
+    let stop = Stop::new();
+    stop.set();
+    let (made, used) = read(&body, &round(foot), u64::MAX, &stop);
+    assert!(matches!(made, Err(InsertError::Stopped)) && used == 0);
+}
+
+/// The index is paid as it is made, a unit a pick, though no floor is looked at: no upright of a prism
+/// goes on as another.
+#[test]
+fn picks_that_close_no_outline_pay_for_their_index() {
+    let body = prism(24);
+    let uprights: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| {
+            let [a, b] = e.ends().map(|v| body.vertex(v).unwrap().point());
+            (a.z - b.z).abs() > 1.0 && a.x.abs() < 7.0 && a.y.abs() < 7.0
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(uprights.len(), 24);
+    let (asks, stop) = (round(uprights), Stop::new());
+    let (made, used) = read(&body, &asks, u64::MAX, &stop);
+    assert!(made.unwrap().is_none() && used == 24, "{used}");
+    for limit in [0, 1, 23] {
+        let (made, used) = read(&body, &asks, limit, &stop);
+        assert_eq!(made.err().unwrap().kind(), ErrorKind::Exhausted);
+        assert_eq!(used, limit + 1);
+    }
+}
+
+/// The box of a spline of 5000 spans is read in blocks: a stop in the middle ends it within one. It is
+/// the box of the whole.
+#[test]
+fn a_long_spline_is_boxed_in_blocks() {
+    let n = 5000_u32;
+    let mut knots = vec![0.0; 3];
+    knots.extend((0..=n).map(f64::from));
+    knots.extend([f64::from(n); 3]);
+    let points: Vec<[f64; 3]> = (0..n + 3)
+        .map(|i| {
+            let t = 0.01 * f64::from(i);
+            [t, 3.0 * fmath::sin(t), fmath::cos(t)]
+        })
+        .collect();
+    let knots = KnotVector::new(3, knots).unwrap();
+    let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+    let range = [0.5, f64::from(n) - 0.25];
+    let run = |halt: u64| {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut m = Meter::new(&mut budget, &stop);
+        m.halt = halt;
+        let made = boxed(&curve, range, &mut m).and_then(|b| m.pay(0).map(|()| b));
+        (made, budget.used())
+    };
+    let (all, used) = run(u64::MAX);
+    let (all, whole) = (all.unwrap(), curve.enclose_over(range[0], range[1]));
+    assert!(used >= u64::from(n), "{used}");
+    for (a, b) in [(all.x, whole.x), (all.y, whole.y), (all.z, whole.z)] {
+        let off = (a.lo - b.lo).abs().max((a.hi - b.hi).abs());
+        assert!(off < 1e-9, "{a:?} {b:?}");
+    }
+    for halt in [1, 700, used / 2, used - 1] {
+        let (made, at) = run(halt);
+        assert!(matches!(made, Err(InsertError::Stopped)), "{halt}");
+        assert!(at <= halt + 65, "{at} for {halt}");
+    }
 }
 
 /// A size is named only where the blend is built at it on the body as given. A square pocket of 12, 12
