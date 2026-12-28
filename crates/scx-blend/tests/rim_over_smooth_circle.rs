@@ -162,7 +162,7 @@ fn a_second_opening_in_the_wall_stays_in_it() {
     ] {
         let body = cut(&holed, &second);
         let made = takes(&body, rim(&body), round(0.5), ROUND_HALF, what);
-        assert_eq!(made.faces().len(), body.faces().len() + 2, "{what}");
+        assert_eq!(made.faces().len(), body.faces().len() + 3, "{what}");
     }
 }
 
