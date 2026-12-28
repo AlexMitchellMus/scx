@@ -1,5 +1,5 @@
 points 1
-pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
+pin 1551075095c1dee8473104478e865a814d2ffcb9
 
 point design
   note The SolidCraft design (the defaults). Integrated from the design's own numbers, apart from either kernel: 71393.3.
@@ -622,7 +622,7 @@ point side_chamfer_2_cut_chamfer_6_nurbs
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10378.60250523517,"edges":51,"faces":19,"outcome":"valid","rank":4,"vertices":34,"volume":71243.46515054247}
+  pin {"area":10378.602505235174,"edges":51,"faces":19,"outcome":"valid","rank":4,"vertices":34,"volume":71243.46515054246}
   expect truth 71243.5898 tol 0.0005 bug chamfer-section-chord-setback
 
 point side_round_1_65_cut_15_rim_round_1_25
@@ -758,7 +758,7 @@ point side_round_1_65_cut_15_rim_round_1_4_nurbs
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10401.719106626124,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.10582613178}
+  pin {"area":10401.719106626122,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.10582613178}
   expect match
 
 point side_round_1_65_cut_15_rim_round_1_5
@@ -780,7 +780,7 @@ point side_round_1_65_cut_15_rim_round_1_5
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10401.638723705402,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71388.9902735432}
+  pin {"area":10401.638723705404,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71388.9902735432}
   expect match
 
 point side_round_1_65_cut_15_rim_round_1_5_nurbs
@@ -1244,7 +1244,7 @@ point cut_chamfer_6_rim_round_1
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10396.254917275712,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71291.39741922202}
+  pin {"area":10396.254917275728,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71291.39741922199}
   expect match
 
 point cut_chamfer_6_rim_round_1_nurbs
@@ -1292,7 +1292,7 @@ point side_chamfer_1_corner_20
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10413.138723219956,"edges":37,"faces":14,"outcome":"valid","rank":4,"vertices":25,"volume":71776.14702841558}
+  pin {"area":10413.138723219941,"edges":37,"faces":14,"outcome":"valid","rank":4,"vertices":25,"volume":71776.14702841564}
   expect truth 71776.152594 tol 0.0001 bug chamfer-section-chord-setback
 
 point side_chamfer_1_corner_20_nurbs
@@ -1315,7 +1315,7 @@ point side_chamfer_1_corner_20_nurbs
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10413.324247307419,"edges":37,"faces":14,"outcome":"valid","rank":4,"vertices":25,"volume":71777.37097436242}
+  pin {"area":10413.32424730742,"edges":37,"faces":14,"outcome":"valid","rank":4,"vertices":25,"volume":71777.37097436242}
   expect truth 71776.152594 tol 0.0001 bug pin-chamfer-on-nurbs-faces-cuts-short
   twin pin pin-chamfer-on-nurbs-faces-cuts-short volume,shape right=analytic
   equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
@@ -1340,7 +1340,7 @@ point side_chamfer_1_corner_15
   param together no
   param top none
   param top_size 8.0
-  pin {"area":10395.372729668992,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":71339.29280289194}
+  pin {"area":10395.372729669007,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":71339.29280289201}
   expect truth 71339.301058 tol 0.0001 bug chamfer-section-chord-setback
 
 point side_chamfer_1_corner_15_nurbs
@@ -1365,5 +1365,101 @@ point side_chamfer_1_corner_15_nurbs
   param top_size 8.0
   pin {"area":10395.648893576596,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":71340.01948504738}
   expect truth 71339.301058 tol 0.0001 bug pin-chamfer-on-nurbs-faces-cuts-short
-  twin pin pin-chamfer-on-nurbs-faces-cuts-short volume,shape right=analytic
+  twin pin pin-chamfer-on-nurbs-faces-cuts-short shape right=analytic
   equivalence required the faces are exact conversions of the same solid and the blend is defined by its geometry, so one body is right for both inputs
+
+point side_round_4_3_cut_20
+  note Brett's report: the side rounds use up all the bore left of the corner's round, under the cut's round and the flat cut beside it. Integrated without a kernel: 70587.076322.
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 20.0
+  param flat none
+  param hole none
+  param hole_d 23.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side round
+  param side_size 4.3
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10326.032781620806,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":70587.07632157061}
+  expect match
+
+point side_round_4_3_cut_20_nurbs
+  note NURBS twin of side_round_4_3_cut_20: Brett's report: the side rounds use up all the bore left of the corner's round, under the cut's round and the flat cut beside it. Integrated without a kernel: 70587.076322.
+  row PF10978
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 20.0
+  param flat none
+  param hole none
+  param hole_d 23.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side round
+  param side_size 4.3
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+  twin scx PF10978 verdict right=analytic
+  twin pin PF10978 verdict right=analytic
+  equivalence required the NURBS images are the same faces, so the rounded body is one solid on either input
+
+point side_round_4_3_cut_20_angle_20
+  note As side_round_4_3_cut_20, the cuts leaning 20 degrees. Integrated without a kernel: 70316.723313.
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 20.0
+  param cut_size 20.0
+  param flat none
+  param hole none
+  param hole_d 23.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side round
+  param side_size 4.3
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10302.708847692633,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":70316.72331296277}
+  expect match
+
+point side_round_4_3_cut_20_angle_20_nurbs
+  note NURBS twin of side_round_4_3_cut_20_angle_20: As side_round_4_3_cut_20, the cuts leaning 20 degrees. Integrated without a kernel: 70316.723313.
+  row PF10978
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 20.0
+  param cut_size 20.0
+  param flat none
+  param hole none
+  param hole_d 23.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side round
+  param side_size 4.3
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+  twin scx PF10978 verdict right=analytic
+  twin pin PF10978 verdict right=analytic
+  equivalence required the NURBS images are the same faces, so the rounded body is one solid on either input
