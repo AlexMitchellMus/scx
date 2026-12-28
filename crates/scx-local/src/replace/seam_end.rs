@@ -13,6 +13,10 @@
 //! So too where the seam ended at a corner, the notch's side standing on it: the moved corner
 //! leaves the seam, which ends on the notch's floor or on the rim.
 //!
+//! Where both its ends stood at corners that left it, neither says where the seam is in the face.
+//! Its middle does: each end is looked for from there, and a middle that is off the face meets the
+//! wrong side of the outline first, or none.
+//!
 //! And where a corner the seam did not end at passes it, between its ends: the outline now
 //! crosses the seam before the old end, which stays behind as a plain place on its edge.
 //!
@@ -761,6 +765,14 @@ impl Work<'_, '_> {
             rims.extend(l.rim);
             instead(&mut loose, l);
         }
+        // the seams both of whose ends a corner left
+        let mut lone = BTreeSet::new();
+        let mut twice = BTreeSet::new();
+        for l in loose.iter().filter(|l| l.rim.is_none() && l.gap.is_some()) {
+            if !lone.insert(l.seam) {
+                twice.insert(l.seam);
+            }
+        }
         // where each seam's ends are now, both of one seam together
         let mut now: BTreeMap<EdgeId, BTreeMap<VertexId, Point3>> = BTreeMap::new();
         let mut out: Vec<SeamEnd> = Vec::new();
@@ -770,7 +782,8 @@ impl Work<'_, '_> {
                 !matches!(onto, Onto::Edge(e, _)
                     if out.iter().any(|o| matches!(o.onto, Onto::Edge(x, _) if x == *e)))
             };
-            let met = self.seam_meets(&l, curves, corners, vertices, edges)?;
+            let both = twice.contains(&l.seam);
+            let met = self.seam_meets((&l, both), curves, corners, vertices, edges)?;
             let Some(onto) = met.filter(free) else {
                 let Some(cause) = l.gap else {
                     // a seam a corner passed keeps its end, and its loop is judged as it is
@@ -796,10 +809,13 @@ impl Work<'_, '_> {
             }
             let ends = now.entry(l.seam).or_default();
             ends.insert(l.end, at);
-            let mut placed = vertices.clone();
-            placed.extend(ends.iter().map(|(v, p)| (*v, *p)));
-            let seam = self.edge(l.seam, curves.get(&l.seam), &placed)?;
-            edges.insert(l.seam, seam);
+            // the other corner is off the line: the seam's run is met once both ends are found
+            if !both || ends.len() == 2 {
+                let mut placed = vertices.clone();
+                placed.extend(ends.iter().map(|(v, p)| (*v, *p)));
+                let seam = self.edge(l.seam, curves.get(&l.seam), &placed)?;
+                edges.insert(l.seam, seam);
+            }
             out.push(SeamEnd {
                 face: l.face,
                 seam: l.seam,
@@ -830,12 +846,13 @@ impl Work<'_, '_> {
     /// straight edge. `None` where it meets none, touches the outline anywhere, meets first an
     /// edge that did not move or, for all that is known, another boundary of the face, or meets
     /// first a corner and then the outline anywhere else; and for an end no corner left and no rim
-    /// lost, where the outline is not met before that end.
+    /// lost, where the outline is not met before that end. With `both` its ends left by corners it
+    /// is looked for from the seam's middle.
     // perf: per end, the seam's line met with the surface beyond each edge of its outline, and
     // the enclosures of each edge of the face ([`stretches`]).
     fn seam_meets(
         &mut self,
-        l: &Loose,
+        (l, both): (&Loose, bool),
         curves: &BTreeMap<EdgeId, NewCurve>,
         corners: Option<&[Point3; 8]>,
         vertices: &BTreeMap<VertexId, Point3>,
@@ -857,9 +874,17 @@ impl Work<'_, '_> {
         }
         let other = if v0 == l.end { v1 } else { v0 };
         let from = {
-            let p = self.place(other, vertices)?;
-            let inv = self.feet.invert(&line, p, None, self.budget, self.stop)?;
-            inv.foot().at
+            let mut foot = |v: VertexId| -> Result<f64, LocalError> {
+                let p = self.place(v, vertices)?;
+                let inv = self.feet.invert(&line, p, None, self.budget, self.stop)?;
+                Ok(inv.foot().at)
+            };
+            let from = foot(other)?;
+            if both {
+                0.5 * (from + foot(l.end)?)
+            } else {
+                from
+            }
         };
         // the way the old seam ran from its other end to this one
         let old = |v: VertexId| body.vertex(v).ok_or_else(|| absent(v.into()));
