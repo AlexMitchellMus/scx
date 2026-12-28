@@ -13403,6 +13403,19 @@ fn blend_metered(
     if let Some(done) = carried? {
         return Ok(done);
     }
+    // a law's round along a chain, whose rail passes the far edge of a flat face it rolls on (row
+    // PF10879): the face carried on, the blend there, the face past the edge cut again; decided
+    // from the feet's places
+    // perf: PF10879: on every chain of two links or more under a varying law, 65 points of each
+    // edge read, and a link's rail traced at them only beside a wall not square to its flat face
+    // that may pass an edge; where the route applies, about six Booleans a column and a second plan
+    let noted = cx.scratch.charged();
+    let carried =
+        crate::past_opening::past_side::carried(body, &plan, asks, (opts, earlier), cx, budget);
+    *in_scratch += cx.scratch.charged().saturating_sub(noted);
+    if let Some(done) = carried? {
+        return Ok(done);
+    }
     // built by another route, a rail level with a face owes the side it was read on (row PF6126)
     crate::past_opening::past_face::owe_level(body, &plan, asks, cx, budget)?;
     // a convex blend that would take all of the part between its rails somewhere along its

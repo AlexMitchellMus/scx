@@ -72,6 +72,7 @@ use crate::{Bend, BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size};
 pub(crate) mod lone_piece;
 pub(crate) mod past_bevel;
 pub(crate) mod past_face;
+pub(crate) mod past_side;
 mod shares;
 pub(crate) mod slot;
 
