@@ -58,6 +58,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use core::fmt;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_brep::{Brep, Draft, EdgeId, EdgeShape, FaceId, VertexId};
@@ -76,8 +77,11 @@ use crate::chain::{decide_sides, read};
 use crate::flat::Halt;
 use crate::{
     BlendAsk, BlendFace, CornerKind, EndKind, FaceEnd, FaceRail, GeomError, InsertError, JoinKind,
-    Leave, Overflow, Plan, PlanError, Rib,
+    Leave, Overflow, Plan, PlanError, Rib, Run,
 };
+
+#[cfg(test)]
+mod tests;
 
 /// How far a prismatic support's direction may lean off the far edge's (row `PF1871`): the
 /// pin's `fillet_tangent_rollover::DIR_TOL`, ported as it is.
@@ -1095,15 +1099,38 @@ impl OverflowPlan {
         self.rolls.iter().any(|r| r.off == face && r.removes_off())
     }
 
-    /// The side that this roll consumes on its end face, not an edge that stays
-    /// on the end after the trim. An open end's side stays.
-    pub(crate) fn consumes_side(&self, edge: EdgeId, face: FaceId, side: EdgeId) -> bool {
-        self.rolls
-            .iter()
-            .any(|r| r.edge == edge && r.ends.contains(&(face, side)))
-            || self.slivers.iter().any(|s| {
-                s.edge == edge && s.strip_end().is_some_and(|x| (x.g, x.s) == (face, side))
-            })
+    /// The side edges the rolls consume on their end faces, not the edges that stay on an end after
+    /// the trim (an open end's side stays): each as the rounded edge, its vertex at that end, the
+    /// end face and the side edge. An end's own side edge starts at the vertex; only a second end
+    /// face's does not (row `PF10874`, [`Split`]), and it belongs to its own end alone. Every roll
+    /// is paid for.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    pub(crate) fn consumed_sides(
+        &self,
+        body: &Brep,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<BTreeSet<(EdgeId, VertexId, FaceId, EdgeId)>, InsertError> {
+        let mut out = BTreeSet::new();
+        let starts = |s: EdgeId, v: VertexId| body.edge(s).is_some_and(|x| x.ends().contains(&v));
+        for r in &self.rolls {
+            stop.check()?;
+            budget.charge(1)?;
+            for (v, split) in r.at.into_iter().zip(r.split) {
+                let own = r.ends.iter().filter(|(_, s)| starts(*s, v));
+                out.extend(own.map(|&(g, s)| (r.edge, v, g, s)));
+                out.extend(split.map(|x| (r.edge, v, x.face, x.side)));
+            }
+        }
+        for s in &self.slivers {
+            stop.check()?;
+            budget.charge(1)?;
+            out.extend(s.strip_end().map(|x| (s.edge, x.v, x.g, x.s)));
+        }
+        Ok(out)
     }
 
     /// Whether a roll removes `edge` with the face it rolled off.
@@ -1489,10 +1516,67 @@ fn run_end(
         .get(chain)
         .and_then(crate::Planned::trace)
         .and_then(|t| t.runs().get(run))?;
+    leave_end(body, r, leave)
+}
+
+/// The vertex at `leave`'s end of the run `r`, the run's edge there and its interval.
+fn leave_end(body: &Brep, r: &Run, leave: &Leave) -> Option<(VertexId, EdgeId, Extent1d)> {
     let along = r.along(body).ok()?;
     let ([start, end], (_, [t0, t1])) = (along.ends(body).ok()?, along.curve(body).ok()?);
     let v = if leave.end() == 0 { start } else { end };
     Some((v, r.at_vertex(body, v), Extent1d::new(t0, t1)?))
+}
+
+/// A rail's way off the face it rolled onto: the rounded edge and its vertex `v`, the face `onto`
+/// the rail lies on, the end `w` of the far edge the boundary it crosses starts from, and the end
+/// face `face` across that boundary.
+struct Exit {
+    edge: EdgeId,
+    v: VertexId,
+    onto: FaceId,
+    w: VertexId,
+    face: FaceId,
+}
+
+/// Whether a rail makes the exit `x` (row `PF10874`): of a run along the edge itself, on the
+/// support it rolled onto, at the run's end at `x.v`. Another run of the chain, the same run's
+/// other end or its other rail may leave across the same boundary, and tells nothing of this end.
+/// `leaves` holds one list a run. Every edge of a run and every leave looked at is paid for.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn rail_leaves(
+    body: &Brep,
+    (runs, leaves): (&[Run], &[Vec<Leave>]),
+    x: &Exit,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    for (run, leaves) in runs.iter().zip(leaves) {
+        let mut own = false;
+        for e in run.pieces().iter() {
+            stop.check()?;
+            budget.charge(1)?;
+            own |= e == x.edge;
+        }
+        if !own {
+            continue;
+        }
+        for l in leaves {
+            stop.check()?;
+            budget.charge(1)?;
+            let crosses = l.onto() == x.face
+                && run.faces().get(l.rail()) == Some(&x.onto)
+                && body.edge(l.edge()).is_some_and(|e| e.ends().contains(&x.w))
+                && body.edge_faces(l.edge()).contains(&x.onto);
+            let there = || leave_end(body, run, l).is_some_and(|(v, e, _)| (v, e) == (x.v, x.edge));
+            if crosses && there() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The plan's overflows built across, in plan order (rows `BL16`, research 80): each
@@ -1634,7 +1718,7 @@ pub fn plan_overflow(
         if let Some(ends) = match (far_ends.contains(&e0), far_ends.contains(&e1)) {
             (true, false) => Some(SliverEnds::One { v: e1, w: e0 }),
             (false, true) => Some(SliverEnds::One { v: e0, w: e1 }),
-            (false, false) => at.sliver_ends([e0, e1], r).map_err(refuse)?,
+            (false, false) => at.sliver_ends([e0, e1], r, budget, stop)?.map_err(refuse)?,
             (true, true) => None,
         } {
             slivers.push(Sliver {
@@ -1646,7 +1730,7 @@ pub fn plan_overflow(
             });
             continue;
         }
-        let strip = match at.strip(Some(r.far))? {
+        let strip = match at.strip(Some(r.far), budget, stop)? {
             Ok(x) if x.far == r.far && x.onto == r.onto => x,
             Ok(_) => return Err(refuse(RollWhy::NotStrip { face: r.off })),
             Err(why) => return Err(refuse(why)),
@@ -1831,14 +1915,33 @@ impl At<'_> {
         out
     }
 
-    /// `v`'s edges, refused unless three.
+    /// [`Self::face_edges`], each use paid for.
+    fn paid_edges(
+        &self,
+        f: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<EdgeId>, InsertError> {
+        let mut out = Vec::new();
+        for u in self.body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+            stop.check()?;
+            budget.charge(1)?;
+            out.push(u.record().edge);
+        }
+        out.sort_unstable();
+        out.dedup();
+        Ok(out)
+    }
+
+    /// `v`'s edges, refused unless three; no more than four are read.
     fn three(&self, v: VertexId) -> Result<Vec<EdgeId>, RollWhy> {
-        let mut es: Vec<EdgeId> = self
+        // a vertex lists each of its edges once, in id order
+        let es: Vec<EdgeId> = self
             .body
             .vertex(v)
-            .map_or_else(Vec::new, |x| x.edges().map(scx_brep::Edge::id).collect());
-        es.sort_unstable();
-        es.dedup();
+            .into_iter()
+            .flat_map(|x| x.edges().take(4).map(scx_brep::Edge::id))
+            .collect();
         if es.len() == 3 {
             Ok(es)
         } else {
@@ -1863,14 +1966,25 @@ impl At<'_> {
     /// edges, the far edge and its vertices, the corners' edges on the kept face and the face
     /// across, the end faces and the face across (the strip's topology, which a closed-form
     /// roll and a traced one change alike).
-    fn strip(&self, far_hint: Option<EdgeId>) -> Result<Result<StripAt, RollWhy>, InsertError> {
+    fn strip(
+        &self,
+        far_hint: Option<EdgeId>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Result<StripAt, RollWhy>, InsertError> {
         let (body, e, off) = (self.body, self.edge, self.off);
         let [v0, v1] = why!(self.ends(e));
         // the strip: E, s0 at v0, E2, s1 at v1
-        let strip = self.face_edges(off);
+        let strip = self.paid_edges(off, budget, stop)?;
         let one_loop = body.face(off).is_some_and(|f| f.loops().len() == 1);
-        // an end on two end faces in turn (row PF10874) adds one side edge
-        let split = far_hint.map_or([None; 2], |far| [v0, v1].map(|v| self.split_end(v, far)));
+        // an end on two end faces in turn (row PF10874) adds one side edge: a strip has four
+        // edges, and one or two more only so
+        let mut split = [None; 2];
+        if let (Some(far), true, 5 | 6) = (far_hint, one_loop, strip.len()) {
+            for (slot, v) in split.iter_mut().zip([v0, v1]) {
+                *slot = self.split_end(&strip, v, far, budget, stop)?;
+            }
+        }
         let sides = 2 + split.iter().flatten().count();
         let whole = one_loop && strip.len() == 2 + sides && strip.contains(&e);
         // a face that is no strip may be rolled off part of the way (row PF1871): the far
@@ -1974,7 +2088,7 @@ impl At<'_> {
             let joined = c.is_some_and(|c| matches!(c.kind(), CornerKind::Join(_)))
                 && self.plan.rolled_over().iter().any(|r| r.off == next);
             let (uk, tk, gk) = if joined {
-                let next_edges = self.face_edges(next);
+                let next_edges = self.paid_edges(next, budget, stop)?;
                 let at_w = why!(self.edges_at(w));
                 let next_far = at_w
                     .iter()
@@ -2006,11 +2120,18 @@ impl At<'_> {
                 *gs = gk;
             }
         }
-        why!(self.apart([v0, v1], &[off, onto], g, [w0, w1]));
         let split = if whole { split } else { [None; 2] };
-        for x in split.iter().flatten() {
-            why!(self.apart([v0, v1], &[], [Some(x.face), None], [x.inner; 2]));
-        }
+        let parted = || split.iter().flatten();
+        let faces: Vec<FaceId> = [off, onto]
+            .into_iter()
+            .chain(g.into_iter().flatten())
+            .chain(parted().map(|x| x.face))
+            .collect();
+        let ws: Vec<VertexId> = [w0, w1]
+            .into_iter()
+            .chain(parted().map(|x| x.inner))
+            .collect();
+        why!(self.apart(&faces, &ws, budget, stop)?);
         Ok(Ok(StripAt {
             v: [v0, v1],
             s: [s0, s1],
@@ -2028,13 +2149,48 @@ impl At<'_> {
     }
 
     /// The second end face of the strip's end at the rounded edge's vertex `v` (row `PF10874`,
-    /// [`Split`]), told by the rail: the side edge at `v` stops short of the far edge `far` at a
-    /// vertex of three edges, the face rolled off's next edge there runs to an end of `far`, and
-    /// a rail of the chain leaves the face beyond `far`, across its edge from that end, onto the
-    /// next edge's end face. `None` for any other end: one a rail leaves onto the first end face
-    /// is an open end's ([`Self::open_end`]).
-    fn split_end(&self, v: VertexId, far: EdgeId) -> Option<Split> {
-        let of_off = self.face_edges(self.off);
+    /// [`Split`]), among `of_off`, the few edges of the face rolled off: the side edge at `v` stops
+    /// short of the far edge `far` at a vertex of three edges, the face's next edge there runs to an
+    /// end of `far`, and the edge's own rail there leaves onto the next edge's end face
+    /// ([`rail_leaves`]). `None` for any other end: one a rail leaves onto the first end face is an
+    /// open end's ([`Self::open_end`]).
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn split_end(
+        &self,
+        of_off: &[EdgeId],
+        v: VertexId,
+        far: EdgeId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Split>, InsertError> {
+        let Some((at, onto, w)) = self.parted_end(of_off, v, far) else {
+            return Ok(None);
+        };
+        let Some(planned) = self.plan.chains().get(self.chain) else {
+            return Ok(None);
+        };
+        let runs = planned.trace().map_or(&[][..], crate::Trace::runs);
+        let asked = Exit {
+            edge: self.edge,
+            v,
+            onto,
+            w,
+            face: at.face,
+        };
+        let leaves = rail_leaves(self.body, (runs, planned.leaves()), &asked, budget, stop)?;
+        Ok(leaves.then_some(at))
+    }
+
+    /// [`Self::split_end`]'s topology, with the face across `far` and the end of `far` there.
+    fn parted_end(
+        &self,
+        of_off: &[EdgeId],
+        v: VertexId,
+        far: EdgeId,
+    ) -> Option<(Split, FaceId, VertexId)> {
         let next = |x: EdgeId, v: VertexId| {
             let [a, b] = self.ends(x).ok()?;
             (a != b).then_some(if a == v { b } else { a })
@@ -2043,61 +2199,52 @@ impl At<'_> {
             let on = self.body.edge_faces(x);
             on.into_iter().find(|f| *f != self.off)
         };
-        let first = self.at(&of_off, &[self.edge], v).ok()?;
+        let first = self.at(of_off, &[self.edge], v).ok()?;
         let far_ends = self.ends(far).ok()?;
         let inner = next(first, v).filter(|m| first != far && !far_ends.contains(m))?;
         let round = self.three(inner).ok()?;
-        let side = self.at(&of_off, &[first], inner).ok()?;
+        let side = self.at(of_off, &[first], inner).ok()?;
         let between = self.at(&round, &[first, side], inner).ok()?;
         let w = next(side, inner).filter(|w| far_ends.contains(w))?;
         let (g, face, onto) = (across(first)?, across(side)?, across(far)?);
         let parts = self.body.edge_faces(between);
-        if g == face || !(parts.contains(&g) && parts.contains(&face)) {
-            return None;
-        }
-        let leaves = self.plan.chains().get(self.chain)?.leaves();
-        leaves
-            .iter()
-            .flatten()
-            .any(|l| {
-                l.onto() == face
-                    && self.ends(l.edge()).is_ok_and(|e| e.contains(&w))
-                    && self.body.edge_faces(l.edge()).contains(&onto)
-            })
-            .then_some(Split {
-                inner,
-                side,
-                face,
-                between,
-            })
+        let at = Split {
+            inner,
+            side,
+            face,
+            between,
+        };
+        (g != face && parts.contains(&g) && parts.contains(&face)).then_some((at, onto, w))
     }
 
-    /// Refused where another chain changes `faces`, an end face of `ends` or a far vertex of
-    /// `ws` too: it comes first or after, which is not settled. `own` is the edge's ends.
+    /// Refused where another chain changes one of `faces` or a vertex of `ws` too: it comes first
+    /// or after, which is not settled. Every edge of the other chains is paid for.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
     fn apart(
         &self,
-        own: [VertexId; 2],
         faces: &[FaceId],
-        ends: [Option<FaceId>; 2],
-        ws: [VertexId; 2],
-    ) -> Result<(), RollWhy> {
+        ws: &[VertexId],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Result<(), RollWhy>, InsertError> {
         for (c, other) in self.plan.chains().iter().enumerate() {
             if c == self.chain {
                 continue;
             }
             for x in other.chain().links().iter().flat_map(|l| l.pieces().iter()) {
-                let touches = self
-                    .body
-                    .edge_faces(x)
-                    .iter()
-                    .any(|f| faces.contains(f) || ends.contains(&Some(*f)))
-                    || self.ends(x).unwrap_or(own).iter().any(|v| ws.contains(v));
+                stop.check()?;
+                budget.charge(1)?;
+                let touches = self.body.edge_faces(x).iter().any(|f| faces.contains(f))
+                    || self.ends(x).is_ok_and(|e| e.iter().any(|v| ws.contains(v)));
                 if touches {
-                    return Err(RollWhy::Interacts { chain: c });
+                    return Ok(Err(RollWhy::Interacts { chain: c }));
                 }
             }
         }
-        Ok(())
+        Ok(Ok(()))
     }
 
     /// The strip's end at the rounded edge's vertex `v` on the end face across the side edge
@@ -2180,26 +2327,29 @@ impl At<'_> {
         &self,
         ends: [VertexId; 2],
         r: &crate::tangent_roll::RolledOver,
-    ) -> Result<Option<SliverEnds>, RollWhy> {
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Result<Option<SliverEnds>, RollWhy>, InsertError> {
         let [e0, e1] = ends;
         let (v, base) = match ends.map(|v| self.joins_on(v)) {
-            [true, true] => return Ok(Some(SliverEnds::Both)),
+            [true, true] => return Ok(Ok(Some(SliverEnds::Both))),
             [true, false] => (e0, e1),
             [false, true] => (e1, e0),
-            [false, false] => return Ok(None),
+            [false, false] => return Ok(Ok(None)),
         };
-        self.three(base)?;
-        let s = self.at(&self.face_edges(self.off), &[self.edge], base)?;
-        let w = match self.ends(s)? {
+        why!(self.three(base));
+        let of_off = self.paid_edges(self.off, budget, stop)?;
+        let s = why!(self.at(&of_off, &[self.edge], base));
+        let w = match why!(self.ends(s)) {
             [a, b] if a == base => b,
             [a, _] => a,
         };
-        if !self.ends(r.far)?.contains(&w) {
-            return Ok(None);
+        if !why!(self.ends(r.far)).contains(&w) {
+            return Ok(Ok(None));
         }
-        let end = self.strip_end(base, s, w, r.far, r.onto, None)?;
-        self.apart(ends, &[self.off, r.onto], [Some(end.g), None], [w, w])?;
-        Ok(Some(SliverEnds::Strip { v, end }))
+        let end = why!(self.strip_end(base, s, w, r.far, r.onto, None));
+        why!(self.apart(&[self.off, r.onto, end.g], &[w], budget, stop)?);
+        Ok(Ok(Some(SliverEnds::Strip { v, end })))
     }
 
     /// The open end at the rounded edge's vertex `v` (row `PF1871`, [`Open`]; the pin's
@@ -2367,7 +2517,7 @@ impl At<'_> {
             turned,
             open,
             split: _,
-        } = why!(self.strip(None)?);
+        } = why!(self.strip(None, budget, stop)?);
         // a closed form takes a whole strip only (an open end is a traced roll's, row PF1871)
         if open.iter().any(Option::is_some) {
             return Ok(Err(RollWhy::NotStrip { face: off }));

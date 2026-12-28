@@ -93,6 +93,7 @@ pub(crate) fn overflow(
     stop: &Stop,
 ) -> Result<Fit, InsertError> {
     let mut panels = Vec::new();
+    let consumed = rolls.consumed_sides(body, budget, stop)?;
     for (chain, (planned, faces)) in plan.chains().iter().zip(faces).enumerate() {
         for blend in faces {
             for (k, end) in blend.ends().iter().enumerate() {
@@ -129,10 +130,9 @@ pub(crate) fn overflow(
                     };
                     // A rail rolled onto the next face can pass within the zone of the
                     // old strip's end. Like a support edge, the strip side this end
-                    // gives up cannot cross the new loop: the trim takes it out. The side on
-                    // the second of two end faces does not come to this vertex (row PF10874).
+                    // gives up cannot cross the new loop: the trim takes it out.
                     let own = blend.at_vertex(body, vertex);
-                    near.retain(|e| !rolls.consumes_side(own, id, e.id()));
+                    near.retain(|e| !consumed.contains(&(own, vertex, id, e.id())));
                     if near.is_empty() && face.loops().len() < 2 {
                         continue;
                     }
