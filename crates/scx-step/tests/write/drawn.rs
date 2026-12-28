@@ -1744,3 +1744,25 @@ fn shown_in(ex: &Exchange, imp: &Import) -> (usize, Vec<(usize, usize)>) {
     let counts = shown.values().map(|s| (s.bodies.len(), s.meshes.len()));
     (v.views.len(), counts.collect())
 }
+
+/// Requests for bodies there are not are listed before all else, and change nothing of what the
+/// file needs its edition for.
+#[test]
+fn requests_for_no_body_leave_the_needs_as_they_are() {
+    let (b, pmi, given) = everything();
+    let plain = third().drawing(given);
+    let ball = scx_p21::part42::geom::Solid::Sphere {
+        radius: 1.0,
+        centre: [0.0; 3],
+    };
+    let asked = (1..200).fold(plain.clone(), |o, k| o.with_primitive(0, k, ball));
+    let (without, with) = (
+        put(&b, pmi.clone(), &plain).unwrap(),
+        put(&b, pmi, &asked).unwrap(),
+    );
+    assert!(!without.needing.is_empty());
+    assert_eq!(with.needing, without.needing);
+    assert_eq!(with.omitted.len(), without.omitted.len() + 199);
+    assert_eq!(with.omitted[199..], without.omitted[..]);
+    assert_eq!(with.into_parts().0.text, without.into_parts().0.text);
+}

@@ -89,6 +89,9 @@ trait Words {
 
     fn all(&mut self, xs: &[f64]) {
         for &x in xs {
+            if !self.open() {
+                return;
+            }
             self.f64(x);
         }
     }
@@ -160,15 +163,6 @@ impl Words for Check<'_> {
 
     fn open(&self) -> bool {
         self.same
-    }
-
-    fn all(&mut self, xs: &[f64]) {
-        for x in xs {
-            if !self.same {
-                return;
-            }
-            self.next(x.to_bits());
-        }
     }
 }
 
@@ -818,6 +812,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use scx_curve::Curve2;
     use scx_num::extent1d::Extent1d;
@@ -946,25 +941,22 @@ mod tests {
         assert_eq!(face_hash(rec), face_hash(&swapped));
     }
 
-    /// A check, and how many words it was given to look at.
-    struct Counted<'a>(Check<'a>, usize);
+    /// A check, and how often it was given a word or asked whether to go on. Lists go through
+    /// [`Words::all`] as they do for the check, so a walk past the first difference is counted.
+    struct Counted<'a>(Check<'a>, AtomicUsize);
 
     impl Words for Counted<'_> {
         fn word(&mut self, w: u64) {
-            self.1 += 1;
+            self.1.fetch_add(1, Ordering::Relaxed);
             self.0.word(w);
         }
         fn address(&mut self, at: usize) {
-            self.1 += 1;
+            self.1.fetch_add(1, Ordering::Relaxed);
             self.0.address(at);
         }
         fn open(&self) -> bool {
+            self.1.fetch_add(1, Ordering::Relaxed);
             self.0.open()
-        }
-        fn all(&mut self, xs: &[f64]) {
-            let before = self.0.rest.len();
-            self.0.all(xs);
-            self.1 += before - self.0.rest.len();
         }
     }
 
@@ -1044,14 +1036,12 @@ mod tests {
                 rest: list.0.iter(),
                 same: true,
             };
-            let mut counted = Counted(check, 0);
+            let mut counted = Counted(check, AtomicUsize::new(0));
             face(&mut counted, &dense);
-            // What a kind writes singly after its first word is a few words more.
-            assert!(
-                counted.1 <= list.0.len() + 40,
-                "{what}: {} words",
-                counted.1
-            );
+            // Each number of a list is asked for and given; what a kind writes singly after its
+            // first word is a few words more.
+            let steps = counted.1.load(Ordering::Relaxed);
+            assert!(steps <= 2 * list.0.len() + 40, "{what}: {steps} steps");
             assert!(!counted.0.done(), "{what}");
             assert!(!same_face(small, &dense), "{what}");
             assert!(same_face(&dense, &fresh(&dense)), "{what}");

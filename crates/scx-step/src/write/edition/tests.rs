@@ -4,6 +4,7 @@
 //! the whole write with that ([`write_with`]).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -503,4 +504,75 @@ fn a_part_outside_the_tree_needs_no_edition() {
     let w = written(&[bare, with], &WriteOptions::default(), &|_, _| Fourth).unwrap();
     assert_eq!((w.edition, w.needing), (Ap242Edition::First, vec![]));
     assert_eq!(w.omitted, []);
+}
+
+/// Many requests for bodies there are not, and as many needs: the list of what was left out is
+/// gone through once, whatever is asked after, and a stop that comes on the way ends it at the
+/// next item. A callout takes its placeholder with it and a view that it is the default one, in
+/// the same part, and nothing else is taken.
+#[test]
+fn what_was_left_out_is_gone_through_once() {
+    use super::super::drawn::{DrawnCause, Piece};
+    use super::super::primitive::PrimitiveCause;
+    use super::Left;
+
+    const MANY: usize = 5000;
+    let not = |cause| move |body| (0, Omitted::Primitive { body, cause });
+    let mut omitted: Vec<(usize, Omitted)> = (0..MANY)
+        .map(not(PrimitiveCause::NotABody))
+        .chain((0..MANY).map(not(PrimitiveCause::Mismatch)))
+        .collect();
+    let drawn = |piece| {
+        let cause = DrawnCause::Components;
+        (1, Omitted::Drawn { piece, cause })
+    };
+    let record = Record::Datum(3);
+    let cause = PmiCause::CheckEdition { first: Second };
+    omitted.push((1, Omitted::Pmi { record, cause }));
+    omitted.extend([Piece::Callout(7), Piece::View(8), Piece::Placeholder(9)].map(drawn));
+
+    let seen = AtomicUsize::new(0);
+    let look = |_: &&(usize, Omitted)| seen.fetch_add(1, Ordering::Relaxed);
+    let stop = Stop::new();
+    let left = Left::of(
+        omitted.iter().inspect(|x| {
+            look(x);
+        }),
+        &stop,
+    )
+    .unwrap();
+    let out: Vec<Piece> = (0..MANY)
+        .flat_map(|k| {
+            [
+                Piece::Plane(k),
+                Piece::Callout(k),
+                Piece::View(k),
+                Piece::Placeholder(k),
+                Piece::DefaultView(k),
+            ]
+        })
+        .filter(|&p| left.piece(1, p))
+        .collect();
+    let want = [
+        Piece::Callout(7),
+        Piece::Placeholder(7),
+        Piece::View(8),
+        Piece::DefaultView(8),
+        Piece::Placeholder(9),
+    ];
+    assert_eq!(out, want);
+    assert!(want.iter().all(|&p| !left.piece(0, p)));
+    assert!(left.record(1, record) && !left.record(0, record));
+    assert!(!left.record(1, Record::Datum(4)) && !left.record(1, Record::Dimension(3)));
+    assert_eq!(seen.load(Ordering::Relaxed), omitted.len());
+
+    seen.store(0, Ordering::Relaxed);
+    let late = omitted.iter().inspect(|x| {
+        look(x);
+        if seen.load(Ordering::Relaxed) == 1000 {
+            stop.set();
+        }
+    });
+    assert!(matches!(Left::of(late, &stop), Err(WriteError::Cancelled)));
+    assert_eq!(seen.load(Ordering::Relaxed), 1000);
 }

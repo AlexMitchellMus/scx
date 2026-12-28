@@ -2250,15 +2250,11 @@ fn instances(
         .unnamed()
         .map(|unnamed| (root, Omitted::Unnamed(unnamed)));
     out.omitted.extend(unnamed);
+    let left = edition::Left::of(&out.omitted, cx.stop)?;
     out.needing = taken.needing(|element| match element {
         Element::Table { table } => !laid.holds(table),
-        Element::Pmi { part, record } => out.omitted.iter().any(|(p, o)| {
-            *p == part && matches!(o, Omitted::Pmi { record: r, .. } if *r == record)
-        }),
-        // A placeholder goes with its callout, and a default view with the view.
-        Element::Drawn { part, piece } => out.omitted.iter().any(|(p, o)| {
-            *p == part && matches!(o, Omitted::Drawn { piece: x, .. } if x.takes(piece))
-        }),
+        Element::Pmi { part, record } => left.record(part, record),
+        Element::Drawn { part, piece } => left.piece(part, piece),
         Element::Net { at } => !nets.holds(at),
         // A check is asked for only where the record is in the file. An identifier that is left
         // out asked for no edition, or for one the file is not in.
