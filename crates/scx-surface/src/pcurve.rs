@@ -98,10 +98,13 @@ const NEAR: f64 = 1e-6;
 /// The samples [`on_chart`] unwraps the angle across, ends included.
 pub(crate) const DENSE: usize = 64;
 
-/// The widest band, in parts of a period, that [`on_chart`] tries a curve's sampled lift in: three
-/// eighths each side of the line at the samples. That says nothing of the lift between them: that it
-/// stays strictly inside half a period of the line over the whole span is for [`certify`] to prove.
-const BAND: f64 = 0.75;
+/// The band, in parts of a period, from which [`on_chart`] does not try a curve's sampled lift: half a
+/// period each side of the line, where no line serves. That says nothing of the lift between the
+/// samples: that it stays strictly inside half a period of the line over the whole span is for
+/// [`certify`] to prove, however near the band is to the period. A large bar's section with a bar a
+/// hair off it goes round the wall but for 4e-5 of a turn beside a seam it does not cross (`PF11013`):
+/// fitted, that took 40 times the work.
+const BAND: f64 = 1.0;
 
 /// How many times [`on_chart`] may halve a step that turns too fast (near the axis).
 const MAX_HALVINGS: usize = 40;
@@ -2931,9 +2934,14 @@ fn on_chart(
     let Ok(pc) = OnChart::new(curve.clone(), chart, over, [r0, r1]) else {
         return Ok(None);
     };
-    match certify(curve, &pc, &axes, over, tol, axis, periods)? {
-        Verdict::Clear => Ok(Some(Curve2::from(pc))),
-        Verdict::Band => Ok(None),
+    match certify(curve, &pc, &axes, over, tol, axis, periods) {
+        Ok(Verdict::Clear) => Ok(Some(Curve2::from(pc))),
+        // A band that is not proved gives no exact form, as one proved too wide.
+        Ok(Verdict::Band)
+        | Err(PcurveError::Undecided {
+            check: Check::Band, ..
+        }) => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
@@ -5373,7 +5381,9 @@ mod tests {
                 (0.5, true),
                 (0.51, true),
                 (0.74, true),
-                (0.76, false),
+                (0.76, true),
+                (0.999, true),
+                (1.001, false),
             ] {
                 for way in [1.0, -1.0] {
                     for start in [0.05, -0.5 * swing * way] {
