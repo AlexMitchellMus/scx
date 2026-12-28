@@ -7,7 +7,7 @@
 use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Size};
-use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::op::{PlainCx, Scratch, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -44,8 +44,8 @@ fn rounded(body: &Brep, r: f64, edges: Vec<EdgeId>) -> Brep {
     done.unwrap().done.body
 }
 
-/// The block at `o`, its uprights rounded by 0.08 and then its top's rim by 0.02.
-fn crowned_block(o: Point3) -> Brep {
+/// The block at `o`, its uprights rounded by `upright` and then its top's rim by 0.02.
+fn crowned_block(o: Point3, upright: f64) -> Brep {
     let doc = Document::default();
     let frame = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
     let sides = [0.6, 0.4, 0.25].map(Length::from_mm);
@@ -58,7 +58,7 @@ fn crowned_block(o: Point3) -> Brep {
             .map(scx_brep::Edge::id)
             .collect()
     };
-    let uprights = rounded(&block, 0.08, picked(&block, |s, e| s != e));
+    let uprights = rounded(&block, upright, picked(&block, |s, e| s != e));
     rounded(&uprights, 0.02, picked(&uprights, |s, e| s && e))
 }
 
@@ -67,7 +67,7 @@ fn crowned_block(o: Point3) -> Brep {
 #[test]
 fn a_height_allows_the_top_s_rails_nothing() {
     for up in [0.0, 1e5, -1e5] {
-        let body = crowned_block(Point3::new(0.0, 0.0, up));
+        let body = crowned_block(Point3::new(0.0, 0.0, up), 0.08);
         let high = |p: Point3| p.z - up > 0.2299;
         let top = |e: &scx_brep::Edge<'_>| {
             [e.start(), e.end()]
@@ -100,7 +100,7 @@ fn a_wall_past_the_top_s_round_hollows_a_small_block_anywhere() {
         [1e6, -2e6, 5e5],
     ] {
         let o = Point3::new(at[0], at[1], at[2]);
-        let body = crowned_block(o);
+        let body = crowned_block(o, 0.08);
         let bottom = body.faces().find(|f| {
             matches!(f.surface(), Surface::Plane(_))
                 && f.uses().all(|u| (u.start().point().z - o.z).abs() < 1e-6)
@@ -122,5 +122,58 @@ fn a_wall_past_the_top_s_round_hollows_a_small_block_anywhere() {
             let off = 1e-9 + 4e-16 * o.x.abs().max(o.y.abs());
             assert!((v - want).abs() < off, "{at:?} {t}: {v} for {want}");
         }
+    }
+}
+
+/// How many faces `body` hollowed through `bottom` has, checked, and how many features the
+/// shell says it left out.
+fn hollowed(body: &Brep, bottom: impl Fn(Point3) -> bool, t: f64) -> Result<(Brep, usize), String> {
+    let doc = Document::default();
+    let open = body.faces().find(|f| {
+        matches!(f.surface(), Surface::Plane(_)) && f.uses().all(|u| bottom(u.start().point()))
+    });
+    let open = open.unwrap().id();
+    let cx = &mut PlainCx::new();
+    let cx = &mut cx.cx(&doc);
+    let done = shell(body, &[open], Length::from_mm(-t), Join::Extend, cx);
+    let done = done.map_err(|e| e.to_string())?;
+    let found = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
+    assert!(found.is_clean(), "{t}: {found:?}");
+    let removed = |w: &&Warning| matches!(w.kind, WarningKind::FeatureRemoved { .. });
+    let said = done.report.warnings.iter().filter(removed).count() + done.body.removed().len();
+    Ok((done.body, said))
+}
+
+/// The walls about the top's round of 0.02: one short of it, one that leaves 1e-5 of it, the
+/// radius itself, and one past it. Used up, the round goes at both places. Of 0.01999 something is
+/// left, and far out, where its rails are not proved tangent within 1e-8, it stays. The origin
+/// takes it off and does not say so (row PF10996).
+#[test]
+fn a_round_of_which_something_is_left_stays_far_out() {
+    for (at, left) in [([0.0; 3], 27), ([1e5, -2e5, 5e4], 35)] {
+        let o = Point3::new(at[0], at[1], at[2]);
+        let body = crowned_block(o, 0.08);
+        for (t, faces) in [(0.019, 35), (0.01999, left), (0.02, 27), (0.021, 27)] {
+            let low = |p: Point3| (p.z - o.z).abs() < 1e-6;
+            let (made, said) = hollowed(&body, low, t).unwrap();
+            assert_eq!((made.faces().len(), said), (faces, 0), "{at:?} {t}");
+        }
+    }
+}
+
+/// The block with uprights of 0.02091. Where they and the top's round are used up, or enough of
+/// them is left, it is hollowed far out as at the origin. By 0.0209 it is not, there or here: 1e-5
+/// of the uprights is left.
+#[test]
+fn rounds_used_up_together_go_far_out_as_at_the_origin() {
+    for at in [[0.0; 3], [1e5, -2e5, 5e4]] {
+        let o = Point3::new(at[0], at[1], at[2]);
+        let body = crowned_block(o, 0.02091);
+        let low = |p: Point3| (p.z - o.z).abs() < 1e-6;
+        for (t, faces) in [(0.0205, 27), (0.02091, 23), (0.022, 23)] {
+            let (made, said) = hollowed(&body, low, t).unwrap();
+            assert_eq!((made.faces().len(), said), (faces, 0), "{at:?} {t}");
+        }
+        assert!(hollowed(&body, low, 0.0209).is_err(), "{at:?}");
     }
 }
