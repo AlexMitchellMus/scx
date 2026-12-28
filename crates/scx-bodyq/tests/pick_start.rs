@@ -10,16 +10,19 @@
     clippy::indexing_slicing
 )]
 
+use std::sync::Arc;
+
 use crate::common;
 
 use scx_bodyq::{BodyqError, BodyqUnsupported, RayPicked, pick, pick_at};
 use scx_brep::{Brep, Document, Edge, EdgeShape, Entity, EntityKind};
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::{self, hypot};
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_testkit::bodies::made::wire;
@@ -125,6 +128,41 @@ fn a_stretch_goes_on_from_beside_the_ray_to_behind_its_start() {
     picked_of(&first, &[[0.3, 2.0]]);
     let again = [first.as_slice(), &[[2.0, -3.0], [0.4, -0.8], [2.0, -3.5]]].concat();
     picked_of(&again, &[[0.3, 2.0], [0.4, -0.8]]);
+}
+
+/// An edge known only to 0.001 is picked with no aperture where it comes that near the start from
+/// behind, though both its ends are farther and it leaves again before it meets the tube: a straight
+/// wire across the ray, run either way. The aperture of nothing and next to nothing are alike.
+#[test]
+fn an_edge_behind_the_start_is_picked_within_its_own_record() {
+    const R: f64 = 0.001;
+    let of = |z: f64, side: f64, aperture: f64| {
+        let (curve, [from, to]) = zigzag(&[[-0.75 * R * side, z * R], [0.75 * R * side, z * R]]);
+        let body = wire(
+            &curve,
+            Extent1d::new(from, to).unwrap(),
+            &Document::default(),
+        )
+        .unwrap();
+        let id = body.edges().next().unwrap().id();
+        let mut d = body.edit();
+        d.edge_mut(id).unwrap().accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(R)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        let (body, _) = d.finish(&Document::default()).map_err(|u| u.cause).unwrap();
+        ray(&body, Point3::ORIGIN, Vec3::Z, EntityKind::Edge, aperture)
+    };
+    for side in [1.0, -1.0] {
+        for aperture in [0.0, 1e-9] {
+            let hits = of(-0.8, side, aperture);
+            assert_eq!(hits.len(), 1, "{side} {aperture}: {hits:?}");
+            assert_eq!(hits[0].depth, 0.0);
+            assert!((hits[0].distance - 0.8 * R).abs() < 1e-9, "{hits:?}");
+            assert!(hits[0].at.distance(Point3::new(0.0, 0.0, -0.8 * R)) < 1e-6);
+            assert_eq!(of(-1.2, side, aperture), [], "{side} {aperture}");
+        }
+    }
 }
 
 /// A closed edge whose own start lies within the aperture is one stretch across it.

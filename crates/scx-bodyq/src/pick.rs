@@ -1177,7 +1177,7 @@ fn edge_approaches(
     let zone = body.resolution().zone().mm();
     let at = Entity::Edge(edge.id());
     let undecided = BodyqError::Unsupported(BodyqUnsupported::RayUndecided { at });
-    let mut meets = |(target, se): (Surface, Extent2d)| {
+    let meets = |(target, se): (Surface, Extent2d), budget: &mut Budget| {
         let found = intersect_curve(
             curve,
             interval,
@@ -1187,7 +1187,7 @@ fn edge_approaches(
             budget,
             stop,
         );
-        let found = found.map_err(|e| match e {
+        found.map_err(|e| match e {
             SurfaceError::Exhausted(x) => BodyqError::of_budget(x),
             SurfaceError::Stopped => BodyqError::Cancelled,
             SurfaceError::Undecided { .. } => undecided,
@@ -1195,24 +1195,22 @@ fn edge_approaches(
                 BodyqError::Unsupported(BodyqUnsupported::Nurbs { at })
             }
             _ => BodyqError::Defect(BodyqDefect::Ray),
-        })?;
-        let met = found.into_iter().map(|h| match h {
-            CurveSurfaceHit::Point { t, .. } => [t, t],
-            CurveSurfaceHit::Overlap { t } => [t.min(), t.max()],
-        });
-        Ok::<Vec<[f64; 2]>, BodyqError>(met.collect())
+        })
     };
     let place = |s: f64| ray.displacement(curve, s);
-    let mut met = meets(ray.tube(reach)?)?;
-    // Behind the start the reach ends at the ball about it, not at the tube. Within the coincidence
-    // alone the two are one: a curve that turns back between them does so under its accuracy.
+    // Behind the start the reach ends at the ball about it, not at the tube. The reach is the whole
+    // of it: with no aperture an edge's own record may still be far wider than the resolution.
     let behind = edge.bounding_box().is_none_or(|b| {
         b.min_distance_to_point(ray.p) <= reach && b.span_along(ray.p, ray.d)[0] < 0.0
     });
-    if aperture > 0.0 && behind {
-        met.retain(|&[a, b]| a < b || ray.away(place(a)) <= reach + zone);
-        let ball = meets(ray.ball(reach)?)?.into_iter();
-        met.extend(ball.filter(|&[a, b]| a < b || place(a).dot(ray.d) <= zone));
+    let mut met: Vec<[f64; 2]> = Vec::new();
+    let tube = meets(ray.tube(reach)?, budget)?;
+    let of_tube = |s| !behind || ray.away(place(s)) <= reach + zone;
+    take_met(tube, of_tube, &mut met, budget, stop)?;
+    if behind {
+        let ball = meets(ray.ball(reach)?, budget)?;
+        let of_ball = |s| place(s).dot(ray.d) <= zone;
+        take_met(ball, of_ball, &mut met, budget, stop)?;
     }
     // An end within the reach has no entry or exit there.
     let ends = [interval.min(), interval.max()].into_iter();
@@ -1227,6 +1225,27 @@ fn edge_approaches(
     // A place the solver met may lie outside by its tolerance, and nothing near it within.
     near.retain(|(place, _)| place.distance <= reach);
     Ok(near)
+}
+
+/// Adds to `met` the places `found`, an overlap by its two ends, a place alone only where `keep` says
+/// so. Each is paid for before it is looked at, whether it is kept or not.
+fn take_met(
+    found: Vec<CurveSurfaceHit>,
+    mut keep: impl FnMut(f64) -> bool,
+    met: &mut Vec<[f64; 2]>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BodyqError> {
+    for h in found {
+        stop.check()?;
+        budget.charge(1)?;
+        match h {
+            CurveSurfaceHit::Overlap { t } => met.push([t.min(), t.max()]),
+            CurveSurfaceHit::Point { t, .. } if keep(t) => met.push([t, t]),
+            CurveSurfaceHit::Point { .. } => {}
+        }
+    }
+    Ok(())
 }
 
 /// The connected stretches of `curve` within `reach` of the ray, in order, from the places `met`
@@ -1288,14 +1307,37 @@ fn stretch_approaches(
         && let Some(last) = found.pop()
         && let Some(first) = found.first_mut()
     {
-        let nearer = last.1.hi < first.1.lo;
-        let as_near = last.1.lo <= first.1.hi && last.0.along(&first.0).is_lt();
-        if nearer || as_near {
-            first.0 = last.0;
-        }
-        first.1 = Ivl::new(first.1.lo.min(last.1.lo), first.1.hi.min(last.1.hi));
+        let Some(one) = nearer_of(*first, last, zone) else {
+            return Ok(None);
+        };
+        *first = one;
     }
     Ok(Some(found))
+}
+
+/// The nearest place of two pieces of one stretch, from each piece's own and where its distance and
+/// the least of its piece lie: the first along the ray where it is not known which is nearer, as
+/// [`least::least`] has it. What is given holds the place's own distance and the least of both.
+/// `None` where that is wider than the zone and the two are apart along the ray; where they are
+/// not, the one of the lesser upper bound serves.
+fn nearer_of(a: (Place, Ivl), b: (Place, Ivl), zone: f64) -> Option<(Place, Ivl)> {
+    if a.1.hi < b.1.lo {
+        return Some(a);
+    }
+    if b.1.hi < a.1.lo {
+        return Some(b);
+    }
+    let low = a.1.lo.min(b.1.lo);
+    let first = if b.0.along(&a.0).is_lt() { b } else { a };
+    let within = Ivl::new(low, first.1.hi);
+    if within.hi - within.lo <= zone {
+        return Some((first.0, within));
+    }
+    if (a.0.depth - b.0.depth).abs() > zone {
+        return None;
+    }
+    let tight = if b.1.hi < a.1.hi { b } else { a };
+    Some((tight.0, Ivl::new(low, tight.1.hi)))
 }
 
 /// Where a dip of a distance may lie, for each of the places `ts` where it met a thin tube:
@@ -1424,6 +1466,7 @@ fn merge_equal<T>(v: &mut Vec<T>, point: impl Fn(&T) -> Point3) {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use scx_brep::Document;
     use scx_curve::{Circle, Ellipse};
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_surface::Plane;
@@ -1642,6 +1685,78 @@ mod tests {
         let got = got.unwrap().unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(got[0].0.at.x.abs() < 1e-14 && got[0].0.distance == 3.0);
+    }
+
+    /// Of two places not known apart the first along the ray is taken, with its own upper bound and
+    /// the lesser lower one, in either order; none where that is wider than the zone, unless the two
+    /// are as deep. In zones above a distance of 5.
+    #[test]
+    fn a_place_taken_of_two_keeps_its_own_bound() {
+        let at = |depth: f64, [lo, hi]: [f64; 2], off: f64| {
+            let place = Place {
+                depth,
+                distance: 5.0 + off * ZONE,
+                at: Point3::new(5.0 + off * ZONE, 0.0, depth),
+            };
+            (place, Ivl::new(5.0 + lo * ZONE, 5.0 + hi * ZONE))
+        };
+        let of = |a: (Place, Ivl), b: (Place, Ivl)| {
+            let both = [nearer_of(a, b, ZONE), nearer_of(b, a, ZONE)];
+            both.map(|r| r.map(|(p, w)| (p.depth, w.lo, w.hi)))
+        };
+        let deep = at(2.0, [0.0, 0.8], 0.4);
+        // The shallower may be 1.3 zones off, 1.3 more than the least may be.
+        assert_eq!(of(deep, at(1.0, [0.5, 1.3], 1.2)), [None; 2]);
+        // As much within the zone: its own 0.9, not the other's 0.8.
+        let near = at(1.0, [0.5, 0.9], 0.85);
+        assert_eq!(of(deep, near), [Some((1.0, deep.1.lo, near.1.hi)); 2]);
+        assert!(near.1.hi > deep.1.hi);
+        // Known apart: the nearer alone.
+        let far = at(1.0, [0.9, 1.3], 1.2);
+        assert_eq!(of(deep, far), [Some((2.0, deep.1.lo, deep.1.hi)); 2]);
+        // As deep: the one better known.
+        let beside = at(2.0, [0.5, 1.3], 0.3);
+        assert_eq!(of(deep, beside), [Some((2.0, deep.1.lo, deep.1.hi)); 2]);
+    }
+
+    /// A wire that starts by the ray's start and then turns across the tube behind it, always
+    /// outside the ball: no meeting of it is kept, and each is paid for and the stop read before
+    /// the wire is looked at there.
+    #[test]
+    fn a_meeting_is_paid_for_before_it_is_looked_at() {
+        let turns = 3200;
+        let mut at = vec![[0.0, 0.1, -0.1]];
+        at.extend((0..=turns).map(|k| {
+            let k = f64::from(k);
+            let x = if k % 2.0 == 0.0 { 0.9 } else { 1.1 };
+            [1.0 + k, x, -0.75 - 0.1 * k / f64::from(turns)]
+        }));
+        let (ray, curve) = (up_from(0.0), polyline(&at));
+        let over = Extent1d::new(0.0, 1.0 + f64::from(turns)).unwrap();
+        let ((tube, se), res) = (ray.tube(1.0).unwrap(), Document::default().resolution());
+        let mut w = Budget::unlimited();
+        let found = intersect_curve(&curve, &over, &tube, &se, res, &mut w, &Stop::new()).unwrap();
+        assert!(found.len() >= 3200, "{}", found.len());
+        let walk = |grant: u64, stop_at: u64| {
+            let mut looked = 0_u64;
+            let (mut budget, stop, mut met) = (Budget::new(grant), Stop::new(), Vec::new());
+            let keep = |s: f64| {
+                looked += 1;
+                if looked == stop_at {
+                    stop.set();
+                }
+                ray.away(ray.displacement(&curve, s)) <= 1.0 + ZONE
+            };
+            let end = take_met(found.clone(), keep, &mut met, &mut budget, &stop);
+            assert!(met.is_empty(), "{met:?}");
+            (end, looked)
+        };
+        let all = found.len() as u64;
+        assert_eq!(walk(all, 0), (Ok(()), all));
+        let (end, seen) = walk(10, 0);
+        assert!(matches!(end, Err(BodyqError::Exhausted { .. })), "{end:?}");
+        assert_eq!(seen, 10);
+        assert_eq!(walk(all, 7), (Err(BodyqError::Cancelled), 7));
     }
 
     /// The polyline through `at`, each a parameter, how far out along x, and a depth.
