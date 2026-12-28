@@ -1627,16 +1627,22 @@ fn generator_past(
     let past = if nodes { 0.0 } else { past };
     let high_at = |a: f64| ((r - a) * (r + a)).max(0.0).sqrt();
     let under = |a: f64| a * a / (r + high_at(a));
-    // What a height is known to: a generator `a` across known to `by` is `2 |a| by / (r + h)` off in it.
-    let doubt = |a: f64, by: f64| {
-        2.0 * a.abs() * by / (r + high_at(a)) + ROUNDINGS * f64::EPSILON * (under(a) + past.abs())
+    // The axes' distance is an exact sum, rounded, over a length.
+    let over =
+        Ivl::from(past) + Ivl::new(-1.0, 1.0) * Ivl::from(ROUNDINGS * f64::EPSILON * past.abs());
+    // How far under the turning generator any of the generators `across` stands.
+    let depth = |across: Ivl| sag(across, r) - over;
+    // What the height of the generator `a` across, known to `grain` there, is known to.
+    let doubt = |a: f64| {
+        let (at, d) = (under(a) - past, depth(Ivl::new(a - grain, a + grain)));
+        (d.hi - at).max(at - d.lo)
     };
     let (up, deep, round) = if unlike {
         (up, up.map(|h| out - h), round)
     } else {
         let round = match necks {
             Some(Necks::Nodes) => 0.0,
-            Some(Necks::Branches) => doubt(a0, grain).max(doubt(a1, grain)),
+            Some(Necks::Branches) => doubt(a0).max(doubt(a1)),
             // Traced by the general method, which knows a height no closer than this.
             None => grain,
         };
@@ -1644,24 +1650,12 @@ fn generator_past(
         (under.map(|u| r - u), under.map(|u| u - past), round)
     };
     let [shallow, deepest] = [deep[0].min(deep[1]), deep[0].max(deep[1])];
-    // Where the generator crosses the other wall: as far across that wall's axis either way.
-    let at = if unlike {
+    // Where the generator crosses the other wall: as far across that wall's axis either way. Only a seam that
+    // stands under the turning generator crosses it at all.
+    let at = if unlike || shallow <= 0.0 {
         None
     } else {
-        let a = f64::midpoint(a0, a1);
-        let (h, d) = (high_at(a), under(a) - past);
-        let across = |d: f64| (d * (out + h + 2.0 * side * apart)).max(0.0).sqrt();
-        let half = across(d);
-        // Near the turning generator a rounding of the height moves a crossing by far more than itself. One
-        // that is not known to half the reach is not told.
-        let e = doubt(a, grain + 0.5 * moved);
-        if d > 0.0 && (across(d + e) - half).max(half - across(d - e)) > 0.5 * reach * sine {
-            return None;
-        }
-        let over = n.cross(w);
-        let [from, rate] = [(l.origin() - q).dot(over), l.direction().dot(over)];
-        let ts = [-half, half].map(|k| (k - from) / rate);
-        Some([ts[0].min(ts[1]), ts[0].max(ts[1])])
+        Some(section_crossings((own, other), (l, span), depth, reach)?)
     };
     let bar = reach + stray + moved;
     let chord = || match at {
@@ -1715,6 +1709,68 @@ fn generator_past(
         (deepest < 0.0 && (!unlike || crate::faceface::line_outside_cylinder(l, other)))
             .then_some(SeamPast::Clear)
     }
+}
+
+/// How far under the crest of a wall of radius `r` its generators `across` from there stand, `r - sqrt(r^2 - a^2)`:
+/// it grows with the distance to either side, so it is least at the crest itself where that is among them.
+fn sag(across: Ivl, r: f64) -> Ivl {
+    let r = Ivl::from(r);
+    let of = |a: f64| {
+        let a = Ivl::from(a.min(r.lo));
+        a.square() / (r + ((r - a) * (r + a)).sqrt())
+    };
+    of(across.mig()).hull(of(across.mag()))
+}
+
+/// Where along the line `l` over `span`, a seam of `own`, the generators as far across that wall as it stands
+/// cross `other`, a wall of the same radius ([`SeamPast::Cuts::at`]). `depth` is how far under the turning
+/// generator those `across` stand.
+///
+/// Near that one a rounding of the height moves a crossing by far more than itself, and a line whose origin is far
+/// from its seam has no parameter nearer to a place than a rounding of that distance. So each is enclosed from the
+/// stored places to the parameter given out: `None` where one may stand off its crossing by more than half the reach.
+fn section_crossings(
+    (own, other): (&Cylinder, &Cylinder),
+    (l, span): (&Line, Extent1d),
+    depth: impl Fn(Ivl) -> Ivl,
+    reach: f64,
+) -> Option<[f64; 2]> {
+    let dot = |p: Vec3<Ivl>, q: Vec3<Ivl>| p.x * q.x + p.y * q.y + p.z * q.z;
+    let cross = |p: Vec3<Ivl>, q: Vec3<Ivl>| {
+        Vec3::new(
+            p.y * q.z - p.z * q.y,
+            p.z * q.x - p.x * q.z,
+            p.x * q.y - p.y * q.x,
+        )
+    };
+    let [z, w] = [own, other].map(|c| c.frame().z().as_vec().map(Ivl::from));
+    let n = cross(z, w);
+    let d = l.direction().map(Ivl::from);
+    // The line's origin and direction along `v`, from the axis of `c`, `v` at right angles to that.
+    let along = |c: &Cylinder, v: Vec3<Ivl>| {
+        let (p, o) = (l.origin(), c.frame().origin());
+        let from = Vec3::new(
+            Ivl::difference(p.x, o.x),
+            Ivl::difference(p.y, o.y),
+            Ivl::difference(p.z, o.z),
+        );
+        let size = dot(v, v).sqrt();
+        [dot(from, v) / size, dot(d, v) / size]
+    };
+    let [from, rate] = along(own, cross(n, z));
+    let [a0, a1] = [span.min(), span.max()].map(|t| from + rate * Ivl::from(t));
+    // Half the chord of the other wall that deep under its crest.
+    let deep = depth(a0.hull(a1));
+    let half = (deep * (Ivl::from(2.0 * other.radius().mm()) - deep)).sqrt();
+    let [from, rate] = along(other, cross(n, w));
+    let speed = l.direction().length();
+    let told = |k: Ivl| {
+        let t = (k - from) / rate;
+        let at = t.mid();
+        ((t.hi - at).max(at - t.lo) * speed <= 0.5 * reach).then_some(at)
+    };
+    let [s, t] = [told(Ivl::from(0.0) - half)?, told(half)?];
+    Some([s.min(t), s.max(t)])
 }
 
 /// The farthest parameter of `span` from 0.
@@ -2438,6 +2494,42 @@ mod tests {
             assert!(ask(&one, &two, 1.0, a, 0.0).is_some());
             assert_eq!(ask(&one, &two, 1.0, a, 1e-7), None);
         }
+    }
+
+    /// Row `PF10092`: bars of 1 crossing square, their axes 2^-26 apart. The branches pass the seam at the neck
+    /// `sqrt(d (2 - d))` either side of it. A line whose origin is 2^39 along the axis from there is the same
+    /// segment, but its parameters go by 1.2e-4: no place of it is within half the reach of a crossing. Nor is one
+    /// told of a line that leans 8e-5 across to either side of the neck: no uncertainty in how far across it stands
+    /// shows in the crest's own slope, which is level, but off it the crossings move by 1.7e-5.
+    #[test]
+    fn a_crossing_no_stored_place_is_near_is_not_told() {
+        let (d, reach) = (fmath::exp2(-26.0), 1e-5);
+        let (y, z) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let bar = |x: f64, axis: Vec3| {
+            let frame = Frame::new(Point3::new(x, 0.0, 0.0), axis, Vec3::X).unwrap();
+            Cylinder::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap()
+        };
+        let (own, other) = (bar(-d, z), bar(0.0, y));
+        let ask = |from: f64, lean: f64| {
+            let l = Line::new(Point3::new(1.0 - d, 0.0, -from), z + y * lean).unwrap();
+            let span = Extent1d::new(from - 1.0, from + 1.0).unwrap();
+            generator_past(&own, (&l, span), (&other, Some(Necks::Branches)), reach)
+        };
+        let want = (d * (2.0 - d)).sqrt();
+        for from in [0.0, 1024.0, fmath::exp2(24.0)] {
+            let Some(SeamPast::Cuts {
+                parted: true,
+                at: Some(at),
+            }) = ask(from, 0.0)
+            else {
+                panic!("{from}");
+            };
+            for (t, s) in at.into_iter().zip([-1.0, 1.0]) {
+                assert!((t - from - s * want).abs() <= 0.5 * reach, "{from}: {at:?}");
+            }
+        }
+        assert_eq!(ask(fmath::exp2(39.0), 0.0), None);
+        assert_eq!(ask(0.0, 8e-5), None);
     }
 
     /// A round of tube radius 1 about a ring of radius 4, whose heights at `v` of 0, 1/4, 1/2 and
