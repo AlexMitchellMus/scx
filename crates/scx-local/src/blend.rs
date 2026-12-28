@@ -75,7 +75,7 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::{BodyqError, Tangency, Turn, tangent_all_along};
+use scx_bodyq::{BodyqError, Tangency, Turn, tangent_all_along, tangent_as_stored};
 use scx_brep::op::{Cx, Done, StepBudget};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_curve::{Circle, Curve, Curve2, Line};
@@ -308,6 +308,25 @@ pub fn identify(
     with_reader(body, face, cx, read_chain)
 }
 
+/// [`identify`], its rails tangent as far as the coordinates they are stored in say
+/// (`scx_bodyq::tangent_as_stored`, row PF10281). For a caller that has shown nothing would be
+/// left of the rounds it asks about: a caller that may take off a round of which something is left
+/// asks [`identify`], or far from the origin it takes one that would have stayed.
+///
+/// # Errors
+///
+/// As [`identify`].
+pub fn identify_as_stored(
+    body: &Brep,
+    face: FaceId,
+    cx: &mut Cx<'_>,
+) -> Result<Recognised<FilletChain>, LocalError> {
+    with_reader(body, face, cx, |r, f| {
+        r.proves = tangent_as_stored;
+        read_chain(r, f)
+    })
+}
+
 /// The run of rounds a caller selects together, as [`smooth_run`] reads it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SmoothRun {
@@ -499,6 +518,7 @@ fn with_reader<T>(
         cx,
         local: BTreeMap::new(),
         tangent: BTreeMap::new(),
+        proves: tangent_all_along,
     };
     let result = read(&mut r, face);
     // Charge proofs even if the chain is incomplete or a proof stopped.
@@ -727,13 +747,20 @@ struct Reader<'b, 'c, 'd> {
     cx: &'c mut Cx<'d>,
     local: BTreeMap<FaceId, Local>,
     tangent: BTreeMap<EdgeId, Result<(), NotAFillet>>,
+    /// The proof that a rail between closed forms is tangent.
+    proves: Proves,
 }
+
+/// `scx_bodyq::tangent_all_along`, or `tangent_as_stored`.
+type Proves =
+    fn(&Brep, EdgeId, f64, &mut Budget, &scx_num::budget::Stop) -> Result<Tangency, BodyqError>;
 
 impl Reader<'_, '_, '_> {
     /// Whether the faces across `e` are tangent all along it: `Ok(())`, or the reason not.
     fn tangent(&mut self, e: EdgeId) -> Result<Result<(), NotAFillet>, LocalError> {
         let stop = self.cx.stop;
-        tangent_of(self.body, &mut self.tangent, e, (&mut self.budget, stop))
+        let work = (&mut *self.budget, stop);
+        tangent_of(self.body, &mut self.tangent, e, self.proves, work)
     }
 
     /// A NURBS face read the pin's way (module `nurbs`): a round of [`RoundKind::Nurbs`],
@@ -1194,6 +1221,7 @@ fn tangent_of(
     body: &Brep,
     memo: &mut BTreeMap<EdgeId, Result<(), NotAFillet>>,
     e: EdgeId,
+    proves: Proves,
     (budget, stop): (&mut Budget, &scx_num::budget::Stop),
 ) -> Result<Result<(), NotAFillet>, LocalError> {
     if let Some(t) = memo.get(&e) {
@@ -1218,7 +1246,7 @@ fn tangent_of(
         memo.insert(e, t.clone());
         return Ok(t);
     }
-    let t = match tangent_all_along(body, e, TANGENT_ANGLE, budget, stop) {
+    let t = match proves(body, e, TANGENT_ANGLE, budget, stop) {
         Ok(Tangency::Tangent { .. }) => Ok(()),
         Ok(Tangency::NotTangent { .. }) => Err(NotAFillet::NotTangent { edge: e }),
         Ok(_) | Err(BodyqError::Exhausted { .. }) => Err(NotAFillet::TangencyUndecided { edge: e }),
