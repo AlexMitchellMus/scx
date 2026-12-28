@@ -41,7 +41,9 @@ fn bored(seam: f64) -> Brep {
         let (s, c) = seam.to_radians().sin_cos();
         let axis = Frame::new(Point3::new(0.0, 0.0, -1.0), Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
         let tool = scx_make::cylinder(&axis, mm(1.0), mm(6.0), cx).unwrap();
-        boolean(&block.body, &tool.body, BooleanOp::Subtract, cx).unwrap().body
+        boolean(&block.body, &tool.body, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
     })
 }
 
@@ -72,8 +74,10 @@ fn chamfered(body: &Brep, h: f64, down: f64, proofs: Proofs) -> Option<f64> {
         }),
         section: Section::Chord,
     };
-    let made = with_cx(proofs, |cx| blend_with(body, &[ask], &BlendOptions::default(), cx))
-        .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+    let made = with_cx(proofs, |cx| {
+        blend_with(body, &[ask], &BlendOptions::default(), cx)
+    })
+    .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
     let out = &made.done.body;
     with_cx(Proofs::Prove, |cx| {
         let full = scx_check::check(out, cx, scx_check::Scope::Full).unwrap();
@@ -95,9 +99,7 @@ fn chamfered(body: &Brep, h: f64, down: f64, proofs: Proofs) -> Option<f64> {
     assert!((volume - want).abs() < 1e-7, "{tag}: {volume} for {want}");
     out.edges()
         .filter_map(|e| match e.shape() {
-            EdgeShape::Curve { curve, interval }
-                if !matches!(curve, scx_curve::Curve::Line(_)) =>
-            {
+            EdgeShape::Curve { curve, interval } if !matches!(curve, scx_curve::Curve::Line(_)) => {
                 let p = curve.point(interval.mid());
                 ((p.x - WALL).abs() < 1e-7).then_some(TOP - p.z)
             }
@@ -111,7 +113,13 @@ fn a_chamfer_that_goes_through_the_wall_is_cut_there() {
     for seam in [90.0, 200.0] {
         let body = bored(seam);
         for proofs in [Proofs::Prove, Proofs::Sample] {
-            for (h, down) in [(1e-5, 1.0), (5e-6, 1.0), (5e-6, 2.0), (2e-6, 3.5), (2e-5, 1.0)] {
+            for (h, down) in [
+                (1e-5, 1.0),
+                (5e-6, 1.0),
+                (5e-6, 2.0),
+                (2e-6, 3.5),
+                (2e-5, 1.0),
+            ] {
                 let deep = chamfered(&body, h, down, proofs);
                 let want = h * down / 0.3;
                 assert!(
@@ -128,7 +136,11 @@ fn a_chamfer_through_the_wall_by_less_than_the_resolution_touches_it() {
     let body = bored(90.0);
     for proofs in [Proofs::Prove, Proofs::Sample] {
         for (h, down) in [(1e-6, 1.0), (2e-6, 1.0), (5e-6, 0.3), (1e-6, 2.0)] {
-            assert_eq!(chamfered(&body, h, down, proofs), None, "h {h:e} down {down}");
+            assert_eq!(
+                chamfered(&body, h, down, proofs),
+                None,
+                "h {h:e} down {down}"
+            );
         }
     }
 }
