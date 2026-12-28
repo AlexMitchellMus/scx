@@ -2608,7 +2608,16 @@ fn stands_past(
     }
     let broken = !ask.edge.covers(c.edge)
         && match foot(1 - j) {
-            Some(q) => breaks_wall(ask.body, ask.blend, c, [p, q], at, within, budget, stop)?,
+            Some(q) => breaks_wall(
+                ask.body,
+                ask.blend,
+                c,
+                [p, q],
+                at,
+                bound + c.accuracy,
+                budget,
+                stop,
+            )?,
             None => false,
         };
     Ok(if broken {

@@ -18001,7 +18001,7 @@ impl<'a> Tracer<'a> {
                     c,
                     [foot, other],
                     at,
-                    self.tol + c.accuracy,
+                    c.accuracy,
                     budget,
                     stop,
                 )?

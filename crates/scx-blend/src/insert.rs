@@ -474,6 +474,46 @@ fn touch_stretches(
     Ok(out)
 }
 
+/// Row PF11295: the meetings `stretches` of a closed rail (one that ends at its own vertex) with an
+/// edge, each point meeting taken to the rail's end where the rail stays within `reach` of the edge
+/// from the one to the other. A rail that dips past the edge by less than that is one touch, read
+/// at its middle where the dip is inside the rail ([`Curve::meetings`]); one whose own vertex lies
+/// in the dip is met on either side of it instead, and its touch is at that vertex, as it is where
+/// the rail just reaches the edge there.
+fn to_the_vertex(
+    stretches: Vec<Stretch>,
+    (rail, ri): (&Curve, Extent1d),
+    (edge, over): (&Curve, Extent1d),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Stretch>, InsertError> {
+    let mut near = |t: f64| match edge.invert_within(rail.point(t), Some(&over), budget, stop) {
+        Ok(Inversion::Inside(f)) => Ok((f.distance <= reach).then_some((f.at, f.distance))),
+        Err(CurveError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+        Err(CurveError::Stopped) => Err(InsertError::Stopped),
+        Ok(Inversion::Outside(_)) | Err(_) => Ok(None),
+    };
+    let mut out = Vec::with_capacity(stretches.len());
+    for (along, gap) in stretches {
+        let [from, to] = along[0];
+        let mut at = (along, gap);
+        if from == to {
+            for end in [ri.min(), ri.max()] {
+                if end != from
+                    && let Some((te, d)) = near(end)?
+                    && near(0.5 * (from + end))?.is_some()
+                {
+                    at = ([[end; 2], [te; 2]], d);
+                    break;
+                }
+            }
+        }
+        out.push(at);
+    }
+    Ok(out)
+}
+
 /// Row `PF8450`: whether samples alone say that the curves run together all over `along`, a
 /// stretch of the rail's from [`touch_stretches`]: the meetings `met` do not prove an overlap, or
 /// the stretch was joined from more than one of them. A stretch into an end the two edges share
@@ -26094,6 +26134,11 @@ impl Insert<'_> {
                     let edge_ends = ends_of(self.draft, e);
                     let stretches =
                         touch_stretches(&met.meets, &rc, (&ec, ei), reach, budget, self.stop)?;
+                    let stretches = if rail_verts.is_some_and(|[v, w]| v == w) {
+                        to_the_vertex(stretches, (&rc, ri), (&ec, ei), reach, budget, self.stop)?
+                    } else {
+                        stretches
+                    };
                     for (along, gap) in stretches {
                         let [tr, te] = along.map(|[a, b]| 0.5 * (a + b));
                         // a stretch's gap is read at its ends; its touch is held to the
