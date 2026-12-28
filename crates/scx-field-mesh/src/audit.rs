@@ -28,6 +28,34 @@ fn usable_normal(a: Vec3, b: Vec3) -> bool {
     matches!((scaled(a), scaled(b)), (Some(u), Some(v)) if check(u, v))
 }
 
+type Link = BTreeMap<u32, u32>;
+
+// Visit the neighbours of one vertex in cyclic order, consuming the arcs
+// so that repeated arcs and disconnected cycles cannot pass the check.
+fn walk_link(
+    mut link: Link,
+    work: &mut Work,
+    mut visit: impl FnMut(usize) -> Result<(), MeshError>,
+) -> Result<(), MeshError> {
+    work.step()?;
+    if link.len() < 3 {
+        return Err(MeshError::Field(Error::Unknown));
+    }
+    let Some((&start, _)) = link.first_key_value() else {
+        return Err(MeshError::Field(Error::Unknown));
+    };
+    let mut next = start;
+    while let Some(v) = link.remove(&next) {
+        work.step()?;
+        visit(v as usize)?;
+        next = v;
+    }
+    if next != start || !link.is_empty() {
+        return Err(MeshError::Field(Error::Unknown));
+    }
+    Ok(())
+}
+
 impl Mesh {
     pub(super) fn triangle(&self, ids: [u32; 3]) -> Result<[Vec3; 3], MeshError> {
         let [Some(a), Some(b), Some(c)] = ids.map(|i| self.vertices.get(i as usize).copied())
@@ -53,6 +81,13 @@ impl Mesh {
     }
 
     pub(super) fn check_closed(&self, work: &mut Work) -> Result<(), MeshError> {
+        for link in self.vertex_links(work)? {
+            walk_link(link, work, |_| Ok(()))?;
+        }
+        Ok(())
+    }
+
+    fn vertex_links(&self, work: &mut Work) -> Result<Vec<Link>, MeshError> {
         work.poll()?;
         if !self.unresolved.is_empty() || self.triangles.is_empty() {
             return Err(MeshError::Field(Error::Unknown));
@@ -82,24 +117,60 @@ impl Mesh {
                 }
             }
         }
-        for mut link in links {
+        Ok(links)
+    }
+
+    /// Count connected shells by genus (number of handles) after the same
+    /// checks as [`Self::is_closed_preview`]. A sphere and two tori give
+    /// `{0: 1, 1: 2}`, independent of indexing and whole-shell winding.
+    ///
+    /// Different counts across samplings reveal a change in mesh topology.
+    /// Agreement cannot exclude missed features, different nesting or
+    /// self-intersections. This checks only the indexed surface. Use
+    /// [`Self::shell_orientations_with_budget`] for contact and winding.
+    pub fn shell_genera_with_budget(
+        &self,
+        budget: &mut scx_num::budget::Budget,
+        stop: &scx_num::budget::Stop,
+    ) -> Result<BTreeMap<usize, usize>, MeshError> {
+        let mut work = Work::Shared(budget, stop);
+        let mut links = self.vertex_links(&mut work)?;
+        let mut seen = vec![false; links.len()];
+        let mut pending = Vec::new();
+        let mut counts = BTreeMap::new();
+        for start in 0..links.len() {
             work.step()?;
-            if link.len() < 3 {
-                return Err(MeshError::Field(Error::Unknown));
+            let marked = seen.get_mut(start).ok_or(MeshError::InvalidInput)?;
+            if *marked {
+                continue;
             }
-            let Some((&start, _)) = link.first_key_value() else {
+            *marked = true;
+            pending.push(start);
+            let (mut vertices, mut arcs) = (0, 0);
+            while let Some(i) = pending.pop() {
+                let link = links.get_mut(i).ok_or(MeshError::InvalidInput)?;
+                vertices += 1;
+                arcs += link.len();
+                walk_link(std::mem::take(link), &mut work, |v| {
+                    let marked = seen.get_mut(v).ok_or(MeshError::InvalidInput)?;
+                    if !*marked {
+                        *marked = true;
+                        pending.push(v);
+                    }
+                    Ok(())
+                })?;
+            }
+            // Each triangle contributes three arcs. Closed links give
+            // 2E = 3F, so 2 - 2g = V - E + F = V - F/2.
+            let Some(twice_genus) = (2 + arcs / 6).checked_sub(vertices) else {
                 return Err(MeshError::Field(Error::Unknown));
             };
-            let mut next = start;
-            while let Some(v) = link.remove(&next) {
-                work.step()?;
-                next = v;
-            }
-            if next != start || !link.is_empty() {
+            if arcs % 6 != 0 || twice_genus % 2 != 0 {
                 return Err(MeshError::Field(Error::Unknown));
             }
+            *counts.entry(twice_genus / 2).or_default() += 1;
         }
-        Ok(())
+        Ok(counts)
     }
 
     /// Upper bound on distance from every triangle point to the field surface,

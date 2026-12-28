@@ -21,6 +21,7 @@ mesh does and does not show.
 - `Settings`: the cell size and the cell limit. `Coarsening`: the limits of an adaptive mesh.
 - `Mesh`, `AdaptiveMesh`, `BoundedMesh`.
 - `Mesh::is_closed_preview`, `Mesh::self_contact`, `Mesh::shell_orientations`.
+- `Mesh::shell_genera_with_budget` to compare topology across samplings.
 - `MeshError`.
 
 A mesh made here is for viewing. To get a body from a field, see
@@ -298,6 +299,12 @@ contacts. A common indexed vertex or edge is allowed. Extra contact,
 even between adjacent triangles, returns a pair of zero-based face
 indices. Treat an exhausted budget, unresolved cells, degenerate triangles
 or any query error as insufficient evidence.
+
+`Mesh::shell_genera_with_budget` counts shells by number of handles, using
+the same link checks as `is_closed_preview`. Compare the counts at different
+resolutions or grid offsets before spending work on contact tests. A change
+shows a sampling disagreement. Matching counts can still hide missed
+features, intersections or different nesting.
 
 `Mesh::shell_orientations(pair_budget)` additionally requires closed links
 and computes each connected component's winding from the exact sign of
