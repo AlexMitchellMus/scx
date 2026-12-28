@@ -3,8 +3,10 @@
 //! vertex it is seen from, and the loops that may lie in it. Every edge side, loop and use that
 //! is looked at costs a unit, found or not, and a stop is heard at each.
 //!
-//! **One vertex, never a choice.** Asked only of an end at a vertex of three edges: the blended
-//! edge and one other edge of each support, both on the one end face there, the home face. The
+//! **One vertex, never a choice.** Asked only of an end at a vertex of three edges, as the plan
+//! counts them ([`crate::Corner::others`]: no edge collapsed to the vertex and no ball's own seam):
+//! the blended edge and one other edge of each support, both on the one end face there, the home
+//! face. An edge that is not one support's with one other face leads nowhere. The
 //! end faces stand in turn from rail 0's end to rail 1's, so a face before the home face is
 //! reached by rail 0 alone, run out along its own support past the far end of that support's
 //! edge, and a face after it by rail 1. That far end is the vertex. The other support's edge can
@@ -17,45 +19,52 @@ use scx_num::vector3d::Point3;
 
 use crate::InsertError;
 
-/// An end of several faces: the faces in turn from rail 0's end to rail 1's, the edges each next
+/// An end of several faces: the plan's other edges at its vertex, the faces in turn from rail 0's end to rail 1's, the edges each next
 /// two share, and the supports the two rails run on. Empty for an end on one face.
 #[derive(Clone, Copy)]
 pub(super) struct Turn<'a> {
+    pub(super) others: &'a [EdgeId],
     pub(super) faces: &'a [FaceId],
     pub(super) shared: &'a [EdgeId],
     pub(super) supports: [FaceId; 2],
 }
 
-/// The vertex of the end face `face` that the blend of `edge` cuts off, on an end at `vertex`
-/// whose cut of `face` is the `first` from rail 0's end or a later one. `None` where the face
-/// has `vertex` itself, and where no edge at `vertex` leads to an edge it shares.
+/// The vertex of the end face `face` that the blend cuts off, on an end at `vertex` whose cut of
+/// `face` is the `first` from rail 0's end or a later one. `None` where the face has `vertex`
+/// itself, and where no edge at `vertex` leads to an edge it shares.
 pub(super) fn seen_from(
     body: &Brep,
     (face, first): (FaceId, bool),
-    (edge, vertex): (EdgeId, VertexId),
+    vertex: VertexId,
     turn: Turn<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<VertexId>, InsertError> {
     let [s0, s1] = turn.supports;
-    let Some(v) = body.vertex(vertex).filter(|_| !turn.shared.is_empty()) else {
+    if turn.shared.is_empty() {
         return Ok(None);
-    };
+    }
     let (mut home, mut far) = (None, [None; 2]);
-    for e in v.edges().filter(|e| e.id() != edge) {
+    for e in turn.others.iter().filter_map(|x| body.edge(*x)) {
         let (mut side, mut other) = (None, None);
         for fin in e.fins() {
             stop.check()?;
             budget.charge(1)?;
             match fin.face {
-                f if f == s0 => side = Some(0),
+                f if f == s0 => side = Some(0_usize),
                 f if f == s1 => side = Some(1),
                 f => other = Some(f),
             }
         }
-        home = home.or(other);
-        if let Some(to) = side.and_then(|k: usize| far.get_mut(k)) {
-            *to = e.ends().into_iter().find(|w| *w != vertex);
+        let to = e.ends().into_iter().find(|w| *w != vertex);
+        let (Some(k), Some(f), Some(to)) = (side, other, to) else {
+            continue;
+        };
+        let Some(known) = far.get_mut(k) else {
+            continue;
+        };
+        if *home.get_or_insert(f) != f || *known.get_or_insert(to) != to {
+            return Ok(None);
         }
     }
     let mut stands = turn.faces.iter();
@@ -101,11 +110,16 @@ pub(super) fn loops_in(
     for l in face.loops() {
         stop.check()?;
         budget.charge(1)?;
-        let mut points = l.uses().filter_map(|u| match u.edge().shape() {
-            EdgeShape::Curve { curve, interval } => Some(curve.point(interval.min())),
-            EdgeShape::Collapsed => None,
-        });
-        if let Some(p) = points.next()
+        let mut first = None;
+        for u in l.uses() {
+            if let EdgeShape::Curve { curve, interval } = u.edge().shape() {
+                first = Some(curve.point(interval.min()));
+                break;
+            }
+            stop.check()?;
+            budget.charge(1)?;
+        }
+        if let Some(p) = first
             && corner.contains_point(p, 0.0)
             && !takes_part(l, vertex, shared, budget, stop)?
         {
@@ -147,6 +161,7 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Vec3;
     use scx_planar::{Region, Segment};
 
     use super::*;
@@ -171,6 +186,12 @@ mod tests {
         )
         .unwrap()
         .body
+    }
+
+    /// Every edge at `v` but `edge`.
+    fn others(body: &Brep, edge: EdgeId, v: VertexId) -> Vec<EdgeId> {
+        let star = body.vertex(v).unwrap().edges().map(scx_brep::Edge::id);
+        star.filter(|e| *e != edge).collect()
     }
 
     /// A miss over two loops of [`SIDES`] uses each is paid in full, one unit a loop and one a
@@ -243,21 +264,16 @@ mod tests {
         });
         let foot = up.ends().into_iter().find(|v| z(*v) < 1.0).unwrap();
         let away = body.edges().find(|e| e.fins().any(|f| f.face == top));
+        let others = others(&body, up.id(), foot);
         let ask = |shared: &[EdgeId], units: u64, stop: &Stop| {
             let mut budget = Budget::new(units);
             let turn = Turn {
+                others: &others,
                 faces: &[bottom, top],
                 shared,
                 supports: [faces[0], faces[1]],
             };
-            let got = seen_from(
-                &body,
-                (top, false),
-                (up.id(), foot),
-                turn,
-                &mut budget,
-                stop,
-            );
+            let got = seen_from(&body, (top, false), foot, turn, &mut budget, stop);
             (got, budget.used())
         };
         let (got, used) = ask(&[], 0, &Stop::new());
@@ -333,8 +349,10 @@ mod tests {
         let (front, left) = (face(&[0, 1, 5]), face(&[0, 2, 6]));
         let (top, home) = (face(&[5, 6, 7]), face(&[3, 4, 7]));
         let shared = [edge(4, 7)];
+        let others = others(&body, edge(0, 3), at(3));
         let ask = |faces: [FaceId; 2], supports: [FaceId; 2], of: FaceId| {
             let turn = Turn {
+                others: &others,
                 faces: &faces,
                 shared: &shared,
                 supports,
@@ -342,7 +360,7 @@ mod tests {
             seen_from(
                 &body,
                 (of, faces[0] == of),
-                (edge(0, 3), at(3)),
+                at(3),
                 turn,
                 &mut Budget::new(6),
                 &Stop::new(),
@@ -356,5 +374,105 @@ mod tests {
         assert_eq!(ask([home, top], [front, left], top), Some(at(7)));
         // the home face has the vertex itself
         assert_eq!(ask([top, home], [front, left], home), None);
+    }
+
+    /// A quarter of a ball of radius 10 about the origin, cut off at `x = 5`: at its pole stand
+    /// the meridians on `x = 0` and `y = 0`, the line both planes share, and the pole's own
+    /// collapsed edge.
+    fn at_the_pole() -> Brep {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let on = |o: [f64; 3], x: Vec3| Frame::new(Point3::new(o[0], o[1], o[2]), up, x).unwrap();
+        let along = Vec3::new(1.0, 0.0, 0.0);
+        let mut plain = PlainCx::new();
+        let ball = on([0.0; 3], Vec3::new(0.1, 1.0, 0.0));
+        let ball = scx_make::sphere(&ball, mm(10.0), &mut plain.cx(&doc)).unwrap();
+        let room = scx_make::block(
+            &on([0.0, 0.0, -15.0], along),
+            [mm(5.0), mm(15.0), mm(30.0)],
+            &mut plain.cx(&doc),
+        )
+        .unwrap();
+        let (ball, room) = (ball.body, room.body);
+        boolean(&ball, &room, BooleanOp::Intersect, &mut plain.cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    /// The collapsed edge at a pole is a support's and leads nowhere: wherever it stands among the
+    /// edges asked, it does not take away the vertex the support's own side edge gives.
+    #[test]
+    fn a_pole_at_the_vertex_leads_nowhere() {
+        let body = at_the_pole();
+        let far = |v: VertexId, p: [f64; 3]| {
+            let q = body.vertex(v).unwrap().point();
+            q.distance(Point3::new(p[0], p[1], p[2]))
+        };
+        let near = |p: [f64; 3]| {
+            body.vertices()
+                .find(|v| far(v.id(), p) < 1e-9)
+                .unwrap()
+                .id()
+        };
+        let (pole, want) = (near([0.0, 0.0, 10.0]), near([5.0, 0.0, 75.0_f64.sqrt()]));
+        let plane = |axis: Vec3, at: f64| {
+            body.faces()
+                .find(|f| {
+                    matches!(f.surface(), scx_surface::Surface::Plane(p)
+ if Vec3::from(p.normal(Point2::new(0.0, 0.0))).dot(axis).abs() > 0.5)
+                        && f.uses().flat_map(|u| u.edge().ends()).all(|v| {
+                            let q = body.vertex(v).unwrap().point() - Point3::new(0.0, 0.0, 0.0);
+                            (q.dot(axis) - at).abs() < 1e-9
+                        })
+                })
+                .unwrap()
+                .id()
+        };
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let (back, home, end) = (plane(x, 0.0), plane(y, 0.0), plane(x, 5.0));
+        let ball = body
+            .faces()
+            .find(|f| matches!(f.surface(), scx_surface::Surface::Sphere(_)))
+            .unwrap()
+            .id();
+        let between = |f: FaceId, g: FaceId| {
+            let on = |e: &scx_brep::Edge<'_>, f| e.fins().any(|s| s.face == f);
+            body.edges().find(|e| on(e, f) && on(e, g)).unwrap().id()
+        };
+        let star = others(&body, between(ball, back), pole);
+        let collapsed = |e: &EdgeId| {
+            let e = body.edge(*e).unwrap();
+            matches!(e.shape(), EdgeShape::Collapsed)
+        };
+        assert_eq!(star.iter().filter(|e| collapsed(e)).count(), 1);
+        let shared = [between(home, end)];
+        // each edge first and each last, both ways round
+        for turned in 0..star.len() {
+            let mut others = star.clone();
+            others.rotate_left(turned);
+            for _ in 0..2 {
+                others.reverse();
+                for (faces, supports) in [([end, home], [ball, back]), ([home, end], [back, ball])]
+                {
+                    let turn = Turn {
+                        others: &others,
+                        faces: &faces,
+                        shared: &shared,
+                        supports,
+                    };
+                    let ask = |units: u64| {
+                        let mut budget = Budget::new(units);
+                        let at = (end, faces[0] == end);
+                        let got = seen_from(&body, at, pole, turn, &mut budget, &Stop::new());
+                        (got, budget.used())
+                    };
+                    let (got, used) = ask(100);
+                    assert_eq!(got.unwrap(), Some(want), "{others:?}");
+                    let (short, _) = ask(used - 1);
+                    assert!(matches!(short, Err(InsertError::Exhausted(_))));
+                }
+            }
+        }
     }
 }

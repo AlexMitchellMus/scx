@@ -122,13 +122,14 @@ pub(crate) fn overflow(
                 };
                 // an end at a vertex of three edges only, as the pin's (row `PF1003`): at
                 // more, the end is cut by the faces round it in turn
-                if !plan.corner(vertex).is_some_and(|c| {
+                let Some(corner) = plan.corner(vertex).filter(|c| {
                     matches!(c.kind(), CornerKind::End(_))
                         && c.blended().len() + c.others().len() == 3
-                }) {
+                }) else {
                     continue;
-                }
+                };
                 let turn = given_up::Turn {
+                    others: corner.others(),
                     faces: in_turn,
                     shared,
                     supports: blend.rails().each_ref().map(crate::FaceRail::face),
@@ -480,8 +481,8 @@ impl<'a> At<'a> {
         if face.loops().len() < 2 || !matches!(face.surface(), Surface::Plane(_)) {
             return Ok(false);
         }
-        let (at, end) = ((face.id(), first), (self.edge, vertex));
-        let from = given_up::seen_from(self.body, at, end, turn, budget, stop)?
+        let at = (face.id(), first);
+        let from = given_up::seen_from(self.body, at, vertex, turn, budget, stop)?
             .and_then(|v| self.body.vertex(v))
             .map_or(self.vertex, scx_brep::Vertex::point);
         let Some(corner) = Extent3d::from_point(from).map(|b| b.union(self.along)) else {
