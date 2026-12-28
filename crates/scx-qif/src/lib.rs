@@ -10,6 +10,8 @@
 //!   PMI from a document of any system.
 //! - [`read::results`]: measured characteristics, each with its value in mm or radians, its
 //!   verdict and the requirement it answers.
+//! - [`read::item_document`]: supply documents to [`read::Results::resolve_external_items`]
+//!   to check each external characteristic item's kind against its measurement.
 //! - [`read::plan_document`]: supply documents to [`read::PlanReference::resolve`] to check
 //!   which ones carry the plan a result set names.
 //! - [`read::plan_file`]: read the rule roles, methods and resource choices of a plan.
