@@ -175042,6 +175042,64 @@ line with a flat triangle and past its end is at its distance, where both copies
 
 One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as before, 3,104 refused; main before it: 5,399 right, 1,618 wrong, 2,687 refused, and 568 ended the process. The decision holds on the lines through the section's corners, not on all of the section between them. Open: PF10666, PF10689, PF10722.
 
+## PF11011 as built (2026-12-28): the slit of a closed net is in its volume's enclosure (PR #1365, on PR #1040, issue #953; with PR #1068, PF10924)
+
+`scx-mass/src/enclose.rs`, `breaks.rs`. The two end rows of a closed net may stand a little apart (up to the tolerance of its closing). The volume behind that slit was in no range: a tube whose net is open by 1e-9 stated a range that misses its volume.
+
+`Slits` holds, for each cut and line of a face, how far a place on it may slip by rounding, how far the two sides stand apart there, and whether a cut is open. The strips count the area between the two sides of an open cut wherever a trim or a cell passes it, and `seams` counts it over the whole face, copy by copy (`Passed`: the number of copies is a product, so a face of many turns costs no more than one of one turn). Where the copies cannot be told apart there is no bound.
+
+Ours besides:
+- No stop of its own. The author's run ended after 8,192 cells; `floored` (PF10833) does it, and a cell over an open cut counts as stuck.
+- The walks over a net's lines end with the lines asked for (`most`): `crosses` asks for one, `patches` for 64. The count for a split's direction is paid.
+- PF10924 needs no code of its own here: since PF10833 `sure_breaks` gives no list where the copies of a net, or the arcs of a cylinder, cone, sphere or torus, cannot be told one by one, and `crosses` and `patches` take that as a line crossed. Its tests are here.
+
+Counted before the change was laid on main: the base is PF10863 at 9208a0c23e, "now" is the code of ebfb0be487 (joined at ffc9974bf9), without the open ends below. One table each, base and now:
+
+| table | runs | misses the volume, base | now | reached, base | now |
+|---|---|---|---|---|---|
+| a cut inside a face and on its edge, gaps 0 to 5e-9, copies -70 to 100, three trims, four widths | 1,440 | 449 | 0 | 1,380, of them 423 wrong | 1,136 |
+| strips of 2.5 to 200.4 turns, up to 2^30 copies off | 176 | 0 | 0 | 100 | 100 |
+| blocks with creased tops | 1,476 | 0 | 0 | 625 | 625 |
+| trims beside a line | 1,164 | 0 | 0 | one more | one fewer |
+
+No sign differs in any of them. Lost: one range of the last table, 1.2e-6 wide at an asked 1e-6 where it was 2.6e-7 (a trim on the cut of copy -3, now counted). In the first table 45 ranges that were right and narrow end at the floor, up to 3e-7 wide at a gap of 5e-9: the face has the cut on its edge, and its trim runs over the cut and back by a few roundings, so the slit counts each time. Such a run takes up to 4,700 cells (0.25 s) where it took 127.
+
+A trim that crosses a moved line exactly at the common end of two cells has its triangle in one of them (`a_cell_that_ends_on_a_moved_line_has_its_step`).
+
+Past an open end (review 1367K). A net that closes along one direction can be open along the other, and it runs on past that end by its end span's formula. No check refuses a trim there while it is within a tolerance of its edge, or between two samples. So:
+- `Slits::of` reads the loops' whole range (`Face::uv_reach_by`), not one cut to the domain. A trim past the end is read where it is.
+- `NurbsSurface::cut_gap_over` (scx-nurbs-surface, `closure.rs`) bounds the two ends' distance over a range of the other parameter. At `r` times the end span's length past an open end the basis functions add up to at most `(1 + 2 r)^p` in size, and the bound grows by that; weights enter by their ratio, and where they would allow a pole there is no bound. `cut_gap` is the same over the domain, unchanged.
+- The heights of a strip and of a slit count the net past the end too (`with_past_ends`), from the formula there. Where that is on more than 64 patches, as along the side of a lid of 4,400 spans, a strip takes the box of all the net's poles instead, widened for its range (`NurbsSurface::box_past`): the shares of the poles add up to 1 there too, and the negative ones are bounded. The poles and the weights are read once for a face (`NurbsSurface::pole_box`), when a strip first asks, and paid before each 1,024 of them; a stop there is no missing box.
+
+The walks: `Slits::of` pays for the uses and for their numbers in blocks of 1,024 before and while it reads them (`Toll`), straight, rational and chart ones too. `Passed::over` lists at most as many lines as a bound is made of (2^20), asks for a stop every 4,096 knots, and gives no bound past that; `slip` finds the knots of each copy by bisection.
+
+## PF10863 as built (2026-12-28): a cell along a crease is as narrow as what its trim does there (PR #1040, on PR #1030, issue #953)
+
+`scx-mass/src/enclose.rs`, `breaks.rs`. Along a crease of a net a trim's `u'` is zero and so is the integral, but the series multiplies `x_t y_s` and `x_s y_t`, each read alone, and stays wide however far `t` is split. The author's change reads such a cell by one patch's formula, bounds what that leaves out, and meets it with the range of the integrand's factors.
+
+One function, `rim`, now does this for creases and for cuts (it takes the place of PF10833's `past_a_brink` and `only_cuts`):
+- The range of a cell on a line of a net is `g` over every patch it meets, times the ranges of `u'` and `b - a`, times its area.
+- Where the box passes each line by no more than the rounding of the line's place (`cut_rounding`), one patch's formula reads the cell. The bound of what that leaves out is the two formulas' `g` apart, times the area past the line: its width as often as the trim crosses it, and `|u'| dt` at most.
+- A join of the trim inside the cell changes none of it, told or at no float: `u'` is the hull over every span the cell meets. Test `a_cell_on_a_crease_holds_what_its_trim_does_across_its_joins`: a reading of `u'` in the middle alone fails it.
+- Where the copies of a net cannot be told apart, `patches` gives no part and `rim` no bound.
+
+Ours besides: the cells' sum keeps its roundings and rounds once (`summed`). This moves the last digits of every range, inward. Rounded outward cell by cell, a body of 32,804 cells never came under 1e-7 and ran to the cap. The author's rule for the direction of a split is left out: without it 1,410 of 1,416 runs were the same and 6 took fewer cells.
+
+Against exact volumes (rational arithmetic) of 480 seeds of blocks with creased tops, three widths, 1,416 runs, 400,000 units each: 727 gave a range and none misses the volume, the others ended at the budget. Of 472 runs a width, those that reach it:
+
+| width | PF10832 | PF10833 | now |
+|---|---|---|---|
+| 1e-3 | 223 | 347 | 379 |
+| 1e-7 | 62 | 132 | 154 |
+| 1e-10 | 15 | 56 | 67 |
+
+Signs: 894, 940 and all 944 of 944. The same blocks with every trim on a moved parameter, its joins at no float: 450 ranges, no miss, and no width that PF10833 reached is lost. 600 seeds of trims beside a line: no miss, no wrong sign.
+
+Cost against PF10833, 126 STEP files of the repository's tests at 1e-3, 1e-7 and both signs: all 297 signs equal, all ranges meet, 1,152,828 cells for 2,110,502, instructions 0.987 at the median. Seven runs go from the cell cap to the width and one from the budget to it; one takes 12 % more cells (2,046 for 1,825). A cell on a line of a net is charged one order-one evaluation more, 9 units, and 9 for each four patches it meets.
+
+Lost: one run of the 1,416 goes over the 400,000 units (391,112 before). 35 runs that ended early at the floor, 1 to 12 wide, now go on to the budget; with 20 million units they come to 1e-3 in 59 to 207 cells.
+
+A slit with a real gap, and a trim that crosses a line exactly at the common end of two cells, are in PF11011 above.
 ## PF10603 as built (12-27, PR #922): one similarity scales every surface by one number
 
 - **Before:** a cylinder, cone, sphere or torus took the mean stretch of its own frame's three axes as its scale. Two radii alike came out of one turned and scaled placement up to three roundings apart: of 4000 random such maps, each on four frames, 2,534 to 2,632 parted them. A turn alone kept them (PF7245).
