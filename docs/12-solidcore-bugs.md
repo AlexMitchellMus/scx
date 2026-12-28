@@ -9924,6 +9924,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (58b1877ee3, run in the case lab): 32793.244682, valid.
 - scx: refuses by name.
 - Evidence: the case lab run of row PF10625 (2026-12-27); no test holds the pin's figure.
+
 ### `draft-to-a-point-refused`
 
 **Round walls drafted until they meet in a point are refused, and so is a draft just short of it.**
