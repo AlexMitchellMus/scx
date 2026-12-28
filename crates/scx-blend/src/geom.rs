@@ -7505,7 +7505,7 @@ impl Ctx<'_> {
     /// The rail `rail`, traced on a closed chamfer's support net (unrolled) whose certified
     /// distance from the face's exact offset is `swap`, as its pcurve on the face: its
     /// same-parameter gap to `curve` read on the face's own offset at the pin's stations, each
-    /// taken home across the face's period ([`crate::unroll::home`]), within the traced bound
+    /// taken home across the face's period ([`crate::unroll::Homing::place`]), within the traced bound
     /// plus `swap` plus the tolerance. The run is the pin's sampled one (`TraceAtSeam`), so the
     /// gap is owed, as on any sampled net. An uncertified net keeps the rail unbounded.
     fn on_offset(
@@ -7535,10 +7535,12 @@ impl Ctx<'_> {
             .face(face)
             .map(|f| f.surface().clone())
             .ok_or(off)?;
+        // an offset's, closed by its definition: no walk
+        let homing = crate::unroll::Homing::read(&surface);
         let mut most = 0.0_f64;
         for i in 0..=GAP_STATIONS {
             let t = over.min() + over.length() * f64::from(i) / f64::from(GAP_STATIONS);
-            let (uv, _) = crate::unroll::home(&surface, rail.point(t));
+            let uv = homing.place(rail.point(t));
             let d = (surface.point(uv) - curve.point(t)).length();
             if !(d <= reach) {
                 return Err(off);

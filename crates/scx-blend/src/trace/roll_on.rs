@@ -815,7 +815,11 @@ fn march_piece(
     // the inversion may give the one the face across does not reach
     let off_uv = *pick(&before.uv(), swap);
     let round_uv = match cut_between(body, *pick(&run.faces(), swap), at.onto, off_uv) {
-        Some(line) => crate::unroll::beside(round.surface(), inv.foot().at, line),
+        Some(line) => {
+            stop.check()?;
+            let homing = crate::unroll::Homing::of(round.surface(), budget)?;
+            crate::unroll::beside(&homing, inv.foot().at, line)
+        }
         None => inv.foot().at,
     };
     let kept_uv = *pick(&before.uv(), keep);

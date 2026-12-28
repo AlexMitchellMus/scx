@@ -70,6 +70,7 @@
 use core::f64::consts::TAU;
 use core::fmt;
 use std::borrow::Cow;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -139,6 +140,7 @@ use crate::strip_inside::{AskedEdge, Room, Straight, Stretches, flat_inside};
 use crate::taken_whole::Taken;
 use crate::touch::TouchError;
 use crate::turned_back::TurnedBack;
+use crate::unroll::Homing;
 use crate::{
     Bend, BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute,
     EdgeTurn, EndKind, FaceEnd, FaceRail, GeomError, JoinKind, Overflow, Plan, PlanError, Rib,
@@ -22428,6 +22430,9 @@ struct Insert<'a> {
     /// Each edge split where a rail touches it or it touches an edge (row `PF3143`), with
     /// the piece split off ([`Insert::touch_edges_across`]).
     pieces: Vec<(EdgeId, EdgeId)>,
+    /// How each support closes on itself, read once for all the rails taken home on it (row
+    /// `PF11229`).
+    homings: BTreeMap<FaceId, Homing>,
     /// Each edge whose two ends re-ended at one point (row `BL33`): the face between a rail
     /// and the edge across is consumed.
     collapsed: Vec<EdgeId>,
@@ -23432,6 +23437,7 @@ impl<'a> Insert<'a> {
             asks,
             rolls,
             cleared: Cleared::default(),
+            homings: BTreeMap::new(),
             reach,
             join: reach,
             tol: res.approx().mm(),
@@ -25818,18 +25824,28 @@ impl Insert<'_> {
                     // the piece's pcurve owes the gap between the unrolled copy it was
                     // traced on and the face (`unroll::copy_gap`, research 80 `BL45g`)
                     let at = r.on_support().point(piece.mid());
-                    let (curve, home) = match crate::unroll::home(&home_surface, at) {
-                        (_, Some((m, periods))) => {
-                            let at_seam = || InsertError::AtSeam {
-                                seam: seam_of(self.draft, r.face()).unwrap_or_else(|| f.lead()),
-                                face: r.face(),
-                            };
+                    let at_seam = || InsertError::AtSeam {
+                        seam: seam_of(self.draft, r.face()).unwrap_or_else(|| f.lead()),
+                        face: r.face(),
+                    };
+                    let homing = match self.homings.entry(r.face()) {
+                        Entry::Occupied(x) => x.into_mut(),
+                        Entry::Vacant(x) => {
+                            self.stop.check()?;
+                            x.insert(Homing::of(&home_surface, budget)?)
+                        }
+                    };
+                    // a piece with no place in the face's own domain is not written where it stands
+                    let (_, moved) = homing.home(at).ok_or_else(at_seam)?;
+                    let (curve, home) = match moved {
+                        Some((m, periods)) => {
                             let curve = scx_brep::pcurve::shifted(r.on_support(), m, periods)
                                 .ok_or_else(at_seam)?;
-                            let gap = crate::unroll::home_gap(&home_surface).ok_or_else(at_seam)?;
+                            let gap = homing.gap(&home_surface, budget, self.stop)?;
+                            let gap = gap.ok_or_else(at_seam)?;
                             (curve, gap)
                         }
-                        (_, None) => (r.on_support().clone(), 0.0),
+                        None => (r.on_support().clone(), 0.0),
                     };
                     // a sampled rail meets its support's domain end only as near as its
                     // stations were solved (research 80 `SE1j`): the use owes the overrun
@@ -29255,10 +29271,12 @@ impl Insert<'_> {
         if !(lo <= hi) {
             return Ok(false);
         }
+        self.stop.check()?;
+        let homing = Homing::of(support, budget)?;
         let mut signs = [0.0; 2];
         for (slot, t) in signs.iter_mut().zip([lo, hi]) {
             let Some((g, foot)) =
-                rail_offset_at(curve, interval, r, support, t, budget, self.stop)?
+                rail_offset_at(curve, interval, r, (support, &homing), t, budget, self.stop)?
             else {
                 return Ok(false);
             };
@@ -40508,12 +40526,12 @@ fn rail_offset(
     curve: &Curve,
     interval: &Extent1d,
     r: &FaceRail,
-    support: &Surface,
+    (support, homing): (&Surface, &Homing),
     t: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, InsertError> {
-    Ok(rail_offset_at(curve, interval, r, support, t, budget, stop)?.map(|(g, _)| g))
+    Ok(rail_offset_at(curve, interval, r, (support, homing), t, budget, stop)?.map(|(g, _)| g))
 }
 
 /// [`rail_offset`] and the curve parameter of the foot it is read against.
@@ -40525,7 +40543,7 @@ fn rail_offset_at(
     curve: &Curve,
     interval: &Extent1d,
     r: &FaceRail,
-    support: &Surface,
+    (support, homing): (&Surface, &Homing),
     t: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -40537,7 +40555,7 @@ fn rail_offset_at(
         return Ok(None);
     };
     let jet = curve.jet::<1>(foot.at, Approach::Above);
-    let (uv, _) = crate::unroll::home(support, r.on_support().point(t));
+    let uv = homing.place(r.on_support().point(t));
     let Some(n) = support.normal(uv, ABOVE) else {
         return Ok(None);
     };
@@ -40569,8 +40587,10 @@ pub(crate) fn crossing(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, f64)>, InsertError> {
-    let side =
-        |t: f64, budget: &mut Budget| rail_offset(curve, interval, r, support, t, budget, stop);
+    stop.check()?;
+    let homing = Homing::of(support, budget)?;
+    let on = (support, &homing);
+    let side = |t: f64, budget: &mut Budget| rail_offset(curve, interval, r, on, t, budget, stop);
     let over = r.over();
     let at = |k: u32| over.min() + over.length() * f64::from(k) / f64::from(CROSS_GRID);
     // the kept root, its distance from the curve and its rank (the distance, or how far its

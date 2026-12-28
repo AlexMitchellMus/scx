@@ -20886,7 +20886,7 @@ mod tests {
     /// turn. The round of 1 on the rim of a drum of 5 by 4 touches the wall on the circle at
     /// height 3, square under the rim's point of the same station, and the top on the circle of
     /// 4. The wall's rail is read at every knot and three times between, each point moved by whole
-    /// turns into the face's own domain ([`unroll::home`]), on the face's own net.
+    /// turns into the face's own domain ([`unroll::Homing::home`]), on the face's own net.
     /// A foot found on any copy of the unrolled wall is taken to the seed's turn. Started a copy
     /// out, as the feet were left before, the same run leaves the copies and its pcurve is off
     /// the circle by far more than the tolerance (the control), as [`unroll::past_copies`]
@@ -21011,6 +21011,7 @@ mod tests {
                     spans.reverse();
                 }
                 let rails = [0, 1].map(|j| rail_curve_closed(&spans, &[], j).unwrap());
+                let homing = unroll::Homing::read(&own);
                 let mut off = 0.0_f64;
                 let mut homes = BTreeSet::new();
                 for s in &spans {
@@ -21020,7 +21021,7 @@ mod tests {
                     for i in 0..=4 {
                         let u = lo + (hi - lo) * f64::from(i) / 4.0;
                         let on = rails[wall].point(u);
-                        let (home, _) = unroll::home(&own, on);
+                        let (home, _) = homing.home(on).unwrap();
                         if i == 2 {
                             homes.insert(((home - on).x / len).to_bits());
                         }
