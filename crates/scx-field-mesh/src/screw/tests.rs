@@ -147,7 +147,13 @@ struct Tooth {
 impl Field for Tooth {
     fn sample(&self, [x, y, z]: Vec3) -> Result<f64, Error> {
         let angle = scx_num::fmath::atan2(y, x) / TAU * self.grid.pitch.signum();
-        let turn = (z - self.grid.ends[0]) / self.grid.pitch.abs() - angle - self.phase;
+        // Take whole pitches off the height first, and keep the error of the
+        // height itself. Their quotient would round as it does in the
+        // preview, and hide its error.
+        let pitch = self.grid.pitch.abs();
+        let (height, e) = two_sum(z, -self.grid.ends[0]);
+        let whole = (height / pitch).round();
+        let turn = (scx_num::eft::fma(-whole, pitch, height) + e) / pitch - angle - self.phase;
         let off = (turn - turn.round()).abs();
         Ok(hypot(x, y) - 1. - (1. - off / self.foot).max(0.))
     }
@@ -256,54 +262,122 @@ fn a_crest_beside_the_cut_keeps_its_own_station() -> Result<(), Error> {
     Ok(())
 }
 
-// No crossing moves by more than a millionth of the closest phase spacing,
-// whichever way it gets to its station.
+// The length of 64 plus 2^-48 is stored exactly in its two ends, but not in
+// their difference. 6.5 over the stored 0.1 falls short of 65 turns, but not
+// once rounded. Either error is 1.9 millionths of the foot.
 #[test]
-fn every_crossing_stays_within_the_allowance() -> Result<(), Error> {
+fn a_rounded_length_or_quotient_does_not_move_the_crest_unseen() -> Result<(), Error> {
+    const D: f64 = 1. / 536_870_912.;
+    let tiny = 1. / 281_474_976_710_656.;
+    for (ends, size, right) in [
+        ([0., 64.], 1., true),
+        ([-tiny, 64.], 1., false),
+        ([0., 6.5], 0.1, false),
+    ] {
+        for pitch in [size, -size] {
+            let grid = Screw {
+                ends,
+                pitch,
+                phases: &[0., D, 0.5, 1. - D],
+                sectors: 16,
+                max_vertices: 100_000,
+                ..GRID
+            };
+            let field = Tooth {
+                grid,
+                phase: 0.,
+                foot: D,
+            };
+            let run = grid.preview(&field, &mut Budget::unlimited(), &Stop::new());
+            if !right {
+                assert_eq!(run.err(), Some(Error::Unknown), "{grid:?}");
+                continue;
+            }
+            let m = run?;
+            for end in ends {
+                let crest = m
+                    .vertices
+                    .iter()
+                    .filter(|p| p[2] == end)
+                    .map(|&[x, y, _]| hypot(x, y))
+                    .fold(0., f64::max);
+                assert!((crest - 2.).abs() < 3e-7, "{crest} at {end}, {grid:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+// How far a line of phase `p` is from the height `end` at the angle `at`, in
+// turns, from the stored numbers alone and with no rounding before the last.
+fn off_the_line(grid: Screw<'_>, end: f64, at: f64, p: f64) -> f64 {
+    use scx_num::expansion::Expansion;
+    let height = Expansion::difference(end, grid.ends[0]);
+    let pitch = Expansion::of(grid.pitch.abs());
+    let turn = Expansion::of(at).add(&Expansion::of(p));
+    let rest = height.sub(&pitch.mul(&turn));
+    let whole = rest.quotient(&pitch).round();
+    let rest = rest.sub(&pitch.mul(&Expansion::of(whole)));
+    rest.quotient(&pitch).abs()
+}
+
+// No crossing lies further from its line than a millionth of the closest
+// phase spacing, measured against the stored ends and pitch.
+#[test]
+fn every_crossing_stays_within_the_allowance() {
     let e = f64::EPSILON;
-    let (mut joined, mut apart) = (0, 0);
-    for spacing in [0.25, 1e-3, 1e-6, 1e-8, 1e-9] {
-        for start in [0., e, 5. * e, 12. * e, 17. * e, 1e-12, 0.1, 0.3, 0.5 - e] {
-            for lift in [0., e, 7. * e, 15. * e, 0.137, spacing, spacing + 9. * e] {
-                let phases = [start, start + spacing, start + 0.5];
-                let grid = Screw {
-                    ends: [0., 1. + lift],
-                    pitch: 1.,
-                    phases: &phases,
-                    sectors: 16,
-                    ..GRID
-                };
-                let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
-                let Ok(turns) = grid.turns(budget, &stop) else {
-                    continue;
-                };
-                let Ok(stations) = grid.stations(turns, budget, &stop) else {
-                    continue;
-                };
-                let mut seen = [0; 2];
-                for s in &stations {
-                    let bottom = s.bottom.map(Crossing::Bottom);
-                    let top = s.top.map(Crossing::Top);
-                    for (count, crossing) in seen.iter_mut().zip([bottom, top]) {
-                        if let Some(crossing) = crossing {
-                            *count += 1;
-                            let moved = crossing.offset(turns, &phases, s.at)?;
-                            assert!(moved <= 1e-6 * spacing, "{moved} in {grid:?}");
+    let (mut joined, mut apart, mut refused) = (0, 0, 0);
+    for (base, pitch) in [
+        (0., 1.),
+        (-2. * e, 1.),
+        (0., 0.1),
+        (0.3, 0.35),
+        (100.1, -1.25),
+    ] {
+        for spacing in [0.25, 1e-3, 1e-6, 1e-8, 1e-9] {
+            for start in [0., e, 5. * e, 12. * e, 17. * e, 1e-12, 0.1, 0.3, 0.5 - e] {
+                for lift in [0., e, 7. * e, 15. * e, 0.137, spacing, spacing + 9. * e] {
+                    let phases = [start, start + spacing, start + 0.5];
+                    let grid = Screw {
+                        ends: [base, base + (7. + lift) * f64::abs(pitch)],
+                        pitch,
+                        phases: &phases,
+                        sectors: 16,
+                        ..GRID
+                    };
+                    let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+                    let stations = grid
+                        .turns(budget, &stop)
+                        .and_then(|turns| grid.stations(turns, budget, &stop));
+                    let Ok(stations) = stations else {
+                        assert_eq!(stations.err(), Some(Error::Unknown));
+                        refused += 1;
+                        continue;
+                    };
+                    let mut seen = [0; 2];
+                    for s in &stations {
+                        for ((count, line), end) in
+                            seen.iter_mut().zip([s.bottom, s.top]).zip(grid.ends)
+                        {
+                            if let Some(i) = line {
+                                *count += 1;
+                                let off = off_the_line(grid, end, s.at, phases[i]);
+                                assert!(off <= 1.000_001e-6 * spacing, "{off} in {grid:?}");
+                            }
                         }
                     }
-                }
-                assert_eq!(seen, [phases.len(); 2], "{grid:?}");
-                assert!(stations.windows(2).all(|w| w[0].at < w[1].at));
-                if stations.len() < 2 * phases.len() + 1 {
-                    joined += 1;
-                } else {
-                    apart += 1;
+                    assert_eq!(seen, [phases.len(); 2], "{grid:?}");
+                    assert!(stations.windows(2).all(|w| w[0].at < w[1].at));
+                    if stations.len() < 2 * phases.len() + 1 {
+                        joined += 1;
+                    } else {
+                        apart += 1;
+                    }
                 }
             }
         }
     }
-    assert!(joined > 0 && apart > 0);
-    Ok(())
+    assert!(joined > 0 && apart > 0 && refused > 0);
 }
 
 // The quotient has a coarser step than its fraction. A difference taken
@@ -328,11 +402,13 @@ fn a_long_screw_does_not_hide_how_far_its_count_moved() -> Result<(), Error> {
     assert_eq!(count(&[p, p + foot], 16_384.25), Err(Error::Unknown));
     // It is within the allowance of a coarser grid, and says what it moved.
     let turns = count(&[p, p + 0.3], 16_384.25)?;
-    assert_eq!((turns.whole, turns.part, turns.moved), (16_384, p, step));
+    assert_eq!((turns.whole, turns.part), (16_384, p));
+    let bound = |moved: f64, exact: f64| moved >= exact && moved < exact * (1. + 1e-12);
+    assert!(bound(turns.moved, step));
     // The same just below a whole turn, across the wrap.
     let turns = count(&[0., 0.5], 16_384. - step * 2.)?;
     assert_eq!((turns.whole, turns.part), (16_384, 0.));
-    assert_eq!(turns.moved, step * 2.);
+    assert!(bound(turns.moved, step * 2.));
     assert_eq!(count(&[0., foot], 16_384. - step * 2.), Err(Error::Unknown));
     Ok(())
 }

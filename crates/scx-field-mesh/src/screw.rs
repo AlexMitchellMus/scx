@@ -11,6 +11,7 @@ use scx_field::{Error, Field, Vec3, charge};
 use scx_num::{
     budget::{Budget, Stop},
     eft::two_sum,
+    expansion::Expansion,
     fmath::sin_cos,
 };
 
@@ -53,8 +54,8 @@ const MAX_SHIFT: f64 = 1e-6;
 struct Turns {
     whole: i64,
     part: f64,
-    // How far this lies from the quotient of length and pitch, and how far
-    // a crossing may move in all.
+    // At most how far this lies from the exact quotient of the stored length
+    // and pitch, and how far a crossing may move in all.
     moved: f64,
     limit: f64,
 }
@@ -130,6 +131,8 @@ impl Screw<'_> {
     // cut at angle zero, depends on this count. On one cap it cancels
     // between two phases. So take the count at which the nearest such pair
     // coincides, if that lies within the rounding of the count.
+    // The rounded quotient only finds that count: how far the choice lies
+    // from the stored ends is measured on its own.
     fn turns(self, budget: &mut Budget, stop: &Stop) -> Result<Turns, Error> {
         let [a, b] = self.ends;
         let [r, s] = self.radii;
@@ -176,12 +179,7 @@ impl Screw<'_> {
         if limit < f64::EPSILON {
             return Err(Error::Unknown);
         }
-        let mut best = Turns {
-            whole: turns.floor() as i64,
-            part: turns.fract(),
-            moved: 0.,
-            limit,
-        };
+        let mut best = (turns.floor(), turns.fract());
         let mut shift = 8. * f64::EPSILON * ((a.abs() + b.abs()) / self.pitch.abs() + 1.);
         let mut near = false;
         let search = u64::from(self.phases.len().ilog2() + 1);
@@ -202,21 +200,37 @@ impl Screw<'_> {
                 let (rest, e) = two_sum(turns, -whole);
                 let off = ((rest - part) + e).abs();
                 if off < shift || (off == shift && !near) {
-                    best = Turns {
-                        whole: whole as i64,
-                        part,
-                        moved: off,
-                        limit,
-                    };
+                    best = (whole, part);
                     (shift, near) = (off, true);
                 }
             }
         }
+        let (whole, part) = best;
+        let moved = self.miscount(whole, part);
         // Rounding this large could take one line's crossing for another's.
-        if (best.whole == 0 && best.part == 0.) || best.whole < 0 || best.moved > limit {
+        if (whole == 0. && part == 0.) || whole < 0. || moved > limit {
             return Err(Error::Unknown);
         }
-        Ok(best)
+        Ok(Turns {
+            whole: whole as i64,
+            part,
+            moved,
+            limit,
+        })
+    }
+
+    // An upper bound on |(b - a) / |pitch| - (whole + part)|. The length less
+    // the counted turns is exact, and only its quotient rounds.
+    fn miscount(self, whole: f64, part: f64) -> f64 {
+        let [a, b] = self.ends;
+        let pitch = Expansion::of(self.pitch.abs());
+        let count = Expansion::of(whole).add(&Expansion::of(part));
+        let rest = Expansion::difference(b, a).sub(&pitch.mul(&count));
+        if rest.sign() == 0 {
+            return 0.;
+        }
+        // The quotient is right to a few units in its last place.
+        (rest.quotient(&pitch).abs() * (1. + 16. * f64::EPSILON)).next_up()
     }
 
     // The cut and every crossing of a line with a cap, in order. Within
