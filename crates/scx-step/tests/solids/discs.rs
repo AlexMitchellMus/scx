@@ -1555,3 +1555,159 @@ fn ellipse_beyond_the_first_pinch() {
 fn ellipse_work_limit() {
     assert!(matches!(ellipse_refusal(1., 100), BuildError::Exhausted(_)));
 }
+
+/// A disc of `radii` swept along the part `span` of an ellipse of semi-axes `axes`, in `unit`.
+fn along_ellipse(axes: [f64; 2], radii: Radii, span: [f64; 2], unit: Unit) -> String {
+    let mut d = Drawing::new(PLAIN);
+    let frame = d.frame([0.0; 3], X, Y);
+    let [a, b] = axes;
+    let path = d.add(&format!("ELLIPSE('',#{frame},{a:?},{b:?})"));
+    let records = PLAIN.records() + &d.disc(40, path, radii, span);
+    part(unit, "#40", &records)
+}
+
+/// Why the one solid of `text` is not built.
+fn why_not(text: &str) -> BuildError {
+    let got = read(text);
+    assert!(got.built.is_empty());
+    let [unbuilt] = &got.unbuilt[..] else {
+        panic!("{:?}", got.unbuilt)
+    };
+    unbuilt.why.clone()
+}
+
+/// The length of an ellipse, by the trapezoid rule, which is exact here to rounding: the speed is
+/// smooth and comes back to where it began.
+fn length_of_ellipse([a, b]: [f64; 2]) -> f64 {
+    let n = 1 << 14;
+    let speed = |i: i32| {
+        let t = TAU * f64::from(i) / f64::from(n);
+        let (x, y) = (a * sin(t), b * cos(t));
+        (x * x + y * y).sqrt()
+    };
+    (0..n).map(speed).sum::<f64>() * TAU / f64::from(n)
+}
+
+/// An ellipse of equal axes is a circle: the ring is exact, and may be hollow or a part of a turn.
+#[test]
+fn an_ellipse_of_equal_axes_is_a_circle() {
+    use scx_surface::Surface;
+    let turn = [0.0, TAU];
+    for (radii, span, faces) in [
+        ((2.0, None), turn, 1),
+        ((2.0, Some(1.0)), turn, 2),
+        ((2.0, None), [0.5, 0.5 + PI], 3),
+    ] {
+        let got = read(&along_ellipse([10.0, 10.0], radii, span, Unit::Mm));
+        let [b] = got.built.as_slice() else {
+            panic!("{radii:?} {span:?}: {:?}", got.unbuilt)
+        };
+        assert_eq!(b.body.faces().len(), faces);
+        let flat = |s: &Surface| matches!(s, Surface::Plane(_));
+        let round = |s: &Surface| matches!(s, Surface::Torus(_));
+        assert!(
+            b.body
+                .faces()
+                .all(|f| round(f.surface()) || flat(f.surface()))
+        );
+        assert!(b.notes.is_empty(), "{:?}", b.notes);
+        let inner = radii.1.unwrap_or(0.0);
+        // Pappus.
+        let volume = PI * (radii.0 * radii.0 - inner * inner) * 10.0 * (span[1] - span[0]);
+        near(measure(&b.body).volume, volume, volume, "a ring");
+    }
+}
+
+/// The pinch is told within the document's zone, as that of an arc is: 3.6 mm written in inches
+/// comes back a digit less. Clear of it the tube is built.
+#[test]
+fn the_pinch_is_told_within_the_zone() {
+    let inch = 25.4;
+    for (axes, radius, unit) in [
+        ([10.0 / inch, 6.0 / inch], 3.6 / inch, Unit::Inch),
+        ([10.0, 6.0], 3.6_f64.next_down(), Unit::Mm),
+        ([10.0, 6.0], 3.6_f64.next_up(), Unit::Mm),
+        ([6.0, 10.0], 3.6 - 5e-6, Unit::Mm),
+    ] {
+        let why = why_not(&along_ellipse(axes, (radius, None), [0.0, TAU], unit));
+        let BuildError::Directrix {
+            cause: DirectrixFault::Tight(bend),
+            ..
+        } = why
+        else {
+            panic!("{radius}: {why:?}")
+        };
+        near(bend, 3.6, 3.6, "the least radius");
+    }
+    let got = read(&along_ellipse(
+        [10.0, 6.0],
+        (3.59, None),
+        [0.0, TAU],
+        Unit::Mm,
+    ));
+    let [b] = got.built.as_slice() else {
+        panic!("{:?}", got.unbuilt)
+    };
+    assert!(b.findings.list.is_empty() && b.findings.undecided.is_empty());
+    let volume = PI * 3.59 * 3.59 * length_of_ellipse([10.0, 6.0]);
+    assert!((measure(&b.body).volume - volume).abs() < 1e-7 * volume);
+}
+
+/// Axes that are nearly equal are still those of an ellipse, and the wall is within what is said.
+#[test]
+fn an_ellipse_of_nearly_equal_axes() {
+    let axes = [10.0, 9.999];
+    let got = read(&along_ellipse(axes, (2.0, None), [0.0, TAU], Unit::Mm));
+    let [b] = got.built.as_slice() else {
+        panic!("{:?}", got.unbuilt)
+    };
+    let [Note::DirectrixMoved { by, .. }] = b.notes[..] else {
+        panic!("{:?}", b.notes)
+    };
+    assert!(by > 0.0 && by <= Document::default().resolution().zone().mm());
+    let length = length_of_ellipse(axes);
+    // No farther off than a tube thicker or thinner by that much all round.
+    let off = (measure(&b.body).volume - 4.0 * PI * length).abs();
+    assert!(off <= 2.0 * TAU * 2.0 * length * by, "{off}");
+}
+
+/// A path so long that the wall is not proved within the zone is refused with that reason.
+#[test]
+fn a_wall_that_is_not_proved_near_is_refused() {
+    let why = why_not(&along_ellipse(
+        [10_000.0, 6000.0],
+        (20.0, None),
+        [0.0, TAU],
+        Unit::Mm,
+    ));
+    let BuildError::Directrix { cause, .. } = &why else {
+        panic!("{why:?}")
+    };
+    assert_eq!(*cause, DirectrixFault::Wall);
+    assert_eq!(why.kind(), ErrorKind::Refused);
+}
+
+/// A budget that ends within the sweep, past the reading of the curve, is told as one; so is a stop.
+#[test]
+fn an_ellipse_tube_that_is_stopped() {
+    let why = ellipse_refusal(1.0, 1000);
+    assert!(matches!(why, BuildError::Exhausted(_)), "{why:?}");
+    let ex = exchange(&ellipse_file(PLAIN, 1.0, 0.0, false));
+    let read = scx_step::read(&ex, &ReadOptions::default()).unwrap();
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    stop.set();
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let why = scx_step::build(&ex, &read.bodies[0], &mut cx).unwrap_err();
+    assert_eq!(why.kind(), ErrorKind::Cancelled, "{why:?}");
+}
+
+/// The tube written to a file and read again is the same solid.
+#[test]
+fn an_ellipse_tube_written_and_read_again() {
+    let got = read(&ellipse_file(TURNED, 2.0, 0.38, true));
+    let [b] = got.built.as_slice() else {
+        panic!("{:?}", got.unbuilt)
+    };
+    comes_back(&b.body, 1, "a tube along an ellipse");
+}

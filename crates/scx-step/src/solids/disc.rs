@@ -107,6 +107,11 @@ impl Disc {
         )?;
         // Each is gone through a few times more, and then no more than a path has.
         charge(stretches.len(), cx.stop, work)?;
+        for s in &mut stretches {
+            if let Some(circle) = as_circle(&s.piece.curve) {
+                s.piece.curve = circle;
+            }
+        }
         if let [s] = stretches.as_slice()
             && let Curve::Ellipse(e) = &s.piece.curve
             && (s.piece.range.length() - TAU).abs() <= 4.0 * f64::EPSILON * TAU
@@ -114,7 +119,8 @@ impl Disc {
             let (a, b) = (e.semi_x().mm(), e.semi_y().mm());
             // The least radius of curvature is at the ends of the major axis.
             let bend = a.min(b) * a.min(b) / a.max(b);
-            if radius >= bend {
+            // Told as for an arc ([`tight`]).
+            if radius >= bend - zone {
                 return Err(fault(s.entity, DirectrixFault::Tight(bend)));
             }
             if self.radii.1.is_some() {
@@ -243,6 +249,20 @@ impl Disc {
         let plain = PathFrame::Shaped(Shape::PLAIN);
         Ok(sweep(&region, &start, path, &plain, cx)?.body)
     }
+}
+
+/// The circle that an ellipse of equal axes is, with the same parameter.
+fn as_circle(curve: &Curve) -> Option<Curve> {
+    let Curve::Ellipse(e) = curve else {
+        return None;
+    };
+    let radius = e.semi_x();
+    if radius != e.semi_y() {
+        return None;
+    }
+    Circle::new(*e.frame(), radius, e.sense())
+        .ok()
+        .map(Curve::Circle)
 }
 
 /// Charges `n` things to `work` before they are gone through, unless the caller has set `stop`.

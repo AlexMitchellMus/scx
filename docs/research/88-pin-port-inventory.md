@@ -176083,3 +176083,10 @@ scx-local `replace/seam_end.rs`, on PF9303 slice 2.
 - Still refused by name, by both: the pocket of a slope that leaves the riser at one corner only, and an end without a second lean that starts exactly at the corner.
 - Tests: scx-offset `ends_run_on.rs`, scx-local `runs_on/tests.rs`. sampled: none. retries: none. slow-downs: every direct move of flat faces into the stock reads the corners of the faces moved, and every edit reads them once more for the warning.
 - Measured on 13,824 pushes into a notch, against main: 124 refusals are bodies now, and nothing else changes. All 124 have a lip. In 14 of them it is 4.7e-10 mm³, which both volume tests accept (the one for an end that stops flush, and the one for an end that runs on). By volume 740 of the pushes leave a lip, and 716 of them say so.
+
+## PF10842, the ellipse, as built (2026-12-28), PR #2303 (maxwxyz), part of #1024: a disc swept along a closed ellipse
+- A solid `SWEPT_DISK_SOLID` along one whole ellipse is built by `scx-make`'s sweep through stations (`sweep_stations`, joined), 128, 256 or 512 of them. The wall's distance from the true tube, both ways, is proved from its control net in intervals, and the first count within the zone is taken. The note `DirectrixMoved` always says the bound.
+- A disc that reaches the least radius of curvature (b²/a, at the ends of the longer axis) within the zone is refused as `Tight`, as for an arc. A wall not proved within the zone is `DirectrixFault::Wall`; a spent budget and a stop are told as such.
+- An ellipse of equal axes is a circle: the ring is exact, and may be hollow or a part of a turn.
+- Refused by name: a part of an ellipse and a hollow disc along one (`Kind`), and paths too long or too flat for 512 stations (`Wall`: of 1 m by 0.6 m, or 10 mm by 1 mm).
+- Tests: scx-step `tests/solids/discs.rs`. sampled: none. retries: none (a denser net is tried where the bound of the one before is too wide; nothing else changes). slow-downs: none, these files were refused.
