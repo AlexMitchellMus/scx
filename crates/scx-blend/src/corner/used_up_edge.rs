@@ -29,6 +29,7 @@
 //!
 //! perf: for a wedge a solid, its two rounds and three Booleans at each such corner, which was refused before.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::{BooleanOp, boolean};
@@ -98,6 +99,19 @@ fn paid(budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
     Ok(())
 }
 
+/// Runs `walk` on `budget` and notes on the scratch what it charged, however it ends: a meter round this
+/// blend reads its work there. `walk` runs nothing metered, whose work would be noted twice.
+fn direct<T>(
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    walk: impl FnOnce(&mut Budget, &Stop) -> Result<T, InsertError>,
+) -> Result<T, InsertError> {
+    let began = budget.used();
+    let done = walk(budget, cx.stop);
+    cx.scratch.note_charged(budget.used() - began);
+    done
+}
+
 /// Where a line enters the open behind an end face and where it leaves it again, along its
 /// direction; `outward` points out of the part at the face's point `at`. `None` for a cylinder the
 /// part lies within: what is behind its wall is all the outside, no span of the line.
@@ -135,27 +149,6 @@ fn open_behind(
 }
 
 impl UsedUp {
-    /// The corners of `used` whose round the mitre alone carries: it stands for the wall edge's piece
-    /// itself ([`filled`]), and no arc joins it.
-    ///
-    /// # Errors
-    ///
-    /// The budget's and the stop's.
-    pub(crate) fn mitres(
-        used: &[Self],
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<BTreeSet<VertexId>, InsertError> {
-        let mut at = BTreeSet::new();
-        for u in used {
-            paid(budget, stop)?;
-            if u.past == Past::Mitre {
-                at.insert(u.vertex);
-            }
-        }
-        Ok(at)
-    }
-
     /// The wall edge.
     pub(super) const fn wall(&self) -> EdgeId {
         self.wall
@@ -422,13 +415,15 @@ fn wedge(
 struct FirstPass {
     /// The faces made for each asked edge.
     made: BTreeMap<EdgeId, BTreeSet<FaceId>>,
-    faces: KeptIndex<FaceId>,
+    /// What is left of each end face and rim's plane, one set for all the corners on it.
+    left: BTreeMap<FaceId, BTreeSet<FaceId>>,
 }
 
 impl FirstPass {
     fn read(
         changes: &Changes,
         made: &[MadeFace],
+        used: &[&UsedUp],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, InsertError> {
@@ -437,11 +432,30 @@ impl FirstPass {
             paid(budget, stop)?;
             of.entry(m.edge()).or_default().insert(m.face());
         }
-        Ok(Self {
-            made: of,
-            faces: kept_faces(changes, budget, stop)?,
-        })
+        let kept = kept_faces(changes, budget, stop)?;
+        let mut left = BTreeMap::new();
+        for f in used.iter().flat_map(|u| [u.end, u.plane]) {
+            paid(budget, stop)?;
+            if let Entry::Vacant(at) = left.entry(f) {
+                at.insert(set_of(kept.of(f), budget, stop)?);
+            }
+        }
+        Ok(Self { made: of, left })
     }
+}
+
+/// `faces` as a set, paid for by the face.
+fn set_of(
+    faces: impl Iterator<Item = FaceId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<FaceId>, InsertError> {
+    let mut out = BTreeSet::new();
+    for f in faces {
+        paid(budget, stop)?;
+        out.insert(f);
+    }
+    Ok(out)
 }
 
 /// Where the faces went in `changes`, paid for by the entry.
@@ -490,7 +504,8 @@ fn mitre(
     stop: &Stop,
 ) -> Result<EdgeId, InsertError> {
     let [one, other] = u.pair.map(|e| first.made.get(&e));
-    let [ends, plane] = [u.end, u.plane].map(|f| first.faces.of(f).collect::<BTreeSet<_>>());
+    let none = BTreeSet::new();
+    let [ends, plane] = [u.end, u.plane].map(|f| first.left.get(&f).unwrap_or(&none));
     let mut found = BTreeSet::new();
     for x in one
         .into_iter()
@@ -514,7 +529,7 @@ fn mitre(
         let [s, t] = edge.ends();
         let mut runs = |s, t| {
             Ok::<_, InsertError>(
-                lies_on(body, s, &ends, budget, stop)? && lies_on(body, t, &plane, budget, stop)?,
+                lies_on(body, s, ends, budget, stop)? && lies_on(body, t, plane, budget, stop)?,
             )
         };
         if runs(s, t)? || runs(t, s)? {
@@ -578,6 +593,82 @@ fn stands_for(changes: &mut Changes, mitre: EdgeId, u: &UsedUp) {
     }
 }
 
+/// The corners of `used` whose round the mitre alone carries, and the others with their wedges.
+type Parted<'u> = (Vec<&'u UsedUp>, Vec<(&'u UsedUp, &'u [Point3; 8])>);
+
+/// `used` by what carries each round ([`Parted`]).
+fn parted<'u>(
+    used: &'u [UsedUp],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Parted<'u>, InsertError> {
+    let (mut mitres, mut wedges) = (Vec::new(), Vec::new());
+    for u in used {
+        paid(budget, stop)?;
+        match &u.past {
+            Past::Mitre => mitres.push(u),
+            Past::Wedge(corners) => wedges.push((u, corners)),
+        }
+    }
+    Ok((mitres, wedges))
+}
+
+/// The edges of `body` that come from each of `walls`, by the corner it belongs to: from `made`, a pass's
+/// created edges, read once for all of them. A corner with none has an empty list.
+fn from_walls<'c>(
+    body: &Brep,
+    made: impl Iterator<Item = &'c (EdgeId, Origins)>,
+    walls: &BTreeMap<EdgeId, VertexId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeMap<VertexId, Vec<EdgeId>>, InsertError> {
+    let mut out = BTreeMap::new();
+    for (&wall, &v) in walls {
+        paid(budget, stop)?;
+        out.insert(v, body.edge(wall).map(|_| wall).into_iter().collect());
+    }
+    for (e, from) in made {
+        paid(budget, stop)?;
+        for o in from.as_slice() {
+            paid(budget, stop)?;
+            let Origin::Edge(wall) = o else { continue };
+            let of = walls.get(wall).and_then(|v| out.get_mut(v));
+            if let Some(of) = of.filter(|of: &&mut Vec<EdgeId>| of.last() != Some(e))
+                && body.edge(*e).is_some()
+            {
+                of.push(*e);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What the second pass rounds at each corner of `used` whose round the mitre alone carries, on
+/// `first` as [`filled`] left it: the mitre, which stands for the wall edge there, so that no arc joins
+/// it. With the work of the reading, for the blend's report.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn mitres(
+    first: &Done<crate::insert::NoItems>,
+    used: &[UsedUp],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<(BTreeMap<VertexId, Vec<EdgeId>>, u64), InsertError> {
+    let began = budget.used();
+    let found = direct(cx, budget, |budget, stop| {
+        let (mitres, _) = parted(used, budget, stop)?;
+        if mitres.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let walls = mitres.into_iter().map(|u| (u.wall, u.vertex)).collect();
+        let made = first.changes.edges.created.iter();
+        from_walls(&first.body, made, &walls, budget, stop)
+    })?;
+    Ok((found, budget.used() - began))
+}
+
 /// `first`, the pair's rounds on the body asked, with the wedge of each of `used` put back at its
 /// corner, its wall edge the wedge's.
 ///
@@ -605,39 +696,44 @@ pub(crate) fn filled(
     let tool = Operand::from_raw(1);
     let mut put_back = Vec::new();
     // the mitres on the first pass's body, whose history carries them past the wedges
-    if used.iter().any(|u| u.past == Past::Mitre) {
-        let read = FirstPass::read(&changes, &made, budget, cx.stop)?;
-        for u in used.iter().filter(|u| u.past == Past::Mitre) {
-            let mitre = mitre(u, &body, &read, budget, cx.stop)?;
-            stands_for(&mut changes, mitre, u);
+    let wedges = direct(cx, budget, |budget, stop| {
+        let (mitres, wedges) = parted(used, budget, stop)?;
+        if !mitres.is_empty() {
+            let read = FirstPass::read(&changes, &made, &mitres, budget, stop)?;
+            for u in mitres {
+                let mitre = mitre(u, &body, &read, budget, stop)?;
+                stands_for(&mut changes, mitre, u);
+            }
         }
-    }
-    for u in used {
-        let Past::Wedge(corners_of) = &u.past else {
-            continue;
-        };
+        Ok(wedges)
+    })?;
+    for (u, corners_of) in wedges {
         let Wedge {
             body: block,
             wall,
             mitre,
         } = wedge(u, corners_of, cx, budget)?;
         let void = step(&block, &body, BooleanOp::Subtract, u.wall, cx, budget)?;
-        let ends: BTreeSet<FaceId> = kept_faces(&changes, budget, cx.stop)?.of(u.end).collect();
-        let mut of_end = BTreeSet::new();
-        for (f, from) in &void.changes.faces.created {
-            paid(budget, cx.stop)?;
-            for o in from.as_slice() {
-                match *o {
-                    Origin::Operand(op, Entity::Face(g)) if op == tool => {
-                        if !ends.contains(&g) {
-                            return Err(refused(u.wall, CreaseError::PastEnds));
+        let of_end = direct(cx, budget, |budget, stop| {
+            let ends = kept_faces(&changes, budget, stop)?;
+            let ends = set_of(ends.of(u.end), budget, stop)?;
+            let mut of_end = BTreeSet::new();
+            for (f, from) in &void.changes.faces.created {
+                for o in from.as_slice() {
+                    paid(budget, stop)?;
+                    match *o {
+                        Origin::Operand(op, Entity::Face(g)) if op == tool => {
+                            if !ends.contains(&g) {
+                                return Err(refused(u.wall, CreaseError::PastEnds));
+                            }
+                            of_end.insert(*f);
                         }
-                        of_end.insert(*f);
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
-        }
+            Ok(of_end)
+        })?;
         if of_end.is_empty() || void.body.lumps().count() != 1 {
             return Err(refused(u.wall, CreaseError::PastEnds));
         }
@@ -651,24 +747,22 @@ pub(crate) fn filled(
         carry_made(&mut made, &mut corners, &added, &full.body);
         changes = changes.then(added, &full.body, |o| o);
         // the mitre is one edge again where the end face cut it
-        let mut at = BTreeSet::new();
-        for m in &made {
-            paid(budget, cx.stop)?;
-            if !u.pair.contains(&m.edge()) {
-                continue;
+        let at = direct(cx, budget, |budget, stop| {
+            let mut at = BTreeSet::new();
+            for m in &made {
+                paid(budget, stop)?;
+                if !u.pair.contains(&m.edge()) {
+                    continue;
+                }
+                let face = full.body.face(m.face());
+                for x in face.into_iter().flat_map(scx_brep::Face::uses) {
+                    paid(budget, stop)?;
+                    let ends = full.body.edge(x.record().edge).map(scx_brep::Edge::ends);
+                    at.extend(ends.into_iter().flatten());
+                }
             }
-            for x in full
-                .body
-                .face(m.face())
-                .into_iter()
-                .flat_map(scx_brep::Face::uses)
-            {
-                paid(budget, cx.stop)?;
-                let ends = full.body.edge(x.record().edge).map(scx_brep::Edge::ends);
-                at.extend(ends.into_iter().flatten());
-            }
-        }
-        let at = joints(&full.body, &at, budget, cx.stop)?;
+            joints(&full.body, &at, budget, stop)
+        })?;
         let (joined, joins) =
             join_run_on(full.body, &at, cx).ok_or_else(|| refused(u.wall, CreaseError::NoRound))?;
         carry_made(&mut made, &mut corners, &joins, &joined);
@@ -710,9 +804,10 @@ pub(crate) fn emptied(
             cx,
             budget,
         )?;
-        let ends: Vec<FaceId> = kept_faces(&done.done.changes, budget, cx.stop)?
-            .of(p.end)
-            .collect();
+        let ends: Vec<FaceId> = direct(cx, budget, |budget, stop| {
+            let ends = kept_faces(&done.done.changes, budget, stop)?;
+            Ok(set_of(ends.of(p.end), budget, stop)?.into_iter().collect())
+        })?;
         let changes = operand_origins(cut.changes, |e| match e {
             Entity::Face(f) if p.of_end.contains(&f) => {
                 ends.iter().map(|f| Origin::Face(*f)).collect()

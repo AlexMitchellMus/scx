@@ -176,7 +176,7 @@ fn a_mitre_keeps_its_place_and_its_origins_in_the_history() {
     let (first, used, _) = rounded();
     let mut changes = first.done.changes.clone();
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let read = FirstPass::read(&changes, &first.made, &mut budget, &stop).unwrap();
+    let read = FirstPass::read(&changes, &first.made, &[&used], &mut budget, &stop).unwrap();
     let found = mitre(&used, &first.done.body, &read, &mut budget, &stop).unwrap();
     let from = |c: &Changes| {
         let mut all = c.edges.created.iter().filter(|(e, _)| *e == found);
@@ -233,19 +233,19 @@ fn the_walks_are_paid_for() {
     let free = || (Budget::unlimited(), Stop::new());
     let many: Vec<MadeFace> = first.made.iter().cycle().take(1000).cloned().collect();
     paid_for("the lists of the first pass", |b, s| {
-        FirstPass::read(changes, &many, b, s)
+        FirstPass::read(changes, &many, &[&used], b, s)
     });
     let (mut b, s) = free();
-    FirstPass::read(changes, &many, &mut b, &s).unwrap();
+    FirstPass::read(changes, &many, &[&used], &mut b, &s).unwrap();
     assert!(b.used() >= 1000);
 
-    let read = FirstPass::read(changes, &first.made, &mut b, &s).unwrap();
-    paid_for("the mitre", |b, s| mitre(&used, body, &read, b, s));
     // the mitre is looked at last thing: its foot is not on this end face
     let miss = UsedUp {
         end: far,
         ..used.clone()
     };
+    let read = FirstPass::read(changes, &first.made, &[&used, &miss], &mut b, &s).unwrap();
+    paid_for("the mitre", |b, s| mitre(&used, body, &read, b, s));
     let (mut b, s) = free();
     let refused = mitre(&miss, body, &read, &mut b, &s).unwrap_err();
     assert!(matches!(
@@ -263,13 +263,171 @@ fn the_walks_are_paid_for() {
     assert!(b.used() as usize > all.len());
     paid_for("no joint", |b, s| joints(body, &all, b, s));
 
-    let corners: Vec<UsedUp> = (0..1000)
-        .map(|_| UsedUp {
-            past: Past::Wedge([Point3::new(0.0, 0.0, 0.0); 8]),
-            ..used.clone()
-        })
+    // a set is made once, however many corners stand on its face
+    let read_for = |n: usize| {
+        let (mut b, s) = free();
+        FirstPass::read(changes, &first.made, &vec![&used; n], &mut b, &s).unwrap();
+        b.used()
+    };
+    assert_eq!(read_for(1000) - read_for(1), 2 * 999);
+
+    let corners = vec![used.clone(); 1000];
+    paid_for("the corners", |b, s| parted(&corners, b, s));
+    let walls = BTreeMap::from([(used.wall, used.vertex)]);
+    let made: Vec<_> = (0..1000)
+        .map(|e| (EdgeId::from_raw(e), Origins::new(vec![Origin::Free])))
         .collect();
-    paid_for("corners without a mitre", |b, s| {
-        UsedUp::mitres(&corners, b, s)
+    paid_for("the created edges", |b, s| {
+        from_walls(body, made.iter(), &walls, b, s)
     });
+}
+
+/// A stop set while a long list is read ends the read there, not at the list's end.
+#[test]
+fn a_stop_ends_a_walk_part_way() {
+    let (first, used, _) = rounded();
+    // the list sets the stop itself as its entry 64 is read
+    let at = |i: u32, stop: &Stop| {
+        if i == 64 {
+            stop.set();
+        }
+    };
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let faces = (0..1000).inspect(|&i| at(i, &stop)).map(FaceId::from_raw);
+    let ended = set_of(faces, &mut budget, &stop).unwrap_err();
+    assert_eq!(ended.kind(), ErrorKind::Cancelled);
+    assert_eq!(budget.used(), 64);
+
+    let walls = BTreeMap::from([(used.wall, used.vertex)]);
+    let made: Vec<_> = (0..1000)
+        .map(|e| (EdgeId::from_raw(e), Origins::new(vec![Origin::Free])))
+        .collect();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let read = (0..).zip(&made).inspect(|&(i, _)| at(i, &stop));
+    let read = read.map(|(_, x)| x);
+    let ended = from_walls(&first.done.body, read, &walls, &mut budget, &stop).unwrap_err();
+    assert_eq!(ended.kind(), ErrorKind::Cancelled);
+    // one for the wall, then each edge and its origins
+    let each = 1 + made[0].1.as_slice().len() as u64;
+    assert_eq!(budget.used(), 1 + 64 * each);
+}
+
+/// The corner of [`uneven`] on a block 40 wide, its walls `end` high.
+fn uneven_block(end: f64) -> (Brep, [BlendAsk; 2]) {
+    let p = |x: f64, y: f64, up: f64| Point3::new(x, y, 0.2 * x + up);
+    let foot = [[0.0, 0.0], [40.0, 0.0], [40.0, 40.0], [0.0, 40.0]];
+    let corners = [end, 0.0].map(|up| foot.map(|[x, y]| p(x, y, up))).concat();
+    let rings = [
+        [0, 1, 2, 3],
+        [7, 6, 5, 4],
+        [0, 4, 5, 1],
+        [1, 5, 6, 2],
+        [2, 6, 7, 3],
+        [3, 7, 4, 0],
+    ];
+    let (doc, settings) = (Document::default(), Settings::new());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let block = scx_make::polyhedron(&corners, &rings, &mut cx)
+        .unwrap()
+        .body;
+    let between = |a: Point3, b: Point3| {
+        let is = |v, q: Point3| (block.vertex(v).unwrap().point() - q).length() < 1e-6;
+        let mut e = block.edges().filter(|e| {
+            let [s, t] = e.ends();
+            is(s, a) && is(t, b) || is(s, b) && is(t, a)
+        });
+        e.next().unwrap().id()
+    };
+    let [o, x, y, up] = [p(0.0, 0.0, 0.0), corners[5], corners[7], corners[0]];
+    let ask = |edges, r| BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    };
+    let asks = [
+        ask(vec![between(o, x), between(o, y)], 10.0),
+        ask(vec![between(o, up)], 3.0),
+    ];
+    (block, asks)
+}
+
+/// `run` at each of `grants` under its cost and at it: whatever it answers, a meter round it reads what
+/// it took from the budget it was given. Its work, and what it made with all it asks for.
+fn metered_whole<T>(
+    what: &str,
+    grants: u64,
+    run: impl Fn(&mut Cx<'_>, &mut Budget) -> Result<T, InsertError>,
+) -> (u64, Result<T, InsertError>) {
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let at = |grant: u64| {
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut budget = Budget::new(grant);
+        let made = run(&mut cx, &mut budget);
+        assert_eq!(scratch.charged(), budget.used(), "{what} at {grant}");
+        (budget.used(), made)
+    };
+    let (cost, made) = at(u64::MAX);
+    assert!(cost > 0, "{what}");
+    let each = (cost / grants).max(1) as usize;
+    for grant in (0..cost).step_by(each).chain([cost - 1]) {
+        let (_, short) = at(grant);
+        let kind = short.err().map(|e| e.kind());
+        assert_eq!(kind, Some(ErrorKind::Exhausted), "{what} at {grant}");
+    }
+    assert_eq!(at(cost).1.is_ok(), made.is_ok(), "{what}");
+    (cost, made)
+}
+
+/// What the walks take is noted once, on success, on a late miss and on a short grant, beside what the
+/// steps between them note themselves, and is in the report.
+#[test]
+fn a_meter_round_the_blend_reads_the_walks() {
+    let (first, used, far) = rounded();
+    let all = [used.clone()];
+    let (cost, made) = metered_whole("the mitre's corner", 200, |cx, budget| {
+        filled(first.clone(), &all, cx, budget)
+    });
+    let filled_first = made.unwrap().0;
+    let works = |b: &Blended| b.done.report.work;
+    assert_eq!(works(&filled_first) - works(&first), cost);
+
+    let missed = [UsedUp {
+        end: far,
+        ..used.clone()
+    }];
+    let (_, made) = metered_whole("a late miss", 200, |cx, budget| {
+        filled(first.clone(), &missed, cx, budget)
+    });
+    assert_eq!(made.err().map(|e| e.name()), Some("blend_roll_refused"));
+
+    let (cost, made) = metered_whole("the mitres' look-up", 200, |cx, budget| {
+        mitres(&filled_first.done, &all, cx, budget)
+    });
+    let (found, work) = made.unwrap();
+    assert_eq!(work, cost);
+    assert!(work > filled_first.done.changes.edges.created.len() as u64);
+    // on this block some of the wall edge is left, listed before the mitre
+    let of_wall = &found[&used.vertex];
+    assert_eq!((of_wall.len(), of_wall[0]), (2, used.wall));
+}
+
+/// The same through a whole blend, by the mitre alone and by a wedge: the report's work is what a
+/// meter round it reads.
+#[test]
+fn the_report_has_the_work_a_meter_reads() {
+    for end in [9.0, 11.2] {
+        let (block, asks) = uneven_block(end);
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut budget = Budget::unlimited();
+        let done = cx
+            .metered(&mut budget, |cx| {
+                blend_once(&block, &asks, &BlendOptions::default(), cx)
+            })
+            .unwrap();
+        assert_eq!(budget.used(), done.done.report.work, "{end}");
+    }
 }

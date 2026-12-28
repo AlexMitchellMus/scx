@@ -15388,16 +15388,17 @@ fn saddle_passes(
     let mut bridged: Vec<(EdgeId, EdgeId)> = Vec::new();
     // each with its corner
     let mut rolled: Vec<(EdgeId, VertexId)> = Vec::new();
+    // what looking up the mitres took, which neither pass reports
+    let mut mitres_work = 0;
     if !second.is_empty() {
         let at = &first.done.body;
         // the mitre that stands for its wall edge (row PF10876) is asked already: it is its own arc
-        let mitres = corner::used_up_edge::UsedUp::mitres(&saddle.used_up, &mut left, cx.stop)?;
+        let mitres;
+        (mitres, mitres_work) =
+            corner::used_up_edge::mitres(&first.done, &saddle.used_up, cx, &mut left)?;
         for c in &saddle.corners {
-            if mitres.contains(&c.vertex) {
-                left.charge(first.done.changes.edges.created.len() as u64)?;
-                cx.stop.check()?;
-                let mitre = left_of(&first.done, c.pair[0]);
-                rolled.extend(mitre.into_iter().map(|e| (e, c.vertex)));
+            if let Some(mitre) = mitres.get(&c.vertex) {
+                rolled.extend(mitre.iter().map(|&e| (e, c.vertex)));
                 continue;
             }
             // the corner's own odd round: where two corners share both pair runs, each round
@@ -15659,7 +15660,7 @@ fn saddle_passes(
         )
     };
     made.sort_by_key(|m| m.chain);
-    let report = reported(&out, budget.used() + work);
+    let report = reported(&out, budget.used() + mitres_work + work);
     let built = Blended::new(Done::new(out, changes, report), made, corners);
     let built = corner::used_up_edge::emptied(built, &put_back, cx, &mut left)?;
     if swallowed.is_empty() {
