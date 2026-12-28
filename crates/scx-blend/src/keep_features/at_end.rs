@@ -10,9 +10,10 @@
 //! in the triangle of the edge and its two contacts; a round's lies outside its ball as well. The boss is
 //! seen along the edge as an outline that holds its shadow: its extents along a number of ways. The part of
 //! the triangle in that outline is convex, so its corner furthest from
-//! the ball's centre tells a round's fill; the outline is drawn closer there until a round post is told
-//! within the resolution. The outline may be too large (a boss that is hollow towards the fill), never too
-//! small: a boss that only comes near the fill is taken off and put back, and the body is the same.
+//! the ball's centre tells a round's fill; the outline is drawn closer there until it tells, or a boss still
+//! in doubt is taken as met. The outline may be too large (a boss that is hollow towards the fill), never too
+//! small, its rounding allowed for ([`SLOP`]): a boss that only comes near the fill is taken off and put
+//! back, and the body is the same.
 //!
 //! Read between two planes, or nets proved planes (with promotion off a boss on a net is put back as it stands,
 //! [`super::Column::alone`], row `PF10851`), for a blend of one size. Not read, and left to the blend as it is: a law's
@@ -21,20 +22,28 @@
 
 use super::{
     Along, BTreeMap, BTreeSet, Bend, BlendAsk, Brep, Character, Curve, Cx, EdgeShape, FaceId,
-    Feature, Frame, InsertError, KeepError, Point3, Surface, TraceError, Vec2, Vec3, corners,
-    feature, footprint, line_of, loop_box,
+    Feature, Frame, InsertError, KeepError, Point3, Surface, TraceError, Vec2, Vec3, Walk, feature,
+    footprint, line_of, loop_box,
 };
+use std::collections::btree_map::Entry;
+
 use crate::Size;
 use crate::retried::Retried;
-use scx_brep::EdgeId;
+use scx_brep::{EdgeId, Loop};
+use scx_num::budget::Budget;
 use scx_num::fmath;
 use scx_surface::blend::Section;
 
 /// The ways a boss's outline is measured to begin with, besides the fill's own normals.
 const WAYS: u32 = 16;
 
-/// The least turn between two ways: a round outline of 1 m is drawn within a nanometre there.
+/// The least turn between two ways. It bounds the work and says nothing of how close the outline is, which
+/// goes with the boss's size: where no closer way is left, the boss is taken as met.
 const LEAST_TURN: f64 = 1e-4;
+
+/// The rounding allowed for in a reach and in the section, as a share of the lengths they are made of: some 280
+/// cuts of a polygon at two roundings each, and a dozen to make a reach, with room to spare.
+const SLOP: f64 = 1024.0 * f64::EPSILON;
 
 /// How often the outline is drawn closer.
 const CLOSER: u32 = 128;
@@ -47,6 +56,8 @@ struct Fill {
     feet: [Vec2; 2],
     /// A round's ball: its centre and its radius.
     ball: Option<(Vec2, f64)>,
+    /// How far off a depth in it may be by rounding.
+    doubt: f64,
 }
 
 impl Fill {
@@ -69,16 +80,30 @@ impl Fill {
         let (aa, bb) = (a.x * a.x + a.y * a.y, b.x * b.x + b.y * b.y);
         let c = Vec2::new((aa * b.y - bb * a.y) / turn, (bb * a.x - aa * b.x) / turn);
         let ball = round.then(|| (c, fmath::hypot(c.x - a.x, c.y - a.y)));
+        // the lengths it is read from, and how much a narrow wedge makes of their rounding
+        let span = feet.map(|p| (p - origin).length());
+        let size = span[0].max(span[1]) + ball.map_or(0.0, |(c, r)| fmath::hypot(c.x, c.y) + r);
+        let narrow = (aa * bb).sqrt() / turn.abs();
+        let doubt = SLOP * size * narrow.max(1.0);
         Some(Self {
             axes,
             feet: [a, b],
             ball,
+            doubt,
         })
     }
 
     /// Whether a boss whose furthest reach along a way square to the edge, from the edge, is at
-    /// most `reach`'s comes into the fill by more than `zone`.
-    fn meets(&self, reach: impl Fn(Vec3) -> f64, zone: f64) -> bool {
+    /// most `reach`'s comes into the fill by more than `zone`; `true` where that is in doubt.
+    ///
+    /// # Errors
+    ///
+    /// `reach`'s.
+    fn meets(
+        &self,
+        mut reach: impl FnMut(Vec3) -> Result<f64, InsertError>,
+        zone: f64,
+    ) -> Result<bool, InsertError> {
         let [a, b] = self.feet;
         let unit = |x: f64, y: f64| {
             let l = fmath::hypot(x, y);
@@ -105,11 +130,13 @@ impl Fill {
             .collect();
         turns.sort_unstable_by(f64::total_cmp);
         turns.dedup_by(|t, u| *t - *u < LEAST_TURN);
-        let way = |t: f64| {
+        let mut way = |t: f64| {
             let n = Vec2::new(fmath::cos(t), fmath::sin(t));
-            (t, n, reach(self.axes[0] * n.x + self.axes[1] * n.y))
+            let most = reach(self.axes[0] * n.x + self.axes[1] * n.y)?;
+            Ok::<_, InsertError>((t, n, most))
         };
-        let mut ways: Vec<(f64, Vec2, f64)> = turns.into_iter().map(way).collect();
+        let mut ways: Vec<(f64, Vec2, f64)> =
+            turns.into_iter().map(&mut way).collect::<Result<_, _>>()?;
         let mut left = vec![Vec2::new(0.0, 0.0), a, b];
         for (_, n, most) in &ways {
             left = cut_back(&left, *n, *most);
@@ -121,16 +148,19 @@ impl Fill {
                 .iter()
                 .copied()
                 .max_by(|p, q| depth(*p).total_cmp(&depth(*q)))
-                .filter(|p| depth(*p) > zone);
+                .filter(|p| {
+                    let clear = depth(*p) <= zone - self.doubt;
+                    !clear
+                });
             let Some(p) = deepest else {
-                return false;
+                return Ok(false);
             };
             let slack = |(_, n, most): &(f64, Vec2, f64)| most - n.x * p.x - n.y * p.y;
             let tight = (ways.iter().enumerate())
                 .min_by(|(_, v), (_, w)| slack(v).total_cmp(&slack(w)))
                 .filter(|(_, w)| slack(w) <= zone);
             let Some((i, &(t, ..))) = tight else {
-                return true;
+                return Ok(true);
             };
             let before = (i.checked_sub(1).and_then(|i| ways.get(i)))
                 .or_else(|| ways.last())
@@ -141,9 +171,11 @@ impl Fill {
                 0.5 * (after - t).rem_euclid(turn),
             ];
             let closer = gaps.into_iter().filter(|g| g.abs() > LEAST_TURN);
-            let closer: Vec<_> = closer.map(|g| way((t + g).rem_euclid(turn))).collect();
+            let closer: Vec<_> = closer
+                .map(|g| way((t + g).rem_euclid(turn)))
+                .collect::<Result<_, _>>()?;
             if closer.is_empty() {
-                return true;
+                return Ok(true);
             }
             for (_, n, most) in &closer {
                 left = cut_back(&left, *n, *most);
@@ -151,7 +183,7 @@ impl Fill {
             ways.extend(closer);
             ways.sort_unstable_by(|v, w| v.0.total_cmp(&w.0));
         }
-        true
+        Ok(true)
     }
 }
 
@@ -173,56 +205,103 @@ fn cut_back(points: &[Vec2], n: Vec2, most: f64) -> Vec<Vec2> {
     left
 }
 
-/// The furthest the faces of a boss reach along the unit `n` from `o`, or more: a plane, a
-/// cylinder and a cone lie in the hull of their edges, any other face in its box. `None` where a face has
-/// no box.
-fn furthest(body: &Brep, faces: &[FaceId], o: Point3, n: Vec3) -> Option<f64> {
-    let along = |p: Point3| (p - o).dot(n);
-    let boxed = |b: scx_num::extent3d::Extent3d| {
-        corners(b)
-            .into_iter()
-            .map(along)
-            .fold(f64::NEG_INFINITY, f64::max)
-    };
-    let mut most = f64::NEG_INFINITY;
-    for &f in faces {
-        let face = body.face(f)?;
-        let ruled = matches!(
-            face.surface(),
-            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
-        );
-        if !ruled {
-            most = most.max(boxed(face.bounding_box()?));
-            continue;
-        }
-        for u in face.uses() {
-            most = most.max(along(u.start().point()));
-            let edge = u.edge();
-            let EdgeShape::Curve { curve, .. } = edge.shape() else {
-                continue;
-            };
-            let far = match curve {
-                Curve::Line(_) => along(u.end().point()),
-                Curve::Circle(c) => {
-                    let z = n.dot(c.frame().z().into());
-                    along(c.frame().origin()) + c.radius().mm() * (1.0 - z * z).max(0.0).sqrt()
-                }
-                Curve::Ellipse(e) => {
-                    let g = e.frame();
-                    let x = e.semi_x().mm() * n.dot(g.x().into());
-                    let y = e.semi_y().mm() * n.dot(g.y().into());
-                    along(g.origin()) + fmath::hypot(x, y)
-                }
-                _ => boxed(edge.bounding_box()?),
-            };
-            most = most.max(far);
-        }
-    }
-    most.is_finite().then_some(most)
+/// How far a boss reaches: a plane, a cylinder and a cone lie in the hull of their edges, any other face in
+/// its box. Read once, for every way it is measured along.
+#[derive(Default)]
+struct Reach {
+    /// The ends of its lines, and the corners of its boxes.
+    points: Vec<Point3>,
+    /// Its circles and ellipses: the centre and the two half axes.
+    rounds: Vec<(Point3, [Vec3; 2])>,
 }
 
-/// The concave straight edges of `asks` that end on `support`: their fills stand on it, as those of the
-/// edges that roll on it do.
+impl Reach {
+    /// The reach of `faces`; `None` where a face or an edge has no box.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    fn of(body: &Brep, faces: &[FaceId], walk: &mut Walk<'_>) -> Result<Option<Self>, InsertError> {
+        let mut read = Self::default();
+        let mut told = BTreeSet::new();
+        for &f in faces {
+            walk.step()?;
+            let Some(face) = body.face(f) else {
+                return Ok(None);
+            };
+            let ruled = matches!(
+                face.surface(),
+                Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
+            );
+            if !ruled {
+                let Some(b) = face.bounding_box() else {
+                    return Ok(None);
+                };
+                read.points.extend(b.corners());
+                continue;
+            }
+            for u in face.uses() {
+                walk.step()?;
+                let edge = u.edge();
+                if !told.insert(edge.id()) {
+                    continue;
+                }
+                read.points.extend([u.start().point(), u.end().point()]);
+                let EdgeShape::Curve { curve, .. } = edge.shape() else {
+                    continue;
+                };
+                if !read.takes(curve) {
+                    let Some(b) = edge.bounding_box() else {
+                        return Ok(None);
+                    };
+                    read.points.extend(b.corners());
+                }
+            }
+        }
+        Ok(Some(read))
+    }
+
+    /// Takes in all of `curve`, whose ends are taken already; `false` where it has to be boxed.
+    fn takes(&mut self, curve: &Curve) -> bool {
+        let (frame, x, y) = match curve {
+            Curve::Line(_) => return true,
+            Curve::Circle(c) => (c.frame(), c.radius(), c.radius()),
+            Curve::Ellipse(e) => (e.frame(), e.semi_x(), e.semi_y()),
+            _ => return false,
+        };
+        let axes = [
+            Vec3::from(frame.x()) * x.mm(),
+            Vec3::from(frame.y()) * y.mm(),
+        ];
+        self.rounds.push((frame.origin(), axes));
+        true
+    }
+
+    /// The furthest it reaches along the unit `n` from `o`, or more, its own rounding allowed for.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    fn along(&self, o: Point3, n: Vec3, walk: &mut Walk<'_>) -> Result<f64, InsertError> {
+        let mut most = f64::NEG_INFINITY;
+        for &p in &self.points {
+            walk.step()?;
+            let w = p - o;
+            most = most.max(w.dot(n) + SLOP * w.length());
+        }
+        for &(c, [x, y]) in &self.rounds {
+            walk.step()?;
+            let w = c - o;
+            // both axes, and not what the normal leaves: near the normal that is lost to rounding
+            let far = w.dot(n) + fmath::hypot(x.dot(n), y.dot(n));
+            most = most.max(far + SLOP * (w.length() + x.length() + y.length()));
+        }
+        Ok(most)
+    }
+}
+
+/// The concave straight edges of `asks` that end on each of `supports`: their fills stand on it, as those of
+/// the edges that roll on it do.
 ///
 /// # Errors
 ///
@@ -230,21 +309,28 @@ fn furthest(body: &Brep, faces: &[FaceId], o: Point3, n: Vec3) -> Option<f64> {
 pub(super) fn ending_on(
     body: &Brep,
     asks: &[BlendAsk],
-    support: FaceId,
-    budget: &mut scx_num::budget::Budget,
+    supports: &BTreeSet<FaceId>,
+    budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<BTreeSet<EdgeId>, InsertError> {
-    let mut found = BTreeSet::new();
+) -> Result<BTreeMap<FaceId, BTreeSet<EdgeId>>, InsertError> {
+    let mut found: BTreeMap<FaceId, BTreeSet<EdgeId>> = BTreeMap::new();
+    if supports.is_empty() {
+        return Ok(found);
+    }
     for ask in asks {
         for &edge in &ask.edges {
-            if !ends(body, edge).iter().any(|(f, _)| *f == support) {
+            let mut on = ends(body, edge, &mut Walk::new(budget, cx.stop))?;
+            on.retain(|(f, _)| supports.contains(f));
+            if on.is_empty() {
                 continue;
             }
             let size = ask.size.scale().mm();
             let bend = crate::plan::character(body, edge, size, budget, cx.stop)
                 .map_err(InsertError::Plan)?;
             if matches!(bend, Character::Sharp(Bend::Concave)) {
-                found.insert(edge);
+                for (f, _) in on {
+                    found.entry(f).or_default().insert(edge);
+                }
             }
         }
     }
@@ -252,27 +338,36 @@ pub(super) fn ending_on(
 }
 
 /// The faces at the ends of a straight `edge` that are not beside it, each with that end.
-fn ends(body: &Brep, edge: EdgeId) -> Vec<(FaceId, Point3)> {
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn ends(
+    body: &Brep,
+    edge: EdgeId,
+    walk: &mut Walk<'_>,
+) -> Result<Vec<(FaceId, Point3)>, InsertError> {
     let Some(e) = body.edge(edge) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let near = 1e-3 * body.resolution().zone().mm();
     match e.shape() {
         EdgeShape::Curve { curve, interval } if line_of(curve, *interval, near).is_some() => {}
-        _ => return Vec::new(),
+        _ => return Ok(Vec::new()),
     }
-    let beside: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+    let mut told: BTreeSet<FaceId> = e.fins().map(|f| f.face).collect();
     let mut found: Vec<(FaceId, Point3)> = Vec::new();
     for v in e.ends().into_iter().filter_map(|v| body.vertex(v)) {
         for near in v.edges() {
             for f in near.fins().map(|x| x.face) {
-                if !beside.contains(&f) && !found.iter().any(|(g, _)| *g == f) {
+                walk.step()?;
+                if told.insert(f) {
                     found.push((f, v.point()));
                 }
             }
         }
     }
-    found
+    Ok(found)
 }
 
 /// The plane `f` is, or is proved to be; `None` for any other face.
@@ -283,7 +378,7 @@ fn ends(body: &Brep, edge: EdgeId) -> Vec<(FaceId, Point3)> {
 pub(super) fn plane_of(
     body: &Brep,
     f: FaceId,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Surface>, InsertError> {
     let near = 1e-3 * body.resolution().zone().mm();
@@ -292,18 +387,32 @@ pub(super) fn plane_of(
     Ok(read.filter(|s| matches!(s, Surface::Plane(_))))
 }
 
-/// The inner loops of `f` that hold no asked edge, by their place.
-fn inner(body: &Brep, f: FaceId, asked: &BTreeSet<EdgeId>) -> Vec<usize> {
+/// The inner loops of `f` that hold no asked edge, each with its place.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn inner<'b>(
+    body: &'b Brep,
+    f: FaceId,
+    asked: &BTreeSet<EdgeId>,
+    walk: &mut Walk<'_>,
+) -> Result<Vec<(usize, Loop<'b>)>, InsertError> {
+    let mut found = Vec::new();
     let Some(face) = body.face(f) else {
-        return Vec::new();
+        return Ok(found);
     };
-    let told = face.loops().zip(&face.record().loops).enumerate();
-    told.filter(|(_, (l, record))| {
-        record.is_outer(face.surface()) == Some(false)
-            && !l.uses().any(|u| asked.contains(&u.edge().id()))
-    })
-    .map(|(at, _)| at)
-    .collect()
+    for (at, (l, record)) in face.loops().zip(&face.record().loops).enumerate() {
+        let mut free = true;
+        for u in l.uses() {
+            walk.step()?;
+            free &= !asked.contains(&u.edge().id());
+        }
+        if free && record.is_outer(face.surface()) == Some(false) {
+            found.push((at, l));
+        }
+    }
+    Ok(found)
 }
 
 /// The bosses on the faces the concave straight edges of `asks` end on that the fill runs into (module
@@ -316,24 +425,28 @@ pub(super) fn standing(
     body: &Brep,
     asks: &[BlendAsk],
     asked: &BTreeSet<EdgeId>,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Retried<Vec<(EdgeId, Feature)>>, InsertError> {
     let zone = body.resolution().zone().mm();
     let mut found = Vec::new();
     let mut retried = None;
-    // each loop's boss, read once for all the edges that end on its face
-    let mut read: BTreeMap<(FaceId, usize), Option<Feature>> = BTreeMap::new();
+    // each face's loops, its plane and each loop's boss, read once for all the edges that end on it
+    let mut loops: BTreeMap<FaceId, Vec<(usize, Loop<'_>)>> = BTreeMap::new();
+    let mut planes: BTreeMap<FaceId, Option<Surface>> = BTreeMap::new();
+    let mut read: BTreeMap<(FaceId, usize), Option<(Feature, Option<Reach>)>> = BTreeMap::new();
     for ask in asks {
         if matches!(ask.size, Size::Law(_)) {
             continue;
         }
         for &edge in &ask.edges {
-            let on: Vec<(FaceId, Point3, Vec<usize>)> = ends(body, edge)
-                .into_iter()
-                .map(|(f, p)| (f, p, inner(body, f, asked)))
-                .filter(|(_, _, loops)| !loops.is_empty())
-                .collect();
+            let mut on = ends(body, edge, &mut Walk::new(budget, cx.stop))?;
+            for (f, _) in &on {
+                if let Entry::Vacant(e) = loops.entry(*f) {
+                    e.insert(inner(body, *f, asked, &mut Walk::new(budget, cx.stop))?);
+                }
+            }
+            on.retain(|(f, _)| loops.get(f).is_some_and(|l| !l.is_empty()));
             if on.is_empty() {
                 continue;
             }
@@ -387,25 +500,41 @@ pub(super) fn standing(
             let Some(fill) = Fill::of(origin, dir, [p, q], round) else {
                 continue;
             };
-            for (support, at, loops) in on {
-                for which in loops {
-                    budget.charge(1)?;
-                    if let std::collections::btree_map::Entry::Vacant(e) =
-                        read.entry((support, which))
-                    {
-                        e.insert(boss(body, (support, which), at, asked, size, budget, cx)?);
-                    }
-                    let Some(held) = read.get_mut(&(support, which)) else {
-                        continue;
+            for (support, at) in on {
+                let plane = match planes.entry(support) {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => e.insert(plane_of(body, support, budget, cx)?),
+                };
+                let Some(Surface::Plane(plane)) = plane else {
+                    continue;
+                };
+                for &(which, l) in loops.get(&support).into_iter().flatten() {
+                    Walk::new(budget, cx.stop).step()?;
+                    let held = match read.entry((support, which)) {
+                        Entry::Occupied(e) => e.into_mut(),
+                        Entry::Vacant(e) => {
+                            let on = (support, plane.frame());
+                            let boss = boss(body, on, (which, l), at, asked, size, budget, cx)?;
+                            let mut walk = Walk::new(budget, cx.stop);
+                            let of = |b: Feature| {
+                                let reach = Reach::of(body, &b.faces, &mut walk)?;
+                                Ok::<_, InsertError>((b, reach))
+                            };
+                            e.insert(boss.map(of).transpose()?)
+                        }
                     };
-                    let near = held.as_ref().is_some_and(|b| {
+                    let near = match held {
+                        None => false,
                         // a face without a box is taken to reach everywhere
-                        let reach =
-                            |n: Vec3| furthest(body, &b.faces, origin, n).unwrap_or(f64::INFINITY);
-                        fill.meets(reach, zone)
-                    });
+                        Some((_, None)) => true,
+                        Some((_, Some(reach))) => {
+                            // each way anew, so that every one is charged and polled
+                            let along = |n| reach.along(origin, n, &mut Walk::new(budget, cx.stop));
+                            fill.meets(along, zone)?
+                        }
+                    };
                     if near {
-                        found.extend(held.take().map(|b| (edge, b)));
+                        found.extend(held.take().map(|(b, _)| (edge, b)));
                     }
                 }
             }
@@ -417,36 +546,31 @@ pub(super) fn standing(
     })
 }
 
-/// The boss whose foot is loop `which` of the plane `support`, its frame at `at`; `None` for a hole, and for
-/// one that is not read: the fill then takes it as it is.
+/// The boss whose foot is loop `l`, at `which`, of `support` on the plane of the frame, its own frame at `at`;
+/// `None` for a hole, and for one that is not read: the fill then takes it as it is.
 ///
 /// # Errors
 ///
 /// A spent budget and a stop.
+#[allow(clippy::too_many_arguments)]
 fn boss(
     body: &Brep,
-    (support, which): (FaceId, usize),
+    (support, plane): (FaceId, &Frame),
+    (which, l): (usize, Loop<'_>),
     at: Point3,
     asked: &BTreeSet<EdgeId>,
     size: f64,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Feature>, InsertError> {
     let zone = body.resolution().zone().mm();
-    let Some(face) = body.face(support) else {
-        return Ok(None);
-    };
-    let Some(Surface::Plane(plane)) = plane_of(body, support, budget, cx)? else {
-        return Ok(None);
-    };
-    let normal: Vec3 = plane.frame().z().into();
-    let Some(l) = face.loops().nth(which) else {
-        return Ok(None);
-    };
-    let (Some(footbox), Some(frame)) = (
-        loop_box(l),
-        Frame::new(at, normal, plane.frame().x().into()),
-    ) else {
+    let normal: Vec3 = plane.z().into();
+    let mut walk = Walk::new(budget, cx.stop);
+    for _ in l.uses() {
+        walk.step()?;
+    }
+    let (Some(footbox), Some(frame)) = (loop_box(l), Frame::new(at, normal, plane.x().into()))
+    else {
         return Ok(None);
     };
     let rim: Vec<_> = l.uses().map(|u| u.edge().id()).collect();
@@ -455,7 +579,7 @@ fn boss(
         footbox,
     );
     let how = (size, true, false);
-    match feature(body, support, &rim, asked, foot, how, budget, cx) {
+    match feature(body, support, (which, &rim), asked, foot, how, budget, cx) {
         Ok(f) => Ok(f.filter(|f| f.column.is_some())),
         // it may stand clear of the fill: no reason to refuse the blend
         Err(InsertError::Kept {
@@ -471,6 +595,8 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use scx_num::budget::Stop;
+    use scx_num::units::Length;
 
     /// A blend of 8 in the corner of two walls, its edge along z, and a round post r 6 as far from both.
     fn meets(gap: f64, round: bool) -> bool {
@@ -479,7 +605,7 @@ mod tests {
         let feet = [foot(8.0, 0.0), foot(0.0, 8.0)];
         let fill = Fill::of(Point3::new(0.0, 0.0, 0.0), up, feet, round).unwrap();
         let c = 6.0 + gap;
-        fill.meets(|n| c * n.x + c * n.y + 6.0, 1e-6)
+        fill.meets(|n| Ok(c * n.x + c * n.y + 6.0), 1e-6).unwrap()
     }
 
     #[test]
@@ -491,5 +617,52 @@ mod tests {
         // the chamfer stands 8 / sqrt 2 off the edge
         let touch = (8.0 / root + 6.0) / root - 6.0;
         assert!(meets(touch - 1e-5, false) && !meets(touch + 1e-6, false));
+    }
+    /// A circle seen along almost its own normal, `n` and `z` one double apart from square: its reach is what
+    /// its axes say, and not nothing.
+    #[test]
+    fn a_circle_reaches_along_almost_its_normal() {
+        let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1e-8, 0.0));
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let frame = Frame::new(o, z, Vec3::new(0.0, 0.0, 1.0)).unwrap();
+        let circle = scx_curve::Circle::new(
+            frame,
+            Length::from_mm(5000.0),
+            scx_num::frame::Sense::Forward,
+        )
+        .unwrap();
+        let mut reach = Reach::default();
+        assert!(reach.takes(&Curve::Circle(circle)));
+        let stop = Stop::new();
+        let mut budget = Budget::unlimited();
+        let far = reach
+            .along(o, x, &mut Walk::new(&mut budget, &stop))
+            .unwrap();
+        // sin of the angle between them, 1e-8, by the radius
+        assert!((5e-5..5e-5 + 1e-8).contains(&far), "{far}");
+    }
+
+    /// What comes into the fill by the zone less a rounding is taken as met, and by less than that not, in a
+    /// small section and in a large one.
+    #[test]
+    fn what_rounding_leaves_open_is_met() {
+        for size in [8.0, 8.0e5] {
+            let up = Vec3::new(0.0, 0.0, 1.0);
+            let feet = [Point3::new(size, 0.0, 0.0), Point3::new(0.0, size, 0.0)];
+            let fill = Fill::of(Point3::new(0.0, 0.0, 0.0), up, feet, false).unwrap();
+            // a half plane past the chord, `depth` over it, seen the one way that bounds it
+            let root = core::f64::consts::FRAC_1_SQRT_2;
+            let met = |depth: f64| {
+                let near = size * root - depth;
+                let reach = |n: Vec3| {
+                    let faces = -(n.x + n.y) * root > 1.0 - 1e-12;
+                    Ok(if faces { -near } else { 1e12 })
+                };
+                fill.meets(reach, 1e-6).unwrap()
+            };
+            assert!(met(1e-6 + fill.doubt), "{size}");
+            assert!(met(1e-6 - 0.5 * fill.doubt), "{size}");
+            assert!(!met(1e-6 - 4.0 * fill.doubt), "{size}");
+        }
     }
 }

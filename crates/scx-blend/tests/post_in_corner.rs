@@ -13,7 +13,7 @@
     clippy::indexing_slicing
 )]
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, Blended, Chamfer, InsertError, Size, blend, blend_step};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -281,19 +281,206 @@ fn a_leaning_post_keeps_its_sides() {
     }
 }
 
-/// Two posts in one fill, the one whole in it.
+/// The two posts of a fill, x + y < 4: the first whole in it, the second out of it at one corner alone.
+const TWO: [[[f64; 3]; 2]; 2] = [
+    [[1.0, 1.0, -1.0], [1.5, 1.5, 14.0]],
+    [[2.2, 0.5, -1.0], [3.0, 1.2, 14.0]],
+];
+
+fn two_posts() -> Brep {
+    room(&TWO.map(|[o, p]| block(o, p)))
+}
+
+/// Two posts in one fill, the one whole in it: each keeps its own faces and edges, told by where they lie, and
+/// is not named by the other's.
 #[test]
 fn two_posts_keep_their_places() {
-    let b = room(&[
-        block([1.0, 1.0, -1.0], [1.5, 1.5, 14.0]),
-        block([2.2, 0.5, -1.0], [3.0, 1.2, 14.0]),
-    ]);
-    let out = blended(&b, CORNER, 4.0, Section::Chord).unwrap().done.body;
+    let b = two_posts();
+    let done = blended(&b, CORNER, 4.0, Section::Chord).unwrap().done;
     let (one, two) = (0.25, 0.56);
     assert_volume(
-        &out,
+        &done.body,
         ROOM + 14.0 * (one + two) + 80.0 - 10.0 * (one + two - 0.02),
     );
+    let ends =
+        |b: &Brep, e: EdgeId| (b.edge(e).unwrap().ends()).map(|v| b.vertex(v).unwrap().point());
+    let of = |p: Point3| [p.x, p.y, p.z];
+    for (which, [o, p]) in TWO.into_iter().enumerate() {
+        let on = |q: Point3| (0..3).all(|i| of(q)[i] > o[i] - 1e-9 && of(q)[i] < p[i] + 1e-9);
+        let (mut feet, mut others) = (Vec::new(), 0);
+        for e in b.edges().map(|e| e.id()) {
+            let was = ends(&b, e);
+            if !was.into_iter().all(on) {
+                continue;
+            }
+            let run = was[1] - was[0];
+            let now = done.changes.edges.kept(e);
+            for &n in &now {
+                for q in ends(&done.body, n) {
+                    let t = (q - was[0]).dot(run) / run.dot(run);
+                    let off = (was[0] + run * t - q).length();
+                    assert!(
+                        (-1e-9..=1.0 + 1e-9).contains(&t) && off < 1e-9,
+                        "{which}: {q:?}"
+                    );
+                }
+            }
+            let long: f64 = (now.iter())
+                .map(|&n| ends(&done.body, n))
+                .map(|[q, r]| (r - q).length())
+                .sum();
+            if was.iter().all(|q| q.z.abs() < 1e-9) {
+                feet.push(long);
+                continue;
+            }
+            // its top is whole, its uprights stand out of the fill's from 10, or all the way
+            others += 1;
+            assert_eq!(now.len(), 1, "{which}: {was:?}");
+            let foot = if was[0].z < was[1].z { was[0] } else { was[1] };
+            let want = if run.z.abs() < 1e-9 {
+                run.length()
+            } else if foot.x + foot.y < 4.0 {
+                4.0
+            } else {
+                14.0
+            };
+            assert!((long - want).abs() < 1e-9, "{which}: {was:?} {long}");
+        }
+        assert_eq!((feet.len(), others), (4, 8), "{which}");
+        feet.sort_by(f64::total_cmp);
+        let want = [[0.0; 4], [0.0, 0.0, 0.2, 0.2]][which];
+        assert!(
+            feet.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9),
+            "{which}: {feet:?}"
+        );
+        // its four sides and its top, each still in its own place
+        let mut sides = 0;
+        for f in b.faces() {
+            let rim: Vec<[Point3; 2]> = f.uses().map(|u| ends(&b, u.edge().id())).collect();
+            if !rim.iter().flatten().all(|&q| on(q)) {
+                continue;
+            }
+            sides += 1;
+            let corners: Vec<[f64; 3]> = rim.iter().flatten().map(|&q| of(q)).collect();
+            let now = done.changes.faces.kept(f.id());
+            assert_eq!(now.len(), 1, "{which}: {corners:?}");
+            for u in done.body.face(now[0]).unwrap().uses() {
+                let q = of(u.start().point());
+                for i in 0..3 {
+                    let at = corners.iter().map(|c| c[i]);
+                    let (low, high) = (
+                        at.clone().fold(f64::MAX, f64::min),
+                        at.fold(f64::MIN, f64::max),
+                    );
+                    assert!(q[i] > low - 1e-9 && q[i] < high + 1e-9, "{which}: {q:?}");
+                }
+            }
+        }
+        assert_eq!(sides, 5, "{which}");
+    }
+}
+
+/// `asks` on `b` with `limit` units, and what the operation spent, its failed step's work with it.
+fn granted(b: &Brep, asks: &[BlendAsk], limit: u64) -> (Result<Blended, InsertError>, u64) {
+    let doc = Document::default();
+    let mut plain = PlainCx::with_budget(limit);
+    let mut cx = plain.cx(&doc);
+    let made = blend_step(b, asks, &BlendOptions::default(), &mut cx);
+    let work = cx.scratch.charged() + cx.scratch.unreported();
+    (made, work)
+}
+
+fn corner_filled(b: &Brep) -> BlendAsk {
+    BlendAsk {
+        edges: vec![pick(b, CORNER)],
+        size: Size::Chamfer(Chamfer::Equal(mm(4.0))),
+        section: Section::Chord,
+    }
+}
+
+/// The two unions and all before them are on one budget: one unit less than they take ends in the second
+/// union, the last step, and is said as a spent budget. Its work goes no further past the grant than a step's
+/// single charge.
+#[test]
+fn a_grant_may_end_in_the_second_union() {
+    let b = two_posts();
+    let asks = [corner_filled(&b)];
+    let (made, spent) = granted(&b, &asks, u64::MAX);
+    let whole = made.unwrap().done.report.work;
+    assert_eq!(whole, spent);
+    let (made, spent) = granted(&b, &asks, whole);
+    assert_eq!(made.unwrap().done.report.work, whole);
+    assert_eq!(spent, whole);
+    let (made, spent) = granted(&b, &asks, whole - 1);
+    println!("whole {whole}, one less: {spent}");
+    let e = made.unwrap_err();
+    let InsertError::Exhausted(x) = e else {
+        panic!("{e:?}");
+    };
+    assert_eq!(x.limit, whole - 1);
+    assert!(
+        spent >= whole && spent < whole + whole / 8,
+        "{spent} of {whole}"
+    );
+}
+
+/// Twenty posts clear of the fill cost their reading, once each and no more, and a grant that ends in it says so.
+#[test]
+fn many_posts_clear_of_the_fill_are_read_on_the_budget() {
+    let work = |n: u32| {
+        let posts: Vec<Brep> = (0..n)
+            .map(|i| {
+                let (x, y) = (6.0 + 4.0 * f64::from(i % 5), 6.0 + 4.0 * f64::from(i / 5));
+                block([x, y, -1.0], [x + 2.0, y + 2.0, 3.0])
+            })
+            .collect();
+        let b = room(&posts);
+        let asks = [corner_filled(&b)];
+        let (made, spent) = granted(&b, &asks, u64::MAX);
+        let done = made.unwrap().done;
+        assert_eq!(done.report.work, spent);
+        assert_volume(&done.body, ROOM + 80.0 + 12.0 * f64::from(n));
+        (b, asks, spent)
+    };
+    let (none, ten) = (work(0).2, work(10).2);
+    let (b, asks, twenty) = work(20);
+    println!("work with 0, 10 and 20 posts: {none} {ten} {twenty}");
+    assert!(ten > none);
+    // in step with the posts: none walks the others
+    assert!(twenty - none <= 2 * (ten - none) + (ten - none) / 4);
+    let (made, spent) = granted(&b, &asks, (twenty - none) / 2);
+    let e = made.unwrap_err();
+    assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted, "{e:?}");
+    assert!(spent <= twenty, "{spent}");
+}
+
+/// The corner filled and a convex edge rounded in one call: clear of the post both are built; where the round's
+/// box meets the post's, it may take what the post stands on.
+#[test]
+fn a_convex_edge_beside_the_post_may_be_rounded_too() {
+    for end in [5.0, 29.0] {
+        let b = room(&[block([1.0, 1.0, -1.0], [end, 5.0, 14.0])]);
+        let asks = [
+            corner_filled(&b),
+            BlendAsk {
+                edges: vec![pick(&b, [30.0, 15.0, 0.0])],
+                size: Size::Radius(mm(2.0)),
+                section: Section::Circle,
+            },
+        ];
+        let (made, _) = granted(&b, &asks, u64::MAX);
+        match made {
+            Ok(m) => {
+                let post = 14.0 * 4.0 * (end - 1.0);
+                println!("{end}: built");
+                assert_volume(
+                    &m.done.body,
+                    ROOM + post + 80.0 - 20.0 - 30.0 * spandrel(2.0),
+                );
+            }
+            Err(e) => println!("{end}: {e:?}"),
+        }
+    }
 }
 
 /// A post a thousandth clear of the fill and one a thousandth into it: the body differs by that sliver

@@ -8,53 +8,92 @@
 //! that leans or widens is put back as it is and not by the column of its foot, and what is left of its foot
 //! is told as pieces of the foot's edges.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, FaceId, FaceRecord, FaceSide, LoopRecord, RegionId};
+use scx_brep::{
+    Brep, Changes, Draft, EdgeId, Entity, FaceId, FaceRecord, FaceSide, Fin, LoopRecord, Origin,
+    RegionId, ShellId, ShellRecord, VertexId,
+};
 
+use super::{TAKEN_OFF, Walk};
 use crate::InsertError;
 use crate::pole_fault::unfinished;
 
-/// The place on `support` of the one inner loop the boss `faces` meets it along, where the two meet nothing
-/// else: every edge of the boss is between two of its faces, or in that loop, every corner has only its
-/// edges, and the same material and air lie on both sides of the whole. `None` else.
-fn foot(body: &Brep, support: FaceId, faces: &BTreeSet<FaceId>) -> Option<usize> {
-    let base = body.face(support)?;
+/// A boss that is taken off and put back as the module says.
+pub(super) struct Alone {
+    /// Its faces, its bores' among them.
+    pub(super) faces: BTreeSet<FaceId>,
+    /// Its foot's place among its support's loops.
+    at: usize,
+}
+
+/// The boss `faces` whose foot is loop `at` of `support`, where the two meet nothing else: every edge of
+/// the boss is between two of its faces, or in that loop, every corner has only its edges, and the same
+/// material and air lie on both sides of the whole. `None` else.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+pub(super) fn of(
+    body: &Brep,
+    (support, at): (FaceId, usize),
+    faces: BTreeSet<FaceId>,
+    walk: &mut Walk<'_>,
+) -> Result<Option<Alone>, InsertError> {
+    let Some(base) = body.face(support) else {
+        return Ok(None);
+    };
     let shells = |f: scx_brep::Face<'_>| [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).id());
     let held: BTreeSet<_> = shells(base).into_iter().collect();
     let (mut rim, mut own) = (BTreeSet::new(), BTreeSet::new());
-    for &f in faces {
-        let face = body.face(f)?;
+    for &f in &faces {
+        let Some(face) = body.face(f) else {
+            return Ok(None);
+        };
         if !shells(face).iter().all(|s| held.contains(s)) {
-            return None;
+            return Ok(None);
         }
         for u in face.uses() {
+            walk.step()?;
             let e = u.edge();
-            own.insert(e.id());
+            if !own.insert(e.id()) {
+                continue;
+            }
             for fin in e.fins() {
+                walk.step()?;
                 if fin.face == support {
                     rim.insert(e.id());
                 } else if !faces.contains(&fin.face) {
-                    return None;
+                    return Ok(None);
                 }
             }
         }
     }
+    let mut corners = BTreeSet::new();
     for &e in &own {
-        for v in body.edge(e)?.ends() {
-            if body.vertex(v)?.edges().any(|x| !own.contains(&x.id())) {
-                return None;
+        for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
+            if !corners.insert(v) {
+                continue;
+            }
+            for x in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
+                walk.step()?;
+                if !own.contains(&x.id()) {
+                    return Ok(None);
+                }
             }
         }
     }
-    let at = base
-        .loops()
-        .position(|l| l.uses().any(|u| rim.contains(&u.edge().id())))?;
-    let l = base.record().loops.get(at)?;
+    let Some(l) = base.record().loops.get(at) else {
+        return Ok(None);
+    };
+    for _ in &l.uses {
+        walk.step()?;
+    }
     let whole = l.uses.len() == rim.len() && l.uses.iter().all(|u| rim.contains(&u.edge));
-    (whole && l.is_outer(base.surface()) == Some(false) && cap(body, support, at).is_some())
-        .then_some(at)
+    let stands =
+        whole && l.is_outer(base.surface()) == Some(false) && cap(body, support, at).is_some();
+    Ok(stands.then_some(Alone { faces, at }))
 }
 
 /// The support's surface inside its loop `at`, as the face that closes the boss there.
@@ -73,111 +112,352 @@ fn cap(body: &Brep, support: FaceId, at: usize) -> Option<FaceRecord> {
     (made.is_bounded_region() == Some(true)).then_some(made)
 }
 
-/// Whether the boss `faces` on `support` can be taken off as the module says.
-pub(super) fn stands(body: &Brep, support: FaceId, faces: &BTreeSet<FaceId>) -> bool {
-    foot(body, support, faces).is_some()
-}
-
-/// `body` without the `bosses`, each its support and its faces; `None` where one does not stand so
-/// ([`stands`]).
+/// `body` without the `bosses`, each with its support, all taken off in one walk of them.
 ///
 /// # Errors
 ///
-/// [`InsertError::Finish`] where what is left is no body.
+/// [`InsertError::Finish`] where what is left is no body; a spent budget and a stop.
 pub(super) fn without(
     body: &Brep,
-    bosses: &[(FaceId, BTreeSet<FaceId>)],
+    bosses: &[(FaceId, &Alone)],
+    walk: &mut Walk<'_>,
     cx: &Cx<'_>,
-) -> Result<Option<(Brep, Changes)>, InsertError> {
+) -> Result<(Brep, Changes), InsertError> {
     let mut draft = body.edit();
-    let mut gone: Vec<(FaceId, usize)> = Vec::new();
-    for (support, faces) in bosses {
-        let Some(at) = foot(body, *support, faces) else {
-            return Ok(None);
-        };
-        gone.push((*support, at));
-        let (mut edges, mut vertices) = (BTreeSet::new(), BTreeSet::new());
-        for &f in faces {
+    let mut feet: BTreeMap<FaceId, BTreeSet<usize>> = BTreeMap::new();
+    let (mut edges, mut vertices) = (BTreeSet::new(), BTreeSet::new());
+    for (support, boss) in bosses {
+        feet.entry(*support).or_default().insert(boss.at);
+        for &f in &boss.faces {
             for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+                walk.step()?;
                 edges.insert(u.edge().id());
                 vertices.extend(u.edge().ends());
             }
             draft.remove_face(f);
         }
-        for e in edges {
-            draft.remove_edge(e);
-        }
-        for v in vertices {
-            draft.remove_vertex(v);
-        }
     }
-    // the last loops first, so that the places before them stay
-    gone.sort_unstable();
-    for &(support, at) in gone.iter().rev() {
-        draft.edit_face(support, |f| f.loops.remove(at));
+    for e in edges {
+        walk.step()?;
+        draft.remove_edge(e);
     }
-    let done = draft.finish(cx.doc);
-    done.map(Some).map_err(unfinished(cx.doc.resolution()))
+    for v in vertices {
+        walk.step()?;
+        draft.remove_vertex(v);
+    }
+    for (support, gone) in feet {
+        let loops = body.face(support).map_or(0, |f| f.record().loops.len());
+        for _ in 0..loops {
+            walk.step()?;
+        }
+        draft.edit_face(support, |f| {
+            let mut at = 0;
+            f.loops.retain(|_| {
+                at += 1;
+                !gone.contains(&(at - 1))
+            });
+        });
+    }
+    draft
+        .finish(cx.doc)
+        .map_err(unfinished(cx.doc.resolution()))
 }
 
-/// The boss `faces` on `support` of `body` as a solid; `None` where it does not stand so ([`stands`]). Its
-/// entities keep the body's ids.
+/// The `boss` on `support` of `body` as a solid, made of its own records and the cap alone, so that its cost is
+/// the boss's and not the body's. Each entity but the cap comes from the body's, marked [`TAKEN_OFF`]. What
+/// the body notes stays with the body without the boss. `None` where a record is not copied.
 ///
 /// # Errors
 ///
-/// [`InsertError::Finish`] where it is no solid.
+/// [`InsertError::Finish`] where it is no solid; a spent budget and a stop.
 pub(super) fn solid(
     body: &Brep,
     support: FaceId,
-    faces: &BTreeSet<FaceId>,
+    boss: &Alone,
+    walk: &mut Walk<'_>,
     cx: &Cx<'_>,
 ) -> Result<Option<(Brep, Changes)>, InsertError> {
-    let Some(made) = foot(body, support, faces).and_then(|at| cap(body, support, at)) else {
+    match copied(body, support, boss, walk)? {
+        Some(draft) => (draft.finish(cx.doc))
+            .map(Some)
+            .map_err(unfinished(cx.doc.resolution())),
+        None => Ok(None),
+    }
+}
+
+/// The records of [`solid`].
+fn copied(
+    body: &Brep,
+    support: FaceId,
+    boss: &Alone,
+    walk: &mut Walk<'_>,
+) -> Result<Option<Draft>, InsertError> {
+    let mut draft = Draft::new();
+    let from = |e: Entity| Origin::Operand(TAKEN_OFF, e);
+    let Some(cap) = cap(body, support, boss.at) else {
         return Ok(None);
     };
-    let sides = made.sides;
-    let (mut edges, mut vertices) = (BTreeSet::new(), BTreeSet::new());
-    for &f in faces {
-        for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
-            edges.insert(u.edge().id());
-            vertices.extend(u.edge().ends());
-        }
-    }
-    let mut draft = body.edit();
-    for f in body.faces().filter(|f| !faces.contains(&f.id())) {
-        draft.remove_face(f.id());
-    }
-    for e in body.edges().filter(|e| !edges.contains(&e.id())) {
-        draft.remove_edge(e.id());
-    }
-    for v in body.vertices().filter(|v| !vertices.contains(&v.id())) {
-        draft.remove_vertex(v.id());
-    }
-    let mut held = BTreeSet::new();
-    for s in body.shells() {
-        if !sides.contains(&s.id()) {
-            draft.remove_shell(s.id());
+    let mut shells: BTreeMap<ShellId, ShellId> = BTreeMap::new();
+    for was in cap.sides {
+        let Some(shell) = body.shell(was) else {
+            return Ok(None);
+        };
+        if shells.contains_key(&was) {
             continue;
         }
-        if s.region().is_solid() {
-            held.insert(s.region().id());
-        }
-        if let Some(rec) = draft.shell_mut(s.id()) {
-            rec.wires.clear();
-            rec.lone_vertices.clear();
-            if !s.region().is_solid() {
-                rec.region = RegionId::OUTSIDE;
+        let region = if shell.region().is_solid() {
+            draft.add_region(true)
+        } else {
+            Ok(RegionId::OUTSIDE)
+        };
+        let Ok(made) = region.and_then(|r| draft.add_shell(ShellRecord::new(r))) else {
+            return Ok(None);
+        };
+        shells.insert(was, made);
+    }
+    let mut edges: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+    let mut vertices: BTreeMap<VertexId, VertexId> = BTreeMap::new();
+    let mut faces: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+    let recs = (boss.faces.iter()).filter_map(|&f| Some((f, body.face(f)?.record().clone())));
+    for (was, mut rec) in recs.chain([(support, cap)]) {
+        for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            walk.step()?;
+            if let Some(&made) = edges.get(&u.edge) {
+                u.edge = made;
+                continue;
             }
+            let Some(edge) = body.edge(u.edge) else {
+                return Ok(None);
+            };
+            let mut geom = edge.geometry().clone();
+            for end in &mut geom.ends {
+                if let Some(&made) = vertices.get(end) {
+                    *end = made;
+                    continue;
+                }
+                let Some(v) = body.vertex(*end) else {
+                    return Ok(None);
+                };
+                let Ok(made) = draft.add_vertex(v.record().clone()) else {
+                    return Ok(None);
+                };
+                if draft.derive(made, from((*end).into())).is_err() {
+                    return Ok(None);
+                }
+                vertices.insert(*end, made);
+                *end = made;
+            }
+            let Ok(made) = draft.add_edge(geom) else {
+                return Ok(None);
+            };
+            if draft.derive(made, from(u.edge.into())).is_err() {
+                return Ok(None);
+            }
+            edges.insert(u.edge, made);
+            u.edge = made;
+        }
+        for side in &mut rec.sides {
+            let Some(&made) = shells.get(side) else {
+                return Ok(None);
+            };
+            *side = made;
+        }
+        let Ok(made) = draft.add_face(rec) else {
+            return Ok(None);
+        };
+        // the cap is new
+        if was != support && draft.derive(made, from(was.into())).is_err() {
+            return Ok(None);
+        }
+        faces.insert(was, made);
+    }
+    // where more than two faces meet, in the order they lie about the edge: the cap lies where the support did
+    for (&was, &made) in &edges {
+        walk.step()?;
+        let Some(edge) = body.edge(was).filter(|e| e.fins().count() > 2) else {
+            continue;
+        };
+        let turned = |f: &Fin| {
+            let sense = if f.face == support {
+                f.sense.reversed()
+            } else {
+                f.sense
+            };
+            Some(Fin::new(*faces.get(&f.face)?, sense))
+        };
+        let fins: Option<Vec<Fin>> = edge.fins().map(|f| turned(&f)).collect();
+        if let (Some(fins), Some(adj)) = (fins, draft.adjacency_mut(made)) {
+            adj.fins = fins.into_iter().collect();
         }
     }
-    for r in body.regions().filter(|r| !r.is_outside()) {
-        if !held.contains(&r.id()) {
-            draft.remove_region(r.id());
+    Ok(Some(draft))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_make::block;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent3d::Extent3d;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    use super::super::{READ_PER_UNIT, not_clear};
+    use super::*;
+
+    /// A slab 0..60 x 0..10 x -4..0 with `n` posts 2 wide and 3 high along it, and its top.
+    fn posts(n: u32) -> (Brep, FaceId) {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let at = |x: f64, y: f64, z: f64, size: [f64; 3], cx: &mut Cx<'_>| {
+            let up = Vec3::new(0.0, 0.0, 1.0);
+            let frame = Frame::new(Point3::new(x, y, z), up, Vec3::new(1.0, 0.0, 0.0));
+            block(&frame.unwrap(), size.map(Length::from_mm), cx)
+                .unwrap()
+                .body
+        };
+        let mut body = at(0.0, 0.0, -4.0, [60.0, 10.0, 4.0], &mut plain.cx(&doc));
+        for i in 0..n {
+            let x = 2.0 + 4.0 * f64::from(i);
+            let post = at(x, 4.0, -1.0, [2.0, 2.0, 4.0], &mut plain.cx(&doc));
+            body = boolean(&body, &post, BooleanOp::Union, &mut plain.cx(&doc))
+                .unwrap()
+                .body;
         }
+        let loops = usize::try_from(n).unwrap() + 1;
+        let top = body
+            .faces()
+            .find(|f| f.loops().count() == loops)
+            .unwrap()
+            .id();
+        (body, top)
     }
-    if draft.add_face(made).is_err() {
-        return Ok(None);
+
+    /// The faces across the edges of `top`'s loop `at`, with those across theirs.
+    fn faces(body: &Brep, top: FaceId, at: usize) -> BTreeSet<FaceId> {
+        let across = |e: EdgeId| {
+            body.edge(e)
+                .unwrap()
+                .fins()
+                .map(|f| f.face)
+                .collect::<Vec<_>>()
+        };
+        let foot = body.face(top).unwrap().loops().nth(at).unwrap();
+        let mut found: BTreeSet<_> = foot.uses().flat_map(|u| across(u.edge().id())).collect();
+        found.remove(&top);
+        for f in found.clone() {
+            let uses = body.face(f).unwrap().uses();
+            found.extend(uses.flat_map(|u| across(u.edge().id())));
+        }
+        found.remove(&top);
+        found
     }
-    let done = draft.finish(cx.doc);
-    done.map(Some).map_err(unfinished(cx.doc.resolution()))
+
+    /// One boss is read off a body of many for what one of a few costs, and ten for ten times that.
+    #[test]
+    fn a_boss_costs_its_own_faces() {
+        let doc = Document::default();
+        let stop = Stop::new();
+        let mut plain = PlainCx::new();
+        let cx = plain.cx(&doc);
+        let work = |n: u32| {
+            let (body, top) = posts(n);
+            let mut each = Vec::new();
+            let mut bosses = Vec::new();
+            for at in 1..=usize::try_from(n).unwrap() {
+                let mut budget = Budget::unlimited();
+                let mut walk = Walk::new(&mut budget, &stop);
+                let boss = of(&body, (top, at), faces(&body, top, at), &mut walk);
+                let boss = boss.unwrap().unwrap();
+                let (made, changes) = solid(&body, top, &boss, &mut walk, &cx).unwrap().unwrap();
+                assert_eq!((made.faces().count(), made.edges().count()), (6, 12));
+                // each but the cap is the body's own
+                let named = made.faces().filter(|f| {
+                    let from = changes.faces.origins(f.id()).unwrap();
+                    from.iter().any(|o| {
+                        matches!(o, Origin::Operand(TAKEN_OFF, Entity::Face(w)) if boss.faces.contains(w))
+                    })
+                });
+                assert_eq!(named.count(), 5);
+                each.push(budget.used());
+                bosses.push(boss);
+            }
+            let all: Vec<_> = bosses.iter().map(|b| (top, b)).collect();
+            let mut budget = Budget::unlimited();
+            let bare = without(&body, &all, &mut Walk::new(&mut budget, &stop), &cx)
+                .unwrap()
+                .0;
+            assert_eq!((bare.faces().count(), bare.vertices().count()), (6, 8));
+            (each, budget.used())
+        };
+        let ((few, two), (many, twelve)) = (work(2), work(12));
+        assert!(
+            few.iter().chain(&many).all(|w| *w == few[0]),
+            "{few:?} {many:?}"
+        );
+        assert!(twelve <= 6 * two, "{two} {twelve}");
+    }
+
+    /// A read of a boss, its answer dropped.
+    type Read<'a> = &'a dyn Fn(&mut Walk<'_>) -> Result<(), InsertError>;
+
+    /// A stop set while a boss is read, and a grant that ends there, are said within a unit's entities.
+    #[test]
+    fn a_read_ends_where_it_is_stopped_or_spent() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = plain.cx(&doc);
+        let (body, top) = posts(3);
+        let boss = |walk: &mut Walk<'_>| of(&body, (top, 2), faces(&body, top, 2), walk);
+        let free = Stop::new();
+        let mut budget = Budget::unlimited();
+        let whole = boss(&mut Walk::new(&mut budget, &free)).unwrap().unwrap();
+        let reads: [Read<'_>; 3] = [
+            &|w| boss(w).map(drop),
+            &|w| solid(&body, top, &whole, w, &cx).map(drop),
+            &|w| without(&body, &[(top, &whole)], w, &cx).map(drop),
+        ];
+        for (i, read) in reads.into_iter().enumerate() {
+            let stop = Stop::new();
+            let mut budget = Budget::unlimited();
+            let mut walk = Walk::new(&mut budget, &stop);
+            walk.step().unwrap();
+            // the read has begun its block
+            stop.set();
+            assert!(matches!(read(&mut walk), Err(InsertError::Stopped)), "{i}");
+            assert_eq!(budget.used(), 1, "{i}");
+            let mut budget = Budget::new(1);
+            let spent = read(&mut Walk::new(&mut budget, &free));
+            assert!(matches!(spent, Err(InsertError::Exhausted(_))), "{i}");
+            assert_eq!(budget.used(), 2, "{i}");
+        }
+        assert!(READ_PER_UNIT < 64);
+    }
+
+    /// A round without a box, or a boss's face without one, is not told clear of the other.
+    #[test]
+    fn a_missing_box_is_no_clear_neighbour() {
+        let at =
+            |x: f64| Extent3d::hull([Point3::new(x, 0.0, 0.0), Point3::new(x + 1.0, 1.0, 1.0)]);
+        let round = FaceId::from_raw(7);
+        assert_eq!(not_clear(&[at(0.0), at(1.0)], &[(round, at(3.0))]), None);
+        assert_eq!(
+            not_clear(&[at(0.0), at(3.5)], &[(round, at(3.0))]),
+            Some(round)
+        );
+        assert_eq!(
+            not_clear(&[at(0.0), None], &[(round, at(3.0))]),
+            Some(round)
+        );
+        assert_eq!(
+            not_clear(&[at(0.0), at(1.0)], &[(round, None)]),
+            Some(round)
+        );
+        assert_eq!(not_clear(&[None], &[]), None);
+    }
 }

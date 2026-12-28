@@ -3098,6 +3098,14 @@ pub(crate) fn blend_unplaced(
     })
 }
 
+/// `e` of a step that had what `read` units left of an allowance: a limit it names is the whole of it.
+const fn of_the_whole(mut e: InsertError, read: u64) -> InsertError {
+    if let InsertError::Exhausted(x) | InsertError::Plan(PlanError::Exhausted(x)) = &mut e {
+        x.limit = x.limit.saturating_add(read);
+    }
+    e
+}
+
 /// The blend `f` on what a reading before it left of the operation's allowance `left`, the
 /// `read` units of the reading, noted in the scratch already, counted in its work.
 fn on_the_rest(
@@ -3106,13 +3114,9 @@ fn on_the_rest(
     cx: &mut Cx<'_>,
     f: impl FnOnce(&mut Cx<'_>) -> Result<Blended, InsertError>,
 ) -> Result<Blended, InsertError> {
-    let mut made = cx.metered(&mut left, f).map_err(|mut e| {
-        // spent on what the reading left of the allowance: the limit is the whole of it
-        if let InsertError::Exhausted(x) | InsertError::Plan(PlanError::Exhausted(x)) = &mut e {
-            x.limit = x.limit.saturating_add(read);
-        }
-        e
-    })?;
+    let mut made = cx
+        .metered(&mut left, f)
+        .map_err(|e| of_the_whole(e, read))?;
     made.done.report.work += read;
     Ok(made)
 }
@@ -5901,12 +5905,19 @@ fn blend_read(
     }
     // a boss or cut standing in a round's band, kept (row `PT202`, the pin's
     // `keep_features_in_bands`): the blend of the body without it, then the Booleans
-    let kept = crate::keep_features::ahead(body, asks, opts.wall_foot, cx)?;
+    // one budget for this read, the next one and what is blended after them, whatever they answer
+    let mut budget = cx.budget();
+    let kept = match crate::keep_features::ahead(body, asks, opts.wall_foot, &mut budget, cx) {
+        Ok(kept) => kept,
+        Err(e) => {
+            cx.scratch.note_unreported(budget.used());
+            return Err(e);
+        }
+    };
     if kept.retried.is_some() {
         // a contact read took a refusal as none, as the pin takes it (RD11)
         cx.scratch.owe(Owed::PinRetry, None);
     }
-    let mut budget = cx.budget();
     let still = crate::outline::still(body, asks, opts, &mut budget, cx.stop);
     let spent = budget.used();
     let still = match still {
@@ -6077,7 +6088,7 @@ pub(crate) fn after_spending(
         }
         Err(e) => {
             cx.scratch.note_unreported(spent);
-            Err(e)
+            Err(of_the_whole(e, spent))
         }
     }
 }
