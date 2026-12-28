@@ -325,6 +325,7 @@ mod tab_rounds_past_bore;
 mod tetrahedron_grown;
 mod thicken_closed;
 mod thicken_closed_crease;
+mod thicken_closed_two_sided;
 mod thicken_creases;
 mod thicken_cylinder_rim;
 mod thicken_hood;
