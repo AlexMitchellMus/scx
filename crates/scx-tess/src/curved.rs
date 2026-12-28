@@ -49,10 +49,10 @@ use std::sync::{Arc, OnceLock};
 use scx_brep::{EdgeShape, Face, FaceId, UseGeom};
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, Curve, Curve2};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::Basis;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
-use scx_num::eft::two_sum;
+use scx_num::eft::{fma, two_sum};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{acos, asin, cos, ln, powf, sin, tan};
 use scx_num::frame::Sense;
@@ -69,7 +69,9 @@ use scx_tess_model::FaceIndex;
 
 use crate::cdt::{CdtError, Lenient, Triangulation};
 use crate::chart::{Chart, Warp};
-use crate::error::{RefinementCell, RefinementCheck as Check, TessDefect, TessError, TessRefusal};
+use crate::error::{
+    RefinementCell, RefinementCheck as Check, TessDefect, TessError, TessRefusal, TessUnsupported,
+};
 use crate::ids::{edge_index, face_index};
 use crate::mesh::Mesh;
 use crate::spec::{Ask, SpecAsk as _, TessSpec};
@@ -2220,6 +2222,10 @@ pub(crate) struct Points {
     pub(crate) xy: Vec<Point2>,
     /// Each loop's points in loop order, `[from, to)` of [`Points::order`] per loop.
     rings: Vec<(usize, usize)>,
+    /// The point of each loop of one point (a body touching another at a vertex): it has no
+    /// side, so what reads the boundary's sides to keep clear of it reads these too
+    /// ([`Contacts`]).
+    pub(crate) point_loops: Vec<u32>,
     /// The loops' points in loop order: a point two loops touch at, or one a loop passes twice
     /// (a slit's), is one point named in each place ([`Points::weld`]).
     order: Vec<u32>,
@@ -2499,13 +2505,25 @@ impl Points {
     /// An outer loop wider than one period (a helical strip whose pcurves run on round the
     /// surface, a thread's crest: PF2690) holds several copies' worth of `uv`, and the copy
     /// nearest its middle may lie outside it, beside the strip; there the hole goes to the
-    /// copy with the most of its points inside the outer loop ([`copy_inside`]), the pin's
+    /// copy with the most of its points inside the outer loop ([`placed`]), the pin's
     /// own reason for its rule (the copy inside the face). Decided once, from the loops; a
     /// hole with no copy inside keeps the nearest one.
+    ///
+    /// A loop of one point (a contact) is moved as a hole is, unless it lies in the outer
+    /// loop's box already: on a seam both copies are half a period from the middle.
     /// Called once the loops are gathered, before [`Points::weld`].
-    fn holes_beside_outer(&mut self, periods: [Option<f64>; 2]) {
-        if self.rings.len() < 2 {
-            return;
+    ///
+    /// # Errors
+    ///
+    /// As [`placed`]: nothing has moved then.
+    fn holes_beside_outer(
+        &mut self,
+        periods: [Option<f64>; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), NotPlaced> {
+        if self.rings.len() < 2 && self.point_loops.is_empty() {
+            return Ok(());
         }
         // Each loop's points: a run of them, as gathered (before any weld).
         let spans: Vec<(usize, usize)> = self
@@ -2548,48 +2566,52 @@ impl Points {
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
         else {
-            return;
+            return Ok(());
         };
         let Some(outer_ring) = spans.get(outer).map(ring) else {
-            return;
+            return Ok(());
         };
-        let mut shifts: Vec<(usize, usize, f64)> = Vec::new();
-        for (d, per) in periods.into_iter().enumerate() {
-            let Some(per) = per.filter(|p| p.is_finite() && *p > 0.0) else {
-                continue;
-            };
+        let window = |d: usize, per: Option<f64>| {
+            let per = per.filter(|p| p.is_finite() && *p > 0.0)?;
             let (lo, hi) = reach(outer_ring, d);
-            let centre = 0.5 * (lo + hi);
-            // perf: only an outer loop wider than a period tests its holes' copies (a point
-            // in polygon test per hole point and copy); every other face as before.
-            let wide = hi - lo > per;
-            for (i, r) in spans.iter().enumerate() {
-                if i == outer {
-                    continue;
-                }
-                let nearest = ((middle(ring(r), d) - centre) / per).round();
-                let k = if wide {
-                    copy_inside(outer_ring, ring(r), d, per, (lo, hi)).unwrap_or(nearest)
-                } else {
-                    nearest
-                };
-                if k.is_finite() && k != 0.0 {
-                    shifts.push((i, d, k * per));
-                }
-            }
-        }
-        for (i, d, by) in shifts {
-            let Some(&(lo, hi)) = spans.get(i) else {
+            (lo.is_finite() && hi.is_finite()).then_some(Window { per, lo, hi })
+        };
+        let [pu, pv] = periods;
+        let windows = [window(0, pu), window(1, pv)];
+        let mut shifts: Vec<((usize, usize), [f64; 2])> = Vec::new();
+        for (i, span) in spans.iter().enumerate() {
+            if i == outer {
                 continue;
-            };
+            }
+            let hole = ring(span);
+            let nearest = [0, 1].map(|d| {
+                let w = windows.get(d).copied().flatten();
+                w.map_or(0.0, |w| w.nearest(middle(hole, d)))
+            });
+            shifts.push((
+                *span,
+                placed(outer_ring, hole, windows, nearest, budget, stop)?,
+            ));
+        }
+        for &i in &self.point_loops {
+            let i = i as usize;
+            let at = uv.get(i..=i).unwrap_or_default();
+            let nearest = [0, 1].map(|d| {
+                let (x, _) = reach(at, d);
+                let w = windows.get(d).copied().flatten();
+                w.map_or(0.0, |w| w.home(x))
+            });
+            shifts.push((
+                (i, i + 1),
+                placed(outer_ring, at, windows, nearest, budget, stop)?,
+            ));
+        }
+        for ((lo, hi), k) in shifts {
             for q in self.uv.get_mut(lo..hi).unwrap_or_default() {
-                if d == 0 {
-                    q.x -= by;
-                } else {
-                    q.y -= by;
-                }
+                *q = moved(windows, k, *q);
             }
         }
+        Ok(())
     }
 
     /// Makes each boundary point repeated at another place of the loops (the same mesh index at
@@ -2662,6 +2684,7 @@ impl Points {
             .iter_mut()
             .flatten()
             .chain(self.order.iter_mut())
+            .chain(self.point_loops.iter_mut())
         {
             *i = *alias.get(*i as usize)?;
         }
@@ -2678,6 +2701,7 @@ impl Points {
         self.pole.clear();
         self.segments.clear();
         self.rings.clear();
+        self.point_loops.clear();
         self.order.clear();
         self.fans.clear();
         self.ring.clear();
@@ -2829,7 +2853,7 @@ impl Points {
         for i in self.ring.iter_mut().flat_map(|r| r.0.iter_mut()) {
             *i = *at.get(*i as usize)?;
         }
-        for i in &mut self.order {
+        for i in self.order.iter_mut().chain(&mut self.point_loops) {
             *i = *at.get(*i as usize)?;
         }
         keep(&mut self.uv, gone);
@@ -2855,7 +2879,7 @@ pub(crate) struct Lines<'m> {
 }
 
 /// The `v` range of `face`'s pcurves' ends: where its circumference radii are read.
-/// How many of a hole's points [`copy_inside`] tests per copy: enough that the few a hole
+/// How many of a hole's points [`placed`] tests per copy: enough that the few a hole
 /// touching the outer loop has on it do not decide.
 const SAMPLES: usize = 16;
 
@@ -2868,50 +2892,174 @@ fn reach(q: &[Point2], d: usize) -> (f64, f64) {
         })
 }
 
-/// The whole number of periods `per` the hole `hole` is moved back along `d` to lie inside
-/// `outer` (whose coordinate `d` spans `span`): of the copies that meet `span`, the one with
-/// the most of its points inside `outer` (even-odd, [`polygon::contains`]), counted over up to
-/// [`SAMPLES`] of them spread round the hole; a point on the outer loop (a hole touching it)
-/// may fall either way, so the count decides. `None` where no copy has a point inside.
-fn copy_inside(
+/// The outer loop's reach `[lo, hi]` along a closed direction, and that direction's period.
+#[derive(Clone, Copy)]
+struct Window {
+    per: f64,
+    lo: f64,
+    hi: f64,
+}
+
+/// The most periods off a loop is moved: far past any pcurve's, and few enough that a count
+/// and the next one are apart ([`moved`] gives the copy's coordinate rounded once at any
+/// count).
+const FARTHEST: f64 = (1_u64 << 32) as f64;
+
+/// The most copies of a loop [`placed`] tests: far past the turns of any thread, and few
+/// enough to count one by one.
+const MOST_COPIES: u64 = 1 << 20;
+
+/// The sides of the outer loop [`placed`] reads for one unit of work (some nanoseconds each).
+const SIDES_A_UNIT: usize = 256;
+
+/// Why a loop was not placed ([`placed`]).
+#[derive(Debug, PartialEq)]
+enum NotPlaced {
+    /// It lies too many periods off for its place to be known, or has too many copies.
+    Unresolved,
+    Exhausted(Exhausted),
+    Stopped(Stopped),
+}
+
+impl From<Exhausted> for NotPlaced {
+    fn from(e: Exhausted) -> Self {
+        Self::Exhausted(e)
+    }
+}
+
+impl From<Stopped> for NotPlaced {
+    fn from(e: Stopped) -> Self {
+        Self::Stopped(e)
+    }
+}
+
+impl NotPlaced {
+    fn on(self, face: FaceIndex) -> TessError {
+        match self {
+            Self::Unresolved => TessError::Unsupported(TessUnsupported::PeriodCopy { face }),
+            Self::Exhausted(e) => e.into(),
+            Self::Stopped(e) => e.into(),
+        }
+    }
+}
+
+impl Window {
+    /// The whole number of periods from the window's middle to `x`.
+    fn nearest(self, x: f64) -> f64 {
+        ((x - 0.5 * (self.lo + self.hi)) / self.per).round()
+    }
+
+    /// `x` moved back by `k` periods, rounded once: `k per` rounded before it is taken off is
+    /// wrong by up to half a last place of `x`, more than a narrow face is wide.
+    fn moved(self, k: f64, x: f64) -> f64 {
+        if k == 0.0 { x } else { fma(-k, self.per, x) }
+    }
+
+    /// The periods a point at `x` is moved back to lie in the window: none where it does
+    /// already, else [`Window::nearest`], or the count beside it where rounding took the
+    /// quotient past a half.
+    fn home(self, x: f64) -> f64 {
+        let k = self.nearest(x);
+        [0.0, k, k - 1.0, k + 1.0]
+            .into_iter()
+            .find(|&k| (self.lo..=self.hi).contains(&self.moved(k, x)))
+            .unwrap_or(k)
+    }
+
+    /// The copies `[lo, hi] - k per` that meet the window, first and last, where it is wider
+    /// than a period: a narrower one holds a loop inside it in one copy, the nearest. The
+    /// quotients' rounding (two halves of a last place) is given to the window, so no copy
+    /// that meets it is left out.
+    /// None of a loop that is not finite.
+    fn copies(self, (lo, hi): (f64, f64)) -> Option<(f64, f64)> {
+        let (a, b) = ((lo - self.hi) / self.per, (hi - self.lo) / self.per);
+        let slack = |q: f64| 2.0 * f64::EPSILON * q.abs();
+        let (first, last) = ((a - slack(a)).ceil(), (b + slack(b)).floor());
+        let wide = lo.is_finite() && hi.is_finite() && self.hi - self.lo > self.per;
+        (wide && first <= last).then_some((first, last))
+    }
+}
+
+/// `q` moved back by `k` periods of `windows` along `u` and `v` ([`Window::moved`]).
+fn moved([wu, wv]: [Option<Window>; 2], [ku, kv]: [f64; 2], q: Point2) -> Point2 {
+    let of = |w: Option<Window>, k: f64, x: f64| w.map_or(x, |w| w.moved(k, x));
+    Point2::new(of(wu, ku, q.x), of(wv, kv, q.y))
+}
+
+/// How many periods of `windows` the loop `hole` is moved back, along `u` and `v`, to lie
+/// inside `outer` (none along an open direction): the counts [`moved`] takes, here and where the
+/// loop is moved, so the point tested is the point kept.
+///
+/// A direction the outer loop runs along for a period at most has one copy to take, `nearest`.
+/// Along a wider one every copy that meets the window is tested **with the other direction's**:
+/// a point a period off along both is inside for the pair alone. The pair with the most of the
+/// loop's points inside `outer` is taken (even-odd, [`polygon::contains`]), counted over up to
+/// [`SAMPLES`] of them spread round it; a point on the outer loop (a hole touching it) may
+/// fall either way, so the count decides. The loop stays where it is if no other copy has
+/// more, and goes to `nearest` where no copy has a point inside.
+///
+/// # Errors
+///
+/// [`NotPlaced::Unresolved`] past [`FARTHEST`] (a count that is not finite too, of a loop that is)
+/// or [`MOST_COPIES`], and the budget's or the
+/// stop's end: each copy is charged by the sides it reads.
+fn placed(
     outer: &[Point2],
     hole: &[Point2],
-    d: usize,
-    per: f64,
-    span: (f64, f64),
-) -> Option<f64> {
-    let (lo, hi) = reach(hole, d);
-    // The copies `hole - k per` that meet `span`.
-    let first = ((lo - span.1) / per).ceil();
-    let last = ((hi - span.0) / per).floor();
-    if !(first.is_finite() && last.is_finite()) || last < first {
-        return None;
+    windows: [Option<Window>; 2],
+    nearest: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[f64; 2], NotPlaced> {
+    let [wu, wv] = windows;
+    // A loop that is not finite has no copy: it stays for the checks that name it.
+    if !hole.iter().all(|q| q.is_finite()) {
+        return Ok([0.0; 2]);
     }
+    let far = |k: f64| !k.is_finite() || k.abs() > FARTHEST;
+    if nearest.into_iter().any(far) {
+        return Err(NotPlaced::Unresolved);
+    }
+    let [along_u, along_v] = [(0, wu), (1, wv)].map(|(d, w)| w?.copies(reach(hole, d)));
+    if along_u.is_none() && along_v.is_none() {
+        return Ok(nearest);
+    }
+    let [nu, nv] = nearest;
+    let ((u0, u1), (v0, v1)) = (along_u.unwrap_or((nu, nu)), along_v.unwrap_or((nv, nv)));
+    if [u0, u1, v0, v1].into_iter().any(far) {
+        return Err(NotPlaced::Unresolved);
+    }
+    // Whole numbers up to `2^32`: exact as integers and in every sum below.
+    let (across, up) = ((u1 - u0) as u64 + 1, (v1 - v0) as u64 + 1);
+    let copies = (across.checked_mul(up)).filter(|&n| n <= MOST_COPIES);
+    let copies = copies.ok_or(NotPlaced::Unresolved)?;
     // perf: up to `SAMPLES` of the hole's points per copy, each a pass over the outer loop
     // (all of them took 2% of the PF2690 body's display plan, its strip's loop long).
     let step = hole.len().div_ceil(SAMPLES).max(1);
-    let mut best: Option<(usize, f64)> = None;
-    let mut k = first;
-    while k <= last {
-        let by = k * per;
+    let samples = hole.len().div_ceil(step);
+    let units = 1 + (samples * outer.len() / SIDES_A_UNIT) as u64;
+    let here = [0.0, 0.0];
+    let stays = (u0..=u1).contains(&0.0) && (v0..=v1).contains(&0.0);
+    let others = (0..copies)
+        .map(|n| [u0 + (n / up) as f64, v0 + (n % up) as f64])
+        .filter(|&k| k != here);
+    let mut best: Option<(usize, [f64; 2])> = None;
+    for k in stays.then_some(here).into_iter().chain(others) {
+        stop.check()?;
+        budget.charge(units)?;
         let inside = hole
             .iter()
             .step_by(step)
-            .filter(|p| {
-                let q = if d == 0 {
-                    Point2::new(p.x - by, p.y)
-                } else {
-                    Point2::new(p.x, p.y - by)
-                };
-                polygon::contains(outer, q)
-            })
+            .filter(|p| polygon::contains(outer, moved(windows, k, **p)))
             .count();
         if inside > 0 && best.is_none_or(|(n, _)| inside > n) {
             best = Some((inside, k));
+            if inside == samples {
+                break;
+            }
         }
-        k += 1.0;
     }
-    best.map(|(_, k)| k)
+    Ok(best.map_or(nearest, |(_, k)| k))
 }
 
 pub(crate) fn v_range(face: Face<'_>) -> (f64, f64) {
@@ -3022,6 +3170,9 @@ fn close_sphere_chart(
         None
     };
     let segments = graded.as_ref().map_or(nv, |v| v.len() as u32 + 1);
+    // The poles now belong to the outer ring.
+    s.point_loops
+        .retain(|&i| i as usize != south && i as usize != north);
     let from = s.order.len();
     for (pole, v, dir) in [(south, 0., 1.), (north, 1., -1.)] {
         let u = start + v;
@@ -3091,7 +3242,7 @@ pub(crate) fn curved_face(
         pole_read.get_or_init(|| ());
         (rules.u.angle(b.x) - rules.u.angle(a.x)).abs() / pole_step
     };
-    let chord = gather(mesh, lines, face, s, rules.zone, &pole_steps)?;
+    let chord = gather(mesh, lines, face, s, rules.zone, &pole_steps, budget, stop)?;
     close_sphere_chart(mesh, face, rules, s, budget, stop)?;
 
     // The box, and the scale that makes `uv` about isometric at its centre.
@@ -3390,6 +3541,7 @@ type Chain<'a> = (Along<'a>, usize, Vec<f64>, Option<f64>);
 /// Gathers `face`'s boundary into `s`: each loop's ring of points (a pole's line cut into
 /// `pole_steps(from, to)` steps, rounded up), its segments, and the poles marked; `zone` is the
 /// resolution's. Returns the largest chord of the edges' polylines.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn gather(
     mesh: &Mesh,
     lines: &Lines<'_>,
@@ -3397,6 +3549,8 @@ pub(crate) fn gather(
     s: &mut Points,
     zone: f64,
     pole_steps: &dyn Fn(Point2, Point2) -> f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Length, TessError> {
     let id = face.id();
     let defect = |d: TessDefect| TessError::Defect(d);
@@ -3526,7 +3680,8 @@ pub(crate) fn gather(
         }
         let to = s.uv.len();
         match to - from {
-            0 | 1 => {}
+            0 => {}
+            1 => s.point_loops.push(from as u32),
             // Two points (a loop out along a straight edge and back, as a union leaves where a
             // wall touches the other solid along a line, PF4305) are a slit: its side given
             // both ways, the face on both sides of it, as the pin's `cdt::slits` reads a side
@@ -3544,7 +3699,8 @@ pub(crate) fn gather(
     }
 
     let domain = face.surface().domain();
-    s.holes_beside_outer([domain.u.period(), domain.v.period()]);
+    s.holes_beside_outer([domain.u.period(), domain.v.period()], budget, stop)
+        .map_err(|e| e.on(face_index(id)))?;
 
     // A pole's vertex is a pole wherever it is: the end of a seam at it too.
     let poles: Vec<u32> = s
@@ -5515,7 +5671,8 @@ fn opposed(normals: &[Vec3]) -> bool {
     ends.any(|(lo, hi)| (*hi >= ONE && *lo <= -OTHER) || (*lo <= -ONE && *hi >= OTHER))
 }
 
-/// Takes the corners of the `folded` of `leaning` that are on no segment out of `s`. Returns
+/// Takes the corners of the `folded` of `leaning` that are on no segment, and no loop of one
+/// point, out of `s`. Returns
 /// whether there were any; `None` for an index out of range.
 fn drop_inner(s: &mut Points, leaning: &[[u32; 3]], folded: &[usize]) -> Option<bool> {
     let mut gone = vec![false; s.uv.len()];
@@ -5524,7 +5681,8 @@ fn drop_inner(s: &mut Points, leaning: &[[u32; 3]], folded: &[usize]) -> Option<
             *gone.get_mut(i as usize)? = true;
         }
     }
-    for &i in s.segments.iter().flatten().chain(s.fans.iter().flatten()) {
+    let kept = s.segments.iter().flatten().chain(s.fans.iter().flatten());
+    for &i in kept.chain(&s.point_loops) {
         *gone.get_mut(i as usize)? = false;
     }
     if !gone.contains(&true) {
@@ -6377,7 +6535,47 @@ fn structured(
             out.push(Point2::new(u, v));
         }
     }
+    clear_of_contacts(s, [(&lu, boxes[0]), (&lv, boxes[1])], &mut out);
     Some(out)
+}
+
+/// Takes out of `grid`, the crossings of the inner `lines` (each direction's, ascending, with
+/// its box) in rows of the first, those nearer a loop of one point than [`CLEAR`] of the
+/// gaps beside them each way: [`quad`] asks the face's one loop with sides to be its box, so
+/// a contact is all there can be inside.
+fn clear_of_contacts(s: &Points, lines: [(&[f64], (f64, f64)); 2], grid: &mut Vec<Point2>) {
+    if s.point_loops.is_empty() {
+        return;
+    }
+    // The lines whose clearance holds `x`, as a range of their places.
+    let near = |(xs, (a, b)): (&[f64], (f64, f64)), x: f64| {
+        let at = |i: usize| xs.get(i).copied();
+        let holds = |i: usize| {
+            at(i).is_some_and(|y| {
+                let before = i.checked_sub(1).and_then(at).unwrap_or(a);
+                let after = at(i + 1).unwrap_or(b);
+                (x - y).abs() < CLEAR * (y - before).min(after - y)
+            })
+        };
+        // A clearance is under half the gap to the next line: only the two about `x` can.
+        let i = xs.partition_point(|&y| y < x);
+        i.checked_sub(1).into_iter().chain([i]).find(|&i| holds(i))
+    };
+    let across = lines[0].0.len();
+    let mut taken: Vec<usize> = s
+        .point_loops
+        .iter()
+        .filter_map(|&i| {
+            let q = s.uv.get(i as usize)?;
+            Some(near(lines[1], q.y)? * across + near(lines[0], q.x)?)
+        })
+        .collect();
+    taken.sort_unstable();
+    let mut k = 0;
+    grid.retain(|_| {
+        k += 1;
+        taken.binary_search(&(k - 1)).is_err()
+    });
 }
 
 // The division lines depend on the surface and its exact parameter
@@ -6461,6 +6659,7 @@ fn seed_division(surface: &Surface, us: &[f64], vs: &[f64], s: &mut Points) {
         return;
     }
     let mut samples = Samples::new(s, surface);
+    let mut contacts = Contacts::new(s);
     let mut near = Vec::new();
     for &(y, gv) in &lv {
         let cv = CLEAR * gv;
@@ -6471,8 +6670,10 @@ fn seed_division(surface: &Surface, us: &[f64], vs: &[f64], s: &mut Points) {
             crossings(s, yy, c);
         }
         near_row(s, y - cv, y + cv, &mut near);
+        contacts.row(y - cv, y + cv);
         for &(x, gu) in &lu {
             if s.cross.iter().all(|xs| inside(xs, x, CLEAR * gu))
+                && contacts.clear(x, CLEAR * gu)
                 && clear_of(&s.uv, &near, Point2::new(x, y), (CLEAR * gu, cv))
             {
                 let uv = Point2::new(x, y);
@@ -6736,6 +6937,7 @@ fn place(
 ) -> Result<(), TessError> {
     let span_u = phi1 - phi0;
     let mut samples = Samples::new(s, surface);
+    let mut contacts = Contacts::new(s);
     let mut near = Vec::new();
     let mut laid = 0.0;
     for (r, (y, dy, dphi)) in rows.into_iter().enumerate() {
@@ -6755,6 +6957,7 @@ fn place(
             crossings(s, yy, c);
         }
         near_row(s, y - cv, y + cv, &mut near);
+        contacts.row(y - cv, y + cv);
         let shift = if r % 2 == 0 { 0.5 } else { 0.0 };
         let mut j = 0.0;
         while j <= n {
@@ -6766,6 +6969,7 @@ fn place(
             }
             let x = rules.u.parameter(phi);
             if s.cross.iter().all(|xs| inside(xs, x, cu))
+                && contacts.clear(x, cu)
                 && clear_of(&s.uv, &near, Point2::new(x, y), (cu, cv))
             {
                 let uv = Point2::new(x, y);
@@ -6798,6 +7002,75 @@ pub(crate) fn inside(xs: &[f64], x: f64, clear: f64) -> bool {
         .0
         .iter()
         .any(|&[a, b]| a + clear <= x && x <= b - clear)
+}
+
+/// The loops of one point a lattice point keeps clear of, by height and then along the row.
+///
+/// A grid whose rows run in several column runs, each with its own rows, takes the contacts of
+/// a band of rows once ([`Contacts::band`]) and each run its own of those ([`Band::run`]): no
+/// run reads the rest of the row.
+///
+/// Read as sides of no length, every row would scan them all and every point of a row all of
+/// the row's: rows times contacts, and points times contacts where many lie on one row. Sorted,
+/// a row finds its own by two searches and a point by one, whether it meets one or not.
+pub(crate) struct Contacts {
+    /// Their places, by `v`.
+    by_height: Vec<Point2>,
+    /// The `u` of those on the row being laid, ascending.
+    row: Vec<f64>,
+}
+
+impl Contacts {
+    pub(crate) fn new(s: &Points) -> Self {
+        let at = s.point_loops.iter().filter_map(|&i| s.uv.get(i as usize));
+        Self::of(at.copied().filter(|q| q.is_finite()).collect())
+    }
+
+    fn of(mut by_height: Vec<Point2>) -> Self {
+        by_height.sort_unstable_by(|p, q| p.y.total_cmp(&q.y));
+        Self {
+            by_height,
+            row: Vec::new(),
+        }
+    }
+
+    /// Those with `v` in `[v0, v1]`.
+    pub(crate) fn band(&self, v0: f64, v1: f64) -> Band {
+        let from = self.by_height.partition_point(|q| q.y < v0);
+        let to = self.by_height.partition_point(|q| q.y <= v1);
+        let mut along = (self.by_height.get(from..to).unwrap_or_default()).to_vec();
+        along.sort_unstable_by(|p, q| p.x.total_cmp(&q.x));
+        Band(along)
+    }
+
+    /// Takes the row over the open `(y0, y1)`.
+    pub(crate) fn row(&mut self, y0: f64, y1: f64) {
+        let from = self.by_height.partition_point(|q| q.y <= y0);
+        let to = self.by_height.partition_point(|q| q.y < y1);
+        let held = self.by_height.get(from..to).unwrap_or_default();
+        self.row.clear();
+        self.row.extend(held.iter().map(|q| q.x));
+        self.row.sort_unstable_by(f64::total_cmp);
+    }
+
+    /// Whether none of the row's lies nearer `x` along it than `half`: [`clear_of`]'s open box.
+    pub(crate) fn clear(&self, x: f64, half: f64) -> bool {
+        let next = self.row.partition_point(|&u| u <= x - half);
+        self.row.get(next).is_none_or(|&u| u >= x + half)
+    }
+}
+
+/// A band's contacts, by `u` ([`Contacts::band`]).
+pub(crate) struct Band(Vec<Point2>);
+
+impl Band {
+    /// Those with `u` in `[u0, u1]`: a column run's box widened by its points' clearance. The
+    /// clearance is a share of the run's own width, so few runs reach any one contact.
+    pub(crate) fn run(&self, u0: f64, u1: f64) -> Contacts {
+        let from = self.0.partition_point(|q| q.x < u0);
+        let to = self.0.partition_point(|q| q.x <= u1);
+        Contacts::of(self.0.get(from..to).unwrap_or_default().to_vec())
+    }
 }
 
 /// The boundary segments of `s` whose `v` extent meets `[y0, y1]`, into `near` (cleared
@@ -8188,7 +8461,7 @@ mod tests {
             let stop = Stop::new();
             stop.set();
             let e = lay_ears(&s, &mut idle, &surface, &stop, &lost).unwrap_err();
-            assert_eq!(e, TessError::from(scx_num::budget::Stopped), "{n}");
+            assert_eq!(e, TessError::from(Stopped), "{n}");
         }
         // One ear beside one triangle: one try.
         let (s, surface, mut tris) = stack(2);
@@ -9567,7 +9840,7 @@ mod tests {
         let (_, filled) = area(&s);
         assert!((filled - 42.0).abs() < 1e-12, "the hole filled: {filled}");
         let mut s = gathered(&[outer, hole]);
-        s.holes_beside_outer([Some(10.0), None]);
+        beside(&mut s, [Some(10.0), None]);
         assert_eq!(s.uv[4], Point2::new(12.0, 1.0));
         let (ok, holed) = area(&s);
         assert!(ok);
@@ -9578,7 +9851,7 @@ mod tests {
             vec![[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [0.0, 4.0]],
         ]);
         let before = s.uv.clone();
-        s.holes_beside_outer([Some(10.0), None]);
+        beside(&mut s, [Some(10.0), None]);
         assert_eq!(s.uv, before);
     }
 
@@ -9601,7 +9874,7 @@ mod tests {
         ];
         let hole = vec![[2.0, 1.0], [2.0, 2.5], [3.0, 2.5], [3.0, 1.0]];
         let mut s = gathered(&[outer.clone(), hole]);
-        s.holes_beside_outer([Some(10.0), None]);
+        beside(&mut s, [Some(10.0), None]);
         assert_eq!(
             s.uv[6],
             Point2::new(2.0, 1.0),
@@ -9621,6 +9894,368 @@ mod tests {
             (holed - (whole - 1.5)).abs() < 1e-9,
             "area {holed} of {whole}"
         );
+    }
+
+    fn beside(s: &mut Points, periods: [Option<f64>; 2]) {
+        s.holes_beside_outer(periods, &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+    }
+
+    /// The helical strip of `a_hole_below_a_strip_wider_than_a_period_stays_inside_it`, over
+    /// four periods of 10 and 19 tall; `turned` swaps `u` and `v`.
+    fn coil(turned: bool) -> Vec<Point2> {
+        [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 4.0],
+            [40.0, 16.0],
+            [40.0, 19.0],
+            [0.0, 3.0],
+        ]
+        .map(|[a, b]| if turned { [b, a] } else { [a, b] })
+        .map(|[u, v]| Point2::new(u, v))
+        .to_vec()
+    }
+
+    /// [`coil`] as the outer loop, with the contacts `at`.
+    fn coil_with(at: &[Point2], turned: bool) -> Points {
+        let mut s = gathered(&[coil(turned).iter().map(|q| [q.x, q.y]).collect()]);
+        for (k, &q) in at.iter().enumerate() {
+            s.point_loops.push(s.uv.len() as u32);
+            s.push(q, Point3::ORIGIN, Some(99 + k as u32), false);
+        }
+        s
+    }
+
+    /// The two shifts are one choice: the strip is wider than its period of 10 and
+    /// narrower than the other's of 100, so its long way is read at the point brought home
+    /// along the other. The point 22 along and 1 up is inside two periods back; written 101
+    /// up it stayed at 22, outside. Every copy of a point goes to the one inside, and a point
+    /// inside already stays.
+    #[test]
+    fn a_contact_off_by_periods_of_both_directions_goes_inside() {
+        for turned in [false, true] {
+            let point = |a: f64, b: f64| {
+                if turned {
+                    Point2::new(b, a)
+                } else {
+                    Point2::new(a, b)
+                }
+            };
+            let ways = |a, b| if turned { [b, a] } else { [a, b] };
+            // One point on the low band, one on the strip two and a half turns on.
+            for (a, b) in [(2.0, 1.0), (25.0, 11.0)] {
+                for (i, j) in (-3..=3).flat_map(|i| (-2..=2).map(move |j| (i, j))) {
+                    let at = point(a + 10.0 * f64::from(i), b + 100.0 * f64::from(j));
+                    let mut s = coil_with(&[at], turned);
+                    beside(&mut s, ways(Some(10.0), Some(100.0)));
+                    assert_eq!(s.uv[6], point(a, b), "{i} {j} {turned}");
+                }
+            }
+            // A hole takes the same pair.
+            let hole = [(2.0, 1.0), (2.0, 2.5), (3.0, 2.5), (3.0, 1.0)];
+            let off = hole.map(|(a, b)| point(a + 20.0, b + 100.0));
+            let outer = coil(turned).iter().map(|q| [q.x, q.y]).collect();
+            let mut s = gathered(&[outer, off.iter().map(|q| [q.x, q.y]).collect()]);
+            beside(&mut s, ways(Some(10.0), Some(100.0)));
+            assert_eq!(s.uv[6..], hole.map(|(a, b)| point(a, b)), "{turned}");
+        }
+    }
+
+    /// An outer loop wider than a period along both directions: only a pair of shifts tells a
+    /// copy inside. The strip with a second period of 15, which it is 19 tall against.
+    #[test]
+    fn a_loop_wider_than_both_periods_tests_the_shifts_as_pairs() {
+        let outer = coil(false);
+        let inside = |q: Point2| polygon::contains(&outer, q);
+        let mut paired = 0;
+        for (a, b) in [(2.0, 1.0), (12.0, 6.0), (25.0, 11.0), (38.0, 17.0)] {
+            for (i, j) in (-3..=3).flat_map(|i| (-2..=2).map(move |j| (i, j))) {
+                let at = Point2::new(a + 10.0 * f64::from(i), b + 15.0 * f64::from(j));
+                let mut s = coil_with(&[at], false);
+                beside(&mut s, [Some(10.0), Some(15.0)]);
+                let got = s.uv[6];
+                assert!(inside(got), "{at:?} to {got:?}");
+                assert!(!inside(at) || got == at, "{at:?} was inside: {got:?}");
+                paired += usize::from(got.x != at.x && got.y != at.y);
+            }
+        }
+        assert!(paired > 0);
+    }
+
+    /// The copy is taken off in one rounding. With `h = 2^-23` and a period of `1 + 3 h`, the
+    /// contact `2147484417 + 4 h` is `h` on the copy `2^31 + 1` periods back, the middle of a
+    /// face `h` wide; those periods rounded first are the contact itself, and it went to 0,
+    /// outside. In a face wider than a period, a sliver at that place, too. Negative counts as well.
+    #[test]
+    fn a_contact_is_moved_into_a_face_narrower_than_the_rounding_of_its_periods() {
+        let h = 1.0 / f64::from(1_u32 << 23);
+        let (per, k) = (1.0 + 3.0 * h, f64::from(1_u32 << 31) + 1.0);
+        let far = 2_147_484_417.0 + 4.0 * h;
+        assert_eq!((k * per, far - k * per), (far, 0.0));
+        let narrow = vec![
+            [0.5 * h, 0.0],
+            [1.5 * h, 0.0],
+            [1.5 * h, 2.0],
+            [0.5 * h, 2.0],
+        ];
+        // The same sliver up to v = 2, then a run on over three periods.
+        let mut wide = narrow[..3].to_vec();
+        wide.extend([[3.0, 2.0], [3.0, 3.0], [0.5 * h, 3.0]]);
+        for outer in [narrow, wide] {
+            for turned in [false, true] {
+                for (sign, at) in [(1.0, h), (1.0, far), (-1.0, -h), (-1.0, -far)] {
+                    let way = |a: f64, b: f64| if turned { [b, a] } else { [a, b] };
+                    let ring: Vec<[f64; 2]> =
+                        outer.iter().map(|q| way(sign * q[0], q[1])).collect();
+                    let corners: Vec<Point2> =
+                        ring.iter().map(|q| Point2::new(q[0], q[1])).collect();
+                    let mut s = gathered(&[ring]);
+                    let i = s.uv.len();
+                    let [u, v] = way(at, 1.0);
+                    s.point_loops.push(i as u32);
+                    s.push(Point2::new(u, v), Point3::ORIGIN, Some(99), false);
+                    beside(
+                        &mut s,
+                        if turned {
+                            [None, Some(per)]
+                        } else {
+                            [Some(per), None]
+                        },
+                    );
+                    let [u, v] = way(sign * h, 1.0);
+                    assert_eq!(
+                        s.uv[i],
+                        Point2::new(u, v),
+                        "{at} {turned} of {}",
+                        outer.len()
+                    );
+                    assert!(polygon::contains(&corners, s.uv[i]));
+                }
+            }
+        }
+    }
+
+    /// A band's column runs take their own contacts alone: over 1,000 runs beside each other,
+    /// each reaching 0.4 of its step past its ends, 200,000 contacts on one row are taken
+    /// little more than twice, not once a run.
+    #[test]
+    fn column_runs_share_out_a_crowded_row() {
+        let n = 200_000_u32;
+        let mut s = Points::default();
+        for k in 0..n {
+            // 77,773 is prime to the count: every place once, in no order.
+            let x = f64::from((u64::from(k) * 77_773 % u64::from(n)) as u32) / f64::from(n);
+            s.point_loops.push(k);
+            s.push(Point2::new(x, 1.0), Point3::ORIGIN, None, false);
+        }
+        let band = Contacts::new(&s).band(0.0, 2.0);
+        let (mut taken, w) = (0, 1e-3);
+        for i in 0..1000 {
+            let u0 = w * f64::from(i);
+            let mut run = band.run(u0 - 0.4 * w, u0 + 1.4 * w);
+            taken += run.by_height.len();
+            run.row(0.5, 1.5);
+            assert!(!run.clear(u0 + 0.5 * w, 0.4 * w));
+        }
+        assert!((n as usize..2 * n as usize).contains(&taken), "{taken}");
+        assert!(Contacts::new(&s).band(1.5, 2.0).0.is_empty());
+    }
+
+    /// A loop whose place in the period its coordinates cannot tell is refused by name: at ten
+    /// times 2^54 the count of periods plus one is the same double, and the walk over the
+    /// copies never ended. So is an outer loop of more turns than are counted. A coordinate that is
+    /// not finite is left as it is.
+    #[test]
+    fn a_contact_too_far_off_to_place_is_refused() {
+        let far = 10.0 * (1_u64 << 54) as f64;
+        let place = |q: Point2, periods, turned| {
+            let mut s = coil_with(&[q], turned);
+            let got = s.holes_beside_outer(periods, &mut Budget::unlimited(), &Stop::new());
+            assert!(got.is_ok() || s.uv[6] == q);
+            got.map(|()| s.uv[6])
+        };
+        for x in [far, -far] {
+            for (q, turned) in [(Point2::new(x, 1.0), false), (Point2::new(1.0, x), true)] {
+                for periods in [[Some(10.0), Some(100.0)], [Some(100.0), Some(10.0)]] {
+                    assert_eq!(place(q, periods, turned), Err(NotPlaced::Unresolved));
+                }
+            }
+        }
+        // The strip over 4e7 turns, and over a million pairs of 40 by 190,000.
+        let q = Point2::new(2.0, 1.0);
+        for periods in [[Some(1e-6), None], [Some(1.0), Some(1e-4)]] {
+            assert_eq!(place(q, periods, false), Err(NotPlaced::Unresolved));
+        }
+        let odd = Point2::new(f64::INFINITY, 1.0);
+        assert_eq!(place(odd, [Some(10.0), Some(100.0)], false), Ok(odd));
+        // A finite place whose count of periods is not finite is refused, not left.
+        for turned in [false, true] {
+            let way = |a: f64, b: f64| if turned { [b, a] } else { [a, b] };
+            let sliver = [(0.0, 0.0), (5e-11, 0.0), (5e-11, 2.0), (0.0, 2.0)];
+            let mut s = gathered(&[sliver.map(|(a, b)| way(a, b)).to_vec()]);
+            let [u, v] = way(1e300, 1.0);
+            s.point_loops.push(4);
+            s.push(Point2::new(u, v), Point3::ORIGIN, Some(99), false);
+            let per = if turned {
+                [None, Some(1e-10)]
+            } else {
+                [Some(1e-10), None]
+            };
+            let got = s.holes_beside_outer(per, &mut Budget::unlimited(), &Stop::new());
+            assert_eq!(got, Err(NotPlaced::Unresolved));
+            assert_eq!(s.uv[4], Point2::new(u, v));
+        }
+        let far = TessUnsupported::PeriodCopy {
+            face: FaceIndex::new(7),
+        };
+        let named = NotPlaced::Unresolved.on(FaceIndex::new(7));
+        assert_eq!(named, TessError::Unsupported(far));
+        assert_eq!(named.name(), "period_copy");
+    }
+
+    /// The copies are charged and the stop is read at each: a short allowance and a set stop
+    /// end the walk with every point where it was.
+    #[test]
+    fn placing_many_contacts_ends_with_the_budget_or_the_stop() {
+        let at: Vec<Point2> = (0..1000)
+            .map(|k| Point2::new(22.0 + 1e-3 * f64::from(k), 101.0))
+            .collect();
+        let run = |budget: &mut Budget, stop: &Stop| {
+            let mut s = coil_with(&at, false);
+            let got = s.holes_beside_outer([Some(10.0), Some(100.0)], budget, stop);
+            (got, s.uv[6..].to_vec())
+        };
+        let mut all = Budget::unlimited();
+        let (got, moved) = run(&mut all, &Stop::new());
+        assert_eq!(got, Ok(()));
+        assert!(moved.iter().all(|q| q.x < 10.0 && q.y == 1.0));
+        // Each contact tests at least the copy it takes, and at most the five that meet the strip.
+        assert!((1000..=5000).contains(&all.used()), "{}", all.used());
+        assert_eq!(run(&mut Budget::new(all.used()), &Stop::new()).0, Ok(()));
+        let (got, left) = run(&mut Budget::new(all.used() - 1), &Stop::new());
+        assert!(matches!(got, Err(NotPlaced::Exhausted(_))));
+        assert_eq!(left, at);
+        let stop = Stop::new();
+        stop.set();
+        let mut none = Budget::unlimited();
+        let (got, left) = run(&mut none, &stop);
+        assert!(matches!(got, Err(NotPlaced::Stopped(_))));
+        assert_eq!((left, none.used()), (at.clone(), 0));
+    }
+
+    /// The contacts by row and place answer as a scan of them all does, on the ends of the box
+    /// too, which is open.
+    #[test]
+    fn the_index_of_contacts_answers_as_the_scan() {
+        let mut s = Points::default();
+        for k in 0..60_u32 {
+            // Sevenths and fifths in no order, several on each row, some at one place.
+            let q = Point2::new(f64::from(k * 11 % 28) / 7.0, f64::from(k * 7 % 15) / 5.0);
+            s.point_loops.push(s.uv.len() as u32);
+            s.push(q, Point3::ORIGIN, Some(k), false);
+        }
+        let all: Vec<[u32; 2]> = s.point_loops.iter().map(|&i| [i, i]).collect();
+        let mut contacts = Contacts::new(&s);
+        let mut seen = [0, 0];
+        for (hu, hv) in [(1.0 / 7.0, 0.2), (0.05, 0.1), (0.3, 0.45)] {
+            for y in (-2..36).map(|j| f64::from(j) / 10.0) {
+                contacts.row(y - hv, y + hv);
+                for x in (-2..60).map(|i| f64::from(i) / 14.0) {
+                    let want = clear_of(&s.uv, &all, Point2::new(x, y), (hu, hv));
+                    assert_eq!(contacts.clear(x, hu), want, "{x} {y} by {hu} {hv}");
+                    seen[usize::from(want)] += 1;
+                }
+            }
+        }
+        assert!(seen.into_iter().all(|n| n > 500), "{seen:?}");
+    }
+
+    /// A crowded row: 200,000 contacts on one height, asked for at 200,000 places that miss
+    /// them all. A scan of the row at each would read 4e10 of them, minutes of work.
+    #[test]
+    fn a_crowded_row_is_searched_and_not_scanned() {
+        let n = 200_000_u32;
+        let mut s = Points::default();
+        for k in 0..n {
+            s.point_loops.push(k);
+            s.push(Point2::new(f64::from(k), 1.0), Point3::ORIGIN, None, false);
+        }
+        let mut contacts = Contacts::new(&s);
+        contacts.row(0.5, 1.5);
+        assert!((0..n).all(|k| contacts.clear(f64::from(k) + 0.5, 0.4)));
+        assert!((0..n).all(|k| !contacts.clear(f64::from(k) + 0.25, 0.4)));
+        contacts.row(1.0, 1.5);
+        assert!(contacts.clear(5.0, 0.4));
+    }
+
+    /// A contact, a loop of one point, is moved into the outer loop's window as a hole is, to
+    /// the copy inside a loop wider than a period, and stays where it lies in the window
+    /// already, on its very end too (a seam).
+    #[test]
+    fn a_contact_a_period_past_the_outer_loop_is_moved_inside_it() {
+        let moved = |outer: &[[f64; 2]], q: [f64; 2]| {
+            let mut s = gathered(&[outer.to_vec()]);
+            let i = s.uv.len();
+            s.push(Point2::new(q[0], q[1]), Point3::ORIGIN, Some(99), false);
+            s.point_loops.push(i as u32);
+            beside(&mut s, [Some(10.0), None]);
+            s.uv[i]
+        };
+        let round = [[10.0, 0.0], [20.0, 0.0], [20.0, 4.0], [10.0, 4.0]];
+        assert_eq!(moved(&round, [23.0, 1.0]), Point2::new(13.0, 1.0));
+        assert_eq!(moved(&round, [3.0, 1.0]), Point2::new(13.0, 1.0));
+        for x in [10.0, 12.0, 20.0] {
+            assert_eq!(moved(&round, [x, 1.0]), Point2::new(x, 1.0));
+        }
+        let strip = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 4.0],
+            [40.0, 16.0],
+            [40.0, 19.0],
+            [0.0, 3.0],
+        ];
+        assert_eq!(moved(&strip, [22.0, 1.0]), Point2::new(2.0, 1.0));
+    }
+
+    /// The mend of folds takes a face's inner points out and lays them anew: a contact is no
+    /// inner point, and is named by its new number after.
+    #[test]
+    fn a_contact_is_not_taken_out_with_the_inner_points() {
+        let mut s = gathered(&[vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]]]);
+        s.push(Point2::new(1.0, 1.0), Point3::ORIGIN, None, false);
+        s.push(Point2::new(2.0, 2.0), Point3::ORIGIN, Some(99), false);
+        s.point_loops.push(5);
+        assert_eq!(drop_inner(&mut s, &[[0, 4, 5]], &[0]), Some(true));
+        assert_eq!((s.uv.len(), s.point_loops.as_slice()), (5, &[4][..]));
+        assert_eq!(s.uv[4], Point2::new(2.0, 2.0));
+    }
+
+    /// The crossing of a structured grid nearest a contact gives way to it within the
+    /// clearance of both its lines, and no other does.
+    #[test]
+    fn a_grid_gives_way_to_a_contact() {
+        let taken = |x: f64, y: f64| {
+            let mut s = Points::default();
+            s.push(Point2::new(x, y), Point3::ORIGIN, Some(0), false);
+            s.point_loops.push(0);
+            let (us, vs) = ([1.0, 2.0, 3.0], [1.0, 3.0]);
+            let all: Vec<Point2> = (vs.iter())
+                .flat_map(|&v| us.iter().map(move |&u| Point2::new(u, v)))
+                .collect();
+            let mut kept = all.clone();
+            clear_of_contacts(&s, [(&us, (0.0, 4.0)), (&vs, (0.0, 4.0))], &mut kept);
+            all.into_iter()
+                .filter(|p| !kept.contains(p))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(taken(2.0, 1.0), [Point2::new(2.0, 1.0)]);
+        assert_eq!(taken(2.3, 2.7), [Point2::new(2.0, 3.0)]);
+        assert_eq!(taken(0.7, 1.3), [Point2::new(1.0, 1.0)]);
+        for (x, y) in [(2.5, 1.0), (2.0, 2.0), (0.2, 1.0), (3.9, 3.9)] {
+            assert!(taken(x, y).is_empty(), "{x} {y}");
+        }
     }
 
     /// PF3880: a display lattice crowds no row between close nodes. A quarter round of a unit

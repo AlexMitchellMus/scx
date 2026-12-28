@@ -2569,9 +2569,16 @@ fn grid_face(
 ) -> Result<(), TessError> {
     let id = face.id();
     let surface = face.surface();
-    let chord = gather(mesh, lines, face, s, grid.zone, &|a, b| {
-        grid.pole_steps(a, b)
-    })?;
+    let chord = gather(
+        mesh,
+        lines,
+        face,
+        s,
+        grid.zone,
+        &|a, b| grid.pole_steps(a, b),
+        budget,
+        stop,
+    )?;
     let first = s.uv.len();
     let on = grid.on_face(surface);
     let plain = |c: &Corners| on.check(c);
