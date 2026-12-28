@@ -32,7 +32,7 @@ fn union(a: &Brep, b: &Brep) -> Brep {
 fn ask(edges: Vec<EdgeId>, r: f64) -> [BlendAsk; 1] {
     [BlendAsk {
         edges,
-        size: Size::Radius(Length::from_mm(r)),
+        size: crate::Size::Radius(Length::from_mm(r)),
         section: Section::Circle,
     }]
 }
