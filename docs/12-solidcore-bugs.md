@@ -351,15 +351,10 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`flat-boxes-that-cross-far-out-called-disjoint`](#flat-boxes-that-cross-far-out-called-disjoint): two flat boxes that cross far from the origin are said to be apart.
 - [`spans-that-meet-past-the-seam-become-a-point`](#spans-that-meet-past-the-seam-become-a-point): two spans of a circle that together cover it give the point where they meet.
-
 - [`arc-almost-straight-bends-the-wrong-way`](#arc-almost-straight-bends-the-wrong-way): an arc to a point 1e-9 to 1e-7 off straight ahead can get a wrong radius, even a negative one.
-- [`flat-boxes-that-cross-far-out-called-disjoint`](#flat-boxes-that-cross-far-out-called-disjoint): two flat boxes that cross far from the origin are said to be apart.
-- [`spans-that-meet-past-the-seam-become-a-point`](#spans-that-meet-past-the-seam-become-a-point): two spans of a circle that together cover it give the point where they meet.
-
 - [`directed-search-drops-large-boxes`](#directed-search-drops-large-boxes): a search along a direction drops boxes that touch when they are large, and boxes that miss by less than the tolerance.
 - [`rotated-search-drops-turned-pairs`](#rotated-search-drops-turned-pairs): a search on curves turned into one plane drops boxes that only a turn of about half a circle brings together.
 - [`perspective-search-drops-near-boxes`](#perspective-search-drops-near-boxes): a search for points that one eye sees as one drops boxes near the eye that hold such points.
-
 - [`unit-of-extreme-vector`](#unit-of-extreme-vector): the unit vector of a very long or non-finite vector is zero or NaN, with no error.
 - [`utilities-overflow-silently`](#utilities-overflow-silently): distances, feet and intersections of points, lines and planes overflow silently.
 - [`axis-lengths-leave-the-range`](#axis-lengths-leave-the-range): the length of a very long or very short axis of a transform is infinite or zero.
