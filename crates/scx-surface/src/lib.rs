@@ -309,8 +309,8 @@ pub use trim_image::{ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_image, 
 pub use trough::{Half, MARGIN, Trough, TroughError, facing_trough};
 pub use turns::{TurnedHit, Turns};
 pub use volume_map::{
-    BSplineVolume, Bend, CurveImage, CurveNot, CurveParam, Fit, HelixImage, Image, MapError,
-    NotExact, Polar, Twist, Uv, VolumeMap,
+    BSplineVolume, Bend, CurveImage, CurveNot, CurveParam, Fit, HelixImage, Image, MapChain,
+    MapError, NotExact, Polar, Twist, Uv, VolumeMap,
 };
 pub use volume_map::{CurveInVolume, InVolumeError, KnotJoin, VolumeAxis, VolumeError};
 

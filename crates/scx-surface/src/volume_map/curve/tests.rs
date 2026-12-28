@@ -7,7 +7,7 @@ use std::f64::consts::PI;
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::*;
-use crate::volume_map::{Bend, Twist};
+use crate::volume_map::{Bend, MapChain, Twist};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -435,7 +435,7 @@ fn a_chain_is_exact_when_every_step_is_and_fitted_whole_otherwise() {
     let f = world();
     // A line along u at v0, w0: the bend (a radial line at an angle), then a twist (square
     // to the axis): exact, the parameter kept.
-    let chain = VolumeMap::Chain(vec![bend(f, 3.0), twist(f, 5.0)].into());
+    let chain = VolumeMap::Chain(MapChain::new(vec![bend(f, 3.0), twist(f, 5.0)]));
     let c = line(p(1.0, 1.5, 0.8), Vec3::new(1.0, 0.0, 0.0));
     let img = assert_exact(&chain, &c, span(0.0, 2.0));
     assert!(matches!(
@@ -456,12 +456,12 @@ fn a_chain_is_exact_when_every_step_is_and_fitted_whole_otherwise() {
         }
     ));
     // A twist then a bend of a line along the axis: a helix, bent: fitted whole.
-    let chain = VolumeMap::Chain(vec![twist(f, 6.0), bend(f, 4.0)].into());
+    let chain = VolumeMap::Chain(MapChain::new(vec![twist(f, 6.0), bend(f, 4.0)]));
     let c = line(p(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
     let fit = assert_fitted(&chain, &c, span(0.0, 3.0), 1e-6);
     eprintln!("chain {}: spans {}", 1e-6, fit.spans.len());
     // A round trip: the unbend of the bend's image of a general line is the line.
-    let rt = VolumeMap::Chain(vec![bend(f, 3.0), unbend(f, 3.0)].into());
+    let rt = VolumeMap::Chain(MapChain::new(vec![bend(f, 3.0), unbend(f, 3.0)]));
     let c = line(p(2.0, 0.3, 0.0), Vec3::new(0.5, 0.5, 1.0));
     let fit = assert_fitted(&rt, &c, span(0.0, 1.0), 1e-8);
     for t in samples(span(0.0, 1.0), 50) {

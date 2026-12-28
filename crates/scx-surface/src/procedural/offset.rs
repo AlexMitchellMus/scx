@@ -1229,6 +1229,11 @@ impl Offset {
         }
     }
 
+    /// The nets the base's smooth poles are read on, at most one a side.
+    pub(crate) fn pole_factors(&self) -> impl Iterator<Item = &NurbsSurface<3>> {
+        self.poles.factors.iter().map(PoleFactor::factor)
+    }
+
     /// `uv` in the base's own parameters.
     pub(crate) fn on_base(&self, uv: Extent2d) -> Option<Extent2d> {
         let (lo, hi) = (uv.min(), uv.max());

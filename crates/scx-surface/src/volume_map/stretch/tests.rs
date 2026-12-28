@@ -1,12 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! The stretch bound holds the Jacobian, grows near the unbend's axis and has none on it.
 
-use std::sync::Arc;
-
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
-use super::super::{Bend, Twist};
+use super::super::{Bend, MapChain, Twist};
 use super::*;
 
 fn mm(x: f64) -> Length {
@@ -46,7 +44,7 @@ fn stretch_bounds_the_jacobian() {
     let maps = [
         bend(1.5),
         twist(-2.0),
-        VolumeMap::Chain(Arc::from([bend(2.0), twist(3.0)])),
+        VolumeMap::Chain(MapChain::new([bend(2.0), twist(3.0)])),
     ];
     let dirs = [
         Vec3::new(1.0, 0.0, 0.0),
@@ -86,7 +84,7 @@ fn a_curves_own_enclosure_is_tighter_than_its_world_box() {
     // A line along the frame's z at u = 2, v = -0.3 (the long edge of a thin block), under a
     // bend then unbend of d = 0.4 in a skew frame: its world box turned back reaches the
     // axis, its own enclosure does not.
-    let chain = VolumeMap::Chain(Arc::from([bend(0.4), unbend(0.4)]));
+    let chain = VolumeMap::Chain(MapChain::new([bend(0.4), unbend(0.4)]));
     let (a, b) = (at([2.0, -0.3, 0.0]), at([2.0, -0.3, 2.0]));
     let l = Curve::Line(Line::new(a, b - a).unwrap());
     let span = Extent1d::new(0.0, 1.0).unwrap();

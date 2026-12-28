@@ -10,16 +10,18 @@ use scx_brep::op::PlainCx;
 use scx_local::room::{Faces, pay};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::blend::{BlendNet, NetParts, SpanClaim, Undecided};
-use scx_surface::{BlendSurface, Definition, Procedural, Surface};
+use scx_surface::{
+    BlendSurface, Definition, InVolume, MapChain, Plane, Procedural, Surface, Twist, VolumeMap,
+};
 
-/// A unit cube whose top lies on a blend's flat net of `spans` spans, trimmed by four straight
-/// edges, with no box read yet.
-fn cube(spans: u32) -> Brep {
+/// A blend's flat net of `spans` spans over the unit square at `z = 1`.
+fn dense(spans: u32) -> Procedural {
     let (surface, _) = round_blend(1.0, 1.0);
     let Surface::Procedural(p) = &surface else {
         panic!("not procedural")
@@ -57,7 +59,27 @@ fn cube(spans: u32) -> Brep {
         reserve: None,
     })
     .unwrap();
-    let top = Procedural::new(BlendSurface::from(net)).unwrap();
+    Procedural::new(BlendSurface::from(net)).unwrap()
+}
+
+/// The plane `z = 1` under a chain of `maps` small twists about z, the last half of them a chain
+/// in the chain: the same plane again, turned in itself, but only a fit says so.
+fn chained(maps: usize) -> Procedural {
+    let at = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+    let twist = VolumeMap::Twist(Twist::new(at(0.0), mm(1e6)).unwrap());
+    let half = vec![twist.clone(); maps / 2];
+    let mut all = half.clone();
+    all.push(VolumeMap::Chain(MapChain::new(half)));
+    let map = VolumeMap::Chain(MapChain::new(all));
+    let over = Extent2d::from_bounds(-0.5, -0.5, 1.5, 1.5).unwrap();
+    let (mut budget, go) = (Budget::unlimited(), Stop::new());
+    let base = Surface::Plane(Plane::new(at(1.0)));
+    let made = InVolume::new(base, map, over, 1e-7, &mut budget, &go).unwrap();
+    Procedural::new(Definition::InVolume(made)).unwrap()
+}
+
+/// A unit cube with its top on `top`, trimmed by four straight edges, with no box read yet.
+fn cube(top: Procedural) -> Brep {
     let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
     let mut pc = PlainCx::new();
     let cube = scx_make::block(&frame, [mm(1.0); 3], &mut pc.cx(&doc()));
@@ -74,56 +96,74 @@ fn cube(spans: u32) -> Brep {
     b
 }
 
-/// A face on a blend's net with a thousand spans inside and four straight edges round it: the net
-/// is asked for before its box, whether that is at hand or not, and a refusal, a short grant or a
-/// stop there ends the reading.
-#[test]
-fn a_dense_net_under_a_blend_is_paid_for_before_its_box() {
-    const SPANS: u32 = 1000;
-    // 3 n + 1 rows of 3, and the knots
-    const NET: usize = 3 * (3 * SPANS as usize + 1) + 3 * SPANS as usize + 5 + 6;
-    let read = |b: &Brep, limit: usize| {
-        let mut asked = Vec::new();
-        let got = Faces::of(b, &mut |n| {
-            asked.push(n);
-            if n > limit { Err(()) } else { Ok(()) }
-        });
-        (got.is_ok(), asked)
-    };
-    let (few, dense) = (cube(1), cube(SPANS));
-    for f in dense.faces() {
+/// What is asked for, in order, up to the first request over `limit`, which is refused.
+fn read(b: &Brep, limit: usize) -> (bool, Vec<usize>) {
+    let mut asked = Vec::new();
+    let got = Faces::of(b, &mut |n| {
+        asked.push(n);
+        if n > limit { Err(()) } else { Ok(()) }
+    });
+    (got.is_ok(), asked)
+}
+
+/// `b`'s one large request, `large`, is made before the box it is for: a refusal, a grant one
+/// short and a stop there end the reading, and nothing depends on whether a box is at hand.
+fn paid_first(mut b: Brep, large: usize) -> usize {
+    for f in b.faces() {
         assert_eq!(f.uses().count(), 4);
     }
-    // Refused where the net is asked for: nothing is asked after it.
-    let (done, asked) = read(&dense, 1000);
-    assert!(!done && asked.last() == Some(&NET), "{asked:?}");
-    let (done, all) = read(&dense, usize::MAX);
+    let (done, asked) = read(&b, 1000);
+    assert!(!done && asked.last() == Some(&large), "{asked:?}");
+    let (done, all) = read(&b, usize::MAX);
     assert!(done && all.starts_with(&asked));
     assert_eq!(all.iter().filter(|&&n| n > 1000).count(), 1);
-    assert_eq!(read(&dense, usize::MAX), (true, all.clone()));
-    let total = |all: &[usize]| all.iter().sum::<usize>();
-    let least = total(&read(&few, usize::MAX).1);
-    assert_eq!(total(&all), least + 12 * (SPANS as usize - 1));
-
-    let before = total(&asked) - NET;
-    let mut dense = dense;
-    for (grant, end) in [
-        (before + NET - 1, ErrorKind::Exhausted),
-        (total(&all) - 1, ErrorKind::Exhausted),
-    ] {
-        dense.shed_cells();
+    assert_eq!(read(&b, usize::MAX), (true, all.clone()));
+    let (before, total) = (
+        asked.iter().sum::<usize>() - large,
+        all.iter().sum::<usize>(),
+    );
+    for grant in [before + large - 1, total - 1] {
+        b.shed_cells();
         let (mut budget, go) = (Budget::new(grant as u64), Stop::new());
-        let got = Faces::of(&dense, &mut |n| pay(n, &mut budget, &go));
-        assert_eq!(got.err().map(|e| e.kind()), Some(end), "{grant}");
+        let got = Faces::of(&b, &mut |n| pay(n, &mut budget, &go));
+        let end = got.err().map(|e| e.kind());
+        assert_eq!(end, Some(ErrorKind::Exhausted), "{grant}");
     }
-    dense.shed_cells();
+    b.shed_cells();
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let got = Faces::of(&dense, &mut |n| {
-        if n == NET {
+    let got = Faces::of(&b, &mut |n| {
+        if n == large {
             stop.set();
         }
         pay(n, &mut budget, &stop)
     });
     assert_eq!(got.err().map(|e| e.kind()), Some(ErrorKind::Cancelled));
     assert_eq!(budget.used(), before as u64);
+    total
+}
+
+/// A blend's net with a thousand spans inside and four straight edges round it.
+#[test]
+fn a_dense_net_under_a_blend_is_paid_for_before_its_box() {
+    const SPANS: u32 = 1000;
+    // 3 n + 1 rows of 3, and the knots
+    const NET: usize = 3 * (3 * SPANS as usize + 1) + 3 * SPANS as usize + 5 + 6;
+    let total = paid_first(cube(dense(SPANS)), NET);
+    let (_, few) = read(&cube(dense(1)), usize::MAX);
+    let least = few.iter().sum::<usize>();
+    assert_eq!(total, least + 12 * (SPANS as usize - 1));
+}
+
+/// A plane under a chain of a thousand maps, four straight edges round it: each of the box's 16
+/// evaluations applies them all.
+#[test]
+fn a_long_chain_of_maps_is_paid_for_before_the_box() {
+    const MAPS: usize = 1000;
+    let top = chained(MAPS);
+    assert!(top.bound() > 0.0);
+    let n = top.net();
+    let knots = |axis| n.knot_vector(axis).knots().len();
+    let net = knots(ParamAxis::U) + knots(ParamAxis::V) + n.points().points().len();
+    // The maps, the two chains and the plane.
+    paid_first(cube(top), net + 16 * (MAPS + 2 + 1));
 }

@@ -90,6 +90,7 @@ use crate::Pole;
 use crate::approximate::{ApproximateError, BoxJet, Ended, NetCells};
 use crate::blend::NetError;
 use crate::edit::{UvMap, scale_of, similar};
+use crate::enclose;
 use crate::error::SurfaceError;
 use crate::extend::within;
 use crate::invert::{self, Closest, Inversion, Periods};
@@ -2182,6 +2183,9 @@ pub struct Procedural {
     net: Arc<NurbsSurface<3>>,
     bound: f64,
     ended: Ended,
+    /// How many stored numbers one evaluation of the definition may read
+    /// ([`Procedural::reads`]), counted once from a base's own count: a function of `def`.
+    reads: usize,
     /// What building the definition again is known to give ([`Procedural::rebuilds_exactly`]).
     rebuilt: Rebuilt,
     /// The proved gap of a net whose bound is an estimate, once asked for
@@ -2352,6 +2356,7 @@ impl Procedural {
         {
             let (net, bound, ended) = path::fit(&s.profile, &s.motion, m)?;
             return Ok(Self {
+                reads: enclose::numbers_read(&def),
                 def,
                 net: Arc::new(net),
                 bound,
@@ -2369,6 +2374,7 @@ impl Procedural {
             }
             let (net, bound, ended) = draft::fit(w)?;
             return Ok(Self {
+                reads: enclose::numbers_read(&def),
                 def,
                 net: Arc::new(net),
                 bound,
@@ -2392,6 +2398,7 @@ impl Procedural {
             _ => Ended::Within,
         };
         Ok(Self {
+            reads: enclose::numbers_read(&def),
             def,
             net,
             bound,
@@ -2514,8 +2521,10 @@ impl Procedural {
         let keep = matches!(base.rebuilt, Rebuilt::Fitted)
             && matches!(&base.def, Definition::Sweep(s)
                 if s.path().is_some_and(|m| identity_bits(m.place())));
+        let def = Definition::Sweep(placed);
         Ok(Self {
-            def: Definition::Sweep(placed),
+            reads: enclose::numbers_read(&def),
+            def,
             net: Arc::new(net),
             bound,
             ended: base.ended,
@@ -2574,8 +2583,10 @@ impl Procedural {
         } else {
             (proved.bound, Ended::Floor)
         };
+        let def = Definition::Sweep(placed);
         Ok(Self {
-            def: Definition::Sweep(placed),
+            reads: enclose::numbers_read(&def),
+            def,
             net: Arc::new(net),
             bound,
             ended,
@@ -2595,8 +2606,10 @@ impl Procedural {
             return Ok(Self::clone(&base));
         }
         let (net, bound) = base::mapped_net(&base.net, base.bound, &place)?;
+        let def = Definition::DraftWall(wall.placed(place));
         Ok(Self {
-            def: Definition::DraftWall(wall.placed(place)),
+            reads: enclose::numbers_read(&def),
+            def,
             net: Arc::new(net),
             bound,
             ended: base.ended,
@@ -3170,6 +3183,13 @@ impl Procedural {
             }) => m.su_jump(u, profile.point(v, near.y)),
             _ => 0.0,
         }
+    }
+
+    /// How many stored numbers (knots, control points, stations, path pieces, volume maps) one
+    /// evaluation of the definition over a box may read, its bases' included, at least 1. Read,
+    /// not counted: no list and no base is visited.
+    pub(crate) const fn reads(&self) -> usize {
+        self.reads
     }
 
     /// The arcs a box is cut at in each direction (`None`: no breaks), each arc in `per`.
@@ -3940,6 +3960,7 @@ impl Procedural {
             (Definition::DraftWall(w), axis) => Definition::DraftWall(w.reversed(axis)),
         };
         let s = Self {
+            reads: enclose::numbers_read(&def),
             def,
             net: Arc::new(self.net.reversed(axis)),
             bound: self.bound,
@@ -4018,6 +4039,7 @@ impl Procedural {
                     _ => Rebuilt::Unknown,
                 };
                 let s = Self {
+                    reads: enclose::numbers_read(&def),
                     def,
                     net: Arc::new(net),
                     bound,

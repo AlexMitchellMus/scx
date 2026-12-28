@@ -73,7 +73,7 @@ impl Surface {
 
     /// How much stored data [`Self::box_over`] reads over `uv`, for a caller that pays for the
     /// call before it makes it: the numbers held (knots, control points, path pieces, stations)
-    /// under the surface, each as often as the box evaluates what holds it, up to a fixed factor
+    /// under the surface and the volume maps applied, each as often as the box evaluates what holds it, up to a fixed factor
     /// for the degree and the bisections. A net counts once. A definition counts for every part it
     /// is enclosed over, with the generator, path or base under it, a base's own definition too.
     ///
@@ -1829,7 +1829,7 @@ fn procedural_work(p: &Procedural, uv: Extent2d) -> usize {
     let (cu, cv) = p.cuts(PER_ARC);
     let count = |(lo, hi), cut| parts((lo, hi), cut).map_or(0, |all| all.len());
     let evals = count((uv.min().x, uv.max().x), cu) * count((uv.min().y, uv.max().y), cv);
-    let mut work = evals.saturating_mul(definition_numbers(p));
+    let mut work = evals.saturating_mul(p.reads());
     if let (None, Definition::Offset(o)) = (on_net, p.definition()) {
         // The base's box, and its normal's.
         let base = o.on_base(uv).map_or(0, |b| o.base().box_work(b));
@@ -1838,8 +1838,9 @@ fn procedural_work(p: &Procedural, uv: Extent2d) -> usize {
     work.saturating_add(on_net.unwrap_or(0))
 }
 
-/// How many stored numbers one evaluation of the definition over a box may read, at least 1.
-fn definition_numbers(p: &Procedural) -> usize {
+/// [`Procedural::reads`] of a definition being made: the lists its evaluation goes through,
+/// and for a base the count the base keeps.
+pub(crate) fn numbers_read(def: &Definition) -> usize {
     let generator = |g: Generator| match g {
         Generator::Line { .. } | Generator::Conic { .. } => 1,
         Generator::Nurbs(n) => n.knots().len() + n.points().len(),
@@ -1847,10 +1848,10 @@ fn definition_numbers(p: &Procedural) -> usize {
     };
     let base = |s: &Surface| match s {
         Surface::Nurbs(n) => numbers(n),
-        Surface::Procedural(p) => definition_numbers(p),
+        Surface::Procedural(p) => p.reads(),
         _ => 1,
     };
-    match p.definition() {
+    match def {
         Definition::Revolution(r) => generator(r.generator()),
         Definition::Extrusion(e) => generator(e.generator()),
         Definition::DraftWall(w) => generator(w.generator()),
@@ -1861,8 +1862,11 @@ fn definition_numbers(p: &Procedural) -> usize {
             };
             generator(s.generator()) + along
         }
-        Definition::InVolume(v) => base(v.base()),
-        Definition::Offset(o) => base(o.base()),
+        Definition::InVolume(v) => base(v.base()).saturating_add(v.map().steps()),
+        // A smooth pole of the base is read on its factor.
+        Definition::Offset(o) => {
+            (o.pole_factors()).fold(base(o.base()), |n, f| n.saturating_add(numbers(f)))
+        }
         Definition::Blend(b) => numbers(b.net()),
     }
 }
@@ -4165,5 +4169,56 @@ mod tests {
         let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
         let ball = Surface::Sphere(Sphere::new(frame, mm(1.0), Sense::Forward).unwrap());
         assert_eq!(ball.box_work(uv), 0);
+    }
+
+    /// Every map of a chain is applied at each evaluation: a chain's members count, a chain among
+    /// them with its own, and what lies under an in-volume surface or an offset of one.
+    #[test]
+    fn a_box_s_work_counts_every_map_of_a_chain() {
+        use crate::{Bend, InVolume, MapChain, Offset, Twist, VolumeMap};
+        use scx_num::budget::Stop;
+        let world = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let twist = VolumeMap::Twist(Twist::new(world, mm(1e6)).unwrap());
+        let chain = |m: Vec<VolumeMap>| VolumeMap::Chain(MapChain::new(m));
+        let plain = chain(vec![twist.clone(); 40]);
+        let nested = chain(vec![chain(vec![plain.clone(); 3]), twist.clone()]);
+        let bend = VolumeMap::Bend(Bend::new(world, mm(1.0)).unwrap());
+        assert_eq!(
+            [&twist, &bend, &chain(vec![])].map(VolumeMap::steps),
+            [1; 3]
+        );
+        assert_eq!([&plain, &nested].map(VolumeMap::steps), [41, 3 * 41 + 3]);
+        assert_eq!(nested.inverted().steps(), nested.steps());
+
+        // A plane across the twists' axis, leaning, so that they bend it.
+        let lean = Frame::new(Point3::ORIGIN, Vec3::new(0.0, 1.0, 1.0), Vec3::X).unwrap();
+        let flat = Surface::Plane(Plane::new(lean));
+        let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let made = |d: Definition| Surface::Procedural(Arc::new(Procedural::new(d).unwrap()));
+        let under = |base: &Surface, map: &VolumeMap| {
+            let (mut budget, go) = (Budget::unlimited(), Stop::new());
+            let v = InVolume::new(base.clone(), map.clone(), uv, 1e-3, &mut budget, &go);
+            made(Definition::InVolume(v.unwrap()))
+        };
+        // What one evaluation is charged, the net's own part taken off.
+        let each = |s: &Surface| {
+            let Surface::Procedural(p) = s else { return 0 };
+            assert!(p.bound() > 0.0);
+            let evals = PER_ARC * PER_ARC;
+            assert_eq!((s.box_work(uv) - numbers(p.net())) % evals, 0);
+            (s.box_work(uv) - numbers(p.net())) / evals
+        };
+        assert_eq!(each(&under(&flat, &twist)), 1 + 1);
+        assert_eq!(each(&under(&flat, &plain)), 1 + 41);
+        let deep = under(&flat, &nested);
+        assert_eq!(each(&deep), 1 + 126);
+        assert_eq!(each(&under(&deep, &plain)), 1 + 126 + 41);
+        let (mut budget, go) = (Budget::unlimited(), Stop::new());
+        let off = Offset::new(deep, mm(0.1), uv, 1e-3, &mut budget, &go).unwrap();
+        let off = made(Definition::Offset(off));
+        assert_eq!(each(&off), 1 + 126);
+        // Placed, the count stays.
+        let turn = scx_num::math::Affine::translation(Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(each(&off.transformed(&turn).unwrap().0), 1 + 126);
     }
 }
