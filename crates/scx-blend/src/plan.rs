@@ -63,7 +63,7 @@ use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
 use scx_num::tol::within_contact_tol;
 use scx_num::units::Length;
-use scx_surface::blend::{EndWall, Section, Side};
+use scx_surface::blend::{Section, SectionWall, Side};
 
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -1555,7 +1555,7 @@ fn inside_end_faces(
         let p = lifted(l.point());
         let held = match &surface {
             Surface::Plane(_) => EndPlane::of(&surface, inward).is_some_and(|end| {
-                let wall = EndWall::Plane {
+                let wall = SectionWall::Plane {
                     origin: end.origin,
                     out: end.normal,
                 };
@@ -1573,7 +1573,7 @@ fn inside_end_faces(
                 } else {
                     (off - Ivl::from(clear)).lo > radius
                 };
-                let wall = EndWall::Cylinder {
+                let wall = SectionWall::Cylinder {
                     origin,
                     axis,
                     radius,
@@ -1780,7 +1780,7 @@ fn end_reach(body: &Brep, run: &Run, v: VertexId, l: &Leave, scale: f64) -> Opti
 /// The decision site [`Owed::EndReads`]: shown over the crossing's whole stretch of the run on
 /// one branch of stations, and `false` where that is not enclosed; under `Proofs::Sample` read
 /// at its middle.
-fn section_clear(run: &Run, l: &Leave, wall: &EndWall, tol: f64) -> bool {
+fn section_clear(run: &Run, l: &Leave, wall: &SectionWall, tol: f64) -> bool {
     let blend = run.blend();
     let [r0, r1] = blend.supports();
     let at = |t: f64| {
