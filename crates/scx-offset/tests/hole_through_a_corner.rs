@@ -8,13 +8,15 @@
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
+use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{HoleWhy, Join, OffsetError, OffsetUnsupported, offset_faces};
 
 use crate::sc_b12::{
-    block, counts, cut, cylinder, face_at, fillet, frame, mm, polygon, rel, vol, with_cx,
+    block, common, counts, cut, cylinder, extrude_in, face_at, fillet, frame, mm, polygon, rel,
+    vol, with_cx,
 };
 
 /// A plate 10 thick over x 0 to `x`, y `y` to 40, the corner at (x, y) rounded by `r`.
@@ -149,26 +151,189 @@ fn a_cut_corner_follows_wherever_it_stands() {
     }
 }
 
-/// What the look at the hole, the filling, the move and the drilling take is all said, once, and a
-/// grant short of it ends the move, wherever that falls.
+/// `b` with every loop beginning `k` edges on.
+fn begun(b: &Brep, k: usize) -> Brep {
+    let mut draft = b.edit();
+    for f in b.faces().map(scx_brep::Face::id) {
+        draft
+            .edit_face(f, |r| {
+                for l in &mut r.loops {
+                    let n = l.uses.len();
+                    l.uses.rotate_left(k % n.max(1));
+                }
+            })
+            .unwrap();
+    }
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// The most edges a loop of `b` has.
+fn longest(b: &Brep) -> usize {
+    b.faces()
+        .flat_map(|f| f.loops().map(|l| l.uses().count()).collect::<Vec<_>>())
+        .max()
+        .unwrap()
+}
+
+/// A plate under a roof that falls from 10 at the corner to 2 at the far end, 80 off: the hole opens on
+/// it, whichever edge the roof's loop begins on, the low far one too.
+#[test]
+fn a_hole_opens_on_a_leaning_roof_wherever_its_loop_begins() {
+    // the corner at (x, y) rounded by 10, the roof z = 10 - x / 10
+    let under = |[x, y]: [f64; 2]| {
+        let side = [[x, 0.0], [80.0, 0.0], [80.0, 2.0], [x, 10.0 - 0.1 * x]];
+        let at = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        let b = extrude_in(&at, polygon(&side), Vec::new(), -40.0, -y);
+        fillet(&b, &[[x, y, 5.0]], 10.0)
+    };
+    let hole = bore([4.0, 4.0], 3.0, -5.0);
+    let b = cut(&under([0.0; 2]), &hole);
+    for k in 0..longest(&b) {
+        let b = begun(&b, k);
+        for d in [-1.0, 0.5] {
+            let want = cut(&under([0.0, -d]), &hole);
+            follows(
+                &b,
+                &[([20.0, 0.0, 4.0], d)],
+                &want,
+                &format!("front {d}, {k}"),
+            );
+            let want = cut(&under([-d, 0.0]), &hole);
+            follows(
+                &b,
+                &[([0.0, 20.0, 4.0], d)],
+                &want,
+                &format!("side {d}, {k}"),
+            );
+        }
+    }
+}
+
+/// A round notch in the front of a block parts the round over the front, and stands on its own floor: it
+/// is no hole to fill, whichever edges its loops begin on, and the top moves with the notch deeper.
+#[test]
+fn a_notch_that_stands_on_a_floor_stays_a_notch_wherever_its_loops_begin() {
+    let part = |h: f64| {
+        let b = fillet(&block([0.0; 3], [40.0, 30.0, h]), &[[20.0, 0.0, h]], 2.0);
+        cut(&b, &bore([20.0, 0.0], 4.0, 12.0))
+    };
+    let b = part(20.0);
+    for k in 0..longest(&b) {
+        let b = begun(&b, k);
+        for d in [2.0, -1.0] {
+            follows(
+                &b,
+                &[([20.0, 25.0, 20.0], d)],
+                &part(20.0 + d),
+                &format!("{d}, {k}"),
+            );
+        }
+    }
+}
+
+/// The same notch on a floor that leans, so steep that it meets the wall both sides of the middle too.
+#[test]
+fn a_notch_on_a_leaning_floor_stays_a_notch() {
+    for lean in [0.2, 1.0] {
+        let low = [
+            [0.0, 12.0 - 20.0 * lean],
+            [40.0, 12.0 + 20.0 * lean],
+            [40.0, 80.0],
+            [0.0, 80.0],
+        ];
+        let at = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        let over = extrude_in(&at, polygon(&low), Vec::new(), -30.0, 30.0);
+        let tool = common(&bore([20.0, 0.0], 4.0, 0.0), &over);
+        let part = |h: f64| {
+            let b = fillet(&block([0.0; 3], [40.0, 30.0, h]), &[[20.0, 0.0, h]], 2.0);
+            cut(&b, &tool)
+        };
+        let b = part(20.0);
+        for k in 0..longest(&b) {
+            follows(
+                &begun(&b, k),
+                &[([20.0, 25.0, 20.0], 2.0)],
+                &part(22.0),
+                &format!("{lean}, {k}"),
+            );
+        }
+    }
+}
+
+/// A side that leans, as a mould's does: a hole that breaks out through it along all its length opens on
+/// it, also where the hole's axis passes from the part to the open.
+#[test]
+fn a_hole_out_through_a_leaning_side_is_a_hole() {
+    for lean in [0.05, 0.2] {
+        let ring = [
+            [0.0, 0.0],
+            [40.0, 0.0],
+            [40.0 - 10.0 * lean, 10.0],
+            [0.0, 10.0],
+        ];
+        let at = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        for c in [[36.0, 4.0], [38.5, 1.5], [40.0, 10.0]] {
+            let part = |y: f64| {
+                let b = extrude_in(&at, polygon(&ring), Vec::new(), -40.0, -y);
+                let b = fillet(&b, &[[40.0 - 5.0 * lean, y, 5.0]], 10.0);
+                cut(&b, &bore(c, 3.0, -5.0))
+            };
+            let what = format!("{lean} {c:?}");
+            follows(&part(0.0), &[([10.0, 0.0, 5.0], 0.25)], &part(-0.25), &what);
+        }
+    }
+}
+
+/// A stop set before the move is the answer, also where a hole parts the round.
+#[test]
+fn a_stop_ends_the_look_at_a_cut_corner() {
+    let (doc, stop) = (Document::default(), Stop::new());
+    stop.set();
+    let b = cut(&plate([40.0, 0.0], 10.0), &bore([36.0, 4.0], 3.0, -5.0));
+    let asks = [(face_at(&b, [10.0, 0.0, 5.0]), mm(0.25))];
+    let mut own = PlainCx::new();
+    let made = offset_faces(&b, &asks, Join::Extend, &mut own.cx_stopping(&doc, &stop));
+    assert_eq!(
+        made.map(|_| ()).map_err(|e| e.kind()),
+        Err(ErrorKind::Cancelled)
+    );
+}
+
+/// What the look at the hole, the filling, the move and the drilling take is all said, once, and every
+/// grant short of it ends the move. While the look is read nothing is spent past the grant; after it no more
+/// past it than the same move of the plate without a hole spends, whose own steps can overrun a little.
 #[test]
 fn a_short_grant_ends_the_look_at_a_cut_corner() {
     let doc = Document::default();
-    for (at, q) in [([36.0, 4.0], 3.0), ([30.0, 4.0], 4.5)] {
-        let b = cut(&plate([40.0, 0.0], 10.0), &bore(at, q, -5.0));
-        let asks = [(face_at(&b, [10.0, 0.0, 5.0]), mm(0.25))];
+    let plain = plate([40.0, 0.0], 10.0);
+    // the least grant that is enough by the report, and the most spent past a grant, below and from `look`
+    let read = |b: &Brep, look: u64, what: &str| {
+        let asks = [(face_at(b, [10.0, 0.0, 5.0]), mm(0.25))];
         let run = |grant: u64| {
             let mut own = PlainCx::with_budget(grant);
-            let made = offset_faces(&b, &asks, Join::Extend, &mut own.cx(&doc));
+            let made = offset_faces(b, &asks, Join::Extend, &mut own.cx(&doc));
             let told = made.map(|m| m.report.work).map_err(|e| e.kind());
             (told, own.charged())
         };
         let (free, whole) = run(1 << 40);
-        assert_eq!(free, Ok(whole), "{q}");
-        for grant in (0..160).chain([whole / 2, whole - 1]) {
+        assert_eq!(free, Ok(whole), "{what}");
+        let mut past = [0; 2];
+        for grant in 0..whole {
             let (told, spent) = run(grant);
-            assert_eq!(told, Err(ErrorKind::Exhausted), "{q}: {grant} of {whole}");
-            assert!(spent <= whole, "{q}: {grant}: {spent} of {whole}");
+            assert_eq!(
+                told,
+                Err(ErrorKind::Exhausted),
+                "{what}: {grant} of {whole}"
+            );
+            let over = &mut past[usize::from(grant > look)];
+            *over = spent.saturating_sub(grant).max(*over);
         }
+        past
+    };
+    let [_, most] = read(&plain, 0, "no hole");
+    // up to and with the grant that the look takes whole, the filling not begun
+    for (at, q, look) in [([36.0, 4.0], 3.0, 20), ([30.0, 4.0], 4.5, 31)] {
+        let past = read(&cut(&plain, &bore(at, q, -5.0)), look, &format!("{q}"));
+        assert!(past[0] == 0 && past[1] <= most, "{q}: {past:?}, {most}");
     }
 }

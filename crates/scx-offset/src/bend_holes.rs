@@ -22,7 +22,7 @@
 //! planes and cylinders along one direction that close round it (a slot, a punched square). It
 //! runs through, or ends inside the part on a flat floor square to it or in a cone's point. The
 //! material is outside its walls. A NURBS wall is read as the surface it is proved to be
-//! ([`scx_surface::recognize`]). (The pin takes one cylinder.)
+//! ([`scx_surface::recognize_kinds`]). (The pin takes one cylinder.)
 //!
 //! **How.** The walls are deleted (`scx_local`): each face the hole opens on runs on over the
 //! opening on its own surface. The tool is made of the hole's own profile, so it keeps its axis,
@@ -43,14 +43,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Changes, Document, Edge, EdgeId, EdgeShape, Entity, EntityChanges, Face, FaceId,
-    FaceSide, IdMap, Origin, Origins, RegionId, Tracked, UseGeom, Vertex, VertexId,
+    FaceSide, IdMap, Origin, Origins, RegionId, Tracked, UseGeom, Vertex,
 };
 use scx_curve::AxialRange;
-use scx_local::Offsetting;
+use scx_local::{Offsetting, TANGENT_ANGLE};
 use scx_make::{Made, MakeError, Span, Turn};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -62,14 +63,15 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::{Place, Region, Segment};
-use scx_surface::{Cylinder, Surface, recognize};
+use scx_surface::{Cylinder, RecognizeKinds, Surface, SurfaceError, recognize_kinds};
 
+use crate::between::read;
 use crate::error::{HoleWhy, OffsetDefect, OffsetError, OffsetUnsupported};
-use crate::join::Offset;
+use crate::join::{Offset, counted};
 use crate::margin::outward_sign;
 use crate::read_nets::OwnSurfaces;
 use crate::shell::solid_boolean;
-use crate::standing::{beside, renamed, tangent};
+use crate::standing::{beside, renamed, tangent_within};
 
 /// The steps an edge is read in where it proposes a direction ([`hole_from`]); [`straight`] then
 /// proves the corners along it.
@@ -181,16 +183,35 @@ struct Hole {
 /// The surface face `f` lies on: its own, or for a NURBS or procedural face, where the operation
 /// promotes geometry, the plane, cylinder or cone it is proved to be within the body's resolution.
 fn surface_of(body: &Brep, f: FaceId, rd: Reads<'_>) -> Option<Surface> {
-    let face = body.face(f)?;
+    let all = RecognizeKinds::All;
+    surface_within(body, f, all, rd, &mut Budget::unlimited()).ok()?
+}
+
+/// [`surface_of`], a net read as one of `kinds` alone, its certificate on `budget`.
+///
+/// # Errors
+///
+/// [`recognize_kinds`]'s.
+fn surface_within(
+    body: &Brep,
+    f: FaceId,
+    kinds: RecognizeKinds,
+    rd: Reads<'_>,
+    budget: &mut Budget,
+) -> Result<Option<Surface>, SurfaceError> {
+    let Some(face) = body.face(f) else {
+        return Ok(None);
+    };
     match face.surface() {
         s @ (Surface::Nurbs(_) | Surface::Procedural(_)) if rd.promotes => {
-            let zone = Accuracy::new(body.resolution().zone())?;
+            let (Some(zone), Some(over)) = (Accuracy::new(body.resolution().zone()), face.uv_box())
+            else {
+                return Ok(None);
+            };
             // O(the face's patches): one certificate, a leaf query.
-            recognize(s, &face.uv_box()?, zone, &mut Budget::unlimited(), rd.stop)
-                .ok()?
-                .map(|r| r.surface)
+            Ok(recognize_kinds(s, &over, zone, kinds, budget, rd.stop)?.map(|r| r.surface))
         }
-        s => Some(s.clone()),
+        s => Ok(Some(s.clone())),
     }
 }
 
@@ -214,6 +235,125 @@ fn outward(face: Face<'_>, reads: impl Fn(Edge<'_>) -> bool) -> Option<(Point3, 
         let n = face.surface().normal(on.point(t), [Approach::Above; 2])?;
         Some((curve.point(t), n.as_vec() * outward_sign(face)))
     })
+}
+
+/// Runs `f`, a part of the look, on `budget`, and notes in the scratch what it took: never more than
+/// there was, as a charge that did not fit was refused before what it stood for was read.
+fn paid<T>(
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    f: impl FnOnce(&mut Budget) -> Result<T, OffsetError>,
+) -> Result<T, OffsetError> {
+    let left = budget.remaining();
+    let made = f(budget);
+    cx.scratch.note_charged(left - budget.remaining());
+    made
+}
+
+/// [`counted`], for a step of the look that is an operation of its own: not begun where nothing is left
+/// for it. Within it a charge that does not fit is on the scratch like those that did, as everywhere a
+/// step runs out: past the grant by that one charge.
+fn begun<T, E, K>(
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+    op: impl FnOnce(&mut Cx<'_>) -> Result<T, E>,
+    report: impl FnOnce(&T) -> Option<&Report<K>>,
+) -> Result<Result<T, E>, OffsetError> {
+    if budget.remaining() == 0 {
+        return Err(OffsetError::Exhausted);
+    }
+    counted(budget, cx, op, report)
+}
+
+/// The surfaces and planes the look reads, each face once: a net's certificate is on the caller's
+/// budget and paid for one time, however many walls lead to the face.
+struct Look<'a> {
+    body: &'a Brep,
+    rd: Reads<'a>,
+    surfaces: BTreeMap<FaceId, Option<Surface>>,
+    flats: BTreeMap<FaceId, Option<(Point3, Vec3)>>,
+}
+
+impl<'a> Look<'a> {
+    const fn new(body: &'a Brep, rd: Reads<'a>) -> Self {
+        Self {
+            body,
+            rd,
+            surfaces: BTreeMap::new(),
+            flats: BTreeMap::new(),
+        }
+    }
+
+    /// [`surface_of`] face `f`, on `budget`.
+    ///
+    /// # Errors
+    ///
+    /// Stopped or exhausted.
+    fn surface(&mut self, f: FaceId, budget: &mut Budget) -> Result<Option<Surface>, OffsetError> {
+        if let Some(known) = self.surfaces.get(&f) {
+            return Ok(known.clone());
+        }
+        let made = self.read_as(f, RecognizeKinds::All, budget)?;
+        self.surfaces.insert(f, made.clone());
+        Ok(made)
+    }
+
+    /// The surface of face `f`, a net read as one of `kinds` alone.
+    fn read_as(
+        &self,
+        f: FaceId,
+        kinds: RecognizeKinds,
+        budget: &mut Budget,
+    ) -> Result<Option<Surface>, OffsetError> {
+        match surface_within(self.body, f, kinds, self.rd, budget) {
+            Ok(made) => Ok(made),
+            Err(SurfaceError::Stopped) => Err(OffsetError::Stopped),
+            Err(SurfaceError::Exhausted(_)) => Err(OffsetError::Exhausted),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// A point of the plane of face `f` and its normal out of the material, where `f` is a plane or
+    /// reads as one: the plane's own, whichever edge the face's loops start on.
+    ///
+    /// **Cost.** Nothing for a plane, and for a net its certificate and a unit an edge.
+    ///
+    /// # Errors
+    ///
+    /// Stopped or exhausted.
+    fn flat(
+        &mut self,
+        f: FaceId,
+        budget: &mut Budget,
+    ) -> Result<Option<(Point3, Vec3)>, OffsetError> {
+        if let Some(known) = self.flats.get(&f) {
+            return Ok(*known);
+        }
+        // a net is asked for a plane alone, unless it has been read already
+        let surface = match self.surfaces.get(&f) {
+            Some(known) => known.clone(),
+            None => self.read_as(f, RecognizeKinds::Plane, budget)?,
+        };
+        let plane = match surface {
+            Some(Surface::Plane(p)) => Some((p.frame().origin(), p.frame().z().as_vec())),
+            _ => None,
+        };
+        let made = match (plane, self.body.face(f)) {
+            (Some((p, z)), Some(face)) if matches!(face.surface(), Surface::Plane(_)) => {
+                Some((p, z * outward_sign(face)))
+            }
+            // the net's own normal says which side of the plane it is proved to be is out
+            (Some((p, z)), Some(face)) => {
+                for _ in face.uses() {
+                    read(budget, 1, self.rd.stop)?;
+                }
+                outward(face, |_| true).map(|(_, n)| (p, z * 1.0_f64.copysign(z.dot(n))))
+            }
+            _ => None,
+        };
+        self.flats.insert(f, made);
+        Ok(made)
+    }
 }
 
 /// Points along `edge` at equal steps, its ends among them.
@@ -768,39 +908,39 @@ fn opened(face: Face<'_>) -> bool {
 /// The faces past the hollow walls beside `face`, which turn: what a hole that breaks out through it
 /// parts from it. Each with that wall's edge on `face`; none of the faces that `face` has an edge with.
 ///
-/// **Cost.** A unit an edge of `face` and of each such wall.
+/// **Cost.** A unit an edge of `face` and of each such wall, and the nets among the walls.
 ///
 /// # Errors
 ///
 /// Stopped or exhausted.
 fn past_walls(
-    body: &Brep,
+    look: &mut Look<'_>,
     face: Face<'_>,
     budget: &mut Budget,
-    rd: Reads<'_>,
 ) -> Result<BTreeMap<FaceId, EdgeId>, OffsetError> {
-    let mut across = |of: Face<'_>| -> Result<BTreeMap<FaceId, EdgeId>, OffsetError> {
+    let (body, stop) = (look.body, look.rd.stop);
+    let across = |of: Face<'_>, budget: &mut Budget| {
         let mut out = BTreeMap::new();
         for u in of.uses() {
-            crate::between::read(budget, 1, rd.stop)?;
-            crate::blends::each_side(u.edge(), budget, rd.stop, |g| {
+            read(budget, 1, stop)?;
+            crate::blends::each_side(u.edge(), budget, stop, |g| {
                 out.entry(g).or_insert_with(|| u.edge().id());
             })?;
         }
         out.remove(&of.id());
-        Ok(out)
+        Ok::<_, OffsetError>(out)
     };
-    let near = across(face)?;
+    let near = across(face, budget)?;
     let mut past = BTreeMap::new();
     for (&g, &e) in &near {
         let Some(wall) = body.face(g) else { continue };
-        let sense = match surface_of(body, g, rd) {
+        let sense = match look.surface(g, budget)? {
             Some(Surface::Cylinder(c)) => c.sense(),
             Some(Surface::Cone(c)) => c.sense(),
             _ => continue,
         };
         if sense.sign() * outward_sign(wall) < 0.0 {
-            for h in across(wall)?.into_keys() {
+            for h in across(wall, budget)?.into_keys() {
                 past.entry(h).or_insert(e);
             }
         }
@@ -813,25 +953,27 @@ fn past_walls(
 /// a hole that breaks out through the round leaves a strip of it on each side, and no face with an
 /// opening (the pin's #41724, row `PF10906`).
 ///
-/// **Cost.** A unit a face of `past`.
+/// **Cost.** A unit a face of `past`, and the nets among them.
 ///
 /// # Errors
 ///
 /// Stopped or exhausted.
 fn other_strips(
-    body: &Brep,
+    look: &mut Look<'_>,
     face: Face<'_>,
     own: &Cylinder,
     past: &BTreeMap<FaceId, EdgeId>,
     budget: &mut Budget,
-    rd: Reads<'_>,
 ) -> Result<Vec<FaceId>, OffsetError> {
-    let tol = body.resolution().zone().mm();
+    let tol = look.body.resolution().zone().mm();
     let own = Surface::Cylinder(*own);
     let mut strips = Vec::new();
     for &h in past.keys() {
-        crate::between::read(budget, 1, rd.stop)?;
-        if surface_of(body, h, rd).is_some_and(|s| alike(body, (face.id(), &own), (h, &s), tol)) {
+        read(budget, 1, look.rd.stop)?;
+        if look
+            .surface(h, budget)?
+            .is_some_and(|s| alike(look.body, (face.id(), &own), (h, &s), tol))
+        {
             strips.push(h);
         }
     }
@@ -839,12 +981,37 @@ fn other_strips(
 }
 
 /// Whether the round `face` on the cylinder `own` would run into the flat through `p` with the outward
-/// normal `n`, as it does where nothing has taken the line they meet in.
+/// normal `n`, as it does where nothing has taken the line they meet in: over all of the face's reach
+/// the cylinder's side is within the resolution of the plane, the gap taken beside the middle of the
+/// face and the lean over the half of its reach to either side. The cylinder's origin may be anywhere
+/// along its axis.
 fn touches(body: &Brep, face: Face<'_>, own: &Cylinder, (p, n): (Point3, Vec3)) -> bool {
-    let tol = body.resolution().zone().mm();
-    let way = own.sense().sign() * outward_sign(face);
-    let apart = (p - own.frame().origin()).dot(n) - way * own.radius().mm();
-    n.dot(own.frame().z().as_vec()).abs() * size(body, face.id()) <= tol && apart.abs() <= tol
+    let Some(b) = body.face(face.id()).and_then(Face::bounding_box) else {
+        return false;
+    };
+    let reach = b.max() - b.min();
+    touches_over(
+        own,
+        own.sense().sign() * outward_sign(face),
+        (b.min() + reach * 0.5, reach.length()),
+        (p, n),
+        body.resolution().zone().mm(),
+    )
+}
+
+/// [`touches`] of the cylinder `own`, whose material lies inside it where `way` is 1, over the length
+/// `reach` about the point `mid`.
+fn touches_over(
+    own: &Cylinder,
+    way: f64,
+    (mid, reach): (Point3, f64),
+    (p, n): (Point3, Vec3),
+    tol: f64,
+) -> bool {
+    let (o, z) = (own.frame().origin(), own.frame().z().as_vec());
+    let foot = o + z * (mid - o).dot(z);
+    let gap = (p - foot).dot(n) - way * own.radius().mm();
+    gap.abs() + n.dot(z).abs() * 0.5 * reach <= tol
 }
 
 /// The faces across one face from `face` that something opens on and that turn about the axis of
@@ -913,46 +1080,60 @@ struct Rounds {
     parted: BTreeSet<FaceId>,
 }
 
-/// The [`Rounds`] of `asks`.
-fn rounds(body: &Brep, asks: &[(FaceId, Length)], cx: &mut Cx<'_>) -> Result<Rounds, OffsetError> {
-    let asked = |f: FaceId| asks.iter().any(|a| a.0 == f);
+/// The [`Rounds`] of `asks`, whose faces are `asked`.
+///
+/// **Cost.** On `budget`: a unit an edge of each asked flat, of the cylinders tangent to it and of the
+/// hollow walls beside those, a unit a face past such a wall, before it is read and whatever it is, and
+/// the proofs of tangency. What opens on a round or lies on the other side of a bend is a walk of its
+/// neighbours' edges ([`opened`], [`other_side`]).
+///
+/// # Errors
+///
+/// Stopped or exhausted.
+fn rounds(
+    look: &mut Look<'_>,
+    asks: &[(FaceId, Length)],
+    asked: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+) -> Result<Rounds, OffsetError> {
+    let (body, rd) = (look.body, look.rd);
+    let tangent = |e: EdgeId, budget: &mut Budget| tangent_within(body, e, budget, rd.stop);
     let mut out = Rounds::default();
-    let mut budget = cx.budget();
     for &(f, _) in asks {
         let Some(face) = body.face(f) else { continue };
-        let Some((p, n)) = flat_of(body, face, reads(cx)) else {
+        let Some((p, n)) = look.flat(f, budget)? else {
             continue;
         };
         // a round whose whole line on this flat a hole has taken
-        let rd = reads(cx);
-        let past = crate::blends::charged(cx, &mut budget, |b, _| past_walls(body, face, b, rd))?;
-        for (&g, &e) in &past {
+        for (g, e) in past_walls(look, face, budget)? {
+            read(budget, 1, rd.stop)?;
+            if asked.contains(&g) {
+                continue;
+            }
             let (Some(round), Some(Surface::Cylinder(own))) =
-                (body.face(g), surface_of(body, g, rd))
+                (body.face(g), look.surface(g, budget)?)
             else {
                 continue;
             };
-            if !asked(g) && touches(body, round, &own, (p, n)) && !tangent(body, e, cx)? {
-                let strips = crate::blends::charged(cx, &mut budget, |b, _| {
-                    let beyond = past_walls(body, round, b, rd)?;
-                    other_strips(body, round, &own, &beyond, b, rd)
-                })?;
+            if touches(body, round, &own, (p, n)) && !tangent(e, budget)? {
+                let beyond = past_walls(look, round, budget)?;
+                let strips = other_strips(look, round, &own, &beyond, budget)?;
                 out.beside.insert(g);
-                for h in strips.into_iter().filter(|h| !asked(*h)).chain([g]) {
+                for h in strips.into_iter().filter(|h| !asked.contains(h)).chain([g]) {
                     out.opened.insert(h);
                     out.parted.insert(h);
                 }
             }
         }
         for (e, g) in beside(face) {
-            if asked(g) || out.beside.contains(&g) {
+            if asked.contains(&g) || out.beside.contains(&g) {
                 continue;
             }
             let Some(round) = body.face(g) else { continue };
             // A round along a straight line, its axis along the plane. A rim's round (a ring) comes
             // off with its holes in it (`scx_local`'s mouths) and is left to that; a wall that
             // stands on the plane, as each hole of a plate does, is told here too.
-            let own = match surface_of(body, g, reads(cx)) {
+            let own = match look.surface(g, budget)? {
                 Some(Surface::Cylinder(c))
                     if n.dot(c.frame().z().as_vec()).abs() * size(body, g)
                         <= body.resolution().zone().mm() =>
@@ -961,38 +1142,33 @@ fn rounds(body: &Brep, asks: &[(FaceId, Length)], cx: &mut Cx<'_>) -> Result<Rou
                 }
                 _ => continue,
             };
-            let mut found = other_side(body, round, &own, reads(cx));
+            let mut found: BTreeSet<FaceId> =
+                other_side(body, round, &own, rd).into_iter().collect();
             found.extend(opened(round).then_some(g));
-            let rd = reads(cx);
+            let past = past_walls(look, round, budget)?;
+            let strips = other_strips(look, round, &own, &past, budget)?;
+            let mut parted = !strips.is_empty();
             // or the whole line it runs into another flat along is gone
-            let lost = |h: FaceId| {
-                body.face(h)
-                    .and_then(|h| flat_of(body, h, rd))
-                    .is_some_and(|(p, m)| {
-                        m.cross(n).length() > PARALLEL && touches(body, round, &own, (p, m))
-                    })
-            };
-            let (strips, parted) = crate::blends::charged(cx, &mut budget, |b, stop| {
-                let past = past_walls(body, round, b, rd)?;
-                let strips = other_strips(body, round, &own, &past, b, rd)?;
-                let mut parted = !strips.is_empty();
-                for &h in past.keys() {
-                    crate::between::read(b, 1, stop)?;
-                    parted = parted || lost(h);
+            for &h in past.keys() {
+                if parted {
+                    break;
                 }
-                Ok((strips, parted))
-            })?;
-            let mut cut = Vec::new();
+                read(budget, 1, rd.stop)?;
+                parted = look.flat(h, budget)?.is_some_and(|(p, m)| {
+                    m.cross(n).length() > PARALLEL && touches(body, round, &own, (p, m))
+                });
+            }
+            let mut cut = BTreeSet::new();
             if parted {
-                cut.push(g);
+                cut.insert(g);
                 cut.extend(strips);
-                cut.retain(|h| !asked(*h) && !found.contains(h));
+                cut.retain(|h| !asked.contains(h) && !found.contains(h));
                 found.extend(&cut);
             }
-            found.retain(|h| !asked(*h));
+            found.retain(|h| !asked.contains(h));
             if !found.is_empty()
                 && body.edge(e).is_some_and(|e| e.fins().count() == 2)
-                && tangent(body, e, cx)?
+                && tangent(e, budget)?
             {
                 out.beside.insert(g);
                 out.opened.extend(found);
@@ -1006,7 +1182,7 @@ fn rounds(body: &Brep, asks: &[(FaceId, Length)], cx: &mut Cx<'_>) -> Result<Rou
 /// The holes that open on `rounds`, each once.
 fn holes(
     body: &Brep,
-    asks: &[(FaceId, Length)],
+    asked: &BTreeSet<FaceId>,
     rounds: &BTreeSet<FaceId>,
     cx: &Cx<'_>,
 ) -> Result<Vec<Hole>, OffsetError> {
@@ -1026,21 +1202,15 @@ fn holes(
                     .collect::<Vec<_>>()
             });
         for g in near.chain(touching) {
-            if g == face.id()
-                || rounds.contains(&g)
-                || asks.iter().any(|a| a.0 == g)
-                || !read.insert(g)
-            {
+            if g == face.id() || rounds.contains(&g) || asked.contains(&g) || !read.insert(g) {
                 continue;
             }
             let hole = hole_from(body, g, reads(cx));
             // a wall whose proof was stopped is no hole: the stop is the answer
             cx.stop.check().map_err(|_| OffsetError::Stopped)?;
             if let Some(hole) = hole
-                && hole
-                    .faces
-                    .iter()
-                    .all(|f| !rounds.contains(f) && asks.iter().all(|a| a.0 != *f))
+                && hole.faces.is_disjoint(rounds)
+                && hole.faces.is_disjoint(asked)
             {
                 read.extend(hole.faces.iter().copied());
                 out.push(hole);
@@ -1051,42 +1221,57 @@ fn holes(
 }
 
 /// Whether a hole that breaks out through a round of `parted` stands on a flat that is no floor of its
-/// own ([`End::Floor`]): it is a notch, open to the side too, and there is no filling it by its walls. A
-/// flat a hole opens on faces out at that end; one that faces in along the axis is what it stands on.
+/// own ([`End::Floor`]), or may: it is a notch, open to the side too, and there is no filling it by its
+/// walls.
 ///
-/// **Cost.** A unit an edge of its walls.
+/// Told where the two meet, and by nothing of either farther off. A hole opens on a flat over an edge
+/// that is convex, less than half a turn of material between the wall and the flat; a wall rises from
+/// what it stands on over a concave one ([`convex_along`], a proof over all of the edge). Where that is
+/// not proved the hole is taken to stand there, which leaves the move to the other routes.
+///
+/// **Cost.** A unit an edge of its walls, the nets beside them and the proofs.
 ///
 /// # Errors
 ///
 /// Stopped or exhausted.
 fn stands(
-    body: &Brep,
+    look: &mut Look<'_>,
     hole: &Hole,
     parted: &BTreeSet<FaceId>,
     budget: &mut Budget,
-    rd: Reads<'_>,
 ) -> Result<bool, OffsetError> {
-    let mid = 0.5 * (hole.ends[0].height() + hole.ends[1].height());
-    let (mut cuts, mut on) = (false, false);
+    let (body, stop) = (look.body, look.rd.stop);
+    let mut mouths: BTreeSet<(FaceId, EdgeId)> = BTreeSet::new();
+    let mut cuts = false;
     for u in hole
         .faces
         .iter()
         .filter_map(|&f| body.face(f))
         .flat_map(Face::uses)
     {
-        crate::between::read(budget, 1, rd.stop)?;
-        let mut others = Vec::new();
-        crate::blends::each_side(u.edge(), budget, rd.stop, |g| others.push(g))?;
-        for g in others.into_iter().filter(|g| !hole.faces.contains(g)) {
-            cuts |= parted.contains(&g);
-            let flat = body.face(g).and_then(|g| flat_of(body, g, rd));
-            on |= flat.is_some_and(|(p, n)| {
-                let up = n.dot(hole.axis.along);
-                up.abs() > PARALLEL && (up > 0.0) == (hole.axis.height(p) < mid)
-            });
+        read(budget, 1, stop)?;
+        crate::blends::each_side(u.edge(), budget, stop, |g| {
+            if !hole.faces.contains(&g) {
+                cuts |= parted.contains(&g);
+                mouths.insert((g, u.edge().id()));
+            }
+        })?;
+    }
+    if !cuts {
+        return Ok(false);
+    }
+    for (g, e) in mouths {
+        if look.flat(g, budget)?.is_none() {
+            continue;
+        }
+        match convex_along(body, e, TANGENT_ANGLE, budget, stop) {
+            Ok(ConvexAlong::Convex | ConvexAlong::Tangent) => {}
+            Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
+            Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
+            Ok(_) | Err(_) => return Ok(true),
         }
     }
-    Ok(cuts && on)
+    Ok(false)
 }
 
 /// The farthest the move takes a point of a round between two planes, each asked by its
@@ -1645,7 +1830,7 @@ impl Placed {
 
 /// A body with the holes through the rounds that follow a move filled, and the holes.
 pub(crate) struct Filled {
-    /// The body without the holes.
+    /// The body without the holes, its report without the work, which [`filled`] put on the budget.
     pub(crate) cut: Done<Offset>,
     /// The asked faces on it.
     pub(crate) asks: Vec<(FaceId, Length)>,
@@ -1658,7 +1843,9 @@ pub(crate) struct Filled {
 /// the drilled hole's own once the side has moved, as near as it moved. Where the draft refuses, `cut`
 /// stands, as sound.
 ///
-/// **Cost.** A unit an edge of the walls and one a corner of theirs.
+/// **Cost.** On `budget`: a unit an edge of the walls and one a corner of theirs. A corner left on two
+/// edges is looked up among all of the body's, once for a join of edges and again for one of curves: a
+/// unit an edge of the body before each, whatever comes of it.
 ///
 /// # Errors
 ///
@@ -1667,38 +1854,45 @@ fn mouths_closed<K>(
     body: &Brep,
     walls: &[FaceId],
     cut: Done<K>,
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    (doc, stop): (&Document, &Stop),
 ) -> Result<Done<K>, OffsetError> {
-    let mut budget = cx.budget();
-    let corners = crate::blends::charged(cx, &mut budget, |budget, stop| {
-        let mut out = BTreeSet::new();
-        for u in walls
-            .iter()
-            .filter_map(|&f| body.face(f))
-            .flat_map(Face::uses)
-        {
-            crate::between::read(budget, 1, stop)?;
-            out.extend(u.edge().ends());
+    let mut corners = BTreeSet::new();
+    for u in walls
+        .iter()
+        .filter_map(|&f| body.face(f))
+        .flat_map(Face::uses)
+    {
+        read(budget, 1, stop)?;
+        corners.extend(u.edge().ends());
+    }
+    let mut bare = Vec::new();
+    for v in corners {
+        read(budget, 1, stop)?;
+        // a third edge says enough
+        if (cut.body.vertex(v)).is_some_and(|v| v.edges().take(3).count() == 2) {
+            bare.push(v);
         }
-        Ok(out)
-    })?;
-    let bare = |v: &VertexId| cut.body.vertex(*v).is_some_and(|v| v.edges().count() == 2);
+    }
+    if bare.is_empty() {
+        return Ok(cut);
+    }
+    let all = cut.body.edges().len();
     let mut draft = cut.body.edit();
-    let doc = cx.doc;
-    let joined = crate::blends::charged(cx, &mut budget, |budget, stop| {
-        let mut joined = false;
-        for v in corners {
-            crate::between::read(budget, 1, stop)?;
-            joined |= bare(&v)
-                && (draft.join_edges_at(v, &BTreeSet::new(), doc).is_ok()
-                    || draft.join_curves_at(v, doc).is_ok());
+    let mut joined = false;
+    for v in bare {
+        read(budget, all, stop)?;
+        let mut run_on = draft.join_edges_at(v, &BTreeSet::new(), doc).is_ok();
+        if !run_on {
+            read(budget, all, stop)?;
+            run_on = draft.join_curves_at(v, doc).is_ok();
         }
-        Ok(joined)
-    })?;
+        joined |= run_on;
+    }
     if !joined {
         return Ok(cut);
     }
-    Ok(match draft.finish(cx.doc) {
+    Ok(match draft.finish(doc) {
         Ok((whole, changes)) => cut.then(Done::new(whole, changes, Report::empty(0))),
         Err(_) => cut,
     })
@@ -1706,6 +1900,10 @@ fn mouths_closed<K>(
 
 /// `body` with the holes filled that open on a round which follows the move of `asks` (module
 /// docs), or `None` where there is none.
+///
+/// All of it is on `budget`: the look, the filling, the corners and the round's own answer each have
+/// what those before them left, and the work of the filling is counted here and not in
+/// [`Filled::cut`]'s report.
 ///
 /// # Errors
 ///
@@ -1715,20 +1913,22 @@ pub(crate) fn filled(
     own: &OwnSurfaces,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Filled>, OffsetError> {
     if !matches!(offsetting, Offsetting::Faces) {
         return Ok(None);
     }
-    let rounds = rounds(body, asks, cx)?;
-    let mut found = holes(body, asks, &rounds.opened, cx)?;
+    let asked: BTreeSet<FaceId> = asks.iter().map(|a| a.0).collect();
+    let mut look = Look::new(body, reads(cx));
+    let rounds = paid(cx, budget, |b| rounds(&mut look, asks, &asked, b))?;
+    let mut found = holes(body, &asked, &rounds.opened, cx)?;
     cx.stop.check().map_err(|_| OffsetError::Stopped)?;
     if !rounds.parted.is_empty() {
-        let (mut budget, rd) = (cx.budget(), reads(cx));
-        found = crate::blends::charged(cx, &mut budget, |b, _| {
+        found = paid(cx, budget, |b| {
             let mut kept = Vec::with_capacity(found.len());
             for h in found {
-                if !stands(body, &h, &rounds.parted, b, rd)? {
+                if !stands(&mut look, &h, &rounds.parted, b)? {
                     kept.push(h);
                 }
             }
@@ -1748,7 +1948,11 @@ pub(crate) fn filled(
         .iter()
         .flat_map(|h| h.hole.faces.iter().copied())
         .collect();
-    let cut = match scx_local::delete_picks_alone(body, &faces, cx) {
+    let mut deleted = |of: &[FaceId], cx: &mut Cx<'_>| {
+        let delete = |cx: &mut Cx<'_>| scx_local::delete_picks_alone(body, of, cx);
+        begun(budget, cx, delete, |d| Some(&d.report))
+    };
+    let mut cut = match deleted(&faces, cx)? {
         Ok(cut) => cut,
         Err(e) => {
             if let Some(e) = unanswered(e.kind()) {
@@ -1762,7 +1966,7 @@ pub(crate) fn filled(
             }
             for Placed { hole, .. } in &holes {
                 let own: Vec<FaceId> = hole.faces.iter().copied().collect();
-                if let Err(e) = scx_local::delete_picks_alone(body, &own, cx) {
+                if let Err(e) = deleted(&own, cx)? {
                     return Err(
                         unanswered(e.kind()).unwrap_or_else(|| refused(hole, HoleWhy::Fill))
                     );
@@ -1771,11 +1975,20 @@ pub(crate) fn filled(
             return Err(refused_all(&holes, HoleWhy::Fill));
         }
     };
-    let cut = mouths_closed(body, &faces, cut, cx)?;
-    let mut on: Vec<(FaceId, Length)> = Vec::new();
+    // its work is on the balance by now
+    cut.report = Report {
+        work: 0,
+        ..cut.report
+    };
+    let doc = cx.doc;
+    let stop = cx.stop;
+    let cut = paid(cx, budget, |b| {
+        mouths_closed(body, &faces, cut, b, (doc, stop))
+    })?;
+    let (mut on, mut there) = (Vec::new(), BTreeSet::new());
     for &(f, d) in asks {
         for g in cut.changes.faces.kept(f) {
-            if on.iter().all(|a| a.0 != g) {
+            if there.insert(g) {
                 on.push((g, d));
             }
         }
@@ -1785,7 +1998,9 @@ pub(crate) fn filled(
         .iter()
         .flat_map(|&r| cut.changes.faces.kept(r))
         .collect();
-    if !crate::blends::follow_asks(&cut.body, own, &on, offsetting, &stood, cx)? {
+    let follow =
+        |cx: &mut Cx<'_>| crate::blends::follow_asks(&cut.body, own, &on, offsetting, &stood, cx);
+    if !begun(budget, cx, follow, |_| None::<&Report<()>>)?? {
         return Ok(None);
     }
     let far = travel(&cut.body, &on, &stood, reads(cx));
@@ -1822,7 +2037,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings};
     use scx_brep::{Draft, EdgeGeom, ShellRecord, VertexRecord};
     use scx_curve::{Curve, Line};
     use scx_num::cert::{Basis, Recorded};
@@ -1843,6 +2058,300 @@ mod tests {
             Surface::Cylinder(Cylinder::new(lean, Length::from_mm(1.0), Sense::Forward).unwrap());
         assert!(ring(&axis, &wall, [0.0, 50.0], 1e-5).is_none());
         assert!(ring(&axis, &wall, [0.0, 1.0], 1e-5).is_some());
+    }
+
+    /// A round of 10 with its cylinder's origin 100 m along an axis that leans by 1e-7: it touches the
+    /// plane it touches beside the part, and not the one it touches at its origin.
+    #[test]
+    fn a_round_touches_a_flat_where_the_part_is() {
+        let far = 1e5;
+        let at = |lean: f64, up: f64| {
+            let z = Vec3::new(0.0, lean, 1.0);
+            let o = Point3::ORIGIN + z * up;
+            Cylinder::new(
+                Frame::new(o, z, Vec3::X).unwrap(),
+                Length::from_mm(10.0),
+                Sense::Forward,
+            )
+            .unwrap()
+        };
+        let plane = |y: f64| (Point3::new(-7.0, y, 3.0), Vec3::Y);
+        let touch = |own: &Cylinder, reach: f64, y: f64| {
+            touches_over(
+                own,
+                1.0,
+                (Point3::new(8.0, 5.0, 0.0), reach),
+                plane(y),
+                1e-5,
+            )
+        };
+        for up in [0.0, far, -far] {
+            let own = at(1e-7, up);
+            assert!(touch(&own, 40.0, 10.0), "{up}");
+            // where the axis is at its origin
+            assert_eq!(touch(&own, 40.0, 10.0 + 1e-7 * up), up == 0.0, "{up}");
+            assert!(!touch(&own, 40.0, -10.0), "{up}: the other side");
+        }
+        // 1e-6 off a millimetre is 1e-5 off within 10 to either side
+        assert!(touch(&at(1e-6, far), 19.0, 10.0));
+        assert!(!touch(&at(1e-6, far), 21.0, 10.0));
+    }
+
+    /// The body of a block 30 x 20 x 10 with a half round notch of 4 through its front at x = 15, and two
+    /// bores of 1 out of the notch's wall.
+    fn notched(cx: &mut Cx<'_>) -> Brep {
+        let mut round = |o: [f64; 3], z: Vec3, x: Vec3, r: f64, h: f64| {
+            let at = Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap();
+            let (r, h) = (Length::from_mm(r), Length::from_mm(h));
+            scx_make::cylinder(&at, r, h, cx).unwrap().body
+        };
+        let tools = [
+            round([15.0, 0.0, -1.0], Vec3::Z, Vec3::X, 4.0, 12.0),
+            round([15.0, 0.0, 3.0], Vec3::Y, Vec3::X, 1.0, 10.0),
+            round([15.0, 0.0, 7.0], Vec3::Y, Vec3::X, 1.0, 10.0),
+        ];
+        let size = [30.0, 20.0, 10.0].map(Length::from_mm);
+        let plain = scx_make::block(&Frame::WORLD, size, cx).unwrap().body;
+        tools.iter().fold(plain, |b, t| {
+            scx_boolean::boolean(&b, t, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        })
+    }
+
+    /// The front face at the least x of [`notched`].
+    fn front(b: &Brep) -> FaceId {
+        b.faces()
+            .find(|f| {
+                f.uses().all(|u| {
+                    let p = u.edge().start().point();
+                    p.y.abs() < 1e-9 && p.x < 12.0
+                })
+            })
+            .unwrap()
+            .id()
+    }
+
+    /// Past the notch lie the front's other piece and the two bores, none of them a round of the front's.
+    /// Each is paid for before it is read, so any grant short of the last ends the look and nothing past
+    /// the grant is noted; a stop ends it before anything is.
+    #[test]
+    fn a_look_that_finds_nothing_is_paid_for_to_the_last_miss() {
+        let doc = Document::default();
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = notched(&mut cx);
+        let asks = [(front(&body), Length::from_mm(1.0))];
+        let asked = BTreeSet::from([asks[0].0]);
+        let run = |grant: u64, stop: &Stop| {
+            let mut own = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut own, stop, &NoTrace);
+            let mut look = Look::new(&body, reads(&cx));
+            let mut budget = Budget::new(grant);
+            let made = paid(&mut cx, &mut budget, |b| {
+                rounds(&mut look, &asks, &asked, b)
+            });
+            (made.map(|r| r.opened.len()), own.charged())
+        };
+        let (free, whole) = run(u64::MAX, &stop);
+        assert_eq!(free, Ok(0));
+        let uses = |f: FaceId| body.face(f).unwrap().uses().count() as u64;
+        let mut look = Look::new(&body, reads(&cx));
+        let past = past_walls(
+            &mut look,
+            body.face(asks[0].0).unwrap(),
+            &mut Budget::unlimited(),
+        )
+        .unwrap();
+        assert_eq!(past.len(), 3);
+        assert!(whole >= uses(asks[0].0) + 3, "{whole}");
+        for grant in 0..whole {
+            assert_eq!(run(grant, &stop), (Err(OffsetError::Exhausted), grant));
+        }
+        assert_eq!(run(whole, &stop), (Ok(0), whole));
+        let stopped = Stop::new();
+        stopped.set();
+        assert_eq!(run(u64::MAX, &stopped), (Err(OffsetError::Stopped), 0));
+    }
+
+    /// The notch's wall as a net: its certificate is paid for once however often the face is read, and a
+    /// budget short of it ends the look with nothing kept.
+    #[test]
+    fn a_net_is_read_once_and_on_the_budget() {
+        let doc = Document::default();
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = notched(&mut cx);
+        let wall = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() == 4.0))
+            .unwrap();
+        let net = wall.surface().to_nurbs(&wall.uv_box().unwrap()).unwrap();
+        let wall = wall.id();
+        let mut draft = body.edit();
+        draft.face_mut(wall).unwrap().surface = Surface::Nurbs(Arc::new(net));
+        let mut unlimited = Budget::unlimited();
+        draft
+            .write_pcurves_fitting(
+                wall,
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                &mut unlimited,
+                &stop,
+            )
+            .unwrap();
+        let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let mut look = Look::new(&body, reads(&cx));
+        let mut none = Budget::new(0);
+        assert!(matches!(
+            look.surface(wall, &mut none),
+            Err(OffsetError::Exhausted)
+        ));
+        let mut budget = Budget::unlimited();
+        let first = look.surface(wall, &mut budget).unwrap();
+        assert!(matches!(first, Some(Surface::Cylinder(_))), "{first:?}");
+        let once = budget.used();
+        assert!(once > 0);
+        assert_eq!(look.surface(wall, &mut budget).unwrap(), first);
+        assert_eq!(look.flat(wall, &mut budget).unwrap(), None);
+        assert_eq!(budget.used(), once);
+    }
+
+    /// Each corner left on two edges is looked for among all of the body's: a unit for each of those,
+    /// and again where the edges do not join as they are. Edges far off count like any other.
+    #[test]
+    fn a_corner_joined_pays_for_every_edge_it_is_looked_for_among() {
+        let doc = Document::default();
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let size = [30.0, 20.0, 10.0].map(Length::from_mm);
+        let plain = scx_make::block(&Frame::WORLD, size, &mut cx).unwrap().body;
+        let far = Frame::new(Point3::new(90.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let far = scx_make::block(&far, size, &mut cx).unwrap().body;
+        for others in [0, 1, 4] {
+            let bodies: Vec<&Brep> = std::iter::once(&plain)
+                .chain(std::iter::repeat_n(&far, others))
+                .collect();
+            let whole = scx_brep::compound(&bodies, &doc).unwrap().0;
+            // an edge of the first block in two, as a filling leaves one
+            let face = whole.faces().next().unwrap().id();
+            let edge = whole.face(face).unwrap().uses().next().unwrap().edge();
+            let EdgeShape::Curve { interval, .. } = edge.shape() else {
+                panic!("a block's edges are lines");
+            };
+            let mut draft = whole.edit();
+            draft.split_edge(edge.id(), interval.mid()).unwrap();
+            let (split, changes) = draft.finish(&doc).unwrap();
+            let edges = split.edges().len() as u64;
+            assert_eq!(edges, 12 * (1 + others as u64) + 1);
+            let run = |grant: u64| {
+                let mut budget = Budget::new(grant);
+                let cut = Done::<()>::new(split.clone(), changes.clone(), Report::empty(0));
+                let made = mouths_closed(&split, &[face], cut, &mut budget, (&doc, &stop));
+                (made.map(|d| d.body.edges().len() as u64), budget.used())
+            };
+            // the face's five edges, its five corners, and the one lookup
+            let work = 5 + 5 + edges;
+            assert_eq!(run(u64::MAX), (Ok(edges - 1), work));
+            assert_eq!(run(work), (Ok(edges - 1), work));
+            for grant in [0, 9, 10, work - 1] {
+                assert_eq!(run(grant).0, Err(OffsetError::Exhausted), "{grant}");
+            }
+        }
+    }
+
+    /// The filling of a hole through a corner round, and of one through the round end of a bar, whose
+    /// round follows no side, so that the move is made as it is: every grant short of the work is spent and no
+    /// more, but for one charge that did not fit where the filling itself runs out; none is begun with
+    /// nothing left.
+    #[test]
+    fn a_filling_and_a_decline_after_it_keep_to_the_grant() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let mut round = |o: [f64; 3], r: f64, h: f64| {
+            let at = Frame::new(Point3::new(o[0], o[1], o[2]), Vec3::Z, Vec3::X).unwrap();
+            let (r, h) = (Length::from_mm(r), Length::from_mm(h));
+            scx_make::cylinder(&at, r, h, &mut cx).unwrap().body
+        };
+        let (end, small, far) = (
+            round([40.0, 0.0, 0.0], 10.0, 10.0),
+            round([49.0, 0.0, -5.0], 3.0, 20.0),
+            round([36.0, -6.0, -5.0], 3.0, 20.0),
+        );
+        let bar = Frame::new(Point3::new(0.0, -10.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let bar = scx_make::block(&bar, [40.0, 20.0, 10.0].map(Length::from_mm), &mut cx)
+            .unwrap()
+            .body;
+        let mut both =
+            |a: &Brep, b: &Brep, op| scx_boolean::boolean(a, b, op, &mut cx).unwrap().body;
+        let slot = both(&bar, &end, BooleanOp::Union);
+        let slot = both(&slot, &small, BooleanOp::Subtract);
+        let edge = bar.edges().find(|e| {
+            [e.start(), e.end()].iter().all(|v| {
+                let p = v.point();
+                p.x > 39.0 && p.y < 0.0
+            })
+        });
+        let ask = scx_blend::BlendAsk {
+            edges: vec![edge.unwrap().id()],
+            size: scx_blend::Size::Radius(Length::from_mm(10.0)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        let corner = scx_blend::blend(&bar, &[ask], &mut PlainCx::new().cx(&doc)).unwrap();
+        let corner = scx_boolean::boolean(
+            &corner.done.body,
+            &far,
+            BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        for (body, takes) in [(&corner, true), (&slot, false)] {
+            let side = body.faces().find(|f| {
+                f.uses()
+                    .all(|u| (u.edge().start().point().y + 10.0).abs() < 1e-9)
+            });
+            let asks = [(side.unwrap().id(), Length::from_mm(0.25))];
+            let run = |grant: u64| {
+                let mut own = PlainCx::with_budget(grant);
+                let mut budget = Budget::new(grant);
+                let made = filled(
+                    body,
+                    &OwnSurfaces::new(),
+                    &asks,
+                    Offsetting::Faces,
+                    &mut budget,
+                    &mut own.cx(&doc),
+                );
+                let told = made.map(|f| f.map(|f| f.cut.report));
+                let told = told.map(|r| r.map(|Report { work, .. }| work));
+                (told, budget.used(), own.charged())
+            };
+            let (free, whole, noted) = run(1 << 40);
+            assert_eq!(free, Ok(takes.then_some(0)));
+            assert_eq!(whole, noted);
+            let mut past = Vec::new();
+            for grant in 0..whole {
+                let (told, _, spent) = run(grant);
+                assert_eq!(
+                    told,
+                    Err(OffsetError::Exhausted),
+                    "{takes}: {grant} of {whole}"
+                );
+                if spent > grant {
+                    past.push((grant, spent - grant));
+                }
+            }
+            assert!(
+                past.iter().all(|p| p.1 <= 2),
+                "{takes}: {past:?} of {whole}"
+            );
+            assert_eq!(run(whole), (Ok(takes.then_some(0)), whole, whole));
+        }
     }
 
     /// Two blocks part where the tool meets both. With a vertex, a wire or a sheet in space beside

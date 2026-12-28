@@ -698,9 +698,7 @@ fn looked(
     // A hole through a round that follows the move is filled, the move made without it, and the
     // hole drilled again (the pin's #37621, `crate::bend_holes`).
     if join == Join::Extend
-        && let Some(hole) = cx.metered(budget, |cx| {
-            crate::bend_holes::filled(body, own, asks, offsetting, cx)
-        })?
+        && let Some(hole) = crate::bend_holes::filled(body, own, asks, offsetting, budget, cx)?
     {
         let around = |cx: &mut Cx<'_>| {
             let moved = joined(&hole.cut.body, own, &hole.asks, offsetting, join, cx)?;
