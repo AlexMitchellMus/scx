@@ -86,7 +86,7 @@ use solidcore_ops as ops;
 #[cfg(scx_pin_recorder)]
 use crate::pin_cache::Enc;
 use crate::pin_cache::{self, Dec, Pins};
-use crate::wide_truths::DEFAULT_REL;
+use crate::wide_truths::within;
 
 mod deviation;
 mod forward;
@@ -1421,14 +1421,6 @@ enum Verdict {
     /// A build inside a truth too wide to call it right (`built bounded`, [`crate::wide_truths`]).
     Bounded,
     Met,
-}
-
-fn within(got: f64, want: f64, tol: &Json) -> bool {
-    let d = (got - want).abs();
-    if let Some(a) = tol["abs_mm"].as_f64() {
-        return d <= a;
-    }
-    d <= tol["rel"].as_f64().unwrap_or(DEFAULT_REL) * want.abs()
 }
 
 fn verdict(c: &Call, l: &Land) -> Verdict {

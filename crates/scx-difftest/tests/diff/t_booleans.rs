@@ -77,7 +77,7 @@ mod application;
 #[cfg(scx_pin_recorder)]
 use crate::pin_cache::Enc;
 use crate::pin_cache::{self, Dec, Pins};
-use crate::wide_truths::DEFAULT_REL;
+use crate::wide_truths::within;
 
 const BLESS: &str = "SCX_BLESS_BOOLEANS";
 const COUNTS: Counts = counts!("booleans");
@@ -319,14 +319,6 @@ impl Land {
             Self::Unsupported(w) | Self::Refused(w) | Self::Failed(w) | Self::Input(w) => w.clone(),
         }
     }
-}
-
-pub(super) fn within(got: f64, want: f64, tol: &Json) -> bool {
-    let d = (got - want).abs();
-    if let Some(a) = tol["abs_mm"].as_f64() {
-        return d <= a;
-    }
-    d <= tol["rel"].as_f64().unwrap_or(DEFAULT_REL) * want.abs()
 }
 
 /// `a` and `b` agree to [`SAME`], relative to the larger (equal when both are tiny).

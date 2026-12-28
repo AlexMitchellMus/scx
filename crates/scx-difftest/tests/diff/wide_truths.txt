@@ -94,6 +94,7 @@
 012-external-acme-3-4-6
 012-loft-ribs-joined-to-a-rounded-pad
 012-tangent-along-circle-bowl
+013-corner-setback bounded
 013-cut-across-cylinder-seam
 013-dome-shelled-from-base
 013-external-s20x4
@@ -152,6 +153,7 @@
 1184-loft-ring-sections-keep-the-hole
 1191-fillet-both-rims-of-a-tube-top
 12-offset-one-split-face-piece
+1207-fillet-bar-top-edge-and-boss-arc-together bounded
 1207-fillet-box-end-edge-into-unblended-round
 1207-fillet-box-end-edge-into-unblended-round-partial-chain
 1207-fillet-concave-arc-at-boss
@@ -226,7 +228,6 @@
 190-fillet-rim-as-tall-as-wall
 1910-coaxial-cylinders-intersect
 193-paste-copies-the-fillets
-19326-pattern-of-ring-in-pockets
 1949-extrude-side-drawn-in-collinear-pieces
 1949-tapered-extrude-side-in-collinear-pieces
 19699-draft-cylinder-under-a-turned-pad-touching-its-rim

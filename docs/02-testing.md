@@ -82,9 +82,10 @@ deterministic; see 01 §9.1).
   of the volume (twice a symmetric tolerance; 1e-3 is taken where a case names none), a body that
   meets them lands `built bounded`: it passed a coarse volume condition and is not counted as right.
   A tighter independent reference (`TRUTHS`, `RESULT_TRUTHS`) lifts that; the pin's volume is none.
-  The limit is a reason to look, and a narrower truth is no proof by itself. The cases that were wide
-  before are named in `tests/diff/wide_truths.txt` until each is looked at (PF11372); no new case is
-  added there.
+  The limit is a reason to look, and a narrower truth is no proof by itself. `tests/diff/wide_truths.txt`
+  names every wide case and a test holds it to the cases both ways; those that were wide before the
+  rule keep `truth` until each is looked at (PF11372). A tolerance spelt so that no suite reads it
+  fails the run.
 - **Bodies are compared by outcome**, through the pin-record converter, from the vertical slice
   (01 §10.2 steps 2 to 4) on:
   - topology up to isomorphism;

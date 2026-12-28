@@ -88,8 +88,9 @@ use serde_json::Value as Json;
 
 use super::pin_record::tree;
 use super::proofs::{Counts, counts};
-use super::t_booleans::{bucket, records, rel, same, scx_volume, within};
+use super::t_booleans::{bucket, records, rel, same, scx_volume};
 use super::t_fillets::{increase_bound, increase_met};
+use super::wide_truths::{self, Tolerance, within};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_import_sc::Opened;
@@ -612,7 +613,7 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
                     match (want, case["rig"]["measured"]["volume_mm3"].as_f64()) {
                         (Some(want), _) => {
                             let name = key.rsplit('/').next().unwrap_or(key);
-                            let coarse = crate::wide_truths::only_bounds(name, &want.into(), &tol);
+                            let coarse = wide_truths::only_bounds(name, &want.into(), &tol);
                             truth_line(v, want, &tol, row, coarse)
                         }
                         (None, _) if let Some(Ok((base, upper))) = grown => {
@@ -1086,7 +1087,10 @@ const REPLACED_RANGES: &[(&str, [f64; 2])] = &[
 /// The relative tolerance a [`ResultTruth`] is judged to: the tighter of the case's own
 /// (`tolerance.rel`) and the ruling's.
 fn tighter(tol: &Json, rel: f64) -> f64 {
-    tol["rel"].as_f64().map_or(rel, |r| r.min(rel))
+    match Tolerance::read(tol) {
+        Tolerance::Rel(r) => r.min(rel),
+        Tolerance::Abs(_) => rel,
+    }
 }
 
 /// A result's line against a volume truth: `built truth` (with the ruling's row, if any)
