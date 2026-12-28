@@ -482,7 +482,9 @@ fn a_real_gap_read_as_a_touch_is_within_what_the_edges_state() {
 /// each cut down to a block about the touch. Through the ball's wall the post leaves two pieces of
 /// it, a clean body; read as touching, it would be reported pinched at a point its faces do not
 /// share. Short of the wall it leaves one piece, joined by a wall `5e-10` thick: thinner than the
-/// resolution, so refused by name (PF10296). The volume is integrated from the two walls' formulas.
+/// resolution, so refused by name. That reverses what was held here before PF10296, a clean body of
+/// one piece; the gap is still not read as a touch, which would be built and reported pinched. The
+/// volume is integrated from the two walls' formulas.
 #[test]
 fn a_cut_does_not_read_a_gap_the_stored_numbers_hold_as_a_touch() {
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());

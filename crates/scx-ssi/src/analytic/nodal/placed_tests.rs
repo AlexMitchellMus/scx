@@ -451,6 +451,26 @@ fn the_faces_accuracy_does_not_raise_what_is_stated_of_a_near_touch() {
     assert!(told > 60 && not > 60, "{told} {not}");
 }
 
+/// `2e-5` off touching either way, a ball and a post are the general path's at the document's
+/// tolerance of `1e-5`, and between faces recorded at `2e-5` they meet in the curves of `ball_post`,
+/// each within what it states of both walls and with no node.
+#[test]
+fn a_gap_of_twice_the_tolerance_is_answered_by_the_tolerance_it_is_asked_at() {
+    let at = Frame::from_axes(Point3::new(0.0, 0.0, 0.0), X, Z).unwrap();
+    let one = ball(frame(&at, [0.0; 3], Z, X), 10.0);
+    for gap in [2e-5, -2e-5] {
+        let two = post(frame(&at, [5.0 + gap, 0.0, 0.0], Z, X), 5.0, 15.0);
+        for (places, how) in [(Places::AsStored, "as stored"), (Places::Stated, "stated")] {
+            let what = format!("{gap} {how}");
+            let fine = asked(&one, &two, places, 0.0);
+            assert!(matches!(fine, Closed::General), "{what}: {fine:?}");
+            let coarse = asked(&one, &two, places, 2e-5);
+            let slack = 2.0 * rounding_of_copies(10.0).mm();
+            held(&coarse, [&one, &two], 0, slack, &what);
+        }
+    }
+}
+
 /// What the check is told ([`Places::Stated`]): the touch's curves with a distance that holds the
 /// whole section, only where that is within half the document's tolerance (1e-5 here). Past it, a gap past the
 /// tolerance among them, nothing is said. A cut, which asks as stored, gets nothing at any of these

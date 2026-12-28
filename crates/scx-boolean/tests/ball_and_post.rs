@@ -11,7 +11,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Scope, check};
@@ -232,6 +232,7 @@ fn a_wall_thinner_than_the_resolution_is_refused_alike_at_every_seam() {
         (10.0, -3e-6, [0.0; 3], true),
         (0.1, -1e-6, [0.0; 3], false),
         (10.0, -1e-6, far, true),
+        (10.0, -1e-6, far, false),
         (10.0, 1e-6, [0.0; 3], true),
         (0.1, 1e-6, [0.0; 3], false),
         (10.0, 1e-6, far, false),
@@ -304,6 +305,38 @@ fn a_wall_of_the_resolution_itself_stays() {
             .value;
             let want = 750.0 * PI - 1_205.504_880_157;
             assert!((v - want).abs() < 1e-6, "{what}: {v} against {want}");
+        }
+    }
+}
+
+/// Far out, a post cut out of a ball exactly the resolution short of its wall is not built at every
+/// seam yet (PF11102). Its wall is not thinner than the resolution, and is never called so.
+#[test]
+fn a_wall_of_the_resolution_far_out_is_not_called_thinner() {
+    for turned in [false, true] {
+        let pair = Pair {
+            big: 10.0,
+            r: 5.0,
+            gap: -1e-5,
+            centre: [100_000.0, -200_000.0, 50_000.0],
+            turned,
+        };
+        for seam in [0.6131, FRAC_PI_2] {
+            let [ball, post] = pair.bodies([0.0, seam]);
+            let got = with(Proofs::Sample, |cx| {
+                boolean(&ball, &post, BooleanOp::Subtract, cx)
+            });
+            let what = format!("turned {turned}, seam {seam}");
+            match got {
+                Ok(done) => assert_eq!(done.body.faces().count(), 2, "{what}"),
+                Err(e) => assert!(
+                    matches!(
+                        e,
+                        BooleanError::Unsupported(BooleanUnsupported::SsiPair { .. })
+                    ),
+                    "{what}: {e}"
+                ),
+            }
         }
     }
 }

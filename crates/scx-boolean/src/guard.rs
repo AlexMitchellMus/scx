@@ -53,8 +53,9 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_ssi::SsiError;
 use scx_ssi::general::SharedRegion;
-use scx_surface::{Surface, revolution_twin, turning};
+use scx_surface::{Surface, SurfaceKind, revolution_twin, turning};
 
 use crate::cells::{Labels, Membership, Rule};
 use crate::classify::material_back;
@@ -408,6 +409,7 @@ pub(crate) fn thin_at_contacts(
                 rounding: [0.0; 3],
                 wall: false,
                 mid_wall: false,
+                at,
             });
             if let Some(slot) = at_part.depth.get_mut(part) {
                 *slot = height;
@@ -425,6 +427,7 @@ pub(crate) fn thin_at_contacts(
             if part != 1 {
                 continue;
             }
+            at_part.at = at;
         }
         match strict {
             Reading::Clear | Reading::Within { .. } | Reading::Beyond { .. } => {}
@@ -486,6 +489,11 @@ pub(crate) fn thin_at_contacts(
             Reading::Film { owner, bound } => thin.film(faces, owner, bound),
         }
     }
+    // Before the walls read along a contact: a seam that runs beside a ball's and a post's touch
+    // reads the same wall there, bounded along the seam alone, not proved thin.
+    if let Some(faces) = film_at_near_touch(ops, ff, rule, labels, budget, stop)? {
+        return Err(thinner(faces));
+    }
     // PF3319, PF3385: a wall kept elsewhere read at a tangent section or a lying edge, proved
     // under the resolution all along the contact ([`Along::bound`]), is pinched to an edge of
     // four fins; one whose middle reads the wall and not so proved is refused. A wall read
@@ -526,7 +534,7 @@ pub(crate) fn thin_at_contacts(
             if cap < zone {
                 thin.pinch(a.faces, seat);
             } else {
-                return Err(thinner(a.faces));
+                return Err(unproved(ops, a.faces, a.at));
             }
         }
     }
@@ -560,9 +568,6 @@ pub(crate) fn thin_at_contacts(
             }
             thin.lose(faces);
         }
-    }
-    if let Some(faces) = film_at_near_touch(ops, ff, rule, labels, budget, stop)? {
-        return Err(thinner(faces));
     }
     Ok(thin)
 }
@@ -1581,6 +1586,27 @@ fn thinner(faces: [FaceId; 2]) -> BooleanError {
     BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { faces })
 }
 
+/// The refusal of a wall at `at` between `faces` that reads as one within the reach and is not
+/// proved thinner than the resolution. A ball and a post that nearly touch may well leave one of
+/// exactly the resolution, which stays, so nothing is said of its thickness: their faces are not
+/// told apart there (PF11102). Any other pair is refused as before.
+fn unproved(ops: Operands<'_>, faces: [FaceId; 2], at: Point3) -> BooleanError {
+    let kinds = ops.a.face(faces[0]).zip(ops.b.face(faces[1]));
+    let Some(kinds) =
+        kinds.map(|(a, b)| [SurfaceKind::of(a.surface()), SurfaceKind::of(b.surface())])
+    else {
+        return thinner(faces);
+    };
+    if !matches!(
+        kinds,
+        [SurfaceKind::Sphere, SurfaceKind::Cylinder] | [SurfaceKind::Cylinder, SurfaceKind::Sphere]
+    ) {
+        return thinner(faces);
+    }
+    let size = Length::from_mm(ops.a.resolution().zone().mm());
+    BooleanError::of_ssi(SsiError::Unresolved { at, size }, faces[0], faces[1], kinds)
+}
+
 /// Whether a convex edge lying on a planar face of the other side (inside it, or along its
 /// boundary edge) dips through it past rounding, its operand's corner standing on the face's
 /// material side, both planar faces beside it rising from it toward the face (`PF2867`): the
@@ -2553,6 +2579,8 @@ struct Along {
     rounding: [f64; 3],
     wall: bool,
     mid_wall: bool,
+    /// Where it was read, at its middle once read there.
+    at: Point3,
 }
 
 impl Along {
@@ -3746,6 +3774,7 @@ mod tests {
             rounding: [0.0; 3],
             wall: false,
             mid_wall: false,
+            at: Point3::ORIGIN,
         }
     }
 
