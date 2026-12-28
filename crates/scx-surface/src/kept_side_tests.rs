@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use scx_curve::{Chart, ChartKind, Circle2, Curve, Curve2, Line2, OnChart};
+use scx_curve::{Chart, ChartKind, Circle2, Curve, Curve2, Line2, OnChart, ParamShift};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Frame2, Sense};
@@ -18,7 +18,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 
-use super::{KeptSide, NoSide, terms_of};
+use super::{KeptSide, NoSide, by_derivatives, terms_of};
 use crate::surface::Surface;
 
 /// The way of `c` at `t` to rising parameters, read on its side `inside`.
@@ -626,4 +626,81 @@ fn an_arc_far_round_is_read_by_its_slope() {
             assert_eq!(kept.normal(&s, uv).unwrap().z, 0.0, "{turn:?} {sense:?}");
         }
     }
+}
+
+/// t2's arc (1372C): next to the angle `2^43 + 2.9375` it turns, 6.8e-6 past the knot. That is more
+/// than a billionth of the span, so its slope is read, wherever `u` has its zero: far out four
+/// roundings of `u` are more than that. Onto the wall, and mirrored onto the floor.
+#[test]
+fn how_far_an_arc_goes_before_it_turns_has_no_origin() {
+    let t = fmath::powi(2.0, 43) + 2.9375;
+    for k in [1.0, fmath::powi(2.0, 34) - 1.0] {
+        let s = floor_and_wall([k - 1.0, k, k + 1.0], 0.0, 1.0);
+        for (way, want) in [(1.0, 0.0), (-1.0, 1.0)] {
+            let centre = Point2::new(k - way * fmath::cos(t), 0.5);
+            let frame = Frame2::new(centre, Vec2::new(way, 0.0)).unwrap();
+            for (turn, t) in [(Sense::Forward, t), (Sense::Reversed, -t)] {
+                let arc = Curve2::Circle(Circle2::new(frame, Length::from_mm(1.0), turn).unwrap());
+                let over = match turn {
+                    Sense::Forward => Extent1d::new(t, t + 0.25),
+                    Sense::Reversed => Extent1d::new(t - 0.25, t),
+                };
+                let uv = arc.point(t);
+                assert_eq!(uv.x, k);
+                for sense in [Sense::Forward, Sense::Reversed] {
+                    let kept = KeptSide::at(&s, &arc, over.unwrap(), sense, t, 2).unwrap();
+                    let n = kept.normal(&s, uv).unwrap();
+                    assert_eq!(n.z, want, "{k} {way} {turn:?} {sense:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A curve seen through a chart with 100000 knots next to its start, and then one long span: it is
+/// read on the one piece at the start, over all of the curve and over a trim of its first
+/// piece (on a surface with spans as short, or that would be no more than a rounding), and never asked for a turn, which would look at every piece. With its parameter
+/// moved by 1 the start is within a rounding of them all, and no side is told.
+#[test]
+fn a_dense_curve_through_a_chart_is_read_on_one_piece() {
+    let (n, step) = (100_000_u32, fmath::powi(0.5, 70));
+    let mut knots = vec![0.0; 2];
+    knots.extend((0..=n).map(|i| f64::from(i) * step));
+    knots.extend([1.0; 3]);
+    let count = knots.len() - 3;
+    // a line up from (0, 0) onto the wall by the averages of the knots, which are told apart there
+    let poles = knots
+        .windows(2)
+        .skip(1)
+        .take(count)
+        .map(|k| {
+            let m = f64::midpoint(k[0], k[1]);
+            [0.5 * m, m, 0.0]
+        })
+        .collect();
+    let k = KnotVector::new(2, knots).unwrap();
+    let space = Curve::Nurbs(Arc::new(NurbsCurve::<3>::new(k, poles, None).unwrap()));
+    let chart = Chart::new(Frame::WORLD, Sense::Forward, ChartKind::Plane).unwrap();
+    let whole = Extent1d::new(0.0, 1.0).unwrap();
+    let ends = [Point2::new(0.0, 0.0), Point2::new(0.5, 1.0)];
+    let seen = OnChart::new(space, chart, whole, ends).unwrap();
+    let moved = seen
+        .reparametrized(ParamShift::try_affine(1.0, 1.0).unwrap())
+        .unwrap();
+    let edge = Curve2::OnChart(Arc::new(seen));
+    let on = |wide: f64| floor_and_wall([-wide, 0.0, wide], 0.0, 1.0);
+    for long in [1.0, step] {
+        let (s, over) = (on(long), Extent1d::new(0.0, long).unwrap());
+        let kept = KeptSide::at(&s, &edge, over, Sense::Forward, 0.0, 2);
+        let kept = kept.unwrap_or_else(|e| panic!("{long}: {e}"));
+        let n = kept.normal(&s, Point2::new(0.0, 0.0)).unwrap();
+        assert_eq!(n.z, 0.0, "{over:?}");
+        let terms = by_derivatives(&edge, 0.0, Approach::Above, over.length(), true);
+        assert!(terms.turns.iter().all(Option::is_none), "{over:?}");
+    }
+    assert!(moved.spans_over(1.0, 1.0) > n as usize / 2);
+    let edge = Curve2::OnChart(Arc::new(moved));
+    let over = Extent1d::new(1.0, 2.0).unwrap();
+    let kept = KeptSide::at(&on(1.0), &edge, over, Sense::Forward, 1.0, 2);
+    assert_eq!(kept.err(), Some(NoSide));
 }

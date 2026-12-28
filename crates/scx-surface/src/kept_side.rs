@@ -59,6 +59,10 @@ const ROUNDING: f64 = 4.0 * f64::EPSILON;
 /// than rounding: past the 52 bits of a number.
 const HALVINGS: i32 = 60;
 
+/// The most pieces of a curve seen through a chart that its derivatives at one place are enclosed
+/// over, repeated knots counted each: a rounding of the parameter may hold any number of them.
+const PIECES: usize = 32;
+
 /// The highest order of the derivatives compared where only they tell ([`told`]).
 const ORDERS: usize = 4;
 
@@ -132,8 +136,9 @@ impl KeptSide {
     /// # Errors
     ///
     /// [`NoSide`] where the pcurve has no such way, or at an end of the edge leaves the knot by no
-    /// more than rounding and to the other side than its first sampled term beyond rounding, or its left, says, or can't be
-    /// read, on a knot past which the surface is another in a derivative up to the order `most`.
+    /// more than rounding and to the other side than its first
+    /// sampled term beyond rounding, or its left, says, or can't be read, on a knot past which the
+    /// surface is another in a derivative up to the order `most`.
     pub fn at(
         surface: &Surface,
         pcurve: &Curve2,
@@ -200,14 +205,25 @@ impl KeptSide {
         }
         self.into = terms.first();
         self.wide = widths(surface, uv, self.start());
-        // one that turns within a rounding of itself runs the way it turns
+        // one that turns within a rounding of itself, by the narrower of the spans it meets, runs the
+        // way it turns; where there are no spans to tell by, its side is not known
         let [lu, lv] = self.roundings(uv);
-        let turned = |d: f64, turn: Option<Turn>, round: f64, at: f64| match turn {
-            Some(turn) if turn.off <= round.max(ROUNDING * at.abs()) => turn.bend,
-            _ => d,
+        let far = Self {
+            wide: widths(surface, uv, self.start().map(other)),
+            ..*self
+        };
+        let [fu, fv] = far.roundings(uv);
+        let spans = self.wide.is_some();
+        let turned = |d: f64, turn: Option<Turn>, round: f64, untold: bool| match turn {
+            Some(turn) if spans && turn.off <= round => (turn.bend, false),
+            Some(_) if !spans => (d, true),
+            _ => (d, untold),
         };
         let ([du, dv], [tu, tv]) = (self.into, terms.turns);
-        self.into = [turned(du, tu, lu, uv.x), turned(dv, tv, lv, uv.y)];
+        let [untold_u, untold_v] = terms.untold;
+        let (du, untold_u) = turned(du, tu, lu.min(fu), untold_u);
+        let (dv, untold_v) = turned(dv, tv, lv.min(fv), untold_v);
+        self.into = [du, dv];
         self.wide = widths(surface, uv, self.start());
         let on = self.start();
         let whole = terms.whole;
@@ -229,15 +245,12 @@ impl KeptSide {
                 }
             };
         let e = self.end.unwrap_or(1.0);
-        let [du, dv] = self.into;
         let [lu, lv] = self.roundings(uv);
         let later_u = terms.past(|&[u, _]| u, lu);
         let later_v = terms.past(|&[_, v]| v, lv);
-        let turns = |d: f64, turn: Option<Turn>| turn.is_some_and(|turn| turn.bend == d);
-        let [untold_u, untold_v] = terms.untold;
         let either = [
-            check(on[0], untold_u && !turns(du, tu), du, later_u, -e * dv, lu),
-            check(on[1], untold_v && !turns(dv, tv), dv, later_v, e * du, lv),
+            check(on[0], untold_u, du, later_u, -e * dv, lu),
+            check(on[1], untold_v, dv, later_v, e * du, lv),
         ];
         if either != on && !alike(surface, uv, most, on, either) {
             return Err(NoSide);
@@ -593,7 +606,7 @@ struct Terms {
     whole: bool,
     /// Whether the sign of a parameter's first term is not known, the terms being computed.
     untold: [bool; 2],
-    /// Where a parameter is proved to turn next to the place.
+    /// Where a parameter is proved to turn next to the place, asked of the conics alone.
     turns: [Option<Turn>; 2],
 }
 
@@ -601,7 +614,7 @@ struct Terms {
 /// from there or at most as far behind it.
 #[derive(Debug, Clone, Copy)]
 struct Turn {
-    /// The most it changes from the place to there.
+    /// No less than it changes from the place to there.
     off: f64,
     /// The bend there, as a length in the parameter: the way it runs on from there.
     bend: f64,
@@ -655,8 +668,10 @@ impl Terms {
 /// whose terms are not all of them.
 ///
 /// They are computed, not stored: where `sure`, their signs are those of enclosures, or untold.
-/// Then a parameter is also asked for a [`Turn`]: next to `t` its second derivative has one sign
-/// and is long enough to bring the first to zero.
+/// Then a conic, one smooth piece all over, is also asked for a [`Turn`]: next to `t` a parameter's
+/// second derivative has one sign and is long enough to bring the first, not zero, to zero. A curve
+/// seen through a chart isn't: it may have any number of pieces there. Where `t` itself, taken back
+/// to that curve's parameter, may be on more than [`PIECES`] of them, no sign is known.
 fn by_derivatives(curve: &Curve2, t: f64, inside: Approach, long: f64, sure: bool) -> Terms {
     let [d, dd] = curve.jet::<2>(t, inside).d.map(Vec2::to_array);
     let onto = if inside == Approach::Below {
@@ -679,6 +694,12 @@ fn by_derivatives(curve: &Curve2, t: f64, inside: Approach, long: f64, sure: boo
     if !sure {
         return told;
     }
+    if let Curve2::OnChart(seen) = curve
+        && seen.spans_over(t, t) > PIECES
+    {
+        told.untold = [true; 2];
+        return told;
+    }
     let pair = |v: Vec2<Ivl>| [v.x, v.y];
     let [d, dd] = curve.jet_over::<Ivl, 2>(Ivl::from(t), inside).d.map(pair);
     // a sign of its own, or zero
@@ -688,14 +709,21 @@ fn by_derivatives(curve: &Curve2, t: f64, inside: Approach, long: f64, sure: boo
     let ([du, dv], [ddu, ddv]) = (d, dd);
     told.untold = [untold(du, ddu), untold(dv, ddv)];
     told.of = terms(d.map(Ivl::mid), dd.map(Ivl::mid));
+    let conic = matches!(
+        curve,
+        Curve2::Circle(_) | Curve2::Ellipse(_) | Curve2::Parabola(_) | Curve2::Hyperbola(_)
+    );
+    if !conic {
+        return told;
+    }
     // as near as the rounding of `t`, and no further than the edge's middle
     let near = (ROUNDING * t.abs().max(1.0)).min(long / 2.0);
     let about = Ivl::new((t - near).next_down(), (t + near).next_up());
     let [_, about] = curve.jet_over::<Ivl, 2>(about, inside).d.map(pair);
     let turn = |d: Ivl, dd: Ivl| {
         let (d, least) = (d.mag(), dd.mig());
-        (least > 0.0 && d <= near * least).then(|| Turn {
-            off: d * (d / least),
+        (d > 0.0 && least > 0.0 && d <= (near * least).next_down()).then(|| Turn {
+            off: (d * (d / least).next_up()).next_up(),
             bend: dd.mid() * long * long / 2.0,
         })
     };
