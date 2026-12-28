@@ -1254,8 +1254,17 @@ pub fn axes_apart(a: &Cylinder, b: &Cylinder) -> Option<f64> {
 /// A pair that meets in a node at one neck alone is given as that where the tee takes it ([`nodal`]). Else it is
 /// given as two nodes where one sphere is inscribed in both walls to the tolerance, though its walls pass each other
 /// at the other neck, and is traced where none is. `None` for any other pair.
-#[must_use]
-pub fn necks(
+///
+/// [`Necks::Nodes`] puts a node where the walls may pass each other, so it is said only of a pair whose section
+/// **is** given so: the closed form is asked for it, over these extents, and a route before the ellipses' or a step
+/// of theirs that declines (a plane with no direction to tell over short walls, a clip) leaves the pair to the walls
+/// as stored. Walls parallel over their extents are read so too, whatever else they look like: that route is asked
+/// first, by the second operand's extent, so one pair may be read otherwise in the other order.
+///
+/// # Errors
+///
+/// What `pay` answers. It is asked once, before that section is solved, and not where none has to be.
+pub fn necks<E>(
     a: &Surface,
     ae: &Extent2d,
     b: &Surface,
@@ -1263,30 +1272,45 @@ pub fn necks(
     [acc_a, acc_b]: [Accuracy; 2],
     res: Resolution,
     places: Places,
-) -> Option<Necks> {
-    let tol = coincident(res, acc_a, acc_b).mm();
-    let on = [
-        coaxial::Revolution::of(a, ae)?,
-        coaxial::Revolution::of(b, be)?,
-    ];
-    let walls = on.each_ref();
-    let pair = crossing::Pair::of(walls[0], walls[1], tol)?;
+    pay: impl FnOnce() -> Result<(), E>,
+) -> Result<Option<Necks>, E> {
+    let reach = coincident(res, acc_a, acc_b);
+    let (tol, zone) = (reach.mm(), res.zone().mm());
+    let (Some(wa), Some(wb)) = (
+        coaxial::Revolution::of(a, ae),
+        coaxial::Revolution::of(b, be),
+    ) else {
+        return Ok(None);
+    };
+    let walls = [&wa, &wb];
+    let Some(pair) = crossing::Pair::of(&wa, &wb, tol) else {
+        return Ok(None);
+    };
+    // The walls as stored: a node at the neck they touch at, if they do at one.
+    let stored = pair.touches(tol).then_some(Necks::One);
+    if quadric::Parallel::of(&wa, &wb, tol, zone).is_some() {
+        return Ok(stored);
+    }
     let capture = match places {
         Places::Rounded { capture } => Some(capture.mm()),
         Places::AsStored | Places::Stated => None,
     };
     // In the order the closed forms are asked in.
-    Some(if nodal::is_tee(walls, tol, capture.is_some()) {
-        Necks::One
-    } else if pair.node(tol).is_some() || capture.is_some_and(|c| pair.stored(walls, tol, c)) {
-        Necks::Nodes
-    } else if !pair.touches(tol) {
-        Necks::Branches
-    } else if quadric::one_inscribed(walls, tol).is_some() {
-        Necks::Nodes
-    } else {
-        Necks::One
-    })
+    if nodal::is_tee(walls, tol, capture.is_some()) {
+        return Ok(Some(Necks::One));
+    }
+    let ellipses = pair.node(tol).is_some() || capture.is_some_and(|c| pair.stored(walls, tol, c));
+    if !ellipses && stored.is_none() {
+        return Ok(Some(Necks::Branches));
+    }
+    if !ellipses && quadric::one_inscribed(walls, tol).is_none() {
+        return Ok(stored);
+    }
+    pay()?;
+    let mut nodes = false;
+    let how = (ThinLens::Touch, places);
+    let _ = coaxial::coaxial_told(a, ae, b, be, reach, zone, how, &mut nodes);
+    Ok(if nodes { Some(Necks::Nodes) } else { stored })
 }
 
 /// How [`lens_by`] certifies two NURBS nets one surface over their extents.

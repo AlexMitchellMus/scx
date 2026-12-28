@@ -124,7 +124,8 @@ pub(crate) struct OwnCrossings {
     crossing_rims: BTreeMap<(Side, EdgeId), Vec<usize>>,
     /// The faces of `a` and `b` on walls that all but meet in two nodes, with whether this operation is
     /// given their section as the nodes or as the branches of the stored walls (row PF9974).
-    necks: BTreeMap<(FaceId, FaceId), Necks>,
+    /// `None` for two cylinder faces that are none such, or whose section is not said.
+    necks: BTreeMap<(FaceId, FaceId), Option<Necks>>,
 }
 
 /// Where an edge of a chamfer past a wall's rim crosses the other wall, which runs on past that rim.
@@ -357,7 +358,8 @@ impl OwnCrossings {
     // pair of parallel cylinders, and the slope of each chamfer past their rims; for walls with a
     // seam or a chamfer within reach of the other, or a lens no thicker than it, a pass over both operands' faces and one closed form per pair of the two
     // walls' faces. Charged by the pair, the face scanned and the closed form;
-    // the reading of a pair's necks before it is done, whether or not its walls were asked already.
+    // the reading of a pair's necks before it is done, whether or not its walls were asked already, and so
+    // the section solved for one read as two nodes, once more where its faces hold a wider record.
     pub(crate) fn of(
         ops: Operands<'_>,
         pairs: &[(FaceId, FaceId)],
@@ -400,11 +402,33 @@ impl OwnCrossings {
                     } else {
                         analytic::Places::AsStored
                     };
-                    stop.check()?;
-                    budget.charge(1)?;
-                    if let Some(k) = analytic::necks(sa, &ae, sb, &be, [acc; 2], res, places) {
-                        out.necks.insert((fa, fb), k);
+                    let read = |acc: Accuracy, budget: &mut Budget| {
+                        stop.check()?;
+                        budget.charge(1)?;
+                        let pay = || -> Result<(), BooleanError> {
+                            stop.check()?;
+                            Ok(budget.charge(1)?)
+                        };
+                        analytic::necks(sa, &ae, sb, &be, [acc; 2], res, places, pay)
+                    };
+                    let mut said = read(acc, budget)?;
+                    // The section is asked for at the pair's reach where the two meet, between the faces' own and
+                    // that of their widest edge or vertex: said to be two nodes only where it is at both.
+                    if said == Some(Necks::Nodes) {
+                        stop.check()?;
+                        budget.charge((a.uses().count() + b.uses().count()) as u64)?;
+                        let [p, q] =
+                            [(ops.a, a), (ops.b, b)].map(|(o, f)| worst(o, [f].into_iter()));
+                        let wide = Accuracy::new(Length::from_mm(ops.coincidence(p, q)));
+                        if wide != Some(acc) {
+                            let at_most = match wide {
+                                Some(w) => read(w, budget)?,
+                                None => None,
+                            };
+                            said = said.filter(|_| at_most == said);
+                        }
                     }
+                    out.necks.insert((fa, fb), said);
                 }
             }
             if out.asked.find(fa, fb).is_some() {
@@ -501,21 +525,27 @@ impl OwnCrossings {
     }
 
     /// How the section of a wall `ed` bounds, of `side`, with the other side's face `f` is given, where the
-    /// two all but meet in two nodes. A seam between two faces of its wall is read by the first.
+    /// two all but meet in two nodes. A seam between two faces of its wall is read by the first, and as two nodes only
+    /// where the section of each is given so: over one of them it may be traced.
     pub(crate) fn necks(&self, side: Side, ed: Edge<'_>, f: FaceId) -> Option<Necks> {
-        ed.fins().find_map(|x| {
+        let mut said = ed.fins().filter_map(|x| {
             let pair = match side {
                 Side::A => (x.face, f),
                 Side::B => (f, x.face),
             };
             self.necks.get(&pair).copied()
-        })
+        });
+        let first = said.next()?;
+        match said.find(|x| *x != first) {
+            Some(other) if first == Some(Necks::Nodes) => other,
+            _ => first,
+        }
     }
 
     /// Whether the section of `a`'s face `fa` and `b`'s face `fb`, two walls that all but meet in two nodes, is
     /// given as the two branches that pass each other there: each turns by the node as tightly as they are near.
     pub(crate) fn pass_by_a_node(&self, fa: FaceId, fb: FaceId) -> bool {
-        self.necks.get(&(fa, fb)) == Some(&Necks::Branches)
+        self.necks.get(&(fa, fb)) == Some(&Some(Necks::Branches))
     }
 
     /// Whether no walls were decided to cross in two lines.
@@ -2603,6 +2633,57 @@ mod tests {
         }
         assert_eq!(ask(fmath::exp2(39.0), 0.0), None);
         assert_eq!(ask(0.0, 8e-5), None);
+    }
+
+    /// Row `PF9974`: bars of 2e-4 and 2.04e-4, 0.02 rad to each other, that touch at one neck and pass each other at the
+    /// other. A generator of the thicker by the open neck stays 5.8e-6 outside the thin one. Read as the seam of two
+    /// ellipses it would be cut there twice; over a thin bar 4e-4 long no ellipse is given ([`analytic::necks`]), so
+    /// it is not, in either order. Over long bars they are given, and it is cut where it meets them.
+    #[test]
+    fn a_seam_by_an_open_neck_is_cut_only_where_the_section_is_given_two_nodes() {
+        let (thin, thick, d) = (2e-4, 2.04e-4_f64, 4e-6 - 1e-10);
+        let (s, c) = fmath::sin_cos(0.02);
+        let wall = |o: Point3, z: Vec3, r: f64, h: f64| {
+            let frame = Frame::new(o, z, Vec3::X).unwrap();
+            let k = Cylinder::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+            let lo = k.from_step(Point2::new(0.0, -h));
+            let hi = k.from_step(Point2::new(TAU, h));
+            let on = scx_num::extent2d::Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).unwrap();
+            (k, on)
+        };
+        let across = 3e-5;
+        let up = ((thick - across) * (thick + across)).sqrt();
+        let from = Point3::new(across * c, d + up, -across * s);
+        let l = Line::new(from, Vec3::new(s, 0.0, c)).unwrap();
+        let span = Extent1d::new(-0.01, 0.01).unwrap();
+        let res = scx_num::units::Resolution::new(Length::from_mm(1e-5)).unwrap();
+        for (h, given) in [(2e-4, false), (0.01, true)] {
+            let (a, ae) = wall(Point3::ORIGIN, Vec3::Z, thin, h);
+            let (b, be) = wall(Point3::new(0.0, d, 0.0), Vec3::new(s, 0.0, c), thick, 0.01);
+            let on = [(Surface::Cylinder(a), ae), (Surface::Cylinder(b), be)];
+            for [i, j] in [[0, 1], [1, 0]] {
+                let ((x, xe), (y, ye)) = (&on[i], &on[j]);
+                let (acc, places) = ([Accuracy::ZERO; 2], analytic::Places::AsStored);
+                let necks =
+                    analytic::necks(x, xe, y, ye, acc, res, places, || Ok::<_, ()>(())).unwrap();
+                let got = generator_past(&b, (&l, span), (&a, necks), 1e-5);
+                if !given {
+                    assert!(
+                        !matches!(got, Some(SeamPast::Cuts { .. })),
+                        "{necks:?} {got:?}"
+                    );
+                    continue;
+                }
+                let Some(SeamPast::Cuts { at: Some(at), .. }) = got else {
+                    panic!("{necks:?} {got:?}");
+                };
+                let want = [-across * (1.0 + c) / s, across * (1.0 - c) / s];
+                assert!(
+                    at.iter().zip(want).all(|(t, w)| (t - w).abs() < 1e-9),
+                    "{at:?}"
+                );
+            }
+        }
     }
 
     /// Row `PF10947`: which seams the section crosses on both sides of a neck, for bars of radius 5 square to each other

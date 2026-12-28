@@ -76,7 +76,12 @@ use super::section::{self, Found};
 use super::{Intersection, ThinLens};
 
 /// Two curved surfaces off one axis (module docs), `ra` and `rb` their revolutions and
-/// `clip` their extents: `General` for every other pair.
+/// `clip` their extents: `General` for every other pair. `nodes` is set where the answer is that of
+/// two cylinders given as the ellipses that cross in two nodes, and by no other route.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pair, its extents, how it is read and what it was given as"
+)]
 pub(super) fn pair(
     (a, ae): (&Surface, &Extent2d),
     b: &Surface,
@@ -85,6 +90,7 @@ pub(super) fn pair(
     tol: f64,
     zone: f64,
     lens: ThinLens,
+    nodes: &mut bool,
 ) -> Closed<Intersection> {
     if let Some(answer) = parallel([a, b], ra, rb, clip, tol, zone) {
         return answer;
@@ -123,7 +129,9 @@ pub(super) fn pair(
                 }
             })
         }
-        (Surface::Cylinder(_), Surface::Cylinder(_)) => cylinders((a, ae), [ra, rb], clip, tol),
+        (Surface::Cylinder(_), Surface::Cylinder(_)) => {
+            cylinders((a, ae), [ra, rb], clip, tol, nodes)
+        }
         (Surface::Cylinder(_) | Surface::Cone(_), Surface::Cylinder(_) | Surface::Cone(_)) => {
             match miller_goldman((a, ae), [ra, rb], clip, tol) {
                 // A cone and a cylinder sharing a generator (PF1996). perf: a few dot
@@ -789,12 +797,14 @@ fn inscribed(rev: &Revolution, o: Point3) -> Option<(f64, Polar)> {
 /// else the section itself ([`crossing`]). Decided by where the branches run, not by how near the
 /// two are to equal: radii `1e-7` apart on axes `3.4e-4` rad apart pass each other 0.08 mm apart,
 /// and cut as if they crossed a face there had two sides (PF7179). Pairs that are not nearly equal
-/// ([`crossing::Pair::of`]) are the general method's.
+/// ([`crossing::Pair::of`]) are the general method's. `nodes` as [`pair`]'s: every step that may still
+/// decline the ellipses, their planes, the branch points and the clipping, is behind it.
 fn cylinders(
     (a, ae): (&Surface, &Extent2d),
     [ra, rb]: [&Revolution; 2],
     clip: &Clip<'_>,
     tol: f64,
+    nodes: &mut bool,
 ) -> Closed<Intersection> {
     let Some(pair) = crossing::Pair::of(ra, rb, tol) else {
         return Closed::General;
@@ -806,7 +816,9 @@ fn cylinders(
     let near = pair.node(tol);
     let stored = near.is_none() && (clip.capture()).is_some_and(|c| pair.stored([ra, rb], tol, c));
     if !stored && pair.touches(tol) {
-        return miller_goldman((a, ae), [ra, rb], clip, tol);
+        let answer = miller_goldman((a, ae), [ra, rb], clip, tol);
+        *nodes = matches!(answer, Closed::Solved(_));
+        return answer;
     }
     if near.is_none() && !stored {
         return crossing::section(&pair, clip, tol).unwrap_or(Closed::General);
@@ -840,6 +852,7 @@ fn cylinders(
             }
         }
     }
+    *nodes = matches!(answer, Closed::Solved(_));
     answer
 }
 

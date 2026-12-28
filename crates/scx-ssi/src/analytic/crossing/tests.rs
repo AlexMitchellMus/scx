@@ -655,13 +655,56 @@ fn the_necks_of_two_bars_are_as_their_section_is_given() {
         for (x, y) in [(&a, &b), (&b, &a)] {
             let ((sx, ex), (sy, ey)) = (x.surface(), y.surface());
             let acc = [Accuracy::ZERO; 2];
-            let got = necks(&sx, &ex, &sy, &ey, acc, res, Places::AsStored);
-            assert_eq!(got, want, "{r} {wider:e} {d:e}");
+            let paid = || Ok::<(), ()>(());
+            let got = necks(&sx, &ex, &sy, &ey, acc, res, Places::AsStored, paid);
+            assert_eq!(got, Ok(want), "{r} {wider:e} {d:e}");
             let given = match solve(x, y).as_solved() {
                 Some(Intersection::Pieces { points, .. }) => Some(points.len()),
                 _ => None,
             };
             assert_eq!(given, points, "{r} {wider:e} {d:e}");
+        }
+    }
+}
+
+/// Two short bars, of 2e-4 and 2.04e-4 with their axes 4e-6 less 1e-10 apart, 0.02 rad to each other: one sphere
+/// fits both walls to the resolution, but over a first wall 4e-4 long the plane of one ellipse has no direction that
+/// can be told, and so no ellipse is given. [`necks`] says a node at the neck they touch at alone, in either order
+/// (over the shorter bar the two are parallel, which is asked first the other way round). With both bars long the
+/// ellipses are given, and it says two nodes. The section it solves to know that is paid for before, once.
+#[test]
+fn two_nodes_are_said_only_of_a_section_given_so() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let bars = |h: f64| {
+        let o = Point3::new(0.0, 4e-6 - 1e-10, 0.0);
+        let a = Rod::new(Point3::ORIGIN, 0.0, 0.0, 2e-4, h);
+        (a, Rod::new(o, 0.02, 0.0, 2.04e-4, 0.01))
+    };
+    for (h, want, points, asked) in [
+        (2e-4, Necks::One, None, [1, 0]),
+        (0.01, Necks::Nodes, Some(2), [1, 1]),
+    ] {
+        let (a, b) = bars(h);
+        for ((x, y), asked) in [(&a, &b), (&b, &a)].into_iter().zip(asked) {
+            let ((sx, ex), (sy, ey)) = (x.surface(), y.surface());
+            let ask = |pay: &mut dyn FnMut() -> Result<(), ()>| {
+                let acc = [Accuracy::ZERO; 2];
+                necks(&sx, &ex, &sy, &ey, acc, res, Places::AsStored, pay)
+            };
+            let mut paid = 0;
+            let got = ask(&mut || {
+                paid += 1;
+                Ok(())
+            });
+            assert_eq!((got, paid), (Ok(Some(want)), asked), "{h:e}");
+            if asked > 0 {
+                assert_eq!(ask(&mut || Err(())), Err(()), "{h:e}");
+            }
+            let given = match solve(x, y) {
+                Closed::Solved(Intersection::Pieces { points, .. }) => Some(points.len()),
+                _ => None,
+            };
+            assert_eq!(given, points, "{h:e}");
         }
     }
 }
