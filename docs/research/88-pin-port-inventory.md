@@ -176005,5 +176005,7 @@ Measured with the case lab at t 0.55 to 0.595, r 0.5 to 3, against integrals out
 
 Not built: the analytic wall with its seam at 20 degrees under Prove, refused as before. There the second crossing is 1.4e-5 from the shared end, and the imprint cannot tell which side the stretch between the two is on (`LoopSense`).
 
+Two tests held refusals that build now. `bowed_cap_edges`: a ball 0.001 past the rim of a hole in the bowed cap, refused under PF8287, gives the body whose hole is drilled after the round, to 5e-9 mm3, with nothing found by the full check. Farther past it (0.01, and other places up to 0.2) some are still refused by name. `sc_d3_ball_rims`: six more rounds on nets build with geometry promotion disabled (17 of 18), 1.6e-6 to 3.4e-6 of the volume short of the closed form; the test's bound for those six is 4e-6, the others keep 1e-6.
+
 - retries: none.
 - slow-downs: none under Sample (equal work); under Prove the lab counts 0.7 percent more.

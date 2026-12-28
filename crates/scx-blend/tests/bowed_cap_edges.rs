@@ -16,7 +16,7 @@
 
 use core::f64::consts::{FRAC_1_SQRT_2, PI};
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, Overflow, RollWhy, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
@@ -255,8 +255,9 @@ fn blended(
 }
 
 /// Just short of the edge and just touching it the ball takes what it takes with no edge there,
-/// whichever pick comes first; past it, no ball touches the three faces and the blend is refused
-/// by name, never filled: past the hole's rim at that edge, past the floor with a size that fits.
+/// whichever pick comes first. Past the hole's rim the round is cut by the hole: the body is the one
+/// whose hole is drilled after the round (row `PF8924`). Past the floor the blend is refused with a
+/// size that fits, never filled.
 #[test]
 fn a_ball_beside_an_edge_of_a_bowed_cap_builds_until_it_passes_it() {
     let mut wrong = Vec::new();
@@ -269,9 +270,7 @@ fn a_ball_beside_an_edge_of_a_bowed_cap_builds_until_it_passes_it() {
             for gap in [1e-3, 0.0, -1e-3] {
                 let body = made(big, gap);
                 let (k, top) = picks(&body);
-                // on the hole's wall, where the contact comes to its rim
                 let at = hole_at(big, gap);
-                let on_rim = |p: Point3| (fmath::hypot(p.x - at, p.y - at) - HOLE).abs() < 1e-6;
                 let beside = if what == "hole" { "cap" } else { "K" };
                 for proofs in [Proofs::Sample, Proofs::Prove] {
                     let [k, top] = [round(k.clone(), big), round(top.clone(), BALL)];
@@ -279,22 +278,30 @@ fn a_ball_beside_an_edge_of_a_bowed_cap_builds_until_it_passes_it() {
                     let told =
                         |asks: &[BlendAsk]| blended(&body, asks, proofs, (big, beside, gap == 0.0));
                     let bare = told(core::slice::from_ref(&k)).unwrap();
+                    // the hole drilled after the round, where the ball is past its rim
+                    let drilled = (what == "hole" && gap < 0.0).then(|| {
+                        let plain = stepped(0.0, 0.0);
+                        let (k, top) = picks(&plain);
+                        let asks = [round(k, big), round(top, BALL)];
+                        let made = with_cx(proofs, |cx| {
+                            blend_with(&plain, &asks, &BlendOptions::default(), cx)
+                        })
+                        .unwrap()
+                        .done
+                        .body;
+                        let hole = rod([at, at, 5.0], Vec3::Z, HOLE, 10.0);
+                        bare - vol(&joined(&made, &hole, BooleanOp::Subtract))
+                    });
                     for (order, asks) in [
                         ("K first", [k.clone(), top.clone()]),
                         ("cap first", [top.clone(), k.clone()]),
                     ] {
                         let got = told(&asks).map(|v| bare - v);
                         let right = match &got {
-                            Ok(took) => gap >= 0.0 && (took - takes).abs() < 1e-6,
-                            Err(InsertError::Unrolled {
-                                overflow,
-                                why: RollWhy::NotLine { .. },
-                            }) => {
-                                gap < 0.0
-                                    && what == "hole"
-                                    && matches!(&**overflow, Overflow::Leaves { leave, .. }
-                                        if on_rim(leave.point()))
-                            }
+                            Ok(took) => match drilled {
+                                Some(after) => (took - after).abs() < 1e-7,
+                                None => gap >= 0.0 && (took - takes).abs() < 1e-6,
+                            },
                             Err(InsertError::TooLarge { fits, .. }) => {
                                 gap < 0.0 && what == "floor" && *fits > 0.0 && *fits < BALL
                             }
