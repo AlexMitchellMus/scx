@@ -17903,6 +17903,15 @@ pub(crate) fn into_material(
         if !between || r.covers(leave.edge()) {
             continue;
         }
+        // nor one behind the front plane the blend stops on (row PF11166)
+        let tol = cx.doc.resolution().approx().mm();
+        let end = (r.pieces().ends(body)).and_then(|x| x.get(leave.end()).copied());
+        if end.is_some_and(|v| {
+            let at = (r.at_vertex(body, v), v);
+            crate::crease::stops_before(body, plan, at, leave.point(), tol)
+        }) {
+            continue;
+        }
         // the face the rail leaves: a leave is made from its run's own rail faces
         // (`leave::leaves`), so its rail always indexes them (`onto` is the face across, the
         // wrong one to name)

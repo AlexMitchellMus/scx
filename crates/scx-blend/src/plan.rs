@@ -3101,6 +3101,13 @@ impl Plan {
         }
     }
 
+    /// Whether the blend of `e` stops at `v` on the plane of the wall there, however the opening goes on
+    /// behind it ([`crate::EndStyle::Square`], [`crate::behind_front`]).
+    pub(crate) fn stops_at(&self, e: EdgeId, v: VertexId) -> bool {
+        let own = self.end_at.iter().find(|x| (x.edge, x.vertex) == (e, v));
+        self.stops && own.is_none_or(|x| x.style == crate::EndStyle::Square)
+    }
+
     /// This plan with the pairs `opened` ([`Reads::opened`]).
     #[cfg(test)]
     pub(crate) fn open(&mut self, opened: &[[VertexId; 2]]) {

@@ -21,6 +21,7 @@ use scx_brep::{Brep, Document, Entity};
 use scx_num::budget::Stop;
 use scx_surface::blend::Section;
 
+use crate::past_first_blend as notch;
 use crate::sc::{block, cut, edge_at, extrude_xy, mm, polygon, sound, vol};
 
 /// The slope of the fold's front: tan 22.5 degrees.
@@ -278,4 +279,38 @@ fn the_order_of_blends_is_said_where_a_blend_stops() {
         assert!((off - want).abs() < 1e-5, "{order:?}: {off}");
         assert_eq!(said, says, "{order:?}");
     }
+}
+
+/// A notch whose first blend is a chamfer: the second one, however deep, stops on that chamfer's plane. The
+/// integral stands in `past_first_blend`.
+#[test]
+fn a_blend_in_a_notch_stops_on_the_plane_of_the_chamfer_before_it() {
+    let mut wrong = Vec::new();
+    for lean in notch::LEANS {
+        let e = notch::axes(lean);
+        let b = notch::block(e);
+        for cuts in [
+            [(1.0, true), (2.0, true)],
+            [(1.0, true), (2.0, false)],
+            [(1.0, true), (0.5, true)],
+            [(1.0, true), (1.4, true)],
+        ] {
+            let style = (Proofs::Sample, EndStyle::Square);
+            let first = notch::blended_as(&b, notch::top_edge(&b, e[0]), cuts[0], style);
+            let (first, _) = first.unwrap();
+            let want = notch::taken_by(e, cuts, Some(0));
+            let free = notch::taken_by(e, cuts, None);
+            match notch::blended_as(&first, notch::top_edge(&first, e[1]), cuts[1], style) {
+                Ok((body, said)) => {
+                    let got = notch::volume_of(&b) - notch::volume_of(&body);
+                    let widens = (want - free).abs() > 1e-9;
+                    if (got - want).abs() > 3e-8 || (said == 1) != widens {
+                        wrong.push(format!("{lean:?} {cuts:?}: {got} {want} {free} {said}"));
+                    }
+                }
+                Err(e) => wrong.push(format!("{lean:?} {cuts:?}: {want} {free}: {e}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

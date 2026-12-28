@@ -5888,13 +5888,35 @@ fn smooth_edge(
     Ok(None)
 }
 
+/// Whether the blend of `e` stops at `v` ([`Plan::stops_at`]) before its rail comes to `p`, where the rail
+/// leaves its face: `p` lies behind the plane of the one flat wall there, to within `tol`. The blend ends on
+/// that plane, and the wall the rail would run into farther on has no part in it (row PF11166).
+pub(crate) fn stops_before(
+    body: &Brep,
+    plan: &Plan,
+    (e, v): (EdgeId, VertexId),
+    p: Point3,
+    tol: f64,
+) -> bool {
+    let Some(x) = body.vertex(v).filter(|_| plan.stops_at(e, v)) else {
+        return false;
+    };
+    let mut es: Vec<EdgeId> = x.edges().map(scx_brep::Edge::id).collect();
+    es.sort_unstable();
+    es.dedup();
+    end_face(body, e, &es)
+        .and_then(|g| crate::runout::outward(body, g))
+        .is_some_and(|n| (p - x.point()).dot(n) <= tol)
+}
+
 /// Whether the straight round `r` of one size ends at `v` on a planar wall its edge runs into with both its
 /// rails coming to the wall's plane: each on its face, that face's boundary included, or carried on
 /// past `v` in the line of the edge between its face and the wall ([`runs_into`]). It ends on that
 /// plane whichever way the trace read the end: a contact on the far edge of its face, or a blend
 /// deeper down the other face than its edge's side is long, is not traced to the wall (row PF7818).
 /// Not where a rail leaves its face on the way, over a wall between the edge's ends: that blend is
-/// not on its faces, and stays refused (row PF4948). Nor where another chain of the plan blends an
+/// not on its faces, and stays refused (row PF4948), but for a leave behind the plane of an end the blend stops
+/// at ([`stops_before`]). Nor where another chain of the plan blends an
 /// edge of one of its faces: two rounds that use up the face between them on a floor meet in one
 /// edge there, which their own route writes (rows PF5201, PF7192). Nor where the contact leaves a
 /// strip of its face the ask keeps ([`strip_stays`]).
@@ -5959,8 +5981,12 @@ fn ends_on_wall(
     let length = (b - a).length();
     // the trace starts at the edge's middle, so a rail not on its face all along is off it there or
     // is found to leave it between the edge's ends
+    let stopped = |p: Point3| {
+        let mut ends = r.ends.into_iter();
+        ends.any(|v| stops_before(body, plan, (r.edge, v), p, tol))
+    };
     let between = |o: &Overflow| match o {
-        Overflow::Leaves { chain, leave, .. } if *chain == r.chain => {
+        Overflow::Leaves { chain, leave, .. } if *chain == r.chain && !stopped(leave.point()) => {
             let along = (leave.point - at).dot(run);
             along > tol && along < length - tol
         }
