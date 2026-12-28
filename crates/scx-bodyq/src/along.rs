@@ -1622,7 +1622,7 @@ impl Side<'_> {
         match self {
             Self::Field(f) => f.read(p, dp, ask),
             Self::Net(n) => {
-                let r = n.read_at(t)?;
+                let r = n.read_at(t, ask)?;
                 Some(Read {
                     foot: r.point(),
                     n: if ask >= Ask::Normal {

@@ -301,11 +301,11 @@ impl Sweep {
         if span != screw.span_of(along.1, Approach::Below) {
             return None;
         }
-        // no storage past the order asked: a normal's reading asks for 2, a proof's for 8
-        let of = if N <= 2 {
-            self.profile.series::<3, 2>(across, v)?
-        } else {
-            self.profile.series::<W, MAX_WALL_ORDER>(across, v)?
+        // no storage past the order asked: a normal's reading asks for 1, a bend's for 2
+        let of = match N {
+            0 | 1 => self.profile.series::<2, 1>(across, v)?,
+            2 => self.profile.series::<3, 2>(across, v)?,
+            _ => self.profile.series::<W, MAX_WALL_ORDER>(across, v)?,
         };
         let c = screw.coefficients::<N>(span, u, &of);
         Some(SurfaceJet::from_fn(|i, j| {

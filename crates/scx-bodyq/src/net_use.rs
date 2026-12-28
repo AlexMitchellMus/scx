@@ -385,8 +385,9 @@ impl<'a> NetUse<'a> {
     }
 
     /// The net's point and partials at the pcurve's point at `t`, and the pcurve's
-    /// derivative there, enclosed (second partials too); `None` where they cannot be had.
-    pub(crate) fn read_at(&self, t: f64) -> Option<Reading<Ivl>> {
+    /// derivative there, enclosed (the second partials too for [`Ask::Bend`]); `None` where they
+    /// cannot be had.
+    pub(crate) fn read_at(&self, t: f64, ask: Ask) -> Option<Reading<Ivl>> {
         let j = self
             .pcurve
             .jet_over::<Ivl, 1>(Ivl::from(t), self.approach(t));
@@ -398,12 +399,23 @@ impl<'a> NetUse<'a> {
         // a coordinate held exactly does not move
         let du = if iu.is_some() { Ivl::from(0.0) } else { d.x };
         let dv = if iv.is_some() { Ivl::from(0.0) } else { d.y };
-        let jet = self.over_box::<2>(&on, [on.meet(0, u), on.meet(1, v)])?;
-        let at = |a: usize, b: usize| jet.get(a, b).map(v3);
+        let uv = [on.meet(0, u), on.meet(1, v)];
+        let (low, second) = if ask == Ask::Bend {
+            let jet = self.over_box::<2>(&on, uv)?;
+            let at = |a: usize, b: usize| jet.get(a, b).map(v3);
+            let second = [at(2, 0)?, at(1, 1)?, at(0, 2)?];
+            ([at(0, 0)?, at(1, 0)?, at(0, 1)?], Some(second))
+        } else {
+            // perf: a normal's reading beside a screw costs a third less without them (PF11524)
+            let jet = self.over_box::<1>(&on, uv)?;
+            let at = |a: usize, b: usize| jet.get(a, b).map(v3);
+            ([at(0, 0)?, at(1, 0)?, at(0, 1)?], None)
+        };
+        let [point, su, sv] = low;
         Some(Reading {
-            point: at(0, 0)?,
-            first: Some([at(1, 0)?, at(0, 1)?]),
-            second: Some([at(2, 0)?, at(1, 1)?, at(0, 2)?]),
+            point,
+            first: Some([su, sv]),
+            second,
             d: [du, dv],
         })
     }
