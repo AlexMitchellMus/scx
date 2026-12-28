@@ -126,9 +126,9 @@ pub(crate) struct OwnCrossings {
     /// given their section as the nodes or as the branches of the stored walls (row PF9974).
     /// `None` for two cylinder faces that are none such, or whose section is not said.
     necks: BTreeMap<(FaceId, FaceId), Option<Necks>>,
-    /// The straight seams of each face of a pair whose section `necks` says: what [`Self::seam_past`] reads
-    /// the other wall's seam against.
-    seams: BTreeMap<(Side, FaceId), Vec<EdgeId>>,
+    /// Of each face of a pair whose section `necks` says, its widest record ([`worst`]) and its straight seams: what
+    /// [`Self::seam_past`] reads the other wall's seam against.
+    walls: BTreeMap<(Side, FaceId), (Option<Accuracy>, Vec<EdgeId>)>,
 }
 
 /// Where an edge of a chamfer past a wall's rim crosses the other wall, which runs on past that rim.
@@ -418,11 +418,16 @@ impl OwnCrossings {
                     let mut said = read(acc, budget)?;
                     // The section is asked for at the pair's reach where the two meet, between the faces' own and
                     // that of their widest edge or vertex: said to be two nodes only where it is at both.
+                    let mut records = [None; 2];
+                    if said.is_some() {
+                        for (w, (side, face)) in
+                            records.iter_mut().zip([(Side::A, a), (Side::B, b)])
+                        {
+                            *w = out.wall(ops, side, face, budget, stop)?;
+                        }
+                    }
                     if said == Some(Necks::Nodes) {
-                        stop.check()?;
-                        budget.charge((a.uses().count() + b.uses().count()) as u64)?;
-                        let [p, q] =
-                            [(ops.a, a), (ops.b, b)].map(|(o, f)| worst(o, [f].into_iter()));
+                        let [p, q] = records;
                         let wide = Accuracy::new(Length::from_mm(ops.coincidence(p, q)));
                         if wide != Some(acc) {
                             let at_most = match wide {
@@ -430,28 +435,6 @@ impl OwnCrossings {
                                 None => None,
                             };
                             said = said.filter(|_| at_most == said);
-                        }
-                    }
-                    if said.is_some() {
-                        for (side, face) in [(Side::A, a), (Side::B, b)] {
-                            if out.seams.contains_key(&(side, face.id())) {
-                                continue;
-                            }
-                            stop.check()?;
-                            budget.charge(face.uses().count() as u64)?;
-                            let body = ops.of(side);
-                            let own = face.uses().map(scx_brep::Use::edge).filter(|&e| {
-                                matches!(
-                                    e.shape(),
-                                    EdgeShape::Curve {
-                                        curve: Curve::Line(_),
-                                        ..
-                                    }
-                                ) && crate::ball_ring::seam_surface(body, e).is_some()
-                            });
-                            let own: BTreeSet<EdgeId> = own.map(Edge::id).collect();
-                            out.seams
-                                .insert((side, face.id()), own.into_iter().collect());
                         }
                     }
                     out.necks.insert((fa, fb), said);
@@ -570,6 +553,43 @@ impl OwnCrossings {
         })
     }
 
+    /// The widest record of the cylinder face `face` of `side`, kept with its straight seams.
+    ///
+    /// # Errors
+    ///
+    /// The budget spent or a stop asked.
+    // perf: one pass over the face's edges, once a face; a unit an edge.
+    fn wall(
+        &mut self,
+        ops: Operands<'_>,
+        side: Side,
+        face: Face<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Accuracy>, BooleanError> {
+        if let Some((widest, _)) = self.walls.get(&(side, face.id())) {
+            return Ok(*widest);
+        }
+        stop.check()?;
+        budget.charge(face.uses().count() as u64)?;
+        let body = ops.of(side);
+        let seams = face.uses().map(scx_brep::Use::edge).filter(|&e| {
+            let line = matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            );
+            line && crate::ball_ring::seam_surface(body, e).is_some()
+        });
+        let seams: BTreeSet<EdgeId> = seams.map(Edge::id).collect();
+        let widest = worst(body, [face].into_iter());
+        self.walls
+            .insert((side, face.id()), (widest, seams.into_iter().collect()));
+        Ok(widest)
+    }
+
     /// How the line `l` over `span` of a seam `ed` of `side` stands to the section of its wall with the cylinder face
     /// `f` of the other side ([`generator_past`]); `None` for any other pair, and where that is not told.
     ///
@@ -605,10 +625,10 @@ impl OwnCrossings {
             return Ok(None);
         };
         let body = ops.of(side.other());
-        let kept = self.seams.get(&(side.other(), f.id()));
+        let kept = self.walls.get(&(side.other(), f.id()));
         let kept = kept
             .filter(|_| necks.is_some())
-            .map_or(&[][..], Vec::as_slice);
+            .map_or(&[][..], |(_, seams)| seams.as_slice());
         stop.check()?;
         budget.charge(kept.len() as u64)?;
         let seams = kept.iter().filter_map(|&e| match body.edge(e)?.shape() {
