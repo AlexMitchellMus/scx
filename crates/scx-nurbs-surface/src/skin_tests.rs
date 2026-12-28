@@ -3,6 +3,7 @@
 //! a parabolic radius law, rings closed across a seam, held and homogeneous boundary
 //! derivatives on rational rows, the pin's skin cases, and the typed refusals.
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::hash::Rng;
@@ -11,7 +12,7 @@ use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 
 use crate::fit::{Edge, SurfaceFitError};
 use crate::fit_tests::{circle, params, ring};
-use crate::skin::{MAX_CLOSED_DEGREE, Skin, SkinError, Skinned, skin};
+use crate::skin::{MAX_CLOSED_DEGREE, Skin, SkinError, Skinned, skin, skin_cornered, skin_turned};
 use crate::{NurbsSurface, ParamAxis};
 
 const ABOVE: [Approach; 2] = [Approach::Above; 2];
@@ -582,4 +583,99 @@ fn refusals_are_typed() {
     for (i, a) in names.iter().enumerate() {
         assert!(names.iter().skip(i + 1).all(|b| a != b), "{a}");
     }
+}
+
+/// A section that turns no part of a corner is checked as one that turns all of it: an end, a section
+/// past the last and two out of order are refused, and so is a share past 1. All of it at every
+/// corner is the cornered skin, none of it the smooth one.
+#[test]
+fn the_corners_a_skin_turns_are_checked_whatever_their_shares() {
+    let z = [0.0, 1.0, 2.0, 3.0];
+    let rows = circles(&[1.0, 2.0, 1.0, 2.0], &z);
+    for share in [0.0, 0.5, 1.0] {
+        for bad in [vec![0], vec![3], vec![4], vec![2, 1], vec![1, 1]] {
+            let bad: Vec<(usize, f64)> = bad.into_iter().map(|k| (k, share)).collect();
+            let got = skin_turned(&rows, &z, 3, &bad, |_| Ok::<(), SkinError>(()));
+            assert!(matches!(got, Err(SkinError::Defect { .. })), "{bad:?}");
+        }
+    }
+    assert!(skin_turned(&rows, &z, 3, &[(1, 1.5)], |_| Ok::<(), SkinError>(())).is_err());
+    let whole = skin_turned(&rows, &z, 3, &[(1, 1.0), (2, 1.0)], |_| {
+        Ok::<(), SkinError>(())
+    })
+    .unwrap();
+    let cornered = skin_cornered(&rows, &z, 3, &[1, 2]).unwrap();
+    assert_eq!(whole.surface, cornered.surface);
+    let none = skin_turned(&rows, &z, 3, &[(1, 0.0)], |_| Ok::<(), SkinError>(())).unwrap();
+    assert_eq!(none.surface, skin(&rows, &z, 3, &OPEN).unwrap().surface);
+}
+
+/// Half a corner comes in and leaves by the mean of the smooth skin's and the cornered one's
+/// derivatives, on rational rows.
+#[test]
+fn half_a_corner_leaves_by_the_mean_of_both_skins() {
+    let z = [0.0, 1.0, 2.0, 3.0];
+    let rows = circles(&[1.0, 2.0, 1.5, 3.0], &z);
+    let smooth = skin(&rows, &z, 3, &OPEN).unwrap().surface;
+    let sharp = skin_cornered(&rows, &z, 3, &[1]).unwrap().surface;
+    let half = skin_turned(&rows, &z, 3, &[(1, 0.5)], |_| Ok::<(), SkinError>(()))
+        .unwrap()
+        .surface;
+    let step = 1e-6;
+    for side in [-step, step] {
+        // the slope of the radius beside the corner, at u = 0
+        let slope = |s: &NurbsSurface<3>| (at(s, 0.0, 1.0 + side)[0] - 2.0) / side;
+        let mean = 0.5 * (slope(&smooth) + slope(&sharp));
+        assert!((slope(&half) - mean).abs() < 1e-4, "{side}");
+    }
+}
+
+#[derive(Debug)]
+enum Ended {
+    Skin,
+    Short,
+    Stopped,
+}
+
+impl From<SkinError> for Ended {
+    fn from(_: SkinError) -> Self {
+        Self::Skin
+    }
+}
+
+/// The rows read beside many partial corners are paid as they are read: the same for every corner, one
+/// unit less is refused, and a stop that comes late is met at the next corner.
+#[test]
+fn the_rows_read_beside_partial_corners_are_paid_and_polled() {
+    let n = 60;
+    let z: Vec<f64> = (0..n).map(f64::from).collect();
+    let r: Vec<f64> = (0..n).map(|i| 2.0 + f64::from(i % 3)).collect();
+    let rows = circles(&r, &z);
+    let corners: Vec<(usize, f64)> = (1..z.len() - 1).map(|k| (k, 0.5)).collect();
+    // `late`: the read before which the stop comes.
+    let ask = |budget: &mut Budget, late: usize| {
+        let stop = Stop::new();
+        let mut reads = 0;
+        let made = skin_turned(&rows, &z, 3, &corners, |work| {
+            reads += 1;
+            if reads == late {
+                stop.set();
+            }
+            budget.charge(work).map_err(|_| Ended::Short)?;
+            stop.check().map_err(|_| Ended::Stopped)
+        });
+        (made, reads)
+    };
+    let mut budget = Budget::new(1 << 30);
+    let (made, reads) = ask(&mut budget, usize::MAX);
+    made.unwrap();
+    // Both sides of each corner; nine points and nine weights of two skins.
+    assert_eq!(reads, 2 * corners.len());
+    assert_eq!(budget.used(), (reads * 36) as u64);
+    let (short, last) = ask(&mut Budget::new(budget.used() - 1), usize::MAX);
+    assert!(matches!(short, Err(Ended::Short)), "{short:?}");
+    assert_eq!(last, reads);
+    let (stopped, last) = ask(&mut Budget::new(1 << 30), 100);
+    assert!(matches!(stopped, Err(Ended::Stopped)), "{stopped:?}");
+    assert_eq!(last, 100);
 }

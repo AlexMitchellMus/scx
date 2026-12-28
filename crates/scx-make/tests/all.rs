@@ -86,6 +86,7 @@ mod loft_matched_sections;
 mod loft_neck;
 mod loft_no_length;
 mod loft_on_rim;
+mod loft_one_rail;
 mod loft_open_space;
 mod loft_owing;
 mod loft_periodic_cap_mesh;
