@@ -827,7 +827,10 @@ impl Spine {
     /// - a section `reach` long would go back by more than half of what the spine goes on. A caller
     ///   whose section has a rail slower than the spine gives `reach` over that rail's share of the
     ///   spine's speed;
-    /// - at the joint as made, sections `reach` long still stand more than `within` apart;
+    /// - the points are so large beside the piece that their rounding could spend that room
+    ///   ([`OneSpan::off`]);
+    /// - as made, at the joint or at `to`, the section stands more than `within` from the one it is
+    ///   to be, at its point or `reach` from it, or the spine there has no speed;
     /// - nothing is joined there, or `to` is the joint.
     #[must_use]
     pub fn unfolded_at_last_joint(
@@ -837,31 +840,48 @@ impl Spine {
         reach: f64,
         within: f64,
     ) -> Option<Self> {
-        let (side, beyond) = if after {
-            (Approach::Below, Approach::Above)
+        let (side, last) = if after {
+            (Approach::Below, self.after.last())
         } else {
-            (Approach::Above, Approach::Below)
-        };
-        let last = if after {
-            self.after.last()
-        } else {
-            self.before.last()
+            (Approach::Above, self.before.last())
         };
         let p = last?.clone();
         let own = self.jet::<1>(p.joint, side).d[0];
         let (form, scale) = one_span(&p.curve, p.at, to)?.leaving_along(own, p.scale, reach)?;
+        let form = Curve::Nurbs(Arc::new(form));
+        // read back from the curve as stored, each end from inside the piece: the joint against the
+        // spine it leaves, the far end against the curve it came from
+        let from = |c: &Curve, u: f64, other: f64| {
+            let inside = if other > u {
+                Approach::Above
+            } else {
+                Approach::Below
+            };
+            c.jet::<1>(u, inside)
+        };
+        let (joint, far) = (from(&form, p.at, to), from(&form, to, p.at));
+        let asked = from(&p.curve, to, p.at);
+        let one = |at: Point3, d: Vec3, want: Point3, along: Vec3| {
+            let turn = fmath::atan2(d.cross(along).length(), d.dot(along));
+            let speeds = [d.length(), along.length()];
+            speeds.iter().all(|s| s.is_finite() && *s > 0.0)
+                && turn * reach <= within
+                && (at - want).length() <= within
+        };
+        if !(one(joint.point, joint.d[0] * scale, p.curve.point(p.at), own)
+            && one(far.point, far.d[0], asked.point, asked.d[0]))
+        {
+            return None;
+        }
         let last = if after {
             self.after.last_mut()
         } else {
             self.before.last_mut()
         };
         if let Some(p) = last {
-            (p.curve, p.scale) = (Curve::Nurbs(Arc::new(form)), scale);
+            (p.curve, p.scale) = (form, scale);
         }
-        // read back: the control point is stored to the rounding of its place
-        let past = self.jet::<1>(p.joint, beyond).d[0];
-        let left = fmath::atan2(own.cross(past).length(), own.dot(past));
-        (left * reach <= within).then_some(self)
+        Some(self)
     }
 
     /// The spine with the last joint past its top (`after`, else past its bottom) on a knot that
@@ -1035,6 +1055,9 @@ struct OneSpan {
     points: Vec<Point3>,
     /// The middle weight of an arc's quadratic, 1 for a polynomial.
     w: f64,
+    /// At least the largest length that went into a point, mm: the curve's own origin, centre and
+    /// radius or control points, and the way along it.
+    size: f64,
 }
 
 /// The curve `c` from `at` to `to` as one span, where it has a form that takes a bounded turn: a
@@ -1048,8 +1071,13 @@ fn one_span(c: &Curve, at: f64, to: f64) -> Option<OneSpan> {
     if !(long.is_finite() && long != 0.0) {
         return None;
     }
-    let (points, w) = match c {
-        Curve::Line(_) => (vec![c.point(at), c.point(to)], 1.0),
+    let (points, w, size) = match c {
+        Curve::Line(_) => {
+            let start = c.jet::<1>(at, Approach::Above);
+            let way = start.d[0].length() * (at.abs() + to.abs());
+            let points = vec![start.point, c.point(to)];
+            (points, 1.0, far_of(&[start.point]) + way)
+        }
         // not by [`Curve::nurbs_over`], which is cut where the curve's own angle passes a quarter
         // turn: an edge that starts at one but for a fold starts beside a cut
         Curve::Circle(_) | Curve::Ellipse(_) => {
@@ -1060,10 +1088,18 @@ fn one_span(c: &Curve, at: f64, to: f64) -> Option<OneSpan> {
             // the tangents meet at `tan h` times the derivative by the angle
             let start = c.jet::<1>(at, Approach::Above);
             let middle = start.point + start.d[0] * fmath::tan(half);
-            (vec![start.point, middle, c.point(to)], fmath::cos(half))
+            let radius = match c {
+                Curve::Circle(c) => c.radius().mm(),
+                Curve::Ellipse(e) => e.semi_x().mm().max(e.semi_y().mm()),
+                _ => return None,
+            };
+            let points = vec![start.point, middle, c.point(to)];
+            let size = far_of(&points) + 3.0 * radius;
+            (points, fmath::cos(half), size)
         }
         Curve::Nurbs(n) if n.weights().is_none() && n.degree() <= 3 => {
-            (span_controls(n, at, to)?, 1.0)
+            let (points, size) = span_controls(n, at, to)?;
+            (points, 1.0, size)
         }
         _ => return None,
     };
@@ -1071,7 +1107,13 @@ fn one_span(c: &Curve, at: f64, to: f64) -> Option<OneSpan> {
         ends: [at, to],
         points,
         w,
+        size,
     })
+}
+
+/// How far the farthest of `points` is from the origin.
+fn far_of(points: &[Point3]) -> f64 {
+    (points.iter().map(|p| (*p - Point3::ORIGIN).length())).fold(0.0, f64::max)
 }
 
 /// Whether `c` from `at` to `to` is of a form [`Spine::unfolded_at_last_joint`] can take a fold in
@@ -1084,8 +1126,9 @@ pub fn takes_a_fold(c: &Curve, at: f64, to: f64) -> bool {
 
 /// The Bezier control points from `at` to `to` of the polynomial `n`, both in one of its spans: the
 /// polar form of the span at `p - i` times `at` and `i` times `to` (Ramshaw; Piegl and Tiller, *The
-/// NURBS Book*, 2nd ed., §5.3). `None` where a knot or an end of the domain is between them.
-fn span_controls(n: &scx_nurbs::NurbsCurve<3>, at: f64, to: f64) -> Option<Vec<Point3>> {
+/// NURBS Book*, 2nd ed., §5.3). With how far the span's own control points reach from the origin. `None` where a
+/// knot or an end of the domain is between them.
+fn span_controls(n: &scx_nurbs::NurbsCurve<3>, at: f64, to: f64) -> Option<(Vec<Point3>, f64)> {
     let (p, knots, dom) = (n.degree(), n.knots(), n.domain());
     let (lo, hi) = (at.min(to), at.max(to));
     let s = n.knot_vector().span(lo, Approach::Above).ok()?;
@@ -1093,9 +1136,10 @@ fn span_controls(n: &scx_nurbs::NurbsCurve<3>, at: f64, to: f64) -> Option<Vec<P
         return None;
     }
     let net = n.points().get(s.checked_sub(p)?..=s)?;
-    (0..=p)
+    let net: Vec<Point3> = net.iter().copied().map(Point3::from_array).collect();
+    let points = (0..=p)
         .map(|i| {
-            let mut q: Vec<Point3> = net.iter().copied().map(Point3::from_array).collect();
+            let mut q = net.clone();
             for r in 1..=p {
                 let u = if r <= i { to } else { at };
                 for j in (r..=p).rev() {
@@ -1106,7 +1150,8 @@ fn span_controls(n: &scx_nurbs::NurbsCurve<3>, at: f64, to: f64) -> Option<Vec<P
             }
             q.get(p).copied()
         })
-        .collect()
+        .collect::<Option<Vec<_>>>()?;
+    Some((points, far_of(&net)))
 }
 
 impl OneSpan {
@@ -1127,19 +1172,46 @@ impl OneSpan {
         }
     }
 
+    /// How far a control point of the cubic, as stored, may be from the one meant: at most
+    /// `32 eps` of [`OneSpan::size`]. A coordinate is a point of a line or a conic (three terms), or
+    /// three levels of the polar form, each a weighted mean of two whose weight has three
+    /// roundings: at most `9 eps size`. Raising the degree adds `2 eps size`, and setting the point
+    /// beside the joint one more. Over the three coordinates that is under `21 eps size`, and the
+    /// rest is for the weights, whose own roundings move a point by a few `eps` of the span.
+    fn off(&self) -> f64 {
+        32.0 * f64::EPSILON * self.size
+    }
+
     /// Whether a section `reach` long goes back by no more than half of what the span goes on, at
-    /// each place of it, once the derivative by `u` at the joint is turned by `turn`.
+    /// each place of it as stored, once the derivative by `u` at the joint is turned by `turn`.
     ///
-    /// The move is `D = turn g / W` times the weight that makes its derivative at the joint `turn`,
-    /// `g = u (1 - u)^2`: `|D'| <= |turn|` and `|D''| <= 4 |turn|` over the span, for a polynomial
-    /// (`W = 1`) and for each weight of an arc under a quarter turn, `cos(pi / 4) <= w < 1`. With
-    /// `v` the least speed less `|turn|`, and `m` the largest second derivative, the direction then
-    /// turns faster than before by at most `(4 |turn| + 2 m |turn| / v) / v`: the second term is
-    /// the span's own bend read at another speed and across another direction.
+    /// **The move.** With `W = (1 - u)^2 + 2 w u (1 - u) + u^2`, `w = 1` for a polynomial, the
+    /// cubic's inner weights are `s = (1 + 2 w) / 3`, and moving the control point beside the joint
+    /// by `d / (3 s)` adds `d f`, `f = u (1 - u)^2 / W`. In `x = u / (1 - u)`, `H = 1 + 2 w x + x^2`,
+    /// `f = x / ((1 + x) H)`, and the derivative by `u` is `(1 + x)^2` times the one by `x`:
+    /// - `H^2 f' = 1 - (1 + 2 w) x^2 - 2 x^3`;
+    /// - `H^3 f''` has the coefficients `[-4 w, -6 - 12 w, -18 - 12 w, -16 - 4 w, 0, 6, 2]`, from
+    ///   the constant up.
+    ///
+    /// For `sqrt(1/2) <= w <= 1` the absolute values are, term by term, at most those of `H^2` and
+    /// of `4 H^3 = [4, 24 w, 12 + 48 w^2, 48 w + 32 w^3, 12 + 48 w^2, 24 w, 4]`. So `|f'| <= 1` and
+    /// `|f''| <= 4` for every `x >= 0`, and at `u = 1` by continuity.
+    ///
+    /// **The storing.** Control points off by `e` ([`OneSpan::off`]) add `N / W`, `N` the cubic of
+    /// those errors under the weights (at most 1): `|N| <= e`, `|N'| <= 6 e`, `|N''| <= 24 e`. With
+    /// `W >= (1 + w) / 2 >= 0.853`, `|W'| <= 2 (1 - w) <= 0.586` and `|W''| <= 1.172` that is at
+    /// most `8 e` to the first derivative and `41 e` to the second.
+    ///
+    /// **The turn.** So the first derivative is off the curve's own by at most `a = |d| + 8 e` and
+    /// the second by at most `b = 4 |d| + 41 e`. With `v` a least speed of both and `m` the curve's
+    /// largest second derivative, the reciprocal speeds differ by at most `a / v^2` and the
+    /// directions by a sine of at most `a / v`, so the unit tangent turns faster than the curve's by
+    /// at most `(b + 2 m a / v) / v`. The slower rail's share in `reach` is read at the section, and
+    /// the half of the speed left over is for what it changes on the way.
     ///
     /// The least speed is the least of the hodograph's control points along the chord (`W <= 1`),
     /// so a span whose speed falls to nothing, or that turns by a quarter turn off its chord, is
-    /// not taken.
+    /// not taken. What is read here from rounded points is given the same `8 e` and `41 e`.
     fn turns_within(&self, turn: f64, reach: f64) -> bool {
         let q = self.hodograph();
         let (Some(first), Some(last)) = (self.points.first(), self.points.last()) else {
@@ -1156,9 +1228,13 @@ impl OneSpan {
         let by = (q.len() - 1) as f64;
         // `W` is least in the middle, `(1 + w) / 2`, and steepest at the ends
         let (low, steep) = (0.5 * (1.0 + self.w), 2.0 * (1.0 - self.w));
-        let m = by * step / (low * low) + 2.0 * most * steep / (low * low * low);
-        let v = least - turn;
-        v > 0.0 && reach * turn * (4.0 + 2.0 * m / v) <= 0.5 * v * v
+        let (first, second) = (8.0 * self.off(), 41.0 * self.off());
+        let m = by * step / (low * low) + 2.0 * most * steep / (low * low * low) + second;
+        // `turn` is read from the rounded points too
+        let turn = turn + first;
+        let (a, b) = (turn + first, 4.0 * turn + second);
+        let v = least - first - a;
+        v > 0.0 && reach * (b + 2.0 * m * a / v) <= 0.5 * v * v
     }
 
     /// The span as a cubic on its own parameters that leaves the joint along `own`, the spine's
@@ -2401,6 +2477,48 @@ mod tests {
         }
     }
 
+    /// Far from the origin the control points round, and a short piece's bend and its end tangent
+    /// with them: a line 1.2e-4 long at 2^23 mm bent by 0.78 per mm for a fold of 1e-5, and one of
+    /// 5e-4 at 2^26 came out straight on, its section at the end 9e-6 off for 1e-8 asked. Both are
+    /// left to the caller, before the spine and after it, and are taken at the origin.
+    #[test]
+    fn a_fold_is_not_taken_in_where_storing_the_points_spends_the_room() {
+        const WITHIN: f64 = 1e-5 / 1024.0;
+        for (x, h) in [(8_388_608.0, 1.2e-4), (67_108_864.0, 5e-4)] {
+            for after in [true, false] {
+                let joined = |x: f64| {
+                    let at = Point3::new(x, 0.0, 0.0);
+                    let line = |d| Curve::Line(Line::new(at, d).unwrap());
+                    let to = if after { h } else { -h };
+                    let next = line(Vec3::new(1e-5, 1.0, 0.0));
+                    let s = Spine::from(line(Vec3::Y))
+                        .joined(after, 0.0, next.clone(), 0.0, after, 1e-12)
+                        .unwrap();
+                    (s.unfolded_at_last_joint(after, to, 0.9, WITHIN), next, to)
+                };
+                for x in [x, -x] {
+                    assert!(joined(x).0.is_none(), "{x} {after}");
+                }
+                let (s, next, to) = joined(0.0);
+                let s = s.unwrap();
+                let p = if after { s.after() } else { s.before() }.last().unwrap();
+                let (side, beyond) = if after {
+                    (Approach::Below, Approach::Above)
+                } else {
+                    (Approach::Above, Approach::Below)
+                };
+                let turn = |a: Vec3, b: Vec3| fmath::atan2(a.cross(b).length(), a.dot(b));
+                let past = s.jet::<2>(0.0, beyond);
+                assert!(turn(past.d[0], Vec3::Y) * 0.9 <= WITHIN);
+                let speed = past.d[0].length();
+                let bend = past.d[0].cross(past.d[1]).length() / (speed * speed * speed);
+                assert!(0.9 * bend <= 0.5, "{after}: {bend}");
+                let end = s.jet::<1>(p.t(to), side);
+                assert!(turn(end.d[0], next.jet::<1>(to, side).d[0]) * 0.9 <= WITHIN);
+            }
+        }
+    }
+
     /// Part of a span is the same curve: the control points between two parameters of one of a
     /// spline's spans, either way round, give its points, and a stretch over a knot gives none.
     #[test]
@@ -2420,7 +2538,7 @@ mod tests {
         )
         .unwrap();
         for (at, to) in [(0.3, 0.7), (0.35, 0.6), (0.6, 0.35), (0.0, 0.2), (1.0, 0.7)] {
-            let q = span_controls(&n, at, to).unwrap();
+            let (q, _) = span_controls(&n, at, to).unwrap();
             let q = <[Point3; 4]>::try_from(q)
                 .unwrap()
                 .map(|q| q - Point3::ORIGIN);
