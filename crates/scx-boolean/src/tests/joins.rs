@@ -274,8 +274,9 @@ fn recorded_front(body: &Brep, off: f64, r: Option<Recorded>, doc: Document) -> 
 fn a_joined_edge_states_no_less_than_either_piece_stands_off() {
     // Two blocks flush at x = 10. The front edge of one is exact and says so, within 1e-9; the
     // other's stands 4e-6 off the front face, which it may, as it states nothing, or only a
-    // debt. The union has one edge of the two, on the line of either, and it says no less than
-    // that line's distance from the faces (row PF8402: it said 1e-9 on the line 4e-6 off).
+    // debt. The union has one edge of the two, on the line that lies on both faces whichever
+    // piece it is (row PF11094), and it says no less than the other piece stood off (row PF8402:
+    // it said 1e-9 on the line 4e-6 off).
     let doc = Document::default();
     let off = 4e-6;
     let fine = Recorded {
@@ -290,7 +291,6 @@ fn a_joined_edge_states_no_less_than_either_piece_stands_off() {
     };
     let lo = cuboid([0.0; 3], [10.0; 3], doc);
     let hi = cuboid([10.0, 0.0, 0.0], [15.0, 10.0, 10.0], doc);
-    let mut far = 0;
     for says in [None, Some(debt)] {
         for silent in [0, 1] {
             let made = |i: usize, b: &Brep| {
@@ -318,10 +318,10 @@ fn a_joined_edge_states_no_less_than_either_piece_stands_off() {
                             .map(|t| curve.point(t))
                             .map(|p| p.y.abs().max(p.z.abs()));
                         let stands = stands[0].max(stands[1]);
-                        far += usize::from(stands > 0.9 * off);
+                        assert!(stands < 1e-12, "{what}: {stands}");
                         let r = e.accuracy().unwrap();
                         let told = r.stated().unwrap().length().mm();
-                        assert!(told >= stands, "{what}: {told} for {stands}");
+                        assert!(told >= off, "{what}: {told}");
                         assert!(told <= 2.1 * off, "{what}: {told}");
                         if says.is_some() {
                             let owed = debt.basis;
@@ -332,7 +332,6 @@ fn a_joined_edge_states_no_less_than_either_piece_stands_off() {
             }
         }
     }
-    assert!(far > 0, "no joined edge kept the line that stands off");
 }
 
 /// How far the front edge's line stands off the front and the floor, planes `y = 0` and `z = 0`,
@@ -375,12 +374,14 @@ fn sloped_front(body: &Brep, at: f64, slope: f64, r: Option<Recorded>, doc: Docu
     d.finish(&doc).unwrap().0
 }
 
-/// Row PF8466, review 1271N: the line of a short piece, off the other's by a slope of `2^-26`, is
-/// carried on 16 times its length. The far end is `2.4e-7` off, more than either piece is or
-/// states, and less than the rounding of copies of an operand with a part `2^27` mm away: the join
-/// left it out for that. With no remote part the same edge counts it as well.
+/// Rows PF8466 (review 1271N) and PF11094: the line of a short piece, off the other's by a slope of
+/// `2^-26`, would be `2.4e-7` off at the far end, carried on 16 times its length. The two faces are
+/// planes that cross, so the long piece's line, on both of them, is taken in either order. What the
+/// record adds is how far the short piece stood off it, `2^-26`: less than the rounding of copies of
+/// an operand with a part `2^27` mm away, which a join once left out for that, and counted all the
+/// same with no remote part.
 #[test]
-fn a_short_pieces_line_carried_on_counts_its_slope_whatever_the_operands_size() {
+fn a_short_piece_is_joined_on_the_long_ones_line_and_its_slope_counted() {
     let doc = Document::default();
     let slope = fmath::powi(2.0, -26);
     let says = Recorded {
@@ -391,7 +392,6 @@ fn a_short_pieces_line_carried_on_counts_its_slope_whatever_the_operands_size() 
     let away = cuboid([far, 0.0, 0.0], [far + 8.0, 8.0, 8.0], doc);
     let short = cuboid([-1.0, 0.0, 0.0], [0.0, 10.0, 10.0], doc);
     let long = cuboid([0.0; 3], [16.0, 10.0, 10.0], doc);
-    let mut most = 0.0_f64;
     for remote in [false, true] {
         let long = if remote {
             checked(&long, &away, UNION, doc).body
@@ -403,16 +403,13 @@ fn a_short_pieces_line_carried_on_counts_its_slope_whatever_the_operands_size() 
         for (order, [a, b]) in [[&short, &long], [&long, &short]].into_iter().enumerate() {
             let d = checked(a, b, UNION, doc);
             let (stands, told) = stands_and_told(&d.body);
-            most = most.max(stands);
+            assert_eq!(stands, 0.0, "{remote} {order}");
             let told = told.unwrap().stated().unwrap().length().mm();
-            assert!(told >= stands, "{remote} {order}: {told:e} for {stands:e}");
-            assert!(told <= 2.7e-7, "{remote} {order}: {told:e}");
+            let want = 2e-8 + slope;
+            assert!(told >= want, "{remote} {order}: {told:e} for {want:e}");
+            assert!(told <= 1.01 * want, "{remote} {order}: {told:e}");
         }
     }
-    assert!(
-        most > 2.3e-7,
-        "the short piece's line was never kept: {most:e}"
-    );
 }
 
 /// Row PF8466: two pieces that state nothing, each within the resolution, whose joined line is not:
@@ -749,10 +746,12 @@ fn a_far_rim_closes_where_its_pieces_pass_a_turn_by_rounding() {
 /// In one case its line passes coincidence but a face cannot write
 /// the pcurve. In the other the continuation misses coincidence,
 /// while the long line fits both pieces to the rounding of copies.
+/// In the third the short piece's far end stands 2e-6 off the long
+/// line, within coincidence, which no order of the operands may change.
 #[test]
 fn the_long_line_joins_a_short_piece_whose_continuation_a_face_refuses() {
     let doc = Document::default();
-    for (at, slope) in [(0.0, 3.5e-7), (524_288.0, 8e-7)] {
+    for (at, slope) in [(0.0, 3.5e-7), (524_288.0, 8e-7), (0.0, 0.01)] {
         let short = cuboid([at - 0.0002, 0.0, 0.0], [at, 10.0, 10.0], doc);
         let short = sloped_front(&short, at, slope, None, doc);
         let long = cuboid([at, 0.0, 0.0], [at + 18.0, 10.0, 10.0], doc);

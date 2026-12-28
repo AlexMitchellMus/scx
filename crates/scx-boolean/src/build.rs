@@ -5636,24 +5636,10 @@ fn join_edges(
             if e0 == e1 {
                 continue;
             }
-            if let Some(plan) = join_plan(ops, m, v, e0, e1, false) {
+            if let Some(plan) = join_plan(ops, m, v, e0, e1) {
                 if apply_join(m, v, &plan, doc, &mut uses)? {
                     joined = Some((v, plan));
                     break;
-                }
-                // The kept line may come from two close, rounded points.
-                // Its continuation passed coincidence but a face cannot
-                // write it. Try the longer piece's line after the rollback,
-                // keeping the edge identities and every check.
-                if matches!(plan.curve, Curve::Line(_)) {
-                    budget.charge(1)?;
-                    stop.check()?;
-                    if let Some(other) = join_plan(ops, m, v, e0, e1, true)
-                        && apply_join(m, v, &other, doc, &mut uses)?
-                    {
-                        joined = Some((v, other));
-                        break;
-                    }
                 }
                 // A vertex whose join a face refused stays even after other joins.
                 es.clear();
@@ -5975,6 +5961,21 @@ pub(crate) fn same_sides(
     (!kept.is_empty() && kept == other).then_some(kept)
 }
 
+/// The faces of `sides` where they are two planes that cross, and so have one line in common: a
+/// point and the normal of each.
+fn planes_cross(m: &Imprint, sides: &[(FaceId, bool)]) -> Option<[(Point3, Vec3); 2]> {
+    let &[(a, _), (b, _)] = sides else {
+        return None;
+    };
+    let plane = |f| match m.draft.face(f)?.surface() {
+        Surface::Plane(p) => Some((p.frame().origin(), p.frame().z().as_vec())),
+        _ => None,
+    };
+    let [p, q] = [plane(a)?, plane(b)?];
+    p.1.cross(q.1).normalized()?;
+    Some([p, q])
+}
+
 /// How `e0` and `e1` become one at `v`, if they run on there.
 ///
 /// Which way an edge is stored says nothing about the solid: a section line runs along the
@@ -5983,14 +5984,7 @@ pub(crate) fn same_sides(
 /// [`backwards`] (PF904), its ends swapped and its fins' senses turned, and then tested as
 /// any other; the edge kept is never turned, so its uses' senses stand. Two pieces that fold
 /// back on each other have opposite directions once one is turned, and stay apart.
-fn join_plan(
-    ops: Operands<'_>,
-    m: &Imprint,
-    v: VertexId,
-    e0: EdgeId,
-    e1: EdgeId,
-    other_line: bool,
-) -> Option<Join> {
+fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId) -> Option<Join> {
     let (keep, gone) = (m.draft.edge(e0.min(e1))?, m.draft.edge(e0.max(e1))?);
     let closed = |e: [VertexId; 2]| e[0] == e[1];
     if closed(keep.ends()) || closed(gone.ends()) {
@@ -6054,9 +6048,6 @@ fn join_plan(
             second.accuracy(),
             ops.a.resolution().zone(),
         );
-    if other_line && c0 == c1 {
-        return None;
-    }
     let (curve, interval) = if c0 == c1 {
         accuracy = joined_accuracy(first.accuracy(), second.accuracy());
         (
@@ -6092,56 +6083,38 @@ fn join_plan(
         // plane, the other recorded its gap off it) and the distance between the lines, which
         // is in neither (row PF8402).
         let reach = ops.coincidence(recorded(first.accuracy()), recorded(second.accuracy()));
-        let kept_line = lines_run_on((l0, *i0), (l1, *i1), runs_in, reach);
-        let (line, i, use_first) = match (kept_line, other_line) {
-            (Some((line, i)), false) => (line, i, runs_in),
-            // The first pass already tried the other support.
-            (None, true) => return None,
-            _ => {
-                // A line common to two planes only. Leave seams,
-                // coincident supports and curved faces alone.
-                let &[(a, _), (b, _)] = fa.as_slice() else {
-                    return None;
+        // Which edge keeps its name says nothing about which line is the better one: a short
+        // piece's carried on over the whole joined length is off by its slope times that length.
+        // Where the faces are two planes that cross, they have one line in common and both pieces
+        // are of it, so the line that stands nearer to both planes over the joined length is
+        // taken, whichever edge is kept (row PF11094); the kept edge's own at a tie, and wherever
+        // a face is curved.
+        //
+        // perf: PF11094: a second reading of four points and four heights over a plane a join.
+        let on = |first: bool| {
+            let (line, i) = lines_run_on((l0, *i0), (l1, *i1), first, reach)?;
+            Some((line, i, first))
+        };
+        let own = on(runs_in);
+        let (line, i, first_kept) = match planes_cross(m, &fa) {
+            None => own?,
+            Some(planes) => {
+                let off = |(line, i, _): &(scx_curve::Line, Extent1d, bool)| {
+                    let ends = [line.point(i.min()), line.point(i.max())];
+                    let heights = planes
+                        .iter()
+                        .flat_map(|&(o, n)| ends.map(|p| (p - o).dot(n).abs()));
+                    heights.fold(0.0, f64::max)
                 };
-                let (left, right) = (m.draft.face(a)?, m.draft.face(b)?);
-                let (Surface::Plane(p), Surface::Plane(q)) = (left.surface(), right.surface())
-                else {
-                    return None;
-                };
-                p.frame()
-                    .z()
-                    .as_vec()
-                    .cross(q.frame().z().as_vec())
-                    .normalized()?;
-                let a = (l0.point(i0.max()) - l0.point(i0.min())).length();
-                let b = (l1.point(i1.max()) - l1.point(i1.min())).length();
-                let (kept, other) = if runs_in { (a, b) } else { (b, a) };
-                if other <= kept {
-                    return None;
+                match (own, on(!runs_in)) {
+                    (Some(a), Some(b)) if off(&b) < off(&a) => b,
+                    (a, b) => a.or(b)?,
                 }
-                // When extending the short line missed coincidence, only
-                // join if the longer one fits to the rounding of copies.
-                let limit = if other_line {
-                    reach
-                } else {
-                    let size = size_of(&[
-                        l0.point(i0.min()),
-                        l0.point(i0.max()),
-                        l1.point(i1.min()),
-                        l1.point(i1.max()),
-                    ]);
-                    rounding_of_copies(size)
-                        .mm()
-                        .min(ops.a.resolution().zone().mm())
-                        .min(reach)
-                };
-                let (line, i) = lines_run_on((l0, *i0), (l1, *i1), !runs_in, limit)?;
-                (line, i, !runs_in)
             }
         };
         accuracy = joined_accuracy(first.accuracy(), second.accuracy());
-        let (off, over) = if use_first { (l1, i1) } else { (l0, i0) };
-        by = line_gap(off, *over, &line);
+        let (gone, over) = if first_kept { (l1, i1) } else { (l0, i0) };
+        by = line_gap(gone, *over, &line);
         (Curve::Line(line), i)
     } else {
         return None;
