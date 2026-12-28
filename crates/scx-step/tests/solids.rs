@@ -16,6 +16,8 @@
 mod copies;
 #[path = "solids/discs.rs"]
 mod discs;
+#[path = "solids/export.rs"]
+mod export;
 #[path = "solids/faults.rs"]
 mod faults;
 #[path = "solids/files.rs"]

@@ -15,6 +15,8 @@
 //!   [`scx_mass`] gives them within the accuracy asked ([`WriteOptions::validation`]).
 //! - **Parts and assemblies.** A [`Part`] has bodies and placed children; the root part's
 //!   tree is written as products, next-assembly-usage occurrences and placements.
+//! - **Primitives.** [`WriteOptions::with_primitive`] asks for a checked construction in
+//!   place of the ordinary solid. A body is never written both ways.
 //! - **One file per part** ([`write_files`]): the same tree as a structure file, which holds the
 //!   products and placements and names a file for each part with bodies, and those files.
 //! - **Colours and layers.** A [`Body`]'s colour styles its solids and surface model, its
@@ -74,6 +76,7 @@ mod ids;
 mod mesh;
 mod nets;
 mod pmi;
+mod primitive;
 mod provenance;
 mod style;
 mod topology;
@@ -88,7 +91,7 @@ use scx_mass::{MassError, RelAccuracy};
 use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_p21::exchange::{Exchange, FileDescription, FileName, Header, Instance, Param, Record};
-use scx_p21::part42::geom::Placement;
+use scx_p21::part42::geom::{Placement, Solid};
 use scx_p21::part42::write as p42;
 use scx_p21::protocol::Ap242Edition;
 use scx_p21::{P21Error, Writer};
@@ -110,6 +113,7 @@ pub use files::{FileNames, Files, FilesPlan, PartFile, PartPlan, plan_files, wri
 pub use ids::{Identifier, Ids, PRACTICE, Target};
 pub use mesh::{Mesh, MeshCause, MeshFace};
 pub use nets::{KeptNets, NetPlace, NewItem, Unnamed, WrittenNet, WrittenNets};
+pub use primitive::ConstructionCause;
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
 pub use style::{BadColour, Colour, OccurrenceStyle, StyleFault, style};
 pub use topology::{Layout, Piece, layout, sheet};
@@ -190,6 +194,9 @@ pub struct WriteOptions {
     /// The names the `ADVANCED_FACE`s are written with; a face given none, or an empty one,
     /// is unnamed. Where a face is named twice the last name stands.
     pub face_names: Vec<FaceName>,
+    /// Constructions to try, by part and body index. Empty by default. Only bodies reached
+    /// by the write are considered. See [`Self::with_primitive`].
+    pub primitives: BTreeMap<(usize, usize), Solid>,
     /// Surface looks on individual paths from the root, in addition to the parts' own
     /// colours. An invalid or conflicting assignment follows [`Self::unwritable`].
     pub occurrence_styles: Vec<OccurrenceStyle>,
@@ -243,6 +250,7 @@ impl Default for WriteOptions {
             unwritable: OnUnwritable::default(),
             item_validation: ItemValidation::default(),
             face_names: Vec::new(),
+            primitives: BTreeMap::new(),
             occurrence_styles: Vec::new(),
             meshes: Vec::new(),
             ids: Ids::default(),
@@ -253,6 +261,18 @@ impl Default for WriteOptions {
 }
 
 impl WriteOptions {
+    /// Write one `CSG_SOLID` in place of this body's boundary if rebuilding the primitive
+    /// gives exactly this body. Give it in the part's frame, in mm and radians, as in
+    /// [`crate::SourceSolid::solid`]. The last request for this pair of indices stands.
+    ///
+    /// On any doubt, or where the boundary is needed for other records, the ordinary body
+    /// is written and [`Omitted::Construction`] says why, even under [`OnUnwritable::Refuse`].
+    #[must_use]
+    pub fn with_primitive(mut self, part: usize, body: usize, solid: Solid) -> Self {
+        self.primitives.insert((part, body), solid);
+        self
+    }
+
     /// These options with no validation properties.
     #[must_use]
     pub fn without_validation(mut self) -> Self {
@@ -537,7 +557,8 @@ pub struct Written {
     pub mesh_validation: Vec<MeshValidation>,
     /// What was left out and which written records depart from schema rules, each with the
     /// index of its part and why. The user attributes of all parts come first. Then, for a part,
-    /// its meshes ([`Omitted::Mesh`]), then that none of its PMI is ([`Omitted::WholePmi`]), then each
+    /// its constructions ([`Omitted::Construction`]), its meshes ([`Omitted::Mesh`]),
+    /// then that none of its PMI is ([`Omitted::WholePmi`]), then each
     /// record in the order the writer comes to them (datums, dimensions, datum targets,
     /// tolerances), the sets of datum targets that got smaller, the records in the file that do
     /// not keep a rule of the schema ([`Omitted::Rule`]), the modifiers their records are written
@@ -593,6 +614,13 @@ pub struct Plan {
 #[non_exhaustive]
 #[allow(clippy::large_enum_variant)] // one a part or item left out, which is rare
 pub enum Omitted {
+    /// The ordinary body was written instead of its proposed construction.
+    Construction {
+        /// Index in the part's bodies.
+        body: usize,
+        /// Why the construction could not replace it.
+        cause: ConstructionCause,
+    },
     /// An occurrence style left out of the assembly, reported against the root part.
     OccurrenceStyle {
         /// Its index in [`WriteOptions::occurrence_styles`].
@@ -1581,7 +1609,7 @@ fn instances(
                 *x = slot.1;
             }
         }
-        let (mut solids, mut sheets) = (Vec::new(), Vec::new());
+        let (mut solids, mut sheets, mut csg) = (Vec::new(), Vec::new(), Vec::new());
         let mut sheets_from: Vec<Option<u64>> = Vec::with_capacity(p.bodies.len());
         let mut stated: Vec<validation::items::Written> = Vec::with_capacity(p.bodies.len());
         // Each written body's material and items, for its material property.
@@ -1601,26 +1629,61 @@ fn instances(
                 drawn.name(&mut named, bi);
             }
             nets.name_items(pi, bi, &mut named);
-            let written = topology::body(
-                &mut w,
-                b.body,
-                b.name,
-                &face_name,
-                &named,
-                uncertainty,
-                &mut budget,
-                cx.stop,
-            )
-            .map_err(|f| match f {
-                // The sign of a shell's volume was not measured to its end.
-                Fault::Body(BodyCause::Sign(_)) if cx.stop.is_set() => WriteError::Cancelled,
-                Fault::Body(cause) => WriteError::Body {
-                    part: pi,
-                    body: bi,
-                    cause,
-                },
-                Fault::Exchange(e) => e.into(),
-            })?;
+            let constructed = if let Some(solid) = opts.primitives.get(&(pi, bi)) {
+                let needs_boundary = by_item
+                    || !given.is_empty()
+                    || !p.pmi.is_empty()
+                    || pmi_drawn.is_some()
+                    || !b.faces.is_empty()
+                    || !b.face_attributes.is_empty()
+                    || opts.face_names.iter().any(|n| (n.part, n.body) == (pi, bi))
+                    || opts
+                        .meshes
+                        .iter()
+                        .any(|m| m.part == pi && m.body == Some(bi))
+                    || (opts.validation.is_some()
+                        && (opts.item_validation.bodies
+                            || opts.item_validation.faces
+                            || opts.item_validation.edges));
+                match primitive::checked(&mut w, b, solid, needs_boundary, cx)? {
+                    Ok(id) => Some(id),
+                    Err(cause) => {
+                        out.omitted
+                            .push((pi, Omitted::Construction { body: bi, cause }));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let written = if let Some(id) = constructed {
+                csg.push(id);
+                topology::Out {
+                    solids: vec![id],
+                    ..topology::Out::default()
+                }
+            } else {
+                topology::body(
+                    &mut w,
+                    b.body,
+                    b.name,
+                    &face_name,
+                    &named,
+                    uncertainty,
+                    &mut budget,
+                    cx.stop,
+                )
+                .map_err(|f| match f {
+                    // The sign of a shell's volume was not measured to its end.
+                    Fault::Body(BodyCause::Sign(_)) if cx.stop.is_set() => WriteError::Cancelled,
+                    Fault::Body(cause) => WriteError::Body {
+                        part: pi,
+                        body: bi,
+                        cause,
+                    },
+                    Fault::Exchange(e) => e.into(),
+                })?
+            };
             let items: Vec<u64> = written
                 .solids
                 .iter()
@@ -1663,7 +1726,9 @@ fn instances(
                 sheets: written.sheets.into_iter().chain(written.closed).collect(),
                 sheets_from: written.sheets_from,
             });
-            solids.extend(written.solids.iter().copied());
+            if constructed.is_none() {
+                solids.extend(written.solids.iter().copied());
+            }
             sheets.extend(written.sheets.into_iter().chain(written.closed));
             let bad = |a: Option<f64>| a.filter(|a| *a > zone);
             for (_, id, a) in &written.edges {
@@ -1719,10 +1784,11 @@ fn instances(
                 v.push(written.vertices.iter().map(|&(e, id, _)| (e, id)).collect());
             }
         }
-        let mut reps = [None; 2];
+        let mut reps = [None; 3];
         for (slot, (kind, list)) in reps.iter_mut().zip([
             ("ADVANCED_BREP_SHAPE_REPRESENTATION", solids),
             ("MANIFOLD_SURFACE_SHAPE_REPRESENTATION", sheets),
+            ("CSG_SHAPE_REPRESENTATION", csg),
         ]) {
             if list.is_empty() {
                 continue;
@@ -1736,6 +1802,8 @@ fn instances(
             ))?;
             *slot = Some(rep);
         }
+        let [solid_rep, sheet_rep, _] = reps;
+        let reps = [solid_rep, sheet_rep];
         let meshes = mesh::write(
             &mut w,
             &opts.meshes,
@@ -1804,7 +1872,6 @@ fn instances(
                 material_property(&mut w, &mut density_unit, aspect, m, ctx)?;
             }
         }
-        let [solid_rep, sheet_rep] = reps;
         attributes.on(&mut w, pi, Bearer::Part(d), &p.attributes)?;
         for (bi, b) in p.bodies.iter().enumerate() {
             let faces = out.faces.get(pi).and_then(|v| v.get(bi));

@@ -360,6 +360,8 @@ struct Split<'a, 'b> {
     names: &'b FileNames,
     /// The options common to the structure and part files, with the lists below held separately.
     opts: WriteOptions,
+    /// Each part's constructions belong only in its own file.
+    primitives: &'b BTreeMap<(usize, usize), super::Solid>,
     /// Only the structure file has paths. Borrow them until writing that file.
     occurrence_styles: &'b [super::OccurrenceStyle],
     /// The meshes of all files.
@@ -456,12 +458,14 @@ impl<'a, 'b> Split<'a, 'b> {
                 unwritable: opts.unwritable,
                 item_validation: opts.item_validation,
                 face_names: opts.face_names.clone(),
+                primitives: BTreeMap::new(),
                 occurrence_styles: Vec::new(),
                 meshes: Vec::new(),
                 ids: Ids::default(),
                 drawn: opts.drawn.clone(),
                 nets: Vec::new(),
             },
+            primitives: &opts.primitives,
             occurrence_styles: &opts.occurrence_styles,
             meshes: &opts.meshes,
             drawn,
@@ -506,6 +510,11 @@ impl<'a, 'b> Split<'a, 'b> {
             ..p.clone()
         });
         let mut own = self.options(name, &self.held(Some(pi)));
+        own.primitives = self
+            .primitives
+            .range((pi, 0)..=(pi, usize::MAX))
+            .map(|(&(_, body), &solid)| ((0, body), solid))
+            .collect();
         own.face_names.retain(|n| n.part == pi);
         for n in &mut own.face_names {
             n.part = 0;
