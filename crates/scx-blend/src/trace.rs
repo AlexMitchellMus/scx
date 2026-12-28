@@ -1134,7 +1134,8 @@ impl Run {
     /// section of `owner`, the link across the side edge, at its spine parameter `t`: the farther
     /// of the two. Each rail is read where [`Run::cut_at`] ends it on that section's plane, and the
     /// distance is to the line it runs on along there: a rail ends within its tolerance of the
-    /// plane, and what it is short of it along itself is no miss. `frame` is the plane through the
+    /// plane, and what it is short of it along itself is no miss. So it says whether the ordinary
+    /// cut ends on that section, and is no bound of how far apart the ends themselves are. `frame` is the plane through the
     /// vertex there. `None` where the owner has no plane there, or a rail does not cross it or has
     /// no direction.
     fn passes_from(
@@ -2777,13 +2778,16 @@ fn trace_links<'a>(
     // side of it the fold times the chamfer apart, and past the trace's tolerance that made a face
     // of the last strip. There is no room for it where the section would turn faster than half of
     // what its slower rail goes ([`Spine::unfolded_at_last_joint`]), which could turn that rail
-    // back: the link is then cut on the section's plane below, as where the owner's rail meets the
-    // vertex, and is refused where its own edge carried on misses the section by too much. So is a
+    // back, nor along an edge whose curve does not bound that rate (a rational spline, one with a knot
+    // before the section): the link is then cut on the section's plane below, as where the owner's
+    // rail meets the vertex, and is refused where its own edge carried on misses the section by too much. So is a
     // link cut there that ends on that section already ([`Run::passes_from`]): there is no miss to
     // take out, and a stretch traced for it would bend by its rounding
     // perf: a second trace of that link, at such a joint alone
-    let mut shared = vec![None; cuts.len()];
-    let one_place = body.resolution().zone().mm() / 1024.0;
+    let mut shared: Vec<Option<SharedAt>> = vec![None; cuts.len()];
+    let one_place = one_place(body);
+    // what each link is asked but for those sections
+    let but_shared = (again.clone(), spined.clone());
     for (&at, slot) in cuts.iter().zip(&mut shared) {
         let (first, fe, second, se, v) = at;
         let (own, oe, other, xe) = owned(at);
@@ -2798,6 +2802,9 @@ fn trace_links<'a>(
         let Some(t) = a.side_crossing(oe, join_plane(body, Some(a), oe, v)?) else {
             continue;
         };
+        // each rail's walk to the plane reads its place at the ends of the link's spans
+        stop.check()?;
+        budget.charge(1 + b.spans.len() as u64)?;
         if b.passes_from(xe, a, t, join_plane(body, Some(a), oe, v)?, v)
             .is_some_and(|off| off <= one_place)
         {
@@ -2818,6 +2825,24 @@ fn trace_links<'a>(
         } else {
             None
         };
+        // asked before the edge's net is joined: whether its curve can take the fold in at all
+        let (next, [na, nb]) = curve_of(body, along)?;
+        let from = if body.edge(along).is_some_and(|x| x.start().id() == v) {
+            na
+        } else {
+            nb
+        };
+        let mut nexts = [Some(next), theirs.as_ref()].into_iter().flatten();
+        if !nexts.all(|c| scx_surface::blend::takes_a_fold(c, from, t)) {
+            continue;
+        }
+        // joining it copies its net and raises its knots, here and in the trace to the section
+        for c in [Some(next), theirs.as_ref()].into_iter().flatten() {
+            if let Curve::Nurbs(n) = c {
+                stop.check()?;
+                budget.charge(2 * n.points().len() as u64)?;
+            }
+        }
         let on = spine_past(
             body,
             &near,
@@ -2831,33 +2856,27 @@ fn trace_links<'a>(
             Some(b.tolerance()),
             onto,
         )?;
-        let piece = on.as_ref().and_then(|on| {
-            if xe == 0 {
-                on.before().last()
-            } else {
-                on.after().last()
-            }
-        });
-        if let Some(s) = piece.map(|p| p.t(t))
+        if let Some(p) = on.as_ref().and_then(|on| piece_past(on, xe))
             && let Some((_, _, _, _, on, _)) = asked.get(other)
             && let Some(to) = again.get_mut(other)
             && let Some(to) = to.get_or_insert(*on).get_mut(xe)
             && let Some(end) = spined.get_mut(other).and_then(|x| x.get_mut(xe))
         {
+            let s = p.t(t);
             *to = Some(s);
             *end = onto;
-            *slot = Some(s);
+            *slot = Some((p.clone(), s));
         }
     }
-    for (((((r, on), (m, first, joins, beside, _, on_beside)), sp), cr), ran) in runs
+    for (k, ((((r, on), (m, first, joins, beside, _, on_beside)), cr), ran)) in runs
         .iter_mut()
         .zip(again)
         .zip(asked)
-        .zip(spined)
         .zip(crossed)
         .zip(ran_on)
+        .enumerate()
     {
-        if let Some(on) = on {
+        let retrace = |r: &Run, on, sp: [RunOn; 2], budget: &mut Budget| {
             // an end run on along the link across stops at its station, not at a plane past it
             let mut across = across_of_edge(r.lead(), joins, beside);
             for (a, on) in across.iter_mut().zip(sp) {
@@ -2873,10 +2892,49 @@ fn trace_links<'a>(
                 ..ask_of(LinkEdge::of(body, r.pieces())?, m, joins, beside, across)
             };
             let over = LinkEdge::of(body, r.pieces())?.curve(body)?.1;
-            *r = (ask.run_from::<Whole>(first, true, on, budget))
-                .map_err(|e| of_the_fold(e, r.lead(), over, on, ran))?;
-            *off |= off_own(body, r);
-        }
+            (ask.run_from::<Whole>(first, true, on, budget))
+                .map_err(|e| of_the_fold(e, r.lead(), over, on, ran))
+        };
+        let (Some(on), Some(&sp)) = (on, spined.get(k)) else {
+            continue;
+        };
+        // the sections it shares, each with its end and its vertex
+        let mut ends: Vec<_> = (cuts.iter().zip(&mut shared))
+            .filter_map(|(&at, slot)| {
+                let (_, _, other, xe) = owned(at);
+                (other == k && slot.is_some()).then_some((xe, at.4, slot))
+            })
+            .collect();
+        let made = match retrace(r, on, sp, budget) {
+            // a shared section's station holds on the piece it was read on and no other
+            Ok(new) => (ends.iter())
+                .all(|(xe, _, slot)| {
+                    slot.as_ref()
+                        .is_some_and(|(p, _)| piece_past(new.blend().spine(), *xe) == Some(p))
+                })
+                .then_some(new),
+            Err(TraceError::JoinUncrossed { vertex, .. })
+                if ends.iter().any(|&(_, v, _)| v == vertex) =>
+            {
+                None
+            }
+            Err(e) => return Err(e),
+        };
+        let new = if let Some(new) = made {
+            new
+        } else {
+            // it can not be brought to that section: it is cut on the section's plane, traced
+            // again only where another end was moved
+            for (_, _, slot) in &mut ends {
+                **slot = None;
+            }
+            let (Some(Some(on)), Some(&sp)) = (but_shared.0.get(k), but_shared.1.get(k)) else {
+                continue;
+            };
+            retrace(r, *on, sp, budget)?
+        };
+        *r = new;
+        *off |= off_own(body, r);
     }
     for (r, met) in runs.iter_mut().zip(met_along) {
         r.met_along = met;
@@ -2952,7 +3010,7 @@ fn trace_links<'a>(
         };
         if let Some(r) = runs.get_mut(other) {
             match shared {
-                Some(s) => r.end_at(xe, s, v),
+                Some((_, s)) => r.end_at(xe, s, v),
                 None => r.cut_at(xe, frame, v)?,
             }
         }
@@ -3691,6 +3749,19 @@ enum RunOn {
     /// fold is the side edge's, and the face on this side of it has none. `reach` is the length of
     /// a section there over how fast its slower rail goes ([`Run::slower_rail`]).
     AcrossTo { to: f64, reach: f64 },
+}
+
+/// The one section two links share past a sharp side edge, on the spine of the link that runs on to
+/// it: the piece of that spine it was read on, and its station there.
+type SharedAt = (scx_surface::blend::Piece, f64);
+
+/// The piece `spine` runs on along past its end `end`.
+fn piece_past(spine: &Spine, end: usize) -> Option<&scx_surface::blend::Piece> {
+    if end == 0 {
+        spine.before().last()
+    } else {
+        spine.after().last()
+    }
 }
 
 /// Row PF3742: whether a chain's links may be traced sampled (the decision site
@@ -5754,7 +5825,7 @@ pub(crate) fn next_rim(
 /// angle for a blend of `size` (mm) or more (no smooth sequence there: the link keeps its
 /// own spine, decided before anything is traced on it). `onto` says whether the next edge's
 /// curve ends at a section of its own, the fold at the joint taken in on the way
-/// ([`RunOn::AcrossTo`]); `None` too where that has no room.
+/// ([`RunOn::AcrossTo`]); `None` too where that can not be done.
 fn spine_past(
     body: &Brep,
     e: &LinkEdge<'_>,
@@ -5775,6 +5846,7 @@ fn spine_past(
     let [start, stop] = e.ends(body)?;
     let v = if end == 0 { start } else { stop };
     let rim = rim.map(NextOn::Rim);
+    let within = one_place(body);
     Ok(join_link(
         body,
         e.at_end(end),
@@ -5788,9 +5860,38 @@ fn spine_past(
         held,
     )?
     .and_then(|(joined, _)| match onto {
-        RunOn::AcrossTo { to, reach } => joined.unfolded_at_last_joint(end == 1, to, reach),
+        RunOn::AcrossTo { to, reach } => joined.unfolded_at_last_joint(end == 1, to, reach, within),
         RunOn::Own | RunOn::Across => Some(joined),
     }))
+}
+
+/// How near two places are to be one section's: 1/1024 of the body's resolution, mm.
+fn one_place(body: &Brep) -> f64 {
+    body.resolution().zone().mm() / 1024.0
+}
+
+/// The spine of a link traced again onto a section it shares ([`RunOn::AcrossTo`]), or `kept` where
+/// the end was only to run on along the next edge as it is. The section's station was read on the
+/// spine that takes the fold in, so where that one can not be made here there is no trace to it.
+///
+/// # Errors
+///
+/// [`TraceError::JoinUncrossed`] at the join `vertex` there: the caller cuts the link on the
+/// section's plane.
+fn or_kept(
+    made: Option<Spine>,
+    kept: Spine,
+    onto: RunOn,
+    edge: EdgeId,
+    vertex: Option<VertexId>,
+) -> Result<Spine, TraceError> {
+    match (made, onto, vertex) {
+        (Some(made), _, _) => Ok(made),
+        (None, RunOn::AcrossTo { .. }, Some(vertex)) => {
+            Err(TraceError::JoinUncrossed { edge, vertex })
+        }
+        (None, _, _) => Ok(kept),
+    }
 }
 
 /// What [`join_link`] reads a link as in place of its edge's own curve, on the edge's parameter.
@@ -6694,10 +6795,8 @@ fn run<R: Reach>(
             let from = joined.take().unwrap_or_else(|| Spine::from(curve.clone()));
             let size = asked.scale().mm();
             let held = matches!(section, Section::Chord).then_some(tol);
-            joined = Some(
-                spine_past(body, e, &from, [ta, tb], end, n, size, true, None, held, s)?
-                    .unwrap_or(from),
-            );
+            let on = spine_past(body, e, &from, [ta, tb], end, n, size, true, None, held, s)?;
+            joined = Some(or_kept(on, from, s, e.named(), j)?);
         }
     }
     // the blend's spine; `curve` stays the link's own, which the closed forms and the centre
@@ -7466,7 +7565,7 @@ fn run<R: Reach>(
                     on_rim |= theirs.is_some();
                     let size = asked.scale().mm();
                     let theirs = theirs.as_ref();
-                    met = spine_past(
+                    let on = spine_past(
                         body,
                         e,
                         &met,
@@ -7478,8 +7577,9 @@ fn run<R: Reach>(
                         theirs,
                         Some(tol),
                         onto,
-                    )?
-                    .unwrap_or(met);
+                    )?;
+                    let j = joins.get(end).copied().flatten();
+                    met = or_kept(on, met, onto, e.named(), j)?;
                 }
                 if on_rim {
                     // and past an open end as any held chamfer's is
