@@ -38,7 +38,7 @@ fn bored(seam: f64) -> Brep {
     with_cx(Proofs::Prove, |cx| {
         let corner = Frame::new(Point3::new(-5.0, -5.0, 0.0), Vec3::Z, Vec3::X).unwrap();
         let block = scx_make::block(&corner, [5.0 + WALL, 10.0, TOP].map(mm), cx).unwrap();
-        let (s, c) = seam.to_radians().sin_cos();
+        let (s, c) = scx_num::fmath::sin_cos(seam.to_radians());
         let axis = Frame::new(Point3::new(0.0, 0.0, -1.0), Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
         let tool = scx_make::cylinder(&axis, mm(1.0), mm(6.0), cx).unwrap();
         boolean(&block.body, &tool.body, BooleanOp::Subtract, cx)
