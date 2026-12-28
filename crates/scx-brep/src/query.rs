@@ -170,6 +170,8 @@ impl FaceRecord {
 impl UseGeom {
     /// How many control points the enclosure of the use reads, its own or those of the curve on the chart.
     fn stored_points(&self) -> u64 {
+        #[cfg(test)]
+        tests::count();
         let Self::Pcurve { curve, .. } = self else {
             return 0;
         };
@@ -367,6 +369,9 @@ impl UseGeom {
 /// read between two charges ([`Face::uv_reach_by`]).
 const READ_AT_ONCE: usize = 256;
 
+/// No meter, for a read that nobody pays for ([`Face::net_cover_past_by`]).
+const UNPAID: Option<fn(u64) -> Result<(), Infallible>> = None;
+
 /// Whether `holds` holds of every one of `all`, each batch of them charged before it is read.
 fn all_by<T, E>(
     all: &[T],
@@ -465,24 +470,30 @@ impl Face<'_> {
     /// where one is passed.
     #[must_use]
     pub fn net_cover_past(self) -> Option<(Extent2d, f64)> {
-        let Ok(cover) = self.net_cover_past_by(&mut |_| Ok::<_, Infallible>(()));
+        let mut unpaid = UNPAID;
+        let Ok(cover) = self.net_cover_past_by(&mut unpaid);
         cover
     }
 
-    /// [`Face::net_cover_past`], told by `charge` how much it reads next, as [`Face::uv_reach_by`] does; its
+    /// [`Face::net_cover_past`], with `meter` told how much it reads next, as [`Face::uv_reach_by`] does; its
     /// error ends the read. The loops' box is paid for before it is asked for, whether an earlier read
     /// has filled it or not: 1 for each use, and the control points of its pcurve.
-    fn net_cover_past_by<E>(
+    ///
+    /// perf: with no meter those are not counted, so a box that is filled and not cut is read off.
+    fn net_cover_past_by<E, F: FnMut(u64) -> Result<(), E>>(
         self,
-        charge: &mut impl FnMut(u64) -> Result<(), E>,
+        meter: &mut Option<F>,
     ) -> Result<Option<(Extent2d, f64)>, E> {
         let Surface::Nurbs(net) = self.surface() else {
             return Ok(None);
         };
-        for u in self.uses() {
-            charge(1 + u.geom().stored_points())?;
+        if let Some(charge) = meter {
+            for u in self.uses() {
+                charge(1 + u.geom().stored_points())?;
+            }
         }
-        let Some(reach) = self.uv_reach_by(&mut *charge)? else {
+        let mut charge = |n| meter.as_mut().map_or(Ok(()), |m| m(n));
+        let Some(reach) = self.uv_reach_by(&mut charge)? else {
             return Ok(None);
         };
         let on = || {
@@ -497,30 +508,26 @@ impl Face<'_> {
         if size == 0.0 {
             return Ok(Some((uv, 0.0)));
         }
-        if let Some(w) = net.weights() {
-            charge(w.points().len() as u64)?;
-        }
-        Ok(Self::past_by_weights(net, size).map(|past| (uv, past)))
-    }
-
-    /// The share of [`Face::net_cover_past`] for a continuation whose weights change by `size` in all.
-    fn past_by_weights(net: &NurbsSurface<3>, size: f64) -> Option<f64> {
         let past = match net.weights() {
             None => 0.5 * size,
             Some(w) => {
-                let w = w.points().iter();
-                let (least, most) =
-                    w.fold((f64::INFINITY, 0.0_f64), |(a, b), &w| (a.min(w), b.max(w)));
+                let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
+                for some in w.points().chunks(READ_AT_ONCE) {
+                    charge(some.len() as u64)?;
+                    for &w in some {
+                        (least, most) = (least.min(w), most.max(w));
+                    }
+                }
                 // The ratio first: it is 1 or more, whatever the weights' common scale. `size` times
                 // a small weight can round to nothing.
                 let share = size * ((most / least) * (1.0 + 1e-12));
                 if !(least > 0.0 && share <= 0.5) {
-                    return None;
+                    return Ok(None);
                 }
                 share / (1.0 - share)
             }
         };
-        past.is_finite().then_some(past * (1.0 + 1e-12))
+        Ok(past.is_finite().then_some((uv, past * (1.0 + 1e-12))))
     }
 
     /// The plane the face lies in, by a point of it and its unit normal out of the solid: its
@@ -532,7 +539,7 @@ impl Face<'_> {
     // perf: a net's control points, read once until one stands off.
     #[must_use]
     pub fn outward_flat(self) -> Option<(Point3, Vec3)> {
-        let Ok(flat) = self.outward_flat_by(|_| Ok::<_, Infallible>(()));
+        let Ok(flat) = self.outward_flat_with(UNPAID);
         flat.map(|(at, n, _)| (at, n))
     }
 
@@ -549,7 +556,14 @@ impl Face<'_> {
     /// The one `charge` gives, which ends the read: it says nothing of whether the face is flat.
     pub fn outward_flat_by<E>(
         self,
-        mut charge: impl FnMut(u64) -> Result<(), E>,
+        charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<(Point3, Vec3, f64)>, E> {
+        self.outward_flat_with(Some(charge))
+    }
+
+    fn outward_flat_with<E, F: FnMut(u64) -> Result<(), E>>(
+        self,
+        mut meter: Option<F>,
     ) -> Result<Option<(Point3, Vec3, f64)>, E> {
         let solid = |side| self.shell(side).region().is_solid();
         let sign = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
@@ -560,9 +574,10 @@ impl Face<'_> {
         let (at, n, past) = match self.surface() {
             Surface::Plane(p) => (p.frame().origin(), p.frame().z().as_vec(), 0.0),
             s @ Surface::Nurbs(net) => {
-                let Some((cover, past)) = self.net_cover_past_by(&mut charge)? else {
+                let Some((cover, past)) = self.net_cover_past_by(&mut meter)? else {
                     return Ok(None);
                 };
+                let mut charge = |n| meter.as_mut().map_or(Ok(()), |m| m(n));
                 let (lo, hi) = (cover.min(), cover.max());
                 let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
                 let normal = s.normal(mid, [Approach::Above; 2]);
@@ -1030,6 +1045,119 @@ mod tests {
     use scx_num::{extent1d::Extent1d, frame::Sense, rational::scale_by_pow2};
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
+
+    /// The threads that counted a use's points, for a meter: once for each use.
+    static COUNTED: std::sync::Mutex<Vec<std::thread::ThreadId>> = std::sync::Mutex::new(vec![]);
+
+    /// Notes one use counted.
+    pub(super) fn count() {
+        COUNTED.lock().unwrap().push(std::thread::current().id());
+    }
+
+    /// How many uses this thread has counted.
+    fn counted() -> usize {
+        let me = std::thread::current().id();
+        COUNTED.lock().unwrap().iter().filter(|t| **t == me).count()
+    }
+
+    /// A body of one face on `net`, solid behind it, its loop the straight sides between `corners` in uv.
+    fn face_on(net: NurbsSurface<3>, corners: &[Point2]) -> (crate::Brep, crate::FaceId) {
+        let mut draft = crate::Draft::new();
+        let solid = draft.add_region(true).unwrap();
+        let sides = [crate::RegionId::OUTSIDE, solid]
+            .map(|r| draft.add_shell(crate::ShellRecord::new(r)).unwrap());
+        let at = VertexRecord::new(Point3::new(0., 0., 0.));
+        let v = draft.add_vertex(at).unwrap();
+        let next = corners.iter().cycle().skip(1);
+        let uses = corners.iter().zip(next).map(|(&a, &b)| {
+            let edge = EdgeGeom::new(EdgeShape::Collapsed, [v, v]);
+            let edge = draft.add_edge(edge).unwrap();
+            let line = scx_curve::Line2::new(a, b - a).unwrap();
+            let geom = UseGeom::Pcurve {
+                curve: Curve2::Line(line),
+                interval: Extent1d::new(0., 1.).unwrap(),
+            };
+            crate::EdgeUse::new(edge, Sense::Forward, geom)
+        });
+        let uses = LoopRecord::new(uses.collect());
+        let face = FaceRecord::new(net.into(), sides, vec![uses]);
+        let face = draft.add_face(face).unwrap();
+        let (body, _) = draft
+            .finish_references_only(crate::Document::default())
+            .unwrap();
+        (body, face)
+    }
+
+    /// What the paid reading of `face` is charged, and what it ends with where it halts at the charge `halt`.
+    fn paid(face: Face<'_>, halt: usize) -> (Vec<u64>, Result<Option<f64>, &'static str>) {
+        let mut told = Vec::new();
+        let flat = face.outward_flat_by(|n| {
+            told.push(n);
+            if told.len() == halt {
+                Err("halted")
+            } else {
+                Ok(())
+            }
+        });
+        (told, flat.map(|f| f.map(|(_, _, past)| past)))
+    }
+
+    /// A polygon of 500 sides inside a flat net, whose box is so not cut: the paid reading costs the same each time, a
+    /// unit a side and the four poles. The plain ones count no side.
+    #[test]
+    fn a_plain_reading_of_a_flat_net_counts_no_uses() {
+        let n = 500_u32;
+        let corners: Vec<Point2> = (0..n)
+            .map(|k| {
+                let turn = core::f64::consts::TAU * f64::from(k) / f64::from(n);
+                let (s, c) = scx_num::fmath::sin_cos(turn);
+                Point2::new(0.5 + 0.25 * c, 0.5 + 0.25 * s)
+            })
+            .collect();
+        let (body, face) = face_on(flat_net(0., 1.), &corners);
+        let face = body.face(face).unwrap();
+        assert!(face.outward_flat().is_some() && face.outward_flat().is_some());
+        assert_eq!(face.net_cover_past().unwrap().1, 0.);
+        assert_eq!(counted(), 0);
+        let first = paid(face, 0);
+        assert_eq!(first.0.iter().sum::<u64>(), 504);
+        assert_eq!(first.1, Ok(Some(0.)));
+        assert_eq!(counted(), 500);
+        assert_eq!(paid(face, 0), first);
+    }
+
+    /// A flat net of 600 weights that its face runs on past: they are paid for in blocks before each is read, and
+    /// a halt at the second is that halt, not a face that is not flat.
+    #[test]
+    fn the_weights_of_a_net_run_past_are_paid_for_in_blocks() {
+        let rows = 300_u32;
+        let at = |k: u32| f64::from(k) / f64::from(rows - 1);
+        let knots = [vec![0.], (0..rows).map(at).collect(), vec![1.]].concat();
+        let points = (0..rows)
+            .flat_map(|k| [0., 1.].map(|y| [16. * at(k), y, 0.]))
+            .collect();
+        let weights = (0..2 * rows).map(|k| 1. + 0.5 * f64::from(k / 2 % 2));
+        let net = NurbsSurface::new(
+            KnotVector::new(1, knots).unwrap(),
+            KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap(),
+            Net::new(rows as usize, 2, points).unwrap(),
+            Some(Net::new(rows as usize, 2, weights.collect()).unwrap()),
+        )
+        .unwrap();
+        let end = 1. + 1e-9;
+        let corners = [[0.25, 0.25], [end, 0.25], [end, 0.75], [0.25, 0.75]];
+        let (body, face) = face_on(net, &corners.map(|[u, v]| Point2::new(u, v)));
+        let face = body.face(face).unwrap();
+        let (told, flat) = paid(face, 0);
+        let past = flat.unwrap().unwrap();
+        assert!(past > 0. && face.net_cover_past().unwrap().1 == past);
+        // The weights, and then the points.
+        let blocks = [256, 256, 88, 256, 256, 88];
+        assert_eq!(told[told.len() - 6..], blocks);
+        for halt in told.len() - 5..=told.len() {
+            assert_eq!(paid(face, halt), (told[..halt].to_vec(), Err("halted")));
+        }
+    }
 
     /// A flat net 16 by 1 whose first direction has the knots `[lo, lo, hi, hi]`.
     fn flat_net(lo: f64, hi: f64) -> NurbsSurface<3> {
