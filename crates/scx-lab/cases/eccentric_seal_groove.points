@@ -20,7 +20,7 @@ point closed_nurbs
   expect match
 
 point closed_round
-  note Round both groove lips on the top face by 0.3 mm. Both lips are complete circles.
+  note Round both groove lips on the top face by 0.3 mm. Both lips are complete circles. 5631.156932 mm³, the plain cut's integral with the half-width above depth 0.6/2.3 replaced by the round's, √(2.3² − 0.3²) − √(0.3² − (0.3 − h)²).
   mode sample
   param d 0.5
   param nurbs off
@@ -29,7 +29,7 @@ point closed_round
   expect match
 
 point closed_round_nurbs
-  note NURBS twin of closed_round: Round both groove lips on the top face by 0.3 mm. Both lips are complete circles.
+  note NURBS twin of closed_round: Round both groove lips on the top face by 0.3 mm. Both lips are complete circles. 5631.156932 mm³, the plain cut's integral with the half-width above depth 0.6/2.3 replaced by the round's, √(2.3² − 0.3²) − √(0.3² − (0.3 − h)²).
   mode sample
   param d 0.5
   param nurbs on
@@ -67,7 +67,7 @@ point bore
   expect match
 
 point bore_round
-  note Round both groove lips on the top face by 0.3 mm. The inner lip ends at the bore. The outer lip is a full circle.
+  note Round both groove lips on the top face by 0.3 mm. The inner lip ends at the bore. The outer lip is a full circle. 5645.793692 mm³, the plain cut's integral with the half-width above depth 0.6/2.3 replaced by the round's, √(2.3² − 0.3²) − √(0.3² − (0.3 − h)²).
   mode sample
   param d 2.0
   param nurbs off
@@ -94,7 +94,7 @@ point both
   expect match
 
 point both_round
-  note Round both groove lips on the top face by 0.3 mm. The inner lip ends at the bore and the outer lip at the outside wall.
+  note Round both groove lips on the top face by 0.3 mm. The inner lip ends at the bore and the outer lip at the outside wall. 5728.987647 mm³, the plain cut's integral with the half-width above depth 0.6/2.3 replaced by the round's, √(2.3² − 0.3²) − √(0.3² − (0.3 − h)²).
   mode sample
   param d 4.5
   param nurbs off
