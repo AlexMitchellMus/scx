@@ -266,7 +266,9 @@ fn a_shared_wall_turned_far_from_the_origin_or_a_net_answers_alike() {
             &mut mixed,
         );
         // The hair of the wedge outside the plate, between a net and a plane, is refused by name.
-        mixed.retain(|e| !(e.contains("wedge less plate") && e.ends_with("thinner than it")));
+        mixed.retain(|e| {
+            !(e.contains("wedge less plate") && e.contains("a skin of solid thinner than that"))
+        });
         failed.extend(mixed);
         p.plate = net(&p.plate);
         all(&format!("both nets, {name}"), &p, within, true, &mut failed);

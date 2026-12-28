@@ -768,7 +768,12 @@ fn gap(d: Ivl, off: Ivl) -> Option<Ivl> {
 
 /// How far the squared distance of the cylinder's axis `z` from the sphere's centre stands past
 /// `(R - r)^2`, times `|z|^2`, and `|z|^2`, both exactly on the input doubles.
-fn off_the_class(s: &Revolution, big: f64, c: &Revolution, r: f64) -> (Expansion, Expansion) {
+pub(super) fn off_the_class(
+    s: &Revolution,
+    big: f64,
+    c: &Revolution,
+    r: f64,
+) -> (Expansion, Expansion) {
     let (centre, o, z) = (s.axes.o, c.axes.o, c.axes.z);
     // |w|^2 |z|^2 - (w . z)^2 less (R - r)^2 |z|^2, with w = centre - o.
     let w = [
