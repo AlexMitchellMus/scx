@@ -289,12 +289,12 @@ add planes across the entire grid so both sides of each shared face agree.
 `max_probes` limits extra sample calls during this search, and only them: the
 work of the second pass is not in it. At a million probes a grid of one field took
 44 to 55 times the work of the plain one, one of several fields 3.5 to 6.9 times.
-Of 318 meshes of one field, 38 raw and 124 fitted ones touched themselves. Set it to
+Set it to
 zero to skip the search. When it runs out, extraction continues with the planes found
 so far. Inserting a plane can split distant cells too. Both passes spend the
 same work and cell budgets. Exhausting either limit aborts the operation.
 Set `fit` to true to project vertices on the final grid. These probes can miss
-features, and fitting can still introduce contacts. The added planes can also
+features, and contacts already in the raw mesh may persist. The added planes can also
 meet a link error that ends the call. Compare with a mesh made without the
 search, but do not go by the number of shells alone. The plain grid can catch
 one speck of a long, thin cavity and so have the right number. The refined
