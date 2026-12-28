@@ -13,6 +13,12 @@
 //! So too where the seam ended at a corner, the notch's side standing on it: the moved corner
 //! leaves the seam, which ends on the notch's floor or on the rim.
 //!
+//! Where both its ends stood at corners that left it, neither says where the seam is in the face.
+//! Each is looked for from between the two, a place that is not known to be on the face. So the
+//! outline must be seen to leave the face there, both ways: each end is a simple crossing at which
+//! the face lies on the side the line comes from ([`goes_out`]), and nothing else of the face's
+//! boundaries may meet the line from the one to the other. Else neither end is known.
+//!
 //! And where a corner the seam did not end at passes it, between its ends: the outline now
 //! crosses the seam before the old end, which stays behind as a plain place on its edge.
 //!
@@ -55,7 +61,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Absent, Brep, Draft, EdgeId, EdgeShape, EdgeUse, FaceId, SplitError, VertexId};
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
@@ -63,7 +70,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Contact, CurveSurfaceHit};
 
-use super::{GapCause, NewCurve, SignedRuns, Work, absent, flip};
+use super::{GapCause, NewCurve, SIDES, SQUARE, SignedRuns, Work, absent, flip};
 use crate::error::{LocalDefect, LocalError};
 
 mod near;
@@ -222,11 +229,17 @@ struct Stretch {
 
 impl Stretch {
     /// The stretch `near` of `edge`, which runs between `ends` and is known to `off`, on a face
-    /// whose seam keeps its end at `start`.
-    fn of(edge: EdgeId, ends: [VertexId; 2], start: VertexId, mut near: Near, off: f64) -> Self {
+    /// whose seam keeps its end at `start`, if it keeps one.
+    fn of(
+        edge: EdgeId,
+        ends: [VertexId; 2],
+        start: Option<VertexId>,
+        mut near: Near,
+        off: f64,
+    ) -> Self {
         let [lo, hi] = near.span;
         near.span = [lo - off, hi + off];
-        let [first, last] = ends.map(|v| v == start);
+        let [first, last] = ends.map(|v| Some(v) == start);
         let leaves = match [first && near.ends[0], last && near.ends[1]] {
             [true, false] => near.leaves[0],
             [false, true] => near.leaves[1],
@@ -250,8 +263,9 @@ impl Stretch {
 /// All that is read of a face to say where its seam ends, lengths in mm along the seam's line
 /// from the end that stays.
 struct Read<'a> {
-    /// The end that stays.
-    start: VertexId,
+    /// The end that stays; `None` where both ends are looked for, from a place between them that no
+    /// edge is known to end at.
+    start: Option<VertexId>,
     /// The line's meetings with the rest of the seam's outline, in order.
     met: &'a [Meet],
     /// Where the outline's straight edges run, by their ends.
@@ -310,6 +324,8 @@ impl Read<'_> {
         if alone {
             return Some((onto, latest));
         }
+        // from a place that is not known to be on the face one meeting says nothing
+        self.start?;
         // no first exit is known: the outline met in one place only. Past a corner it may only go
         // on along the seam, corner to corner: a line that touches a corner and crosses farther on
         // need not end at the corner.
@@ -344,7 +360,7 @@ impl Read<'_> {
                 let ([from, to], [v, w]) = (t.span, t.ends);
                 cut.is_some_and(|c| from - self.tol > c[1] || (shared(v) && from >= c[0]))
                     || to + self.tol < 0.0
-                    || (w == self.start && to <= self.tol)
+                    || (Some(w) == self.start && to <= self.tol)
             })
     }
 }
@@ -369,6 +385,97 @@ fn lies_on(line: &Curve, own: &Curve, run: [f64; 2], tol: f64) -> Option<[Point3
         off.div_ulp(long).hi <= tol
     };
     ends.iter().all(on).then_some(ends)
+}
+
+/// The way the seam's line runs from its other end to this one, of length 1: `rate` is the line's own
+/// way there. A line the move carried runs as the old one did, from the edge's first end to its last,
+/// whichever way the move has turned it: `last`, whether this end is the last. Any other is told by
+/// the way `ran` between the old ends. `None` where that is square to the line, to `tol`.
+fn way_on(rate: Vec3, last: Option<bool>, ran: Vec3, tol: f64) -> Option<Vec3> {
+    let long = rate.length();
+    let towards = match last {
+        Some(true) => long,
+        Some(false) => -long,
+        None => ran.dot(rate),
+    };
+    // nor does a rate that is not a number show a side
+    if towards.is_nan() || towards.abs() <= tol * long {
+        return None;
+    }
+    Some(rate * (towards.signum() / long))
+}
+
+/// Whether a line that runs `along` goes out of a face at an edge of it: the use runs the way `run`,
+/// and the face, seen from the front, to which its `normal` points, lies on the left of it. Not
+/// known within [`SQUARE`] of running along the edge.
+fn goes_out(along: Vec3, normal: Vec3, run: Vec3) -> bool {
+    let inwards = normal.cross(run);
+    along.dot(inwards) < -SQUARE * inwards.length()
+}
+
+/// The seams both of whose ends a corner left, and the arcs whose two ends came to one place
+/// (`met`): nothing is left of those to be in a seam's way.
+///
+/// # Errors
+///
+/// A spent budget (one unit an end) or a stop.
+fn sorted(
+    loose: &[Loose],
+    met: &BTreeSet<EdgeId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(BTreeSet<EdgeId>, BTreeSet<EdgeId>), LocalError> {
+    let (mut lone, mut twice, mut void) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    for l in loose {
+        paid(budget, stop)?;
+        match l.rim {
+            Some(rim) if met.contains(&rim.gone) => {
+                void.insert(rim.gone);
+            }
+            None if l.gap.is_some() && !lone.insert(l.seam) => {
+                twice.insert(l.seam);
+            }
+            _ => {}
+        }
+    }
+    Ok((twice, void))
+}
+
+/// Takes the arcs `void` out of `beside`, the edges beside a seam that keeps its end at `other`, and
+/// gives the vertices that are at that end: a closed arc's other corner is there too.
+///
+/// # Errors
+///
+/// A spent budget (one unit an edge of `beside`, in `void` or not) or a stop.
+fn at_start(
+    body: &Brep,
+    beside: &mut BTreeSet<EdgeId>,
+    void: &BTreeSet<EdgeId>,
+    other: VertexId,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<BTreeSet<VertexId>, LocalError> {
+    let mut at = BTreeSet::from([other]);
+    let mut left = BTreeSet::new();
+    for &e in &*beside {
+        paid(budget, stop)?;
+        if !void.contains(&e) {
+            left.insert(e);
+            continue;
+        }
+        let ends = body.edge(e).ok_or_else(|| absent(e.into()))?.ends();
+        if ends.contains(&other) {
+            at.extend(ends);
+        }
+    }
+    *beside = left;
+    Ok(at)
+}
+
+/// One unit of work.
+fn paid(budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
+    stop.check().map_err(|_| LocalError::Stopped)?;
+    budget.charge(1).map_err(CurveError::Exhausted)?;
+    Ok(())
 }
 
 /// One end of a seam that goes on along its face's outline (module docs).
@@ -543,14 +650,17 @@ impl Work<'_, '_> {
             if face != other || v0 == v1 {
                 continue;
             }
+            // A rigid image keeps the seam's trimmed line. The divider
+            // at its end can still move off that line during replacement.
             let line = match (curves.get(&seam), edge.shape()) {
-                (Some(NewCurve::Seam(c)), _) => c.clone(),
+                (Some(NewCurve::Seam(c) | NewCurve::Carried(c, _)), _) => c.clone(),
                 (None, EdgeShape::Curve { curve, .. }) => curve.clone(),
                 _ => continue,
             };
             if !matches!(line, Curve::Line(_)) {
                 continue;
             }
+            let carried = matches!(curves.get(&seam), Some(NewCurve::Carried(..)));
             let before = out.len();
             for end in [v0, v1] {
                 let Some(&p) = vertices.get(&end).filter(|_| !decided.contains(&end)) else {
@@ -589,7 +699,7 @@ impl Work<'_, '_> {
             if out.len() > before {
                 continue;
             }
-            if let Some(end) = self.passed_by(face, (seam, [v0, v1]), &line, vertices)? {
+            if let Some(end) = self.passed_by(face, (seam, [v0, v1]), (&line, carried), vertices)? {
                 out.push(Loose {
                     face,
                     seam,
@@ -613,7 +723,7 @@ impl Work<'_, '_> {
         &mut self,
         face: FaceId,
         (seam, ends): (EdgeId, [VertexId; 2]),
-        line: &Curve,
+        (line, carried): (&Curve, bool),
         vertices: &BTreeMap<VertexId, Point3>,
     ) -> Result<Option<VertexId>, LocalError> {
         let body = self.body;
@@ -667,6 +777,11 @@ impl Work<'_, '_> {
                     .foot()
                     .at;
                 let (off, to) = (was - old.point(a), now - line.point(b));
+                // a line the move carried has the move's turn in it
+                let off = match &self.carry {
+                    Some(carry) if carried => carry.map.apply_vec(off),
+                    _ => off,
+                };
                 let apart = off.length() > self.tol && to.length() > self.tol;
                 if apart && off.dot(to) < 0.0 && b > run[0] && b < run[1] {
                     claims = true;
@@ -688,6 +803,7 @@ impl Work<'_, '_> {
     pub(super) fn met_arcs(
         &self,
         touched: &BTreeSet<EdgeId>,
+        curves: &BTreeMap<EdgeId, NewCurve>,
         decided: &BTreeSet<VertexId>,
         vertices: &BTreeMap<VertexId, Point3>,
     ) -> Result<BTreeSet<EdgeId>, LocalError> {
@@ -697,7 +813,16 @@ impl Work<'_, '_> {
             let [v0, v1] = edge.ends();
             let turns = matches!(edge.shape(), EdgeShape::Curve { curve, .. }
                 if curve.domain().period().is_some());
-            if v0 == v1 || !turns || decided.contains(&v0) || decided.contains(&v1) {
+            if v0 == v1 || decided.contains(&v0) || decided.contains(&v1) {
+                continue;
+            }
+            // A transverse move can leave a bounded trace between the
+            // divider and the seam. On the way back the section closes
+            // again. Only take an unambiguous new periodic section here.
+            if !turns
+                && !matches!(curves.get(&e), Some(NewCurve::Pieces(ps, false))
+                if matches!(ps.as_slice(), [piece] if piece.curve.domain().period().is_some()))
+            {
                 continue;
             }
             let apart = self
@@ -782,6 +907,7 @@ impl Work<'_, '_> {
             rims.extend(l.rim);
             instead(&mut loose, l);
         }
+        let (twice, void) = sorted(&loose, met, self.budget, self.stop)?;
         // where each seam's ends are now, both of one seam together
         let mut now: BTreeMap<EdgeId, BTreeMap<VertexId, Point3>> = BTreeMap::new();
         let mut out: Vec<SeamEnd> = Vec::new();
@@ -791,7 +917,8 @@ impl Work<'_, '_> {
                 !matches!(onto, Onto::Edge(e, _)
                     if out.iter().any(|o| matches!(o.onto, Onto::Edge(x, _) if x == *e)))
             };
-            let met = self.seam_meets(&l, curves, corners, vertices, edges)?;
+            let both = twice.contains(&l.seam);
+            let met = self.seam_meets((&l, both), &void, curves, corners, vertices, edges)?;
             let Some(onto) = met.filter(free) else {
                 let Some(cause) = l.gap else {
                     // a seam a corner passed keeps its end, and its loop is judged as it is
@@ -817,10 +944,13 @@ impl Work<'_, '_> {
             }
             let ends = now.entry(l.seam).or_default();
             ends.insert(l.end, at);
-            let mut placed = vertices.clone();
-            placed.extend(ends.iter().map(|(v, p)| (*v, *p)));
-            let seam = self.edge(l.seam, curves.get(&l.seam), &placed)?;
-            edges.insert(l.seam, seam);
+            // the other corner is off the line: the seam's run is met once both ends are found
+            if !both || ends.len() == 2 {
+                let mut placed = vertices.clone();
+                placed.extend(ends.iter().map(|(v, p)| (*v, *p)));
+                let seam = self.edge(l.seam, curves.get(&l.seam), &placed)?;
+                edges.insert(l.seam, seam);
+            }
             out.push(SeamEnd {
                 face: l.face,
                 seam: l.seam,
@@ -851,12 +981,15 @@ impl Work<'_, '_> {
     /// straight edge. `None` where it meets none, touches the outline anywhere, meets first an
     /// edge that did not move or, for all that is known, another boundary of the face, or meets
     /// first a corner and then the outline anywhere else; and for an end no corner left and no rim
-    /// lost, where the outline is not met before that end.
+    /// lost, where the outline is not met before that end. With `both` its ends left by corners it
+    /// is looked for from between them, and refused unless the outline leaves the face there
+    /// ([`Self::leaves_at`]). The arcs `void` have no length left.
     // perf: per end, the seam's line met with the surface beyond each edge of its outline, and
     // the enclosures of each edge of the face ([`stretches`]).
     fn seam_meets(
         &mut self,
-        l: &Loose,
+        (l, both): (&Loose, bool),
+        void: &BTreeSet<EdgeId>,
         curves: &BTreeMap<EdgeId, NewCurve>,
         corners: Option<&[Point3; 8]>,
         vertices: &BTreeMap<VertexId, Point3>,
@@ -868,7 +1001,7 @@ impl Work<'_, '_> {
         };
         let seam = body.edge(l.seam).ok_or_else(|| absent(l.seam.into()))?;
         let line = match (curves.get(&l.seam), seam.shape()) {
-            (Some(NewCurve::Seam(c)), _) => c.clone(),
+            (Some(NewCurve::Seam(c) | NewCurve::Carried(c, _)), _) => c.clone(),
             (None, EdgeShape::Curve { curve, .. }) => curve.clone(),
             _ => return Ok(None),
         };
@@ -877,23 +1010,29 @@ impl Work<'_, '_> {
             return Ok(None);
         }
         let other = if v0 == l.end { v1 } else { v0 };
+        let stays = (!both).then_some(other);
         let from = {
-            let p = self.place(other, vertices)?;
-            let inv = self.feet.invert(&line, p, None, self.budget, self.stop)?;
-            inv.foot().at
+            let mut foot = |v: VertexId| -> Result<f64, LocalError> {
+                let p = self.place(v, vertices)?;
+                let inv = self.feet.invert(&line, p, None, self.budget, self.stop)?;
+                Ok(inv.foot().at)
+            };
+            let from = foot(other)?;
+            if both {
+                0.5 * (from + foot(l.end)?)
+            } else {
+                from
+            }
         };
-        // the way the old seam ran from its other end to this one
+        // the way the seam runs from its other end to this one
         let old = |v: VertexId| body.vertex(v).ok_or_else(|| absent(v.into()));
         let ran = old(l.end)?.point() - old(other)?.point();
         let rate = line.jet::<1>(from, Approach::Above).d[0];
-        let towards = ran.dot(rate);
-        // square to its old way, to the tolerance, the line shows no side to go on to; nor does a
-        // rate that is not a number
-        let square = self.tol * rate.length();
-        if towards.is_nan() || towards.abs() <= square {
+        let carried = matches!(curves.get(&l.seam), Some(NewCurve::Carried(..)));
+        let last = carried.then_some(v1 == l.end);
+        let Some(along) = way_on(rate, last, ran, self.tol) else {
             return Ok(None);
-        }
-        let along = rate * (towards.signum() / rate.length());
+        };
         let ahead = Ahead::new(line, from, along);
         if !ahead.is_fine(self.tol) {
             return Ok(None);
@@ -909,7 +1048,7 @@ impl Work<'_, '_> {
             return Ok(None);
         };
         let gone = |e: EdgeId| l.rim.is_some_and(|r| r.gone == e);
-        let stays = |e: EdgeId| l.rim.is_some_and(|r| r.stays == e);
+        let whole_arc = |e: EdgeId| l.rim.is_some_and(|r| r.stays == e);
         let named = |v: VertexId| l.rim.filter(|_| v == l.end).map_or(v, |r| r.corner);
         let mut met: Vec<Meet> = Vec::new();
         // the stretches that may meet the line: of the rest of the outline, and whether every edge
@@ -938,7 +1077,7 @@ impl Work<'_, '_> {
         }
         // the straight edges that bound the face, by their ends
         let mut straight: Vec<[VertexId; 2]> = Vec::new();
-        for u in rest.iter().filter(|u| !gone(u.edge) && !stays(u.edge)) {
+        for u in rest.iter().filter(|u| !gone(u.edge) && !whole_arc(u.edge)) {
             let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
             if edge.fins().all(|f| f.face == l.face) {
                 // a second seam in the outline says nothing of where this one goes, but one on
@@ -976,7 +1115,7 @@ impl Work<'_, '_> {
             }
             met.extend(found.at);
             let ends = edge.ends().map(named);
-            match self.near(&ahead, (u.edge, ends, other), (&curve, &ivl))? {
+            match self.near(&ahead, (u.edge, ends, stays), (&curve, &ivl))? {
                 Some(here) => near.extend(here),
                 None => whole = false,
             }
@@ -989,7 +1128,7 @@ impl Work<'_, '_> {
                 Ok((curve, ivl)) => {
                     let arc = body.edge(rim.stays);
                     let ends = arc.ok_or_else(|| absent(rim.stays.into()))?.ends();
-                    self.near(&ahead, (rim.stays, ends.map(named), other), (&curve, &ivl))?
+                    self.near(&ahead, (rim.stays, ends.map(named), stays), (&curve, &ivl))?
                 }
                 // refused, it leaves the rest unknown; a stop, a spent budget or a defect is the
                 // answer
@@ -1007,6 +1146,13 @@ impl Work<'_, '_> {
             beside.extend(lp.uses.iter().map(|u| u.edge));
         }
         beside.remove(&l.seam);
+        let start = at_start(
+            body,
+            &mut beside,
+            void,
+            other,
+            (&mut *self.budget, self.stop),
+        )?;
         for e in beside {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
             let seam = edge.fins().all(|f| f.face == l.face);
@@ -1030,14 +1176,17 @@ impl Work<'_, '_> {
                         ends: [true; 2],
                         leaves: [false; 2],
                     },
-                    leaves: ends[0] == other,
+                    leaves: Some(ends[0]) == stays,
                 });
                 Some(here.into_iter().collect())
             } else if seam && !edges.contains_key(&e) {
                 // a seam whose end is not decided yet
                 None
             } else if let Some((curve, ivl)) = run_of(edge, edges) {
-                self.near(&ahead, (e, edge.ends(), other), (&curve, &ivl))?
+                let ends = edge
+                    .ends()
+                    .map(|v| if start.contains(&v) { other } else { v });
+                self.near(&ahead, (e, ends, stays), (&curve, &ivl))?
             } else {
                 None
             };
@@ -1049,7 +1198,7 @@ impl Work<'_, '_> {
         }
         met.sort_by(|a, b| a.d.total_cmp(&b.d));
         let read = Read {
-            start: other,
+            start: stays,
             met: &met,
             straight: &straight,
             rest: &near,
@@ -1062,6 +1211,10 @@ impl Work<'_, '_> {
         let Some((onto, latest)) = read.end() else {
             return Ok(None);
         };
+        // from between two ends that are not known the outline must be seen to leave the face
+        if both && !self.leaves_at(onto, &rest, (l.face, along), edges)? {
+            return Ok(None);
+        }
         // an end that is still a place on the outline is let go of only for one before it
         if l.rim.is_none() && l.gap.is_none() {
             let p = self.place(l.end, vertices)?;
@@ -1072,13 +1225,37 @@ impl Work<'_, '_> {
         Ok(Some(onto))
     }
 
+    /// Whether a line on `face` that runs `along` goes out of it where it meets its `outline`, inside
+    /// one moved edge that bounds the face once ([`goes_out`]).
+    fn leaves_at(
+        &mut self,
+        onto: Onto,
+        outline: &[EdgeUse],
+        (face, along): (FaceId, Vec3),
+        edges: &BTreeMap<EdgeId, (Curve, Extent1d)>,
+    ) -> Result<bool, LocalError> {
+        let Onto::Edge(e, t) = onto else {
+            return Ok(false);
+        };
+        let mut uses = outline.iter().filter(|u| u.edge == e);
+        let (Some(u), None, Some((curve, _))) = (uses.next(), uses.next(), edges.get(&e)) else {
+            return Ok(false);
+        };
+        let run = curve.jet::<1>(t, Approach::Above).d[0];
+        let run = if u.sense == Sense::Forward { run } else { -run };
+        let surface = self.surface_of(face)?.clone();
+        let (uv, _) = self.foot(&surface, curve.point(t))?;
+        let normal = surface.normal(uv, SIDES);
+        Ok(normal.is_some_and(|n| goes_out(along, n.as_vec(), run)))
+    }
+
     /// The stretches of the edge `e`, on its curve and run after the move, that may meet the
     /// line, for a seam that keeps its end at `start`; `None` where they cannot be told. What it stands for lies within its recorded accuracy of it, or the tolerance where
     /// that is more, and the line is read to the tolerance.
     fn near(
         &mut self,
         ahead: &Ahead,
-        (e, ends, start): (EdgeId, [VertexId; 2], VertexId),
+        (e, ends, start): (EdgeId, [VertexId; 2], Option<VertexId>),
         (curve, ivl): (&Curve, &Extent1d),
     ) -> Result<Option<Vec<Stretch>>, LocalError> {
         let now = self.sampled.as_ref().and_then(|s| s.edges.get(&e));
@@ -1106,7 +1283,7 @@ impl Work<'_, '_> {
     ) -> Result<Option<Taken>, LocalError> {
         let (own, run) = match (edges.get(&edge.id()), curves.get(&edge.id()), edge.shape()) {
             (Some((c, ivl)), ..) => (c, Some([ivl.min(), ivl.max()])),
-            (None, Some(NewCurve::Seam(c)), _) => (c, None),
+            (None, Some(NewCurve::Seam(c) | NewCurve::Carried(c, _)), _) => (c, None),
             (None, None, EdgeShape::Curve { curve, .. }) => (curve, None),
             _ => return Ok(None),
         };
@@ -1289,6 +1466,7 @@ mod tests {
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
+    use scx_num::error::ErrorKind;
     use scx_num::fmath;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
@@ -1340,6 +1518,110 @@ mod tests {
             assert_eq!(arcs(&notched(false, up)), 2, "cylinder {up}");
             assert_eq!(arcs(&notched(true, up)), 0, "ball {up}");
         }
+    }
+
+    /// A line a rigid turn carried runs from the edge's first end to its last whatever the way the old
+    /// ends lay: half a turn turns it back on the old seam, a quarter sets it square to it. A line
+    /// that was not carried goes the way the old ends lay, and square to them no way.
+    #[test]
+    fn a_carried_seam_runs_from_its_first_end_to_its_last() {
+        let ran = Vec3::Z * 17.0;
+        for rate in [Vec3::Z * 3.0, -Vec3::Z * 3.0, Vec3::X * 0.5] {
+            let unit = rate * (1.0 / rate.length());
+            assert_eq!(way_on(rate, Some(true), ran, T), Some(unit));
+            assert_eq!(way_on(rate, Some(false), -ran, T), Some(-unit));
+        }
+        assert_eq!(way_on(-Vec3::Z * 3.0, None, ran, T), Some(Vec3::Z));
+        assert_eq!(way_on(Vec3::X, None, ran, T), None);
+        assert_eq!(way_on(Vec3::Z * f64::NAN, None, ran, T), None);
+    }
+
+    /// On a face that looks along +z, with its outline counter-clockwise: at its right side, run
+    /// upwards, a line going right leaves it and one going left comes in; at a hole's right side,
+    /// run downwards, it is the other way round. Along the edge neither is known.
+    #[test]
+    fn a_line_leaves_a_face_on_the_right_of_its_outline() {
+        let slant = Vec3::new(1.0, 5.0, 0.0);
+        for (run, out) in [(Vec3::Y, true), (slant, true), (-Vec3::Y, false)] {
+            assert_eq!(goes_out(Vec3::X, Vec3::Z, run), out, "{run:?}");
+            assert_eq!(goes_out(-Vec3::X, Vec3::Z, run), !out, "{run:?}");
+        }
+        for along in [Vec3::X, -Vec3::X] {
+            assert!(!goes_out(along, Vec3::Z, Vec3::new(1.0, 1e-4, 0.0)));
+        }
+    }
+
+    /// With no end that stays the outline is clear only where nothing meets the line from the place
+    /// it is looked at from: no edge is let off for a corner it ends at there, and a single place
+    /// where the outline is met is no answer.
+    #[test]
+    fn between_two_lost_ends_nothing_is_let_off() {
+        let lost = |change: &dyn Fn(&mut Seen)| {
+            ends_at_6(|s| {
+                s.start = false;
+                s.others = Some(vec![over(s.edge, [-4.0, -3.0]), over(s.edge, [7.0, 8.0])]);
+                change(s);
+            })
+        };
+        assert!(lost(&|_| ()));
+        // a hole or a notch over that place, one that begins there, and one before the exit
+        for span in [[-1.0, 1.0], [-T, T], [0.0, 2.0], [2.0, 3.0]] {
+            let edge = |s: &Seen| over(s.edge, span);
+            assert!(!lost(&|s| s.others = Some(vec![edge(s)])), "{span:?}");
+            assert!(!lost(&|s| s.rest.push(edge(s))), "{span:?}");
+        }
+        // another seam that ends there, let off where that end stays
+        assert!(!lost(&|s| s.take([-5.0, 0.0], 1, 0)));
+        assert!(ends_at_6(|s| s.take([-5.0, 0.0], 1, 0)));
+        // met once, but an edge unread; or at a corner
+        assert!(ends_at_6(|s| s.once().whole = false));
+        assert!(!lost(&|s| s.once().whole = false));
+        let corner = |s: &mut Seen| {
+            let onto = Some(Onto::Corner(s.vs[1]));
+            if let Some(m) = s.once().met.first_mut() {
+                m.onto = onto;
+            }
+        };
+        assert!(!lost(&corner));
+    }
+
+    /// Ten thousand closed arcs elsewhere cost a seam's end nothing: its own edges are asked, one
+    /// unit each, whether among them or not. Sorting the ends costs one unit each. Both stop.
+    #[test]
+    fn closed_arcs_elsewhere_are_not_walked() {
+        let body = notched(false, 1.0);
+        let gone = body.edges().find(|e| lost(&body, e.id()).is_some());
+        let gone = gone.unwrap();
+        let [v, w] = gone.ends();
+        let own: BTreeSet<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+        let mut void: BTreeSet<EdgeId> = (1_000_000..1_010_000).map(EdgeId::from_raw).collect();
+        void.insert(gone.id());
+        let units = own.len() as u64;
+        let ask = |limit: u64, stop: &Stop| {
+            let (mut beside, mut budget) = (own.clone(), Budget::new(limit));
+            at_start(&body, &mut beside, &void, v, (&mut budget, stop)).map(|at| (at, beside))
+        };
+        let (at, beside) = ask(units, &Stop::new()).unwrap();
+        assert_eq!(at, BTreeSet::from([v, w]));
+        assert!(!beside.contains(&gone.id()) && beside.len() + 1 == own.len());
+        assert_eq!(
+            ask(units - 1, &Stop::new()).unwrap_err().kind(),
+            ErrorKind::Exhausted
+        );
+        let stop = Stop::new();
+        stop.set();
+        assert!(matches!(ask(units, &stop), Err(LocalError::Stopped)));
+
+        let loose = || lost(&body, gone.id()).unwrap().0;
+        let many: Vec<Loose> = (0..1000).map(|_| loose()).collect();
+        let sort = |limit, stop: &Stop| sorted(&many, &void, &mut Budget::new(limit), stop);
+        let (twice, closed) = sort(1000, &Stop::new()).unwrap();
+        assert!(twice.is_empty() && closed == BTreeSet::from([gone.id()]));
+        assert_eq!(
+            sort(999, &Stop::new()).unwrap_err().kind(),
+            ErrorKind::Exhausted
+        );
+        assert!(matches!(sort(1000, &stop), Err(LocalError::Stopped)));
     }
 
     /// Two generators through one apex, 5e-6 apart at 1 from it and 5e-4 at 100: one line over the
@@ -1407,6 +1689,7 @@ mod tests {
             doubt: 2.0 * T,
         };
         let mut seen = Seen {
+            start: true,
             vs: [vs[0], vs[1], vs[2]],
             edge: b,
             met: vec![meet(6.0, a), meet(9.0, b)],
@@ -1419,7 +1702,7 @@ mod tests {
         };
         change(&mut seen);
         let read = Read {
-            start: seen.vs[0],
+            start: seen.start.then_some(seen.vs[0]),
             met: &seen.met,
             straight: &[],
             rest: &seen.rest,
@@ -1433,6 +1716,8 @@ mod tests {
     }
 
     struct Seen {
+        /// Whether one end stays.
+        start: bool,
         /// The end that stays, and two more.
         vs: [VertexId; 3],
         /// Another edge than the one met at 6.
@@ -1605,10 +1890,10 @@ mod tests {
         let ahead = Ahead::new(up, 0.0, Vec3::Z);
         let read_on = |line: scx_curve::Line, [a, b]: [f64; 2], ends: [VertexId; 2]| {
             let (line, run) = (Curve::Line(line), Extent1d::new(a, b).unwrap());
-            let mut budget = scx_num::budget::Budget::unlimited();
-            let stop = scx_num::budget::Stop::new();
+            let mut budget = Budget::unlimited();
+            let stop = Stop::new();
             let near = stretches(&ahead, &line, &run, 2.0 * T, &mut budget, &stop);
-            let of = |n: Near| Stretch::of(edge, ends, vs[0], n, T);
+            let of = |n: Near| Stretch::of(edge, ends, Some(vs[0]), n, T);
             near.unwrap().unwrap().into_iter().map(of).collect()
         };
         let read = |a: [f64; 2], b: [f64; 2], ends: [VertexId; 2]| -> Vec<Stretch> {

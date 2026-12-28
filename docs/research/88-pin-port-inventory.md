@@ -176022,3 +176022,16 @@ The square end of a bar and a leaning one share the chord of an upright side. Mo
 - **A tighter bound exists.** With `q` the distance of `c` from the axis, the exact reach is `h r (z sqrt(|c|^2 - r^2) + q r) / (z (z - r) (z + r))`. At the same half sides it refuses 99.96, 96.9, 86.5, 78.1, 65.0, 31.7 and 11.6 %. It takes a second root and `q`, and its rounding would need its own argument. Not taken while nothing calls the test.
 - **Cost** in instructions a call: 1,500 before, 618 now. `ProjectedIntersect`, in the same function, about 30 more (335 and 366 on the version before PF10903's review).
 - solidcore has the fault (12 `perspective-search-drops-near-boxes`). Tests: the author's four, and `perspective_test_keeps_a_common_corner_at_any_size`. sampled: none. retries: none.
+
+### PF10939 as built: a carried seam ends on the moved outline (PR #1065, voki6)
+
+scx-local `replace/seam_end.rs`, on PF9303 slice 2.
+
+- **The fault.** A round wall moved without a turn carries its seam's trimmed line with it (`translated_seam`). The two places that look for a seam's end read a line met anew or an old one, not a carried one. Where a bevel's divider stands on the seam, its corner left the line and the wall's loop stayed open.
+- **Carried lines are read** by `left_corners` and `seam_meets` (#1065), and by `on_line` for a second seam on the same line. The line is taken as a line, without its interval: the ends are feet on it.
+- **The way back** (#1065): an arc that was a plain trace and becomes a circle again closes at the divider (`met_arcs`).
+- **Both ends left.** With a divider at both ends neither end says where the seam is in the face, and no place between them is known to be on it. Both are looked for from half way between the old corners' feet, and found only where the outline is seen to leave the face there each way (`goes_out`: the moved edge's run, its use and the face's normal), the first meeting stands clear of every other, and nothing of the face's boundaries lies over the span between, the place itself included. No edge is let off for a corner it ends at. Anything else, an end at a corner too, is refused by name (`NoPoint`). The loop checks after it are no proof of this: they accept what they can't tell.
+- **Which way.** A carried line runs from the edge's first end to its last, however the move has turned it (`way_on`); a line met anew goes the way the old ends lay.
+- **The way back with both ends.** An arc that has closed does not stand in the other end's way, and its corner is at the end that stays. Each end asks its own edges alone, one unit of the budget each.
+- **A moved end.** Where the map moves every face round the seam's old end, the carried interval was kept whole though the end had gone on to another edge. It is kept only where the ends are where the map takes them.
+- **Refused as before**: any seam that is no straight line, and a wall moved past the bevel onto the cap.
