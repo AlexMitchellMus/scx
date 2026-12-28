@@ -103,6 +103,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`strip-beside-a-flush-notch-shelled-refused`](#strip-beside-a-flush-notch-shelled-refused): a closed shell of a block with a notch a hair clear of its side is refused; scx builds it.
 - [`slot-loft-shell-tangent-corner-ends-refused`](#slot-loft-shell-tangent-corner-ends-refused): a slot lofted to a circle and shelled open at its bottom is built by solidcore with the right corners; scx refuses it by name, where it used to build the cavity's corners off the truth.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
+- [`spline-wall-chamfer-feet-at-the-tangent`](#spline-wall-chamfer-feet-at-the-tangent): an equal chamfer beside a wall drawn as a spline has its feet where the edge's tangents put them, not the asked distance along the wall (row `PF11504`).
 - [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback): where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead (scx carries it, row `PF3040`).
 - [`chamfer-across-g1-seam-creased`](#chamfer-across-g1-seam-creased): an equal chamfer round a hole rim that crosses G1 seams of its wall where the curvature jumps is built as pieces that crease, though the rim is smooth.
 - [`chain-radius-law-moves-with-parametrisation`](#chain-radius-law-moves-with-parametrisation): one changing radius along a chain of edges puts its breaks where the curves are parametrised, not where the length puts them (differs on purpose)
@@ -1197,6 +1198,16 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth: 62.128811 off with 2 along each face (ruling D59), 62.4549 with the straight 2, by the discs of the cone and the ball cut off at the side.
 - solidcore (pin d917cbe37f): 40.0075 off with the ball's axis square to the top, 72.5172 with it leaning along (0.3, -0.4, 0.86); on the analytic faces 62.4549 for both. A round of 2 on the same nets is right, and so are a chamfer and a round of a bore's rim.
 - scx: 62.128811 on the nets as on the analytic faces, with geometry promotion on; `blend_unrolled` with it off. A rim that stays on the top still takes off too little on nets (row `PF8447`).
+
+### `spline-wall-chamfer-feet-at-the-tangent`
+
+**An equal chamfer beside a wall drawn as a spline has its feet where the edge's tangents put them, not the asked distance along the wall.**
+
+- Input (case lab `spline_rail`, #2392, row `PF11504`, pin 97225bb2a3, Sample): a rail 2 long whose crown is the natural cubic `y = 3 - s²/6 + s³/54`, `s = |x - 3|`, a slot 2 wide cut through it down to `h`, the two edges the slot leaves on the crown chamfered 0.1.
+- Truth (ruling D59: each foot 0.1 along its face's section, by arc length on the crown), the sections integrated without a kernel: 21.684422482 at `h` 0.5 (the crown meets the slot's wall) and 31.421491201 at 2.95 (it meets the slot's floor, 9.7 degrees from flat).
+- solidcore: 21.683878525 and 31.419813252, on the plain walls and on their NURBS forms alike. Its exact section takes circles and lines only; here it falls back to one offset, `0.1 tan(a/2)`, `a` the angle between the tangents at the edge, and the feet are where a circle of that radius touches both walls. The same integral with those feet gives 21.683878525609 and 31.419813251626. At 2.95 the foot stands 0.127 out along the crown and 0.109 along the floor.
+- scx: 21.684422482 and 31.421491201; under Prove it owes the proof of the length along the spline (`ChamferAlong`).
+- Seen: pin 97225bb2a3.
 
 ### `chamfer-section-chord-setback`
 
