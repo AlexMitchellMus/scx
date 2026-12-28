@@ -209,6 +209,10 @@ const NOTES: usize = 4;
 pub(super) struct Room {
     losses: usize,
     pub(super) visits: usize,
+    /// Separate space for the filters of retained frames and their parameters. A shared
+    /// list of measures can fill the second without using up the first.
+    pub(super) filter_entries: usize,
+    pub(super) filter_values: usize,
     /// How many aspects and items more are looked at for the records' features, and how many
     /// members of the lists of the datum systems for their references.
     pub(super) items: usize,
@@ -227,6 +231,8 @@ impl Room {
         Self {
             losses,
             visits: losses.saturating_mul(VISITS),
+            filter_entries: losses.saturating_mul(VISITS),
+            filter_values: losses.saturating_mul(VISITS),
             items: losses.saturating_mul(ITEMS),
             zones: HeldZones::default(),
             values: HeldValues::default(),
