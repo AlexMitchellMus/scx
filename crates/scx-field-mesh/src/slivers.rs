@@ -12,22 +12,41 @@ fn key(a: u32, b: u32) -> Edge {
     [a.min(b), a.max(b)]
 }
 
+// The largest component, if the vector has a direction at all.
+fn largest(v: Vec3) -> Option<f64> {
+    let scale = v.into_iter().fold(0., |a: f64, x| a.max(x.abs()));
+    (v.into_iter().all(f64::is_finite) && scale > 0.).then_some(scale)
+}
+
+// Scale before taking the length. The length of a subnormal vector can be
+// off by a large factor, and dividing by it would not give a unit vector.
+fn unit(v: Vec3) -> Option<Vec3> {
+    let scale = largest(v)?;
+    let v = v.map(|x| x / scale);
+    let length = norm(v);
+    Some(v.map(|x| x / length))
+}
+
 // Scale first. The quality is the altitude divided by the longest edge.
 fn shape([a, b, c]: [Vec3; 3]) -> Option<(Vec3, f64, usize)> {
     let edges = [sub(b, a), sub(c, b), sub(a, c)];
+    if !edges.into_iter().flatten().all(f64::is_finite) {
+        return None;
+    }
+    let scale = edges
+        .into_iter()
+        .filter_map(largest)
+        .max_by(f64::total_cmp)?;
+    let edges = edges.map(|e| e.map(|v| v / scale));
     let (longest, length) = edges
         .map(norm)
         .into_iter()
         .enumerate()
         .max_by(|a, b| a.1.total_cmp(&b.1))?;
-    if !(length.is_finite() && length > 0.) {
-        return None;
-    }
     let [x, y, z] = edges[0].map(|v| v / length);
     let [u, v, w] = edges[1].map(|v| v / length);
     let n = [y * w - z * v, z * u - x * w, x * v - y * u];
-    let h = norm(n);
-    (h.is_finite() && h > 0.).then(|| (n.map(|v| v / h), h, longest))
+    Some((unit(n)?, norm(n), longest))
 }
 
 fn dot([a, b, c]: Vec3, [x, y, z]: Vec3) -> f64 {
@@ -64,8 +83,7 @@ fn agrees(
         Err(Error::Unknown | Error::Unsupported) => return Ok(false),
         Err(e) => return Err(MeshError::Field(e)),
     };
-    let length = norm(gradient);
-    if !length.is_finite() || length == 0. || dot(normal, gradient.map(|v| v / length)) <= 0.995 {
+    if unit(gradient).is_none_or(|g| dot(normal, g) <= 0.995) {
         return Ok(false);
     }
     // Check inside each edge as well as at the center. Only signs are

@@ -205,3 +205,50 @@ fn queries_are_paid_even_if_the_field_never_charges() {
         assert_eq!(triangles, patch().triangles);
     }
 }
+
+#[test]
+fn the_gradient_keeps_its_direction_at_every_scale() -> Result<(), MeshError> {
+    // The length of [s, 0, s] rounds to s itself at the least double.
+    struct Linear(Vec3);
+    impl Field for Linear {
+        fn sample(&self, p: Vec3) -> Result<f64, Error> {
+            Ok(dot(self.0, p))
+        }
+        fn sample_with(&self, p: Vec3, _: &mut Budget, _: &Stop) -> Result<f64, Error> {
+            self.sample(p)
+        }
+        fn gradient_with(&self, _: Vec3, _: &mut Budget, _: &Stop) -> Result<Vec3, Error> {
+            Ok(self.0)
+        }
+    }
+    let least = f64::from_bits(1);
+    for s in [1., least, 3. * least, f64::MIN_POSITIVE, 1e300] {
+        for (gradient, swaps) in [([s, 0., s], 0), ([0., 0., s], 1)] {
+            let field = Linear(gradient);
+            // Far enough out that every probe has a sign of its own.
+            for side in [-4., 4.] {
+                for x in [-1., 1.] {
+                    let value = field.sample([x, 0., side]).map_err(MeshError::Field)?;
+                    assert!(value * side.signum() > 0.);
+                }
+            }
+            let mut m = patch();
+            let count = m.improve_slivers(&field, 4., &mut Budget::unlimited(), &Stop::new())?;
+            assert_eq!(count, swaps, "{gradient:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_shape_of_a_triangle_does_not_depend_on_its_size() {
+    for s in [1., f64::from_bits(1), f64::MIN_POSITIVE, 1e300] {
+        let right = [[0.; 3], [s, 0., 0.], [0., s, 0.]];
+        assert!(shape(right).is_some_and(|(n, h, longest)| {
+            n == [0., 0., 1.] && (h - 0.5).abs() < 1e-12 && longest == 1
+        }));
+    }
+    assert!(shape([[0.; 3]; 3]).is_none());
+    assert!(shape([[0.; 3], [f64::NAN, 0., 0.], [0., 1., 0.]]).is_none());
+    assert!(shape([[f64::MAX, 0., 0.], [-f64::MAX, 0., 0.], [0., 1., 0.]]).is_none());
+}
