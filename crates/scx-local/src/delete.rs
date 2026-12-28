@@ -150,6 +150,7 @@ mod mouths;
 mod notch;
 mod pierced;
 mod prism;
+mod rail;
 mod rebuild;
 mod rejoin;
 mod sections;
@@ -2011,6 +2012,7 @@ fn plan(
                 || apart_on_ball(body, &faces, f, work.tol).is_some()
                 || rim_apart(body, f, held, &hull, zone, work.tol).unwrap_or(false)
                 || outside_trim(work, f, held, &hull)?
+                || rail::beside(work, f, &added.pieces, &faces, touch)?
             {
                 clear.insert(f);
             }
@@ -3939,7 +3941,7 @@ fn rim_apart(
 /// The projection of the reach lies in the rectangle enclosing its
 /// eight projected corners. Only accept a proof for the entire cell,
 /// including the accuracy of the rim and the distance allowance.
-/// Running out of work is an error, not a face that is met: this is the last clearance test.
+/// Running out of work is an error, not a face that is met.
 fn outside_trim(
     work: &mut Work<'_, '_>,
     f: FaceId,

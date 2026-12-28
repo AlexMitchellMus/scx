@@ -160,6 +160,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`thin-lens-of-parallel-cylinders-on-a-seam`](#thin-lens-of-parallel-cylinders-on-a-seam): the common part of two parallel cylinders 2e-5 deep in each other is refused or invalid where a seam stands in the lens.
 - [`bar-end-tilted-through-the-other-refused`](#bar-end-tilted-through-the-other-refused): the end of a round bar tilted until it cuts the other end is refused, and so is the way back from such a bar.
 - [`creased-bar-turned-refused`](#creased-bar-turned-refused): a drafted (creased) bar turned 280 degrees about an axis beside it is refused with an internal status, though the pin's swept volume takes any body bounded by planes turned short of a whole turn.
+- [`draft-to-a-point-refused`](#draft-to-a-point-refused): round walls drafted until they meet in a point are refused, and so is a draft just short of it.
 - [`top-between-arcs-used-up-refused`](#top-between-arcs-used-up-refused): a round or a chamfer all round the flat top of the lens two round posts share is refused at half the lens's thickness, where the top is used up, and just under it.
 - [`kept-hole-in-rim-band-loses-void`](#kept-hole-in-rim-band-loses-void): a hole kept in a rim round's band is built with the volume of the round without the hole.
 - [`concave-band-boss-lost`](#concave-band-boss-lost): a boss standing in a concave round's band, taller than the round's fill, is lost.
@@ -10092,3 +10093,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 1551075095, run): -1.039030703e-3 for the cut and 1.317163787e-3 for the join, each named by its own check (Trimming Test #1). With the post's seam at 0 both volumes are right and the check still fails. At a radius of 10, 1e-6 through, the seam at a quarter turn is refused in all three operations; 0 and 2.5 are right.
 - scx: right and clean at every seam run.
 - Evidence: crates/scx-boolean/tests/ball_and_post.rs `a_post_a_hair_through_a_balls_wall_meets_it_alike_at_every_seam`. Row: PF10296.
+
+### `draft-to-a-point-refused`
+
+**Round walls drafted until they meet in a point are refused, and so is a draft just short of it.**
+
+- Input: a post of radius 5 and height 10 drafted about its foot by atan(0.5); a slot shape 30 x 10 x 10; a block 26 x 26 x 10 with its corners round 5; a hole of radius 5 through a plate 10 thick, drafted shut at the bottom; the post on a plate. And the same at the slope 0.4999999.
+- Truth: a cone of 250 pi / 3 = 261.799387799 for the post; 1000 more for the slot shape; 16 x 16 x 10 + 4 x 16 x 5 x 10 / 2 + 250 pi / 3 = 4421.799387799 for the block.
+- solidcore (58b1877ee3): `DraftConeCloses` on all five at 0.5. At 0.4999999, where a top of 1e-6 is left, the two posts are refused the same way and the others by the check of the result (`Unsound`). Right at 0.49999.
+- scx: right (issue #646, PR #961).
+- Evidence: crates/scx-local/tests/draft.rs, `closing_arcs`; research 88, PF9848.
