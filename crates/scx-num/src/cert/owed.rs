@@ -247,4 +247,5 @@ owed_kinds! {
     ShellFacing = 111, "shell_facing", "none", pending;
     SharedCut = 123, "shared_cut", "none", pending;
     RidgeWingNet = 122, "ridge_wing_net", "none", pending;
+    WallBeside = 127, "wall_beside", "none", pending;
 }

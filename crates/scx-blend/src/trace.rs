@@ -5,11 +5,9 @@
 // `!(x < bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
-use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, UvSide, VertexId};
 use scx_curve::{Curve, Curve2, CurveError, INNER_POLE_ZONE, Inversion};
@@ -5424,7 +5422,7 @@ struct Tracer<'a> {
     tol: f64,
     /// The walls a chamfer's feet were held at ([`Run::held`]), one list for the tracers made
     /// of one another.
-    held: Rc<RefCell<BTreeSet<FaceId>>>,
+    held: Arc<Mutex<BTreeSet<FaceId>>>,
     /// The asked size's scale, for the knife-edge rule on a boundary edge at a join.
     scale: f64,
     /// The joint a span with an end at its parameter owes (a [`RailJoint`]'s side of it),
@@ -5552,10 +5550,10 @@ struct Tracer<'a> {
 /// Kept per face record, so a tracer made for other faces or another body reads its own.
 #[derive(Default, Clone)]
 struct Sides<'a> {
-    cells: Arc<std::sync::Mutex<Vec<scx_brep::CellSides<'a>>>>,
+    cells: Arc<Mutex<Vec<scx_brep::CellSides<'a>>>>,
     /// How far past the edge's start and end the wedge of a chamfer held from it is proved
     /// ([`Tracer::held_past_ends`]): each span goes on from the last one's end.
-    past: Arc<std::sync::Mutex<[Option<crate::wedge::PastEnd>; 2]>>,
+    past: Arc<Mutex<[Option<crate::wedge::PastEnd>; 2]>>,
     /// Whether the wedge along the edge itself is not proved kept ([`crate::wedge::keeps_side`]).
     edge_unproved: bool,
     /// Whether the spine past the edge's start and end is the curve its walls were followed along
@@ -5565,16 +5563,13 @@ struct Sides<'a> {
     stops: Stops,
     /// The spans past the edge's ends taken with their wedge not proved kept
     /// ([`Tracer::held`]), by their parameters: a run owes the proof only where it keeps one.
-    unproved: Arc<std::sync::Mutex<Vec<[f64; 2]>>>,
+    unproved: Arc<Mutex<Vec<[f64; 2]>>>,
 }
 
 impl<'a> Sides<'a> {
     /// Whether a run of `spans` owes the proof that its wedge is kept ([`Owed::WedgeKept`]).
     fn unkept(&self, spans: &[RailSpan]) -> bool {
-        let unproved = self
-            .unproved
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let unproved = self.unproved.lock().unwrap_or_else(PoisonError::into_inner);
         self.edge_unproved || spans.iter().any(|s| unproved.contains(&s.t()))
     }
 
@@ -5584,10 +5579,7 @@ impl<'a> Sides<'a> {
         face: scx_brep::Face<'a>,
         ask: impl FnOnce(&mut scx_brep::CellSides<'a>) -> T,
     ) -> T {
-        let mut all = self
-            .cells
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut all = self.cells.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(s) = all.iter_mut().find(|s| s.is_of(face)) {
             return ask(s);
         }
@@ -7807,7 +7799,7 @@ fn run<R: Reach>(
             .then_some(Owed::TraceAtSeam)
         },
         exits: None,
-        held: Rc::default(),
+        held: Arc::default(),
         exit_past_end: None,
         to_crossing: [0.0; 2],
         fold: None,
@@ -8590,7 +8582,7 @@ fn run<R: Reach>(
                 blend: tracer.blend.clone(),
                 far_edge: along_far_edge(tracer, &first, [ta, tb], asked, budget, stop)?,
                 sides: tracer.sides.clone(),
-                held: Rc::clone(&tracer.held),
+                held: Arc::clone(&tracer.held),
                 ..*tracer
             };
             &along_far
@@ -8805,7 +8797,7 @@ fn run<R: Reach>(
         let on = Tracer {
             blend,
             sides: tracer.sides.clone(),
-            held: Rc::clone(&tracer.held),
+            held: Arc::clone(&tracer.held),
             ..tracer
         };
         // row PF8634: the centre curve's stations are its own, not the edge's at the same
@@ -10493,7 +10485,7 @@ fn tightest_bend(curve: &Curve, [x, y]: [f64; 2]) -> Option<(f64, Approach)> {
 /// search stopped or out of budget is not kept.
 #[derive(Default)]
 struct Crossings {
-    kept: std::sync::Mutex<Vec<(CrossingsKey, Kept)>>,
+    kept: Mutex<Vec<(CrossingsKey, Kept)>>,
     /// The links' edges whose rail on a closed net may cross its seam at their joint there
     /// ([`seam_joint::Cuts::across`]).
     across: Vec<(EdgeId, FaceId)>,
@@ -10537,9 +10529,7 @@ impl Crossings {
     }
 
     fn read(&self) -> std::sync::MutexGuard<'_, Vec<(CrossingsKey, Kept)>> {
-        self.kept
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -11335,7 +11325,7 @@ fn march_run<R: Reach>(
                 blend: tracer.blend.clone(),
                 sampled: Some(Owed::TraceContraction),
                 sides: tracer.sides.clone(),
-                held: Rc::clone(&tracer.held),
+                held: Arc::clone(&tracer.held),
                 ..*tracer
             };
             let knot = contracted.rail_knot(&first, Approach::Above);
@@ -11401,7 +11391,7 @@ fn march_run<R: Reach>(
             blend: tracer.blend.clone(),
             sampled: Some(Owed::TraceAlongKnot),
             sides: tracer.sides.clone(),
-            held: Rc::clone(&tracer.held),
+            held: Arc::clone(&tracer.held),
             ..*tracer
         };
         let k0 = along_line
@@ -14456,7 +14446,7 @@ impl<'a> Tracer<'a> {
             blend,
             entry: Some(entry),
             sides: self.sides.clone(),
-            held: Rc::clone(&self.held),
+            held: Arc::clone(&self.held),
             ..*self
         }
     }
@@ -15818,7 +15808,7 @@ impl<'a> Tracer<'a> {
         let mut here = Tracer {
             blend: self.blend.clone(),
             sides: self.sides.clone(),
-            held: Rc::clone(&self.held),
+            held: Arc::clone(&self.held),
             ..*self
         };
         let mut cur = *k0;
@@ -16696,7 +16686,7 @@ impl<'a> Tracer<'a> {
                 Ok(Tracer {
                     blend: self.blend.clone(),
                     sides: self.sides.clone(),
-                    held: Rc::clone(&self.held),
+                    held: Arc::clone(&self.held),
                     ..*self
                 })
             }
@@ -17601,7 +17591,7 @@ impl<'a> Tracer<'a> {
                 self.sides
                     .unproved
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .unwrap_or_else(PoisonError::into_inner)
                     .push(span.t());
                 Ok(())
             }
@@ -17683,7 +17673,7 @@ impl<'a> Tracer<'a> {
             .sides
             .past
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(PoisonError::into_inner);
         let [s0, s1] = self.blend.supports();
         let feet = |k: usize, part: [f64; 2]| {
             crate::wedge::feet_over(span, [s0.surface(), s1.surface()], k, part)
@@ -18255,7 +18245,9 @@ impl<'a> Tracer<'a> {
 
     /// The walls feet were held at ([`Run::held`]), with those `before` it: each once, in order.
     fn held_walls(&self, before: &[FaceId]) -> Vec<FaceId> {
-        let mut all = self.held.borrow().clone();
+        let mut all = (self.held.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         all.extend(before);
         all.into_iter().collect()
     }
@@ -18295,7 +18287,9 @@ impl<'a> Tracer<'a> {
                 if at == Wall::Broken {
                     return Ok(false);
                 }
-                self.held.borrow_mut().insert(c.onto);
+                (self.held.lock())
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(c.onto);
             }
             held = true;
         }
@@ -18653,7 +18647,7 @@ mod tests {
         refused: bool,
     }
 
-    static MARCHES: std::sync::Mutex<Option<Marches>> = std::sync::Mutex::new(None);
+    static MARCHES: Mutex<Option<Marches>> = Mutex::new(None);
 
     /// Counts a march that begins on edge `e`, refused at a later station where the test asks.
     pub(super) fn march_begins(edge: EdgeId) -> Result<(), TraceError> {
@@ -19724,7 +19718,7 @@ mod tests {
                 continued: [false; 2],
                 sampled: None,
                 exits: None,
-                held: Rc::default(),
+                held: Arc::default(),
                 exit_past_end: None,
                 to_crossing: [0.0; 2],
                 fold: None,
@@ -20307,7 +20301,7 @@ mod tests {
         };
         let run = [dom.min(), dom.max()];
         for d in [1.0, 0.25] {
-            let asked = std::sync::Mutex::new(Vec::new());
+            let asked = Mutex::new(Vec::new());
             let mut folds = |still_end: bool| {
                 let pt = |t: f64, _: &mut Budget| {
                     asked.lock().unwrap().push(t);
@@ -21173,7 +21167,7 @@ mod tests {
             zeros: [None; 2],
             sampled: None,
             exits: None,
-            held: Rc::default(),
+            held: Arc::default(),
             exit_past_end: None,
             to_crossing: [0.0; 2],
             fold: None,
@@ -23120,7 +23114,7 @@ mod tests {
             passes_side: [false; 2],
             sampled: None,
             exits: None,
-            held: Rc::default(),
+            held: Arc::default(),
             exit_past_end: None,
             to_crossing: [0.0; 2],
             fold: None,
@@ -23188,7 +23182,7 @@ mod tests {
                 blend: t.blend.clone(),
                 sides: Sides::default(),
                 inward: [Vec2::default(); 2],
-                held: Rc::default(),
+                held: Arc::default(),
                 ..t
             };
             t.close(from, 1.0, leg, back, refused(), &mut budget, &stop)

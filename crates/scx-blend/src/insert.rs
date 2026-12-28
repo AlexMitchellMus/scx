@@ -12384,7 +12384,7 @@ fn leaves_closed_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
 ///   crease to the rail beside it and leave the wall uncut there.
 ///
 /// A pair the test leaves open at its own cap is not proved clear: the body stands and owes
-/// [`Owed::CrossPairs`] on the chamfer's face, under every [`scx_brep::op::Proofs`].
+/// [`Owed::WallBeside`] on the chamfer's face, with its warning in the report, in every mode.
 ///
 /// perf: one capped crossing test for each made face and such a wall whose boxes meet; nothing on
 /// a blend with no such wall.
@@ -12484,7 +12484,7 @@ fn clear_of_walls(
     }
     let mark = cx.scratch.owed_mark();
     for face in beside.open {
-        cx.defer_at(Owed::CrossPairs, Some(Entity::Face(face)));
+        cx.scratch.owe(Owed::WallBeside, Some(Entity::Face(face)));
     }
     let Blended {
         done,

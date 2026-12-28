@@ -1071,7 +1071,7 @@ fn march_piece(
         .narrowing_as(own);
     let ring = e.is_closed(body)?;
     let tracer = Tracer {
-        held: std::rc::Rc::default(),
+        held: Arc::default(),
         sides: super::Sides::default(),
         inward: [scx_num::vector2d::Vec2::default(); 2],
         body,

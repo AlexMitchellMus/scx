@@ -720,6 +720,11 @@ pub(crate) fn room(
     breaks(out, changes, made, corners, budget, cx)
 }
 
+/// The most work the crossing test spends on one pair of a chamfer and a wall it was held at (row
+/// PF11295): these are few, and a pair left open is a debt on the result. Two that touch
+/// at a point take the most.
+const WALL_WORK: u64 = 1 << 16;
+
 /// What [`cross_beside`] found.
 #[derive(Debug, Default)]
 pub(crate) struct Beside {
@@ -730,7 +735,7 @@ pub(crate) struct Beside {
 }
 
 /// Whether a pair of `pairs`, a made face and a face beside it, is proved to cross. The pairs share
-/// at most [`NEIGHBOUR_WORK`] each on average; one that this leaves open is listed, one that
+/// at most [`WALL_WORK`] each on average; one that this leaves open is listed, one that
 /// what is left of `budget` cuts short is the budget's end.
 ///
 /// # Errors
@@ -743,7 +748,7 @@ pub(crate) fn cross_beside(
     stop: &Stop,
 ) -> Result<Beside, InsertError> {
     let mut beside = Beside::default();
-    let mut own = NEIGHBOUR_WORK.saturating_mul(pairs.len() as u64);
+    let mut own = WALL_WORK.saturating_mul(pairs.len() as u64);
     for &(made, wall) in pairs {
         crate::insert::spend(budget, stop)?;
         let short = budget.remaining() < own;

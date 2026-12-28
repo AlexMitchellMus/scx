@@ -129,7 +129,7 @@ fn march_past(
     }
     let (_, edge_t) = e.curve(body)?;
     let tracer = Tracer {
-        held: std::rc::Rc::default(),
+        held: std::sync::Arc::default(),
         sides: super::Sides::default(),
         inward: [scx_num::vector2d::Vec2::default(); 2],
         body,

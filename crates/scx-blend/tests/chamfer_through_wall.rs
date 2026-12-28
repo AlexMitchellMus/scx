@@ -9,9 +9,10 @@
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -166,15 +167,7 @@ fn a_rail_that_dips_past_the_wall_at_its_own_vertex_touches_it_there() {
 /// budget, and no size of budget gives the body that main gave.
 #[test]
 fn a_test_of_the_wall_cut_short_gives_no_body() {
-    let body = with_cx(Proofs::Prove, |cx| {
-        let corner = Frame::new(Point3::new(-WALL, -5.0, 0.0), Vec3::Z, Vec3::X).unwrap();
-        let block = scx_make::block(&corner, [2.0 * WALL, 10.0, TOP].map(mm), cx).unwrap();
-        let axis = Frame::new(Point3::new(0.0, 0.0, -1.0), Vec3::Z, Vec3::X).unwrap();
-        let tool = scx_make::cylinder(&axis, mm(1.0), mm(6.0), cx).unwrap();
-        boolean(&block.body, &tool.body, BooleanOp::Subtract, cx)
-            .unwrap()
-            .body
-    });
+    let body = between_walls(0.0);
     let ask = rim_ask(&body, 0.3 + 1e-6, 3.5);
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let made = |limit: u64| {
@@ -195,9 +188,49 @@ fn a_test_of_the_wall_cut_short_gives_no_body() {
             let mid = under + (over - under) / 2;
             *(if short(mid) { &mut under } else { &mut over }) = mid;
         }
+        // the first budget that is an answer, and more: the refusal, and never the body
+        for more in [0, 1, 10, 100, 500, 1000, 2000, 4000] {
+            assert!(made(over + more).is_err(), "{proofs:?}: {more} past {over}");
+        }
         for less in [1, 2, 10, 100, 500, 1000, 2000, 4000] {
             let limit = over.saturating_sub(less);
             assert!(made(limit).is_err(), "{proofs:?}: {less} short of {over}");
+        }
+    }
+}
+
+/// A block 2.6 wide with the bore between its two walls, the bore's seam at `seam` degrees.
+fn between_walls(seam: f64) -> Brep {
+    with_cx(Proofs::Prove, |cx| {
+        let corner = Frame::new(Point3::new(-WALL, -5.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let block = scx_make::block(&corner, [2.0 * WALL, 10.0, TOP].map(mm), cx).unwrap();
+        let (s, c) = scx_num::fmath::sin_cos(seam.to_radians());
+        let axis = Frame::new(Point3::new(0.0, 0.0, -1.0), Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
+        let tool = scx_make::cylinder(&axis, mm(1.0), mm(6.0), cx).unwrap();
+        boolean(&block.body, &tool.body, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// A notch a hair (3e-10) under the resolution is held, and the crossing test cannot tell it
+/// from its allowance: the body stands and its report says so, under Prove too. A chamfer clear
+/// of the walls says nothing.
+#[test]
+fn a_wall_not_proved_clear_is_a_warning_in_every_mode() {
+    for seam in [90.0, 200.0] {
+        let body = between_walls(seam);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (h, warned) in [(1e-5, true), (-0.01, false), (-0.2, false)] {
+                let ask = rim_ask(&body, 0.3 + h, 0.3);
+                let made = with_cx(proofs, |cx| {
+                    blend_with(&body, &[ask], &BlendOptions::default(), cx)
+                })
+                .unwrap();
+                let wall = |w: &Warning| matches!(w.kind, WarningKind::Sampled { owed } if owed == Owed::WallBeside);
+                let told = made.done.report.warnings.iter().any(wall);
+                assert_eq!(told, warned, "seam {seam} h {h:e} {proofs:?}");
+            }
         }
     }
 }

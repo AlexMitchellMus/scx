@@ -2714,7 +2714,7 @@ fn refined(
     let mut out = Vec::with_capacity(hits.len() + suspect.len());
     for (i, h) in hits.iter().enumerate() {
         if !suspect.iter().any(|s| s.0 == i) {
-            out.push(h.clone());
+            out.push(*h);
             continue;
         }
         let half = |k: Option<usize>, end: f64| {
@@ -2732,7 +2732,7 @@ fn refined(
             else {
                 return None;
             };
-            out.push(x.clone());
+            out.push(*x);
         }
         if out.len() == here {
             return None;
