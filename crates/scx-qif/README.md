@@ -31,6 +31,8 @@ It writes no measured results.
   with the result document's identifier and the documents to search. Include the result
   document itself for a reference to `ThisFile`. With no document list the resolver looks
   for the instance in all supplied documents. With a list it requires every named copy.
+  Copies that agree may still mean different things by one local number: the answer names
+  those numbers (`unchecked`).
 - `read::model`: its part, with its bodies and requirements.
 - `Header`, `Part`, `Body`, `LengthUnit`: what to write.
 - `Uuid`, `Identified`, `EntityId`: the persistent identifiers.

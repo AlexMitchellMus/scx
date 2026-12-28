@@ -176083,3 +176083,10 @@ scx-local `replace/seam_end.rs`, on PF9303 slice 2.
 - Still refused by name, by both: the pocket of a slope that leaves the riser at one corner only, and an end without a second lean that starts exactly at the corner.
 - Tests: scx-offset `ends_run_on.rs`, scx-local `runs_on/tests.rs`. sampled: none. retries: none. slow-downs: every direct move of flat faces into the stock reads the corners of the faces moved, and every edit reads them once more for the warning.
 - Measured on 13,824 pushes into a notch, against main: 124 refusals are bodies now, and nothing else changes. All 124 have a lip. In 14 of them it is 4.7e-10 mm³, which both volume tests accept (the one for an end that stops flush, and the one for an end that runs on). By volume 740 of the pushes leave a lip, and 716 of them say so.
+
+## PF10658 step 1 as built (2026-12-28), PR #2319 (maxwxyz), part of #941: which QIF documents have the plan a result names
+- `read::plan_document` keeps a document's identifier and its plan; `PlanReference::resolve` looks for the plan a result set names in the documents the caller hands in. Nothing opens a file or an address.
+- One answer only where every document named was supplied, once, has the plan and agrees on it. Otherwise all that is wrong is listed: a document missing, supplied twice or without the plan, no such plan at all, copies that differ. The order of the documents never decides.
+- Copies are compared element by element; what they refer to in other documents (`xId`, `asmPathXId`) by that document's identifier. What a plan refers to in its own document by number is compared as written, and the answer names those numbers as `unchecked`, since each document gives its own.
+- Two external documents of one number are refused, as in the results.
+- Tests: scx-qif `tests/qif/results/plan.rs`. sampled: none. retries: none. slow-downs: none.

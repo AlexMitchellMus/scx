@@ -29,6 +29,8 @@ impl PlanDocument {
 struct Plan {
     instance: Option<Uuid>,
     definition: Vec<Element>,
+    /// The numbers it refers to in its own document that nothing in the plan has.
+    outside: BTreeSet<u32>,
 }
 
 // A flat comparison of the Plan subtree. Keep the child counts so even a move between
@@ -94,26 +96,44 @@ fn plan(at: At<'_, '_>, others: &BTreeMap<u32, Uuid>) -> Result<Plan, Wrong> {
             .transpose()?,
         None => None,
     };
+    let document = |number: &str| {
+        let number = id(number).ok_or(Malformed::Id)?;
+        let other = others.get(&number);
+        other.ok_or(Malformed::Missing("ExternalQIFDocument"))
+    };
     let mut definition = Vec::new();
+    let (mut named, mut held) = (BTreeSet::new(), BTreeSet::new());
     let mut pending = vec![at];
     while let Some(e) = pending.pop() {
         let start = pending.len();
         pending.extend(e.children());
         let mut attributes = e.attributes().to_vec();
         attributes.sort_unstable();
+        held.extend(e.number());
         // With xId the text is a local number for another document. The same number
         // in two files can mean different documents, and two numbers can mean one.
+        // asmPathXId makes the same of asmPathId.
+        if let Some(path) = e.given("asmPathId") {
+            if e.given("asmPathXId").is_some() {
+                let other = document(path).map_err(|what| e.wrong(what))?;
+                for (_, value) in attributes.iter_mut().filter(|(n, _)| n == "asmPathId") {
+                    *value = other.as_str().to_ascii_lowercase();
+                }
+            } else {
+                named.extend(id(path));
+            }
+        }
         let text = if let Some(target) = e.given("xId") {
-            let number = id(e.text()).ok_or_else(|| e.wrong(Malformed::Id))?;
             id(target).ok_or_else(|| e.wrong(Malformed::Id))?;
-            others
-                .get(&number)
-                .ok_or_else(|| e.wrong(Malformed::Missing("ExternalQIFDocument")))?
-                .as_str()
-                .to_ascii_lowercase()
+            let other = document(e.text()).map_err(|what| e.wrong(what))?;
+            other.as_str().to_ascii_lowercase()
         } else if matches!(e.name(), "ThisInstanceQPId" | "ItemQPId" | "DocumentQPId") {
             e.text().to_ascii_lowercase()
         } else {
+            // Every reference of the schema's plan is an element whose name ends so.
+            if e.name().ends_with("Id") {
+                named.extend(id(e.text()));
+            }
             e.text().to_owned()
         };
         definition.push(Element {
@@ -126,6 +146,7 @@ fn plan(at: At<'_, '_>, others: &BTreeMap<u32, Uuid>) -> Result<Plan, Wrong> {
     Ok(Plan {
         instance,
         definition,
+        outside: named.difference(&held).copied().collect(),
     })
 }
 
@@ -138,6 +159,11 @@ pub enum PlanResolution {
         instance: Option<Uuid>,
         /// The distinct document identifiers, in identifier order.
         documents: Vec<Uuid>,
+        /// The numbers of what the plan refers to outside itself, as `101` for a
+        /// characteristic item, where several documents agree. Each document gives its own
+        /// numbers, so the copies may mean different things by one; that is not looked at.
+        /// Empty for one document, and for what is named by document identifier (`xId`).
+        unchecked: Vec<u32>,
     },
     /// No plan is selected, even if some of the documents agree.
     Unresolved {
@@ -172,9 +198,10 @@ impl PlanReference {
     ///
     /// Agreement compares the QIF elements of `Plan` in order, their unqualified attributes
     /// and their text as read, ignoring attribute order and case in persistent identifiers.
-    /// External references with `xId` compare by document identifier and target number.
+    /// References with `xId` or `asmPathXId` compare by document identifier and target number.
     /// Local numbers compare as written. This checks the plan definition, including the
-    /// version and action references. It does not check the objects they point to.
+    /// version and action references. It does not check the objects they point to; the
+    /// numbers of those outside the plan are in [`PlanResolution::Resolved`].
     #[must_use]
     pub fn resolve(&self, here: &Uuid, supplied: &[PlanDocument]) -> PlanResolution {
         let (item, mut wanted): (_, BTreeSet<_>) = match self {
@@ -237,6 +264,11 @@ impl PlanReference {
         {
             return PlanResolution::Resolved {
                 instance: plan.instance.clone(),
+                unchecked: if candidates.len() > 1 {
+                    plan.outside.iter().copied().collect()
+                } else {
+                    Vec::new()
+                },
                 documents: candidates,
             };
         }

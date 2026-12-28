@@ -72,7 +72,8 @@ fn two_copies_of_one_plan_are_one_answer_in_either_order() {
                 named.resolve(&r.document, &docs),
                 PlanResolution::Resolved {
                     instance: Some(uuid(11)),
-                    documents: vec![uuid(41), uuid(42)]
+                    documents: vec![uuid(41), uuid(42)],
+                    unchecked: vec![101],
                 }
             );
         }
@@ -109,7 +110,8 @@ fn a_missing_document_does_not_hide_a_disagreement() {
                 instance(&[41]).resolve(&uuid(1), &docs),
                 PlanResolution::Resolved {
                     instance: Some(uuid(11)),
-                    documents: vec![uuid(41)]
+                    documents: vec![uuid(41)],
+                    unchecked: vec![],
                 }
             );
             docs.reverse();
@@ -174,7 +176,8 @@ fn this_file_accepts_an_unversioned_plan_only_in_the_result_document() {
         reference.resolve(&r.document, &[here]),
         PlanResolution::Resolved {
             instance: None,
-            documents: vec![r.document]
+            documents: vec![r.document],
+            unchecked: vec![],
         }
     );
 }
@@ -245,6 +248,7 @@ fn an_external_action_target_uses_the_document_identifier_not_its_local_number()
         PlanResolution::Resolved {
             instance: Some(uuid(11)),
             documents: vec![uuid(41), uuid(42)],
+            unchecked: vec![],
         }
     );
     let changed = read(&external(42, 7, 62));
@@ -278,4 +282,73 @@ fn an_external_action_target_uses_the_document_identifier_not_its_local_number()
             ..
         })
     ));
+}
+
+/// QIF 3.0 `QIFReferenceFullType`: with an `asmPathXId`, `asmPathId` is this file's number for
+/// another document. Alone it is a path of this file.
+#[test]
+fn an_assembly_path_in_another_document_is_compared_by_that_document() {
+    let on_path = |doc, number, target| {
+        document(doc, 101)
+            .replace(
+                STANDARD,
+                &format!(
+                    "<ExternalQIFReferences n=\"1\"><ExternalQIFDocument id=\"{number}\">\
+                     <QPId>{}</QPId></ExternalQIFDocument></ExternalQIFReferences>{STANDARD}",
+                    uuid(target)
+                ),
+            )
+            .replace(
+                "<Id>101</Id>",
+                &format!("<Id asmPathId=\"{number}\" asmPathXId=\"55\">101</Id>"),
+            )
+    };
+    let reference = instance(&[41, 42]);
+    let a = read(&on_path(41, 7, 61));
+    // Another number for the same document, then the same number for another.
+    assert_eq!(
+        reference.resolve(&uuid(1), &[a.clone(), read(&on_path(42, 8, 61))]),
+        PlanResolution::Resolved {
+            instance: Some(uuid(11)),
+            documents: vec![uuid(41), uuid(42)],
+            unchecked: vec![101],
+        }
+    );
+    assert_eq!(
+        reference.resolve(&uuid(1), &[a, read(&on_path(42, 7, 62))]),
+        PlanResolution::Unresolved {
+            candidates: vec![uuid(41), uuid(42)],
+            findings: vec![PlanFinding::Conflict],
+        }
+    );
+    let unlisted = on_path(41, 7, 61).replace("asmPathId=\"7\"", "asmPathId=\"8\"");
+    assert!(matches!(
+        plan_document(unlisted.as_bytes(), &ReadOptions::default()),
+        Err(ReadError::Malformed {
+            what: Malformed::Missing("ExternalQIFDocument"),
+            ..
+        })
+    ));
+}
+
+/// The same number is another feature in another document: the answer names each number whose
+/// object lies outside the plan, and none that an element of the plan has.
+#[test]
+fn numbers_the_copies_share_are_named_where_their_objects_are_outside_the_plan() {
+    let with = |doc| {
+        document(doc, 101).replace(
+            "<MeasureEvaluateSpecified>",
+            "<MeasureEvaluateSpecified id=\"300\"><PreferredResourceIds n=\"2\"><Id>300</Id>\
+             <Id asmPathId=\"77\">9</Id></PreferredResourceIds>",
+        )
+    };
+    let docs = [read(&with(41)), read(&with(42))];
+    assert_eq!(
+        instance(&[41, 42]).resolve(&uuid(1), &docs),
+        PlanResolution::Resolved {
+            instance: Some(uuid(11)),
+            documents: vec![uuid(41), uuid(42)],
+            unchecked: vec![9, 77, 101],
+        }
+    );
 }
