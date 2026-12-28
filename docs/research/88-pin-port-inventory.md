@@ -177110,19 +177110,17 @@ A plane that clips a ring just inside the circle where the ring runs into its ta
 
 | operation | main | now | lost |
 |---|---:|---:|---:|
-| common | 1,150 | 2,080 | 0 |
-| common, swapped | 1,149 | 2,080 | 0 |
-| join | 1,374 | 2,078 | 0 |
-| cut | 16 | 154 | 0 |
+| common | 1,174 | 2,108 | 0 |
+| common, swapped | 1,174 | 2,108 | 0 |
+| join | 1,392 | 2,106 | 0 |
+| cut | 42 | 166 | 24 to undecided |
 
-  Refused: 3,458 cells on main, 28 now. No volume is wrong on either. Of the cuts, 1,760 report `VertexNotManifold` alone, where the two halves meet in a point.
+  Refused: 3,452 cells on main, 28 now. No volume is wrong on either. Of the cuts, 1,760 report `VertexNotManifold` alone, where the two halves meet in a point.
 - **Refused for the bend:** 24 cells, refused on main as well: bars of 50 with seams 7e-6 and 7.2e-6 beside the node, of 5 with 5e-6 and 1.5e-5. The branches bend there on 3e-5 mm (of 50) and
   8e-6 (of 5).
-- **Findings left:** no `CurveShape`. 118 cells of bars of 50, turned, 1e5 out, with one seam at each node, have a trim `Sharp` (`TrimShape`) on both walls. Main builds all 118 with a finding: 78 with this one, 40
-  (seams 1.05e-5 to 2e-5 beside the node) with a `CurveShape` `Radius`. There main cuts the section at a vertex on that seam, 3.4e-5 off; the section turns back 3.03e-5 across from the node and never reaches that seam, and now it is not
-  cut. The trims read the same bend at the same place in all 118, to five figures. It is one fault: the section is one closed curve that passes each neck twice, and its edge from seam to seam holds three of
-  the four passes and five sixths of the length. Its curve bends there on 3.02e-5, as the walls say (3.03e-5), but goes too far round each bar for one lift to the chart (PF10324), so its two trims are fitted, 5.6e-6 off at most, and bend on
-  1.885e-5. The short edge's trims are the exact ones and bend as it does. PF10094 names the same finding. `turns_under` asks of the curve and not of the trims.
+- **Findings left:** `VertexNotManifold` alone. The 118 cells of bars of 50, turned, 1e5 out, one seam at each node, whose trims read `Sharp` have exact trims since PF11013: 84 are clean, 34 (the cut) undecided.
+- **A lost proof** (PF10298): 24 of those 34, seams at 270 and 37 degrees, 0 to 1.02e-5 beside the node, both modes, are clean on main. The body is right (904129.660128 mm3, within 1e-8) with one `RadialOrder` undecided, on the section by a neck where the walls part by 6e-7 rad.
+  Main has the same curve as two edges, since it tells a pinch at the lower neck, where the branches pass 6e-5 apart. Each has its middle on a neck, where the check takes the walls as tied and does not read the edge (PF11510). One edge has its middle elsewhere and is read; 16 times the pieces end at `Precision` there.
 - **Tees** that touch from inside (r 0.6 of the other's, 576 pairs, same places): 414 cells gained. Six cuts of 1.1e-5 beside the touch (r 0.5 at the origin, turned too, and r 5) were clean on main and now report the pinch at the touch, as main and this do at the seams on either side.
   There the bodies are two ends that share that one vertex. Main's clean body was one: a strip of wall 1.1e-5 wide between the touch and the seam held the ends together. Other tees of that
   place, turned, are still built so, as on main: which way a rounding puts the stored walls decides it (PF10998).
