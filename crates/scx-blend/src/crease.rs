@@ -858,6 +858,47 @@ struct Ready {
     walls_of: Vec<Vec<FillWall>>,
     /// What the rounds run past a crease by that is left on the end before it (row PF7049).
     tips: Vec<Tip>,
+    /// The planes two rounds are both cut on where one runs on into the other ([`shared_cuts`]).
+    shared: Vec<SharedCut>,
+}
+
+/// The plane a round's region is cut on at an end where it runs on into another round of its chain:
+/// its region lies against that other's there.
+struct SharedCut {
+    /// The round, by its place in [`Ready::rounds`].
+    round: usize,
+    at: Point3,
+    normal: Vec3,
+}
+
+/// Whether a round runs on at `v` into the next of its chain, smoothly.
+fn runs_on_at(plan: &Plan, v: VertexId) -> bool {
+    plan.corner(v).map(crate::Corner::kind) == Some(CornerKind::Join(crate::JoinKind::Plain))
+}
+
+/// The [`SharedCut`]s of `rounds`, `ends_of` their end cuts. Only where the two run on into each
+/// other: at a turn (a boss's upright edge) this trim cuts both on their mitre plane, and past
+/// the ball, whose corner there is swept round the edge ([`crate::TurnKind::Swept`]), so a turn
+/// whose mitre stands over a rim stays refused.
+fn shared_cuts(plan: &Plan, rounds: &[Round], ends_of: &[[Option<Cut>; 2]]) -> Vec<SharedCut> {
+    let mut out = Vec::new();
+    for (i, (r, cuts)) in rounds.iter().zip(ends_of).enumerate() {
+        for (v, cut) in r.ends.iter().zip(cuts) {
+            let next = runs_on_at(plan, *v)
+                && rounds
+                    .iter()
+                    .enumerate()
+                    .any(|(j, o)| j != i && o.ends.contains(v));
+            if let (true, Some(cut)) = (next, cut) {
+                out.push(SharedCut {
+                    round: i,
+                    at: cut.at,
+                    normal: cut.normal,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Rounds whose rails run out on one planar end face from either side (row `PF978`, pin
@@ -3090,6 +3131,11 @@ fn prepare(
         }
     }
     let tools = tools_of(&rounds, regions, pieces, tol, cx)?;
+    let shared = if fill {
+        shared_cuts(plan, &rounds, &ends_cuts)
+    } else {
+        Vec::new()
+    };
     let walls = ends_cuts.iter().flatten().flatten();
     let tips = walls
         .filter_map(|c| c.end_wall)
@@ -3109,6 +3155,7 @@ fn prepare(
         fill,
         walls_of,
         tips,
+        shared,
     })
 }
 
@@ -3500,6 +3547,7 @@ fn taken(
         fill,
         walls_of,
         tips,
+        shared,
     } = ready;
     let op = if fill {
         BooleanOp::Union
@@ -3674,30 +3722,15 @@ fn taken(
         }
         // a concave round's region adds only its round: a face left of the region alone, not
         // its round (its side on a support past the face's edge, over a pocket or past a rim),
-        // is a lip standing where the body is not, which the pin refuses ("adds material")
-        // a band's solid's top over the band lies on the body's band, on its very surface
-        // ([`band_cap`]): the body's own top, no lip
-        let bands: Vec<Surface> = body
-            .faces()
-            .filter_map(|f| match f.surface() {
-                Surface::Nurbs(_) | Surface::Procedural(_) => Some(f.surface().clone()),
-                _ => None,
-            })
-            .collect();
-        let round_faces: Vec<FaceId> = tool.rounds().map(|(f, _)| f).collect();
-        let net_ends: Vec<&NetEnd> = net_ends
-            .iter()
-            .filter(|end| tool.rounds().any(|(_, k)| k == end.round))
-            .collect();
+        // is a lip standing where the body is not, which the pin refuses ("adds material").
+        // Where another round goes on from this one, the side they meet in stands alone until
+        // that round's region lies against it: read once every region is in, below
         if fill
-            && lip(
-                &done.changes,
-                &done.body,
-                &round_faces,
-                &bands,
-                &net_ends,
-                tol,
-            )
+            && lips(body, &done.changes, &done.body, &net_ends, tol, |k| {
+                (k.raw() == 1).then_some(tool)
+            })
+            .into_iter()
+            .any(|f| !on_shared_cut(&done.body, f, tool, &shared, tol))
         {
             return Err(refuse(RollWhy::Concave));
         }
@@ -3734,7 +3767,20 @@ fn taken(
         table.push(tool.owned(&rounds));
         at = done.body;
     }
-    let (mut changes, round_faces) = own_tools(changes.unwrap_or_default(), &table);
+    let changes = changes.unwrap_or_default();
+    // the sides two rounds meet in are covered now, each region against the next (row PF10754: a
+    // foot's circle in arcs, the round off the plate where one arc runs on into another)
+    // perf: PF10754: one more reading of the composed changes, where two rounds meet
+    if fill
+        && !shared.is_empty()
+        && !lips(body, &changes, &at, &net_ends, tol, |k| {
+            (k.raw() as usize).checked_sub(1).and_then(|k| tools.get(k))
+        })
+        .is_empty()
+    {
+        return Err(refuse(RollWhy::Concave));
+    }
+    let (mut changes, round_faces) = own_tools(changes, &table);
     // a face of a round along several arcs of one circle is made along those it runs beside
     // (row PF6404)
     let zone = cx.doc.resolution().zone();
@@ -4421,30 +4467,61 @@ fn clear_of(e: scx_brep::Edge<'_>, (at, n): (Point3, Vec3), tol: f64) -> bool {
     false
 }
 
-/// Whether the union that added a concave round's region (operand 1, its round faces
-/// `rounds`) made a face of the region's alone other than a round: a side of the region the
-/// body does not cover. A side on one of the `bands`, or on the cylinder a net end face stands
-/// for where that cylinder ended the round (`net_ends`, row PF6974), runs on from the body's own
+/// The faces of `made` that the unions of concave rounds' regions with `body` (`changes`, the tool
+/// of an operand told by `tool`) made of the regions alone, no round's: the sides of a region that
+/// neither the body nor another region covers. A side on one of `body`'s net
+/// faces lies on the body's own band ([`band_cap`]), and one on the cylinder a net end face stands
+/// for where that cylinder ended its round (`net_ends`, row PF6974) runs on from the body's own
 /// face: on an end face that is no net the two are one face.
-fn lip(
+fn lips<'t>(
+    body: &Brep,
     changes: &Changes,
     made: &Brep,
-    rounds: &[FaceId],
-    bands: &[Surface],
-    net_ends: &[&NetEnd],
+    net_ends: &[NetEnd],
     tol: f64,
-) -> bool {
-    changes.faces.created.iter().any(|(id, origins)| {
-        if made.face(*id).is_some_and(|f| {
-            bands.contains(f.surface()) || net_ends.iter().any(|end| end.made(f, tol))
-        }) {
-            return false;
+    tool: impl Fn(Operand) -> Option<&'t Tool>,
+) -> Vec<FaceId> {
+    let banded = |s: &Surface| {
+        matches!(s, Surface::Nurbs(_) | Surface::Procedural(_))
+            && body.faces().any(|f| f.surface() == s)
+    };
+    let of_a_side = |o: &Origin| match o {
+        Origin::Operand(k, Entity::Face(f)) => {
+            tool(*k).is_some_and(|t| !t.rounds().any(|(r, _)| r == *f))
         }
-        let mut theirs = origins.iter().map(|o| match o {
-            Origin::Operand(k, Entity::Face(f)) if k.raw() == 1 => Some(*f),
-            _ => None,
-        });
-        origins.iter().next().is_some() && theirs.all(|f| f.is_some_and(|f| !rounds.contains(&f)))
+        _ => false,
+    };
+    let ended = |o: &Origin, face: scx_brep::Face<'_>| match o {
+        Origin::Operand(k, _) => tool(*k).is_some_and(|t| {
+            net_ends
+                .iter()
+                .any(|end| t.members.contains(&end.round) && end.made(face, tol))
+        }),
+        _ => false,
+    };
+    changes
+        .faces
+        .created
+        .iter()
+        .filter(|(_, origins)| origins.iter().next().is_some() && origins.iter().all(of_a_side))
+        .filter_map(|(id, origins)| {
+            let face = made.face(*id)?;
+            (!banded(face.surface()) && !origins.iter().any(|o| ended(o, face))).then_some(*id)
+        })
+        .collect()
+}
+
+/// Whether the face `f` of `made` lies on a plane a round of `tool` shares with the round that
+/// goes on from it ([`SharedCut`]).
+fn on_shared_cut(made: &Brep, f: FaceId, tool: &Tool, shared: &[SharedCut], tol: f64) -> bool {
+    let Some(Surface::Plane(p)) = made.face(f).map(scx_brep::Face::surface) else {
+        return false;
+    };
+    let n = Vec3::from(p.frame().z());
+    shared.iter().any(|c| {
+        tool.members.contains(&c.round)
+            && n.cross(c.normal).length() <= crate::fill_past_rim::SQUARE
+            && (p.frame().origin() - c.at).dot(c.normal).abs() <= tol
     })
 }
 
@@ -11787,7 +11864,7 @@ enum RimWall {
 /// from the strip ends nothing (row PF6346). Past an arc's end that part runs on to the end's
 /// own rim where that leans out ([`ends_run_out`]).
 ///
-/// Each such wall is a plane square to the face or a cylinder about a line along the axis (row
+/// Each such wall is a plane, square to the face or leaning (row PF10754: a plate with drafted sides), or a cylinder about a line along the axis (row
 /// PF3042, the pin's #31695: a boss's foot running out over a round disc's rim) or a cone about
 /// one (row PF4580, the pin's #32764: the disc's wall leaning), the edge's circle lies wholly
 /// behind it (so the rim is convex and the round stands on the face where it starts), and what
@@ -11803,8 +11880,9 @@ enum RimWall {
 /// outline, and the round is the ring kept within the outline continued up ([`Outline`]): the
 /// same solid wherever both readings hold. The rims are those of one loop: what lies past an opening's
 /// rim is not outside the outline, so its wall must say it alone, and cuts by itself
-/// ([`kept_behind`]). Only for a round that runs all the way round: an
-/// arc's end is another face's to cut. A rim reached that is neither is [`Fill::Crossed`]: no
+/// ([`kept_behind`]). Only for a round that runs all the way round, or an
+/// arc that runs on at both ends into the next of its chain (row PF10754), whose part of the ring lies
+/// between two planes through the axis: another arc's end is another face's to cut. A rim reached that is neither is [`Fill::Crossed`]: no
 /// route builds the round as if it stayed on the face.
 ///
 /// The pin decides per rail end where its trace leaves the face, and tries the trimmed
@@ -11814,6 +11892,9 @@ fn fill_walls(body: &Brep, plan: &Plan, r: &Round, tol: f64) -> Fill {
     let Some(t) = r.turned else {
         return Fill::Unread;
     };
+    // a turn the outline alone may end: the whole of it, or an arc that runs on at both ends into
+    // the next of its chain, which ends it on a plane through the axis (row PF10754)
+    let runs_on = t.whole || r.ends.iter().all(|v| runs_on_at(plan, *v));
     let mut walls: Vec<FillWall> = Vec::new();
     let mut unread = false;
     let mut walled = None;
@@ -11844,11 +11925,11 @@ fn fill_walls(body: &Brep, plan: &Plan, r: &Round, tol: f64) -> Fill {
             if e == r.edge || !t.whole && at_ends(body, r, e) {
                 continue;
             }
-            match rim_wall(body, *f, e, r, &t, &swath, tol) {
+            match rim_wall(body, *f, e, r, (&t, runs_on), &swath, tol) {
                 // an end not read: a rim anywhere in the ring may be reached past it
                 RimWall::Clear if !ends_read => {
                     unread |= !matches!(
-                        rim_wall(body, *f, e, r, &t, &swath.ring(), tol),
+                        rim_wall(body, *f, e, r, (&t, runs_on), &swath.ring(), tol),
                         RimWall::Clear
                     );
                 }
@@ -12097,13 +12178,14 @@ fn rim_clear(e: scx_brep::Edge<'_>, swath: &Swath, axis: Vec3) -> bool {
     trace.is_some_and(|t| matches!(swath.met(&t), Rim::Clear))
 }
 
-/// What the edge `e` of the round's face `f` is to the round over `swath` ([`fill_walls`]).
+/// What the edge `e` of the round's face `f` is to the round over `swath` ([`fill_walls`]);
+/// `runs_on` whether the turn ends nowhere but where another round of its chain goes on.
 fn rim_wall(
     body: &Brep,
     f: FaceId,
     e: EdgeId,
     r: &Round,
-    t: &Turned,
+    (t, runs_on): (&Turned, bool),
     swath: &Swath,
     tol: f64,
 ) -> RimWall {
@@ -12148,8 +12230,8 @@ fn rim_wall(
         });
         let square = wall.square(t.axis);
         let ends = EndsRound {
-            alone: square && behind && ended,
-            side: square && t.whole && wall.ruled() && wall.faces_out(c, edge, &trace, tol),
+            alone: (square || matches!(wall, Continued::Plane { .. })) && behind && ended,
+            side: square && runs_on && wall.ruled() && wall.faces_out(c, edge, &trace, tol),
         };
         if !ends.alone && !ends.side {
             return RimWall::Crossed;
