@@ -9654,6 +9654,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF9587): builds both, the volume to 1e-9, what is left of the lines kept.
 - Evidence: crates/scx-blend/tests/foot_over_drawn_lines.rs.
 
+### `boss-foot-round-past-a-plates-corner-refused`
+
+**A boss's foot round is refused once its contact passes both corners of a side of the plate.**
+
+- Input: a cube of 20, on its top a boss of radius 6, 10 high, straight or leaning in 5 degrees, its foot rounded. The contact, a circle of radius 6 + r tan(45 deg - lean / 2), reaches the top's corners at r 8.485 (straight) and 8.885 (leaning).
+- Truth: the ring kept within the cube's sides carried on up, one integral over the distance from the axis: 9909.669109 (straight) and 9601.639001 (leaning) at r 9.
+- solidcore (58b1877ee3, every fix on, run): builds 2 to 8 straight and 2 to 8.8 leaning, each equal to the integral to 1e-6; refuses 8.8 to 11 straight and 8.9 to 11 leaning (`TooLarge`, naming 3.99 to 4.365, where the contact first reaches a side). Off centre it refuses between the sizes run either side of the one that passes the second corner of a side: at (2, 0) from 8, at (3, 1) from 8, at (2, 2) from 9.5 (leaning); one corner passed alone builds. With the cube's sides leaning -10, 5 and 10 degrees it builds 3, 6 and 8, right, and refuses 9.
+- scx (PF10754): builds both sizes and, leaning, up to 10.95, where the wall's contact reaches the boss's top; larger ones are refused as too large.
+- Evidence: crates/scx-blend/tests/foot_in_arcs_past_sides.rs.
+
 ### `pin-three-rounds-over-a-groove-floor-short`
 
 **A round that goes from a groove's floor over the round in its foot and up a wall takes too much.**
