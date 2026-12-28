@@ -38,6 +38,7 @@ mod reclip;
 mod resize;
 mod ridge_arc;
 mod rim;
+mod rim_net;
 mod ringed;
 mod round;
 mod stops;
