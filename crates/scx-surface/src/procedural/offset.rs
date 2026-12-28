@@ -109,7 +109,7 @@ use scx_nurbs_surface::{
 
 use super::base::{
     Depth, Top, base_eval, breaks, check_nesting, flipped, mapped_estimate, mapped_net, negated,
-    placed, through_flip,
+    placed, through_flip, unflipped,
 };
 use super::dual::D1;
 use super::series::{self, Ser, SeriesPoint};
@@ -1229,20 +1229,21 @@ impl Offset {
         }
     }
 
+    /// The base, and the box of its own parameters that `uv` is.
+    pub(crate) fn on_base(&self, uv: Extent2d) -> Option<(&Surface, Extent2d)> {
+        Some((&self.base, unflipped(uv, self.flip)?))
+    }
+
     /// A certified box of the offset over `uv`: its base's box there ([`Surface::box_over`])
     /// moved by the distance along the base's unit normal, enclosed over the same box
     /// ([`Surface::normal_over`]; any direction where that has none or holds zero), and placed.
     /// Read from the definition alone, never from the fitted net.
-    pub(crate) fn moved_box(&self, uv: Extent2d) -> Option<Extent3d> {
-        let (lo, hi) = (uv.min(), uv.max());
-        let [fu, fv] = self.flip;
-        let on = |f: bool, a: f64, b: f64| if f { (-b, -a) } else { (a, b) };
-        let ((u0, u1), (v0, v1)) = (on(fu, lo.x, hi.x), on(fv, lo.y, hi.y));
-        let over = Extent2d::from_bounds(u0, v0, u1, v1)?;
-        let b = self.base.box_over(over)?;
-        let n = self
-            .base
-            .normal_over(over)
+    /// A patch of a net is bisected at most `cuts` times.
+    pub(crate) fn moved_box(&self, uv: Extent2d, cuts: u32) -> Option<Extent3d> {
+        let (base, over) = self.on_base(uv)?;
+        let b = base.box_cut(over, cuts)?;
+        let n = base
+            .normal_cut(over, cuts)
             .map_or([Ivl::new(-1.0, 1.0); 3], |m| {
                 let len = (m.x.sqr() + m.y.sqr() + m.z.sqr()).sqrt();
                 [m.x, m.y, m.z].map(|c| (c / len).clip(-1.0, 1.0))

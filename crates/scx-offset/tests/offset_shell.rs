@@ -1360,3 +1360,151 @@ fn a_dumbbell_whose_neck_the_wall_fills() {
         80.0 * 6.0 - 2.0 * (9.0 + bulge) * 4.5,
     );
 }
+
+#[test]
+fn two_perpendicular_bars_shell_outward() {
+    // Two cylinders of radius 13, length 80 starting at the origin along +Z and +X, shelled
+    // outward by 2 mm with both far ends open: at (0, ±13, 0) four faces meet and the outward
+    // offset keeps the topology.
+    let r = 13.0;
+    let d = 2.0;
+    let len = 80.0;
+    let f1 = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let f2 = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+    let joined = with_cx(|cx| {
+        let b1 = scx_make::cylinder(&f1, mm(r), mm(len), cx).unwrap().body;
+        let b2 = scx_make::cylinder(&f2, mm(r), mm(len), cx).unwrap().body;
+        scx_boolean::boolean(&b1, &b2, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    });
+    let mut open = Vec::new();
+    for f in joined.faces() {
+        if let scx_surface::Surface::Plane(pl) = f.surface() {
+            let o = pl.frame().origin();
+            if (o.z - len).abs() < 1e-4 || (o.x - len).abs() < 1e-4 {
+                open.push(f.id());
+            }
+        }
+    }
+    assert_eq!(open.len(), 2);
+
+    let rr = r + d;
+    let y = (rr * rr - d * d).sqrt();
+    let outer = 2.0
+        * (PI * rr * rr * len + d * (rr * rr * scx_num::fmath::acos(d / rr) - d * y)
+            - (2.0 / 3.0) * y * y * y);
+    let inner = 2.0 * PI * r * r * len - (4.0 / 3.0) * r * r * r;
+    held(|| shelled(&joined, &open, d).unwrap().body, outer - inner);
+}
+
+/// Two bars of radius `r` and length 80 from the origin, one along +Z, one at `turn` from it
+/// towards +X, joined, with their far ends. `seam` is where each bar's seam runs, about its axis
+/// from the plane of the two: at a quarter turn it ends at a corner of the two bars.
+fn elbow(r: f64, turn: f64, seam: f64) -> (Brep, Vec<FaceId>) {
+    let way = |t: f64| Vec3::new(scx_num::fmath::sin(t), 0.0, scx_num::fmath::cos(t));
+    let bar = |t: f64| {
+        let side =
+            way(t + PI / 2.0) * scx_num::fmath::cos(seam) + Vec3::Y * scx_num::fmath::sin(seam);
+        let f = Frame::new(Point3::ORIGIN, way(t), side).unwrap();
+        with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(80.0), cx).unwrap().body)
+    };
+    let (a, b) = (bar(0.0), bar(turn));
+    let joined = with_cx(|cx| {
+        let op = scx_boolean::BooleanOp::Union;
+        scx_boolean::boolean(&a, &b, op, cx).unwrap().body
+    });
+    let far = |f: &scx_brep::Face<'_>| {
+        matches!(f.surface(), scx_surface::Surface::Plane(p)
+            if p.frame().origin().distance(Point3::ORIGIN) > 40.0)
+    };
+    let ends: Vec<FaceId> = joined.faces().filter(far).map(scx_brep::Face::id).collect();
+    assert_eq!(ends.len(), 2);
+    (joined, ends)
+}
+
+/// The volume of [`elbow`], its bars of radius `r` begun `a` before the origin: each is cut at the
+/// plane halfway between the two, which stands `k s` along it at `s` across, `k = cot(turn / 2)`.
+fn elbow_volume(r: f64, turn: f64, a: f64) -> f64 {
+    let k = scx_num::fmath::cos(turn / 2.0) / scx_num::fmath::sin(turn / 2.0);
+    let s = -a / k;
+    let w = (r * r - s * s).sqrt();
+    let below = r * r * scx_num::fmath::acos(-s / r) + s * w;
+    2.0 * (PI * r * r * 80.0 + a * below - 2.0 / 3.0 * k * w * w * w)
+}
+
+#[test]
+fn an_elbow_shells_both_ways_wherever_its_seams_run() {
+    // The corners at (0, 13, 0) and (0, -13, 0) are of four faces. Outward one bar's end circle
+    // crosses the other bar twice, as near the old corner each time (#906). With the seams at a
+    // quarter turn both end at the first corner, which the move takes off them.
+    for turn in [60.0_f64, 90.0, 120.0] {
+        let turn = turn.to_radians();
+        for seam in [0.0, 0.7, PI / 2.0] {
+            let (joined, ends) = elbow(13.0, turn, seam);
+            let solid = elbow_volume(13.0, turn, 0.0);
+            close(vol(&joined), solid);
+            for d in [2.0, -2.0, 5.0] {
+                let wall = (elbow_volume(13.0 + d, turn, d) - solid).abs();
+                held(|| shelled(&joined, &ends, d).unwrap().body, wall);
+            }
+            // the near ends alone, drawn in: the walls stay, and the corners leave their seams
+            let near: Vec<(FaceId, Length)> = joined
+                .faces()
+                .filter(|f| matches!(f.surface(), scx_surface::Surface::Plane(_)))
+                .map(|f| (f.id(), mm(-2.0)))
+                .filter(|(f, _)| !ends.contains(f))
+                .collect();
+            assert_eq!(near.len(), 2);
+            let drawn = || {
+                with_cx(|cx| scx_offset::offset_faces(&joined, &near, Join::Extend, cx))
+                    .unwrap()
+                    .body
+            };
+            held(drawn, elbow_volume(13.0, turn, -2.0));
+        }
+    }
+}
+
+#[test]
+fn a_vault_of_five_sides_shells_at_its_apex() {
+    // Round sides of radius 13, their axes 3 past the middle on the far side, meet at one apex:
+    // each two cross on a curve through it, and only the apex is on all five. Stood askew, the
+    // crossings that should be one place are so only within rounding.
+    let e = 3.0_f64;
+    // 5 tan(pi / 5) times the integral of (sqrt(r^2 - z^2) - e)^2 over the height
+    let volume = |r: f64| {
+        let top = (r * r - e * e).sqrt();
+        let tan = scx_num::fmath::sin(PI / 5.0) / scx_num::fmath::cos(PI / 5.0);
+        let round = top * e + r * r * scx_num::fmath::asin(top / r);
+        5.0 * tan * (r * r * top - top * top * top / 3.0 + e * e * top - e * round)
+    };
+    let up: Vec3 = Vec3::new(0.3, -0.5, 0.8).normalized().unwrap().into();
+    let side = Vec3::new(0.7, 0.2, 0.1);
+    let side: Vec3 = (side - up * side.dot(up)).normalized().unwrap().into();
+    let middle = Point3::new(3.1, -7.7, 11.3);
+    let foot = Frame::new(middle, up, side).unwrap();
+    let mut body = with_cx(|cx| {
+        scx_make::cylinder(&foot, mm(40.0), mm(30.0), cx)
+            .unwrap()
+            .body
+    });
+    for i in 0..5 {
+        let t = 2.0 * PI * f64::from(i) / 5.0 + 0.2;
+        let out = side * scx_num::fmath::cos(t) + up.cross(side) * scx_num::fmath::sin(t);
+        let along = up.cross(out);
+        let f = Frame::new(middle - out * e - along * 60.0, along, up).unwrap();
+        body = with_cx(|cx| {
+            let round = scx_make::cylinder(&f, mm(13.0), mm(120.0), cx)
+                .unwrap()
+                .body;
+            let op = scx_boolean::BooleanOp::Intersect;
+            scx_boolean::boolean(&body, &round, op, cx).unwrap().body
+        });
+    }
+    close(vol(&body), volume(13.0));
+    let flat = |f: &scx_brep::Face<'_>| matches!(f.surface(), scx_surface::Surface::Plane(_));
+    let foot: Vec<FaceId> = body.faces().filter(flat).map(scx_brep::Face::id).collect();
+    let wall = volume(13.0) - volume(11.0);
+    held(|| shelled(&body, &foot, -2.0).unwrap().body, wall);
+}

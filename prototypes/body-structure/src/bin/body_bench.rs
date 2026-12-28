@@ -91,7 +91,11 @@ fn edits<B: Body>() {
             count = r1.count_since(&r0);
             black_box(&nb);
         }
-        println!("transient\t{}\t{n}\t{k}\t{:.2}\t{alloc}\t{count}", B::name(), median(times) * 1e6);
+        println!(
+            "transient\t{}\t{n}\t{k}\t{:.2}\t{alloc}\t{count}",
+            B::name(),
+            median(times) * 1e6
+        );
     }
 }
 
@@ -193,7 +197,12 @@ fn memory<B: Body>() {
         let t = t0.elapsed().as_secs_f64();
         let cb = counting::read().allocated_since(&r0);
         black_box(&c);
-        println!("memory\t{}\t{n}\t{bytes}\t{:.1}\t{cb}\t{:.2}", B::name(), bytes as f64 / n as f64, t * 1e6);
+        println!(
+            "memory\t{}\t{n}\t{bytes}\t{:.1}\t{cb}\t{:.2}",
+            B::name(),
+            bytes as f64 / n as f64,
+            t * 1e6
+        );
     }
 }
 

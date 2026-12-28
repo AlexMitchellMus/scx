@@ -1021,8 +1021,11 @@ fn rounds_across_a_wide_face_are_proved_apart() {
         .collect();
     let back: Vec<EdgeId> = edges.iter().rev().copied().collect();
     let pi = core::f64::consts::PI;
-    // the section, and its last 0.5 past the arm's outer side
-    let tail = 1.0 - (0.25 * 3.75_f64.sqrt() + 2.0 * scx_num::fmath::asin(0.25));
+    // the section, and what of it the arm's round leaves: a chord's last 0.5 past the arm's outer
+    // side; a circle keeps that side's edge (PF7336, Brett D123), its ball tangent to the arm's
+    // upright side and through the edge, which leaves 1.5 (2 - sqrt(2^2 - 0.5^2)) more
+    let tail = 1.0 - (0.25 * 3.75_f64.sqrt() + 2.0 * scx_num::fmath::asin(0.25))
+        + 1.5 * (2.0 - 3.75_f64.sqrt());
     for (sec, section, past) in [
         (Section::Chord, 2.0, 0.125),
         (Section::Circle, 4.0 - pi, tail),

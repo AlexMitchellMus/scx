@@ -21,6 +21,7 @@ scx-surface = { path = "../scx-surface" }
 quick-xml = { version = "0.43", default-features = false }
 
 [dev-dependencies]
+scx-base = { path = "../scx-base" }
 scx-blend = { path = "../scx-blend" }
 scx-bodyq = { path = "../scx-bodyq" }
 scx-boolean = { path = "../scx-boolean" }

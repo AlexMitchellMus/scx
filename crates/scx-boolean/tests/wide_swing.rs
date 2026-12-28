@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Two cylinders crossed at right angles with offset axes, the section one closed curve that
-//! swings round a cylinder's wall by more than half a turn and back. Where its angles there span
-//! under three quarters of a turn about a line its pcurve is exact (row `PF10324`); past that it
-//! is fitted, on one copy of the angle throughout. The Booleans build either way.
+//! swings round a cylinder's wall by more than half a turn and back. A swing under a
+//! whole turn is eligible for an exact pcurve there, on one copy of the angle throughout, and has it
+//! where that is proved, as on the walls here (rows `PF10324` and `PF11013`).
 //!
 //! **Truth.** `a`, radius `ra`, runs along `z`; `b`, radius `rb`, along `x`, its axis at
 //! `y = d`. The slice at `y` that they share is a rectangle of sides `2 sqrt(ra^2 - y^2)` and
@@ -101,10 +101,7 @@ fn a_section_that_swings_round_a_wall_and_back_builds() {
     let (va, vb, i) = (PI * ra * ra * L, PI * rb * rb * L, common(ra, rb, d));
     // On `a` the section runs from 65 degrees below x round to 65 below -x. Its seam at x leaves a
     // piece that goes 0.68 of a turn and back, 60 degrees below x one of 0.85.
-    for (seam, fits) in [
-        ([1.0, 0.0, 0.0], false),
-        ([1.0, -1.732_050_807_568_877_2, 0.0], true),
-    ] {
+    for seam in [[1.0, 0.0, 0.0], [1.0, -1.732_050_807_568_877_2, 0.0]] {
         let a = can([0.0, 0.0, -half], [0.0, 0.0, 1.0], seam, ra);
         for (what, x, y, op, want) in [
             ("a + b", &a, &b, Union, va + vb - i),
@@ -120,23 +117,18 @@ fn a_section_that_swings_round_a_wall_and_back_builds() {
                 (got - want).abs() <= 1e-6 * want,
                 "{what}: {got} against {want}"
             );
-            // A fitted pcurve is never exact: its use says by how much.
-            let fitted = body
-                .faces()
-                .flat_map(Face::loops)
-                .flat_map(Loop::uses)
-                .filter(|u| {
-                    matches!(
-                        &u.record().geom,
-                        UseGeom::Pcurve {
-                            curve: Curve2::Nurbs(_),
-                            ..
-                        }
-                    )
-                })
-                .inspect(|u| assert!(u.record().bound.is_some(), "{what}: {:?}", u.record().edge))
-                .count();
-            assert_eq!(fitted > 0, fits, "{what}: {fitted} fitted pcurves");
+            let mut uses = body.faces().flat_map(Face::loops).flat_map(Loop::uses);
+            let fitted = uses.any(|u| {
+                let geom = &u.record().geom;
+                matches!(
+                    geom,
+                    UseGeom::Pcurve {
+                        curve: Curve2::Nurbs(_),
+                        ..
+                    }
+                )
+            });
+            assert!(!fitted, "{what}: a fitted pcurve");
         }
         let doc = Document::default();
         scx_check::contract(

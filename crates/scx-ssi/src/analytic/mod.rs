@@ -165,6 +165,7 @@
 //! of either's uv.
 
 mod axis_touch;
+mod ball_post;
 mod band;
 mod bend;
 mod clip;
@@ -200,6 +201,7 @@ mod touch;
 mod turned;
 mod twin;
 
+pub use ball_post::seam_crossings;
 pub use nodal::tangent_tee;
 use screw::On;
 use section::Order;

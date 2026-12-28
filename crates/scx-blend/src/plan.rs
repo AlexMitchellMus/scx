@@ -2974,9 +2974,10 @@ pub struct Plan {
     /// RD11). A chain's trace carries its own ([`crate::trace::Trace::retried`], RD16). The
     /// blend that builds from the plan notes it on its operation.
     retried: Option<Owed>,
-    /// Row `PF6272`: each plain end's ledge class where it is not [`crate::free_cap::Ledge::Not`]
-    /// ([`crate::free_cap::ledges`]), read once under the plan's budget and stop.
-    ledges: Vec<(VertexId, EdgeId, crate::free_cap::Ledge)>,
+    /// Row `PF6272`: each plain end's ledge class where it is not [`crate::free_cap::Ledge::Not`],
+    /// with the cap proved to close it ([`crate::free_cap::ledges`]), read once under the plan's
+    /// budget and stop.
+    ledges: Vec<crate::free_cap::LedgeEnd>,
     /// Row `PF6136`: what the ends of the plan's rounds carry on past a face that stops at their wall.
     extension: SurfaceExtension,
     /// Row `PF9455`: that of single ends ([`crate::BlendOptions::edge_extensions`]).
@@ -3107,10 +3108,19 @@ impl Plan {
 
     /// The ledge class of the round of `e` ending at `v` ([`crate::free_cap::ledges`]).
     pub(crate) fn ledge(&self, v: VertexId, e: EdgeId) -> crate::free_cap::Ledge {
-        self.ledges
-            .iter()
-            .find(|&&(w, x, _)| w == v && x == e)
-            .map_or(crate::free_cap::Ledge::Not, |&(_, _, l)| l)
+        self.ledge_end(v, e)
+            .map_or(crate::free_cap::Ledge::Not, |l| l.class)
+    }
+
+    /// The cap proved to close the round of `e` at `v` on its ledge
+    /// ([`crate::free_cap::on_tangent_plane`]); `None` where that end is no ledge's, or no cap on
+    /// it is proved.
+    pub(crate) fn ledge_cap(&self, v: VertexId, e: EdgeId) -> Option<&crate::corner::Cap> {
+        self.ledge_end(v, e)?.cap.as_deref()
+    }
+
+    fn ledge_end(&self, v: VertexId, e: EdgeId) -> Option<&crate::free_cap::LedgeEnd> {
+        self.ledges.iter().find(|l| l.vertex == v && l.edge == e)
     }
 
     /// The proof owed for a refusal the plan's reads, or its chains' traces, took as the pin
@@ -3229,6 +3239,9 @@ impl Plan {
                 for planned in &mut self.chains {
                     planned.drop_end_rolls(vertex);
                 }
+                // ended on the round, it ends on no ledge, and a cap read from its run before the
+                // roll was dropped is not this end's
+                self.ledges.retain(|l| l.vertex != vertex);
                 true
             }
             _ => false,
@@ -8494,7 +8507,8 @@ fn past_end_faces(
                     return Ok(false);
                 }
                 let asked: BTreeSet<EdgeId> = bend_of.keys().copied().collect();
-                return cut_in_turn(body, &asked, run, [l, other], x, v, budget, stop);
+                let over = rolled.iter().any(|r| run.covers(r.edge));
+                return cut_in_turn(body, &asked, (run, over), [l, other], x, v, budget, stop);
             }
             Ok(b0.dot(b1) <= 0.0)
         }
@@ -8508,7 +8522,8 @@ fn past_end_faces(
 /// the blend in turn, each up to the fold:
 /// - the blend ends at `v`: at a turn onto another of the `asked` edges, the turn ends the rail;
 /// - the crease trim, which otherwise cuts a rail that leaves across a crease, does not take some
-///   corner of the request ([`crate::crease::takes_corner`]);
+///   corner of the request ([`crate::crease::takes_corner`]), or a side of the run rolled over
+///   (the second of `run`): that trim's ball stays between the edge's own faces (row `PF10980`);
 /// - `fold` is a line that meets the blend once, strictly between its rails.
 ///
 /// `false` too where the last is not read in closed form: a blend that is no plane or cylinder
@@ -8517,7 +8532,7 @@ fn past_end_faces(
 fn cut_in_turn(
     body: &Brep,
     asked: &BTreeSet<EdgeId>,
-    run: &Run,
+    (run, over): (&Run, bool),
     ls: [&Leave; 2],
     fold: EdgeId,
     v: VertexId,
@@ -8539,7 +8554,7 @@ fn cut_in_turn(
             let (on, others) = at(w);
             crate::crease::takes_corner(body, &on, &others, w)
         });
-    if trimmed || !matches!(at(v).0[..], [e] if run.covers(e)) {
+    if (trimmed && !over) || !matches!(at(v).0[..], [e] if run.covers(e)) {
         return Ok(false);
     }
     let (

@@ -32,7 +32,7 @@ use scx_nurbs::Approach;
 
 use super::super::section::SectionMemo;
 use super::{
-    BlendNet, Hom, Layout, Leader, OFF_LINES, breaks, exact_controls, feet_x, knot_lines,
+    BlendNet, Hom, Layout, Leader, OFF_LINES, Radii, breaks, exact_controls, feet_x, knot_lines,
     point_over, station, station_solved_on,
 };
 
@@ -69,7 +69,15 @@ impl BlendNet {
         };
         let ov = point_over(blend, t, side, x, lines)?;
         let sol = station_solved_on(blend, Ivl::from(t), side, x, lines, &ov, DEFINITION_ORDER)?;
-        let c = exact_controls(blend, self.layout, &sol, origin, &mut SectionMemo::new()).ok()?;
+        let c = exact_controls(
+            blend,
+            self.layout,
+            &sol,
+            origin,
+            Radii::Apart,
+            &mut SectionMemo::new(),
+        )
+        .ok()?;
         if c.len() != self.layout.controls() {
             return None;
         }

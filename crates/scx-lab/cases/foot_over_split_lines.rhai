@@ -123,6 +123,8 @@ if r > 0.0 {
         let adds = ring(shape, r, t, 0.0, first) + ring(shape, r, t, first, edge) + ring(shape, r, t, edge, last);
         expect(out, #{ check: "clean", volume: [volume + adds, 0.0001] });
     } else {
+        // the triangle and the ellipse past the cube's edges: no volume is derived here, so a clean
+        // body is all that is asked, and a wrong size would pass
         expect(out, #{ check: "clean" });
     }
     show(out);

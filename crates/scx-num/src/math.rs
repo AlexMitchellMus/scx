@@ -129,7 +129,8 @@ const OP_MAPS: &str = "math::Affine";
 /// A power of two that brings `vectors` where their squares, and sums of those, neither overflow
 /// nor lose the largest to underflow: 1 for all whose largest entry is within 2^-400 and 2^500, so
 /// ordinary vectors keep their bits. To multiply by it is exact for every entry that counts beside
-/// the largest.
+/// the largest. The entries must be finite: this is not checked, and the square of an infinite one
+/// stays infinite.
 #[must_use]
 pub fn square_range(vectors: &[Vec3]) -> f64 {
     const HIGH: f64 = f64::from_bits((1023 + 500) << 52);
@@ -152,7 +153,8 @@ pub fn square_range(vectors: &[Vec3]) -> f64 {
 /// `p.p + q.q`. That is three times the most a computed rotation and uniform scale showed (5.2 over
 /// 200,000 random ones), so a turned circle stays a circle; to take such a map as a similarity costs
 /// at most twice the misfit, relative to the size. At any size ([`square_range`]): past 1e154 the squares are infinite, and under
-/// 1e-162 zero, and either would compare equal.
+/// 1e-162 zero, and either would compare equal. The entries must be finite: this is not checked,
+/// and `(inf, 0, 0)` and `(1, 1, 1)` pass.
 #[must_use]
 pub fn square_and_even(vectors: &[Vec3]) -> bool {
     let close = 16.0 * f64::EPSILON;
@@ -780,8 +782,8 @@ impl Affine {
     /// uniform scale of 1e-103 or 1e103). So a map with an entry, other than 0, outside
     /// `[2^-128, 2^128]` is inverted in numbers whose exponent has no limit (`Wide`). The
     /// switch changes no bit: inside it every number on the way is 0 or a normal double. Outside
-    /// it an inverse keeps the bits of plain doubles too where every number on the way is 0 or
-    /// normal in them.
+    /// it an inverse keeps the bits of plain doubles too where the exact result of each operation
+    /// on the way is 0 or in the range of the normal doubles.
     #[must_use]
     pub fn inverse(&self) -> Option<Self> {
         if !self.is_regular(0.0).is_yes() {

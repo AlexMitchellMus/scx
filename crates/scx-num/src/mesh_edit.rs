@@ -54,7 +54,8 @@ pub fn snap_to_plane(mut point: [f64; 3], axis: usize, tolerance: f64) -> [f64; 
 
 /// Where the segment from `a` to `b` crosses the coordinate plane `axis = 0` (the parameter
 /// clamped to the segment, the `axis` coordinate exactly zero); `None` for an axis out of
-/// range, a point not finite, or a segment in the plane.
+/// range, a point not finite, a segment in the plane, or a crossing that overflows (only for an
+/// end near [`f64::MAX`]).
 #[must_use]
 pub fn crossing(a: [f64; 3], b: [f64; 3], axis: usize) -> Option<[f64; 3]> {
     if !a.iter().chain(&b).all(|x| x.is_finite()) {

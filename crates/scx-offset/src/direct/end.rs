@@ -524,6 +524,45 @@ pub(super) fn scan<T>(
     Ok(out)
 }
 
+fn shift_kept(
+    body: &Brep,
+    pick: (FaceId, Surface),
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Done<Moved>, OffsetError> {
+    super::stage(
+        cx,
+        budget,
+        |cx| {
+            scx_local::replace_faces(body, &[pick], cx)
+                .map(Done::kind)
+                .map_err(|e| match e {
+                    scx_local::LocalError::Stopped => OffsetError::Stopped,
+                    other => OffsetError::Local(other),
+                })
+        },
+        |done| Some(&done.report),
+    )
+}
+
+/// The one face that came of `id`. An edit's records can be long: each entry
+/// read is charged, and a stop ends the reading there.
+fn kept_alone(
+    done: &Done<Moved>,
+    id: FaceId,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Option<FaceId>, OffsetError> {
+    let index = scan(cx, budget, |tick| {
+        let faces = &done.changes.faces;
+        faces.kept_index(|_| tick().ok_or(())).ok()
+    })?;
+    Ok(index.and_then(|index| {
+        let mut to = index.of(id);
+        to.next().filter(|_| to.next().is_none())
+    }))
+}
+
 // A cap and a side flat can cross their common chord in a single
 // edit. Keep the target planes together, including their chart frames.
 // Do not infer a flat from which of the two faces was picked first.
@@ -574,13 +613,12 @@ pub(super) fn paired(
     };
     let mut budget = cx.budget();
     let (left, right) = if a < z { (left, right) } else { (right, left) };
-    if left.1.cross(right.1).length() <= 64. * f64::EPSILON {
-        return Ok(None);
-    }
+    // An end and a side flat are never parallel. Two side flats can be.
+    let parallel = left.1.cross(right.1).length() <= 64. * f64::EPSILON;
     // At most one choice of end has its normal along the cylinder.
     // A failed construction is final. Only a declined plan can pass.
     for ((side, _, d), (end, _, _)) in [(&left, &right), (&right, &left)] {
-        if *d <= 0. {
+        if *d <= 0. || parallel {
             continue;
         }
         let single = super::Request::Supports(std::slice::from_ref(side));
@@ -590,7 +628,178 @@ pub(super) fn paired(
             return Ok(Some(done));
         }
     }
+    // Two side flats can also be independent. Close a disappearing
+    // one first. The other can itself run off the wall, so give it
+    // the same single-flat plan on the rejoined cylinder.
+    for ((side, _, d), (other, _, _)) in [(&left, &right), (&right, &left)] {
+        if *d <= 0. || scan(cx, &mut budget, |tick| flat::apart(b, side, other, tick))?.is_none() {
+            continue;
+        }
+        let single = |body: &Brep, pick: &(FaceId, Surface), cx: &mut Cx<'_>| {
+            let one = super::Request::Supports(std::slice::from_ref(pick));
+            recess(body, pick.0, one, Some(&pick.1), cx)
+        };
+        let Some(healed) = cx.metered(&mut budget, |cx| single(b, side, cx))? else {
+            return Ok(None);
+        };
+        let id = kept_alone(&healed, other.0, cx, &mut budget)?;
+        let pick = (id.ok_or_else(|| super::topology(&ids))?, other.1.clone());
+        let next = match cx.metered(&mut budget, |cx| single(&healed.body, &pick, cx))? {
+            Some(moved) => moved,
+            None => shift_kept(&healed.body, pick, cx, &mut budget)?,
+        };
+        let mut done = healed.then(next);
+        done.report = Report {
+            work: budget.used(),
+            ..done.report
+        };
+        return Ok(Some(done));
+    }
     Ok(None)
+}
+
+/// What one of two opposite square ends of a bar does as it moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Clipped {
+    /// Its section changes, and the single end's plan makes it.
+    Cut,
+    /// A corner comes to stand within the resolution of a sloping cut and apart from the new
+    /// one there, or an edit before this one left a corner that far off the end's plane. A
+    /// section can read the two as one point and as two, or leave an edge between them that
+    /// blocks the way back; the faces' own move reads them alike.
+    Beside,
+}
+
+// Opposite square ends of one convex bar bound separate intervals
+// along each ruling. A sloping cut on one end can take a chord from
+// it, or give one back. Use the same event test as for a single end.
+// perf: a plain pair of ends reads their incident faces only.
+pub(super) fn clipped_end(
+    b: &Brep,
+    id: FaceId,
+    d: f64,
+    moved: Option<&Surface>,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Clipped> {
+    use scx_num::vector3d::{Point3, Vec3};
+    let face = b.face(id)?;
+    let (p, n) = crate::thin::outward_plane(face)?;
+    let eps = 64. * f64::EPSILON;
+    let mut bar = None;
+    let mut held = false;
+    let mut cuts = Vec::new();
+    let mut chords = Vec::new();
+    for u in face.uses() {
+        tick()?;
+        let e = u.edge();
+        let v = u.start().point();
+        let off = flat::travel(v, p, n).abs();
+        held |= off > scx_num::tol::rounding_of_copies(v.to_vec().length()).mm();
+        let f = b.face(e.fins().find(|f| f.face != id)?.face)?;
+        match f.surface() {
+            Surface::Cylinder(c) if c.frame().z().as_vec().cross(n).length() <= eps => {
+                bar = Some((c.frame().origin(), c.radius().mm()));
+            }
+            Surface::Plane(plane) if plane.frame().z().as_vec().dot(n).abs() > eps => {
+                cuts.push((f, crate::thin::outward_plane(f)?));
+            }
+            Surface::Plane(plane) => {
+                let along = n.cross(plane.frame().z().as_vec()).normalized()?.as_vec();
+                chords.push(([e.start().point(), e.end().point()], along));
+            }
+            _ => return None,
+        }
+    }
+    let (axis, r) = bar?;
+    if cuts.is_empty() {
+        return None;
+    }
+    let to = match moved {
+        Some(Surface::Plane(plane)) => {
+            let z = plane.frame().z().as_vec();
+            if z.cross(n).length() > eps {
+                return None;
+            }
+            (plane.frame().origin(), if z.dot(n) > 0. { z } else { -z })
+        }
+        Some(_) => return None,
+        None => (p + n * d, n),
+    };
+    // A spent budget or a stop inside ends the scan here, not in the next walk.
+    let mut ended = false;
+    let mut watched = || {
+        let go = tick();
+        ended |= go.is_none();
+        go
+    };
+    let event = flat::event(b, id, (p, n), to, d, None, &mut watched);
+    let cut = matches!(
+        event,
+        Some(flat::Event::Inward | flat::Event::Lift(_) | flat::Event::Clear(..))
+    );
+    if ended {
+        return None;
+    }
+    if cut && held {
+        return Some(Clipped::Beside);
+    }
+    let zone = b.resolution().zone().mm();
+    // Whether a corner of a flat, one of `ends`, comes to stand beside the cut `(q, m)` as the
+    // end goes.
+    let near = |ends: [Point3; 2], along: Vec3, (q, m): (Point3, Vec3)| {
+        // How far each goes along the bar, how far it then stands over the cut, and what
+        // rounding leaves open there. Read at the corner: where the planes' own origins lie
+        // says nothing of it.
+        ends.into_iter().any(|v| {
+            let by = moved.map_or_else(
+                || flat::travel(p, v, n) + d,
+                |_| flat::travel(to.0, v, to.1),
+            );
+            let h = (flat::travel(v, q, m) + by * n.dot(m)).abs();
+            let round = eps * (v.to_vec().length() + by.abs());
+            // The cut's line leaves the corner along the flat and along the wall. Within the
+            // resolution on both, the new corners are the old one; from there on one of them
+            // stands apart from it.
+            let out_of = v - axis;
+            let out_of = out_of - n * out_of.dot(n);
+            let wall = n.cross(out_of) * (1. / r);
+            let mut slope = m.dot(along).abs();
+            if (out_of.length() - r).abs() <= zone {
+                slope = slope.min(m.dot(wall).abs());
+            }
+            h <= zone + round && h >= zone * slope - round
+        })
+    };
+    for &(ends, along) in &chords {
+        for &(_, side) in &cuts {
+            // Neither list is bounded, so each pair is paid for.
+            tick()?;
+            if near(ends, along, side) {
+                return Some(Clipped::Beside);
+            }
+        }
+    }
+    // Going in, the end reaches the corners where a cut leaves a flat below it.
+    for &(f, side) in &cuts {
+        for u in f.uses() {
+            tick()?;
+            let e = u.edge();
+            let g = b.face(e.fins().find(|g| g.face != f.id())?.face)?;
+            let Surface::Plane(plane) = g.surface() else {
+                continue;
+            };
+            let z = plane.frame().z().as_vec();
+            if g.id() == id || z.dot(n).abs() > eps {
+                continue;
+            }
+            let along = n.cross(z).normalized()?.as_vec();
+            let ends = [e.start().point(), e.end().point()];
+            if near(ends, along, side) {
+                return Some(Clipped::Beside);
+            }
+        }
+    }
+    cut.then_some(Clipped::Cut)
 }
 
 /// An inward plane can run into a new rim on a neighbouring wall.
@@ -873,19 +1082,7 @@ fn with_cap(
             let [e] = kept.as_slice() else {
                 return Err(super::topology(&[id, *end]));
             };
-            let shifted = super::stage(
-                cx,
-                &mut budget,
-                |cx| {
-                    scx_local::replace_faces(&healed.body, &[(*e, target.clone())], cx)
-                        .map(Done::kind)
-                        .map_err(|e| match e {
-                            scx_local::LocalError::Stopped => OffsetError::Stopped,
-                            other => OffsetError::Local(other),
-                        })
-                },
-                |done| Some(&done.report),
-            )?;
+            let shifted = shift_kept(&healed.body, (*e, target.clone()), cx, &mut budget)?;
             healed = healed.then(shifted);
         }
         if let Some(flat::Event::Gone(left)) = event {
@@ -1461,6 +1658,197 @@ mod tests {
         units::Length,
         vector3d::{Point3, Vec3},
     };
+
+    /// Finding a face again after the first of two steps ends at the entry a stop comes on, and at
+    /// the one a grant ends on.
+    #[test]
+    fn a_stop_ends_the_reading_of_a_step_s_records_where_it_comes() {
+        use scx_num::budget::{Budget, Stop};
+        let doc = Document::default();
+        let body = scx_make::block(
+            &Frame::WORLD,
+            [Length::from_mm(10.); 3],
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let id = body.faces().next().unwrap().id();
+        let mut changes = scx_brep::Changes::default();
+        changes.faces.removed = (100..140).map(FaceId::from_raw).collect();
+        let done = Done::<Moved>::new(body, changes, Report::empty(0));
+        let read = |grant: u64, stopped: bool| {
+            let stop = Stop::new();
+            if stopped {
+                stop.set();
+            }
+            let settings = scx_brep::op::Settings::new();
+            let mut scratch = scx_brep::op::Scratch::new();
+            let trace = scx_brep::op::NoTrace;
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &trace);
+            let mut budget = Budget::new(grant);
+            let out = kept_alone(&done, id, &mut cx, &mut budget);
+            (out, budget.used())
+        };
+        let (out, used) = read(40, false);
+        assert!(matches!(out, Ok(Some(f)) if f == id));
+        assert_eq!(used, 40);
+        for grant in 0..40 {
+            let (out, _) = read(grant, false);
+            assert!(matches!(out, Err(OffsetError::Exhausted)), "{grant}");
+        }
+        let (out, used) = read(40, true);
+        assert!(matches!(out, Err(OffsetError::Stopped)));
+        assert_eq!(used, 0);
+    }
+
+    /// A bar about z of radius 10 between z = -10 and 10, behind every plane of `cuts`: its
+    /// normal's angle about z and over the horizontal, in degrees, and how far out it stands
+    /// at the top.
+    fn cut_bar(cuts: &[[f64; 3]], cx: &mut Cx<'_>) -> Brep {
+        let mm = Length::from_mm;
+        let at = Frame::new(Point3::new(0., 0., -10.), Vec3::Z, Vec3::X).unwrap();
+        let mut b = scx_make::cylinder(&at, mm(10.), mm(20.), cx).unwrap().body;
+        for &[turn, up, out] in cuts {
+            let (s, c) = scx_num::fmath::sin_cos(turn.to_radians());
+            let (high, flat) = scx_num::fmath::sin_cos(up.to_radians());
+            let n = Vec3::new(c * flat, s * flat, high);
+            let x = Vec3::new(-s, c, 0.);
+            let corner = Point3::new(c * out, s * out, 10.) - x * 40. - n.cross(x) * 40.;
+            let tool = Frame::new(corner, n, x).unwrap();
+            let tool = scx_make::block(&tool, [80., 80., 40.].map(mm), cx).unwrap();
+            b = scx_boolean::boolean(&b, &tool.body, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+        }
+        b
+    }
+
+    fn top(b: &Brep) -> FaceId {
+        let up = |f: &scx_brep::Face<'_>| {
+            f.outward_flat()
+                .is_some_and(|(_, n)| (n - Vec3::Z).length() < 1e-12)
+        };
+        b.faces().find(up).unwrap().id()
+    }
+
+    /// Every chord is read against every cut. Each pair is paid for before it is read, whether
+    /// none comes near or only the last one does.
+    #[test]
+    fn each_chord_pays_for_each_cut_it_is_read_against() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        // Flats and sloping cuts by turns, each its own way in; an arc is left.
+        let cuts: Vec<_> = (0..12_u32)
+            .map(|i| {
+                let i = f64::from(i);
+                let up = if i % 2. == 0. { 0. } else { 20. };
+                [i * 25., up, 9.8 + 0.007 * i]
+            })
+            .collect();
+        let b = cut_bar(&cuts, cx);
+        let id = top(&b);
+        // The strokes that bring a chord's end onto a cut, by the order the pairs are read in.
+        let mut chords = Vec::new();
+        let mut slopes = Vec::new();
+        for u in b.face(id).unwrap().uses() {
+            let e = u.edge();
+            let f = e.fins().find(|f| f.face != id).unwrap().face;
+            let Some((q, m)) = b.face(f).unwrap().outward_flat() else {
+                continue;
+            };
+            if m.z.abs() < 1e-9 {
+                chords.push([e.start().point(), e.end().point()]);
+            } else {
+                slopes.push((q, m));
+            }
+        }
+        let pairs = u32::try_from(chords.len() * slopes.len()).unwrap();
+        assert_eq!(pairs, 36);
+        let (q, m) = *slopes.last().unwrap();
+        // Just under the resolution off it, where the new corner is not the old one.
+        let last = chords
+            .last()
+            .unwrap()
+            .map(|v| ((q - v).dot(m) + 9.9e-6) / m.z);
+        let hit = last[0].min(last[1]);
+        for (d, near) in [(1e-3, false), (hit, true)] {
+            let run = |grant: u32| {
+                let mut asked = 0;
+                let out = clipped_end(&b, id, d, None, &mut || {
+                    asked += 1;
+                    (asked <= grant).then_some(())
+                });
+                (out, asked)
+            };
+            let (out, all) = run(u32::MAX);
+            assert_eq!(out.is_some(), near, "{d}: {out:?}");
+            assert!(all >= pairs + 25, "{d}: {all}");
+            // The scan ends where the grant does, or a stop is seen, and answers nothing.
+            for grant in 0..all {
+                assert_eq!(run(grant), (None, grant + 1), "{d}");
+            }
+        }
+    }
+
+    /// The same planes, written about points far along them, put the ends as near to the cut.
+    #[test]
+    fn where_a_plane_is_written_from_does_not_move_a_chord() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let b = cut_bar(&[[0., 70., 3.], [90., 0., 8.]], cx);
+        let id = top(&b);
+        let far = Vec3::Y * 1_073_741_824.;
+        let about = |s: &Surface| {
+            let Surface::Plane(p) = s else { panic!() };
+            let f = p.frame();
+            let f = Frame::new(f.origin() + far, f.z().as_vec(), f.x().as_vec()).unwrap();
+            Surface::Plane(scx_surface::Plane::new(f))
+        };
+        let slope = b
+            .faces()
+            .find(|f| {
+                f.outward_flat()
+                    .is_some_and(|(_, n)| n.x > 0.1 && n.z > 0.1)
+            })
+            .unwrap()
+            .id();
+        let mut edit = b.edit();
+        let face = edit.face_mut(slope).unwrap();
+        face.surface = about(&face.surface);
+        edit.write_pcurves_fitting(
+            slope,
+            &doc,
+            scx_brep::op::Proofs::Prove,
+            &mut scx_num::budget::Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        )
+        .unwrap();
+        let (moved, _) = edit.finish(&doc).unwrap();
+        let (s, c) = scx_num::fmath::sin_cos(20_f64.to_radians());
+        // The flat's chord ends at x = -6 and 6; the cut crosses the top at x = 3.
+        let mut seen = BTreeSet::new();
+        for corner in [-3. * s / c, 9. * s / c] {
+            for over in [-2e-3, -2e-5, -1.2e-5, -8e-6, 8e-6, 1.2e-5, 2e-5, 2e-3] {
+                let d = corner + over / c;
+                let up = scx_num::math::Affine::translation(Vec3::Z * d);
+                let to = b.face(id).unwrap().surface().transformed(&up).unwrap().0;
+                let read =
+                    |b: &Brep, to: Option<&Surface>| clipped_end(b, id, d, to, &mut || Some(()));
+                let want = read(&b, None);
+                let near = !matches!(want, None | Some(Clipped::Cut));
+                assert_eq!(near, over.abs() < 1e-5, "{d}: {want:?}");
+                seen.insert(format!("{want:?}"));
+                for body in [&b, &moved] {
+                    for to in [None, Some(&to), Some(&about(&to))] {
+                        assert_eq!(read(body, to), want, "{over} from {corner}");
+                    }
+                }
+            }
+        }
+        assert!(seen.len() > 2, "{seen:?}");
+    }
 
     #[test]
     fn an_inward_section_must_match_the_clearance_plane() {

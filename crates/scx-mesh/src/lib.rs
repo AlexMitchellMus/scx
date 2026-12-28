@@ -40,6 +40,7 @@
 //!   through the descending targets, each merged vertex at its quadric's least point (the
 //!   pin's placement, row PF4657), each level's deviation certified by [`mesh_hausdorff`].
 //!   [`Level::smoothed`] lights a level for display: one normal per smoothing fan, creases kept.
+//! - [`polygon_triangles`]: a mesh file's polygon, concave ones too, filled inside its outline.
 //! - What a renderer asks of its triangles before it relies on them (row PF5079): [`box_front`],
 //!   [`FlatCap`], [`triangles_apart`], [`rectangle_clears_box`], [`view_stays_down`],
 //!   [`stable_winding`].
@@ -72,6 +73,7 @@ mod needles;
 mod nesting;
 mod parts;
 mod placed_copy;
+mod polygon;
 mod qualify;
 mod query;
 pub use query::{ShellIndex, ShellSample};
@@ -101,6 +103,7 @@ pub use parts::{Cut, MAX_ATTEMPTS, MAX_DEPTH, MAX_TRIANGLES, NotParts, Parted, P
 pub use placed_copy::{
     DrawnMesh, PLACED_COPY_NORMAL_TOLERANCE, PLACED_COPY_TOLERANCE, is_placed_copy,
 };
+pub use polygon::{PolygonRefusal, polygon_triangles};
 pub use qualify::{
     CapTolerance, FlatCap, NoCap, NotABox, box_front, rectangle_clears_box, stable_winding,
     triangles_apart, view_stays_down,

@@ -5,7 +5,7 @@
 
 **Purpose:** What became of each face, edge and vertex across a body's edits (research 86 §2, FA1).
 
-**Layer:** 6 · **Path:** `scx_fates` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-num`](scx-num.md), [`scx-record`](scx-record.md) · **Public items:** 57 (57 with a doc comment)
+**Layer:** 6 · **Path:** `scx_fates` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-num`](scx-num.md), [`scx-record`](scx-record.md) · **Public items:** 58 (58 with a doc comment)
 
 ### Types
 
@@ -35,17 +35,18 @@
 | `History::to_text` | `fn to_text(&self) -> Result<String, WriteError>` | [record.rs](../../crates/scx-fates/src/record.rs) | The history as a text record: the binary record's fields, one word each. |
 | `History::from_bytes` | `fn from_bytes(bytes: &[u8], limits: Limits) -> Result<Self, LoadError>` | [record.rs](../../crates/scx-fates/src/record.rs) | The history a binary record holds. A start table over `limits` is refused before anything is allocated. |
 | `History::from_text` | `fn from_text(text: &str, limits: Limits) -> Result<Self, LoadError>` | [record.rs](../../crates/scx-fates/src/record.rs) | The history a text record holds. |
-| `scx_fates::Part` | `enum Part` | [role.rs](../../crates/scx-fates/src/role.rs) | Which face of a wall that one profile segment made. Most segments make one face; a revolved segment that touches the axis inside itself is cut there into two. |
+| `scx_fates::Part` | `enum Part` | [role.rs](../../crates/scx-fates/src/role.rs) | Which face of a wall that one profile segment made. |
 | `scx_fates::Role` | `enum Role` | [role.rs](../../crates/scx-fates/src/role.rs) | The part a face plays. Names are by role, never by position in a body. |
-| `scx_fates::Roles` | `struct Roles` | [role.rs](../../crates/scx-fates/src/role.rs) | The roles of a maker's faces: each face at most one role, each role at most one face. |
+| `scx_fates::Roles` | `struct Roles` | [role.rs](../../crates/scx-fates/src/role.rs) | The roles of a maker's faces: each face at most one role, each role at most one face except a cap's, which holds every face of the cap (a lone bend's cap has one face per side, a union can split a cap: PF3238). |
 | `Roles::new` | `const fn new() -> Self` | [role.rs](../../crates/scx-fates/src/role.rs) | No roles. |
 | `Roles::insert` | `fn insert(&mut self, face: FaceId, role: Role) -> Result<(), RoleError>` | [role.rs](../../crates/scx-fates/src/role.rs) | `face` given `role`. |
-| `Roles::walls` | `fn walls(walls: &[Vec<FaceId>], start: Option<FaceId>, end: Option<FaceId>) -> Result<Self, RoleError>` | [role.rs](../../crates/scx-fates/src/role.rs) | An extrusion's roles, or a revolution whose walls are whole: the wall of each segment, `wallsloop`, and the caps (a full turn has none). |
-| `Roles::swept` | `fn swept(walls: &[Vec<Vec<FaceId>>], start: Option<FaceId>, end: Option<FaceId>) -> Result<Self, RoleError>` | [role.rs](../../crates/scx-fates/src/role.rs) | A sweep's roles: `wallspiece[segment]` and the caps (a closed path has none). |
-| `Roles::revolved` | `fn revolved(walls: &[Vec<SegmentFaces>], start: Option<FaceId>, end: Option<FaceId>) -> Result<Self, RoleError>` | [role.rs](../../crates/scx-fates/src/role.rs) | A revolution's roles: `wallsloop`, where a segment on the axis has no face and one touching it inside itself has two, and the caps (a full turn has none). |
-| `Roles::skinned` | `fn skinned(sides: &[FaceId], start: Option<FaceId>, end: Option<FaceId>) -> Result<Self, RoleError>` | [role.rs](../../crates/scx-fates/src/role.rs) | A loft's roles: `sides[j]` between segment `j` of every section, and the caps on the first and last section. |
+| `Roles::walls` | `fn walls(walls: &[Vec<FaceId>], start: &[FaceId], end: &[FaceId]) -> Result<Self, RoleError>` | [role.rs](../../crates/scx-fates/src/role.rs) | An extrusion's roles, or a revolution whose walls are whole: the wall of each segment, `wallsloop`, and every face of each cap (a full turn has none). |
+| `Roles::swept` | `fn swept(walls: &[Vec<Vec<SegmentFaces>>], start: &[FaceId], end: &[FaceId]) -> Result<Self, RoleError>` | [role.rs](../../crates/scx-fates/src/role.rs) | A sweep's roles: `wallspiece[segment]`, where a segment on an arc piece's axis has no face there, and every face of each cap (a closed path has none). |
+| `Roles::revolved` | `fn revolved(walls: &[Vec<SegmentFaces>], start: &[FaceId], end: &[FaceId]) -> Result<Self, RoleError>` | [role.rs](../../crates/scx-fates/src/role.rs) | A revolution's roles: `wallsloop`, where a segment on the axis has no face and one touching it inside itself has two, and the caps (a full turn has none). |
+| `Roles::skinned` | `fn skinned(sides: &[FaceId], start: &[FaceId], end: &[FaceId]) -> Result<Self, RoleError>` | [role.rs](../../crates/scx-fates/src/role.rs) | A loft's roles: `sides[j]` between segment `j` of every section, and the caps on the first and last section. |
 | `Roles::role` | `fn role(&self, face: FaceId) -> Option<Role>` | [role.rs](../../crates/scx-fates/src/role.rs) | The role of `face`. |
-| `Roles::face` | `fn face(&self, role: Role) -> Option<FaceId>` | [role.rs](../../crates/scx-fates/src/role.rs) | The face that has `role`. |
+| `Roles::face` | `fn face(&self, role: Role) -> Option<FaceId>` | [role.rs](../../crates/scx-fates/src/role.rs) | The face that has `role`: `None` if none has it, or if a cap's several faces do (read those with `Roles::faces`). |
+| `Roles::faces` | `fn faces(&self, role: Role) -> Vec<FaceId>` | [role.rs](../../crates/scx-fates/src/role.rs) | Every face that has `role`, by face id: one for a wall or a side, every face of a cap (none for a closed path's or a full turn's). |
 | `Roles::len` | `fn len(&self) -> usize` | [role.rs](../../crates/scx-fates/src/role.rs) | How many faces have a role. |
 | `Roles::is_empty` | `fn is_empty(&self) -> bool` | [role.rs](../../crates/scx-fates/src/role.rs) | Whether no face has one. |
 | `Roles::iter` | `fn iter(&self) -> impl Iterator<Item = (FaceId, Role)> + '_` | [role.rs](../../crates/scx-fates/src/role.rs) | The faces and their roles, by face id. |

@@ -9,6 +9,7 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::{EdgeId, EdgeShape};
 use scx_make::{block, cylinder};
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -205,6 +206,12 @@ fn a_swept_tube_wall_with_its_seam_on_the_knots_start_reads_whole() {
         vol(&b.body)
     );
     sound_solid("tube", &b.body);
+    // Each rim ends on the wall's cut and passes it there by a rounding (PR #1030, issue #953):
+    // its cells are still enclosed in series, not by their range alone, which took 131,072 cells.
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let v = scx_mass::enclose_volume(&b.body, 1e-7, &mut budget, &stop).unwrap();
+    assert_eq!(v.settle, scx_mass::Settle::Reached, "{v:?}");
+    assert!(v.holds(volume) && v.cells < 4000, "{v:?} for {volume}");
 }
 
 /// SolidCraft `an_imported_pocket_within_its_edge_tolerance_can_be_measured`: the pocket rim lies

@@ -16,7 +16,10 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendedFull, FullAsk, FullError, MadeBlend, MadeFull, blend_full};
+use scx_blend::{
+    BlendOptions, BlendedFull, EdgeOverflow, FullAsk, FullError, MadeBlend, MadeFull, blend_full,
+    blend_with,
+};
 use scx_bodyq::{Tangency, tangent_all_along};
 use scx_brep::op::{Cx, NoTrace, Outcome, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, Located};
@@ -801,7 +804,7 @@ fn by_slices(area: impl Fn(f64) -> f64) -> f64 {
     (0..n).map(slice).sum()
 }
 
-/// The rounds of 20 that [`blend`] makes along the edges of `asks`.
+/// The rounds of 20 that [`blend_with`] makes along the edges of `asks`, past any far edge as a full round is.
 fn plain_rounds(b: &Brep, asks: &[FullAsk]) -> Brep {
     let rim = |f: FaceId| -> Vec<EdgeId> {
         let uses = b.face(f).unwrap().uses();
@@ -812,7 +815,15 @@ fn plain_rounds(b: &Brep, asks: &[FullAsk]) -> Brep {
         let walls = a.sides.iter().flat_map(|s| rim(s[0]));
         round_ask(walls.filter(|e| top.contains(e)).collect(), 20.0)
     };
-    blend(b, &asks.iter().map(round).collect::<Vec<_>>()).unwrap()
+    let past = BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
+    let asks: Vec<_> = asks.iter().map(round).collect();
+    with_cx(|cx| blend_with(b, &asks, &past, cx))
+        .unwrap()
+        .done
+        .body
 }
 
 /// `asks` in either order and in both proof modes: one volume, `want`, that of the plain rounds

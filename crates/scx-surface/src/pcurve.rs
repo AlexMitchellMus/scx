@@ -20,8 +20,8 @@
 //! | meridian over an interval that crosses a pole | [`PcurveError::CrossesPole`]: split it there |
 //! | any other curve on a cylinder, cone, sphere or torus (a tilted circle on a sphere, a cone's conic section) | [`OnChart`]: the curve through the surface's chart inverse, at its own parameter (73 SM1) |
 //! | such a curve through a pole or a cone's apex inside the interval | [`PcurveError::CrossesPole`]: split it there |
-//! | such a curve whose certified axis or band check (interval subdivision) can neither pass nor fail | [`PcurveError::Undecided`] |
-//! | such a curve meeting the axis at an end, or whose angle spans a band three quarters of a period wide or more about the straight line between its ends' | [`PcurveError::NoClosedForm`] |
+//! | such a curve whose certified axis or band check (interval subdivision) can neither pass nor fail, the band check only where the angle spans less than three quarters of a period about the line below | [`PcurveError::Undecided`] |
+//! | such a curve meeting the axis at an end, or whose angle spans a band a period wide or more about the straight line between its ends'. A narrower band is eligible for the proof and no more: from three quarters of a period on, one the bounded band check does not clear has no closed form either | [`PcurveError::NoClosedForm`] |
 //! | a curve within the tolerance of a NURBS surface's iso curve at every parameter (certified: a side row, or an iso inside the domain) on that surface | [`Line2`]: `t -> (f, t)` or `(t, f)`, at the surface's own parameter |
 //! | a line within the tolerance of a NURBS surface's straight iso curve, at a parameter affine in the surface's (certified the same way, PF1794) | [`Line2`]: `t -> (f, a + s t)` or `(a + s t, f)` |
 //! | a NURBS curve within the tolerance of a NURBS surface over the whole interval, by the bound of `on_net` (nets close to linear in `(u, v)`) | the NURBS curve of its control points carried into `uv` |
@@ -81,7 +81,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use crate::chart_check::{Verdict, certify};
+use crate::chart_check::{Most, Verdict, certify};
 use crate::common::Axes;
 use crate::invert::Closest;
 use crate::procedural::TURN;
@@ -98,10 +98,18 @@ const NEAR: f64 = 1e-6;
 /// The samples [`on_chart`] unwraps the angle across, ends included.
 pub(crate) const DENSE: usize = 64;
 
-/// The widest band, in parts of a period, that [`on_chart`] tries a curve's sampled lift in: three
-/// eighths each side of the line at the samples. That says nothing of the lift between them: that it
-/// stays strictly inside half a period of the line over the whole span is for [`certify`] to prove.
-const BAND: f64 = 0.75;
+/// The band, in parts of a period, from which [`on_chart`] does not try a curve's sampled lift: half a
+/// period each side of the line, where no line serves. A narrower band is eligible for proof, no
+/// more: that the lift stays strictly inside half a period of the line between the samples too is for
+/// [`certify`] to prove, over the whole span.
+const BAND: f64 = 1.0;
+
+/// The band, in parts of a period, from which the proof is an attempt with the fit to fall back on
+/// (`PF11013`): its boxes are bounded in all ([`Most::whole`]) and a band it does not clear is no
+/// closed form. Under it a band that cannot be decided is [`PcurveError::Undecided`]. A large bar's
+/// section with a bar a hair off it goes round the wall but for 4e-5 of a turn beside a seam it
+/// does not cross: fitted, the pair took 14 times the work.
+const WIDE: f64 = 0.75;
 
 /// How many times [`on_chart`] may halve a step that turns too fast (near the axis).
 const MAX_HALVINGS: usize = 40;
@@ -371,7 +379,8 @@ impl std::error::Error for PcurveError {}
 /// module's table); [`PcurveError::CrossesPole`] for a meridian across a pole;
 /// [`PcurveError::Inexact`] when the closed form fails the lifting check;
 /// [`PcurveError::Undecided`] when a curve through the chart passes the sampled checks but
-/// not their certified forms.
+/// not their certified forms (the band's only where the samples span less than three quarters of a
+/// period; a wider one not proved is [`PcurveError::NoClosedForm`]).
 pub fn pcurve_of(
     curve: &Curve,
     surface: &Surface,
@@ -2851,7 +2860,8 @@ fn closed_form(
 /// branch rule `OnChart` lifts by, nearest to the band's centre line, is not sure there);
 /// [`PcurveError::CrossesPole`] where the curve meets the axis (a pole, an apex) inside the
 /// interval; [`PcurveError::NoClosedForm`] (as `None`) where it meets it at an end, where
-/// the angle has no value.
+/// the angle has no value. From [`WIDE`] periods on the band is certified within a bounded walk, and
+/// `Ok(None)` too where that does not clear it.
 ///
 /// The angle is unwrapped across `DENSE` samples, each step halved until it turns less than
 /// an eighth of the period; the axis is found from the samples' distances to it, each local
@@ -2908,6 +2918,7 @@ fn on_chart(
     // while the band's half-width is under half a period, which `certify` proves: a curve that
     // goes half way round and back, as two equal bars' section does, has its exact pcurve.
     let mut reference = [start, end];
+    let mut wide = false;
     for (k, p) in periods.iter().enumerate() {
         let Some(p) = *p else { continue };
         let (a, b) = (coord(start, k), coord(end, k));
@@ -2920,6 +2931,7 @@ fn on_chart(
         if high - low >= BAND * p {
             return Ok(None);
         }
+        wide |= high - low >= WIDE * p;
         let mid = 0.5 * (low + high);
         for r in &mut reference {
             if let Some(c) = r.get_mut(k) {
@@ -2931,9 +2943,25 @@ fn on_chart(
     let Ok(pc) = OnChart::new(curve.clone(), chart, over, [r0, r1]) else {
         return Ok(None);
     };
-    match certify(curve, &pc, &axes, over, tol, axis, periods)? {
-        Verdict::Clear => Ok(Some(Curve2::from(pc))),
-        Verdict::Band => Ok(None),
+    // perf: a wide band's walk, uncharged, is bounded before it starts.
+    // perf: where the fit is short the exact form costs more: bars of radius 5 take twice the work,
+    // two unlike cylinders under Sample 1.14 to 1.28 times (under Prove a quarter to a thirteenth).
+    let most = if wide {
+        let Some(most) = Most::whole(curve, over) else {
+            return Ok(None);
+        };
+        most
+    } else {
+        Most::EachSpan
+    };
+    match certify(curve, &pc, &axes, over, tol, axis, periods, most) {
+        Ok(Verdict::Clear) => Ok(Some(Curve2::from(pc))),
+        Ok(Verdict::Band | Verdict::Spent) => Ok(None),
+        // A wide band not proved gives no exact form, as one proved too wide.
+        Err(PcurveError::Undecided {
+            check: Check::Band, ..
+        }) if wide => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
@@ -4291,9 +4319,9 @@ mod tests {
     use super::*;
     use crate::{Cylinder, Sphere, Torus};
     use core::f64::consts::FRAC_PI_2;
+    use scx_base::hash::Rng;
     use scx_curve::{Circle, Ellipse, Hyperbola, Line, Parabola};
     use scx_num::frame::Frame;
-    use scx_num::hash::Rng;
     use scx_num::math::PI;
     use scx_num::units::Length;
     use scx_nurbs::Approach;
@@ -5338,9 +5366,9 @@ mod tests {
         Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
     }
 
-    /// Row `PF10324`: a curve that goes round a wall and back has its exact pcurve while it goes
-    /// under three quarters of the turn, half of it and either side of that included; one that
-    /// goes farther has none. A cylinder, a cone down to 1e-3 of its tip and a ball up to 1e-3 of
+    /// Rows `PF10324` and `PF11013`: a curve that goes round a wall and back has its exact pcurve
+    /// where its certificate proves the lift, here at every swing under a whole turn, half of it and
+    /// either side of that included; one that goes farther is not eligible and has none. A cylinder, a cone down to 1e-3 of its tip and a ball up to 1e-3 of
     /// its pole; either way round; from beside the seam, and with the seam amid the way. The
     /// pcurve is the curve's own place at every knot, on one lift all along.
     #[test]
@@ -5373,7 +5401,9 @@ mod tests {
                 (0.5, true),
                 (0.51, true),
                 (0.74, true),
-                (0.76, false),
+                (0.76, true),
+                (0.999, true),
+                (1.001, false),
             ] {
                 for way in [1.0, -1.0] {
                     for start in [0.05, -0.5 * swing * way] {
@@ -5441,11 +5471,159 @@ mod tests {
                 let over = span(0.0, 1.0);
                 let level = Point2::new(turn * 0.05, 0.0);
                 let pc = OnChart::new(c.clone(), chart, over, [level; 2]).unwrap();
-                let got = certify(&c, &pc, &axes, over, 1e-5, false, chart.periods());
+                let got = certify(
+                    &c,
+                    &pc,
+                    &axes,
+                    over,
+                    1e-5,
+                    false,
+                    chart.periods(),
+                    Most::EachSpan,
+                );
                 assert_eq!(got.unwrap(), want, "{swing} by {way}");
                 let got = pcurve_of(&c, &wall, over, res(1e-5));
                 assert_eq!(got.is_ok(), swing < BAND, "{swing} by {way}: {got:?}");
             }
+        }
+    }
+
+    /// A curve round the cylinder of radius 1 about z that goes up to `swing` of a turn and back
+    /// over `[0, 1]`, in cubics, its plateau at the middle held from 0.4 to 0.95, and out by `past`
+    /// of a turn more and back within one cubic near the end of that, between two of [`on_chart`]'s
+    /// samples: of what it visits only the plateau is seen.
+    fn past_the_plateau(swing: f64, past: f64) -> Curve {
+        let place = |part: f64, t: f64| {
+            let (y, x) = fmath::sin_cos(TAU * part);
+            Point3::new(x, y, t)
+        };
+        let line = |a: Point3, b: Point3| [a, a + (b - a) / 3.0, a + (b - a) * (2.0 / 3.0)];
+        let mut ts = vec![0.0];
+        let mut points = Vec::new();
+        let mut at = place(0.0, 0.0);
+        let mut to = |t: f64, part: f64, bulge: Option<f64>| {
+            let next = place(part, t);
+            let [p0, p1, p2] = line(at, next);
+            // the middle of a cubic with both inner points at `q` is `(p0 + p3) / 8 + 3 q / 4`
+            let q = bulge.map(|b| {
+                let tip = place(part + b, t).to_vec();
+                Point3::ORIGIN + (tip - (at.to_vec() + next.to_vec()) / 8.0) * (4.0 / 3.0)
+            });
+            points.extend([p0, q.unwrap_or(p1), q.unwrap_or(p2)].map(Point3::to_array));
+            ts.push(t);
+            at = next;
+        };
+        let (n, m) = (400_u32, 63.0);
+        for i in 1..=n {
+            let part = f64::from(i) / f64::from(n);
+            to(0.4 * part, swing * part, None);
+        }
+        to(58.25 / m, swing, None);
+        to(58.75 / m, swing, Some(past));
+        to(0.95, swing, None);
+        for i in 1..=n {
+            let part = f64::from(i) / f64::from(n);
+            to(0.95 + 0.05 * part, swing * (1.0 - part), None);
+        }
+        points.push(at.to_array());
+        let (first, last) = (ts.first().copied().unwrap(), ts.last().copied().unwrap());
+        let inner = ts.iter().flat_map(|&t| [t; 3]);
+        let knots = core::iter::once(first).chain(inner).chain([last]).collect();
+        let knots = KnotVector::new(3, knots).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+    }
+
+    /// Row `PF11013`: a band the certificate can neither pass nor fail, late on the curve. Under
+    /// three quarters of a period it stays [`PcurveError::Undecided`], as it was; from there on the
+    /// proof was an attempt, and the curve has no closed form, as where the band is proved too wide.
+    #[test]
+    fn a_late_band_not_decided_is_an_error_only_where_it_was_one() {
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let wall = Surface::Cylinder(Cylinder::new(f, mm(1.0), Sense::Forward).unwrap());
+        let (chart, axes) = (wall.chart().unwrap(), Axes::new(&f, Sense::Forward));
+        let over = span(0.0, 1.0);
+        for (swing, wide) in [(0.7, false), (0.9, true)] {
+            // the middle of what the samples see: the arc parameter is not the angle's own
+            let (y, x) = fmath::sin_cos(TAU * swing);
+            let seen = in_window(chart.inverse(Point3::new(x, y, 0.0)).x, wall.domain().u);
+            let walked = |past: f64, most: Most| {
+                let c = past_the_plateau(swing, past);
+                let level = Point2::new(0.5 * seen, 0.0);
+                let pc = OnChart::new(c.clone(), chart, over, [level; 2]).unwrap();
+                certify(&c, &pc, &axes, over, 1.0, false, chart.periods(), most)
+            };
+            // The lift is clear while it stays under half a turn from the middle and past the band
+            // beyond; the halving comes on the hair between, which is neither.
+            let (mut low, mut high) = (0.4 - 0.5 * swing, 0.6 - 0.5 * swing);
+            assert_eq!(walked(low.max(0.01), Most::EachSpan), Ok(Verdict::Clear));
+            assert_eq!(walked(high, Most::EachSpan), Ok(Verdict::Band));
+            let hair = (0..60).find_map(|_| {
+                let mid = 0.5 * (low + high);
+                match walked(mid, Most::EachSpan) {
+                    Ok(Verdict::Clear) => low = mid,
+                    Ok(_) => high = mid,
+                    Err(e) => return Some((mid, e)),
+                }
+                None
+            });
+            let (past, e) = hair.unwrap();
+            let PcurveError::Undecided { at, check } = e else {
+                panic!("{swing}: {e:?}");
+            };
+            assert_eq!(check, Check::Band);
+            assert!((58.25 / 63.0..58.75 / 63.0).contains(&at), "{swing}: {at}");
+            // the walk of all is bounded, and one that runs out says so and nothing else
+            let c = past_the_plateau(swing, past);
+            assert_eq!(walked(past, Most::whole(&c, over).unwrap()), Err(e));
+            assert_eq!(walked(past, Most::Whole(100)), Ok(Verdict::Spent));
+            let got = pcurve_of(&c, &wall, over, res(1.0));
+            if wide {
+                let none = matches!(got, Err(PcurveError::NoClosedForm { .. }));
+                assert!(none, "{swing}: {got:?}");
+            } else {
+                assert_eq!(got.unwrap_err(), e, "{swing}");
+            }
+            let got = pcurve_of(&past_the_plateau(swing, 0.04), &wall, over, res(1.0));
+            assert!(matches!(got, Ok(Curve2::OnChart(_))), "{swing}: {got:?}");
+        }
+    }
+
+    /// Row `PF11013`: a wide band's walk is bounded by the spans it covers and not by the curve's.
+    /// Of a polyline of 65536 chords a part of 4096 that goes 0.9 of a turn and back has its exact
+    /// pcurve, within a box or so a span; the same way over all of them is not tried, and fitted.
+    #[test]
+    fn a_wide_band_is_tried_for_the_spans_it_covers() {
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let wall = Surface::Cylinder(Cylinder::new(f, mm(1.0), Sense::Forward).unwrap());
+        let (chart, axes) = (wall.chart().unwrap(), Axes::new(&f, Sense::Forward));
+        let turn = wall.domain().u.period().unwrap();
+        let there_and_back = |from: f64, to: f64| {
+            let at = move |t: f64| {
+                let part = ((t - from) / (to - from)).clamp(0.0, 1.0);
+                Point2::new(turn * (0.02 + 1.8 * part.min(1.0 - part)), t)
+            };
+            chords(&wall, 1 << 16, at)
+        };
+        let part = span(0.5, 0.5 + 1.0 / 16.0);
+        let c = there_and_back(part.min(), part.max());
+        assert!(Most::whole(&c, part).is_some() && Most::whole(&c, span(0.0, 1.0)).is_none());
+        let got = pcurve_of(&c, &wall, part, res(1e-5));
+        assert!(matches!(got, Ok(Curve2::OnChart(_))), "{got:?}");
+        let level = Point2::new(turn * 0.47, 0.0);
+        let pc = OnChart::new(c.clone(), chart, part, [level; 2]).unwrap();
+        let walked = |most| certify(&c, &pc, &axes, part, 1e-5, false, chart.periods(), most);
+        assert_eq!(walked(Most::Whole(4095)), Ok(Verdict::Spent));
+        assert_eq!(walked(Most::Whole(4096 + 64)), Ok(Verdict::Clear));
+
+        let all = there_and_back(0.0, 1.0);
+        let got = pcurve_of(&all, &wall, span(0.0, 1.0), res(1e-5));
+        let none = matches!(got, Err(PcurveError::NoClosedForm { .. }));
+        assert!(none, "{got:?}");
+        // a span more than the boxes allowed, and as many
+        let step = 1.0 / 65536.0;
+        for (spans, tried) in [(16384.0, true), (16385.0, false)] {
+            let over = span(0.25, 0.25 + spans * step);
+            assert_eq!(Most::whole(&c, over).is_some(), tried, "{spans}");
         }
     }
 
@@ -5788,14 +5966,14 @@ mod tests {
         for (half, want) in [(0.5 - 1e-6, Verdict::Clear), (0.5 + 1e-6, Verdict::Band)] {
             let over = span(0.0, TAU * half);
             let pc = OnChart::new(c.clone(), chart, over, [start, start]).unwrap();
-            let got = certify(&c, &pc, &axes, over, 1e-9, true, periods).unwrap();
+            let got = certify(&c, &pc, &axes, over, 1e-9, true, periods, Most::EachSpan).unwrap();
             assert_eq!(got, want, "{half}");
         }
         let c = about(0.7, 0.7);
         let over = span(-1.0, 1.5);
         let r = chart.inverse(c.point(-1.0));
         let pc = OnChart::new(c.clone(), chart, over, [r, r]).unwrap();
-        let e = certify(&c, &pc, &axes, over, 1e-9, true, periods).unwrap_err();
+        let e = certify(&c, &pc, &axes, over, 1e-9, true, periods, Most::EachSpan).unwrap_err();
         let PcurveError::CrossesPole { at } = e else {
             panic!("{e:?}");
         };

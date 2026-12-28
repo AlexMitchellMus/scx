@@ -404,6 +404,17 @@ impl<O: SolutionObject> Solution<O> {
             .all(|(a, b)| a == b)
     }
 
+    /// Whether the two have the same kind, objects, ends and values: all that
+    /// [`Solution::classify_end`] reads.
+    pub(crate) fn same_place(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.variables == other.variables
+            && self.object_count == other.object_count
+            && self.same_objects(other)
+            && self.start == other.start
+            && self.end == other.end
+    }
+
     /// Where `other`'s start (or, for [`End::End`] and a range `other`, its end) lies against
     /// this solution (`ClassifySolutionEnd`).
     #[must_use]

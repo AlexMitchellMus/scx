@@ -75,7 +75,9 @@
 
 mod cap;
 mod ends;
+mod unread;
 pub use cap::clip_end;
+pub use unread::replace_faces_unread;
 
 use std::collections::BTreeSet;
 
@@ -84,6 +86,7 @@ use scx_boolean::{BooleanError, with_analytics};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_check::{CheckError, Finding, Undecided};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::math::Affine;
@@ -995,7 +998,6 @@ fn continued(s: &Surface, face: FaceId) -> Result<(Surface, Extent2d), LocalErro
 }
 
 fn nurbs_offset_cause(e: OffsetError, face: FaceId) -> LocalError {
-    use scx_num::error::ErrorKind;
     match e {
         OffsetError::NotFinite { .. } => MoveRefusal::NotFinite.into(),
         OffsetError::Overflow => MoveRefusal::OffsetOverflow { face }.into(),

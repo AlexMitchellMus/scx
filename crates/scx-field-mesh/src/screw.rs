@@ -233,6 +233,43 @@ impl Screw<'_> {
         (rest.quotient(&pitch).abs() * (1. + 16. * f64::EPSILON)).next_up()
     }
 
+    // Read the phases backwards on each cap. The top run starts at the
+    // last phase at or below the turn fraction, then wraps once. Merge
+    // the two increasing runs one crossing at a time, including ties.
+    fn crossings(
+        self,
+        part: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> impl Iterator<Item = Result<(f64, Crossing), Error>> {
+        let split = self.phases.partition_point(|&p| p <= part);
+        let phases = self.phases.iter().enumerate();
+        let mut bottom = phases
+            .clone()
+            .rev()
+            .map(|(i, &p)| (1. - p, Crossing::Bottom(i)))
+            .peekable();
+        let mut top = phases
+            .clone()
+            .take(split)
+            .rev()
+            .chain(phases.skip(split).rev())
+            .map(move |(i, &p)| {
+                let t = part - p;
+                (if t < 0. { 1. + t } else { t }, Crossing::Top(i))
+            })
+            .peekable();
+        core::iter::from_fn(move || match (bottom.peek(), top.peek()) {
+            (Some((a, _)), Some((b, _))) if a.total_cmp(b).is_le() => bottom.next(),
+            (_, Some(_)) => top.next(),
+            _ => bottom.next(),
+        })
+        .map(move |event| {
+            charge(budget, stop, 1)?;
+            Ok(event)
+        })
+    }
+
     // The cut and every crossing of a line with a cap, in order. Within
     // each interval between them the set of interior rows stays fixed.
     fn stations(
@@ -241,28 +278,19 @@ impl Screw<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Station>, Error> {
-        let mut events = Vec::with_capacity(2 * self.phases.len());
-        for (i, &p) in self.phases.iter().enumerate() {
-            charge(budget, stop, 1)?;
-            events.push((1. - p, Crossing::Bottom(i)));
-            let t = turns.part - p;
-            events.push((if t < 0. { 1. + t } else { t }, Crossing::Top(i)));
-        }
-        charge(
-            budget,
-            stop,
-            events.len() as u64 * u64::from(events.len().ilog2() + 1),
-        )?;
-        events.sort_unstable_by(|(s, _), (t, _)| s.total_cmp(t));
+        // The only search is for the wrap in the top run.
+        charge(budget, stop, u64::from(self.phases.len().ilog2() + 1))?;
         // Compare with the angle a crossing would really get, never with the
         // crossing before it: a chain of small steps can add up.
-        let mut cut = Station::default();
-        let mut stations: Vec<Station> = Vec::with_capacity(events.len() + 1);
-        for (at, crossing) in events {
+        let mut stations = Vec::with_capacity(2 * self.phases.len() + 1);
+        stations.push(Station::default());
+        for event in self.crossings(turns.part, budget, stop) {
+            let (at, crossing) = event?;
+            let (cut, rest) = stations.split_first_mut().ok_or(Error::Defect)?;
             if cut.join(crossing, turns, self.phases, PHASE_ROUNDING)? {
                 continue;
             }
-            let previous = stations.last_mut();
+            let previous = rest.last_mut();
             let low = previous.as_ref().map_or(0., |s| s.at);
             if let Some(station) = previous
                 && station.join(crossing, turns, self.phases, PHASE_ROUNDING)?
@@ -279,7 +307,6 @@ impl Screw<'_> {
             }
             stations.push(own);
         }
-        stations.insert(0, cut);
         Ok(stations)
     }
 

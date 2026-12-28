@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use scx_num::hash::FixedState;
+use scx_base::hash::FixedState;
 use scx_num::vector3d::Point3;
 
 // perf: a tuple is hashed as its three words, an array with its length and byte count too.

@@ -5,28 +5,42 @@
 
 **Purpose:** Triangle meshes (research 78 §3, task ME1).
 
-**Layer:** 9 · **Path:** `scx_mesh` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md), [`scx-surface`](scx-surface.md), [`scx-tess`](scx-tess.md) · **Public items:** 72 (72 with a doc comment)
+**Layer:** 11 · **Path:** `scx_mesh` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md), [`scx-surface`](scx-surface.md), [`scx-tess`](scx-tess.md) · **Public items:** 121 (121 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_mesh::box_front` | `fn box_front(points: &[Point3], triangles: &[[u32; 3]], bounds: &Extent3d, tolerance: f64, front: Axis) -> Result<[usize; 2], NotABox>` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | The two triangles on the lower face square to `front` of a mesh that is exactly the box `bounds`: every point within `tolerance` of a corner in each coordinate, and every face two triangles facing out that share a diagonal. |
+| `scx_mesh::crossed` | `fn crossed(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Recognised<Crossed, NotCrossed>, MeshError>` | [crossed.rs](../../crates/scx-mesh/src/crossed.rs) | The mesh as the intersection of the extrusions of its matching end caps, accepted by the two-sided proof (see the module). |
 | `scx_mesh::extrusion` | `fn extrusion(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Recognised<Extruded, NotExtrusion>, MeshError>` | [extrusion.rs](../../crates/scx-mesh/src/extrusion.rs) | The mesh as the extrusion of a planar profile, the profile's loops fitted by lines and arcs within `fit` and the prism accepted by the two-sided proof (research 78 ME4). |
 | `scx_mesh::face_to_mesh` | `fn face_to_mesh(body: &Brep, mesh: &TriMesh, aim: Aim, budget: &mut Budget, stop: &Stop) -> Result<Proof, MeshError>` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | The one-sided Hausdorff distance from `body`'s faces to `mesh`: the supremum over every face of the distance to the nearest triangle, by the branch and bound of the module. |
 | `scx_mesh::faceted` | `fn faceted(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Faceted, MeshError>` | [faceted.rs](../../crates/scx-mesh/src/faceted.rs) | The faceted body of a closed `mesh`: planar faces through its own vertices, a face per run of triangles within the resolution of their seed's plane, cavities placed by exact winding, accepted by `prove_fit` at `fit` (see the module). |
+| `scx_mesh::is_placed_copy` | `fn is_placed_copy(of: &DrawnMesh<'_>, copy: &DrawnMesh<'_>, placement: &Affine) -> bool` | [placed_copy.rs](../../crates/scx-mesh/src/placed_copy.rs) | Whether `copy` is `of` moved by `placement`: the same triangles over as many vertices, every vertex of `of` moved within `PLACED_COPY_TOLERANCE` of the copy's own, and every normal of `of` under the placement's linear part within `PLACED_COPY_NORMAL_TOLERANCE` of the copy's, so the copy is shaded as its own mesh is. |
+| `scx_mesh::levels` | `fn levels(mesh: &TriMesh, targets: &[usize], report: Report, budget: &mut Budget, stop: &Stop) -> Result<Vec<Level>, MeshError>` | [levels.rs](../../crates/scx-mesh/src/levels.rs) | The levels of `mesh`, one per target of `targets` (largest first) that the reduction reaches (see the module), each with, under `Report::Deviation`, its deviation from `mesh` enclosed to `within`. |
+| `scx_mesh::levels_from_indexed_facets` | `fn levels_from_indexed_facets(positions: &[Point3], triangles: &[[u32; 3]], targets: &[usize], report: Report, doc: &Document, budget: &mut Budget, stop: &Stop) -> Result<Vec<Level>, MeshError>` | [levels.rs](../../crates/scx-mesh/src/levels.rs) | The levels of the indexed facets (`positions`, and `triangles` indexing them), welded as if their positions were stored once per corner in facet order: each referenced position becomes one vertex, numbered by its first corner in the facet stream (a negative zero equal to zero), so equally costly collapses give the same result as on the expanded facets. |
+| `scx_mesh::mesh_boolean` | `fn mesh_boolean(body: &Brep, mesh: &TriMesh, op: BooleanOp, fit: Fit, cx: &mut Cx<'_>) -> Result<MeshBoolean, MeshError>` | [mesh_boolean.rs](../../crates/scx-mesh/src/mesh_boolean.rs) | `body op mesh`: the closed `mesh` made into its faceted body (`faceted` at `fit`), then the Boolean of `body` with it. Needles taken out of the mesh (`faceted`) are said in the Boolean's warnings. |
 | `scx_mesh::mesh_hausdorff` | `fn mesh_hausdorff(a: &TriMesh, b: &TriMesh, aim: Aim, budget: &mut Budget, stop: &Stop) -> Result<Proof, MeshError>` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | The Hausdorff distance between `a` and `b`, both ways: `mesh_to_mesh` from `a` to `b` and from `b` to `a` on one budget, the larger bounds kept. Proven when both are; exceeding when either is. |
+| `scx_mesh::mesh_mass` | `fn mesh_mass(points: &[Point3], triangles: &[[u32; 3]]) -> Result<MeshMass, MeshError>` | [mass.rs](../../crates/scx-mesh/src/mass.rs) | The mass properties of the closed mesh of `triangles`, corners by index into `points`. |
 | `scx_mesh::mesh_to_body` | `fn mesh_to_body(mesh: &TriMesh, body: &Brep, aim: Aim, budget: &mut Budget, stop: &Stop) -> Result<Proof, MeshError>` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | The one-sided Hausdorff distance from `mesh` to `body`'s faces: the supremum over every triangle's points, not only its corners, of the distance to the nearest face, by the branch and bound of the module (the mesh side's bounds). |
 | `scx_mesh::mesh_to_mesh` | `fn mesh_to_mesh(from: &TriMesh, to: &TriMesh, aim: Aim, budget: &mut Budget, stop: &Stop) -> Result<Proof, MeshError>` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | The one-sided Hausdorff distance from `from` to `to`: the supremum over `from`'s triangles of the distance to `to`'s nearest, by the branch and bound of the module. |
 | `scx_mesh::mixed` | `fn mixed(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Recognised<Mixed, NotMixed>, MeshError>` | [mixed.rs](../../crates/scx-mesh/src/mixed.rs) | The mesh as pieces cut along its planar faces' holes, each an extrusion or a solid of revolution, joined by Booleans and accepted by the two-sided proof (research 78 ME-mix). |
 | `scx_mesh::parts` | `fn parts(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Recognised<Parted, NotParts>, MeshError>` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | The mesh as pieces cut at its planar shoulders, each an extrusion, joined by a union and accepted by the two-sided proof (research 78 ME5). |
 | `scx_mesh::prove_fit` | `fn prove_fit(mesh: &TriMesh, body: &Brep, fit: Fit, doc: &Document, budget: &mut Budget, stop: &Stop) -> Result<Proof, MeshError>` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | Whether `body` fits `mesh` within `fit`, both ways (R13): every point of every triangle within the deviation of the body (`mesh_to_body`) and every face within it of the mesh (`face_to_mesh`), both with `Aim::Below` on one budget. |
 | `scx_mesh::reconstruct` | `fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstructed, MeshError>` | [reconstruct.rs](../../crates/scx-mesh/src/reconstruct.rs) | The body of a closed `mesh` within `fit`: the first of extrusion, shoulder parts, a solid of revolution, a mixed body and the faceted body that is recognised and proven (see the module). |
+| `scx_mesh::reconstruct_with_budget` | `fn reconstruct_with_budget(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>, budget: &mut Budget) -> Result<Reconstructed, MeshError>` | [reconstruct.rs](../../crates/scx-mesh/src/reconstruct.rs) | As `reconstruct`, with a caller-owned budget to share across recognition, fitting and the operations before and after reconstruction. |
+| `scx_mesh::rectangle_clears_box` | `fn rectangle_clears_box(centre: [f32; 3], half_sides: [[f32; 3]; 2], bounds: [[f32; 3]; 2]) -> bool` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | Whether the plane of a rectangle (its centre and its two half sides) surely clears a box, by more than 0.001 and the rounding of an `f32` at that size: they do not touch, though their own boxes may overlap. |
 | `scx_mesh::reduce` | `fn reduce(mesh: &TriMesh, normals: Option<&[[Vec3; 3]]>, target: Target, report: Report, budget: &mut Budget, stop: &Stop) -> Result<Reduced, MeshError>` | [reduce.rs](../../crates/scx-mesh/src/reduce.rs) | Reduce `mesh` towards `target` by endpoint collapses under the guards of the module. `normals`, when given, holds each triangle's three corner normals. |
 | `scx_mesh::revolution` | `fn revolution(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Recognised<Revolved, NotRevolution>, MeshError>` | [revolution.rs](../../crates/scx-mesh/src/revolution.rs) | The mesh as the revolution of a profile, fitted within `fit` and accepted by the two-sided proof (research 78 `ME6q`). |
-| `scx_mesh::stl::read` | `fn read(bytes: &[u8]) -> Result<Vec<[Point3; 3]>, StlError>` | [stl.rs](../../crates/scx-mesh/src/stl.rs) | The facets of an STL file, binary or ASCII, in file order, as exact `f64` points. |
+| `scx_mesh::stable_winding` | `fn stable_winding(packed: [[f32; 3]; 3], own: [Point3; 3]) -> Option<([usize; 3], [f32; 3])>` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | The corner order that keeps a triangle's area in `f32`, for one whose sides from its first corner lost it: of the two other cyclic orders, the one whose normal is nearest the triangle's own in `f64`, with that normal (not of unit length). |
+| `scx_mesh::stl::f32_accuracy` | `fn f32_accuracy(coords: impl IntoIterator<Item = f32>) -> Length` | [stl.rs](../../crates/scx-mesh/src/stl.rs) | The rounding bound of coordinates stored as `f32`s: half the `f32` ulp of the largest magnitude among them, 0 when all are 0. |
+| `scx_mesh::stl::read` | `fn read(bytes: &[u8]) -> Result<Facets, StlError>` | [stl.rs](../../crates/scx-mesh/src/stl.rs) | The facets of an STL file, binary or ASCII, in file order, as exact `f64` points, with the accuracy the format stored them to (see `Facets`). |
 | `scx_mesh::stl::write` | `fn write(facets: &[[Point3; 3]], format: Format) -> Result<Vec<u8>, StlError>` | [stl.rs](../../crates/scx-mesh/src/stl.rs) | The bytes of an STL file of `facets` in `format`, in order. |
+| `scx_mesh::triangles_apart` | `fn triangles_apart(a: [Point3; 3], b: [Point3; 3], clearance: f64) -> bool` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | Whether two triangles are surely more than `clearance` apart: some axis (a coordinate, a normal, a side of one across a side or the normal of the other) parts them by more, the rounding counted. |
 | `scx_mesh::vertex_distances` | `fn vertex_distances(mesh: &TriMesh, body: &Brep, stop: &Stop) -> Result<Vec<Distance>, MeshError>` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | Each vertex's distance to `body`, by `crate::VertexId::index`: in closed form per face kind (see the module). |
-| `scx_mesh::weld` | `fn weld(soup: &[[Point3; 3]], how: Weld, doc: &Document) -> Result<TriMesh, MeshError>` | [weld.rs](../../crates/scx-mesh/src/weld.rs) | The mesh of `soup`, its corners joined as `how` says (see the module), and checked manifold (see `TriMesh`). |
+| `scx_mesh::view_stays_down` | `fn view_stays_down(right: Vec3, up: Vec3, back: Vec3, half_width: f64, half_height: f64) -> bool` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | Whether every ray of a perspective view points down (its `z` below 0, by 1e-4). |
+| `scx_mesh::weld` | `fn weld(soup: &[[Point3; 3]], how: Weld, doc: &Document) -> Result<TriMesh, MeshError>` | [weld.rs](../../crates/scx-mesh/src/weld.rs) | The mesh of `soup`, its corners joined as `how` says and its fins taken out (`TriMesh::fins`; see the module), and checked manifold (see `TriMesh`). |
+| `scx_mesh::weld_without_repeats` | `fn weld_without_repeats(soup: &[[Point3; 3]], normals: Option<&[[Vec3; 3]]>, how: Weld, doc: &Document) -> Result<Unrepeated, MeshError>` | [repeats.rs](../../crates/scx-mesh/src/repeats.rs) | The mesh of `soup` as `weld` makes it, once the repeated triangles of the welded soup are taken out (see the module). |
 
 ### Types
 
@@ -34,24 +48,43 @@
 |---|---|---|---|
 | `scx_mesh::Aim` | `enum Aim` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | What a branch and bound must reach. |
 | `scx_mesh::Assembly` | `enum Assembly` | [mixed.rs](../../crates/scx-mesh/src/mixed.rs) | How a mixed body is put together: a piece, or a feature joined to a base. |
+| `scx_mesh::CapTolerance` | `struct CapTolerance` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | How near a triangle must be to a `FlatCap`, in the cap's own units. |
 | `scx_mesh::Corner` | `struct Corner` | [error.rs](../../crates/scx-mesh/src/error.rs) | One corner of a triangle of a soup: the triangle and which of its three corners. |
+| `scx_mesh::Crossed` | `struct Crossed` | [crossed.rs](../../crates/scx-mesh/src/crossed.rs) | A mesh recognised as an intersection of extrusions. |
 | `scx_mesh::Cut` | `struct Cut` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | A plane a mesh was cut at: the points `p` with `p · normal = height`, `p` from the world origin. |
 | `scx_mesh::Distance` | `struct Distance` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | A certified enclosure of a distance. |
+| `scx_mesh::DrawnMesh` | `struct DrawnMesh<'a>` | [placed_copy.rs](../../crates/scx-mesh/src/placed_copy.rs) | A mesh as it is drawn: vertices, their shading normals (or none), and triangles by index. |
 | `scx_mesh::Extruded` | `struct Extruded` | [extrusion.rs](../../crates/scx-mesh/src/extrusion.rs) | A recognised extrusion. |
 | `scx_mesh::FaceSource` | `struct FaceSource` | [faceted.rs](../../crates/scx-mesh/src/faceted.rs) | A face and the mesh triangles it stands for. |
 | `scx_mesh::Faceted` | `struct Faceted` | [faceted.rs](../../crates/scx-mesh/src/faceted.rs) | A faceted body and its proof. |
 | `scx_mesh::FacetedFaces` | `struct FacetedFaces` | [faceted.rs](../../crates/scx-mesh/src/faceted.rs) | The faces of a faceted body, each with the mesh triangles it was made from. |
 | `scx_mesh::Fit` | `struct Fit` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | A stated fit: how far a body may lie from a mesh, both ways. A request, at least the document's resolution (R13). |
+| `scx_mesh::FlatCap` | `struct FlatCap` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | A flat cap looked for among a mesh's faces: a point on it, its outward unit normal, and the tolerances, as a renderer holds them. The normal is taken as given. |
+| `FlatCap::holds` | `fn holds(&self, triangle: [[f32; 3]; 3]) -> bool` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | Whether a triangle lies on the cap and faces out. |
+| `FlatCap::face` | `fn face<E>(&self, triangles: &[[u32; 3]], labels: &[u32], mut at: impl FnMut(u32) -> Result<[f32; 3], E>) -> Result<u32, NoCap<E>>` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | The label of the one face that is the cap: the only one with a triangle on the cap, a triangle over the cap's centre, and none off the cap. `at` reads a corner. |
 | `scx_mesh::Form` | `enum Form` | [reconstruct.rs](../../crates/scx-mesh/src/reconstruct.rs) | The form a mesh was recognised as (R14's order), with the reasons the earlier forms were not. |
+| `Form::keeps_facets` | `fn keeps_facets(&self) -> bool` | [reconstruct.rs](../../crates/scx-mesh/src/reconstruct.rs) | Whether the body kept the mesh's facets: `Form::Faceted`, or a part of a `Form::Joined` body that did. |
 | `scx_mesh::Join` | `enum Join` | [mixed.rs](../../crates/scx-mesh/src/mixed.rs) | How a feature is joined to its base. |
+| `scx_mesh::Level` | `struct Level` | [levels.rs](../../crates/scx-mesh/src/levels.rs) | One level of detail. |
+| `Level::smoothed` | `fn smoothed(&self) -> LitMesh` | [levels.rs](../../crates/scx-mesh/src/levels.rs) | This level with a normal at each corner, for a level of a smooth mesh. |
+| `scx_mesh::LitMesh` | `struct LitMesh` | [levels.rs](../../crates/scx-mesh/src/levels.rs) | A level lit for display (`Level::smoothed`): three vertices of its own per triangle, each with its unit normal. |
+| `scx_mesh::MeshBoolean` | `struct MeshBoolean` | [mesh_boolean.rs](../../crates/scx-mesh/src/mesh_boolean.rs) | The Boolean of a body with a mesh, and the faceted body the mesh stood as. |
 | `scx_mesh::MeshDefect` | `enum MeshDefect` | [error.rs](../../crates/scx-mesh/src/error.rs) | What an operation's construction rules out, found anyway. |
+| `scx_mesh::MeshMass` | `struct MeshMass` | [mass.rs](../../crates/scx-mesh/src/mass.rs) | What a closed triangle mesh encloses (`mesh_mass`). |
+| `MeshMass::signed_volume` | `fn signed_volume(&self) -> f64` | [mass.rs](../../crates/scx-mesh/src/mass.rs) | The volume, negative for a mesh that faces inwards. |
+| `MeshMass::centre` | `fn centre(&self) -> Option<Point3>` | [mass.rs](../../crates/scx-mesh/src/mass.rs) | The centre of the volume. `None` where the volume is not proved more than its rounding (a flat mesh): the centre would follow the rounding. |
+| `MeshMass::inertia` | `fn inertia(&self) -> Option<Sym3>` | [mass.rs](../../crates/scx-mesh/src/mass.rs) | The inertia tensor about `MeshMass::centre` at unit density, in the mesh's axes. `None` where that is. |
 | `scx_mesh::MeshRefusal` | `enum MeshRefusal` | [error.rs](../../crates/scx-mesh/src/error.rs) | Why an input was refused. |
 | `scx_mesh::Mixed` | `struct Mixed` | [mixed.rs](../../crates/scx-mesh/src/mixed.rs) | A mesh recognised as a mixed body. |
 | `scx_mesh::MixedPiece` | `struct MixedPiece` | [mixed.rs](../../crates/scx-mesh/src/mixed.rs) | One piece of a mixed body. |
+| `scx_mesh::NoCap` | `enum NoCap<E>` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | Why no one face is the cap (`FlatCap::face`). |
+| `scx_mesh::NotABox` | `enum NotABox` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | Why triangles are not one box (`box_front`). |
+| `scx_mesh::NotCrossed` | `enum NotCrossed` | [crossed.rs](../../crates/scx-mesh/src/crossed.rs) | Why a mesh is not an intersection of extrusions: the first reason met (R14). |
 | `scx_mesh::NotExtrusion` | `enum NotExtrusion` | [extrusion.rs](../../crates/scx-mesh/src/extrusion.rs) | Why a mesh is not an extrusion, for the axis of largest area tried (R14). |
 | `scx_mesh::NotMixed` | `enum NotMixed` | [mixed.rs](../../crates/scx-mesh/src/mixed.rs) | Why a mesh is not a mixed body: the first reason met in the search's order (R14). |
 | `scx_mesh::NotParts` | `enum NotParts` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | Why a mesh is not shoulder parts: the first reason met in the search's order (R14). |
 | `scx_mesh::NotRevolution` | `enum NotRevolution` | [revolution.rs](../../crates/scx-mesh/src/revolution.rs) | Why a mesh is not a solid of revolution, for the first axis tried (R14). |
+| `scx_mesh::Part` | `struct Part` | [reconstruct.rs](../../crates/scx-mesh/src/reconstruct.rs) | One part of a `Form::Joined` body, before the Booleans. |
 | `scx_mesh::Parted` | `struct Parted` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | A mesh recognised as shoulder parts. |
 | `scx_mesh::Piece` | `struct Piece` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | A piece of shoulder parts: the prism recognised from its piece of the mesh (ME4's predicate and fit), accepted with the others by the union's proof. |
 | `scx_mesh::PieceForm` | `enum PieceForm` | [mixed.rs](../../crates/scx-mesh/src/mixed.rs) | What a piece of a mixed body was recognised as. |
@@ -61,17 +94,30 @@
 | `scx_mesh::Reduced` | `struct Reduced` | [reduce.rs](../../crates/scx-mesh/src/reduce.rs) | What `reduce` made. |
 | `scx_mesh::Report` | `enum Report` | [reduce.rs](../../crates/scx-mesh/src/reduce.rs) | What `reduce` reports beside the mesh (R8). |
 | `scx_mesh::Revolved` | `struct Revolved` | [revolution.rs](../../crates/scx-mesh/src/revolution.rs) | A recognised solid of revolution. |
+| `scx_mesh::ShellIndex` | `struct ShellIndex` | [query.rs](../../crates/scx-mesh/src/query.rs) | An immutable mesh and its box tree, for repeated signed point queries. Small shells (up to 32 faces) keep the direct scan and its work counts. |
+| `ShellIndex::new` | `fn new(mesh: TriMesh) -> Result<Self, MeshError>` | [query.rs](../../crates/scx-mesh/src/query.rs) | Prepare a closed mesh once. As for `TriMesh::sample_shell`, the caller establishes embedding, nondegeneracy and material winding. |
+| `ShellIndex::sample_shell` | `fn sample_shell(&self, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<Option<ShellSample>, MeshError>` | [query.rs](../../crates/scx-mesh/src/query.rs) | Query the signed distance and optional normal, with the same geometric contract as `TriMesh::sample_shell`. |
+| `scx_mesh::ShellSample` | `struct ShellSample` | [query.rs](../../crates/scx-mesh/src/query.rs) | Signed distance and a possible normal on the nearest triangle. |
 | `scx_mesh::Short` | `enum Short` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | Why a distance proof ended unproven. |
 | `scx_mesh::Target` | `enum Target` | [reduce.rs](../../crates/scx-mesh/src/reduce.rs) | How far `reduce` goes. |
 | `scx_mesh::TriMesh` | `struct TriMesh` | [mesh.rs](../../crates/scx-mesh/src/mesh.rs) | Indexed triangles, manifold: each edge used once or twice (twice opposite ways), each vertex's triangles one fan. |
+| `TriMesh::check_bounds_solid` | `fn check_bounds_solid(&self, doc: &Document, budget: &mut Budget, stop: &Stop) -> Result<(), MeshError>` | [bounds.rs](../../crates/scx-mesh/src/bounds.rs) | Whether the mesh bounds a solid: it is closed, every shell of it has a volume, no two cross, and each faces out or in as it is nested. |
+| `TriMesh::weld_closed_exact` | `fn weld_closed_exact(soup: &[[Point3; 3]], budget: &mut Budget, stop: &Stop) -> Result<Self, MeshError>` | [mesh.rs](../../crates/scx-mesh/src/mesh.rs) | Weld an already embedded, closed triangle soup at exact coordinates. |
+| `TriMesh::fins` | `fn fins(&self) -> &[[TriangleId; 2]]` | [mesh.rs](../../crates/scx-mesh/src/mesh.rs) | The pairs of triangles the weld took out: two on the same three vertices that run them opposite ways, as a face two solids share corner for corner leaves. |
+| `TriMesh::accuracy` | `const fn accuracy(&self) -> Length` | [mesh.rs](../../crates/scx-mesh/src/mesh.rs) | How far each coordinate of a position may lie from the value it stands for: 0 for a mesh welded from exact points, the format's rounding for one read from a file that rounded them (`crate::stl::Facets::weld`). |
 | `TriMesh::positions` | `fn positions(&self) -> &[Point3]` | [mesh.rs](../../crates/scx-mesh/src/mesh.rs) | The vertices' positions, by `VertexId::index`. |
 | `TriMesh::triangles` | `fn triangles(&self) -> &[[VertexId; 3]]` | [mesh.rs](../../crates/scx-mesh/src/mesh.rs) | The triangles, each its corners counter-clockwise about its normal. |
 | `TriMesh::check_closed` | `fn check_closed(&self) -> Result<(), MeshError>` | [mesh.rs](../../crates/scx-mesh/src/mesh.rs) | Whether every edge is used by two triangles: the mesh bounds a volume. |
+| `TriMesh::sample_shell` | `fn sample_shell(&self, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<Option<ShellSample>, MeshError>` | [query.rs](../../crates/scx-mesh/src/query.rs) | Query an embedded closed shell with exact vertex coordinates. |
 | `scx_mesh::TriangleId` | `struct TriangleId` | [mesh.rs](../../crates/scx-mesh/src/mesh.rs) | A triangle: an index into a mesh's triangles or a soup's. |
 | `TriangleId::index` | `const fn index(self) -> usize` | [mesh.rs](../../crates/scx-mesh/src/mesh.rs) | The index into `TriMesh::triangles`, or into the soup it was welded from. |
+| `scx_mesh::Unrepeated` | `struct Unrepeated` | [repeats.rs](../../crates/scx-mesh/src/repeats.rs) | A welded mesh with its repeated triangles taken out. |
+| `Unrepeated::reduce` | `fn reduce(&self, target: Target, report: Report, budget: &mut Budget, stop: &Stop) -> Result<Reduced, MeshError>` | [repeats.rs](../../crates/scx-mesh/src/repeats.rs) | `reduce` of the mesh, then, where repeats were taken out of a mesh that closes, the winding made outward: a closed mesh whose exact signed volume is negative has every triangle (and its corner normals) turned over. |
 | `scx_mesh::VertexId` | `struct VertexId` | [mesh.rs](../../crates/scx-mesh/src/mesh.rs) | A vertex of a mesh: an index into its positions. |
 | `VertexId::index` | `const fn index(self) -> usize` | [mesh.rs](../../crates/scx-mesh/src/mesh.rs) | The index into `TriMesh::positions`. |
 | `scx_mesh::Weld` | `enum Weld` | [weld.rs](../../crates/scx-mesh/src/weld.rs) | Which corners a weld joins. |
+| `scx_mesh::stl::Facets` | `struct Facets` | [stl.rs](../../crates/scx-mesh/src/stl.rs) | The facets of an STL file and the accuracy their coordinates were stored to. |
+| `Facets::weld` | `fn weld(&self, how: Weld, doc: &Document) -> Result<TriMesh, MeshError>` | [stl.rs](../../crates/scx-mesh/src/stl.rs) | The mesh of the facets, welded as `weld` welds a soup, carrying their accuracy (`TriMesh::accuracy`): each vertex is one of its corners' points. |
 | `scx_mesh::stl::Format` | `enum Format` | [stl.rs](../../crates/scx-mesh/src/stl.rs) | A format `write` produces. |
 | `scx_mesh::stl::Word` | `enum Word` | [stl.rs](../../crates/scx-mesh/src/stl.rs) | A word of the ASCII format a facet was missing. |
 
@@ -95,9 +141,12 @@
 | `scx_mesh::CLIP_TRIANGLES` | `const CLIP_TRIANGLES: usize` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | The most triangles a piece is clipped against: the nearest to its probe. |
 | `scx_mesh::MAX_ATTEMPTS` | `const MAX_ATTEMPTS: usize` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | The most cuts tried over one search, those whose pieces failed included (the pin's 24, `MR/parts.rs:15`). |
 | `scx_mesh::MAX_DEPTH` | `const MAX_DEPTH: usize` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | The deepest a piece is cut: a piece made by this many cuts is not cut again (the pin's eight levels, `MR/parts.rs:16`). |
+| `scx_mesh::MAX_LEVEL_TRIANGLES` | `const MAX_LEVEL_TRIANGLES: usize` | [levels.rs](../../crates/scx-mesh/src/levels.rs) | Most triangles `levels` takes (more is `MeshRefusal::TooManyTriangles`): the pin's cap. |
 | `scx_mesh::MAX_PIECES` | `const MAX_PIECES: u64` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | The most pieces one branch and bound evaluates: a fixed limit (01 §5.2) under the budget, which ends the search as `Short::PieceLimit`. |
 | `scx_mesh::MAX_RINGS` | `const MAX_RINGS: usize` | [revolution.rs](../../crates/scx-mesh/src/revolution.rs) | The most rings a profile is chained from: the tree is quadratic in them. A tessellated profile has tens; more is a mesh that is not a tessellated solid of revolution. |
 | `scx_mesh::MAX_TRIANGLES` | `const MAX_TRIANGLES: usize` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | The most triangles a mesh may have for `parts`: the bound on the recursion's size (the pin's `MAX_TRIANGLES`, `MR/mod.rs:73`; research 78 §3.6 keeps it a refusal). |
+| `scx_mesh::PLACED_COPY_NORMAL_TOLERANCE` | `const PLACED_COPY_NORMAL_TOLERANCE: f64` | [placed_copy.rs](../../crates/scx-mesh/src/placed_copy.rs) | How far a turned shading normal may lie from the copy's, per coordinate: normals have length one, whatever the mesh's size. |
+| `scx_mesh::PLACED_COPY_TOLERANCE` | `const PLACED_COPY_TOLERANCE: f64` | [placed_copy.rs](../../crates/scx-mesh/src/placed_copy.rs) | How far a moved vertex may lie from the copy's, per coordinate, as a fraction of the copy's largest side (of one millimetre for a smaller one): far above the rounding of a placement, far below anything a picture shows. |
 
 ### Public modules
 
@@ -115,31 +164,46 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_mesh::Aim` | `Aim` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Assembly` | `Assembly` | [mixed.rs](../../crates/scx-mesh/src/mixed.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::CLIP_TRIANGLES` | `CLIP_TRIANGLES` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::CapTolerance` | `CapTolerance` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Corner` | `Corner` | [error.rs](../../crates/scx-mesh/src/error.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::Crossed` | `Crossed` | [crossed.rs](../../crates/scx-mesh/src/crossed.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Cut` | `Cut` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Distance` | `Distance` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::DrawnMesh` | `DrawnMesh` | [placed_copy.rs](../../crates/scx-mesh/src/placed_copy.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Extruded` | `Extruded` | [extrusion.rs](../../crates/scx-mesh/src/extrusion.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::FaceSource` | `FaceSource` | [faceted.rs](../../crates/scx-mesh/src/faceted.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Faceted` | `Faceted` | [faceted.rs](../../crates/scx-mesh/src/faceted.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::FacetedFaces` | `FacetedFaces` | [faceted.rs](../../crates/scx-mesh/src/faceted.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Fit` | `Fit` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::FlatCap` | `FlatCap` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Form` | `Form` | [reconstruct.rs](../../crates/scx-mesh/src/reconstruct.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Join` | `Join` | [mixed.rs](../../crates/scx-mesh/src/mixed.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::Level` | `Level` | [levels.rs](../../crates/scx-mesh/src/levels.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::LitMesh` | `LitMesh` | [levels.rs](../../crates/scx-mesh/src/levels.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::MAX_ATTEMPTS` | `MAX_ATTEMPTS` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::MAX_DEPTH` | `MAX_DEPTH` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::MAX_LEVEL_TRIANGLES` | `MAX_LEVEL_TRIANGLES` | [levels.rs](../../crates/scx-mesh/src/levels.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::MAX_PIECES` | `MAX_PIECES` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::MAX_RINGS` | `MAX_RINGS` | [revolution.rs](../../crates/scx-mesh/src/revolution.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::MAX_TRIANGLES` | `MAX_TRIANGLES` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::MeshBoolean` | `MeshBoolean` | [mesh_boolean.rs](../../crates/scx-mesh/src/mesh_boolean.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::MeshCause` | `MeshCause` | [error.rs](../../crates/scx-mesh/src/error.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::MeshDefect` | `MeshDefect` | [error.rs](../../crates/scx-mesh/src/error.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::MeshError` | `MeshError` | [error.rs](../../crates/scx-mesh/src/error.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::MeshMass` | `MeshMass` | [mass.rs](../../crates/scx-mesh/src/mass.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::MeshRefusal` | `MeshRefusal` | [error.rs](../../crates/scx-mesh/src/error.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Mixed` | `Mixed` | [mixed.rs](../../crates/scx-mesh/src/mixed.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::MixedPiece` | `MixedPiece` | [mixed.rs](../../crates/scx-mesh/src/mixed.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::NoCap` | `NoCap` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::NotABox` | `NotABox` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::NotCrossed` | `NotCrossed` | [crossed.rs](../../crates/scx-mesh/src/crossed.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::NotExtrusion` | `NotExtrusion` | [extrusion.rs](../../crates/scx-mesh/src/extrusion.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::NotMixed` | `NotMixed` | [mixed.rs](../../crates/scx-mesh/src/mixed.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::NotParts` | `NotParts` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::NotRevolution` | `NotRevolution` | [revolution.rs](../../crates/scx-mesh/src/revolution.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::PLACED_COPY_NORMAL_TOLERANCE` | `PLACED_COPY_NORMAL_TOLERANCE` | [placed_copy.rs](../../crates/scx-mesh/src/placed_copy.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::PLACED_COPY_TOLERANCE` | `PLACED_COPY_TOLERANCE` | [placed_copy.rs](../../crates/scx-mesh/src/placed_copy.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::Part` | `Part` | [reconstruct.rs](../../crates/scx-mesh/src/reconstruct.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Parted` | `Parted` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Piece` | `Piece` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::PieceForm` | `PieceForm` | [mixed.rs](../../crates/scx-mesh/src/mixed.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
@@ -149,25 +213,41 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_mesh::Reduced` | `Reduced` | [reduce.rs](../../crates/scx-mesh/src/reduce.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Report` | `Report` | [reduce.rs](../../crates/scx-mesh/src/reduce.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Revolved` | `Revolved` | [revolution.rs](../../crates/scx-mesh/src/revolution.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::ShellIndex` | `ShellIndex` | [query.rs](../../crates/scx-mesh/src/query.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::ShellSample` | `ShellSample` | [query.rs](../../crates/scx-mesh/src/query.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Short` | `Short` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Target` | `Target` | [reduce.rs](../../crates/scx-mesh/src/reduce.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::TriMesh` | `TriMesh` | [mesh.rs](../../crates/scx-mesh/src/mesh.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::TriangleId` | `TriangleId` | [mesh.rs](../../crates/scx-mesh/src/mesh.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::Unrepeated` | `Unrepeated` | [repeats.rs](../../crates/scx-mesh/src/repeats.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::VertexId` | `VertexId` | [mesh.rs](../../crates/scx-mesh/src/mesh.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::Weld` | `Weld` | [weld.rs](../../crates/scx-mesh/src/weld.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::box_front` | `box_front` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::crossed` | `crossed` | [crossed.rs](../../crates/scx-mesh/src/crossed.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::extrusion` | `extrusion` | [extrusion.rs](../../crates/scx-mesh/src/extrusion.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::face_to_mesh` | `face_to_mesh` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::faceted` | `faceted` | [faceted.rs](../../crates/scx-mesh/src/faceted.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::is_placed_copy` | `is_placed_copy` | [placed_copy.rs](../../crates/scx-mesh/src/placed_copy.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::levels` | `levels` | [levels.rs](../../crates/scx-mesh/src/levels.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::levels_from_indexed_facets` | `levels_from_indexed_facets` | [levels.rs](../../crates/scx-mesh/src/levels.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::mesh_boolean` | `mesh_boolean` | [mesh_boolean.rs](../../crates/scx-mesh/src/mesh_boolean.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::mesh_hausdorff` | `mesh_hausdorff` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::mesh_mass` | `mesh_mass` | [mass.rs](../../crates/scx-mesh/src/mass.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::mesh_to_body` | `mesh_to_body` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::mesh_to_mesh` | `mesh_to_mesh` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::mixed` | `mixed` | [mixed.rs](../../crates/scx-mesh/src/mixed.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::parts` | `parts` | [parts.rs](../../crates/scx-mesh/src/parts.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::prove_fit` | `prove_fit` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::reconstruct` | `reconstruct` | [reconstruct.rs](../../crates/scx-mesh/src/reconstruct.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::reconstruct_with_budget` | `reconstruct_with_budget` | [reconstruct.rs](../../crates/scx-mesh/src/reconstruct.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::rectangle_clears_box` | `rectangle_clears_box` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::reduce` | `reduce` | [reduce.rs](../../crates/scx-mesh/src/reduce.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::revolution` | `revolution` | [revolution.rs](../../crates/scx-mesh/src/revolution.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::stable_winding` | `stable_winding` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::triangles_apart` | `triangles_apart` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::vertex_distances` | `vertex_distances` | [distance.rs](../../crates/scx-mesh/src/distance.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::view_stays_down` | `view_stays_down` | [qualify.rs](../../crates/scx-mesh/src/qualify.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 | `scx_mesh::weld` | `weld` | [weld.rs](../../crates/scx-mesh/src/weld.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
+| `scx_mesh::weld_without_repeats` | `weld_without_repeats` | [repeats.rs](../../crates/scx-mesh/src/repeats.rs) | [lib.rs](../../crates/scx-mesh/src/lib.rs) |
 
 <!-- api:end -->

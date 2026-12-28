@@ -55,8 +55,8 @@ use core::hash::{Hash, Hasher};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use scx_base::hash::FixedState;
 use scx_num::eft::less_product;
-use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_nurbs::{Approach, KnotVector, MAX_ORDER, NurbsError};
@@ -1180,22 +1180,7 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
     /// the point `m` in a direction the expansion is one point wide in; then with
     /// [`EnclosureCause::WeightsNotPositive`] as [`NurbsSurface::partials_over_piece`].
     pub fn partials_over(&self, uv: [Ivl; 2]) -> Result<SurfaceJet<[Ivl; D], N>> {
-        let point = point_at(uv, self.at);
-        for (((axis, t), at), (flat, point)) in AXES
-            .into_iter()
-            .zip(uv)
-            .zip(self.at)
-            .zip(self.flat.into_iter().zip(point))
-        {
-            check_range(axis, t)?;
-            if flat && !point {
-                return Err(NurbsSurfaceError::Enclosure(EnclosureCause::OffExpansion {
-                    axis,
-                    range: [t.lo, t.hi],
-                    at,
-                }));
-            }
-        }
+        self.check_box(uv)?;
         let key = BoxKey::new::<N>(self.span, self.at, self.flat, uv, self.about);
         let middles = self.surface.middles();
         if let Some(kept) = middles.enclosure::<N>(&key) {
@@ -1217,6 +1202,158 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
         })?;
         middles.keep_enclosure(key, &jet);
         Ok(jet)
+    }
+
+    /// Whether the expansion serves the box `uv`: its ranges finite and in order, and the
+    /// point `m` in a direction the expansion is one point wide in.
+    fn check_box(&self, uv: [Ivl; 2]) -> Result<()> {
+        let point = point_at(uv, self.at);
+        for (((axis, t), at), (flat, point)) in AXES
+            .into_iter()
+            .zip(uv)
+            .zip(self.at)
+            .zip(self.flat.into_iter().zip(point))
+        {
+            check_range(axis, t)?;
+            if flat && !point {
+                return Err(NurbsSurfaceError::Enclosure(EnclosureCause::OffExpansion {
+                    axis,
+                    range: [t.lo, t.hi],
+                    at,
+                }));
+            }
+        }
+        Ok(())
+    }
+
+    /// The first partial of the piece along `across` over the box `uv`, enclosed with the
+    /// surface's travel along the other direction taken out before the quotient; `None`
+    /// where that takes nothing out (a polynomial surface, whose partial has no quotient, and
+    /// an expansion one point wide along the other direction or not taken about the middle),
+    /// and at `N = 0`, whose expansion does not hold the first partial across a point.
+    /// One point wide along `across` alone (a round's rim) the travel is there all the same.
+    ///
+    /// With `x` the other direction and `y` this one, both from the expansion's point, the
+    /// quotient rule reads `S_y = (A_y - w_y S) / w`, and `A_y` and `w_y S` both hold the
+    /// surface's travel along `x`: it cancels in the reals and not in intervals, so on a long
+    /// narrow piece (a small round's, span by span along its edge) the partial across comes
+    /// out as wide as the piece is long times `w_y / w`, whatever the round's size (row
+    /// `PF10743`: 0.25 wide where the partial's values are 0.0077 apart). For any constant
+    /// `t`, `S - t x` has the same partial along `y`, and it is `(A - t x w) / w`. So the
+    /// quotient is taken of `B = A - t x w`, a polynomial whose partials at the point are
+    /// `H^(i,j) - i t w^(i-1,j)`, `i` to one past the degree, each formed in intervals.
+    ///
+    /// `t` is an estimate of the partial along `x` at the point: `H / w` there, each read at
+    /// the middle of its interval. No bound on it is needed: the result holds the partial for
+    /// every `t`, and a poor one leaves more of the travel in and only widens it.
+    ///
+    /// Neither this nor [`Expansion::partials_over`]'s entry lies inside the other in general
+    /// (a wide box over weights that vary along `x`), so a caller meets the two.
+    ///
+    /// Errors as [`Expansion::partials_over`].
+    pub fn partial_less_travel(&self, across: ParamAxis, uv: [Ivl; 2]) -> Result<Option<[Ivl; D]>> {
+        self.check_box(uv)?;
+        let [flat_u, flat_v] = self.flat;
+        let still = if across == ParamAxis::U {
+            flat_v
+        } else {
+            flat_u
+        };
+        if N == 0 || !self.surface.is_rational() || !self.add_back || still {
+            return Ok(None);
+        }
+        // `S - o` is 0 at the point, so its partial there is `H / w` alone.
+        let (a, b) = if across == ParamAxis::U {
+            (0, 1)
+        } else {
+            (1, 0)
+        };
+        let (Some((_, w)), Some((h, _))) = (self.homogeneous(0, 0), self.homogeneous(a, b)) else {
+            return Ok(None);
+        };
+        let t = h.map(|h| h.mid() / w.mid());
+        if !t.iter().all(|x| x.is_finite()) {
+            return Ok(None);
+        }
+        self.less_travel(across, uv, t).map(Some)
+    }
+
+    /// [`Expansion::partial_less_travel`] for the travel `t` a unit of the other parameter:
+    /// the partial is held whatever `t` is.
+    fn less_travel(&self, across: ParamAxis, uv: [Ivl; 2], t: [f64; D]) -> Result<[Ivl; D]> {
+        let along_v = across == ParamAxis::U;
+        // The homogeneous partial of order `i` along `x` and `j` along `y`. One not held (past
+        // the degree, or past `N` where the box is the point `m` along `y`) has no term: the
+        // partial, or the power of `y` it is multiplied by, is exactly 0.
+        let h = |i: usize, j: usize| {
+            let (a, b) = if along_v { (j, i) } else { (i, j) };
+            self.homogeneous(a, b).unwrap_or(([IZ; D], IZ))
+        };
+        let ([u, v], [um, vm]) = (uv, self.at);
+        let (du, dv) = (u - Ivl::from(um), v - Ivl::from(vm));
+        let (dx, dy, p, q) = if along_v {
+            (dv, du, self.lay.q, self.lay.p)
+        } else {
+            (du, dv, self.lay.p, self.lay.q)
+        };
+        let one = Ivl::from(1.0);
+        // `B`, `B_y`, `w` and `w_y` over the box: the Taylor sums in `y`, then in `x`. The
+        // travel comes off each partial at the point, before any range of `y` is in it: off the
+        // sums it would not cancel.
+        // perf: `dy^j / j!` is worked out once, not for every order of `x`.
+        let (b, by, w, wy) = scratch(q + 1, |fys| {
+            powers(fys, dy);
+            let (mut b, mut by) = ([IZ; D], [IZ; D]);
+            let (mut w, mut wy) = (IZ, IZ);
+            let mut fx = one;
+            for i in 0..=p + 1 {
+                let n = Ivl::from(i as f64);
+                if i > 0 {
+                    fx = fx * dx * (one / n);
+                }
+                let (mut r, mut ry) = ([IZ; D], [IZ; D]);
+                let (mut rw, mut rwy) = (IZ, IZ);
+                for j in 0..=q {
+                    let (mut a, wj) = h(i, j);
+                    if i > 0 {
+                        let less = n * h(i - 1, j).1;
+                        for (a, &t) in a.iter_mut().zip(&t) {
+                            *a = *a - Ivl::from(t) * less;
+                        }
+                    }
+                    if j > 0 {
+                        let fy = get(fys, j - 1);
+                        for (r, &a) in ry.iter_mut().zip(&a) {
+                            *r = *r + a * fy;
+                        }
+                        rwy = rwy + wj * fy;
+                    }
+                    let fy = get(fys, j);
+                    for (r, &a) in r.iter_mut().zip(&a) {
+                        *r = *r + a * fy;
+                    }
+                    rw = rw + wj * fy;
+                }
+                for (out, row) in [(&mut b, r), (&mut by, ry)] {
+                    for (o, x) in out.iter_mut().zip(row) {
+                        *o = *o + x * fx;
+                    }
+                }
+                w = w + rw * fx;
+                wy = wy + rwy * fx;
+            }
+            (b, by, w, wy)
+        });
+        // NaN is not proved positive either.
+        if w.lo.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+            return Err(NurbsSurfaceError::Enclosure(
+                EnclosureCause::WeightsNotPositive { weight: w },
+            ));
+        }
+        let recip = Ivl::checked(1.0 / w.hi, 1.0 / w.lo);
+        Ok(core::array::from_fn(|e| {
+            (get(&by, e) - wy * (get(&b, e) * recip)) * recip
+        }))
     }
 }
 

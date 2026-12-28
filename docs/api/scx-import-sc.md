@@ -5,15 +5,16 @@
 
 **Purpose:** solidcorex step-11 helper: opening the bodies solidcore saved (research 86 §7), without the pin.
 
-**Layer:** 8 · **Path:** `scx_import_sc` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 172 (172 with a doc comment)
+**Layer:** 9 · **Path:** `scx_import_sc` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 189 (189 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_import_sc::build::build` | `fn build(body: &Brep, doc: &Document, budget: &mut Budget, stop: &Stop) -> Result<Built, BuildError>` | [build.rs](../../crates/scx-import-sc/src/build.rs) | The body as a draft, its regions and shells as the record has them (`build_as` with `Layout::Record`). |
-| `scx_import_sc::build::build_as` | `fn build_as(body: &Brep, layout: Layout, doc: &Document, budget: &mut Budget, stop: &Stop) -> Result<Built, BuildError>` | [build.rs](../../crates/scx-import-sc/src/build.rs) | The body as a draft, its regions and shells laid out as `layout` says. |
+| `scx_import_sc::build::build` | `fn build(body: &Brep, doc: &Document, budget: &mut Budget, stop: &Stop) -> Result<Built, BuildError>` | [build.rs](../../crates/scx-import-sc/src/build.rs) | The body as a draft, its regions and shells as the record has them, every pcurve as written (`build_as` with `Layout::Record` and `Trust::Exact`). |
+| `scx_import_sc::build::build_as` | `fn build_as(body: &Brep, layout: Layout, trust: Trust, proofs: Proofs, doc: &Document, budget: &mut Budget, stop: &Stop) -> Result<Built, BuildError>` | [build.rs](../../crates/scx-import-sc/src/build.rs) | The body as a draft, its regions and shells laid out as `layout` says. |
 | `scx_import_sc::build::curve` | `fn curve(edge: &record::Edge, allowance_mm: f64) -> Result<EdgeCurve, BuildError>` | [build.rs](../../crates/scx-import-sc/src/build.rs) | An edge's curve and interval as the kernel's: see the module for what is proved. |
+| `scx_import_sc::build::offset_bound` | `fn offset_bound(definition: &record::blend::OffsetDefinitionRecord, net: &record::Surface) -> Result<f64, BuildError>` | [build.rs](../../crates/scx-import-sc/src/build.rs) | The bound a record stores for an offset face whose definition is `definition` and whose net (its form, the face's `nurbs`) is `net` (pin `blend_definition::offset_bound`, which SolidCraft calls when it moves a record's numbers itself): the bound this reader proves on these very numbers (`surface`'s offset, `scx_surface::Offset::from_net`), so a record moved outside the kernel, its numbers moved by the mover's own rounding, reads back as stored. |
 | `scx_import_sc::build::stated` | `fn stated(tolerance: f64, zone: f64) -> Option<Arc<Recorded>>` | [build.rs](../../crates/scx-import-sc/src/build.rs) | The recorded accuracy of an entity whose record tolerance is `tolerance` (a diameter, mm) in a document whose zone is `zone` mm: `None` within the zone, otherwise `tolerance / 2`, `Basis::Stated`. |
 | `scx_import_sc::build::surface` | `fn surface(face: &record::Face, allowance_mm: f64) -> Result<(Surface, Kept), BuildError>` | [build.rs](../../crates/scx-import-sc/src/build.rs) | A face's surface as the kernel's, and whether its form is its geometry. |
 | `scx_import_sc::decode_value` | `fn decode_value(bytes: &[u8], limits: &Limits) -> Result<Value, DecodeError>` | [native.rs](../../crates/scx-import-sc/src/native.rs) | The value tree of a body file: the size, the magic, the one value and nothing after it, each cap checked before what it bounds is allocated. |
@@ -108,21 +109,27 @@
 | `scx_import_sc::record::Segment` | `enum Segment` | [meta.rs](../../crates/scx-import-sc/src/record/meta.rs) | A sketch segment, in the sketch plane's (x, y). |
 | `Segment::from_value` | `fn from_value(v: &Value) -> R<Self>` | [meta.rs](../../crates/scx-import-sc/src/record/meta.rs) | The segment a tagged object holds. |
 | `scx_import_sc::record::Shape` | `enum Shape` | [error.rs](../../crates/scx-import-sc/src/record/error.rs) | What kind of value a field held. |
+| `Shape::name` | `const fn name(self) -> &'static str` | [error.rs](../../crates/scx-import-sc/src/record/error.rs) | The kind in words. |
 | `scx_import_sc::record::Shell` | `enum Shell` | [topology.rs](../../crates/scx-import-sc/src/record/topology.rs) | A connected boundary component. |
 | `Shell::from_value` | `fn from_value(v: &Value) -> R<Self>` | [topology.rs](../../crates/scx-import-sc/src/record/topology.rs) | The shell a tagged object holds. |
 | `scx_import_sc::record::Site` | `enum Site` | [validate.rs](../../crates/scx-import-sc/src/record/validate.rs) | Where in the body a defect is. |
+| `Site::name` | `const fn name(self) -> &'static str` | [validate.rs](../../crates/scx-import-sc/src/record/validate.rs) | The kind of entity the site is, in words. |
 | `scx_import_sc::record::SketchRegion` | `struct SketchRegion` | [meta.rs](../../crates/scx-import-sc/src/record/meta.rs) | A sketch region: an outer boundary and holes. |
 | `scx_import_sc::record::Step` | `enum Step` | [error.rs](../../crates/scx-import-sc/src/record/error.rs) | One step down a record: a field of an object, or an item of an array. |
 | `scx_import_sc::record::Surface` | `enum Surface` | [geom.rs](../../crates/scx-import-sc/src/record/geom.rs) | An unbounded surface, by its (u, v). |
 | `Surface::from_value` | `fn from_value(v: &Value) -> R<Self>` | [geom.rs](../../crates/scx-import-sc/src/record/geom.rs) | The surface a tagged object holds. |
 | `Surface::validate` | `fn validate(&self, items: usize) -> Result<(), StructureError>` | [validate.rs](../../crates/scx-import-sc/src/record/validate.rs) | The structure of one surface record (as a face's own surface, a label needing a form not being asked here), counted against `items`. |
+| `scx_import_sc::record::SweepWhy` | `enum SweepWhy` | [sweep.rs](../../crates/scx-import-sc/src/record/validate/sweep.rs) | Why a sweep definition is not well formed. |
 | `scx_import_sc::record::Table` | `enum Table` | [validate.rs](../../crates/scx-import-sc/src/record/validate.rs) | A table, for the canonical-order cause. |
+| `Table::name` | `const fn name(self) -> &'static str` | [validate.rs](../../crates/scx-import-sc/src/record/validate.rs) | The table's entities, in words. |
 | `scx_import_sc::record::Vertex` | `struct Vertex` | [topology.rs](../../crates/scx-import-sc/src/record/topology.rs) | A point. |
 | `Vertex::from_value` | `fn from_value(v: &Value) -> R<Self>` | [topology.rs](../../crates/scx-import-sc/src/record/topology.rs) | The vertex an object holds. |
 | `scx_import_sc::record::Want` | `enum Want` | [error.rs](../../crates/scx-import-sc/src/record/error.rs) | What kind of value a field wants. |
+| `Want::name` | `const fn name(self) -> &'static str` | [error.rs](../../crates/scx-import-sc/src/record/error.rs) | The kind in words. |
 | `scx_import_sc::record::blend::BlendDefinition` | `enum BlendDefinition` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | A face's blend definition. |
 | `BlendDefinition::from_value` | `fn from_value(v: &Value) -> R<Self>` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | The definition a blend surface holds. |
 | `scx_import_sc::record::blend::BlendDefinitionRecord` | `struct BlendDefinitionRecord` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | The definition S of a rolling-ball blend. |
+| `scx_import_sc::record::blend::BlendOffsetRecord` | `struct BlendOffsetRecord` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | An offset of a procedural blend by its definition: `S + d n_S` of the blend's definition S, the blend kept whole (its definition and its net B), and the bound the face's net is within of `B + d n_B` as its writer held it. |
 | `scx_import_sc::record::blend::ChamferKindRecord` | `enum ChamferKindRecord` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | How a chamfer's sizes hold along its edge. |
 | `scx_import_sc::record::blend::ChamferRecord` | `struct ChamferRecord` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | A chamfer's sizes and wedge. |
 | `scx_import_sc::record::blend::ChamferSizeRecord` | `enum ChamferSizeRecord` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | How a chamfer's size was asked for. |
@@ -133,12 +140,18 @@
 | `scx_import_sc::record::blend::LeaderMapRecord` | `struct LeaderMapRecord` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | How an exact round's net runs along its leader. |
 | `scx_import_sc::record::blend::NurbsCurveRecord` | `struct NurbsCurveRecord` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | A NURBS curve of a definition, as stored. |
 | `scx_import_sc::record::blend::NurbsSurfaceRecord` | `struct NurbsSurfaceRecord` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | A NURBS surface of a definition, as stored. |
+| `scx_import_sc::record::blend::OffsetDefinitionRecord` | `struct OffsetDefinitionRecord` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | The definition of a certified offset sheet: `S + d n`, `n` the base's normal `S_u x S_v / \|S_u x S_v\|`. |
 | `scx_import_sc::record::blend::ParameterMapRecord` | `struct ParameterMapRecord` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | The affine map from the net's (u, v) to the definition's (s, t). |
+| `scx_import_sc::record::blend::PlaneSupportRecord` | `struct PlaneSupportRecord` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | A plane a support's NURBS form was built from: its placement and the parameter scales along its axes. A label beside the form, which stays the support's geometry. |
 | `scx_import_sc::record::blend::ProceduralBlendRecord` | `struct ProceduralBlendRecord` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | A procedural blend: its definition and its net. |
 | `scx_import_sc::record::blend::RadiusRecord` | `enum RadiusRecord` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | The ball's radius. |
 | `scx_import_sc::record::blend::RevolutionRecord` | `struct RevolutionRecord` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | A cone or cylinder the NURBS form was built from. |
 | `scx_import_sc::record::blend::SupportKindRecord` | `enum SupportKindRecord` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | The analytic kind of a support, a label beside its NURBS form. |
 | `scx_import_sc::record::blend::SupportRecord` | `enum SupportRecord` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | A surface the ball rolls on. |
+| `scx_import_sc::record::sweep::RadialLaw` | `struct RadialLaw` | [sweep.rs](../../crates/scx-import-sc/src/record/sweep.rs) | The offset along the unit `direction`, square to the axis, piecewise linear through (`angles`, `offsets`) and held at its first and last offsets beyond them. |
+| `scx_import_sc::record::sweep::SweepDefinition` | `struct SweepDefinition` | [sweep.rs](../../crates/scx-import-sc/src/record/sweep.rs) | A swept wall's definition. The face's form is its net. |
+| `scx_import_sc::record::sweep::SweepMap` | `struct SweepMap` | [sweep.rs](../../crates/scx-import-sc/src/record/sweep.rs) | `(w, t) = (a[0] + b[0] p, a[1] + b[1] q)`, `(p, q)` the face's `(u, v)`, or `(v, u)` when `swapped`. |
+| `scx_import_sc::record::sweep::SweepMotion` | `enum SweepMotion` | [sweep.rs](../../crates/scx-import-sc/src/record/sweep.rs) | How a sweep carries its profile. |
 
 ### Errors
 
@@ -195,9 +208,13 @@
 | `scx_import_sc::record::MAX_NEST` | `const MAX_NEST: usize` | [record.rs](../../crates/scx-import-sc/src/record.rs) | How deep the mapping follows geometry nested in geometry (a curve's surfaces, a revolution's profile, a blend's supports, a shell's source). |
 | `scx_import_sc::record::MAX_OPERANDS` | `const MAX_OPERANDS: usize` | [record.rs](../../crates/scx-import-sc/src/record.rs) | The most operands a history may name: the value reader's item cap, as in solidcore. |
 | `scx_import_sc::record::MAX_SHELLS` | `const MAX_SHELLS: usize` | [validate.rs](../../crates/scx-import-sc/src/record/validate.rs) | The most shells a body may hold. |
+| `scx_import_sc::record::MAX_SPLINE_CONTROLS` | `const MAX_SPLINE_CONTROLS: usize` | [validate.rs](../../crates/scx-import-sc/src/record/validate.rs) | The most control points one spline direction may carry (the pin's `MAX_SPLINE_CONTROLS`, raised from 4096 by #25446 so a STEP spline of that many reads and saves). |
 | `scx_import_sc::record::MAX_SPLINE_DEGREE` | `const MAX_SPLINE_DEGREE: usize` | [validate.rs](../../crates/scx-import-sc/src/record/validate.rs) | The highest spline degree. |
 | `scx_import_sc::record::METADATA_VERSION` | `const METADATA_VERSION: u64` | [meta.rs](../../crates/scx-import-sc/src/record/meta.rs) | The metadata schema this reader reads. |
-| `scx_import_sc::record::VERSION` | `const VERSION: u64` | [topology.rs](../../crates/scx-import-sc/src/record/topology.rs) | The record schema this reader reads: solidcore's schema 4. |
+| `scx_import_sc::record::VERSION` | `const VERSION: u64` | [topology.rs](../../crates/scx-import-sc/src/record/topology.rs) | The newest record schema this reader reads: solidcore's schema 5, which adds the offset definitions (`offset`, `blend_offset`) to schema 4 and changes nothing else. |
+| `scx_import_sc::record::sweep::MAX_HALF_ANGLE` | `const MAX_HALF_ANGLE: f64` | [sweep.rs](../../crates/scx-import-sc/src/record/sweep.rs) | The widest half angle of a span: an eighth of a turn's span turns at most `pi / 8` (the pin's `MAX_HALF_ANGLE`). |
+| `scx_import_sc::record::sweep::MAX_LAW` | `const MAX_LAW: usize` | [sweep.rs](../../crates/scx-import-sc/src/record/sweep.rs) | The most `(angle, offset)` pairs of a radial law (the pin's `MAX_LAW`). |
+| `scx_import_sc::record::sweep::MAX_STATIONS` | `const MAX_STATIONS: usize` | [sweep.rs](../../crates/scx-import-sc/src/record/sweep.rs) | The most stations of one wall: the pin's `MAX_STATIONS` spans, and one more. |
 
 ### Public modules
 
@@ -209,6 +226,7 @@
 | `scx_import_sc::read` | [read.rs](../../crates/scx-import-sc/src/record/read.rs) | The by-hand readers every record type is built from: one function per kind of value, one `Fields` per object. |
 | `scx_import_sc::record` | [record.rs](../../crates/scx-import-sc/src/record.rs) | The body record solidcore saves, mapped by hand from the value tree (`crate::native`) to plain data (research 86 §7, `IS1b`). |
 | `scx_import_sc::record::blend` | [blend.rs](../../crates/scx-import-sc/src/record/blend.rs) | A blend by its definition, as plain data: what a face's blend surface holds. |
+| `scx_import_sc::record::sweep` | [sweep.rs](../../crates/scx-import-sc/src/record/sweep.rs) | A screw-swept wall by its definition, as plain data: what a face's sweep surface holds (the pin's `solidcore_record::brep::sweep`, #23522). |
 
 ### Re-exports
 
@@ -265,6 +283,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_import_sc::record::MAX_DEPTH` | `MAX_DEPTH` | [validate.rs](../../crates/scx-import-sc/src/record/validate.rs) | [record.rs](../../crates/scx-import-sc/src/record.rs) |
 | `scx_import_sc::record::MAX_ITEMS` | `MAX_ITEMS` | [validate.rs](../../crates/scx-import-sc/src/record/validate.rs) | [record.rs](../../crates/scx-import-sc/src/record.rs) |
 | `scx_import_sc::record::MAX_SHELLS` | `MAX_SHELLS` | [validate.rs](../../crates/scx-import-sc/src/record/validate.rs) | [record.rs](../../crates/scx-import-sc/src/record.rs) |
+| `scx_import_sc::record::MAX_SPLINE_CONTROLS` | `MAX_SPLINE_CONTROLS` | [validate.rs](../../crates/scx-import-sc/src/record/validate.rs) | [record.rs](../../crates/scx-import-sc/src/record.rs) |
 | `scx_import_sc::record::MAX_SPLINE_DEGREE` | `MAX_SPLINE_DEGREE` | [validate.rs](../../crates/scx-import-sc/src/record/validate.rs) | [record.rs](../../crates/scx-import-sc/src/record.rs) |
 | `scx_import_sc::record::METADATA_VERSION` | `METADATA_VERSION` | [meta.rs](../../crates/scx-import-sc/src/record/meta.rs) | [record.rs](../../crates/scx-import-sc/src/record.rs) |
 | `scx_import_sc::record::Metadata` | `Metadata` | [meta.rs](../../crates/scx-import-sc/src/record/meta.rs) | [record.rs](../../crates/scx-import-sc/src/record.rs) |
@@ -287,6 +306,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_import_sc::record::StructureCause` | `StructureCause` | [validate.rs](../../crates/scx-import-sc/src/record/validate.rs) | [record.rs](../../crates/scx-import-sc/src/record.rs) |
 | `scx_import_sc::record::StructureError` | `StructureError` | [validate.rs](../../crates/scx-import-sc/src/record/validate.rs) | [record.rs](../../crates/scx-import-sc/src/record.rs) |
 | `scx_import_sc::record::Surface` | `Surface` | [geom.rs](../../crates/scx-import-sc/src/record/geom.rs) | [record.rs](../../crates/scx-import-sc/src/record.rs) |
+| `scx_import_sc::record::SweepWhy` | `SweepWhy` | [sweep.rs](../../crates/scx-import-sc/src/record/validate/sweep.rs) | [record.rs](../../crates/scx-import-sc/src/record.rs) |
 | `scx_import_sc::record::Table` | `Table` | [validate.rs](../../crates/scx-import-sc/src/record/validate.rs) | [record.rs](../../crates/scx-import-sc/src/record.rs) |
 | `scx_import_sc::record::VERSION` | `VERSION` | [topology.rs](../../crates/scx-import-sc/src/record/topology.rs) | [record.rs](../../crates/scx-import-sc/src/record.rs) |
 | `scx_import_sc::record::Vertex` | `Vertex` | [topology.rs](../../crates/scx-import-sc/src/record/topology.rs) | [record.rs](../../crates/scx-import-sc/src/record.rs) |

@@ -14,7 +14,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Blended, EdgeOverflow, InsertError, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, Origin};
 use scx_check::{Class, Scope};
@@ -63,6 +63,16 @@ fn part(f: &Frame, size: [f64; 3], rounded: &str) -> (Brep, Vec<EdgeId>) {
 }
 
 fn round(b: &Brep, edges: &[EdgeId], r: f64, proofs: Proofs) -> Result<Blended, InsertError> {
+    round_as(EdgeOverflow::KeepEdges, b, edges, r, proofs)
+}
+
+fn round_as(
+    edge_overflow: EdgeOverflow,
+    b: &Brep,
+    edges: &[EdgeId],
+    r: f64,
+    proofs: Proofs,
+) -> Result<Blended, InsertError> {
     let ask = BlendAsk {
         edges: edges.to_vec(),
         size: Size::Radius(mm(r)),
@@ -71,7 +81,11 @@ fn round(b: &Brep, edges: &[EdgeId], r: f64, proofs: Proofs) -> Result<Blended, 
     let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
     let settings = Settings::new().with_proofs(proofs);
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    blend_with(b, &[ask], &BlendOptions::default(), &mut cx)
+    let options = BlendOptions {
+        edge_overflow,
+        ..BlendOptions::default()
+    };
+    blend_with(b, &[ask], &options, &mut cx)
 }
 
 /// `edges` of `b` rounded `r` leave `want` in volume, of `faces` faces, in both modes.
@@ -202,7 +216,8 @@ fn a_corner_whose_ball_stands_on_a_slope() {
 
 /// A slope the ball's centre comes to slowly, 0.0007 of a length for a length of radius: it is within
 /// the tolerance of the slope at sizes well off the limit 10. Each is rounded by its own radius. The
-/// volumes are the usual rounds', from before this blend.
+/// volumes are the usual rounds', from before this blend, rolled past the edge of the end face 0.01 high,
+/// which each would keep (PF7336).
 #[test]
 fn a_slope_come_to_slowly_leaves_the_size_as_asked() {
     let wedge = extrude_xz([[0.0, 0.0], [40.0, 0.0], [40.0, 39.97], [0.0, 0.01]]);
@@ -219,7 +234,10 @@ fn a_slope_come_to_slowly_leaves_the_size_as_asked() {
         (10.005, 15_001.161_917),
     ] {
         for proofs in [Proofs::Sample, Proofs::Prove] {
-            let out = round(&wedge, &edges, r, proofs).unwrap().done.body;
+            let out = round_as(EdgeOverflow::RollPast, &wedge, &edges, r, proofs)
+                .unwrap()
+                .done
+                .body;
             let v = vol(&out);
             assert!((v - want).abs() < 2e-6, "{r} {proofs:?}: {v} {want}");
             let radii: Vec<f64> = out

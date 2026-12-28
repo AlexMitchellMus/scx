@@ -242,6 +242,11 @@ impl<'a> Meter<'a> {
         self.stop
     }
 
+    /// Checks the stop flag, for a walk that does no work to charge.
+    pub(crate) fn poll(&self) -> Result<(), Fail> {
+        self.stop.check().map_err(|_| Fail::Cancelled)
+    }
+
     /// Charges `work` to the budget alone: no part of what an attempt's step control took.
     pub(crate) fn charge_aside(&mut self, work: u64) -> Result<(), Fail> {
         self.stop.check().map_err(|_| Fail::Cancelled)?;

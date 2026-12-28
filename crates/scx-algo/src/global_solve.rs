@@ -46,12 +46,14 @@
 //! | [`split_choice`], [`Split`], [`ChildOrder`] | `FindBestSubdivisionNode`, `sm_FindLargestNonLeaf` |
 //! | [`record_nodes`] | `SmGlobalSolver::LocalSolve` |
 //! | `solve`'s `&mut Budget` | (not upstream: solidcore `MAX_SOLVE_BRANCHES`) |
+//! | [`Accumulator::add_sorted_paid`], [`Looks`] | (not upstream: the joins for a caller with a budget) |
 //! | `solve`'s `&Stop` | the cancel token of `SmGlobalSolver` |
 //! | [`Unfinished`] | (not upstream: the solutions found before a failure) |
 
 // The box tests keep a branch when a bound is NaN, as upstream: `!(a > b)`, not `a <= b`.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use core::convert::Infallible;
 use core::fmt;
 
 use crate::error::{SolveError, SolveFailure};
@@ -62,7 +64,7 @@ use crate::solution::{
     identical,
 };
 use crate::split_tree::{Node, NodeId, SplitTree};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent3d::{Extent3d, SphereBound};
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
 use scx_num::tol::is_zero;
@@ -247,8 +249,9 @@ impl Operation {
         )
     }
 
-    /// Whether [`Accumulator::add_sorted`] keeps only the solutions within tolerance of the
-    /// best.
+    /// Whether [`Accumulator::add_sorted`] drops the solutions at the end that are not within
+    /// tolerance of the first. The first is sure to be the best only where the key orders by the
+    /// value.
     const fn trims_to_best(&self) -> bool {
         matches!(
             self,
@@ -317,12 +320,70 @@ pub enum Join {
 }
 
 /// The solutions of a solve and the best squared value so far (`m_cSolutions`,
-/// `m_dBestAnswerSoFarSq`).
-#[derive(Debug, Clone, PartialEq)]
+/// `m_dBestAnswerSoFarSq`). Two are equal when their options, solutions and best values are.
+#[derive(Debug, Clone)]
 pub struct Accumulator<O> {
     options: SolveOptions,
     best_sq: f64,
     solutions: Vec<Solution<O>>,
+    /// The mode of the last join. `None` before the first join: then nothing is known.
+    settled: Option<Join>,
+    /// No solution before this index combines in that mode with a later one, if neither of the two
+    /// is `loose`.
+    compared: usize,
+    /// The indices of the solutions that changed after they were compared with the others, in
+    /// ascending order, each once.
+    loose: Vec<usize>,
+}
+
+/// What the joins remember about their pairs is no part of the value.
+impl<O: PartialEq> PartialEq for Accumulator<O> {
+    fn eq(&self, other: &Self) -> bool {
+        self.options == other.options
+            && self.best_sq == other.best_sq
+            && self.solutions == other.solutions
+    }
+}
+
+/// How many looks at held solutions make a unit of a caller's budget: about 5 to 15 us.
+pub const LOOKS_A_UNIT: usize = 1024;
+
+/// The looks at held solutions that a caller with a budget pays for
+/// ([`Accumulator::add_sorted_paid`]). One count serves all the insertions of a caller, so that many
+/// short ones are paid for too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Looks {
+    unpaid: usize,
+}
+
+impl Looks {
+    /// No look yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { unpaid: 0 }
+    }
+
+    /// Counts `more` looks. Each full [`LOOKS_A_UNIT`] of them charges a unit to `budget`, and
+    /// `stop` is asked then.
+    ///
+    /// # Errors
+    ///
+    /// [`Exhausted`] when the budget runs out, and [`Stopped`] when the flag is set.
+    pub fn take<E: From<Exhausted> + From<Stopped>>(
+        &mut self,
+        more: usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), E> {
+        self.unpaid = self.unpaid.saturating_add(more);
+        if self.unpaid >= LOOKS_A_UNIT {
+            let units = self.unpaid / LOOKS_A_UNIT;
+            self.unpaid %= LOOKS_A_UNIT;
+            budget.charge(units as u64)?;
+            stop.check()?;
+        }
+        Ok(())
+    }
 }
 
 impl<O: SolutionObject> Accumulator<O> {
@@ -334,7 +395,7 @@ impl<O: SolutionObject> Accumulator<O> {
 
     /// An accumulator for `options` holding `solutions` already (a caller that solves in
     /// pieces). They are kept as given: [`Accumulator::add_sorted`] places new ones among
-    /// them.
+    /// them, and its joins then compare the given ones too.
     #[must_use]
     pub fn with_solutions(options: SolveOptions, solutions: Vec<Solution<O>>) -> Self {
         let none = if options.operation.maximizes() {
@@ -347,6 +408,9 @@ impl<O: SolutionObject> Accumulator<O> {
             options,
             best_sq,
             solutions,
+            settled: None,
+            compared: 0,
+            loose: Vec::new(),
         }
     }
 
@@ -376,8 +440,11 @@ impl<O: SolutionObject> Accumulator<O> {
     }
 
     /// Appends `solution` unsorted and unchecked (`m_cSolutions.Add`, as
-    /// [`record_nodes`] does).
+    /// [`record_nodes`] does). The joins of the next [`Accumulator::add_sorted`] compare it with
+    /// the others.
     pub fn push(&mut self, solution: Solution<O>) {
+        // the largest index: the list stays in order
+        self.loose.push(self.solutions.len());
         self.solutions.push(solution);
     }
 
@@ -394,6 +461,16 @@ impl<O: SolutionObject> Accumulator<O> {
     /// first for [`Keep::Best`], and for the operations that look for a best drops the
     /// solutions at the end that are not within tolerance of the first.
     ///
+    /// The joins go on until no two held solutions combine, for any number of solutions. For
+    /// [`Operation::Intersect`], a tight point splits a range that it is in: the two parts touch,
+    /// and only the next insertion can join them again ([`Join::Touching`]). A duplicate that is
+    /// replaced starts no join either: the next insertion compares it, if its place or its value
+    /// changed.
+    ///
+    /// The work has no bound but the number of solutions: a list of `n` can cost `n^2` pairs for
+    /// one insertion, and more with many joins. A caller with a budget uses
+    /// [`Accumulator::add_sorted_paid`].
+    ///
     /// `same(new, held)` is the duplicate test (upstream's `IdenticalSolutions` override);
     /// [`Prefer::First`] keeps `new`.
     pub fn add_sorted_by(
@@ -403,13 +480,72 @@ impl<O: SolutionObject> Accumulator<O> {
         join: Join,
         same: impl Fn(&Solution<O>, &Solution<O>) -> Pairing,
     ) {
+        let free = |_| Ok::<(), Infallible>(());
+        let Ok(()) = self.insert(solution, key, join, same, free);
+    }
+
+    /// [`Accumulator::add_sorted`] for a caller with a budget. It counts in `looks` each held
+    /// solution that it looks at, each pair that it compares and each entry that it moves, in every
+    /// walk, and it asks `stop` once at the start.
+    ///
+    /// # Errors
+    ///
+    /// [`Exhausted`] when the budget runs out, and [`Stopped`] when `stop` is set. The solutions
+    /// held then are no answer: the new one can be missing, and ranges that meet can be apart. A
+    /// later insertion compares all the pairs again.
+    pub fn add_sorted_paid<E: From<Exhausted> + From<Stopped>>(
+        &mut self,
+        solution: &Solution<O>,
+        key: SortKey,
+        join: Join,
+        looks: &mut Looks,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), E> {
+        stop.check()?;
+        let larger = self.options.operation.maximizes();
+        let same = |a: &Solution<O>, b: &Solution<O>| identical(a, b, larger);
+        self.insert(solution, key, join, same, |n| looks.take(n, budget, stop))
+    }
+
+    /// The insertion ([`Accumulator::add_sorted_by`]), and what it remembers after an error: nothing.
+    fn insert<E>(
+        &mut self,
+        solution: &Solution<O>,
+        key: SortKey,
+        join: Join,
+        same: impl Fn(&Solution<O>, &Solution<O>) -> Pairing,
+        mut pay: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let end = self.insert_paid(solution, key, join, same, &mut pay);
+        if end.is_err() {
+            self.settled = None;
+            self.compared = 0;
+            self.loose = Vec::new();
+        }
+        end
+    }
+
+    /// The steps of the insertion. Each tells `pay` its work before it does it, and the first error
+    /// of `pay` ends them: each solution looked at, each pair, and each entry moved, dropped or
+    /// adjusted. A move of a tail in one piece is one call.
+    fn insert_paid<E>(
+        &mut self,
+        solution: &Solution<O>,
+        key: SortKey,
+        join: Join,
+        same: impl Fn(&Solution<O>, &Solution<O>) -> Pairing,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
         let op = self.options.operation;
         let tol = self.options.tolerance;
+        pay(1)?;
         if !self.track_best(solution.value()) {
-            return;
+            return Ok(());
         }
         // duplicates (values within SM_EFF_ZERO_SQRT and parameters within a scaled zero)
-        for held in &mut self.solutions {
+        for (i, held) in self.solutions.iter_mut().enumerate() {
+            pay(1)?;
             if let Pairing::Identical(prefer) = same(solution, held) {
                 let mut kept = match prefer {
                     Prefer::First => *solution,
@@ -417,23 +553,36 @@ impl<O: SolutionObject> Accumulator<O> {
                 };
                 kept.contact = held.contact.merged(solution.contact);
                 kept.shared_contact = None;
+                // what a join reads: the contact decides none
+                if !kept.same_place(held) {
+                    mark(&mut self.loose, i, pay)?;
+                }
                 *held = kept;
-                return;
+                return Ok(());
             }
         }
-        let at = self
-            .solutions
-            .iter()
-            .position(|held| goes_before(op.maximizes(), key, solution, held))
-            .unwrap_or(self.solutions.len());
+        let mut at = 0;
+        while let Some(held) = self.solutions.get(at) {
+            pay(1)?;
+            if goes_before(op.maximizes(), key, solution, held) {
+                break;
+            }
+            at += 1;
+        }
+        pay(self.solutions.len() - at)?;
         self.solutions.insert(at, *solution);
-        self.join_ranges(join);
+        raise(&mut self.loose, at, pay)?;
+        self.join_ranges(join, pay)?;
         if self.options.keep == Keep::Best {
             self.solutions.truncate(1);
         }
         if op.trims_to_best() {
-            self.trim_to_best(tol);
+            self.trim_to_best(tol, pay)?;
         }
+        let held = self.solutions.len();
+        self.loose
+            .truncate(self.loose.partition_point(|&i| i < held));
+        Ok(())
     }
 
     /// Updates the best for a solution of value `v`; false when the solution is too far
@@ -465,36 +614,98 @@ impl<O: SolutionObject> Accumulator<O> {
         true
     }
 
-    /// Joins every pair that combines, until no pair does (or 100 solutions are held).
-    fn join_ranges(&mut self, join: Join) {
+    /// Joins every pair that combines, until a walk over the pairs joins none. The first call
+    /// for a mode knows nothing, and compares all the pairs.
+    fn join_ranges<E>(
+        &mut self,
+        join: Join,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if self.settled != Some(join) {
+            self.settled = Some(join);
+            self.compared = 0;
+            self.loose = Vec::new();
+        }
+        while self.join_first(join, pay)? {}
+        Ok(())
+    }
+
+    /// Joins the first pair that combines, in the order of the pairs; false when no pair does.
+    /// Before `compared` it tests only the pairs with a loose solution, because no other pair
+    /// combines. A join leaves the solutions before it compared, so that the next walk does not
+    /// start again from nothing. A point that splits a range ([`combine`]) changes both: they
+    /// stay loose after the walk.
+    fn join_first<E>(
+        &mut self,
+        join: Join,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<bool, E> {
         let op = self.options.operation;
-        let mut done = false;
-        while !done && self.solutions.len() < 100 && !self.solutions.is_empty() {
-            done = true;
-            'outer: for k in 0..self.solutions.len() {
-                for j in k + 1..self.solutions.len() {
-                    let Some((head, tail)) = self.solutions.split_at_mut_checked(j) else {
-                        break;
-                    };
-                    let (Some(min), Some(max)) = (head.get_mut(k), tail.first_mut()) else {
-                        break;
-                    };
-                    if let Some(combined) = combine(op, min, max, join) {
-                        *min = combined;
-                        self.solutions.remove(j);
-                        done = false;
-                        break 'outer;
+        let n = self.solutions.len();
+        let mut split = Vec::new();
+        for k in 0..n {
+            pay(1)?;
+            // the loose ones after `k` start here
+            let mut next = self.loose.partition_point(|&i| i <= k);
+            let is_loose = next > 0 && self.loose.get(next - 1) == Some(&k);
+            let mut all = self.compared <= k || is_loose;
+            let mut j = k;
+            loop {
+                if all {
+                    j += 1;
+                } else {
+                    j = self.loose.get(next).copied().unwrap_or(n);
+                    next += 1;
+                }
+                if j >= n {
+                    break;
+                }
+                pay(1)?;
+                let Some((head, tail)) = self.solutions.split_at_mut_checked(j) else {
+                    break;
+                };
+                let (Some(min), Some(max)) = (head.get_mut(k), tail.first_mut()) else {
+                    break;
+                };
+                let kind = max.kind();
+                if let Some(combined) = combine(op, min, max, join) {
+                    pay(n - j)?;
+                    *min = combined;
+                    self.solutions.remove(j);
+                    if self.compared <= k {
+                        self.compared = k;
+                        self.loose = split;
+                    } else if j < self.compared {
+                        self.compared -= 1;
+                    }
+                    lower(&mut self.loose, j, pay)?;
+                    mark(&mut self.loose, k, pay)?;
+                    return Ok(true);
+                }
+                if max.kind() != kind {
+                    // from here on in this row `loose` is not read
+                    all = true;
+                    for i in [k, j] {
+                        mark(&mut self.loose, i, pay)?;
+                        mark(&mut split, i, pay)?;
                     }
                 }
             }
         }
+        self.compared = n;
+        self.loose = split;
+        Ok(false)
     }
 
     /// Drops the solutions at the end whose value differs from the first's by more than
     /// the tolerance (for rayfire, the objects' tolerances).
-    fn trim_to_best(&mut self, tol: f64) {
+    fn trim_to_best<E>(
+        &mut self,
+        tol: f64,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
         let (Some(first), Some(last)) = (self.solutions.first(), self.solutions.last()) else {
-            return;
+            return Ok(());
         };
         let first_value = first.value();
         let this_tol = if matches!(self.options.operation, Operation::Rayfire { .. }) {
@@ -503,15 +714,73 @@ impl<O: SolutionObject> Accumulator<O> {
         } else {
             tol
         };
-        while self.solutions.len() > 1
-            && self
-                .solutions
-                .last()
-                .is_some_and(|s| (first_value - s.value()).abs() > this_tol)
-        {
+        while self.solutions.len() > 1 {
+            pay(1)?;
+            let is_far = |s: &Solution<O>| (first_value - s.value()).abs() > this_tol;
+            if !self.solutions.last().is_some_and(is_far) {
+                break;
+            }
             self.solutions.pop();
         }
+        Ok(())
     }
+}
+
+/// Puts the index `i` into the ascending list `loose`, unless it is there.
+fn mark<E>(
+    loose: &mut Vec<usize>,
+    i: usize,
+    pay: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<(), E> {
+    if let Err(at) = loose.binary_search(&i) {
+        pay(loose.len() - at + 1)?;
+        loose.insert(at, i);
+    }
+    Ok(())
+}
+
+/// The ascending indices `loose` after the insertion of a solution at `at`, which is loose too.
+fn raise<E>(
+    loose: &mut Vec<usize>,
+    at: usize,
+    pay: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<(), E> {
+    let first = loose.partition_point(|&i| i < at);
+    for block in loose
+        .get_mut(first..)
+        .unwrap_or_default()
+        .chunks_mut(LOOKS_A_UNIT)
+    {
+        pay(block.len())?;
+        for i in block {
+            *i += 1;
+        }
+    }
+    mark(loose, at, pay)
+}
+
+/// The ascending indices `loose` after the removal of the solution at `at`.
+fn lower<E>(
+    loose: &mut Vec<usize>,
+    at: usize,
+    pay: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<(), E> {
+    let first = loose.partition_point(|&i| i < at);
+    if loose.get(first) == Some(&at) {
+        pay(loose.len() - first)?;
+        loose.remove(first);
+    }
+    for block in loose
+        .get_mut(first..)
+        .unwrap_or_default()
+        .chunks_mut(LOOKS_A_UNIT)
+    {
+        pay(block.len())?;
+        for i in block {
+            *i -= 1;
+        }
+    }
+    Ok(())
 }
 
 /// `smos_Max` of two: `a > b ? a : b`.

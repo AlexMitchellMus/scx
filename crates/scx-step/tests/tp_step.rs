@@ -2683,7 +2683,7 @@ fn import_text(data: &str) -> Option<usize> {
 /// moved to another entity) to each base are read and built without a panic.
 #[test]
 fn a_file_spoilt_at_random_is_a_typed_answer_never_a_panic() {
-    use scx_num::hash::Rng;
+    use scx_base::hash::Rng;
     for base in fuzz_bases() {
         assert_eq!(import_text(&base), Some(1));
         let ex = exchange(&base);
@@ -5754,6 +5754,277 @@ fn spline_area(k: &[f64], pts: &[V], p: usize) -> f64 {
         }
     }
     area
+}
+
+/// A move of a point.
+type Put<'a> = &'a dyn Fn(V) -> V;
+
+/// Two spline sheets of degree 2 over one 10 mm square, `n` by `n` control points, the inner ones
+/// `h` above and below it: the solid between them, moved by `put`. With `weight` other than 1 the
+/// middle row and column of a net of 3 weigh that much.
+fn bowed_sheets(n: usize, h: f64, weight: f64, put: impl Fn(V) -> V) -> Exchange {
+    let mut w = W::default();
+    let square = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [0.0, 10.0, 0.0],
+    ]
+    .map(|p| {
+        let p = put(p);
+        (w.vertex(p), p)
+    });
+    let edges: Vec<u64> = (0..4)
+        .map(|i| w.line_edge(square[i], square[(i + 1) % 4], true))
+        .collect();
+    let at = |i: usize| {
+        // The control points' own abscissae (Greville's), so x and y are linear in u and v
+        // where the weights are 1.
+        let k = |j: usize| (j.max(2) - 2).min(n - 2) as f64 / (n - 2) as f64;
+        5.0 * (k(i + 1) + k(i + 2))
+    };
+    let inner = |i: usize| i > 0 && i + 1 < n;
+    let mults = std::iter::once("3")
+        .chain((3..n).map(|_| "1"))
+        .chain(["3"])
+        .collect::<Vec<_>>()
+        .join(",");
+    let knots = (0..=n - 2)
+        .map(|k| real(k as f64 / (n - 2) as f64))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut faces = Vec::new();
+    for up in [true, false] {
+        let mut net = |f: &mut dyn FnMut(&mut W, usize, usize) -> String| {
+            (0..n)
+                .map(|i| {
+                    let row: Vec<String> = (0..n).map(|j| f(&mut w, i, j)).collect();
+                    format!("({})", row.join(","))
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let z = if up { h } else { -h };
+        let points = net(&mut |w, i, j| {
+            let z = if inner(i) && inner(j) { z } else { 0.0 };
+            format!("#{}", w.pt(put([at(i), at(j), z])))
+        });
+        let of = |i: usize| if inner(i) { weight } else { 1.0 };
+        let weights = net(&mut |_, i, j| real(of(i) * of(j)));
+        let surface = w.add(format!(
+            "(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,2,({points}),.UNSPECIFIED.,.F.,.F.,.F.)\
+             B_SPLINE_SURFACE_WITH_KNOTS(({mults}),({mults}),({knots}),({knots}),.UNSPECIFIED.)\
+             GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({weights}))\
+             REPRESENTATION_ITEM('')SURFACE())"
+        ));
+        let mut uses: Vec<u64> = edges.iter().map(|&e| w.oe(e, up)).collect();
+        if !up {
+            uses.reverse();
+        }
+        let bound = w.bound(&uses, true, true);
+        faces.push(w.face(&[bound], surface, up));
+    }
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    w.file_in(&[solid], 1e-6, false)
+}
+
+/// Two nearly flat spline sheets bound the solid the file writes, not the slab between the planes
+/// they are within a zone of, whose volume is 4 % larger (row PF9052). The truth is worked out from
+/// the net: `z = +-h g(u) g(v)` with `g` the sum of the inner basis functions, so the volume is
+/// `2 h (integral of g dx)^2`: `10 (1 - 2 / (3 (n - 2)))` where the weights are 1, and by Simpson's
+/// rule for the rational net.
+#[test]
+fn two_nearly_flat_spline_sheets_bound_the_solid_between_them() {
+    let here = |p: V| p;
+    let turned = |p: V| {
+        // A turn of the axes by the unit quaternion (1, 2, 2, 4) / 5.
+        let r = [[-15.0, 0.0, 20.0], [16.0, -15.0, 12.0], [12.0, 20.0, 9.0]];
+        r.map(|r| (r[0] * p[0] + r[1] * p[1] + r[2] * p[2]) / 25.0)
+    };
+    let far = |p: V| [p[0] + 300.0, p[1] - 200.0, p[2] + 100.0];
+    let plain = |n: usize| 10.0 * (1.0 - 2.0 / (3.0 * (n as f64 - 2.0)));
+    // `g dx/du` of the net of 3 whose middle weighs 2: `W = 1 + 2 b`, `b = u (1 - u)`,
+    // `g = 4 b / W`, `x = 10 (u^2 + 2 b) / W`.
+    let rational = {
+        let f = |u: f64| {
+            let (b, db) = (u * (1.0 - u), 1.0 - 2.0 * u);
+            let (w, dw) = (1.0 + 2.0 * b, 2.0 * db);
+            let (x, dx) = (u * u + 2.0 * b, 2.0 * u + 2.0 * db);
+            4.0 * b / w * 10.0 * (dx * w - x * dw) / (w * w)
+        };
+        let m = 2000;
+        let s: f64 = (0..=m)
+            .map(|i| {
+                let c = match i {
+                    0 => 1.0,
+                    i if i == m => 1.0,
+                    i if i % 2 == 1 => 4.0,
+                    _ => 2.0,
+                };
+                c * f(f64::from(i) / f64::from(m))
+            })
+            .sum();
+        s / (3.0 * f64::from(m))
+    };
+    let places: [(&str, Put, f64); 3] = [
+        ("here", &here, 10.0),
+        ("turned", &turned, 10.0),
+        ("far", &far, 400.0),
+    ];
+    for (n, weight, across) in [(3, 1.0, plain(3)), (5, 1.0, plain(5)), (3, 2.0, rational)] {
+        for (place, put, size) in places {
+            for h in [1e-3, 1e-5, 3e-6, 1e-7] {
+                let case = format!("{n} points, weight {weight}, {place}, {h:e}");
+                let b = match try_built(&bowed_sheets(n, h, weight, put)) {
+                    Ok(b) => b,
+                    // At 3e-6 and below, under the resolution, the certified sign of the one patch of
+                    // a net of 3 is left undecided (PF8999, PF9266): refused by that name alone.
+                    Err(e) if n == 3 && h <= 3e-6 && e.name() == "sign_undecided" => continue,
+                    Err(e) => panic!("{case}: {e} ({})", e.name()),
+                };
+                assert!(b.findings.list.is_empty(), "{case}: {:?}", b.findings.list);
+                // The sheets are tangent at the corners: a turned or far body's rounding can leave the
+                // side test of its edges undecided there, on nets no plane is read for too.
+                let open = &b.findings.undecided;
+                assert!(
+                    open.iter()
+                        .all(|u| matches!(u, scx_check::Undecided::RadialOrder { .. })),
+                    "{case}: {open:?}"
+                );
+                assert!(place != "here" || open.is_empty(), "{case}: {open:?}");
+                assert!(b.recognized.is_empty(), "{case}: {:?}", b.recognized);
+                let v = volume(
+                    &b.body,
+                    RelAccuracy::new(1e-10).unwrap(),
+                    &mut Scratch::default(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                let want = 2.0 * h * across * across;
+                // The file's own points are rounded where they are written: four roundings of
+                // `size` over the two sheets' 200 mm2.
+                let written = 200.0 * 4.0 * f64::EPSILON * size;
+                assert!(
+                    (v.value - want).abs() <= v.error + written + 1e-11 * want,
+                    "{case}: {v:?} against {want}"
+                );
+            }
+        }
+    }
+}
+
+/// The same rule for locally refined patches, which are read only with their faces: two of them over
+/// one 10 mm square, their middles `h` above and below it, bound the solid between them and not a slab.
+/// Each stands `h g(x) g(y)` off the square, `g` rising to 1 at the middle and falling, whose integral
+/// is 5: the volume is `50 h`.
+#[test]
+fn two_nearly_flat_refined_patches_bound_the_solid_between_them() {
+    for h in [1e-3, 1e-5] {
+        let mut w = W::default();
+        let square = [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+        ]
+        .map(|p| (w.vertex(p), p));
+        let edges: Vec<u64> = (0..4)
+            .map(|i| w.line_edge(square[i], square[(i + 1) % 4], true))
+            .collect();
+        let hats = ["(1,2),(2,1)", "(1,2,3),(1,1,1)", "(2,3),(1,2)"]
+            .map(|on| w.add(format!("LOCAL_B_SPLINE('',1,{on})")));
+        let mut faces = Vec::new();
+        for up in [true, false] {
+            let (mut us, mut vs, mut points) = (Vec::new(), Vec::new(), Vec::new());
+            for i in 0..3 {
+                for j in 0..3 {
+                    let off = if up { h } else { -h };
+                    let z = if (i, j) == (1, 1) { off } else { 0.0 };
+                    us.push(format!("#{}", hats[i]));
+                    vs.push(format!("#{}", hats[j]));
+                    points.push(format!("#{}", w.pt([5.0 * i as f64, 5.0 * j as f64, z])));
+                }
+            }
+            let surface = w.add(format!(
+                "LOCALLY_REFINED_SPLINE_SURFACE('',({}),({}),(0.,0.5,1.),(0.,0.5,1.),({}),({}),\
+                 .INDEPENDENT.,.LR_B_SPLINE.,.F.,.F.,.F.,((0.,1.),(0.,1.)))",
+                us.join(","),
+                vs.join(","),
+                points.join(","),
+                ["1."; 9].join(",")
+            ));
+            let mut uses: Vec<u64> = edges.iter().map(|&e| w.oe(e, up)).collect();
+            if !up {
+                uses.reverse();
+            }
+            let bound = w.bound(&uses, true, true);
+            faces.push(w.face(&[bound], surface, up));
+        }
+        let shell = closed_shell(&mut w, &faces);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+        let b = try_built(&w.file_in(&[solid], 1e-6, false))
+            .unwrap_or_else(|e| panic!("{h:e}: {e} ({})", e.name()));
+        assert!(b.recognized.is_empty(), "{h:e}: {:?}", b.recognized);
+        let v = volume(
+            &b.body,
+            RelAccuracy::new(1e-10).unwrap(),
+            &mut Scratch::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let want = 50.0 * h;
+        assert!(
+            (v.value - want).abs() <= v.error + 1e-9 * want,
+            "{h:e}: {v:?} against {want}"
+        );
+    }
+}
+
+/// A plate 10 mm thick whose spline top's middle control point stands `4e-6` up is read on its
+/// plane still: the move is under a millionth of the plate, and the volume the block's within it.
+#[test]
+fn a_nearly_flat_spline_top_of_a_thick_block_is_its_plane() {
+    // A block's top face is swapped for a degree 2 net, its middle point 4e-6 up.
+    let mut w = W::default();
+    let faces = box_faces(
+        &mut w,
+        [0.0; 3],
+        [10.0; 3],
+        BoxStyle::default(),
+        &mut |_: &mut W, _: f64| Vec::new(),
+    );
+    let net: Vec<String> = [0.0, 5.0, 10.0]
+        .map(|x| {
+            let row = [0.0, 5.0, 10.0].map(|y| {
+                let up = if x == 5.0 && y == 5.0 { 4e-6 } else { 0.0 };
+                format!("#{}", w.pt([x, y, 10.0 + up]))
+            });
+            format!("({})", row.join(","))
+        })
+        .to_vec();
+    let top = w.add(format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',2,2,({}),.UNSPECIFIED.,.F.,.F.,.F.,(3,3),(3,3),(0.,1.),(0.,1.),.UNSPECIFIED.)",
+        net.join(",")
+    ));
+    // The block's last face is its top.
+    let line =
+        w.s.lines()
+            .find(|l| l.starts_with(&format!("#{}=", faces[5])))
+            .unwrap()
+            .to_string();
+    let (head, _) = line.trim_end_matches(",.T.);").rsplit_once(',').unwrap();
+    w.s = w.s.replace(&line, &format!("{head},#{top},.T.);"));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    let b = built(&w.file(&[solid]));
+    let [r] = b.recognized.as_slice() else {
+        panic!("{:?}", b.recognized)
+    };
+    assert!(matches!(r.built_on, scx_surface::Surface::Plane(_)) && r.deviation.mm() <= 4e-6);
+    assert!((vol(&b) - 1000.0).abs() <= 100.0 * 4e-6);
 }
 
 /// Pin `a_spline_face_whose_side_closes_to_its_vertex_within_the_tolerance_reads_with_an_exact_pole`:

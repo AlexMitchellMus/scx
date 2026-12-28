@@ -21,9 +21,9 @@
 use scx_algo::geom::fit::PointSetType;
 use scx_algo::point_set::{PointContainment, PointLoop, PointSet};
 use scx_algo::pseudo_box::{BoxBasis, PseudoBox};
+use scx_base::hash::Rng;
 use scx_num::extent1d::{Extent1d, ExtentPointType};
 use scx_num::extent3d::{Extent3d, LineHit};
-use scx_num::hash::Rng;
 use scx_num::math::EFF_ZERO;
 use scx_num::vector3d::{Axis, Point3, UnitVec3, Vec3};
 
@@ -763,6 +763,144 @@ fn turned_rectangle() {
     let about = s.tight_pbox_about(UnitVec3::Z).unwrap();
     assert!(pts.iter().all(|&p| about.contains_point(p, 1e-9)));
     assert!(about.intervals()[2].length() <= 1e-9);
+}
+
+/// A corner given two times, one rounding step apart, makes an edge with any direction, and
+/// the places of its two vertices along another edge can tie. The box counts all vertices.
+#[test]
+fn a_corner_given_twice_does_not_widen_the_tight_box() {
+    let area = |flat: &[[f64; 2]]| {
+        let pts = flat.iter().map(|&[x, y]| pt(x, y, 0.0)).collect();
+        let tight = PointSet::with_normal(pts, 1e-6, UnitVec3::Z).tight_pbox();
+        tight.unwrap().xy_area()
+    };
+    // a 10 by 5 rectangle, its sides along (0.8, 0.6) and (-0.6, 0.8), and a 10 by 1 one
+    let square_on = [
+        [0.0, 0.0],
+        [8.0, 6.0],
+        [8.0, 6.0_f64.next_up()],
+        [5.0, 10.0],
+        [-3.0, 4.0],
+    ];
+    let thin = [
+        [0.0, 0.0],
+        [3.4928610634749457, 9.37016123614],
+        [2.555844939860946, 9.719447342487495],
+        [-0.9370161236139999, 0.3492861063474946],
+        [-0.937016123614, 0.3492861063474945],
+    ];
+    assert!((area(&square_on) - 50.0).abs() <= 1e-9);
+    assert!((area(&thin) - 10.0).abs() <= 1e-9);
+    // rectangles at any turn, each corner moved by at most a rounding step in a second copy
+    let mut rng = Rng::new(0xc3);
+    for _ in 0..CASES {
+        let (w, h) = (ri(&mut rng, 1, 9), ri(&mut rng, 1, 9));
+        let (s, c) = scx_num::fmath::sin_cos(ri(&mut rng, 1, 1000) / 640.0);
+        let mut flat = Vec::new();
+        for [u, v] in [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]] {
+            let q = [u * c - v * s, u * s + v * c];
+            let step = |x: f64, k: u64| match k {
+                0 => x,
+                1 => x.next_up(),
+                _ => x.next_down(),
+            };
+            flat.push(q);
+            flat.push([
+                step(q[0], rng.next_u64() % 3),
+                step(q[1], rng.next_u64() % 3),
+            ]);
+        }
+        let got = area(&flat);
+        assert!((got - w * h).abs() <= 1e-9 * w * h, "{got}: {flat:?}");
+    }
+}
+
+/// A copy of a point two rounding steps away gives turns that are all rounding, and an edge of a
+/// few of the smallest numbers has a length with no digits. Neither loses the least rectangle:
+/// the areas are those of exact arithmetic.
+#[test]
+fn the_tight_box_of_points_given_twice_is_the_least_one() {
+    let area = |flat: &[[f64; 2]]| {
+        let pts = flat.iter().map(|&[x, y]| pt(x, y, 0.0)).collect();
+        let tight = PointSet::with_normal(pts, 1e-6, UnitVec3::Z).tight_pbox();
+        tight.unwrap().xy_area()
+    };
+    let scattered = [
+        [6413.532324341972, 75421.02917141603],
+        [23297.014111606648, 55285.01017869788],
+        [23297.01411160665, 55285.01017869787],
+        [57129.47906790492, 7178.48543479066],
+        [68927.07265498002, 5599.829564520835],
+        [90034.96326396696, 8096.6543612373125],
+        [92777.98115662177, 9836.265846827713],
+        [86124.36834514582, 74757.7390488645],
+        [34381.97998247332, 93961.0109196008],
+        [11492.465462189255, 81820.62952937584],
+    ];
+    let least = 6756362927.817931;
+    let got = area(&scattered);
+    assert!((got - least).abs() <= 1e-9 * least, "{got}");
+    // a corner at 0, with copies one step of the smallest number away
+    let e = f64::from_bits(1);
+    let cornered = [[0.0, 1.0], [1.0, 0.0], [4.0, 4.0], [e, -e], [-e, e]];
+    let least = 7.84;
+    let got = area(&cornered);
+    assert!((got - least).abs() <= 1e-9 * least, "{got}");
+}
+
+/// The sign of a zero does not change the tight box, whatever the order of the points, with a point
+/// given twice, and along each axis: the least rectangle has its side on the line from (2, 9) to
+/// (-6, 0) and the area 90. The box holds every point.
+#[test]
+fn a_negative_zero_does_not_change_the_tight_box() {
+    let next = 6.0_f64.next_up();
+    let axes = [UnitVec3::X, UnitVec3::Y, UnitVec3::Z];
+    let mut rng = Rng::new(0x1361);
+    for signs in 0..8_u32 {
+        let zero = |bit: u32| if signs >> bit & 1 == 1 { -0.0 } else { 0.0 };
+        let mut flat = vec![
+            [-6.0, zero(0)],
+            [4.0, zero(1)],
+            [-4.0, zero(2)],
+            [6.0, 4.0],
+            [2.0, 9.0],
+            [next, 4.0],
+        ];
+        for doubled in [false, true] {
+            if doubled {
+                flat.push([-6.0, -zero(0)]);
+            }
+            for turn in 0..40 {
+                if turn > 0 {
+                    for i in (1..flat.len()).rev() {
+                        flat.swap(i, (rng.next_u64() % (i as u64 + 1)) as usize);
+                    }
+                }
+                for (k, axis) in axes.into_iter().enumerate() {
+                    for normal in [axis, -axis] {
+                        // the points in the plane 1 across the axis
+                        let pts: Vec<Point3> = flat
+                            .iter()
+                            .map(|&[x, y]| match k {
+                                0 => pt(1.0, x, y),
+                                1 => pt(y, 1.0, x),
+                                _ => pt(x, y, 1.0),
+                            })
+                            .collect();
+                        let set = PointSet::with_normal(pts.clone(), 1e-6, normal);
+                        let about = set.tight_pbox_about(normal);
+                        for tight in [set.tight_pbox().unwrap(), about.unwrap()] {
+                            let got = tight.xy_area();
+                            assert!((got - 90.0).abs() <= 1e-12 * 90.0, "{got}: {pts:?}");
+                            for &p in &pts {
+                                assert!(tight.contains_point(p, 1e-13), "{p:?} of {pts:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ----- closed loops -----------------------------------------------------------------------

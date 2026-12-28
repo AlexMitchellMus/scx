@@ -24,8 +24,10 @@ use std::collections::BTreeSet;
 
 use scx_brep::{Brep, Face, FaceId, Finished};
 use scx_curve::Curve;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::AXIS_TOLERANCE;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
@@ -386,6 +388,66 @@ impl Held {
         self.into.map_or(p, |t| t.back.apply(p))
     }
 
+    /// An allowance for how far a box of the frame, as this type and [`Extent3d::expanded`] make
+    /// it in plain doubles, can stand inside the box that exact arithmetic on the same frame
+    /// gives; `reach` is at least the sum of the magnitudes of any world point the box is made
+    /// of, plus twice that of the origin of what it bounds. It counts the rounding of places
+    /// only: how far round its axis a parameter stands is not in `reach`, and [`Held::surface`]
+    /// encloses what the turn does to it.
+    ///
+    /// Counted by reading, not proved in intervals. In world coordinates the enclosures are
+    /// rounded outward already and only the growing of a box is not, twice at most, by half a
+    /// unit in the last place each. A turned origin or control point is off by at most four
+    /// roundings of the sum of its magnitudes. A turned frame's axes are each unit and square to
+    /// [`AXIS_TOLERANCE`] and its lengths scaled within 16 roundings, so a point `d` from the
+    /// origin is off by at most `48 EPSILON d` more, and `d` is no more than the point's
+    /// magnitudes and the origin's.
+    pub(crate) fn drift(&self, reach: f64) -> f64 {
+        let roundings = if self.is_world() { 4.0 } else { 64.0 };
+        roundings * f64::EPSILON * reach
+    }
+
+    /// A box in the frame holding every point within `grow` of `s` over `uv`, proved: `s` is
+    /// enclosed on its own parameters and never turned. In a turned frame each side is the range
+    /// of `s` along that axis of the frame, taken as it stands ([`Surface::along_form`]), rounded
+    /// outward, so neither the turn's rounding nor a parameter many turns round loses a point.
+    /// `None` where `s` has no enclosure or `grow` is no finite length.
+    pub(crate) fn surface_grown(&self, s: &Surface, uv: Extent2d, grow: f64) -> Option<Extent3d> {
+        if !(grow >= 0.0 && grow.is_finite()) {
+            return None;
+        }
+        let ([x, y, z], grow) = if let Some(t) = self.into {
+            let form = s.along_form(uv)?;
+            let along = |axis| form.range_along(axis);
+            // An axis is a unit vector to its tolerance, so a step of `grow` may count as a
+            // rounding more along it.
+            (
+                [
+                    along(t.back.x_axis())?,
+                    along(t.back.y_axis())?,
+                    along(t.back.z_axis())?,
+                ],
+                (Ivl::from(grow) * Ivl::from(1.0 + AXIS_TOLERANCE)).hi,
+            )
+        } else {
+            let b = s.box_over(uv)?;
+            let side = |i: Extent1d| Ivl::new(i.min(), i.max());
+            (
+                [
+                    side(b.x_interval()),
+                    side(b.y_interval()),
+                    side(b.z_interval()),
+                ],
+                grow,
+            )
+        };
+        let side = |i: Ivl| {
+            let i = i + Ivl::new(-grow, grow);
+            Extent1d::new(i.lo, i.hi)
+        };
+        Some(Extent3d::from_intervals(side(x)?, side(y)?, side(z)?))
+    }
+
     /// The box in the frame of the world points `points`.
     pub(crate) fn hull(&self, points: impl IntoIterator<Item = Point3>) -> Option<Extent3d> {
         Extent3d::hull(points.into_iter().map(|p| self.point(p)))
@@ -436,14 +498,25 @@ impl Held {
     }
 
     /// The box in the frame of `c` over `[a, b]`: the curve turned into the frame, enclosed
-    /// over the turned range.
+    /// over the turned range. A conic's parameter is an angle and a turn keeps it to the bit; where
+    /// a spline's control points were moved past the turn's own rounding, the box is grown by as
+    /// much.
     pub(crate) fn curve(&self, c: &Curve, a: f64, b: f64) -> Result<Extent3d, LocalError> {
         let Some(t) = self.into else {
             return enclose(c, a, b);
         };
-        let (turned, shift) = c.transformed(&t.into).map_err(|_| LocalDefect::NoBox)?;
+        let (turned, shift, moved) = c
+            .transformed_within(&t.into)
+            .map_err(|_| LocalDefect::NoBox)?;
         let (s, e) = (shift.apply(a), shift.apply(b));
-        enclose(&turned, s.min(e), s.max(e))
+        let turned = enclose(&turned, s.min(e), s.max(e))?;
+        if moved == 0.0 {
+            return Ok(turned);
+        }
+        (moved > 0.0)
+            .then(|| turned.expanded(moved))
+            .flatten()
+            .ok_or_else(|| LocalDefect::NoBox.into())
     }
 
     /// [`Held::curve`] where `world` is the world box of `c` over `[a, b]` already: that box
@@ -462,6 +535,11 @@ impl Held {
     }
 
     /// The box in the frame of `s` over the uv box `uv`.
+    ///
+    /// A cylinder's `u` is a length, scaled with its radius by the turn's own rounding. Many turns
+    /// out, the scaled `u` over the scaled period, each rounded once, is another angle: at
+    /// `u = 2^40` on a radius of 10 mm by 1.4e-4 mm of arc. So `u` is carried over by the ratio of
+    /// the two cylinders' own arcs, rounded outward: the same place on the same arc.
     pub(crate) fn surface(&self, s: &Surface, uv: Extent2d) -> Option<Extent3d> {
         let Some(t) = self.into else {
             return s.box_over(uv);
@@ -474,7 +552,12 @@ impl Held {
             scx_num::vector2d::Point2::new(lo.x, hi.y),
             scx_num::vector2d::Point2::new(hi.x, lo.y),
         ];
-        let over = Extent2d::hull(corners.map(|p| map.apply(p)))?;
+        let mut over = Extent2d::hull(corners.map(|p| map.apply(p)))?;
+        if let (Surface::Cylinder(was), Surface::Cylinder(is)) = (s, &turned) {
+            let arcs = Ivl::from(is.arcs().span()) / Ivl::from(was.arcs().span());
+            let u = Ivl::new(lo.x, hi.x) * arcs;
+            over = Extent2d::from_bounds(u.lo, over.min().y, u.hi, over.max().y)?;
+        }
         turned.box_over(over)
     }
 

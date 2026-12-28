@@ -174,7 +174,9 @@ fn integral(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
 /// front face the top round takes `y1(z) = r - sqrt(r^2 - (z - H + r)^2)` deep on the mitre's
 /// far side, the upright `y2(x) = r - sqrt(r^2 - (x - r)^2)` on its near side. The top
 /// round's depth is integrated over `z` in closed form (`f`); over `x` the substitution
-/// `x = r (1 - cos t)` takes both square roots' ends smooth.
+/// `x = r (1 - cos t)` takes both square roots' ends smooth. Past the height the top round keeps
+/// the floor's front edge (PF7336, Brett D123): its ball stands `c = sqrt(r^2 - (r - H)^2)` in, not
+/// `r`, and the two cross where `(c - y2(x))^2 = r^2 - (z - H + r)^2`.
 fn mitred(r: f64) -> f64 {
     mitred_on(L, H, r)
 }
@@ -183,9 +185,11 @@ fn mitred(r: f64) -> f64 {
 /// same body mirrored top to bottom.
 fn mitred_on(l: f64, h: f64, r: f64) -> f64 {
     use core::f64::consts::FRAC_PI_2;
+    let past = (r - h).max(0.0);
+    let c = (r * r - past * past).sqrt();
     let f = |u: f64| {
         let u = u.clamp(-r, r);
-        r * u - 0.5 * (u * (r * r - u * u).max(0.0).sqrt() + r * r * fmath::asin(u / r))
+        c * u - 0.5 * (u * (r * r - u * u).max(0.0).sqrt() + r * r * fmath::asin(u / r))
     };
     // the top round's depth from `z0` up to the top
     let top = |z0: f64| f(r) - f(z0.max(h - r) - (h - r));
@@ -198,12 +202,16 @@ fn mitred_on(l: f64, h: f64, r: f64) -> f64 {
     };
     // the area taken at `x`: the upright below the mitre, the top round above it
     let taken = |x: f64| {
-        let c = (h - x).clamp(0.0, h);
-        upright(x) * c + top(c)
+        let d = upright(x);
+        let in_by = (c - d).max(0.0);
+        let half = (r * r - in_by * in_by).max(0.0).sqrt();
+        let z = (h - r + half).clamp(0.0, h);
+        d * z + top(z)
     };
     let in_t = |t: f64| taken(r * (1.0 - fmath::cos(t))) * r * fmath::sin(t);
     let mut gone = if h < r {
-        let th = fmath::acos(1.0 - h / r);
+        // where the upright's round is as deep as the top round is at the top
+        let th = fmath::acos((1.0 - (1.0 - c / r) * (1.0 - c / r)).sqrt());
         integral(in_t, 0.0, th) + integral(in_t, th, FRAC_PI_2)
     } else {
         integral(in_t, 0.0, FRAC_PI_2) + integral(taken, r, h)
@@ -345,7 +353,15 @@ fn front_and_left_top(r: f64) -> Result<Brep, scx_blend::InsertError> {
     Ok(out)
 }
 
-/// [`front_and_left_top`]'s body by another route, for `r` from 15 to 20: the block less the
+/// How far in along the floor the floor round's ball stands: its radius, or past the block's
+/// height where it keeps the front face's top edge (PF7336, Brett D123), tangent to the floor and
+/// through that edge.
+fn centre(r: f64) -> f64 {
+    let past = (r - H20).max(0.0);
+    (r * r - past * past).sqrt()
+}
+
+/// [`front_and_left_top`]'s body by another route, for `r` from 15: the block less the
 /// floor round's section along the block, less the top round's along it, plus what both take
 /// (the top round's section at height `z` reaches `5 - sqrt(25 - (z - 15)^2)` in from the
 /// left, the floor round `r - sqrt(r^2 - (z - r)^2)` in from the front below `r`).
@@ -354,13 +370,15 @@ fn front_and_left_top_by_parts(r: f64) -> f64 {
     let top = |z: f64| 5.0 - (25.0 - (z - 15.0) * (z - 15.0)).max(0.0).sqrt();
     let floor = |z: f64| {
         if z < r {
-            r - (r * r - (z - r) * (z - r)).max(0.0).sqrt()
+            centre(r) - (r * r - (z - r) * (z - r)).max(0.0).sqrt()
         } else {
             0.0
         }
     };
     let both = integral(|z| top(z) * floor(z), 15.0, r.min(H20));
-    L50 * L50 * H20 - L50 * corner(r) - L50 * corner(5.0) + both
+    // from the floor up: the section ends in a square root there, `z = u^2` takes it smooth
+    let front = integral(|u| 2.0 * u * floor(u * u), 0.0, r.min(H20).sqrt());
+    L50 * L50 * H20 - L50 * front - L50 * corner(5.0) + both
 }
 
 /// Row `PF3151`: the floor round at the block's height uses up the front face, on which the
@@ -368,22 +386,14 @@ fn front_and_left_top_by_parts(r: f64) -> f64 {
 /// was cut by the front face's plane, which the floor round takes whole); now within the zone
 /// of 20 the floor round is read off the face, as past 20, and the two build their single
 /// rounds' `A ∩ B`, continuous through 20 (45439.997400 at 20; the pin refuses there,
-/// `NotSolid`, and builds 45000.862785 at 21, as scx does).
+/// `NotSolid`). At 21 the floor round keeps the front face's top edge (PF7336, Brett D123), where the
+/// pin rolls past it, 45000.862785.
 #[test]
 fn a_floor_round_as_high_as_the_block_meets_the_left_top_round_as_both_alone() {
-    for (r, pin) in [
-        (H20 - 1e-6, None),
-        (H20, None),
-        (21.0, Some(45_000.862_785)),
-    ] {
+    for r in [H20 - 1e-6, H20, 21.0] {
         let v = volume_of(&front_and_left_top(r).unwrap_or_else(|e| panic!("r {r}: {e:?}")));
-        if r <= H20 {
-            let truth = front_and_left_top_by_parts(r);
-            assert!((v - truth).abs() < 1e-6, "r {r}: {v} != {truth}");
-        }
-        if let Some(pin) = pin {
-            assert!((v - pin).abs() < 1e-6, "r {r}: {v} != the pin's {pin}");
-        }
+        let truth = front_and_left_top_by_parts(r);
+        assert!((v - truth).abs() < 1e-6, "r {r}: {v} != {truth}");
     }
     let at = volume_of(&front_and_left_top(H20).unwrap());
     assert!((at - 45_439.997_400).abs() < 1e-6, "R20: {at}");
@@ -456,7 +466,7 @@ fn floor_corner(r: f64, upright: bool) -> Brep {
 /// `r - sqrt(r^2 - (z - r)^2)` in from the front).
 fn floor_corner_by_parts(r: f64) -> f64 {
     let left = |z: f64| 5.0 - (25.0 - (z - 5.0) * (z - 5.0)).max(0.0).sqrt();
-    let floor = |z: f64| r - (r * r - (z - r) * (z - r)).max(0.0).sqrt();
+    let floor = |z: f64| centre(r) - (r * r - (z - r) * (z - r)).max(0.0).sqrt();
     // both sections end in a square root at the floor: `z = u^2` takes it smooth
     let smooth = |f: &dyn Fn(f64) -> f64, b: f64| integral(|u| 2.0 * u * f(u * u), 0.0, b.sqrt());
     let front = smooth(&floor, H20);
@@ -465,13 +475,37 @@ fn floor_corner_by_parts(r: f64) -> f64 {
     L50 * L50 * H20 - L50 * front - L50 * side + both
 }
 
+/// What the upright's round of 5 takes that the floor round `r` leaves: at height `z` the section
+/// past the floor round's depth `b`, `5 - sqrt(25 - (x - 5)^2) > b`, from where `b` falls to 5 (the
+/// left floor round, 5 high, ends below that).
+fn upright_left_by(r: f64) -> f64 {
+    let c = centre(r);
+    let from = r - (r * r - (c - 5.0) * (c - 5.0)).sqrt();
+    assert!(from > 5.0);
+    // the area under the upright's round from its face to `x`
+    let under = |x: f64| {
+        let at = |x: f64| {
+            let u = x - 5.0;
+            5.0 * x - 0.5 * (u * (25.0 - u * u).max(0.0).sqrt() + 25.0 * fmath::asin(u / 5.0))
+        };
+        at(x) - at(0.0)
+    };
+    let left = |z: f64| {
+        let b = (c - (r * r - (z - r) * (z - r)).max(0.0).sqrt()).clamp(0.0, 5.0);
+        let x = 5.0 - (25.0 - (5.0 - b) * (5.0 - b)).max(0.0).sqrt();
+        under(x) - b * x
+    };
+    integral(left, from, H20)
+}
+
 /// Row `PF3176`: at `r = 25`, five times the left floor round, the left round's rail on the
 /// left face stops where the trace's reach ends, on the floor round's arc there, (0, 10, 5),
 /// and the arc's circle runs through (0, 40, 5), where the run-out scan starts: main took that
 /// one by the sign of a rounding and built a Full-clean body 71.2 too large, from about 1e-13
 /// either side of 25. Now the rail ends where it stopped, continuous with 25 +- 1e-6 and equal
-/// to the integral (43165.883404 at 25, the pin's too). With the upright, the three-edge corner
-/// keeps its single rounds' `A ∩ B ∩ C` (43153.844851 at 25), as either side.
+/// to the integral, the floor round keeping the front face's top edge (PF7336, Brett D123; rolled
+/// past it, 43165.883404 at 25, the pin's too). With the upright, the three-edge corner keeps its
+/// single rounds' `A ∩ B ∩ C` (43153.844851 rolled past), as either side.
 #[test]
 fn a_floor_round_five_times_the_left_floor_round_ends_it_on_its_arc() {
     for r in [25.0 - 1e-6, 25.0 - 1e-13, 25.0, 25.0 + 1e-14, 25.0 + 1e-6] {
@@ -480,9 +514,10 @@ fn a_floor_round_five_times_the_left_floor_round_ends_it_on_its_arc() {
         assert!((v - truth).abs() < 1e-6, "r {r}: {v} != {truth}");
     }
     let at = volume_of(&floor_corner(25.0, false));
-    assert!((at - 43_165.883_404).abs() < 1e-6, "R25: {at} != the pin's");
-    for (r, abc) in [(25.0 - 1e-13, 43_153.844_851), (25.0, 43_153.844_851)] {
+    assert!((at - floor_corner_by_parts(25.0)).abs() < 1e-6, "R25: {at}");
+    for r in [25.0 - 1e-13, 25.0] {
         let v = volume_of(&floor_corner(r, true));
+        let abc = floor_corner_by_parts(r) - upright_left_by(r);
         assert!((v - abc).abs() < 1e-5, "r {r} three edges: {v} != {abc}");
     }
 }
@@ -1238,7 +1273,10 @@ fn a_floor_round_past_the_height_rounds_the_top_front_edge_it_leaves() {
 /// along the top front's span. Only the floor round, which took the front face, replaced the
 /// top front edge, so the top front ask goes to the floor round's edge on the top whatever
 /// the order of the asks: the body one round after the other, 40888.723861 (the closed form
-/// one after the other at 20.1 and 5, less the back top round's removal), Full-clean. Before,
+/// one after the other at 20.1 and 5, less the back top round's removal), Full-clean; since PF7336
+/// (Brett D123) the back top round keeps its face's floor edge and takes
+/// `50 * 20 (20.1 - sqrt(20.1^2 - 0.1^2))` less. The floor round's far edge is the top front one,
+/// itself picked, so it is not kept. Before,
 /// with the back top round first the ask went to its tangent rail and the call refused
 /// (`Plan(Read { Smooth })`); main carried the top front (`A ∩ B`, 41086.318529).
 #[test]
@@ -1257,6 +1295,7 @@ fn a_round_sharing_only_a_kept_face_is_not_the_successor() {
         size: Size::Radius(mm(20.1)),
         section: Section::Circle,
     };
+    let want = 40_888.723_861 + L50 * H20 * (20.1 - centre(20.1));
     for (name, asks) in [
         ("FF, TF, BT", vec![ff(), tf(), bt()]),
         ("BT, FF, TF", vec![bt(), ff(), tf()]),
@@ -1265,7 +1304,7 @@ fn a_round_sharing_only_a_kept_face_is_not_the_successor() {
         ("{BT, FF}, TF", vec![both.clone(), tf()]),
     ] {
         let v = volume_of(&built(&body, &asks));
-        assert!((v - 40_888.723_861).abs() < 1e-6, "{name}: {v}");
+        assert!((v - want).abs() < 1e-6, "{name}: {v}");
     }
 }
 

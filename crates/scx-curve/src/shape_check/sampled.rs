@@ -44,7 +44,7 @@
 
 use std::sync::Arc;
 
-use scx_algo::global_solve::{Accumulator, Join, Operation, SolveOptions};
+use scx_algo::global_solve::{Accumulator, Join, Looks, Operation, SolveOptions};
 use scx_algo::local_solve1d::{Goal, LocalSolve1d, Outcome, SolverAlgorithm};
 use scx_algo::solution::{Solution, SortKey};
 use scx_num::budget::{Budget, Stop};
@@ -355,7 +355,7 @@ fn objective(
 
 /// The pin's `GlobalPropertyAnalysis` minimising `which` over the curve (module docs): its
 /// answers as `(parameter, value)` (a range's start), in its order. One piece's units of the
-/// budget per piece.
+/// budget per piece, and the walks over the answers held.
 fn least(
     licence: &Licence<'_>,
     curve: &Curve,
@@ -369,6 +369,7 @@ fn least(
     };
     let domain = c.domain();
     let named = Named(domain);
+    let mut looks = Looks::new();
     let mut found = Accumulator::new(SolveOptions::new(Operation::Minimize, sep));
     let units = enclosure_units(curve);
     let cuts = pieces(curve, domain)?;
@@ -408,11 +409,27 @@ fn least(
             }
             if serendipities >= 3 {
                 let range = Solution::range((value, [a]), (value, [b])).with_objects([Some(named)]);
-                found.add_sorted(&range, SortKey::ByFirstParameter, Join::Touching);
+                let key = SortKey::ByFirstParameter;
+                found.add_sorted_paid::<PropertyError>(
+                    &range,
+                    key,
+                    Join::Touching,
+                    &mut looks,
+                    budget,
+                    stop,
+                )?;
                 break;
             }
             let point = Solution::point(value, [t]).with_objects([Some(named)]);
-            found.add_sorted(&point, SortKey::ByValueWithParameter, Join::Touching);
+            let key = SortKey::ByValueWithParameter;
+            found.add_sorted_paid::<PropertyError>(
+                &point,
+                key,
+                Join::Touching,
+                &mut looks,
+                budget,
+                stop,
+            )?;
         }
     }
     Ok(found

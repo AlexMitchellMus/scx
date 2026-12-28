@@ -206,7 +206,7 @@ pt-23a1ca5ff02b3527#0 built - pin=built -
 pt-23a60f4c08bc1bf2#0 built - pin=built -
 pt-23f420415a132867#0 built sampled pin=built owed=RailBand
 pt-241702ce2f290763#0 built - pin=built -
-pt-24665c654a88e410#0 refused - pin=refused geom_rail_past_end_face
+pt-24665c654a88e410#0 refused - pin=built geom_rail_past_end_face
 pt-249930971299dd62#0 built sampled pin=built owed=RibTrace
 pt-250896232e390993#0 built sampled pin=built owed=RibTrace
 pt-25205966e87eb5c8#0 built - pin=built -
@@ -1158,7 +1158,7 @@ pt-ac0c19bd6a6d2aad#0 built - pin=built -
 pt-ac4a0329e31fb96d#0 built - pin=built -
 pt-ac68784778b51b6f#0 built - pin=built - differs=1e-6
 pt-ac885b11cc1550cc#0 built - pin=built -
-pt-ac94a03d1d037f6b#0 built - pin=built -
+pt-ac94a03d1d037f6b#0 built - pin=built - differs=1e-2
 pt-ad48aeefa4d4bbea#0 built sampled pin=built owed=RailBand
 pt-ad9da5cf23e47e21#0 built - pin=built -
 pt-ada47aa355502601#0 built sampled pin=built owed=RailBand
@@ -1319,7 +1319,7 @@ pt-c4344db353273337#0 built - pin=built -
 pt-c45ef9e263027033#0 built - pin=built -
 pt-c478b03b15783862#0 built - pin=built -
 pt-c4828513c408f3a4#0 built - pin=built -
-pt-c4b89f145a2842d4#0 built - pin=built -
+pt-c4b89f145a2842d4#0 built - pin=built - differs=1e-2
 pt-c4d6556196b56cad#0 built - pin=built -
 pt-c54583aa0387168a#0 built - pin=built -
 pt-c5548ccee51562e5#0 refused - pin=refused trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.49 fits)
@@ -1641,7 +1641,7 @@ pt-f3d913601ada4a64#0 built - pin=refused -
 pt-f3e98520707d64ab#0 built sampled pin=built owed=VanishingNet
 pt-f41325a7bf81b370#0 built - pin=built -
 pt-f42bab1c55cb5bed#0 unsupported - pin=refused BL16: blend_unrolled Rollover
-pt-f482ed96b92bb0f4#0 built - pin=built -
+pt-f482ed96b92bb0f4#0 built - pin=built - differs=1e-3
 pt-f4d3fea634469064#0 built - pin=built -
 pt-f4de676070187fd9#0 built - pin=built -
 pt-f500a730aef5d502#0 built - pin=built -

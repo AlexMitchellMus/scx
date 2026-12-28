@@ -214,6 +214,8 @@ pub struct RadialLaw {
     direction: UnitVec3,
     angles: Vec<f64>,
     offsets: Vec<f64>,
+    /// Every offset is nought ([`RadialLaw::is_nought`]), told once: a law may be long.
+    nought: bool,
 }
 
 /// Where a turn lies in a law: on a held stretch, or on the segment from `angles[i]`.
@@ -268,6 +270,7 @@ impl RadialLaw {
         Ok(Self {
             direction,
             angles,
+            nought: offsets.iter().all(|&o| o == 0.0),
             offsets,
         })
     }
@@ -369,8 +372,8 @@ impl RadialLaw {
 
     /// Every offset nought: the law moves nothing.
     #[must_use]
-    pub fn is_nought(&self) -> bool {
-        self.offsets.iter().all(|&o| o == 0.0)
+    pub const fn is_nought(&self) -> bool {
+        self.nought
     }
 
     /// The law of the turn run the other way, `delta'(-a) = delta(a)`, exactly.
@@ -379,6 +382,7 @@ impl RadialLaw {
             direction: self.direction,
             angles: self.angles.iter().rev().map(|&a| -a).collect(),
             offsets: self.offsets.iter().rev().copied().collect(),
+            nought: self.nought,
         }
     }
 }
@@ -796,10 +800,10 @@ impl Screw {
     /// The screw about the line through `origin` along `axis`, rising `pitch` per whole turn
     /// (`theta` right handed about `axis`), over `turn` (radians), with the radial law
     /// `law`; its stations cut the turn into spans of at most `pi / 4`, the law's angles
-    /// inside the turn among them, as few as hold the net within `res.net_goal()` of the
-    /// definition: a third of the zone, so a wall read on its net, its accuracy that bound
-    /// and twice the bound more, stays under the zone (row PF3083; at `res.approx()`, half
-    /// the zone, every pair of such a wall was refused before anything was asked).
+    /// inside the turn among them. Without a moving radial law the goal is
+    /// `res.net_goal()`, a third of the zone: a wall's own bound and twice that bound
+    /// more on its net stay within the zone (PF3083). With a changing offset, use
+    /// a tenth of the zone per pad, leaving four fifths for the trim records (#742).
     ///
     /// # Errors
     ///
@@ -819,7 +823,23 @@ impl Screw {
         // perf: the net goal (a third of the zone, row PF3083) cuts more stations than the
         // approximation tolerance did; each wall evaluates and certifies more spans (research
         // 88, "PF3083 proc-ssi-3 as built").
-        Self::within(origin, axis, pitch, turn, law, res.net_goal().mm(), &[])
+        // A radial run-out is cut across the rows, so a rim can have a larger
+        // record than the wall's own fit. Choose the tighter net here, before
+        // any pcurve is made: different stations change the map t -> theta.
+        let moving = law.as_ref().is_some_and(|l| {
+            l.angles().windows(2).zip(l.offsets().windows(2)).any(|(t,w)| {
+                matches!((t,w), ([lo,hi],[a,b]) if *lo < turn.max() && *hi > turn.min() && a != b)
+            })
+        });
+        // The fit can cost a pad on the trim itself as well as two in the
+        // crossing check. Leave room beyond the half-zone approximation for
+        // the end records too. The check still reads the actual records.
+        let goal = if moving {
+            res.zone().mm() / 10.0
+        } else {
+            res.net_goal().mm()
+        };
+        Self::within(origin, axis, pitch, turn, law, goal, &[])
     }
 
     /// The screw of [`Screw::new`] with no law, its stations holding the net within `goal`
@@ -1290,6 +1310,12 @@ impl Screw {
         self.stations.len().saturating_sub(1)
     }
 
+    /// How many spans [`Screw::partials_over`] reads over `lo..hi`.
+    pub(crate) fn spans_over(&self, lo: f64, hi: f64) -> usize {
+        let from = self.span_of(lo, Approach::Above);
+        self.span_of(hi, Approach::Below).saturating_sub(from) + 1
+    }
+
     /// The span holding `t`, `side` picking at a station; the end spans reach past the turn.
     pub(crate) fn span_of(&self, t: f64, side: Approach) -> usize {
         let n = self.spans();
@@ -1667,6 +1693,31 @@ impl Span {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_moving_radius_reserves_extra_room_for_trims() {
+        let res = Resolution::DEFAULT;
+        let goal = res.net_goal().mm();
+        let turn = Extent1d::new(0.0, 3.0 * TAU).unwrap();
+        let make = |law| Screw::new(Point3::ORIGIN, Vec3::Z, 2.0, turn, law, res).unwrap();
+        // Keep the constant-depth control's exact stations (#742).
+        assert_eq!(
+            make(None),
+            Screw::breaking(Point3::ORIGIN, Vec3::Z, 2.0, turn, goal, &[]).unwrap()
+        );
+        let law = |start| {
+            RadialLaw::new(Vec3::X, vec![start, start + TAU / 2.0], vec![0.0, 0.9]).unwrap()
+        };
+        assert_eq!(
+            make(Some(law(turn.max()))).stations(),
+            make(None).stations()
+        );
+        let flat = RadialLaw::new(Vec3::X, vec![0.0, turn.max()], vec![0.9, 0.9]).unwrap();
+        assert_eq!(make(Some(flat)).stations(), make(None).stations());
+        let moving = make(Some(law(2.5 * TAU)));
+        assert!(moving.approx() <= res.zone().mm() / 10.0);
+        assert!(moving.stations().contains(&(2.5 * TAU)));
+    }
 
     /// The pin's `atan_is_enclosed`: the series encloses `atan` tightly on its range and is
     /// the whole line outside.

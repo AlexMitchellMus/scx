@@ -11,6 +11,7 @@
     clippy::indexing_slicing
 )]
 
+use scx_base::hash::Rng;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -19,7 +20,6 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
-use scx_num::hash::Rng;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};

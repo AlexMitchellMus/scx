@@ -69,13 +69,13 @@ use scx_num::interval::{Ivl, round_up};
 use scx_num::math::EFF_ZERO;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{Ended, FitError};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, Closest, CurveKind, Definition, GapError, GapRoute, PcurveAim, PcurveError,
-    PcurveFitError, Pole, Short, Standing, Surface, SurfaceKind, curve_surface_gap,
+    PcurveFitError, Pole, Short, Sphere, Standing, Surface, SurfaceKind, curve_surface_gap,
     flat_projection, is_chart_image, lifts_in_kind, pcurve_edge_gap, pcurve_edge_gap_then,
     pcurve_gap_route, pcurve_gap_under, pcurve_net_proof, pcurve_of_projection, pcurve_seen_gap,
     pcurve_standing, rounding_covers_radius, ruling_past_apex, samples_bound_a_turn,
@@ -1467,6 +1467,22 @@ impl Draft {
                                         flat_projection,
                                     ),
                                     PcurveError::NoClosedForm { .. }
+                                        if matches!(
+                                            (curve, surface),
+                                            (Curve::Nurbs(_), Surface::Sphere(_))
+                                        ) =>
+                                    {
+                                        // No circle of the ball is near it, so what its
+                                        // neighbours do at its ends is not asked.
+                                        let vertex = [view.start(), view.end()].map(|v| {
+                                            v.map(|v| (v.point(), reach(v.accuracy(), zone)))
+                                        });
+                                        let c = (curve, surface, interval);
+                                        fitter.ended_at_pole(edge, c, res, target, vertex).map_err(
+                                            |cause| PcurveWriteError::Fit { edge, cause },
+                                        )?
+                                    }
+                                    PcurveError::NoClosedForm { .. }
                                         if matches!(curve, Curve::Circle(_))
                                             || matches!(surface, Surface::Procedural(_)) =>
                                     {
@@ -1474,6 +1490,14 @@ impl Draft {
                                             v.map(|v| (v.point(), reach(v.accuracy(), zone)))
                                         });
                                         let [a, b] = vertex;
+                                        // The scan reads every use of the loop: a unit each 64, so that an
+                                        // ordinary loop's work is as it was.
+                                        fitter.budget.charge(uses.len() as u64 / 64).map_err(
+                                            |x| PcurveWriteError::Fit {
+                                                edge,
+                                                cause: FitCause::Exhausted(x),
+                                            },
+                                        )?;
                                         let [before, after] = self.neighbours_ends(uses, edge);
                                         let held = [
                                             Held {
@@ -1485,12 +1509,18 @@ impl Draft {
                                                 next: after,
                                             },
                                         ];
-                                        fitter
+                                        let c = (curve, surface, interval);
+                                        match fitter
                                             .near(edge, curve, surface, interval, target, &held)
-                                            .or_else(|| {
-                                                let c = (curve, surface, interval);
-                                                fitter.ended_at_pole(edge, c, res, target, vertex)
-                                            })
+                                        {
+                                            Some(found) => Some(found),
+                                            None => fitter
+                                                .ended_at_pole(edge, c, res, target, vertex)
+                                                .map_err(|cause| PcurveWriteError::Fit {
+                                                    edge,
+                                                    cause,
+                                                })?,
+                                        }
                                     }
                                     _ => None,
                                 };
@@ -2486,7 +2516,7 @@ fn lifted(surface: &Surface, pc: &Curve2, pc2: &Curve2, over: Extent1d, d: Vec2)
 fn speeds(surface: &Surface, over: Extent2d, by: [f64; 2]) -> Option<f64> {
     let (su, sv) = (surface.jet1_over(over).map(|j| (j.su, j.sv)))
         .or_else(|| surface.swept_jet_over(over).map(|j| (j.su, j.sv)))?;
-    let size = |v: scx_num::vector3d::Vec3<Ivl>| {
+    let size = |v: Vec3<Ivl>| {
         let sq = |c: Ivl| Ivl::from(c.mag()).mul_ulp(Ivl::from(c.mag()));
         sq(v.x).add_ulp(sq(v.y)).add_ulp(sq(v.z)).sqrt()
     };
@@ -3734,6 +3764,138 @@ fn circle_to_pole(
     Circle::new(frame, Length::from_mm(to.length()), c.sense()).ok()
 }
 
+/// The spline `curve` of the ball `ball` over `interval`, moved on the ball so that each end within
+/// `zone` of a pole and held to it ([`held_to_pole`]) is at the pole, and an end that is not stays;
+/// `None` where neither end is moved.
+///
+/// Each place `p` moves by `w x (p - o)`, `o` the ball's centre: a turn of the ball to first order,
+/// so the curve stays on the ball, and by no more than its ends do. `w` runs evenly over the
+/// interval from the first end's turn to the last's, read at the control points' own parameters,
+/// and a translation that runs evenly too takes up what that leaves at the two ends.
+///
+/// The curve is not cut to the interval: a section cut a rounding past one of its knots would get
+/// a span that long, over which no fit is proved. So all its control points are read, however short
+/// the interval: only once an end is to be moved, and charged first ([`POLE_WALKS`] units each),
+/// the stop flag read between blocks of them.
+///
+/// # Errors
+///
+/// [`FitCause::Exhausted`] and [`FitCause::Stopped`].
+fn spline_to_poles(
+    curve: &NurbsCurve<3>,
+    ball: &Sphere,
+    interval: Extent1d,
+    zone: f64,
+    held: [Option<(Point3, f64)>; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<NurbsCurve<3>>, FitCause> {
+    stop.check().map_err(|_| FitCause::Stopped)?;
+    budget.charge(2).map_err(FitCause::Exhausted)?;
+    let Some(ends) = turns_to_poles(curve, ball, interval, zone, held) else {
+        return Ok(None);
+    };
+    let work = POLE_WALKS.saturating_mul(curve.points().len() as u64);
+    budget.charge(work).map_err(FitCause::Exhausted)?;
+    turned_to_poles(curve, ball, interval, &ends, stop)
+}
+
+/// The walks [`turned_to_poles`] takes over a spline's control points: their shares, and the points,
+/// the weights and the knots of each of the two curves it makes.
+const POLE_WALKS: u64 = 7;
+
+/// The control points [`turned_to_poles`] walks between two looks at the stop flag.
+const POLE_POLL: usize = 1024;
+
+/// An end of a spline to be moved: its place on the curve, and the pole it goes to with the turn
+/// that takes it there, where it is to go to one.
+type PoleEnd = ([f64; 3], Option<(Point3, Vec3)>);
+
+/// Which ends of [`spline_to_poles`]' curve are moved; `None` where neither is.
+fn turns_to_poles(
+    curve: &NurbsCurve<3>,
+    ball: &Sphere,
+    interval: Extent1d,
+    zone: f64,
+    held: [Option<(Point3, f64)>; 2],
+) -> Option<[PoleEnd; 2]> {
+    let o = ball.frame().origin();
+    let r2 = ball.radius().mm() * ball.radius().mm();
+    let (lo, hi) = (interval.min(), interval.max());
+    let from = curve.point(lo, Approach::Above).ok()?;
+    let to = curve.point(hi, Approach::Below).ok()?;
+    let ends = [(from, held[0]), (to, held[1])].map(|(own, held)| {
+        let e = Point3::from(own);
+        let turn = (ball.poles().into_iter())
+            .map(|p| (e.distance(p.point), p.point))
+            // One a zone off to rounding is not moved, as in `circle_to_pole`. One a rounding off is:
+            // unlike a circle's, a spline's image there turns half round the pole in that rounding.
+            .filter(|&(off, p)| {
+                off > 0.0
+                    && off <= zone * (1.0 + POLE_ROUNDING)
+                    && held_to_pole(e, held, zone, p)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, p)| (p, (e - o).cross(p - o) / r2));
+        (own, turn)
+    });
+    ends.iter().any(|(_, turn)| turn.is_some()).then_some(ends)
+}
+
+/// [`spline_to_poles`]' curve, its `ends` read; `None` where the moved points make no curve.
+fn turned_to_poles(
+    curve: &NurbsCurve<3>,
+    ball: &Sphere,
+    interval: Extent1d,
+    &[(from, first), (to, last)]: &[PoleEnd; 2],
+    stop: &Stop,
+) -> Result<Option<NurbsCurve<3>>, FitCause> {
+    let o = ball.frame().origin();
+    let (lo, hi) = (interval.min(), interval.max());
+    let (degree, knots) = (curve.degree(), curve.knots());
+    let mut shares = Vec::with_capacity(curve.points().len());
+    for i in 0..curve.points().len() {
+        if i % POLE_POLL == 0 {
+            stop.check().map_err(|_| FitCause::Stopped)?;
+        }
+        let Some((own, n)) = knots
+            .get(i + 1..=i + degree)
+            .zip(u32::try_from(degree).ok())
+        else {
+            return Ok(None);
+        };
+        shares.push((own.iter().sum::<f64>() / f64::from(n) - lo) / (hi - lo));
+    }
+    // The curve with each control point `p`, at the share `s` of the interval, at `to(p, s)`.
+    let moved = |c: &NurbsCurve<3>, to: &dyn Fn(Point3, f64) -> Point3| {
+        let mut points = Vec::with_capacity(shares.len());
+        for (some, at) in c.points().chunks(POLE_POLL).zip(shares.chunks(POLE_POLL)) {
+            stop.check().map_err(|_| FitCause::Stopped)?;
+            points.extend(some.iter().zip(at).map(|(&p, &s)| {
+                let q = to(Point3::from(p), s);
+                [q.x, q.y, q.z]
+            }));
+        }
+        let weights = c.weights().map(<[f64]>::to_vec);
+        Ok(NurbsCurve::new(c.knot_vector().clone(), points, weights).ok())
+    };
+    let even = |[a, b]: [Vec3; 2], s: f64| a * (1.0 - s) + b * s;
+    let turns = [first, last].map(|e| e.map_or(Vec3::ZERO, |(_, turn)| turn));
+    let Some(turned) = moved(curve, &|p, s| p + even(turns, s).cross(p - o))? else {
+        return Ok(None);
+    };
+    let [first, last] = [first, last].map(|e| e.map(|(pole, _)| pole));
+    let miss = |t: f64, side: Approach, own: [f64; 3], pole: Option<Point3>| {
+        let at = turned.point(t, side).ok()?;
+        Some(pole.unwrap_or_else(|| Point3::from(own)) - Point3::from(at))
+    };
+    let left = miss(lo, Approach::Above, from, first).zip(miss(hi, Approach::Below, to, last));
+    let Some(left) = left.map(|(a, b)| [a, b]) else {
+        return Ok(None);
+    };
+    moved(&turned, &|p, s| p + even(left, s))
+}
+
 /// What holds one end of an edge in its loop.
 struct Held {
     /// The vertex there: its point and its reach.
@@ -3814,8 +3976,7 @@ fn turns_beside_pole(
         };
         let end = pc.point(s);
         let jet = surface.jet::<1>(end, [Approach::Above; 2]);
-        let len =
-            |d: Option<scx_num::vector3d::Vec3>| d.map_or(0.0, scx_num::vector3d::Vec3::length);
+        let len = |d: Option<Vec3>| d.map_or(0.0, Vec3::length);
         let speed = len(jet.get(1, 0)).max(len(jet.get(0, 1)));
         if apart(end, own) * speed <= sum {
             return false;
@@ -4478,7 +4639,7 @@ fn joint(
         return Ok(());
     }
     let jet = surface.jet::<1>(end, [Approach::Above; 2]);
-    let len = |d: Option<scx_num::vector3d::Vec3>| d.map_or(0.0, scx_num::vector3d::Vec3::length);
+    let len = |d: Option<Vec3>| d.map_or(0.0, Vec3::length);
     let speed = len(jet.get(1, 0)).max(len(jet.get(0, 1)));
     let allowed = if speed > 0.0 { budget / speed } else { 0.0 };
     if gap <= allowed || crate::check::joint_off_pole(surface, end, start, budget) {
@@ -5587,13 +5748,17 @@ impl Fitter<'_> {
         self.certified(edge, curve, surface, interval, pc, t)
     }
 
-    /// The pcurve of a ball's circle that ends beside a pole, up to a zone off it: the fit of the
-    /// ball's circle beside it, in a plane as its own, that ends at the pole itself, its gap
-    /// certified within D10's sum. The circle followed to the letter goes round the pole there in
-    /// no length at all, and a pcurve so fitted turns sharply next to its end (the check's
-    /// `TrimShape` `Sharp`, row PF7666). `None` for any other curve, and where the gap is not so
-    /// certified; the caller fits the curve.
-    // perf: a circle on a ball that ends within a zone of a pole: one gap search past the fit's.
+    /// The pcurve of a ball's circle or spline that ends beside a pole, up to a zone off it: the fit
+    /// of the ball's curve beside it that ends at the pole itself ([`circle_to_pole`],
+    /// [`spline_to_poles`]), its gap certified within D10's sum. The curve followed to the letter
+    /// goes round the pole there in no length at all, and a pcurve so fitted turns sharply next to
+    /// its end (the check's `TrimShape` `Sharp`, rows PF7666 and PF10296). `None` for any other
+    /// curve, and where the gap is not so certified; the caller fits the curve.
+    ///
+    /// # Errors
+    ///
+    /// [`FitCause::Exhausted`] and [`FitCause::Stopped`], which are no answer about the curve.
+    // perf: a curve on a ball that ends within a zone of a pole: one gap search past the fit's.
     fn ended_at_pole(
         &mut self,
         edge: EdgeId,
@@ -5601,15 +5766,41 @@ impl Fitter<'_> {
         res: Resolution,
         t: Target,
         held: [Option<(Point3, f64)>; 2],
-    ) -> Option<Fit> {
+    ) -> Result<Option<Fit>, FitCause> {
         if let Some(done) = self.done.get(&edge) {
-            return Some(done.clone());
+            return Ok(Some(done.clone()));
         }
-        let beside = Curve::Circle(circle_to_pole(curve, surface, interval, t.zone, held)?);
+        let beside = match (curve, surface) {
+            (Curve::Nurbs(c), Surface::Sphere(ball)) => {
+                spline_to_poles(c, ball, interval, t.zone, held, self.budget, self.stop)?
+                    .map(|c| Curve::Nurbs(Arc::new(c)))
+            }
+            _ => circle_to_pole(curve, surface, interval, t.zone, held).map(Curve::Circle),
+        };
+        let Some(beside) = beside else {
+            return Ok(None);
+        };
         let aim = PcurveAim::within(t.zone / 4.0).with_proofs(self.proofs);
-        let fit =
-            spline_pcurve(&beside, surface, interval, aim, res, self.budget, self.stop).ok()?;
-        self.certified(edge, curve, surface, interval, fit.curve(), t)
+        let fit = spline_pcurve(&beside, surface, interval, aim, res, self.budget, self.stop);
+        let fit = match fit {
+            Ok(fit) => fit,
+            Err(PcurveFitError::Exhausted(x)) => return Err(FitCause::Exhausted(x)),
+            Err(PcurveFitError::Stopped) => return Err(FitCause::Stopped),
+            // A fit that missed its aim because its search was ended says so by the budget and flag.
+            Err(_) => return self.ended().map(|()| None),
+        };
+        let found = self.certified(edge, curve, surface, interval, fit.curve(), t);
+        if found.is_none() {
+            self.ended()?;
+        }
+        Ok(found)
+    }
+
+    /// Whether the work limit or the caller has ended this face's searches: a form not found then
+    /// is not one that is not there.
+    fn ended(&mut self) -> Result<(), FitCause> {
+        self.stop.check().map_err(|_| FitCause::Stopped)?;
+        self.budget.charge(0).map_err(FitCause::Exhausted)
     }
 
     /// `pc` as `curve`'s pcurve on `surface` where its certified gap is within D10's sum
@@ -7051,5 +7242,197 @@ mod joints_laid_tests {
                 assert_eq!(back.points(), moved.map(place), "{period} {axis}");
             }
         }
+    }
+}
+
+/// Row PF10296: a spline on a ball that ends beside a pole.
+#[cfg(test)]
+mod pole_spline_tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use scx_curve::Curve;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::Proofs;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::{Length, Resolution};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+    use scx_surface::{Sphere, Surface};
+
+    use super::{FitCause, Fitter, Mode, PcurveWriteError, Target, spline_to_poles};
+    use crate::{Draft, EdgeGeom, EdgeShape, VertexRecord};
+
+    const ZONE: f64 = 1e-5;
+    /// The angle the splines begin at from the ball's pole: half a zone on a ball of 10.
+    const FROM: f64 = 5e-7;
+
+    fn ball() -> Sphere {
+        let at = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        Sphere::new(at, Length::from_mm(10.0), Sense::Forward).unwrap()
+    }
+
+    /// The place at the angle `a` from the pole, on a half circle aslant to the ball's own.
+    fn at(a: f64) -> [f64; 3] {
+        let (s, c) = fmath::sin_cos(a);
+        [6.0 * s, 8.0 * s, 10.0 * c]
+    }
+
+    /// A polygon of `n` sides from [`FROM`] to a radian on.
+    fn polygon(n: usize) -> NurbsCurve<3> {
+        let share =
+            |i: usize| f64::from(u32::try_from(i).unwrap()) / f64::from(u32::try_from(n).unwrap());
+        let mut knots = vec![0.0];
+        knots.extend((0..=n).map(share));
+        knots.push(1.0);
+        let points = (0..=n).map(|i| at(FROM + share(i))).collect();
+        NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap()
+    }
+
+    /// The arc from [`FROM`] to a radian on, exactly, as a rational spline.
+    fn arc() -> NurbsCurve<3> {
+        let half = 0.5_f64;
+        let w = fmath::cos(half);
+        let points = vec![at(FROM), at(FROM + half).map(|x| x / w), at(FROM + 1.0)];
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        NurbsCurve::new(knots, points, Some(vec![1.0, w, 1.0])).unwrap()
+    }
+
+    /// Two sides of twenty thousand: the polygon is walked only where an end is to be moved, and is
+    /// charged before it is. A limit reached or a stop is told as that, not as an end to be left.
+    #[test]
+    fn a_dense_spline_is_charged_before_it_is_walked() {
+        let (n, ball) = (20_000, ball());
+        let curve = polygon(n);
+        let two = |i: u32| Extent1d::new(f64::from(i) / 2e4, f64::from(i + 2) / 2e4).unwrap();
+        let run = |over: Extent1d, budget: &mut Budget, stop: &Stop| {
+            spline_to_poles(&curve, &ball, over, ZONE, [None; 2], budget, stop)
+        };
+        let mut all = Budget::unlimited();
+        let moved = run(two(0), &mut all, &Stop::new()).unwrap().unwrap();
+        let first = Point3::from(moved.point(0.0, Approach::Above).unwrap());
+        assert!(
+            first.distance(Point3::new(0.0, 0.0, 10.0)) < 1e-12,
+            "{first:?}"
+        );
+        let last = Point3::from(moved.point(1e-4, Approach::Below).unwrap());
+        assert!(last.distance(Point3::from(curve.point(1e-4, Approach::Below).unwrap())) < 1e-12);
+        assert_eq!(all.used(), 2 + 7 * (n as u64 + 1));
+
+        for grant in [0, 1, 2, 100, all.used() - 1] {
+            let got = run(two(0), &mut Budget::new(grant), &Stop::new());
+            assert!(matches!(got, Err(FitCause::Exhausted(_))), "{grant}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let got = run(two(0), &mut Budget::unlimited(), &stop);
+        assert!(matches!(got, Err(FitCause::Stopped)));
+        // away from the pole two places are read and nothing is walked
+        let mut few = Budget::new(2);
+        assert!(run(two(9_000), &mut few, &Stop::new()).unwrap().is_none());
+        assert_eq!(few.used(), 2);
+    }
+
+    fn fitter<'a>(budget: &'a mut Budget, stop: &'a Stop) -> Fitter<'a> {
+        Fitter {
+            budget,
+            stop,
+            proofs: Proofs::Prove,
+            given: &[],
+            face: None,
+            near: &[],
+            done: BTreeMap::new(),
+            out: Vec::new(),
+        }
+    }
+
+    /// A limit that ends the fit or the proof of its gap is never told as a curve that has no such
+    /// pcurve, at any grant; nor is a stop.
+    #[test]
+    fn a_form_not_reached_is_not_told_as_none() {
+        let (curve, surface) = (Curve::Nurbs(Arc::new(arc())), Surface::Sphere(ball()));
+        let edge = crate::EdgeId::from_raw(0);
+        let t = Target {
+            zone: ZONE,
+            re: 0.5 * ZONE,
+            rec: None,
+        };
+        let c = (&curve, &surface, Extent1d::new(0.0, 1.0).unwrap());
+        let res = Resolution::new(Length::from_mm(ZONE)).unwrap();
+        let run = |budget: &mut Budget, stop: &Stop| {
+            fitter(budget, stop)
+                .ended_at_pole(edge, c, res, t, [None; 2])
+                .map(|f| f.is_some())
+        };
+        let mut all = Budget::unlimited();
+        assert!(run(&mut all, &Stop::new()).unwrap());
+        let mut short = 0;
+        for k in 0..=64 {
+            match run(&mut Budget::new(all.used() * k / 64), &Stop::new()) {
+                Ok(found) => assert!(found, "{k}"),
+                Err(cause) => {
+                    assert!(matches!(cause, FitCause::Exhausted(_)), "{k}: {cause:?}");
+                    short += 1;
+                }
+            }
+        }
+        assert!(short > 32, "{short}");
+        let stop = Stop::new();
+        stop.set();
+        assert!(matches!(
+            run(&mut Budget::unlimited(), &stop),
+            Err(FitCause::Stopped)
+        ));
+    }
+
+    /// Each use of a spline in a loop of two thousand is written without a look at the others: a
+    /// scan of a loop is charged by its uses, and past the first use, whose fit is kept, all of
+    /// them together take less than two scans.
+    #[test]
+    fn a_spline_in_a_long_loop_does_not_read_its_neighbours() {
+        let (curve, surface) = (arc(), Surface::Sphere(ball()));
+        let mut d = Draft::new();
+        let ends = [0.0, 1.0].map(|t| {
+            let p = Point3::from(at(FROM + t));
+            d.add_vertex(VertexRecord::new(p)).unwrap()
+        });
+        let shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(curve)),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        let edge = d.add_edge(EdgeGeom::new(shape, ends)).unwrap();
+        let uses: Vec<_> = (0..2_000)
+            .map(|i| {
+                (
+                    edge,
+                    if i % 2 == 0 {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    },
+                )
+            })
+            .collect();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut mode = Mode::Fit(fitter(&mut budget, &stop));
+        let res = Resolution::new(Length::from_mm(ZONE)).unwrap();
+        let mut first = 0;
+        for (i, &one) in uses.iter().enumerate() {
+            let got: Result<_, PcurveWriteError> = d.item(&surface, one, &uses, res, &mut mode);
+            assert!(got.is_ok());
+            let Mode::Fit(f) = &mode else { panic!() };
+            assert!(f.done.contains_key(&edge), "the spline was fitted");
+            if i == 0 {
+                first = f.budget.used();
+            }
+        }
+        assert!(first > 0);
+        assert!(
+            budget.used() - first < 2 * uses.len() as u64,
+            "{}",
+            budget.used()
+        );
     }
 }

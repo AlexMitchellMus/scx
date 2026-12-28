@@ -869,11 +869,14 @@ fn hodograph_boxes<const D: usize, const E: usize>(
         let scale = Ivl::from((p - k + 1) as f64);
         for j in 0..q.len().checked_sub(1)? {
             let i = start + j;
-            let gap = Ivl::from(*knots.get(i + p + 1)?) - Ivl::from(*knots.get(i + k)?);
+            // The knots are exact: only two equal ones leave a point with no support. The
+            // enclosure of a gap under 1e-300 holds zero, and its quotient is the whole line.
+            let (below, above) = (*knots.get(i + k)?, *knots.get(i + p + 1)?);
             let next = *q.get(j + 1)?;
             let row = q.get_mut(j)?;
             *row = match (*row, next) {
-                (Some(c0), Some(c1)) if gap.lo > 0.0 => {
+                (Some(c0), Some(c1)) if below < above => {
+                    let gap = Ivl::from(above) - Ivl::from(below);
                     let mut d = c1;
                     for (v, y0) in d.iter_mut().zip(c0) {
                         *v = (*v - y0) * scale / gap;
@@ -1294,6 +1297,58 @@ mod tests {
         }
         let seed = hull(&quarter, 0.2, 0.5).unwrap();
         assert!(derivatives::<2, 2>(&quarter, 0.2, 0.5, (seed.point, seed.d)).is_some());
+    }
+
+    /// A span shorter than the 1e-300 an interval difference is widened by is still a span: its
+    /// second derivative, `2^1001` here, is not left out of the boxes.
+    #[test]
+    fn the_derivative_boxes_keep_a_span_shorter_than_the_rounding() {
+        let gap = f64::from_bits((1023 - 1000) << 52);
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, gap, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[0.0, 0.0], [0.0, 0.0], [1.0, 0.0], [2.0, 0.0]];
+        let c = NurbsCurve::<2>::new(kv, pts, None).unwrap();
+        let exact = 2.0 / gap;
+        let boxes = derivatives::<2, 2>(&c, 0.0, 1.0, NO_SEED);
+        assert!(
+            boxes.is_none_or(|[_, d2]| d2[0].lo <= exact && exact <= d2[0].hi),
+            "{exact:e} not in {boxes:?}"
+        );
+    }
+
+    /// The same curve for first spans of `2^-900` to `2^-1074`, with and without weights, over the
+    /// whole domain, the short span alone, and on past the start: its second derivative there is
+    /// `2^(e + 1)`, past the largest double from `2^-1023` on. A box is given for every span the
+    /// widening leaves above zero, and none for the others, where the quotient is the whole line.
+    #[test]
+    fn the_second_derivative_over_a_short_span_is_held_or_not_told() {
+        for e in [900_u32, 990, 996, 997, 1000, 1022, 1023, 1074] {
+            // 2^-e, a subnormal number past 2^-1022
+            let bits = if e < 1023 {
+                u64::from(1023 - e) << 52
+            } else {
+                1 << (1074 - e)
+            };
+            let gap = f64::from_bits(bits);
+            let exact = 2.0 / gap;
+            let pts = vec![[0.0, 0.0], [0.0, 0.0], [1.0, 0.0], [2.0, 0.0]];
+            for weights in [None, Some(vec![1.0; 4]), Some(vec![0.25; 4])] {
+                let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, gap, 1.0, 1.0, 1.0]).unwrap();
+                let c = NurbsCurve::<2>::new(kv, pts.clone(), weights).unwrap();
+                for (a, b) in [(0.0, 1.0), (0.0, gap), (-gap, gap)] {
+                    let whole = ([Ivl::whole(); 2], [Ivl::whole(); 2]);
+                    let boxes = derivatives::<2, 2>(&c, a, b, whole);
+                    if e < 997 && c.weights().is_none() {
+                        assert!(boxes.is_some(), "2^-{e} {a:e} {b:e}");
+                    }
+                    if e >= 997 {
+                        assert!(boxes.is_none(), "2^-{e} {a:e} {b:e}: {boxes:?}");
+                    }
+                    if let Some([_, d2]) = boxes {
+                        assert!(holds(d2[0], exact), "2^-{e} {a:e} {b:e}: {d2:?}");
+                    }
+                }
+            }
+        }
     }
 
     /// Rational curves (row `PF992`): a quarter circle, a short quartic piece of weights

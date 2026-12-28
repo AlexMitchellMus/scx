@@ -8,14 +8,16 @@
 //! A finished body is never written. `body.edit()` gives a [`Draft`] that shares every table
 //! with the body; writes through the draft copy only what they reach (whole table, chunk, trie
 //! path or face record). `into_draft()` takes the body by value: where nothing else holds a part,
-//! writes go in place (the transient mode). `Draft::finish` resets the cells of every touched
-//! face and returns the new body with each touched input face's fate.
+//! writes go in place (the transient mode). Each write invalidates the affected cells before
+//! the next draft read. `Draft::finish` also clears any fills made through the draft.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::model::{geo, Edge, Face, FaceCells, Geo, Loop, Source, Use, Vertex, CURVE_LEN, SURFACE_LEN, TRIM_LEN};
+use crate::model::{
+    geo, Edge, Face, FaceCells, Geo, Loop, Source, Use, Vertex, CURVE_LEN, SURFACE_LEN, TRIM_LEN,
+};
 use crate::table::{Chunked, Plain, Table, Trie, WholeCow};
 
 /// A kind of table, so a body layout can be built over any of them.
@@ -53,7 +55,9 @@ impl Family for TrieF {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FaceFate {
     /// Same id; `geometry` true when its surface changed, false when only its boundary did.
-    Modified { geometry: bool },
+    Modified {
+        geometry: bool,
+    },
     /// Replaced by these faces (the first keeps the input's id).
     SplitInto(Vec<u32>),
     /// Absorbed into this face.
@@ -106,11 +110,17 @@ pub trait Body: Clone + Send + Sync + Sized + 'static {
 
     /// A draft sharing everything with this body.
     fn edit(&self) -> Draft<Self> {
-        Draft { body: self.clone(), touched: BTreeMap::new() }
+        Draft {
+            body: self.clone(),
+            touched: BTreeMap::new(),
+        }
     }
     /// A draft that takes the body: unshared parts are written in place.
     fn into_draft(self) -> Draft<Self> {
-        Draft { body: self, touched: BTreeMap::new() }
+        Draft {
+            body: self,
+            touched: BTreeMap::new(),
+        }
     }
     /// Cell read: the face's box (filled on first read).
     fn bbox(&self, f: u32) -> [f64; 6] {
@@ -124,7 +134,8 @@ pub trait Body: Clone + Send + Sync + Sized + 'static {
 
 /// The mutable working form.
 pub struct Draft<B: Body> {
-    pub body: B,
+    // Keep writes on the paths that invalidate cells. Readers use read().
+    body: B,
     /// Faces touched so far, with whether their surface changed.
     touched: BTreeMap<u32, bool>,
 }
@@ -133,15 +144,21 @@ impl<B: Body> Draft<B> {
     pub fn read(&self) -> &B {
         &self.body
     }
+    // A read may have filled the cells since the last write, even on a face
+    // already in the fate map. Only the fact of a surface change accumulates.
+    fn touch(&mut self, f: u32, geometry: bool) {
+        self.body.reset_cells(f);
+        *self.touched.entry(f).or_default() |= geometry;
+    }
     pub fn set_surface(&mut self, f: u32, g: Geo) {
         self.body.set_surface(f, g);
-        self.touched.insert(f, true);
+        self.touch(f, true);
     }
     /// Changes an edge's tolerance; both faces on it are touched (their cells read it).
     pub fn set_edge_tol(&mut self, e: u32, tol: f64) {
         self.body.set_edge_tol(e, tol);
         for f in self.body.edge(e).faces {
-            self.touched.entry(f).or_insert(false);
+            self.touch(f, false);
         }
     }
     /// Seals the draft: touched faces get fresh cells; everything else keeps its cells.
@@ -176,12 +193,13 @@ impl<B: Body> Draft<B> {
         }
         let mut faces = BTreeSet::new();
         for &e in &edges {
-            self.body.set_curve(e, geo(CURVE_LEN, salt + e as f64), 2e-7);
+            self.body
+                .set_curve(e, geo(CURVE_LEN, salt + e as f64), 2e-7);
             faces.extend(self.body.edge(e).faces);
         }
         for &f in &faces {
             self.body.retrim(f, &edges, salt);
-            self.touched.entry(f).or_insert(false);
+            self.touch(f, false);
         }
     }
 }
@@ -201,7 +219,12 @@ pub struct TableBody<F: Family> {
 
 impl<F: Family> Clone for TableBody<F> {
     fn clone(&self) -> Self {
-        Self { faces: self.faces.clone(), loops: self.loops.clone(), edges: self.edges.clone(), verts: self.verts.clone() }
+        Self {
+            faces: self.faces.clone(),
+            loops: self.loops.clone(),
+            edges: self.edges.clone(),
+            verts: self.verts.clone(),
+        }
     }
 }
 
@@ -231,7 +254,12 @@ impl<F: Family> Body for TableBody<F> {
     }
     fn face_edges(&self, f: u32, out: &mut Vec<u32>) {
         for &l in &must!(self.faces.get(f as usize)).loops {
-            out.extend(must!(self.loops.get(l as usize)).uses.iter().map(|u| u.edge));
+            out.extend(
+                must!(self.loops.get(l as usize))
+                    .uses
+                    .iter()
+                    .map(|u| u.edge),
+            );
         }
     }
     #[inline]
@@ -256,7 +284,12 @@ impl<F: Family> Body for TableBody<F> {
     fn trims(&self, f: u32) -> Vec<&[f64]> {
         let mut t = Vec::new();
         for &l in &must!(self.faces.get(f as usize)).loops {
-            t.extend(must!(self.loops.get(l as usize)).uses.iter().map(|u| &*u.trim));
+            t.extend(
+                must!(self.loops.get(l as usize))
+                    .uses
+                    .iter()
+                    .map(|u| &*u.trim),
+            );
         }
         t
     }
@@ -283,7 +316,11 @@ impl<F: Family> Body for TableBody<F> {
             let face = must!(self.faces.get(f as usize));
             let lp = must!(self.loops.get(face.loops[0] as usize));
             let e = self.edge(lp.uses[k % lp.uses.len()].edge);
-            f = if e.faces[0] == f { e.faces[1] } else { e.faces[0] };
+            f = if e.faces[0] == f {
+                e.faces[1]
+            } else {
+                e.faces[0]
+            };
         }
         f
     }
@@ -312,7 +349,13 @@ impl<F: Family> Body for TableBody<F> {
         }
     }
     fn reset_cells(&mut self, f: u32) {
-        must!(self.faces.get_mut(f as usize)).cells = Arc::default();
+        // Detach shared cells even when empty. Reuse the allocation on later writes.
+        let cells = &mut must!(self.faces.get_mut(f as usize)).cells;
+        if let Some(own) = Arc::get_mut(cells) {
+            *own = FaceCells::default();
+        } else {
+            *cells = Arc::default();
+        }
     }
 }
 
@@ -335,7 +378,11 @@ pub struct FaceBody<F: Family> {
 
 impl<F: Family> Clone for FaceBody<F> {
     fn clone(&self) -> Self {
-        Self { faces: self.faces.clone(), edges: self.edges.clone(), verts: self.verts.clone() }
+        Self {
+            faces: self.faces.clone(),
+            edges: self.edges.clone(),
+            verts: self.verts.clone(),
+        }
     }
 }
 
@@ -364,11 +411,24 @@ impl<F: Family> Body for FaceBody<F> {
             .faces
             .into_iter()
             .map(|f| {
-                let ls = f.loops.iter().map(|&l| must!(loops[l as usize].take()).uses).collect();
-                Arc::new(FaceRecord { loops: ls, surface: f.surface, tol: f.tol, cells: FaceCells::default() })
+                let ls = f
+                    .loops
+                    .iter()
+                    .map(|&l| must!(loops[l as usize].take()).uses)
+                    .collect();
+                Arc::new(FaceRecord {
+                    loops: ls,
+                    surface: f.surface,
+                    tol: f.tol,
+                    cells: FaceCells::default(),
+                })
             })
             .collect();
-        Self { faces: Table::from_vec(faces), edges: Table::from_vec(s.edges), verts: Table::from_vec(s.verts) }
+        Self {
+            faces: Table::from_vec(faces),
+            edges: Table::from_vec(s.edges),
+            verts: Table::from_vec(s.verts),
+        }
     }
     fn n_faces(&self) -> usize {
         self.faces.len()
@@ -398,7 +458,11 @@ impl<F: Family> Body for FaceBody<F> {
         &self.rec(f).cells
     }
     fn trims(&self, f: u32) -> Vec<&[f64]> {
-        self.rec(f).loops.iter().flat_map(|l| l.iter().map(|u| &*u.trim)).collect()
+        self.rec(f)
+            .loops
+            .iter()
+            .flat_map(|l| l.iter().map(|u| &*u.trim))
+            .collect()
     }
     fn traverse(&self) -> f64 {
         let mut s = 0.0;
@@ -422,7 +486,11 @@ impl<F: Family> Body for FaceBody<F> {
         for k in 0..steps {
             let l = &self.rec(f).loops[0];
             let e = self.edge(l[k % l.len()].edge);
-            f = if e.faces[0] == f { e.faces[1] } else { e.faces[0] };
+            f = if e.faces[0] == f {
+                e.faces[1]
+            } else {
+                e.faces[0]
+            };
         }
         f
     }

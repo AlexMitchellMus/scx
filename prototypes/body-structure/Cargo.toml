@@ -5,6 +5,9 @@ edition = "2021"
 publish = false
 description = "Design-study prototype: immutable B-rep bodies with cheap edits (research report 51)"
 
+# Run the study's tests independently of the shipping workspace.
+[workspace]
+
 [dependencies]
 
 [profile.release]

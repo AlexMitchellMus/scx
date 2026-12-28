@@ -2,7 +2,7 @@
 //! Domes on planar faces against their closed forms (research 78 LO9; the pin's
 //! `O/dome_tests.rs`, 14 tests): a face raised into a smooth cap of height `h` whose outline
 //! is the face's own edges and whose apex is `h` above the face's centroid along the outward
-//! normal. The volume of a dome is `(2/3) A h` over the face's area `A`, for every star-shaped
+//! normal. The elliptical dome has volume `(2/3) A h` over area `A`, for every star-shaped
 //! outline (each section at height `h sin t` is the outline scaled by `cos t` about the
 //! centroid); a circle's elliptical dome is the half ellipsoid, a circle's spherical dome the
 //! spherical cap. Judged against these closed forms, never against the pin's output.
@@ -32,6 +32,7 @@ use scx_make::{Bound, Span, block, cylinder, extrude, face};
 use scx_mass::{MassSpec, RelAccuracy, face_area, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -308,6 +309,158 @@ fn a_circular_top_spherical_is_the_spherical_cap() {
     volume_is(&domed, 250.0 * PI + cap);
     assert!((top_z(&domed) - 13.0).abs() <= 1e-9);
     is_solid(&domed);
+}
+
+/// #744: the circle's off-curve control points used to make the meridian turn
+/// through 170 degrees just above h = 40.7 on R5. The surface never folds.
+#[test]
+fn a_spherical_dome_checks_clean_up_to_nearly_a_whole_ball() {
+    let check = |r: f64, length: f64, h: f64| {
+        let rod = cylinder(&plain(), mm(r), mm(length), &mut PlainCx::new().cx(&doc())).unwrap();
+        let body = run(
+            &rod.body,
+            rod.faces.top,
+            h,
+            DomeShape::Outward(Profile::Spherical),
+        )
+        .unwrap();
+        let found = scx_check::check(&body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+        assert!(
+            found.is_proved() && found.class == Class::Solid,
+            "r {r}, h {h}: {found:?}"
+        );
+
+        // Integrate the circular sections of the rod and cap separately.
+        volume_is(
+            &body,
+            PI * (r * r * length + h * (3.0 * r * r + h * h) / 6.0),
+        );
+        let radius = (r * r + h * h) / (2.0 * h);
+        let centre = Point3::new(0.0, 0.0, length + h - radius);
+        let cap = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            .unwrap();
+        let Surface::Nurbs(net) = cap.surface() else {
+            unreachable!()
+        };
+        assert!(!scx_surface::net_turns_back(net));
+        // Check the sphere across both spans, including their join and the pole.
+        let u = net.domain().x_interval();
+        for i in 0..=8 {
+            for j in 0..=8 {
+                let uv = p(
+                    u.min() + u.length() * f64::from(i) / 8.0,
+                    f64::from(j) / 8.0,
+                );
+                let point = cap.surface().point(uv);
+                assert!(
+                    (point.distance(centre) - radius).abs() <= 1e-12 * radius,
+                    "r {r}, h {h}, {uv:?}: {point:?}"
+                );
+            }
+        }
+    };
+    // Both sides of the hemisphere and of the old control-net threshold.
+    for h in [4.99, 5.0, 5.01, 20.0, 40.0, 40.6, 40.8, 45.0, 50.0, 100.0] {
+        check(5.0, 10.0, h);
+    }
+    for scale in [0.1, 10.0] {
+        check(5.0 * scale, 10.0 * scale, 45.0 * scale);
+    }
+}
+
+/// The apex of the cap's net is one point to the bit, at heights where a point multiplied by its
+/// weight and divided again is not: an offset refuses a side that is one point to rounding only.
+#[test]
+fn the_apex_of_a_spherical_dome_is_one_point_to_the_bit() {
+    let (b, top, _) = the_cylinder();
+    for h in [5.5, 13.5, 15.5, 18.5, 41.0] {
+        let body = run(&b, top, h, DomeShape::Outward(Profile::Spherical)).unwrap();
+        let cap = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            .unwrap();
+        let Surface::Nurbs(net) = cap.surface() else {
+            unreachable!()
+        };
+        let points = net.points();
+        let apex = |i: usize| points.row(i).unwrap().last().unwrap().map(f64::to_bits);
+        assert!((1..points.nrows()).all(|i| apex(i) == apex(0)), "h {h}");
+    }
+}
+
+/// A large spherical dome turned, mirrored and scaled is clean by the Full check: the net's own
+/// apex is one point to its products' rounding, where the check's forms of so large a cap round by
+/// more than it takes for a point (row PF10695).
+#[test]
+fn a_large_spherical_dome_is_clean_wherever_it_stands() {
+    let turned =
+        Affine::rotation(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let mirrored = Affine::reflection(Point3::ORIGIN, Vec3::new(1.0, 1.0, 0.3)).unwrap();
+    let scaled = Affine::uniform_scaling(Point3::ORIGIN, 3.7).unwrap();
+    for (r, h) in [(50.0, 1000.0), (500.0, 550.0), (1000.0, 1100.0)] {
+        let rod = cylinder(&plain(), mm(r), mm(2.0 * r), &mut PlainCx::new().cx(&doc())).unwrap();
+        let shape = DomeShape::Outward(Profile::Spherical);
+        let body = run(&rod.body, rod.faces.top, h, shape).unwrap();
+        for (name, by) in [
+            ("turned", &turned),
+            ("mirrored", &mirrored),
+            ("scaled", &scaled),
+        ] {
+            let mut moved = body.clone().into_draft();
+            moved.transform(by, &doc()).unwrap();
+            let moved = moved.finish(&doc()).unwrap().0;
+            let found =
+                scx_check::check(&moved, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+            assert!(
+                found.is_clean(),
+                "radius {r}, {name}: {:?}",
+                found.undecided
+            );
+        }
+    }
+}
+
+/// Keep the same weights, seam and collapsed pole, but make the surface really
+/// retrace itself. The two inner controls straddle the rim with equal weights,
+/// so at the middle knot the surface returns to the rim after moving past it.
+#[test]
+fn a_dome_that_retraces_its_meridians_is_still_flagged() {
+    let (b, top, _) = the_cylinder();
+    let body = run(&b, top, 45.0, DomeShape::Outward(Profile::Spherical)).unwrap();
+    let cap = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .unwrap();
+    let Surface::Nurbs(net) = cap.surface() else {
+        unreachable!()
+    };
+    let mut points = net.points().clone();
+    for i in 0..points.nrows() {
+        let [rim, first, second, apex] = points.row_mut(i).unwrap() else {
+            panic!("expected two spans")
+        };
+        let a = Point3::from_array(*rim);
+        let step = (Point3::from_array(*apex) - a) * 0.5;
+        *first = (a - step).to_array();
+        *second = (a + step).to_array();
+    }
+    let folded = net.with_points(points).unwrap();
+    let at = |v| {
+        Point3::from_array(
+            folded
+                .point([0.0, v], [scx_nurbs::Approach::Above; 2])
+                .unwrap(),
+        )
+    };
+    assert!(at(0.25).distance(at(0.0)) > 1.0);
+    assert!(at(0.5).distance(at(0.0)) < 1e-12);
+    let health = scx_surface::nurbs_health(&folded);
+    assert!(
+        health.flaws.contains(&scx_surface::Flaw::Folds),
+        "{health:?}"
+    );
 }
 
 #[test]

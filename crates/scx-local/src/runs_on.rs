@@ -88,6 +88,19 @@ impl<'a> Meter<'a> {
             .charge(items as u64)
             .map_err(|e| CurveError::Exhausted(e).into())
     }
+
+    /// Runs `walk`, which pays and polls for itself, on what is left.
+    ///
+    /// # Errors
+    ///
+    /// [`LocalError::Stopped`]; the budget's exhaustion; the walk's own.
+    pub fn walk<T>(
+        &mut self,
+        walk: impl FnOnce(&mut Budget, &Stop) -> Result<T, CurveError>,
+    ) -> Result<T, LocalError> {
+        self.stop.check().map_err(|_| LocalError::Stopped)?;
+        Ok(walk(self.budget, self.stop)?)
+    }
 }
 
 /// Says on `made` each face of `body` that a flat face of `asks` ran on past
@@ -313,6 +326,72 @@ struct Mouth {
     corner: Point3,
     /// The way the face behind runs from the corner along the wall.
     away: Vec3,
+}
+
+/// A corner of the end on a held face. All of the end's edges with that face lie on the line of their two
+/// planes, however many there are.
+#[derive(Clone, Copy)]
+struct Contact {
+    /// How far along that line.
+    at: f64,
+    /// Whether the end goes on up the line from there.
+    up: bool,
+}
+
+/// How far apart along the line of [`Contact`] the end comes to one face behind the corners of a held
+/// face.
+#[derive(Clone, Copy)]
+struct Reached {
+    /// The first corner that the end goes on up from, and the last that it goes on down from.
+    first: f64,
+    last: f64,
+}
+
+impl Default for Reached {
+    fn default() -> Self {
+        Self {
+            first: f64::INFINITY,
+            last: f64::NEG_INFINITY,
+        }
+    }
+}
+
+/// Whether the face behind `post`, come to from `c`, or one of `known` that `level` finds level with it is come to
+/// from the other side further on. Each of them is asked against `post` itself: two that are level with it need not be
+/// level with each other.
+fn lies_wide<K: Copy>(
+    post: K,
+    c: Contact,
+    known: &BTreeMap<K, Reached>,
+    zone: f64,
+    mut level: impl FnMut(K, K) -> Result<bool, LocalError>,
+) -> Result<bool, LocalError> {
+    for (&other, r) in known {
+        if r.beyond(c, zone) && level(other, post)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+impl Reached {
+    fn note(&mut self, c: Contact) {
+        if c.up {
+            self.first = self.first.min(c.at);
+        } else {
+            self.last = self.last.max(c.at);
+        }
+    }
+
+    /// Whether the end comes to it from the other side too, further on the way that it goes from `c`:
+    /// then it lies across the end's way between the two.
+    fn beyond(&self, c: Contact, zone: f64) -> bool {
+        if c.up {
+            self.last > c.at + zone
+        } else {
+            self.first < c.at - zone
+        }
+    }
 }
 
 /// What the reading tells of an end and a face behind a corner.
@@ -757,7 +836,8 @@ impl<'a> End<'a> {
         meter: &mut Meter<'_>,
     ) -> Result<BTreeMap<FaceId, Beyond>, LocalError> {
         let mut out: BTreeMap<FaceId, Beyond> = BTreeMap::new();
-        let mut reached: BTreeMap<FaceId, Vec<(VertexId, FaceId)>> = BTreeMap::new();
+        let mut reached: BTreeMap<FaceId, BTreeMap<FaceId, Reached>> = BTreeMap::new();
+        let mut faces_on: BTreeMap<(FaceId, VertexId), Contact> = BTreeMap::new();
         for v in self.face.uses().map(Use::start) {
             meter.spend(1)?;
             let star = star(v, meter)?;
@@ -773,7 +853,11 @@ impl<'a> End<'a> {
                     if let Some((corner, t)) = self.behind_notch(pair, v, &star, meter)?
                         && !picks.contains(&t.post)
                     {
-                        reached.entry(held).or_default().push((from, t.post));
+                        if let Some(at) = self.contact(held, v, &star, meter)? {
+                            faces_on.insert((held, from), at);
+                            let posts = reached.entry(held).or_default();
+                            posts.entry(t.post).or_default().note(at);
+                        }
                         let to = out.entry(t.post).or_default();
                         to.held.insert(held);
                         if self.before(corner.point()) < self.travel - self.zone {
@@ -789,14 +873,21 @@ impl<'a> End<'a> {
                 }
             }
         }
-        // A riser of two faces, one over the other, leads to its top by the walls at both its sides.
+        // A riser of two faces, one over the other, leads to its top by the walls at both its sides, and so does
+        // one that stands behind a pillar.
         for (&post, to) in &mut out {
             let mut kept = Vec::new();
             for m in std::mem::take(&mut to.mouths) {
+                let (held, from) = (m.beside.held, m.beside.from);
                 let mut wide = false;
-                for &(from, other) in reached.get(&m.beside.held).into_iter().flatten() {
-                    meter.spend(1)?;
-                    wide = wide || (from != m.beside.from && self.level(other, post, meter)?);
+                if let Some((&at, known)) = faces_on.get(&(held, from)).zip(reached.get(&held)) {
+                    let zone = self.zone;
+                    // The faces known behind one held face, each asked once for each of its mouths.
+                    meter.spend(known.len())?;
+                    wide = lies_wide(post, at, known, zone, |a, b| {
+                        meter.spend(1)?;
+                        self.level(a, b, meter)
+                    })?;
                 }
                 if !wide {
                     kept.push(m);
@@ -805,6 +896,30 @@ impl<'a> End<'a> {
             to.mouths = kept;
         }
         Ok(out)
+    }
+
+    /// Where the corner `v` of the end stands along its line with the flat face `held`, and which way the
+    /// end goes on along that face from there.
+    fn contact(
+        &mut self,
+        held: FaceId,
+        v: Vertex<'a>,
+        near: &[Edge<'a>],
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<Contact>, LocalError> {
+        let Some((_, m)) = self.flat(held, meter)? else {
+            return Ok(None);
+        };
+        let Some(line) = self.ahead.cross(m).normalized() else {
+            return Ok(None);
+        };
+        meter.spend(near.len())?;
+        let end = self.face.id();
+        let shared = near.iter().find(|&&e| on(e, end) && on(e, held));
+        Ok(shared.map(|&e| Contact {
+            at: line.as_vec().dot(v.point() - self.at),
+            up: line.as_vec().dot(across(e, v).point() - v.point()) > 0.,
+        }))
     }
 
     /// The first turn along the outline of the wall of `pair`, from the end over its held face, where the

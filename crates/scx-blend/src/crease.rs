@@ -773,7 +773,7 @@ pub(crate) fn crease_stopped(
                     },
                 ..
             },
-        ) => {
+        ) if !rolled_apart(body, plan) => {
             let fold = match &e {
                 InsertError::Unrolled {
                     why:
@@ -813,7 +813,7 @@ pub(crate) fn crease_stopped(
                 why: RollWhy::TracedWall { .. },
                 ..
             },
-        ) => {
+        ) if !rolled_apart(body, plan) => {
             // a chamfer beside a net is held to its distances (row PF6003); one on a cone wall
             // came this way before it, and keeps the pin's fixed offsets
             let held = !matches!(&e, InsertError::Unrolled { why: RollWhy::TracedWall { face }, .. }
@@ -1131,7 +1131,10 @@ pub(crate) fn narrow_ends(
 /// The cap of the straight blend `r` run on across its end face `g` at `v`
 /// ([`crate::narrow_end::run_out`]); `None` for a turned round, or an end that meets another
 /// chamfer of the same request, which is cut on the end face's plane, the corner of both (row
-/// PF7628): a cap past it would stand proud of the other chamfer.
+/// PF7628): a cap past it would stand proud of the other chamfer. `None` too on a curved wall that the
+/// edge runs into the hollow of (row PF11201: a notch that narrows down, less deep than the
+/// chamfer): the body stands all round that hollow, and a cap past the wall's foot would leave a step
+/// in it. The blend ends on the wall carried on, as a round does.
 ///
 /// # Errors
 ///
@@ -1157,7 +1160,13 @@ fn narrow_cap(
         edge: r.edge,
         round: circle.is_some(),
     };
-    crate::narrow_end::run_out(body, &sec, g, flats, tol)
+    let narrow = crate::narrow_end::run_out(body, &sec, g, flats, tol)?;
+    let hollow = |cap: &crate::narrow_end::RunOut| {
+        cap.on.is_none()
+            && end_wall(body, r, v, at, g, None)
+                .is_some_and(|c| c.end_wall.is_some_and(|w| !w.inside))
+    };
+    Ok(narrow.filter(|cap| !hollow(cap)))
 }
 
 /// Concave turned rounds whose rail runs off a plane square to the axis across a convex rim
@@ -3020,6 +3029,16 @@ fn cut_rounds(
     })
 }
 
+/// Whether a side of the plan rolled over onto a face of another surface (row PF10980). The trim's
+/// region is that of the ball between the edge's own faces: cut so, such a round would be another
+/// body with nothing found. Two faces of one surface carry one ball.
+fn rolled_apart(body: &Brep, plan: &Plan) -> bool {
+    let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+    plan.rolled_over()
+        .iter()
+        .any(|r| surface(r.off) != surface(r.onto))
+}
+
 /// Every check of the crease trim, and the regions: no Boolean yet.
 fn prepare(
     body: &Brep,
@@ -3053,6 +3072,9 @@ fn prepare(
         budget,
         cx,
     )?;
+    if rolled_apart(body, plan) {
+        return Err(refuse(RollWhy::Partway));
+    }
     // entered by [`meet`]'s test, every two regions are proved apart or meet back to back
     let near = near.or_else(|| (entry == Entry::Meet).then_some(overflow_chain(&overflow)));
     let gap = cx.doc.resolution().zone().mm();
@@ -3625,7 +3647,7 @@ fn take(
         chain,
         cause: CreaseError::Boolean(e),
     };
-    let way = crate::set_aside::in_the_way(body, &picked, &tools, cx).map_err(failed)?;
+    let way = crate::set_aside::in_the_way(body, &picked, &tools, None, cx).map_err(failed)?;
     let parts = match way {
         Way::Clear => None,
         Way::Aside(_) if ready.fill => return Err(blocked),

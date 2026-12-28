@@ -72,7 +72,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{cos, sin, sin_cos};
 use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within_under};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -80,12 +80,14 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use super::dual::D1;
 use super::revolved::{Halted, reach};
 use super::{Definition, Generator, Motion, Procedural, ProceduralError, Profile, Screw, Sweep};
-use crate::{SideMargins, Surface, extend_by_side_margins};
+use crate::{SideMargins, Surface, extend_by_side_margins, one_to_one};
 
+mod groove;
 mod meridian;
 mod order;
 mod section;
 
+pub use groove::{OverRadii, ThreadGroove};
 pub use meridian::{MeridianError, Rail, Separator, controls_in_meridian, meridian_rail};
 
 use section::LineSection;
@@ -114,16 +116,44 @@ pub struct NetScrew {
 /// net built of the definition found and compared with `n`; nothing is fitted or sampled.
 #[must_use]
 pub fn net_screw(n: &NurbsSurface<3>) -> Option<NetScrew> {
-    if n.degree(ParamAxis::U) != 2 {
-        return None;
-    }
+    net_screw_within(n, &mut Budget::unlimited(), &Stop::new())
+        .ok()
+        .flatten()
+}
+
+/// [`net_screw`] on a budget: nothing for a net turned away by its degree, weights, rows and the
+/// ends of its knots, a unit for each [`KNOTS`] of the knots between them, paid before they are read,
+/// and one for each control point of a net whose knots are a screw's, before its points are.
+///
+/// # Errors
+///
+/// The stop, looked at whenever the budget is charged, and the budget.
+pub fn net_screw_within(
+    n: &NurbsSurface<3>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<NetScrew>, one_to_one::Halted> {
+    let Some((ends, inside)) = laid_out(n) else {
+        return Ok(None);
+    };
+    let Some(stations) = stations_of(ends, inside.chunks(KNOTS), budget, stop)? else {
+        return Ok(None);
+    };
+    pay(n.points().points().len() as u64, budget, stop)?;
+    Ok(read_as_screw(n, stations))
+}
+
+/// Charges `units` for what is read next.
+fn pay(units: u64, budget: &mut Budget, stop: &Stop) -> Result<(), one_to_one::Halted> {
+    stop.check().map_err(|_| one_to_one::Halted::Stopped)?;
+    budget.charge(units).map_err(one_to_one::Halted::Exhausted)
+}
+
+/// [`net_screw`] of a net whose knots are those of a screw with the stations `stations`.
+fn read_as_screw(n: &NurbsSurface<3>, stations: Vec<f64>) -> Option<NetScrew> {
     let weights = n.weights()?;
     let pts = n.points();
     let (rows, cols) = (pts.nrows(), pts.ncols());
-    if rows < 5 || rows % 2 == 0 || cols < 2 {
-        return None;
-    }
-    let stations = stations_of(n.knots(ParamAxis::U), (rows - 1) / 2)?;
     let at = |i: usize, j: usize| pts.get(i, j).map(|p| Point3::from_array(*p));
     let wt = |i: usize, j: usize| weights.get(i, j).copied();
     let size = pts
@@ -200,30 +230,58 @@ pub fn net_screw(n: &NurbsSurface<3>) -> Option<NetScrew> {
     })
 }
 
-/// The stations of a screw net's `u` knots: the ends three times, every station inside twice,
-/// `spans` spans each of positive width at most `pi / 4` ([`Screw`]'s spans).
-fn stations_of(knots: &[f64], spans: usize) -> Option<Vec<f64>> {
-    if knots.len() != 2 * spans + 4 {
+/// The first and last `u` knot of a net and the knots between them, two a station, where its degree,
+/// weights, rows and end knots are a screw sweep's; `None` for a net that is none by these. As
+/// long to tell for every net.
+fn laid_out(n: &NurbsSurface<3>) -> Option<([f64; 2], &[f64])> {
+    let (rows, cols) = (n.points().nrows(), n.points().ncols());
+    if n.degree(ParamAxis::U) != 2 || n.weights().is_none() {
+        return None;
+    }
+    if rows < 5 || rows % 2 == 0 || cols < 2 {
+        return None;
+    }
+    let knots = n.knots(ParamAxis::U);
+    if knots.len() != rows + 3 {
         return None;
     }
     let (&a, &b) = (knots.first()?, knots.last()?);
     if knots.get(..3)? != [a; 3] || knots.get(knots.len() - 3..)? != [b; 3] {
         return None;
     }
-    let mut stations = Vec::with_capacity(spans + 1);
-    stations.push(a);
-    for &[x, y] in knots.get(3..knots.len() - 3)?.as_chunks::<2>().0 {
-        if x != y {
-            return None;
-        }
-        stations.push(x);
-    }
-    stations.push(b);
-    let ok = stations.array_windows::<2>().all(|&[a, b]| {
+    Some(([a, b], knots.get(3..knots.len() - 3)?))
+}
+
+/// How many knots are read for a unit of the budget; even, for they come in pairs.
+const KNOTS: usize = 64;
+
+/// The stations of a screw net's `u` knots, its first and last knot `ends` and the ones between
+/// them in `blocks`: every station inside twice, spans of positive width at most `pi / 4`
+/// ([`Screw`]'s spans). A unit a block, before it is read; `None` at the first that is not so.
+fn stations_of<'a>(
+    [first, last]: [f64; 2],
+    blocks: impl Iterator<Item = &'a [f64]>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<f64>>, one_to_one::Halted> {
+    let spans = |a: f64, b: f64| {
         let width = b - a;
         width.is_finite() && width > 0.0 && width <= super::screw::MAX_HALF_ANGLE * 2.0
-    });
-    ok.then_some(stations)
+    };
+    let mut stations = vec![first];
+    let mut before = first;
+    for block in blocks {
+        pay(1, budget, stop)?;
+        for &[x, y] in block.as_chunks::<2>().0 {
+            if x != y || !spans(before, x) {
+                return Ok(None);
+            }
+            stations.push(x);
+            before = x;
+        }
+    }
+    stations.push(last);
+    Ok(spans(before, last).then_some(stations))
 }
 
 /// The slack within which `built` is `n`: the same knots, control points within
@@ -391,7 +449,26 @@ impl std::error::Error for ScrewedError {
 /// NURBS net read as one ([`net_screw`], with the gap it allows); `None` otherwise.
 #[must_use]
 pub fn as_screw(surface: &Surface) -> Option<(Surface, Option<f64>)> {
-    match surface {
+    as_screw_within(surface, &mut Budget::unlimited(), &Stop::new())
+        .ok()
+        .flatten()
+}
+
+/// [`as_screw`] on a budget: a unit for a net or a procedural surface, before it is looked at, and a
+/// net's reading as [`net_screw_within`] says.
+///
+/// # Errors
+///
+/// As [`net_screw_within`].
+pub fn as_screw_within(
+    surface: &Surface,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Surface, Option<f64>)>, one_to_one::Halted> {
+    if matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_)) {
+        pay(1, budget, stop)?;
+    }
+    Ok(match surface {
         Surface::Procedural(p) => match p.definition() {
             Definition::Sweep(s)
                 if s.screw()
@@ -401,9 +478,9 @@ pub fn as_screw(surface: &Surface) -> Option<(Surface, Option<f64>)> {
             }
             _ => None,
         },
-        Surface::Nurbs(n) => net_screw(n).map(|r| (r.surface, Some(r.gap))),
+        Surface::Nurbs(n) => net_screw_within(n, budget, stop)?.map(|r| (r.surface, Some(r.gap))),
         _ => None,
-    }
+    })
 }
 
 /// `surface`, a screw sweep [`as_screw`] reads, continued along its profile past the face's box
@@ -677,14 +754,14 @@ fn line_section(sweep: &Sweep, screw: &Screw, d: f64) -> Option<LineSection> {
 /// A sweep's generator as a line: its two points and the parameters they stand at (a
 /// [`Generator::Line`] on `[0, 1]`, or a two-point degree-1 NURBS curve with unit weights on
 /// its knot span); `None` for any other generator.
-fn line_of(sweep: &Sweep) -> Option<((Point3, Point3), (f64, f64))> {
+fn line_of(sweep: &Sweep) -> Option<LineEnds> {
     match sweep.generator() {
         Generator::Line { origin, direction } => Some(((origin, origin + direction), (0.0, 1.0))),
         Generator::Nurbs(n) => {
-            let unit = n.weights().is_none_or(|w| w.iter().all(|&w| w == 1.0));
             let (&[p, q], &[k0, k1, k2, k3]) = (n.points(), n.knots()) else {
                 return None;
             };
+            let unit = n.weights().is_none_or(|w| w.iter().all(|&w| w == 1.0));
             if n.degree() != 1 || !unit || k0 != k1 || k2 != k3 {
                 return None;
             }
@@ -711,21 +788,63 @@ pub struct ScrewLine {
 #[must_use]
 pub fn screw_line(surface: &Surface) -> Option<ScrewLine> {
     let (base, _) = as_screw(surface)?;
-    let Surface::Procedural(p) = &base else {
-        return None;
-    };
-    let Definition::Sweep(sweep) = p.definition() else {
-        return None;
-    };
-    let Motion::Screw(screw) = sweep.motion() else {
-        return None;
-    };
-    let ((a, b), parameters) = line_of(sweep)?;
+    let (((a, b), parameters), screw) = swept_line(&base)?;
     Some(ScrewLine {
         points: [a, b],
         parameters,
         screw: screw.clone(),
     })
+}
+
+/// A line's two points, and its parameters there.
+type LineEnds = ((Point3, Point3), (f64, f64));
+
+/// The line a procedural `surface` sweeps by a screw with no radial law, with that
+/// screw; `None` for any other. As long to tell for every one.
+fn swept_line(surface: &Surface) -> Option<(LineEnds, &Screw)> {
+    let Surface::Procedural(p) = surface else {
+        return None;
+    };
+    let Definition::Sweep(sweep) = p.definition() else {
+        return None;
+    };
+    let screw = sweep.screw()?;
+    if !screw.law().is_none_or(super::RadialLaw::is_nought) {
+        return None;
+    }
+    Some((line_of(sweep)?, screw))
+}
+
+/// A line and the rigid motion that sweeps it: a [`ScrewLine`] without the stations its net is cut
+/// at, which may be many.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlankLine {
+    /// The line's two points.
+    pub points: [Point3; 2],
+    /// A point of the screw's axis.
+    pub origin: Point3,
+    /// The axis's direction.
+    pub axis: UnitVec3,
+    /// The rise of a whole turn.
+    pub pitch: f64,
+    /// The angles the line is swept over.
+    pub turn: Extent1d,
+}
+
+impl FlankLine {
+    /// The line that `surface`, a procedural screw sweep with no radial law, sweeps; `None` for any
+    /// other surface, a net among them ([`as_screw`] first).
+    #[must_use]
+    pub fn of(surface: &Surface) -> Option<Self> {
+        let (((a, b), _), screw) = swept_line(surface)?;
+        Some(Self {
+            points: [a, b],
+            origin: screw.origin(),
+            axis: screw.axis(),
+            pitch: screw.pitch(),
+            turn: screw.turn(),
+        })
+    }
 }
 
 /// The offset generator `C = G + d V / |V|` of a screw sweep (module docs), as the fit's source.
@@ -931,5 +1050,45 @@ mod tests {
                 assert_eq!(end.ok(), Some(from));
             }
         }
+    }
+
+    /// The stations of a net are read in blocks, each paid for first: the last span too wide, or a
+    /// stop on the way, ends the walk where it is met.
+    #[test]
+    fn the_stations_are_paid_for_block_by_block() {
+        use crate::one_to_one::Halted;
+        let step = 0.5;
+        let pairs =
+            |n: u32| -> Vec<f64> { (1..=n).flat_map(|i| [step * f64::from(i); 2]).collect() };
+        let inside = pairs(1000);
+        let blocks = inside.len().div_ceil(KNOTS) as u64;
+        let end = |last: f64| [0.0, 1000.0 * step + last];
+        let ask = |ends, budget: &mut Budget| {
+            stations_of(ends, inside.chunks(KNOTS), budget, &Stop::new())
+        };
+        for (last, found) in [(step, true), (1.0, false)] {
+            let mut whole = Budget::unlimited();
+            assert_eq!(ask(end(last), &mut whole).unwrap().is_some(), found);
+            assert_eq!(whole.used(), blocks);
+            assert!(ask(end(last), &mut Budget::new(blocks)).is_ok());
+            for short in [0, blocks / 2, blocks - 1] {
+                let mut budget = Budget::new(short);
+                let got = ask(end(last), &mut budget);
+                assert!(matches!(got, Err(Halted::Exhausted(_))), "{short}: {got:?}");
+                assert_eq!(budget.used(), short + 1);
+            }
+        }
+        // the stop set as the fourth block is handed over: none after the third is read
+        let stop = Stop::new();
+        let on_the_way = inside.chunks(KNOTS).enumerate().map(|(i, block)| {
+            if i == 3 {
+                stop.set();
+            }
+            block
+        });
+        let mut budget = Budget::unlimited();
+        let got = stations_of(end(step), on_the_way, &mut budget, &stop);
+        assert!(matches!(got, Err(Halted::Stopped)), "{got:?}");
+        assert_eq!(budget.used(), 3);
     }
 }
