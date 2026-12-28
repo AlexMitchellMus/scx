@@ -105,12 +105,15 @@ impl Search {
         for (axis, slab) in grid.into_iter().enumerate() {
             let mut endpoint = p;
             let mut bracketed = true;
+            // A zero there counts as the other sign. The wall can lie on the
+            // cell face, and without planes this cell would miss the gap
+            // while its neighbor lays a second sheet on the same wall.
             for end in [cell.min, cell.max] {
                 *endpoint.get_mut(axis).ok_or(MeshError::InvalidInput)? =
                     *end.get(axis).ok_or(MeshError::InvalidInput)?;
                 if self
                     .probe(work, f, endpoint)?
-                    .is_none_or(|v| (v < 0.) == (sample < 0.))
+                    .is_none_or(|v| v != 0. && (v < 0.) == (sample < 0.))
                 {
                     bracketed = false;
                     break;

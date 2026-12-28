@@ -319,3 +319,109 @@ fn parallel_planes_closer_than_the_root_bracket_do_not_trade_places() -> Result<
     assert_eq!(ray.search.remaining, 0);
     Ok(())
 }
+
+// A square rod along z between the given x, 0 on its walls. It is a bore
+// through a block or stands alone. All its numbers are exact, and the grid
+// has a plane at every multiple of 1/2.
+struct Rod {
+    x: [f64; 2],
+    bore: bool,
+    // The bore reads 0 all through, not only on its walls.
+    level: bool,
+}
+
+impl Field for Rod {
+    fn sample(&self, [x, y, z]: Vec3) -> Result<f64, Error> {
+        let [a, b] = self.x;
+        let rod = (a - x).max(x - b).max(0.1875 - y).max(y - 0.3125);
+        if !self.bore {
+            return Ok(rod.max(z.abs() - 1.3125));
+        }
+        let gap = if self.level { (-rod).min(0.) } else { -rod };
+        let block = x.abs().max(y.abs()).max(z.abs()) - 1.3125;
+        Ok(block.max(gap))
+    }
+
+    fn sample_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<f64, Error> {
+        scx_field::charge(budget, stop, 1)?;
+        self.sample(p)
+    }
+}
+
+#[test]
+fn a_wall_on_a_grid_plane_is_found_from_either_side() -> Result<(), MeshError> {
+    for x in [[0.375, 0.5], [0.5, 0.625]] {
+        for (bore, level) in [(true, false), (true, true), (false, false)] {
+            let mesh = refined_with_budget(
+                &[&Rod { x, bore, level }],
+                &[Op::Field(0)],
+                // Room for whole cells of material on both sides.
+                Aabb {
+                    min: [-2.; 3],
+                    max: [2.; 3],
+                },
+                Settings {
+                    tolerance: 0.9,
+                    ..SETTINGS
+                },
+                // Enough for every cell of the box.
+                Refinement {
+                    max_probes: 2_000_000,
+                    ..SEARCH
+                },
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )?;
+            let wanted = if bore { 0 } else { 2 };
+            assert_eq!(euler(&mesh), wanted, "{x:?} {bore} {level}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_field_that_is_zero_over_a_stretch_adds_each_plane_once() -> Result<(), MeshError> {
+    use super::{Search, Work};
+    struct Flat<F>(F);
+    impl<F: Fn(Vec3) -> f64> Field for Flat<F> {
+        fn sample(&self, p: Vec3) -> Result<f64, Error> {
+            Ok((self.0)(p))
+        }
+        fn sample_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<f64, Error> {
+            scx_field::charge(budget, stop, 1)?;
+            self.sample(p)
+        }
+    }
+    let cell = Aabb {
+        min: [0.; 3],
+        max: [0.5; 3],
+    };
+    let planes = |f: &dyn Field| -> Result<[usize; 3], MeshError> {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut search = Search::new(100_000);
+        // A second visit of the slab finds the same planes.
+        for _ in 0..2 {
+            search.pocket(&mut Work::Shared(&mut budget, &stop), f, cell, [0; 3])?;
+        }
+        Ok(search.cuts.each_ref().map(std::collections::BTreeSet::len))
+    };
+    // Nothing but zeros, and zeros beside a positive spot: both are outside.
+    assert_eq!(planes(&Flat(|_| 0.))?, [0; 3]);
+    let spot = |[x, _, _]: Vec3| f64::from(u8::from((0.2..0.3).contains(&x)));
+    assert_eq!(planes(&Flat(spot))?, [0; 3]);
+    // Material with a zero stretch that reaches one face, or runs through.
+    let reach = |[x, y, z]: Vec3| {
+        let zero = x >= 0.375 && (0.1..0.3).contains(&y) && (0.1..0.3).contains(&z);
+        if zero { 0. } else { -1. }
+    };
+    assert_eq!(planes(&Flat(reach))?, [15; 3]);
+    let through = |[x, y, _]: Vec3| {
+        let zero = (0.1..0.3).contains(&x) && (0.1..0.3).contains(&y);
+        if zero { 0. } else { -1. }
+    };
+    assert_eq!(planes(&Flat(through))?, [15; 3]);
+    // The same with a positive reading keeps the axis along it uncut.
+    let open = |p: Vec3| if through(p) == 0. { 1. } else { -1. };
+    assert_eq!(planes(&Flat(open))?, [15, 15, 0]);
+    Ok(())
+}

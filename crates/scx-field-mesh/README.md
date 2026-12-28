@@ -197,8 +197,10 @@ so far. Inserting a plane can split distant cells too. Both passes spend the
 same work and cell budgets. Exhausting either limit aborts the operation.
 Set `fit` to true to project vertices on the final grid. These probes can miss
 features, and fitting can still introduce contacts. The added planes can also
-break up a feature that the plain grid happened to get right, or meet a link
-error that ends the call. Compare with a mesh made without the search.
+meet a link error that ends the call. Compare with a mesh made without the
+search, but do not go by the number of shells alone. The plain grid can catch
+one speck of a long, thin cavity and so have the right number. The refined
+grid then shows more of the cavity, but perhaps in several pieces.
 
 Each finest cell uses six tetrahedra. Inside one tetrahedron each field
 interpolates linearly. The other fields split its zero polygon into patches.
