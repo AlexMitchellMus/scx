@@ -228,7 +228,8 @@ impl LocalError {
     /// or [`ErrorKind::Cancelled`]; [`ErrorKind::Exhausted`] where a stage's budget ran out
     /// (a curve's or surface's [`Exhausted`](scx_num::budget::Exhausted), as a section's
     /// short charge is carried, row PF6291; a body query's, row PF6248, whose stop is
-    /// [`ErrorKind::Cancelled`] too; a maker's of either, row PF9764); a Boolean's own kind for [`LocalError::Boolean`].
+    /// [`ErrorKind::Cancelled`] too; a maker's of either, row PF9764; a face's exact form's or
+    /// image's, row PF11032); a Boolean's own kind for [`LocalError::Boolean`].
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
@@ -251,6 +252,14 @@ impl LocalError {
                 _ => ErrorKind::Defect,
             },
             Self::Defect(LocalDefect::Make(e)) => match e.kind() {
+                spent @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => spent,
+                _ => ErrorKind::Defect,
+            },
+            Self::Defect(LocalDefect::Editable(e)) => match e.kind() {
+                spent @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => spent,
+                _ => ErrorKind::Defect,
+            },
+            Self::Defect(LocalDefect::Image(e)) => match e.kind() {
                 spent @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => spent,
                 _ => ErrorKind::Defect,
             },

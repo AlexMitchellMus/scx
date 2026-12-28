@@ -13,14 +13,17 @@ use scx_brep::op::PlainCx;
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::{
-    FaceConverted, LocalCause, LocalError, LocalRefusal, NetUnsupported, NurbsForm, convert_faces,
-    face_net, move_face_cvs, surface_net,
+    Converted, FaceConverted, LocalCause, LocalDefect, LocalError, LocalRefusal, NetUnsupported,
+    NurbsForm, convert_faces, face_net, move_face_cvs, surface_net,
 };
-use scx_make::{EditableUnsupported, Span};
+use scx_make::{EditableError, EditableUnsupported, Span};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
@@ -94,7 +97,7 @@ fn faces_of(b: &Brep) -> Vec<FaceId> {
 /// once, in order; every edge of `b` with the curve, interval, ends and accuracy it had, used by the
 /// same faces, and every vertex where it was; one collapsed edge more for each three-sided plane;
 /// faces not asked for on their surfaces; the volume `b`'s; the full check clean. A face on its own
-/// net has the net `face_net` read before, untrimmed; any other reads as trimmed.
+/// net has the net `face_net` read before, untrimmed, its points to a rounding; any other reads as trimmed.
 fn converted(b: &Brep, faces: &[FaceId]) -> (Brep, Vec<NurbsForm>) {
     let before: Vec<_> = faces
         .iter()
@@ -113,7 +116,13 @@ fn converted(b: &Brep, faces: &[FaceId]) -> (Brep, Vec<NurbsForm>) {
             NurbsForm::Net => {
                 let net = net.unwrap();
                 assert_eq!(read.edit_refusal(), None);
-                assert_eq!(read.surface.points(), net.surface.points());
+                // to a rounding: a point off a slanted plane by one is put on it
+                let (p, q) = (read.surface.points(), net.surface.points());
+                assert_eq!((p.nrows(), p.ncols()), (q.nrows(), q.ncols()));
+                for (i, j) in (0..p.nrows()).flat_map(|i| (0..p.ncols()).map(move |j| (i, j))) {
+                    let (p, q) = (p.get(i, j).unwrap(), q.get(i, j).unwrap());
+                    assert!((0..3).all(|k| (p[k] - q[k]).abs() <= 1e-13), "{p:?} {q:?}");
+                }
                 assert_eq!(read.surface.weights(), net.surface.weights());
                 let after = with_cx(|cx| face_net(&r, c.face, cx).unwrap());
                 let kept = |s: &[(scx_brep::EdgeId, scx_nurbs_surface::Boundary)]| {
@@ -347,39 +356,133 @@ fn planes_with_no_net_stay_trimmed_and_say_why() {
     }
 }
 
-/// A plane off its edges by a quarter of the resolution, as an import may write it: the pin's
-/// `a_plane_whose_edges_lie_off_it_stays_where_it_was`. Each face of a 10 mm cube is on its net,
-/// the net's points on the moved plane, not on the edges.
-#[test]
-fn a_plane_off_its_edges_stays_where_it_was() {
-    let cube = polygon(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
-    let m = extrude(cube, vec![], 10.0);
-    let off = 0.25 * doc().resolution().zone().mm();
+/// `m` with its top's plane at height `z`, its edges as they were.
+fn top_at(m: &scx_make::Made<scx_make::ExtrudeFaces>, z: f64) -> Brep {
     let mut d = m.body.edit();
     let up = Frame::new(
-        Point3::new(0.0, 0.0, 10.0 + off),
+        Point3::new(0.0, 0.0, z),
         Vec3::new(0.0, 0.0, 1.0),
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
     d.face_mut(m.faces.end).unwrap().surface = Surface::Plane(Plane::new(up));
-    let b = d.finish(&doc()).unwrap().0;
-    let made = with_cx(|cx| convert_faces(&b, &[m.faces.end], cx).unwrap());
-    let face = m.faces.end;
-    let want = FaceConverted {
-        face,
-        form: NurbsForm::Net,
-        basis: None,
-    };
-    assert_eq!(made.faces, [want]);
-    full(&made.done.body);
-    let read = surface_net(&made.done.body, face, 4).unwrap();
-    assert_eq!(read.trimmed, None);
-    for i in 0..2 {
-        for j in 0..2 {
-            assert_eq!(read.surface.points().get(i, j).unwrap()[2], 10.0 + off);
+    d.finish(&doc()).unwrap().0
+}
+
+/// A plane off its edges by a quarter of the resolution, as an import may write it: the pin's
+/// `a_plane_whose_edges_lie_off_it_stays_where_it_was`. The top of a 10 mm cube, there and `2^30` mm
+/// out along x, of a triangle (its pole's points too) and of a quarter disc is on its net, every
+/// point of it on the moved plane, not on the edges.
+#[test]
+fn a_plane_off_its_edges_stays_where_it_was() {
+    let off = 0.25 * doc().resolution().zone().mm();
+    let far = 1_073_741_824.0; // 2^30
+    let square = polygon(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+    let triangle = polygon(&[(0.0, 0.0), (4.0, 0.0), (0.0, 3.0)]);
+    for (what, segs, x) in [
+        ("cube", square.clone(), 0.0),
+        ("cube far out", square, far),
+        ("triangle", triangle, 0.0),
+        ("quarter disc", sector(0.0, 90.0), 0.0),
+    ] {
+        let m = extrude(segs, vec![], 10.0);
+        let face = m.faces.end;
+        let mut d = top_at(&m, 10.0 + off).edit();
+        let out = Affine::translation(Vec3::new(x, 0.0, 0.0));
+        d.transform(&out, &doc()).unwrap();
+        let b = d.finish(&doc()).unwrap().0;
+        let made = with_cx(|cx| convert_faces(&b, &[face], cx).unwrap());
+        // the disc's net does not decide its own fold
+        let basis = (what == "quarter disc").then_some(Basis::Sampled {
+            owed: Owed::CoonsFold,
+        });
+        let form = NurbsForm::Net;
+        let want = FaceConverted { face, form, basis };
+        assert_eq!(made.faces, [want], "{what}");
+        full(&made.done.body);
+        let read = surface_net(&made.done.body, face, 64).unwrap();
+        assert_eq!(read.trimmed, None, "{what}");
+        let points = read.surface.points();
+        for i in 0..points.nrows() {
+            for j in 0..points.ncols() {
+                assert_eq!(points.get(i, j).unwrap()[2], 10.0 + off, "{what} {i} {j}");
+            }
         }
     }
+}
+
+/// `faces` of `b` converted on a budget of `limit` units.
+fn granted(b: &Brep, faces: &[FaceId], limit: u64) -> Result<Converted, LocalError> {
+    convert_faces(b, faces, &mut PlainCx::with_budget(limit).cx(&doc()))
+}
+
+/// The work of a conversion on no limit, which is a grant that suffices.
+fn work(b: &Brep, faces: &[FaceId]) -> u64 {
+    granted(b, faces, u64::MAX).unwrap().done.report.work
+}
+
+/// Every grant short of a conversion's work ends it out of budget and nothing else, wherever the
+/// budget runs out: never a refusal, a defect or a face said to have no net. For a triangle (some
+/// short grants end inside its Coons patch), a quarter disc, planes that are declined (five edges, a
+/// dart whose net folds), a cylinder's wall, and a face on a NURBS surface already.
+#[test]
+fn a_short_grant_ends_out_of_budget_wherever_it_runs_out() {
+    let prism = |segs| {
+        let m = extrude(segs, vec![], 1.0);
+        (m.body, m.faces.end)
+    };
+    let five = [(0.0, 0.0), (4.0, 0.0), (5.0, 3.0), (2.0, 5.0), (-1.0, 3.0)];
+    let dart = [(0.0, 0.0), (4.0, 0.0), (1.0, 1.0), (0.0, 4.0)];
+    let (triangle, end) = prism(polygon(&[(0.0, 0.0), (4.0, 0.0), (0.0, 3.0)]));
+    let c =
+        scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &mut PlainCx::new().cx(&doc())).unwrap();
+    let on_net = with_cx(|cx| convert_faces(&triangle, &[end], cx).unwrap())
+        .done
+        .body;
+    let mut in_patch = 0;
+    for (b, f) in [
+        (triangle, end),
+        prism(sector(0.0, 90.0)),
+        prism(polygon(&five)),
+        prism(polygon(&dart)),
+        (c.body, c.faces.wall),
+        (on_net, end),
+    ] {
+        let need = work(&b, &[f]);
+        assert!((1..5000).contains(&need), "{need}");
+        assert!(granted(&b, &[f], need).is_ok());
+        for limit in 0..need {
+            let e = granted(&b, &[f], limit).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {need}: {e}");
+            in_patch += usize::from(matches!(
+                e,
+                LocalError::Defect(LocalDefect::Editable(EditableError::Patch(_)))
+            ));
+        }
+    }
+    assert!(in_patch > 0);
+}
+
+/// One grant for the whole call: two faces that each fit it alone do not fit it together, and a
+/// face asked for again costs its pick each time, so a long tail of repeats runs out too.
+#[test]
+fn one_grant_is_shared_by_every_pick() {
+    let m = extrude(polygon(&[(0.0, 0.0), (4.0, 0.0), (0.0, 3.0)]), vec![], 4.0);
+    let (a, b) = (m.faces.end, m.faces.start);
+    let spent = |faces: &[FaceId], limit| {
+        granted(&m.body, faces, limit).is_err_and(|e| e.kind() == ErrorKind::Exhausted)
+    };
+    let (one, other) = (work(&m.body, &[a]), work(&m.body, &[b]));
+    let limit = one.max(other);
+    assert!(!spent(&[a], limit) && !spent(&[b], limit));
+    assert!(spent(&[a, b], limit));
+    assert_eq!(work(&m.body, &[a, b]), one + other);
+
+    let tail = vec![a; 100_000];
+    let need = one + 99_999;
+    let made = granted(&m.body, &tail, need).unwrap();
+    assert_eq!((made.faces.len(), made.done.report.work), (1, need));
+    assert!(spent(&tail, need - 1));
 }
 
 /// The pin's `a_body_with_a_converted_flat_face_takes_the_next_operation`: a prism 8 tall drilled

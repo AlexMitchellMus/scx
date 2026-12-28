@@ -21,12 +21,24 @@
 //! image and says so ([`NurbsForm::Trimmed`]). So does a face whose net the body's check would
 //! find a flaw of ([`scx_surface::nurbs_health`], as the pin's `net_passes`): where two edges run
 //! on smoothly at a corner, as at a plate's round end, the net has no normal there. The net is made of the edges, which lie on the
-//! plane only within their accuracy, so its points are put square on the plane, as the pin does:
-//! the face stays where it was, and each edge as far from it.
+//! plane only within their accuracy, so each point that is not on the plane is put square on it, as
+//! the pin does: the face stays where it was, and each edge as far from it. The net that is stored
+//! is the one read for a flaw, and each edge is proved within its accuracy of its pcurve there.
+//!
+//! **Work.** One grant for the whole call, asked-again faces and declined ones too, and the stop
+//! polled at each charge: a unit a pick; then for each face a unit a use, the Coons patch's own
+//! work, a unit a net point for each reading of the net, and the same again to write it.
 
 use scx_bodyq::{Kept, nurbs_image};
+use scx_curve::CurveError;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Basis;
-use scx_surface::{Plane, Standing, nurbs_health, pcurve_standing};
+use scx_num::error::ErrorKind;
+use scx_surface::{
+    Aim, GapError, Plane, Short, Standing, SurfaceError, nurbs_health, pcurve_edge_gap,
+    pcurve_standing,
+};
+use std::collections::BTreeSet;
 
 use super::{
     Arc, Brep, Cx, Done, Draft, EdgeShape, EditableUnsupported, FaceId, FaceNet, Form, LocalDefect,
@@ -36,13 +48,18 @@ use super::{
 };
 use crate::error::LocalCause;
 
+#[cfg(test)]
+mod tests;
+
 /// What [`convert_faces`] put a face on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NurbsForm {
     /// It was on a NURBS surface already, and is unchanged.
     Already,
-    /// Its own net, the one [`face_net`](super::face_net) reads before and after: the face is its
-    /// surface's whole box.
+    /// Its own net: the face is its surface's whole box, so [`surface_net`](super::surface_net)
+    /// reads it untrimmed. This says how the face is written now, not that every later edit takes
+    /// it (an edit can be refused for a neighbour), and the points are those
+    /// [`face_net`](super::face_net) read before only where these were on the face's plane.
     Net,
     /// Its exact image over its uv box, its trims as they were; why it has no net of its own.
     Trimmed(NetUnsupported),
@@ -83,9 +100,9 @@ enum Plan {
 }
 
 /// `body` with each of `faces` on a NURBS surface it lies on exactly: on its own net where it has
-/// one, so that a control-point edit takes it, else on its image over its box, trimmed
-/// ([module](self) docs). A repeat is one; a face on a NURBS surface already is left as it is. The
-/// pin's `convert_faces`.
+/// one, else on its image over its box, trimmed ([module](self) docs). A repeat is one; a face on a
+/// NURBS surface already is left as it is. All existing edges and vertices are preserved. The pin's
+/// `convert_faces`.
 ///
 /// Nothing is fitted or sampled, but the fold of a plane's spline where its net does not decide
 /// it: the body then owes [`Owed::CoonsFold`], and [`FaceConverted::basis`] names the face.
@@ -94,7 +111,8 @@ enum Plan {
 ///
 /// [`LocalRefusal::NoFaces`] for none; [`LocalRefusal::NoFace`] for a face the body does not
 /// hold; [`NetUnsupported::Editable`] naming a face with no exact NURBS form (a sweep) or no
-/// bounded box, whatever else was asked with it; [`LocalError::Stopped`] when the stop flag was set.
+/// bounded box, whatever else was asked with it; [`LocalError::Stopped`] when the stop flag was
+/// set; a cause of the kind [`ErrorKind::Exhausted`] when the budget ran out.
 pub fn convert_faces(
     body: &Brep,
     faces: &[FaceId],
@@ -106,16 +124,47 @@ pub fn convert_faces(
     if faces.is_empty() {
         return Err(LocalRefusal::NoFaces.into());
     }
-    let mut plans: Vec<(FaceId, Plan)> = Vec::new();
-    for &face in faces {
-        if plans.iter().any(|&(f, _)| f == face) {
-            continue;
+    cx.own_budget(|budget, cx| {
+        let plans = plans(body, faces.iter().copied(), budget, cx)?;
+        write(body, plans, budget, cx)
+    })
+}
+
+/// Polls `stop` and charges `units`.
+fn pay(budget: &mut Budget, stop: &Stop, units: usize) -> Result<(), LocalError> {
+    stop.check().map_err(|_| LocalError::Stopped)?;
+    budget
+        .charge(units as u64)
+        .map_err(|e| CurveError::from(e).into())
+}
+
+/// How each of `faces` is converted, each once, in the order first asked.
+fn plans(
+    body: &Brep,
+    faces: impl Iterator<Item = FaceId>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<(FaceId, Plan)>, LocalError> {
+    let mut seen = BTreeSet::new();
+    let mut plans = Vec::new();
+    for face in faces {
+        pay(budget, cx.stop, 1)?;
+        if seen.insert(face) {
+            plans.push((face, plan(body, face, budget, cx)?));
         }
-        cx.stop.check().map_err(|_| LocalError::Stopped)?;
-        plans.push((face, plan(body, face, cx)?));
     }
+    Ok(plans)
+}
+
+/// `body` with its faces converted as `plans` says.
+fn write(
+    body: &Brep,
+    plans: Vec<(FaceId, Plan)>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Converted, LocalError> {
     let mut draft = body.edit();
-    let mut report = Vec::new();
+    let mut report = Vec::with_capacity(plans.len());
     for (face, plan) in plans {
         let sampled = matches!(
             &plan,
@@ -127,11 +176,13 @@ pub fn convert_faces(
         let form = match plan {
             Plan::Already => NurbsForm::Already,
             Plan::Image(image, why) => {
+                pay(budget, cx.stop, points_of(&image))?;
                 let f = draft.face_mut(face).ok_or(LocalRefusal::NoFace(face))?;
                 f.surface = Surface::Nurbs(image);
                 NurbsForm::Trimmed(why)
             }
             Plan::Net { surface, uses, .. } => {
+                pay(budget, cx.stop, points_of(&surface) + uses.len())?;
                 lay(body, &mut draft, face, surface, uses)?;
                 NurbsForm::Net
             }
@@ -141,6 +192,7 @@ pub fn convert_faces(
         });
         report.push(FaceConverted { face, form, basis });
     }
+    cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let mark = cx.scratch.owed_mark();
     let (mut made, changes) = draft
         .finish(cx.doc)
@@ -148,10 +200,10 @@ pub fn convert_faces(
     if report.iter().any(|c| c.basis.is_some()) {
         cx.scratch.owe(Owed::CoonsFold, None);
     }
-    let steps = report.len() as u64;
+    let work = budget.used();
     let said = match note_owed(&mut made, cx.scratch, mark) {
-        Some(warnings) => Report::new(marked(warnings, &made), Vec::new(), Vec::new(), steps),
-        None => Report::empty(steps),
+        Some(warnings) => Report::new(marked(warnings, &made), Vec::new(), Vec::new(), work),
+        None => Report::empty(work),
     };
     Ok(Converted {
         done: Done::new(made, changes, said),
@@ -159,14 +211,28 @@ pub fn convert_faces(
     })
 }
 
+/// How many control points `net` has.
+fn points_of(net: &NurbsSurface<3>) -> usize {
+    net.points().nrows() * net.points().ncols()
+}
+
 /// How face `face` of `body` is converted.
-fn plan(body: &Brep, face: FaceId, cx: &mut Cx<'_>) -> Result<Plan, LocalError> {
+fn plan(
+    body: &Brep,
+    face: FaceId,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Plan, LocalError> {
     let f = body.face(face).ok_or(LocalRefusal::NoFace(face))?;
     if matches!(f.surface(), Surface::Nurbs(_)) {
         return Ok(Plan::Already);
     }
-    let why = match edit_net(body, face, cx) {
+    // The net's reading and the image's each walk the face's uses.
+    pay(budget, cx.stop, 2 * f.uses().count())?;
+    let why = match cx.metered(budget, |cx| edit_net(body, face, cx)) {
         Ok((net, form)) => {
+            // Its ties, then its flaws.
+            pay(budget, cx.stop, 2 * points_of(&net.surface))?;
             let Surface::Plane(plane) = f.surface() else {
                 return Ok(Plan::Net {
                     surface: net.surface,
@@ -174,15 +240,10 @@ fn plan(body: &Brep, face: FaceId, cx: &mut Cx<'_>) -> Result<Plan, LocalError> 
                     uses: Vec::new(),
                 });
             };
-            let flaw = nurbs_health(&net.surface).flaws.first().copied();
-            let uses = match flaw {
-                Some(flaw) => Err(NetUnsupported::Flaw { face, flaw }.into()),
-                None => side_uses(body, f, &net),
-            };
-            match uses {
-                Ok(uses) => {
+            match on_plane_net(body, f, &net, plane, budget, cx.stop) {
+                Ok((surface, uses)) => {
                     return Ok(Plan::Net {
-                        surface: on_plane(net.surface, plane, zone(body))?,
+                        surface,
                         form,
                         uses,
                     });
@@ -194,10 +255,90 @@ fn plan(body: &Brep, face: FaceId, cx: &mut Cx<'_>) -> Result<Plan, LocalError> 
         Err(LocalError::Unsupported(LocalCause::Net(why))) => why,
         Err(e) => return Err(e),
     };
-    match nurbs_image(body, f).map_err(|e| LocalDefect::Image(Box::new(e)))? {
-        Ok(image) => Ok(Plan::Image(Arc::new(image), why)),
+    let image = nurbs_image(body, face).map_err(|e| match e.kind() {
+        ErrorKind::Cancelled => LocalError::Stopped,
+        _ => LocalDefect::Image(Box::new(e)).into(),
+    })?;
+    match image {
+        Ok(image) => {
+            pay(budget, cx.stop, points_of(&image))?;
+            Ok(Plan::Image(Arc::new(image), why))
+        }
         Err(Kept::NoBox) => Err(none(face, EditableUnsupported::NotBox)),
         Err(_) => Err(none(face, EditableUnsupported::NoForm)),
+    }
+}
+
+/// The Coons spline `net` of the plane face `f` with its points on `plane`, and its uses there:
+/// the net as it is stored, read for a flaw, with every edge within its accuracy of its pcurve.
+///
+/// # Errors
+///
+/// [`NetUnsupported::Flaw`]; [`NetUnsupported::Trimmed`] naming an edge with no exact pcurve on
+/// its side, or one the net on the plane is not proved to hold.
+fn on_plane_net(
+    body: &Brep,
+    f: scx_brep::Face<'_>,
+    net: &FaceNet,
+    plane: &Plane,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Arc<NurbsSurface<3>>, Vec<UseGeom>), LocalError> {
+    let face = f.id();
+    pay(budget, stop, points_of(&net.surface))?;
+    let stored = on_plane(&net.surface, plane)?;
+    let surface = stored.as_ref().unwrap_or(&net.surface);
+    if let Some(&flaw) = nurbs_health(surface).flaws.first() {
+        return Err(NetUnsupported::Flaw { face, flaw }.into());
+    }
+    let uses = side_uses(body, f, net, budget, stop)?;
+    // The edges are the unmoved net's sides exactly; a net with points moved is held to them.
+    if stored.is_some() {
+        let on = Surface::Nurbs(Arc::clone(surface));
+        for (u, geom) in f.uses().zip(&uses) {
+            if !held(body, &on, u.edge(), geom, budget, stop)? {
+                let edge = u.edge().id();
+                return Err(NetUnsupported::Trimmed { face, edge }.into());
+            }
+        }
+    }
+    Ok((Arc::clone(surface), uses))
+}
+
+/// Whether `edge` is proved within its accuracy (the resolution where it records none) of its
+/// pcurve `geom` on `surface`.
+fn held(
+    body: &Brep,
+    surface: &Surface,
+    edge: scx_brep::Edge<'_>,
+    geom: &UseGeom,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    let (EdgeShape::Curve { curve, interval }, UseGeom::Pcurve { curve: pc, .. }) =
+        (edge.shape(), geom)
+    else {
+        return Err(absent(edge.id()).into());
+    };
+    let allowance = edge
+        .accuracy()
+        .map_or(0.0_f64, |a| a.acc.length().mm())
+        .max(zone(body));
+    let aim = Aim::Decide {
+        allowance,
+        width: allowance / 64.0,
+    };
+    match pcurve_edge_gap(surface, pc, curve, interval, aim, budget, stop) {
+        Ok(gap) => Ok(gap.exceeds(allowance) == Some(false)),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(LocalError::Stopped),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(e),
+            ..
+        }) => Err(CurveError::from(e).into()),
+        Err(_) => Ok(false),
     }
 }
 
@@ -215,6 +356,8 @@ fn side_uses(
     body: &Brep,
     f: scx_brep::Face<'_>,
     net: &FaceNet,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<UseGeom>, LocalError> {
     let domain = domain_box(&net.surface);
     let surface = Surface::Nurbs(Arc::clone(&net.surface));
@@ -229,6 +372,7 @@ fn side_uses(
             out.push(coons_pcurve(domain, side, sense, *interval)?);
             continue;
         }
+        pay(budget, stop, points_of(&net.surface))?;
         let trimmed = NetUnsupported::Trimmed { face: f.id(), edge };
         // No closed form there, or one not proved on the side: the edge has no exact pcurve on it.
         let Ok((pcurve, Standing::Exact)) =
@@ -251,33 +395,30 @@ fn side_uses(
     Ok(out)
 }
 
-/// `net` with each point put square on `plane`, itself where every point is on it to rounding.
+/// `net` with each point that is not on `plane` put square on it; `None` where all are. A point's
+/// place is its own alone, so points that were one (a pole's, a seam's) stay one, and two that
+/// were a little apart are not drawn together.
 fn on_plane(
-    net: Arc<NurbsSurface<3>>,
+    net: &Arc<NurbsSurface<3>>,
     plane: &Plane,
-    zone: f64,
-) -> Result<Arc<NurbsSurface<3>>, LocalError> {
+) -> Result<Option<Arc<NurbsSurface<3>>>, LocalError> {
     let (o, n) = (plane.frame().origin(), plane.frame().z().as_vec());
-    let size = |p: [f64; 3]| p.iter().fold(0.0_f64, |m, c| m.max(c.abs()));
-    let points = net.points();
-    let mut moves = Vec::new();
+    let mut points = net.points().clone();
+    let mut moved = false;
     for i in 0..points.nrows() {
-        for j in 0..points.ncols() {
-            let Some(&p) = points.get(i, j) else {
-                continue;
-            };
-            let off = plane_distance(o, n.to_array(), p);
-            // what the distance's own three products and differences round to
-            let rounding = 16.0 * f64::EPSILON * (size(p) + size(o.to_array()));
-            if off.abs() > rounding {
-                moves.push(((i, j), (Point3::from_array(p) - n * off).to_array()));
+        for p in points.row_mut(i).into_iter().flatten() {
+            let off = plane_distance(o, n.to_array(), *p);
+            if off != 0.0 {
+                *p = (Point3::from_array(*p) - n * off).to_array();
+                moved = true;
             }
         }
     }
-    if moves.is_empty() {
-        return Ok(net);
+    if !moved {
+        return Ok(None);
     }
-    Ok(Arc::new(net.with_points_moved(&moves, zone)?))
+    let net = net.with_points(points).map_err(SurfaceError::Nurbs)?;
+    Ok(Some(Arc::new(net)))
 }
 
 /// Face `face` of `draft` on its net `surface`, a plane face's `uses` along the net's sides (with

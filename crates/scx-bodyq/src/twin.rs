@@ -47,8 +47,9 @@
 
 use std::sync::Arc;
 
-use scx_brep::{Brep, Document, Face, FaceId, FinishCause};
+use scx_brep::{Brep, Document, FaceId, FinishCause};
 use scx_num::domain::ParamDomain;
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -92,6 +93,20 @@ pub enum TwinError {
     },
     /// The rewritten body did not finish.
     Finish(FinishCause),
+    /// The body has no such face ([`nurbs_image`]).
+    NoFace(FaceId),
+}
+
+impl TwinError {
+    /// The kind: a face's image as its surface's refusal, a stop and a spent budget too.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Image { cause, .. } => cause.kind(),
+            Self::Finish(_) => ErrorKind::Defect,
+            Self::NoFace(_) => ErrorKind::Refused,
+        }
+    }
 }
 
 impl std::fmt::Display for TwinError {
@@ -101,6 +116,7 @@ impl std::fmt::Display for TwinError {
                 write!(f, "a face has no NURBS image over its uv box: {cause}")
             }
             Self::Finish(c) => write!(f, "the twin does not finish: {c}"),
+            Self::NoFace(_) => f.write_str("no such face in the body"),
         }
     }
 }
@@ -124,7 +140,7 @@ pub fn nurbs_twin(body: &Brep, keep: &[FaceId]) -> Result<Twin, TwinError> {
             kept.push((id, Kept::Asked));
             continue;
         }
-        match nurbs_image(body, f)? {
+        match nurbs_image(body, id)? {
             Ok(n) => swaps.push((id, Surface::Nurbs(Arc::new(n)))),
             Err(why) => kept.push((id, why)),
         }
@@ -146,13 +162,16 @@ pub fn nurbs_twin(body: &Brep, keep: &[FaceId]) -> Result<Twin, TwinError> {
     })
 }
 
-/// The exact NURBS image of `body`'s face `f` over its uv box, in the face's own uv (module
-/// docs): what [`nurbs_twin`] puts the face on; or why the face keeps its surface.
+/// The exact NURBS image of face `face` of `body` over its uv box, in the face's own uv (module
+/// docs) and under `body`'s resolution: what [`nurbs_twin`] puts the face on; or why the face
+/// keeps its surface.
 ///
 /// # Errors
 ///
-/// [`TwinError::Image`] where the kind refuses its image over the box.
-pub fn nurbs_image(body: &Brep, f: Face<'_>) -> Result<Result<NurbsSurface<3>, Kept>, TwinError> {
+/// [`TwinError::NoFace`] for a face `body` does not hold; [`TwinError::Image`] where the kind
+/// refuses its image over the box.
+pub fn nurbs_image(body: &Brep, face: FaceId) -> Result<Result<NurbsSurface<3>, Kept>, TwinError> {
+    let f = body.face(face).ok_or(TwinError::NoFace(face))?;
     let s = f.surface();
     if matches!(s, Surface::Nurbs(_)) {
         return Ok(Err(Kept::Nurbs));
@@ -170,11 +189,7 @@ pub fn nurbs_image(body: &Brep, f: Face<'_>) -> Result<Result<NurbsSurface<3>, K
     // stays as `Kept::Inexact` whatever its box. perf: one image, where a face all round
     // took two before.
     let (over, axes) = whole_turns(s, over).unwrap_or((over, Vec::new()));
-    let image = |cause| TwinError::Image {
-        face: f.id(),
-        over,
-        cause,
-    };
+    let image = |cause| TwinError::Image { face, over, cause };
     // the face's own reach, and how far its image may lie from it
     let held = f.uv_extent().unwrap_or(over);
     let zone = body.resolution().zone().mm();
@@ -328,6 +343,7 @@ impl scx_brep::Located for TwinError {
         match self {
             Self::Image { face, .. } => face.loci(),
             Self::Finish(c0) => c0.loci(),
+            Self::NoFace(c0) => c0.loci(),
         }
     }
 }

@@ -686,9 +686,9 @@ fn edit_net(body: &Brep, face: FaceId, cx: &mut Cx<'_>) -> Result<(FaceNet, Form
         Err(EditableError::Unsupported(why)) => {
             return Err(NetUnsupported::Editable { face, why }.into());
         }
-        Err(EditableError::Patch(e)) if e.kind() == ErrorKind::Cancelled => {
-            return Err(LocalError::Stopped);
-        }
+        // A stop is one whichever stage met it; a spent budget keeps its kind in the defect
+        // ([`LocalError::kind`]).
+        Err(e) if e.kind() == ErrorKind::Cancelled => return Err(LocalError::Stopped),
         // Edges the patch does not take (rational sides whose blended weights vanish) are no
         // fault of the body.
         Err(EditableError::Patch(e))

@@ -331,7 +331,10 @@ fn spline_sheet(
     let sides: [PatchSide; 4] = sides
         .try_into()
         .map_err(|_| EditableError::Patch(PatchError::Defect { why: "four sides" }))?;
-    let made = coons(&sides, cx).map_err(EditableError::Patch)?;
+    let mut budget = cx.budget();
+    let made = cx
+        .metered(&mut budget, |cx| coons(&sides, cx))
+        .map_err(EditableError::Patch)?;
     let patch = made
         .body
         .face(made.faces.face)
@@ -351,6 +354,15 @@ fn spline_sheet(
             why: "a NURBS patch",
         }));
     };
+    // The fold's reading grows with the net's spans and degrees, on what the patch left.
+    let work = fold_work(net);
+    cx.scratch.note_charged(work);
+    cx.stop
+        .check()
+        .map_err(|_| EditableError::Patch(PatchError::Stopped))?;
+    budget
+        .charge(work)
+        .map_err(|e| EditableError::Patch(PatchError::Exhausted(e)))?;
     let front = f
         .surface()
         .normal(Point2::new(0.0, 0.0), [Approach::Above; 2])
@@ -377,6 +389,24 @@ fn spline_sheet(
             basis,
         },
     })
+}
+
+/// The units the fold's reading of `net` costs: one per 32 determinants [`net_faces_front`] takes
+/// of each span, and the points [`sampled_faces_front`] reads.
+fn fold_work(net: &NurbsSurface<3>) -> u64 {
+    let count = |axis| {
+        let k = net.knot_vector(axis);
+        let p = k.degree() as u64;
+        (p, (k.point_count() as u64).saturating_sub(p))
+    };
+    let ((p, us), (q, vs)) = (count(ParamAxis::U), count(ParamAxis::V));
+    let triples = [(p + 1) * (q + 1), p * (q + 1), (p + 1) * q]
+        .into_iter()
+        .fold(1_u64, u64::saturating_mul);
+    let spans = us.saturating_mul(vs);
+    spans
+        .saturating_mul(triples.div_ceil(32))
+        .saturating_add(29)
 }
 
 /// How far in from each corner of a Coons patch's box (a fraction of each side) its normal is
