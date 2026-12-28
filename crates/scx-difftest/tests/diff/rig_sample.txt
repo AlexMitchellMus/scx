@@ -1,2 +1,3 @@
+fillets/41389-fillet-inside-a-shelled-curved-wall#12 blend_dropping built pin=built
 fillets/t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall differs rig 1e-3 rig=fail
 fillets/t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1 blend_dropping built pin=built
