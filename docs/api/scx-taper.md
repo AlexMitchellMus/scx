@@ -5,18 +5,23 @@
 
 **Purpose:** solidcorex layer 9: tapered extrusion (research 78 §5, tasks TA1-TA5).
 
-**Layer:** 9 · **Path:** `scx_taper` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 10 (10 with a doc comment)
+**Layer:** 11 · **Path:** `scx_taper` · **Depends on:** [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 17 (17 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_taper::extrude` | `fn extrude(region: &Region, frame: &Frame, span: Span, taper: Taper, doc: &Document) -> Result<Made<TaperFaces>, TaperError>` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | Extrudes `region`, placed in `frame`'s `x, y` plane at `span.start`, along `frame`'s z axis to `span.end`, every wall leaning by `taper.angle`. |
+| `scx_taper::extrude` | `fn extrude(region: &Region, frame: &Frame, span: Span, taper: Taper, cx: &mut Cx<'_>) -> Result<Made<TaperFaces>, TaperError>` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | Extrudes `region`, placed in `frame`'s `x, y` plane at `span.start`, along `frame`'s z axis to `span.end`, every wall leaning by `taper.angle`. |
+| `scx_taper::extrude_footed` | `fn extrude_footed(region: &Region, frame: &Frame, span: Span, taper: Taper, foot: Length, cx: &mut Cx<'_>) -> Result<Made<FootedFaces>, FootedError>` | [footed.rs](../../crates/scx-taper/src/footed.rs) | Extrudes `region` in `frame`'s `x, y` plane along `span` as `crate::extrude` does, its walls first standing straight for `foot` from the start (module docs). |
+| `scx_taper::extrude_footed_joined` | `fn extrude_footed_joined(region: &Region, joins: &[Vec<bool>], frame: &Frame, span: Span, taper: Taper, foot: Length, cx: &mut Cx<'_>) -> Result<Made<FootedFaces>, FootedError>` | [footed.rs](../../crates/scx-taper/src/footed.rs) | `extrude_footed` with the region's segments known by the sides they were drawn as, `joins` as `extrude_joined` reads them: the foot is `scx_make::extrude_joined`'s prism and the slope `extrude_joined`'s, so a joined straight run has one foot wall and one sloped wall. |
+| `scx_taper::extrude_joined` | `fn extrude_joined(region: &Region, joins: &[Vec<bool>], frame: &Frame, span: Span, taper: Taper, cx: &mut Cx<'_>) -> Result<Made<TaperFaces>, TaperError>` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | `extrude` with the region's segments known by the sides they were drawn as: `joins` as `scx_make::extrude_joined` reads them (`joinsl` where segment `i` of loop `l`, as given, goes on segment `i - 1`; a missing entry `false`). |
+| `scx_taper::span_along` | `fn span_along(frame: &Frame, direction: Vec3, distance: Length) -> Result<Span, TaperError>` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | The span of a drafted extrusion `distance` long from the profile's plane, `frame`'s `x, y` plane, in `direction`: `0` to `distance` along `frame`'s z axis where the direction goes that way, `0` to `-distance` where it goes the other. |
 
 ### Types
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_taper::FootedFaces` | `struct FootedFaces` | [footed.rs](../../crates/scx-taper/src/footed.rs) | The faces of a footed tapered extrusion, by role. |
 | `scx_taper::Taper` | `struct Taper` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | The taper: the walls' angle from the frame's z axis, radians, positive leaning inward (the region narrows toward the span's end) and negative outward, as the pin signs it; and the rule that fills a corner the moved segments open. |
 | `Taper::new` | `const fn new(angle: f64, corner: Corner) -> Self` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | `angle` radians with `corner`. |
 | `scx_taper::TaperDefect` | `enum TaperDefect` | [error.rs](../../crates/scx-taper/src/error.rs) | The constructor's own fault. |
@@ -28,9 +33,16 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_taper::FootedError` | `enum FootedError` | [footed.rs](../../crates/scx-taper/src/footed.rs) | Why no footed extrusion was made. |
 | `scx_taper::TaperError` | `enum TaperError` | [error.rs](../../crates/scx-taper/src/error.rs) | Why no body was made. |
 | `TaperError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-taper/src/error.rs) | The kind. |
 | `TaperError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-taper/src/error.rs) | A stable name for the cause. |
+
+### Constants, statics and macros
+
+| Item | Signature | Source | Description |
+|---|---|---|---|
+| `scx_taper::SQUARE_COS` | `const SQUARE_COS: f64` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | How near to one the cosine between a drafted extrusion's direction and its profile's normal must be (`span_along`): the pin's capi constant (`smlib_extrude`'s draft branch, `along.abs() < 1.0 - 1e-9` refused). |
 
 ### Re-exports
 
@@ -39,6 +51,9 @@ Names a `pub use` makes public at a path other than where they are defined.
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
 | `scx_taper::Corner` | [`scx-planar`](scx-planar.md) `Corner` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
+| `scx_taper::FootedError` | `FootedError` | [footed.rs](../../crates/scx-taper/src/footed.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
+| `scx_taper::FootedFaces` | `FootedFaces` | [footed.rs](../../crates/scx-taper/src/footed.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
+| `scx_taper::SQUARE_COS` | `SQUARE_COS` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
 | `scx_taper::Span` | [`scx-make`](scx-make.md) `Span` | [extrude.rs](../../crates/scx-make/src/extrude.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
 | `scx_taper::Taper` | `Taper` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
 | `scx_taper::TaperDefect` | `TaperDefect` | [error.rs](../../crates/scx-taper/src/error.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
@@ -47,5 +62,9 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_taper::TaperRefusal` | `TaperRefusal` | [error.rs](../../crates/scx-taper/src/error.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
 | `scx_taper::TaperUnsupported` | `TaperUnsupported` | [error.rs](../../crates/scx-taper/src/error.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
 | `scx_taper::extrude` | `extrude` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
+| `scx_taper::extrude_footed` | `extrude_footed` | [footed.rs](../../crates/scx-taper/src/footed.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
+| `scx_taper::extrude_footed_joined` | `extrude_footed_joined` | [footed.rs](../../crates/scx-taper/src/footed.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
+| `scx_taper::extrude_joined` | `extrude_joined` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
+| `scx_taper::span_along` | `span_along` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
 
 <!-- api:end -->

@@ -123,7 +123,7 @@ this.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/layers-dark.svg">
-    <img src="docs/assets/layers-light.svg" alt="The 60 library crates in rows L0 to L14, coloured by the groups below, with lines from each crate to those it builds on" width="100%">
+    <img src="docs/assets/layers-light.svg" alt="The 61 library crates in rows L0 to L14, coloured by the groups below, with lines from each crate to those it builds on" width="100%">
   </picture>
 </p>
 

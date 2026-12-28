@@ -5,21 +5,34 @@
 
 **Purpose:** solidcorex layer 11: offset faces, shell and thicken (research 80, tasks OF1-OF7).
 
-**Layer:** 10 · **Path:** `scx_offset` · **Depends on:** [`scx-blend`](scx-blend.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-local`](scx-local.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-planar`](scx-planar.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 46 (46 with a doc comment)
+**Layer:** 13 · **Path:** `scx_offset` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-blend`](scx-blend.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-local`](scx-local.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 76 (76 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
 | `scx_offset::certified_offset_net` | `fn certified_offset_net(surface: &Surface, tolerance: f64, budget: &mut Budget, stop: &Stop) -> Result<Option<OffsetNet>, OffsetNetError>` | [net.rs](../../crates/scx-offset/src/net.rs) | The B-spline net that stands in for `surface`, an offset (`Definition::Offset`), within `tolerance` of it at every parameter of the offset's box, with the certified bound of that gap. |
+| `scx_offset::direct::delete_faces` | `fn delete_faces(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Done<scx_local::Deleted>, OffsetError>` | [direct.rs](../../crates/scx-offset/src/direct.rs) | Delete the selected faces and heal the opening. |
+| `scx_offset::direct::move_faces` | `fn move_faces(body: &Brep, faces: &[FaceId], by: Motion, cx: &mut Cx<'_>) -> Result<Done<Moved>, OffsetError>` | [direct.rs](../../crates/scx-offset/src/direct.rs) | Move a selection as one operation, preserving the sizes of recognised adjacent rounds. |
+| `scx_offset::direct::prepare` | `fn prepare<'a>(body: &'a Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Prepared<'a>, OffsetError>` | [direct.rs](../../crates/scx-offset/src/direct.rs) | Read the selected faces and heal their recognised blends once. |
+| `scx_offset::direct::prepare_with_chamfers` | `fn prepare_with_chamfers<'a>(body: &'a Brep, faces: &[FaceId], chamfers: &[FaceId], cx: &mut Cx<'_>) -> Result<Prepared<'a>, OffsetError>` | [direct.rs](../../crates/scx-offset/src/direct.rs) | As `prepare`, also preserving the equal setbacks of named planar chamfers. |
+| `scx_offset::direct::replace_faces` | `fn replace_faces(body: &Brep, with: &[(FaceId, Surface)], cx: &mut Cx<'_>) -> Result<Done<Moved>, OffsetError>` | [direct.rs](../../crates/scx-offset/src/direct.rs) | Replace supports together. A hinge edit supplies the new plane through the fixed hinge and the moved edge. |
+| `scx_offset::draft_faces` | `fn draft_faces(body: &Brep, faces: &[FaceId], neutral: &Plane, pull: UnitVec3, angle: f64, cx: &mut Cx<'_>) -> Result<Done<Drafted>, OffsetError>` | [draft.rs](../../crates/scx-offset/src/draft.rs) | `body` with `faces` drafted by `angle` about their trace on `neutral` so that they pull free along `pull` (`scx_local::draft_faces`), the blends on them following (module docs). |
+| `scx_offset::mid_surface` | `fn mid_surface(body: &Brep, face: FaceId, span: &[FaceId], inside: Point3, thickness: Length, cx: &mut Cx<'_>) -> Result<Option<MidSurface>, MidSurfaceError>` | [mid_surface.rs](../../crates/scx-offset/src/mid_surface.rs) | The whole surface halfway through the analytic wall `thickness` thick whose face `face` of `body` holds (near) `inside` (the pin's `solidcore_ops::offset_wall::mid_surface`): the concentric sphere, the coaxial cone of the same half-angle (a cylinder's coaxial cylinder), or the torus of the same ring, a cone's over the faces `span` and one thickness past them (`wall_mid_revolution`), made by turning its profile once about its axis (`revolve_open`, no caps): a new sheet, with the point halfway across from `inside`. |
 | `scx_offset::offset_faces` | `fn offset_faces(body: &Brep, asks: &[(FaceId, Length)], join: Join, cx: &mut Cx<'_>) -> Result<Done<Offset>, OffsetError>` | [join.rs](../../crates/scx-offset/src/join.rs) | `body` with each face of `asks` offset by its distance away from the material (positive grows a solid there), joined by `join` (module docs). |
 | `scx_offset::offset_sheet` | `fn offset_sheet(body: &Brep, distance: Length, join: Join, cx: &mut Cx<'_>) -> Result<Done<Offset>, OffsetError>` | [shell.rs](../../crates/scx-offset/src/shell.rs) | Every face of `body` moved by `distance`: for a solid, away from the material on every face (`offset_faces` of all of them, joined by `join`); for a sheet of one plane face, along its natural normal, its edges and vertices with it. |
-| `scx_offset::offset_sheets` | `fn offset_sheets(body: &Brep, asks: &[(FaceId, Length)], aim: f64, cx: &mut Cx<'_>) -> Result<OffsetSheets, OffsetSheetsError>` | [sheets.rs](../../crates/scx-offset/src/sheets.rs) | The faces `asks` of `body` copied out at their distances (away from the material, as `offset_surfaces`) as one body: each on its offset surface, its edges moved with it, the results joined and stitched where their edges lie within the document's coincidence. |
+| `scx_offset::offset_sheets` | `fn offset_sheets(body: &Brep, asks: &[(FaceId, Length)], aim: f64, cx: &mut Cx<'_>) -> Result<OffsetSheets, OffsetSheetsError>` | [sheets.rs](../../crates/scx-offset/src/sheets.rs) | The faces `asks` of `body` copied out at their distances (away from the material, as `offset_surfaces`) as one body: each on its offset surface, its edges moved with it, the results joined and sewn along the edges the faces share in `body`, each where its images on them lie within `aim` of each other (the document's coincidence at least). |
 | `scx_offset::offset_surface` | `fn offset_surface(surface: &Surface, d: Length, over: Option<Extent2d>, aim: f64, budget: &mut Budget, stop: &Stop) -> Result<SurfaceOffset, OffsetSurfaceError>` | [surface.rs](../../crates/scx-offset/src/surface.rs) | The offset of `surface` by `d` along its natural normal (`S_u x S_v`; negative goes against it), for a face whose region lies in `over`, a box of the surface's uv (`None` where the region is unbounded), by kind (module docs). |
 | `scx_offset::offset_surfaces` | `fn offset_surfaces(body: &Brep, asks: &[(FaceId, Length)], aim: f64, budget: &mut Budget, stop: &Stop) -> Result<Vec<FaceOffset>, OffsetFacesError>` | [faces.rs](../../crates/scx-offset/src/faces.rs) | The offset surface of each face in `asks`, each by its own distance, in the order asked. |
 | `scx_offset::outline_touch` | `fn outline_touch(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Option<OutlineTouch>, BodyqError>` | [outline.rs](../../crates/scx-offset/src/outline.rs) | The first vertex, face by face in id order, where a face's outline touches itself: a loop through the vertex twice that is not a seam's end (a seam is an edge the loop uses twice), or a vertex of one loop that is a vertex of another loop of the face, or lies on one of its edges within the vertex's and the edge's accuracies (the resolution where none is recorded). |
 | `scx_offset::shell` | `fn shell(body: &Brep, open: &[FaceId], thickness: Length, join: Join, cx: &mut Cx<'_>) -> Result<Done<Shelled>, OffsetError>` | [shell.rs](../../crates/scx-offset/src/shell.rs) | `body` hollowed into a wall of `thickness`, with the faces `open` left open (module docs). |
+| `scx_offset::slab_under` | `fn slab_under(body: &Brep, face: FaceId, at: Point3, plane: &Frame, regions: &[Region], lo: f64, hi: f64, cx: &mut Cx<'_>) -> Result<Result<Brep, NoCroppedSlab>, SlabUnderError>` | [under.rs](../../crates/scx-offset/src/under.rs) | The slab between offsets `lo` and `hi` of the part of face `face` of `body` under the boxes of the profiles `regions` (on the sketch plane `plane`, run through the body), on the side picked at `at`, so a pole elsewhere on a freeform face is not offset and a large face is not offset whole (SolidCraft's `emboss_slab_under`, pin #23360). |
 | `scx_offset::thicken` | `fn thicken(sheet_body: &Brep, how: Thicken, join: Join, cx: &mut Cx<'_>) -> Result<Done<Thickened>, OffsetError>` | [thicken.rs](../../crates/scx-offset/src/thicken.rs) | `sheet` made a solid `how` thick (module docs). `join` is how the offsets of two faces meet across a sharp edge of the sheet: `Join::Extend` extends them until they meet; `Join::Round` is refused. |
+| `scx_offset::under::joined_groups` | `fn joined_groups(body: &Brep, faces: &[FaceId]) -> Vec<usize>` | [under.rs](../../crates/scx-offset/src/under.rs) | For each of `faces` of `body`, the group of them it is joined to edge to edge: the position in `faces` of the first of its group (the pin's `joined_groups`). |
+| `scx_offset::under::patch_outline` | `fn patch_outline(points: &[Point2], reach: f64) -> Option<[Point2; 4]>` | [under.rs](../../crates/scx-offset/src/under.rs) | The outline, on the sketch plane, of the box an emboss cuts its face down to: the bounds of the profiles' `points`, widened by `reach`, the farthest any point of the emboss's slab lies from the face. |
+| `scx_offset::under::picked_pieces` | `fn picked_pieces(frame: &Frame, boxes: &[[Point2; 4]], inside: &[Point3], group: &[usize], distance: &[f64], tol: f64) -> Option<Vec<usize>>` | [under.rs](../../crates/scx-offset/src/under.rs) | Of the pieces of a face inside boxes from `patch_outline` on the sketch plane `frame`, each given by a point `inside` it, the `group` of pieces joined edge to edge it belongs to and its `distance` from the pick, those an emboss raises: under each set of boxes that meet (within `tol`), which are cut as one outline, the group nearest the pick. |
+| `scx_offset::under::pieces_of` | `fn pieces_of(body: &Brep, face: FaceId, cut: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<(FaceId, Point3)>, BodyqError>` | [under.rs](../../crates/scx-offset/src/under.rs) | The faces of `cut`, a cut of `body`, that are pieces of `body`'s face `face`: those on the same kind of surface with a point inside them on `face`, each with that point (the pin's `pieces_of`). |
+| `scx_offset::under::reaches_pole` | `fn reaches_pole(body: &Brep, faces: &[FaceId], budget: &mut Budget, stop: &Stop) -> Result<bool, SlabUnderError>` | [under.rs](../../crates/scx-offset/src/under.rs) | Whether any of `faces` of `body` has a vertex at a pole of its surface, within the vertex's accuracy and the body's coincidence. |
 
 ### Types
 
@@ -28,9 +41,13 @@
 | `scx_offset::BlendWhy` | `enum BlendWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | Why a blend is not carried through an offset (`OffsetUnsupported::Blend`). |
 | `scx_offset::EdgeImage` | `enum EdgeImage` | [sheets.rs](../../crates/scx-offset/src/sheets.rs) | Why an edge's image on the offset surface is no edge here. |
 | `scx_offset::FaceOffset` | `struct FaceOffset` | [faces.rs](../../crates/scx-offset/src/faces.rs) | One face's offset. |
+| `scx_offset::HoleWhy` | `enum HoleWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | Why a hole through a round does not go back after a move (`OffsetUnsupported::Hole`). |
 | `scx_offset::Join` | `enum Join` | [join.rs](../../crates/scx-offset/src/join.rs) | How the offsets of two faces across an edge are joined. |
 | `scx_offset::JoinWhy` | `enum JoinWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | Why a join cannot be made (`OffsetUnsupported::Join`). |
+| `scx_offset::KindWhy` | `enum KindWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | What of a face held by its definition an offset does not carry (`OffsetUnsupported::Kind`). |
+| `scx_offset::MidSurface` | `struct MidSurface` | [mid_surface.rs](../../crates/scx-offset/src/mid_surface.rs) | The sheet halfway through an analytic wall (`mid_surface`). |
 | `scx_offset::NetWhy` | `enum NetWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | Why an asked NURBS face's offset has no stand-in (`OffsetUnsupported::Net`). |
+| `scx_offset::NoCroppedSlab` | `enum NoCroppedSlab` | [under.rs](../../crates/scx-offset/src/under.rs) | Why an emboss on a freeform face has no slab of only the part of the face under its profiles (`slab_under`); the caller refuses or offsets the whole face. |
 | `scx_offset::Offset` | `enum Offset` | [join.rs](../../crates/scx-offset/src/join.rs) | The result kind of `offset_faces`: nothing is skipped. |
 | `scx_offset::OffsetDefect` | `enum OffsetDefect` | [error.rs](../../crates/scx-offset/src/error.rs) | A stage the shell or thicken builds through refused what it was given: the operation's own defect, not the caller's. |
 | `scx_offset::OffsetNet` | `struct OffsetNet` | [net.rs](../../crates/scx-offset/src/net.rs) | An offset surface's stand-in net. |
@@ -38,26 +55,36 @@
 | `scx_offset::OffsetUnsupported` | `enum OffsetUnsupported` | [error.rs](../../crates/scx-offset/src/error.rs) | What the offset executive does not do yet (`OffsetError::Unsupported`). |
 | `scx_offset::OutlineTouch` | `struct OutlineTouch` | [outline.rs](../../crates/scx-offset/src/outline.rs) | A vertex where a face's outline touches itself. |
 | `scx_offset::Part` | `enum Part` | [error.rs](../../crates/scx-offset/src/error.rs) | What collapsed (`OffsetSurfaceError::Collapses`). |
+| `Part::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-offset/src/error.rs) | The part in words. |
+| `scx_offset::Rail` | `enum Rail` | [rail.rs](../../crates/scx-offset/src/sheets/rail.rs) | Why an edge has no fitted image on a procedural offset (`EdgeImage::Rail`). |
 | `scx_offset::Route` | `enum Route` | [surface.rs](../../crates/scx-offset/src/surface.rs) | How a face's offset surface was made. |
+| `Route::name` | `const fn name(&self) -> &'static str` | [surface.rs](../../crates/scx-offset/src/surface.rs) | The route in words. |
 | `scx_offset::SheetFace` | `struct SheetFace` | [sheets.rs](../../crates/scx-offset/src/sheets.rs) | One offset face in an `OffsetSheets`. |
 | `scx_offset::SheetWhy` | `enum SheetWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | Why a sheet is not thickened or offset (`OffsetUnsupported::Sheet`). |
 | `scx_offset::ShellWhy` | `enum ShellWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | Why a shell is not built (`OffsetUnsupported::Shell`). |
 | `scx_offset::Shelled` | `enum Shelled` | [shell.rs](../../crates/scx-offset/src/shell.rs) | The result kind of `shell`: nothing is skipped. |
 | `scx_offset::SurfaceOffset` | `struct SurfaceOffset` | [surface.rs](../../crates/scx-offset/src/surface.rs) | A surface's offset: the surface, the map from the source's uv to its own, and how it was made. |
-| `scx_offset::Thicken` | `enum Thicken` | [thicken.rs](../../crates/scx-offset/src/thicken.rs) | Which way, and how far, a sheet is thickened: along its up side (`Out`: the lowest face's natural normal, the other faces turned to agree), against it (`In`), or both. |
+| `scx_offset::Thicken` | `enum Thicken` | [thicken.rs](../../crates/scx-offset/src/thicken.rs) | Which way, and how far, a sheet is thickened: along its up side (`Out`: the faces' natural normals, which face one way), against it (`In`), or both. |
 | `scx_offset::Thickened` | `enum Thickened` | [thicken.rs](../../crates/scx-offset/src/thicken.rs) | The result kind of `thicken`: nothing is skipped. |
+| `scx_offset::WallContact` | `enum WallContact` | [error.rs](../../crates/scx-offset/src/error.rs) | How two loops of a face of the offset meet without crossing (`OffsetError::WallsTouch`). |
+| `scx_offset::WallLimit` | `enum WallLimit` | [error.rs](../../crates/scx-offset/src/error.rs) | What bounds an inward wall that does not fit (`OffsetError::WallTooThin`). |
+| `scx_offset::direct::Prepared` | `struct Prepared<'a>` | [direct.rs](../../crates/scx-offset/src/direct.rs) | A reusable analysis for the lifetime of one drag. |
+| `Prepared::apply` | `fn apply(&self, by: Motion, cx: &mut Cx<'_>) -> Result<Done<Moved>, OffsetError>` | [direct.rs](../../crates/scx-offset/src/direct.rs) | Move the original selection, reusing the analysis and healed body where the pick is not taken as a flat and its round out of a run. |
 
 ### Errors
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
 | `scx_offset::DefectCause` | `enum DefectCause` | [sheets.rs](../../crates/scx-offset/src/sheets.rs) | The operation's own failures (`OffsetSheetsError::Defect`). |
+| `scx_offset::MidSurfaceError` | `enum MidSurfaceError` | [mid_surface.rs](../../crates/scx-offset/src/mid_surface.rs) | Why `mid_surface` gave no answer. |
+| `MidSurfaceError::kind` | `fn kind(&self) -> ErrorKind` | [mid_surface.rs](../../crates/scx-offset/src/mid_surface.rs) | The error's kind. |
 | `scx_offset::OffsetError` | `enum OffsetError` | [error.rs](../../crates/scx-offset/src/error.rs) | Why faces of a body have no offset (`crate::offset_faces`). |
 | `OffsetError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-offset/src/error.rs) | The cause's kind. |
-| `OffsetError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-offset/src/error.rs) | The cause's stable name (62 D6). |
+| `OffsetError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-offset/src/error.rs) | The cause's stable name (62 D6): a context frame's cause's own for `OffsetError::Faces`, `OffsetError::Round`, `OffsetError::Reblend`, `OffsetError::Boolean` and `OffsetError::Ceiling`, so the refusal names what stopped it (row `PF3739`, as `scx_blend::PlanError::name` since `PF3727`). |
+| `OffsetError::row` | `const fn row(&self) -> Option<&'static str>` | [error.rs](../../crates/scx-offset/src/error.rs) | The row that builds what was refused, where one names it: the rolling ball's own (`InsertError::row`) for `OffsetError::Round` and `OffsetError::Reblend`, and `PF2941` for `OffsetError::TangentEndOutside` (the pin builds that offset); `None` for a refusal of the input and for a route no row names yet. |
 | `scx_offset::OffsetFacesError` | `enum OffsetFacesError` | [error.rs](../../crates/scx-offset/src/error.rs) | Why faces have no offsets (`crate::offset_surfaces`). |
 | `OffsetFacesError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-offset/src/error.rs) | The cause's kind: the face's own for `OffsetFacesError::Face`, `ErrorKind::Cancelled` for the stop, else `ErrorKind::Refused`. |
-| `OffsetFacesError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-offset/src/error.rs) | The cause's stable name (62 D6). |
+| `OffsetFacesError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-offset/src/error.rs) | The cause's stable name (62 D6); the face's own cause's for `OffsetFacesError::Face` (row `PF3739`). |
 | `scx_offset::OffsetNetError` | `enum OffsetNetError` | [net.rs](../../crates/scx-offset/src/net.rs) | Why an offset surface has no net within a tolerance (`certified_offset_net`). |
 | `OffsetNetError::kind` | `const fn kind(&self) -> ErrorKind` | [net.rs](../../crates/scx-offset/src/net.rs) | The cause's kind. |
 | `OffsetNetError::name` | `const fn name(&self) -> &'static str` | [net.rs](../../crates/scx-offset/src/net.rs) | The cause's stable name (62 D6). |
@@ -67,6 +94,16 @@
 | `scx_offset::OffsetSurfaceError` | `enum OffsetSurfaceError` | [error.rs](../../crates/scx-offset/src/error.rs) | Why a surface has no offset by a distance (`crate::offset_surface`). |
 | `OffsetSurfaceError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-offset/src/error.rs) | The cause's kind: `ErrorKind::Unsupported` for the spindle, `ErrorKind::Cancelled` for the stop, the surface's own kind for `OffsetSurfaceError::Surface`, else `ErrorKind::Refused`. |
 | `OffsetSurfaceError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-offset/src/error.rs) | The cause's stable name (62 D6). |
+| `scx_offset::SlabUnderError` | `enum SlabUnderError` | [under.rs](../../crates/scx-offset/src/under.rs) | Why `slab_under` gave no answer. |
+| `SlabUnderError::kind` | `fn kind(&self) -> ErrorKind` | [under.rs](../../crates/scx-offset/src/under.rs) | The error's kind. |
+| `scx_offset::TopologyCause` | `enum TopologyCause` | [error.rs](../../crates/scx-offset/src/error.rs) | How the offsets change a body's topology (`OffsetUnsupported::TopologyChanges`): the pin's `OffsetCause`, with the entity it is about. |
+
+### Public modules
+
+| Module | Source | Description |
+|---|---|---|
+| `scx_offset::direct` | [direct.rs](../../crates/scx-offset/src/direct.rs) | Direct edits of a solid. The move is evaluated on the original body at each drag position. A refused contact does not become the next input. |
+| `scx_offset::under` | [under.rs](../../crates/scx-offset/src/under.rs) | Where an emboss on a freeform face offsets it (pin #23360, SolidCraft #21347): only the part of the face under the profiles' boxes, so a pole elsewhere on the face is never offset and a large face is not offset whole (PF4953, PF5307). |
 
 ### Re-exports
 
@@ -78,9 +115,14 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_offset::DefectCause` | `DefectCause` | [sheets.rs](../../crates/scx-offset/src/sheets.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::EdgeImage` | `EdgeImage` | [sheets.rs](../../crates/scx-offset/src/sheets.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::FaceOffset` | `FaceOffset` | [faces.rs](../../crates/scx-offset/src/faces.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
+| `scx_offset::HoleWhy` | `HoleWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::Join` | `Join` | [join.rs](../../crates/scx-offset/src/join.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::JoinWhy` | `JoinWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
+| `scx_offset::KindWhy` | `KindWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
+| `scx_offset::MidSurface` | `MidSurface` | [mid_surface.rs](../../crates/scx-offset/src/mid_surface.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
+| `scx_offset::MidSurfaceError` | `MidSurfaceError` | [mid_surface.rs](../../crates/scx-offset/src/mid_surface.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::NetWhy` | `NetWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
+| `scx_offset::NoCroppedSlab` | `NoCroppedSlab` | [under.rs](../../crates/scx-offset/src/under.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::Offset` | `Offset` | [join.rs](../../crates/scx-offset/src/join.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::OffsetDefect` | `OffsetDefect` | [error.rs](../../crates/scx-offset/src/error.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::OffsetError` | `OffsetError` | [error.rs](../../crates/scx-offset/src/error.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
@@ -93,15 +135,22 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_offset::OffsetUnsupported` | `OffsetUnsupported` | [error.rs](../../crates/scx-offset/src/error.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::OutlineTouch` | `OutlineTouch` | [outline.rs](../../crates/scx-offset/src/outline.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::Part` | `Part` | [error.rs](../../crates/scx-offset/src/error.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
+| `scx_offset::Rail` | `Rail` | [rail.rs](../../crates/scx-offset/src/sheets/rail.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::Route` | `Route` | [surface.rs](../../crates/scx-offset/src/surface.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::SheetFace` | `SheetFace` | [sheets.rs](../../crates/scx-offset/src/sheets.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::SheetWhy` | `SheetWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::ShellWhy` | `ShellWhy` | [error.rs](../../crates/scx-offset/src/error.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::Shelled` | `Shelled` | [shell.rs](../../crates/scx-offset/src/shell.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
+| `scx_offset::SlabUnderError` | `SlabUnderError` | [under.rs](../../crates/scx-offset/src/under.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::SurfaceOffset` | `SurfaceOffset` | [surface.rs](../../crates/scx-offset/src/surface.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::Thicken` | `Thicken` | [thicken.rs](../../crates/scx-offset/src/thicken.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::Thickened` | `Thickened` | [thicken.rs](../../crates/scx-offset/src/thicken.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
+| `scx_offset::TopologyCause` | `TopologyCause` | [error.rs](../../crates/scx-offset/src/error.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
+| `scx_offset::WallContact` | `WallContact` | [error.rs](../../crates/scx-offset/src/error.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
+| `scx_offset::WallLimit` | `WallLimit` | [error.rs](../../crates/scx-offset/src/error.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::certified_offset_net` | `certified_offset_net` | [net.rs](../../crates/scx-offset/src/net.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
+| `scx_offset::draft_faces` | `draft_faces` | [draft.rs](../../crates/scx-offset/src/draft.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
+| `scx_offset::mid_surface` | `mid_surface` | [mid_surface.rs](../../crates/scx-offset/src/mid_surface.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::offset_faces` | `offset_faces` | [join.rs](../../crates/scx-offset/src/join.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::offset_sheet` | `offset_sheet` | [shell.rs](../../crates/scx-offset/src/shell.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::offset_sheets` | `offset_sheets` | [sheets.rs](../../crates/scx-offset/src/sheets.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
@@ -109,6 +158,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_offset::offset_surfaces` | `offset_surfaces` | [faces.rs](../../crates/scx-offset/src/faces.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::outline_touch` | `outline_touch` | [outline.rs](../../crates/scx-offset/src/outline.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::shell` | `shell` | [shell.rs](../../crates/scx-offset/src/shell.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
+| `scx_offset::slab_under` | `slab_under` | [under.rs](../../crates/scx-offset/src/under.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 | `scx_offset::thicken` | `thicken` | [thicken.rs](../../crates/scx-offset/src/thicken.rs) | [lib.rs](../../crates/scx-offset/src/lib.rs) |
 
 <!-- api:end -->
