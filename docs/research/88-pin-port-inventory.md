@@ -174775,11 +174775,13 @@ One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as bef
 
 Ours, for the cost and the end of a refinement:
 - A cell that passes only a cut, by no more than the rounding of the cut's place, is read by one patch's series and a bound of the other side (`past_a_brink`). It lost its series before and went to the cell cap (a swept tube: 2,615 cells to 131,072).
-- One rule for the floor (`floored`). A cell is stuck where it is split 6 deep, its halves are together over 0.9 of its width, and its trim runs along a line to a rounding or holds a corner at no float. The enclosure ends once what is stuck, with the bounds of the slips, is wider than the width asked and the rest is at most an eighth of it. A reason to stop, not a bound; it says nothing of a sign.
-- The lines of a face are read in stretches of 32 periods, 64 stretches at most (`lines_along`); past that the bound is infinite. Before, a face over 64 periods left out its copies' slips.
-- A trim whose control points share a coordinate has no derivative there, and its range is met with its control points'.
+- One rule for the floor (`floored`). A cell is stuck where it is split 6 deep, its halves are together over 0.9 of its width, and its trim runs along a line to a rounding or holds a corner at no float. The enclosure ends once what is stuck, with the bounds of the slips, is wider than the width asked and the rest is at most an eighth of it. That says little progress was observed, not that more cells could not reach the width; it is a reason to stop, no bound, and says nothing of a sign. A higher order or a split along `s` keeps the mark only where it makes little progress too.
+- The lines of a face are read in stretches of 32 periods, 64 stretches at most (`lines_along`); past that, or over more than a million parts of lines, the bound is infinite. Before, a face over 64 periods left out its copies' slips. Each walk is paid, and the stop flag looked at, before it is made.
+- Where the copies of a closed net cannot be told apart (over 64 periods, or so far out that two starts are one float) no list of lines is given (`copies_over`), and every reader of the enclosure takes that as a line crossed. A walk there did not end from 2^53 periods on.
+- A range one float wide that ends on a line is read by the formula inside it (`Patch::near`): its middle rounds onto the line.
+- A trim whose control points share a coordinate has no derivative there (looked at once a curve), and its range is met with its control points'.
 
-Known and open: a slit with a real gap (issue #953, second case); an inner knot of multiplicity degree + 1; a trim that crosses a line exactly at the common end of two cells counts no triangle there (no body found that shows it); a box a few floats wide at 2^51, where an inner knot rounds onto its end (#1068).
+Known and open: a slit with a real gap (issue #953, second case); a trim that crosses a line exactly at the common end of two cells counts no triangle there (no body found that shows it); a box a few floats wide at 2^51, where an inner knot rounds onto its end (#1365).
 
 ## PF10832 as built (2026-12-28): the volume enclosure knows the corners of an edge alone and of a moved pcurve (PR #1029, on PR #1020)
 
