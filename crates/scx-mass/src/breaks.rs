@@ -598,7 +598,35 @@ pub(crate) fn line_hits(c: &Curve2, t0: f64, t1: f64) -> f64 {
             looked_at(inner.len());
             (n.degree() * (inner.chunk_by(|a, b| a == b).count() + 1)) as f64
         }
-        // `OnChart`, an analytic surface's pcurve: no net has it.
+        Curve2::OnChart(o) => chart_hits(c, o, t0, t1),
+        _ => f64::INFINITY,
+    }
+}
+
+/// [`line_hits`] of a 3-D curve read through a chart, which a net in its cylinder's own uv keeps.
+/// On a plane and on a cylinder a line `u = const` or `v = const` lies in a plane of space, so the
+/// curve crosses it at zeros of a linear function of its point: a spline's of degree `p` has `p`
+/// in a span at most, a rational one too, and a conic's two (in each turn of a closed one). Not
+/// counted on the other charts.
+fn chart_hits(c: &Curve2, o: &scx_curve::OnChart, t0: f64, t1: f64) -> f64 {
+    use scx_curve::ChartKind;
+    if !matches!(
+        o.chart().kind(),
+        ChartKind::Plane | ChartKind::Cylinder { .. }
+    ) {
+        return f64::INFINITY;
+    }
+    match o.curve() {
+        Curve::Line(_) => 1.0,
+        Curve::Parabola(_) | Curve::Hyperbola(_) => 2.0,
+        // As a circle's own pcurve, over the curve's own parameter.
+        Curve::Circle(_) | Curve::Ellipse(_) => {
+            let own = unmoved(o.shift(), t0, t1);
+            2.0 * (((own.hi - own.lo) / 6.0).floor() + 1.0)
+        }
+        // A knot counts as often as it stands there, and one a rounding outside counts too.
+        Curve::Nurbs(n) => (n.degree() * (knots_of(c, t0, t1) + 1)) as f64,
+        // A kind that no count is known of.
         _ => f64::INFINITY,
     }
 }
@@ -1010,6 +1038,73 @@ mod tests {
                 "{joins:?}"
             );
         }
+    }
+
+    /// A curve on a cylinder read through its chart: cubic waves about the line `u = 0` cross it no
+    /// more often than counted, each knot counted as often as it stands (a sharp corner on the line
+    /// is one crossing), at a moved parameter too, however its knots round there. A circle is
+    /// counted by its turns, and on a sphere nothing is.
+    #[test]
+    fn a_curve_on_a_cylinder_is_counted_by_its_planes() {
+        use scx_curve::{Chart, ChartKind, Circle, OnChart};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::units::Length;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use std::sync::Arc;
+        let r = 10.0;
+        let radius = Length::from_mm(r);
+        let chart = |k| Chart::new(Frame::WORLD, Sense::Forward, k).unwrap();
+        let on = |curve: Curve, kind, (lo, hi): (f64, f64), shift| {
+            let (chart, over) = (chart(kind), Extent1d::new(lo, hi).unwrap());
+            let ends = [lo, hi].map(|t| chart.inverse(curve.point(t)));
+            let on = OnChart::new(curve, chart, over, ends).unwrap();
+            Curve2::OnChart(Arc::new(on.reparametrized(shift).unwrap()))
+        };
+        let wall = ChartKind::Cylinder { radius };
+        // Beside the wall by 1e-12 at most: `y` alone matters.
+        let simple = (vec![1.0, 2.0], vec![1.0, -4.0, 4.0, -4.0, 4.0, -1.0]);
+        let sharp = (
+            vec![1.0, 1.0, 1.0, 2.0, 2.0],
+            vec![1.0, -4.0, 4.0, 0.0, -4.0, 4.0, -4.0, 4.0, -1.0],
+        );
+        for (inner, ys) in [simple, sharp] {
+            let knots = [&[0.0; 4][..], &inner, &[3.0; 4]].concat();
+            let points = (0_u8..).zip(&ys).map(|(i, y)| [r, y * 1e-6, f64::from(i)]);
+            let k = KnotVector::new(3, knots).unwrap();
+            let wave = NurbsCurve::new(k, points.collect(), None).unwrap();
+            let wave = Curve::Nurbs(Arc::new(wave));
+            for (by, stretch) in [(0.0, 1.0), (0.3, 7.0), (1e6, 0.3), (-1e9, 1.0)] {
+                let shift = ParamShift::try_affine(by, stretch).unwrap();
+                let c = on(wave.clone(), wall, (0.0, 3.0), shift);
+                // How often it is seen to cross over `[a, b]` of its own parameter, and the count.
+                let read = |a: f64, b: f64| {
+                    let [a, b] = [a, b].map(|t| shift.apply(t));
+                    let at = |i: u16| c.point(a + (b - a) * f64::from(i) / 3000.0).x;
+                    let sides: Vec<f64> = (0..=3000).map(at).filter(|&u| u != 0.0).collect();
+                    let met = sides.windows(2).filter(|w| w[0] * w[1] < 0.0).count();
+                    (met as f64, line_hits(&c, a, b))
+                };
+                let (met, all) = read(0.0, 3.0);
+                assert_eq!(all, 3.0 * (inner.len() + 1) as f64);
+                assert!(2.0 <= met && met <= all, "{met} of {all}");
+                assert_eq!(read(0.1, 0.9).1, 3.0);
+                // Up to a knot and from it: with it or without it, by how it rounds.
+                for (lo, hi) in [(0.1, 1.0), (1.0, 2.0), (2.0, 2.9)] {
+                    let (met, some) = read(lo, hi);
+                    assert!(some >= 3.0 && met <= some && some <= all, "{met} of {some}");
+                }
+            }
+        }
+        let circle = Circle::new(Frame::WORLD, radius, Sense::Forward).unwrap();
+        let c = on(circle.into(), wall, (0.0, 3.0), ParamShift::NONE);
+        assert_eq!(line_hits(&c, 0.0, 3.0), 2.0);
+        let ball = on(
+            circle.into(),
+            ChartKind::Sphere,
+            (0.0, 3.0),
+            ParamShift::NONE,
+        );
+        assert_eq!(line_hits(&ball, 0.0, 3.0), f64::INFINITY);
     }
 
     /// The pin's `a_cut_of_a_straight_pcurve_visits_only_the_knot_lines_it_crosses`: of a

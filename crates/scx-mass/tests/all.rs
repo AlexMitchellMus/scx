@@ -6,6 +6,7 @@ mod affine_tp;
 mod bands;
 mod base;
 mod behaviour;
+mod chart_trims;
 mod closure;
 mod coil_wire;
 mod enclosure;

@@ -175786,6 +175786,8 @@ Ours, for the cost and the end of a refinement:
 - A range one float wide that ends on a line is read by the formula inside it (`Patch::near`): its middle rounds onto the line.
 - A trim whose control points share a coordinate has no derivative there (looked at once a curve), and its range is met with its control points'.
 
+How often a trim crosses a line is counted by its kind (`line_hits`): a spline of degree `p` at most `p` times in a span. A trim read through a chart is counted on a plane and on a cylinder (`chart_hits`), where a line `u = const` or `v = const` lies in a plane of space: the crossings are zeros of a linear function of the 3-D curve. A curve that lies in that plane crosses nothing there. On the other charts no count is known. A cylinder's twin net keeps such trims: before they were counted, a trim along its cut left one twin of 2,103 blend calls without a sign (`bt/16657-fillet-inner-corner-of-an-arm-beside-a-boss-foot-round-r10-682#10`).
+
 Known and open: a slit with a real gap (issue #953, second case); a trim that crosses a line exactly at the common end of two cells counts no triangle there (no body found that shows it); a box a few floats wide at 2^51, where an inner knot rounds onto its end (#1365).
 
 ## PF10832 as built (2026-12-28): the volume enclosure knows the corners of an edge alone and of a moved pcurve (PR #1029, on PR #1020)

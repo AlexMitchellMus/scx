@@ -380,13 +380,14 @@ fn a_width_the_cut_s_rounding_keeps_out_of_reach_is_given_up_early() {
     assert!(v.cells < 8000, "{v:?}");
 }
 
-/// A body with no line passed keeps its cells, and its range to the bit.
+/// A body with no line passed keeps its cells. Its range is pinned to the bit, as a reference.
 #[test]
 fn a_body_with_no_line_passed_keeps_its_range() {
     let b = generate(Kind::Cone, 1, 1).unwrap().draft;
     let b = b.finish(&Document::default()).unwrap().0;
     let v = enclose_volume(&b, 1e-4, &mut Budget::unlimited(), &Stop::new()).unwrap();
-    // As the enclosure gave them before a line passed by a rounding was counted.
+    // The ends lie 10 and 11 ulps outside those given before lines passed by a rounding were
+    // counted and long threads were read over one turn; the cells are the same 116.
     let kept = (0x4023_88a3_2782_4b85, 0x4023_88b0_2040_fce7, 116);
     assert_eq!((v.lo.to_bits(), v.hi.to_bits(), v.cells), kept);
 }
