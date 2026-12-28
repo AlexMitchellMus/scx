@@ -108,7 +108,8 @@ mod window;
 ///
 /// A face used up on the way, and an end asked for that is not reached, is said once for each
 /// event (`FaceUsedUp`, `EndedShort`, row `PF7500`). A face that a flat one went past and left
-/// where it was is said too (`LeftStanding`, row `PF8520`).
+/// where it was is said too (`LeftStanding`, row `PF8520`), and a point at which the body now touches
+/// itself alone (`Pinched`, row `PF11185`).
 pub fn move_faces(
     body: &Brep,
     faces: &[FaceId],
@@ -124,7 +125,7 @@ pub fn move_faces(
     );
     let done = crate::shells_meet::apart(body, done, cx)?;
     let done = done.say_used_up(body, faces);
-    Ok(left_standing(done, body, faces, request, cx))
+    Ok(said(done, body, faces, request, cx))
 }
 
 /// Delete the selected faces and heal the opening. A complete corner
@@ -177,12 +178,13 @@ pub fn replace_faces(
     let done =
         crate::shells_meet::apart(body, edit(body, &ids, request, &mut Vec::new(), cx)?, cx)?;
     let done = done.say_used_up(body, &ids);
-    Ok(left_standing(done, body, &ids, request, cx))
+    Ok(said(done, body, &ids, request, cx))
 }
 
 /// `done`, the edit of `faces` by `request`, with the faces they went past and left standing
-/// said ([`scx_local::say_left_standing`]).
-fn left_standing(
+/// said ([`scx_local::say_left_standing`]), and each point at which the body touches itself alone
+/// and `body` did not, as an offset and a Boolean say it ([`Done::say_pinched`], row PF11185).
+fn said(
     done: Done<Moved>,
     body: &Brep,
     faces: &[FaceId],
@@ -197,7 +199,7 @@ fn left_standing(
         }
     };
     let asks: Vec<_> = faces.iter().filter_map(|&f| Some((f, goes(f)?))).collect();
-    scx_local::say_left_standing(done, body, &asks, cx)
+    scx_local::say_left_standing(done, body, &asks, cx).say_pinched(&[body])
 }
 
 #[derive(Clone, Copy)]
@@ -1277,7 +1279,7 @@ impl Prepared<'_> {
             let picked: Vec<_> = self.faces.iter().chain(&self.corner).copied().collect();
             let done = offset_noted(done, self.body, &self.faces, by);
             let done = done.say_used_up(self.body, &picked);
-            left_standing(done, self.body, &picked, Request::Motion(by), cx)
+            said(done, self.body, &picked, Request::Motion(by), cx)
         })
     }
 
