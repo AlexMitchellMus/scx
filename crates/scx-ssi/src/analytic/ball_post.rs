@@ -33,7 +33,7 @@
 
 use core::f64::consts::PI;
 
-use scx_curve::Circle;
+use scx_curve::{Circle, bounded_radius_tol};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -44,8 +44,7 @@ use super::Intersection;
 use super::clip::Clip;
 use super::coaxial::{Form, Revolution};
 use super::crossing::{
-    Cubic, FIRST, Level, Place, ROUND, Run, SHARE, clipped, follows, hermite, norm, times,
-    written,
+    Cubic, FIRST, Level, Place, ROUND, Run, SHARE, clipped, follows, hermite, norm, times, written,
 };
 use super::nodal::off_the_class;
 
@@ -54,6 +53,22 @@ const DEPTH: u32 = 52;
 
 /// The most cubics of one loop: only a stop for halvings that do not end.
 const MOST: usize = 1 << 15;
+
+/// Whether the branches of a pair of `level` `F` and ratio `k` turn at the node no tighter than the
+/// curve check lets a curve of the ball's size turn ([`bounded_radius_tol`]), twice over: their
+/// radius there is `sqrt F / k` for two loops and `sqrt(-F k)` for one. A pair stored a rounding off
+/// touching turns tighter where the ball is large and far out: its section is true and would not
+/// pass the check, and the pair is left to be refused.
+fn turns_openly(level: f64, k: f64, big: f64) -> bool {
+    let radius = if level > 0.0 {
+        level.sqrt() / k
+    } else {
+        (-level * k).sqrt()
+    };
+    // The loop's length is some four radii of the ball, and its parameter runs as its length.
+    let round = 4.0 * big;
+    radius > 2.0 * bounded_radius_tol(round, round)
+}
 
 /// The pair in the axes of the module docs.
 struct Pair {
@@ -264,7 +279,8 @@ impl Pair {
 }
 
 /// The section of the pair inside both extents, oriented along `n_a x n_b`; `None` for a pair that
-/// is not one of these, and for branches that pass within the tolerance of each other; `General`
+/// is not one of these, and for branches that pass within the tolerance of each other or turn too
+/// tightly there ([`turns_openly`]); `General`
 /// where a cubic is not proved or a side of an extent grazes the curve.
 // perf: replaces the general method's trace of such a pair, or its refusal.
 pub(super) fn section(
@@ -274,7 +290,8 @@ pub(super) fn section(
 ) -> Option<Closed<Intersection>> {
     let pair = Pair::of(on, tol)?;
     let neck = pair.neck();
-    if neck.is_nan() || neck <= tol {
+    let big = pair.r * (1.0 + pair.k);
+    if neck.is_nan() || neck <= tol || !turns_openly(pair.level, pair.k, big) {
         return None;
     }
     Some(pieces(&pair, clip, SHARE * tol.min(neck), tol).map_or(Closed::General, Closed::Solved))
@@ -323,6 +340,10 @@ pub fn seam_crossings(
     let flat = |v: Vec3| v - z * v.dot(z);
     let off = flat(ball.frame().origin() - o).length() - (big - r);
     if big <= r || off == 0.0 || off.abs() > 2.0 * reach {
+        return None;
+    }
+    let d = big - r + off;
+    if !turns_openly(-off * (big + d + r), d / r, big) {
         return None;
     }
     let wide = c.radius().mm();

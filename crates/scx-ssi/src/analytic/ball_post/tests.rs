@@ -14,6 +14,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Cylinder, Sphere, Surface};
 
+use super::turns_openly;
 use crate::analytic::{Intersection, IntersectionCurve, intersect, seam_crossings};
 
 const TOL: f64 = 1e-5;
@@ -206,6 +207,27 @@ fn a_seam_through_the_touch_is_cut_where_the_section_crosses_it() {
                 }
                 let short = Extent1d::new(0.0, PI).unwrap();
                 assert_eq!(seam_crossings((&ball, &post), &c, short, PI, TOL), None);
+            }
+        }
+    }
+}
+
+/// A pair a rounding off touching has branches that turn within a hair at the node, tighter than a
+/// curve may: none are given for a ball of 100, 3e-12 off, nor is its seam cut there. A gap that a
+/// design may hold is far from it, at every size.
+#[test]
+fn branches_that_turn_too_tightly_are_not_given() {
+    let openly = |big: f64, r: f64, gap: f64| {
+        let d = big - r + gap;
+        turns_openly(-gap * (big + d + r), d / r, big)
+    };
+    for (big, gap) in [(100.0, 3e-12), (100.0, -3e-12), (10.0, 1e-11)] {
+        assert!(!openly(big, 0.5 * big, gap), "{big} {gap:e}");
+    }
+    for big in [0.1, 1.0, 10.0, 100.0, 1e4] {
+        for r in [0.2, 0.5, 0.8] {
+            for gap in [-1e-5, -1e-6, 1e-6, 1e-5] {
+                assert!(openly(big, r * big, gap), "{big} {r} {gap:e}");
             }
         }
     }
