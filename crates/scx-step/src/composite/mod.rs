@@ -47,7 +47,7 @@ use scx_num::vector3d::Vec3;
 use scx_p21::P21Error;
 
 pub(crate) use graph::no_material;
-pub use orientation::{Basis, Orientation, Rosette};
+pub use orientation::{Basis, Orientation, OrientationKind, Rosette};
 pub(crate) use parts::{consumed, layer_representations, without_layers};
 pub use read::read;
 pub(crate) use shape::Consumed;
@@ -182,8 +182,8 @@ pub struct Ply {
     pub thickness: Option<f64>,
     /// The share of a percentage ply: the number the file writes in a ratio unit, as it is.
     pub percentage: Option<f64>,
-    /// Its fibre angles, each with the basis it is measured from: one, unless tables with bases
-    /// of their own share the ply. [`Composites::orientation`] gives the one of a table.
+    /// Its fibre angles, each with its kind and basis. [`Composites::orientation`] gives the one
+    /// of a table where it is unambiguous.
     pub orientations: Vec<Orientation>,
     /// Its shapes, by the kind each is stated as.
     pub shapes: Vec<Shape>,

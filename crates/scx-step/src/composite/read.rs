@@ -799,8 +799,7 @@ impl<'a> Reading<'a> {
         at
     }
 
-    /// The angles of definition `#d`, one for each basis its angle representations are related
-    /// to.
+    /// The angles of definition `#d`, one per representation, kind and basis.
     fn orientations(&mut self, d: u64) -> Vec<Orientation> {
         let graph = self.graph;
         let mut out = Vec::new();
@@ -859,25 +858,27 @@ impl<'a> Reading<'a> {
             };
             let bases = graph.bases.get(&id).map_or(&[][..], Vec::as_slice);
             let mut own = Vec::new();
-            for &(basis, link) in bases {
+            for link in bases {
                 if !self.steps.one() {
                     self.unread.say(d, UnreadKind::TooMany);
                     break;
                 }
-                if let Some(rosette) = self.rosette(basis) {
-                    self.unread.takes(link);
-                    own.push(Some(rosette));
+                let rosette = link.basis.and_then(|basis| self.rosette(basis));
+                if rosette.is_some() {
+                    self.unread.takes(link.entity);
                 }
+                own.push((link.kind, rosette));
             }
             if own.is_empty() {
-                own.push(None);
+                own.push((orientation::OrientationKind::default(), None));
             }
             let mut given = false;
-            for rosette in own {
-                if said.insert((id, rosette)) {
+            for (kind, rosette) in own {
+                if said.insert((id, kind, rosette)) {
                     given = true;
                     out.push(Orientation {
                         entity: id,
+                        kind,
                         name: self.geometry.copied(id, name),
                         angle,
                         rosette,

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::product::representation_params;
 
-use super::TableKind;
+use super::{OrientationKind, TableKind};
 
 /// The tables of the practice.
 const TABLES: [TableKind; 4] = [
@@ -43,11 +43,11 @@ const DEFINITIONS: [&str; 2] = [
     "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS",
 ];
 
-/// The relationships of a ply's angle to its basis: `PLY_ORIENTATION_ANGLE` and its subtypes.
-const ORIENTED: [&str; 3] = [
-    "PLY_ORIENTATION_ANGLE",
-    "LAID_ORIENTATION_ANGLE",
-    "DRAPED_ORIENTATION_ANGLE",
+/// Look for the subtypes first: a complex instance can also name their supertype.
+const ORIENTED: [OrientationKind; 3] = [
+    OrientationKind::Laid,
+    OrientationKind::Draped,
+    OrientationKind::Unspecified,
 ];
 
 /// The kinds of occurrence of a component, as the product structure reads them: what a
@@ -157,6 +157,14 @@ pub(super) struct Property<'a> {
     pub representation: u64,
 }
 
+/// The relationship of a ply angle representation to its basis.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct AngleLink {
+    pub entity: u64,
+    pub kind: OrientationKind,
+    pub basis: Option<u64>,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Graph<'a> {
     /// The tables, read or not, and the smeared materials.
@@ -179,9 +187,8 @@ pub(super) struct Graph<'a> {
     pub aspects: BTreeMap<u64, Vec<u64>>,
     /// The categories of each product.
     pub categories: BTreeMap<u64, Categories<'a>>,
-    /// The bases (`REINFORCEMENT_ORIENTATION_BASIS`) of each ply angle representation, each with
-    /// the relationship that says so (entity ids).
-    pub bases: BTreeMap<u64, Vec<(u64, u64)>>,
+    /// The links to the bases of each ply angle representation.
+    pub bases: BTreeMap<u64, Vec<AngleLink>>,
     /// The representations that list each `CURVE_11`.
     pub curve_11: BTreeMap<u64, Vec<u64>>,
     /// The relationships by a transformation, flat patterns apart, each with its two
@@ -436,12 +443,15 @@ impl<'a> Graph<'a> {
                     of.add(name, &plain);
                 }
             }
-        } else if let Some(p) = ORIENTED
-            .iter()
-            .find_map(|n| record(e, n, "REPRESENTATION_RELATIONSHIP"))
-        {
-            if let (Some(basis), Some(angle)) = (reference(p, 2), reference(p, 3)) {
-                self.bases.entry(angle).or_default().push((basis, id));
+        } else if let Some((kind, p)) = ORIENTED.iter().find_map(|&kind| {
+            record(e, kind.entity(), "REPRESENTATION_RELATIONSHIP").map(|p| (kind, p))
+        }) {
+            if let Some(angle) = reference(p, 3) {
+                self.bases.entry(angle).or_default().push(AngleLink {
+                    entity: id,
+                    kind,
+                    basis: reference(p, 2),
+                });
             }
         } else if let Some(p) = aspect(ex, e) {
             if let Some(shape) = reference(p, 2) {
