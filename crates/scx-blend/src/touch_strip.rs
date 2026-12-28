@@ -21,8 +21,10 @@
 //!
 //! **What is planned** ([`line`]), from the topology alone and before any blend: the edges at
 //! `P` are these and no others, the touch line and the edge between `W`'s faces are smooth,
-//! the rims convex, the uprights concave, a rim tangent to its upright ([`crate::narrowing`]'s
-//! exact test; the other is with it), and one of the rims asked. No width or size is compared. The line's other end
+//! the rims convex, the uprights concave, one of the rims asked, and at `P` itself the wall and the
+//! rounds have one tangent plane that both shelves' sides cross, each rim leaving `P` the way its
+//! upright does ([`closes`]; the edges' characters are read at their middles, which says nothing
+//! of `P`). No width or size is compared. The line's other end
 //! is opened too where it is such a point, and stays one vertex, a slit's tip, where it is not.
 //!
 //! **Nothing is read off the strip.** It holds no point or number of its own: its edges are
@@ -30,8 +32,9 @@
 //! under the operation's proofs. The blend is told one thing of it, the pairs of vertices the
 //! opening made of one ([`crate::BlendOptions`]'s `opened`): the new ones made at a pair stay
 //! two, where the blend takes new vertices at one point for one elsewhere, and are refused where a
-//! third vertex's comes within reach of either. A step that blends under options of its own loses
-//! the mark: the two are one there, the wall's loops meet in it and the body does not finish.
+//! third vertex's comes within reach of either. The mark goes with the options
+//! through every step; one that lost it would make the two one, the wall's loops would meet in it,
+//! and the body would not finish.
 //!
 //! **Sewing** ([`sew`]). What the blend leaves of the edges are parts of the one curve. Between
 //! any two of the ends, the edges still there are zipped, two neighbours to one, which takes
@@ -41,7 +44,7 @@
 //! [`InsertError::TouchLine`] with `P` as the caller has it.
 //!
 //! perf: every blend counts the edges at its asked edges' ends; only at five or six is their
-//! order read, and only in that order their convexity. A body opened fits the line's image on
+//! order read, only in that order their convexity, and only with that the faces at `P`. A body opened fits the line's image on
 //! `W`, two or four times.
 
 use std::sync::Arc;
@@ -54,9 +57,14 @@ use scx_brep::{
 };
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Recorded;
+use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_surface::SurfaceError;
 
 use crate::plan::{Bend, BlendAsk, Character, character};
 use crate::{Blended, InsertError, PlanError};
@@ -66,6 +74,8 @@ use crate::{Blended, InsertError, PlanError};
 struct Side {
     rim: EdgeId,
     upright: EdgeId,
+    /// The shelf's side, between the two.
+    side: FaceId,
     /// `W`'s face there.
     wall: FaceId,
     round: FaceId,
@@ -207,7 +217,9 @@ fn cusp(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Cusp>, InsertError> {
-    let mut is = |e: EdgeId, want: Character| match character(body, e, size, budget, stop) {
+    let is = |e: EdgeId, want: Character, budget: &mut Budget| match character(
+        body, e, size, budget, stop,
+    ) {
         Ok(c) => Ok(c == want),
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
         Err(PlanError::Stopped) => Err(InsertError::Stopped),
@@ -218,26 +230,111 @@ fn cusp(
     // round: what the edges are tells which
     'ring: for c in shapes(body, v, rim) {
         for s in c.sides {
-            if !is(s.rim, Character::Sharp(Bend::Convex))?
-                || !is(s.upright, Character::Sharp(Bend::Concave))?
+            if !is(s.rim, Character::Sharp(Bend::Convex), budget)?
+                || !is(s.upright, Character::Sharp(Bend::Concave), budget)?
             {
                 continue 'ring;
             }
         }
-        // the wall and the two rounds have one normal at `v`, the edges between them being smooth:
-        // where one rim is tangent to its upright the other is, and an edge that is a fit may
-        // miss it by its rounding
-        if !(c.sides.iter()).any(|s| crate::narrowing::cusp(body, s.rim, s.upright, v)) {
-            continue 'ring;
-        }
         for e in [Some(c.touch), c.seam].into_iter().flatten() {
-            if !is(e, Character::Smooth)? {
+            if !is(e, Character::Smooth, budget)? {
                 continue 'ring;
             }
         }
-        return Ok(Some(c));
+        // an edge's character is its middle's: at `v` the faces are read
+        if closes(body, &c, budget, stop)? {
+            return Ok(Some(c));
+        }
     }
     Ok(None)
+}
+
+/// A face read at a point: its outward normal there, and how far that can be from its normal at a
+/// point of the face `off` away, to first order, for the `off` it was read with.
+#[derive(Debug, Clone, Copy)]
+struct Facing {
+    out: Vec3,
+    swing: f64,
+}
+
+/// Face `f` at the vertex point `p`, which the body has within `reach` of it; `None` where it does
+/// not read.
+fn facing(
+    body: &Brep,
+    f: FaceId,
+    p: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Facing>, InsertError> {
+    const ABOVE: [Approach; 2] = [Approach::Above; 2];
+    crate::insert::spend(budget, stop)?;
+    let Some(face) = body.face(f) else {
+        return Ok(None);
+    };
+    let s = face.surface();
+    let foot = match s.invert(p, None, None, budget, stop) {
+        Ok(i) => i.foot().at,
+        Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    Ok((|| {
+        let natural = s.normal(foot, ABOVE)?.as_vec();
+        let [a, b] = s.principal_curvatures(foot, ABOVE)?;
+        let off = reach + (s.point(foot) - p).length();
+        let swing = off * a.abs().max(b.abs());
+        swing.is_finite().then_some(Facing {
+            out: crate::chain::outward(body, f, natural)?,
+            swing,
+        })
+    })())
+}
+
+/// Whether both shelves' sides close to nothing at `c`'s vertex `P`, read there and not at the
+/// middles of the edges: the wall and the two rounds have one tangent plane at `P` and each side
+/// crosses it, so that a side's two edges, the cuts of that side with a round and with the wall,
+/// leave `P` along one line, that in which the side cuts the plane; and they leave it one way.
+///
+/// The body has `P` within its record and the zone of the line the faces touch along, so their
+/// normals read at `P` may differ by what each turns over that distance, and by rounding. More than
+/// that is a corner, and a face or an edge that does not read there is no cusp.
+fn closes(body: &Brep, c: &Cusp, budget: &mut Budget, stop: &Stop) -> Result<bool, InsertError> {
+    let Some(vertex) = body.vertex(c.at) else {
+        return Ok(false);
+    };
+    let p = vertex.point();
+    let record = |r: Option<&Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
+    let on = body.edge(c.touch).and_then(scx_brep::Edge::accuracy);
+    let reach = body.resolution().zone().mm() + record(vertex.accuracy()).max(record(on));
+    let mut read = |f: FaceId| facing(body, f, p, reach, budget, stop);
+    let [a, b] = c.sides;
+    let (Some(ra), Some(rb)) = (read(a.round)?, read(b.round)?) else {
+        return Ok(false);
+    };
+    let one = |x: Facing, y: Facing| {
+        x.out.dot(y.out) > 0.0
+            && x.out.cross(y.out).length() <= crate::chain::ROUNDING + x.swing + y.swing
+    };
+    if !one(ra, rb) {
+        return Ok(false);
+    }
+    for (s, round) in [(a, ra), (b, rb)] {
+        let (Some(wall), Some(side)) = (read(s.wall)?, read(s.side)?) else {
+            return Ok(false);
+        };
+        let crosses = |x: Facing| {
+            x.out.cross(side.out).length() > fmath::sin(PARALLEL_ANGLE_RAD) + x.swing + side.swing
+        };
+        let leaving = |e: EdgeId| crate::runout::leaving(body, e, c.at);
+        let (Some(rim), Some(upright)) = (leaving(s.rim), leaving(s.upright)) else {
+            return Ok(false);
+        };
+        if !(one(round, wall) && crosses(round) && crosses(wall) && rim.dot(upright) > 0.0) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The edges at `v` in the order of a cusp's, walked round it from `rim`, the shelf's side taken
@@ -293,12 +390,14 @@ fn shape(body: &Brep, v: VertexId, rim: EdgeId, (side, round): (FaceId, FaceId))
             Side {
                 rim,
                 upright,
+                side,
                 wall,
                 round,
             },
             Side {
                 rim: rim2,
                 upright: upright2,
+                side: side2,
                 wall: wall2,
                 round: round2,
             },
@@ -806,3 +905,6 @@ fn zip(d: &mut Draft, keep: EdgeId, drop: EdgeId) -> Option<()> {
     d.merge_edge(drop, keep)?;
     Some(())
 }
+
+#[cfg(test)]
+mod tests;
