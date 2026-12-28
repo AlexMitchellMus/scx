@@ -442,7 +442,8 @@ impl<O: SolutionObject> Accumulator<O> {
     /// [`record_nodes`] does). The joins of the next [`Accumulator::add_sorted`] compare it with
     /// the others.
     pub fn push(&mut self, solution: Solution<O>) {
-        mark(&mut self.loose, self.solutions.len());
+        // the largest index: the list stays in order
+        self.loose.push(self.solutions.len());
         self.solutions.push(solution);
     }
 
@@ -506,8 +507,7 @@ impl<O: SolutionObject> Accumulator<O> {
         self.insert(solution, key, join, same, |n| looks.take(n, budget, stop))
     }
 
-    /// The insertion ([`Accumulator::add_sorted_by`]). It gives `pay` the count of its work as it goes, in
-    /// every walk, and ends at the first error of `pay`.
+    /// The insertion ([`Accumulator::add_sorted_by`]), and what it remembers after an error: nothing.
     fn insert<E>(
         &mut self,
         solution: &Solution<O>,
@@ -515,6 +515,26 @@ impl<O: SolutionObject> Accumulator<O> {
         join: Join,
         same: impl Fn(&Solution<O>, &Solution<O>) -> Pairing,
         mut pay: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let end = self.insert_paid(solution, key, join, same, &mut pay);
+        if end.is_err() {
+            self.settled = None;
+            self.compared = 0;
+            self.loose = Vec::new();
+        }
+        end
+    }
+
+    /// The steps of the insertion. Each tells `pay` its work before it does it, and the first error
+    /// of `pay` ends them: each solution looked at, each pair, and each entry moved, dropped or
+    /// adjusted. A move of a tail in one piece is one call.
+    fn insert_paid<E>(
+        &mut self,
+        solution: &Solution<O>,
+        key: SortKey,
+        join: Join,
+        same: impl Fn(&Solution<O>, &Solution<O>) -> Pairing,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<(), E> {
         let op = self.options.operation;
         let tol = self.options.tolerance;
@@ -534,7 +554,7 @@ impl<O: SolutionObject> Accumulator<O> {
                 kept.shared_contact = None;
                 // what a join reads: the contact decides none
                 if !kept.same_place(held) {
-                    mark(&mut self.loose, i);
+                    mark(&mut self.loose, i, pay)?;
                 }
                 *held = kept;
                 return Ok(());
@@ -548,19 +568,15 @@ impl<O: SolutionObject> Accumulator<O> {
             }
             at += 1;
         }
-        pay(self.solutions.len() - at + self.loose.len())?;
+        pay(self.solutions.len() - at)?;
         self.solutions.insert(at, *solution);
-        raise(&mut self.loose, at);
-        if let Err(e) = self.join_ranges(join, &mut pay) {
-            // the walk did not end: nothing is known
-            self.settled = None;
-            return Err(e);
-        }
+        raise(&mut self.loose, at, pay)?;
+        self.join_ranges(join, pay)?;
         if self.options.keep == Keep::Best {
             self.solutions.truncate(1);
         }
         if op.trims_to_best() {
-            self.trim_to_best(tol);
+            self.trim_to_best(tol, pay)?;
         }
         let held = self.solutions.len();
         self.loose
@@ -652,6 +668,7 @@ impl<O: SolutionObject> Accumulator<O> {
                 };
                 let kind = max.kind();
                 if let Some(combined) = combine(op, min, max, join) {
+                    pay(n - j)?;
                     *min = combined;
                     self.solutions.remove(j);
                     if self.compared <= k {
@@ -660,17 +677,16 @@ impl<O: SolutionObject> Accumulator<O> {
                     } else if j < self.compared {
                         self.compared -= 1;
                     }
-                    lower(&mut self.loose, j);
-                    mark(&mut self.loose, k);
-                    pay(n - j + self.loose.len())?;
+                    lower(&mut self.loose, j, pay)?;
+                    mark(&mut self.loose, k, pay)?;
                     return Ok(true);
                 }
                 if max.kind() != kind {
                     // from here on in this row `loose` is not read
                     all = true;
                     for i in [k, j] {
-                        mark(&mut self.loose, i);
-                        mark(&mut split, i);
+                        mark(&mut self.loose, i, pay)?;
+                        mark(&mut split, i, pay)?;
                     }
                 }
             }
@@ -682,9 +698,13 @@ impl<O: SolutionObject> Accumulator<O> {
 
     /// Drops the solutions at the end whose value differs from the first's by more than
     /// the tolerance (for rayfire, the objects' tolerances).
-    fn trim_to_best(&mut self, tol: f64) {
+    fn trim_to_best<E>(
+        &mut self,
+        tol: f64,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
         let (Some(first), Some(last)) = (self.solutions.first(), self.solutions.last()) else {
-            return;
+            return Ok(());
         };
         let first_value = first.value();
         let this_tol = if matches!(self.options.operation, Operation::Rayfire { .. }) {
@@ -693,42 +713,73 @@ impl<O: SolutionObject> Accumulator<O> {
         } else {
             tol
         };
-        while self.solutions.len() > 1
-            && self
-                .solutions
-                .last()
-                .is_some_and(|s| (first_value - s.value()).abs() > this_tol)
-        {
+        while self.solutions.len() > 1 {
+            pay(1)?;
+            let is_far = |s: &Solution<O>| (first_value - s.value()).abs() > this_tol;
+            if !self.solutions.last().is_some_and(is_far) {
+                break;
+            }
             self.solutions.pop();
         }
+        Ok(())
     }
 }
 
 /// Puts the index `i` into the ascending list `loose`, unless it is there.
-fn mark(loose: &mut Vec<usize>, i: usize) {
+fn mark<E>(
+    loose: &mut Vec<usize>,
+    i: usize,
+    pay: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<(), E> {
     if let Err(at) = loose.binary_search(&i) {
+        pay(loose.len() - at + 1)?;
         loose.insert(at, i);
     }
+    Ok(())
 }
 
 /// The ascending indices `loose` after the insertion of a solution at `at`, which is loose too.
-fn raise(loose: &mut Vec<usize>, at: usize) {
+fn raise<E>(
+    loose: &mut Vec<usize>,
+    at: usize,
+    pay: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<(), E> {
     let first = loose.partition_point(|&i| i < at);
-    for i in loose.iter_mut().skip(first) {
-        *i += 1;
+    for block in loose
+        .get_mut(first..)
+        .unwrap_or_default()
+        .chunks_mut(LOOKS_A_UNIT)
+    {
+        pay(block.len())?;
+        for i in block {
+            *i += 1;
+        }
     }
-    loose.insert(first, at);
+    mark(loose, at, pay)
 }
 
 /// The ascending indices `loose` after the removal of the solution at `at`.
-fn lower(loose: &mut Vec<usize>, at: usize) {
-    if let Ok(gone) = loose.binary_search(&at) {
-        loose.remove(gone);
-    }
+fn lower<E>(
+    loose: &mut Vec<usize>,
+    at: usize,
+    pay: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<(), E> {
     let first = loose.partition_point(|&i| i < at);
-    for i in loose.iter_mut().skip(first) {
-        *i -= 1;
+    if loose.get(first) == Some(&at) {
+        pay(loose.len() - first)?;
+        loose.remove(first);
     }
+    for block in loose
+        .get_mut(first..)
+        .unwrap_or_default()
+        .chunks_mut(LOOKS_A_UNIT)
+    {
+        pay(block.len())?;
+        for i in block {
+            *i -= 1;
+        }
+    }
+    Ok(())
 }
 
 /// `smos_Max` of two: `a > b ? a : b`.

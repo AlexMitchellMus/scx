@@ -524,6 +524,77 @@ fn repeated_answers_do_not_make_the_next_insertion_dear() {
     }
 }
 
+/// One insertion with a grant of its own: how it ended, and the units used.
+fn granted(acc: &mut Accumulator<Obj>, new: &Sol, key: SortKey, grant: u64) -> (bool, u64) {
+    let (mut looks, mut budget, stop) = (Looks::new(), Budget::new(grant), Stop::new());
+    let join = Join::Touching;
+    let end = acc.add_sorted_paid::<Ended>(new, key, join, &mut looks, &mut budget, &stop);
+    assert!(matches!(end, Ok(()) | Err(Ended::Exhausted)), "{end:?}");
+    (end.is_ok(), budget.used())
+}
+
+/// A join pays for the move of the solutions after the removed one before it changes anything.
+#[test]
+fn a_join_that_the_grant_does_not_cover_is_not_made() {
+    let u = Contact::Unclassified;
+    let mut given = vec![range(1.0, 0.0, 1.0, 1.0, u), range(1.0, 1.0, 1.0, 2.0, u)];
+    given.extend((2..4096).map(|i| {
+        let from = 4.0 * f64::from(i);
+        range(1.0, from, 1.0, from + 1.0, u)
+    }));
+    let options = SolveOptions::new(Operation::Intersect, 1e-6);
+    let new = range(1.0, 30000.0, 1.0, 30001.0, u);
+    // two scans of the 4,096 fit in 8 units, and the move of 4,095 does not
+    let mut acc = Accumulator::with_solutions(options, given.clone());
+    assert!(!granted(&mut acc, &new, SortKey::ByAllParameters, 8).0);
+    assert_eq!(acc.solutions().len(), 4097);
+    assert_eq!(acc.solutions()[0], given[0]);
+    assert_eq!(acc.solutions()[1], given[1]);
+    // the next insertion makes the join
+    let far = range(1.0, 40000.0, 1.0, 40001.0, u);
+    acc.add_sorted(&far, SortKey::ByAllParameters, Join::Touching);
+    assert_eq!(acc.solutions().len(), 4097);
+    assert_eq!(acc.solutions()[0].end().param(0), 2.0);
+}
+
+/// A new index before many pending ones pays for their move; an index that is there pays nothing.
+#[test]
+fn a_better_duplicate_before_many_pending_ones_pays_for_their_move() {
+    let u = Contact::Unclassified;
+    let options = SolveOptions::new(Operation::Intersect, 1e-6);
+    let mut acc = Accumulator::with_solutions(options, vec![range(1.0, 0.0, 1.0, 1.0, u)]);
+    for i in 1..=4096 {
+        let from = 4.0 * f64::from(i);
+        acc.push(range(1.0, from, 1.0, from + 1.0, u));
+    }
+    let better = |by: f64| range(1.0 - by, 0.0, 1.0 - by, 1.0, u);
+    let key = SortKey::ByAllParameters;
+    let mut short = acc.clone();
+    assert!(!granted(&mut short, &better(1e-9), key, 0).0);
+    assert_eq!(short.solutions()[0].value(), 1.0);
+    assert_eq!(granted(&mut acc, &better(1e-9), key, 4), (true, 4));
+    assert_eq!(acc.solutions()[0].value(), 1.0 - 1e-9);
+    assert_eq!(granted(&mut acc, &better(2e-9), key, 0), (true, 0));
+    assert_eq!(acc.solutions()[0].value(), 1.0 - 2e-9);
+}
+
+/// A better answer that drops the held ones pays for each that it drops.
+#[test]
+fn a_better_answer_pays_for_the_ones_it_drops() {
+    let u = Contact::Unclassified;
+    let key = SortKey::ByValueWithParameter;
+    let mut held: Accumulator<Obj> = Accumulator::new(SolveOptions::new(Operation::Minimize, 1e-6));
+    for i in 1..=1024 {
+        held.add_sorted(&point(1.0, f64::from(i), u), key, Join::Touching);
+    }
+    assert_eq!(held.solutions().len(), 1024);
+    let best = point(0.0, 0.0, u);
+    // the insertion and its walk are 4 units and a few looks, the dropped ones a fifth
+    assert!(!granted(&mut held.clone(), &best, key, 4).0);
+    assert_eq!(granted(&mut held, &best, key, 5), (true, 5));
+    assert_eq!(held.solutions(), [best]);
+}
+
 /// Two accumulators with the same options, best value and solutions are equal, whatever their
 /// joins have compared: a repeated answer changes nothing.
 #[test]
