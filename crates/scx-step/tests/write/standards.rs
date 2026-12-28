@@ -185,9 +185,9 @@ fn each_document_passed_over_is_named_with_its_context() {
         ("ASME Y14.5", "ASME Y14.5-2009"),
         ("ASME Y14.5", "ASME Y14.5M-1994"),
     ]);
-    // On #82, the second replaces the first and the third loses to the second.
-    // The chosen document is also applied twice to presentation. Only that use is lost.
-    let read = with_documents(&format!(
+    // On #82 three editions apply equally: the first two by their texts are named as the
+    // conflict, the third is passed over. One of the two is also applied twice to presentation.
+    let mut read = with_documents(&format!(
         "{docs}
 #140=APPLICATION_CONTEXT('{PRESENTATION}');
 #141=PRODUCT_DEFINITION_CONTEXT('',#140,'design');
@@ -195,6 +195,19 @@ fn each_document_passed_over_is_named_with_its_context() {
 #143=APPLIED_DOCUMENT_REFERENCE(#112,'',(#141));
 #144=APPLIED_DOCUMENT_REFERENCE(#112,'',(#141));"
     ));
-    assert_eq!(read.parts[0].pmi.standard, Some(Standard::Asme2009));
-    assert_eq!(passed(&read), [(102, 82), (122, 82), (112, 141)]);
+    assert_eq!(read.parts[0].pmi.standard, None);
+    let conflict = read
+        .skipped
+        .iter()
+        .position(|s| matches!(s.why, Skip::StandardConflict(_)));
+    let conflict = read.skipped.remove(conflict.unwrap());
+    let source = |standard, document| StandardSource {
+        standard: Some(standard),
+        document,
+        context: 82,
+    };
+    let both = [source(Standard::Asme2009, 112), source(asme_2018(), 102)];
+    assert_eq!(conflict.entity, read.parts[0].shape);
+    assert_eq!(conflict.why, Skip::StandardConflict(Box::new(both)));
+    assert_eq!(passed(&read), [(122, 82), (112, 141)]);
 }

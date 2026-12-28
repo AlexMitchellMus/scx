@@ -13,8 +13,8 @@ use scx_step::pmi::counts::{self, Count};
 use scx_step::pmi::elements;
 use scx_step::pmi::{
     Compartment, Datum, DatumRef, Dimension, FileItem, Item, Limits, Location, Material, Measured,
-    On, Pmi, Qualifier, Read, Record, Size, Skip, Skipped, Standard, Target, TargetKind,
-    TargetShape, Tolerance, ToleranceKind, Zone, on_bodies, read as read_pmi,
+    On, Pmi, Qualifier, Read, Record, Size, Skip, Skipped, Standard, StandardSource, Target,
+    TargetKind, TargetShape, Tolerance, ToleranceKind, Zone, on_bodies, read as read_pmi,
 };
 use scx_step::write::{Attribute, PmiCause};
 use scx_surface::Surface;
@@ -39,6 +39,8 @@ mod losses;
 mod nets;
 #[path = "placements.rs"]
 mod placements;
+#[path = "standard_numbers.rs"]
+mod standard_numbers;
 #[path = "standards.rs"]
 mod standards;
 #[path = "tolerances.rs"]

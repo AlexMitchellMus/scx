@@ -979,8 +979,9 @@ pub(super) fn documents(list: &[(&str, &str)]) -> String {
 }
 
 /// A standard RP 4.1 §4 does not name reads as its text; the writer has no agreed text for it, so
-/// the part is written without one and the write says so. One the practice names comes first,
-/// and a standard of presentation is none.
+/// the part is written without one and the write says so. Beside
+/// one the practice names it is a conflict and none is taken, and a standard of presentation is
+/// none.
 #[test]
 fn another_standard_is_text_and_is_not_written() {
     let read = |list: &[(&str, &str)]| {
@@ -1002,7 +1003,7 @@ fn another_standard_is_text_and_is_not_written() {
     // A text longer than is kept is no standard's cut short.
     assert_eq!(read(&[("ASME Y14.5", &"n".repeat(201))]), None);
     let old = ("ASME Y14.5", "ASME Y14.5-2009");
-    assert_eq!(read(&[new, old]), Some(Standard::Asme2009));
+    assert_eq!(read(&[new, old]), None);
 
     let (bodies, side) = block_and_pin();
     let mut pmi = of(vec![size(Size::Diameter, vec![side.clone()], 10.0)]);
