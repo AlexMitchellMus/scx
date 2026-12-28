@@ -7344,7 +7344,7 @@ mod pole_spline_tests {
             budget,
             stop,
             proofs: Proofs::Prove,
-            given: &[],
+            given: BTreeMap::new(),
             face: None,
             near: &[],
             done: BTreeMap::new(),
