@@ -9,6 +9,9 @@ use crate::alive::Alive;
 use crate::error::{Conflict, FateError};
 use crate::{Fate, Role, Roles, Source, Step};
 
+#[cfg(test)]
+mod tests;
+
 /// A chain of edits of one body: body 0 (the start), then step `i` taking body `i` to body
 /// `i + 1`. Bodies are numbered `0..=len()`; only the start's ids and the steps' `Changes`
 /// are kept, never the bodies.
@@ -57,7 +60,8 @@ impl History {
     /// `step` appended, an edit of the last body. It must fit: everything it changes,
     /// removes, merges, splits or names as an origin is held by the last body, everything
     /// it creates takes an id no body of the history has used, and every face its
-    /// [`Roles`] name is a face of the body it makes.
+    /// [`Roles`] name is a face of the body it makes. Each split must list at least
+    /// two distinct pieces held by the result, including the source if still held.
     ///
     /// # Errors
     ///
@@ -73,6 +77,9 @@ impl History {
         apply(&c.faces, &mut next);
         apply(&c.edges, &mut next);
         apply(&c.vertices, &mut next);
+        check_splits(&c.faces, &next, at)?;
+        check_splits(&c.edges, &next, at)?;
+        check_splits(&c.vertices, &next, at)?;
         if let Some(roles) = step.roles() {
             for (f, _) in roles.iter() {
                 if !next.has(f.into()) {
@@ -451,6 +458,48 @@ fn fits<I: Tracked>(k: &EntityChanges<I>, head: &Alive, step: usize) -> Result<(
         }
         for &o in origins.as_slice() {
             origin(o)?;
+        }
+    }
+    Ok(())
+}
+
+/// Check the result before committing it. Reuse the marks across splits and clear
+/// only the pieces just visited. The order of the pieces belongs to the operation.
+fn check_splits<I: Tracked>(
+    k: &EntityChanges<I>,
+    next: &Alive,
+    step: usize,
+) -> Result<(), FateError> {
+    let mut seen = Alive::default();
+    for split in &k.split {
+        let from = split.from.into();
+        let invalid = FateError::Conflict {
+            step,
+            entity: from,
+            cause: Conflict::InvalidSplit,
+        };
+        if split.pieces.len() < 2 {
+            return Err(invalid);
+        }
+        for &piece in &split.pieces {
+            let entity = piece.into();
+            if !next.has(entity) {
+                return Err(FateError::Conflict {
+                    step,
+                    entity,
+                    cause: Conflict::NotAlive,
+                });
+            }
+            if seen.has(entity) {
+                return Err(invalid);
+            }
+            seen.make(entity);
+        }
+        if next.has(from) && !seen.has(from) {
+            return Err(invalid);
+        }
+        for &piece in &split.pieces {
+            seen.drop(piece.into());
         }
     }
     Ok(())
