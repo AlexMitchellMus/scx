@@ -177284,3 +177284,13 @@ A curved wall tapered inward past its least radius of curvature, and one just sh
 - **Measured:** 160 calls, rib and groove, turned and 2e4 mm out, panels down to 1.01e-5 wide: the body of the unsplit walls wherever each panel reaches the contact.
 - **Left of step 3:** faces from a curved trace, several middle faces, leaning walls that run together, split walls in a call of several asks.
 - Tests: `full_split_walls.rs`, `full_round/tracing.rs`. sampled: none, the trace claims nothing between its stations and no body rests on it. retries: none.
+
+## PF11396 as built (2026-12-28)
+
+A sheet of several faces round one axis could be extended past the room its other side leaves, and lay on itself with nothing said (half a tube of two quarters by 32 where 31.416 is left). For one face the arc beside the moved edge grows past its own turn and is refused; with the arc cut into faces no single one does.
+
+- **The pin**: `trim_extend::turn::room_to_a_turn` reads the first ruling met on the way out, off the sheet's own boundary. SolidCraft asks it before it extends.
+- **Built** (scx-local `extend/round.rs`, asked in `Grow::plan` before anything is built): the same, over the faces joined on the edge's surface: way out less both turns no wider than the tolerance is `ExtendRefusal::Wraps`, as `whole_turn` has it for one arc. Cones, spheres and tori are read too. An edge in the way that is no ruling or meridian is enclosed piece by piece (the pin tells nothing there and builds): swept over is `Wraps`, not settled is `RunBackUndecided` under Prove and `Owed::RunsBack` otherwise.
+- The pin keeps 21 tolerances of room for its stitcher; scx needs the one, so 31.4159 of two quarters builds here and is refused there.
+- Tests: scx-local `extend_round.rs`: one to three quarters whole and cut, two rows high, a flange on the far side, a leaning far side, a cone, a ball and a ring, both proof modes.
+- sampled: `Owed::RunsBack` (prove+sample), only where an edge that is no ruling is not settled. retries: none. slow-downs: a turned edge of a sheet of several faces reads the boundary of the faces round it.

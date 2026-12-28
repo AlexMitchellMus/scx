@@ -48676,15 +48676,15 @@ solidcore::topology::brep::p4::faces_share_parameterization	solidcore-kernel	top
 solidcore::topology::brep::p9::meets_clearly	solidcore-kernel	topology/brep/p9.rs	613	58	brep	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
 solidcore::topology::brep::p9::region_by_clear_rays	solidcore-kernel	topology/brep/p9.rs	684	47	brep	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
 solidcore::topology::brep::sheet::preserve_side_splits	solidcore-kernel	topology/brep/sheet.rs	289	160	brep	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
-solidcore::topology::brep::trim_extend::turn::gap_needed	solidcore-kernel	topology/brep/trim_extend/turn.rs	59	3	surface	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
-solidcore::topology::brep::trim_extend::turn::room_to_a_turn	solidcore-kernel	topology/brep/trim_extend/turn.rs	94	33	surface	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
-solidcore::topology::brep::trim_extend::turn::cylinder_of	solidcore-kernel	topology/brep/trim_extend/turn.rs	129	23	surface	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
-solidcore::topology::brep::trim_extend::turn::joined_faces	solidcore-kernel	topology/brep/trim_extend/turn.rs	154	23	surface	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
-solidcore::topology::brep::trim_extend::turn::hull_heights	solidcore-kernel	topology/brep/trim_extend/turn.rs	180	20	surface	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
-solidcore::topology::brep::trim_extend::turn::ruling	solidcore-kernel	topology/brep/trim_extend/turn.rs	202	8	surface	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
-solidcore::topology::brep::trim_extend::turn::seam_of	solidcore-kernel	topology/brep/trim_extend/turn.rs	212	9	surface	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
-solidcore::topology::brep::trim_extend::turn::fills_box	solidcore-kernel	topology/brep/trim_extend/turn.rs	226	24	surface	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
-solidcore::topology::brep::trim_extend::turn::room_of	solidcore-kernel	topology/brep/trim_extend/turn.rs	253	120	surface	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
+solidcore::topology::brep::trim_extend::turn::gap_needed	solidcore-kernel	topology/brep/trim_extend/turn.rs	59	3	surface	replaced	scx_local::turns::whole_turn	JUDGED	PI-ledger	PF11396: the tolerance, as whole_turn asks of one arc; the pin's 21 are its stitcher's
+solidcore::topology::brep::trim_extend::turn::room_to_a_turn	solidcore-kernel	topology/brep/trim_extend/turn.rs	94	33	surface	partial	scx_local::extend::round::Grow::room_round	JUDGED	PI-ledger	PF11396: limit only; the distance named as building is not given
+solidcore::topology::brep::trim_extend::turn::cylinder_of	solidcore-kernel	topology/brep/trim_extend/turn.rs	129	23	surface	partial	scx_surface::same_surface	JUDGED	PI-ledger	PF11396: analytic surfaces; a NURBS cylinder is not read
+solidcore::topology::brep::trim_extend::turn::joined_faces	solidcore-kernel	topology/brep/trim_extend/turn.rs	154	23	surface	ported	scx_local::extend::round::joined	JUDGED	PI-ledger	PF11396
+solidcore::topology::brep::trim_extend::turn::hull_heights	solidcore-kernel	topology/brep/trim_extend/turn.rs	180	20	surface	replaced	scx_local::extend::round::Round::sweeps	JUDGED	PI-ledger	PF11396: Round::sweeps encloses the curve
+solidcore::topology::brep::trim_extend::turn::ruling	solidcore-kernel	topology/brep/trim_extend/turn.rs	202	8	surface	ported	scx_local::extend::round::Round::meets	JUDGED	PI-ledger	PF11396
+solidcore::topology::brep::trim_extend::turn::seam_of	solidcore-kernel	topology/brep/trim_extend/turn.rs	212	9	surface	not-needed		JUDGED	PI-ledger	PF11396: no surface here ends at its seam
+solidcore::topology::brep::trim_extend::turn::fills_box	solidcore-kernel	topology/brep/trim_extend/turn.rs	226	24	surface	not-needed		JUDGED	PI-ledger	PF11396: the same
+solidcore::topology::brep::trim_extend::turn::room_of	solidcore-kernel	topology/brep/trim_extend/turn.rs	253	120	surface	partial	scx_local::extend::round::Grow::room_round	JUDGED	PI-ledger	PF11396: limit only
 solidcore::topology::brep::validation::crossing::faces_through_others	solidcore-kernel	topology/brep/validation/crossing.rs	743	49	check	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
 solidcore::topology::brep::validation::crossing::on_one_side	solidcore-kernel	topology/brep/validation/crossing.rs	795	6	check	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
 solidcore::topology::brep::validation::crossing::pair_crossings	solidcore-kernel	topology/brep/validation/crossing.rs	803	28	check	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
@@ -48976,7 +48976,7 @@ solidcore_ops::eval_curve::ExactCurve::jet_from	solidcore-ops	eval_curve.rs	110	
 solidcore_ops::extend::extend_sheet_keeping_splits	solidcore-ops	extend.rs	467	10	ops	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
 solidcore_ops::extend::extend_sheet_with_splits	solidcore-ops	extend.rs	478	44	ops	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
 solidcore_ops::extend::apply_side_splits_or_keep	solidcore-ops	extend.rs	847	36	ops	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
-solidcore_ops::extend::extend_room_to_a_turn	solidcore-ops	extend.rs	1158	24	ops	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
+solidcore_ops::extend::extend_room_to_a_turn	solidcore-ops	extend.rs	1158	24	ops	partial	scx_local::extend::round::Grow::room_round	JUDGED	PI-ledger	PF11396: asked by extend_sheet itself, not as a question of its own; the distance that builds is not named
 solidcore_ops::form_cage::interpolate	solidcore-ops	form_cage.rs	107	27	ops	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
 solidcore_ops::loft_relimit::relimit_between_sections	solidcore-ops	loft_relimit.rs	68	78	ops	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
 solidcore_ops::loft_relimit::flat_wall	solidcore-ops	loft_relimit.rs	149	14	ops	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
