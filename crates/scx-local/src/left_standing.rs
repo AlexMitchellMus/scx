@@ -158,6 +158,18 @@ impl Goes {
         };
         far.is_finite().then_some(far)
     }
+
+    /// Whether `face`, read off its surface alone, may be a flat one that goes further than `least` along its
+    /// normal. A net is not read, and may.
+    pub(crate) fn may_travel(&self, face: Face<'_>, least: f64) -> bool {
+        match face.surface() {
+            Surface::Plane(p) => self
+                .travel(p.frame().origin(), p.frame().z().as_vec())
+                .is_some_and(|d| d.abs() > least),
+            Surface::Nurbs(_) => true,
+            _ => false,
+        }
+    }
 }
 
 /// A moved face on its way.

@@ -41,9 +41,9 @@ interleaved-grids-4 3702
 interleaved-grids-8 15432
 lo-delete-boss 0
 lo-dome-box-top 28
-lo-move-top-in 8
-lo-move-top-out 8
-lo-move-wall-out 8
+lo-move-top-in 35
+lo-move-top-out 26
+lo-move-wall-out 26
 lo-remove-top 0
 lo-untrim-top-hole 0
 s7-all-intersect-3-cubes 580
