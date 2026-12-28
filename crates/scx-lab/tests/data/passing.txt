@@ -38,7 +38,6 @@ pin foot_over_split_lines square_inside_the_lines_nurbs
 pin post_in_walls feet_and_corners_chamfer
 pin post_in_walls four_walls_nurbs
 pin post_pushed_back under_7_push_nurbs
-pin slanted_cut past_base_rim_round_2_nurbs
 pin slit_in_block blind_end_knife_nurbs
 pin slit_in_block blind_knife_edge_nurbs
 pin slit_in_block blind_run_off_nurbs
@@ -428,6 +427,8 @@ scx slanted_cut flat_left_round_8
 scx slanted_cut past_base_rim_chamfer_2
 scx slanted_cut past_base_rim_chamfer_2_nurbs
 scx slanted_cut past_base_rim_round_1
+scx slanted_cut past_base_rim_round_1_nurbs
+scx slanted_cut past_base_rim_round_2_seam_95_nurbs
 scx slanted_cylinder flat_left_cylinder_round_2_27
 scx slit_in_block blind_end_knife
 scx slit_in_block blind_run_off
