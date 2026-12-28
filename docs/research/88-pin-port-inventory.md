@@ -175796,12 +175796,40 @@ line with a flat triangle and past its end is at its distance, where both copies
 - Forgone: carrying the wall's net on to the crossing on the round's side, which would build the 13.
 - Tests: scx-offset `direct/rim_net.rs`. sampled: none new. retries: none. slow-downs: not measured.
 
+## PF10863 as built (2026-12-28): a cell along a crease is as narrow as what its trim does there (PR #1040, on PR #1030, issue #953)
+
+`scx-mass/src/enclose.rs`, `breaks.rs`. Along a crease of a net a trim's `u'` is zero and so is the integral, but the series multiplies `x_t y_s` and `x_s y_t`, each read alone, and stays wide however far `t` is split. The author's change reads such a cell by one patch's formula, bounds what that leaves out, and meets it with the range of the integrand's factors.
+
+One function, `rim`, now does this for creases and for cuts (it takes the place of PF10833's `past_a_brink` and `only_cuts`):
+- The range of a cell on a line of a net is `g` over every patch it meets, times the ranges of `u'` and `b - a`, times its area.
+- Where the box passes each line by no more than the rounding of the line's place (`cut_rounding`), one patch's formula reads the cell. The bound of what that leaves out is the two formulas' `g` apart, times the area past the line: its width as often as the trim crosses it, and `|u'| dt` at most.
+- A join of the trim inside the cell changes none of it, told or at no float: `u'` is the hull over every span the cell meets. Test `a_cell_on_a_crease_holds_what_its_trim_does_across_its_joins`: a reading of `u'` in the middle alone fails it.
+- Where the copies of a net cannot be told apart, `patches` gives no part and `rim` no bound.
+
+Ours besides: the cells' sum keeps its roundings and rounds once (`summed`). This moves the last digits of every range, inward. Rounded outward cell by cell, a body of 32,804 cells never came under 1e-7 and ran to the cap. The author's rule for the direction of a split is left out: without it 1,410 of 1,416 runs were the same and 6 took fewer cells.
+
+Against exact volumes (rational arithmetic) of 480 seeds of blocks with creased tops, three widths, 1,416 runs, 400,000 units each: 727 gave a range and none misses the volume, the others ended at the budget. Of 472 runs a width, those that reach it:
+
+| width | PF10832 | PF10833 | now |
+|---|---|---|---|
+| 1e-3 | 223 | 347 | 379 |
+| 1e-7 | 62 | 132 | 154 |
+| 1e-10 | 15 | 56 | 67 |
+
+Signs: 894, 940 and all 944 of 944. The same blocks with every trim on a moved parameter, its joins at no float: 450 ranges, no miss, and no width that PF10833 reached is lost. 600 seeds of trims beside a line: no miss, no wrong sign.
+
+Cost against PF10833, 126 STEP files of the repository's tests at 1e-3, 1e-7 and both signs: all 297 signs equal, all ranges meet, 1,152,828 cells for 2,110,502, instructions 0.987 at the median. Seven runs go from the cell cap to the width and one from the budget to it; one takes 12 % more cells (2,046 for 1,825). A cell on a line of a net is charged one unit more.
+
+Lost: one run of the 1,416 goes over the 400,000 units (391,112 before). 35 runs that ended early at the floor, 1 to 12 wide, now go on to the budget; with 20 million units they come to 1e-3 in 59 to 207 cells.
+
+Open: a slit with a real gap, and a trim that crosses a line exactly at the common end of two cells (both #1365).
+
 ## PF10833 as built (2026-12-28): the strips of a volume count what a trim passes at a knot line or a cut (PR #1030, issue #953)
 
 `scx-mass/src/enclose.rs`, `breaks.rs`, `patch.rs`. A trim that passes a knot line of its net, or a closed net's cut, by a rounding was read by one side's formula, and the slit between the two sides was left out: ranges that miss the volume, and wrong signs. The strips now count what the trim passes, by both sides' formulas.
 
 Ours, for the cost and the end of a refinement:
-- A cell that passes only a cut, by no more than the rounding of the cut's place, is read by one patch's series and a bound of the other side (`past_a_brink`). It lost its series before and went to the cell cap (a swept tube: 2,615 cells to 131,072).
+- A cell that passes only a cut, by no more than the rounding of the cut's place, is read by one patch's series and a bound of the other side (`past_a_brink`, since PF10863 `rim`). It lost its series before and went to the cell cap (a swept tube: 2,615 cells to 131,072).
 - One rule for the floor (`floored`). A cell is stuck where it is split 6 deep, its halves are together over 0.9 of its width, and its trim runs along a line to a rounding or holds a corner at no float. The enclosure ends once what is stuck, with the bounds of the slips, is wider than the width asked and the rest is at most an eighth of it. That says little progress was observed, not that more cells could not reach the width; it is a reason to stop, no bound, and says nothing of a sign. A higher order or a split along `s` keeps the mark only where it makes little progress too.
 - The lines of a face are read in stretches of 32 periods, 64 stretches at most (`lines_along`); past that, or over more than a million parts of lines, the bound is infinite. Before, a face over 64 periods left out its copies' slips. Each walk is paid, and the stop flag looked at, before it is made.
 - Where the copies of a closed net cannot be told apart (over 64 periods, or so far out that two starts are one float) no list of lines is given (`copies_over`), and every reader of the enclosure takes that as a line crossed. A walk there did not end from 2^53 periods on.
