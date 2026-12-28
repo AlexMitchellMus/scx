@@ -3606,6 +3606,7 @@ fn pair<'n, 'b: 'n>(
             (b, eb, pad_b, accs[1], on_net[1]),
         ]
         .map(|(f, bx, pad, acc, grown)| {
+            // perf: such a pair was refused at once; its bands and asks now run (PF10904).
             let screw = !shared.is_empty()
                 && grown >= allowed
                 && acc.length().mm() < allowed

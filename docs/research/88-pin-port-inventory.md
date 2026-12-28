@@ -175693,3 +175693,16 @@ line with a flat triangle and past its end is at its distance, where both copies
 
 - 8,062 Sample checks, each with and without the proof: 74 undecided pairs are decided with it and one decided pair is open (`pt-341ca86fce90dddb#0`, faces 3 and 4, a body with ten more open; its grant is short). No check decided before is undecided, no finding changes. The ridges of issue 610: 56 pairs decided, none lost.
 - Left: where the search leaves a pair open and the proof fails too, the check pays for both. 17 of the checks pay over 3 % more and 15 of them gain nothing, the dearest at 2.28 million units for 0.70.
+
+## PF10904 as built (2026-12-28, #742, outside PR #972): the walls of a groove that runs out are decided
+
+A groove whose depth changes along the way left ten or eleven pairs of faces undecided in the Full check: a wall's net within a third of the resolution, read twice, and the records of a rim cut across the net's rows came to more than the check allows.
+
+- **The net.** A screw whose radius moves within its turn is fitted to a tenth of the resolution (`Screw::new`), so its two pads take a fifth. Any other screw keeps its stations.
+- **The bands.** Where a straight wall in a plane through the axis would be refused on its net, records included, while its own accuracy fits, the bands beside the shared edges are proved on its definition (`cross`, `meridian_flank`). The asks still read the net, and a shared edge left without a band leaves the pair refused. The wall is told by the ends of its line: the common normal of the line and the axis is rounding for a floor along the axis, which was then undecided once turned in space.
+- **A fold that cannot be read** at the middle of such an edge is no tangency where the two normals, enclosed over both whole pcurves, are proved apart in direction. The pair goes on to the search as beside a slow parting. The enclosures are charged a unit a part.
+- **Grid**, 124 bodies in both modes: square, vee, sharp, round and whole-circle grooves, a nut, a rib, sizes 0.1 to 20, turned, mirrored and up to 1e4 from the origin. No body lost, no volume moved, screws of constant radius the same work.
+- **Wrong bodies** stay refused: walls moved, swung, given another pitch or folded on their neighbour, and sheets whose walls cross a turn on or come back through each other from 2e-5 of their edge.
+- Tests: scx-paths `helix_runout.rs` (the author's), scx-check `faces_cross_screw_flank.rs`.
+- Left: a vee that runs out at the origin's place (one pair), a run-out to the bar's wall with the seam at 180 degrees (two), round-floored grooves of constant depth (one or two). All were undecided before.
+- Sampled: none new. Retries: none. Slow-downs: a run-out's walls are now searched where they were refused at once.
