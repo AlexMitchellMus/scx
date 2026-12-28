@@ -1798,14 +1798,78 @@ fn a_rim_that_never_turns_away_is_left_the_way_it_is_asked() {
     }
 }
 
-/// A sheet straight above has no side the rim leaves towards.
+/// A whole ring below or above the other sheet is left out of its one face as from any other
+/// side; an open rim there has no side it is left towards.
 #[test]
-fn a_rim_asked_straight_up_is_refused() {
-    let (b, chain) = rim(10.0, 0.0, TAU, 2);
+fn a_whole_rim_is_left_out_of_its_face_straight_up_and_an_open_one_is_refused() {
     for z in [1.0, -1.0] {
+        let up = v(0.0, 0.0, z);
+        for parts in [2, 3] {
+            for (r, want) in [(10.0, true), (5.0, false)] {
+                let (b, ring) = rim(r, 0.4, TAU, parts);
+                assert_eq!(away(&b, &ring, up), want, "{parts} {r} {z}");
+            }
+            let (b, open) = rim(10.0, 0.4, 5.0, parts);
+            assert!(matches!(
+                frames_across(&b, &open, up, 9, 0.2),
+                Err(SheetBlendError::Refused(SheetBlendRefusal::NoSupport))
+            ));
+            // out along an edge and back is no way round
+            assert!(matches!(
+                frames_across(&b, &[open[0], open[0]], up, 9, 0.2),
+                Err(SheetBlendError::Refused(SheetBlendRefusal::NoSupport))
+            ));
+        }
+    }
+}
+
+/// A torus's outer equator closes on one face, which goes on past it on both sides: it bounds
+/// nothing, so no side is its outside and square to its normal alone it is not left.
+#[test]
+fn a_seam_is_no_rim_of_its_one_face() {
+    let mm = Length::from_mm;
+    let b = with_cx(|cx| crate::torus(&Frame::WORLD, mm(10.0), mm(2.0), cx))
+        .unwrap()
+        .body;
+    let flat = |e: &scx_brep::Edge<'_>| {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return false;
+        };
+        (0..8).all(|i| {
+            let q = curve.point(interval.min() + interval.length() * f64::from(i) / 8.0);
+            q.z.abs() < 1e-9
+        })
+    };
+    let equator: Vec<EdgeId> = b.edges().filter(flat).map(scx_brep::Edge::id).collect();
+    assert_eq!(equator.len(), 1);
+    for toward in [v(1.0, 0.0, 0.0), v(-1.0, 0.0, 0.0)] {
         assert!(matches!(
-            frames_across(&b, &chain, v(0.0, 0.0, z), 9, 0.2),
+            frames_across(&b, &equator, toward, 9, 0.2),
             Err(SheetBlendError::Refused(SheetBlendRefusal::NoSupport))
+        ));
+    }
+}
+
+/// The least share of the way a face must keep is a number in `[0, 1]`, for a whole ring too.
+#[test]
+fn a_least_share_outside_its_range_is_refused() {
+    let (b, ring) = rim(10.0, 0.4, TAU, 2);
+    for least in [f64::NAN, f64::INFINITY, -0.1, 2.0] {
+        let line = ChainLine::new(
+            &b,
+            &ring,
+            true,
+            v(0.0, 0.0, 1.0),
+            Leave::Across,
+            least,
+            EndOrder::G1,
+            doc().resolution(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert!(matches!(
+            line.map(|_| ()),
+            Err(SheetBlendError::Refused(SheetBlendRefusal::NotFinite))
         ));
     }
 }
