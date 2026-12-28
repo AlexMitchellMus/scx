@@ -1645,15 +1645,18 @@ impl Reading<'_> {
             stop.check().map_err(|_| BuildError::Cancelled)?;
             kept.insert(face.entity);
             // A surface that cannot be read refuses its face, and so the body, when it is made; or it
-            // is a locally refined patch, read with its face ([`geom::refined`]). Without its points
-            // the hull can only be too narrow, and a spline then stays a net.
-            if hull.lacks(face.surface)
-                && let Ok(s) = self.reader.surface(face.surface)
-                && !hull
+            // is a locally refined patch, read with its face.
+            if hull.lacks(face.surface) {
+                let Ok(s) = self.reader.surface(face.surface) else {
+                    hull.unread();
+                    continue;
+                };
+                if !hull
                     .add(face.surface, &s, stop)
                     .map_err(|_| BuildError::Cancelled)?
-            {
-                return Ok(None);
+                {
+                    return Ok(None);
+                }
             }
         }
         if !hull.has_nets() {

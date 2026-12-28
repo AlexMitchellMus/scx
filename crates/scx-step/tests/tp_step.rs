@@ -5915,6 +5915,74 @@ fn two_nearly_flat_spline_sheets_bound_the_solid_between_them() {
     }
 }
 
+/// The same rule for locally refined patches, which are read only with their faces: two of them over
+/// one 10 mm square, their middles `h` above and below it, bound the solid between them and not a slab.
+/// Each stands `h g(x) g(y)` off the square, `g` rising to 1 at the middle and falling, whose integral
+/// is 5: the volume is `50 h`.
+#[test]
+fn two_nearly_flat_refined_patches_bound_the_solid_between_them() {
+    for h in [1e-3, 1e-5] {
+        let mut w = W::default();
+        let square = [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+        ]
+        .map(|p| (w.vertex(p), p));
+        let edges: Vec<u64> = (0..4)
+            .map(|i| w.line_edge(square[i], square[(i + 1) % 4], true))
+            .collect();
+        let hats = ["(1,2),(2,1)", "(1,2,3),(1,1,1)", "(2,3),(1,2)"]
+            .map(|on| w.add(format!("LOCAL_B_SPLINE('',1,{on})")));
+        let mut faces = Vec::new();
+        for up in [true, false] {
+            let (mut us, mut vs, mut points) = (Vec::new(), Vec::new(), Vec::new());
+            for i in 0..3 {
+                for j in 0..3 {
+                    let off = if up { h } else { -h };
+                    let z = if (i, j) == (1, 1) { off } else { 0.0 };
+                    us.push(format!("#{}", hats[i]));
+                    vs.push(format!("#{}", hats[j]));
+                    points.push(format!("#{}", w.pt([5.0 * i as f64, 5.0 * j as f64, z])));
+                }
+            }
+            let surface = w.add(format!(
+                "LOCALLY_REFINED_SPLINE_SURFACE('',({}),({}),(0.,0.5,1.),(0.,0.5,1.),({}),({}),\
+                 .INDEPENDENT.,.LR_B_SPLINE.,.F.,.F.,.F.,((0.,1.),(0.,1.)))",
+                us.join(","),
+                vs.join(","),
+                points.join(","),
+                ["1."; 9].join(",")
+            ));
+            let mut uses: Vec<u64> = edges.iter().map(|&e| w.oe(e, up)).collect();
+            if !up {
+                uses.reverse();
+            }
+            let bound = w.bound(&uses, true, true);
+            faces.push(w.face(&[bound], surface, up));
+        }
+        let shell = closed_shell(&mut w, &faces);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+        let b = try_built(&w.file_in(&[solid], 1e-6, false))
+            .unwrap_or_else(|e| panic!("{h:e}: {e} ({})", e.name()));
+        assert!(b.recognized.is_empty(), "{h:e}: {:?}", b.recognized);
+        let v = volume(
+            &b.body,
+            RelAccuracy::new(1e-10).unwrap(),
+            &mut Scratch::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let want = 50.0 * h;
+        assert!(
+            (v.value - want).abs() <= v.error + 1e-9 * want,
+            "{h:e}: {v:?} against {want}"
+        );
+    }
+}
+
 /// A plate 10 mm thick whose spline top's middle control point stands `4e-6` up is read on its
 /// plane still: the move is under a millionth of the plate, and the volume the block's within it.
 #[test]
