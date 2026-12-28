@@ -174769,6 +174769,18 @@ Each repair is the author's commit, with ours after it where named.
 
 One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as before, 3,104 refused; main before it: 5,399 right, 1,618 wrong, 2,687 refused, and 568 ended the process. The decision holds on the lines through the section's corners, not on all of the section between them. Open: PF10666, PF10689, PF10722.
 
+## PF10833 as built (2026-12-28): the strips of a volume count what a trim passes at a knot line or a cut (PR #1030, issue #953)
+
+`scx-mass/src/enclose.rs`, `breaks.rs`, `patch.rs`. A trim that passes a knot line of its net, or a closed net's cut, by a rounding was read by one side's formula, and the slit between the two sides was left out: ranges that miss the volume, and wrong signs. The strips now count what the trim passes, by both sides' formulas.
+
+Ours, for the cost and the end of a refinement:
+- A cell that passes only a cut, by no more than the rounding of the cut's place, is read by one patch's series and a bound of the other side (`past_a_brink`). It lost its series before and went to the cell cap (a swept tube: 2,615 cells to 131,072).
+- One rule for the floor (`floored`). A cell is stuck where it is split 6 deep, its halves are together over 0.9 of its width, and its trim runs along a line to a rounding or holds a corner at no float. The enclosure ends once what is stuck, with the bounds of the slips, is wider than the width asked and the rest is at most an eighth of it. A reason to stop, not a bound; it says nothing of a sign.
+- The lines of a face are read in stretches of 32 periods, 64 stretches at most (`lines_along`); past that the bound is infinite. Before, a face over 64 periods left out its copies' slips.
+- A trim whose control points share a coordinate has no derivative there, and its range is met with its control points'.
+
+Known and open: a slit with a real gap (issue #953, second case); an inner knot of multiplicity degree + 1; a trim that crosses a line exactly at the common end of two cells counts no triangle there (no body found that shows it); a box a few floats wide at 2^51, where an inner knot rounds onto its end (#1068).
+
 ## PF10832 as built (2026-12-28): the volume enclosure knows the corners of an edge alone and of a moved pcurve (PR #1029, on PR #1020)
 
 `scx-mass/src/enclose.rs`, `breaks.rs`. A strip's joins are its pcurve's and its edge's, and a split cell across joins is the sum of its runs. A pcurve through a chart on a moved parameter has its corners between floats: each is told as two joins, one on either side, and a run that may hold the corner itself is read by its range.
@@ -174776,7 +174788,7 @@ One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as bef
 Three additions of ours, for the cost and the end of a refinement:
 - A column ends on its edge's corner where it was found beside it by a few ulps (`at_corner`). A wall over a spline crosses its own knot lines there, and with the corner inside each such column the plain body took twice the instructions of main; it now takes 3 to 6 % fewer than main.
 - A span's run read by its range is charged as one, and nothing is read at its middle. A strip's run still reads its distance there, which is continuous across the corner.
-- An enclosure asked for a width ends at the floor once cells that hold a corner at no float are, by their summed widths, wider together than the width and at least half of what is left. It went on to the cell cap or the budget's end. That is a reason to stop, not a bound of a later enclosure, and it says nothing of a sign.
+- An enclosure asked for a width ends at the floor once cells that hold a corner at no float keep it from that width. The rule is PF10833's now (above), one for all such causes.
 
 What the start reads is paid for first: pieces and strips are paired once, by the curve and its range (each piece searched the strips from the first, twice: 16.8 million looks for 4,096), a paired strip takes its piece's column ends, the joins are read from the knots in the piece's range alone, and a strip's first cells are charged before they are evaluated.
 
