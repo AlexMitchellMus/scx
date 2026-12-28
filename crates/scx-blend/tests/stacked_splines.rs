@@ -865,7 +865,7 @@ mod rims {
                 })
                 .fold(f64::INFINITY, f64::min);
             assert!(thin >= 1e-5, "{more:?}: an edge {thin} long");
-            let one = *one.get_or_insert(counts(&out));
+            let one = *one.get_or_insert_with(|| counts(&out));
             let step = usize::from(stays);
             assert_eq!(
                 counts(&out),
@@ -873,5 +873,51 @@ mod rims {
                 "{more:?}"
             );
         }
+    }
+
+    /// The touch line's rims and, in the same request, the rim of the column's top, whose flat is a
+    /// ring round a boss as wide as the round: the ring goes, the strip is sewn, and both take what
+    /// they take apart.
+    #[test]
+    fn a_ring_elsewhere_goes_in_the_same_request() {
+        use std::f64::consts::PI;
+        let (b, edges) = round_column(0.0, 0.0);
+        let boss = with_cx(Proofs::Prove, |cx| {
+            let up = Vec3::new(0.0, 0.0, 1.0);
+            let foot = Frame::new(Point3::new(0.0, 0.0, 35.0), up, Vec3::new(1.0, 0.0, 0.0));
+            scx_make::cylinder(&foot.unwrap(), mm(18.0), mm(10.0), cx)
+                .unwrap()
+                .body
+        });
+        let on = |e: EdgeId| {
+            let edge = b.edge(e).unwrap();
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                panic!("an edge with a curve")
+            };
+            curve.point(interval.mid())
+        };
+        let at: Vec<Point3> = edges.iter().map(|&e| on(e)).collect();
+        let b = union(&b, &boss);
+        let edges: Vec<EdgeId> = at.iter().map(|&p| nearest(&b, p)).collect();
+        assert_eq!(narrow(&b), 2);
+        let top = [nearest(&b, Point3::new(0.0, 20.0, 40.0))];
+        // the corner's square less its quarter disc, turned about the axis
+        let ring = 2.0 * PI * 4.0 * (18.0 * (1.0 - PI / 4.0) + 2.0 / 6.0);
+        let taken = 2.0 * (17.908_433 + 17.767_841) + ring;
+        let mut faces = Vec::new();
+        for asks in [
+            [(&edges[..], 2.0), (&top[..], 2.0)],
+            [(&top[..], 2.0), (&edges[..], 2.0)],
+        ] {
+            let (out, _) = blended(&b, &asks, Proofs::Sample).unwrap();
+            let got = vol(&b) - vol(&out);
+            assert!((got - taken).abs() < 5.0 * ONE, "{got} for {taken}");
+            clean(&out, Proofs::Sample);
+            faces.push(counts(&out));
+        }
+        assert_eq!(faces[0], faces[1]);
+        // the ring's round alone: one face for the ring
+        let (alone, _) = blended(&b, &[(&top, 2.0)], Proofs::Sample).unwrap();
+        assert_eq!(counts(&alone)[0], counts(&b)[0]);
     }
 }

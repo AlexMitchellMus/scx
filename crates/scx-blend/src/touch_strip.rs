@@ -1,53 +1,56 @@
 // Written for solidcorex. Apache-2.0.
 //! Blends that end where two rounds touch, the wall between them narrowed to nothing (row
-//! `PF10807`): the line they touch along opened to a strip of the wall of no width, the blend
-//! run once on that body, and the strip sewn up again.
+//! `PF10807`): the line they touch along opened to a strip of the wall of no width, the blend run
+//! once on that body, and the strip sewn up again.
 //!
-//! Two shelves stand out of a column, the inner edges on both sides of the gap between them
-//! rounded until the two rounds touch: along the **touch line** they run smoothly into each
-//! other, and the column's wall `W`, which each is tangent to, has no width between them. Each
-//! shelf's side wall `S` closes to a cusp at the line's end `P`: its edge with the round (the
-//! rim) leaves `P` along its edge with `W` (the upright). At `P` meet the two rims, the two
-//! uprights, the touch line and, where `W` is two faces there (one a level), the smooth edge
-//! between them: six edges, or five.
+//! Two shelves stand out of a column, the inner edges on both sides of the gap between them rounded
+//! until the two rounds touch: along the **touch line** they run smoothly into each other, and the
+//! column's wall `W`, which each is tangent to, has no width between them. Each shelf's side wall
+//! `S` closes to a cusp at the line's end `P`: its edge with the round (the rim) leaves `P` along
+//! its edge with `W` (the upright). At `P` meet the two rims, the two uprights, the touch line and,
+//! where `W` is two faces there (one a level), the smooth edge between them: six edges, or five.
 //!
-//! Where the rounds stay apart, however little, each upright ends at a vertex of its own of
-//! three edges, and a blend along the rim ends on `W` carried on past the upright. The body
-//! with the rounds touching is the limit of those, and here it is written as one: the touch
-//! line becomes an edge a round and, between the two faces of `W`, a middle one, all on one
-//! curve, and `P` a vertex a side. The strips of `W` between them are slits of its faces, out
-//! along one edge and back along the next. So each chain ends as it does beside a strip of any
-//! width, both in one pass, and neither goes first.
+//! Where the rounds stay apart, however little, each upright ends at a vertex of its own of three
+//! edges, and a blend along the rim ends on `W` carried on past the upright. The body with the
+//! rounds touching is the limit of those, and here it is written as one: the touch line becomes an
+//! edge a round and, between the two faces of `W`, a middle one, all on one curve, and `P` a vertex
+//! a side. The strips of `W` between them are slits of its faces, out along one edge and back along
+//! the next. So each chain ends as it does beside a strip of any width, both in one pass, and
+//! neither goes first.
 //!
-//! **What is planned** ([`lines`]), from the topology alone and before any blend: the edges at
-//! `P` are these and no others, the touch line and the edge between `W`'s faces are smooth,
-//! the rims convex, the uprights concave, one of the rims asked, and at `P` itself the wall and the
-//! rounds have one tangent plane that both shelves' sides cross, each rim leaving `P` the way its
-//! upright does ([`closes`]; the edges' characters are read at their middles, which says nothing
-//! of `P`). No width or size is compared. The line's other end
-//! is opened too where it is such a point, and stays one vertex, a slit's tip, where it is not. Every
-//! line the asks end on is planned first; all are opened in one body and blended once.
+//! **What is planned** ([`lines`]), from the topology alone and before any blend: the edges at `P`
+//! are these and no others, the touch line and the edge between `W`'s faces are smooth, the rims
+//! convex, the uprights concave, one of the rims asked, and at `P` itself the wall and the rounds
+//! have one tangent plane that both shelves' sides cross, each rim leaving `P` the way its upright
+//! does ([`closes`]; the edges' characters are read at their middles, which says nothing of `P`). No
+//! width or size is compared. The line's other end is opened too where it is such a point, and stays
+//! one vertex, a slit's tip, where it is not. Every line the asks end on is planned first; all are
+//! opened in one body and blended once.
 //!
-//! **Nothing is read off the strip.** It holds no point or number of its own: its edges are
-//! the touch line, its vertices `P`, and its images on `W` are the touch line's, fitted there
-//! under the operation's proofs. The blend is told one thing of it, the pairs of vertices the
-//! opening made of one ([`crate::BlendOptions`]'s `opened`): the new ones made at a pair stay
-//! two, where the blend takes new vertices at one point for one elsewhere, and are refused where a
-//! third vertex's comes within reach of either. The mark goes with the options
-//! through every step; one that lost it would make the two one, the wall's loops would meet in it,
-//! and the body would not finish.
+//! **Nothing is read off the strip.** It holds no point or number of its own: its edges are the
+//! touch line, its vertices `P`, and its images on `W` are the touch line's, fitted there under the
+//! operation's proofs. The blend is told one thing of it, the pairs of vertices the opening made of
+//! one ([`crate::BlendOptions`]'s `opened`): the new ones made at a pair stay two, where the blend
+//! takes new vertices at one point for one elsewhere, and are refused where a third vertex's comes
+//! within reach of either. The mark goes with the options through every step; one that lost it would
+//! make the two one, the wall's loops would meet in it, and the body would not finish.
 //!
-//! **Sewing** ([`sew`]). What the blend leaves of the edges are parts of the one curve. Between
-//! any two of the ends, the edges still there are zipped, two neighbours to one over the
-//! stretch both have, which takes the strip between them; ends are one where the line between them is
-//! proved thinner than the resolution, and the vertex kept records how far off it those moved to it end; where a chain has taken its round's edge, what is left lies between
-//! `W` and what stands on the other side. The opened body never leaves this module's callers:
-//! a refusal that would name a part of the strip, or a strip that cannot be opened or sewn, is
-//! [`InsertError::TouchLine`] with `P` as the caller has it.
+//! **Sewing** ([`Opened::sew`]). What the blend leaves of the edges are parts of the one curve.
+//! Between any two of the ends, the edges still there are zipped, two neighbours to one over the
+//! stretch both have, which takes the strip between them; ends are one where the line between them
+//! is proved thinner than the resolution, and the vertex kept records how far off it those moved to
+//! it end; where a chain has taken its round's edge, what is left lies between `W` and what stands
+//! on the other side. The opened body never leaves this module's callers.
 //!
-//! perf: every blend counts the edges at its asked edges' ends; only at five or six is their
-//! order read, only in that order their convexity, and only with that the faces at `P`. A body opened fits the line's image on
-//! `W`, two or four times.
+//! **What is refused as the touch line** ([`InsertError::TouchLine`], with `P` as the caller has
+//! it): a refusal that names a part of a strip, or a face that closes to a point at its end; a strip
+//! that cannot be opened; and one that cannot be sewn, an edge of it taken by the blend among them
+//! (by a step that takes out a ring of no width, say). Every other refusal of the blend passes as it
+//! is.
+//!
+//! perf: every blend counts the edges at its asked edges' ends; only at five or six is their order
+//! read, only in that order their convexity, and only with that the faces at `P`. A body opened fits
+//! the line's image on `W`, two or four times.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -79,7 +82,7 @@ struct Side {
     rim: EdgeId,
     upright: EdgeId,
     /// The shelf's side, between the two.
-    side: FaceId,
+    flank: FaceId,
     /// `W`'s face there.
     wall: FaceId,
     round: FaceId,
@@ -360,7 +363,7 @@ fn closes(body: &Brep, c: &Cusp, budget: &mut Budget, stop: &Stop) -> Result<boo
         return Ok(false);
     }
     for (s, round) in [(a, ra), (b, rb)] {
-        let (Some(wall), Some(side)) = (read(s.wall)?, read(s.side)?) else {
+        let (Some(wall), Some(side)) = (read(s.wall)?, read(s.flank)?) else {
             return Ok(false);
         };
         let crosses = |x: Facing| {
@@ -431,14 +434,14 @@ fn shape(body: &Brep, v: VertexId, rim: EdgeId, (side, round): (FaceId, FaceId))
             Side {
                 rim,
                 upright,
-                side,
+                flank: side,
                 wall,
                 round,
             },
             Side {
                 rim: rim2,
                 upright: upright2,
-                side: side2,
+                flank: side2,
                 wall: wall2,
                 round: round2,
             },
@@ -477,7 +480,10 @@ pub(crate) fn open(
     }
     for (&wall, &k) in &walls {
         let refused = || lines.get(k).map_or(InsertError::Full, Line::refused);
-        let had = body.face(wall).map(|f| f.record()).ok_or_else(refused)?;
+        let had = body
+            .face(wall)
+            .map(scx_brep::Face::record)
+            .ok_or_else(refused)?;
         pay(uses(had), budget, cx.stop)?;
         // every use the wall had keeps its image and its record
         let given: Vec<Given> = (had.loops.iter())

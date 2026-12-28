@@ -246,7 +246,7 @@ fn a_dense_miss_is_paid_for() {
     let doc = Document::default();
     let at = |k: u32| {
         let a = std::f64::consts::TAU * f64::from(k % SIDES) / f64::from(SIDES);
-        scx_num::vector2d::Point2::new(50.0 * a.cos(), 50.0 * a.sin())
+        scx_num::vector2d::Point2::new(50.0 * scx_num::fmath::cos(a), 50.0 * scx_num::fmath::sin(a))
     };
     let sides = (0..SIDES)
         .map(|k| scx_planar::Segment::line(at(k), at(k + 1)))
@@ -262,7 +262,7 @@ fn a_dense_miss_is_paid_for() {
     let mut plain = PlainCx::new();
     let made = scx_make::extrude(&region, &frame, over, &mut plain.cx(&doc)).unwrap();
     let asks = [BlendAsk {
-        edges: made.body.edges().map(|e| e.id()).collect(),
+        edges: made.body.edges().map(scx_brep::Edge::id).collect(),
         size: crate::Size::Radius(Length::from_mm(0.1)),
         section: Section::Circle,
     }];

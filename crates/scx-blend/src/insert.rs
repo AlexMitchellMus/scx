@@ -2417,7 +2417,7 @@ impl fmt::Display for InsertError {
                 f,
                 "two rounds touch along a line that ends at ({:.3}, {:.3}, {:.3}), on the blended \
                  edge: the wall between them has no width there for the blend to end on, and it is \
-                 not built; slightly smaller first rounds stay apart and leave some of that wall",
+                 not built; smaller first rounds stay apart and leave some of that wall",
                 at.x, at.y, at.z
             ),
             Self::NoHeight { .. } => write!(
@@ -31273,7 +31273,7 @@ impl Insert<'_> {
     fn two_at_one(&self, vertex: VertexId, p: Point3) -> InsertError {
         InsertError::TouchLine {
             vertex,
-            at: self.body.vertex(vertex).map_or(p, |v| v.point()),
+            at: self.body.vertex(vertex).map_or(p, scx_brep::Vertex::point),
         }
     }
 
@@ -47341,11 +47341,15 @@ mod touch_place_tests {
     #[test]
     fn two_vertices_an_opening_parted_are_never_one() {
         let (body, rail, _) = plate(0.0, false);
-        let ids: Vec<VertexId> = body.vertices().map(|v| v.id()).take(3).collect();
+        let ids: Vec<VertexId> = body.vertices().map(scx_brep::Vertex::id).take(3).collect();
         let &[a, b, c] = ids.as_slice() else {
             panic!("three vertices")
         };
-        let far = body.edges().map(|e| e.id()).find(|&e| e != rail).unwrap();
+        let far = body
+            .edges()
+            .map(scx_brep::Edge::id)
+            .find(|&e| e != rail)
+            .unwrap();
         let asks = [BlendAsk {
             edges: vec![far],
             size: crate::Size::Radius(Length::from_mm(0.1)),
@@ -47398,7 +47402,7 @@ mod touch_place_tests {
     #[test]
     fn a_bridge_does_not_make_two_parted_vertices_one() {
         let (body, ..) = plate(0.0, false);
-        let ids: Vec<VertexId> = body.vertices().map(|v| v.id()).take(5).collect();
+        let ids: Vec<VertexId> = body.vertices().map(scx_brep::Vertex::id).take(5).collect();
         let &[a, b, c, x, y] = ids.as_slice() else {
             panic!("five vertices")
         };
