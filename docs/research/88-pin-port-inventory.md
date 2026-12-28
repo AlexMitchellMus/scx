@@ -177378,3 +177378,12 @@ A curved wall tapered inward past its least radius of curvature, and one just sh
 - A flat strip along a direction in its arc's plane had its far arc drawn about the edge's own centre, and was always refused; it is built.
 - Handles: a list for the edge's own knots, for its spans halved evenly (as the pin lists them) or for one of our rounds finds its knots by its length. Longer lists than before: 27 to 219 points for the wavy edge, 5 before.
 - Tests: scx-surfacing `ruled_width.rs`, `ruled.rs`, `ruled/follow/tests.rs` (the work of a dense edge: a list no round has, a short grant, a late stop), scx-nurbs-surface `self_cross.rs`. sampled: `RuledFarCurve`, as before; `RuledStripClear`, new. retries: none. slow-downs: some tens of milliseconds a wavy strip where it took one or two, estimated from a whole table's time (areas included), not counted in instructions.
+
+## PF11466, PF11467, PF11468, PF11497 as built (2026-12-28, PR #2382 by maxwxyz for #2374, #2375, #2376, #2387): what a history accepts
+- `History::check_head` compares the live face, edge and vertex ids and nothing else; its description, the readers' and the crate's README say so, with a test: two unrelated blocks and a move left out pass, a hole does not.
+- A start table may end in a deleted slot: the table's length is the next free id, so a history folded right after its highest id was deleted reads back, and the id stays used up. No format version: only records that were refused became readable.
+- `History::push` checks a split's pieces against the body the step makes: a missing piece is `Conflict::NotAlive`; fewer than two, a repeated one, or a source that kept its id and is not listed is the new `Conflict::InvalidSplit`. The marks are a bit an id, so a split into thousands of pieces is read once.
+- A coincidence's target must be alive after the step, held or made by it. The intersection of two overlapping blocks was refused before; a target the step removes was accepted.
+- An operand's entity can lie on several of the body's (one long edge on two). The reader took the second for a repeat and refused what the writer had written; it now asks for the order of operand, entity and target, each once.
+- A fold follows a target into the survivor that absorbed it and drops one that is gone. `Changes::then` also drops a coincidence onto an entity the folded steps made, as before.
+- Not in solidcore: it keeps no such record. sampled: none. retries: none.
