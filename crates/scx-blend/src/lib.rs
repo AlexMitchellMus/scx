@@ -194,6 +194,7 @@ mod past_part;
 mod past_voids;
 mod patched_corners;
 mod pieces;
+mod pinched_end;
 mod pinched_wall;
 mod plan;
 mod planar_bands;

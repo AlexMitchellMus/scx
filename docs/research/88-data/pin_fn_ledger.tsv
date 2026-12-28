@@ -43530,7 +43530,7 @@ solidcore::blend::fillet_corner::p1::scratch_key_of	solidcore-blend	blend/fillet
 solidcore::blend::fillet_corner::p1::end_patch_choice	solidcore-blend	blend/fillet_corner/p1.rs	1415	14	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::blend::fillet_corner::p1::edge_curves	solidcore-blend	blend/fillet_corner/p1.rs	1454	12	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::blend::fillet_corner::p1::FilletCorner::end_patch_builds_on	solidcore-blend	blend/fillet_corner/p1.rs	2771	57	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
-solidcore::blend::fillet_corner::topology::nx1_end::notch_split	solidcore-blend	blend/fillet_corner/topology/nx1_end.rs	1733	261	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
+solidcore::blend::fillet_corner::topology::nx1_end::notch_split	solidcore-blend	blend/fillet_corner/topology/nx1_end.rs	1733	261	blend	partial	scx_blend::geom::Ctx::round_cuts	MEASURED	PI-ledger	new at pin 54472e42f5 (repin-c25); PF10625 (12-27): the end cut by both faces along their shared edge's line, for chamfers and rounds of both bends; the pin's walk along the round's stations for a curved spine was not compared
 solidcore::blend::fillet_executive::session::FilletSession::set_split_ends_at_notches	solidcore-blend	blend/fillet_executive/session.rs	4488	3	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::blend::pinched_wall::plan_run_on	solidcore-blend	blend/pinched_wall.rs	263	49	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::blend::pinched_wall::joined_sets	solidcore-blend	blend/pinched_wall.rs	318	34	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
