@@ -3757,7 +3757,10 @@ fn taken(
         if solids(&done.body) == 0 {
             return Err(refuse(RollWhy::KeepsNothing { edge: first.edge }));
         }
-        let cut = without_rewritten(&at, &done.body, &done.changes);
+        let cut = without_rewritten(&at, &done.body, &done.changes, &mut || {
+            cx.stop.check().map_err(|_| InsertError::Stopped)?;
+            budget.charge(1).map_err(InsertError::Exhausted)
+        })?;
         for &i in &tool.members {
             let Some(r) = rounds.get(i) else {
                 continue;
@@ -9097,28 +9100,43 @@ fn changed_off(
 /// each changed edge must cover precisely the consecutive parameter
 /// intervals it replaces on the very same circle, in traversal order.
 /// No allowance for a gap, a change of side or a different arc.
-fn joined_arcs(at: &Brep, out: &Brep, id: FaceId) -> bool {
+/// `charge` pays for each loop and each edge before it is read.
+fn joined_arcs(
+    at: &Brep,
+    out: &Brep,
+    id: FaceId,
+    charge: &mut dyn FnMut() -> Result<(), InsertError>,
+) -> Result<bool, InsertError> {
+    charge()?;
     let (Some(a), Some(b)) = (at.face(id), out.face(id)) else {
-        return false;
+        return Ok(false);
     };
     if !matches!(a.surface(), Surface::Plane(_))
         || a.surface() != b.surface()
         || a.record().sides != b.record().sides
         || a.loops().len() != b.loops().len()
-        || !a.loops().zip(b.loops()).any(|(x, y)| x.len() > y.len())
     {
-        return false;
+        return Ok(false);
+    }
+    let mut fewer = false;
+    for (old, new) in a.loops().zip(b.loops()) {
+        charge()?;
+        fewer |= old.len() > new.len();
+    }
+    if !fewer {
+        return Ok(false);
     }
     for (old, new) in a.loops().zip(b.loops()) {
         let mut pieces = old.uses();
         for now in new.uses() {
+            charge()?;
             let Some(first) = pieces.next() else {
-                return false;
+                return Ok(false);
             };
             if first.start().id() != now.start().id()
                 || first.start().point() != now.start().point()
             {
-                return false;
+                return Ok(false);
             }
             if first.sense() == now.sense()
                 && first.edge().id() == now.edge().id()
@@ -9132,7 +9150,7 @@ fn joined_arcs(at: &Brep, out: &Brep, id: FaceId) -> bool {
                 interval,
             } = now.edge().shape()
             else {
-                return false;
+                return Ok(false);
             };
             let span = |i: &Extent1d| match now.sense() {
                 Sense::Forward => (i.min(), i.max()),
@@ -9147,31 +9165,32 @@ fn joined_arcs(at: &Brep, out: &Brep, id: FaceId) -> bool {
                     interval: part,
                 } = piece.edge().shape()
                 else {
-                    return false;
+                    return Ok(false);
                 };
                 let (start, end) = span(part);
                 if piece.sense() != now.sense() || c != circle || start != from {
-                    return false;
+                    return Ok(false);
                 }
                 retained |= piece.edge().id() == now.edge().id();
                 if end == to {
                     if !retained || piece.end().id() != now.end().id() {
-                        return false;
+                        return Ok(false);
                     }
                     break;
                 }
                 from = end;
+                charge()?;
                 let Some(next) = pieces.next() else {
-                    return false;
+                    return Ok(false);
                 };
                 piece = next;
             }
         }
         if pieces.next().is_some() {
-            return false;
+            return Ok(false);
         }
     }
-    true
+    Ok(true)
 }
 
 /// `changes`, a Boolean's edit from `at` to `out`, less the net faces it wrote as the plane,
@@ -9183,7 +9202,18 @@ fn joined_arcs(at: &Brep, out: &Brep, id: FaceId) -> bool {
 /// region reached ([`changed_off`], [`changed_on`]; row PF6508).
 ///
 /// perf: a pass over the edges of the faces replaced, on each region's Boolean.
-fn without_rewritten<'c>(at: &Brep, out: &Brep, changes: &'c Changes) -> Cow<'c, Changes> {
+fn without_rewritten<'c>(
+    at: &Brep,
+    out: &Brep,
+    changes: &'c Changes,
+    charge: &mut dyn FnMut() -> Result<(), InsertError>,
+) -> Result<Cow<'c, Changes>, InsertError> {
+    let mut joined = BTreeSet::new();
+    for (f, _) in &changes.faces.replaced {
+        if joined_arcs(at, out, *f, charge)? {
+            joined.insert(*f);
+        }
+    }
     let edges = |b: &Brep, f: FaceId| -> Option<Vec<Vec<(EdgeId, Sense)>>> {
         Some(
             b.face(f)?
@@ -9195,7 +9225,7 @@ fn without_rewritten<'c>(at: &Brep, out: &Brep, changes: &'c Changes) -> Cow<'c,
         )
     };
     let rewritten = |f: FaceId| {
-        if joined_arcs(at, out, f) {
+        if joined.contains(&f) {
             return true;
         }
         let net = |b: &Brep| {
@@ -9222,11 +9252,11 @@ fn without_rewritten<'c>(at: &Brep, out: &Brep, changes: &'c Changes) -> Cow<'c,
             })
     };
     if !changes.faces.replaced.iter().any(|(f, _)| rewritten(*f)) {
-        return Cow::Borrowed(changes);
+        return Ok(Cow::Borrowed(changes));
     }
     let mut cut = changes.clone();
     cut.faces.replaced.retain(|(f, _)| !rewritten(*f));
-    Cow::Owned(cut)
+    Ok(Cow::Owned(cut))
 }
 
 /// Whether a step (`changes`, an edit of its input `at`) changed face `g` of `body`, or any
@@ -13230,6 +13260,66 @@ mod tests {
     use super::*;
 
     mod over_supports;
+
+    /// A slab under a ball pocket: its lower circle is in two arcs, and one once the rim's chamfer
+    /// has moved the ball's seam. Each edge read is paid for first, whether the circle is the same
+    /// or not.
+    #[test]
+    fn the_arcs_of_a_circle_are_paid_for_as_they_are_read() {
+        let doc = Document::default();
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mm = Length::from_mm;
+        let at = Frame::new(Point3::new(-8.0, -8.0, 4.5), Vec3::Z, Vec3::X).unwrap();
+        let slab = scx_make::block(&at, [9.7, 16.0, 0.3].map(mm), cx)
+            .unwrap()
+            .body;
+        // The ball's seam runs down the bore, where the slab's lower circle passes it.
+        let seam = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::Y).unwrap();
+        let ball = scx_make::sphere(&seam, mm(5.0), cx).unwrap().body;
+        let op = BooleanOp::Subtract;
+        let slab = boolean(&slab, &ball, op, cx).unwrap().body;
+        let low = slab
+            .faces()
+            .find(|f| f.outward_flat().is_some_and(|(_, n)| n.z < -0.5))
+            .unwrap();
+        let rim = slab
+            .edges()
+            .find(|e| e.ends()[0] == e.ends()[1] && (e.start().point().z - 4.8).abs() < 1e-9)
+            .unwrap();
+        let ask = BlendAsk {
+            edges: vec![rim.id()],
+            size: Size::Chamfer(crate::Chamfer::Equal(mm(0.5))),
+            section: Section::Chord,
+        };
+        let out = crate::blend_with(&slab, &[ask], &crate::BlendOptions::default(), cx)
+            .unwrap()
+            .done
+            .body;
+        let count = |b: &Brep| b.face(low.id()).unwrap().uses().count();
+        let edges = count(&slab);
+        assert_eq!(edges, count(&out) + 1);
+        for (from, to, joined) in [(&slab, &out, true), (&out, &slab, false)] {
+            let run = |grant: usize| {
+                let mut asked = 0;
+                let read = joined_arcs(from, to, low.id(), &mut || {
+                    asked += 1;
+                    if asked > grant {
+                        return Err(InsertError::Stopped);
+                    }
+                    Ok(())
+                });
+                (read.ok(), asked)
+            };
+            let (read, all) = run(usize::MAX);
+            assert_eq!(read, Some(joined));
+            assert!(all >= if joined { edges } else { 2 }, "{all}");
+            for grant in 0..all {
+                assert_eq!(run(grant), (None, grant + 1));
+            }
+        }
+    }
 
     /// A circle once round is the same started at any point; a part of it, two turns of it,
     /// the other way round or another circle is not.

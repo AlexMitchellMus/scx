@@ -2983,6 +2983,23 @@ impl<C> Done<C> {
         self
     }
 
+    /// [`Done::say_pinched`] on the caller's account: `charge` is asked for each body's vertex and
+    /// edge slots before its walk, and for one before each of the result's touches is held against one
+    /// of the operands', so that a budget and a stop end it between any two. The operands are walked
+    /// only where the result touches itself.
+    ///
+    /// # Errors
+    ///
+    /// The first `charge` gives.
+    pub fn say_pinched_charged<E>(
+        mut self,
+        operands: &[&Brep],
+        charge: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        crate::pinch::say_charged(&mut self.report.warnings, &self.body, operands, charge)?;
+        Ok(self)
+    }
+
     /// This result and then `next`, an operation on this one's body, as one: `next`'s body,
     /// the changes composed ([`Changes::then`], operands kept) and the reports composed
     /// ([`Report::then`]), so no step's warning is lost on the way (row `PF3482`). A step of

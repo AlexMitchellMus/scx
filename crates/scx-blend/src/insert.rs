@@ -979,8 +979,9 @@ pub enum InsertError {
         /// What the plan named it.
         kind: CornerKind,
     },
-    /// The new chamfer meets the side of a spherical opening at a point
-    /// with a disconnected vertex link. A wider chamfer may open it fully.
+    /// The chamfer of a ball pocket's rim leaves pieces of the part that hold together at points
+    /// alone. A touch on a part joined elsewhere is built and said
+    /// ([`WarningKind::Pinched`]).
     RimPinch {
         /// The asked rim.
         edge: EdgeId,
@@ -2084,7 +2085,7 @@ impl fmt::Display for InsertError {
             ),
             Self::RimPinch { .. } => write!(
                 f,
-                "the chamfer leaves the boundary touching itself at a point"
+                "the chamfer cuts the part: what is left holds together at points alone"
             ),
             Self::FaceClosesToPoint { .. } => write!(
                 f,
@@ -2835,7 +2836,9 @@ pub fn blend_with(
     made.done.report.work += work;
     let made = crate::cut_edges::noted(body, asks, made, spent + read + work, cx)?;
     let spent = cx.scratch.charged().saturating_sub(before);
-    crate::turned_wall::noted(body, asks, made, (spent, opts), cx)
+    let made = crate::turned_wall::noted(body, asks, made, (spent, opts), cx)?;
+    let spent = cx.scratch.charged().saturating_sub(before);
+    crate::band_cut::touches_said(body, asks, made, spent, cx)
 }
 
 /// [`blend_with`] as a step of another operation, whose body is not the one the user blended (a
@@ -13396,15 +13399,18 @@ fn blend_metered(
     } else {
         crate::band_cut::cuts_the_part(body, asks, cx)?
     };
+    // perf: on the closed rim of a ball pocket a size the check says is too large is built all the
+    // same, so a real cut is refused only after the build.
     let mouth = crate::band_cut::closed_mouth(body, asks);
-    if !mouth && let Some(refused) = cut {
+    if mouth.is_none()
+        && let Some(refused) = cut
+    {
         return Err(refused);
     }
     let built = finish_plan(body, asks, opts, earlier, plan, cx, budget, in_scratch);
-    if mouth {
-        crate::band_cut::whole_mouth(built, cut, budget, cx.stop)
-    } else {
-        built
+    match mouth {
+        Some(rim) => crate::band_cut::whole_mouth(body, rim, built, cut, budget, cx.stop),
+        None => built,
     }
 }
 
