@@ -153,6 +153,36 @@ fn a_post_a_hair_short_of_a_balls_wall_meets_it_alike_at_every_seam() {
 fn a_post_a_hair_through_a_balls_wall_meets_it_alike_at_every_seam() {
     alike(5.0, 1e-6, 1_205.506_080_171, 2);
     alike(5.0, 1e-5, 1_205.504_880_157, 2);
+    // the pin's volumes are wrong here (bug: `post-a-hair-through-a-small-ball-negative-cut`)
+    let small = Pair {
+        big: 0.1,
+        r: 0.05,
+        gap: 1e-6,
+        centre: [0.0; 3],
+        turned: false,
+    };
+    for seam in SEAMS {
+        small.holds(&ALL, [0.0, seam], (1.205_492_879e-3, 1e-11), 2);
+    }
+}
+
+/// The pair turned aslant to the axes of space: each coordinate then carries a rounding, which the
+/// ball's chart magnifies beside its pole. The volume is found there too.
+#[test]
+fn a_turned_pair_a_hair_off_touching_has_its_volume() {
+    for (gap, common, faces) in [(-1e-5, 1_205.507_546_824, 3), (1e-5, 1_205.504_880_157, 2)] {
+        let pair = Pair {
+            big: 10.0,
+            r: 5.0,
+            gap,
+            centre: [0.0; 3],
+            turned: true,
+        };
+        for seam in SEAMS {
+            let ops = [BooleanOp::Intersect, BooleanOp::Union];
+            pair.holds(&ops, [0.0, seam], (common, 1e-6), faces);
+        }
+    }
 }
 
 /// A ball of 0.1 and a post of half its radius that touches it, where a coordinate is stored to

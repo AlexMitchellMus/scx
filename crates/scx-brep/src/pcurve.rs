@@ -3765,9 +3765,10 @@ fn spline_to_poles(
         let e = Point3::new(x, y, z);
         (ball.poles().into_iter())
             .map(|p| (e.distance(p.point), p.point))
-            // as `circle_to_pole` reads an end at the pole, and one a zone off it
+            // One a zone off to rounding is not moved, as in `circle_to_pole`. One a rounding off is:
+            // unlike a circle's, a spline's image there turns half round the pole in that rounding.
             .filter(|&(off, p)| {
-                off > zone * POLE_ROUNDING
+                off > 0.0
                     && off <= zone * (1.0 + POLE_ROUNDING)
                     && held_to_pole(e, held, zone, p)
             })
