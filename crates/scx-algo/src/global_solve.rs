@@ -506,7 +506,8 @@ impl<O: SolutionObject> Accumulator<O> {
         self.insert(solution, key, join, same, |n| looks.take(n, budget, stop))
     }
 
-    /// The insertion ([`Accumulator::add_sorted_by`]). It tells `pay` its work before it does it.
+    /// The insertion ([`Accumulator::add_sorted_by`]). It gives `pay` the count of its work as it goes, in
+    /// every walk, and ends at the first error of `pay`.
     fn insert<E>(
         &mut self,
         solution: &Solution<O>,
