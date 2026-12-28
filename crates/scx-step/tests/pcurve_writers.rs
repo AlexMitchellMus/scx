@@ -199,17 +199,22 @@ fn pcurves_by_writer() {
         eprintln!("{name}: {s:?}");
         assert!(s.unmarked > 0);
         assert!(s.missing.len() <= 2, "{s:?}");
-        // A miss that the proof no longer settles must not pass as fixed: no more undecided
-        // than the report counts.
+        // No more undecided uses in all than the report counts.
         assert!(s.undecided.len() <= undecided, "{name}: {s:?}");
+        let on_axis = |id: EdgeId| {
+            let e = body.edge(id).unwrap();
+            [e.start().point(), e.end().point()]
+                .iter()
+                .all(|p| p.x == 0.0 && p.z == 0.0)
+        };
         // Allow the two uses on the axis to be fixed independently. Any other
         // confirmed miss needs an entry in the report.
         for &(id, _, _) in &s.missing {
-            assert_eq!(name, "thread", "{s:?}");
-            let e = body.edge(id).unwrap();
-            for p in [e.start().point(), e.end().point()] {
-                assert!(p.x == 0.0 && p.z == 0.0, "{s:?}");
-            }
+            assert!(name == "thread" && on_axis(id), "{s:?}");
+        }
+        // A miss there that turned undecided is not fixed, whatever else was settled.
+        for &(id, _, _) in &s.undecided {
+            assert!(name != "thread" || !on_axis(id), "{s:?}");
         }
     }
 }

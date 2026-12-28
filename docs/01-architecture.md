@@ -526,7 +526,8 @@ writer that needs one returns `Unsupported`.
     parameter: research 118). So a reader must not take
     `None` as proof that a form is exact: one that needs the gap reads `None` as "within the
     resolution", as the checkers do. Two readers do take it as exact: the volume and area integrals, for an
-    edge with no bound on any use, so bodies from those writers keep their leak there, and
+    edge with no bound on any use and no accuracy of its own (either has the faces closed onto the
+    edge's curve), so bodies from those writers keep their leak there, and
     `scx-bodyq`'s distance between coaxial profiles (`face_reach`), which can be off by the
     resolution. Both hold once PF818 lands.
   - On an edge or a vertex, `None` means "within the resolution stamped on the body".
