@@ -184,6 +184,131 @@ fn points_are_sorted_and_a_range_over_them_absorbs_them() {
     );
 }
 
+/// `n` points at the parameters 0, 2, 4, ...
+fn spaced_points(n: usize) -> Accumulator<Obj> {
+    let mut acc = Accumulator::new(SolveOptions::new(Operation::Intersect, 0.0));
+    for k in 0..n {
+        let at = 2.0 * f64::from(u32::try_from(k).unwrap());
+        acc.add_sorted(
+            &point(0.0, at, Contact::Unclassified),
+            SortKey::ByAllParameters,
+            Join::Touching,
+        );
+    }
+    assert_eq!(acc.solutions().len(), n);
+    acc
+}
+
+/// A range over all the held points takes them all in, for any number of points.
+#[test]
+fn a_range_takes_in_every_point_that_it_covers_however_many_are_held() {
+    for n in [1, 98, 99, 100, 250] {
+        let mut acc = spaced_points(n);
+        acc.add_sorted(
+            &range(0.0, 0.0, 0.0, 900.0, Contact::Unclassified),
+            SortKey::ByAllParameters,
+            Join::Touching,
+        );
+        let s = acc.solutions();
+        assert_eq!(s.len(), 1, "{n} points");
+        assert_eq!((s[0].start().param(0), s[0].end().param(0)), (0.0, 900.0));
+    }
+}
+
+/// Two ranges that touch become one, for any number of solutions beside them.
+#[test]
+fn ranges_that_touch_are_joined_however_many_solutions_are_held() {
+    for n in [0, 97, 98, 99, 250] {
+        let mut acc = spaced_points(n);
+        for (from, to) in [(700.0, 701.0), (701.0, 702.0)] {
+            acc.add_sorted(
+                &range(0.0, from, 0.0, to, Contact::Unclassified),
+                SortKey::ByAllParameters,
+                Join::Touching,
+            );
+        }
+        let s = acc.solutions();
+        assert_eq!(s.len(), n + 1, "{n} points");
+        assert_eq!((s[n].start().param(0), s[n].end().param(0)), (700.0, 702.0));
+    }
+}
+
+/// A new point replaces a held one that the caller's test says is the same, and it lies in a held
+/// range. The replacement joins nothing; the next insertion does.
+#[test]
+fn a_replaced_duplicate_that_lies_in_a_range_goes_into_it_at_the_next_insertion() {
+    let mut acc: Accumulator<Obj> = Accumulator::new(SolveOptions::new(Operation::Find, 1e-6));
+    let key = SortKey::ByFirstParameter;
+    let near = |a: &Sol, b: &Sol| {
+        let both_points = a.kind() == SolutionKind::Point && b.kind() == SolutionKind::Point;
+        if both_points && (a.start().param(0) - b.start().param(0)).abs() <= 1.0 {
+            Pairing::Identical(Prefer::First)
+        } else {
+            Pairing::DifferentParameters
+        }
+    };
+    acc.add_sorted(
+        &range(0.0, 10.0, 0.0, 12.0, Contact::Unclassified),
+        key,
+        Join::Touching,
+    );
+    for (at, held) in [(9.5, 2), (10.5, 2), (90.0, 2)] {
+        let new = point(0.0, at, Contact::Unclassified);
+        acc.add_sorted_by(&new, key, Join::Touching, near);
+        assert_eq!(acc.solutions().len(), held, "after the point at {at}");
+    }
+    let s = acc.solutions();
+    assert_eq!((s[0].start().param(0), s[0].end().param(0)), (10.0, 12.0));
+    assert_eq!(s[1].start().param(0), 90.0);
+}
+
+/// The joins compare only the solutions that changed. The answer is that of an accumulator that
+/// knows nothing about the held solutions, and thus compares all the pairs.
+#[test]
+fn joins_that_skip_the_compared_pairs_give_the_answer_of_all_pairs() {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut draw = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let mut longest = 0;
+    for round in 0..60 {
+        let op = [Operation::Intersect, Operation::Find][round % 2];
+        let options = SolveOptions::new(op, 1e-6);
+        let mut acc: Accumulator<Obj> = Accumulator::new(options);
+        for _ in 0..200 {
+            let mut number = |n: u64| f64::from(u32::try_from(draw(n)).unwrap());
+            let (from, long, tight) = (number(400), number(3), number(2));
+            let new = if number(3) == 0.0 {
+                range(1e-3, from, 1e-3, from + long + 1.0, Contact::Unclassified)
+            } else {
+                point(1e-3 * tight, from + 0.5 * long, Contact::Unclassified)
+            };
+            let join = if number(20) == 0.0 {
+                Join::Overlapping
+            } else {
+                Join::Touching
+            };
+            if number(10) == 0.0 {
+                acc.push(new);
+                continue;
+            }
+            let known = SolveOptions {
+                incumbent_sq: Some(acc.best_sq()),
+                ..options
+            };
+            let mut all = Accumulator::with_solutions(known, acc.solutions().to_vec());
+            all.add_sorted(&new, SortKey::ByAllParameters, join);
+            acc.add_sorted(&new, SortKey::ByAllParameters, join);
+            assert_eq!(acc.solutions(), all.solutions(), "round {round}");
+            longest = longest.max(acc.solutions().len());
+        }
+    }
+    assert!(longest > 100, "{longest}");
+}
+
 /// A maximising search that knows no answer starts at 0 and a minimising one at infinity; a
 /// given incumbent is kept.
 #[test]

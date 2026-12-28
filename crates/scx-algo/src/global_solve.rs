@@ -323,6 +323,13 @@ pub struct Accumulator<O> {
     options: SolveOptions,
     best_sq: f64,
     solutions: Vec<Solution<O>>,
+    /// The mode of the last join. `None` before the first join: then nothing is known.
+    settled: Option<Join>,
+    /// No solution before this index combines in that mode with a later one, if neither of the two
+    /// is `loose`.
+    compared: usize,
+    /// The indices of the solutions that changed after they were compared with the others.
+    loose: Vec<usize>,
 }
 
 impl<O: SolutionObject> Accumulator<O> {
@@ -334,7 +341,7 @@ impl<O: SolutionObject> Accumulator<O> {
 
     /// An accumulator for `options` holding `solutions` already (a caller that solves in
     /// pieces). They are kept as given: [`Accumulator::add_sorted`] places new ones among
-    /// them.
+    /// them, and its joins then compare the given ones too.
     #[must_use]
     pub fn with_solutions(options: SolveOptions, solutions: Vec<Solution<O>>) -> Self {
         let none = if options.operation.maximizes() {
@@ -347,6 +354,9 @@ impl<O: SolutionObject> Accumulator<O> {
             options,
             best_sq,
             solutions,
+            settled: None,
+            compared: 0,
+            loose: Vec::new(),
         }
     }
 
@@ -376,8 +386,10 @@ impl<O: SolutionObject> Accumulator<O> {
     }
 
     /// Appends `solution` unsorted and unchecked (`m_cSolutions.Add`, as
-    /// [`record_nodes`] does).
+    /// [`record_nodes`] does). The joins of the next [`Accumulator::add_sorted`] compare it with
+    /// the others.
     pub fn push(&mut self, solution: Solution<O>) {
+        self.loose.push(self.solutions.len());
         self.solutions.push(solution);
     }
 
@@ -394,6 +406,11 @@ impl<O: SolutionObject> Accumulator<O> {
     /// first for [`Keep::Best`], and for the operations that look for a best drops the
     /// solutions at the end that are not within tolerance of the first.
     ///
+    /// The joins go on until no two held solutions combine, for any number of solutions. For
+    /// [`Operation::Intersect`], a tight point splits a range that it is in: the two parts touch,
+    /// and only the next insertion can join them again ([`Join::Touching`]). A duplicate that is
+    /// replaced starts no join either: the next insertion compares it.
+    ///
     /// `same(new, held)` is the duplicate test (upstream's `IdenticalSolutions` override);
     /// [`Prefer::First`] keeps `new`.
     pub fn add_sorted_by(
@@ -409,7 +426,10 @@ impl<O: SolutionObject> Accumulator<O> {
             return;
         }
         // duplicates (values within SM_EFF_ZERO_SQRT and parameters within a scaled zero)
-        for held in &mut self.solutions {
+        for i in 0..self.solutions.len() {
+            let Some(held) = self.solutions.get_mut(i) else {
+                break;
+            };
             if let Pairing::Identical(prefer) = same(solution, held) {
                 let mut kept = match prefer {
                     Prefer::First => *solution,
@@ -418,6 +438,7 @@ impl<O: SolutionObject> Accumulator<O> {
                 kept.contact = held.contact.merged(solution.contact);
                 kept.shared_contact = None;
                 *held = kept;
+                self.loose.push(i);
                 return;
             }
         }
@@ -426,6 +447,7 @@ impl<O: SolutionObject> Accumulator<O> {
             .iter()
             .position(|held| goes_before(op.maximizes(), key, solution, held))
             .unwrap_or(self.solutions.len());
+        self.loose = after_insert(&self.loose, at, self.solutions.len());
         self.solutions.insert(at, *solution);
         self.join_ranges(join);
         if self.options.keep == Keep::Best {
@@ -465,29 +487,69 @@ impl<O: SolutionObject> Accumulator<O> {
         true
     }
 
-    /// Joins every pair that combines, until no pair does (or 100 solutions are held).
+    /// Joins every pair that combines, until a walk over the pairs joins none. The first call
+    /// for a mode knows nothing, and compares all the pairs.
     fn join_ranges(&mut self, join: Join) {
+        if self.settled != Some(join) {
+            self.settled = Some(join);
+            self.compared = 0;
+            self.loose = Vec::new();
+        }
+        while self.join_first(join) {}
+    }
+
+    /// Joins the first pair that combines, in the order of the pairs; false when no pair does.
+    /// Before `compared` it tests only the pairs with a loose solution, because no other pair
+    /// combines. A join leaves the solutions before it compared, so that the next walk does not
+    /// start again from nothing. A point that splits a range ([`combine`]) changes both: they
+    /// stay loose after the walk.
+    fn join_first(&mut self, join: Join) -> bool {
         let op = self.options.operation;
-        let mut done = false;
-        while !done && self.solutions.len() < 100 && !self.solutions.is_empty() {
-            done = true;
-            'outer: for k in 0..self.solutions.len() {
-                for j in k + 1..self.solutions.len() {
-                    let Some((head, tail)) = self.solutions.split_at_mut_checked(j) else {
-                        break;
-                    };
-                    let (Some(min), Some(max)) = (head.get_mut(k), tail.first_mut()) else {
-                        break;
-                    };
-                    if let Some(combined) = combine(op, min, max, join) {
-                        *min = combined;
-                        self.solutions.remove(j);
-                        done = false;
-                        break 'outer;
+        let n = self.solutions.len();
+        if is_crowded(self.loose.len(), n) {
+            self.compared = 0;
+        }
+        let mut split = Vec::new();
+        for k in 0..n {
+            let mut all =
+                self.compared <= k || is_crowded(self.loose.len(), n) || self.loose.contains(&k);
+            let mut j = next_loose(&self.loose, all, k + 1, n);
+            while j < n {
+                let Some((head, tail)) = self.solutions.split_at_mut_checked(j) else {
+                    break;
+                };
+                let (Some(min), Some(max)) = (head.get_mut(k), tail.first_mut()) else {
+                    break;
+                };
+                let kind = max.kind();
+                if let Some(combined) = combine(op, min, max, join) {
+                    *min = combined;
+                    self.solutions.remove(j);
+                    if self.compared <= k {
+                        self.compared = k;
+                        self.loose = split;
+                    } else if j < self.compared {
+                        self.compared -= 1;
                     }
+                    self.loose = after_remove(&self.loose, j);
+                    if !self.loose.contains(&k) {
+                        self.loose.push(k);
+                    }
+                    return true;
                 }
+                if max.kind() != kind {
+                    all = true;
+                    self.loose.push(k);
+                    self.loose.push(j);
+                    split.push(k);
+                    split.push(j);
+                }
+                j = next_loose(&self.loose, all, j + 1, n);
             }
         }
+        self.compared = n;
+        self.loose = split;
+        false
     }
 
     /// Drops the solutions at the end whose value differs from the first's by more than
@@ -512,6 +574,52 @@ impl<O: SolutionObject> Accumulator<O> {
             self.solutions.pop();
         }
     }
+}
+
+/// Whether a walk over all the pairs of `held` solutions costs less than a walk that looks for the
+/// `loose` ones: that one reads the list of the loose ones again for each of them, in each row.
+const fn is_crowded(loose: usize, held: usize) -> bool {
+    loose > 0 && held / loose < loose
+}
+
+/// The first index from `from` on that is in `loose`, or `end`; `from` itself for `all`.
+fn next_loose(loose: &[usize], all: bool, from: usize, end: usize) -> usize {
+    if all {
+        return from;
+    }
+    let mut next = end;
+    for &i in loose {
+        if from <= i && i < next {
+            next = i;
+        }
+    }
+    next
+}
+
+/// The indices `loose` of a list of `len` after an insertion at `at`, and `at`.
+fn after_insert(loose: &[usize], at: usize, len: usize) -> Vec<usize> {
+    let mut raised = vec![at];
+    for &i in loose {
+        if i < at {
+            raised.push(i);
+        } else if i < len {
+            raised.push(i + 1);
+        }
+    }
+    raised
+}
+
+/// The indices `loose` after the removal of the solution at `at`.
+fn after_remove(loose: &[usize], at: usize) -> Vec<usize> {
+    let mut lowered = Vec::new();
+    for &i in loose {
+        if i < at {
+            lowered.push(i);
+        } else if at < i {
+            lowered.push(i - 1);
+        }
+    }
+    lowered
 }
 
 /// `smos_Max` of two: `a > b ? a : b`.
