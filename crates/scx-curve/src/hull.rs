@@ -1315,6 +1315,42 @@ mod tests {
         );
     }
 
+    /// The same curve for first spans of `2^-900` to `2^-1074`, with and without weights, over the
+    /// whole domain, the short span alone, and on past the start: its second derivative there is
+    /// `2^(e + 1)`, past the largest double from `2^-1023` on. A box is given for every span the
+    /// widening leaves above zero, and none for the others, where the quotient is the whole line.
+    #[test]
+    fn the_second_derivative_over_a_short_span_is_held_or_not_told() {
+        for e in [900_u32, 990, 996, 997, 1000, 1022, 1023, 1074] {
+            // 2^-e, a subnormal number past 2^-1022
+            let bits = if e < 1023 {
+                u64::from(1023 - e) << 52
+            } else {
+                1 << (1074 - e)
+            };
+            let gap = f64::from_bits(bits);
+            let exact = 2.0 / gap;
+            let pts = vec![[0.0, 0.0], [0.0, 0.0], [1.0, 0.0], [2.0, 0.0]];
+            for weights in [None, Some(vec![1.0; 4]), Some(vec![0.25; 4])] {
+                let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, gap, 1.0, 1.0, 1.0]).unwrap();
+                let c = NurbsCurve::<2>::new(kv, pts.clone(), weights).unwrap();
+                for (a, b) in [(0.0, 1.0), (0.0, gap), (-gap, gap)] {
+                    let whole = ([Ivl::whole(); 2], [Ivl::whole(); 2]);
+                    let boxes = derivatives::<2, 2>(&c, a, b, whole);
+                    if e < 997 && c.weights().is_none() {
+                        assert!(boxes.is_some(), "2^-{e} {a:e} {b:e}");
+                    }
+                    if e >= 997 {
+                        assert!(boxes.is_none(), "2^-{e} {a:e} {b:e}: {boxes:?}");
+                    }
+                    if let Some([_, d2]) = boxes {
+                        assert!(holds(d2[0], exact), "2^-{e} {a:e} {b:e}: {d2:?}");
+                    }
+                }
+            }
+        }
+    }
+
     /// Rational curves (row `PF992`): a quarter circle, a short quartic piece of weights
     /// near 11 (as cut from a longer arc), and a cubic of two spans. Over ranges of several
     /// widths, inside and past the domain (wholly past an end too, by
