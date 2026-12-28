@@ -3653,6 +3653,22 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - Evidence: `pin_defects::pe_add_interval`; scx-num `periodic_extent1d::tests::two_spans_across_the_seam_that_meet_are_the_full_period`.
 - Row: none (scx right). Seen: current pin.
 
+### `periodic-extent-wrong-at-its-ends`
+
+**An interval of a circle that crosses the seam leaves out its own start, and empty, full and one-point intervals are taken for each other.**
+
+- Input (period 1, `z` its scaled zero), all on `PeriodicExtent1d`:
+  1. `contains_value(0.8)` on `[0.8, 0.2]`;
+  2. `add_interval` of 0.8 to `0.2 - z/2` to `[0.2, 0.6]`;
+  3. `set_min_max(1, 0)` as a single point, and `complement` of it;
+  4. `is_contained_by` of the empty extent in `[0.8, 0.2]` and in `[0.2, 0.8]`;
+  5. `add_interval` of 0.5 to 1 to `[0, 0.5]`.
+- Truth: 1. held, as every other end is; 2. `[0.8, 0.6]`; 3. the point on the seam, whose complement is the whole circle; 4. nothing lies in everything, so yes to both; 5. the whole circle.
+- solidcore: 1. not held, so two intervals that touch there are called disjoint; 2. `[0.2, 0.2 - z/2]`: the start of the union is lost; 3. the whole circle; 4. yes to the first, no to the second; 5. `[0, 1]`, not said to be the whole circle.
+- scx: right since PR #2364 and PR #2370. No operation of the kernel uses the type.
+- Evidence: `pin_defects::pe_add_interval`, `pin_truths::pe_values`, `pin_truths::pe_pair`; scx-num `periodic_extent1d::tests`.
+- Row: none (scx right). Seen: current pin.
+
 ### `unit-of-extreme-vector`
 
 **The unit vector of a very long or non-finite vector is zero or NaN, with no error.**

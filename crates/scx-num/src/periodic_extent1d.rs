@@ -62,6 +62,11 @@
 //! - `is_contained_by` returns `true` when `self` is empty and `false` when `self` is full
 //!   and `other` is not; upstream omitted `self.is_empty()`, letting empty `[BIG_DOUBLE, -BIG_DOUBLE]`
 //!   take the seam-crossing branch.
+//! - `add_interval` sets the full period where two spans that do not cross the seam run together
+//!   from `0` to `period`, and where the ends of the extent and the span are exactly `sz` apart;
+//!   upstream gives `[0, period]` without the flag, and an extent with a gap.
+//! - `complement` of the point on the seam `[period, 0]` is the full period, as of any other
+//!   point; upstream swaps the ends.
 
 use crate::error::NumFailure;
 use crate::error::{Invalid, NumError, Result};
@@ -73,8 +78,10 @@ use crate::tol::{self, ScaledZero};
 /// - `min < max`: the interval `[min, max]`, not containing the seam.
 /// - `min > max`: crosses the seam, `[min, period]` plus `[0, max]`.
 /// - `min == max`: a single point.
-/// - `min == 0`, `max == period`: the full period when [`Self::is_full_period`],
-///   otherwise a point on the seam.
+/// - `min == 0`, `max == period`: the full period. Every method that gives these ends sets
+///   [`Self::is_full_period`]; without it ([`Self::from_parts`]) the extent holds every value
+///   all the same.
+/// - `min == period`, `max == 0`: the point on the seam.
 /// - Empty: `min == BIG_DOUBLE`, `max == -BIG_DOUBLE`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PeriodicExtent1d {
