@@ -90,6 +90,7 @@ mod inherited_owed;
 mod interference;
 mod interference_pin;
 mod intersect;
+mod issue_near_touch;
 mod join;
 mod join_slit;
 mod keyway_and_stops;
