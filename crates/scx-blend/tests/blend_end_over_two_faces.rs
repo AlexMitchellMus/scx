@@ -219,7 +219,8 @@ fn a_round_uses_up_a_wall_that_ends_on_two_top_faces() {
         ];
         let body = under(section.clone(), &prism(top, &frame, [-25.0, 5.0]));
         let edge = upright_at(&body, 1.0, 0.0);
-        for r in [3.05, 3.2, 3.6] {
+        // at 3.001 the rail stands 0.001 past the wall's far edge
+        for r in [3.001, 3.05, 3.2, 3.6] {
             let ball = |x: f64| r - (r * r - (r - x) * (r - x)).sqrt();
             let on_arc = integral(level.min(1.0), 1.0, |x| drop(x) * (ball(x) - arc(x)));
             let upright = H * (r * r * (1.0 - PI / 4.0) - gone);

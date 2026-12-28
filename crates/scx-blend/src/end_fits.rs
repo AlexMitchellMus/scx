@@ -129,11 +129,10 @@ pub(crate) fn overflow(
                     };
                     // A rail rolled onto the next face can pass within the zone of the
                     // old strip's end. Like a support edge, the strip side this end
-                    // gives up cannot cross the new loop: the trim takes it out.
-                    near.retain(|e| {
-                        !e.ends().contains(&vertex)
-                            || !rolls.consumes_side(blend.at_vertex(body, vertex), id, e.id())
-                    });
+                    // gives up cannot cross the new loop: the trim takes it out. The side on
+                    // the second of two end faces does not come to this vertex (row PF10874).
+                    let own = blend.at_vertex(body, vertex);
+                    near.retain(|e| !rolls.consumes_side(own, id, e.id()));
                     if near.is_empty() && face.loops().len() < 2 {
                         continue;
                     }
