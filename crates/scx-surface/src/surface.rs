@@ -1756,9 +1756,7 @@ pub(crate) mod tests {
         let nurbs_surface = Surface::from(Arc::clone(&n));
         assert!(std::ptr::eq(nurbs_surface.net().unwrap(), &raw const *n));
 
-        let line = scx_curve::Curve::Line(
-            scx_curve::Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::X).unwrap(),
-        );
+        let line = Curve::Line(scx_curve::Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::X).unwrap());
         let unit = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
         let proc = Arc::new(
             Procedural::new(crate::Extrusion::new(&line, unit, Vec3::Z, unit).unwrap()).unwrap(),
