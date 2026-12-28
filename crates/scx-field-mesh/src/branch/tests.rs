@@ -551,6 +551,49 @@ fn a_wall_far_thinner_than_a_cell_stays_clear_until_it_is_fitted() -> Result<(),
 }
 
 #[test]
+fn a_fitted_wall_can_cross_itself_and_the_contact_check_finds_it() -> Result<(), MeshError> {
+    // A shell 0.001 thick on cells of 0.125. The control for the test above:
+    // there "no crossing found" may also mean that the check did not decide.
+    let center = [0.11, 0.07, -0.05];
+    let outer = Sphere {
+        center,
+        radius: 0.7,
+    };
+    let inner = Sphere {
+        center,
+        radius: 0.699,
+    };
+    let settings = Settings {
+        tolerance: 0.25,
+        max_cells: 100_000,
+    };
+    let crosses = |make: fn(
+        &[&dyn Field],
+        &[Op],
+        Aabb,
+        Settings,
+        &mut Budget,
+        &Stop,
+    ) -> Result<Mesh, MeshError>|
+     -> Result<bool, MeshError> {
+        let program = [F(0), F(1), Minus];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mesh = make(
+            &[&outer, &inner],
+            &program,
+            DOMAIN,
+            settings,
+            &mut budget,
+            &stop,
+        )?;
+        Ok(matches!(mesh.self_contact(5_000_000)?, Contact::Found(..)))
+    };
+    assert!(!crosses(mesh_with_budget)?);
+    assert!(crosses(fitted_with_budget)?);
+    Ok(())
+}
+
+#[test]
 fn a_field_that_cannot_answer_off_the_grid_is_left_unfitted() -> Result<(), MeshError> {
     // Such a field is sound at every corner the mesher needs. The fit asks
     // elsewhere, and what it cannot learn there must not cost the mesh.
