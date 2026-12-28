@@ -20215,6 +20215,19 @@ fn once_routed(
             },
         });
     }
+    // a fill's flat whose two mitred ends have come together (row PF10809)
+    if let Some(refused) = crate::fill_ends::meeting(
+        body,
+        plan,
+        asks,
+        &all,
+        opts,
+        [Length::from_mm(reach), tolerance * 2.0],
+        budget,
+        cx,
+    )? {
+        return Err(refused);
+    }
     // a net face trimmed a hair past its net's joint: the joint held as its end (row PF4480)
     crate::turn::hold_end_joints(plan, &mut all, res, budget, cx.stop)
         .map_err(|_| InsertError::Stopped)?;

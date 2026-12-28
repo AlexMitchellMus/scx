@@ -136,6 +136,7 @@ mod enters_past_end;
 mod error;
 mod far_edge;
 mod fill;
+mod fill_ends;
 mod fill_past_rim;
 mod fit;
 pub mod fit_search;

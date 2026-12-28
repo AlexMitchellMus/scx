@@ -176149,3 +176149,13 @@ A groove whose depth changes along the way left ten or eleven pairs of faces und
 - Turned back, 1,793 of the turned bodies give the first one. 123 are refused, none is wrong: they end in the ordinary local edit, for the most part where an edge vanishes.
 - A ball kept as nets with promotion off is as before in the 6,832 of 12,000 edits compared; the run was stopped there by time.
 - solidcore refuses the tilts asked: docs/12 `walls-moved-past-a-recess-at-a-ridge-refused`.
+
+## PF10810 and PF10809 as built (2026-12-28): the edges of a window in a tapered tube, its rims alone and all of them
+
+A tube of radius 10 with a bore opening 5 degrees downwards and a window through its wall. solidcore builds the rims alone and refuses all twelve edges chamfered, at every size.
+
+Rims alone (PF10810). At a corner of the window two rim blends meet beside a wall edge that stays sharp, and their rails reach it 0.0038 mm apart at chamfer 1 and 0.022 at radius 1. `turn::run_on_side` runs a rail on to that edge; a circle or ellipse now goes on round itself, at most half a turn more and never over its own start, both held for the run as stored. A chamfer and a held chamfer's net take `net_side_turn` at a concave corner of a curved support, as on a plane.
+
+All edges (PF10809). The three chamfers of a corner meet in one point past their rails (`turn::mixed_apex`). The march of their ridges kept to a box half a chamfer's width past the rails, which on the tapered bore ends just short of that point: `turn::march_to_apex` grows the box to hold it. `fill_ends.rs` then refuses, before anything is drawn, a bevel between two planes whose two mitred ends have met: the least clearance over the lines along the edge, not the way between the two points, which lie on different lines in a tapered wall. The limit is estimated off a parabola through three clearances (size 0, the size asked and one solve between them): 0.9953 on the tapered bore, 1.0124 on a straight one of radius 7, a third of a flat wall. The size named is a little smaller, ten edge accuracies; under `NamedFit::Built` it is built before it is named, under `Estimated` it is named unbuilt. A rib that is a line is read exactly; another at 256 steps, with no bound on how far it stands from the straight pieces between them. An edge split where it runs straight on has a blend face a piece, merged only after the insert, so the flat is followed over their joins to its two mitred ends. At exactly a third the body used to come out touching itself.
+
+Volumes against a quadrature outside both kernels: within 1e-4 mm3 at every size tested, rims alone 0.1 to 1.3 and all edges 0.1 to 0.99. Open: a bevel whose flat is not a plane is not read by `fill_ends`, and falls to the checks after the insert.

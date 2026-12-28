@@ -9208,9 +9208,13 @@ pub(crate) fn mitre(
         }
         // a cylinder or torus round and a net round on one support, their side rails leaving
         // apart: the pin's side-face turn (rows `PF1144`, `PF1631`); so too an analytic
-        // chamfer and a held chamfer's net on one plane support (row `PF5596`)
+        // chamfer and a held chamfer's net on one plane support (row `PF5596`), and on a curved
+        // one at its concave corner, as two nets there (rows `PF5738`, `PF10810`: a window's
+        // rims on a tapered bore)
         if (crate::turn::round_and_net(all, [a, b])? && shares_support(all, [a, b])?)
-            || (crate::turn::chamfer_and_net(all, [a, b])? && plane_shared(body, all, [a, b])?)
+            || (crate::turn::chamfer_and_net(all, [a, b])?
+                && (plane_shared(body, all, [a, b])?
+                    || concave_support_corner(body, plan, all, v, [a, b], budget, stop)?))
         {
             return crate::turn::net_side_turn(
                 body,
@@ -10104,7 +10108,12 @@ pub(crate) fn cylinder_cut(cyl: &scx_surface::Cylinder, plane: &Plane) -> Option
 /// Whether every face that ends at corner `v` is a plane chamfer ([`apex`]'s faces; else
 /// [`crate::turn::curved_apex`]'s).
 pub(crate) fn plane_chamfers(all: &[Vec<BlendFace>], v: VertexId) -> bool {
-    ends_at(all, v).iter().all(|x| {
+    are_plane(all, &ends_at(all, v))
+}
+
+/// [`plane_chamfers`] of the ends `at`, found already.
+pub(crate) fn are_plane(all: &[Vec<BlendFace>], at: &[At]) -> bool {
+    at.iter().all(|x| {
         all.get(x.0)
             .and_then(|f| f.get(x.1))
             .is_some_and(|f| plane_of(f).is_some())
@@ -10720,6 +10729,18 @@ pub(crate) fn apex(
     res: Resolution,
 ) -> Result<(), CornerError> {
     let at = ends_at(all, v);
+    apex_of_ends(body, all, v, &at, reach, res)
+}
+
+/// [`apex`] of the ends `at` at `v`, found already.
+pub(crate) fn apex_of_ends(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    at: &[At],
+    reach: f64,
+    res: Resolution,
+) -> Result<(), CornerError> {
     let n = at.len();
     if n < 2 {
         return Err(CornerError::Faces);
@@ -10727,7 +10748,7 @@ pub(crate) fn apex(
     let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
     let mut strips = Vec::with_capacity(n);
     let mut edges = Vec::with_capacity(n);
-    for &x in &at {
+    for &x in at {
         let f = face_at(all, x)?;
         let plane = plane_of(f).ok_or_else(|| CornerError::NotPlane { edge: f.lead() })?;
         let (dir, _) = away(body, f.at_vertex(body, v), v)
