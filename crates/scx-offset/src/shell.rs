@@ -1912,8 +1912,28 @@ pub(crate) fn hollow_on(
         passed.map_or_else(BTreeSet::new, |p| unchanged(made, &other.body, &p, &copies))
     };
     match gate_new(&mut made, &kept, gated, cx) {
-        // The offset's report stands in the shell's (row `PF3482`).
-        Ok(()) => Ok(Done::new(made, changes, other.report.kind())),
+        Ok(()) => {
+            // A rim's hole that leaves its open face crosses the face's own loop, which the gate
+            // does not ask: two loops of one face. Two bars of 80 and 83 whose ends overlap have
+            // it: the cavity opens into the longer one's wall past the shorter one's end face, and
+            // what stands over it there faces the other way (row `PF11015`). The Boolean is the
+            // shell's definition.
+            let (leaves, work) = cx.own_budget(|budget, cx| {
+                let mut leaves = false;
+                for (&f, rim) in &rims {
+                    if t < 0.0 && !leaves && !kept.contains(&f) {
+                        leaves = hole_leaves_its_face((body, &made), f, rim, budget, cx.stop)?;
+                    }
+                }
+                Ok::<_, OffsetError>((leaves, budget.used()))
+            })?;
+            if leaves {
+                return fell_back(by_boolean(outer, &other, t, Report::empty(work), cx), cx);
+            }
+            cx.scratch.note_unreported(work);
+            // The offset's report stands in the shell's (row `PF3482`).
+            Ok(Done::new(made, changes, other.report.kind()))
+        }
         // The cavity's wall reaches past an open face (an L-block open at its step): the
         // direct write's faces pass through each other, and the Boolean is the shell's
         // definition (research 74 §94).
@@ -2077,6 +2097,58 @@ fn part_of_its_face(body: &Brep, made: &Brep, o: FaceId, rim: &Rim) -> bool {
         }
         true
     })
+}
+
+/// Whether a hole the direct writer cut in the open face `o` of `body` is proved to leave it: a
+/// point of it lies outside the face, and all of the uv within the resolution of that point too.
+/// `false` is no proof that it stays inside, as where the two loops only touch.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] or [`OffsetError::Stopped`].
+// perf: asked of a rim not proved a part of its face alone; at most 2^HOLE_HALVINGS pieces of an edge.
+fn hole_leaves_its_face(
+    (body, made): (&Brep, &Brep),
+    o: FaceId,
+    rim: &Rim,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<bool, OffsetError> {
+    let (Rim::Hole, Some(own), Some(new)) = (rim, body.face(o), made.face(o)) else {
+        return Ok(false);
+    };
+    let holes = new.record().loops.iter().skip(1);
+    let mut sides = own.cell_sides();
+    let zone = body.resolution().zone().mm();
+    // three cells a piece, each against the face's own loop
+    let each = own.uses().count().saturating_mul(3);
+    for u in holes.flat_map(|l| &l.uses) {
+        crate::terms::pay(budget, stop, 1)?;
+        let UseGeom::Pcurve { curve, interval } = &u.geom else {
+            continue;
+        };
+        let mut left = vec![(interval.min(), interval.max(), 0)];
+        while let Some((a, b, halved)) = left.pop() {
+            crate::terms::pay(budget, stop, each)?;
+            // a corner that sticks out is the farthest point there is
+            let out = [a, b].iter().any(|&w| {
+                let p = curve.point(w);
+                let about = Extent2d::from_bounds(p.x - zone, p.y - zone, p.x + zone, p.y + zone);
+                about.and_then(|c| sides.side_of(c)) == Some(UvSide::Outside)
+            });
+            if out {
+                return Ok(true);
+            }
+            let q = curve.enclose_over(a, b);
+            let cell = Extent2d::from_bounds(q.x.lo, q.y.lo, q.x.hi, q.y.hi);
+            let side = cell.and_then(|c| sides.side_of(c));
+            if side != Some(UvSide::Inside) && halved < HOLE_HALVINGS {
+                let m = f64::midpoint(a, b);
+                left.extend([(a, m, halved + 1), (m, b, halved + 1)]);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// A cap on a surface closed in `u`: a face of one loop of four uses, its seam twice (once
@@ -4515,6 +4587,22 @@ mod tests {
         let (inside, past) = (written(-2.0), written(2.0));
         assert!(part_of_its_face(&body, &inside, top, &Rim::Hole));
         assert!(!part_of_its_face(&body, &past, top, &Rim::Hole));
+        // Row `PF11015`: the hole past the face is known to leave it, by more than the resolution;
+        // every grant below the need runs out, and a stop is seen.
+        let stop = Stop::new();
+        let leaves = |made: &Brep, budget: &mut scx_num::budget::Budget| {
+            hole_leaves_its_face((&body, made), top, &Rim::Hole, budget, &stop)
+        };
+        for (made, out) in [(&inside, false), (&past, true), (&written(1e-3), true)] {
+            let mut whole = scx_num::budget::Budget::unlimited();
+            assert_eq!(leaves(made, &mut whole).unwrap(), out);
+            assert!(whole.used() > 0);
+            let short = leaves(made, &mut scx_num::budget::Budget::new(whole.used() - 1));
+            assert!(matches!(short, Err(OffsetError::Exhausted)));
+        }
+        stop.set();
+        let halted = leaves(&past, &mut scx_num::budget::Budget::unlimited());
+        assert!(matches!(halted, Err(OffsetError::Stopped)));
         // An edge of the outer loop restated: no longer the body's.
         let e = body.face(top).unwrap().uses().next().unwrap().edge().id();
         let mut edit = inside.edit();

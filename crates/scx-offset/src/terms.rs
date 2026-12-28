@@ -99,7 +99,7 @@ fn choices(pairs: &[(usize, usize)]) -> BTreeSet<BTreeSet<usize>> {
 }
 
 /// A look at the stop, and `units` of the budget.
-fn pay(budget: &mut Budget, stop: &Stop, units: usize) -> Result<(), OffsetError> {
+pub(crate) fn pay(budget: &mut Budget, stop: &Stop, units: usize) -> Result<(), OffsetError> {
     stop.check().map_err(|_| OffsetError::Stopped)?;
     let units = u64::try_from(units).unwrap_or(u64::MAX);
     budget.charge(units).map_err(|_| OffsetError::Exhausted)
