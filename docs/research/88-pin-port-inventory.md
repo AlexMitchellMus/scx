@@ -175693,3 +175693,11 @@ line with a flat triangle and past its end is at its distance, where both copies
 
 - 8,062 Sample checks, each with and without the proof: 74 undecided pairs are decided with it and one decided pair is open (`pt-341ca86fce90dddb#0`, faces 3 and 4, a body with ten more open; its grant is short). No check decided before is undecided, no finding changes. The ridges of issue 610: 56 pairs decided, none lost.
 - Left: where the search leaves a pair open and the proof fails too, the check pays for both. 17 of the checks pay over 3 % more and 15 of them gain nothing, the dearest at 2.28 million units for 0.70.
+
+## PF9852 as built (2026-12-28): the mesh of a rim that touches a plate's edge at or beside its seam (#644, PR #964)
+
+- **The fault.** The rim's vertex lies inside a straight edge that has no point there, and the triangle between them has no height: `Crack` with the seam at the contact, `Duplicate` within 0.005 degrees of it on a rim of radius 6.
+- **The rule** (scx-tess, `boundary.rs`, `rim_on_line`). Such a vertex goes into the edge's polyline, so both faces of the edge have it. It does only where the whole rim is proved on one side of the edge's line to within the zone, and only where the planar face's own test (`LEAST_HEIGHT`) would find the triangle flat: a body that meshed before keeps its mesh.
+- **A seam further along the edge than the resolution.** The blend has split rim and edge at the contact, so the two are one loop. The rim is then the part of the loop that closes at that vertex (`round_from`), or, where two sides cut it open, the curved run between them (`run_about`). The short rail between contact and seam lies along the edge from end to end, and its samples go in as well.
+- The heights are measured from the line beside the vertex, and what rounding may move them by comes off the zone. Each edge read costs a unit and polls the stop.
+- Tests: scx-blend `pin_c32_rounds.rs`; scx-tess `boundary.rs`.
