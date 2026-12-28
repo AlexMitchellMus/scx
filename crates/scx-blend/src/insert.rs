@@ -31358,8 +31358,8 @@ impl Insert<'_> {
         Ok(id)
     }
 
-    /// The refusal where a new vertex at `p` made for `v`, one of two an opened line parted, would
-    /// be one with a new vertex of an old one that is neither.
+    /// The refusal where a new vertex at `p` made for `vertex`, one of two an opened line parted, would
+    /// be one with a new vertex of another old one.
     fn two_at_one(&self, vertex: VertexId, p: Point3) -> InsertError {
         InsertError::TouchLine {
             vertex,

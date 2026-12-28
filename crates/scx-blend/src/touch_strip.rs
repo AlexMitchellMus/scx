@@ -32,21 +32,23 @@
 //! operation's proofs. The blend is told one thing of it, the pairs of vertices the opening made of
 //! one ([`crate::BlendOptions`]'s `opened`): the new ones made at a pair stay two, where the blend
 //! takes new vertices at one point for one elsewhere, and are refused where a third vertex's comes
-//! within reach of either. The mark goes with the options through every step; one that lost it would
-//! make the two one, the wall's loops would meet in it, and the body would not finish.
+//! within reach of either, or where both, or one and a third's, stand on one vertex the body had. The
+//! mark goes with the options through every step; one that lost it would make the two one, the wall's
+//! loops would meet in it, and the body would not finish.
 //!
 //! **Sewing** ([`Opened::sew`]). What the blend leaves of the edges are parts of the one curve.
 //! Between any two of the ends, the edges still there are zipped, two neighbours to one over the
 //! stretch both have, which takes the strip between them; ends are one where the line between them
 //! is proved thinner than the resolution, and the vertex kept records how far off it those moved to
-//! it, or cut shorter there, end, or the strip is refused; where a chain has taken its round's edge, what is left lies between `W` and what stands
-//! on the other side. The opened body never leaves this module's callers.
+//! it, or cut shorter there, end, or the strip is refused; where a chain has taken its round's edge,
+//! what is left lies between `W` and what stands on the other side. The opened body never leaves this
+//! module's callers.
 //!
 //! **What is refused as the touch line** ([`InsertError::TouchLine`], with `P` as the caller has
 //! it): a refusal that names a part of a strip, or a face that closes to a point at its end; a strip
 //! that cannot be opened; and one that cannot be sewn, an edge of it taken by the blend among them
 //! (by a step that takes out a ring of no width, say). Every other refusal of the blend passes as it
-//! is.
+//! is, one that names the caller's own `P` too.
 //!
 //! perf: every blend counts the edges at its asked edges' ends; only at five or six is their order
 //! read, only in that order their convexity, and only with that the faces at `P`. A body opened fits
