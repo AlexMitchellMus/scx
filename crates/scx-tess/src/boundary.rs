@@ -53,7 +53,7 @@ use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, norm3_upper, round_down, round_up};
 use scx_num::predicates::orient2d;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -610,50 +610,113 @@ fn rim_on_line(
     let Some(plane) = plane_of(face) else {
         return Ok(None);
     };
-    let Some(axis) = line
-        .direction()
-        .cross(plane.frame().z().as_vec())
-        .normalized()
+    // Heights are measured from the line beside the vertex: rounding grows with the distance.
+    let Some(level) = wire
+        .positions
+        .get(node as usize)
+        .and_then(|p| Level::of(on.curve, line.closest(*p).at, plane.frame().z().as_vec()))
     else {
         return Ok(None);
     };
+    let mut pay = |units: u64| -> Result<(), TessError> {
+        stop.check()?;
+        Ok(budget.charge(units)?)
+    };
+    for k in 0..rim.ring {
+        step(k, rim.ring, &mut pay)?;
+    }
     let Some(ring) = face.loops().nth(rim.ring) else {
         return Ok(None);
     };
-    // Heights are measured from the line beside the vertex: rounding grows with the distance.
-    let Some(from) = wire
-        .positions
-        .get(node as usize)
-        .map(|p| on.curve.point(line.closest(*p).at))
-    else {
+    let edge = |s: &Side<'_>| wire.edges.get(s.line).map(|e| e.edge.index());
+    let (Some(of_rim), Some(of_line)) = (edge(rim), edge(on)) else {
         return Ok(None);
     };
-    let uses: Vec<_> = ring.uses().collect();
-    let part = if on.ring == rim.ring {
-        budget.charge(uses.len() as u64)?;
-        let place = |s: &Side<'_>| {
-            let edge = wire.edges.get(s.line)?.edge.index();
-            uses.iter()
-                .position(|u| u.edge().id().index() == edge && u.sense() == s.sense)
+    let uses = ring.uses().map(|u| {
+        let shape = u.edge().shape();
+        let is = |edge, sense| u.edge().id().index() == edge && u.sense() == sense;
+        let told = Told {
+            start: u.start().id(),
+            curved: matches!(shape, EdgeShape::Curve { curve, .. } if !matches!(curve, Curve::Line(_))),
+            rim: is(of_rim, rim.sense),
+            line: is(of_line, on.sense),
         };
-        let (Some(at), Some(line)) = (place(rim), place(on)) else {
-            return Ok(None);
-        };
-        let starts: Vec<_> = uses.iter().map(|u| u.start().id()).collect();
-        let curved = |k: usize| {
-            uses.get(k).is_some_and(|u| {
-                matches!(u.edge().shape(), EdgeShape::Curve { curve, .. } if !matches!(curve, Curve::Line(_)))
-            })
-        };
-        round_from(&starts, at, line).unwrap_or_else(|| run_about(uses.len(), at, curved))
-    } else {
-        (0..uses.len()).collect()
+        (shape, told)
+    });
+    let n = ring.uses().len();
+    let Some(edges) = rim_part(n, uses, on.ring == rim.ring, &mut pay)? else {
+        return Ok(None);
     };
-    let edges = part
-        .iter()
-        .filter_map(|&k| uses.get(k))
-        .map(|u| u.edge().shape());
-    Ok(supported(edges, from, axis, zone, budget, stop)?.then_some(cut))
+    Ok(supported(edges.into_iter(), &level, zone, budget, stop)?.then_some(cut))
+}
+
+/// How many steps of a walk of a loop are paid for at once, with one look at the stop.
+const BLOCK: usize = 64;
+
+/// What takes the pay for the next steps: the budget, after a look at the stop.
+type Pay<'p> = dyn FnMut(u64) -> Result<(), TessError> + 'p;
+
+/// Pays for the next block of a walk of `n` steps where step `k` starts one.
+fn step(k: usize, n: usize, pay: &mut Pay<'_>) -> Result<(), TessError> {
+    if k.is_multiple_of(BLOCK) {
+        pay(n.saturating_sub(k).min(BLOCK) as u64)?;
+    }
+    Ok(())
+}
+
+/// What the search for a rim reads of one use of a loop.
+#[derive(Debug, Clone, Copy)]
+struct Told<V> {
+    /// The vertex it starts from.
+    start: V,
+    /// Whether its edge is on a curve other than a line.
+    curved: bool,
+    /// Whether it is the rim's side, and whether it is the line's.
+    rim: bool,
+    line: bool,
+}
+
+/// The rim's edges among the `n` uses of a loop: the whole loop, or, where the line is in it too
+/// (`shared`), the part [`round_from`] or else [`run_about`] gives. `None` where the shared loop
+/// does not have both. Every use is paid for before it is read.
+fn rim_part<T: Copy, V: Ord + Copy>(
+    n: usize,
+    uses: impl Iterator<Item = (T, Told<V>)>,
+    shared: bool,
+    pay: &mut Pay<'_>,
+) -> Result<Option<Vec<T>>, TessError> {
+    let mut uses = uses;
+    let (mut own, mut told) = (Vec::new(), Vec::new());
+    let (mut at, mut line) = (None, None);
+    for k in 0..n {
+        step(k, n, pay)?;
+        let Some((edge, u)) = uses.next() else {
+            break;
+        };
+        own.push(edge);
+        told.push(u);
+        if u.rim && at.is_none() {
+            at = Some(k);
+        }
+        if u.line && line.is_none() {
+            line = Some(k);
+        }
+    }
+    if !shared {
+        return Ok(Some(own));
+    }
+    let (Some(at), Some(line)) = (at, line) else {
+        return Ok(None);
+    };
+    let part = match round_from(&told, at, line, pay)? {
+        Some(part) => part,
+        None => run_about(&told, at, pay)?,
+    };
+    Ok(Some(
+        part.into_iter()
+            .filter_map(|k| own.get(k).copied())
+            .collect(),
+    ))
 }
 
 /// Whether the triangle over the side `on` with its tip at the node `v` has no height, as
@@ -674,58 +737,155 @@ fn flat_over(on: &Side<'_>, v: u32, wire: &Mesh) -> bool {
 /// touches a line at a vertex of both is one loop with it (a pinch), and its own seam, beside
 /// that vertex, is still a vertex off the line (#644: a foot round 1e-4 mm from its contact).
 /// `None` where the loop passes no vertex twice about `at`.
-fn round_from<V: Ord + Copy>(starts: &[V], at: usize, line: usize) -> Option<Vec<usize>> {
-    let n = starts.len();
+fn round_from<V: Ord + Copy>(
+    uses: &[Told<V>],
+    at: usize,
+    line: usize,
+    pay: &mut Pay<'_>,
+) -> Result<Option<Vec<usize>>, TessError> {
+    let n = uses.len();
     if at >= n || line >= n || at == line {
-        return None;
+        return Ok(None);
     }
     // Every start after `at` up to the line's, by how far on it first comes.
     let ahead = (line + n - at) % n;
     let mut next = BTreeMap::new();
     for k in 1..=ahead {
-        next.entry(*starts.get((at + k) % n)?).or_insert(k);
+        step(k - 1, ahead, pay)?;
+        if let Some(u) = uses.get((at + k) % n) {
+            next.entry(u.start).or_insert(k);
+        }
     }
-    (0..n - ahead).find_map(|back| {
+    for back in 0..n - ahead {
+        step(back, n - ahead, pay)?;
         let from = (at + n - back) % n;
-        let on = next.get(starts.get(from)?)?;
-        Some((0..back + on).map(|k| (from + k) % n).collect())
-    })
+        if let Some(on) = uses.get(from).and_then(|u| next.get(&u.start)) {
+            return Ok(Some((0..back + on).map(|k| (from + k) % n).collect()));
+        }
+    }
+    Ok(None)
 }
 
-/// The uses next to one another about `at` for which `curved` holds, of a loop of `n`: a rim that
-/// touches two sides of the face at vertices, which cut it open, so no part of it closes: the
-/// arc about `at` between two of those sides.
-fn run_about(n: usize, at: usize, curved: impl Fn(usize) -> bool) -> Vec<usize> {
-    let ahead = (1..n).take_while(|k| curved((at + k) % n)).count();
-    let back = (1..n - ahead)
-        .take_while(|k| curved((at + n - k) % n))
-        .count();
-    (0..=ahead + back)
+/// The run of curved uses about `at` in a loop no part of which closes there ([`round_from`]),
+/// ended by the first straight use either way. It is the arc the line touches where two sides of
+/// the face cut a round rim open. It is not the whole rim of a loop with straight pieces, and
+/// nothing past its ends is bounded: what lies there is other edges of the face, whose own
+/// chords the mesh reads.
+fn run_about<V>(uses: &[Told<V>], at: usize, pay: &mut Pay<'_>) -> Result<Vec<usize>, TessError> {
+    let n = uses.len();
+    let curved = |k: usize| uses.get(k % n).is_some_and(|u| u.curved);
+    let (mut ahead, mut back) = (0, 0);
+    while ahead + 1 < n {
+        step(ahead, n, pay)?;
+        if !curved(at + ahead + 1) {
+            break;
+        }
+        ahead += 1;
+    }
+    while ahead + back + 1 < n {
+        step(back, n, pay)?;
+        if !curved(at + n - back - 1) {
+            break;
+        }
+        back += 1;
+    }
+    Ok((0..=ahead + back)
         .map(|k| (at + n - back + k) % n)
-        .collect()
+        .collect())
 }
 
-/// Whether the rim of `edges` stays on one side of the line through `from` square to `axis`,
-/// within `zone`, and reaches the line: its heights along `axis`, the in-plane perpendicular. The
-/// bound covers all the trims even when the seam is off the extremum. An undecided bound leaves
-/// the original refusal in place, and so does a straight edge of the rim that lies along the line:
-/// two edges that run together are a spike's to mend, not a touch.
+/// Where the heights of a rim over a line are measured from, as stored, and how far that is off
+/// the line itself.
+#[derive(Debug, Clone, Copy)]
+struct Level {
+    /// The line's point beside the rim's vertex.
+    from: Point3,
+    /// The line's perpendicular in the face's plane.
+    axis: UnitVec3,
+    /// A bound on how far `from` stands off the line along the true perpendicular.
+    shift: f64,
+    /// A bound on the length of `axis` less the true perpendicular: how much a height is off by
+    /// for each millimetre between `from` and the point.
+    turn: f64,
+}
+
+impl Level {
+    /// The level of `line` at its parameter `t`, in the plane with normal `z`. Both errors are
+    /// enclosed from the stored numbers: a line whose origin is 1e9 mm away has its points here
+    /// rounded by 1e-7 mm, however small their own coordinates are. `None` where the line is
+    /// nearer the plane's normal than the plane (30 degrees), where the perpendicular is not
+    /// told well, or where a bound is not finite.
+    fn of(line: &Curve, t: f64, z: Vec3) -> Option<Self> {
+        let Curve::Line(l) = line else {
+            return None;
+        };
+        let d = l.direction();
+        let from = line.point(t);
+        let axis = d.cross(z).normalized()?;
+        let [dx, dy, dz, zx, zy, zz] = [d.x, d.y, d.z, z.x, z.y, z.z].map(Ivl::from);
+        let true_axis = [dy * zz - dz * zy, dz * zx - dx * zz, dx * zy - dy * zx];
+        let length = |v: [Ivl; 3]| (v[0].square() + v[1].square() + v[2].square()).sqrt();
+        let long = length(true_axis);
+        let clear = long.lo > (length([dx, dy, dz]) * length([zx, zy, zz])).hi * 0.5;
+        if !clear {
+            return None;
+        }
+        let a = axis.as_vec();
+        let a = [a.x, a.y, a.z].map(Ivl::from);
+        let mut off = [Ivl::from(0.0); 3];
+        for ((o, c), a) in off.iter_mut().zip(true_axis).zip(a) {
+            *o = c / long - a;
+        }
+        let turn = norm3_upper(off.map(Ivl::mag));
+        let p = line.point_over(Ivl::from(t));
+        let gap = [
+            Ivl::from(from.x) - p.x,
+            Ivl::from(from.y) - p.y,
+            Ivl::from(from.z) - p.z,
+        ];
+        let along = a[0] * gap[0] + a[1] * gap[1] + a[2] * gap[2];
+        let shift = (Ivl::from(along.mag())
+            + Ivl::from(turn) * Ivl::from(norm3_upper(gap.map(Ivl::mag))))
+        .hi;
+        (turn.is_finite() && shift.is_finite()).then_some(Self {
+            from,
+            axis,
+            shift,
+            turn,
+        })
+    }
+
+    /// A bound on how far a height measured here is off the height over the line, for the points
+    /// of `curve` over `interval`.
+    fn error(&self, curve: &Curve, interval: Extent1d) -> f64 {
+        let held = curve.enclose_over(interval.min(), interval.max());
+        let far = norm3_upper([
+            (held.x - Ivl::from(self.from.x)).mag(),
+            (held.y - Ivl::from(self.from.y)).mag(),
+            (held.z - Ivl::from(self.from.z)).mag(),
+        ]);
+        (Ivl::from(self.shift) + Ivl::from(self.turn) * Ivl::from(far)).hi
+    }
+}
+
+/// Whether the rim of `edges` stays on one side of the line of `level`, within `zone`, and
+/// reaches the line: its heights along the in-plane perpendicular. The bound covers all the trims
+/// even when the seam is off the extremum, and what the heights are off by comes off the zone. An
+/// undecided bound leaves the original refusal in place, and so does a straight edge of the rim
+/// that lies along the line: two edges that run together are a spike's to mend, not a touch.
 ///
 /// Each edge costs a unit and polls the stop, a spline what its heights cost besides.
 fn supported<'a>(
     edges: impl Iterator<Item = &'a EdgeShape>,
-    from: Point3,
-    axis: UnitVec3,
+    level: &Level,
     zone: Length,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TessError> {
     let z = zone.mm();
-    // The heights are proved for `from` and `axis` as they are stored. Both are rounded: `from`
-    // off the line by a few units in the last place of its coordinates, `axis` turned by a few
-    // units, which moves a point's height by that much of its distance. Taken off the zone.
-    let size = |p: [f64; 3]| p.into_iter().fold(0.0, |a: f64, c| a + c.abs());
-    let mut reach = size([from.x, from.y, from.z]);
+    let mut error = 0.0_f64;
+    // How far the straight edge nearest to lying along the line gets from it.
+    let mut runs = f64::INFINITY;
     let mut support = None;
     for edge in edges {
         budget.charge(1)?;
@@ -733,33 +893,33 @@ fn supported<'a>(
         let EdgeShape::Curve { curve, interval } = edge else {
             return Ok(false);
         };
-        let h = match curve.heights_over(*interval, from, axis, z / 4.0, budget, stop) {
+        let h = match curve.heights_over(*interval, level.from, level.axis, z / 4.0, budget, stop) {
             Ok(Some(h)) => h,
             Err(CurveError::Exhausted(x)) => return Err(x.into()),
             Err(CurveError::Stopped) => return Err(TessError::Cancelled),
             _ => return Ok(false),
         };
-        let within = |h: Ivl| h.lo <= z && h.hi >= -z;
-        if matches!(curve, Curve::Line(_)) && within(h.least) && within(h.most) {
+        let off = level.error(curve, *interval);
+        if !off.is_finite() {
             return Ok(false);
         }
-        let held = curve.enclose_over(interval.min(), interval.max());
-        reach = reach.max(size(
-            [held.x, held.y, held.z].map(|c| c.lo.abs().max(c.hi.abs())),
-        ));
+        error = error.max(off);
+        if matches!(curve, Curve::Line(_)) {
+            let far = |h: Ivl| h.lo.max(-h.hi);
+            runs = runs.min(far(h.least).max(far(h.most)));
+        }
         support = Some(support.map_or(h, |a: scx_curve::HeightReach| a.hull(h)));
     }
-    let z = z - ROUNDED * reach;
-    let touches = |h: Ivl| h.lo >= -z && h.hi <= z;
-    let past = zone.mm() + ROUNDED * reach;
+    let near = round_down(z - error);
+    let past = round_up(z + error);
+    if runs <= past {
+        return Ok(false);
+    }
+    let touches = |h: Ivl| h.lo >= -near && h.hi <= near;
     Ok(support.is_some_and(|h| {
         (touches(h.least) && h.most.lo > past) || (touches(h.most) && h.least.hi < -past)
     }))
 }
-
-/// The most a line's foot and perpendicular move a height by rounding, of the size of the
-/// coordinates: the foot's few operations and the cross product's and the norm's.
-const ROUNDED: f64 = 16.0 * f64::EPSILON;
 
 /// The cut making the sample `y` ends at (not a vertex) the node of `x`, another polyline,
 /// within the zone of it in space and of lower index, at the sample's place: a touch at a node
@@ -1119,14 +1279,8 @@ mod tests {
                 interval: Extent1d::new(a, b).unwrap(),
             });
             let at = |x, axis, budget: &mut Budget| {
-                supported(
-                    halves.iter(),
-                    Point3::new(x, 0.0, 0.0),
-                    axis,
-                    zone,
-                    budget,
-                    &Stop::new(),
-                )
+                let level = level(Point3::new(x, 0.0, 0.0), axis);
+                supported(halves.iter(), &level, zone, budget, &Stop::new())
             };
             for sign in [-1.0, 1.0] {
                 let x = Vec3::new(sign, 0.0, 0.0).normalized().unwrap();
@@ -1152,31 +1306,170 @@ mod tests {
         }
     }
 
+    /// The level of the line through `from` square to `axis` in the plane of x and y.
+    fn level(from: Point3, axis: UnitVec3) -> Level {
+        let line = scx_curve::Line::new(from, Vec3::Z.cross(axis.as_vec())).unwrap();
+        Level::of(&Curve::Line(line), 0.0, Vec3::Z).unwrap()
+    }
+
+    /// The heights are over the line as stored. One whose origin is 1.2e9 mm away has its points
+    /// at the rim rounded by up to 1e-7 mm: a rim that dips 9.98e-6 below the rounded foot is
+    /// 1.0016e-5 below the line, past the zone (t2's review 1357U). The same direction from an
+    /// origin at the foot is within it, and past it where that origin is as far off as the first
+    /// line runs. A rim that touches is found on both, whichever way the line runs and on whichever
+    /// side the rim is.
+    #[test]
+    fn a_far_origins_rounding_is_taken_off_the_zone() {
+        use scx_curve::{Circle, Line};
+        use scx_num::frame::Frame;
+
+        let zone = Length::from_mm(1e-5);
+        let d = Vec3::new(1.0, 0.7, 0.0);
+        let u = d.normalized().unwrap().as_vec();
+        let n = d.cross(Vec3::Z).normalized().unwrap().as_vec();
+        let far = Point3::new(-1e9, -7e8, 0.0);
+        let at = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let ask = |origin: Point3, t: f64, way: f64, side: f64, dip: f64| {
+            let b = 1.0 - dip;
+            let c = Point3::new(0.0, 0.0, 0.0) + n * (side * b) + u * (1.0 - b * b).sqrt();
+            let frame = Frame::new(c, Vec3::Z, Point3::new(0.0, 0.0, 0.0) - c).unwrap();
+            let circle = Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+            let rim = [EdgeShape::Curve {
+                curve: Curve::Circle(circle),
+                interval: Extent1d::new(0.0, core::f64::consts::TAU).unwrap(),
+            }];
+            let line = Curve::Line(Line::new(origin, d * way).unwrap());
+            let level = Level::of(&line, t * way, Vec3::Z).unwrap();
+            assert!((level.from - at(0.0, 0.0)).length() < 1e-6);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            (
+                supported(rim.iter(), &level, zone, &mut budget, &stop).unwrap(),
+                level,
+            )
+        };
+        let (dips, level) = ask(far, 1e9, 1.0, 1.0, 9.98e-6);
+        assert!(!dips, "{level:?}");
+        assert!(
+            level.shift > 4.44e-8 / 1.49_f64.sqrt() && level.shift < 1e-6,
+            "{level:?}"
+        );
+        assert!(ask(at(0.0, 0.0), 0.0, 1.0, 1.0, 9.98e-6).0);
+        assert!(!ask(at(0.0, -4.4408920985e-8), 0.0, 1.0, 1.0, 9.98e-6).0);
+        for way in [1.0, -1.0] {
+            for side in [1.0, -1.0] {
+                assert!(ask(far, 1e9, way, side, 0.0).0, "{way} {side}");
+                assert!(ask(at(0.0, 0.0), 0.0, way, side, 0.0).0, "{way} {side}");
+                assert!(!ask(far, 1e9, way, side, 2e-5).0, "{way} {side}");
+            }
+        }
+        // a line that stands on the plane has no perpendicular in it
+        let up = Curve::Line(Line::new(at(0.0, 0.0), Vec3::new(1e-9, 0.0, 1.0)).unwrap());
+        assert!(Level::of(&up, 0.0, Vec3::Z).is_none());
+    }
+
+    /// Uses starting at `starts`, straight where `straight` says.
+    fn told(starts: &[u32], straight: &[usize]) -> Vec<Told<u32>> {
+        let use_at = |(k, &start): (usize, &u32)| Told {
+            start,
+            curved: !straight.contains(&k),
+            rim: false,
+            line: false,
+        };
+        starts.iter().enumerate().map(use_at).collect()
+    }
+
     /// The part of a loop a pinch closes, whichever way round the line and the rim come.
     #[test]
     fn a_pinched_loops_part_is_the_one_without_the_line() {
+        let part = |starts: &[u32], at, line| {
+            round_from(&told(starts, &[]), at, line, &mut |_| Ok(())).unwrap()
+        };
         // a square 0 1 2 3 whose side from 1 is met at 7 by a rim 7 8 9
         let starts = [0, 1, 7, 8, 9, 7, 2, 3];
         for (at, line) in [(3, 5), (3, 1), (4, 5), (2, 1)] {
-            assert_eq!(round_from(&starts, at, line), Some(vec![2, 3, 4]));
+            assert_eq!(part(&starts, at, line), Some(vec![2, 3, 4]));
         }
         // the loop told from another start
         let starts = [9, 7, 2, 3, 0, 1, 7, 8];
-        assert_eq!(round_from(&starts, 7, 1), Some(vec![6, 7, 0]));
-        assert_eq!(round_from(&starts, 0, 5), Some(vec![6, 7, 0]));
-        assert_eq!(round_from(&[0, 1, 2, 3], 1, 3), None);
-        assert_eq!(round_from(&starts, 1, 1), None);
+        assert_eq!(part(&starts, 7, 1), Some(vec![6, 7, 0]));
+        assert_eq!(part(&starts, 0, 5), Some(vec![6, 7, 0]));
+        assert_eq!(part(&[0, 1, 2, 3], 1, 3), None);
+        assert_eq!(part(&starts, 1, 1), None);
     }
 
     /// The curved run about a use, over the loop's start and where all of it is curved.
     #[test]
     fn the_run_about_a_use_ends_at_straight_sides() {
-        let straight = [2, 3];
-        let run = |at| run_about(6, at, |k| !straight.contains(&k));
-        assert_eq!(run(5), vec![4, 5, 0, 1]);
-        assert_eq!(run(1), vec![4, 5, 0, 1]);
-        assert_eq!(run_about(3, 1, |_| true).len(), 3);
-        assert_eq!(run_about(4, 2, |_| false), vec![2]);
+        let run = |n: u32, at, straight: &[usize]| {
+            let starts: Vec<u32> = (0..n).collect();
+            run_about(&told(&starts, straight), at, &mut |_| Ok(())).unwrap()
+        };
+        assert_eq!(run(6, 5, &[2, 3]), vec![4, 5, 0, 1]);
+        assert_eq!(run(6, 1, &[2, 3]), vec![4, 5, 0, 1]);
+        assert_eq!(run(3, 1, &[]).len(), 3);
+        assert_eq!(run(4, 2, &[0, 1, 2, 3]), vec![2]);
+    }
+
+    /// A long loop is paid for before it is read, whether it is the line's own, closes at the rim's
+    /// vertex, is cut open, or has no rim in it: a short grant runs out in it, and a stop set
+    /// while it is read ends it at the next block.
+    #[test]
+    fn a_long_loop_is_paid_for_and_can_be_stopped_while_it_is_read() {
+        let n = 40 * BLOCK;
+        let ask = |kind: &str, limit: u64, stop_after: usize| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let (mut paid, mut read) = (0, 0);
+            let uses = (0..n).inspect(|_| read += 1).map(|k| {
+                let start = if kind == "closed" && k == n - 1 { 1 } else { k };
+                let use_at = Told {
+                    start,
+                    curved: k != 0,
+                    rim: k == n / 2 && kind != "missed",
+                    line: k == 0,
+                };
+                (k, use_at)
+            });
+            let got = rim_part(n, uses, kind != "own", &mut |units| {
+                stop.check()?;
+                budget.charge(units)?;
+                paid += 1;
+                if paid == stop_after {
+                    stop.set();
+                }
+                Ok(())
+            });
+            (got, budget.used(), read)
+        };
+        for (kind, len) in [
+            ("own", Some(n)),
+            ("closed", Some(n - 2)),
+            ("open", Some(n - 1)),
+            ("missed", None),
+        ] {
+            let (got, whole, _) = ask(kind, u64::MAX, usize::MAX);
+            assert_eq!(got.unwrap().map(|p| p.len()), len, "{kind}");
+            assert!(whole >= n as u64, "{kind}: {whole}");
+            for limit in [0, 1, 65, n as u64 / 2, whole - 1] {
+                let (got, used, read) = ask(kind, limit, usize::MAX);
+                assert!(
+                    matches!(got, Err(TessError::Exhausted { .. })),
+                    "{kind} {limit}"
+                );
+                assert!(used <= limit + BLOCK as u64, "{kind} {limit}: {used}");
+                assert!(read as u64 <= limit, "{kind} {limit}: {read} read");
+            }
+            assert!(ask(kind, whole, usize::MAX).0.is_ok(), "{kind}");
+            for after in [1, 3, 20, 41] {
+                let blocks = whole.div_ceil(BLOCK as u64);
+                if after as u64 >= blocks {
+                    continue;
+                }
+                let (got, used, read) = ask(kind, u64::MAX, after);
+                assert_eq!(got, Err(TessError::Cancelled), "{kind} {after}");
+                assert!(used <= (after * BLOCK) as u64, "{kind} {after}: {used}");
+                assert!(read <= after * BLOCK, "{kind} {after}: {read} read");
+            }
+        }
     }
 
     /// A rim of arcs and straight sides, as a rounded slot's: the line its end arcs touch
@@ -1209,7 +1502,8 @@ mod tests {
         ];
         let ask = |from, axis: Vec3, stop: &Stop| {
             let (axis, zone) = (axis.normalized().unwrap(), Length::from_mm(1e-5));
-            supported(rim.iter(), from, axis, zone, &mut Budget::unlimited(), stop)
+            let level = level(from, axis);
+            supported(rim.iter(), &level, zone, &mut Budget::unlimited(), stop)
         };
         let go = Stop::new();
         for sign in [-1.0, 1.0] {
