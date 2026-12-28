@@ -28,7 +28,9 @@
 //!   rim edges whose walls are one plane share one wall face, so a bracket's side is one face
 //!   across its crease.
 //!
-//! A closed sheet (no rim) bounds a void: the inner layer faces a cavity. The records carry
+//! A closed sheet (no rim) bounds a void: the inner layer faces a cavity. Where the sheet's record
+//! already parts the space inside from the outside (a solid with its material taken out, row
+//! `PF11421`), that region is the cavity, and says which layer is the inner one. The records carry
 //! their lineage: the new layer's records are [`Origin::Offset`] of the sheet's, each wall
 //! [`Origin::Edge`] of its first rim edge and each edge between the layers
 //! [`Origin::Vertex`] of its vertex. [`Thicken::Both`] moves the sheet's own records to the
@@ -290,7 +292,8 @@ fn metered_thicken(
     // The pin tests a closed sheet's room before an inward thicken (`thicken_closed`'s
     // `bare_room`, `NoRoom`); here the room is read only on the refusal path, so no thicken
     // that builds pays for it. Argument refusals, a round join, a defect, and running out
-    // keep their own names.
+    // keep their own names, and so does a sheet that is not one piece facing one way: it has no
+    // one inside to read the room of.
     match made {
         Err(e)
             if !matches!(
@@ -299,7 +302,14 @@ fn metered_thicken(
                     | OffsetError::OtherDocument
                     | OffsetError::NotSheet
                     | OffsetError::SideOnPlane { .. }
-                    | OffsetError::Unsupported(OffsetUnsupported::Join { .. })
+                    | OffsetError::Unsupported(
+                        OffsetUnsupported::Join { .. }
+                            | OffsetUnsupported::Sheet(
+                                SheetWhy::Pieces { .. }
+                                    | SheetWhy::FacingApart { .. }
+                                    | SheetWhy::NotOrientable { .. }
+                            )
+                    )
             ) && !matches!(
                 e.kind(),
                 ErrorKind::Cancelled | ErrorKind::Exhausted | ErrorKind::Defect
@@ -375,6 +385,45 @@ enum Enclosed {
     OtherSide,
 }
 
+/// The two empty regions a closed sheet parts, by its one shell in each ([`parts_space`]).
+#[derive(Clone, Copy)]
+struct Parts {
+    /// The shell in the outside region.
+    outer: ShellId,
+    /// The shell in the region the sheet encloses.
+    inner: ShellId,
+    /// Whether the faces' fronts are to the outside.
+    fronts_out: bool,
+}
+
+/// The shells of a sheet whose record already tells the
+/// space it encloses from the outside: a solid with its material taken out, say. `None` for a sheet
+/// with one shell round both sides of its faces, an open one or a closed one as the makers of
+/// closed sheets write it. Read off one face: the sheet's faces are in one piece and face one way
+/// ([`one_way`]), or a defect or a wrong side is told.
+fn parts_space(body: &Brep) -> Result<Option<Parts>, OffsetError> {
+    let [front, back] = body.faces().next().ok_or_else(defect)?.record().sides;
+    if front == back {
+        return Ok(None);
+    }
+    let out = |s: ShellId| -> Result<bool, OffsetError> {
+        Ok(body.shell(s).ok_or_else(defect)?.region().is_outside())
+    };
+    Ok(match [out(front)?, out(back)?] {
+        [true, false] => Some(Parts {
+            outer: front,
+            inner: back,
+            fronts_out: true,
+        }),
+        [false, true] => Some(Parts {
+            outer: back,
+            inner: front,
+            fronts_out: false,
+        }),
+        _ => return Err(defect()),
+    })
+}
+
 /// `sheet` (closed) with a solid region on every face's `side`: the solid where the volume
 /// its shell bounds is positive, [`Enclosed::OtherSide`] where it is negative; `None` where
 /// the body cannot be written or the sign is not decided.
@@ -385,6 +434,21 @@ fn enclosed(
     budget: &mut Budget,
 ) -> Result<Option<Enclosed>, OffsetError> {
     let mut draft = sheet.edit();
+    // A sheet that parts space already says which side it encloses.
+    if let Some(two) = parts_space(sheet)? {
+        if (side == FaceSide::Front) == two.fronts_out {
+            return Ok(Some(Enclosed::OtherSide));
+        }
+        let region = sheet
+            .shell(two.inner)
+            .and_then(|s| draft.region_mut(s.region().id()))
+            .ok_or_else(defect)?;
+        region.solid = true;
+        return Ok(draft
+            .finish_unoriented(cx.doc)
+            .ok()
+            .map(|(b, _)| Enclosed::Solid(b)));
+    }
     let Ok(region) = draft.add_region(true) else {
         return Ok(None);
     };
@@ -4328,8 +4392,11 @@ fn build(
     let lineage = |e| OffsetError::Defect(OffsetDefect::Lineage(e));
     let pcurve = |e| OffsetError::Defect(OffsetDefect::Pcurve(e));
     let [kept, new] = layers;
-    let first = body.faces().next().ok_or_else(defect)?;
-    let outside = first.record().sides[0];
+    let parted_by = parts_space(body)?;
+    let outside = match parted_by {
+        Some(two) => two.outer,
+        None => body.faces().next().ok_or_else(defect)?.record().sides[0],
+    };
     let region: RegionId = draft.add_region(true).map_err(table)?;
     let solid: ShellId = draft.add_shell(ShellRecord::new(region)).map_err(table)?;
     let mut work: u64 = 2;
@@ -4338,15 +4405,24 @@ fn build(
     let closed = read.chains.is_empty();
     let (material, cavity) = if closed {
         let material = draft.add_shell(ShellRecord::new(region)).map_err(table)?;
-        let void = draft.add_region(false).map_err(table)?;
-        let cavity = draft.add_shell(ShellRecord::new(void)).map_err(table)?;
-        work += 3;
+        work += 1;
+        let cavity = if let Some(two) = parted_by {
+            two.inner
+        } else {
+            let void = draft.add_region(false).map_err(table)?;
+            work += 2;
+            draft.add_shell(ShellRecord::new(void)).map_err(table)?
+        };
         (material, cavity)
     } else {
         (solid, outside)
     };
     let (low, high) = if kept_low { (kept, new) } else { (new, kept) };
-    let outer_low = closed && low.size() > high.size();
+    let outer_low = closed
+        && match parted_by {
+            Some(two) => !two.fronts_out,
+            None => low.size() > high.size(),
+        };
     let sides = |is_low: bool| {
         let (out, mat) = if closed && is_low != outer_low {
             (cavity, material)

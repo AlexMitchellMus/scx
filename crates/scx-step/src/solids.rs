@@ -259,6 +259,22 @@ pub(crate) fn source(ex: &Exchange, body: &ImportedBody) -> Option<SourceSolid> 
     Some(SourceSolid { entity, solid })
 }
 
+/// Rebuild the writer's candidate primitive by the same rules as an import. Its records
+/// are in the part's frame, in millimetres and radians, with no external references.
+pub(crate) fn rebuild_primitive(ex: &Exchange, id: u64, cx: &mut Cx<'_>) -> Option<Brep> {
+    let context = crate::units::resolve(ex, None, Some(scx_p21::units::Units::default())).ok()?;
+    let mut reader = Reader::new(ex, context.units);
+    let solid = reader.solid(id).ok()?;
+    let mut met = Met::default();
+    let mut count = Count::of_file(id, &mut met);
+    let plan = planned(ex, id, &solid, &mut reader, &context, &mut count).ok()?;
+    let Plan::Primitive(_) = plan else {
+        return None;
+    };
+    let (body, _) = made(ex, id, plan, &context, cx, &mut cx.budget()).ok()?;
+    Some(body)
+}
+
 /// The body of `plan`, the solid `#node`, on what is left of `work`, and what of it is not as the
 /// file has it.
 ///

@@ -33,11 +33,15 @@
 //! file to edition 2, and in edition 1 the record is written without it. A text note on such a
 //! record is a property on it too, and needs edition 2 itself.
 
+use std::collections::BTreeSet;
+
+use scx_num::budget::Stop;
 use scx_p21::protocol::Ap242Edition;
 
 use super::drawn::Piece;
 use super::error::IdPlace;
 use super::nets::NetPlace;
+use super::{Omitted, WriteError};
 use crate::pmi::Record;
 
 /// The schema's name, shared by every edition.
@@ -186,6 +190,53 @@ impl Taken {
         let mut needs = core::mem::take(&mut self.needs);
         needs.retain(|n| self.holds(n.first) && !left_out(n.element));
         needs
+    }
+}
+
+/// The PMI records and drawn pieces that were left out, to be asked for one at a time: whatever
+/// else was left out, there may be any number of it, is gone through once.
+#[derive(Debug, Default)]
+pub(super) struct Left {
+    records: BTreeSet<(usize, Record)>,
+    pieces: BTreeSet<(usize, Piece)>,
+}
+
+impl Left {
+    /// Those of `omitted`. The caller's stop is looked at before each item.
+    ///
+    /// # Errors
+    ///
+    /// [`WriteError::Cancelled`].
+    pub fn of<'a>(
+        omitted: impl IntoIterator<Item = &'a (usize, Omitted)>,
+        stop: &Stop,
+    ) -> Result<Self, WriteError> {
+        let mut left = Self::default();
+        for (part, o) in omitted {
+            if stop.is_set() {
+                return Err(WriteError::Cancelled);
+            }
+            match o {
+                Omitted::Pmi { record, .. } => {
+                    left.records.insert((*part, *record));
+                }
+                Omitted::Drawn { piece, .. } => {
+                    left.pieces.insert((*part, *piece));
+                }
+                _ => {}
+            }
+        }
+        Ok(left)
+    }
+
+    /// Whether the record `record` of the part `part` was.
+    pub fn record(&self, part: usize, record: Record) -> bool {
+        self.records.contains(&(part, record))
+    }
+
+    /// Whether the piece `piece` of the part `part` was, by itself or with one that takes it.
+    pub fn piece(&self, part: usize, piece: Piece) -> bool {
+        piece.takers().any(|p| self.pieces.contains(&(part, p)))
     }
 }
 

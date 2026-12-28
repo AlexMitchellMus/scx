@@ -8,7 +8,7 @@ How scx's crates are published, and how a fix in scx reaches SolidCraft.
 
 | Crates | Version | Status |
 |---|---|---|
-| `scx-cadir-model` | Its own number, released when the crate changes | Agreed; 0.1.0 is being prepared |
+| `scx-cadir-model` | Its own number, released when the crate changes | Published: 0.1.0, 2026-12-28 |
 | The 48 other crates that SolidCraft needs | One line of numbers for all of them, see [below](#version-numbers) | Proposed |
 | Tests, benchmarks, fuzzing, the case lab, prototypes, `xtask` | Never published | |
 

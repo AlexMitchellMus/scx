@@ -418,6 +418,7 @@ fn wall_error(e: ProceduralError, face: FaceId) -> LocalError {
     match e {
         ProceduralError::SelfIntersecting { .. } => DraftRefusal::WallFolds { face }.into(),
         ProceduralError::DraftRow(_)
+        | ProceduralError::TightRow { .. }
         | ProceduralError::NoNormal { .. }
         | ProceduralError::PoleUnstated { .. }
         | ProceduralError::TooFine { .. }

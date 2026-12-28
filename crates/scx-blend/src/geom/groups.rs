@@ -706,7 +706,8 @@ fn band(rails: &[Curve; 2], overs: [Extent1d; 2]) -> Option<Extent3d> {
 /// Whether the closed forms of `a` and `b`, two links that meet at a [`EndAt::Join`] with their
 /// supports in one order, are one surface by what they are made from (row `PF9192`): the same two
 /// faces, each read as the same surface from the same side, one section, and one size as it was
-/// asked. No number read at a station takes part.
+/// asked. No number read at a station takes part. A spindle torus's view is read off its face
+/// alone, so it is compared as it stands (row `PF11237`).
 ///
 /// The closed form of such a blend is a function of those alone. Each link reads it at a station
 /// of its own edge, so two pieces of a rim, parted where a wall's seam stands on it, state it a few
@@ -728,7 +729,7 @@ fn one_blend(a: &Run, b: &Run) -> bool {
         s.side() == t.side()
             && of(s) == of(t)
             && [s, t].iter().all(|s| s.leads().is_empty())
-            && [s, t].iter().all(|s| s.spindle().is_none())
+            && s.spindle() == t.spindle()
     };
     size && x.section() == y.section()
         && a.faces() == b.faces()

@@ -1706,9 +1706,7 @@ fn replace_once(
         );
     }
     let wide = std::mem::take(&mut work.wide);
-    for owed in std::mem::take(&mut work.owed) {
-        cx.scratch.owe(owed, None);
-    }
+    let owes = std::mem::take(&mut work.owed);
     let mut draft = body.edit();
     work.note_traces(&mut draft);
     for (face, surface) in new.iter().chain(&wide) {
@@ -2106,14 +2104,18 @@ fn replace_once(
                 })
         }))
         .collect();
-    Ok((
-        Done::new(
-            made,
-            changes,
-            Report::new(warnings, Vec::new(), raised, calls),
-        ),
-        faces,
-    ))
+    let mut done = Done::new(
+        made,
+        changes,
+        Report::new(warnings, Vec::new(), raised, calls),
+    );
+    // on the result itself: no operation about this one need settle them
+    let mark = cx.scratch.owed_mark();
+    for owed in owes {
+        cx.scratch.owe(owed, None);
+    }
+    done.settle(cx.scratch, mark);
+    Ok((done, faces))
 }
 
 /// The signed new runs of a replacement's open arcs ([`Work::signed_runs`]).
@@ -6289,7 +6291,8 @@ impl Work<'_, '_> {
             }
         }
         let all: Vec<FaceId> = faces.iter().copied().collect();
-        let p = match found.or(touch) {
+        // a touch places the vertex only where no candidate may cross: one undecided may
+        let p = match found.or_else(|| touch.filter(|_| !undecided)) {
             Some(p) => p,
             None if undecided => return Err(ReplaceUnsupported::Undecided { vertex: v }.into()),
             // A vertex partway along one section, with no curve to cross it: its nearest
@@ -8249,9 +8252,10 @@ pub(crate) fn side_points(face: Face<'_>) -> impl Iterator<Item = Point3> + '_ {
 /// directly: after a move an old vertex can project onto the opposite side of the new
 /// surface, even on a fillet that stays tangent to both supports.
 /// Any other pair is read at the first of the face's points `points` (its
-/// vertices, then any others the caller adds) where both have a normal: alike or against by
-/// more than [`SQUARE`], else `None` (the new surface stands square to the old one there, or
-/// no point has both normals). Within `zone`, the zone of the face's body, a point and its
+/// vertices, then any others the caller adds) where both have a normal, alike or against by
+/// more than [`SQUARE`]. A point where the new surface stands square to the old one says nothing: a
+/// round's plane does along its rail on the wall, and not at its other edge (row PF11200). `None`
+/// where no point tells. Within `zone`, the zone of the face's body, a point and its
 /// foot are one place.
 ///
 /// Two readings are not taken. Where a surface closes on itself at an angle (a drop's tip), a
@@ -8282,9 +8286,9 @@ pub(crate) fn faces_alike(
     let mut ended = false;
     for p in points {
         match side_at(old, new, p, zone, budget, stop)? {
-            Reading::Side(alike) => return Ok(alike),
+            Reading::Side(Some(alike)) => return Ok(Some(alike)),
             Reading::Ended => ended = true,
-            Reading::Nothing => {}
+            Reading::Side(None) | Reading::Nothing => {}
         }
     }
     let Some(p) = ended.then(inside).flatten() else {

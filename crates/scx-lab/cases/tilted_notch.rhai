@@ -9,8 +9,8 @@
 //   right  the notch's floor with the cube's right side (2)
 //
 // What the sliders change: `back` and `side` meet at the notch's upright inner edge, which leans, so
-// one of two rounds of unlike radii has to end on the other; and with the tilts at 0 every wall
-// stands square and the four rounds are plain cylinders.
+// one of two rounds of unlike radii has to end on the other, whichever is made first; and with the
+// tilts at 0 every wall stands square and the four rounds are plain cylinders.
 
 describe("tilted_notch", "A cube with a tilted notch out of one corner; the notch's outer edges rounded one after another by unlike radii");
 
@@ -54,6 +54,20 @@ for step in steps {
         out = round(out, edges_at([step[0]]), step[1]);
         expect(out, #{ check: "clean" });
         show(out);
+    }
+}
+// the volumes known: an integral over level slices for the two upper rounds, the lower two made
+// apart from them; the same in either order of the first two
+let known = [
+    [[-8.0, -5.0, 1.0, 1.0, 1.0, 1.0, 2.0], 6733.862451362],
+    [[-8.0, -5.0, 1.0, 1.0, 2.0, 1.0, 2.0], 6728.653508146],
+    [[-8.0, -13.5, 2.0, 1.0, 1.0, 1.0, 2.0], 6699.378126372],
+    [[-9.0, 1.0, 2.0, 0.5, 1.0, 1.0, 2.0], 6756.111456870],
+    [[0.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0], 6789.016409997],
+];
+for k in known {
+    if k[0] == [tilt_x, tilt_y, tilt_z, back, side, front, right] {
+        expect(out, #{ volume: [k[1], 0.00001] });
     }
 }
 gate(#{});

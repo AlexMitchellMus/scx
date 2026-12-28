@@ -70,8 +70,8 @@ use scx_curve::{Curve, Curve2};
 use super::{Blend, Law, LawRound, Measure, RolledOff, Section, Side, Size, Support};
 use crate::invert::Closest;
 use crate::{
-    Cone, Cylinder, Plane, Procedural, Sphere, SpindlePart, SpindleView, StandInError, Surface,
-    Torus, TorusPart,
+    Cone, Cylinder, Definition, Generator, Plane, Procedural, Sphere, SpindlePart, SpindleView,
+    StandInError, Surface, Torus, TorusPart,
 };
 use scx_num::invert::Foot;
 
@@ -1016,7 +1016,8 @@ fn spindle_kind(view: &SpindleView, p: Point3, n: Vec3) -> Option<(Kind, f64)> {
 /// Whether two supports' sections square to their common edge are exactly lines or circles,
 /// the same all along the edge: the supports, each `surfaces` read near `points` (a NURBS
 /// support's analytic stand-in in its place, as [`Blend::exact`] reads it), are of the line
-/// or the circle class (module docs). The pin's `exact_section`
+/// or the circle class (module docs), a band of a spindle torus swept from a circle among them
+/// (row `PF11237`). The pin's `exact_section`
 /// (`fillet_executive/session/two_offsets.rs`, #25592), which decides from the same kinds
 /// whether a chamfer's sizes may be measured on the faces' own curves
 /// (scx-blend's `chamfer_section`, row `PF2094`). Compared to rounding, as the classes are.
@@ -1030,7 +1031,9 @@ pub fn sections_exact(surfaces: [&Surface; 2], points: [Point3; 2]) -> bool {
 /// The two surfaces read near `points`, and the rounding at their scale.
 fn class_reads(surfaces: [&Surface; 2], points: [Point3; 2]) -> Option<([Read; 2], f64)> {
     let read = |s: &Surface, p: Point3| -> Option<Read> {
-        let (kind, size) = kind(s)?;
+        let Some((kind, size)) = kind(s) else {
+            return swept_spindle(s, p);
+        };
         let foot = analytic_foot(s, p)?;
         Some(Read {
             kind,
@@ -1048,6 +1051,39 @@ fn class_reads(surfaces: [&Surface; 2], points: [Point3; 2]) -> Option<([Read; 2
         .map(|p| p.max_dimension())
         .fold(r0.size + r1.size, f64::max);
     Some(([r0, r1], ROUNDING * scale))
+}
+
+/// A band of a spindle torus read at its point nearest `p`: a round about a hole narrower than twice
+/// its ball is one, and its section through the axis is the ball's circle (row `PF11237`). `None` for
+/// any other surface, one that crosses the axis, and a `p` on the axis or at the tube's centre. A
+/// circle read off a NURBS arc is not taken: that promotes geometry, which only an operation asks for
+/// ([`Support::on_spindle`]). The normal is the torus formula's, which may be the band's turned round:
+/// nothing the classes compare here depends on its sign.
+fn swept_spindle(s: &Surface, p: Point3) -> Option<Read> {
+    if let Surface::Procedural(s) = s
+        && let Definition::Revolution(r) = s.definition()
+        && !matches!(r.generator(), Generator::Conic { .. })
+    {
+        return None;
+    }
+    let view = SpindleView::of(s)?;
+    let part = view.generator_part()?;
+    let out = view.formula_normal(part, p)?;
+    let n = *out.normalized()?;
+    // from the tube's centre on the apple, towards it on the lemon
+    let past = match part {
+        TorusPart::Apple => view.minor().mm() - out.length(),
+        TorusPart::Lemon => out.length() - view.minor().mm(),
+    };
+    let p = p + n * past;
+    let (kind, size) = spindle_kind(&view, p, n)?;
+    Some(Read {
+        kind,
+        p,
+        n,
+        side: 1.0,
+        size,
+    })
 }
 
 /// The motion a pair of supports' sections are the same under ([`sections_exact`]): both surfaces are
@@ -1083,7 +1119,8 @@ impl SectionMotion {
     /// space both are. `false` where that is not told.
     #[must_use]
     pub fn holds(&self, surface: &Surface, near: Point3) -> bool {
-        let Some((kind, size)) = kind(surface) else {
+        let turned = || swept_spindle(surface, near).map(|r| (r.kind, r.size));
+        let Some((kind, size)) = kind(surface).or_else(turned) else {
             return false;
         };
         match (*self, kind) {

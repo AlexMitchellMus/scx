@@ -53,7 +53,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 
-use crate::{Definition, SpindleView, StandIn, Surface};
+use crate::{SpindleView, StandIn, Surface};
 
 pub use arc_length::{ArcLengthMap, LAW_RUN_ON, Unmapped};
 pub use close::TangentClose;
@@ -259,16 +259,20 @@ impl Support {
     /// [`Revolution::spindle`]: crate::Revolution::spindle
     #[must_use]
     pub fn on_spindle(mut self) -> Self {
-        self.spindle = match self.surface() {
-            Surface::Procedural(p) => match p.definition() {
-                Definition::Revolution(r) => r
-                    .spindle()
-                    .filter(|v| v.generator_part().is_some())
-                    .map(Arc::new),
-                _ => None,
-            },
-            _ => None,
-        };
+        self.spindle = SpindleView::of(self.surface()).map(Arc::new);
+        self
+    }
+
+    /// The same support, on the net of the round `face`, read as the spindle torus that round is a
+    /// band of ([`SpindleView::of`], row `PF11237`): a support on an earlier round is that round's net,
+    /// the same points at the same `uv`, which says no more of what it is.
+    ///
+    /// `face` must be the surface of the very face whose net this support is, its parameters the net's.
+    /// That is not checked: with another surface the support would be read as a torus it does not lie
+    /// on.
+    #[must_use]
+    pub fn on_spindle_of(mut self, face: &Surface) -> Self {
+        self.spindle = SpindleView::of(face).map(Arc::new);
         self
     }
 

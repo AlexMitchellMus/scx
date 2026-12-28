@@ -123,6 +123,25 @@ fn sq(x: Ivl) -> Ivl {
     }
 }
 
+/// The pieces `[lo, hi]` is cut into at those of `breaks`, in increasing order from `lo` on, that lie
+/// strictly inside it. None past the first at or above `hi` is asked for, so a piece of one span of
+/// a curve costs the same however many the curve has.
+fn pieces_between(
+    breaks: impl Iterator<Item = f64>,
+    lo: f64,
+    hi: f64,
+) -> impl Iterator<Item = (f64, f64)> {
+    let inside = breaks
+        .skip_while(move |&k| k <= lo)
+        .take_while(move |&k| k < hi);
+    let mut from = lo;
+    inside.chain([hi]).map(move |to| {
+        let piece = (from, to);
+        from = to;
+        piece
+    })
+}
+
 impl NurbsCurve<3> {
     /// An interval holding the squared distance of every point of the curve over `[lo, hi]`
     /// from the axis through `o` across which `x` and `y` are a unit basis (taken as given):
@@ -171,20 +190,10 @@ impl NurbsCurve<3> {
         if !(lo < hi && lo.is_finite() && hi.is_finite()) {
             return None;
         }
-        let mut cuts = vec![lo];
-        cuts.extend(
-            self.knot_vector()
-                .breakpoints()
-                .map(|(k, _)| k)
-                .filter(|&k| k > lo && k < hi),
-        );
-        cuts.push(hi);
+        let breaks = self.knot_vector().breakpoints_from(lo).map(|(k, _)| k);
         let p = self.degree();
         let mut out: Option<Ivl> = None;
-        for w in cuts.windows(2) {
-            let (Some(&a), Some(&b)) = (w.first(), w.get(1)) else {
-                return None;
-            };
+        for (a, b) in pieces_between(breaks, lo, hi) {
             let (coef, origin) = self.piece_coefficients(a, b)?;
             let [cx, cy, cz, cw] = &coef;
             let net: Vec<[Ivl; 4]> = (0..=p)
@@ -304,6 +313,63 @@ mod tests {
                     r.lo - 1e-12 <= d2 && d2 <= r.hi + 1e-12,
                     "{d2} outside {r:?}"
                 );
+            }
+        }
+    }
+
+    /// Row PF11237: a range over a few spans of a curve of many asks for those spans' breakpoints and
+    /// one more, wherever they lie, and is the same: a circle cut into 500 and 1,000 spans, one span
+    /// of it, part of one, three, and a run past its last knot.
+    #[test]
+    fn a_range_reads_only_its_own_breakpoints() {
+        let arc = CircularArc {
+            center: [1.0, -2.0, 0.5],
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 1.0, 0.0],
+            radius: 0.8,
+            start: 0.0,
+            end: 90.0,
+        };
+        let whole = NurbsCurve::circular_arc(&arc, 1e-9, ConicDegree::Quadratic)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let (from, to) = (whole.domain().min(), whole.domain().max());
+        for n in [500_u32, 1000] {
+            let at = |k: f64| from + (to - from) * k / f64::from(n);
+            let mut c = whole.clone();
+            for k in 1..n {
+                c = c
+                    .insert_knot(at(f64::from(k)), 1)
+                    .unwrap_or_else(|e| panic!("{e}"));
+            }
+            let last = f64::from(n);
+            for (a, b, inside) in [
+                (3.0, 4.0, 0),
+                (3.25, 3.5, 0),
+                (last - 5.0, last - 4.0, 0),
+                (last - 4.5, last - 1.5, 3),
+                (last - 1.0, last, 0),
+                (last - 1.5, last + 0.5, 1),
+            ] {
+                let (lo, hi) = (at(a), at(b));
+                let mut asked = 0;
+                let breaks = c.knot_vector().breakpoints_from(lo).map(|(k, _)| k);
+                let counted = breaks.inspect(|_| asked += 1);
+                let pieces: Vec<_> = pieces_between(counted, lo, hi).collect();
+                let all = c.knot_vector().breakpoints().map(|(k, _)| k);
+                let mut want = vec![lo];
+                want.extend(all.filter(|&k| k > lo && k < hi));
+                want.push(hi);
+                let want: Vec<_> = want.windows(2).map(|w| (w[0], w[1])).collect();
+                assert_eq!(pieces, want, "{n}: {a} to {b}");
+                if b <= last {
+                    assert_eq!(pieces.len(), inside + 1, "{n}: {a} to {b}");
+                }
+                // (the one at `lo` too)
+                assert!(asked <= pieces.len() + 1, "{n}: {asked}");
+                let r = c
+                    .radial_sq_range(lo, hi, Point3::new(1.0, -2.0, 0.0), Vec3::X, Vec3::Y)
+                    .unwrap_or_else(|| panic!("range"));
+                assert!(r.lo <= 0.64 && 0.64 <= r.hi && r.hi - r.lo < 1e-10, "{r:?}");
             }
         }
     }

@@ -15,20 +15,61 @@
 //! end than that is a vertex of its own, however short the edge between them. None, several, or
 //! a touch of what is kept of the seam refuses by name.
 
+use super::clear::pay;
 use super::seam_foot::FootCut;
 use super::{
     CornerKind, EdgeId, FaceId, FaceRail, Insert, InsertError, JoinKind, Point3, VertexId, spend,
 };
 use crate::geom::BlendFace;
 use core::cell::OnceCell;
+use core::cmp::Ordering;
 use scx_brep::seam::{
-    Bound, Contacts, Found, Met, OnWall, SeamEdge, Stand, Turn, Unread, seam_edges,
+    Bound, Contacts, Found, Met, OnWall, SeamEdge, Stand, Turn, Unread, seam_edges_paid,
 };
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_surface::{Aim, GapError, Short, curve_curve_gap};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Each face's seam pieces by their edges, read the first time one of its seams is asked for;
+/// `None` for a face whose seams are not read.
+#[derive(Debug, Default)]
+struct SeamsOf(BTreeMap<FaceId, Option<BTreeMap<EdgeId, SeamEdge>>>);
+
+impl SeamsOf {
+    /// The seam pieces of `face`.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Exhausted`] and [`InsertError::Stopped`]: each step is paid for
+    /// before it is done ([`seam_edges_paid`]).
+    fn on(
+        &mut self,
+        face: FaceId,
+        of: &Insert<'_>,
+        budget: &mut Budget,
+    ) -> Result<Option<&BTreeMap<EdgeId, SeamEdge>>, InsertError> {
+        let slot = match self.0.entry(face) {
+            Entry::Occupied(read) => return Ok(read.into_mut().as_ref()),
+            Entry::Vacant(slot) => slot,
+        };
+        let zone = of.body.resolution().zone().mm();
+        let read = seam_edges_paid(of.draft, face, zone, &mut |n| pay(budget, of.stop, n))?.ok();
+        let by_edge = |all: Vec<SeamEdge>| all.into_iter().map(|s| (s.edge, s)).collect();
+        Ok(slot.insert(read.map(by_edge)).as_ref())
+    }
+}
+
+/// Where a seam's foot lies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Foot {
+    /// In the strip: it is on the blended chain.
+    Taken,
+    /// In the strip or outside it: it is on an edge the strip crosses.
+    Either,
+}
 
 /// Where on a rail a seam leaves the strip.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -62,6 +103,9 @@ pub(super) struct SeamExits {
     /// Each seam read, by its edge and vertex on the chain: no other search looks for it.
     read: Vec<(EdgeId, VertexId)>,
     exits: Vec<SeamExit>,
+    /// Those of the seams that end on an edge the strip crosses, at a vertex it takes
+    /// ([`Insert::crossed_exits`]): written with that edge.
+    crossed: Vec<SeamExit>,
 }
 
 impl SeamExits {
@@ -73,6 +117,11 @@ impl SeamExits {
     /// The exits across one rail.
     pub(super) fn across(&self, rail: [usize; 3]) -> impl Iterator<Item = &SeamExit> {
         self.exits.iter().filter(move |e| e.rail == rail)
+    }
+
+    /// The exits of the seams that end on an edge the strip crosses, over every rail.
+    pub(super) fn crossed(&self) -> &[SeamExit] {
+        &self.crossed
     }
 
     /// The exit of a seam ending at `v` that `on` holds of.
@@ -187,6 +236,24 @@ impl Border {
         (p.out && !touches_kept).then_some(p)
     }
 
+    /// Whether the seam's foot is outside the strip: the border's first passage over the seam goes
+    /// into the strip, or there is none. `None` where a touch lies nearer the foot, or beside that
+    /// first passage another that goes the other way: the two are not told apart.
+    fn starts_outside(&self) -> Option<bool> {
+        let along = |p: &&Passage| p.place.along;
+        let first = self
+            .passed
+            .iter()
+            .min_by(|a, b| along(a).partial_cmp(&along(b)).unwrap_or(Ordering::Equal));
+        let Some(first) = first else {
+            return self.touched.is_empty().then_some(true);
+        };
+        let nearer = self.touched.iter().any(|t| t.along <= first.place.along);
+        let both =
+            (self.passed.iter()).any(|p| p.place.along == first.place.along && p.out != first.out);
+        (!nearer && !both).then_some(!first.out)
+    }
+
     /// The two rails' ends at one vertex of the chain are one place: a passage where the border
     /// changes sides there, else a touch, which is no exit. `None` where that is not decided:
     /// one of the two is off the seam, they stand apart or on two pieces, or one runs along it.
@@ -287,6 +354,7 @@ impl Insert<'_> {
         budget: &mut Budget,
     ) -> Result<SeamExits, InsertError> {
         let mut out = SeamExits::default();
+        let mut seams = SeamsOf::default();
         // perf: both are made for the first seam that asks, and most blends have none
         let turns = OnceCell::new();
         for (chain, got) in all.iter().enumerate() {
@@ -322,10 +390,9 @@ impl Insert<'_> {
                     {
                         continue;
                     }
-                    let Some((face, run)) = self.seam_run(x, v) else {
+                    let Some((face, run)) = self.seam_run(x, v, &mut seams, budget)? else {
                         continue;
                     };
-                    spend(budget, self.stop)?;
                     let strip = strip.get_or_init(|| {
                         self.strip(all, chain, turns.get_or_init(|| self.turns(all)))
                     });
@@ -335,8 +402,59 @@ impl Insert<'_> {
                     }
                 }
             }
+            self.crossed_exits((chain, got), &mut out, &mut seams, budget)?;
         }
         Ok(out)
+    }
+
+    /// The exits of the seams that end at a vertex of an edge the closed round `got` rolls over
+    /// and back ([`Insert::creased_closed`]), where the strip takes that vertex: a circle has one,
+    /// and it may lie anywhere on it, so on the arc the round covers too.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::SeamUndecided`] as [`Self::seam_exits`] has it.
+    fn crossed_exits(
+        &self,
+        (chain, got): (usize, &[BlendFace]),
+        out: &mut SeamExits,
+        seams: &mut SeamsOf,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let Some((edge, creases)) = self.creased_closed() else {
+            return Ok(());
+        };
+        if !got.iter().any(|f| f.covers(edge)) {
+            return Ok(());
+        }
+        for crease in creases {
+            let Some(mut ends) = self.draft.edge(crease).map(|e| e.ends().to_vec()) else {
+                continue;
+            };
+            ends.dedup();
+            for v in ends {
+                let mut others: Vec<EdgeId> = Vec::new();
+                for x in self.draft.vertex(v).iter().flat_map(|x| x.edges()) {
+                    spend(budget, self.stop)?;
+                    if x.id() != crease {
+                        others.push(x.id());
+                    }
+                }
+                for x in others {
+                    let Some((face, run)) = self.seam_run(x, v, seams, budget)? else {
+                        continue;
+                    };
+                    out.crossed.extend(self.seam_exit_of(
+                        &[(chain, got)],
+                        (x, v),
+                        face,
+                        (&run, Foot::Either),
+                        budget,
+                    )?);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The cuts `feet` for seams whose feet go (row `PF7121`), without those that are the place
@@ -458,43 +576,60 @@ impl Insert<'_> {
 
     /// The seam from edge `x` at its end `v`, on into the pieces a vertex of the seam alone
     /// splits it in, and its face. `None` where `x` is no seam.
-    fn seam_run(&self, x: EdgeId, v: VertexId) -> Option<(FaceId, Vec<SeamEdge>)> {
-        let e = self.draft.edge(x)?;
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Exhausted`] and [`InsertError::Stopped`]: a face's seams are read once
+    /// ([`SeamsOf`]), paid for before, and each piece passed takes a unit.
+    fn seam_run(
+        &self,
+        x: EdgeId,
+        v: VertexId,
+        seams: &mut SeamsOf,
+        budget: &mut Budget,
+    ) -> Result<Option<(FaceId, Vec<SeamEdge>)>, InsertError> {
+        spend(budget, self.stop)?;
+        let Some(e) = self.draft.edge(x) else {
+            return Ok(None);
+        };
         let mut fins = e.fins().map(|f| f.face);
-        let (face, twin) = (fins.next()?, fins.next()?);
-        if face != twin || fins.next().is_some() || e.ends()[0] == e.ends()[1] {
-            return None;
+        let (Some(face), Some(twin), None) = (fins.next(), fins.next(), fins.next()) else {
+            return Ok(None);
+        };
+        if face != twin || e.ends()[0] == e.ends()[1] {
+            return Ok(None);
         }
-        let pieces = seam_edges(self.draft, face, self.body.resolution().zone().mm()).ok()?;
+        let Some(pieces) = seams.on(face, self, budget)? else {
+            return Ok(None);
+        };
         let mut run: Vec<SeamEdge> = Vec::new();
+        let mut passed: BTreeSet<EdgeId> = BTreeSet::new();
         let (mut at, mut next) = (v, x);
         loop {
-            let s = pieces.iter().find(|s| s.edge == next)?;
-            if s.slit {
-                return None;
-            }
+            spend(budget, self.stop)?;
+            let Some(s) = pieces.get(&next).filter(|s| !s.slit) else {
+                return Ok(None);
+            };
             let far = if s.ends[0] == at {
                 s.ends[1]
             } else {
                 s.ends[0]
             };
             run.push(s.clone());
-            let on: Vec<EdgeId> = self
-                .draft
-                .vertex(far)?
-                .edges()
-                .map(scx_brep::Edge::id)
-                .collect();
+            passed.insert(next);
+            let Some(end) = self.draft.vertex(far) else {
+                return Ok(None);
+            };
             // on through a vertex only the seam's two pieces end at
-            let more = match on.as_slice() {
-                [a, b] if a != b => pieces
-                    .iter()
-                    .map(|s| s.edge)
-                    .find(|e| on.contains(e) && !run.iter().any(|r| r.edge == *e)),
+            let mut on = end.edges().map(scx_brep::Edge::id);
+            let more = match (on.next(), on.next(), on.next()) {
+                (Some(a), Some(b), None) if a != b => [a, b]
+                    .into_iter()
+                    .find(|e| pieces.contains_key(e) && !passed.contains(e)),
                 _ => None,
             };
             let Some(more) = more else {
-                return Some((face, run));
+                return Ok(Some((face, run)));
             };
             (at, next) = (far, more);
         }
@@ -510,9 +645,22 @@ impl Insert<'_> {
     fn seam_exit(
         &self,
         strip: &[(usize, &[BlendFace])],
-        (x, v): (EdgeId, VertexId),
+        at: (EdgeId, VertexId),
         face: FaceId,
         run: &[SeamEdge],
+        budget: &mut Budget,
+    ) -> Result<Option<SeamExit>, InsertError> {
+        self.seam_exit_of(strip, at, face, (run, Foot::Taken), budget)
+    }
+
+    /// [`Self::seam_exit`] of a seam whose foot is in the strip, or may be. `None` also where the
+    /// foot is not: the strip's border does not cross the seam, or first crosses it inwards.
+    fn seam_exit_of(
+        &self,
+        strip: &[(usize, &[BlendFace])],
+        (x, v): (EdgeId, VertexId),
+        face: FaceId,
+        (run, foot): (&[SeamEdge], Foot),
         budget: &mut Budget,
     ) -> Result<Option<SeamExit>, InsertError> {
         let undecided = |edge: EdgeId| InsertError::SeamUndecided {
@@ -553,6 +701,12 @@ impl Insert<'_> {
         }
         if !any {
             return Ok(None);
+        }
+        if foot == Foot::Either {
+            border.at_ends(self.reach).ok_or_else(|| undecided(x))?;
+            if border.starts_outside().ok_or_else(|| undecided(x))? {
+                return Ok(None);
+            }
         }
         let p = border.one_exit(self.reach).ok_or_else(|| undecided(x))?;
         let piece = p.place.along.0;

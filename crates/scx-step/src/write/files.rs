@@ -19,6 +19,7 @@ use super::ids::{Share, share};
 use super::mesh::Mesh;
 use super::nets::{self, Given};
 use super::pmi::first;
+use super::primitive::gather;
 use super::scan::{self, Scan};
 use super::{
     Element, IdPlace, Ids, Need, Omitted, OnUnwritable, Part, Plan, WriteError, WriteOptions,
@@ -366,6 +367,8 @@ struct Split<'a, 'b> {
     names: &'b FileNames,
     /// The options common to the structure and part files, with the lists below held separately.
     opts: WriteOptions,
+    /// The primitives of all files: a part's go in its own, the others in the structure file.
+    primitives: &'b BTreeMap<(usize, usize), super::Solid>,
     /// Only the structure file has paths. Borrow them until writing that file.
     occurrence_styles: &'b [super::OccurrenceStyle],
     /// The meshes of all files.
@@ -473,6 +476,7 @@ impl<'a, 'b> Split<'a, 'b> {
                 unwritable: opts.unwritable,
                 item_validation: opts.item_validation,
                 face_names: opts.face_names.clone(),
+                primitives: BTreeMap::new(),
                 occurrence_styles: Vec::new(),
                 meshes: Vec::new(),
                 scans: Vec::new(),
@@ -481,6 +485,7 @@ impl<'a, 'b> Split<'a, 'b> {
                 drawn: opts.drawn.clone(),
                 nets: Vec::new(),
             },
+            primitives: &opts.primitives,
             occurrence_styles: &opts.occurrence_styles,
             meshes: &opts.meshes,
             scans: &opts.scans,
@@ -545,6 +550,10 @@ impl<'a, 'b> Split<'a, 'b> {
             ..p.clone()
         });
         let mut own = self.options(name, &self.held(Some(pi)), stopped)?;
+        let asked = self.primitives.range((pi, 0)..=(pi, usize::MAX));
+        own.primitives = gather(asked, stopped, |(&(_, body), &solid)| {
+            Some(((0, body), solid))
+        })?;
         own.face_names.retain(|n| n.part == pi);
         for n in &mut own.face_names {
             n.part = 0;
@@ -597,6 +606,9 @@ impl<'a, 'b> Split<'a, 'b> {
         let mut own = self.options(&self.names.structure, &self.held(None), stopped)?;
         own.occurrence_styles
             .extend_from_slice(self.occurrence_styles);
+        own.primitives = gather(self.primitives, stopped, |(&at, &solid)| {
+            (!self.external.contains_key(&at.0)).then_some((at, solid))
+        })?;
         own.face_names.clear();
         // An assembly's is in the structure file, as the views of the whole are.
         own.drawn.retain(|d| !self.external.contains_key(&d.part));

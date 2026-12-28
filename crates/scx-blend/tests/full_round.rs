@@ -30,6 +30,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
+mod tracing;
+
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }

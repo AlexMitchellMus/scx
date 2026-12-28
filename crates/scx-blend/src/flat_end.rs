@@ -26,9 +26,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 use scx_brep::op::{Cx, Done, Warning, WarningKind};
 use scx_brep::{Brep, Edge, EdgeId, Entity, FaceId, VertexId};
+use scx_curve::CurveError;
 use scx_local::blend::Recognised;
-use scx_local::{LocalError, TANGENT_ANGLE};
-use scx_num::budget::{Budget, Stop};
+use scx_local::{LocalDefect, LocalError, TANGENT_ANGLE};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::general::Implicit;
 use scx_surface::Surface;
@@ -89,7 +90,10 @@ pub fn flat_ends(
 ///
 /// # Errors
 ///
-/// [`LocalError::Stopped`] alone. A round or an end that is not read adds nothing.
+/// [`LocalError::Stopped`]; [`Ambiguous`](scx_local::DeleteUnsupported::Ambiguous) for a gap that one
+/// band alone could close, left by a blend whose support passes for its end but for the smooth way
+/// between them; a spent budget in the read of the square ends and of that gap, as without it nothing
+/// tells whether such a blend is there. A round or a flat end that is not read adds nothing.
 pub fn with_flat_ends(
     body: &Brep,
     faces: &[FaceId],
@@ -108,7 +112,7 @@ pub fn with_flat_ends(
 ///
 /// # Errors
 ///
-/// [`LocalError::Stopped`]; for a pick with a chord chamfer in it a spent budget too.
+/// Those of [`with_flat_ends`], and a spent budget in the read of a pick's chord chamfers.
 pub fn with_flat_ends_covered(
     body: &Brep,
     faces: &[FaceId],
@@ -227,27 +231,50 @@ fn cut_straight(body: &Brep, end: &crate::SquareEnd, tol: f64) -> bool {
 }
 
 /// [`with_flat_ends`], of the square ends those that `goes` tells.
+///
+/// A blend that only the smooth way it leaves its flat support tells from one that ends there keeps the
+/// support. Where a single band could close its gap then, nothing tells a right one from a false one,
+/// and it is refused (row `PF11365`, until `PF11418` tells them apart). That is no promise for every
+/// radius: where the blend's two last arcs lean to different sides of the support, or one to neither, the
+/// read ends before it asks how smoothly they leave it, and the gap is not looked at here.
 fn with_ends_that(
     body: &Brep,
     faces: &[FaceId],
     mut goes: impl FnMut(&crate::SquareEnd) -> bool,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, LocalError> {
-    let mut out = faces.to_vec();
-    match crate::square_ends_of(body, faces, &mut cx.budget(), cx.stop) {
-        Ok(ends) => {
-            for face in ends
-                .iter()
-                .filter(|e| goes(e))
-                .flat_map(crate::SquareEnd::faces)
-            {
-                if !out.contains(&face) {
-                    out.push(face);
-                }
-            }
+    // the blends are read and their gaps looked at on one balance
+    let mut budget = cx.budget();
+    let read = crate::square_end::ends_and_supports_of(body, faces, &mut budget, cx.stop);
+    let read = read.map_err(|e| match e {
+        BodyqError::Cancelled => LocalError::Stopped,
+        BodyqError::Exhausted { limit } => CurveError::Exhausted(Exhausted { limit }).into(),
+        // the two errors of that read are above
+        _ => LocalDefect::Boundary.into(),
+    });
+    let out = read.and_then(|(ends, on_supports)| {
+        let out = ends_read(body, faces, ends.iter().filter(|e| goes(e)), cx)?;
+        match scx_local::one_band_alone(body, &out, &on_supports, &mut budget, cx.stop)? {
+            Some(faces) => Err(scx_local::DeleteUnsupported::Ambiguous { faces }.into()),
+            None => Ok(out),
         }
-        Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
-        Err(_) => {}
+    });
+    cx.scratch.note_charged(budget.used());
+    out
+}
+
+/// `faces` with the square ends `ends` and with their own flat ends.
+fn ends_read<'a>(
+    body: &Brep,
+    faces: &[FaceId],
+    ends: impl Iterator<Item = &'a crate::SquareEnd>,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<FaceId>, LocalError> {
+    let mut out = faces.to_vec();
+    for face in ends.flat_map(crate::SquareEnd::faces) {
+        if !out.contains(&face) {
+            out.push(face);
+        }
     }
     let mut budget = cx.budget();
     for &f in faces {

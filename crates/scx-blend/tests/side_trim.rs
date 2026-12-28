@@ -599,10 +599,15 @@ fn round_takes(t: f64, s: f64, to: f64, r: f64) -> f64 {
 
 /// The bottom's edge beside the shelf rounded by `r`, against its closed section.
 fn rounded(t: f64, s: f64, r: f64, way: f64) -> Result<(), String> {
-    let body = shelved(t, s, 40.0, way);
+    rounded_to(t, s, 40.0, r, way)
+}
+
+/// [`rounded`] beside a shelf `to` long.
+fn rounded_to(t: f64, s: f64, to: f64, r: f64, way: f64) -> Result<(), String> {
+    let body = shelved(t, s, to, way);
     let out = round(&body, &[edge_at(&body, [way * 50.0, 0.0, 0.0])], r)
-        .map_err(|e| format!("t {t} s {s} way {way} round {r}: {e:?}"))?;
-    round_holds((&body, &out), (t, s, 40.0, way), r)
+        .map_err(|e| format!("t {t} s {s} to {to} way {way} round {r}: {e:?}"))?;
+    round_holds((&body, &out), (t, s, to, way), r)
 }
 
 /// Whether `out` is `body` with the round of `r` beside its shelf, by its volume and by points on
@@ -709,6 +714,22 @@ fn a_round_past_the_foot_s_end_keeps_the_same_either_side_of_a_smooth_end() {
                         }
                     }
                 }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row `PF9585`: the same just past the foot's end where the shelf's plane runs level into the block, falls gently, or
+/// rises into it. Level, its end wall takes the side's rail alone; rising, that wall stands on the bottom too.
+#[test]
+fn a_round_past_the_end_of_a_level_or_rising_shelf_stops_on_its_plane_and_its_end() {
+    let mut wrong = Vec::new();
+    for s in [-1.0, 0.0, 0.5] {
+        for way in [1.0, -1.0] {
+            for over in [1e-3, 0.02, 0.3] {
+                let t = 0.158;
+                wrong.extend(rounded_to(t, s, 6.0, 6.0 * t + over, way).err());
             }
         }
     }

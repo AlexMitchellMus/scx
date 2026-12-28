@@ -5,9 +5,14 @@ use crate::{Motion, move_faces};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Document;
 use scx_brep::op::{NoTrace, Scratch, Settings};
+use scx_make::{Span, extrude_joined};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_planar::{Region, Segment};
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let (doc, settings) = (Document::default(), Settings::new());
@@ -187,4 +192,232 @@ fn faces_level_with_a_third_are_not_taken_for_level() {
         let wide = [0, 1, 2].map(|k| lies_wide(order[k], comes[k], &known, zone, level).unwrap());
         assert_eq!(wide, [false, true, true], "{order:?}");
     }
+}
+
+/// The plate with a slope that is raised over its top, which is a lip to be said; a post of 600 sides on it; and
+/// apart from it a block with a slope in one quarter, raised by 60 past the flat beside it with nothing left of
+/// its walls: a second stop (row PF11267). It is refused on the operation's own budget, wherever the costly
+/// post stands among the faces asked for; the warning's grant does not get past the post.
+#[test]
+fn a_second_stop_is_refused_on_the_operations_budget() {
+    with_cx(|cx| {
+        let of = |a: &Brep, b: &Brep, op, cx: &mut Cx<'_>| boolean(a, b, op, cx).unwrap().body;
+        // The stock over z = 1.5 y - 11 for x > 0.
+        let prism_of = |near: &[Point3], far: &[Point3], cx: &mut Cx<'_>| {
+            let n = near.len();
+            let corners: Vec<Point3> = near.iter().chain(far).copied().collect();
+            let mut rings = vec![(0..n).rev().collect(), (n..2 * n).collect::<Vec<_>>()];
+            rings.extend((0..n).map(|i| vec![i, (i + 1) % n, n + (i + 1) % n, n + i]));
+            scx_make::polyhedron(&corners, &rings, cx).unwrap().body
+        };
+        let over =
+            |x: f64| [[-10., -26.], [26., 28.], [-10., 60.]].map(|p| Point3::new(x, p[0], p[1]));
+        let slope = prism_of(&over(0.), &over(30.), cx);
+        let plate = between([-20., -20., 0.], [20., 20., 20.], cx);
+        let body = of(&plate, &slope, BooleanOp::Subtract, cx);
+        let post = prism(600, [-10., 0.], 5., 20., 25., cx);
+        let body = of(&body, &post, BooleanOp::Union, cx);
+        // Its quarter over z = -1.5 x + 1.4 y - 9.
+        let corners = [[0., 0.], [30., 0.], [30., 30.], [0., 30.]];
+        let low = corners.map(|[x, y]| Point3::new(100. + x, y, -1.5 * x + 1.4 * y - 9.));
+        let high = corners.map(|[x, y]| Point3::new(100. + x, y, 90.));
+        let quarter = prism_of(&low, &high, cx);
+        let block = between([80., -20., 0.], [120., 20., 20.], cx);
+        let block = of(&block, &quarter, BooleanOp::Subtract, cx);
+        let body = of(&body, &block, BooleanOp::Union, cx);
+        let bad = facing(&body, Vec3::new(1.5, -1.4, 1.), 19.);
+        let slope = facing(&body, Vec3::new(0., -1.5, 1.), 19.);
+        let post = facing(&body, Vec3::Z, 25.);
+        let goes = [
+            (slope, Vec3::Z * 8.),
+            (post, Vec3::ZERO - Vec3::Z),
+            (bad, Vec3::Z * 60.),
+        ];
+        let step = |b: &Brep, i: usize, cx: &mut Cx<'_>| {
+            crate::move_faces_unread(b, &[goes[i].0], Motion::Translate(goes[i].1), cx).unwrap()
+        };
+        let one = step(&body, 0, cx);
+        let two = step(&one.body, 2, cx);
+        let made = one.then(two);
+        let stop = Stop::new();
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let asks = order.map(|i: usize| (goes[i].0, Goes::By(goes[i].1)));
+            let read = |budget: &mut Budget, stop: &Stop| {
+                refuse_spent(&made, &body, &asks, &mut Meter::new(budget, stop))
+            };
+            let refused = |e: LocalError| match e {
+                LocalError::Refused(crate::LocalRefusal::Move(MoveRefusal::PassesEnd {
+                    faces,
+                })) => {
+                    assert_eq!(faces, [bad], "{order:?}");
+                }
+                e => panic!("{order:?}: {e:?}"),
+            };
+            let mut all = Budget::unlimited();
+            refused(read(&mut all, &stop).unwrap_err());
+            let work = all.used();
+            // The warning's grant, where the post is asked for before the bad end, ends in the post.
+            let warned = say_within(made.clone(), &body, &asks, GRANT, &stop).unwrap();
+            let unread = |f: FaceId| {
+                let at = |w: &&Warning| w.kind == WarningKind::EndRunsOnUnread;
+                warned
+                    .report
+                    .warnings
+                    .iter()
+                    .filter(at)
+                    .any(|w| w.entity == Entity::Face(f))
+            };
+            assert!(unread(post), "{order:?}");
+            for grant in [0, 1, 100, 1000, GRANT] {
+                assert!(say_within(made.clone(), &body, &asks, grant, &stop).is_ok());
+            }
+            for short in [0, 1, work / 2, work - 1] {
+                assert!(
+                    spent(&read(&mut Budget::new(short), &stop).unwrap_err()),
+                    "{short}"
+                );
+            }
+            refused(read(&mut Budget::new(work), &stop).unwrap_err());
+            let set = Stop::new();
+            set.set();
+            let stopped = read(&mut Budget::unlimited(), &set);
+            assert!(matches!(stopped, Err(LocalError::Stopped)));
+            // At the entry it is what the work of the operation leaves of the settings' budget.
+            for (left, ends) in [(work, false), (work - 1, true)] {
+                let settings = Settings::new().with_budget(made.report.work + left);
+                let mut scratch = Scratch::new();
+                let cx = &mut Cx::new(cx.doc, &settings, &mut scratch, &stop, &NoTrace);
+                let e = say_runs_on(made.clone(), &body, &asks, cx).unwrap_err();
+                if ends {
+                    assert!(spent(&e), "{e:?}");
+                } else {
+                    refused(e);
+                }
+                assert_eq!(cx.scratch.charged(), work);
+            }
+        }
+        // Without the bad end the lip is said, and the refusal's reading is in the work reported.
+        let asks = [(slope, Goes::By(goes[0].1))];
+        let mut all = Budget::unlimited();
+        refuse_spent(&made, &body, &asks, &mut Meter::new(&mut all, &stop)).unwrap();
+        let done = say_runs_on(made.clone(), &body, &asks, cx).unwrap();
+        assert_eq!(done.report.work, made.report.work + all.used());
+        let lip = |w: &Warning| matches!(w.kind, WarningKind::EndRunsOn { .. });
+        assert!(done.report.warnings.iter().any(lip));
+    });
+}
+
+/// Each pair of ways is paid for and polls the stop, a long miss in one way too.
+#[test]
+fn ways_are_compared_on_the_budget() {
+    let (a, mut b) = (vec![Vec3::Z; 300], vec![Vec3::Z; 300]);
+    let stop = Stop::new();
+    let ask = |b: &[Vec3], grant: u64, stop: &Stop| {
+        let mut budget = Budget::new(grant);
+        let told = two_ways(&a, b, &mut Meter::new(&mut budget, stop));
+        (told, budget.used())
+    };
+    assert!(matches!(ask(&b, 90_000, &stop), (Ok(false), 90_000)));
+    let (told, used) = ask(&b, 500, &stop);
+    assert!(spent(&told.unwrap_err()) && used == 501);
+    b[299] = Vec3::X;
+    assert!(matches!(ask(&b, 90_000, &stop), (Ok(true), 300)));
+    b[299] = Vec3::ZERO - Vec3::Z;
+    assert!(matches!(ask(&b, 90_000, &stop), (Ok(true), 300)));
+    stop.set();
+    assert!(matches!(
+        ask(&b, 90_000, &stop),
+        (Err(LocalError::Stopped), 0)
+    ));
+}
+
+/// Half a disc of 400 cubics, one curve, whose flat top is a net of four poles that ends 1e-7 short of the rim at x = 1:
+/// that place comes late on the curve, so whether the top runs on past its net is told only by nearly all of the
+/// rim. The cut side is moved out, and the reading for a second stop asks for the top, a wall beside it. It pays for
+/// the rim's stored numbers as it reads them: a grant that ends in them is spent, a stop is a stop, and neither
+/// is taken for a top that is not flat.
+#[test]
+fn a_dense_rim_of_a_flat_net_is_paid_for_as_it_is_read() {
+    with_cx(|cx| {
+        let n = 400;
+        let turn = core::f64::consts::TAU / n as f64;
+        let reach = 4.0 / 3.0 * scx_num::fmath::tan(turn / 4.0);
+        let at = |k: usize, along: f64| {
+            let (s, c) = scx_num::fmath::sin_cos((k % n) as f64 * turn);
+            Point2::new(c - s * along, s + c * along)
+        };
+        let piece = |k| Segment::cubic(at(k, 0.0), at(k, reach), at(k + 1, -reach), at(k + 1, 0.0));
+        let rim = (20..20 + n).map(piece).collect();
+        let drawn = Region::new(rim, vec![], cx.doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        let disc = extrude_joined(&drawn, &[vec![true; n]], &Frame::WORLD, span, cx).unwrap();
+        let off = between([-2., 0.5, -1.], [2., 2., 2.], cx);
+        let half = boolean(&disc.body, &off, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let top = facing(&half, Vec3::Z, 1.);
+        let (low, end) = (-2.0, 1.0 - 1e-7);
+        let poles = [[low, low], [low, 2.0], [end, low], [end, 2.0]].map(|[x, y]| [x, y, 1.0]);
+        let knots = |a, b| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        let net = Net::new(2, 2, poles.to_vec()).unwrap();
+        let net = NurbsSurface::new(knots(low, end), knots(low, 2.0), net, None).unwrap();
+        let mut draft = half.edit();
+        draft.face_mut(top).unwrap().surface = net.into();
+        let (body, _) = draft.finish(cx.doc).unwrap();
+
+        // The read alone, ended by its caller at each of its charges.
+        let face = body.face(top).unwrap();
+        let count = || {
+            let mut paid = vec![];
+            let Ok(flat) = face.outward_flat_by(|n| {
+                paid.push(n);
+                Ok::<_, core::convert::Infallible>(())
+            });
+            (paid, flat.unwrap())
+        };
+        let (paid, (_, normal, past)) = count();
+        assert!((normal - Vec3::Z).length() < 1e-9 && past > 0.0);
+        assert!(paid.iter().all(|&n| n < 2_000), "{paid:?}");
+        assert_eq!(count().0, paid);
+        let rim: u64 = paid.iter().sum();
+        assert!(rim > 1_000, "{rim}");
+        for k in 0..paid.len() {
+            let mut asked = 0;
+            let halted = face.outward_flat_by(|_| {
+                asked += 1;
+                if asked > k { Err(k) } else { Ok(()) }
+            });
+            assert_eq!(halted.err(), Some(k));
+        }
+
+        let side = facing(&body, Vec3::Y, 1.);
+        let by = Vec3::Y * 0.01;
+        let made = crate::move_faces_unread(&body, &[side], Motion::Translate(by), cx).unwrap();
+        let asks = [(side, Goes::By(by))];
+        let stop = Stop::new();
+        let read = |budget: &mut Budget, stop: &Stop| {
+            refuse_spent(&made, &body, &asks, &mut Meter::new(budget, stop))
+        };
+        let mut all = Budget::unlimited();
+        read(&mut all, &stop).unwrap();
+        let work = all.used();
+        assert!(work > rim, "{work}");
+        for grant in (0..work).step_by(37).chain([work - 1]) {
+            let e = read(&mut Budget::new(grant), &stop).unwrap_err();
+            assert!(spent(&e), "{grant}: {e:?}");
+        }
+        read(&mut Budget::new(work), &stop).unwrap();
+        stop.set();
+        let stopped = read(&mut Budget::unlimited(), &stop);
+        assert!(matches!(stopped, Err(LocalError::Stopped)));
+        let done = say_runs_on(made.clone(), &body, &asks, cx).unwrap();
+        assert_eq!(done.report.work, made.report.work + work);
+    });
 }

@@ -299,3 +299,27 @@ fn a_shallow_face_is_read_at_its_own_inner_point() {
         }
     }
 }
+
+/// A quarter of a rod and the plane its side runs into (row PF11200): where the rod's normal lies in the
+/// plane the two stand square to each other, which says nothing, and the next point decides.
+#[test]
+fn a_point_where_the_new_surface_stands_square_does_not_decide() {
+    let rod = Cylinder::new(Frame::WORLD, Length::from_mm(2.0), Sense::Forward).unwrap();
+    let rod = Surface::Cylinder(rod);
+    let (side, top) = (
+        Point3::new(2.0, 0.0, 0.0),
+        Point3::new(1.0, 3.0_f64.sqrt(), 0.0),
+    );
+    // the plane across y, facing along it
+    let up = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let plane = Surface::Plane(scx_surface::Plane::new(up.unwrap()));
+    assert_eq!(alike(&rod, &plane, [side]), None);
+    assert_eq!(alike(&rod, &plane, [side, top]), Some(true));
+    assert_eq!(alike(&rod, &plane, [top, side]), Some(true));
+    let (turned, _) = plane.reversed(ParamAxis::U);
+    assert_eq!(alike(&rod, &turned, [side, top]), Some(false));
+}

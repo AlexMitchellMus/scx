@@ -1503,6 +1503,15 @@ pub enum GeomError {
         /// The edge the end faces share.
         other: EdgeId,
     },
+    /// Whether the surface of the end face `face`, continued, holds `edge`, the other end face's
+    /// side edge, is not decided ([`SurfaceError::Undecided`](scx_surface::SurfaceError::Undecided)),
+    /// so neither is which face ends the blend (row `PF9162`).
+    HoldUndecided {
+        /// The end face.
+        face: FaceId,
+        /// The side edge.
+        edge: EdgeId,
+    },
     /// The general intersector cannot trace the round's cut by end face `face` (row
     /// `BL14h`): its typed cause.
     RibTrace {
@@ -1883,6 +1892,7 @@ impl GeomError {
             | Self::RibTrace { .. }
             | Self::PastFace { .. }
             | Self::Crossing { .. }
+            | Self::HoldUndecided { .. }
             | Self::CapShort { .. }
             | Self::EndPlane { .. }
             | Self::AtSeam { .. }
@@ -1924,6 +1934,7 @@ impl GeomError {
             Self::MidRun { .. } => "geom_mid_run",
             Self::OpenOffSection { .. } => "geom_open_off_section",
             Self::Crossing { .. } => "geom_crossing",
+            Self::HoldUndecided { .. } => "geom_hold_undecided",
             Self::CapShort { .. } => "geom_cap_short",
             Self::EndPlane { .. } => "geom_end_plane",
             Self::AtSeam { .. } => "geom_rail_at_seam",
@@ -2005,6 +2016,11 @@ impl fmt::Display for GeomError {
                 f,
                 "a rail end of the round along the edge lies past the far end of the end \
                  face's other edge: the cut past the face is not built"
+            ),
+            Self::HoldUndecided { .. } => write!(
+                f,
+                "whether an end face's surface holds the other end face's side edge is not \
+                 decided (row PF9162)"
             ),
             Self::Crossing { .. } => write!(
                 f,
@@ -3247,7 +3263,11 @@ impl Crossed {
                     budget,
                     cx.stop,
                 )
-                .map_err(|_| GeomError::Stopped)?;
+                .map_err(|open| match open {
+                    crate::apart::Open::Exhausted(x) => GeomError::Exhausted(x),
+                    crate::apart::Open::Stopped => GeomError::Stopped,
+                    crate::apart::Open::Undecided => crossing,
+                })?;
             }
             if at.is_empty() {
                 at.push((t, point));
@@ -4618,7 +4638,12 @@ fn ready(
                 }),
                 (Some(at), None) => Ok(EndAt::Spoke(v, *f, at)),
                 (None, Some(k)) => Ok(EndAt::Crest(v, *f, k)),
-                (None, None) => Ok(EndAt::Cut(v, *f)),
+                // the other rail runs on over a hollow edge past the end of the blend beside this one
+                // (row PF9585): the wall past it cuts the end too
+                (None, None) => Ok(match plan.past_first(e, v) {
+                    Some(past) => EndAt::Cuts(v, Chain::two(past.onto(), past.fold)),
+                    None => EndAt::Cut(v, *f),
+                }),
             };
         }
         if let Some(tb) = turned.get(end).copied().flatten() {
@@ -10164,6 +10189,10 @@ impl Ctx<'_> {
         let (Some(face), Some(side)) = (body.face(f), body.edge(y)) else {
             return Ok(false);
         };
+        // an edge of the face itself lies on it
+        if side.fins().any(|fin| fin.face == f) {
+            return Ok(true);
+        }
         let scx_brep::EdgeShape::Curve { curve, interval } = side.shape() else {
             return Ok(false);
         };
@@ -10220,6 +10249,16 @@ impl Ctx<'_> {
         ) {
             Ok(scx_surface::OnSurface::Proved(p) | scx_surface::OnSurface::Isolated(p)) => p,
             Ok(scx_surface::OnSurface::Leaves(_)) => return Ok(false),
+            Err(SurfaceError::Undecided { .. }) => {
+                let res = body.resolution();
+                let stop = self.stop;
+                return match crate::free_cap::stands_off((curve, interval), s, res, budget, stop) {
+                    Ok(true) => Ok(false),
+                    Err(SurfaceError::Exhausted(x)) => Err(GeomError::Exhausted(x)),
+                    Err(SurfaceError::Stopped) => Err(GeomError::Stopped),
+                    Ok(false) | Err(_) => Err(GeomError::HoldUndecided { face: f, edge: y }),
+                };
+            }
             Err(e) => return lift(e),
         };
         // the whole interval, in one piece or touching pieces
@@ -16479,6 +16518,7 @@ impl scx_brep::Located for GeomError {
                 [edge.loci(), face.loci(), other.loci()].concat()
             }
             Self::Crossing { edge, other } => [edge.loci(), other.loci()].concat(),
+            Self::HoldUndecided { face, edge } => [face.loci(), edge.loci()].concat(),
             Self::RibTrace { edge, face, cause } => {
                 [edge.loci(), face.loci(), cause.at().loci()].concat()
             }

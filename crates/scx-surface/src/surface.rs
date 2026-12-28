@@ -29,7 +29,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use scx_curve::{Chart, ChartKind};
+use scx_curve::{Chart, ChartKind, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Unproved};
 use scx_num::domain::UvDomain;
@@ -1017,6 +1017,28 @@ impl Surface {
         }
     }
 
+    /// Whether the point of `curve` at `t` is proved farther than `d` from every point of the
+    /// surface: [`Self::all_farther_than`] of the point as evaluated, `d` widened by how far off the
+    /// curve's own point that may be. `false` proves nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::invert`].
+    pub fn curve_point_farther_than(
+        &self,
+        curve: &Curve,
+        t: f64,
+        d: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SurfaceError> {
+        let Some((p, off)) = nurbs_invert::enclosed_point(curve, t) else {
+            return Ok(false);
+        };
+        let d = (Ivl::from(d) + Ivl::from(off)).hi;
+        self.all_farther_than(p, d, budget, stop)
+    }
+
     /// Enclosures of the foot's `u` and `v` that [`Self::invert`] gives for every point
     /// within `widen` of `b` on each coordinate, rounding included, on each axis where the
     /// kind's foot parameter is affine in the point: a plane's `u` and `v`, a cylinder's
@@ -1734,9 +1756,7 @@ pub(crate) mod tests {
         let nurbs_surface = Surface::from(Arc::clone(&n));
         assert!(std::ptr::eq(nurbs_surface.net().unwrap(), &raw const *n));
 
-        let line = scx_curve::Curve::Line(
-            scx_curve::Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::X).unwrap(),
-        );
+        let line = Curve::Line(scx_curve::Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::X).unwrap());
         let unit = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
         let proc = Arc::new(
             Procedural::new(crate::Extrusion::new(&line, unit, Vec3::Z, unit).unwrap()).unwrap(),

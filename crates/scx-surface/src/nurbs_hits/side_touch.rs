@@ -102,7 +102,7 @@ impl Search<'_> {
         let ends = [d.x_interval(), d.y_interval()];
         let mut sides = Vec::with_capacity(4);
         for (a, (c, e)) in self.clip.iter().zip(ends).enumerate() {
-            let seam = self.seams.get(a).copied().flatten().is_some();
+            let seam = self.joined.get(a).copied().flatten().is_some();
             if !(seam && c.lo <= e.min()) {
                 sides.push((a, c.lo));
             }

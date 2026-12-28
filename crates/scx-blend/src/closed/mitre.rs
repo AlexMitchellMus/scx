@@ -188,6 +188,7 @@ pub(super) fn seam(
     let shape = Shape {
         rails: rails.into_iter().map(Rail3::Curve).collect(),
         bound: up(2.0 * bound + rounding(scale)),
+        strays: 0.0,
         scale,
         round: None,
         pole: None,

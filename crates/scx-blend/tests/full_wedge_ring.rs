@@ -240,10 +240,20 @@ fn ring(
     [r, rr]: [f64; 2],
     groove: bool,
     seam: f64,
+    turned: [f64; 2],
+) -> (Brep, ([FaceId; 2], FaceId)) {
+    ring_of(10.0 + rr - r, [r, rr], groove, seam, turned)
+}
+
+/// [`ring`], `high` high.
+fn ring_of(
+    high: f64,
+    [r, rr]: [f64; 2],
+    groove: bool,
+    seam: f64,
     [off, lean]: [f64; 2],
 ) -> (Brep, ([FaceId; 2], FaceId)) {
     const UP: [f64; 3] = [0.0, 0.0, 1.0];
-    let high = 10.0 + rr - r;
     let axis = Vec3::new(fmath::sin(lean), 0.0, fmath::cos(lean));
     let way = Vec3::new(fmath::cos(seam), fmath::sin(seam), 0.0);
     let on = frame(p3(off, 0.0, -1.0), axis, way - axis * way.dot(axis));
@@ -316,6 +326,41 @@ fn a_ring_bored_off_centre_or_leaning_is_refused() {
             assert!(matches!(e, FullError::NotFlat { .. }), "{off:?}: {e:?}");
         }
     }
+}
+
+/// A bore that leans by a hair, its rims still round with the ring's within the resolution, builds
+/// as if upright. At this height the check leaves the two halves of the round undecided against each
+/// other, so these four are not among the clean rings. A larger lean is refused.
+#[test]
+fn a_ring_whose_bore_leans_by_a_hair_is_built_with_one_pair_undecided() {
+    let v = (2.0 - FRAC_PI_2) * 4.0 * PI * 32.0;
+    let mut missed = Vec::new();
+    for groove in [false, true] {
+        for lean in [1e-8, 3e-7, 1e-6] {
+            let what = format!("lean {lean:e}, groove {groove}");
+            let (b, (walls, middle)) = ring_of(10.0, [14.0, 18.0], groove, 1.0, [0.0, lean]);
+            let out = run(&b, walls, middle);
+            if lean > 5e-7 {
+                assert!(matches!(out, Err(FullError::NotFlat { .. })), "{what}");
+                continue;
+            }
+            let out = out.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let body = &out.done.body;
+            let added = if groove { v } else { -v };
+            let got = vol(body) - vol(&b);
+            assert!((got - added).abs() < 1e-6, "{what}: {got} for {added}");
+            let found = with_cx(|cx| scx_check::check(body, cx, scx_check::Scope::Full)).unwrap();
+            assert!(found.list.is_empty(), "{what}: {found:?}");
+            let [scx_check::Undecided::SsiRefused { a, b, .. }] = found.undecided[..] else {
+                missed.push(what);
+                continue;
+            };
+            for f in [a, b] {
+                assert!(out.made.iter().any(|m| m.face() == f), "{what}: {f:?}");
+            }
+        }
+    }
+    assert!(missed.is_empty(), "not one pair undecided: {missed:?}");
 }
 
 /// Two walls whose edges have unlike lengths along each other, the one straight and the other

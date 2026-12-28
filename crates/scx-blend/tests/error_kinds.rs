@@ -329,6 +329,13 @@ fn the_plan_s_own_causes_keep_their_names() {
         (PlanError::NoEdges { ask: 0 }, "plan_no_edges"),
         (PlanError::Twice { edge: e }, "plan_twice"),
         (PlanError::NoBend { edge: e }, "plan_no_bend"),
+        (
+            PlanError::HoldUndecided {
+                face: face(),
+                edge: e,
+            },
+            "plan_hold_undecided",
+        ),
         (PlanError::Stopped, "plan_stopped"),
     ] {
         assert_eq!(plan.name(), name);

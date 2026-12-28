@@ -485,6 +485,66 @@ fn a_blend_runs_on_to_a_corner_that_draws_back() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The same corners on nets: a side that is a flat net ends a blend that fits as its plane does, or the blend is
+/// refused. Row `PF9585` read only a plane as flat, and ran on to the corner (117.1085 for 116.1365).
+#[test]
+fn a_blend_that_fits_on_nets_is_never_run_on_to_a_corner_that_draws_back() {
+    let mut wrong = Vec::new();
+    for (m, k) in [(0.0, -0.3), (-0.2, -0.3)] {
+        let w = Window {
+            m: [m; 2],
+            at: 1.0,
+            k,
+        };
+        let nets = scx_bodyq::nurbs_twin(&w.body(), &[]).unwrap().body;
+        for (is_round, across) in [(false, Across::Chamfer), (true, Across::Round)] {
+            if let Ok(done) = blended(&nets, 2.8, is_round, WallFoot::Stop, Proofs::Sample) {
+                let (took, want) = (vol(&nets) - vol(&done), w.taken(2.8, across, true));
+                if (took - want).abs() > 1e-4 {
+                    wrong.push(format!("{m} {k} round {is_round}: {took} for {want}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Sides that narrow, on nets: the blend's edges on them are lines, so the volume is read beside a strip of ceiling
+/// 0.001 wide too, and the check decides every pair of faces. Edges marched there (row `PF9585`, before its review)
+/// gave neither.
+#[test]
+fn a_blend_on_nets_whose_sides_narrow_is_written_so_that_its_volume_is_read() {
+    let mut wrong = Vec::new();
+    for (at, m, k, d, is_round) in [
+        (2.6, -0.5, 1.05, 2.999, false),
+        (2.6, -0.5, -0.3, 2.999, false),
+        (2.6, -0.5, -0.3, 2.999, true),
+        (2.6, -0.2, -0.3, 2.999, false),
+        (2.6, -0.2, -0.3, 2.999, true),
+        (1.0, -0.5, -0.3, 2.0, true),
+    ] {
+        let w = Window { m: [m; 2], at, k };
+        let nets = scx_bodyq::nurbs_twin(&w.body(), &[]).unwrap().body;
+        let done = blended(&nets, d, is_round, WallFoot::Stop, Proofs::Sample).unwrap();
+        let across = if is_round {
+            Across::Round
+        } else {
+            Across::Chamfer
+        };
+        let blend = (d, across, true);
+        let what = format!("{w:?} {d} round {is_round}");
+        judge(
+            &what,
+            [&nets, &done],
+            w.taken(d, across, true),
+            w,
+            blend,
+            &mut wrong,
+        );
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Row `PF6593` (t2): sides narrowing at 1 and corners drawing back, through the slope at which the
 /// foot leaves the wall square to the way it came in. The side comes to the wall's far face on
 /// either side of it, so it bounds the blend: at 1.25 chamfer 5 takes 312, where the plane's end

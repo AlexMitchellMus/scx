@@ -9,7 +9,7 @@
 //! the zone away along the crease. A caller that needs the corner, not the contact, asks here.
 
 use scx_curve::Curve;
-use scx_num::budget::{Budget, Stop, Stopped};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Length, Resolution};
@@ -33,12 +33,14 @@ const APART: f64 = 1e-11;
 /// The crossings of `curve` over `over` with `surface` in `on` that the contact at `t` stands
 /// for, which [`intersect_curve`] answered at `res`: those found at [`APART`] that the curve
 /// reaches from `t` without leaving the surface by more than the zone (certified,
-/// [`curve_surface_gap`]). Empty where there is none or the finer question has no answer: the
+/// [`curve_surface_gap`]). Empty where there is none or the finer question is refused: the
 /// contact then stands as it is.
 ///
 /// # Errors
 ///
-/// [`Stopped`] as `stop` says. A budget that runs out is the caller's next charge's to tell.
+/// [`Open::Undecided`] where the search at [`APART`] ends undecided: the contact may stand for
+/// crossings it does not name. [`Open::Exhausted`] where `budget` runs out in the search or in what
+/// proves the curve stays: whose budget that is, the caller knows. [`Open::Stopped`] as `stop` says.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn crossings(
     curve: &Curve,
@@ -49,13 +51,15 @@ pub(crate) fn crossings(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<(f64, Point3)>, Stopped> {
+) -> Result<Vec<(f64, Point3)>, Open> {
     let Some(fine) = Resolution::new(Length::from_mm(APART)) else {
         return Ok(Vec::new());
     };
     let hits = match intersect_curve(curve, over, surface, on, fine, budget, stop) {
         Ok(hits) => hits,
-        Err(SurfaceError::Stopped) => return Err(Stopped),
+        Err(SurfaceError::Stopped) => return Err(Open::Stopped),
+        Err(SurfaceError::Exhausted(x)) => return Err(Open::Exhausted(x)),
+        Err(SurfaceError::Undecided { .. }) => return Err(Open::Undecided),
         Err(_) => return Ok(Vec::new()),
     };
     let mut points = Vec::with_capacity(hits.len());
@@ -80,6 +84,17 @@ pub(crate) fn crossings(
     Ok(found)
 }
 
+/// Why [`crossings`] gave no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Open {
+    /// The search is undecided.
+    Undecided,
+    /// The budget given ran out.
+    Exhausted(Exhausted),
+    /// Stopped.
+    Stopped,
+}
+
 /// Whether `curve` between the parameters `ts` is proved within `res`'s zone of `surface`.
 fn stays(
     curve: &Curve,
@@ -88,7 +103,7 @@ fn stays(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, Stopped> {
+) -> Result<bool, Open> {
     let [a, b] = ts;
     let Some(over) = Extent1d::new(a.min(b), a.max(b)).filter(|o| o.length() > 0.0) else {
         return Ok(true);
@@ -101,7 +116,73 @@ fn stays(
         Err(GapError::Undecided {
             why: Short::Stopped,
             ..
-        }) => Err(Stopped),
+        }) => Err(Open::Stopped),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(x),
+            ..
+        }) => Err(Open::Exhausted(x)),
         Err(_) => Ok(false),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector3d::Vec3;
+
+    /// A line along `y` through a cylinder of radius 3 about `z`, `1e-9` inside its side: it crosses
+    /// at `y = -/+sqrt(6e-9)`, one contact at the default resolution. The cylinder as itself and as its net.
+    pub(crate) fn grazed() -> (Curve, Extent1d, [Surface; 2], Extent2d) {
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let round: Surface =
+            scx_surface::Cylinder::new(frame, Length::from_mm(3.0), Sense::Forward)
+                .unwrap()
+                .into();
+        let wide = Extent2d::from_bounds(-0.25, -1.0, 0.25, 1.0).unwrap();
+        let net = Surface::from(round.to_nurbs(&wide).unwrap());
+        let line =
+            scx_curve::Line::new(Point3::new(3.0 - 1e-9, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let over = Extent1d::new(-0.5, 0.5).unwrap();
+        (line.unwrap().into(), over, [round, net], wide)
+    }
+
+    /// A budget that runs out anywhere in the search is told, never read as no crossing (t2's review
+    /// 1320V, PF9162): the answer with it or the budget's end, and nothing else.
+    #[test]
+    fn a_spent_budget_is_told_wherever_it_runs_out() {
+        let (line, over, surfaces, on) = grazed();
+        for s in &surfaces {
+            let ask = |units: u64| {
+                let mut budget = Budget::new(units);
+                let got = crossings(
+                    &line,
+                    &over,
+                    s,
+                    &on,
+                    0.0,
+                    Resolution::default(),
+                    &mut budget,
+                    &Stop::new(),
+                );
+                (got, budget.used())
+            };
+            let (whole, units) = ask(1 << 30);
+            let whole = whole.unwrap();
+            let half = 6e-9_f64.sqrt();
+            assert!(
+                matches!(whole[..], [(a, _), (b, _)] if (a + half).abs() < 1e-8 && (b - half).abs() < 1e-8),
+                "{whole:?}"
+            );
+            for short in 0..units {
+                let got = ask(short).0;
+                assert!(
+                    matches!(got, Err(Open::Exhausted(_))),
+                    "{short} of {units}: {got:?}"
+                );
+            }
+            assert_eq!(ask(units).0.unwrap(), whole);
+        }
     }
 }

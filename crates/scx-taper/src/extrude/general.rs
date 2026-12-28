@@ -25,7 +25,8 @@
 //! Nothing meets below the end: a line whose moved length reaches zero, or an arc whose
 //! moved radius does, is refused at the height where it does
 //! ([`TaperRefusal::WallsMeet`]); a drafted wall that folds by its fold check
-//! ([`TaperRefusal::Folds`]); and the region's [`walls_apart`] certificate proves that no
+//! ([`TaperRefusal::Folds`]), or whose top rim, just short of the fold, is not established to turn
+//! gently enough for an edge ([`TaperRefusal::Rim`]); and the region's [`walls_apart`] certificate proves that no
 //! two moved segments meet otherwise, or the build stops undecided
 //! ([`TaperUnsupported::Undecided`]). There is no event search: an apex, a ridge or a
 //! change of the section's shape is not built for these regions.
@@ -48,7 +49,6 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
-use scx_nurbs::fit::{End, interpolate};
 use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_planar::{
@@ -326,29 +326,6 @@ pub(super) fn solid(
     })
 }
 
-/// The points a folded cubic's top row is interpolated through, less one, and the samples
-/// of its curvature over the part kept (row `PF2845`).
-const FOLD_SAMPLES: usize = 512;
-
-/// Whether segment `s`'s offset by `d` to its left passes a radius of curvature at its own
-/// parameter `at`: `1 - d kappa <= 0`, `kappa` its signed curvature there (the drafted
-/// wall's fold, [`DraftWall`]'s fold check, read at one point).
-fn folds(s: &Segment, at: f64, d: f64) -> bool {
-    let Some([d1, d2]) = s
-        .derivatives(at, 2)
-        .as_deref()
-        .and_then(|v| <[Vec2; 2]>::try_from(v).ok())
-    else {
-        return false;
-    };
-    let speed = fmath::hypot(d1.x, d1.y);
-    if !(speed > 0.0 && speed.is_finite()) {
-        return false;
-    }
-    let kappa = (d1.x * d2.y - d1.y * d2.x) / (speed * speed * speed);
-    1.0 - d * kappa <= 0.0
-}
-
 /// The unit left normal of `v`.
 fn left(v: Vec2) -> Option<Vec2> {
     let l = fmath::hypot(v.x, v.y);
@@ -440,36 +417,21 @@ impl Build<'_> {
         let d = self.slope * self.h_top;
         let at = |segment: usize| SegmentRef { in_loop, segment };
         let mut walls = Vec::with_capacity(n);
-        // (row `PF2845`) a cubic whose drafted wall folds: its fold check's refusal, kept
-        // until both of its ends are cut ([`Self::folded_rows`])
-        let mut folded: Vec<Option<TaperError>> = Vec::with_capacity(n);
         for (k, s) in segs.iter().enumerate() {
-            let (wall, fold) = if s.is_general() {
-                match self.draft_wall(s, at(k)) {
-                    Ok(wall) => (
-                        Some((
-                            Wall::Drafted(Procedural::new(wall).map_err(SurfaceError::Procedural)?),
-                            None,
-                        )),
-                        None,
-                    ),
-                    Err(e @ TaperError::Refused(TaperRefusal::Folds { .. }))
-                        if corner != Corner::Extend && matches!(s, Segment::Cubic { .. }) =>
-                    {
-                        (Some((self.folded_rows(s)?, None)), Some(e))
-                    }
-                    Err(e) => return Err(e),
-                }
+            walls.push(if s.is_general() {
+                let wall = self.draft_wall(s, at(k))?;
+                let wall = Procedural::new(wall).map_err(|e| match e {
+                    ProceduralError::TightRow { .. } => TaperError::Refused(TaperRefusal::Rim {
+                        segment: at(k),
+                        at: Length::from_mm(self.h_top),
+                    }),
+                    e => SurfaceError::Procedural(e).into(),
+                })?;
+                Some((Wall::Drafted(wall), None))
             } else {
-                (None, None)
-            };
-            walls.push(wall);
-            folded.push(fold);
+                None
+            });
         }
-        // whether segment `k`'s wall folds at its end `at` (0 or 1, its own parameter)
-        let folds_at = |k: usize, s: &Segment, at: f64| {
-            folded.get(k).is_some_and(Option::is_some) && folds(s, at, d)
-        };
         let mut tops = Vec::with_capacity(n);
         let mut outs = Vec::with_capacity(n);
         let mut meets = vec![None; n];
@@ -485,11 +447,7 @@ impl Build<'_> {
                 let between = [at(j), at(next)];
                 let p = s.end();
                 let (ta, tc) = (s.derivative_at(1.0), t.derivative_at(0.0));
-                // (row `PF2845`) a joint where a cubic's offset folds: the pin's trimmed offsets
-                // cut it where the moved curves cross past the fold, the joint's swallowtail
-                // dropped (`create_trimmed_offsets`), as at a closing corner
-                let fold = folds_at(j, s, 1.0) || folds_at(next, t, 0.0);
-                if !fold && smooth_joint_moved(s, t, d, self.res) {
+                if smooth_joint_moved(s, t, d, self.res) {
                     let ua = left(ta).ok_or_else(defect)?;
                     let uc = left(tc).ok_or_else(defect)?;
                     // The unit sum of the two left normals: `left` of it turned right.
@@ -499,25 +457,17 @@ impl Build<'_> {
                     outs.push(top);
                     continue;
                 }
-                let seam = if fold {
-                    let k = if folds_at(j, s, 1.0) { j } else { next };
-                    folded.get(k).cloned().flatten().ok_or_else(defect)?
-                } else {
-                    TaperError::Unsupported(TaperUnsupported::Seam { between })
-                };
+                let seam = TaperError::Unsupported(TaperUnsupported::Seam { between });
                 let cross = ta.x * tc.y - ta.y * tc.x;
                 let lines = matches!((s, t), (Segment::Line { .. }, Segment::Line { .. }));
                 let gap = cross * d < 0.0;
                 // two lines meet exactly but under the round rule
-                let chord = if !fold
-                    && (!lines || corner == Corner::Round)
-                    && corner != Corner::Extend
-                    && gap
-                {
-                    self.chord_gap(p, ta, tc, d)?
-                } else {
-                    None
-                };
+                let chord =
+                    if (!lines || corner == Corner::Round) && corner != Corner::Extend && gap {
+                        self.chord_gap(p, ta, tc, d)?
+                    } else {
+                        None
+                    };
                 if let Some((top, out, m)) = chord {
                     // a gap whose tangent planes' edges would be within the zone (PF19-a2):
                     // closed by the plane through the joint and the two moved ends, the
@@ -539,7 +489,7 @@ impl Build<'_> {
                     outs.push(top);
                 } else if corner == Corner::Extend {
                     return Err(seam);
-                } else if gap && !fold {
+                } else if gap {
                     // a gap: closed by the two walls' tangent planes, or by the round
                     // corner's cone (the pin's `LinearExtension` pieces or its arc about the
                     // corner, each ruled to the corner, `corner_offset`); an arc's wall is
@@ -571,7 +521,7 @@ impl Build<'_> {
                         }
                     }
                     let (top, [ua, uc]) = self
-                        .crossing([s, t], [j, next], &walls, fold, (budget, stop))?
+                        .crossing([s, t], [j, next], &walls, (budget, stop))?
                         .ok_or(seam)?;
                     let ascending = self.place.g > 0.0;
                     let mut end = ua;
@@ -660,30 +610,6 @@ impl Build<'_> {
                 _ => {}
             }
         }
-        // a folded wall is kept only where both its ends are cut past its folds: its offset
-        // between the cuts no longer folds (row `PF2845`); else its fold check's refusal
-        for (k, s) in segs.iter().enumerate() {
-            let Some(Some(refusal)) = folded.get(k) else {
-                continue;
-            };
-            let Some(Some((w, Some(rule)))) = walls.get(k) else {
-                return Err(refusal.clone());
-            };
-            let along = w.along();
-            let own = |u: f64| {
-                let f = (u - along.min()) / along.length();
-                if self.place.g > 0.0 { f } else { 1.0 - f }
-            };
-            let (a, b) = (own(rule.min()), own(rule.max()));
-            let (lo, hi) = (a.min(b), a.max(b));
-            #[allow(clippy::cast_precision_loss, reason = "a small count")]
-            let clear = (0..=FOLD_SAMPLES)
-                .map(|i| lo + (hi - lo) * i as f64 / FOLD_SAMPLES as f64)
-                .all(|f| !folds(s, f, d));
-            if !clear {
-                return Err(refusal.clone());
-            }
-        }
         let mut ring = Ring {
             in_loop,
             segs: segs.to_vec(),
@@ -736,7 +662,6 @@ impl Build<'_> {
         [s, t]: [&Segment; 2],
         [j, next]: [usize; 2],
         walls: &[Option<(Wall, Option<Extent1d>)>],
-        fold: bool,
         (budget, stop): (&mut Budget, &Stop),
     ) -> Result<Option<(Point2, [f64; 2])>, TaperError> {
         let ascending = self.place.g > 0.0;
@@ -790,25 +715,11 @@ impl Build<'_> {
             }
             Err(_) => return Ok(None),
         };
-        // (row `PF2845`) at a fold, the crossing past it: where neither moved curve folds
-        // (the joints swallowtail touches the neighbours moved curve at the joint, and its
-        // interpolated row crosses it there within rounding)
-        let d = self.slope * self.h_top;
-        let past_fold = |seg: &Segment, x: &Side, u: f64| {
-            let f = if matches!(seg, Segment::Line { .. }) {
-                u
-            } else {
-                let f = (u - x.over.min()) / x.over.length();
-                if ascending { f } else { 1.0 - f }
-            };
-            !folds(seg, f, d)
-        };
         let far =
             |x: &Side, u: f64| (u - x.at_joint).abs() / x.over.length().max(f64::MIN_POSITIVE);
         let best = zeros
             .iter()
             .filter(|z| z.proved && z.to.is_none())
-            .filter(|z| !fold || (past_fold(s, &a, z.at[0]) && past_fold(t, &c, z.at[1])))
             .min_by(|p, q| {
                 let fp = far(&a, p.at[0]) + far(&c, p.at[1]);
                 let fq = far(&a, q.at[0]) + far(&c, q.at[1]);
@@ -925,50 +836,6 @@ impl Build<'_> {
         let c = NurbsCurve::new(k, pts, weights).map_err(CurveError::Nurbs)?;
         let range = Extent1d::new(0.0, top).ok_or(Defect::Interval)?;
         Ok((Curve::Nurbs(Arc::new(c)), range))
-    }
-
-    /// (row `PF2845`) A cubic's rows where its drafted wall folds, the pin's
-    /// `ruled_surface_from_offset` inputs (`CreateTaperExtrude` offsets the profile and trims
-    /// the offsets where they cross, `create_trimmed_offsets`, so a swallowtail at a joint is
-    /// cut away): at the start, the generator ([`Self::generator`]); at the top, its offset
-    /// by `t h` to the left, which passes a radius of curvature, interpolated through
-    /// [`FOLD_SAMPLES`] points of its definition at the generator's parameter. The fold
-    /// ends of that row are cut at the crossings with the neighbours' moved curves
-    /// ([`Self::crossing`]); the wall is ruled from the generator to what is left of it.
-    // sampled: the top row is interpolated, not fitted within a bound; the ruled wall is
-    // `Owed::RuledCorner` as every ruled wall here ([`Self::draft_face`])
-    fn folded_rows(&self, s: &Segment) -> Result<Wall, TaperError> {
-        let ascending = self.place.g > 0.0;
-        let (curve, range) = self.generator(s)?;
-        let Curve::Nurbs(bottom) = curve else {
-            return Err(defect());
-        };
-        let d = self.slope * self.h_top;
-        let mut data = Vec::with_capacity(FOLD_SAMPLES + 1);
-        let mut t = Vec::with_capacity(FOLD_SAMPLES + 1);
-        for i in 0..=FOLD_SAMPLES {
-            #[allow(clippy::cast_precision_loss, reason = "a small count")]
-            let f = i as f64 / FOLD_SAMPLES as f64;
-            let u = range.min() + f * range.length();
-            // the segment's own parameter there
-            let own = if ascending { f } else { 1.0 - f };
-            let nrm = left(s.derivative_at(own)).ok_or_else(defect)?;
-            let p = s.point_at(own);
-            data.push(
-                self.place
-                    .at(Point2::new(p.x + d * nrm.x, p.y + d * nrm.y), self.h_top)
-                    .to_array(),
-            );
-            t.push(u);
-        }
-        let top = interpolate(&data, &t, 3, &End::Point, &End::Point)
-            .map_err(|_| defect())?
-            .into_curve()
-            .map_err(CurveError::Nurbs)?;
-        Ok(Wall::Rows {
-            bottom: (*bottom).clone(),
-            top,
-        })
     }
 
     /// An arc's rows at a closing corner (PF1722), the pin's `ruled_surface_from_offset`

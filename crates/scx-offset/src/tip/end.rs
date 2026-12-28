@@ -352,17 +352,11 @@ impl Space {
     }
 }
 
-/// A flat face's outward plane, and how far the face runs on past its net ([`Face::outward_flat_past`]).
+/// A flat face's outward plane, and how far the face runs on past its net ([`Meter::flat`]).
 type Flat = ((Point3, Vec3), f64);
 
-/// The outward plane of `f`, a net paid for by its points.
 fn flat(f: Face<'_>, meter: &mut Meter<'_>) -> Result<Option<Flat>, LocalError> {
-    let points = match f.surface() {
-        Surface::Nurbs(net) => net.points().points().len(),
-        _ => 0,
-    };
-    meter.spend(1 + points)?;
-    Ok(f.outward_flat_past().map(|(at, n, past)| ((at, n), past)))
+    Ok(meter.flat(f)?.map(|(at, n, past)| ((at, n), past)))
 }
 
 /// Corners, and beside each the neighbour of the side from there to the next.

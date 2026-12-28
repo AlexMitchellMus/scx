@@ -1590,3 +1590,342 @@ fn a_bevel_used_up_is_on_one_budget() {
     let got = direct::move_faces(&b, &[cap], Motion::Offset(mm(-1.4)), cx);
     assert_eq!(got.err().map(|e| e.kind()), Some(ErrorKind::Cancelled));
 }
+
+fn corner_stock(r: f64, width: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    let b = scx_make::block(&Frame::WORLD, [mm(20.), mm(23.), mm(17.)], cx)
+        .unwrap()
+        .body;
+    let edge = b
+        .edges()
+        .find(|e| (e.start().point().z - e.end().point().z).abs() > 16.)
+        .unwrap();
+    let round = BlendAsk {
+        edges: vec![edge.id()],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let b = scx_blend::blend(&b, &[round], cx).unwrap().done.body;
+    let cap = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z < -0.99))
+        .unwrap()
+        .id();
+    let arc = b
+        .edges()
+        .find(|e| {
+            e.fins().any(|f| f.face == cap)
+                && e.fins()
+                    .any(|f| matches!(b.face(f.face).unwrap().surface(), Surface::Cylinder(_)))
+        })
+        .unwrap();
+    let chamfer = BlendAsk {
+        edges: vec![arc.id()],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(width))),
+        section: Section::Chord,
+    };
+    (scx_blend::blend(&b, &[chamfer], cx).unwrap().done.body, cap)
+}
+
+#[test]
+fn the_two_stops_go_with_the_chamfer_on_an_arc() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for (r, width) in [(0.45, 0.25), (2., 0.5)] {
+        let (b, cap) = corner_stock(r, width, cx);
+        let area = 20. * 23. - (1. - core::f64::consts::FRAC_PI_4) * r * r;
+        let small = direct::move_faces(&b, &[cap], Motion::Offset(mm(0.01 - width)), cx).unwrap();
+        assert_eq!(small.body.faces().len(), 10);
+        assert!(
+            small
+                .body
+                .faces()
+                .any(|f| matches!(f.surface(), Surface::Cone(_)))
+        );
+        for depth in [width, width + 0.125] {
+            let v = Vec3::Z * depth;
+            let asked = b
+                .face(cap)
+                .unwrap()
+                .surface()
+                .transformed(&Affine::translation(v))
+                .unwrap()
+                .0;
+            for edit in [
+                direct::move_faces(&b, &[cap], Motion::Offset(mm(-depth)), cx),
+                direct::move_faces(&b, &[cap], Motion::Translate(v), cx),
+                direct::replace_faces(&b, &[(cap, asked)], cx),
+            ] {
+                let done = edit.unwrap();
+                assert_eq!(done.body.faces().len(), 7);
+                assert_eq!(done.body.edges().len(), 15);
+                assert_eq!(done.changes.faces.kept(cap), [cap]);
+                no_tool(&done.changes);
+                assert!((valid(&done.body, cx) - area * (17. - depth)).abs() < 1e-7);
+                let back =
+                    direct::move_faces(&done.body, &[cap], Motion::Offset(mm(depth)), cx).unwrap();
+                assert_eq!(back.body.faces().len(), 7);
+                assert!((valid(&back.body, cx) - area * 17.).abs() < 1e-7);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_arc_ends_at_the_same_station_on_a_turned_corner() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, cap) = corner_stock(0.45, 0.25, cx);
+    let mut draft = b.edit();
+    let rotation = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.42).unwrap();
+    let shift = Affine::translation(Vec3::new(1000., -350., 1100.));
+    draft.transform(&(shift * rotation), &doc).unwrap();
+    let placed = draft.finish(&doc).unwrap().0;
+    for (depth, count) in [(0.249, 10), (0.25, 7), (0.251, 7)] {
+        let got = direct::move_faces(&placed, &[cap], Motion::Offset(mm(-depth)), cx).unwrap();
+        let flat = direct::move_faces(&b, &[cap], Motion::Offset(mm(-depth)), cx).unwrap();
+        assert_eq!(got.body.faces().len(), count);
+        assert!((valid(&got.body, cx) - valid(&flat.body, cx)).abs() < 1e-7);
+    }
+}
+
+/// The three faces are lost at one distance and touch, so they are told of once, on the new cap.
+/// The top may move in the same edit.
+#[test]
+fn the_arcs_lost_faces_are_told_once() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, cap) = corner_stock(2., 0.5, cx);
+    let area = 20. * 23. - (1. - core::f64::consts::FRAC_PI_4) * 4.;
+    let top = b
+        .faces()
+        .find(|f| f.uses().all(|u| (u.start().point().z - 17.).abs() < 1e-9))
+        .unwrap()
+        .id();
+    for (picks, depth, height) in [
+        (vec![cap], 0.5, 16.5),
+        (vec![cap], 0.75, 16.25),
+        (vec![cap, top], 0.75, 15.5),
+        (vec![top, cap], 0.75, 15.5),
+    ] {
+        let done = direct::move_faces(&b, &picks, Motion::Offset(mm(-depth)), cx).unwrap();
+        assert_eq!(done.body.faces().len(), 7);
+        assert!((valid(&done.body, cx) - area * height).abs() < 1e-7);
+        let [w] = &done.report.warnings[..] else {
+            panic!("{depth}: {:?}", done.report.warnings)
+        };
+        let WarningKind::FaceUsedUp {
+            at,
+            after: Some(after),
+            others: 2,
+            ..
+        } = w.kind
+        else {
+            panic!("{depth}: {w:?}")
+        };
+        assert!((after.mm() - 0.5).abs() < 1e-8);
+        // at an end of the arc, on the cap it has now
+        let Surface::Cylinder(c) = b.face(wall(&b)).unwrap().surface() else {
+            unreachable!()
+        };
+        let o = c.frame().origin();
+        let [x, y, z] = at.map(Mm::mm);
+        assert!((z - depth).abs() < 1e-8, "{depth}: {at:?}");
+        let off = [x - o.x, y - o.y].map(f64::abs);
+        assert!((off[0].max(off[1]) - 2.).abs() < 1e-8 && off[0].min(off[1]) < 1e-8);
+    }
+}
+
+/// A post of radius 2 and height 10 on z = 0, drawn as an arc that leaves out `gap` of a turn
+/// about +x and its two tangents, which meet on that axis; its bottom, the bottom's arc and its
+/// area.
+fn post(gap: f64, cx: &mut Cx<'_>) -> (Brep, FaceId, EdgeId, f64) {
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::Point2;
+    use scx_planar::Segment;
+    let (sin, cos) = scx_num::fmath::sin_cos(0.5 * gap);
+    let [o, p, q, tip] = [
+        [0., 0.],
+        [2. * cos, 2. * sin],
+        [2. * cos, -2. * sin],
+        [2. / cos, 0.],
+    ]
+    .map(|[x, y]| Point2::new(x, y));
+    let sides = vec![
+        Segment::arc(o, p, q, Sense::Forward),
+        Segment::line(q, tip),
+        Segment::line(tip, p),
+    ];
+    let region = scx_planar::Region::new(sides, Vec::new(), cx.doc.resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.), mm(10.));
+    let post = scx_make::extrude(&region, &Frame::WORLD, span, cx)
+        .unwrap()
+        .body;
+    let cap = post
+        .faces()
+        .find(|f| f.uses().all(|u| u.start().point().z.abs() < 1e-9))
+        .unwrap()
+        .id();
+    let arc = post
+        .face(cap)
+        .unwrap()
+        .uses()
+        .map(scx_brep::Use::edge)
+        .find(|e| e.fins().any(|f| f.face == wall(&post)))
+        .unwrap()
+        .id();
+    let area = 2. * (core::f64::consts::TAU - gap) + 4. * sin / cos;
+    (post, cap, arc, area)
+}
+
+/// `post` with a chamfer of `width` on `arc`, and the chamfer's three faces.
+fn stopped(post: &Brep, arc: EdgeId, width: f64, cx: &mut Cx<'_>) -> (Brep, Vec<FaceId>) {
+    let chamfer = BlendAsk {
+        edges: vec![arc],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(width))),
+        section: Section::Chord,
+    };
+    let b = scx_blend::blend(post, &[chamfer], cx).unwrap().done.body;
+    let new: Vec<_> = b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|&f| post.face(f).is_none())
+        .collect();
+    assert_eq!(new.len(), 3);
+    (b, new)
+}
+
+/// A chamfer nearly as deep as the radius goes with its stops, in a move and on its own: the arc
+/// put back is the long way round, also where the short way is nearer the stops.
+#[test]
+fn a_deep_chamfer_round_most_of_a_post_closes_the_long_way() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for gap in [90_f64, 120.] {
+        let (post, cap, arc, area) = post(gap.to_radians(), cx);
+        for width in [0.5, 1.8] {
+            let (b, new) = stopped(&post, arc, width, cx);
+            let depth = width + 0.1;
+            let done = direct::move_faces(&b, &[cap], Motion::Offset(mm(-depth)), cx).unwrap();
+            assert_eq!(done.body.faces().len(), 5, "{gap} {width}");
+            assert!((valid(&done.body, cx) - area * (10. - depth)).abs() < 1e-7);
+            let whole = scx_local::delete_picks_alone(&b, &new, cx).unwrap();
+            assert!((valid(&whole.body, cx) - area * 10.).abs() < 1e-7);
+        }
+    }
+}
+
+/// The feet of the stops and the arc between them may be in pieces, at either end or both: the
+/// arc put back is still the long way round, whichever piece the run starts with.
+#[test]
+fn a_foot_in_pieces_does_not_turn_the_arc_put_back() {
+    use scx_brep::EdgeShape;
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let feet: [&[f64]; 4] = [&[], &[1.98, 1.96], &[0.21, 0.22], &[1.96, 1.1, 0.3]];
+    for gap in [90_f64, 120.] {
+        let (post, cap, arc, area) = post(gap.to_radians(), cx);
+        let (b, new) = stopped(&post, arc, 1.8, cx);
+        for upper in feet {
+            for lower in feet {
+                for bow in [&[][..], &[0.03], &[0.4, 0.9]] {
+                    let mut cut = b.clone();
+                    let off = |p: Point3| (p - Point3::ORIGIN).length();
+                    for (side, at) in [(1., upper), (-1., lower)] {
+                        for &r in at {
+                            let foot =
+                                cut.face(cap)
+                                    .unwrap()
+                                    .uses()
+                                    .map(scx_brep::Use::edge)
+                                    .find(|e| {
+                                        let (p, q) = (e.start().point(), e.end().point());
+                                        let [lo, hi] = [off(p).min(off(q)), off(p).max(off(q))];
+                                        lo < r
+                                            && r < hi
+                                            && hi < 2.1
+                                            && p.y * side > 0.
+                                            && q.y * side > 0.
+                                    });
+                            let foot = foot.unwrap();
+                            let EdgeShape::Curve { interval, .. } = foot.shape() else {
+                                unreachable!()
+                            };
+                            let (p, q) = (off(foot.start().point()), off(foot.end().point()));
+                            let t = interval.min() + interval.length() * (r - p) / (q - p);
+                            cut = scx_local::split_edge(&cut, foot.id(), t, cx)
+                                .unwrap()
+                                .done
+                                .body;
+                        }
+                    }
+                    for &part in bow {
+                        let edge =
+                            cut.face(cap)
+                                .unwrap()
+                                .uses()
+                                .map(scx_brep::Use::edge)
+                                .find(|e| {
+                                    let EdgeShape::Curve { curve, .. } = e.shape() else {
+                                        return false;
+                                    };
+                                    matches!(curve, scx_curve::Curve::Circle(_))
+                                });
+                        let edge = edge.unwrap();
+                        let EdgeShape::Curve { interval, .. } = edge.shape() else {
+                            unreachable!()
+                        };
+                        let t = interval.min() + interval.length() * part;
+                        cut = scx_local::split_edge(&cut, edge.id(), t, cx)
+                            .unwrap()
+                            .done
+                            .body;
+                    }
+                    let whole = scx_local::delete_picks_alone(&cut, &new, cx)
+                        .unwrap_or_else(|e| panic!("{gap} {upper:?} {lower:?} {bow:?}: {e:?}"));
+                    assert!((valid(&whole.body, cx) - area * 10.).abs() < 1e-7);
+                }
+            }
+        }
+    }
+}
+
+/// Several separate caps on such arcs move in one edit, each with its own chamfer gone.
+#[test]
+fn separate_caps_on_arcs_move_together() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (one, _) = corner_stock(2., 0.5, cx);
+    let area = 20. * 23. - (1. - core::f64::consts::FRAC_PI_4) * 4.;
+    let mut b = one.clone();
+    for n in 1..=4_u8 {
+        if n > 1 {
+            let mut next = one.edit();
+            let shift = Affine::translation(Vec3::X * (30. * f64::from(n - 1)));
+            next.transform(&shift, &doc).unwrap();
+            let next = next.finish(&doc).unwrap().0;
+            let mut all = b.edit();
+            all.append(&next).unwrap();
+            b = all.finish(&doc).unwrap().0;
+        }
+        let caps: Vec<_> = b
+            .faces()
+            .filter(|f| f.uses().all(|u| u.start().point().z.abs() < 1e-9))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(caps.len(), usize::from(n));
+        let by = Motion::Offset(mm(-0.75));
+        let done = direct::move_faces(&b, &caps, by, cx).unwrap();
+        assert_eq!(done.body.faces().len(), 7 * caps.len());
+        let right = area * 16.25 * f64::from(n);
+        assert!((valid(&done.body, cx) - right).abs() < 1e-7 * f64::from(n));
+        for &cap in &caps {
+            assert_eq!(done.changes.faces.kept(cap), [cap]);
+        }
+    }
+}

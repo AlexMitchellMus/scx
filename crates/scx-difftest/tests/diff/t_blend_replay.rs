@@ -6494,30 +6494,20 @@ fn concave_nxn_corners_on_cubic_and_drafted_walls_are_the_rolled_ball() {
     }
 }
 
-/// Row `PF2845`: the drafted spline wall drafted in by 0.05 and 0.087 rad was refused
-/// `TaperRefusal::Folds` before the blend ran (the cubic's offset passes its radius of
-/// curvature at both its smooth joints). The pin trims the offsets where they cross and
-/// builds the wall; scx now does too (scx-taper
-/// `a_cubics_wall_folding_at_its_smooth_joints_is_cut_where_the_moved_curves_cross`), and
-/// the step's corners blend as on the other drafts, with no `Full` finding (row `PF7525`).
-/// The built wall stands up to 1.3e-3 and 4.4e-3 mm off the cubic's exact offset, so what is held
-/// is what the ball takes off: near what it takes off the exact wall, from outside the kernel. The
-/// one-pass patch took 6.0e-3 and 1.35e-2 mm3 less than that.
+/// Row `PF7924`: the drafted spline wall leaning in by 0.03 rad, its top's offset within a tenth
+/// of the cubic's least radius of curvature (it had no proved fit there): the step's corners are
+/// the rolled ball, at the volume of the exact offset wall's body less what the ball takes, from
+/// outside the kernel. At 0.05 and 0.087 rad the wall folds and is refused (scx-taper
+/// `a_cubics_wall_folding_at_its_smooth_joints_is_refused_at_the_height_it_folds`).
 #[test]
-fn pf2845_a_drafted_wall_folding_at_its_joints_builds_and_its_corner_blends() {
-    // (draft, K, what the ball takes off the exact wall's body, how near)
-    for (draft, k, truth, within) in [
-        (0.05, 0.3, 6.441_101_240, 1.5e-3),
-        (0.087, 0.6, 6.056_712_728, 4e-3),
-    ] {
-        let at = format!("draft {draft} K {k}");
-        let b = step_by_drafted_spline(draft, 2.0);
+fn pf7924_a_drafted_wall_just_short_of_its_fold_builds_and_its_corner_blends() {
+    for (k, truth) in [(0.3, 991.721_269_445), (0.6, 992.083_675_413)] {
+        let at = format!("draft 0.03 K {k}");
+        let b = step_by_drafted_spline(0.03, 2.0);
+        let sharp = scx_volume(&b).unwrap();
+        assert!((sharp - 998.188_495_387).abs() <= 1e-6, "{at}: {sharp}");
         let done = step_rounded(&b, k, 0.5).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+        clean_solid_near(&done, &at, truth, rolled_share());
         nothing_found_in_full(&done, &at);
-        let taken = scx_volume(&b).unwrap() - scx_volume(&done).unwrap();
-        assert!(
-            (taken - truth).abs() <= within,
-            "{at}: {taken} taken for {truth}"
-        );
     }
 }

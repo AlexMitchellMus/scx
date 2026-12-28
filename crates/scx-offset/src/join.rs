@@ -117,7 +117,8 @@ impl scx_brep::op::NoSkips for Offset {
 /// `body` with each face of `asks` offset by its distance away from the material (positive
 /// grows a solid there), joined by `join` (module docs).
 ///
-/// The work in the report is the replacement's intersections plus the reach's units. A face
+/// The work in the report is the replacement's intersections plus the reach's units and the reading of a
+/// second stop passed, which is refused (row PF11267). A face
 /// used up on the way is said, once for each event (`FaceUsedUp`, row `PF7500`), and so is a
 /// face a flat one went past and left where it was (`LeftStanding`, row `PF8520`), and one whose end
 /// it ran on past (`EndRunsOn`, row `PF10599`); the shells
@@ -149,8 +150,10 @@ pub fn offset_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let picked: Vec<_> = asks.iter().map(|a| a.0).collect();
+    let before = cx.scratch.charged();
     let done = something_left(offset_unsaid(body, asks, join, cx)?)?;
     let done = in_all(crate::shells_meet::apart(body, done, cx)?, cx)?;
+    note_said(&done, before, cx);
     let done = done.say_used_up(body, &picked);
     let goes = |&(f, d): &(FaceId, Length)| (f, scx_local::Goes::Out(d.mm()));
     let goes: Vec<_> = asks.iter().map(goes).collect();
@@ -459,6 +462,14 @@ fn in_all(done: Done<Offset>, cx: &Cx<'_>) -> Result<Done<Offset>, OffsetError> 
     Ok(done)
 }
 
+/// Notes in the scratch what `done` says of its work and no step noted there, the scratch having
+/// stood at `before`: a caller that keeps its own balance reads it from the scratch.
+fn note_said(done: &Done<Offset>, before: u64, cx: &mut Cx<'_>) {
+    let report = &done.report;
+    let noted = cx.scratch.charged() - before;
+    cx.scratch.note_charged(report.work.saturating_sub(noted));
+}
+
 /// [`offset_faces_by`] for a body offset whole (the pin's shell or solid offset,
 /// [`Offsetting::Body`]): the shell's and the thin wall's routes, which read a change of
 /// topology to take their fallbacks.
@@ -683,7 +694,11 @@ fn joined(
         return joined_whole(body, own, asks, offsetting, join, cx);
     }
     let mut budget = cx.budget();
+    let before = cx.scratch.charged();
     let walked = crate::between::staged(body, own, asks, &mut budget, cx);
+    // what it read by itself is noted as its steps' work is
+    let noted = cx.scratch.charged() - before;
+    cx.scratch.note_charged(budget.used().saturating_sub(noted));
     if walked.is_err() {
         cx.scratch.note_unreported(budget.used());
     }
@@ -691,8 +706,7 @@ fn joined(
         return settled(done, &mut budget).map(Gated::unpassed);
     }
     // What it read of a closing it leaves to the routes below is counted with them.
-    let read = budget.used();
-    if read == 0 {
+    if budget.used() == 0 {
         return joined_whole(body, own, asks, offsetting, join, cx);
     }
     let made = counted(
@@ -702,7 +716,7 @@ fn joined(
         |g| Some(&g.done.report),
     )?;
     if made.is_err() {
-        cx.scratch.note_unreported(read);
+        cx.scratch.note_unreported(budget.used());
     }
     let Gated { done, passed } = made?;
     let done = settled(done, &mut budget)?;
@@ -718,12 +732,6 @@ fn joined_whole(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
-    let extend = |body: &Brep, cx: &mut Cx<'_>| match crate::blends::with_blends(
-        body, own, asks, offsetting, cx,
-    )? {
-        Some(made) => Ok(made),
-        None => extend_resolved(body, asks, &[], offsetting, cx),
-    };
     // A lens whose offset is empty is deleted, its neighbours meeting across it, and the
     // rest offset; the offset must keep inside the lens's moved plane (the pin's
     // `empty_lens`, `crate::lens`).
@@ -746,22 +754,50 @@ fn joined_whole(
         Join::Extend => match crate::standing::over_moved_round(body, asks, cx)? {
             Some((round, on, d)) => {
                 let refuse = || crate::standing::refused(round);
-                let extend = |b: &Brep, cx: &mut Cx<'_>| extend(b, cx).map(|g| g.done);
+                let extend = |b: &Brep, cx: &mut Cx<'_>| {
+                    crate::blends::extended(b, own, asks, offsetting, cx).map(|g| g.done)
+                };
                 crate::standing::without(body, &on.ok_or_else(refuse)?, d, cx, extend)?
                     .map(Gated::unpassed)
                     .ok_or_else(refuse)
             }
-            // A move that refuses with a plain hole opening on a moved plane is made again
-            // with the holes filled first and drilled again after; that failing too, the
-            // first refusal stands (the pin's #24675 retry, `crate::holes`, Owed::PinRetry).
-            None => match extend(body, cx) {
-                Err(first) => crate::holes::without_holes(body, own, asks, offsetting, first, cx)
-                    .map(Gated::unpassed),
-                made => made,
-            },
+            None => extended_or_without_holes(body, own, asks, offsetting, cx),
         },
         Join::Round => crate::round::round(body, asks, offsetting, cx).map(Gated::unpassed),
     }
+}
+
+/// [`crate::blends::extended`]. A move that refuses with a plain hole opening on a moved plane is made
+/// again with the holes filled first and drilled again after; that failing too, the first refusal
+/// stands (the pin's #24675 retry, `crate::holes`, `Owed::PinRetry`). The retry is handed what the first
+/// left; each of its own drills and cuts still has all of that. A refusal notes what both spent.
+fn extended_or_without_holes(
+    body: &Brep,
+    own: &OwnSurfaces,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
+    let mut budget = cx.budget();
+    let first = counted(
+        &mut budget,
+        cx,
+        |cx| crate::blends::extended(body, own, asks, offsetting, cx),
+        |g| Some(&g.done.report),
+    );
+    let made = match first {
+        Ok(Err(first)) => counted(
+            &mut budget,
+            cx,
+            |cx| crate::holes::without_holes(body, own, asks, offsetting, first, cx),
+            |d| Some(&d.report),
+        )
+        .and_then(|made| settled(made?, &mut budget))
+        .map(Gated::unpassed),
+        Ok(made) => made,
+        Err(e) => Err(e),
+    };
+    made.inspect_err(|_| cx.scratch.note_unreported(budget.used()))
 }
 
 /// How far past its radius a ball is offset inward, when `refused` is a face's radius

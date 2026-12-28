@@ -34,7 +34,7 @@ use core::cmp::Ordering;
 use std::collections::HashMap;
 
 use scx_base::hash::FixedState;
-use scx_curve::{Circle2, Curve2};
+use scx_curve::{Circle2, Curve, Curve2};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -45,6 +45,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs::Approach;
 
 use crate::cells::parts;
+use crate::paying::{Free, Parts, Payer, READ_PER_UNIT, paid};
 use crate::record::{EdgeUse, FaceRecord, LoopRecord, UseGeom};
 
 /// Where a uv point lies against a face's region, as far as the enclosures prove.
@@ -97,6 +98,12 @@ const AREA_REFINE: [(usize, bool); 8] = [
 /// refused before its first round.
 const ADAPT_ROUNDS: u32 = 24;
 const ADAPT_PARTS: usize = 4096;
+/// Poles read between two payments.
+const BLOCK: usize = 4096;
+/// The most whole turns a query's point is lifted by in one direction, and how far out a whole
+/// number of turns is told: past them it has no answer.
+const MOST_LIFTS: i64 = 1 << 16;
+const FAR_TURNS: f64 = 2_251_799_813_685_248.0;
 /// Pieces per leaf of the box tree.
 const LEAF: usize = 4;
 /// Halvings of one piece before a point meeting its box is [`UvSide::Near`].
@@ -110,11 +117,86 @@ const DEPTH: u32 = 48;
 const CENTRED_FROM: u32 = 8;
 /// Box evaluations one query may spend on halvings before it answers `None`.
 const BUDGET: u32 = 4096;
+/// Where a piece is halved, as a share of it: the first whose point tells ([`split`]).
+const SPLIT_AT: [f64; 5] = [0.5, 0.375, 0.625, 0.4375, 0.5625];
 /// Rays tried from a point: the four axis directions, then four oblique ones ([`rot`]).
 const RAYS: u8 = 8;
 /// The slope of the oblique rays against the axis ones: the golden ratio's inverse, far
 /// from any dyadic angle or small rational slope a model's vertices could share.
 const OBLIQUE: f64 = 0.618_033_988_749_894_9;
+
+/// The region one record bounds, read for a caller with a budget: each step is paid for before it is
+/// done, where [`FaceRecord::is_bounded_region`] and [`FaceRecord::contains_uv`] read a boundary
+/// whole and look at no budget. The answers are theirs, but `None` where one step alone would take
+/// more than some milliseconds.
+#[derive(Debug, Clone)]
+pub struct PaidRegion {
+    rec: FaceRecord,
+    boundary: Boundary,
+    ends: Vec<(P, P)>,
+}
+
+impl PaidRegion {
+    /// Reads the boundary of `rec`; `pay` is asked before each step for what it takes, a unit being
+    /// an enclosure of one span of a curve or a pass over 16 stored poles or uses.
+    ///
+    /// # Errors
+    ///
+    /// The first error of `pay`, which is not asked again.
+    pub fn read<E>(rec: FaceRecord, pay: &mut impl FnMut(u64) -> Result<(), E>) -> Result<Self, E> {
+        let mut ends = Vec::new();
+        let boundary = paid(pay, |pay| {
+            Boundary::made_paid(&rec, None, Some(&mut ends), pay)
+        })?;
+        Ok(Self {
+            rec,
+            boundary,
+            ends,
+        })
+    }
+
+    /// The record.
+    #[must_use]
+    pub const fn record(&self) -> &FaceRecord {
+        &self.rec
+    }
+
+    /// The record, the boundary dropped.
+    #[must_use]
+    pub fn into_record(self) -> FaceRecord {
+        self.rec
+    }
+
+    /// [`FaceRecord::is_bounded_region`].
+    #[must_use]
+    pub fn is_bounded(&self) -> Option<bool> {
+        (self.boundary.is_decided()).then(|| self.boundary.is_bounded_region())
+    }
+
+    /// Enclosures of where each use starts and ends, the uses in the loops' order and each in its
+    /// loop's direction: what the boundary itself joins. Empty where a use has none, and none for
+    /// those of a loop of points alone.
+    #[must_use]
+    pub fn use_ends(&self) -> &[(Point2<Ivl>, Point2<Ivl>)] {
+        &self.ends
+    }
+
+    /// Where the whole of `cell` lies: [`UvSide::Inside`] or [`UvSide::Outside`] where the boundary
+    /// is proved off it, [`UvSide::Near`] where it may meet it, `None` where that is not told.
+    ///
+    /// # Errors
+    ///
+    /// The first error of `pay`, which is not asked again.
+    pub fn side_cell<E>(
+        &self,
+        cell: Extent2d,
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        paid(pay, |pay| {
+            self.boundary.side_cell_paid(&self.rec, cell, None, pay)
+        })
+    }
+}
 
 /// An enclosure of a uv point.
 type P = Point2<Ivl>;
@@ -338,11 +420,11 @@ pub(crate) fn loop_signs(rec: &FaceRecord, loops: &[&[EdgeUse]]) -> Vec<Option<O
                 rec.sides,
                 vec![LoopRecord::new(uses.to_vec())],
             );
-            let mut tree = Tree::build(&one, None, &mut |_| true)?;
+            let mut tree = Tree::build(&one, None, None, &mut Free)?;
             if tree.runs.is_empty() {
                 return None;
             }
-            tree.area_sign(&one, None, &mut |_| true)
+            tree.area_sign(&one, None, &mut Free)
         })
         .collect()
 }
@@ -350,11 +432,12 @@ pub(crate) fn loop_signs(rec: &FaceRecord, loops: &[&[EdgeUse]]) -> Vec<Option<O
 /// [`FaceRecord::is_bounded_region`] of `rec`, read afresh with `each` asked before every enclosure
 /// of a part of a curved pcurve, told its [`part_work`]: `None`, too, as soon as it answers `false`.
 pub(crate) fn is_bounded(rec: &FaceRecord, each: &mut impl FnMut(usize) -> bool) -> Option<bool> {
-    let mut tree = Tree::build(rec, None, each)?;
+    let mut pay = Parts::new(each);
+    let mut tree = Tree::build(rec, None, None, &mut pay)?;
     if tree.runs.is_empty() {
         return Some(false);
     }
-    let sign = tree.area_sign(rec, None, each)?;
+    let sign = tree.area_sign(rec, None, &mut pay)?;
     Some(sign == Ordering::Greater)
 }
 
@@ -365,7 +448,7 @@ pub(crate) fn is_bounded(rec: &FaceRecord, each: &mut impl FnMut(usize) -> bool)
 /// many spans which the shift's plain numbers leave out ([`OnChart::spans_over`]).
 ///
 /// [`OnChart::spans_over`]: scx_curve::OnChart::spans_over
-fn part_work(curve: &Curve2, a: f64, b: f64) -> usize {
+pub(crate) fn part_work(curve: &Curve2, a: f64, b: f64) -> usize {
     match curve {
         Curve2::Nurbs(n) => {
             let more = knots_within(n.knots(), a, b);
@@ -378,7 +461,7 @@ fn part_work(curve: &Curve2, a: f64, b: f64) -> usize {
 
 /// What the point of `curve` at `t` ([`at`]) comes to past one span, which goes with its part: a shifted
 /// chart curve's is read over a range as well. 0 for any other curve.
-fn point_work(curve: &Curve2, t: f64) -> usize {
+pub(crate) fn point_work(curve: &Curve2, t: f64) -> usize {
     match curve {
         Curve2::OnChart(on) => on.spans_over(t, t).saturating_sub(1),
         _ => 0,
@@ -397,7 +480,7 @@ fn area_work(curve: &Curve2, a: f64, b: f64, taylor: bool) -> usize {
 }
 
 /// How many of `knots`, in order, lie strictly between `a` and `b`.
-fn knots_within(knots: &[f64], a: f64, b: f64) -> usize {
+pub(crate) fn knots_within(knots: &[f64], a: f64, b: f64) -> usize {
     let (past, before) = (
         knots.partition_point(|&t| t <= a),
         knots.partition_point(|&t| t < b),
@@ -415,8 +498,19 @@ impl Boundary {
     /// The boundary of `rec`, the same bits as [`Boundary::build`], each loop `seed` kept
     /// taking its pieces (and its part of the area, where the centre is the same) from it.
     pub(crate) fn made(rec: &FaceRecord, seed: Option<&Seed>) -> Self {
+        Self::made_paid(rec, seed, None, &mut Free)
+    }
+
+    /// [`Boundary::made`], each step paid for first, and the ends of each use of its loops kept in
+    /// `ends`. Where `pay` ends it, it is no answer.
+    fn made_paid(
+        rec: &FaceRecord,
+        seed: Option<&Seed>,
+        ends: Option<&mut Vec<(P, P)>>,
+        pay: &mut impl Payer,
+    ) -> Self {
         let window = window(&rec.surface);
-        let Some(mut tree) = Tree::build(rec, seed, &mut |_| true) else {
+        let Some(mut tree) = Tree::build(rec, seed, ends, pay) else {
             return Self {
                 uv_box: None,
                 tree: None,
@@ -427,7 +521,7 @@ impl Boundary {
             Some(Ordering::Less)
         } else {
             let seed = seed.filter(|s| s.c == centre(tree.hull));
-            tree.area_sign(rec, seed, &mut |_| true)
+            tree.area_sign(rec, seed, pay)
         };
         if sign == Some(Ordering::Greater) {
             tree.w_in = 1;
@@ -540,9 +634,9 @@ impl Boundary {
         };
         let us = lifts(dom.u, p.x, hull.min().x, hull.max().x)?;
         let vs = lifts(dom.v, p.y, hull.min().y, hull.max().y)?;
-        match tree.winding_of_lifts(rec, &us, &vs, kept) {
+        match tree.winding_of_lifts(rec, &us, &vs, kept, &mut Free) {
             Step::Near => Some(UvSide::Near),
-            Step::Undecided => None,
+            Step::Undecided | Step::Unpaid => None,
             Step::Count(w) if w != tree.w_in => Some(UvSide::Outside),
             Step::Count(_) if edge => Some(UvSide::Near),
             Step::Count(_) => Some(UvSide::Inside),
@@ -567,6 +661,17 @@ impl Boundary {
         cell: Extent2d,
         kept: Option<&mut Enclosed>,
     ) -> Option<UvSide> {
+        self.side_cell_paid(rec, cell, kept, &mut Free)
+    }
+
+    /// [`Boundary::side_cell_kept`], each step paid for first; `None` too where `pay` ends it.
+    fn side_cell_paid(
+        &self,
+        rec: &FaceRecord,
+        cell: Extent2d,
+        kept: Option<&mut Enclosed>,
+        pay: &mut impl Payer,
+    ) -> Option<UvSide> {
         let tree = self.tree.as_ref().filter(|_| self.decided)?;
         let (lo, hi) = (cell.min(), cell.max());
         if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
@@ -584,9 +689,15 @@ impl Boundary {
         let Some(hull) = tree.hull else {
             return Some(if edge { UvSide::Near } else { UvSide::Inside });
         };
-        let us = lifts_over(dom.u, lo.x, hi.x, hull.min().x, hull.max().x)?;
-        let vs = lifts_over(dom.v, lo.y, hi.y, hull.min().y, hull.max().y)?;
-        match tree.winding_of_lifts(rec, &us, &vs, kept) {
+        // the very lists collected, no longer than MOST_LIFTS each
+        let us = Lifts::over(dom.u, [lo.x, hi.x], [hull.min().x, hull.max().x])?;
+        let vs = Lifts::over(dom.v, [lo.y, hi.y], [hull.min().y, hull.max().y])?;
+        if !pay.stores(|| 1 + (us.len() + vs.len()) / READ_PER_UNIT) {
+            return None;
+        }
+        let (us, vs) = (us.list(), vs.list());
+        match tree.winding_of_lifts(rec, &us, &vs, kept, pay) {
+            Step::Unpaid => None,
             Step::Count(w) if w != tree.w_in => Some(UvSide::Outside),
             Step::Undecided if !edge => None,
             Step::Count(_) if !edge => Some(UvSide::Inside),
@@ -598,15 +709,19 @@ impl Boundary {
 impl Tree {
     /// The pieces and tree of `rec`'s loops; `None` when a piece cannot be enclosed. A
     /// loop `seed` kept takes its pieces (their boxes and starts are a function of the loop
-    /// alone). `each` as in [`is_bounded`].
+    /// alone). `pay` is asked before each step, and ends it with `None`.
     fn build(
         rec: &FaceRecord,
         seed: Option<&Seed>,
-        each: &mut impl FnMut(usize) -> bool,
+        mut kept_ends: Option<&mut Vec<(P, P)>>,
+        pay: &mut impl Payer,
     ) -> Option<Self> {
         let mut pieces = Vec::new();
         let mut runs = Vec::new();
         for (li, lp) in rec.loops.iter().enumerate() {
+            if !pay.stores(|| 1 + lp.uses.len() / READ_PER_UNIT) {
+                return None;
+            }
             if lp.uses.iter().all(|u| matches!(u.geom, UseGeom::Point(_))) {
                 // A loop of points (or none) bounds no area.
                 continue;
@@ -637,7 +752,11 @@ impl Tree {
                 });
                 continue;
             }
-            let ends: Vec<(P, P)> = lp.uses.iter().map(use_ends).collect::<Option<_>>()?;
+            let ended: Vec<Ended> =
+                (lp.uses.iter().map(|u| use_ends(u, pay))).collect::<Option<_>>()?;
+            if let Some(kept) = &mut kept_ends {
+                kept.extend(ended.iter().map(|e| e.ends));
+            }
             for (ui, u) in lp.uses.iter().enumerate() {
                 if let UseGeom::Pcurve { curve, interval } = &u.geom {
                     let rev = u.sense == Sense::Reversed;
@@ -647,10 +766,10 @@ impl Tree {
                         PARTS
                     };
                     let mut cut = Vec::new();
-                    let hold = control_box(curve, interval);
+                    let hold = ended.get(ui)?.hold;
                     for (a, b) in parts(interval.min(), interval.max(), n) {
                         let mut left = SPLIT_BUDGET;
-                        enclosed(curve, a, b, SPLITS, &mut left, &mut cut, each)?;
+                        enclosed(curve, a, b, SPLITS, &mut left, &mut cut, pay)?;
                     }
                     if rev {
                         cut.reverse();
@@ -658,7 +777,7 @@ impl Tree {
                     for (a, b, bx) in cut {
                         let from = if rev { b } else { a };
                         let more = point_work(curve, from);
-                        if more > 0 && !each(more) {
+                        if more > 0 && !pay.takes(|| more) {
                             return None;
                         }
                         pieces.push(Piece {
@@ -674,8 +793,8 @@ impl Tree {
                         });
                     }
                 }
-                let end = ends.get(ui)?.1;
-                let next = ends.get((ui + 1) % ends.len())?.0;
+                let end = ended.get(ui)?.ends.1;
+                let next = ended.get((ui + 1) % ended.len())?.ends.0;
                 if !same_point(end, next) {
                     pieces.push(Piece {
                         start: end,
@@ -694,6 +813,11 @@ impl Tree {
             }
         }
         let mut nodes = Vec::new();
+        // each level of the tree reads every box once
+        let levels = || (pieces.len().max(1).ilog2() + 2) as usize;
+        if !pay.stores(|| 1 + pieces.len() * levels() / READ_PER_UNIT) {
+            return None;
+        }
         for run in &mut runs {
             run.root = node(&pieces, run.first, run.end, &mut nodes)?;
         }
@@ -719,13 +843,16 @@ impl Tree {
     /// perf: a slit alone holds exactly none, whose sign no refinement of its two runs shows (the
     /// helix two walls touch along, row PF7888).
     ///
-    /// `each` as in [`is_bounded`].
+    /// `pay` is asked before each step, and ends it with `None`.
     fn area_sign(
         &mut self,
         rec: &FaceRecord,
         seed: Option<&Seed>,
-        each: &mut impl FnMut(usize) -> bool,
+        pay: &mut impl Payer,
     ) -> Option<Ordering> {
+        if !pay.stores(|| undone_work(rec)) {
+            return None;
+        }
         let undone: Vec<(u32, u32)> = self
             .runs
             .iter()
@@ -733,7 +860,7 @@ impl Tree {
             .flat_map(|(lp, uses)| uses.into_iter().map(move |us| (lp, us as u32)))
             .collect();
         for (at, (k, taylor)) in AREA_REFINE.into_iter().enumerate() {
-            let a = self.area(rec, &undone, at, (k, taylor), seed, each);
+            let a = self.area(rec, &undone, at, (k, taylor), seed, pay);
             let Some(a) = a else {
                 // Only whole refinements are kept. A part this cut leaves without an enclosure (its
                 // end beside a pole) is halved alone below.
@@ -747,7 +874,7 @@ impl Tree {
                 return Some(Ordering::Less);
             }
         }
-        self.adapt_sign(rec, &undone, each)
+        self.adapt_sign(rec, &undone, pay)
     }
 
     /// The sign of the last cut's area with its widest curved parts halved in rounds:
@@ -758,7 +885,7 @@ impl Tree {
         &self,
         rec: &FaceRecord,
         undone: &[(u32, u32)],
-        each: &mut impl FnMut(usize) -> bool,
+        pay: &mut impl Payer,
     ) -> Option<Ordering> {
         let c = Ivl::from(self.hull?.mid().x);
         let (k, taylor) = *AREA_REFINE.last()?;
@@ -767,7 +894,7 @@ impl Tree {
         let mut curved: Vec<(&Curve2, f64, f64, bool, Ivl)> = Vec::new();
         for run in &self.runs {
             for i in run.first..run.end {
-                match self.piece_area(rec, undone, run, i, c, each)? {
+                match self.piece_area(rec, undone, run, i, c, pay)? {
                     Contrib::Fixed(a) => fixed = fixed + a,
                     Contrib::Curved(curve, lo, hi, rev) => {
                         for (a, b) in parts(lo, hi, k) {
@@ -776,7 +903,7 @@ impl Tree {
                                 a,
                                 b,
                                 rev,
-                                paid_area(curve, [a, b], c, taylor, each)?,
+                                paid_area(curve, [a, b], c, taylor, pay)?,
                             ));
                         }
                     }
@@ -787,6 +914,10 @@ impl Tree {
         // The parts the rounds add, against [`ADAPT_PARTS`].
         let mut added = 0_usize;
         for _ in 0..ADAPT_ROUNDS {
+            // each round goes over all of them a few times
+            if !pay.stores(|| 1 + curved.len() / 4) {
+                return None;
+            }
             let total = curved
                 .iter()
                 .fold(fixed, |t, &(_, _, _, rev, a)| t + signed(rev, a));
@@ -815,8 +946,8 @@ impl Tree {
                 if !(a < m && m < b) {
                     return None;
                 }
-                next.push((curve, a, m, rev, paid_area(curve, [a, m], c, taylor, each)?));
-                next.push((curve, m, b, rev, paid_area(curve, [m, b], c, taylor, each)?));
+                next.push((curve, a, m, rev, paid_area(curve, [a, m], c, taylor, pay)?));
+                next.push((curve, m, b, rev, paid_area(curve, [m, b], c, taylor, pay)?));
             }
             curved = next;
         }
@@ -833,7 +964,7 @@ impl Tree {
         at: usize,
         (k, taylor): (usize, bool),
         seed: Option<&Seed>,
-        each: &mut impl FnMut(usize) -> bool,
+        pay: &mut impl Payer,
     ) -> Option<Ivl> {
         let c = Ivl::from(self.hull?.mid().x);
         self.areas.reserve_exact(self.runs.len());
@@ -849,7 +980,7 @@ impl Tree {
             });
             let part = match kept {
                 Some(a) => a,
-                None => self.run_area(rec, undone, run, c, (k, taylor), each)?,
+                None => self.run_area(rec, undone, run, c, (k, taylor), pay)?,
             };
             self.areas.push(part);
             total = total + part;
@@ -866,17 +997,20 @@ impl Tree {
         run: &Run,
         c: Ivl,
         (k, taylor): (usize, bool),
-        each: &mut impl FnMut(usize) -> bool,
+        pay: &mut impl Payer,
     ) -> Option<Ivl> {
+        if !pay.stores(|| 1 + (run.end - run.first) as usize / READ_PER_UNIT) {
+            return None;
+        }
         let mut total = Ivl::from(0.0);
         for i in run.first..run.end {
             total = total
-                + match self.piece_area(rec, undone, run, i, c, each)? {
+                + match self.piece_area(rec, undone, run, i, c, pay)? {
                     Contrib::Fixed(a) => a,
                     Contrib::Curved(curve, lo, hi, rev) => {
                         let mut sum = Ivl::from(0.0);
                         for (a, b) in parts(lo, hi, k) {
-                            sum = sum + paid_area(curve, [a, b], c, taylor, each)?;
+                            sum = sum + paid_area(curve, [a, b], c, taylor, pay)?;
                         }
                         if rev { neg(sum) } else { sum }
                     }
@@ -895,7 +1029,7 @@ impl Tree {
         run: &Run,
         i: u32,
         c: Ivl,
-        each: &mut impl FnMut(usize) -> bool,
+        pay: &mut impl Payer,
     ) -> Option<Contrib<'r>> {
         let piece = self.pieces.get(i as usize)?;
         let end = self.end_of(run, i)?;
@@ -916,7 +1050,7 @@ impl Tree {
                 if matches!(curve, Curve2::Line(_)) {
                     Contrib::Fixed(straight(piece.start, end))
                 } else if let Curve2::Circle(circle) = curve {
-                    if !each(1) {
+                    if !pay.takes(|| 1) {
                         return None;
                     }
                     let sum = arc_area(circle, curve, lo, hi, c)?;
@@ -943,15 +1077,17 @@ impl Tree {
         q: (Ivl, Ivl),
         budget: &mut u32,
         mut kept: Option<&mut Enclosed>,
+        pay: &mut impl Payer,
     ) -> Step {
         'rays: for r in 0..RAYS {
             let q = rot(r, q);
             let mut w = 0;
             for run in &self.runs {
-                match self.walk(rec, run, run.root, r, q, budget, kept.as_deref_mut()) {
+                match self.walk(rec, run, run.root, r, q, budget, kept.as_deref_mut(), pay) {
                     Step::Count(c) => w += c,
                     Step::Near => return Step::Near,
                     Step::Undecided => continue 'rays,
+                    Step::Unpaid => return Step::Unpaid,
                 }
             }
             return Step::Count(w);
@@ -976,6 +1112,7 @@ impl Tree {
         us: &[Ivl],
         vs: &[Ivl],
         mut kept: Option<&mut Enclosed>,
+        pay: &mut impl Payer,
     ) -> Step {
         let mut budget = BUDGET;
         let (mut w, mut near, mut unknown) = (0, false, false);
@@ -985,15 +1122,19 @@ impl Tree {
         let hull = self.hull;
         for &u in us {
             for &v in vs {
+                if !pay.stores(|| 1) {
+                    return Step::Unpaid;
+                }
                 if hull
                     .is_some_and(|h| off(u, h.min().x, h.max().x) || off(v, h.min().y, h.max().y))
                 {
                     continue;
                 }
-                match self.winding_at(rec, (u, v), &mut budget, kept.as_deref_mut()) {
+                match self.winding_at(rec, (u, v), &mut budget, kept.as_deref_mut(), pay) {
                     Step::Count(c) => w += c,
                     Step::Near => near = true,
                     Step::Undecided => unknown = true,
+                    Step::Unpaid => return Step::Unpaid,
                 }
             }
         }
@@ -1017,7 +1158,11 @@ impl Tree {
         q: (Ivl, Ivl),
         budget: &mut u32,
         mut kept: Option<&mut Enclosed>,
+        pay: &mut impl Payer,
     ) -> Step {
+        if !pay.stores(|| 1) {
+            return Step::Unpaid;
+        }
         let Some(n) = self.nodes.get(node as usize) else {
             return Step::Undecided;
         };
@@ -1034,14 +1179,15 @@ impl Tree {
             Class::Meets if n.right == 0 => {
                 let mut sum = Step::Count(0);
                 for i in n.first..n.end {
-                    sum = sum
-                        .then(|| self.piece_step(rec, run, i, r, q, budget, kept.as_deref_mut()));
+                    sum = sum.then(|| {
+                        self.piece_step(rec, run, i, r, q, budget, kept.as_deref_mut(), pay)
+                    });
                 }
                 sum
             }
             Class::Meets => self
-                .walk(rec, run, node + 1, r, q, budget, kept.as_deref_mut())
-                .then(|| self.walk(rec, run, n.right, r, q, budget, kept)),
+                .walk(rec, run, node + 1, r, q, budget, kept.as_deref_mut(), pay)
+                .then(|| self.walk(rec, run, n.right, r, q, budget, kept, pay)),
         }
     }
 
@@ -1056,6 +1202,7 @@ impl Tree {
         q: (Ivl, Ivl),
         budget: &mut u32,
         kept: Option<&mut Enclosed>,
+        pay: &mut impl Payer,
     ) -> Step {
         let (Some(piece), Some(end)) = (self.pieces.get(i as usize), self.end_of(run, i)) else {
             return Step::Undecided;
@@ -1076,7 +1223,7 @@ impl Tree {
                     Src::Part { lo, hi, .. } => (lo, hi),
                 };
                 let mut kept = kept;
-                halve(&seg, a, b, r, q, DEPTH, budget, &mut kept)
+                halve(&seg, a, b, r, q, DEPTH, budget, &mut kept, pay)
             }
         }
     }
@@ -1103,6 +1250,22 @@ pub(crate) struct Enclosed {
 }
 
 impl Seg<'_> {
+    /// What the enclosure over `a..b` comes to ([`part_work`]).
+    fn part_work(&self, a: f64, b: f64) -> usize {
+        match self {
+            Self::Part(c, ..) => part_work(c, a, b),
+            Self::Gap(..) => 1,
+        }
+    }
+
+    /// What the points at `ts` come to ([`point_work`]).
+    fn points_work<const N: usize>(&self, ts: [f64; N]) -> usize {
+        match self {
+            Self::Part(c, ..) => ts.iter().map(|&t| 1 + point_work(c, t)).sum(),
+            Self::Gap(..) => 1,
+        }
+    }
+
     fn enclose(&self, t: Ivl) -> P {
         match self {
             Self::Part(c, ..) => c.point_over(t),
@@ -1186,11 +1349,15 @@ fn halve(
     depth: u32,
     budget: &mut u32,
     kept: &mut Option<&mut Enclosed>,
+    pay: &mut impl Payer,
 ) -> Step {
     if *budget == 0 {
         return Step::Undecided;
     }
     *budget -= 1;
+    if !pay.takes(|| seg.part_work(a, b)) {
+        return Step::Unpaid;
+    }
     let range = seg.enclose_range(a, b, kept);
     let Some(bx) = uv_box(range) else {
         return Step::Undecided;
@@ -1202,13 +1369,20 @@ fn halve(
     if matches!(class, Class::Meets)
         && DEPTH - depth >= CENTRED_FROM
         && matches!(seg, Seg::Part(Curve2::OnChart(_), ..))
+        && (pay.takes(|| seg.part_work(a, b) + seg.points_work([0.5 * (a + b)])))
         && let Some(bx) = uv_box(seg.centred(a, b, range))
     {
         class = classify(rot(r, box_ivl(bx)), q);
     }
+    if pay.ended() {
+        return Step::Unpaid;
+    }
     match class {
         Class::Zero => Step::Count(0),
         Class::Ahead => {
+            if !pay.takes(|| seg.points_work([a, b])) {
+                return Step::Unpaid;
+            }
             let (s, e) = seg.ends(a, b);
             crossing(
                 rot_p(r, seg.enclose_at(s, kept)),
@@ -1217,12 +1391,15 @@ fn halve(
             )
         }
         Class::Meets => {
+            if !pay.takes(|| seg.points_work(SPLIT_AT.map(|f| a + f * (b - a)))) {
+                return Step::Unpaid;
+            }
             let (m, inside) = split(seg, a, b, r, q, kept);
             if inside || depth == 0 || !(a < m && m < b) {
                 return Step::Near;
             }
-            halve(seg, a, m, r, q, depth - 1, budget, kept)
-                .then(|| halve(seg, m, b, r, q, depth - 1, budget, kept))
+            halve(seg, a, m, r, q, depth - 1, budget, kept, pay)
+                .then(|| halve(seg, m, b, r, q, depth - 1, budget, kept, pay))
         }
     }
 }
@@ -1250,7 +1427,7 @@ fn split(
     let within = |p: P| {
         r < 4 && q.0.lo <= p.x.lo && p.x.hi <= q.0.hi && q.1.lo <= p.y.lo && p.y.hi <= q.1.hi
     };
-    for f in [0.5, 0.375, 0.625, 0.4375, 0.5625] {
+    for f in SPLIT_AT {
         let m = a + f * (b - a);
         let p = rot_p(r, seg.enclose_at(m, kept));
         if p.y.lo >= q.1.hi || p.y.hi < q.1.lo {
@@ -1313,15 +1490,16 @@ fn part_area(curve: &Curve2, a: f64, b: f64, c: Ivl, taylor: bool) -> Ivl {
     meet(first, Some(second))
 }
 
-/// [`part_area`] once `each` allows it ([`is_bounded`]).
+/// [`part_area`] once `pay` allows it.
 fn paid_area(
     curve: &Curve2,
     [a, b]: [f64; 2],
     c: Ivl,
     taylor: bool,
-    each: &mut impl FnMut(usize) -> bool,
+    pay: &mut impl Payer,
 ) -> Option<Ivl> {
-    each(area_work(curve, a, b, taylor)).then(|| part_area(curve, a, b, c, taylor))
+    pay.takes(|| area_work(curve, a, b, taylor))
+        .then(|| part_area(curve, a, b, c, taylor))
 }
 
 /// The split form of [`part_area`] over `[a, b]`, `m` its middle and `w` its width:
@@ -1376,6 +1554,8 @@ enum Step {
     Near,
     /// An endpoint is level with the point, or the budget ran out: try another ray.
     Undecided,
+    /// A step was not paid for: nothing more is read.
+    Unpaid,
 }
 
 impl Step {
@@ -1527,26 +1707,73 @@ fn pcurve(rec: &FaceRecord, lp: u32, us: u32) -> Option<&Curve2> {
     }
 }
 
-/// The enclosures of where a use starts and ends, in its sense.
-fn use_ends(u: &EdgeUse) -> Option<(P, P)> {
+/// Where a use starts and ends, in its sense, enclosed, and the box of its control points
+/// ([`control_box`]).
+struct Ended {
+    ends: (P, P),
+    hold: Option<Extent2d>,
+}
+
+/// The ends of a use; `None` where one has no finite enclosure, or `pay` ends it.
+fn use_ends(u: &EdgeUse, pay: &mut impl Payer) -> Option<Ended> {
     match &u.geom {
         UseGeom::Pcurve { curve, interval } => {
             // the ends are the curve's, so in its control points' box, which has none of the
             // rounding of an evaluation in intervals: a rail that ends on its surface's side
             // ends there and not a rounding past it (PF5098)
-            let hold = control_box(curve, interval);
+            let hold = control_box(curve, interval, pay);
+            let (a, b) = (interval.min(), interval.max());
+            if pay.ended() || !pay.stores(|| 1 + point_work(curve, a) + point_work(curve, b)) {
+                return None;
+            }
             let end = |t: f64| at(curve, t).map(|p| hold.map_or(p, |h| met(p, h)));
-            let (lo, hi) = (end(interval.min())?, end(interval.max())?);
-            Some(if u.sense == Sense::Reversed {
+            let (lo, hi) = (end(a)?, end(b)?);
+            let ends = if u.sense == Sense::Reversed {
                 (hi, lo)
             } else {
                 (lo, hi)
-            })
+            };
+            Some(Ended { ends, hold })
         }
         UseGeom::Point(p) => {
             let p = Point2::new(Ivl::from(p.x), Ivl::from(p.y));
-            Some((p, p))
+            Some(Ended {
+                ends: (p, p),
+                hold: None,
+            })
         }
+    }
+}
+
+/// What finding the uses that undo each other takes at most ([`LoopRecord::undone`]): the uses
+/// sorted, and the uses of each edge compared, pole by pole, with each other.
+fn undone_work(rec: &FaceRecord) -> usize {
+    let mut of: HashMap<u32, (usize, usize), FixedState> = HashMap::default();
+    for u in rec.loops.iter().flat_map(|l| &l.uses) {
+        let poles = match &u.geom {
+            UseGeom::Pcurve { curve, .. } => poles(curve),
+            UseGeom::Point(_) => 0,
+        };
+        let e = of.entry(u.edge.raw()).or_default();
+        *e = (e.0 + 1, e.1.max(poles));
+    }
+    of.values()
+        .map(|&(n, poles)| {
+            let pairs = n.saturating_mul(n - 1) / 2;
+            1 + pairs.saturating_mul(1 + poles / READ_PER_UNIT)
+        })
+        .fold(1, usize::saturating_add)
+}
+
+/// The poles and knots `curve` stores.
+pub(crate) fn poles(curve: &Curve2) -> usize {
+    match curve {
+        Curve2::Nurbs(n) => n.points().len() + n.knots().len(),
+        Curve2::OnChart(on) => match on.curve() {
+            Curve::Nurbs(n) => n.points().len() + n.knots().len(),
+            _ => 0,
+        },
+        _ => 0,
     }
 }
 
@@ -1564,9 +1791,9 @@ fn enclosed(
     depth: u32,
     left: &mut u32,
     out: &mut Vec<(f64, f64, Extent2d)>,
-    each: &mut impl FnMut(usize) -> bool,
+    pay: &mut impl Payer,
 ) -> Option<()> {
-    if !matches!(curve, Curve2::Line(_)) && !each(part_work(curve, a, b)) {
+    if !matches!(curve, Curve2::Line(_)) && !pay.takes(|| part_work(curve, a, b)) {
         return None;
     }
     // A NURBS curve's chart-frame hull (`enclose_over`) is not taken here yet: the face's uv box is
@@ -1584,8 +1811,8 @@ fn enclosed(
         return None;
     }
     *left -= 1;
-    enclosed(curve, a, m, depth - 1, left, out, each)?;
-    enclosed(curve, m, b, depth - 1, left, out, each)
+    enclosed(curve, a, m, depth - 1, left, out, pay)?;
+    enclosed(curve, m, b, depth - 1, left, out, pay)
 }
 
 /// The box of a NURBS pcurve's control points, exact: with every weight 1 the whole curve is
@@ -1593,21 +1820,32 @@ fn enclosed(
 /// stored points are its numerators over its weights only to rounding, so that their box can
 /// miss a point of the curve (1/3 rounds down); and where `over`, the use's parameters, runs
 /// past the domain: there the end piece is continued, out of the box.
-// perf: one pass over the control points, twice per NURBS use of a face's boundary.
-fn control_box(curve: &Curve2, over: &Extent1d) -> Option<Extent2d> {
+/// `None` too where `pay` ends it, asked before each [`BLOCK`] of them.
+// perf: one pass over the control points per NURBS use of a face's boundary.
+fn control_box(curve: &Curve2, over: &Extent1d, pay: &mut impl Payer) -> Option<Extent2d> {
     let Curve2::Nurbs(n) = curve else {
         return None;
     };
     let on = n.domain();
-    if !(on.min() <= over.min() && over.max() <= on.max())
-        || n.weights().is_some_and(|w| !w.iter().all(|&w| w == 1.0))
-    {
+    if !(on.min() <= over.min() && over.max() <= on.max()) {
         return None;
     }
-    n.points()
-        .iter()
-        .map(|&[u, v]| Extent2d::from_bounds(u, v, u, v))
-        .reduce(|a, b| Some(a?.union(b?)))?
+    for some in n.weights().unwrap_or_default().chunks(BLOCK) {
+        if !pay.stores(|| 1 + some.len() / READ_PER_UNIT) || some.iter().any(|&w| w != 1.0) {
+            return None;
+        }
+    }
+    let mut hull: Option<Extent2d> = None;
+    for some in n.points().chunks(BLOCK) {
+        if !pay.stores(|| 1 + some.len() / READ_PER_UNIT) {
+            return None;
+        }
+        for &[u, v] in some {
+            let p = Extent2d::from_bounds(u, v, u, v)?;
+            hull = Some(hull.map_or(p, |h| h.union(p)));
+        }
+    }
+    hull
 }
 
 /// `p` met with the box `h`, both holding one exact point.
@@ -1707,46 +1945,68 @@ fn axis_side(d: ParamDomain, x: f64) -> UvSide {
     }
 }
 
+/// The whole numbers from the last not past `lo` to the first not before `hi`, both rounded numbers
+/// of turns: that near nought ([`FAR_TURNS`]) the rounding is less than the turn each end goes on by.
+/// `None` farther out, and for more than [`MOST_LIFTS`].
+fn turns_between(lo: f64, hi: f64) -> Option<core::ops::RangeInclusive<i64>> {
+    let (lo, hi) = (lo.floor(), hi.ceil());
+    if !(lo.abs() < FAR_TURNS && hi.abs() < FAR_TURNS) {
+        return None;
+    }
+    let (lo, hi) = (lo as i64, hi as i64);
+    (hi - lo < MOST_LIFTS).then_some(lo..=hi)
+}
+
 /// The lifts of `x` by whole periods that may fall in `lo..=hi`, each enclosed: `x` alone
-/// on an open direction; `None` where the range is not finite.
+/// on an open direction; `None` where the range is not finite or too far out ([`turns_between`]).
 ///
 /// Every lift the face's hull reaches is tried, however many turns the hull spans: a thread's
 /// face on a cylinder winds 7.7 turns (row `PF970`), and the point may lie on any of them.
 /// The count is the hull's own width in periods, so the work follows the face's loops, which
 /// are at least that long.
 fn lifts(d: ParamDomain, x: f64, lo: f64, hi: f64) -> Option<Vec<Ivl>> {
-    let ParamDomain::Periodic { period, .. } = d else {
-        return Some(vec![Ivl::from(x)]);
-    };
-    let k0 = ((lo - x) / period).floor();
-    let k1 = ((hi - x) / period).ceil();
-    if !(k0.is_finite() && k1.is_finite()) {
-        return None;
-    }
-    Some(
-        (k0 as i64..=k1 as i64)
-            .map(|k| Ivl::from(x) + Ivl::from(k as f64) * Ivl::from(period))
-            .collect(),
-    )
+    Some(Lifts::over(d, [x, x], [lo, hi])?.list())
 }
 
-/// The lifts of the range `a..=b` by whole periods that may meet `lo..=hi`, each enclosed:
-/// the range alone on an open direction; `None` where the range is not finite. As
-/// [`lifts`], every lift the hull reaches.
-fn lifts_over(d: ParamDomain, a: f64, b: f64, lo: f64, hi: f64) -> Option<Vec<Ivl>> {
-    let ParamDomain::Periodic { period, .. } = d else {
-        return Some(vec![Ivl::new(a, b)]);
-    };
-    let k0 = ((lo - b) / period).floor();
-    let k1 = ((hi - a) / period).ceil();
-    if !(k0.is_finite() && k1.is_finite()) {
-        return None;
+/// The lifts of a range by whole periods that may meet another, told before they are listed: their
+/// number follows the widths of both. As [`lifts`], every lift the hull reaches.
+struct Lifts {
+    of: Ivl,
+    /// The period and the whole turns; `None` on an open direction, where the range is its only lift.
+    turned: Option<(f64, core::ops::RangeInclusive<i64>)>,
+}
+
+impl Lifts {
+    /// Those of `a..=b` that may meet `lo..=hi`; `None` where that is not finite or too far out
+    /// ([`turns_between`]).
+    fn over(d: ParamDomain, [a, b]: [f64; 2], [lo, hi]: [f64; 2]) -> Option<Self> {
+        let turned = match d {
+            ParamDomain::Periodic { period, .. } => {
+                let turns = turns_between((lo - b) / period, (hi - a) / period)?;
+                Some((period, turns))
+            }
+            _ => None,
+        };
+        let of = Ivl::new(a, b);
+        Some(Self { of, turned })
     }
-    Some(
-        (k0 as i64..=k1 as i64)
-            .map(|k| Ivl::new(a, b) + Ivl::from(k as f64) * Ivl::from(period))
-            .collect(),
-    )
+
+    /// How many there are.
+    fn len(&self) -> usize {
+        self.turned.as_ref().map_or(1, |(_, turns)| {
+            usize::try_from(turns.end() - turns.start() + 1).unwrap_or(0)
+        })
+    }
+
+    /// Each of them, enclosed.
+    fn list(self) -> Vec<Ivl> {
+        let Some((period, turns)) = self.turned else {
+            return vec![self.of];
+        };
+        turns
+            .map(|k| self.of + Ivl::from(k as f64) * Ivl::from(period))
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -1959,24 +2219,23 @@ mod tests {
         // `mantissa / 2^54`, in [1/4, 1/2)
         assert!((0.25..0.5).contains(&stored) && 3 * mantissa < 1 << 54);
         let third = of(third);
-        assert_eq!(control_box(&third, &over), None);
-        let end = use_ends(&EdgeUse::new(
+        assert_eq!(control_box(&third, &over, &mut Free), None);
+        let third = EdgeUse::new(
             EdgeId::from_raw(0),
             Sense::Forward,
             UseGeom::Pcurve {
                 curve: third,
                 interval: over,
             },
-        ))
-        .unwrap()
-        .1;
+        );
+        let end = use_ends(&third, &mut Free).unwrap().ends.1;
         assert!(end.x.lo <= stored && stored < end.x.hi, "{end:?}");
 
         let points = vec![[0.0, 0.0], [1.0 / 49.0, 1.0 / 49.0]];
         let new = scx_nurbs::NurbsCurve::<2>::new(knots(), points, Some(vec![49.0, 49.0]));
-        assert_eq!(control_box(&of(new.unwrap()), &over), None);
+        assert_eq!(control_box(&of(new.unwrap()), &over, &mut Free), None);
         let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0);
-        assert_eq!(control_box(&of(homogeneous(1.0)), &over), whole);
+        assert_eq!(control_box(&of(homogeneous(1.0)), &over, &mut Free), whole);
     }
 
     /// The pin's `a_circle_of_conic_arcs_decides_with_no_cell` (#34993, repin-c22), as a
@@ -2704,6 +2963,166 @@ mod tests {
         })
     }
 
+    /// A square with `n + 1` knots of its slanted bottom, straight, within `[from, to]`.
+    fn dense_square(n: usize, from: f64, to: f64) -> FaceRecord {
+        let inner = (0..=n).map(|k| from + (to - from) * k as f64 / n as f64);
+        let at: Vec<f64> = [0.0].into_iter().chain(inner).chain([1.0]).collect();
+        let points = at.iter().map(|&t| [t, 0.1 * t]).collect();
+        let knots = [&[0.0], &at[..], &[1.0]].concat();
+        let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+        let spline = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+        let bottom = EdgeUse::new(
+            EdgeId::from_raw(0),
+            Sense::Forward,
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(std::sync::Arc::new(spline)),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            },
+        );
+        let sides = [(1.0, 0.1), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)];
+        let lines = sides.windows(2).map(|w| seg(w[0], w[1]));
+        let uses = core::iter::once(bottom).chain(lines).collect();
+        face(plane(), vec![LoopRecord::new(uses)])
+    }
+
+    /// A region read by a payer answers as the record does; at any payment refused it ends, and asks for
+    /// no more.
+    #[test]
+    fn a_paid_region_is_the_records_own() {
+        let faces = [
+            face(plane(), vec![polygon(&SQUARE)]),
+            face(plane(), vec![circle(2.0, Sense::Forward)]),
+            face(plane(), vec![conic_circle(Sense::Forward)]),
+            face(plane(), vec![zigzag(300)]),
+            holed_band(0.1),
+            dense_square(500, 0.2, 0.7),
+        ];
+        for f in faces {
+            let mut calls = 0;
+            let mut pay = |_| {
+                calls += 1;
+                Ok::<_, core::convert::Infallible>(())
+            };
+            let Ok(region) = PaidRegion::read(f.clone(), &mut pay);
+            assert_eq!(region.is_bounded(), f.is_bounded_region());
+            for k in 0..60 {
+                let p = Point2::new(-2.5 + 0.17 * f64::from(k), 0.013 + 0.031 * f64::from(k));
+                let cell = Extent2d::from_bounds(p.x, p.y, p.x, p.y).unwrap();
+                let Ok(side) = region.side_cell(cell, &mut pay);
+                assert_eq!(side, Boundary::build(&f).side_cell(&f, cell), "{p:?}");
+            }
+            for last in (0..calls.min(400)).step_by(7) {
+                let mut asked = 0;
+                let mut pay = |_| {
+                    asked += 1;
+                    if asked > last { Err(()) } else { Ok(()) }
+                };
+                if PaidRegion::read(f.clone(), &mut pay).is_err() {
+                    assert_eq!(asked, last + 1);
+                }
+            }
+        }
+    }
+
+    /// What a spline stores is paid for before it is gone over, block by block, however short the use.
+    #[test]
+    fn a_short_trim_of_a_dense_spline_pays_for_its_poles() {
+        let mut f = dense_square(200_000, 0.5, 0.9);
+        let UseGeom::Pcurve { interval, .. } = &mut f.loops[0].uses[0].geom else {
+            panic!("a pcurve");
+        };
+        *interval = Extent1d::new(0.0, 0.25).unwrap();
+        // a grant that the poles alone pass
+        let (mut left, mut asked) = (10_000_u64, Vec::new());
+        let got = PaidRegion::read(f, &mut |n| {
+            asked.push(n);
+            left = left.checked_sub(n).ok_or(())?;
+            Ok(())
+        });
+        assert_eq!(got.err(), Some(()));
+        assert!(
+            asked
+                .iter()
+                .all(|&n| n <= 1 + (BLOCK / READ_PER_UNIT) as u64),
+            "{asked:?}"
+        );
+    }
+
+    /// Halving toward a point beside a cluster of knots reads all of them each time, and pays for them
+    /// each time; a payment refused on the way ends the query there.
+    #[test]
+    fn a_query_beside_clustered_knots_pays_at_each_halving() {
+        let f = dense_square(5_000, 0.3, 0.3 + 1e-9);
+        let free = |_| Ok::<_, core::convert::Infallible>(());
+        let Ok(region) = PaidRegion::read(f, &mut { free });
+        let cell = Extent2d::from_bounds(0.3, 0.03 + 1e-9, 0.3, 0.03 + 1e-9).unwrap();
+        let mut asked = Vec::new();
+        let Ok(side) = region.side_cell(cell, &mut |n| {
+            asked.push(n);
+            Ok::<_, core::convert::Infallible>(())
+        });
+        assert_eq!(side, Some(UvSide::Inside));
+        let whole = |n: &&u64| **n >= 5_000 / READ_PER_UNIT as u64;
+        assert!(asked.iter().filter(whole).count() >= 15, "{asked:?}");
+        // stopped at the tenth of them
+        let (mut seen, mut calls) = (0, 0);
+        let got = region.side_cell(cell, &mut |n| {
+            calls += 1;
+            seen += usize::from(whole(&&n));
+            if seen == 10 { Err(()) } else { Ok(()) }
+        });
+        assert_eq!((got, seen), (Err(()), 10));
+        assert!(calls < asked.len());
+    }
+
+    /// A cell of 60,000 turns is lifted as many times: they are paid for before they are listed, and a
+    /// cell of none beside it is one unit.
+    #[test]
+    fn the_lifts_of_a_wide_cell_are_paid_for_first() {
+        let rod = Cylinder::new(Frame::WORLD, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let p = 5.0 * TAU;
+        let at = [(0.0, 0.0), (0.25 * p, 0.0), (0.25 * p, 1.0), (0.0, 1.0)];
+        let Ok(region) = PaidRegion::read(face(rod.into(), vec![polygon(&at)]), &mut |_| {
+            Ok::<_, core::convert::Infallible>(())
+        });
+        let first = |u: f64| {
+            let cell = Extent2d::from_bounds(0.0, 0.5, u, 0.5).unwrap();
+            let mut asked = Vec::new();
+            let got = region.side_cell(cell, &mut |n| {
+                asked.push(n);
+                if n > 100 { Err(()) } else { Ok(()) }
+            });
+            (got, asked)
+        };
+        let (got, asked) = first(60_000.0 * p);
+        assert_eq!(
+            (got, asked),
+            (Err(()), vec![1 + 60_003 / READ_PER_UNIT as u64])
+        );
+        let (got, asked) = first(0.0);
+        assert_eq!((got, asked[0]), (Ok(Some(UvSide::Near)), 1));
+        // as many as are listed, whichever of the two is wide
+        for (of, to, n) in [
+            ([0.0, 60_000.0 * p], [0.0, 0.25 * p], 60_002),
+            ([0.0; 2], [0.0, 3.5 * p], 5),
+        ] {
+            let d = Surface::from(rod).domain().u;
+            let lifts = Lifts::over(d, of, to).unwrap();
+            assert_eq!(lifts.len(), n);
+            assert_eq!(lifts.list().len(), n);
+        }
+    }
+
+    /// Lifts too many or too far out to be told apart are none, not a long list of them.
+    #[test]
+    fn turns_past_counting_are_not_listed() {
+        assert_eq!(turns_between(-1.5, 2.5), Some(-2..=3));
+        assert_eq!(turns_between(0.0, 1e9), None);
+        assert_eq!(turns_between(1e18, 1e18), None);
+        assert_eq!(turns_between(f64::NEG_INFINITY, 0.0), None);
+        assert_eq!(turns_between(f64::NAN, 0.0), None);
+    }
+
     /// A spline seen through a plane's chart far out, `s = (t + 1.25 A) / 1.25` at `A = 2^52`: its use over
     /// `[A, A + 1]` is `[0, 1]` of the spline by the shift's plain numbers, whose product loses its last
     /// quarter, and `[0, 1.25]` exactly. The 1000 knots between are read with each part, and are counted
@@ -2850,14 +3269,34 @@ mod tests {
         // Twenty box evaluations, far fewer than DEPTH: the box is about 2^-12 of the turn.
         let mut budget = 20;
         assert_eq!(
-            halve(&seg, 0.0, TAU, 0, q, DEPTH, &mut budget, &mut None),
+            halve(
+                &seg,
+                0.0,
+                TAU,
+                0,
+                q,
+                DEPTH,
+                &mut budget,
+                &mut None,
+                &mut Free
+            ),
             Step::Near
         );
         // An oblique ray's turned box is only an enclosure, so it still halves to DEPTH.
         let mut budget = 20;
         let turned = rot(4, q);
         assert_eq!(
-            halve(&seg, 0.0, TAU, 4, turned, DEPTH, &mut budget, &mut None),
+            halve(
+                &seg,
+                0.0,
+                TAU,
+                4,
+                turned,
+                DEPTH,
+                &mut budget,
+                &mut None,
+                &mut Free
+            ),
             Step::Undecided
         );
         // Through a face: a cell across the unit circle is Near, one inside it Inside and

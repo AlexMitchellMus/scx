@@ -63,6 +63,17 @@ pub struct SquareEnd {
     pub over: Option<FaceId>,
 }
 
+/// What a flat beside a blend was read as.
+#[derive(Debug, Clone, Copy)]
+enum Read {
+    /// The blend's square end.
+    End(SquareEnd),
+    /// A support of the blend, that passes for its end but for the smooth way the blend's edges leave
+    /// it ([`leads_off`]). To which side they do is rounding, so on another radius it may not pass: there
+    /// it is not read at all.
+    Support(SquareEnd),
+}
+
 impl SquareEnd {
     /// The faces that come and go with the blend: the flat, and the piece before it.
     pub fn faces(&self) -> impl Iterator<Item = FaceId> + use<> {
@@ -88,7 +99,7 @@ pub fn square_ends(
         if supports.contains(&face) || supports.contains(&last) {
             continue;
         }
-        if let Some(mut end) = whole(body, face, last, budget, stop)?
+        if let Some(Read::End(mut end)) = whole(body, face, last, budget, stop)?
             && end.blend == blend
         {
             let [a, b] = supports;
@@ -117,19 +128,36 @@ pub fn square_ends_of(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<SquareEnd>, BodyqError> {
+    ends_and_supports_of(body, faces, budget, stop).map(|(ends, _)| ends)
+}
+
+/// [`square_ends_of`], and those of `faces` with a flat support that only the smooth way they leave it
+/// tells from an end ([`leads_off`]).
+pub(crate) fn ends_and_supports_of(
+    body: &Brep,
+    faces: &[FaceId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<SquareEnd>, Vec<FaceId>), BodyqError> {
     let mut out: Vec<SquareEnd> = Vec::new();
+    let mut on_supports = Vec::new();
     for &blend in faces {
         for (end, last) in ends_about(body, blend) {
-            if let Some(one) = whole(body, end, last, budget, stop)?
-                && one.blend == blend
-                && !one.supports.iter().any(|s| faces.contains(s))
-                && !out.iter().any(|o| o.face == end)
-            {
+            let Some(read) = whole(body, end, last, budget, stop)? else {
+                continue;
+            };
+            let (Read::End(one) | Read::Support(one)) = read;
+            if one.blend != blend || one.supports.iter().any(|s| faces.contains(s)) {
+                continue;
+            }
+            if matches!(read, Read::Support(_)) {
+                on_supports.push(blend);
+            } else if !out.iter().any(|o| o.face == end) {
                 out.push(one);
             }
         }
     }
-    Ok(out)
+    Ok((out, on_supports))
 }
 
 /// The square end that the face `end` of `body` is, whichever face beside it is the blend. `None`
@@ -146,7 +174,7 @@ pub fn square_end_at(
 ) -> Result<Option<SquareEnd>, BodyqError> {
     let mut found = None;
     for blend in about(body, end).collect::<BTreeSet<_>>() {
-        if let Some(one) = whole(body, end, blend, budget, stop)?
+        if let Some(Read::End(one)) = whole(body, end, blend, budget, stop)?
             && found.replace(one).is_some()
         {
             return Ok(None);
@@ -199,10 +227,12 @@ fn whole(
     last: FaceId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<SquareEnd>, BodyqError> {
-    let Some(one) = read(body, end, last, budget, stop)? else {
+) -> Result<Option<Read>, BodyqError> {
+    let Some(read) = read(body, end, last, budget, stop)? else {
         return Ok(None);
     };
+    let (Read::End(one) | Read::Support(one)) = read;
+
     let tol = body.resolution().approx().mm();
     let mut found: Option<SquareEnd> = None;
     let before = about(body, last).filter(|f| *f != end && !one.supports.contains(f));
@@ -245,7 +275,20 @@ fn whole(
             }
         }
     }
-    Ok(Some(found.unwrap_or(one)))
+    let one = found.unwrap_or(one);
+    Ok(Some(match read {
+        Read::End(_) => Read::End(one),
+        Read::Support(_) => Read::Support(one),
+    }))
+}
+
+/// Whether an edge that sets out from a flat of normal `n` along the unit `way` leaves it: whether its
+/// first tangent, followed for `long`, the distance between its two ends, comes away from the flat by
+/// more than `tol`. That is not how far the edge itself gets, which a curved one does later. If not, it
+/// leaves the flat smoothly, as the two edges a round ends in leave the round's own support, which is no
+/// end of it; to which side is rounding alone.
+fn leads_off(way: Vec3, long: f64, n: Vec3, tol: f64) -> bool {
+    way.dot(n).abs() * long > tol
 }
 
 /// `end` read as a square end of `blend` (module docs). The work is that of reading a curved support's
@@ -256,7 +299,7 @@ fn read(
     blend: FaceId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<SquareEnd>, BodyqError> {
+) -> Result<Option<Read>, BodyqError> {
     stop.check().map_err(|_| BodyqError::Cancelled)?;
     let tol = body.resolution().approx().mm();
     let Some(face) = body.face(end) else {
@@ -290,8 +333,9 @@ fn read(
         last = last.next();
     }
     let feet = [last.end().id(), first.start().id()];
-    // the rail that ends at each foot: the support across it, and the way it leaves
-    let mut rails: [Option<(FaceId, Vec3)>; 2] = [None; 2];
+    // the rail that ends at each foot: the support across it, and to which side of the end it leaves
+    let mut rails: [Option<(FaceId, f64)>; 2] = [None; 2];
+    let mut leaves = true;
     for (foot, rail) in feet.iter().zip(&mut rails) {
         let Some(vertex) = body.vertex(*foot) else {
             return Ok(None);
@@ -301,12 +345,15 @@ fn read(
             if !fins.contains(&blend) || fins.contains(&end) {
                 continue;
             }
+            let long = e.start().point().distance(e.end().point());
             let (Some(&on), Some(back)) = (
                 fins.iter().find(|&&f| f != blend),
                 leaving(body, e.id(), *foot),
             ) else {
                 return Ok(None);
             };
+            leaves &= leads_off(back, long, n, tol);
+            let back = back.dot(n);
             if rail.replace((on, back)).is_some() {
                 return Ok(None);
             }
@@ -315,10 +362,10 @@ fn read(
     let [Some((a, back)), Some((b, other))] = rails else {
         return Ok(None);
     };
-    if a == b || back.dot(n) * other.dot(n) <= 0.0 {
+    if a == b || back * other <= 0.0 {
         return Ok(None);
     }
-    let away = if back.dot(n) > 0.0 { -n } else { n };
+    let away = if back > 0.0 { -n } else { n };
     // The vertex the sharp edge goes on from, from the first foot on. All of the end up to there lies
     // on that support's surface, so on a plane the walk stops at the first corner that does not: a
     // wide face beside the blend is passed by at a look. The surfaces are read only where some edge
@@ -384,7 +431,7 @@ fn read(
         // the builder's plane within the resolution over the end's own size
         let size = setbacks.iter().copied().fold(0.0, f64::max);
         if built.cross(n).length() * size <= tol {
-            return Ok(Some(SquareEnd {
+            let one = SquareEnd {
                 face: end,
                 blend,
                 supports: [a, b],
@@ -393,6 +440,11 @@ fn read(
                 away,
                 setbacks,
                 over: None,
+            };
+            return Ok(Some(if leaves {
+                Read::End(one)
+            } else {
+                Read::Support(one)
             }));
         }
     }
@@ -482,4 +534,32 @@ fn natural_normal(
     Ok(surface
         .normal(foot, [Approach::Above; 2])
         .map(UnitVec3::as_vec))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::leads_off;
+    use scx_num::vector3d::Vec3;
+
+    /// The limit is what an edge gains on the flat over its own length. The same small angle counts on
+    /// a long edge and is smooth on a short one, and a very short edge square to the flat counts.
+    #[test]
+    fn an_edge_leads_off_a_flat_by_more_than_the_resolution_over_its_length() {
+        let tol = 2e-5;
+        let way = |angle: f64| {
+            Vec3::X * scx_num::fmath::cos(angle) + Vec3::Z * scx_num::fmath::sin(angle)
+        };
+        for (angle, long, off) in [
+            (1.01e-4, 0.2, true),
+            (0.99e-4, 0.2, false),
+            (0.99e-4, 2.0, true),
+            (core::f64::consts::FRAC_PI_2, 1e-4, true),
+            (0.0, 1e3, false),
+        ] {
+            for side in [1.0, -1.0] {
+                let got = leads_off(way(side * angle), long, Vec3::Z, tol);
+                assert_eq!(got, off, "{angle} over {long}");
+            }
+        }
+    }
 }

@@ -93,7 +93,7 @@ use crate::error::{
     BlendWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
 };
 use crate::faces::{offset_surfaces, offsets_by};
-use crate::join::{Gated, Offset, extend_resolved, gate_as};
+use crate::join::{Gated, Offset, counted, extend_resolved, gate_as, settled};
 use crate::law_wall::{self, Piece, Stretch};
 use crate::read_nets::OwnSurfaces;
 use crate::round_left::Left;
@@ -2822,8 +2822,9 @@ fn none_left(
 ) -> Result<Vec<Relied>, OffsetError> {
     let asked: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
     let stays = |f: &FaceId| asks.iter().any(|a| a.0 == *f && a.1.mm() == 0.0);
-    let mut relied = Vec::new();
-    let left = turn::uncarried(body, &asked, carried, &mut relied, cx)?;
+    // those on an edge of a moved face came off before ([`resting::Resting::off`])
+    let (mut relied, mut on_edges) = (Vec::new(), Vec::new());
+    let left = turn::uncarried(body, &asked, carried, (&mut relied, &mut on_edges), cx)?;
     // the round ends of a link stay where they are ([`link`])
     let moves = |&&(round, side): &&(FaceId, FaceId)| {
         !stays(&side) && !link::end_of_link(body, round) && !link::end_of_cut_link(body, round)
@@ -2834,38 +2835,107 @@ fn none_left(
     }
 }
 
-/// The offset of `asks` with the blends they touch carried (module docs), or `None` where
-/// they touch none.
-pub(crate) fn with_blends(
+/// The offset of `asks` with the blends they touch carried (module docs), each face extended to its
+/// neighbours where they touch none.
+///
+/// All of [`offset_faces`](crate::offset_faces)'s own is on one balance: what is read of the rounds
+/// beside the faces is said with the work, whether or not there are any, and what it leaves is what
+/// the plain edit has. Other offsets read no round that rests on an edge.
+pub(crate) fn extended(
     body: &Brep,
     own: &OwnSurfaces,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
-) -> Result<Option<Gated>, OffsetError> {
-    with_blends_noted(body, own, asks, offsetting, &mut Vec::new(), cx)
+) -> Result<Gated, OffsetError> {
+    extended_noted(body, own, asks, offsetting, &mut Vec::new(), cx)
 }
 
-/// [`with_blends`], with what the walls built were held to left in `noted`.
-fn with_blends_noted(
+/// [`extended`], with what the walls built were held to left in `noted`.
+fn extended_noted(
     body: &Brep,
     own: &OwnSurfaces,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
     noted: &mut Vec<Relied>,
     cx: &mut Cx<'_>,
-) -> Result<Option<Gated>, OffsetError> {
-    if let Some(off) = aside_of(body, own, asks, offsetting, cx)? {
-        let mut inner = Vec::new();
-        let done = off.back(body, offsetting, cx, |b, cx| {
-            match with_blends_noted(b, own, asks, offsetting, &mut inner, cx)? {
-                Some(gated) => Ok(Some(gated.done)),
-                None => extend_resolved(b, asks, &[], offsetting, cx).map(|g| Some(g.done)),
-            }
-        })?;
-        let done = off.hold(inner, noted, done, cx)?;
-        return Ok(Some(Gated::unpassed(done)));
+) -> Result<Gated, OffsetError> {
+    if !matches!(offsetting, Offsetting::Faces) {
+        return match aside_of(body, own, asks, offsetting, cx)? {
+            Some(off) => beside_aside(&off, body, own, asks, offsetting, noted, cx),
+            None => beside_blends(body, own, asks, offsetting, noted, cx),
+        };
     }
+    let mut budget = cx.budget();
+    let made = counted(
+        &mut budget,
+        cx,
+        |cx| on_ledges(body, own, asks, noted, cx),
+        |g| Some(&g.done.report),
+    )
+    .and_then(|made| {
+        let Gated { done, passed } = made?;
+        let done = settled(done, &mut budget)?;
+        Ok(Gated { done, passed })
+    });
+    made.inspect_err(|_| cx.scratch.note_unreported(budget.used()))
+}
+
+/// [`extended`] of [`offset_faces`](crate::offset_faces)'s own: what stopped square comes off first,
+/// then a round that rests on an edge, whose ledge is there for the other rounds.
+fn on_ledges(
+    body: &Brep,
+    own: &OwnSurfaces,
+    asks: &[(FaceId, Length)],
+    noted: &mut Vec<Relied>,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
+    let offsetting = Offsetting::Faces;
+    let mut budget = cx.budget();
+    if let Some(off) = cx.metered(&mut budget, |cx| aside_of(body, own, asks, offsetting, cx))? {
+        let back = |cx: &mut Cx<'_>| beside_aside(&off, body, own, asks, offsetting, noted, cx);
+        return counted(&mut budget, cx, back, |g| Some(&g.done.report))?;
+    }
+    let Some(off) = resting::Resting::off(body, asks, &mut budget, cx)? else {
+        let plain = |cx: &mut Cx<'_>| beside_blends(body, own, asks, offsetting, noted, cx);
+        return counted(&mut budget, cx, plain, |g| Some(&g.done.report))?;
+    };
+    let mut inner = Vec::new();
+    let around =
+        |cx: &mut Cx<'_>| extended_noted(off.body(), own, asks, offsetting, &mut inner, cx);
+    let done = counted(&mut budget, cx, around, |g| Some(&g.done.report))??.done;
+    cx.metered(&mut budget, |cx| {
+        let done = off.back(body, done, offsetting, cx)?;
+        Ok(Gated::unpassed(off.hold(inner, noted, done, cx)?))
+    })
+}
+
+/// [`extended`] with the blends of `off` made again after it.
+fn beside_aside(
+    off: &Aside,
+    body: &Brep,
+    own: &OwnSurfaces,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    noted: &mut Vec<Relied>,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
+    let mut inner = Vec::new();
+    let done = off.back(body, offsetting, cx, |b, cx| {
+        extended_noted(b, own, asks, offsetting, &mut inner, cx).map(|g| Some(g.done))
+    })?;
+    Ok(Gated::unpassed(off.hold(inner, noted, done, cx)?))
+}
+
+/// [`extended`] with every blend that comes off first off.
+fn beside_blends(
+    body: &Brep,
+    own: &OwnSurfaces,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    noted: &mut Vec<Relied>,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
     flat_end::grown_at_round(body, asks, cx)?;
     let carried = found(
         body,
@@ -2880,23 +2950,22 @@ fn with_blends_noted(
     } else {
         Vec::new()
     };
-    let made = if !carried.is_empty() {
-        followed(body, own, asks, carried, offsetting, cx)?
-    } else if relied.is_empty() {
+    let made = if carried.is_empty() {
         None
     } else {
-        Some(extend_resolved(body, asks, &[], offsetting, cx)?)
+        followed(body, own, asks, carried, offsetting, cx)?
     };
-    made.map(|made| {
-        Ok(Gated {
-            done: Relied::hold_noted(relied, noted, made.done, cx)?,
-            ..made
-        })
+    let made = match made {
+        Some(made) => made,
+        None => extend_resolved(body, asks, &[], offsetting, cx)?,
+    };
+    Ok(Gated {
+        done: Relied::hold_noted(relied, noted, made.done, cx)?,
+        ..made
     })
-    .transpose()
 }
 
-/// [`with_blends`] of the rounds `carried`.
+/// [`extended`] of the rounds `carried`.
 fn followed(
     body: &Brep,
     own: &OwnSurfaces,
@@ -3104,7 +3173,7 @@ pub(crate) type Prepare<'p> = &'p mut dyn FnMut(
     &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError>;
 
-/// The offset of `asks` as [`with_blends`] makes it, with `prepare` run on the body once the
+/// The offset of `asks` as [`extended`] makes it, with `prepare` run on the body once the
 /// blends are off (or on `body` itself where none follows) and the move made on what it
 /// leaves; `None` where `prepare` declines.
 pub(crate) fn moved_prepared(
@@ -3131,7 +3200,7 @@ pub(crate) fn moved_prepared(
     Ok(carried_offset(body, own, asks, carried, offsetting, Some(prepare), cx)?.map(|g| g.done))
 }
 
-/// [`with_blends`] on the blends `carried`, `prepare` (if any) run before the move. A round behind
+/// [`extended`] on the blends `carried`, `prepare` (if any) run before the move. A round behind
 /// one of them that its sharp corner passes comes off first and goes back last ([`behind`]).
 fn carried_offset(
     body: &Brep,
@@ -3256,9 +3325,9 @@ fn turned(
     if cx.promotes() {
         cx.metered(&mut budget, |cx| turn::all_read(body, faces, &carried, cx))?;
     }
-    let mut relied = Vec::new();
+    let (mut relied, mut on_edges) = (Vec::new(), Vec::new());
     let left = cx.metered(&mut budget, |cx| {
-        turn::uncarried(body, faces, &carried, &mut relied, cx)
+        turn::uncarried(body, faces, &carried, (&mut relied, &mut on_edges), cx)
     })?;
     if let Some(&(round, _)) = left.first() {
         return Err(unsupported(round, BlendWhy::Unread));
@@ -3388,10 +3457,12 @@ mod mitred;
 mod nets;
 mod onward;
 mod relied;
+mod resting;
 mod turn;
 pub(crate) use aside::Aside;
 pub(crate) use mitre::Neighbour;
 pub(crate) use relied::Relied;
+pub(crate) use resting::lie_on;
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
 pub(crate) use turn::{
     LeftBehind, Recut, Turn, a_round_stops, charged, cut_at_mitre, heal, heal_picked, left_behind,
@@ -3565,7 +3636,7 @@ fn rebuild<K>(
             }
             (Route::Reblend, _) => c.size.clone(),
             (Route::Exact(Some(r)), _) => AskSize::Radius(r),
-            // The round collapses and the edge stays sharp; `with_blends` keeps a round that
+            // The round collapses and the edge stays sharp; `extended` keeps a round that
             // moves in place out.
             (Route::Exact(None) | Route::Moved(_), _) => continue,
         };

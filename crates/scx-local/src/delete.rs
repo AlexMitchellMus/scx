@@ -147,6 +147,8 @@ mod flat;
 mod frustum;
 mod held;
 mod lens;
+mod lone;
+pub use lone::one_band_alone;
 mod mouths;
 mod notch;
 mod pierced;
@@ -206,6 +208,7 @@ mod through;
 mod tips;
 mod touched_rim;
 mod underside;
+mod whole_arcs;
 
 /// Nothing is skipped by a deletion: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8870,6 +8873,8 @@ struct BandPlan {
     merges: BTreeMap<VertexId, VertexId>,
     places: BTreeMap<VertexId, Point3>,
     spokes: Extended,
+    /// An open band's two ends: where its two junctions merge, and their spokes.
+    ends: Vec<(Point3, [EdgeId; 2])>,
 }
 
 /// Plans a band's closure (LO14): a strip of deleted faces between one cap face and a chain
@@ -8888,8 +8893,9 @@ struct BandPlan {
 ///   `side_1` again, a plane a notch cuts (PF735), where the two new edges keep apart on their
 ///   line ([`follows`]).
 ///
-/// `None` when the gap is not such a band or a meet is missing; every rotation of an open
-/// cycle is tried and exactly one must close ([`DeleteUnsupported::Ambiguous`] otherwise).
+/// `None` when the gap is not such a band or a meet is missing. Every rotation of an open cycle
+/// is tried. Of several that close, the one whose places the spokes of every other run on past is
+/// the closure ([`band_met_first`]); without one it is [`DeleteUnsupported::Ambiguous`].
 fn band(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
@@ -8914,15 +8920,25 @@ fn band(
             };
             let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
             let runs = seamed(body, &gone, runs)?;
-            band_try(work, faces, &runs, Some(cap), plan)?
+            band_try(work, faces, &runs, (Some(cap), false), plan)?
         }
         [c] => {
             let Some(runs) = runs_of(c) else {
                 return Ok(None);
             };
             let n = runs.len();
+            let round: Vec<FaceId> = runs.iter().map(|r| r.face).collect();
+            let plane = |f: FaceId| {
+                body.face(f)
+                    .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+            };
+            let mut step = || metered(work.budget, work.stop, 1);
+            let starts = match lone::orders(&round, plane, &mut step)? {
+                lone::Orders::Every => (0..n).map(|t| (t, false)).collect(),
+                lone::Orders::Only(starts) => starts,
+            };
             let mut hits = Vec::new();
-            for t in 0..n {
+            for (t, back) in starts {
                 let mut rot: Vec<Run> = Vec::with_capacity(n);
                 for i in 0..n {
                     let r = nth(&runs, (t + i) % n)?;
@@ -8932,17 +8948,21 @@ fn band(
                         junction: r.junction,
                     });
                 }
-                if let Some(f) = band_try(work, faces, &rot, None, plan)? {
+                if let Some(f) = band_try(work, faces, &rot, (None, back), plan)? {
                     hits.push(f);
                 }
             }
             if hits.len() > 1 {
-                return Err(DeleteUnsupported::Ambiguous {
-                    faces: faces.to_vec(),
-                }
-                .into());
+                let Some(first) = band_met_first(work, &hits)? else {
+                    return Err(DeleteUnsupported::Ambiguous {
+                        faces: faces.to_vec(),
+                    }
+                    .into());
+                };
+                Some(hits.swap_remove(first))
+            } else {
+                hits.pop()
             }
-            hits.pop()
         }
         _ => None,
     };
@@ -9050,13 +9070,105 @@ fn band(
     Ok(Some((parts, drawn)))
 }
 
+/// Of an open band's rotations that close, the one the spokes meet first (row PF11365): every
+/// other has two spokes that run on past one of its places, where the two end already
+/// ([`passes_junction`]), and it has none past a place of theirs. `None` where there is no such
+/// one, or a passing is not decided.
+fn band_met_first(
+    work: &mut Work<'_, '_>,
+    found: &[BandPlan],
+) -> Result<Option<usize>, LocalError> {
+    let mut first = None;
+    for (i, a) in found.iter().enumerate() {
+        let mut met = true;
+        for (_, b) in found.iter().enumerate().filter(|(j, _)| *j != i) {
+            met = passes_ends(work, &b.spokes, &a.ends)? == Proved::Yes
+                && passes_ends(work, &a.spokes, &b.ends)? == Proved::No;
+            if !met {
+                break;
+            }
+        }
+        if met && first.replace(i).is_some() {
+            return Ok(None);
+        }
+    }
+    Ok(first)
+}
+
+/// Whether one band's `trims` run on past one of another's `ends`, both of the spokes that end there
+/// ([`passes_junction`]). The other's remaining places take one spoke each, and can't be passed so.
+///
+/// One unit for each question, and what [`inside_trim`] reads for its answer.
+fn passes_ends(
+    work: &mut Work<'_, '_>,
+    trims: &Extended,
+    ends: &[(Point3, [EdgeId; 2])],
+) -> Result<Proved, LocalError> {
+    let mut open = false;
+    for &(place, spokes) in ends {
+        let mut both = Proved::Yes;
+        for spoke in spokes {
+            metered(work.budget, work.stop, 1)?;
+            let (curve, span) = trims.get(&spoke).ok_or(LocalDefect::Boundary)?;
+            match inside_trim(work, curve, *span, place)? {
+                Proved::Yes => {}
+                Proved::Open => both = Proved::Open,
+                Proved::No => {
+                    both = Proved::No;
+                    break;
+                }
+            }
+        }
+        match both {
+            Proved::Yes => return Ok(Proved::Yes),
+            Proved::Open => open = true,
+            Proved::No => {}
+        }
+    }
+    Ok(if open { Proved::Open } else { Proved::No })
+}
+
+/// Of the places in `near`, each with how far it moves the two junctions of a band's end together,
+/// the one that moves them least. `None` where there is none, or another place moves them alike,
+/// within four tolerances: that tells nothing. One place found twice is one, as where a closed
+/// curve starts.
+///
+/// One unit for each place.
+fn least_moved(
+    near: &[(f64, Point3)],
+    tol: f64,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Option<Point3>, LocalError> {
+    let mut best: Option<(f64, Point3)> = None;
+    for &(moved, q) in near {
+        metered(budget, stop, 1)?;
+        if best.is_none_or(|(least, _)| moved < least) {
+            best = Some((moved, q));
+        }
+    }
+    let Some((least, place)) = best else {
+        return Ok(None);
+    };
+    // the places are paid for: on a long list the stop alone is asked again
+    for some in near.chunks(256) {
+        stop.check().map_err(|_| LocalError::Stopped)?;
+        let alike =
+            |&(moved, q): &(f64, Point3)| moved - least <= 4.0 * tol && q.distance(place) > tol;
+        if some.iter().any(alike) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(place))
+}
+
 /// One band closure of `runs` (with `cap` the cap's cycle, closed; else `runs[0]` is the cap
-/// and `runs[1]`, `runs[n - 1]` the ends), or `None` (docs of [`band`]).
+/// and `runs[1]`, `runs[n - 1]` the ends), or `None` (docs of [`band`]). `back` where an open band's
+/// last side is its first again ([`lone::orders`]).
 fn band_try(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     runs: &[Run],
-    cap: Option<&Vec<Bound>>,
+    (cap, back): (Option<&Vec<Bound>>, bool),
     plan: &Plan,
 ) -> Result<Option<BandPlan>, LocalError> {
     let body = work.body;
@@ -9077,35 +9189,18 @@ fn band_try(
     // The cap and the sides: surfaces the sections and hits take; sides distinct, but an open
     // chain may come back to the plane it left (a notch in one of the sides it goes round).
     let mut seen = BTreeSet::from([cap_face]);
-    let mut back = false;
     let mut again = false;
     for &i in &sides {
         let f = nth(runs, i)?.face;
-        if !seen.insert(f) {
-            if cap.is_some() {
-                // Two sides may cross on the cap too, which only the region gate of a plane or
-                // a flat net reads ([`bounds_region`]).
-                let s = work.surface_of(cap_face)?;
-                if !matches!(s, Surface::Plane(_)) && crate::loops::flat_net(s, work.tol).is_none()
-                {
-                    return Ok(None);
-                }
-                again = true;
-                continue;
-            }
-            back = i == n - 2
-                && f == nth(runs, 2)?.face
-                && matches!(work.surface_of(f)?, Surface::Plane(_));
-            if !back {
+        // (an open chain's own were read before: [`lone::orders`])
+        if !seen.insert(f) && cap.is_some() {
+            // Two sides may cross on the cap too, which only the region gate of a plane or a flat
+            // net reads ([`bounds_region`]).
+            let s = work.surface_of(cap_face)?;
+            if !matches!(s, Surface::Plane(_)) && crate::loops::flat_net(s, work.tol).is_none() {
                 return Ok(None);
             }
-        }
-    }
-    if cap.is_none() {
-        for i in [1, n - 1] {
-            if seen.contains(&nth(runs, i)?.face) {
-                return Ok(None);
-            }
+            again = true;
         }
     }
     for f in &seen {
@@ -9188,6 +9283,7 @@ fn band_try(
     let mut merges = BTreeMap::new();
     let mut places = BTreeMap::new();
     let mut moved = BTreeMap::new();
+    let mut ends = Vec::new();
     // The chain's points and vertices: one per side end.
     let mut chain: Vec<(VertexId, Point3)> = Vec::with_capacity(sides.len() + 1);
     if cap.is_some() {
@@ -9207,7 +9303,11 @@ fn band_try(
         }
     } else {
         // An end: junctions `a` (cap | end) and `b` (end | side) merge where spoke `a` meets
-        // the side `x` (also on spoke `b`).
+        // the side `x` (also on spoke `b`). Of several such places it is the one that moves the
+        // two junctions least together: `a` alone may stand as far from the wrong one as from
+        // the right one (the tip of a rim round's flat end lies in the plane through the
+        // cylinder's axis, as in [`meet_edge`]). Two that move them alike tell nothing
+        // ([`least_moved`]).
         let mut end = |work: &mut Work<'_, '_>,
                        a: usize,
                        b: usize,
@@ -9217,10 +9317,22 @@ fn band_try(
             let Some(p) = meet(work, a, &sx)? else {
                 return Ok(None);
             };
-            if work.foot_on(&nth(&spokes, b)?.1, p)?.foot().distance > tol {
-                return Ok(None);
-            }
             let (ja, jb) = (nth(runs, a)?.junction, nth(runs, b)?.junction);
+            let (oa, ob) = (point(ja)?, point(jb)?);
+            // perf: the spoke's crossings are found once more, for those past the nearest
+            let mut near: Vec<(f64, Point3)> = Vec::new();
+            let all = work.hits(&nth(&spokes, a)?.1, &sx, oa, &corners)?;
+            for q in if all.len() > 1 { all } else { vec![p] } {
+                // an analytic spoke's foot charges nothing itself
+                metered(work.budget, work.stop, 1)?;
+                if work.foot_on(&nth(&spokes, b)?.1, q)?.foot().distance <= tol {
+                    near.push((q.distance(oa) + q.distance(ob), q));
+                }
+            }
+            let Some(p) = least_moved(&near, tol, (work.budget, work.stop))? else {
+                return Ok(None);
+            };
+            ends.push((p, [nth(&spokes, a)?.0, nth(&spokes, b)?.0]));
             let keep = ja.min(jb);
             for j in [ja, jb] {
                 moved.insert(j, p);
@@ -9238,11 +9350,41 @@ fn band_try(
             return Ok(None);
         };
         chain.push(first);
+        let mut junctions = BTreeSet::new();
+        for r in runs {
+            metered(work.budget, work.stop, 1)?;
+            junctions.insert(r.junction);
+        }
         for i in 2..n - 2 {
-            let Some(p) = meet(work, i, &cap_s)? else {
+            let Some(mut p) = meet(work, i, &cap_s)? else {
                 return Ok(None);
             };
             let j = nth(runs, i)?.junction;
+            // The spoke's own other end, where it stays, may be on the cap's surface too (a chamfer
+            // cut across the cap's cylinder): nothing of the spoke would be left there, and it is the
+            // next place it runs on to that counts.
+            let (spoke, curve) = nth(&spokes, i)?;
+            let ends = body
+                .edge(*spoke)
+                .ok_or_else(|| absent((*spoke).into()))?
+                .ends();
+            let far = ends.into_iter().find(|v| *v != j);
+            let stays = far.filter(|v| !junctions.contains(v));
+            if let Some(far) = stays.map(&point).transpose()?
+                && p.distance(far) <= tol
+            {
+                let mut next = None;
+                for q in work.hits(curve, &cap_s, point(j)?, &corners)? {
+                    metered(work.budget, work.stop, 1)?;
+                    if next.is_none() && q.distance(far) > tol {
+                        next = Some(q);
+                    }
+                }
+                let Some(q) = next else {
+                    return Ok(None);
+                };
+                p = q;
+            }
             places.insert(j, p);
             moved.insert(j, p);
             chain.push((j, p));
@@ -9338,6 +9480,7 @@ fn band_try(
         merges,
         places,
         spokes: extended,
+        ends,
     }))
 }
 
@@ -11636,14 +11779,22 @@ fn meet_edge(
     // the one whose middle is nearest the middle of either run's gap edge. One run's gap edge
     // may run far along the strip, its middle off the arc's side (a plane run along a slot
     // whose bore is the other run: extended_surface_7_LShape_I); the bore's own rim is on it.
+    // A run's first edge may be the short foot of a stop at an arc's end, or a short piece of the
+    // arc, nearer the arc the other way round (a deep chamfer three quarters round a post,
+    // PF10718): where both runs are arcs about the new edge's axis, whole arcs are read
+    // ([`whole_arcs::replaced`]).
     // The junctions' centroid is not that side when the strip turns more than half way round
     // (a round of three quarters of a post's rim, the pin's #17650): its ends' centroid lies
     // off the short arc's middle. With seams carried, the arc through their new points.
     let (curve, ivl) = if lifted.is_empty() {
-        let near = [
-            edge_middle(body, gap_edge)?,
-            edge_middle(body, self::gap_edge(body, nth(runs, at(t + 2))?)?)?,
-        ];
+        let sides = [nth(runs, t)?, nth(runs, at(t + 2))?];
+        let near = match whole_arcs::replaced(work, sides, &pc.curve, [pb, pa])? {
+            Some(mids) => mids,
+            None => [
+                edge_middle(body, gap_edge)?,
+                edge_middle(body, self::gap_edge(body, nth(runs, at(t + 2))?)?)?,
+            ],
+        };
         let Some(a) = arc_near(work, &pc.curve, pb, pa, &near)? else {
             return Ok(None);
         };

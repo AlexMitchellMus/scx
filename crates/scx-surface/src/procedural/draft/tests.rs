@@ -20,7 +20,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 
-use super::DraftWall;
+use super::{DraftWall, ruled};
 use crate::procedural::{Definition, Fold, NetProof, Procedural, ProceduralError};
 
 const ABOVE: [Approach; 2] = [Approach::Above; 2];
@@ -206,10 +206,10 @@ fn the_fold_is_refused_at_the_least_radius() {
     assert_eq!(draft(&kept).fold(), Fold::Clear);
     match wall(&g, ext(0.0, TAU), t, 1.05 * least / t) {
         Err(ProceduralError::SelfIntersecting { at, radius, .. }) => {
-            assert!((least..=1.05 * least).contains(&radius), "{radius}");
+            assert!((radius - least).abs() < 1e-12, "{radius}");
             // at a major vertex: u = 0 or a half turn
             let off = at.x.min((at.x - 0.5).abs()).min((1.0 - at.x).abs());
-            assert!(off < 0.1, "{at:?}");
+            assert!(off < 1e-6, "{at:?}");
         }
         other => panic!("{other:?}"),
     }
@@ -658,31 +658,176 @@ fn a_polynomial_walls_net_is_ruled_between_its_offset_rows() {
     )));
 }
 
-/// Row PF2469: a row the Hermite fit cannot prove is refused by name, with nothing fitted
-/// another way. The parabola's offset to its left by `0.475` stays short of its least radius
-/// `1/2`, so the wall does not fold (the fold check passes), but the offset's speed there is
-/// `1 - 0.475 * 2 = 0.05` of the generator's, under the fit's least
-/// (`offset_hermite::MIN_SPEED_RATIO`, the pin's); at `0.3` it builds.
+/// Row PF7924: a wall whose fold check is clear is fitted right up to its fold. The parabola's
+/// offset to its left by `0.475` and `0.499` stays short of its least radius `1/2`, though its
+/// speed there is `1 - 2 d` of the generator's, 0.05 and 2e-3, under what the fit asks where it
+/// has to prove the offset regular itself (`offset_hermite::MIN_SPEED_RATIO`, the pin's): the
+/// net is within its bound of the wall. At `0.4999` the row's own radius is 1e-4, a fourteen
+/// thousandth of its size, tighter than an edge along it may turn: refused by that name. Past the
+/// radius the wall is refused as a fold.
 #[test]
-fn a_ruled_walls_row_with_no_proved_fit_is_refused_by_name() {
+fn a_ruled_wall_is_fitted_up_to_its_fold() {
+    let at = |slope| {
+        DraftWall::new(
+            &parabola(),
+            ext(0.0, 1.0),
+            UP,
+            slope,
+            ext(0.0, 1.0),
+            Length::from_mm(1e-8),
+        )
+    };
+    for slope in [0.475, 0.499] {
+        let w = at(slope).unwrap();
+        assert_eq!(w.fold(), Fold::Clear);
+        let s = Procedural::new(w).unwrap();
+        assert!(s.bound() <= 1e-8, "{}", s.bound());
+        net_within(&s);
+    }
+    match Procedural::new(at(0.4999).unwrap()) {
+        Err(e @ ProceduralError::TightRow { height, least }) => {
+            assert_eq!(e.name(), "procedural_tight_row");
+            assert!(height == 1.0 && (1e-4..4e-4).contains(&least), "{least}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        at(0.501),
+        Err(ProceduralError::SelfIntersecting { .. })
+    ));
+}
+
+/// Row PF7924: the size a row's turn is asked against is a bound of its diameter in one pass over its
+/// points, never under it and at most 1/200 over, whichever way it lies and wherever.
+#[test]
+fn a_rows_size_is_at_least_its_diameter_and_little_more() {
+    for turn in 0..40 {
+        let (sin, cos) = fmath::sin_cos(0.08 * f64::from(turn));
+        for (wide, far) in [(3.0, 0.0), (0.2, 1e4), (0.0, -70.0)] {
+            // a rhombus of diagonals 10 and 2 `wide`
+            let points = [[5.0, 0.0], [0.0, wide], [-5.0, 0.0], [0.0, -wide]]
+                .map(|[x, y]| [far + x * cos - y * sin, far + x * sin + y * cos]);
+            let size = ruled::across(&points);
+            assert!((10.0..10.05).contains(&size), "{turn} {wide}: {size}");
+        }
+    }
+}
+
+/// Row PF7924: a wall of many spans close to its fold is proved like any other, within the work its
+/// rows share, and a row that work does not reach is refused by name. The parabola on 512 spans,
+/// leaning to 0.99 of its least radius.
+#[test]
+fn a_dense_row_near_its_fold_is_proved_within_its_work() {
+    let spans = 512;
+    let n = f64::from(spans);
+    let mut knots = vec![0.0; 3];
+    knots.extend((1..spans).map(|i| f64::from(i) / n));
+    knots.extend([1.0; 3]);
+    // the blossom of (2u - 1, (2u - 1)^2)
+    let points: Vec<[f64; 3]> = knots
+        .windows(4)
+        .map(|w| [2.0 * w[1] - 1.0, 2.0 * w[2] - 1.0])
+        .map(|[a, b]| [0.5 * (a + b), a * b, 0.0])
+        .take(spans as usize + 2)
+        .collect();
+    let g = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap();
     let w = DraftWall::new(
-        &parabola(),
+        &Curve::Nurbs(Arc::new(g)),
         ext(0.0, 1.0),
         UP,
-        0.475,
+        0.495,
         ext(0.0, 1.0),
         Length::from_mm(1e-8),
     )
     .unwrap();
     assert_eq!(w.fold(), Fold::Clear);
-    match Procedural::new(w) {
-        Err(
-            e @ ProceduralError::DraftRow(scx_curve::CurveError::Offset(
-                scx_curve::OffsetError::Hermite(_),
-            )),
-        ) => assert_eq!(e.name(), "procedural_draft_row"),
+    let s = Procedural::new(w).unwrap();
+    assert!(s.bound() <= 1e-8, "{}", s.bound());
+
+    let row = |k: f64| {
+        let k2 = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        NurbsCurve::new(k2, vec![[-1.0, k], [0.0, -k], [1.0, k]], None).unwrap()
+    };
+    assert!(ruled::holds_shape(&row(1.0), 1.0, &mut 100).is_ok());
+    assert!(matches!(
+        ruled::holds_shape(&row(1.0), 1.0, &mut 1),
+        Err(ProceduralError::TightRow { height: 1.0, .. })
+    ));
+}
+
+/// The clamped cubic B-spline of the Béziers `spans`, one a unit of its parameter.
+fn joined(spans: &[[[f64; 2]; 4]]) -> Curve {
+    let mut points = vec![[spans[0][0][0], spans[0][0][1], 0.0]];
+    let mut knots = vec![0.0; 4];
+    for (i, s) in (1..).zip(spans) {
+        points.extend(s[1..].iter().map(|p| [p[0], p[1], 0.0]));
+        knots.extend([f64::from(i); 3]);
+    }
+    knots.push(*knots.last().unwrap());
+    let k = KnotVector::new(3, knots).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(k, points, None).unwrap()))
+}
+
+fn fold_named(g: &Curve, spans: f64, slope: f64, top: f64) -> (Point2, f64) {
+    let aim = Length::from_mm(1e-8);
+    match DraftWall::new(g, ext(0.0, spans), UP, slope, ext(0.0, top), aim) {
+        Err(ProceduralError::SelfIntersecting { at, radius, owed }) => {
+            assert_eq!(owed, Some(scx_num::cert::Owed::FoldWall));
+            (at, radius)
+        }
         other => panic!("{other:?}"),
     }
+}
+
+/// Row PF7924: the radius a fold's refusal names is an estimate, and owed. The cubic's derivative is
+/// `98304 ((u - 1/4)(u - 193/256), (u - 5/8) / 512)`, so it turns tightly twice: within 0.104651 at
+/// 1/4, where the fold is found, and within 0.012366 at 193/256. Leaning by 0.2 to the inside the
+/// wall folds at both. What is named does fold there, turns that way, and is no tighter than the
+/// cubic is anywhere; it need not be the tightest. Mirrored, the other way, the same.
+#[test]
+fn a_folds_radius_is_an_estimate_on_the_side_it_folds() {
+    for side in [1.0, -1.0] {
+        let g = joined(&[[
+            [0.0, 0.0],
+            [6176.0, -40.0 * side],
+            [-4096.0, -48.0 * side],
+            [1952.0, -24.0 * side],
+        ]]);
+        let (at, radius) = fold_named(&g, 1.0, -side, 0.2);
+        assert_eq!(at.y, 0.2);
+        let near = |u: f64, r: f64| (at.x - u).abs() < 1e-3 && (radius - r).abs() < 1e-5;
+        assert!(
+            near(0.25, 0.104_651) || near(193.0 / 256.0, 0.012_366),
+            "{at:?} {radius}"
+        );
+    }
+}
+
+/// Row PF7924: a turn tightest at a knot is read from its own side. The first span's radius of
+/// curvature falls to 5/2 at the knot, by hand from its last three controls,
+/// `3 |c - d|^2 / (2 dist(b, cd))`; the next one starts there at 30. Reading it takes the same
+/// few points of the span the fold is found on, however many follow: the answer is one to the
+/// bit.
+#[test]
+fn a_fold_at_a_knot_is_read_from_its_own_side() {
+    let tight = [[-3.2, 1.6], [-2.0, 0.6], [-1.0, 0.0], [0.0, 0.0]];
+    let mut spans = vec![tight, [[0.0, 0.0], [1.0, 0.0], [2.0, 0.05], [3.0, 0.2]]];
+    let (at, radius) = fold_named(&joined(&spans), 2.0, 1.0, 2.6);
+    assert!(
+        (at.x - 1.0).abs() < 1e-6 && (radius - 2.5).abs() < 1e-5,
+        "{at:?} {radius}"
+    );
+    for i in 0..200 {
+        let x = 3.0 + 3.0 * f64::from(i);
+        let y = 0.2 + 0.45 * f64::from(i);
+        spans.push([
+            [x, y],
+            [x + 1.0, y + 0.15],
+            [x + 2.0, y + 0.3],
+            [x + 3.0, y + 0.45],
+        ]);
+    }
+    assert_eq!(fold_named(&joined(&spans), 202.0, 1.0, 2.6), (at, radius));
 }
 
 /// The uniform periodic cubic B-spline on (30, 0), (20, 15), (0, 20), (-20, 15), (-30, 0),
@@ -1012,7 +1157,7 @@ fn the_fold_checks_quantities_are_the_closed_forms() {
     let up = w.up();
     let c2 = |u: f64| 4.0 + 16.0 * (2.0 * u - 1.0) * (2.0 * u - 1.0);
     for u in [0.0, 0.25, 0.5, 0.8, 1.0] {
-        let (a, b) = super::shape(&w.profile, up, u, u);
+        let (a, b) = super::shape(&w.profile, up, u, (0.0, 1.0));
         assert!(
             (a - c2(u)).abs() <= 1e-13 && (b - 16.0).abs() <= 1e-13,
             "{u}: {a} {b}"
