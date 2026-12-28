@@ -30,13 +30,16 @@
 //   pads + drilled + thread, wall 0.1   1922.097   (thinner than the 0.2157 at which the grown turns
 //                                 meet: the groove grown by the wall, its blunt start on the bore's
 //                                 seam moved past it, its end cut off at the top)
+//   pads + drilled + notch, wall 1.2   22309.933   (the notch 1e-5 clear: its half bore, 14.137, goes,
+//                                 and the void loses the bore grown by the wall, 4 deep, where it
+//                                 reaches past the moved side and front: 3.043972 x 4)
 //   pads + slot                   143906.436
 //   pads + slot, wall 1.2          21020.034   (the slot grown takes its pad's column whole)
 //
 // The notch at 1e-5 leaves a wall as thick as the resolution along a line; scx closes it there, with a
 // warning (PF8251).
 
-describe("acid_3_padded_block", "Acid test 3: a padded block, drilled, notched 1e-5 from a corner, shelled closed, its outline rounded. Fails today: final, at the shell (PF9743)");
+describe("acid_3_padded_block", "Acid test 3: a padded block, drilled, notched 1e-5 from a corner, shelled closed, its outline rounded. Fails today: final, at the rounds beside the notch (PF11098)");
 
 let drilled = choice("drilled", "yes", ["yes", "no", "slot"]);
 let threaded = choice("threaded", "no", ["no", "yes"]);      // with the bores
@@ -90,7 +93,8 @@ if notch > 0.0 {
 }
 if wall > 0.0 {
     // with the bores (PF7693, PF8975) and with the slot (PF9004) solidcore refuses here; with the
-    // thread, from the wall 0.2157 on (PF9743), scx does too
+    // thread, from the wall 0.2157 on its grown turns meet and its groove is taken off in bands
+    // (PF10713, PF10146), where solidcore refuses
     out = shell(out, [], wall);
     if threaded == "yes" && notch == 0.00001 && wall == 1.2 && rounds == "yes" {
         truth = 0.0;    // held after the rounds
@@ -98,9 +102,15 @@ if wall > 0.0 {
     } else if threaded == "no" && notch == 0.0 && (wall == 1.2 || (wall == 0.5 && drilled == "yes")) {
         truth = if wall == 0.5 { 9438.413 } else if drilled == "yes" { 22311.894 } else if drilled == "slot" { 21020.034 } else { 20738.304 };
         expect(out, #{ check: "clean", solids: 1, volume: [truth, 0.01] });
+    } else if threaded == "no" && notch == 0.00001 && wall == 1.2 && drilled != "slot" {
+        truth = if drilled == "yes" { 22309.933 } else { 20736.343 };
+        expect(out, #{ check: "clean", solids: 1, volume: [truth, 0.01] });
     } else if threaded == "yes" && notch == 0.0 && wall == 0.1 {
         truth = 1922.097;
         expect(out, #{ check: "clean", solids: 1, volume: [truth, 0.001] });
+    } else if threaded == "yes" && notch == 0.0 && wall == 1.2 {
+        truth = 22438.606;    // drilled_shell's, less the groove's 57.666 of the block, and the grown groove's 184.378 out of the void
+        expect(out, #{ check: "clean", solids: 1, volume: [truth, 0.01] });
     } else {
         truth = 0.0;    // not derived
         expect(out, #{ check: "clean", solids: 1 });

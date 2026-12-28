@@ -1084,6 +1084,8 @@ fn write(
                 }
             }
             let support = some(body.face(r.face()))?.surface();
+            cx.stop.check()?;
+            let homing = crate::unroll::Homing::of(support, budget)?;
             if r.face() == foot.base
                 && let Some((t, _)) = crate::insert::crossing(
                     &seam.curve,
@@ -1100,7 +1102,7 @@ fn write(
                     .all(|(e, _)| (r.curve().point(*e) - r.curve().point(t)).length() > reach)
             {
                 // on the line the base is cut along, so that neither piece runs past its domain
-                let t = some(crate::unroll::at_cut(support, r.on_support(), o, t))?;
+                let t = some(crate::unroll::at_cut(&homing, r.on_support(), o, t))?;
                 let x = d.vertex(r.curve().point(t));
                 if seam_to.replace(x).is_some() {
                     return Err(Halt::Not);
@@ -1113,7 +1115,7 @@ fn write(
             for (a, b) in stops.iter().zip(stops.iter().skip(1)) {
                 let over = some(Extent1d::new(a.0, b.0))?;
                 let on = r.on_support();
-                let (_, moved) = crate::unroll::home(support, on.point(over.mid()));
+                let (_, moved) = some(homing.home(on.point(over.mid())))?;
                 let on = match moved {
                     Some((m, periods)) => some(scx_brep::pcurve::shifted(on, m, periods))?,
                     None => on.clone(),

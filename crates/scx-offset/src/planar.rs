@@ -1772,15 +1772,10 @@ fn mixed(
         }
         kinds.push(s < 0.0);
     }
-    let convex = kinds.iter().filter(|&&k| k).count();
-    if convex != 1 && convex != 3 {
-        return Split::Kept;
-    }
-    let rest_convex = convex == 3;
-    let Some(odd) = kinds.iter().position(|&k| k != rest_convex) else {
+    let Some(odd) = kinds.try_into().ok().and_then(scx_bodyq::odd_edge) else {
         return Split::Kept;
     };
-    let Some(&(p, q)) = pairs.get(odd) else {
+    let Some(&(p, q)) = pairs.get(odd.at) else {
         return Split::Kept;
     };
     let meets = |x: FaceId, y: FaceId| pairs.contains(&(x.min(y), x.max(y)));
@@ -1812,7 +1807,8 @@ fn mixed(
     if (nr.dot(at) - cr).abs() <= tol {
         return Split::Kept;
     }
-    if (nr.dot(at) <= cr) == rest_convex {
+    // `r` is not at the odd edge
+    if (nr.dot(at) <= cr) == odd.corner_within(false) {
         Split::Joins(p, s)
     } else {
         Split::Joins(q, r)

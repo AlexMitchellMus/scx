@@ -1105,6 +1105,85 @@ fn the_gap_at_a_cut_bounds_how_far_its_ends_are_apart() {
     assert!(0.0 < most && most <= gap, "{most} {gap}");
 }
 
+/// Past an open end of the other direction the two ends of an axis part from each other as the end
+/// span's formula goes on: over a last span of the length `2^-30` whose rows are `g` apart at its end,
+/// by `2 g` as far again, along either axis. Inside the domain it is the gap at the cut.
+#[test]
+fn the_gap_at_a_cut_grows_past_an_open_end() {
+    let (g, h) = (1e-9, 1.0 / 1_073_741_824.0);
+    let points = |i: usize, j: usize| {
+        let x = [0.0, 1.0, 1.0, if j == 2 { -g } else { 0.0 }][i];
+        [x, [0.0, 0.0, 1.0, 0.0][i], [0.0, 1.0 - h, 1.0][j]]
+    };
+    let all = (0..4).flat_map(|i| (0..3).map(move |j| points(i, j)));
+    let s = NurbsSurface::new(
+        kv(1, &[0.0, 0.0, 0.3, 0.6, 1.0, 1.0]),
+        kv(1, &[0.0, 0.0, 1.0 - h, 1.0, 1.0]),
+        Net::new(4, 3, all.collect()).unwrap(),
+        None,
+    )
+    .unwrap();
+    let t = s.swapped();
+    let over = |lo: f64, hi: f64| {
+        let gap = s.cut_gap_over(ParamAxis::U, (lo, hi)).unwrap();
+        assert_eq!(t.cut_gap_over(ParamAxis::V, (lo, hi)), Some(gap));
+        gap
+    };
+    assert_eq!(Some(over(0.0, 1.0)), s.cut_gap(ParamAxis::U));
+    assert!((g..1.000_001 * g).contains(&over(0.0, 1.0)));
+    assert!((g..1.000_001 * g).contains(&over(0.0, 1.0 + f64::EPSILON)));
+    // `1 + 2 r` for the hull of a line's two poles, of which one alone is apart here: `1 + r`.
+    let far = over(0.0, 1.0 + h);
+    assert!((2.0 * g..3.000_01 * g).contains(&far), "{far:e}");
+    assert!((g..1.01 * g).contains(&over(-1e-3, 1.0)));
+}
+
+/// The same bound of rational nets of degree 2, of equal and of unequal end weights, is no less than
+/// the ends are apart at any place out to it, and none is given where the weights allow a pole.
+#[test]
+fn the_gap_past_an_open_end_holds_for_weights() {
+    let mut read = 0;
+    for (tilt, heavy) in [(0.0, 1.0), (0.0, 1.5), (1e-3, 1.0), (1e-3, 1.5)] {
+        let row = |i: usize, j: usize| {
+            let end = if i == 3 { 1.0 } else { 0.0 };
+            let w = [1.0, heavy, 1.0][j] * (1.0 + end * tilt * [1.0, -1.0, 0.5][j]);
+            let p = [
+                [0.0, 2.0, 2.0, 0.0][i] + end * [1e-3, -1e-3, 1e-3][j],
+                [0.0, 0.0, 1.0, 0.0][i],
+                [0.0, 1.0, 1.5][j],
+            ];
+            (p, w)
+        };
+        let all: Vec<_> = (0..4)
+            .flat_map(|i| (0..3).map(move |j| (i, j)))
+            .map(|(i, j)| row(i, j))
+            .collect();
+        let s = NurbsSurface::new(
+            kv(1, &[0.0, 0.0, 0.3, 0.6, 1.0, 1.0]),
+            kv(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+            Net::new(4, 3, all.iter().map(|a| a.0).collect()).unwrap(),
+            Some(Net::new(4, 3, all.iter().map(|a| a.1).collect()).unwrap()),
+        )
+        .unwrap();
+        for by in [0.0, 1e-3, 0.03, 0.1, 0.2] {
+            let gap = s.cut_gap_over(ParamAxis::U, (-by, 1.0 + by)).unwrap();
+            for i in 0..=200 {
+                let v = -by + (1.0 + 2.0 * by) * f64::from(i) / 200.0;
+                let [p, q] = [0.0, 1.0].map(|u| {
+                    let side = [Approach::Above; 2];
+                    Vec3::from_array(s.point([u, v], side).unwrap())
+                });
+                let apart = (p - q).length();
+                assert!(apart <= gap, "{tilt} {heavy} {by} {v}: {apart:e} {gap:e}");
+                read += 1;
+            }
+        }
+        let far = s.cut_gap_over(ParamAxis::U, (0.0, 3.0));
+        assert_eq!(far.is_none(), heavy > 1.0, "{far:?}");
+    }
+    assert_eq!(read, 4 * 5 * 201);
+}
+
 /// `2^40` and the spacing of the floats there, `2^-12`: a coordinate 2^40 mm out, stored over a
 /// weight of 1.5, takes numerators whose quotients round to one point.
 const FAR: f64 = 1_099_511_627_776.0;
@@ -1700,5 +1779,57 @@ fn the_step_at_the_cut_is_bounded_past_the_other_ends() {
             let bound = bound.unwrap();
             assert!(bound > least && bound < 2.1 * least, "{over} {bound:e}");
         }
+    }
+}
+
+/// The box of all the poles holds the net past its open ends too, there wider than theirs, and is
+/// theirs over the domain; with weights too, and `None` where they are too far apart for a bound.
+#[test]
+fn the_box_of_the_poles_holds_a_net_past_its_open_ends() {
+    let rows: Vec<Vec<P>> = (0..5)
+        .map(|i| {
+            (0..3)
+                .map(|j| [f64::from(i), f64::from(j), f64::from(i * j % 3)])
+                .collect()
+        })
+        .collect();
+    let w: Vec<Vec<f64>> = (0..5)
+        .map(|i| (0..3).map(|j| 1.0 + 0.1 * f64::from((i + j) % 2)).collect())
+        .collect();
+    let u = || kv(3, &[0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]);
+    let v = || kv(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+    for w in [None, Some(&w[..])] {
+        let s = surface(u(), v(), &rows, w);
+        let mut paid = 0;
+        let poles = s.pole_box(|n| {
+            paid += n;
+            Ok::<_, ()>(())
+        });
+        let poles = poles.unwrap().unwrap();
+        assert_eq!(paid, if w.is_some() { 45 } else { 15 });
+        assert!(s.pole_box(|_| Err(())).is_err());
+        let [lo, hi] = s.box_past(&poles, (0.0, 1.0), (0.0, 1.0)).unwrap();
+        for (x, y) in [(lo, [0.0; 3]), (hi, [4.0, 2.0, 2.0])] {
+            let x = [x.x, x.y, x.z];
+            assert!((0..3).all(|k| (x[k] - y[k]).abs() < 1e-14), "{x:?}");
+        }
+        let (ru, rv) = ((-0.05, 1.05), (-0.1, 1.1));
+        let [lo, hi] = (s.box_past(&poles, ru, rv).unwrap()).map(|p| [p.x, p.y, p.z]);
+        for i in 0..=40 {
+            for j in 0..=40 {
+                let at = |(a, b): (f64, f64), i: i32| a + (b - a) * f64::from(i) / 40.0;
+                let p = s
+                    .point([at(ru, i), at(rv, j)], [Approach::Above; 2])
+                    .unwrap();
+                assert!((0..3).all(|k| lo[k] <= p[k] && p[k] <= hi[k]), "{p:?}");
+            }
+        }
+        // The net does leave its poles' box there, so the wider one is needed.
+        let far = s.point([1.05, 1.1], [Approach::Above; 2]).unwrap();
+        assert!(far[0] > 4.0 && far[1] > 2.0, "{far:?}");
+        assert_eq!(
+            s.box_past(&poles, (0.0, 50.0), (0.0, 1.0)).is_some(),
+            w.is_none()
+        );
     }
 }

@@ -122,7 +122,9 @@ fn variable_radius_with_a_corner_through_a_middle_point() {
 
 /// SolidCraft `blend_variable.rs::variable_radius_through_a_middle_point`: smooth through 2, 4,
 /// 2 (Catmull-Rom cubic pieces) removes the balls' union, the same from the other end; a
-/// middle radius too big for the faces, a position or radius that is not one, are refused.
+/// position or radius that is not one is refused. A straight law through 40, past both faces'
+/// far edges, removes the balls' union inside the box's section, as 2 to 50 does on one piece
+/// (row `PF10879`; the pin refuses it as too large for the faces).
 /// (The pin's points missing an end are its adapter's: an scx law's knots span the edge.)
 #[test]
 fn variable_radius_through_a_middle_point() {
@@ -142,8 +144,22 @@ fn variable_radius_through_a_middle_point() {
     let (bk, br) = reversed(&knots, &radii);
     let r = law_round(END, degree, &bk, &br).unwrap();
     assert!(rel(vol(&r), v) < 1e-9, "{} vs {v}", vol(&r));
+    let peak = through(&[(0.0, 2.0), (0.5, 40.0), (1.0, 2.0)], false);
+    let w = law_round(START, peak.0, &peak.1, &peak.2).unwrap();
+    full_clean(&w, "2 to 40 to 2");
+    // the radius passes the top's 10 and the side's 30 on the way up and down
+    let removed_w = removed_by_balls(
+        20.0,
+        &|u| de_boor(peak.0, &peak.1, &peak.2, u),
+        &slab,
+        &[8.0, 28.0, 38.0, 48.0, 68.0].map(|x| 20.0 * x / 76.0),
+    );
+    assert!(
+        rel(6000.0 - vol(&w), removed_w) < 1e-4,
+        "{} removed vs {removed_w}",
+        6000.0 - vol(&w)
+    );
     for bad in [
-        through(&[(0.0, 2.0), (0.5, 40.0), (1.0, 2.0)], false),
         through(&[(0.0, 2.0), (f64::NAN, 4.0), (1.0, 2.0)], false),
         through(&[(0.0, 2.0), (1.0, -1.0)], false),
     ] {

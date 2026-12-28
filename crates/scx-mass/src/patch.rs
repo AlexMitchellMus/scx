@@ -1028,7 +1028,8 @@ mod tests {
             for lo in ends {
                 for hi in ends {
                     // None where the copies cannot be told: here a range over 64 periods.
-                    let want = net_lines(&s, dir, (lo, hi), Lines::Inner).unwrap_or_default();
+                    let want =
+                        net_lines(&s, dir, (lo, hi), Lines::Inner, usize::MAX).unwrap_or_default();
                     let n = want.len();
                     most_lines = most_lines.max(n);
                     if n > 0 {
@@ -1044,11 +1045,42 @@ mod tests {
         // One count of copies for both: where one copy can't be told from the next neither walks,
         // and a column has the one span.
         let far = 9_007_199_254_740_992.0;
-        assert_eq!(net_lines(&s, Dir::U, (far, far + 2.0), Lines::Inner), None);
+        assert_eq!(
+            net_lines(&s, Dir::U, (far, far + 2.0), Lines::Inner, usize::MAX),
+            None
+        );
         assert_eq!(walk(Dir::U, (far, far + 2.0), 9), Some(Vec::new()));
         // What the poll says ends the walk before a line is kept.
         let halted = inner_lines_within(&s, Dir::U, (-2.25, 40.0), 1000, || Err("spent"));
         assert_eq!(halted, Err("spent"));
+    }
+
+    /// PF3179, PF10924: a range from one copy's end to its next has the copy's inner knots alone;
+    /// one of 64 periods, or so far out that a number of periods and the next are one `f64`, is
+    /// not told, on either side: no list is given.
+    #[test]
+    fn a_range_whose_copies_cannot_be_counted_is_untold() {
+        use crate::breaks::{Dir, Lines, sure_breaks};
+        let told = |s: &Surface, dir, range| sure_breaks(s, dir, range, Lines::Breaks, usize::MAX);
+        let s = Surface::Nurbs(Arc::new(round_net()));
+        assert_eq!(told(&s, Dir::U, (1.0, 2.0)), Some(vec![1.25, 1.5, 1.75]));
+        let far = (1_u64 << 52) as f64;
+        for (lo, hi, want) in [
+            (0.5, 64.25, false),
+            (0.5, 64.5, true),
+            (-64.5, -0.5, true),
+            (far - 8.0, far - 1.0, false),
+            (far - 8.0, far, true),
+            (-far, 8.0 - far, true),
+            (2.0 * far, 2.0 * far + 2.0, true),
+            (-1e300, -1e300, true),
+        ] {
+            let lines = told(&s, Dir::U, (lo, hi));
+            assert_eq!(lines.is_none(), want, "{lo} {hi}");
+            assert!(lines.is_none_or(|l| l.iter().all(|&x| lo < x && x < hi)));
+        }
+        // Not closed along `v`: there are the net's own knots alone.
+        assert!(told(&s, Dir::V, (-1e3, 1e3)).is_some_and(|l| l.len() <= 2));
     }
 
     /// The last spans of a closed net whose period, `4 h` more than `2^40`, rounds to `2^40`: a

@@ -886,6 +886,110 @@ point chain_a_smooth_nurbs
   pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":4,"outcome":"NotSolidBecause","rank":0,"volume":null}
   expect ahead
 
+point chain_past_smooth
+  note Case-lab report (row PF10879): the tangent chain, 2 -> 5.5 at t 0.47 -> 2, smooth, wider in the middle than the top is deep (5): the round takes the top there and runs out through the back wall y = 5. Truth 1725.013381 mm3 by the integral of the law's balls over the plan, cut at y = 5, with no kernel (crates/scx-blend/tests/law_chain.rs).
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law smooth
+  param loop_law per_edge
+  param nurbs off
+  param r0 2.0
+  param r1 2.0
+  param r_mid 5.5
+  param r_mid2 2.5
+  param shape chain
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.47
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":4,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect ahead
+
+point chain_past_smooth_nurbs
+  note NURBS twin of chain_past_smooth. A measured failure: scx refuses by name what can be built, 1725.013381 mm3 as on the analytic plate. The top and the back wall are nets here, and the pass is only built on planes.
+  row PF11247
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law smooth
+  param loop_law per_edge
+  param nurbs on
+  param r0 2.0
+  param r1 2.0
+  param r_mid 5.5
+  param r_mid2 2.5
+  param shape chain
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.47
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":4,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":4,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF11247 verdict right=analytic
+  equivalence required the images are the same faces, so the round is one solid: scx builds it from the analytic faces and does not carry a net on past its edge; the pin refuses both ways
+
+point chain_past_linear
+  note As chain_past_smooth, straight between its stations (row PF10879): 2 -> 5.5 at t 0.47 -> 2 on a top 5 deep, the round cut by the back wall y = 5. Truth 1748.906365 mm3 by the same integral (crates/scx-blend/tests/law_chain.rs).
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law per_edge
+  param nurbs off
+  param r0 2.0
+  param r1 2.0
+  param r_mid 5.5
+  param r_mid2 2.5
+  param shape chain
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.47
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point chain_past_linear_nurbs
+  note NURBS twin of chain_past_linear. A measured failure: scx refuses by name what can be built, 1748.906365 mm3 as on the analytic plate. The top and the back wall are nets here, and the pass is only built on planes.
+  row PF11247
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law per_edge
+  param nurbs on
+  param r0 2.0
+  param r1 2.0
+  param r_mid 5.5
+  param r_mid2 2.5
+  param shape chain
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.47
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":4,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF11247 verdict right=analytic
+  equivalence required the images are the same faces, so the round is one solid: scx builds it from the analytic faces and does not carry a net on past its edge; the pin refuses both ways
+
 point loop_out_linear
   note The box 80 x 80 x 16's top loop, 4 -> 6 -> 4 on each edge from corner to corner, all in one blend: four corners alike. Truth 100687.213714 by an integral with no kernel, tests/variable_fillets.rs; solidcore, whose application has one law a call, gives the same from its four single rounds put together.
   mode sample

@@ -181,6 +181,8 @@ pub(crate) struct Saddle {
     /// whose bands cross past their ends go in turns, a round too large names the size that
     /// fits). Else it is one pass.
     pub(crate) in_turn: bool,
+    /// The corners whose wall edge the first pass uses up (row `PF10876`).
+    pub(crate) used_up: Vec<super::used_up_edge::UsedUp>,
 }
 
 impl Saddle {
@@ -427,6 +429,7 @@ pub(crate) fn rolled(
         corners: found.into_iter().map(|c| c.corner).collect(),
         rolled: true,
         in_turn: false,
+        used_up: Vec::new(),
     }))
 }
 
@@ -1102,6 +1105,7 @@ pub(crate) fn saddle(
         owed: Vec::new(),
         doubt: None,
         in_turn: false,
+        used_up: Vec::new(),
     }))
 }
 

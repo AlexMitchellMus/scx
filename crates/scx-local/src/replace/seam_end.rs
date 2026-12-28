@@ -900,7 +900,7 @@ impl Work<'_, '_> {
                     *t = w.feet.invert(curve, p, None, w.budget, w.stop)?.foot().at;
                 }
                 // its ends are one place: it has nothing left, or has grown to the whole turn
-                let run = w.signed_run(gone, (curve, per), now)?;
+                let (run, _) = w.signed_run(gone, (curve, per), now)?;
                 l.gap = Some(vanishes);
                 Ok((run.abs() < 0.5 * per).then_some(l))
             };

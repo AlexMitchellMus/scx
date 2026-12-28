@@ -80,6 +80,7 @@ mod remove;
 mod replace;
 pub mod ring;
 mod roof;
+pub mod room;
 mod runs_on;
 mod seams;
 mod subdivide;

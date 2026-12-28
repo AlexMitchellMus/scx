@@ -20,7 +20,7 @@ use scx_testkit::bodies::made;
 use super::face_face::{X, Z, cyl};
 use super::whole::{INTERSECT, SUBTRACT, UNION, checked, edge_from, near, volume};
 use super::{cuboid, pt};
-use crate::build::{backwards, line_gap, lines_run_on, run_on, same_sides};
+use crate::build::{backwards, joined_line, line_gap, lines_run_on, run_on, same_sides};
 
 /// The body with `picked` edges stored the other way: the same solid.
 fn stored_backwards(body: &Brep, doc: Document, picked: fn(&Edge<'_>) -> bool) -> Brep {
@@ -100,6 +100,168 @@ fn pieces_of_a_line_join_however_each_is_stored() {
                 let d = checked(a, b, op, doc);
                 assert_eq!((d.body.edges().count(), d.body.vertices().count()), (12, 8));
                 near(volume(&d.body), v, 1e-12);
+            }
+        }
+    }
+}
+
+/// On the surviving line the far trim is already known. Reading its
+/// point back as a parameter can break the next join on that line.
+#[test]
+fn joining_lines_keeps_the_surviving_trim_for_the_next_join() {
+    let span = |a, b| Extent1d::new(a, b).unwrap();
+    let o = pt([1_048_576., 0., 0.]);
+    let x = pt([1., 0., 0.]) - pt([0.; 3]);
+    let a = Line::new(o, x).unwrap();
+    let b = Line::new(o + x, x).unwrap();
+    let left = 0.25 + 1e-11;
+    let right = -0.25 + 1e-11;
+    assert_eq!(a.point(left), a.point(0.25));
+    assert_eq!(b.point(right), b.point(-0.25));
+    let join =
+        |first| lines_run_on((&a, span(left, 0.5)), (&b, span(-0.5, right)), first, 0.).unwrap();
+    let (line, i) = join(true);
+    assert_eq!(i, span(left, 0.75));
+    assert_eq!(
+        run_on(&Curve::Line(line), span(0., left), i, 0.),
+        Some(span(0., 0.75))
+    );
+    let (line, i) = join(false);
+    assert_eq!(i, span(-0.75, right));
+    assert_eq!(
+        run_on(&Curve::Line(line), i, span(right, 0.), 0.),
+        Some(span(-0.75, 0.))
+    );
+}
+
+/// Row PF11094, review 1367B: of two lines along x, one is `2^-21` off the planes y = 0 and z = 0
+/// and starts near its piece; the other lies on both and starts `2^40` mm away, where numbers are
+/// `2^-12` apart. The far one has no parameter for the near piece's outer end, `2^-14` past a whole
+/// number, so the join takes the near one, whichever edge is kept and whichever piece comes first.
+/// Where the end is a number the far line has, that line is taken, being on both planes.
+#[test]
+fn a_line_that_cannot_hold_the_other_pieces_end_is_not_joined_on() {
+    let span = |a, b| Extent1d::new(a, b).unwrap();
+    let x = pt([1., 0., 0.]) - pt([0.; 3]);
+    let planes = [[0., 1., 0.], [0., 0., 1.]].map(|n| (pt([0.; 3]), pt(n) - pt([0.; 3])));
+    let far = fmath::powi(2.0, 40);
+    let off = fmath::powi(2.0, -21);
+    let near = Line::new(pt([0., off, 0.]), x).unwrap();
+    let bit = fmath::powi(2.0, -14);
+    for (at, past, lost) in [
+        (far, bit, true),
+        (-far, bit, true),
+        (far, 0.0, false),
+        (1_048_576.0, bit, false),
+    ] {
+        let away = Line::new(pt([at, 0., 0.]), x).unwrap();
+        for near_first in [true, false] {
+            let end = 1.0 + past;
+            let (pieces, outer, whole) = if near_first {
+                (
+                    [(&near, span(-end, 0.)), (&away, span(-at, 1. - at))],
+                    [pt([-end, off, 0.]), pt([1., 0., 0.])],
+                    [-end, 1.],
+                )
+            } else {
+                (
+                    [(&away, span(-1. - at, -at)), (&near, span(0., end))],
+                    [pt([-1., 0., 0.]), pt([end, off, 0.])],
+                    [-1., end],
+                )
+            };
+            for first_kept in [true, false] {
+                let what = format!("{at} {past} {near_first} {first_kept}");
+                let (line, i, first) =
+                    joined_line(pieces, outer, first_kept, Some(planes), 1e-5).expect(&what);
+                assert_eq!(first == near_first, lost, "{what}");
+                assert_eq!(
+                    [line.point(i.min()).x, line.point(i.max()).x],
+                    whole,
+                    "{what}"
+                );
+                // What the piece left out stood off the line taken, whichever that is.
+                let (gone, over) = pieces[usize::from(first)];
+                let gap = line_gap(gone, over, &line);
+                assert!(
+                    (off..=off * (1.0 + 1e-12)).contains(&gap),
+                    "{what}: {gap:e}"
+                );
+
+                // With a curved face there is no choice: the kept edge's line, or none.
+                let own = joined_line(pieces, outer, first_kept, None, 1e-5);
+                let near_kept = first_kept == near_first;
+                assert_eq!(
+                    own.map(|j| j.2),
+                    (near_kept || !lost).then_some(first_kept),
+                    "{what}"
+                );
+            }
+        }
+    }
+}
+
+/// Row PF11094, review 1369S: how far a stored end is from its vertex, exactly and as evaluated,
+/// are two lengths, and an old miss of one kind is no leave for the other. The near piece is
+/// written from `3 * 2^40` mm away: its outer end is exactly `4095/4096` from the vertex between
+/// the pieces and evaluates to 1. The line on both planes would take that end to 1 exactly where
+/// the vertex is at `4095/4096`, or, written from far away too, to an evaluated `1 + 2^-15` where
+/// the vertex is at 1. Either way the near piece's line is taken, which holds the other end.
+#[test]
+fn a_miss_of_one_kind_is_no_leave_for_the_other() {
+    let span = |a, b| Extent1d::new(a, b).unwrap();
+    let line = |o: [f64; 3], dx: f64| Line::new(pt(o), pt([dx, 0., 0.]) - pt([0.; 3])).unwrap();
+    let planes = [[0., 1., 0.], [0., 0., 1.]].map(|n| (pt([0.; 3]), pt(n) - pt([0.; 3])));
+    let far = fmath::powi(2.0, 40);
+    let off = fmath::powi(2.0, -21);
+    let past = 1365.0 * fmath::powi(2.0, -12);
+    let from = 7.0 * fmath::powi(2.0, 35);
+    let exact = 4095.0 / 4096.0;
+    // The near piece runs in from -x where `side` is 1; the same turned round where it is -1.
+    for side in [1.0, -1.0] {
+        let run = |a: f64, b: f64| span((side * a).min(side * b), (side * a).max(side * b));
+        let near = line([side * 3.0 * far, off, 0.], 3.0);
+        let near_span = run(-far - past, -far);
+        let outer_t = if side > 0. {
+            near_span.min()
+        } else {
+            near_span.max()
+        };
+        assert_eq!(near.point(outer_t).x, -side);
+        for (vertex, on, on_span, end) in [
+            (exact, line([0.; 3], 1.0), run(0., 3.), 3.0),
+            (
+                1.0,
+                line([side * from, 0., 0.], 7.0),
+                run(-from / 7.0, -from / 7.0 + 3.0),
+                21.0,
+            ),
+        ] {
+            let (v, w) = (pt([-side * vertex, 0., 0.]), pt([side * end, 0., 0.]));
+            let (pieces, outer) = if side > 0. {
+                ([(&near, near_span), (&on, on_span)], [v, w])
+            } else {
+                ([(&on, on_span), (&near, near_span)], [w, v])
+            };
+            let near_first = side > 0.;
+            for first_kept in [true, false] {
+                let what = format!("{side} {vertex} {first_kept}");
+                let (got, i, first) =
+                    joined_line(pieces, outer, first_kept, Some(planes), 1e-5).expect(&what);
+                assert_eq!(first, near_first, "{what}");
+                assert_eq!(got, near, "{what}");
+                // Its own trim to the bit, and the other piece's end where that was.
+                let ends = if near_first {
+                    [i.min(), i.max()]
+                } else {
+                    [i.max(), i.min()]
+                };
+                assert_eq!(ends[0], outer_t, "{what}");
+                assert_eq!(got.point(ends[1]).x, side * end, "{what}");
+                // The other line is no candidate where it is the only one either.
+                let own = joined_line(pieces, outer, first_kept, None, 1e-5);
+                let near_kept = first_kept == near_first;
+                assert_eq!(own.map(|j| j.2), near_kept.then_some(first_kept), "{what}");
             }
         }
     }
@@ -245,8 +407,9 @@ fn recorded_front(body: &Brep, off: f64, r: Option<Recorded>, doc: Document) -> 
 fn a_joined_edge_states_no_less_than_either_piece_stands_off() {
     // Two blocks flush at x = 10. The front edge of one is exact and says so, within 1e-9; the
     // other's stands 4e-6 off the front face, which it may, as it states nothing, or only a
-    // debt. The union has one edge of the two, on the line of either, and it says no less than
-    // that line's distance from the faces (row PF8402: it said 1e-9 on the line 4e-6 off).
+    // debt. The union has one edge of the two, on the line that lies on both faces whichever
+    // piece it is (row PF11094), and it says no less than the other piece stood off (row PF8402:
+    // it said 1e-9 on the line 4e-6 off).
     let doc = Document::default();
     let off = 4e-6;
     let fine = Recorded {
@@ -261,7 +424,6 @@ fn a_joined_edge_states_no_less_than_either_piece_stands_off() {
     };
     let lo = cuboid([0.0; 3], [10.0; 3], doc);
     let hi = cuboid([10.0, 0.0, 0.0], [15.0, 10.0, 10.0], doc);
-    let mut far = 0;
     for says in [None, Some(debt)] {
         for silent in [0, 1] {
             let made = |i: usize, b: &Brep| {
@@ -289,10 +451,10 @@ fn a_joined_edge_states_no_less_than_either_piece_stands_off() {
                             .map(|t| curve.point(t))
                             .map(|p| p.y.abs().max(p.z.abs()));
                         let stands = stands[0].max(stands[1]);
-                        far += usize::from(stands > 0.9 * off);
+                        assert!(stands < 1e-12, "{what}: {stands}");
                         let r = e.accuracy().unwrap();
                         let told = r.stated().unwrap().length().mm();
-                        assert!(told >= stands, "{what}: {told} for {stands}");
+                        assert!(told >= off, "{what}: {told}");
                         assert!(told <= 2.1 * off, "{what}: {told}");
                         if says.is_some() {
                             let owed = debt.basis;
@@ -303,7 +465,6 @@ fn a_joined_edge_states_no_less_than_either_piece_stands_off() {
             }
         }
     }
-    assert!(far > 0, "no joined edge kept the line that stands off");
 }
 
 /// How far the front edge's line stands off the front and the floor, planes `y = 0` and `z = 0`,
@@ -319,9 +480,9 @@ fn stands_and_told(body: &Brep) -> (f64, Option<Recorded>) {
     (far[0].max(far[1]), e.accuracy().copied())
 }
 
-/// The block with its [`front_edge`] turned about the origin to a slope of `slope` along y, and
+/// The block with its [`front_edge`] turned about x = at to a slope of `slope` along y, and
 /// recorded `r`.
-fn sloped_front(body: &Brep, slope: f64, r: Option<Recorded>, doc: Document) -> Brep {
+fn sloped_front(body: &Brep, at: f64, slope: f64, r: Option<Recorded>, doc: Document) -> Brep {
     let e = front_edge(body).id();
     let mut d = body.edit();
     let g = d.edge_mut(e).unwrap();
@@ -333,7 +494,7 @@ fn sloped_front(body: &Brep, slope: f64, r: Option<Recorded>, doc: Document) -> 
         panic!("a block's edge is a line");
     };
     let way = l.direction();
-    let lift = Vec3::Y * (slope * l.origin().x);
+    let lift = Vec3::Y * (slope * (l.origin().x - at));
     let line = Line::new(l.origin() + lift, way + Vec3::Y * (slope * way.x)).unwrap();
     // the stored direction may be made of unit length: the same ends along x
     let stretch = way.x / line.direction().x;
@@ -346,12 +507,14 @@ fn sloped_front(body: &Brep, slope: f64, r: Option<Recorded>, doc: Document) -> 
     d.finish(&doc).unwrap().0
 }
 
-/// Row PF8466, review 1271N: the line of a short piece, off the other's by a slope of `2^-26`, is
-/// carried on 16 times its length. The far end is `2.4e-7` off, more than either piece is or
-/// states, and less than the rounding of copies of an operand with a part `2^27` mm away: the join
-/// left it out for that. With no remote part the same edge counts it as well.
+/// Rows PF8466 (review 1271N) and PF11094: the line of a short piece, off the other's by a slope of
+/// `2^-26`, would be `2.4e-7` off at the far end, carried on 16 times its length. The two faces are
+/// planes that cross, so the long piece's line, on both of them, is taken in either order. What the
+/// record adds is how far the short piece stood off it, `2^-26`: less than the rounding of copies of
+/// an operand with a part `2^27` mm away, which a join once left out for that, and counted all the
+/// same with no remote part.
 #[test]
-fn a_short_pieces_line_carried_on_counts_its_slope_whatever_the_operands_size() {
+fn a_short_piece_is_joined_on_the_long_ones_line_and_its_slope_counted() {
     let doc = Document::default();
     let slope = fmath::powi(2.0, -26);
     let says = Recorded {
@@ -362,28 +525,24 @@ fn a_short_pieces_line_carried_on_counts_its_slope_whatever_the_operands_size() 
     let away = cuboid([far, 0.0, 0.0], [far + 8.0, 8.0, 8.0], doc);
     let short = cuboid([-1.0, 0.0, 0.0], [0.0, 10.0, 10.0], doc);
     let long = cuboid([0.0; 3], [16.0, 10.0, 10.0], doc);
-    let mut most = 0.0_f64;
     for remote in [false, true] {
         let long = if remote {
             checked(&long, &away, UNION, doc).body
         } else {
             long.clone()
         };
-        let short = sloped_front(&short, slope, None, doc);
+        let short = sloped_front(&short, 0.0, slope, None, doc);
         let long = recorded_front(&long, 0.0, Some(says), doc);
         for (order, [a, b]) in [[&short, &long], [&long, &short]].into_iter().enumerate() {
             let d = checked(a, b, UNION, doc);
             let (stands, told) = stands_and_told(&d.body);
-            most = most.max(stands);
+            assert_eq!(stands, 0.0, "{remote} {order}");
             let told = told.unwrap().stated().unwrap().length().mm();
-            assert!(told >= stands, "{remote} {order}: {told:e} for {stands:e}");
-            assert!(told <= 2.7e-7, "{remote} {order}: {told:e}");
+            let want = 2e-8 + slope;
+            assert!(told >= want, "{remote} {order}: {told:e} for {want:e}");
+            assert!(told <= 1.01 * want, "{remote} {order}: {told:e}");
         }
     }
-    assert!(
-        most > 2.3e-7,
-        "the short piece's line was never kept: {most:e}"
-    );
 }
 
 /// Row PF8466: two pieces that state nothing, each within the resolution, whose joined line is not:
@@ -712,6 +871,38 @@ fn a_far_rim_closes_where_its_pieces_pass_a_turn_by_rounding() {
             }
             let bore = std::f64::consts::PI * r * r * 4.0;
             near(volume(&body), 400.0 - bore, 1e-7);
+        }
+    }
+}
+
+/// A slope negligible on a short edge matters over the whole join.
+/// In one case its line passes coincidence but a face cannot write
+/// the pcurve. In the other the continuation misses coincidence,
+/// while the long line fits both pieces to the rounding of copies.
+/// In the third the short piece's far end stands 2e-6 off the long
+/// line, within coincidence, which no order of the operands may change.
+#[test]
+fn the_long_line_joins_a_short_piece_whose_continuation_a_face_refuses() {
+    let doc = Document::default();
+    for (at, slope) in [(0.0, 3.5e-7), (524_288.0, 8e-7), (0.0, 0.01)] {
+        let short = cuboid([at - 0.0002, 0.0, 0.0], [at, 10.0, 10.0], doc);
+        let short = sloped_front(&short, at, slope, None, doc);
+        let long = cuboid([at, 0.0, 0.0], [at + 18.0, 10.0, 10.0], doc);
+        for a in [&short, &turned(&short, doc)] {
+            for b in [&long, &turned(&long, doc)] {
+                for [first, second] in [[a, b], [b, a]] {
+                    let d = checked(first, second, UNION, doc);
+                    assert_eq!(
+                        (
+                            d.body.faces().count(),
+                            d.body.edges().count(),
+                            d.body.vertices().count()
+                        ),
+                        (6, 12, 8)
+                    );
+                    near(volume(&d.body), 1800.02, 1e-10);
+                }
+            }
         }
     }
 }

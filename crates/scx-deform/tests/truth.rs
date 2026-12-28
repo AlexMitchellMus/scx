@@ -10,7 +10,6 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use std::f64::consts::PI;
-use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
@@ -24,7 +23,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Bend, Image, Twist, Uv, VolumeMap};
+use scx_surface::{Bend, Image, MapChain, Twist, Uv, VolumeMap};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
@@ -192,7 +191,11 @@ fn bend_then_unbend_is_the_identity() {
     for b in [body, rod] {
         let bent = run(&b, &bend(10.0)).unwrap();
         let back = run(&bent, &unbend(10.0)).unwrap();
-        let chained = run(&b, &VolumeMap::Chain(Arc::from([bend(10.0), unbend(10.0)]))).unwrap();
+        let chained = run(
+            &b,
+            &VolumeMap::Chain(MapChain::new([bend(10.0), unbend(10.0)])),
+        )
+        .unwrap();
         for out in [&back, &chained] {
             assert_eq!(counts(out), counts(&b));
             for (v, w) in b.vertices().zip(out.vertices()) {
@@ -334,10 +337,10 @@ fn a_twisted_rod_untwisted_is_the_identity_to_the_bound() {
     let back = run(&twisted, &untwist).unwrap();
     let chained = run(
         &made.body,
-        &VolumeMap::Chain(Arc::from([twist.clone(), untwist])),
+        &VolumeMap::Chain(MapChain::new([twist.clone(), untwist])),
     )
     .unwrap();
-    let id = VolumeMap::Chain(Arc::from([]));
+    let id = VolumeMap::Chain(MapChain::new([]));
     // Twice the aim for the two fits back to back; once for the chain, fitted in one.
     for (out, bound) in [(&back, 2.0 * aim), (&chained, aim)] {
         assert_eq!(counts(out), counts(&made.body));
@@ -471,7 +474,7 @@ fn a_bent_wedge_is_its_pappus_solid_and_unbends_to_itself() {
     let back = run(&bent, &unbend(10.0)).unwrap();
     let chained = run(
         &body,
-        &VolumeMap::Chain(Arc::from([bend(10.0), unbend(10.0)])),
+        &VolumeMap::Chain(MapChain::new([bend(10.0), unbend(10.0)])),
     )
     .unwrap();
     for out in [&back, &chained] {

@@ -22,12 +22,11 @@
 )]
 
 use core::f64::consts::PI;
-use std::sync::Arc;
 
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Bend, Twist, VolumeMap};
+use scx_surface::{Bend, MapChain, Twist, VolumeMap};
 use scx_testkit::bound::{self, Bound};
 use scx_testkit::rat::Rat;
 
@@ -408,7 +407,7 @@ fn a_chains_push_is_the_product_of_its_steps_jacobians() {
         twist(frame([1.0, 2.0, 3.0]), -3.0),
         unbend(skew(), 1.5),
     ];
-    let chain = VolumeMap::Chain(Arc::from(steps.clone()));
+    let chain = VolumeMap::Chain(MapChain::new(steps.clone()));
     for local in [[3.0, 0.4, 0.2], [2.5, -1.0, 1.0]] {
         let o = skew();
         let p = o.origin() + *o.x() * local[0] + *o.y() * local[1] + *o.z() * local[2];
@@ -430,7 +429,7 @@ fn a_chains_push_is_the_product_of_its_steps_jacobians() {
         }
     }
     // bend then unbend is the identity map, so its derivative is the identity.
-    let id = VolumeMap::Chain(Arc::from([bend(skew(), 2.0), unbend(skew(), 2.0)]));
+    let id = VolumeMap::Chain(MapChain::new([bend(skew(), 2.0), unbend(skew(), 2.0)]));
     let o = skew();
     let p = o.origin() + *o.x() * 3.0 + *o.y() * -1.2 + *o.z() * 0.5;
     for (k, e) in [

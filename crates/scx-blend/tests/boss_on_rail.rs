@@ -18,6 +18,7 @@ use scx_curve::Curve;
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
+use scx_num::vector3d::Point3;
 use scx_surface::blend::Section;
 
 use crate::sc::{SEAM_ANGLE, arc, extrude_xy, mm, union, vol, with_cx};
@@ -129,6 +130,7 @@ fn a_rim_round_closes_on_the_point_where_a_boss_touches_its_rail() {
         let want = expected(r);
         let d = DRUM - ROUND + BOSS;
         let at = [d * fmath::cos(turn), d * fmath::sin(turn)];
+        let near = (DRUM - ROUND) / d;
         let b = union(
             &halved([0.0; 2], DRUM, [0.0, TALL]),
             &halved(at, BOSS, [TALL - DEEP, TALL]),
@@ -170,6 +172,18 @@ fn a_rim_round_closes_on_the_point_where_a_boss_touches_its_rail() {
                     if (v - want).abs() > 1e-4 {
                         missed.push(format!(
                             "{turn} {r} {proofs:?} {picked:?}: {v:.9} vs {want:.9}"
+                        ));
+                    }
+                    // the rail's two ends come from the rim's two, different vertices of the part:
+                    // at the touch they are one, on a rail that crosses the boss two (PF10807)
+                    let touch = Point3::new(at[0] * near, at[1] * near, TALL);
+                    let there = (out.vertices())
+                        .filter(|v| (v.point() - touch).length() < 0.01)
+                        .count();
+                    let want_there = if r < ROUND { 2 } else { 1 };
+                    if there != want_there {
+                        missed.push(format!(
+                            "{turn} {r} {proofs:?} {picked:?}: {there} vertices at the touch"
                         ));
                     }
                     let n = tops_of(&out);

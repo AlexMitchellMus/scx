@@ -302,9 +302,11 @@ fn an_end_used_up_costs_what_it_reports() {
         let least = (work..work + 64).find(|&n| on(way, n).is_ok()).unwrap();
         (way, work, least - work)
     });
+    // six units of the move's and the replacement's are the look at the flat rim: the pick, the cap
+    // and four edges (PF10696)
     assert_eq!(
         costs,
-        [("move", 909, 6), ("replace", 909, 6), ("offset", 992, 6)]
+        [("move", 915, 6), ("replace", 915, 6), ("offset", 992, 6)]
     );
 }
 

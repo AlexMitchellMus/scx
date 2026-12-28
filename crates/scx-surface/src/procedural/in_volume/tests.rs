@@ -18,7 +18,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use super::*;
 use crate::approximate::ApproximateError;
 use crate::procedural::Definition;
-use crate::volume_map::{Bend, Twist};
+use crate::volume_map::{Bend, MapChain, Twist};
 use crate::{Cylinder, Plane};
 
 const ABOVE: [Approach; 2] = [Approach::Above; 2];
@@ -209,7 +209,10 @@ fn line_along_twist_axis_is_the_helix() {
 #[test]
 fn bend_then_unbend_is_the_base() {
     let b = Bend::new(world(), Length::from_mm(10.0)).unwrap();
-    let map = VolumeMap::Chain(Arc::from(vec![VolumeMap::Bend(b), VolumeMap::Unbend(b)]));
+    let map = VolumeMap::Chain(MapChain::new(vec![
+        VolumeMap::Bend(b),
+        VolumeMap::Unbend(b),
+    ]));
     let base = oblique_plane();
     let over = boxed(-2.0, -2.0, 2.0, 2.0);
     let p = build(base.clone(), map, over);
@@ -386,7 +389,10 @@ fn refusals_are_typed() {
 #[test]
 fn deep_enclosures_hold_the_partials() {
     let b = Bend::new(world(), Length::from_mm(10.0)).unwrap();
-    let chain = VolumeMap::Chain(Arc::from(vec![VolumeMap::Bend(b), VolumeMap::Unbend(b)]));
+    let chain = VolumeMap::Chain(MapChain::new(vec![
+        VolumeMap::Bend(b),
+        VolumeMap::Unbend(b),
+    ]));
     let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap();
     let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
     let mut pts = Vec::new();

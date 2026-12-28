@@ -8174,10 +8174,11 @@ fn run<R: Reach>(
             }
         }
     }
-    // the joined end the run starts at, where it does ([`starts`])
+    // the joined end the run starts at, where it does ([`starts`]). A closed edge's own vertex
+    // joins it to no other link: a section read there is one like any other (row PF11236)
     let from = [(ta, start_join), (tb, end_join)]
         .into_iter()
-        .find_map(|(t, join)| join.filter(|_| first == Some(t)));
+        .find_map(|(t, join)| join.filter(|_| first == Some(t) && !ring(joins)));
     // where a ball's TooTight refusal names its size, whichever site reads it (rows PF5595,
     // PF5624)
     let tight = TightZone {
@@ -14373,6 +14374,25 @@ impl<'a> Tracer<'a> {
             .unwrap_or(UvSide::Near))
     }
 
+    /// A solved station must be ahead in march order, within the requested step. Check
+    /// before sorting the knots for the rail, which would hide a reversal. A foot can
+    /// legitimately stand still or move less than the resolution over part of the edge.
+    fn check_step(&self, from: f64, requested: f64, reached: f64) -> Result<(), TraceError> {
+        let step = requested - from;
+        if step.is_finite()
+            && ((from < reached && reached <= requested)
+                || (requested <= reached && reached < from))
+        {
+            Ok(())
+        } else {
+            Err(TraceError::Stalled {
+                edge: self.edge.named(),
+                t: from,
+                step: step.abs(),
+            })
+        }
+    }
+
     /// The span between two knots, in increasing parameter.
     fn span(&self, a: &RailKnot, b: &RailKnot) -> Result<RailSpan, RailError> {
         let (a, b) = if a.t() < b.t() { (a, b) } else { (b, a) };
@@ -16223,7 +16243,15 @@ impl<'a> Tracer<'a> {
                 }
                 _ => t1,
             };
-            let next = here.knot_from(&cur, t1, h_prev.is_none(), budget);
+            let next = if (t1 - cur.t()) * dir > 0.0 {
+                here.knot_from(&cur, t1, h_prev.is_none(), budget)
+            } else {
+                Err(TraceError::Stalled {
+                    edge: here.edge.named(),
+                    t: cur.t(),
+                    step: h,
+                })
+            };
             let (knot, span) = match next {
                 Ok(x) => x,
                 Err(
@@ -16271,14 +16299,14 @@ impl<'a> Tracer<'a> {
                 }
                 // row PF7374: a step cut until it no longer moves the parameter is the stall
                 // above by another reading (the ball of a link started on its own faces, past
-                // its rail's exit, runs into a place with none), and ends the leg as there
-                Err(TraceError::Rail {
-                    cause: RailError::Order { .. },
-                    ..
-                }) if (here.settles
-                    || here.runs_out.get(usize::from(dir > 0.0)) == Some(&true))
-                    && leg.exits.iter().any(Option::is_some)
-                    && here.vanishes(dir).is_none() =>
+                // its rail's exit, runs into a place with none), and ends the leg as there. A
+                // sampled step says so before its span is made ([`Tracer::check_step`])
+                Err(TraceError::Stalled { .. })
+                    if here.sampled()
+                        && (here.settles
+                            || here.runs_out.get(usize::from(dir > 0.0)) == Some(&true))
+                        && leg.exits.iter().any(Option::is_some)
+                        && here.vanishes(dir).is_none() =>
                 {
                     leg.stall = Some([cur.t(), t1 - cur.t()]);
                     leg.out = true;
@@ -16701,6 +16729,7 @@ impl<'a> Tracer<'a> {
                     });
                 }
                 budget.charge(2)?;
+                here.check_step(cur.t(), bracket[1], kout.t())?;
                 let cut = here.span(&cur, &kout).map_err(|cause| TraceError::Rail {
                     edge: here.edge.named(),
                     cause,
@@ -17293,12 +17322,12 @@ impl<'a> Tracer<'a> {
     fn knot_from(
         &self,
         cur: &RailKnot,
-        t1: f64,
+        requested: f64,
         first: bool,
         budget: &mut Budget,
     ) -> Result<(RailKnot, RailSpan), TraceError> {
         if !self.sampled() {
-            return self.knot_aimed(cur, t1, first, budget);
+            return self.knot_aimed(cur, requested, first, budget);
         }
         // a sampled trace halves a span whose measured deviation passes the tolerance, as
         // the pin's does (research 80 `SE1j`); a certified one aims its step. A knot past a
@@ -17308,7 +17337,7 @@ impl<'a> Tracer<'a> {
         // The wedge past the edge's end is asked of the span kept (row `PF6216`): it reads the
         // feet as far round as the span's deviation, and says nothing of the sections over a
         // span too long (a chamfer of 0.01 whose first span past the end strays 0.014)
-        let mut t1 = t1;
+        let mut t1 = requested;
         for _ in 0..SAMPLED_HALVINGS {
             match self.knot_unheld(cur, t1, budget) {
                 // a step does not end where the ball rests on a line its wall turns at: the feet
@@ -17336,7 +17365,10 @@ impl<'a> Tracer<'a> {
                 }) if self.blend.narrows() != [false; 2] => {}
                 Err(err) => return Err(err),
             }
+            // Even a nonzero request can round back to the start after halving (#798).
+            // The final try below must have a representable interval as well.
             t1 = 0.5 * (cur.t() + t1);
+            self.check_step(cur.t(), requested, t1)?;
         }
         self.knot_at_once(cur, t1, budget)
     }
@@ -17587,6 +17619,7 @@ impl<'a> Tracer<'a> {
         budget: &mut Budget,
     ) -> Result<(RailKnot, RailSpan), TraceError> {
         budget.charge(1)?;
+        self.check_step(cur.t(), t1, t1)?;
         let (seed, side) = (self.blend.seed_toward(cur, t1), arriving(t1 - cur.t()));
         let station = |cause| TraceError::Station {
             edge: self.edge.named(),
@@ -17654,6 +17687,7 @@ impl<'a> Tracer<'a> {
         }
         .map_err(rail)?;
         budget.charge(2)?;
+        self.check_step(cur.t(), t1, knot.t())?;
         let span = self.span(cur, &knot).map_err(rail)?;
         if matches!(self.blend.size(), DefSize::Setbacks(_)) {
             budget.charge(2)?;
@@ -21044,7 +21078,7 @@ mod tests {
     /// turn. The round of 1 on the rim of a drum of 5 by 4 touches the wall on the circle at
     /// height 3, square under the rim's point of the same station, and the top on the circle of
     /// 4. The wall's rail is read at every knot and three times between, each point moved by whole
-    /// turns into the face's own domain ([`unroll::home`]), on the face's own net.
+    /// turns into the face's own domain ([`unroll::Homing::home`]), on the face's own net.
     /// A foot found on any copy of the unrolled wall is taken to the seed's turn. Started a copy
     /// out, as the feet were left before, the same run leaves the copies and its pcurve is off
     /// the circle by far more than the tolerance (the control), as [`unroll::past_copies`]
@@ -21169,6 +21203,7 @@ mod tests {
                     spans.reverse();
                 }
                 let rails = [0, 1].map(|j| rail_curve_closed(&spans, &[], j).unwrap());
+                let homing = unroll::Homing::read(&own);
                 let mut off = 0.0_f64;
                 let mut homes = BTreeSet::new();
                 for s in &spans {
@@ -21178,7 +21213,7 @@ mod tests {
                     for i in 0..=4 {
                         let u = lo + (hi - lo) * f64::from(i) / 4.0;
                         let on = rails[wall].point(u);
-                        let (home, _) = unroll::home(&own, on);
+                        let (home, _) = homing.home(on).unwrap();
                         if i == 2 {
                             homes.insert(((home - on).x / len).to_bits());
                         }
@@ -22674,6 +22709,46 @@ mod tests {
         let seed = [Point2::new(t0, 0.1), Point2::new(t0, -0.1)];
         let st = t.blend.station_from(t0, seed).unwrap();
         t.rail_knot(&st, Approach::Below).unwrap()
+    }
+
+    /// #798. In either direction the solved knot is the advancing end of the span,
+    /// including when only the span is sampled. A rounded-away trial cannot start one.
+    #[test]
+    fn a_rail_step_advances_in_march_order_before_the_knots_are_sorted() {
+        let body = a_cylinder();
+        let mut t = straight(&body);
+        let mut budget = Budget::unlimited();
+        for sampled in [None, Some(Owed::TraceContraction), Some(Owed::SampledTrace)] {
+            t.sampled = sampled;
+            let cur = straight_knot(&t, 0.5);
+            let from = cur.t();
+            assert!(matches!(
+                t.knot_at(&cur, from, &mut budget),
+                Err(TraceError::Stalled { .. })
+            ));
+            for dir in [-1.0, 1.0] {
+                let requested = from + dir * 0.125;
+                let (knot, span) = t.knot_at(&cur, requested, &mut budget).unwrap();
+                let solved = knot.near();
+                let [lo, hi] = span.t();
+                let next = if dir > 0.0 { hi } else { lo };
+                let step = dir * (next - from);
+                assert_eq!(solved.t.to_bits(), next.to_bits());
+                assert!(lo < hi && step > 0.0 && step <= dir * (requested - from));
+                let spine = t.blend.spine();
+                let moved = spine.point(from).distance(spine.point(next));
+                assert!((moved - step).abs() < 1e-12);
+                for (a, b) in cur.near().feet.into_iter().zip(solved.feet) {
+                    assert!((a.distance(b) - moved).abs() < 1e-12);
+                }
+                for bad in [from, from - dir * step, requested + dir * step] {
+                    assert!(matches!(
+                        t.check_step(from, requested, bad),
+                        Err(TraceError::Stalled { .. })
+                    ));
+                }
+            }
+        }
     }
 
     /// Row `PF7118`: a link over a pair a seam parts is measured and traced as the one edge it is

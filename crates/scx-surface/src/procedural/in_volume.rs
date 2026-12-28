@@ -239,6 +239,8 @@ impl InVolume {
 
     /// The base's domain, each flipped direction negated.
     pub(crate) fn domain(&self) -> UvDomain {
+        #[cfg(test)]
+        super::base::visits::note([1, 0]);
         let d = self.base.domain();
         let [fu, fv] = self.flip;
         UvDomain::new(

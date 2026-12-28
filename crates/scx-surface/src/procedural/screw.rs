@@ -1430,6 +1430,15 @@ impl Screw {
         out.unwrap_or_else(|| Point3::new(T::undefined(), T::undefined(), T::undefined()))
     }
 
+    /// `S` at `u` for the profile point `p` by the formula of span `i` alone, continued past the
+    /// span's ends where `u` reaches out of it.
+    pub(crate) fn on_span<T: Trig>(&self, i: usize, u: T, p: Point3<T>) -> Point3<T> {
+        let sp = self.span(i);
+        let theta = sp.theta(u);
+        let lift = T::lift(self.pitch) / tau_in::<T>() * theta;
+        self.place_from(&self.placing(p), theta, theta.sin_cos(), None, lift, sp.seg)
+    }
+
     /// Enclosures of `(S_u, S_v)` over the net's parameters `u` (each span it meets, joined,
     /// as [`Screw::eval`]) for a profile part whose point and first derivative are enclosed by
     /// `p` and `dp`. [`Screw::place`] differentiated: with `r` the radial part of `p - O`,

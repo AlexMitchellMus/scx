@@ -717,18 +717,24 @@ fn a_bevel_stop_comes_back_wherever_the_bar_lies() {
     }
 }
 
-/// The rule reads a cylinder, a cone and a plane: the same bar on spline faces is refused by
-/// name.
+/// The same bar on spline faces loses the same: the corner has one edge unlike the other three, which
+/// is read on any faces (row `PF11003`).
 #[test]
-fn a_bevel_stop_on_spline_faces_is_refused() {
+fn a_bevel_stop_slides_alike_on_spline_faces() {
     let doc = Document::default();
     let mut plain = PlainCx::new();
     let cx = &mut plain.cx(&doc);
-    let b = partly_bevelled_bar(10.875, cx);
-    let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
-    let err =
-        direct::move_faces(&twin, &[bevel_stop(&b)], Motion::Offset(mm(-0.1)), cx).unwrap_err();
-    assert!(format!("{err:?}").contains("GapDoesNotClose"), "{err:?}");
+    for (y, d) in [(10.875, 0.1), (10.99, 0.2)] {
+        let b = partly_bevelled_bar(y, cx);
+        let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        let before = valid(&twin, cx);
+        let out = direct::move_faces(&twin, &[bevel_stop(&b)], Motion::Offset(mm(-d)), cx)
+            .unwrap_or_else(|e| panic!("{y} {d}: {e:?}"));
+        assert_eq!(out.body.vertices().count(), b.vertices().count() + 1);
+        assert_eq!(out.body.edges().count(), b.edges().count() + 1);
+        let off = before - valid(&out.body, cx) - bevel_loss(y, d);
+        assert!(off.abs() < 1e-7, "{y} {d}: {off:e}");
+    }
 }
 
 fn countersink(cx: &mut Cx<'_>) -> Brep {

@@ -8,8 +8,8 @@
 //! ([`CurveSet`]): every curve as the bounded pieces it is, every point, with its name and
 //! colour, in the set's own frame. What of a set is not made is in [`CurveSet::left_out`].
 //!
-//! No export writes free curves: a caller that writes the bodies of an import again has to say
-//! that the sets of [`Import::curves`](crate::Import::curves) are left out.
+//! To write free curves, give each part its own [`crate::write::CurveSet`]s. Writing
+//! bodies alone does not carry the free curves of an import with them.
 //!
 //! A set of construction geometry is an item of that
 //! ([`ProductTree::construction`](crate::ProductTree::construction)) and not listed here. A
@@ -243,11 +243,11 @@ fn is_point(ex: &Exchange, id: u64) -> bool {
 }
 
 /// The letters of a name that count as one curve.
-const LETTERS: usize = 256;
+pub(crate) const LETTERS: usize = 256;
 
 /// What a curve of `points` control points counts beside itself: all of them are made anew for
 /// each curve that lies on it.
-const fn weight(points: usize) -> usize {
+pub(crate) const fn weight(points: usize) -> usize {
     points / 4
 }
 

@@ -46,10 +46,12 @@
 //! are cut into faces there ([`Loft::with_corners`]'s skin, each piece between corners on its own).
 //! Smooth through it, the loft held the rail only by stations crowded beside the section, and one
 //! bent face rounded the edge off by up to the tolerance (PF10626). The plain loft the stations are
-//! read from turns the same corners ([`rails`](super::rails)). Asked of the sections, before any
+//! read from turns there too, by the rail's share of its turn from section to section
+//! ([`turned_sections`], [`rails`](super::rails)). Asked of the sections, before any
 //! skin is measured, and only of a loft with free ends that is written as several faces: an open
-//! sheet, one face, runs smooth. A smooth rail drawn as a dense polyline turns at every vertex, so
-//! a turn too slight for the tolerance to show is run through smooth ([`corner_at`]).
+//! sheet, one face, runs smooth. A smooth rail drawn as a polyline turns at every vertex, so a turn
+//! that the bend of the chords beside it explains, or that is too slight for the tolerance to show, is
+//! run through smooth ([`drawn_corner`]).
 //!
 //! **Beside a rail's corner elsewhere.** The skin runs smooth through a station where a rail turns
 //! a corner, and bows off the rail on both sides of it by about the turn times
@@ -86,11 +88,13 @@ use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
-use scx_nurbs_surface::skin::Skinned;
+use scx_nurbs_surface::skin::{Skinned, skin_turned};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound, line_bound, span_bound};
 
-use super::build::{Loft, LoftCertificate, LoftEnd, LoftFaces, Plan, RailHeld, RailSpan};
+use super::build::{
+    Loft, LoftCertificate, LoftEnd, LoftFaces, MAX_DEGREE, Plan, RailHeld, RailSpan,
+};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::free::GAUSS_8;
 use super::grid::Flat;
@@ -227,15 +231,25 @@ fn turns_at(
     stop: &Stop,
 ) -> Result<bool, LoftError> {
     for (rail, node) in rails.iter().zip(&wire.nodes) {
-        if corner_at(rail, node.t, tol, false, budget, stop)? {
+        if corner_at(rail, node.t, tol, budget, stop)? {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// The inner sections, by index, that one of `rails` turns a corner at, meeting section `k` of
-/// `count` at the parameter `met(rail, k)`: the skin turns one there too (the [module](self)).
+/// The inner sections of `count`, by index, that one of `rails` turns a corner at, meeting section
+/// `k` at the parameter `met(rail, k)` (its end where that is `None`, a loft on to a point): the skin
+/// turns one there too (the [module](self)). With each, how much of a corner the plain loft turns: the
+/// rail's turn at the section over its turn from the section before to the one after, chord to chord,
+/// at most 1, and the largest of the rails'.
+///
+/// Rails that run straight from section to section have their whole turn at the sections, and the
+/// plain loft runs straight between them too. A rail that bends between them as well has only a part
+/// there. Straight between the sections, the plain loft's middle would then run inside the bend, and
+/// one rail, which sizes each station by its distance from the middle, would make them too large: a
+/// pipe round a quarter bend along one rail had a third more volume than its circle's (PF11294).
+// perf: a rail point per rail and section beside a corner, and what `corner_at` reads.
 pub(super) fn turned_sections(
     rails: &[NurbsCurve<3>],
     count: usize,
@@ -243,40 +257,200 @@ pub(super) fn turned_sections(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<usize>, LoftError> {
+) -> Result<Vec<(usize, f64)>, LoftError> {
     let mut out = Vec::new();
     for k in 1..count.saturating_sub(1) {
+        let mut share: Option<f64> = None;
         for (i, rail) in rails.iter().enumerate() {
             let t = met(i, k).ok_or(LoftError::Defect(LoftDefect::Matching))?;
-            if corner_at(rail, t, tol, true, budget, stop)? {
-                out.push(k);
-                break;
+            let beside = [k - 1, k + 1].map(|k| met(i, k).unwrap_or_else(|| rail.domain().max()));
+            let Some(turn) = drawn_corner(rail, t, beside, tol, budget, stop)? else {
+                continue;
+            };
+            let mut at = [Point3::ORIGIN; 3];
+            for (q, t) in at.iter_mut().zip([beside[0], t, beside[1]]) {
+                read(budget, stop)?;
+                *q = Point3::from_array(rail.point(t, Approach::Above)?);
             }
+            let (into, on) = (at[1] - at[0], at[2] - at[1]);
+            let whole = fmath::atan2(into.cross(on).length(), into.dot(on));
+            // All of it but what counts as no turn is all of it.
+            let part = if turn + CORNER >= whole {
+                1.0
+            } else {
+                turn / whole
+            };
+            share = Some(share.map_or(part, |s| s.max(part)));
         }
+        out.extend(share.map(|s| (k, s)));
     }
     Ok(out)
 }
 
-/// Whether `rail` turns a corner within `tol` of its point at `t`.
-///
-/// Where `drawn`, only by more than a smooth rail drawn in chords would: by an angle `a` between
-/// legs of which the shorter is `l` long, `a l / 8` over `tol`. That is about how far a circle
-/// through the ends of equal chords stands off them. It is a choice of what to model, not a proof
-/// that the rail was, or was not, drawn from a curve: the rail is held within `tol` either way, by
-/// an edge or by a wall that runs smooth. A leg runs on to where the rail next turns
-/// ([`leg`]), so a point put in on a straight leg, the degree the rail is stored at and how fast it is run
-/// through change nothing, as long as the stored points keep the directions it leaves its corners
-/// in ([`way_out`]).
-// perf: a point per breakpoint within `tol` of the rail's point, a control point either side of each full one, and
-// a leg's length either side of one that turns, each charged.
+/// The plain loft through `sections` at `v` that turns the shares `shares` ([`turned_sections`]) of a
+/// corner, as [`skin_turned`] makes it, each control row read beside a corner paid from `budget` and
+/// `stop` polled there.
+// perf: up to three skins, and `degree + 1` control points of two of them for each control row on
+// either side of each corner.
+pub(super) fn turned_skin(
+    sections: &CompatibleCurves<3>,
+    v: &[f64],
+    shares: &[(usize, f64)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Skinned<3>, LoftError> {
+    skin_turned(sections, v, MAX_DEGREE, shares, |rows| {
+        budget.charge(rows).map_err(LoftError::Exhausted)?;
+        stop.check().map_err(LoftError::Stopped)
+    })
+}
+
+/// Whether `rail` turns a corner within `tol` of its point at `t`, however slight past [`CORNER`].
+// perf: a point per breakpoint within `tol` of the rail's point, a control point either side of each full one,
+// each charged.
 fn corner_at(
     rail: &NurbsCurve<3>,
     t: f64,
     tol: f64,
-    drawn: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, LoftError> {
+    let mut found = false;
+    joints(rail, t, tol, budget, stop, |_, _, _, _| {
+        found = true;
+        Ok(true)
+    })?;
+    Ok(found)
+}
+
+/// The angle (radians) by which `rail` turns a corner within `tol` of its point at `t`, a section's,
+/// more than the bend it is drawn along does; `None` where it turns none. `beside` are the parameters
+/// it meets the sections before and after at.
+///
+/// - **A corner turns more than the bend beside it.** A curve of curvature `c` drawn in chords turns by
+///   about `c (a + b) / 2` where chords `a` and `b` long meet, and one way. So the next joint on either side says how the rail bends there: the way it turns, by its turn over half
+///   its two chords ([`beside_joint`]). Each side explains its own chord's half, and what is left of
+///   the turn, as a vector along its axis, is the corner. An arc has none left at chords even or
+///   uneven, nor where one arc runs into another or into a line. A line and an arc that meet at an
+///   angle keep that angle, and a turn the other way explains nothing.
+/// - **One side's circle may explain the whole turn**, run on through the other chord: then there is no
+///   corner. So it is at an arc's first and last joint, and beside the joint where its radius changes.
+///   Short of that, a side that says nothing bends by nothing. Joints at the sections alone all
+///   count: no side says anything there.
+/// - **And by enough to show.** That angle `a` between legs of which the shorter is `l` long has
+///   `a l / 8` over `tol`: about how far a circle through the ends of equal chords stands off them.
+///
+/// The bend is estimated from the neighbouring turns, tried on pipes with chords up to twice the loft's
+/// tolerance off the arc. Coarser and uneven chords of one circle, alike in length too, can still count
+/// a corner.
+///
+/// It is a choice of what to model, not a proof that the rail was, or was not, drawn from a curve: a
+/// few points can be on a circle and be corners too, and are read as the circle. The rail is held
+/// within `tol` either way, by an edge or by a wall that runs smooth. A leg runs on until the rail has
+/// turned by as much again ([`leg`]), over the joints of an arc's chords too, so a point put in on a
+/// straight leg, the degree the rail is stored at and how fast it is run through change nothing, as
+/// long as the stored points keep the directions it leaves its corners in ([`way_out`]). Two joints
+/// closer together than `tol` are not read as one: a step that small in a rail hides the turn there.
+// perf: what `corner_at` reads, and two legs and a joint either side of a joint that turns.
+fn drawn_corner(
+    rail: &NurbsCurve<3>,
+    t: f64,
+    beside: [f64; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, LoftError> {
+    let ends = [beside[0].min(beside[1]), beside[0].max(beside[1])];
+    let mut found = None;
+    joints(rail, t, tol, budget, stop, |k, turn, budget, stop| {
+        let here = bend_at(rail, k, budget, stop)?;
+        let [(a, before), (b, after)] = [
+            beside_joint(rail, k, false, ends[0], tol, budget, stop)?,
+            beside_joint(rail, k, true, ends[1], tol, budget, stop)?,
+        ];
+        let none = Vec3::new(0.0, 0.0, 0.0);
+        let own = before.unwrap_or(none) * (0.5 * a) + after.unwrap_or(none) * (0.5 * b);
+        // Either side's circle through both chords.
+        let one = [before, after]
+            .into_iter()
+            .flatten()
+            .filter(|_| alike(a, b));
+        let circles = one.map(|c| c * (0.5 * (a + b)));
+        let mut left = None;
+        for bend in core::iter::once(own).chain(circles) {
+            let over = (here - bend).length().min(turn);
+            if over <= CORNER {
+                return Ok(false);
+            }
+            let mut short = f64::INFINITY;
+            for up in [true, false] {
+                short = short.min(leg(rail, k, up, over, budget, stop)?.0);
+            }
+            if over * short / 8.0 <= tol {
+                return Ok(false);
+            }
+            left = left.or(Some(over));
+        }
+        found = left;
+        Ok(found.is_some())
+    })?;
+    Ok(found)
+}
+
+/// How much longer than the other one of two chords may be for them to show one bend. The chords a
+/// curve is drawn in are of about one length, but for the piece left at its end; a short piece cut
+/// across a corner between long legs lies on a circle with them too, and is no bend.
+const ALIKE: f64 = 4.0;
+
+/// Whether chords `a` and `b` long are near enough in length to show one bend ([`ALIKE`]).
+fn alike(a: f64, b: f64) -> bool {
+    a.max(b) <= ALIKE * a.min(b)
+}
+
+/// How long the leg of `rail` from its joint `k` is, `up` or down, and how the rail bends at the leg's
+/// other end: the axis it turns about, as long as the curvature of the circle through the leg and the
+/// next. `None` where that joint is at or past the next section, at the parameter `end`, or a point
+/// within `tol` of it, where there is no such joint, and where the two legs are not [`alike`].
+fn beside_joint(
+    rail: &NurbsCurve<3>,
+    k: f64,
+    up: bool,
+    end: f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(f64, Option<Vec3>), LoftError> {
+    let (near, next) = leg(rail, k, up, 0.0, budget, stop)?;
+    let Some((x, _)) = next.filter(|&(x, _)| if up { x < end } else { x > end }) else {
+        return Ok((near, None));
+    };
+    let mut at = [Point3::ORIGIN; 2];
+    for (q, t) in at.iter_mut().zip([x, end]) {
+        read(budget, stop)?;
+        *q = Point3::from_array(rail.point(t, Approach::Above)?);
+    }
+    if at[0].distance(at[1]) <= tol {
+        return Ok((near, None));
+    }
+    let (far, _) = leg(rail, x, up, 0.0, budget, stop)?;
+    if !alike(near, far) {
+        return Ok((near, None));
+    }
+    let bend = bend_at(rail, x, budget, stop)?;
+    Ok((near, Some(bend * (2.0 / (near + far)))))
+}
+
+/// Gives `each` the joints of `rail` within `tol` of its point at `t` that turn by more than
+/// [`CORNER`], up from `t` and then down, with their turns, until it says that it is done.
+fn joints(
+    rail: &NurbsCurve<3>,
+    t: f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut each: impl FnMut(f64, f64, &mut Budget, &Stop) -> Result<bool, LoftError>,
+) -> Result<(), LoftError> {
+    read(budget, stop)?;
     let at = Point3::from_array(rail.point(t, Approach::Above)?);
     for up in [true, false] {
         for (k, m) in breakpoints(rail, t, up) {
@@ -284,23 +458,13 @@ fn corner_at(
             if Point3::from_array(rail.point(k, Approach::Above)?).distance(at) > tol {
                 break;
             }
-            let angle = turn_at(rail, k, m, budget, stop)?;
-            if angle <= CORNER {
-                continue;
-            }
-            if !drawn {
-                return Ok(true);
-            }
-            let legs = [
-                leg(rail, k, true, budget, stop)?,
-                leg(rail, k, false, budget, stop)?,
-            ];
-            if angle * legs[0].min(legs[1]) / 8.0 > tol {
-                return Ok(true);
+            let turn = turn_at(rail, k, m, budget, stop)?;
+            if turn > CORNER && each(k, turn, budget, stop)? {
+                return Ok(());
             }
         }
     }
-    Ok(false)
+    Ok(())
 }
 
 /// The breakpoints of `rail` from `t` on, the one at `t` first if there is one, `up` or down.
@@ -355,6 +519,30 @@ fn turn_between(
             fmath::atan2(into.cross(on).length(), into.dot(on))
         }
         _ => 0.0,
+    })
+}
+
+/// The turn of `rail` at its full knot `k` as a vector: along the axis it turns about, as long as the
+/// angle (radians). Zero where it stands still to an end on either side, or turns straight back.
+fn bend_at(
+    rail: &NurbsCurve<3>,
+    k: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec3, LoftError> {
+    let back = way_out(rail, k, false, budget, stop)?;
+    let on = way_out(rail, k, true, budget, stop)?;
+    let none = Vec3::new(0.0, 0.0, 0.0);
+    let (Some((back, _)), Some((on, _))) = (back, on) else {
+        return Ok(none);
+    };
+    let into = -back;
+    let axis = into.cross(on);
+    let long = axis.length();
+    Ok(if long > 0.0 {
+        axis * (fmath::atan2(long, into.dot(on)) / long)
+    } else {
+        none
     })
 }
 
@@ -418,33 +606,39 @@ fn way_out(
     }
 }
 
-/// The length of `rail` from its full knot `k`, `up` or down, to where it next turns a corner or
-/// ends: exact on straight pieces, an estimate on a curved one ([`way`]). A knot it has not yet left
-/// `k` by, standing still from the one to the other, is the same corner and ends no leg.
+/// The length of `rail` from its full knot `k`, `up` or down, to where its turns past [`CORNER`]
+/// add up to `until` (the next one, for 0) or it ends: exact on straight pieces, an estimate on a curved one ([`way`]). A knot it has not yet left
+/// `k` by, standing still from the one to the other, is the same corner and ends no leg. With it the knot
+/// it turns at and its turn there, `None` at its end.
 fn leg(
     rail: &NurbsCurve<3>,
     k: f64,
     up: bool,
+    until: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<f64, LoftError> {
+) -> Result<(f64, Option<(f64, f64)>), LoftError> {
     let Some((_, gone)) = way_out(rail, k, up, budget, stop)? else {
-        return Ok(0.0);
+        return Ok((0.0, None));
     };
-    let (mut long, mut from) = (0.0, k);
+    let (mut long, mut turned, mut from) = (0.0, 0.0, k);
     for (x, m) in breakpoints(rail, k, up).skip(1) {
         read(budget, stop)?;
         long += way(rail, from, x)?;
         from = x;
-        if turn_at(rail, x, m, budget, stop)? <= CORNER {
+        let turn = turn_at(rail, x, m, budget, stop)?;
+        if turn <= CORNER {
             continue;
         }
         let here = control_at(rail, x, !up);
         if here.is_some_and(|i| if up { i >= gone } else { i <= gone }) {
-            break;
+            turned += turn;
+            if turned >= until {
+                return Ok((long, Some((x, turn))));
+            }
         }
     }
-    Ok(long)
+    Ok((long, None))
 }
 
 /// How far along the rails a wire is (the [module](self), "Where a wire is on the skin").
@@ -763,9 +957,9 @@ pub(super) fn rounds(
         let v: Vec<f64> = wires.iter().map(|w| w.v).collect();
         let corners: Vec<usize> = (1..wires.len().saturating_sub(1))
             .filter(|&i| {
-                wires
-                    .get(i)
-                    .is_some_and(|w| w.place.1 == 0.0 && turned.contains(&w.place.0))
+                wires.get(i).is_some_and(|w| {
+                    w.place.1 == 0.0 && turned.iter().any(|&(k, _)| k == w.place.0)
+                })
             })
             .collect();
         let skinned = skin(&compatible, &v, &corners)?;
@@ -1066,7 +1260,9 @@ mod tests {
     use scx_num::budget::{Budget, Stop};
     use scx_nurbs::{KnotVector, NurbsCurve};
 
-    use super::{Around, CORNER, Held, LoftError, RailNode, corner_at, edges_along, turn_at};
+    use super::{
+        Around, CORNER, Held, LoftError, RailNode, corner_at, drawn_corner, edges_along, turn_at,
+    };
 
     /// A line in the plane `y = 0` through `points`, vertex `k` at the parameter `k`.
     fn polyline(points: &[[f64; 2]]) -> Option<NurbsCurve<3>> {
@@ -1078,6 +1274,166 @@ mod tests {
         NurbsCurve::new(KnotVector::new(1, knots).ok()?, net, None).ok()
     }
 
+    /// Whether `rail`, met by the sections either side at its ends, turns a corner at `t`: one to draw,
+    /// or any.
+    fn turns(
+        rail: &NurbsCurve<3>,
+        t: f64,
+        tol: f64,
+        drawn: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, LoftError> {
+        if !drawn {
+            return corner_at(rail, t, tol, budget, stop);
+        }
+        let ends = [rail.domain().min(), rail.domain().max()];
+        Ok(drawn_corner(rail, t, ends, tol, budget, stop)?.is_some())
+    }
+
+    /// An arc of radius 10 in chords of 0.1 (0.0125 off it, over the tolerance) turns no corner at a
+    /// joint. A line that meets its first chord at an angle turns one there, by that angle less half a
+    /// joint's turn, the arc's own share. With sections at the joints either side nothing turns between
+    /// them, and the whole angle counts.
+    #[test]
+    fn a_corner_is_what_a_rail_turns_more_than_beside_it() {
+        let step = 0.1;
+        let on = |i: u32| {
+            let a = step * f64::from(i);
+            [10.0 * scx_num::fmath::cos(a), 10.0 * scx_num::fmath::sin(a)]
+        };
+        let ask = |points: &[[f64; 2]], k: f64, beside: [f64; 2]| {
+            let rail = polyline(points).expect("a polyline");
+            let budget = &mut Budget::unlimited();
+            drawn_corner(&rail, k, beside, 1e-3, budget, &Stop::new()).expect("read")
+        };
+        let arc: Vec<[f64; 2]> = (0..=12).map(on).collect();
+        assert_eq!(ask(&arc, 6.0, [0.0, 12.0]), None);
+        // the sections at every joint: each is a corner
+        let all = ask(&arc, 6.0, [5.0, 7.0]).expect("a corner");
+        assert!((all - step).abs() < 1e-12, "{all}");
+        for lean in [0.1_f64, 0.5] {
+            // up a line that meets the arc's first chord, turned half a step, at `lean`
+            let way = step / 2.0 + scx_num::fmath::atan2(1.0, 0.0) - lean;
+            let start = [
+                10.0 - 20.0 * scx_num::fmath::cos(way),
+                -20.0 * scx_num::fmath::sin(way),
+            ];
+            let mut points = vec![start];
+            points.extend(&arc);
+            let over = ask(&points, 1.0, [0.0, 13.0]).expect("a corner");
+            assert!((over - (lean - step / 2.0)).abs() < 1e-12, "{lean}: {over}");
+            let alone = ask(&points, 1.0, [0.0, 2.0]).expect("a corner");
+            assert!((alone - lean).abs() < 1e-12, "{lean}: {alone}");
+        }
+    }
+
+    /// The same rail mirrored (its `x` turned over) and run the other way: `(points, k, beside)` each.
+    fn four_ways(
+        points: &[[f64; 2]],
+        k: usize,
+        beside: [usize; 2],
+    ) -> Vec<(Vec<[f64; 2]>, f64, [f64; 2])> {
+        let last = points.len() - 1;
+        let mut out = Vec::new();
+        for side in [1.0, -1.0] {
+            let on: Vec<[f64; 2]> = points.iter().map(|&[x, z]| [side * x, z]).collect();
+            let back: Vec<[f64; 2]> = on.iter().rev().copied().collect();
+            out.push((on, k as f64, beside.map(|b| b as f64)));
+            let [a, b] = beside.map(|b| (last - b) as f64);
+            out.push((back, (last - k) as f64, [b, a]));
+        }
+        out
+    }
+
+    /// The corner drawn at vertex `k` of a line through `points`, the same mirrored and run back.
+    fn corner_each_way(points: &[[f64; 2]], k: usize, beside: [usize; 2], tol: f64) -> Option<f64> {
+        let mut found: Vec<Option<f64>> = Vec::new();
+        for (points, k, beside) in four_ways(points, k, beside) {
+            let rail = polyline(&points).expect("a polyline");
+            let budget = &mut Budget::unlimited();
+            found.push(drawn_corner(&rail, k, beside, tol, budget, &Stop::new()).expect("read"));
+        }
+        let same = |f: &Option<f64>| match (f, found[0]) {
+            (Some(a), Some(b)) => (a - b).abs() < 1e-9,
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        assert!(found.iter().all(same), "{found:?}");
+        found[0]
+    }
+
+    fn on_circle(r: f64, angles: &[f64]) -> Vec<[f64; 2]> {
+        let at = |&a: &f64| [r * scx_num::fmath::cos(a), r * scx_num::fmath::sin(a)];
+        angles.iter().map(at).collect()
+    }
+
+    /// Straight legs `(length, heading in degrees)`, one after another.
+    fn legs(legs: &[(f64, f64)]) -> Vec<[f64; 2]> {
+        let mut out = vec![[0.0, 0.0]];
+        for &(long, degrees) in legs {
+            let [x, z] = out[out.len() - 1];
+            let a = degrees.to_radians();
+            out.push([
+                x + long * scx_num::fmath::sin(a),
+                z + long * scx_num::fmath::cos(a),
+            ]);
+        }
+        out
+    }
+
+    /// Chords of one arc turn no corner where their lengths change, inside the arc or at its first or
+    /// last joint, with the arc drawn on past the next section or not. Nor does an arc where it runs
+    /// into a line or into an arc of another radius.
+    #[test]
+    fn uneven_chords_of_a_bend_turn_no_corner() {
+        let arc = on_circle(10.0, &[0.0, 0.05, 0.15, 0.25, 0.30]);
+        assert_eq!(corner_each_way(&arc, 2, [0, 4], 1e-3), None);
+        let first = on_circle(46.0, &[0.0, 0.045, 0.090, 0.1063]);
+        assert_eq!(corner_each_way(&first, 1, [0, 3], 6e-3), None);
+        let on = on_circle(46.0, &[0.0, 0.045, 0.090, 0.1063, 0.15, 0.16]);
+        assert_eq!(corner_each_way(&on, 1, [0, 3], 6e-3), None);
+
+        // an arc of radius 10 from (10, 0), up a line into it, then on round one of radius 30
+        let mut points = vec![[10.0, -20.0]];
+        points.extend(on_circle(10.0, &[0.0, 0.1, 0.16, 0.26]));
+        let (s, c) = (scx_num::fmath::sin(0.26), scx_num::fmath::cos(0.26));
+        for a in [0.29, 0.34, 0.38] {
+            let [x, z] = on_circle(30.0, &[a])[0];
+            points.push([x - 20.0 * c, z - 20.0 * s]);
+        }
+        let last = points.len() - 1;
+        for k in 1..last {
+            assert_eq!(corner_each_way(&points, k, [0, last], 1e-3), None, "{k}");
+        }
+    }
+
+    /// A real corner is whole beside a short leg: one that turns back again, and one that turns on. The
+    /// short leg is 75 tolerances long. A corner in a bend, at a joint of uneven chords, keeps its
+    /// angle; so does one at the bend's first joint.
+    #[test]
+    fn a_corner_beside_a_short_leg_or_in_a_bend_is_whole() {
+        let ten = 10.0_f64.to_radians();
+        for back in [0.0, 20.0] {
+            let points = legs(&[(10.0, 0.0), (0.45, 10.0), (10.0, back)]);
+            let over = corner_each_way(&points, 1, [0, 3], 6e-3).expect("a corner");
+            assert!((over - ten).abs() < 1e-9, "{back}: {over}");
+        }
+        // Chords on a circle of radius 10, turned by 0.2 at the joint `k`.
+        let angles = [0.0, 0.05, 0.15, 0.25, 0.30];
+        for k in [1, 2, 3] {
+            let mut points = on_circle(10.0, &angles);
+            let [x, z] = points[k];
+            let (s, c) = (scx_num::fmath::sin(0.2), scx_num::fmath::cos(0.2));
+            for p in &mut points[k + 1..] {
+                let [u, w] = [p[0] - x, p[1] - z];
+                *p = [x + c * u - s * w, z + s * u + c * w];
+            }
+            let over = corner_each_way(&points, k, [0, 4], 1e-3).expect("a corner");
+            // At an end joint the end's own chord counts as straight: half its angle more at most.
+            assert!((0.2 - 1e-3..0.226).contains(&over), "{k}: {over}");
+        }
+    }
+
     /// The places read on a rail are work: 1000 points on a straight leg are each charged, and a
     /// search with less budget, or stopped, says so.
     #[test]
@@ -1085,8 +1441,7 @@ mod tests {
         let mut points: Vec<[f64; 2]> = (0..=1000).map(|i| [0.0, 1e-2 * f64::from(i)]).collect();
         points.push([5.0, 15.0]);
         let rail = polyline(&points).expect("a clamped polyline");
-        let ask =
-            |budget: &mut Budget, stop: &Stop| corner_at(&rail, 1000.0, 1e-3, true, budget, stop);
+        let ask = |budget: &mut Budget, stop: &Stop| turns(&rail, 1000.0, 1e-3, true, budget, stop);
         let mut budget = Budget::new(1 << 20);
         assert_eq!(ask(&mut budget, &Stop::new()), Ok(true));
         assert!(budget.used() >= 1000, "{}", budget.used());
@@ -1106,7 +1461,7 @@ mod tests {
         assert!(slight > CORNER);
         let rail = polyline(&[[0.0, 0.0], [0.0, 10.0], [10.0 * slight, 20.0]]).expect("a polyline");
         for (tol, drawn, want) in [(2e-3, true, false), (2e-3, false, true), (1e-3, true, true)] {
-            let got = corner_at(
+            let got = turns(
                 &rail,
                 1.0,
                 tol,
@@ -1160,7 +1515,7 @@ mod tests {
                     (1e-3, false, corner),
                 ] {
                     let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
-                    let got = corner_at(&r, 1.0, tol, drawn, budget, stop);
+                    let got = turns(&r, 1.0, tol, drawn, budget, stop);
                     assert_eq!(got, Ok(want), "{how}, {corner}, {tol}, {drawn}");
                 }
             }

@@ -1211,9 +1211,8 @@ impl Draft {
         let given = match &*mode {
             Mode::Fit(f) => f
                 .given
-                .iter()
-                .find(|g| g.edge == edge && g.sense == sense)
-                .cloned(),
+                .get(&(edge, sense == Sense::Forward))
+                .map(|&g| g.clone()),
             _ => None,
         };
         // What a given use owes beside its pcurve's own gap it owes in any form (rows PF8087,
@@ -5648,7 +5647,8 @@ struct Fitter<'a> {
     /// Whether a fit's span gaps are proved or, where seen well within the aim, deferred
     /// ([`PcurveAim::with_proofs`]).
     proofs: Proofs,
-    given: &'a [Given],
+    /// The pcurves given, by edge and whether the use runs forward.
+    given: BTreeMap<(EdgeId, bool), &'a Given>,
     /// The face's own tolerance, where its caller states one ([`Draft::fitted_loops_in_face`]).
     face: Option<Length>,
     /// As [`Mode::Exact`]'s, for the uses with an exact form.
@@ -6447,6 +6447,10 @@ impl Draft {
         stop: &Stop,
     ) -> Result<(Vec<ExactLoop>, Vec<FittedUse>), PcurveWriteError> {
         let res = doc.resolution();
+        // the first given of a use counts
+        let given = (given.iter().rev())
+            .map(|g| ((g.edge, g.sense == Sense::Forward), g))
+            .collect();
         let mut mode = Mode::Fit(Fitter {
             budget,
             stop,
@@ -7340,7 +7344,7 @@ mod pole_spline_tests {
             budget,
             stop,
             proofs: Proofs::Prove,
-            given: &[],
+            given: BTreeMap::new(),
             face: None,
             near: &[],
             done: BTreeMap::new(),

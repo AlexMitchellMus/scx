@@ -7513,7 +7513,7 @@ impl Ctx<'_> {
     /// The rail `rail`, traced on a closed chamfer's support net (unrolled) whose certified
     /// distance from the face's exact offset is `swap`, as its pcurve on the face: its
     /// same-parameter gap to `curve` read on the face's own offset at the pin's stations, each
-    /// taken home across the face's period ([`crate::unroll::home`]), within the traced bound
+    /// taken home across the face's period ([`crate::unroll::Homing::place`]), within the traced bound
     /// plus `swap` plus the tolerance. The run is the pin's sampled one (`TraceAtSeam`), so the
     /// gap is owed, as on any sampled net. An uncertified net keeps the rail unbounded.
     fn on_offset(
@@ -7543,10 +7543,12 @@ impl Ctx<'_> {
             .face(face)
             .map(|f| f.surface().clone())
             .ok_or(off)?;
+        // an offset's, closed by its definition: no walk
+        let homing = crate::unroll::Homing::read(&surface);
         let mut most = 0.0_f64;
         for i in 0..=GAP_STATIONS {
             let t = over.min() + over.length() * f64::from(i) / f64::from(GAP_STATIONS);
-            let (uv, _) = crate::unroll::home(&surface, rail.point(t));
+            let uv = homing.place(rail.point(t));
             let d = (surface.point(uv) - curve.point(t)).length();
             if !(d <= reach) {
                 return Err(off);
@@ -13714,7 +13716,8 @@ pub(crate) fn foot(run: &Run, s: &Support, t: f64, reach: f64) -> Point3 {
 /// The rail on support `s` of an analytic round over `over`: the spine moved rigidly through the traced foot
 /// at the run's middle (a line along a line, a coaxial circle along a circle), where it
 /// stands within the traced rail's bound plus `tol` of the traced rail at [`CHECKS`]
-/// stations.
+/// stations. For a rolling ball of varying radius on a straight spine the line through the
+/// run's two end feet is asked first, to the same reach.
 pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) -> Option<Curve> {
     let at = |t: f64| s.surface().point(s.rail().point(t));
     let t0 = over.mid();
@@ -13739,6 +13742,23 @@ pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) ->
     };
     // a closed form reads a single spine's own curve (row `PF2406`)
     let single = run.blend().spine().single();
+    // a rolling ball of varying radius on a straight spine (row BL56c). Where the round is
+    // the cone of a linear law between two planes, centre and radius are affine in the spine's
+    // parameter, and so is each foot: the line through the run's end feet at the spine's rate
+    // is the cone's ruling. The guard alone establishes no cone (another law or support passes
+    // it, too): there this is a line within the reach at the stations, as the spine's copy
+    // is. Asked before that copy, which a radius that varies by less than the reach also
+    // holds (row PF11268), but which leaves the cone toward both ends
+    if law_varies(run.blend()) && matches!(single, Some(Curve::Line(_))) {
+        let (a, b) = (at(over.min()), at(over.max()));
+        let d = (b - a) * (1.0 / over.length());
+        if let Ok(line) = Line::new(a - d * over.min(), d)
+            && let curve = Curve::Line(line)
+            && holds(&curve)
+        {
+            return Some(curve);
+        }
+    }
     if let Some(curve) = single.and_then(|s| crate::closed::rigid(s, foot, t0))
         && holds(&curve)
     {
@@ -13787,15 +13807,7 @@ pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) ->
     {
         return Some(curve);
     }
-    // a rolling ball of varying radius on a straight spine (row BL56c): the rail is the
-    // cone's ruling, the line through the run's end feet at the spine's rate
-    if !law_varies(run.blend()) || !matches!(single, Some(Curve::Line(_))) {
-        return None;
-    }
-    let (a, b) = (at(over.min()), at(over.max()));
-    let d = (b - a) * (1.0 / over.length());
-    let curve = Curve::Line(Line::new(a - d * over.min(), d).ok()?);
-    holds(&curve).then_some(curve)
+    None
 }
 
 /// What [`projected`] is asked: the resolution, the tolerance under which no bound need be

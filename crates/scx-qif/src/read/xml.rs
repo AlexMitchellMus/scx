@@ -435,7 +435,7 @@ fn declaration(raw: &str) -> R<()> {
     if first { Err(DECLARATION) } else { Ok(()) }
 }
 
-const SPACES: [char; 4] = [' ', '\t', '\r', '\n'];
+pub(super) const SPACES: [char; 4] = [' ', '\t', '\r', '\n'];
 
 fn version(value: &str) -> R<()> {
     // A document of another 1.x is read as 1.0 (§2.8).

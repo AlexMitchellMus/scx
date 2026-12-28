@@ -12,7 +12,7 @@
 use core::ops::{Add, Div, Mul, Sub};
 use scx_curve::arcs::Arcs;
 use scx_num::budget::Budget;
-use scx_num::domain::UvDomain;
+use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
@@ -90,6 +90,27 @@ impl Surface {
     #[must_use]
     pub fn box_over_whole_arcs(&self, uv: Extent2d) -> Option<Extent3d> {
         self.box_in_parts(uv, 1, 1)
+    }
+
+    /// How much stored data [`Self::box_over`] reads over `uv`, for a caller that pays for the
+    /// call before it makes it: the numbers held (knots, control points, path pieces, stations)
+    /// under the surface and the volume maps applied, each as often as the box evaluates what holds it, up to a fixed factor
+    /// for the degree and the bisections. A net counts once. A definition counts for every part it
+    /// is enclosed over, with the generator, path or base under it, a base's own definition too.
+    ///
+    /// 0 for an analytic kind, whose box is a fixed number of closed forms however wide `uv` is
+    /// (over two turns are one), and where the box is `None` before anything is read.
+    #[must_use]
+    pub fn box_work(&self, uv: Extent2d) -> usize {
+        match self {
+            Self::Plane(_)
+            | Self::Cylinder(_)
+            | Self::Cone(_)
+            | Self::Sphere(_)
+            | Self::Torus(_) => 0,
+            Self::Nurbs(n) => numbers(n),
+            Self::Procedural(p) => procedural_work(p, uv),
+        }
     }
 
     /// [`Self::box_over`] with each arc in `per_arc` parts and a cone's height in `height`.
@@ -310,6 +331,70 @@ impl Surface {
     pub fn along(&self, dir: Vec3, uv: Extent2d) -> Option<Along> {
         let d = [Ivl::from(dir.x), Ivl::from(dir.y), Ivl::from(dir.z)];
         self.along_d(d, uv, BISECT)
+    }
+
+    /// The box a search asks [`Surface::along`] of for its cell `cell` of `region`, where it
+    /// drops a cell whose partial excludes 0: the cell, its far side in a direction moved one
+    /// `f64` on where that side lies on a line inside `region` across which a first partial may
+    /// step. A partial of one sign over the box then holds on both sides of the line.
+    ///
+    /// Without it such a search is unsound. A coordinate rising to a ridge from both sides is
+    /// monotone over each of the two cells that meet there, so each is dropped for the other and
+    /// the ridge is in neither (PF10912). A line belongs to the cell below it, so of cells that
+    /// cover a region, sharing their sides, one holds each point of a line with both its sides.
+    /// A side on `region`'s own end stays: that end is the boundary, which such a search reads by
+    /// itself.
+    ///
+    /// The lines are a net's knots of its degree or more, where it is only continuous. (A knot of
+    /// less has one partial, whatever the control points, a rational net's too.) An analytic kind
+    /// has none, nor a line or a conic revolved or extruded. Of any other procedural surface nothing
+    /// is claimed (an offset steps where its base is only once smooth), and every side is moved.
+    ///
+    /// Not covered: a direction with a period, whose sides all stay. Its cut need not even be
+    /// continuous, so a slope over the box does not say which of its two sides is the higher.
+    #[must_use]
+    pub fn past_steps(&self, cell: Extent2d, region: Extent2d) -> Extent2d {
+        let side = |axis, hi: f64, end: f64| {
+            if hi < end && self.may_step(axis, hi) {
+                hi.next_up()
+            } else {
+                hi
+            }
+        };
+        let (lo, hi, end) = (cell.min(), cell.max(), region.max());
+        Extent2d::from_bounds(
+            lo.x,
+            lo.y,
+            side(ParamAxis::U, hi.x, end.x),
+            side(ParamAxis::V, hi.y, end.y),
+        )
+        .unwrap_or(cell)
+    }
+
+    /// Whether a first partial may step across the line `at` of `axis`, a direction without a
+    /// period ([`Surface::past_steps`]).
+    fn may_step(&self, axis: ParamAxis, at: f64) -> bool {
+        let full = |n: &NurbsSurface<3>| {
+            let k = n.knot_vector(axis);
+            k.multiplicity(at) >= k.degree()
+        };
+        let steps = match self {
+            Self::Plane(_)
+            | Self::Cylinder(_)
+            | Self::Cone(_)
+            | Self::Sphere(_)
+            | Self::Torus(_) => false,
+            Self::Nurbs(n) => full(n),
+            Self::Procedural(p) => match p.exact_net() {
+                Some(n) => full(n),
+                None => p.closed_form().is_none(),
+            },
+        };
+        steps && {
+            let d = self.domain();
+            let d = if axis == ParamAxis::U { d.u } else { d.v };
+            !matches!(d, ParamDomain::Periodic { .. })
+        }
     }
 
     /// [`Surface::along`] over `uv` with what does not depend on the direction worked out
@@ -2172,6 +2257,69 @@ fn ivl_box(p: Point3<Ivl>) -> Option<Extent3d> {
     Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)
 }
 
+/// How many knots and control points a net holds.
+fn numbers(n: &NurbsSurface<3>) -> usize {
+    let knots = |axis| n.knot_vector(axis).knots().len();
+    knots(ParamAxis::U) + knots(ParamAxis::V) + n.points().points().len()
+}
+
+/// [`Surface::box_work`] of [`procedural`].
+fn procedural_work(p: &Procedural, uv: Extent2d) -> usize {
+    let on_net = p.proved_net_over(&uv).map(|(n, _)| numbers(n));
+    if let (Some(net), Some(_)) = (on_net, p.exact_net()) {
+        return net;
+    }
+    if on_net.is_none()
+        && let Some(at) = off_period(p.domain(), uv)
+    {
+        let part = |e| Some(procedural_work(p, e));
+        return over_parts(at, part, usize::saturating_add).unwrap_or(0);
+    }
+    let (cu, cv) = p.cuts(PER_ARC);
+    let count = |(lo, hi), cut| parts((lo, hi), cut).map_or(0, |all| all.len());
+    let evals = count((uv.min().x, uv.max().x), cu) * count((uv.min().y, uv.max().y), cv);
+    let mut work = evals.saturating_mul(p.reads());
+    if let (None, Definition::Offset(o)) = (on_net, p.definition()) {
+        // The base's box, and its normal's.
+        let base = (o.on_base(uv)).map_or(0, |(base, over)| base.box_work(over));
+        work = work.saturating_add(base.saturating_mul(2));
+    }
+    work.saturating_add(on_net.unwrap_or(0))
+}
+
+/// [`Procedural::reads`] of a definition being made: the lists its evaluation goes through,
+/// and for a base the count the base keeps.
+pub(crate) fn numbers_read(def: &Definition) -> usize {
+    let generator = |g: Generator| match g {
+        Generator::Line { .. } | Generator::Conic { .. } => 1,
+        Generator::Nurbs(n) => n.knots().len() + n.points().len(),
+        Generator::Meridian { source, .. } => source.knots().len() + source.points().len(),
+    };
+    let base = |s: &Surface| match s {
+        Surface::Nurbs(n) => numbers(n),
+        Surface::Procedural(p) => p.reads(),
+        _ => 1,
+    };
+    match def {
+        Definition::Revolution(r) => generator(r.generator()),
+        Definition::Extrusion(e) => generator(e.generator()),
+        Definition::DraftWall(w) => generator(w.generator()),
+        Definition::Sweep(s) => {
+            let along = match s.motion() {
+                Motion::Path(m) => m.pieces(),
+                Motion::Screw(m) => m.stations().len() + m.law().map_or(0, |l| l.angles().len()),
+            };
+            generator(s.generator()) + along
+        }
+        Definition::InVolume(v) => base(v.base()).saturating_add(v.map().steps()),
+        // A smooth pole of the base is read on its factor.
+        Definition::Offset(o) => {
+            (o.pole_factors()).fold(base(o.base()), |n, f| n.saturating_add(numbers(f)))
+        }
+        Definition::Blend(b) => numbers(b.net()),
+    }
+}
+
 /// A procedural surface's box: inside its net's box, the net's box (its control points
 /// read, as a NURBS surface's are) widened outward by the net's bound, and for a net that
 /// is a fit (bound above 0) where that box meets the definition's interval form; past it, and
@@ -2812,6 +2960,44 @@ mod tests {
             let made = s.jets_over(over(lo, hi)).unwrap().len();
             assert_eq!(made, parts, "{lo} {hi}");
         }
+    }
+
+    /// PF10912: a cell's far side is moved past a knot of full multiplicity inside the region and
+    /// past no other line; in a direction with a period every side stays, the cut's too.
+    #[test]
+    fn a_cell_is_read_past_a_line_its_slope_may_step_on() {
+        let net = |u: Vec<f64>, degree: usize| {
+            let u = KnotVector::new(degree, u).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let n = u.point_count();
+            let points = (0..n)
+                .flat_map(|i| [0.0, 1.0].map(|y| [i as f64, y, 0.0]))
+                .collect();
+            let points = scx_nurbs_surface::Net::new(n, 2, points).unwrap();
+            Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, points, None).unwrap()))
+        };
+        let region = Extent2d::from_bounds(0.0, 0.0, 4.0, 1.0).unwrap();
+        let far = |s: &Surface, hi: f64| {
+            let cell = Extent2d::from_bounds(0.5, 0.0, hi, 1.0).unwrap();
+            let read = s.past_steps(cell, region);
+            assert_eq!((read.min(), read.max().y), (cell.min(), 1.0));
+            read.max().x
+        };
+        // degree 2: the knot 1 twice, 2 once
+        let s = net(vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 4.0, 4.0, 4.0], 2);
+        assert_eq!(far(&s, 1.0), 1.0_f64.next_up());
+        for at in [0.75, 2.0, 3.0, 4.0] {
+            assert_eq!(far(&s, at), at);
+        }
+        let open = net(vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0], 1);
+        assert_eq!(far(&open, 2.0), 2.0_f64.next_up());
+        let ring = ring(0.0);
+        for at in [1.0, 2.0, 2.5] {
+            assert_eq!(far(&ring, at), at);
+        }
+        let cell = Extent2d::from_bounds(3.5, 0.0, 4.0, 1.0).unwrap();
+        let round = Extent2d::from_bounds(3.0, 0.0, 5.0, 1.0).unwrap();
+        assert_eq!(ring.past_steps(cell, round), cell);
     }
 
     /// Row PF9223, t2 1312E: the displacement counts the step at a closed net's cut, both ways,
@@ -4237,7 +4423,7 @@ mod tests {
     fn a_definition_the_patches_do_not_bound_has_no_count() {
         use crate::frames::{Path, Piece};
         use crate::procedural::WholeBox;
-        use crate::{Offset, PathMotion, Sweep, Twist};
+        use crate::{MapChain, Offset, PathMotion, Sweep, Twist};
         use scx_curve::{Curve, Line};
         use scx_num::budget::Stop;
         use scx_num::extent1d::Extent1d;
@@ -4273,8 +4459,8 @@ mod tests {
         let own = once.along_patches(wide, 1024).unwrap();
         assert_eq!(once.along_patches(wide, own), Some(own));
         assert_eq!(once.along_patches(wide, own - 1), None);
-        let there_and_back = (0..64).flat_map(|_| [twist(1e6), twist(-1e6)]);
-        let chained = carried(&plane, VolumeMap::Chain(there_and_back.collect()));
+        let there_and_back: Vec<_> = (0..64).flat_map(|_| [twist(1e6), twist(-1e6)]).collect();
+        let chained = carried(&plane, VolumeMap::Chain(MapChain::new(there_and_back)));
         let narrow = uv(0.2, 0.2, 0.3, 0.3);
         none(&chained, narrow);
         none(&carried(&once, twist(1e6)), narrow);
@@ -4777,5 +4963,187 @@ mod tests {
         }
         assert_eq!(checked, 2 * 3 * 161);
         assert!(refused > 0, "some boxes refused");
+    }
+
+    /// What a box reads under a definition is counted with it: the generator, the stations, the
+    /// base of an offset and what that is made of in turn. An analytic kind holds none of it.
+    #[test]
+    fn a_box_s_work_counts_what_the_definition_reads() {
+        use crate::{Extrusion, Offset, Screw, Sweep};
+        use scx_curve::Curve;
+        use scx_num::budget::Stop;
+        use scx_num::extent1d::Extent1d;
+        use scx_nurbs::NurbsCurve;
+        let ext = |a, b| Extent1d::new(a, b).unwrap();
+        let made = |d: Definition| Surface::Procedural(Arc::new(Procedural::new(d).unwrap()));
+        let net = |s: &Surface| match s {
+            Surface::Procedural(p) => numbers(p.net()),
+            _ => 0,
+        };
+        let line = |spans: u32| {
+            let at = |k: u32| f64::from(k) / f64::from(spans);
+            let knots = [vec![0.0], (0..=spans).map(at).collect(), vec![1.0]].concat();
+            let points = (0..=spans).map(|k| [2.0 + at(k), 0.0, 0.0]).collect();
+            let c = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+            Curve::Nurbs(Arc::new(c))
+        };
+        let uv = Extent2d::from_bounds(0.25, 0.25, 0.75, 0.75).unwrap();
+        let mut last = [0; 3];
+        for spans in [4, 40] {
+            // knots and points
+            let held = 2 * spans as usize + 4;
+            let g = line(spans);
+            let flat = Extrusion::new(&g, ext(0.0, 1.0), Vec3::Y, ext(0.0, 1.0)).unwrap();
+            let flat = made(flat.into());
+            assert!(flat.box_work(uv) >= net(&flat) + held);
+            let screw = Screw::new(
+                Point3::ORIGIN,
+                Vec3::Z,
+                3.0,
+                ext(0.0, 1.0),
+                None,
+                scx_num::units::Resolution::DEFAULT,
+            )
+            .unwrap();
+            let coil = made(Sweep::new(&g, ext(0.0, 1.0), screw).unwrap().into());
+            assert!(coil.box_work(uv) >= net(&coil) + held);
+            let (mut budget, go) = (Budget::unlimited(), Stop::new());
+            let off = Offset::new(flat.clone(), mm(0.5), uv, 1e-6, &mut budget, &go).unwrap();
+            let off = made(Definition::Offset(off));
+            assert!(off.box_work(uv) >= net(&off) + held);
+            // Past its net the base's own box is read too.
+            let past = Extent2d::from_bounds(0.1, 0.25, 0.75, 0.75).unwrap();
+            assert!(off.box_work(past) >= 2 * flat.box_work(past) + held);
+            let now = [&flat, &coil, &off].map(|s| s.box_work(uv));
+            // 72 more knots and points, each read at least once.
+            let grown = now.iter().zip(last).all(|(n, l)| *n >= l + 72);
+            assert!(spans == 4 || grown, "{last:?} {now:?}");
+            last = now;
+        }
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let ball = Surface::Sphere(Sphere::new(frame, mm(1.0), Sense::Forward).unwrap());
+        assert_eq!(ball.box_work(uv), 0);
+    }
+
+    /// Every map of a chain is applied at each evaluation: a chain's members count, a chain among
+    /// them with its own, and what lies under an in-volume surface or an offset of one.
+    #[test]
+    fn a_box_s_work_counts_every_map_of_a_chain() {
+        use crate::{Bend, InVolume, MapChain, Offset, Twist, VolumeMap};
+        use scx_num::budget::Stop;
+        let world = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let twist = VolumeMap::Twist(Twist::new(world, mm(1e6)).unwrap());
+        let chain = |m: Vec<VolumeMap>| VolumeMap::Chain(MapChain::new(m));
+        let plain = chain(vec![twist.clone(); 40]);
+        let nested = chain(vec![chain(vec![plain.clone(); 3]), twist.clone()]);
+        let bend = VolumeMap::Bend(Bend::new(world, mm(1.0)).unwrap());
+        assert_eq!(
+            [&twist, &bend, &chain(vec![])].map(VolumeMap::steps),
+            [1; 3]
+        );
+        assert_eq!([&plain, &nested].map(VolumeMap::steps), [41, 3 * 41 + 3]);
+        assert_eq!(nested.inverted().steps(), nested.steps());
+
+        // A plane across the twists' axis, leaning, so that they bend it.
+        let lean = Frame::new(Point3::ORIGIN, Vec3::new(0.0, 1.0, 1.0), Vec3::X).unwrap();
+        let flat = Surface::Plane(Plane::new(lean));
+        let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let made = |d: Definition| Surface::Procedural(Arc::new(Procedural::new(d).unwrap()));
+        let under = |base: &Surface, map: &VolumeMap| {
+            let (mut budget, go) = (Budget::unlimited(), Stop::new());
+            let v = InVolume::new(base.clone(), map.clone(), uv, 1e-3, &mut budget, &go);
+            made(Definition::InVolume(v.unwrap()))
+        };
+        // What one evaluation is charged, the net's own part taken off.
+        let each = |s: &Surface| {
+            let Surface::Procedural(p) = s else { return 0 };
+            assert!(p.bound() > 0.0);
+            let evals = PER_ARC * PER_ARC;
+            assert_eq!((s.box_work(uv) - numbers(p.net())) % evals, 0);
+            (s.box_work(uv) - numbers(p.net())) / evals
+        };
+        assert_eq!(each(&under(&flat, &twist)), 1 + 1);
+        assert_eq!(each(&under(&flat, &plain)), 1 + 41);
+        let deep = under(&flat, &nested);
+        assert_eq!(each(&deep), 1 + 126);
+        assert_eq!(each(&under(&deep, &plain)), 1 + 126 + 41);
+        let (mut budget, go) = (Budget::unlimited(), Stop::new());
+        let off = Offset::new(deep, mm(0.1), uv, 1e-3, &mut budget, &go).unwrap();
+        let off = made(Definition::Offset(off));
+        assert_eq!(each(&off), 1 + 126);
+        // Placed, the count stays.
+        let turn = scx_num::math::Affine::translation(Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(each(&off.transformed(&turn).unwrap().0), 1 + 126);
+    }
+
+    /// A box past the fit is priced without going to the bases, however many lie under one
+    /// another: a refusal, a grant one short or a stop there has visited none of them. Only the
+    /// box itself does.
+    #[test]
+    fn a_box_past_the_fit_is_priced_without_a_visit_to_the_bases() {
+        use crate::procedural::base::visits;
+        use crate::{Extrusion, InVolume, Offset, Twist, VolumeMap};
+        use scx_curve::{Curve, Line};
+        use scx_num::budget::Stop;
+        use scx_num::domain::ParamDomain;
+        use scx_num::extent1d::Extent1d;
+        const LEVELS: usize = 40;
+        const EVALS: usize = PER_ARC * PER_ARC;
+        let ext = |a, b| Extent1d::new(a, b).unwrap();
+        let made = |d: Definition| Surface::Procedural(Arc::new(Procedural::new(d).unwrap()));
+        let world = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let twist = VolumeMap::Twist(Twist::new(world, mm(1e6)).unwrap());
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let up = Vec3::new(0.0, 1.0, 1.0);
+        let wall = Extrusion::new(&line, ext(0.0, 3.0), up, ext(0.0, 2.0)).unwrap();
+        let fit = Extent2d::from_bounds(0.5, 0.5, 1.0, 1.0).unwrap();
+        let mut s = made(wall.into());
+        let _built = visits::take();
+        for _ in 0..LEVELS {
+            let (mut budget, go) = (Budget::unlimited(), Stop::new());
+            let v = InVolume::new(s, twist.clone(), fit, 1e-3, &mut budget, &go).unwrap();
+            s = made(Definition::InVolume(v));
+            // Its own base alone, however deep.
+            assert_eq!(visits::take()[0], 1);
+        }
+        let (mut budget, go) = (Budget::unlimited(), Stop::new());
+        let off = Offset::new(s.clone(), mm(0.1), fit, 1e-3, &mut budget, &go).unwrap();
+        let off = made(Definition::Offset(off));
+
+        let past = Extent2d::from_bounds(0.25, 0.25, 1.25, 1.25).unwrap();
+        // The bases' lists, and the wall's line.
+        let each = LEVELS + 1;
+        // Past an offset's net its base's box and normal are read as well.
+        for (s, price) in [(&s, EVALS * each), (&off, EVALS * each * 3)] {
+            let _before = visits::take();
+            assert_eq!(s.box_work(past), price);
+            let (mut short, stop) = (Budget::new(price as u64 - 1), Stop::new());
+            assert!(short.charge(s.box_work(past) as u64).is_err());
+            stop.set();
+            assert!(s.box_work(past) == price && stop.is_set());
+            assert_eq!(visits::take(), [0, 0]);
+            assert!(s.box_over(past).is_some());
+            let [domains, points] = visits::take();
+            assert!(domains == 0 && points >= EVALS * LEVELS, "{points}");
+        }
+
+        // The domain kept is the surface's own way round.
+        let both = |s: &Surface| {
+            let d = s.domain();
+            [d.u, d.v]
+        };
+        let to =
+            |u: (f64, f64), v: (f64, f64)| [u, v].map(|(a, b)| ParamDomain::Bounded(ext(a, b)));
+        for s in [&s, &off] {
+            assert_eq!(both(s), to((0.0, 3.0), (0.0, 2.0)));
+            let (u, _) = s.reversed(ParamAxis::U);
+            assert_eq!(both(&u), to((-3.0, 0.0), (0.0, 2.0)));
+            let (uv, _) = u.reversed(ParamAxis::V);
+            assert_eq!(both(&uv), to((-3.0, 0.0), (-2.0, 0.0)));
+            let turn = scx_num::math::Affine::translation(Vec3::new(1.0, 2.0, 3.0));
+            assert_eq!(both(&uv.transformed(&turn).unwrap().0), both(&uv));
+            let (back, _) = uv.reversed(ParamAxis::U);
+            assert_eq!(both(&back), to((0.0, 3.0), (-2.0, 0.0)));
+        }
     }
 }

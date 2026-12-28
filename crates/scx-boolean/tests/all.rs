@@ -162,6 +162,7 @@ mod removed_carried;
 mod removed_features;
 mod rib_lean;
 mod ridge_beside_rim;
+mod ridge_cut;
 mod rim_overhang;
 mod rim_point_contact;
 mod rim_touch_hole;

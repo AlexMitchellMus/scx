@@ -297,17 +297,21 @@ impl<'a> Reader<'a> {
     /// A reader of `ex` with the whole budget.
     #[must_use]
     pub fn new(ex: &'a Exchange) -> Self {
-        Self::styled(ex, BTreeMap::new())
+        Self::styled(ex, BTreeMap::new(), None)
     }
 
     /// [`Reader::new`], giving each face its look from `styles`.
-    pub(super) fn styled(ex: &'a Exchange, styles: BTreeMap<u64, Arc<Style>>) -> Self {
+    pub(super) fn styled(
+        ex: &'a Exchange,
+        styles: BTreeMap<u64, Arc<Style>>,
+        max_scan_points: Option<usize>,
+    ) -> Self {
         Self {
             ex,
             points: MAX_VERTICES,
             triangles: MAX_TRIANGLES,
             corners: MAX_CORNERS,
-            clouds: MAX_CLOUD_POINTS,
+            clouds: max_scan_points.map_or(MAX_CLOUD_POINTS, |limit| limit.min(MAX_CLOUD_POINTS)),
             items: MAX_ITEMS,
             lists: BTreeMap::new(),
             checked: BTreeMap::new(),

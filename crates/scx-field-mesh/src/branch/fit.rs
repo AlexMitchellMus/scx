@@ -187,15 +187,15 @@ impl Build<'_, '_> {
             }
         }
 
-        if moved && self.fields.len() > 1 {
-            self.guard_seams(&original, &masks, &fans)?;
+        if moved {
+            self.guard_contacts(&original, &masks, &fans)?;
         }
         Ok(())
     }
 
-    // A seam move can affect adjacent patches through later slides. Even
+    // A move can affect adjacent patches through later slides. Even
     // nonincident triangles can now cross without reversing either face.
-    fn guard_seams(
+    fn guard_contacts(
         &mut self,
         original: &[Vec3],
         masks: &[u64],
@@ -343,7 +343,122 @@ fn stationary_tiny_face_still_checks_its_second_partner() -> Result<(), MeshErro
         index: BTreeMap::new(),
         search: super::Search::new(0),
     };
-    build.guard_seams(&original, &[1; 9], &fans)?;
+    build.guard_contacts(&original, &[1; 9], &fans)?;
     assert_eq!(build.mesh.self_contact(usize::MAX)?, Contact::Clear);
+    Ok(())
+}
+
+// The first triangle is crossed by one that never moves and by one that the
+// fit has pushed into it. Only the second crossing is the fit's to undo.
+#[test]
+fn a_contact_of_the_unfitted_mesh_does_not_hide_one_of_the_fit() -> Result<(), MeshError> {
+    use super::{Aabb, BTreeMap, Budget, Mesh, Settings, Stop, Work};
+
+    let mut mesh = Mesh::default();
+    mesh.vertices
+        .extend([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]);
+    for x in [0.25, 0.5] {
+        mesh.vertices
+            .extend([[x, 0.1, -1.], [x, 0.1, 1.], [x, 0.6, 0.]]);
+    }
+    let faces = [[0, 1, 2], [3, 4, 5], [6, 7, 8]];
+    mesh.triangles.extend(faces);
+    let mut original = mesh.vertices.clone();
+    for p in original.iter_mut().skip(6) {
+        p[0] = -1.;
+    }
+    let mut fans = Vec::new();
+    for [a, b, c] in faces {
+        fans.extend([vec![[b, c]], vec![[c, a]], vec![[a, b]]]);
+    }
+    let [still, first, pushed] = faces;
+    assert!(mesh.pair_contact(still, first)? && mesh.pair_contact(still, pushed)?);
+    let mut budget = Budget::unlimited();
+    let stop = Stop::new();
+    let mut build = Build {
+        fields: &[],
+        program: &[],
+        work: Work::Shared(&mut budget, &stop),
+        domain: Aabb {
+            min: [-2.; 3],
+            max: [2.; 3],
+        },
+        settings: Settings {
+            tolerance: 1.,
+            max_cells: 1,
+        },
+        mesh,
+        index: BTreeMap::new(),
+        search: super::Search::new(0),
+    };
+    build.guard_contacts(&original, &[1; 9], &fans)?;
+    let mesh = &build.mesh;
+    assert!(mesh.pair_contact(still, first)?);
+    assert!(!mesh.pair_contact(still, pushed)? && !mesh.pair_contact(first, pushed)?);
+    assert!(mesh.vertices.iter().take(6).eq(original.iter().take(6)));
+    // Halfway back was enough.
+    assert!(mesh.vertices.iter().skip(6).all(|p| p[0] == -0.25));
+    Ok(())
+}
+
+// A step divides by the length of the gradient. A subnormal length can be off
+// by a large factor, so the vertex then stays where it is.
+#[test]
+fn a_step_keeps_the_gradient_s_direction_or_is_not_taken() -> Result<(), MeshError> {
+    use super::{Aabb, BTreeMap, Budget, Field, Mesh, Settings, Stop, Work};
+
+    struct Plane(Vec3);
+    impl Field for Plane {
+        fn sample(&self, p: Vec3) -> Result<f64, Error> {
+            Ok(dot(self.0, p))
+        }
+        fn gradient(&self, _: Vec3) -> Result<Vec3, Error> {
+            Ok(self.0)
+        }
+        fn sample_with(&self, p: Vec3, b: &mut Budget, s: &Stop) -> Result<f64, Error> {
+            scx_field::charge(b, s, 1)?;
+            self.sample(p)
+        }
+        fn gradient_with(&self, p: Vec3, b: &mut Budget, s: &Stop) -> Result<Vec3, Error> {
+            scx_field::charge(b, s, 1)?;
+            self.gradient(p)
+        }
+    }
+    let least = f64::from_bits(1);
+    let start = [4., 1., 0.];
+    for (tilted, foot) in [(true, [2., 1., -2.]), (false, [0., 1., 0.])] {
+        for (scale, moves) in [
+            (1., true),
+            (1e300, true),
+            (2. * f64::MIN_POSITIVE, true),
+            (3. * least, false),
+            (least, false),
+        ] {
+            let plane = Plane([scale, 0., if tilted { scale } else { 0. }]);
+            let mut budget = Budget::unlimited();
+            let stop = Stop::new();
+            let mut build = Build {
+                fields: &[&plane],
+                program: &[],
+                work: Work::Shared(&mut budget, &stop),
+                domain: Aabb {
+                    min: [-9.; 3],
+                    max: [9.; 3],
+                },
+                settings: Settings {
+                    tolerance: 1.,
+                    max_cells: 1,
+                },
+                mesh: Mesh::default(),
+                index: BTreeMap::new(),
+                search: super::Search::new(0),
+            };
+            let step = build.project(start, start, 1, 9.)?;
+            assert_eq!(step.is_some(), moves, "{scale:e}");
+            if let Some(p) = step {
+                assert!(norm(sub(p, foot)) < 1e-12, "{scale:e} {p:?}");
+            }
+        }
+    }
     Ok(())
 }
