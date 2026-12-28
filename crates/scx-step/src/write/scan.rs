@@ -6,7 +6,6 @@
 use core::fmt;
 use std::collections::BTreeMap;
 
-use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::Point3;
 use scx_p21::Writer;
@@ -113,14 +112,30 @@ impl fmt::Display for ScanCause {
 
 impl std::error::Error for ScanCause {}
 
+/// How many samples are looked at or written between two looks at the caller's stop.
+const BLOCK: usize = 4096;
+
+/// [`WriteError::Cancelled`] once the caller asks to stop. `stopped` is
+/// [`Stop::is_set`](scx_num::budget::Stop::is_set).
+pub(super) fn go_on(stopped: &dyn Fn() -> bool) -> Result<(), WriteError> {
+    if stopped() {
+        return Err(WriteError::Cancelled);
+    }
+    Ok(())
+}
+
 /// Count each reachable dataset once, before making any instances or splitting into files.
+/// Hears a stop before each scan, also one of a part that is in no place, and in each block of
+/// samples.
 pub(super) fn check(
     opts: &WriteOptions,
     reach: &[bool],
+    stopped: &dyn Fn() -> bool,
 ) -> Result<BTreeMap<usize, Vec<usize>>, WriteError> {
     let mut by_part = BTreeMap::<_, Vec<_>>::new();
     let mut left = opts.max_scan_points.min(MAX_CLOUD_POINTS);
     for (scan, cloud) in opts.scans.iter().enumerate() {
+        go_on(stopped)?;
         let fault = |cause| WriteError::Scan { scan, cause };
         match reach.get(cloud.part) {
             None => return Err(fault(ScanCause::NotAPart)),
@@ -136,15 +151,20 @@ pub(super) fn check(
         }
         left -= count;
         let inside = |p: &Point3| p.to_array().iter().all(|c| c.abs() < MAX_COORDINATE);
-        if let Some(point) = cloud.points.iter().position(|p| !inside(p)) {
-            return Err(fault(ScanCause::Coordinate { point }));
+        for (k, block) in cloud.points.chunks(BLOCK).enumerate() {
+            go_on(stopped)?;
+            if let Some(at) = block.iter().position(|p| !inside(p)) {
+                let point = k * BLOCK + at;
+                return Err(fault(ScanCause::Coordinate { point }));
+            }
         }
         by_part.entry(cloud.part).or_default().push(scan);
     }
     Ok(by_part)
 }
 
-/// Write distinct datasets, even for two equal lists. Their context gives millimetres.
+/// Write distinct datasets, even for two equal lists. Their context gives millimetres. Hears a
+/// stop before each dataset and in each block of samples.
 pub(super) fn write(
     w: &mut Writer,
     scans: &[Scan],
@@ -152,20 +172,23 @@ pub(super) fn write(
     name: &str,
     shape: u64,
     ctx: u64,
-    stop: &Stop,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<Vec<(usize, u64)>, WriteError> {
     let mut written = Vec::new();
     for (k, scan) in indices.iter().filter_map(|&k| Some((k, scans.get(k)?))) {
-        if stop.is_set() {
-            return Err(WriteError::Cancelled);
+        go_on(stopped)?;
+        let mut points = Vec::with_capacity(scan.points.len());
+        for block in scan.points.chunks(BLOCK) {
+            go_on(stopped)?;
+            points.extend(
+                block
+                    .iter()
+                    .map(|p| Param::List(p.to_array().map(Param::Real).to_vec())),
+            );
         }
-        let points = scan
-            .points
-            .iter()
-            .map(|p| Param::List(vec![Param::Real(p.x), Param::Real(p.y), Param::Real(p.z)]));
         let id = w.add_distinct(Instance::simple(
             "POINT_CLOUD_DATASET",
-            vec![s(&scan.name), Param::List(points.collect())],
+            vec![s(&scan.name), Param::List(points)],
         ))?;
         written.push((k, id));
     }
@@ -179,4 +202,74 @@ pub(super) fn write(
         vec![s(""), s(""), r(shape), r(rep)],
     ))?;
     Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    /// Three blocks of samples, the last sample `last`.
+    fn large(part: usize, last: f64) -> Scan {
+        let mut points = vec![Point3::ORIGIN; 3 * BLOCK - 1];
+        points.push(Point3::new(last, 0.0, 0.0));
+        Scan::new("large", part, points)
+    }
+
+    /// What `f` gives with a stop that is set after `free` looks at it, and how many looks it took.
+    fn stopping<T>(free: usize, f: impl FnOnce(&dyn Fn() -> bool) -> T) -> (T, usize) {
+        let looks = AtomicUsize::new(0);
+        let out = f(&|| looks.fetch_add(1, Ordering::Relaxed) >= free);
+        (out, looks.into_inner())
+    }
+
+    /// The bad sample is in the last block: a stop set while the earlier ones are looked at is
+    /// heard before it.
+    #[test]
+    fn a_late_stop_is_heard_inside_the_check_of_one_scan() {
+        let opts = WriteOptions::default().with_scans([large(0, f64::NAN)], 3 * BLOCK);
+        for free in 0..4 {
+            let (got, looks) = stopping(free, |stopped| check(&opts, &[true], stopped));
+            assert_eq!(got.unwrap_err(), WriteError::Cancelled, "{free}");
+            assert_eq!(looks, free + 1);
+        }
+        let (got, _) = stopping(4, |stopped| check(&opts, &[true], stopped));
+        let cause = ScanCause::Coordinate {
+            point: 3 * BLOCK - 1,
+        };
+        assert_eq!(got.unwrap_err(), WriteError::Scan { scan: 0, cause });
+    }
+
+    /// A scan of a part in no place counts for nothing, but the stop is looked at before it.
+    #[test]
+    fn a_stop_is_heard_between_scans_that_are_skipped() {
+        let skipped = vec![large(0, 0.0); 3];
+        let opts = WriteOptions::default().with_scans(skipped, 0);
+        for free in 0..3 {
+            let (got, _) = stopping(free, |stopped| check(&opts, &[false], stopped));
+            assert_eq!(got.unwrap_err(), WriteError::Cancelled, "{free}");
+        }
+        let (got, looks) = stopping(3, |stopped| check(&opts, &[false], stopped));
+        assert!(got.unwrap().is_empty());
+        assert_eq!(looks, 3);
+    }
+
+    #[test]
+    fn a_late_stop_is_heard_while_one_scan_is_written() {
+        let scans = [large(0, 1.0)];
+        for free in 0..=4 {
+            let mut w = Writer::new();
+            let (got, _) = stopping(free, |stopped| {
+                write(&mut w, &scans, &[0], "part", 1, 2, stopped)
+            });
+            if free < 4 {
+                assert_eq!(got.unwrap_err(), WriteError::Cancelled, "{free}");
+            } else {
+                assert_eq!(got.unwrap().len(), 1);
+            }
+        }
+    }
 }

@@ -1274,7 +1274,7 @@ fn instances(
         .filter(|&i| reach.get(i).copied().unwrap_or(false))
         .collect();
     let drawn = mesh::check(&opts.meshes, parts, &reach, opts.unwritable)?;
-    let scans = scan::check(opts, &reach)?;
+    let scans = scan::check(opts, &reach, &|| cx.stop.is_set())?;
     let has_construction = order
         .iter()
         .filter_map(|&i| parts.get(i))
@@ -1805,7 +1805,7 @@ fn instances(
                     &name,
                     srep,
                     ctx,
-                    cx.stop,
+                    &|| cx.stop.is_set(),
                 )?);
             } else {
                 out.omitted.extend(indices.iter().map(|&scan| {

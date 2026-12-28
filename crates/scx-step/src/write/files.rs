@@ -261,10 +261,12 @@ pub fn write_files(
     opts: &WriteOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Files, WriteError> {
-    let split = Split::new(parts, root, names, opts)?;
+    let stop = cx.stop;
+    let stopped = || stop.is_set();
+    let split = Split::new(parts, root, names, opts, &stopped)?;
     let mut files = Vec::with_capacity(split.external.len());
     for (&part, &name) in &split.external {
-        let (alone, own) = split.alone(part, name);
+        let (alone, own) = split.alone(part, name, &stopped)?;
         let held = split.held(Some(part));
         let mut written = write_with(
             &alone,
@@ -285,7 +287,7 @@ pub fn write_files(
             written,
         });
     }
-    let (bare, own) = split.structure();
+    let (bare, own) = split.structure(&stopped)?;
     let held = split.held(None);
     let mut structure = write_with(
         &bare,
@@ -318,10 +320,12 @@ pub fn plan_files(
     opts: &WriteOptions,
     cx: &mut Cx<'_>,
 ) -> Result<FilesPlan, WriteError> {
-    let split = Split::new(parts, root, names, opts)?;
+    let stop = cx.stop;
+    let stopped = || stop.is_set();
+    let split = Split::new(parts, root, names, opts, &stopped)?;
     let mut plans = Vec::with_capacity(split.external.len());
     for (&part, &name) in &split.external {
-        let (alone, own) = split.alone(part, name);
+        let (alone, own) = split.alone(part, name, &stopped)?;
         let held = split.held(Some(part));
         let mut plan = plan_with(
             &alone,
@@ -337,7 +341,7 @@ pub fn plan_files(
         plan.omitted.extend(split.left_views(part));
         plans.push(PartPlan { part, plan });
     }
-    let (bare, own) = split.structure();
+    let (bare, own) = split.structure(&stopped)?;
     let held = split.held(None);
     let mut structure = plan_with(
         &bare,
@@ -393,6 +397,7 @@ impl<'a, 'b> Split<'a, 'b> {
         root: usize,
         names: &'b FileNames,
         opts: &'b WriteOptions,
+        stopped: &dyn Fn() -> bool,
     ) -> Result<Self, WriteError> {
         if root >= parts.len() {
             return Err(WriteError::Nothing);
@@ -420,12 +425,9 @@ impl<'a, 'b> Split<'a, 'b> {
             .iter()
             .zip(&reach)
             .any(|(p, &used)| used && (!p.construction.is_empty() || !p.curves.is_empty()));
-        // As with `write`, scans are enough for a file; one with no part is refused below.
-        let scanned = opts
-            .scans
-            .iter()
-            .any(|s| reach.get(s.part).copied().unwrap_or(true));
-        if external.is_empty() && !supplemental && !scanned {
+        // As with `write`, scans are enough for a file.
+        let scans = scan::check(opts, &reach, stopped)?;
+        if external.is_empty() && !supplemental && scans.is_empty() {
             return Err(WriteError::Nothing);
         }
         // A part with bodies and components has its components in the structure file alone.
@@ -452,7 +454,7 @@ impl<'a, 'b> Split<'a, 'b> {
             drawn.entry(file).or_default().push(k);
         }
         let mut clouds = BTreeMap::<_, Vec<usize>>::new();
-        for (part, indices) in scan::check(opts, &reach)? {
+        for (part, indices) in scans {
             let file = Some(part).filter(|pi| external.contains_key(pi));
             clouds.entry(file).or_default().extend(indices);
         }
@@ -511,23 +513,38 @@ impl<'a, 'b> Split<'a, 'b> {
         self.nets.get(&pi).unwrap_or(&self.no_nets)
     }
 
-    /// The options of the file `name`, which has `held`.
-    fn options(&self, name: &str, held: &Held<'_>) -> WriteOptions {
+    /// The options of the file `name`, which has `held`. Hears a stop before it copies a scan.
+    fn options(
+        &self,
+        name: &str,
+        held: &Held<'_>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<WriteOptions, WriteError> {
         let ids = held.ids.map_or_else(Ids::default, |s| s.ids.clone());
         let meshes = held.meshes.iter().filter_map(|&k| self.meshes.get(k));
         let own = self.opts.clone().named(name).identifying(ids);
-        let scans = held.scans.iter().filter_map(|&k| self.scans.get(k));
-        own.with_meshes(meshes.cloned())
-            .with_scans(scans.cloned(), self.opts.max_scan_points)
+        let mut scans = Vec::with_capacity(held.scans.len());
+        for scan in held.scans.iter().filter_map(|&k| self.scans.get(k)) {
+            scan::go_on(stopped)?;
+            scans.push(scan.clone());
+        }
+        Ok(own
+            .with_meshes(meshes.cloned())
+            .with_scans(scans, self.opts.max_scan_points))
     }
 
     /// The part `pi` alone, as its file `name` has it, and that file's options.
-    fn alone(&self, pi: usize, name: &str) -> (Vec<Part<'a>>, WriteOptions) {
+    fn alone(
+        &self,
+        pi: usize,
+        name: &str,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<(Vec<Part<'a>>, WriteOptions), WriteError> {
         let alone = self.parts.get(pi).map(|p| Part {
             children: Vec::new(),
             ..p.clone()
         });
-        let mut own = self.options(name, &self.held(Some(pi)));
+        let mut own = self.options(name, &self.held(Some(pi)), stopped)?;
         own.face_names.retain(|n| n.part == pi);
         for n in &mut own.face_names {
             n.part = 0;
@@ -545,7 +562,7 @@ impl<'a, 'b> Split<'a, 'b> {
                 d.views.clear();
             }
         }
-        (alone.into_iter().collect(), own)
+        Ok((alone.into_iter().collect(), own))
     }
 
     /// The views the file of part `pi` leaves out for the components it does not have.
@@ -558,7 +575,10 @@ impl<'a, 'b> Split<'a, 'b> {
     }
 
     /// The parts as the structure file has them, and its options.
-    fn structure(&self) -> (Vec<Part<'a>>, WriteOptions) {
+    fn structure(
+        &self,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<(Vec<Part<'a>>, WriteOptions), WriteError> {
         // A part with no file keeps what it has, so that a fault in it is refused as `write` does.
         let bare = self.parts.iter().enumerate().map(|(pi, p)| {
             if self.external.contains_key(&pi) {
@@ -574,13 +594,13 @@ impl<'a, 'b> Split<'a, 'b> {
                 p.clone()
             }
         });
-        let mut own = self.options(&self.names.structure, &self.held(None));
+        let mut own = self.options(&self.names.structure, &self.held(None), stopped)?;
         own.occurrence_styles
             .extend_from_slice(self.occurrence_styles);
         own.face_names.clear();
         // An assembly's is in the structure file, as the views of the whole are.
         own.drawn.retain(|d| !self.external.contains_key(&d.part));
-        (bare.collect(), own)
+        Ok((bare.collect(), own))
     }
 }
 
@@ -797,7 +817,31 @@ pub(super) fn reference(
 
 #[cfg(test)]
 mod tests {
-    use super::folded;
+    #![allow(clippy::expect_used)]
+
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use scx_num::vector3d::Point3;
+
+    use super::{FileNames, Part, Scan, Split, WriteError, WriteOptions, folded};
+
+    /// A stop set once the files are planned is heard before each scan that is copied into one.
+    #[test]
+    fn a_stop_is_heard_before_a_scan_is_copied_into_its_file() {
+        let parts = [Part::default()];
+        let names = FileNames::of_parts("scans.stp", &parts);
+        let scan = Scan::new("skin", 0, vec![Point3::ORIGIN]);
+        let opts = WriteOptions::default().with_scans([scan.clone(), scan], 2);
+        let split = Split::new(&parts, 0, &names, &opts, &|| false).expect("the files");
+        for free in 0..=2 {
+            let looks = AtomicUsize::new(0);
+            let got = split.structure(&|| looks.fetch_add(1, Ordering::Relaxed) >= free);
+            match got {
+                Ok((_, own)) => assert_eq!((free, own.scans.len()), (2, 2)),
+                Err(e) => assert!(free < 2 && e == WriteError::Cancelled, "{e:?}"),
+            }
+        }
+    }
 
     /// No letter leads out of its key: its upper case, its lower case and the key itself all
     /// have the same one.

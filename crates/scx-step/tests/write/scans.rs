@@ -349,6 +349,19 @@ fn a_stop_ends_the_scans() {
     stop.set();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let opts = WriteOptions::default().with_scans([Scan::new("skin", 0, points())], 3);
-    let err = write(&[Part::default()], 0, &opts, &mut cx).unwrap_err();
-    assert!(matches!(err, WriteError::Cancelled), "{err:?}");
+    let parts = [Part::default()];
+    let names = FileNames::of_parts("scans.stp", &parts);
+    // Heard before the samples are looked at too, and before a scan that is of no part.
+    let bad = Scan::new("bad", 0, vec![Point3::new(f64::NAN, 0., 0.)]);
+    let faulty = WriteOptions::default().with_scans([bad, Scan::new("skin", 9, points())], 4);
+    for opts in [opts, faulty] {
+        for err in [
+            write(&parts, 0, &opts, &mut cx).unwrap_err(),
+            plan(&parts, 0, &opts, &mut cx).unwrap_err(),
+            write_files(&parts, 0, &names, &opts, &mut cx).unwrap_err(),
+            plan_files(&parts, 0, &names, &opts, &mut cx).unwrap_err(),
+        ] {
+            assert!(matches!(err, WriteError::Cancelled), "{err:?}");
+        }
+    }
 }
