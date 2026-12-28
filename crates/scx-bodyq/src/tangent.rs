@@ -2,6 +2,8 @@
 //! [`tangent_all_along`]: whether the two faces across an edge meet within an angle at
 //! every point of it (research 74 §25).
 
+use core::f64::consts::PI;
+
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -96,11 +98,11 @@ pub fn tangent_all_along(
 /// the normals by there ([`rounding_turn`]): whether a round's rail is tangent as far as the
 /// numbers it is stored in can say. A rail of a 0.02 round is read a few 1e-9 off tangent with the
 /// body 2e5 from the origin, where one unit in the last place is 2.9e-11 (row PF10281). Any edge
-/// but such a rail is read at `max_angle` itself.
+/// but such a rail is read at `max_angle` itself, and so is one where the sum is not below pi.
 ///
 /// # Errors
 ///
-/// As [`tangent_all_along`].
+/// As [`tangent_all_along`] at `max_angle`.
 pub fn tangent_as_stored(
     body: &Brep,
     edge: EdgeId,
@@ -108,7 +110,10 @@ pub fn tangent_as_stored(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Tangency, BodyqError> {
+    // the asked angle itself, before anything is added to it
+    angle_claim(max_angle)?;
     let within = max_angle + rounding_turn(body, edge).unwrap_or(0.0);
+    let within = if within < PI { within } else { max_angle };
     tangent_all_along(body, edge, within, budget, stop)
 }
 
@@ -118,8 +123,11 @@ pub fn tangent_as_stored(
 ///
 /// Each coordinate of a place counts for [`rounding_of_copies`] of its own size, and only as far as
 /// it moves the place the way that turns the normal, over the radius: a coordinate along a
-/// cylinder's axis turns nothing, however large.
-/// - A line between cylinders and planes: across the axis and along the face, `axis x n`.
+/// cylinder's axis turns nothing, however large. A cylinder's places are read at the rail, its axis
+/// within a radius of it: the point its axis is stored by is free along the axis and has no say.
+/// - A line between cylinders and planes: across the axis and along the face, `axis x n`, `n` the
+///   plane's normal. Between two cylinders `n` is read from each axis's stored point, and there is
+///   no answer where that point is too far off to tell `n` within [`EFF_ZERO_RAD`].
 /// - A circle about a torus's axis, beside a plane square to it or a cylinder about it: from the
 ///   torus's tube, outward beside the plane and along the axis beside the cylinder; and round the
 ///   axis, over the circle's radius, for each of the two that turns with it.
@@ -131,13 +139,11 @@ pub fn rounding_turn(body: &Brep, edge: EdgeId) -> Option<f64> {
     let EdgeShape::Curve { curve, interval } = e.shape() else {
         return None;
     };
-    let faces: Vec<&Surface> = e
-        .fins()
-        .filter_map(|n| body.face(n.face).map(scx_brep::Face::surface))
-        .collect();
-    let &[a, b] = faces.as_slice() else {
+    let mut fins = e.fins();
+    let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
         return None;
     };
+    let (a, b) = (body.face(a.face)?.surface(), body.face(b.face)?.surface());
     // how far the rounding of the coordinates `at` moves a place along `way`, by its components
     let moved = |way: [f64; 3], at: [f64; 3]| -> f64 {
         way.iter()
@@ -145,29 +151,36 @@ pub fn rounding_turn(body: &Brep, edge: EdgeId) -> Option<f64> {
             .map(|(w, x)| w.abs() * rounding_of_copies(x).mm())
             .sum()
     };
-    let larger = |p: Point3, o: Point3, by: f64| {
-        [(p.x, o.x), (p.y, o.y), (p.z, o.z)].map(|(p, o)| p.abs().max(o.abs()) + by)
-    };
+    // the most each coordinate is within `by` of `p`
+    let around = |p: Point3, by: f64| [p.x, p.y, p.z].map(|x| x.abs() + by);
     let parallel = |u: Vec3, v: Vec3| u.cross(v).length() <= EFF_ZERO_RAD;
     let turn = match curve {
         Curve::Line(_) => {
             let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
-            let one = |round: &Surface| match round {
+            let one = |round: &Surface, beside: &Surface| match round {
                 Surface::Plane(_) => Some(0.0),
                 Surface::Cylinder(c) => {
-                    let (o, axis) = (c.frame().origin(), c.frame().z().as_vec());
+                    let (axis, r) = (c.frame().z().as_vec(), c.radius().mm());
                     let turned = ends.map(|p| {
+                        let normal = if let Surface::Plane(f) = beside {
+                            f.frame().z().as_vec()
+                        } else {
+                            let out = p - c.frame().origin();
+                            if rounding_of_copies(out.length()).mm() > EFF_ZERO_RAD * r {
+                                return None;
+                            }
+                            out
+                        };
                         // round the axis at `p`: a face tangent there runs along it
-                        let round = axis.cross(p - o);
+                        let round = axis.cross(normal);
                         let way = round * round.length().recip();
-                        let r = c.radius().mm();
-                        moved([way.x, way.y, way.z], larger(p, o, 0.0)) / r
+                        Some(moved([way.x, way.y, way.z], around(p, r)) / r)
                     });
-                    Some(turned[0].max(turned[1]))
+                    Some(turned[0]?.max(turned[1]?))
                 }
                 _ => None,
             };
-            one(a)? + one(b)?
+            one(a, b)? + one(b, a)?
         }
         Curve::Circle(c) => {
             let ((Surface::Torus(tube), beside) | (beside, Surface::Torus(tube))) = (a, b) else {
@@ -177,7 +190,10 @@ pub fn rounding_turn(body: &Brep, edge: EdgeId) -> Option<f64> {
             let along = [z.x, z.y, z.z];
             // the most a unit vector square to the circle's axis has of each coordinate
             let across = along.map(|x| (1.0 - x * x).max(0.0).sqrt());
-            let at = larger(c.frame().origin(), tube.frame().origin(), r);
+            // a cylinder's axis goes through the circle's centre; the torus's own is a place too
+            let here = around(c.frame().origin(), r);
+            let ([hx, hy, hz], [tx, ty, tz]) = (here, around(tube.frame().origin(), r));
+            let at = [hx.max(tx), hy.max(ty), hz.max(tz)];
             let (axis, minor) = (tube.frame().z().as_vec(), tube.minor().mm());
             match beside {
                 Surface::Plane(p) if parallel(z, axis) && parallel(z, p.frame().z().as_vec()) => {
@@ -186,10 +202,9 @@ pub fn rounding_turn(body: &Brep, edge: EdgeId) -> Option<f64> {
                 Surface::Cylinder(w)
                     if parallel(z, axis) && parallel(z, w.frame().z().as_vec()) =>
                 {
-                    let at_wall = larger(c.frame().origin(), w.frame().origin(), r);
                     moved(along, at) / minor
                         + moved(across, at) / r
-                        + moved(across, at_wall) / w.radius().mm()
+                        + moved(across, here) / w.radius().mm()
                 }
                 Surface::Cylinder(w)
                     if parallel(z, w.frame().z().as_vec()) && z.dot(axis).abs() <= EFF_ZERO_RAD =>
@@ -198,10 +213,9 @@ pub fn rounding_turn(body: &Brep, edge: EdgeId) -> Option<f64> {
                     if inside <= 0.0 {
                         return None;
                     }
-                    let at_rod = larger(c.frame().origin(), w.frame().origin(), r);
                     moved(across, at) / minor
                         + moved(along, at) / inside
-                        + moved(across, at_rod) / w.radius().mm()
+                        + moved(across, here) / w.radius().mm()
                 }
                 _ => return None,
             }
