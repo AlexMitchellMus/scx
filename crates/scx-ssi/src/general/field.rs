@@ -208,6 +208,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::domain::ParamDomain;
+use scx_num::eft::two_sum;
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -222,6 +224,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::bezier::{patches_within, restriction_error};
 use scx_nurbs_surface::hull::Hull;
 use scx_nurbs_surface::{About, Boundary, NurbsSurface, ParamAxis};
+use scx_surface::trace_refit::image_speed;
 use scx_surface::{Pole, Sector, Surface, SurfaceError};
 
 use super::coincide;
@@ -2590,9 +2593,20 @@ fn below(x: f64) -> f64 {
 enum Cut {
     RimNet,
     RimField,
-    Seam(usize),
+    /// At a seam or a pole of the field side, by its node; with the turn the seam was cut over
+    /// where the extent is wider than one ([`seam_cut`]).
+    Seam(usize, Option<Turn>),
     /// At a crossing node ([`NodeKind::Crossing`]), by its index.
     Node(usize),
+}
+
+/// The turn of the field side between the two places a seam cut names, one period apart: which
+/// parameter goes round, and its values there (row PF9743).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Turn {
+    along_u: bool,
+    lo: f64,
+    hi: f64,
 }
 
 /// The context of the output stage.
@@ -3945,13 +3959,13 @@ fn runs_from(
         let jumps = seam_jumps(out, &vs, periods, chain.sag);
         let mut cur: Vec<Placed> = Vec::new();
         let mut start = ends.first().copied().unwrap_or(Cut::RimField);
-        let mut first_node = None;
+        let mut first_seam = None;
         for (k, v) in vs.iter().enumerate() {
             cur.push(*v);
             if jumps.contains(&k)
                 && let Some(next) = vs.get(k + 1)
             {
-                let (end_v, start_v, kind) = seam_cut(out, v, next, periods, chain.sag)?;
+                let (end_v, start_v, kind, turn) = seam_cut(out, v, next, periods, chain.sag)?;
                 let node = nodes.len();
                 let uvs = if out.nside == 0 {
                     [end_v.uv, end_v.q]
@@ -3964,16 +3978,17 @@ fn runs_from(
                     kind,
                     owed: None,
                 });
-                first_node.get_or_insert(node);
+                let seam = Cut::Seam(node, turn);
+                first_seam.get_or_insert(seam);
                 cur.push(end_v);
-                result.push((std::mem::take(&mut cur), [start, Cut::Seam(node)], false));
+                result.push((std::mem::take(&mut cur), [start, seam], false));
                 cur.push(start_v);
-                start = Cut::Seam(node);
+                start = seam;
             }
         }
         if !cur.is_empty() {
             let end = if closed && all_inside {
-                first_node.map_or(Cut::RimField, Cut::Seam)
+                first_seam.unwrap_or(Cut::RimField)
             } else {
                 ends.last().copied().unwrap_or(Cut::RimField)
             };
@@ -4545,6 +4560,114 @@ fn past_poles(
     Ok(result)
 }
 
+/// The width of `[lo, hi]` less `period`, the rounding of its subtractions kept: 0 only where the two
+/// are one period apart exactly, and of the right sign. Far out the stored numbers are coarse, so a
+/// width a few steps over a turn is a real one, not its rounding: at `2^34` turns one step is
+/// `3.8e-6` of a turn.
+fn over_a_turn(lo: f64, hi: f64, period: f64) -> f64 {
+    let (width, rest) = two_sum(hi, -lo);
+    (width - period) + rest
+}
+
+/// Whether the extent `[lo, hi]` holds more than one `period`, a grown face's, which then has the
+/// places of one period's end twice. One end stored as the other a period on is one turn, its
+/// rounding aside, which [`seam_cut`] counts.
+fn past_a_turn(lo: f64, hi: f64, period: f64) -> bool {
+    over_a_turn(lo, hi, period) > 0.0 && lo + period != hi && hi - period != lo
+}
+
+/// How far apart the field side's points at `q`, the two places of a seam cut, may be, where they
+/// are not whole periods apart but `by` more along `u` and `v`: the way over both, at no more than
+/// the surface's speed about the places, and no less than between the points as evaluated. Those
+/// alone do not tell: far out the evaluation rounds two places to one angle (at `2^34` turns of a
+/// cylinder of radius 3, 7.6e-6 mm apart, to the bit). Infinite where the speed has no bound.
+/// perf: two nets over a part of the period, only for places not a period apart to the last bit.
+fn images_apart(out: &Out<'_>, q: [Point2; 2], by: [f64; 2], periods: [Option<f64>; 2]) -> f64 {
+    let (domain, fe) = (out.fs.domain(), out.fe);
+    // Along a parameter that goes round, about the place and wider than the way and its rounding
+    // (the whole extent may be over a turn, which has no net); in the surface's own period, where
+    // it has one. Along another, the extent.
+    let part = |at: f64, by: f64, period: Option<f64>, own: ParamDomain, whole: [f64; 2]| {
+        let Some(p) = period else { return whole };
+        let at = match own {
+            ParamDomain::Periodic { base, .. } => at - p * ((at - base) / p).floor(),
+            _ => at,
+        };
+        let wide = (p / 64.0).max(2.0 * by.abs());
+        [at - wide, at + wide]
+    };
+    let ([by_u, by_v], [pu, pv]) = (by, periods);
+    let speed = q.iter().fold(0.0_f64, |m, q| {
+        let u = part(q.x, by_u, pu, domain.u, [fe.x_min(), fe.x_max()]);
+        let v = part(q.y, by_v, pv, domain.v, [fe.y_min(), fe.y_max()]);
+        m.max(image_speed(out.fs, [u, v]).unwrap_or(f64::INFINITY))
+    });
+    let [a, b] = q;
+    let way = up(up(up(by_u.abs()) + up(by_v.abs())) * speed);
+    way.max(foot_off(out.fs, b, out.fs.point(a)))
+}
+
+/// The turn between the two places a seam cut of the chord `x0` to `x1` names, on an extent
+/// `[lo, hi]` wider than `period` ([`past_a_turn`]): the next piece's feet are `turns` periods on
+/// from the chord's. Both places lie in the extent, and the one at the chord's side on the chord.
+/// The surface's own seam (`base` and its copies) first, then the turn from the extent's low edge
+/// and the one up to its high edge. `None` where none of them is crossed that way: feet that
+/// change their copy of one place inside the extent.
+fn turn_cut(
+    [lo, hi]: [f64; 2],
+    [base, period]: [f64; 2],
+    [x0, x1]: [f64; 2],
+    turns: f64,
+) -> Option<[f64; 2]> {
+    // Upwards the piece leaves the turn at its high end and the next starts at its low one.
+    let up = x1 > x0;
+    if turns != if up { -1.0 } else { 1.0 } {
+        return None;
+    }
+    let first = base + period * ((lo - base) / period).ceil();
+    [
+        [first, first + period],
+        [lo, lo + period],
+        [hi - period, hi],
+    ]
+    .into_iter()
+    .find(|&[a, b]| {
+        let at = if up { b } else { a };
+        lo <= a && b <= hi && x0.min(x1) <= at && at <= x0.max(x1)
+    })
+}
+
+/// The extent a run's nets are read over: the field side's, and along a parameter whose seam cut
+/// the run on an extent wider than a turn, the turn it was cut over (row PF9743): no net goes
+/// round more than once. An end at any other node, or at the extent's own limit, is no cut and
+/// narrows nothing: a net of a run no seam cuts is refused there, and a caller with a march of its
+/// own for it takes that.
+///
+/// # Errors
+///
+/// [`SsiError::Unresolved`] where the run does not fit the turn, or its two ends name two of them.
+fn run_extent(fe: &Extent2d, run: &[Placed], cuts: [Cut; 2]) -> Result<Extent2d, SsiError> {
+    let turns = cuts.map(|c| match c {
+        Cut::Seam(_, turn) => turn,
+        Cut::RimNet | Cut::RimField | Cut::Node(_) => None,
+    });
+    let mut u = [fe.x_min(), fe.x_max()];
+    let mut v = [fe.y_min(), fe.y_max()];
+    for t in turns.into_iter().flatten() {
+        let one = |o: &Turn| o.along_u != t.along_u || *o == t;
+        let off = run.iter().find(|x| {
+            let x = if t.along_u { x.q.x } else { x.q.y };
+            x < t.lo || t.hi < x
+        });
+        let two = || run.first().filter(|_| !turns.iter().flatten().all(one));
+        if let Some(x) = off.or_else(two) {
+            return Err(unresolved_at(x.p, 0.0));
+        }
+        *(if t.along_u { &mut u } else { &mut v }) = [t.lo, t.hi];
+    }
+    Ok(Extent2d::from_bounds(u[0], v[0], u[1], v[1]).unwrap_or(*fe))
+}
+
 /// The two sides of the seam crossing between `a` and `b`: the end of the piece before (on
 /// `a`'s side of the seam) and the start of the piece after, at one point.
 fn seam_cut(
@@ -4553,7 +4676,7 @@ fn seam_cut(
     b: &Placed,
     periods: [Option<f64>; 2],
     sag: f64,
-) -> Result<(Placed, Placed, NodeKind), SsiError> {
+) -> Result<(Placed, Placed, NodeKind, Option<Turn>), SsiError> {
     if let Some((pole, t, dist)) = pole_on(out, a, b, periods, sag) {
         // Through a pole: the branch is cut there, each side keeping its own `u` (the
         // pole's is any), at the pole's `v`: the copy nearest its own foot ([`pole_v`]). Where
@@ -4581,7 +4704,7 @@ fn seam_cut(
             apart: a.apart_at(p).max(b.apart_at(p)),
         };
         let start = Placed { q: qb, ..end };
-        return Ok((end, start, NodeKind::Pole));
+        return Ok((end, start, NodeKind::Pole, None));
     }
     let [pu, pv] = periods;
     let unwrap =
@@ -4596,6 +4719,26 @@ fn seam_cut(
     } else {
         (a.q.y, bq.y, fe.y_min(), fe.y_max())
     };
+    // An extent wider than the period, a grown face's, holds the seam inside or a place twice: its
+    // two edges are then not one place, and the cut is over a turn (row PF9743). There the feet must
+    // name one seam alone. On one turn a jump along `u` is cut there, and where the feet jump along
+    // `v` too, the two places as stored say below whether that is one point.
+    let domain = out.fs.domain();
+    let (own, by, across) = if along_u {
+        (domain.u, shift.x, shift.y)
+    } else {
+        (domain.v, shift.y, shift.x)
+    };
+    let mut turn = None;
+    if let ParamDomain::Periodic { period, base, .. } = own
+        && past_a_turn(lo, hi, period)
+    {
+        let [lo, hi] = turn_cut([lo, hi], [base, period], [x0, x1], (by / period).round())
+            .filter(|_| across == 0.0)
+            .ok_or_else(|| unresolved_at(a.p, 0.0))?;
+        turn = Some(Turn { along_u, lo, hi });
+    }
+    let (lo, hi) = turn.map_or((lo, hi), |t| (t.lo, t.hi));
     // The edge crossed, and the one the next piece starts from.
     let (bound, other) = if x1 > x0 { (hi, lo) } else { (lo, hi) };
     let d = x1 - x0;
@@ -4624,23 +4767,49 @@ fn seam_cut(
     // within that bound plus the sag, as the chord was. Placed on the surface instead, it
     // would be within the sag of the chord, and its spans would count the sag twice.
     let p = a.p + (b.p - a.p) * t;
-    let err = a.err.max(b.err);
-    let residual = a.residual.max(b.residual);
+    let (q, q_after) = (fe.clamp_point(q), fe.clamp_point(q_after));
+    // Two places not a period apart to the last bit are two points: how far apart is the cut's own,
+    // in its bound and its feet's distance, and past the bar they are no one cut. Both parameters
+    // count, as stored: an end rounded, an extent short of a turn, or a second seam crossed at
+    // another place of the chord, whose foot the extent's edge then holds back.
+    let [[lo, hi], [other_a, other_b]] = if along_u {
+        [[bound, other], [q.y, q_after.y]]
+    } else {
+        [[bound, other], [q.x, q_after.x]]
+    }
+    .map(|[a, b]| [a.min(b), a.max(b)]);
+    let by = match own {
+        ParamDomain::Periodic { period, .. } => over_a_turn(lo, hi, period),
+        // A net's own extent, closed on itself: its width is the period.
+        _ => 0.0,
+    };
+    let aside = if across == 0.0 {
+        0.0
+    } else {
+        let other_period = if along_u { pv } else { pu };
+        let once = other_period.filter(|p| (across / p).round().abs() == 1.0);
+        once.map_or(f64::INFINITY, |p| over_a_turn(other_a, other_b, p))
+    };
+    let ways = if along_u { [by, aside] } else { [aside, by] };
+    let apart = (ways != [0.0; 2]).then(|| images_apart(out, [q, q_after], ways, periods));
+    if let Some(d) = apart.filter(|d| d.is_nan() || *d > out.bar) {
+        return Err(unresolved_at(a.p, d));
+    }
+    let widened = |x: f64| apart.map_or(x, |d| up(x + d));
+    let err = widened(a.err.max(b.err));
+    let residual = widened(a.residual.max(b.residual));
     let end = Placed {
         uv,
         p,
-        q: fe.clamp_point(q),
+        q,
         inside: true,
         past: 0,
         err,
         residual,
         apart: a.apart_at(p).max(b.apart_at(p)),
     };
-    let start = Placed {
-        q: fe.clamp_point(q_after),
-        ..end
-    };
-    Ok((end, start, NodeKind::Seam))
+    let start = Placed { q: q_after, ..end };
+    Ok((end, start, NodeKind::Seam, turn))
 }
 
 /// The first- and second-partial bounds of `n` over the uv box `b`: the lengths of `S_u` and
@@ -5385,7 +5554,7 @@ struct SeamPoint {
 /// or would move further than the march lets a traced point (a curve near tangent to the
 /// seam line), stays.
 fn on_seams(
-    out: &Out<'_>,
+    (out, over): (&Out<'_>, &Extent2d),
     mut vs: Vec<Placed>,
     ends: [End; 2],
     nodes: &[Node],
@@ -5394,9 +5563,9 @@ fn on_seams(
     stop: &Stop,
 ) -> Result<Vec<Placed>, SsiError> {
     let (surfaces, extents) = if out.nside == 0 {
-        ([out.ns, out.fs], [out.ne, out.fe])
+        ([out.ns, out.fs], [out.ne, over])
     } else {
-        ([out.fs, out.ns], [out.fe, out.ne])
+        ([out.fs, out.ns], [over, out.ne])
     };
     let last = vs.len().saturating_sub(1);
     for (end, i) in ends.into_iter().zip([0, last]) {
@@ -5436,10 +5605,9 @@ fn on_seams(
                 solved
             }
         };
-        let fe = out.fe;
         let q = Point2::new(
-            keep(v.q.x, at.q.x, fe.x_min(), fe.x_max()),
-            keep(v.q.y, at.q.y, fe.y_min(), fe.y_max()),
+            keep(v.q.x, at.q.x, over.x_min(), over.x_max()),
+            keep(v.q.y, at.q.y, over.y_min(), over.y_max()),
         );
         if let Some(slot) = vs.get_mut(i) {
             *slot = Placed {
@@ -5477,7 +5645,7 @@ fn on_seams(
 /// 163630). Where they cross steeply the floor is far under the bar and the bar decides
 /// alone (a saddle's gap of 3e-7 read as its hyperbola: there the cubic stays the closer).
 fn proved(
-    out: &Out<'_>,
+    (out, over): (&Out<'_>, &Extent2d),
     vs: &[Placed],
     ends: [End; 2],
     closed: bool,
@@ -5495,9 +5663,9 @@ fn proved(
         return Ok(Proof::Cubic);
     }
     let (surfaces, extents) = if out.nside == 0 {
-        ([out.ns, out.fs], [out.ne, out.fe])
+        ([out.ns, out.fs], [out.ne, over])
     } else {
-        ([out.fs, out.ns], [out.fe, out.ne])
+        ([out.fs, out.ns], [over, out.ne])
     };
     let pts: Vec<([Point2; 2], Point3)> = vs
         .iter()
@@ -5733,7 +5901,7 @@ fn prepared(
     let to_end = |c: Cut| match c {
         Cut::RimNet => End::Rim(net_rim),
         Cut::RimField => End::Rim(field_rim),
-        Cut::Seam(n) | Cut::Node(n) => End::Node(n),
+        Cut::Seam(n, _) | Cut::Node(n) => End::Node(n),
     };
     let mut ends = cuts.map(to_end);
     // The orientation, at the middle chord.
@@ -5919,7 +6087,8 @@ fn knots_missed(ns: &Surface, vs: &[Placed]) -> Option<f64> {
 
 /// One output branch from a run's vertices `vs` and `ends` ([`prepared`]), on a chord-length
 /// parameter, with its certificate: `claim` of the bound its vertices' errors and the chords'
-/// sag give (a contact chain's vertices are within the coincidence of the field side).
+/// sag give (a contact chain's vertices are within the coincidence of the field side). `over`: the
+/// field side's extent as the run is read over ([`run_extent`]).
 ///
 /// # Errors
 ///
@@ -5927,7 +6096,7 @@ fn knots_missed(ns: &Surface, vs: &[Placed]) -> Option<f64> {
 /// vertex is farther from it than the bound: a crossing, not placed, is no contact.
 #[allow(clippy::needless_pass_by_value)] // Built for its own run, as `prepared` hands it on.
 fn branch(
-    out: &Out<'_>,
+    (out, over): (&Out<'_>, &Extent2d),
     (vs, halves): (Vec<Placed>, Vec<bool>),
     ends: [End; 2],
     closed: bool,
@@ -5969,10 +6138,7 @@ fn branch(
     // The net side's only where a bound below needs it.
     let nn = OnceCell::new();
     let nn = || nn.get_or_init(|| out.ns.to_nurbs(out.ne).ok()).as_ref();
-    let nf = out
-        .fs
-        .to_nurbs(out.fe)
-        .map_err(|_| unresolved_at(at, 0.0))?;
+    let nf = out.fs.to_nurbs(over).map_err(|_| unresolved_at(at, 0.0))?;
     // The net side's chords' distances the arcs bound, span by span: along the chords they were
     // traced by, so not along the halves [`bent_through`] made.
     let mut known = Vec::new();
@@ -9143,6 +9309,7 @@ pub(super) fn traced(
             let grazes = comes_into(&run, &grazed);
             // Read before the run is thinned, which may take all its length from it.
             let spot = no_length(&out, &run, cuts, closed, chain.d2, tol);
+            let over = run_extent(fe, &run, cuts);
             let Some((vs, ends)) = prepared(&out, run, cuts, closed) else {
                 if let Some(t) = spot?
                     && !traced
@@ -9186,7 +9353,16 @@ pub(super) fn traced(
                 hulls.push(hull);
                 continue;
             }
-            let refused = match proved(&out, &vs, ends, closed, &traced.nodes, budget, stop)? {
+            let over = over?;
+            let refused = match proved(
+                (&out, &over),
+                &vs,
+                ends,
+                closed,
+                &traced.nodes,
+                budget,
+                stop,
+            )? {
                 Proof::Proved(mut b) => {
                     // A branch with a span the march's sampled arm took is no proof of its own:
                     // the samples hold it near both surfaces, as the cubic's bounds do below.
@@ -9203,7 +9379,15 @@ pub(super) fn traced(
             };
             // The march solved its ends on the seam itself (PF1528); the cubic's are moved
             // there the same way, so the arcs either side of a seam node meet.
-            let mut vs = on_seams(&out, vs, ends, &traced.nodes, &mut seam_at, budget, stop)?;
+            let mut vs = on_seams(
+                (&out, &over),
+                vs,
+                ends,
+                &traced.nodes,
+                &mut seam_at,
+                budget,
+                stop,
+            )?;
             collapse_pole_spans(&mut vs, out.bar, chain.sag);
             let (vs, halves) = bent_through(&out, vs, closed, chain, budget, stop)?;
             let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
@@ -9246,7 +9430,7 @@ pub(super) fn traced(
             }
             let kept = refuted.as_ref().map(|_| form_run(&vs, nside, closed, true));
             let written = branch(
-                &out,
+                (&out, &over),
                 (vs, halves),
                 ends,
                 closed,
@@ -9271,7 +9455,9 @@ pub(super) fn traced(
                     traced.owe(Owed::RimCornerLeave);
                     near_surfaces(&mut b.certificate);
                 }
-                if refused {
+                // A run cut over a turn owes it at a crossing or a pole too ([`Proof::Cubic`]), where
+                // the march is not asked: over the whole extent it is refused.
+                if refused || over != *fe {
                     // Owed::ScxRetry (PF1216, scx's own; the pin has no twin): the march's
                     // proof of this run refused (a vertex it could not solve, `Uncertified`)
                     // or its bounds missed the bar, and the dense cubic writes the branch
@@ -9300,12 +9486,13 @@ pub(super) fn traced(
             stop,
         )? {
             let first = run.first().map(|v| (v.p, v.uv, v.q));
+            let over = run_extent(fe, &run, cuts);
             let built = match prepared(&out, run, cuts, closed) {
                 Some((mut vs, ends)) => {
                     collapse_pole_spans(&mut vs, out.bar, chain.sag);
                     let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
                     branch(
-                        &out,
+                        (&out, &over?),
                         (vs, Vec::new()),
                         ends,
                         closed,
