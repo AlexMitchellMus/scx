@@ -420,7 +420,7 @@ fn stitched_on(
             ix.group_of = vec![None; items.len()];
             let mut b = Build::new(sheets, &ix, &[], first, cx.settings.proofs);
             (b.gap, b.seams) = (gap, Some(tested.as_slice()));
-            b.vertices()?;
+            b.vertices(budget, cx.stop)?;
             b.copy(budget, cx.stop)?;
             let joins = b.seams_joined(zone, *cx.doc, budget, cx.stop)?;
             set_joined(&mut tested, &joins);
@@ -435,7 +435,7 @@ fn stitched_on(
     let mut b = Build::new(sheets, &ix, &groups, first, cx.settings.proofs);
     (b.gap, b.seams) = (gap, met.as_deref());
     b.given_rims = given_rims;
-    b.vertices()?;
+    b.vertices(budget, cx.stop)?;
     let (mut warnings, mut raised, identified) = b.accuracy(zone, budget, cx.stop)?;
     b.copy(budget, cx.stop)?;
     let edges = b.edges(zone, *cx.doc, budget, cx.stop, &mut warnings, &mut raised)?;
@@ -656,7 +656,7 @@ pub(crate) fn gathered(bodies: &[&Brep], cx: &mut Cx<'_>) -> Result<Done<NoItems
         group_of: vec![None; items.len()],
     };
     let mut b = Build::new(bodies, &ix, &[], first, cx.settings.proofs);
-    b.vertices()?;
+    b.vertices(&mut budget, cx.stop)?;
     b.copy(&mut budget, cx.stop)?;
     let (body, changes) = b
         .draft
@@ -834,7 +834,7 @@ impl Build<'_> {
     /// Every vertex in the draft: sheet 0's kept (a group's record written over its own
     /// where another member is kept), a group's first copy where sheet 0 has none, and a
     /// copy of each other vertex.
-    pub(crate) fn vertices(&mut self) -> Result<(), StitchError> {
+    pub(crate) fn vertices(&mut self, budget: &mut Budget, stop: &Stop) -> Result<(), StitchError> {
         let groups = self.groups;
         for (g, group) in groups.iter().enumerate() {
             let Some(&m0) = group.members.first() else {
@@ -856,7 +856,7 @@ impl Build<'_> {
                 *slot = Some(v0);
             }
             if self.own {
-                self.fold(group, v0)?;
+                self.fold(group, v0, budget, stop)?;
             }
         }
         for k in 0..self.ix.items.len() {
@@ -900,7 +900,14 @@ impl Build<'_> {
 
     /// A sheet's own group merged in place onto `v0`, its first member: every other
     /// member's edges end at `v0` instead, and the member is merged into it.
-    fn fold(&mut self, group: &Group, v0: VertexId) -> Result<(), StitchError> {
+    fn fold(
+        &mut self,
+        group: &Group,
+        v0: VertexId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), StitchError> {
+        let mut gone = Vec::new();
         let sheets = self.sheets;
         let sheet = sheets
             .first()
@@ -925,10 +932,9 @@ impl Build<'_> {
                     }
                 }
             }
-            self.draft
-                .merge_vertex(w, v0)
-                .ok_or(StitchError::Defect(StitchDefect::Draft))?;
+            gone.push(w);
         }
+        merge(&mut self.draft, &gone, v0, budget, stop)?;
         Ok(())
     }
 
@@ -1198,4 +1204,21 @@ impl Build<'_> {
         }
         Ok(())
     }
+}
+
+/// Merges the vertices `gone` into `v0`: a unit for each, and for each run of a crossing read there.
+pub(crate) fn merge(
+    draft: &mut Draft,
+    gone: &[VertexId],
+    v0: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), StitchError> {
+    let merged = draft.merge_vertices(gone, v0, &mut || {
+        stop.check()?;
+        budget.charge(1)?;
+        Ok::<(), StitchError>(())
+    })?;
+    merged.ok_or(StitchError::Defect(StitchDefect::Draft))?;
+    Ok(())
 }

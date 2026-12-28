@@ -80,8 +80,9 @@ use crate::boolean::Interference;
 use crate::contact::On;
 use crate::covered::Outline;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
-use crate::faceface::FaceFace;
+use crate::faceface::{FaceFace, Section};
 use crate::geom::{Operands, Side, accuracy_near, recorded};
+use crate::node_runs::{self, Ended};
 use crate::own_crossing::OwnCrossings;
 use crate::standing;
 use pole_pass::Poles;
@@ -523,7 +524,7 @@ fn far_faces(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<[BTreeSet<FaceId>; 2], BooleanError> {
-    let circle = |s: &crate::faceface::Section| {
+    let circle = |s: &Section| {
         s.contact == Contact::Transversal
             && s.near_faces
             && s.near > half
@@ -576,7 +577,7 @@ pub(crate) fn imprint(
     b.far_faces = far_faces(ff, doc.resolution().approx(), budget, stop)?;
     b.walls = Some(&ff.crossings);
     b.at.reserve(found.points.len());
-    b.vertices(found)?;
+    b.vertices(found, budget, stop)?;
     b.split(found)?;
     b.sections(ff)?;
     b.lying(ff)?;
@@ -598,7 +599,7 @@ pub(crate) fn imprint(
     }
     b.none_lost()?;
     b.past_rims(ff, stop)?;
-    b.record_node_runs(ff)?;
+    b.note_node_runs(ff, budget, stop)?;
     let mut pairs: Vec<(Owed, Vec<EdgeId>)> = ff
         .sampled
         .iter()
@@ -1435,7 +1436,16 @@ impl Build<'_> {
     }
 
     /// The draft vertex of each merged point, and a copy of each other vertex of `b`.
-    fn vertices(&mut self, found: &Interference) -> Result<(), BooleanError> {
+    ///
+    /// The runs of crossings noted at the operands' vertices come along (#652): `a`'s and a
+    /// copied vertex's with its record, and those of a vertex of `b` joined to one of `a`'s by
+    /// hand, a unit for each run looked at.
+    fn vertices(
+        &mut self,
+        found: &Interference,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BooleanError> {
         let one = Side::B.operand();
         for p in &found.points {
             let [on_a, on_b] = &p.on;
@@ -1493,6 +1503,18 @@ impl Build<'_> {
                         if let On::Vertex(vb) = *on {
                             self.draft.coincident(one, vb, va).map_err(draft_defect)?;
                             self.bv.insert(vb, va);
+                            let more = self.ops.b.vertex(vb).map_or(&[][..], |v| v.crossing_runs());
+                            let had = self.draft.vertex(va);
+                            let had = had.map_or(&[][..], |v| v.crossing_runs());
+                            let runs = node_runs::joined(had, more, p.at, &mut || {
+                                stop.check()?;
+                                Ok(budget.charge(1)?)
+                            })?;
+                            if let Some(runs) = runs
+                                && let Some(rec) = self.draft.vertex_mut(va)
+                            {
+                                rec.set_crossing_runs(runs);
+                            }
                         }
                     }
                     va
@@ -1831,40 +1853,51 @@ impl Build<'_> {
         }
     }
 
-    /// State the reach of a tangent crossing at the common end of its sections (#652).
-    /// Do this after building the loops so that the reach cannot join separate cuts.
-    /// If there is no usable bound under the accuracy limit, leave the original record
-    /// in place. A later check then has to prove the crossing without this run.
-    fn record_node_runs(&mut self, ff: &FaceFace) -> Result<(), BooleanError> {
+    /// Note the run of a tangent crossing at the common end of its sections (#652), with the two
+    /// walls it is of. The vertex's own accuracy says nothing of it, so the run joins no
+    /// separate cut and is no tolerance of the vertex. A run within the resolution is none.
+    /// Without one a later check has to prove the crossing itself.
+    ///
+    /// A unit for each section, before it is read, each run looked at for an end of it and each run
+    /// a vertex had.
+    fn note_node_runs(
+        &mut self,
+        ff: &FaceFace,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BooleanError> {
         if ff.node_runs.is_empty() {
             return Ok(());
         }
-        let limit = self.doc.resolution().zone().mm() * scx_num::consts::MAX_ACCURACY_RATIO;
-        for s in &ff.sections {
+        let zone = self.doc.resolution().zone().mm();
+        let resolve = |s: &Section| {
             let (Contact::Transversal, Some(ends), Some(runs)) =
                 (s.contact, s.ends, ff.node_runs.get(&s.faces))
             else {
-                continue;
+                return None;
             };
-            for i in ends {
-                let Some(v) = self.at.get(i).and_then(|&id| self.draft.vertex_mut(id)) else {
-                    continue;
-                };
-                let held = v.accuracy.as_ref().map_or(0.0, |r| r.acc.length().mm());
-                let reach = runs
-                    .iter()
-                    .filter_map(|r| r.reach(v.point))
-                    .fold(held, f64::max);
-                if reach > held && reach <= limit {
-                    scx_brep::op::rewrite(
-                        &mut v.accuracy,
-                        Some(
-                            Recorded::measured(Length::from_mm(reach))
-                                .map(Arc::new)
-                                .ok_or_else(unbounded)?,
-                        ),
-                    );
-                }
+            let [fa, fb] = s.faces;
+            let (Surface::Cylinder(a), Surface::Cylinder(b)) = (
+                self.ops.a.face(fa)?.surface(),
+                self.ops.b.face(fb)?.surface(),
+            ) else {
+                return None;
+            };
+            let ends = ends.map(|i| {
+                let &id = self.at.get(i)?;
+                Some((id, self.draft.vertex(id)?.point()))
+            });
+            let walls = [*a, *b];
+            Some(Ended { walls, ends, runs })
+        };
+        let had = |v| self.draft.vertex(v).map_or(&[][..], |v| v.crossing_runs());
+        let noted = node_runs::noted(&ff.sections, resolve, had, zone, &mut || {
+            stop.check()?;
+            Ok(budget.charge(1)?)
+        })?;
+        for (v, runs) in noted {
+            if let Some(rec) = self.draft.vertex_mut(v) {
+                rec.set_crossing_runs(runs);
             }
         }
         Ok(())
@@ -2104,7 +2137,7 @@ impl Build<'_> {
     /// touch above all, keeps its distance from each face ([`Shift::EachFace`]): a touch of the
     /// readings fixes no one place where the faces cross. `None` for a section with no net read,
     /// and for a contact, which is held to each face and to no crossing.
-    fn read_shift(ff: &FaceFace, s: &crate::faceface::Section) -> Option<Shift> {
+    fn read_shift(ff: &FaceFace, s: &Section) -> Option<Shift> {
         if s.contact != Contact::Transversal || s.sampled.is_some() {
             return None;
         }
@@ -2137,12 +2170,7 @@ impl Build<'_> {
     /// Sampled, not a bound (the least angle may fall between samples); proof owed by
     /// `Owed::NetGap`. `None` where no sample has both normals, or the faces are parallel at
     /// one and no strip bound is read there (no shift is bounded there).
-    fn net_shift(
-        &self,
-        s: &crate::faceface::Section,
-        g: [f64; 2],
-        walls: Option<[&Surface; 2]>,
-    ) -> Option<f64> {
+    fn net_shift(&self, s: &Section, g: [f64; 2], walls: Option<[&Surface; 2]>) -> Option<f64> {
         let [fa, fb] = s.faces;
         let surf = [
             self.ops.a.face(fa)?.surface(),

@@ -82,6 +82,11 @@
 //!   - **none**: what the map makes of the resolution (none, or [`Bounds::widened_zone`]), and
 //!     no less than the image's gap, measured. A use always gets that; an edge or a vertex with
 //!     none keeps none where the gap is within the resolution, which none says.
+//! - **A crossing's run (#652).** A vertex's [`CrossingRun`]s move with it under a similarity: the
+//!   point and the walls by the arithmetic that moves the vertex and the faces, so they still equal
+//!   them, and the length as a certificate's bound. Two pairs of walls a rounding apart whose images
+//!   are equal become one run, the longer. Any other map leaves them out. A map of a part
+//!   of the body that moves the vertex or a wall without the other leaves a run that matches nothing.
 //! - **Refit (04 row 128, FT6).** A cylinder, cone, sphere or torus under a map that is not
 //!   a similarity has no image of its kind. Its face becomes the exact NURBS image
 //!   `to_nurbs(box)` mapped by its control points, over the box of the face's uses (their
@@ -134,7 +139,9 @@ use crate::id::{EdgeId, Entity, FaceId, VertexId};
 use crate::line_piece::LinePiece;
 use crate::op::Removed;
 use crate::pcurve::{certified_gap, gap_budget};
-use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, MadeOver, UseGeom};
+use crate::record::{
+    CrossingRun, CrossingRuns, EdgeShape, EdgeUse, FaceRecord, LoopRecord, MadeOver, UseGeom,
+};
 use crate::table::{Id, Table};
 use crate::tables::{Along, Stood, surfaces_at};
 
@@ -765,6 +772,32 @@ impl Bounds {
         })
     }
 
+    /// The image of a crossing's run at a vertex whose image is `at` (#652): the images of its
+    /// two walls, as a face on one gets it, and its length as a certificate's bound is kept
+    /// ([`Rounding::kept`]) at the reach of the points and of the walls' frames. `None` under a
+    /// map that is not a similarity, whose images are no cylinders, and where an image or the
+    /// length is refused: the run is left out, which claims nothing.
+    fn run(&self, r: &CrossingRun, a: &Affine) -> Option<CrossingRun> {
+        if !self.similar {
+            return None;
+        }
+        let walls = r.walls().map(Surface::Cylinder);
+        let near = (r.at().to_vec().length() + r.length().mm()) * (1.0 + gamma(5.0));
+        let [p, q] = [&walls[0], &walls[1]].map(|w| {
+            let Ok((Surface::Cylinder(image), _)) = w.transformed(a) else {
+                return None;
+            };
+            Some((image, surface_reach(w, near)?))
+        });
+        let ((p, near_p), (q, near_q)) = (p?, q?);
+        let reach = Reach {
+            at: near_p.max(near_q),
+            own: 0.0,
+        };
+        let length = Length::from_mm(self.rounding.kept(r.length().mm(), reach));
+        CrossingRun::new(a.apply(r.at()), [p, q], length)
+    }
+
     /// How far an image that was not measured can be off, from its source's record `rec`: the
     /// recorded length, or the resolution where that is more or there was none, scaled, both
     /// images' rounding and the move, which `r` holds. `r` reads the source's geometry.
@@ -1263,7 +1296,10 @@ impl Draft {
                 if !image.covers {
                     open.push(id);
                 }
-                Ok((id, point, image.rec))
+                let runs = (v.crossing_runs().iter())
+                    .filter_map(|r| bounds.run(r, a))
+                    .collect::<CrossingRuns>();
+                Ok((id, point, image.rec, runs))
             })
             .collect::<Result<Vec<_>>>()?;
         let edge_image = |id: EdgeId| {
@@ -1421,7 +1457,7 @@ impl Draft {
             for (v, t) in g.ends.into_iter().zip([interval.min(), interval.max()]) {
                 let found = vertices.binary_search_by_key(&v, |x| x.0).ok();
                 if open.binary_search(&v).is_ok()
-                    && let Some((_, point, _)) = found.and_then(|i| vertices.get(i))
+                    && let Some((_, point, ..)) = found.and_then(|i| vertices.get(i))
                 {
                     let gap = vertex_curve_gap(*point, curve, t)
                         .map_err(|_| TransformError::Overflow { entity: v.into() })?;
@@ -1430,7 +1466,7 @@ impl Draft {
                 }
             }
         }
-        for (id, _, accuracy) in &mut vertices {
+        for (id, _, accuracy, _) in &mut vertices {
             if let Some(&gap) = gaps.get(id)
                 && (accuracy.is_some() || gap > zone.mm())
             {
@@ -1472,10 +1508,11 @@ impl Draft {
         let edits = self.contact_edits(zone.mm());
 
         // Write them, through the writes that log each record and reset its cells.
-        for (id, point, accuracy) in vertices {
+        for (id, point, accuracy, runs) in vertices {
             if let Some(v) = self.vertex_mut(id) {
                 v.point = point;
                 v.accuracy = accuracy;
+                v.set_crossing_runs(runs);
             }
         }
         for e in edges {

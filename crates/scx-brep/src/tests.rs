@@ -705,17 +705,155 @@ fn compact_renumbers_densely_in_order() {
 fn record_sizes_stay_small() {
     use core::mem::size_of;
     // A face record is its surface by value plus sides and loops; a use its pcurve plus
-    // 16 bytes; a vertex its point plus 8.
+    // 16 bytes; a vertex its point plus 16: its accuracy and its crossings' runs
+    // (#652), one optional pointer each.
     // The cells add a once-flag and a pointer per cell: 16 bytes each (research 63 §6.9;
     // three now: boundary, surface box, uv extent), and a pointer to an edit's seed: 8. The
     // content hash's cell (research 84 RB5) is a once-flag and a u64: 16 more on a face and
     // on an edge. Where the face was made (`made_over`, PF4971) is one optional pointer: 8.
     assert!(size_of::<FaceRecord>() <= size_of::<Surface>() + 32 + 48 + 8 + 16 + 8);
     assert!(size_of::<EdgeUse>() <= size_of::<UseGeom>() + 24);
-    assert!(size_of::<VertexRecord>() <= 32);
+    assert!(size_of::<VertexRecord>() <= 40);
     assert!(size_of::<EdgeGeom>() <= size_of::<EdgeShape>() + 24 + 16 + 16);
     assert_eq!(size_of::<Fin>(), 8);
     assert_eq!(size_of::<EdgeAdj>(), 24);
+}
+
+/// #652: a crossing's run is once at a vertex for its point and pair of walls, whichever is named
+/// first, and the longest one noted. One of no length is none. A vertex merged into another takes
+/// its runs there where the two stand at one point.
+#[test]
+fn a_crossings_run_is_its_pairs_own_and_outlives_a_merge() {
+    use scx_num::units::Length;
+    let wall = |r: f64| {
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        scx_surface::Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap()
+    };
+    let at = Point3::new(1.0, 2.0, 3.0);
+    let run = |p, a, b, mm| CrossingRun::new(p, [wall(a), wall(b)], Length::from_mm(mm));
+    for mm in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(run(at, 5.0, 4.0, mm), None);
+    }
+    let run = |p, a, b, mm| run(p, a, b, mm).unwrap();
+    let aside = Point3::new(1.0_f64.next_up(), 2.0, 3.0);
+    let mut d = Draft::new();
+    let [v, w, x] = [at, at, aside].map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+    let kept = d.vertex_mut(v).unwrap();
+    kept.note_crossing_run(run(at, 5.0, 4.0, 2e-4));
+    kept.note_crossing_run(run(at, 4.0, 5.0, 3e-4));
+    kept.note_crossing_run(run(at, 5.0, 4.0, 1e-4));
+    assert_eq!(kept.crossing_runs(), [run(at, 5.0, 4.0, 3e-4)]);
+    d.vertex_mut(w)
+        .unwrap()
+        .note_crossing_run(run(at, 5.0, 3.0, 1e-4));
+    d.vertex_mut(x)
+        .unwrap()
+        .note_crossing_run(run(aside, 5.0, 2.0, 1e-4));
+    d.merge_vertex(w, v).unwrap();
+    d.merge_vertex(x, v).unwrap();
+    assert_eq!(
+        d.vertex(v).unwrap().crossing_runs(),
+        [run(at, 5.0, 4.0, 3e-4), run(at, 5.0, 3.0, 1e-4)]
+    );
+}
+
+/// #652: the runs of a vertex are looked up, not searched for: twice as many take about twice the
+/// comparisons, noted one by one, carried onto another vertex by a merge, or moved. A pair named the
+/// other way round, or with the other zero, is the same pair.
+#[test]
+fn many_runs_at_a_vertex_grow_the_work_with_their_number() {
+    use crate::record::COMPARED;
+    use scx_num::units::Length;
+    use std::sync::atomic::Ordering;
+    let wall = |x: f64, y: f64, r: f64| {
+        let f = Frame::new(Point3::new(x, y, 0.0), Vec3::Z, Vec3::X).unwrap();
+        scx_surface::Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap()
+    };
+    let at = Point3::new(1.0, 2.0, 3.0);
+    let run = |a, b, mm| CrossingRun::new(at, [a, b], Length::from_mm(mm)).unwrap();
+    let doc = Document::default();
+    let counted = |n: u32| {
+        let of = |i: u32| run(wall(0.0, 0.0, 5.0), wall(f64::from(i % n), 1.0, 4.0), 1e-4);
+        let start = COMPARED.load(Ordering::Relaxed);
+        let all: CrossingRuns = (0..n).map(|i| of(i.wrapping_mul(7919))).collect();
+        assert_eq!(all.as_slice().len(), n as usize);
+        let half: CrossingRuns = (0..n / 2).map(of).collect();
+        let mut d = Draft::new();
+        let [v, w] = [0, 1].map(|_| d.add_vertex(VertexRecord::new(at)).unwrap());
+        d.vertex_mut(v).unwrap().set_crossing_runs(half);
+        d.vertex_mut(w).unwrap().set_crossing_runs(all);
+        d.merge_vertex(w, v).unwrap();
+        assert_eq!(d.vertex(v).unwrap().crossing_runs().len(), n as usize);
+        let far = scx_num::math::Affine::translation(Vec3::new(8.0, 0.0, 0.0));
+        d.transform(&far, &doc).unwrap();
+        assert_eq!(d.vertex(v).unwrap().crossing_runs().len(), n as usize);
+        COMPARED.load(Ordering::Relaxed) - start
+    };
+    let [one, two] = [2003, 4006].map(counted);
+    // n log n: 2 * 12 / 11, where a search of the list would take four times as many.
+    assert!(two < 3 * one, "{one}, {two}");
+    assert!(two < 4006 * 200, "{two}");
+
+    let mut runs = CrossingRuns::default();
+    assert!(runs.note(run(wall(0.0, 0.0, 5.0), wall(1.0, 0.0, 4.0), 1e-4)));
+    assert!(runs.note(run(wall(0.0, 0.0, 5.0), wall(2.0, 0.0, 4.0), 5e-4)));
+    assert!(!runs.note(run(wall(1.0, -0.0, 4.0), wall(-0.0, 0.0, 5.0), 3e-4)));
+    let lengths = runs.as_slice().iter().map(|r| r.length().mm());
+    assert_eq!(lengths.collect::<Vec<_>>(), [3e-4, 5e-4]);
+}
+
+/// #652: twenty vertices merged into one that has fifty runs. The fifty are read once where the
+/// twenty bring runs of its point, and not at all where they bring none. An end asked at any look,
+/// one at the fifty too, leaves the draft as it was.
+#[test]
+fn many_vertices_merged_into_one_read_its_runs_once() {
+    use scx_num::units::Length;
+    let wall = |x: u32, r: f64| {
+        let f = Frame::new(Point3::new(f64::from(x), 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        scx_surface::Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap()
+    };
+    let run = |at, i| CrossingRun::new(at, [wall(0, 5.0), wall(i, 4.0)], Length::from_mm(1e-4));
+    let at = Point3::new(1.0, 2.0, 3.0);
+    let aside = Point3::new(1.0, 2.0, 4.0);
+    for (of, looks, left) in [(at, 20 + 20 + 50, 70), (aside, 20 + 20, 50)] {
+        let mut d = Draft::new();
+        let ids: Vec<_> = (0..21)
+            .map(|_| d.add_vertex(VertexRecord::new(at)).unwrap())
+            .collect();
+        let (&keep, gone) = ids.split_first().unwrap();
+        let old = (0..50).map(|i| run(at, i).unwrap()).collect();
+        d.vertex_mut(keep).unwrap().set_crossing_runs(old);
+        for (&v, i) in gone.iter().zip(50..) {
+            let one = [run(of, i).unwrap()].into_iter().collect();
+            d.vertex_mut(v).unwrap().set_crossing_runs(one);
+        }
+        for end in 1..=looks {
+            let mut n = 0;
+            let got = d.merge_vertices(gone, keep, &mut || {
+                n += 1;
+                if n == end { Err(n) } else { Ok(()) }
+            });
+            assert_eq!(got, Err(end));
+            assert_eq!(d.vertices().count(), 21);
+            assert_eq!(d.vertex(keep).unwrap().crossing_runs().len(), 50);
+        }
+        // One named twice, or the one that stays: nothing is merged.
+        let mut free = || Ok::<(), ()>(());
+        for bad in [[gone[0], gone[0]], [gone[0], keep]] {
+            assert_eq!(d.merge_vertices(&bad, keep, &mut free), Ok(None));
+        }
+        assert_eq!(d.vertices().count(), 21);
+        let mut n = 0;
+        let got = d.merge_vertices(gone, keep, &mut || {
+            n += 1;
+            Ok::<(), ()>(())
+        });
+        assert_eq!((got.unwrap().unwrap().len(), n), (20, looks));
+        assert_eq!(d.vertices().count(), 1);
+        let runs = d.vertex(keep).unwrap().crossing_runs();
+        assert_eq!(runs.len(), left);
+        assert!((runs.iter().zip(0..)).all(|(r, i)| Some(*r) == run(at, i)));
+    }
 }
 
 /// PF6251: a contact is an edge's while both its walls are at it. Noted between two surfaces, it

@@ -50,7 +50,8 @@ use crate::id::{EdgeId, Entity, EntityKind, FaceId, RegionId, ShellId, VertexId}
 use crate::line_piece::LinePiece;
 use crate::op::Removed;
 use crate::record::{
-    EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, Fin, RegionRecord, ShellRecord, VertexRecord,
+    CrossingRuns, EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, Fin, RegionRecord, ShellRecord,
+    VertexRecord,
 };
 use crate::tables::{Along, Tables, surfaces_at};
 use crate::touched::Touched;
@@ -885,13 +886,79 @@ impl Draft {
 
     /// Merges the vertex `absorbed` into `survivor`: removes it and gives it back, a mark its
     /// record carries (Sampled, Deferred or Decided) joined into the survivor's
-    /// ([`scx_num::cert::Basis::join`], row PF3475). `None` when either is not live, or they
+    /// ([`scx_num::cert::Basis::join`], row PF3475), and the runs of crossings it has at the
+    /// survivor's point beside the survivor's (#652). `None` when either is not live, or they
     /// are one vertex.
+    ///
+    /// An operation with a budget that merges several into one takes [`Draft::merge_vertices`].
     pub fn merge_vertex(&mut self, absorbed: VertexId, survivor: VertexId) -> Option<VertexRecord> {
-        self.t.vertices.get(survivor)?;
-        if absorbed == survivor {
-            return None;
+        let mut free = || Ok::<(), std::convert::Infallible>(());
+        match self.merge_vertices(&[absorbed], survivor, &mut free) {
+            Ok(records) => records?.pop(),
+            Err(never) => match never {},
         }
+    }
+
+    /// Merges each vertex of `absorbed` into `survivor`, in order, as [`Draft::merge_vertex`] does
+    /// one, and gives their records back. `None`, and nothing merged, when one of them is not live,
+    /// is named twice or is the survivor.
+    ///
+    /// `look` comes before each vertex and each run read, for the caller to pay for it and poll its
+    /// stop. The survivor's own runs are read once, however many vertices bring one, and not at all
+    /// where none does.
+    ///
+    /// # Errors
+    ///
+    /// What `look` answers; nothing is merged then.
+    pub fn merge_vertices<E>(
+        &mut self,
+        absorbed: &[VertexId],
+        survivor: VertexId,
+        look: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<Vec<VertexRecord>>, E> {
+        let Some(kept) = self.t.vertices.get(survivor) else {
+            return Ok(None);
+        };
+        let mut seen = BTreeSet::from([survivor]);
+        let mut more = Vec::new();
+        for &v in absorbed {
+            look()?;
+            let (Some(rec), true) = (self.t.vertices.get(v), seen.insert(v)) else {
+                return Ok(None);
+            };
+            // a crossing's run is of its point and walls, whichever vertex stands there (#652)
+            for &run in rec.crossing_runs() {
+                look()?;
+                if run.at() == kept.point {
+                    more.push(run);
+                }
+            }
+        }
+        let mut runs = None;
+        if !more.is_empty() {
+            let mut all = CrossingRuns::default();
+            for &run in kept.crossing_runs() {
+                look()?;
+                all.note(run);
+            }
+            for run in more {
+                all.note(run);
+            }
+            runs = Some(all);
+        }
+        let records = (absorbed.iter())
+            .filter_map(|&v| self.absorb_vertex(v, survivor))
+            .collect();
+        if let Some(runs) = runs
+            && let Some(s) = self.vertex_mut(survivor)
+        {
+            s.set_crossing_runs(runs);
+        }
+        Ok(Some(records))
+    }
+
+    /// [`Draft::merge_vertex`] of two live vertices, but for the runs.
+    fn absorb_vertex(&mut self, absorbed: VertexId, survivor: VertexId) -> Option<VertexRecord> {
         let vertex = self.t.vertices.remove(absorbed)?;
         // the absorbed vertex's mark goes on with it (row PF3475): a merge never erases one
         if let Some(r) = vertex

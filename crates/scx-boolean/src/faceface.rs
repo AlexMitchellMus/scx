@@ -94,6 +94,7 @@ use crate::geom::{
     EdgeFoot, Operands, Side, accuracy_near, edge_foot, face_foot, recorded, surface_foot,
 };
 use crate::imprint::unbounded;
+use crate::node_runs::{self, NodeRun};
 use crate::one_sphere::{one_sphere, sphere_region};
 use crate::own_crossing::{OwnCrossings, SeamPast};
 use crate::points::{Point, SharedWall, VertexTouch};
@@ -497,47 +498,24 @@ pub(crate) struct FaceFace {
     pub(crate) near: Vec<crate::near_touch::NearTouch>,
 }
 
-/// The part of a crossing that the node holds. The ball contains the traced spans,
-/// and the certificate places their true points within `bound` of those spans.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct NodeRun {
-    at: Point3,
-    radius: f64,
-    bound: f64,
-}
-
-impl NodeRun {
-    /// As in scx-local's replace: the farthest a true point can stand from the
-    /// vertex at `p`. A vertex outside the node ball cannot claim the run.
-    pub(crate) fn reach(self, p: Point3) -> Option<f64> {
-        let d = p.distance(self.at);
-        (d <= self.radius).then_some((d + self.radius + self.bound) * (1.0 + 16.0 * f64::EPSILON))
-    }
-}
-
 impl FaceFace {
-    /// Keep only bounds of the intersection itself at an actual crossing node.
-    /// A sampled span's reading and a bound to the two walls alone cannot place it.
-    fn keep_node_runs(&mut self, faces: [FaceId; 2], t: &Traced) {
-        for b in &t.branches {
-            let c = &b.certificate;
-            let (CurveBound::ToIntersection(bound), Some(away), None) = (c.curve, c.away, c.read)
-            else {
-                continue;
-            };
-            for (at, r) in away.balls.into_iter().flatten() {
-                if t.nodes
-                    .iter()
-                    .any(|n| n.point == at && n.kind == NodeKind::Crossing)
-                {
-                    self.node_runs.entry(faces).or_default().push(NodeRun {
-                        at,
-                        radius: r.mm(),
-                        bound: bound.mm(),
-                    });
-                }
-            }
+    /// The runs at the crossing nodes of the trace `t` of `faces` ([`node_runs::at_nodes`]), a unit
+    /// for each branch and each end of an open one.
+    fn keep_node_runs(
+        &mut self,
+        faces: [FaceId; 2],
+        t: &Traced,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BooleanError> {
+        let runs = node_runs::at_nodes(t, &mut || {
+            stop.check()?;
+            Ok(budget.charge(1)?)
+        })?;
+        if !runs.is_empty() {
+            self.node_runs.entry(faces).or_default().extend(runs);
         }
+        Ok(())
     }
 
     /// `e` from a later stage, refused as [`BooleanUnsupported::Nurbs`] at the first of
@@ -9657,19 +9635,32 @@ fn pairs<'o>(
                 // node, so ask the proved march for that measurement alone. A missing
                 // certificate leaves the vertex at its measured gap as before.
                 // perf: one additional trace only for sampled cylinders with a crossing node.
-                if matches!((sa, sb), (Surface::Cylinder(_), Surface::Cylinder(_)))
-                    && traced.nodes.iter().any(|n| n.kind == NodeKind::Crossing)
-                {
-                    if traced.branches.iter().any(|b| b.certificate.read.is_some()) {
-                        match general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop) {
-                            Ok(proved) => out.keep_node_runs([fa, fb], &proved),
-                            Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => {
+                let read = if matches!((sa, sb), (Surface::Cylinder(_), Surface::Cylinder(_))) {
+                    node_runs::read_at_crossing(&traced, &mut || {
+                        stop.check()?;
+                        Ok(budget.charge(1)?)
+                    })?
+                } else {
+                    None
+                };
+                if let Some(read) = read {
+                    if read {
+                        // At most half of what is left, so that this alone never spends the
+                        // grant. What it does spend is the Boolean's: a grant that would just
+                        // have held the rest may not hold it after this.
+                        let mut own = Budget::new(budget.remaining() / 2);
+                        let proved =
+                            general::intersect(na, &wa, nb, &wb, acc, res, within, &mut own, stop);
+                        budget.record(own.used().min(own.limit()));
+                        match proved {
+                            Ok(proved) => out.keep_node_runs([fa, fb], &proved, budget, stop)?,
+                            Err(e @ SsiError::Stopped) => {
                                 return Err(BooleanError::of_ssi(e, fa, fb, kinds));
                             }
                             Err(_) => {}
                         }
                     } else {
-                        out.keep_node_runs([fa, fb], &traced);
+                        out.keep_node_runs([fa, fb], &traced, budget, stop)?;
                     }
                 }
                 Found::traced(
