@@ -56,6 +56,8 @@ fn agrees(
     if !center.into_iter().all(f64::is_finite) {
         return Ok(false);
     }
+    // A provider may refuse without charging, so each query is paid here too.
+    work.step()?;
     let gradient = match work.gradient(field, center) {
         Ok(v) if v.into_iter().all(f64::is_finite) => v,
         Ok(_) => return Err(MeshError::InvalidInput),
@@ -80,6 +82,7 @@ fn agrees(
             if !q.into_iter().all(f64::is_finite) || q == p {
                 return Ok(false);
             }
+            work.step()?;
             match work.sample(field, q) {
                 Ok(s) if !s.is_finite() => return Err(MeshError::InvalidInput),
                 Ok(s) if side * s > 0. => (),

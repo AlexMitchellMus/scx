@@ -175,3 +175,33 @@ fn two_slivers_competing_for_the_same_neighbor() -> Result<(), MeshError> {
     );
     Ok(())
 }
+
+#[test]
+fn queries_are_paid_even_if_the_field_never_charges() {
+    struct Free;
+    impl Field for Free {
+        fn sample(&self, p: Vec3) -> Result<f64, Error> {
+            Ok(p[2])
+        }
+        fn sample_with(&self, p: Vec3, _: &mut Budget, _: &Stop) -> Result<f64, Error> {
+            self.sample(p)
+        }
+        fn gradient_with(&self, _: Vec3, _: &mut Budget, _: &Stop) -> Result<Vec3, Error> {
+            Ok([0., 0., 1.])
+        }
+    }
+    let run = |units| {
+        let mut m = patch();
+        let count = m.improve_slivers(&Free, 0.0001, &mut Budget::new(units), &Stop::new());
+        (count, m.triangles)
+    };
+    // Three walks over two faces, two over the one candidate, then a
+    // gradient and four points on two sides for each replacement.
+    let units = 3 * 2 + 2 + 2 * (1 + 4 * 2);
+    assert!(matches!(run(units), (Ok(1), _)));
+    for short in 0..units {
+        let (count, triangles) = run(short);
+        assert!(matches!(count, Err(MeshError::Field(Error::Limit))));
+        assert_eq!(triangles, patch().triangles);
+    }
+}
