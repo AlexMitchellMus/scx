@@ -89,12 +89,13 @@ pub(super) fn closing(
     {
         return Ok(None);
     }
-    // All that follows reads the walls in this order (module docs): no pick comes first.
-    let mut walls: Vec<_> = with
-        .iter()
-        .map(|(f, s)| (*f, matches!(s, Surface::Cone(_))))
-        .collect();
-    walls.sort_unstable();
+    // All that follows reads the walls in this order (module docs): no pick comes first. Each is
+    // paid for before it is listed, with its first use, which `rims` then reads.
+    let mut walls = BTreeMap::new();
+    for (f, s) in with {
+        read.pay(1)?;
+        walls.insert(*f, matches!(s, Surface::Cone(_)));
+    }
     let zone = body.resolution().zone().mm();
     let Some(rims) = rims(body, &walls, d, read)? else {
         return Ok(None);
@@ -123,7 +124,7 @@ pub(super) fn closing(
         ..*d
     };
     read.pay(walls.len())?;
-    let faces: Vec<FaceId> = walls.iter().map(|w| w.0).collect();
+    let faces: Vec<FaceId> = walls.into_keys().collect();
     let (stated, not) = stated_each(body, &faces, &near)?;
     if !not.is_empty() {
         return Ok(None);
@@ -240,12 +241,13 @@ fn aside(p: Point3, n: Vec3) -> f64 {
     (p.x * share(n.x)).abs() + (p.y * share(n.y)).abs() + (p.z * share(n.z)).abs()
 }
 
-/// Read from `walls`, each with whether it becomes a cone, in the body's order.
+/// Read from `walls`, each with whether it becomes a cone, in the body's order. The first use of
+/// each is paid for already, the others here.
 /// `None` where the walls' arcs away from the fixed rim are not of one radius at one height, any
 /// two to a zone, or the fixed rim is not on the neutral plane.
 fn rims(
     body: &Brep,
-    walls: &[(FaceId, bool)],
+    walls: &BTreeMap<FaceId, bool>,
     d: &Pull,
     read: &mut Reading<'_>,
 ) -> Result<Option<Rims>, LocalError> {
@@ -256,9 +258,9 @@ fn rims(
     let (mut along, mut across) = (0.0_f64, 0.0_f64);
     let mut base = Ivl::from(0.0);
     let mut low = 0.0_f64;
-    for &(id, round) in walls {
-        for u in body.face(id).ok_or_else(defect)?.uses() {
-            read.pay(1)?;
+    for (&id, &round) in walls {
+        for (i, u) in body.face(id).ok_or_else(defect)?.uses().enumerate() {
+            read.pay(usize::from(i > 0))?;
             let e = u.edge();
             let EdgeShape::Curve { curve, interval } = e.shape() else {
                 return Ok(None);
@@ -1046,6 +1048,85 @@ mod tests {
                 z: turned
             }
         ));
+    }
+
+    /// The walls are paid for as they are listed, before any is read: also where the first of them
+    /// ends the reading, and where only the last asked is a cone. With no cone there is no list.
+    #[test]
+    fn the_list_of_the_walls_is_paid_as_it_is_made() {
+        let doc = Document::default();
+        let read = |body: &Brep, with: &[(FaceId, Surface)], limit: u64, halted: bool| {
+            let pull = Pull {
+                normal: Vec3::Z,
+                origin: Point3::ORIGIN,
+                dir: Vec3::Z,
+                angle: fmath::atan(0.5),
+                tol: doc.resolution().xsect().mm(),
+            };
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            if halted {
+                stop.set();
+            }
+            let mut read = Reading {
+                budget: &mut budget,
+                stop: &stop,
+            };
+            let got = closing(body, with, &pull, &mut read).map(|c| c.is_some());
+            (got, budget.used())
+        };
+        let spent = |got: Result<bool, LocalError>| {
+            matches!(
+                got,
+                Err(LocalError::Defect(LocalDefect::Curve(
+                    CurveError::Exhausted(_)
+                )))
+            )
+        };
+        let walls = |body: &Brep| -> Vec<(FaceId, Surface)> {
+            let all = body.faces().map(|f| (f.id(), f.surface().clone()));
+            all.filter(|w| !matches!(w.1, Surface::Plane(_))).collect()
+        };
+        let (n, units) = (64, 64_u64);
+        let post = post(n);
+        let round = walls(&post);
+        let picked: Vec<_> = round.iter().map(|w| w.0).collect();
+        let cone = crate::draft::draft_faces(
+            &post,
+            &picked,
+            &scx_surface::Plane::new(Frame::WORLD),
+            scx_num::vector3d::UnitVec3::Z,
+            fmath::atan(0.5),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        // the walls of a pointed post end at a collapsed edge: the first wall read declines
+        let mut pointed = walls(&cone);
+        assert_eq!((round.len(), pointed.len()), (64, 64));
+        // one cone among the walls, asked last
+        let mut late = round.clone();
+        late[63].1 = pointed[0].1.clone();
+        for turned in [false, true] {
+            if turned {
+                pointed.reverse();
+            }
+            let (got, used) = read(&cone, &pointed, u64::MAX, false);
+            assert!(!got.unwrap());
+            assert!((units..units + 4).contains(&used), "{used}");
+            assert!(read(&cone, &pointed, used, false).0.is_ok());
+            assert!(spent(read(&cone, &pointed, used - 1, false).0));
+        }
+        for (body, with) in [(&cone, &pointed), (&post, &late)] {
+            for short in [0, 10, units - 1] {
+                let (got, used) = read(body, with, short, false);
+                // one unit more than granted: the first wall not paid for ends it
+                assert!(spent(got) && used == short + 1, "{short} {used}");
+            }
+            let (got, used) = read(body, with, u64::MAX, true);
+            assert!(matches!(got, Err(LocalError::Stopped)) && used == 0);
+        }
+        let (got, used) = read(&post, &round, 0, false);
+        assert!(!got.unwrap() && used == 0);
     }
 
     /// A rim in many pieces closes at one tip, for work that grows as the pieces do, charged
