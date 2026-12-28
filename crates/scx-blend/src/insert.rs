@@ -6645,7 +6645,11 @@ fn blend_supported(
         // another such line is opened in turn on the opened body
         let mut built = cx
             .metered(&mut budget, |cx| {
-                blend_supported(&opened.body, asks, opts, earlier, cx)
+                let opts = BlendOptions {
+                    opened: [opts.opened.as_slice(), &opened.pairs].concat(),
+                    ..opts.clone()
+                };
+                blend_supported(&opened.body, asks, &opts, earlier, cx)
             })
             .map_err(|e| opened.named(e))?;
         built.done.report.work = budget.used();
@@ -22267,6 +22271,49 @@ struct NewVertex {
     local: Option<f64>,
 }
 
+/// The entry of `verts` a new vertex for old vertex `at` is taken for, and whether it is `at`'s own
+/// or that of the vertex `across` a bridge from it: of the entries `near` gives a distance, the
+/// nearest, its own first. None whose id is `skipped`, and another vertex's not `other_end` either.
+///
+/// Two vertices of a pair of `opened` ([`crate::touch_strip`]) are never one, by whichever
+/// entry of an id the other is found, nor by a third vertex's: with one of them and a third within
+/// reach of each other no answer is right for every order the three are asked in, so that is
+/// refused with the one of the pair, whichever comes first.
+fn taken(
+    verts: &[NewVertex],
+    [at, across]: [VertexId; 2],
+    opened: &[[VertexId; 2]],
+    skipped: impl Fn(VertexId) -> bool,
+    other_end: Option<VertexId>,
+    near: impl Fn(&NewVertex) -> Option<f64>,
+) -> Result<Option<(usize, bool)>, VertexId> {
+    let mut held: Vec<VertexId> = Vec::new();
+    if !opened.is_empty() {
+        let of_pair = |v: VertexId| opened.iter().any(|p| p.contains(&v));
+        let close = |id: VertexId| verts.iter().any(|n| n.id == id && near(n).is_some());
+        for n in verts {
+            if n.at == at || skipped(n.id) || !close(n.id) {
+                continue;
+            }
+            if opened.iter().any(|p| p.contains(&at) && p.contains(&n.at)) {
+                held.push(n.id);
+            } else if let Some(v) = [at, n.at].into_iter().find(|&v| of_pair(v)) {
+                return Err(v);
+            }
+        }
+    }
+    let nearest = |own: bool| {
+        (verts.iter().enumerate())
+            .filter(|(_, n)| (n.at == at || n.at == across) == own)
+            .filter(|(_, n)| own || Some(n.id) != other_end)
+            .filter(|(_, n)| !skipped(n.id) && !held.contains(&n.id))
+            .filter_map(|(k, n)| Some((near(n)?, k)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, k)| (k, own))
+    };
+    Ok(nearest(true).or_else(|| nearest(false)))
+}
+
 /// How far from a new vertex a point may be and still be that vertex (row `PF2639`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Reach {
@@ -28603,6 +28650,12 @@ impl Insert<'_> {
             match there {
                 Some(id) if id != v => return Err(InsertError::Rib { vertex: ends[1] }),
                 Some(_) => {}
+                // the rail's two ends at one point, one of them parted from another vertex there
+                None if let Some(&v) =
+                    (ends.iter()).find(|v| self.plan.opened().iter().any(|p| p.contains(v))) =>
+                {
+                    return Err(self.two_at_one(v, p));
+                }
                 None => self.verts.push(NewVertex {
                     at: ends[1],
                     id: v,
@@ -29402,8 +29455,11 @@ impl Insert<'_> {
         let mut ends = [vertex; 2];
         for (end, t) in ends.iter_mut().zip([over.min(), over.max()]) {
             let p = curve.point(t);
-            *end = if let Ok(id) = self.vertex_at(vertex, p, None) {
+            let near = self.vertex_at(vertex, p, None);
+            *end = if let Ok(id) = near {
                 id
+            } else if let Err(e @ InsertError::TouchLine { .. }) = near {
+                return Err(e);
             } else {
                 let id = self.draft.add_vertex(VertexRecord::new(p))?;
                 self.draft.derive(id, Origin::Vertex(vertex))?;
@@ -31102,48 +31158,41 @@ impl Insert<'_> {
                 _ => None,
             })
             .unwrap_or(at);
-        let near = self
-            .verts
-            .iter_mut()
-            .filter(|n| (n.at == at || n.at == across) && !self.exit_verts.contains(&n.id))
-            .map(|n| ((n.point - p).length(), n))
-            .filter(|(d, n)| within(n, *d))
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, n)) = near {
-            if let Some(f) = face
-                && !n.faces.contains(&f)
-            {
-                n.faces.push(f);
-            }
-            let (id, of) = (n.id, n.at);
-            if of != at {
-                self.pass_on(at, id);
-            }
-            return Ok(id);
-        }
         // row PF2120: a new vertex made for another old vertex within `reach` of `p` is the
         // same point (04's merged-points rule), as where both ends of a rail touch one side
         // edge at a tangency (the drum's rim round whose rail meets the boss's rim there): the
         // point is held once, and `at` reaches it as its own
-        let other = self
-            .verts
-            .iter()
-            .filter(|n| n.at != at && n.at != across && Some(n.id) != apart)
-            .filter(|n| !self.exit_verts.contains(&n.id))
-            .filter(|n| !self.held_apart(n.at, at))
-            .map(|n| ((n.point - p).length(), n))
-            .filter(|(d, n)| within(n, *d))
-            .map(|(d, n)| (d, n.id, n.point))
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, id, point)) = other {
-            self.pass_on(at, id);
-            self.verts.push(NewVertex {
-                at,
-                id,
-                point,
-                faces: face.into_iter().collect(),
-                local,
-            });
+        let found = taken(
+            &self.verts,
+            [at, across],
+            self.plan.opened(),
+            |id| self.exit_verts.contains(&id),
+            apart,
+            |n| Some((n.point - p).length()).filter(|&d| within(n, d)),
+        )
+        .map_err(|v| self.two_at_one(v, p))?;
+        if let Some((k, own)) = found
+            && let Some(n) = self.verts.get_mut(k)
+        {
+            let (id, of, point) = (n.id, n.at, n.point);
+            if own
+                && let Some(f) = face
+                && !n.faces.contains(&f)
+            {
+                n.faces.push(f);
+            }
+            if of != at {
+                self.pass_on(at, id);
+            }
+            if !own {
+                self.verts.push(NewVertex {
+                    at,
+                    id,
+                    point,
+                    faces: face.into_iter().collect(),
+                    local,
+                });
+            }
             return Ok(id);
         }
         let Some(face) = face else {
@@ -31162,12 +31211,13 @@ impl Insert<'_> {
         Ok(id)
     }
 
-    /// Whether the body holds `a` and `b` at one point as two vertices: the ends of a line opened
-    /// to a strip ([`crate::touch_strip`]), whose new vertices stay two as they did, or the
-    /// wall's loops on either side of the strip would meet in one.
-    fn held_apart(&self, a: VertexId, b: VertexId) -> bool {
-        let at = |v: VertexId| self.body.vertex(v).map(scx_brep::Vertex::point);
-        a != b && at(a).is_some() && at(a) == at(b)
+    /// The refusal where a new vertex at `p` made for `v`, one of two an opened line parted, would
+    /// be one with a new vertex of an old one that is neither.
+    fn two_at_one(&self, vertex: VertexId, p: Point3) -> InsertError {
+        InsertError::TouchLine {
+            vertex,
+            at: self.body.vertex(vertex).map_or(p, |v| v.point()),
+        }
     }
 
     /// The vertex where a rail on `face` is cut at `p`, for old vertex `at`: its `own`, or one
@@ -47215,6 +47265,122 @@ mod touch_place_tests {
             other,
             "within the reach of another crossing"
         );
+    }
+
+    /// Row `PF10807`: three old vertices ask for a new one at one point, two of them parted by an
+    /// opened line. In no order are those two one, by themselves or by way of the third: every
+    /// order is refused, and named after one of the two. Without the mark the three are one, as
+    /// ever; without the third the two stay two.
+    #[test]
+    fn two_vertices_an_opening_parted_are_never_one() {
+        let (body, rail, _) = plate(0.0, false);
+        let ids: Vec<VertexId> = body.vertices().map(|v| v.id()).take(3).collect();
+        let &[a, b, c] = ids.as_slice() else {
+            panic!("three vertices")
+        };
+        let far = body.edges().map(|e| e.id()).find(|&e| e != rail).unwrap();
+        let asks = [BlendAsk {
+            edges: vec![far],
+            size: crate::Size::Radius(Length::from_mm(0.1)),
+            section: scx_surface::blend::Section::Circle,
+        }];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let tol = body.resolution().approx();
+        let run = |order: &[VertexId], opened: &[[VertexId; 2]], budget: &mut Budget| {
+            let opts = BlendOptions {
+                opened: opened.to_vec(),
+                ..BlendOptions::default()
+            };
+            let mut plan = crate::plan::plan(&body, &asks, tol, budget, &stop).unwrap();
+            plan.open(opts.reads(Proofs::Sample).opened);
+            let rolls = OverflowPlan::default();
+            let mut draft = body.edit();
+            let reach = vertex_reach(tol.mm(), 0.0);
+            let mut ins = Insert::over(&mut draft, &body, &plan, &asks, &rolls, &[], reach, &stop);
+            let face = body.edge(rail).unwrap().fins().next().unwrap().face;
+            let p = Point3::new(5.0, 7.0, 9.0);
+            (order.iter())
+                .map(|&v| ins.vertex_at(v, p, Some(face)))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let orders = [
+            [a, b, c],
+            [a, c, b],
+            [b, a, c],
+            [b, c, a],
+            [c, a, b],
+            [c, b, a],
+        ];
+        for order in orders {
+            let one = run(&order, &[], &mut budget).unwrap();
+            assert!(one.iter().all(|id| *id == one[0]), "{order:?}");
+            for pair in [[a, b], [b, a]] {
+                let got = run(&order, &[pair], &mut budget);
+                assert!(
+                    matches!(got, Err(InsertError::TouchLine { vertex, .. }) if pair.contains(&vertex)),
+                    "{order:?}: {got:?}"
+                );
+            }
+        }
+        let two = run(&[a, b, a, b], &[[a, b]], &mut budget).unwrap();
+        assert!(two[0] != two[1] && two[..2] == two[2..], "{two:?}");
+    }
+
+    /// [`two_vertices_an_opening_parted_are_never_one`] where a bridge joins two of the three:
+    /// that arm asks the same, and two parted ones a bridge joins stay two as well.
+    #[test]
+    fn a_bridge_does_not_make_two_parted_vertices_one() {
+        let (body, ..) = plate(0.0, false);
+        let ids: Vec<VertexId> = body.vertices().map(|v| v.id()).take(5).collect();
+        let &[a, b, c, x, y] = ids.as_slice() else {
+            panic!("five vertices")
+        };
+        let run = |order: &[VertexId], [p, q]: [VertexId; 2]| -> Result<Vec<VertexId>, VertexId> {
+            let mut verts: Vec<NewVertex> = Vec::new();
+            for &at in order {
+                let across = if at == p {
+                    q
+                } else if at == q {
+                    p
+                } else {
+                    at
+                };
+                let found = taken(
+                    &verts,
+                    [at, across],
+                    &[[a, b]],
+                    |_| false,
+                    None,
+                    |_| Some(0.0),
+                )?;
+                let id = match found {
+                    Some((k, _)) => verts[k].id,
+                    None => [x, y][verts.len()],
+                };
+                verts.push(NewVertex {
+                    at,
+                    id,
+                    point: Point3::ORIGIN,
+                    faces: Vec::new(),
+                    local: None,
+                });
+            }
+            Ok(verts.iter().map(|n| n.id).collect())
+        };
+        for order in [
+            [a, b, c],
+            [a, c, b],
+            [b, a, c],
+            [b, c, a],
+            [c, a, b],
+            [c, b, a],
+        ] {
+            for bridge in [[a, c], [b, c]] {
+                assert!(run(&order, bridge).is_err(), "{order:?} {bridge:?}");
+            }
+        }
+        assert_eq!(run(&[a, b], [a, b]), Ok(vec![x, y]));
+        assert_eq!(run(&[b, a], [a, b]), Ok(vec![x, y]));
     }
 
     /// Row `PF8450`: a block 2 long whose back edge `y = 0`, straight, is the rail and whose foot is

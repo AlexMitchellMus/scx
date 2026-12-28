@@ -27,9 +27,11 @@
 //!
 //! **Nothing is read off the strip.** It holds no point or number of its own: its edges are
 //! the touch line, its vertices `P`, and its images on `W` are the touch line's, fitted there
-//! under the operation's proofs. The blend is told nothing of it either, but for one rule: two
-//! vertices the body holds at one point are two, and so are the new ones made at them
-//! (`Insert::held_apart`), where it takes new vertices at one point for one elsewhere.
+//! under the operation's proofs. The blend is told one thing of it, the pairs of vertices the
+//! opening made of one ([`crate::BlendOptions`]'s `opened`): the new ones made at a pair stay
+//! two, where the blend takes new vertices at one point for one elsewhere, and are refused where a
+//! third vertex's comes within reach of either. A step that blends under options of its own loses
+//! the mark: the two are one there, the wall's loops meet in it and the body does not finish.
 //!
 //! **Sewing** ([`sew`]). What the blend leaves of the edges are parts of the one curve. Between
 //! any two of the ends, the edges still there are zipped, two neighbours to one, which takes
@@ -98,6 +100,8 @@ pub(crate) struct Opened {
     layers: Vec<EdgeId>,
     /// Every edge and vertex the opening made.
     split: Vec<Entity>,
+    /// The vertices at each end opened, two by two: their new ones stay two.
+    pub(crate) pairs: Vec<[VertexId; 2]>,
     refused: InsertError,
 }
 
@@ -316,7 +320,7 @@ pub(crate) fn open(
 ) -> Result<Opened, InsertError> {
     let (vertex, at) = line.at;
     let refused = InsertError::TouchLine { vertex, at };
-    let Some((mut d, curve, layers, split)) = drafted(body, line) else {
+    let Some((mut d, curve, layers, split, pairs)) = drafted(body, line) else {
         return Err(refused);
     };
     let mut walls: Vec<FaceId> = line
@@ -367,6 +371,7 @@ pub(crate) fn open(
             curve,
             layers,
             split,
+            pairs,
             refused,
         }),
         Err(_) => Err(refused),
@@ -374,9 +379,12 @@ pub(crate) fn open(
 }
 
 /// [`open`]'s draft, its images on the wall still to write; the line's curve, its edges in
-/// order across the wall, and what is new.
+/// order across the wall, what is new, and the vertices at each end two by two.
 #[allow(clippy::type_complexity)]
-fn drafted(body: &Brep, line: &Line) -> Option<(Draft, Curve, Vec<EdgeId>, Vec<Entity>)> {
+fn drafted(
+    body: &Brep,
+    line: &Line,
+) -> Option<(Draft, Curve, Vec<EdgeId>, Vec<Entity>, Vec<[VertexId; 2]>)> {
     let touch = body.edge(line.touch)?;
     let EdgeShape::Curve { curve, .. } = touch.shape() else {
         return None;
@@ -411,10 +419,15 @@ fn drafted(body: &Brep, line: &Line) -> Option<(Draft, Curve, Vec<EdgeId>, Vec<E
     }
     let &(twin, twin_ends) = twins.first()?;
     let middle = twins.get(1).copied();
+    let mut pairs = Vec::new();
     for (k, cusp) in line.ends.iter().enumerate() {
         let Some(c) = cusp else { continue };
         let [_, second] = c.sides;
         let to = *twin_ends.get(k)?;
+        pairs.push([c.at, to]);
+        if let Some(mid) = middle.and_then(|(_, ends)| ends.get(k).copied()) {
+            pairs.extend([[c.at, mid], [mid, to]]);
+        }
         re_end(&mut d, second.rim, c.at, to)?;
         re_end(&mut d, second.upright, c.at, to)?;
         if let (Some(seam), Some((_, ends))) = (c.seam, middle) {
@@ -449,6 +462,7 @@ fn drafted(body: &Brep, line: &Line) -> Option<(Draft, Curve, Vec<EdgeId>, Vec<E
             .flatten()
             .collect(),
         split,
+        pairs,
     ))
 }
 
@@ -655,7 +669,12 @@ impl Opened {
             .loci()
             .iter()
             .any(|l| matches!(l, Locus::Entity(e) if self.split.contains(e)));
-        if ours || matches!(refused, InsertError::FaceClosesToPoint { .. }) {
+        if ours
+            || matches!(
+                refused,
+                InsertError::FaceClosesToPoint { .. } | InsertError::TouchLine { .. }
+            )
+        {
             self.refused.clone()
         } else {
             refused
