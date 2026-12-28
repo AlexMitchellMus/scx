@@ -130,6 +130,12 @@ a user would see). This holds also when the shape goes into the lab.
 3. *No case covers it.* No existing case has the same base solids joined in the same way with the same
    operation. If one has, add an option or a point to that case instead.
 
+**An option or a case of its own.** An option changes one thing of the same part: a size, a place, a round or
+a chamfer, which edges are picked, one more hole. With every value of it drawn, the pictures show one part. A part that
+looks different is a case of its own, even where the operation is the same or the same fault shows in both; two
+parts are never put under one name to keep the number of cases down. The lab takes 256 published cases
+(`CASES_MOST`). An acid test stays one case, whatever its bodies.
+
 **3. These stay normal tests, however interesting:**
 
 - a contact that is only exact at one value, or a miss of about the resolution (1e-6 mm);
@@ -168,6 +174,7 @@ the same way. Nothing leaves the lab while it is the only thing that shows an op
 | A block's side touches a ring within 1e-6 mm; the section comes back short | normal test | rule 3: one exact contact, an inner function |
 | A tube standing on a tube, its edges rounded up to half the wall | case | the rounds stay apart, meet, then overlap |
 | The same tube with other edges picked | option on that case | rule 2.3 |
+| A disc with a pocket through its rim; a disc with a flat, its corners set back | two cases | they look different, though both round a cut disc's top rim |
 | A teardrop and a lobe, each from one closed spline with a sharp corner | one case, two outlines | the same detail twice |
 | A chamfer refused with the wrong size in its message | normal test | rule 3: a refusal |
 

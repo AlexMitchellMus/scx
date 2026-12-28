@@ -17,6 +17,7 @@ doubt concave_square_loft seams_from_y_cw_nurbs
 doubt concave_square_loft seams_unsplit
 doubt concave_square_loft seams_unsplit_nurbs
 doubt groove_tip_in_sphere chamfer_runs_round_nurbs
+doubt post_in_walls feet_and_corners
 doubt ramp_pinched_round design
 doubt ramp_pinched_round design_nurbs
 doubt ramp_pinched_round r2
@@ -37,6 +38,8 @@ pin edge_of_one_face notch_rims_quarter
 pin foot_over_split_lines over_edge
 pin foot_over_split_lines square_inside_the_lines
 pin foot_over_split_lines square_inside_the_lines_nurbs
+pin post_in_walls feet_and_corners_chamfer
+pin post_in_walls four_walls_nurbs
 pin post_pushed_back under_7_push_nurbs
 pin ramped_groove_disc uprights
 pin ramped_groove_disc uprights_straight
