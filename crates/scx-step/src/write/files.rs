@@ -420,7 +420,12 @@ impl<'a, 'b> Split<'a, 'b> {
             .iter()
             .zip(&reach)
             .any(|(p, &used)| used && (!p.construction.is_empty() || !p.curves.is_empty()));
-        if external.is_empty() && !supplemental {
+        // As with `write`, scans are enough for a file; one with no part is refused below.
+        let scanned = opts
+            .scans
+            .iter()
+            .any(|s| reach.get(s.part).copied().unwrap_or(true));
+        if external.is_empty() && !supplemental && !scanned {
             return Err(WriteError::Nothing);
         }
         // A part with bodies and components has its components in the structure file alone.

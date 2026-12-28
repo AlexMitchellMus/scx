@@ -176097,3 +176097,10 @@ scx-local `replace/seam_end.rs`, on PF9303 slice 2.
 - Read back, a use has the same points in the same order, and the same interval, but for three: a line is read by the millimetre along it, an ellipse with its longer axis along y by that axis (its angles a quarter turn on), and a reversed use along its own way.
 - Refused by name, with the part, the set and the member, in the plan as in the write: an empty set, any other curve, an interval with no length or outside a spline's knots, more than one turn of a circle or an ellipse (a file cannot say how many times round), and more than the reader takes (100,000 sets, 1,000,000 curves, a long spline or name counted more than once). Never a polyline instead.
 - Tests: scx-step `tests/write/curves.rs`. sampled: none. retries: none. slow-downs: none. IGES has no such writer yet (the other half of PF11258).
+
+## PF10618 step 1 as built (2026-12-28), PR #2312 (maxwxyz), part of #932: scan points in a STEP file
+- `WriteOptions::with_scans` takes plain point clouds (`write::Scan`), each of a part, and how many points all of them may have together; the reader's own limit (1,000,000) holds too. A cloud is a `POINT_CLOUD_DATASET` in the part's `SCAN_DATA_SHAPE_REPRESENTATION`. Its points stay in the part's frame, one dataset however often the part is placed, and it is never a body.
+- It needs edition 2, which the file is then in. In edition 1 each scan is left out and listed (`Omitted::Scan`), or refuses the file: with the strict option, and where nothing else would be left (decision 4 of #436).
+- In a split export a scan goes where the part's bodies go, or stays in the structure file; scans alone are a file. `ReadOptions::limiting_scan_points` lowers the reader's limit.
+- Refused by name with the scan's index: no such part, no points, a coordinate that is not finite or 1e9 mm or more, too many points. The stop is looked at before each scan.
+- Tests: scx-step `tests/write/scans.rs`. sampled: none. retries: none. slow-downs: none. Open: normals, colours, intensities and the scanner's record.

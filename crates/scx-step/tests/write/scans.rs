@@ -258,3 +258,97 @@ fn splitting_files_keeps_the_original_indices_and_does_not_reset_the_budget() {
         [(0, Omitted::Scan { scan: 1, .. })]
     ));
 }
+
+/// Scans alone are a file, split or not, as [`write`] has it: the structure file holds them.
+#[test]
+fn scans_alone_are_a_file_also_with_a_file_for_each_part() {
+    let parts = [
+        Part {
+            name: "Survey",
+            children: vec![
+                Child::new(1, at([20., 0., 0.])),
+                Child::new(1, at([30., 0., 0.])),
+            ],
+            ..Part::default()
+        },
+        Part {
+            name: "Scan",
+            ..Part::default()
+        },
+        Part::default(),
+    ];
+    let names = FileNames::of_parts("survey.stp", &parts);
+    let scan = |part| WriteOptions::default().with_scans([Scan::new("skin", part, points())], 3);
+    let files = run(|cx| write_files(&parts, 0, &names, &scan(1), cx)).unwrap();
+    assert!(files.parts.is_empty());
+    let (_, imp) = read_back(&files.structure.into_parts().0.text);
+    assert!(imp.built.is_empty() && imp.unbuilt.is_empty());
+    let [cloud] = &imp.meshes[..] else {
+        panic!("{:?}", imp.meshes)
+    };
+    assert_eq!(cloud.mesh.as_ref().unwrap().positions, points());
+    let places = imp.read.products.placements_of_mesh(cloud.entity);
+    assert_eq!(places.count(), 2);
+    // The third part is in no place, and there is no fourth.
+    assert!(matches!(
+        run(|cx| write_files(&parts, 0, &names, &scan(2), cx)),
+        Err(WriteError::Nothing)
+    ));
+    assert!(matches!(
+        run(|cx| write_files(&parts, 0, &names, &scan(3), cx)),
+        Err(WriteError::Scan {
+            scan: 0,
+            cause: ScanCause::NotAPart
+        })
+    ));
+}
+
+/// Edition 1 keeps what else there is: a wire, or a plane, is geometry too.
+#[test]
+fn edition_one_keeps_free_geometry_beside_a_scan_it_cannot_hold() {
+    let line = scx_curve::Curve::Line(
+        scx_curve::Line::through(Point3::ORIGIN, Point3::new(3., 4., 0.)).unwrap(),
+    );
+    let plane = scx_step::write::Construction::Plane {
+        name: "level",
+        frame: at([0., 0., 1.]),
+    };
+    let wire = scx_step::write::CurveSet {
+        name: "path",
+        curves: vec![scx_step::write::CurveUse {
+            name: "",
+            curve: &line,
+            range: scx_num::extent1d::Extent1d::new(0., 1.).unwrap(),
+            reversed: false,
+        }],
+    };
+    let opts = WriteOptions::default()
+        .with_scans([Scan::new("skin", 0, points())], 3)
+        .in_edition(First);
+    for (construction, curves) in [(vec![plane], vec![]), (vec![], vec![wire])] {
+        let part = Part {
+            construction,
+            curves,
+            ..Part::default()
+        };
+        let w = run(|cx| write(&[part], 0, &opts, cx)).unwrap();
+        assert!(matches!(
+            w.omitted[..],
+            [(0, Omitted::Scan { scan: 0, .. })]
+        ));
+        let (_, imp) = read_back(&w.into_parts().0.text);
+        assert!(imp.meshes.is_empty());
+        assert_eq!(imp.curves.len() + imp.read.products.construction.len(), 1);
+    }
+}
+
+#[test]
+fn a_stop_ends_the_scans() {
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    stop.set();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let opts = WriteOptions::default().with_scans([Scan::new("skin", 0, points())], 3);
+    let err = write(&[Part::default()], 0, &opts, &mut cx).unwrap_err();
+    assert!(matches!(err, WriteError::Cancelled), "{err:?}");
+}

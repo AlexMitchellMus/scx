@@ -1798,8 +1798,15 @@ fn instances(
         let reps = [solid, sheet];
         if let Some(indices) = scans.get(&pi) {
             if taken.holds(scan::FIRST) {
-                out.scans
-                    .extend(scan::write(&mut w, &opts.scans, indices, &name, srep, ctx)?);
+                out.scans.extend(scan::write(
+                    &mut w,
+                    &opts.scans,
+                    indices,
+                    &name,
+                    srep,
+                    ctx,
+                    cx.stop,
+                )?);
             } else {
                 out.omitted.extend(indices.iter().map(|&scan| {
                     (

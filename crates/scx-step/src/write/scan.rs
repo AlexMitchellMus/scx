@@ -6,11 +6,12 @@
 use core::fmt;
 use std::collections::BTreeMap;
 
+use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::Point3;
+use scx_p21::Writer;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::protocol::Ap242Edition;
-use scx_p21::{P21Error, Writer};
 
 use super::{WriteError, WriteOptions, r, refs, s};
 use crate::tessellated::{MAX_CLOUD_POINTS, MAX_COORDINATE};
@@ -151,9 +152,13 @@ pub(super) fn write(
     name: &str,
     shape: u64,
     ctx: u64,
-) -> Result<Vec<(usize, u64)>, P21Error> {
+    stop: &Stop,
+) -> Result<Vec<(usize, u64)>, WriteError> {
     let mut written = Vec::new();
     for (k, scan) in indices.iter().filter_map(|&k| Some((k, scans.get(k)?))) {
+        if stop.is_set() {
+            return Err(WriteError::Cancelled);
+        }
         let points = scan
             .points
             .iter()
