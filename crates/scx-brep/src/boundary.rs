@@ -338,13 +338,71 @@ pub(crate) fn loop_signs(rec: &FaceRecord, loops: &[&[EdgeUse]]) -> Vec<Option<O
                 rec.sides,
                 vec![LoopRecord::new(uses.to_vec())],
             );
-            let mut tree = Tree::build(&one, None)?;
+            let mut tree = Tree::build(&one, None, &mut |_| true)?;
             if tree.runs.is_empty() {
                 return None;
             }
-            tree.area_sign(&one, None)
+            tree.area_sign(&one, None, &mut |_| true)
         })
         .collect()
+}
+
+/// [`FaceRecord::is_bounded_region`] of `rec`, read afresh with `each` asked before every enclosure
+/// of a part of a curved pcurve, told its [`part_work`]: `None`, too, as soon as it answers `false`.
+pub(crate) fn is_bounded(rec: &FaceRecord, each: &mut impl FnMut(usize) -> bool) -> Option<bool> {
+    let mut tree = Tree::build(rec, None, each)?;
+    if tree.runs.is_empty() {
+        return Some(false);
+    }
+    let sign = tree.area_sign(rec, None, each)?;
+    Some(sign == Ordering::Greater)
+}
+
+/// What one enclosure of `curve` over `[a, b]` comes to, one on a single knot span being 1: the hull
+/// reads every span the range meets, a polynomial's whole ones by their stored points alone, some 16 of
+/// them in the time of one enclosure, any other's by Bezier points of their own. A curve seen through a
+/// chart is read over the range its shift takes `[a, b]` back to, rounded outward: far out that can meet
+/// many spans which the shift's plain numbers leave out ([`OnChart::spans_over`]).
+///
+/// [`OnChart::spans_over`]: scx_curve::OnChart::spans_over
+fn part_work(curve: &Curve2, a: f64, b: f64) -> usize {
+    match curve {
+        Curve2::Nurbs(n) => {
+            let more = knots_within(n.knots(), a, b);
+            1 + if n.is_rational() { more } else { more / 16 }
+        }
+        Curve2::OnChart(on) => on.spans_over(a, b),
+        _ => 1,
+    }
+}
+
+/// What the point of `curve` at `t` ([`at`]) comes to past one span, which goes with its part: a shifted
+/// chart curve's is read over a range as well. 0 for any other curve.
+fn point_work(curve: &Curve2, t: f64) -> usize {
+    match curve {
+        Curve2::OnChart(on) => on.spans_over(t, t).saturating_sub(1),
+        _ => 0,
+    }
+}
+
+/// What [`part_area`] comes to: the part's enclosure and, where `taylor`, the points at its ends and its
+/// middle ([`split_at_middle`]).
+fn area_work(curve: &Curve2, a: f64, b: f64, taylor: bool) -> usize {
+    let points = if taylor {
+        [a, 0.5 * (a + b), b].map(|t| point_work(curve, t))
+    } else {
+        [0; 3]
+    };
+    part_work(curve, a, b) + points.iter().sum::<usize>()
+}
+
+/// How many of `knots`, in order, lie strictly between `a` and `b`.
+fn knots_within(knots: &[f64], a: f64, b: f64) -> usize {
+    let (past, before) = (
+        knots.partition_point(|&t| t <= a),
+        knots.partition_point(|&t| t < b),
+    );
+    before.saturating_sub(past)
 }
 
 impl Boundary {
@@ -358,7 +416,7 @@ impl Boundary {
     /// taking its pieces (and its part of the area, where the centre is the same) from it.
     pub(crate) fn made(rec: &FaceRecord, seed: Option<&Seed>) -> Self {
         let window = window(&rec.surface);
-        let Some(mut tree) = Tree::build(rec, seed) else {
+        let Some(mut tree) = Tree::build(rec, seed, &mut |_| true) else {
             return Self {
                 uv_box: None,
                 tree: None,
@@ -368,7 +426,8 @@ impl Boundary {
         let sign = if tree.runs.is_empty() {
             Some(Ordering::Less)
         } else {
-            tree.area_sign(rec, seed.filter(|s| s.c == centre(tree.hull)))
+            let seed = seed.filter(|s| s.c == centre(tree.hull));
+            tree.area_sign(rec, seed, &mut |_| true)
         };
         if sign == Some(Ordering::Greater) {
             tree.w_in = 1;
@@ -539,8 +598,12 @@ impl Boundary {
 impl Tree {
     /// The pieces and tree of `rec`'s loops; `None` when a piece cannot be enclosed. A
     /// loop `seed` kept takes its pieces (their boxes and starts are a function of the loop
-    /// alone).
-    fn build(rec: &FaceRecord, seed: Option<&Seed>) -> Option<Self> {
+    /// alone). `each` as in [`is_bounded`].
+    fn build(
+        rec: &FaceRecord,
+        seed: Option<&Seed>,
+        each: &mut impl FnMut(usize) -> bool,
+    ) -> Option<Self> {
         let mut pieces = Vec::new();
         let mut runs = Vec::new();
         for (li, lp) in rec.loops.iter().enumerate() {
@@ -587,14 +650,19 @@ impl Tree {
                     let hold = control_box(curve, interval);
                     for (a, b) in parts(interval.min(), interval.max(), n) {
                         let mut left = SPLIT_BUDGET;
-                        enclosed(curve, a, b, SPLITS, &mut left, &mut cut)?;
+                        enclosed(curve, a, b, SPLITS, &mut left, &mut cut, each)?;
                     }
                     if rev {
                         cut.reverse();
                     }
                     for (a, b, bx) in cut {
+                        let from = if rev { b } else { a };
+                        let more = point_work(curve, from);
+                        if more > 0 && !each(more) {
+                            return None;
+                        }
                         pieces.push(Piece {
-                            start: at(curve, if rev { b } else { a })?,
+                            start: at(curve, from)?,
                             bx: hold.and_then(|h| bx.intersect(h)).unwrap_or(bx),
                             src: Src::Part {
                                 lp: li as u32,
@@ -650,7 +718,14 @@ impl Tree {
     /// together and are left out of it, the steps over the gaps at their ends kept.
     /// perf: a slit alone holds exactly none, whose sign no refinement of its two runs shows (the
     /// helix two walls touch along, row PF7888).
-    fn area_sign(&mut self, rec: &FaceRecord, seed: Option<&Seed>) -> Option<Ordering> {
+    ///
+    /// `each` as in [`is_bounded`].
+    fn area_sign(
+        &mut self,
+        rec: &FaceRecord,
+        seed: Option<&Seed>,
+        each: &mut impl FnMut(usize) -> bool,
+    ) -> Option<Ordering> {
         let undone: Vec<(u32, u32)> = self
             .runs
             .iter()
@@ -658,7 +733,7 @@ impl Tree {
             .flat_map(|(lp, uses)| uses.into_iter().map(move |us| (lp, us as u32)))
             .collect();
         for (at, (k, taylor)) in AREA_REFINE.into_iter().enumerate() {
-            let a = self.area(rec, &undone, at, k, taylor, seed);
+            let a = self.area(rec, &undone, at, (k, taylor), seed, each);
             let Some(a) = a else {
                 // Only whole refinements are kept. A part this cut leaves without an enclosure (its
                 // end beside a pole) is halved alone below.
@@ -672,25 +747,37 @@ impl Tree {
                 return Some(Ordering::Less);
             }
         }
-        self.adapt_sign(rec, &undone)
+        self.adapt_sign(rec, &undone, each)
     }
 
     /// The sign of the last cut's area with its widest curved parts halved in rounds:
     /// each round halves every curved part at least half as wide as the widest, until the
     /// sign shows, [`ADAPT_ROUNDS`] pass or the parts added would pass [`ADAPT_PARTS`]. Where the
     /// uniform cuts leave a few parts wide (beside a pole), this reaches them alone.
-    fn adapt_sign(&self, rec: &FaceRecord, undone: &[(u32, u32)]) -> Option<Ordering> {
+    fn adapt_sign(
+        &self,
+        rec: &FaceRecord,
+        undone: &[(u32, u32)],
+        each: &mut impl FnMut(usize) -> bool,
+    ) -> Option<Ordering> {
         let c = Ivl::from(self.hull?.mid().x);
         let (k, taylor) = *AREA_REFINE.last()?;
+
         let mut fixed = Ivl::from(0.0);
         let mut curved: Vec<(&Curve2, f64, f64, bool, Ivl)> = Vec::new();
         for run in &self.runs {
             for i in run.first..run.end {
-                match self.piece_area(rec, undone, run, i, c)? {
+                match self.piece_area(rec, undone, run, i, c, each)? {
                     Contrib::Fixed(a) => fixed = fixed + a,
                     Contrib::Curved(curve, lo, hi, rev) => {
                         for (a, b) in parts(lo, hi, k) {
-                            curved.push((curve, a, b, rev, part_area(curve, a, b, c, taylor)));
+                            curved.push((
+                                curve,
+                                a,
+                                b,
+                                rev,
+                                paid_area(curve, [a, b], c, taylor, each)?,
+                            ));
                         }
                     }
                 }
@@ -728,8 +815,8 @@ impl Tree {
                 if !(a < m && m < b) {
                     return None;
                 }
-                next.push((curve, a, m, rev, part_area(curve, a, m, c, taylor)));
-                next.push((curve, m, b, rev, part_area(curve, m, b, c, taylor)));
+                next.push((curve, a, m, rev, paid_area(curve, [a, m], c, taylor, each)?));
+                next.push((curve, m, b, rev, paid_area(curve, [m, b], c, taylor, each)?));
             }
             curved = next;
         }
@@ -744,9 +831,9 @@ impl Tree {
         rec: &FaceRecord,
         undone: &[(u32, u32)],
         at: usize,
-        k: usize,
-        taylor: bool,
+        (k, taylor): (usize, bool),
         seed: Option<&Seed>,
+        each: &mut impl FnMut(usize) -> bool,
     ) -> Option<Ivl> {
         let c = Ivl::from(self.hull?.mid().x);
         self.areas.reserve_exact(self.runs.len());
@@ -762,7 +849,7 @@ impl Tree {
             });
             let part = match kept {
                 Some(a) => a,
-                None => self.run_area(rec, undone, run, c, (k, taylor))?,
+                None => self.run_area(rec, undone, run, c, (k, taylor), each)?,
             };
             self.areas.push(part);
             total = total + part;
@@ -779,16 +866,17 @@ impl Tree {
         run: &Run,
         c: Ivl,
         (k, taylor): (usize, bool),
+        each: &mut impl FnMut(usize) -> bool,
     ) -> Option<Ivl> {
         let mut total = Ivl::from(0.0);
         for i in run.first..run.end {
             total = total
-                + match self.piece_area(rec, undone, run, i, c)? {
+                + match self.piece_area(rec, undone, run, i, c, each)? {
                     Contrib::Fixed(a) => a,
                     Contrib::Curved(curve, lo, hi, rev) => {
                         let mut sum = Ivl::from(0.0);
                         for (a, b) in parts(lo, hi, k) {
-                            sum = sum + part_area(curve, a, b, c, taylor);
+                            sum = sum + paid_area(curve, [a, b], c, taylor, each)?;
                         }
                         if rev { neg(sum) } else { sum }
                     }
@@ -807,6 +895,7 @@ impl Tree {
         run: &Run,
         i: u32,
         c: Ivl,
+        each: &mut impl FnMut(usize) -> bool,
     ) -> Option<Contrib<'r>> {
         let piece = self.pieces.get(i as usize)?;
         let end = self.end_of(run, i)?;
@@ -827,6 +916,9 @@ impl Tree {
                 if matches!(curve, Curve2::Line(_)) {
                     Contrib::Fixed(straight(piece.start, end))
                 } else if let Curve2::Circle(circle) = curve {
+                    if !each(1) {
+                        return None;
+                    }
                     let sum = arc_area(circle, curve, lo, hi, c)?;
                     Contrib::Fixed(if rev { neg(sum) } else { sum })
                 } else {
@@ -1195,7 +1287,7 @@ fn part_area(curve: &Curve2, a: f64, b: f64, c: Ivl, taylor: bool) -> Ivl {
     let first = w * (j.point.x - c) * d.y;
     let smooth = match curve {
         Curve2::Ellipse(_) | Curve2::Parabola(_) | Curve2::Hyperbola(_) => true,
-        Curve2::Nurbs(n) => !n.knots().iter().any(|&t| a < t && t < b),
+        Curve2::Nurbs(n) => knots_within(n.knots(), a, b) == 0,
         _ => false,
     };
     if !taylor {
@@ -1219,6 +1311,17 @@ fn part_area(curve: &Curve2, a: f64, b: f64, c: Ivl, taylor: bool) -> Ivl {
     let m2 = (rb * rb * rb - ra * ra * ra) / Ivl::from(6.0);
     let second = w * g + g1 * m1 + g2 * m2;
     meet(first, Some(second))
+}
+
+/// [`part_area`] once `each` allows it ([`is_bounded`]).
+fn paid_area(
+    curve: &Curve2,
+    [a, b]: [f64; 2],
+    c: Ivl,
+    taylor: bool,
+    each: &mut impl FnMut(usize) -> bool,
+) -> Option<Ivl> {
+    each(area_work(curve, a, b, taylor)).then(|| part_area(curve, a, b, c, taylor))
 }
 
 /// The split form of [`part_area`] over `[a, b]`, `m` its middle and `w` its width:
@@ -1461,7 +1564,11 @@ fn enclosed(
     depth: u32,
     left: &mut u32,
     out: &mut Vec<(f64, f64, Extent2d)>,
+    each: &mut impl FnMut(usize) -> bool,
 ) -> Option<()> {
+    if !matches!(curve, Curve2::Line(_)) && !each(part_work(curve, a, b)) {
+        return None;
+    }
     // A NURBS curve's chart-frame hull (`enclose_over`) is not taken here yet: the face's uv box is
     // the union of these boxes, and two readers of it fail where it is tight (the boolean's
     // face pair windows, PF6692; the offset's net extents, PF6693). The box of the 3-D curve
@@ -1477,8 +1584,8 @@ fn enclosed(
         return None;
     }
     *left -= 1;
-    enclosed(curve, a, m, depth - 1, left, out)?;
-    enclosed(curve, m, b, depth - 1, left, out)
+    enclosed(curve, a, m, depth - 1, left, out, each)?;
+    enclosed(curve, m, b, depth - 1, left, out, each)
 }
 
 /// The box of a NURBS pcurve's control points, exact: with every weight 1 the whole curve is
@@ -2588,7 +2695,66 @@ mod tests {
     }
 
     fn sign(f: &FaceRecord) -> Option<Ordering> {
-        Tree::build(f, None).and_then(|mut t| t.area_sign(f, None))
+        is_bounded(f, &mut |_| true).map(|outer| {
+            if outer {
+                Ordering::Greater
+            } else {
+                Ordering::Less
+            }
+        })
+    }
+
+    /// A spline seen through a plane's chart far out, `s = (t + 1.25 A) / 1.25` at `A = 2^52`: its use over
+    /// `[A, A + 1]` is `[0, 1]` of the spline by the shift's plain numbers, whose product loses its last
+    /// quarter, and `[0, 1.25]` exactly. The 1000 knots between are read with each part, and are counted
+    /// before it.
+    #[test]
+    fn a_part_far_out_is_counted_by_the_range_it_is_read_over() {
+        use scx_curve::{Chart, ChartKind, Curve, OnChart, ParamShift};
+        let far = 4_503_599_627_370_496.0;
+        let shift = ParamShift::try_affine(1.25 * far, 1.25).unwrap();
+        assert!(shift.unapply(far) == 0.0 && shift.unapply(far + 1.0) == 1.0);
+        let inner = (0..1000).map(|i| 1.01 + 0.23 * (f64::from(i) + 0.5) / 1000.0);
+        let knots: Vec<f64> = [0.0, 0.0]
+            .into_iter()
+            .chain(inner)
+            .chain([2.0, 2.0])
+            .collect();
+        let poles = knots[1..knots.len() - 1].iter().map(|&t| [t, 0.0, 0.0]);
+        let kv = scx_nurbs::KnotVector::new(1, knots.clone()).unwrap();
+        let spline = scx_nurbs::NurbsCurve::new(kv, poles.collect(), None).unwrap();
+        let chart = Chart::new(Frame::WORLD, Sense::Forward, ChartKind::Plane).unwrap();
+        let ends = [Point2::new(0.0, 0.0), Point2::new(2.0, 0.0)];
+        let over = Extent1d::new(0.0, 2.0).unwrap();
+        let on = OnChart::new(Curve::Nurbs(std::sync::Arc::new(spline)), chart, over, ends);
+        let on = on.unwrap().reparametrized(shift).unwrap();
+        let curve = Curve2::OnChart(std::sync::Arc::new(on));
+        let (a, b) = (far, far + 1.0);
+        let part = part_work(&curve, a, b);
+        // the end knots may be within the rounding too
+        assert!((1001..=1005).contains(&part), "{part}");
+        // its points are read over a range too, and are counted where they are read again
+        let points: usize = [a, 0.5 * (a + b), b]
+            .map(|t| point_work(&curve, t))
+            .iter()
+            .sum();
+        assert!(point_work(&curve, b) >= 1000, "{points}");
+        assert_eq!(area_work(&curve, a, b, false), part);
+        assert_eq!(area_work(&curve, a, b, true), part + points);
+        // the quarters of so short a range end at one of its ends each: those of no length at `a` come
+        // first, then the whole of it, which a refusal leaves unread
+        let interval = Extent1d::new(a, b).unwrap();
+        let geom = UseGeom::Pcurve { curve, interval };
+        let one = EdgeUse::new(EdgeId::from_raw(0), Sense::Forward, geom);
+        let f = face(plane(), vec![LoopRecord::new(vec![one])]);
+        let mut asked = Vec::new();
+        let told = is_bounded(&f, &mut |work| {
+            asked.push(work);
+            work <= 1000
+        });
+        let (last, short) = asked.split_last().unwrap();
+        assert_eq!((told, *last), (None, part));
+        assert!(short.iter().all(|w| *w <= 5), "{asked:?}");
     }
 
     #[test]

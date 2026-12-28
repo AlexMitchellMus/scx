@@ -15,6 +15,8 @@ joins a model, what is required of it and what was measured, and reads each of t
   requirement it answers. Each result set keeps its own report number and plan reference.
   The plan can be in this file or named by an instance identifier and an optional list of
   document identifiers. The reader never fetches a plan.
+- Resolving a result set's plan reference against QIF documents supplied by the caller.
+  A missing document and conflicting copies of the plan are reported separately.
 - The part of a document of any system: its bodies, built and checked by
   [scx-step](../scx-step/README.md), their persistent identifiers and its requirements. What is not
   read, or what the document leaves open, is named.
@@ -25,6 +27,12 @@ It writes no measured results.
 
 - `write`: a `Part` to `Written`.
 - `read::results`: the measured values of a document.
+- `read::plan_document`: read each available document once. Call `PlanReference::resolve`
+  with the result document's identifier and the documents to search. Include the result
+  document itself for a reference to `ThisFile`. With no document list the resolver looks
+  for the instance in all supplied documents. With a list it requires every named copy.
+  Copies that agree may still mean different things by one local number: the answer names
+  those numbers (`unchecked`).
 - `read::model`: its part, with its bodies and requirements.
 - `Header`, `Part`, `Body`, `LengthUnit`: what to write.
 - `Uuid`, `Identified`, `EntityId`: the persistent identifiers.

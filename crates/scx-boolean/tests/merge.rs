@@ -368,8 +368,12 @@ fn the_boolean_is_the_selection_over_the_merge_of_its_operands() {
             // The Boolean asks the stages with its selection's pinch (PF2786); a selection
             // over a merge made without one reads the merge's tangent contacts for a pinch
             // first, work the Boolean does not do (and asks the stages again where one is).
+            // With the pinch of a rule that keeps one side of a cut the Boolean looks through its
+            // sections for a ring's strip: one unit for up to 64 looks (PF9842), and the
+            // merge's selection does not.
+            let strips = u64::from(op != BooleanOp::Union);
             assert!(
-                direct.report.work <= selected.report.work,
+                direct.report.work <= selected.report.work + strips,
                 "{op:?}: {} against {}",
                 direct.report.work,
                 selected.report.work

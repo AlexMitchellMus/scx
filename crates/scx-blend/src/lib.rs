@@ -83,7 +83,8 @@
 //! Between three faces (issue 669): [`blend_full`] replaces the face between two walls with the
 //! round of the one ball that touches all three ([`FullAsk`]). No size is asked: it reads the
 //! radius from the faces, hands the middle face's edges to [`blend`] and gives a [`MadeFull`]
-//! for each face made.
+//! for each face made. [`BlendedFull`] reports the design radii separately from the travel
+//! needed to reach the wall contacts at the ends of a wedge.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
@@ -147,6 +148,7 @@ mod flat_end;
 mod foot;
 mod free_cap;
 mod full;
+pub mod full_exact;
 mod gap_under;
 mod geom;
 mod graze;
@@ -249,6 +251,7 @@ mod tangent_split;
 mod tight;
 mod too_small;
 mod touch;
+mod touch_strip;
 mod touching_faces;
 mod trace;
 mod turn;
@@ -275,9 +278,9 @@ pub use corner::{
     BlendOptions, ChamferCorner, ChamfersMeet, CornerAt, CornerChoice, CornerError, CornerEvent,
     CornerRoute, CrossingMiss, EdgeExtension, EdgeOverflow, EdgeSetback, EdgeTurn, EndPickWhy,
     Fallback, LeastSetback, LeastSetbackError, MixedChamfers, MixedPatch, NamedFit, Order2Fill,
-    SetBack, SetbackError, SetbackStyleWhy, SetbackWhy, SmallTurns, SurfaceExtension, SweptRefusal,
-    TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback, patch_sphere, setbacks,
-    vertex_least_setback,
+    PastSide, SetBack, SetbackError, SetbackStyleWhy, SetbackWhy, SmallTurns, SurfaceExtension,
+    SweptRefusal, TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback,
+    patch_sphere, setbacks, vertex_least_setback,
 };
 pub use crease::CreaseError;
 pub use crease_sheet::{CreaseSheet, Inside, Lies, SheetFace, crease_sheet};

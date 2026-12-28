@@ -6,16 +6,89 @@
 //! leaves the face as it is.
 
 use core::f64::consts::TAU;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Draft, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::{Draft, EdgeId, EdgeShape, FaceId, FaceRecord, LoopRecord, VertexId};
+use scx_curve::circle_gap::circle_on_arc;
 use scx_curve::{Circle, Curve, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::interval::Ivl;
+use scx_num::math::EFF_ZERO_RAD;
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::Resolution;
 use scx_num::vector3d::Point3;
 use scx_surface::pcurve_of;
 
-use super::{InsertError, along_within, inside, invert_on, round_holds, same_circle};
+use super::{InsertError, along_within, inside, invert_on, not_told, round_holds, same_circle};
+
+/// Pays for `steps` places about to be looked at, and looks whether to stop: before every walk of a
+/// ring's lists, one that finds nothing too.
+pub(super) fn pay(steps: usize, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+    #[cfg(test)]
+    tests::tick(stop);
+    budget.charge(u64::try_from(steps).unwrap_or(u64::MAX))?;
+    Ok(stop.check()?)
+}
+
+/// The edges of a face that may be a ring, in order of their ids.
+#[derive(Debug, PartialEq)]
+pub(super) struct Sides {
+    /// Those that go.
+    pub(super) new: Vec<EdgeId>,
+    /// Those that take their place.
+    pub(super) old: Vec<EdgeId>,
+}
+
+impl Sides {
+    /// The new edges (`made`) of a face and its old ones; `None` where a side has none.
+    ///
+    /// Where both rims are rounded in one ask every edge is new: the loop with the first-made edge
+    /// is kept, as [`outlives`](super::outlives) keeps the first made of a closed pair. Each edge
+    /// must belong to just one of the two loops, once.
+    pub(super) fn of(
+        rec: &FaceRecord,
+        made: &BTreeSet<EdgeId>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, InsertError> {
+        let mut ids = |l: &LoopRecord| -> Result<Vec<EdgeId>, InsertError> {
+            pay(1 + l.uses.len(), budget, stop)?;
+            Ok(l.uses.iter().map(|u| u.edge).collect())
+        };
+        let (mut new, mut old) = (Vec::new(), Vec::new());
+        for l in &rec.loops {
+            for e in ids(l)? {
+                let side = if made.contains(&e) {
+                    &mut new
+                } else {
+                    &mut old
+                };
+                side.push(e);
+            }
+        }
+        let uses = new.len();
+        for side in [&mut new, &mut old] {
+            side.sort_unstable();
+            side.dedup();
+        }
+        if old.is_empty()
+            && let [a, b] = rec.loops.as_slice()
+            && uses == new.len()
+            && let Some(first) = new.first()
+        {
+            let (mut a, mut b) = (ids(a)?, ids(b)?);
+            a.sort_unstable();
+            b.sort_unstable();
+            (old, new) = if a.first() == Some(first) {
+                (a, b)
+            } else {
+                (b, a)
+            };
+        }
+        Ok((!new.is_empty() && !old.is_empty()).then_some(Self { new, old }))
+    }
+}
 
 /// A ring that goes: what is done to it, in this order.
 #[derive(Debug, Default, PartialEq)]
@@ -36,7 +109,7 @@ pub(super) struct Cuts {
 }
 
 /// The `nth` piece of an edge from its start, `0` where it is not cut.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Piece {
     pub(super) edge: EdgeId,
     pub(super) nth: usize,
@@ -46,12 +119,15 @@ pub(super) struct Piece {
 pub(super) type Apart<'a> =
     dyn Fn([(EdgeId, Extent1d); 2], &mut Budget) -> Result<bool, InsertError> + 'a;
 
+/// Of two vertices that become one, the one kept, then the one gone.
+pub(super) type Survivor<'a> =
+    dyn Fn([VertexId; 2], &mut Budget) -> Result<[VertexId; 2], InsertError> + 'a;
+
 /// What the ring `face` is read with.
 pub(super) struct RingReader<'a> {
     pub(super) draft: &'a Draft,
     pub(super) face: FaceId,
-    /// Of two vertices that become one, the one kept, then the one gone.
-    pub(super) survivor: &'a dyn Fn([VertexId; 2]) -> [VertexId; 2],
+    pub(super) survivor: &'a Survivor<'a>,
     pub(super) apart: &'a Apart<'a>,
     pub(super) reach: f64,
     pub(super) res: Resolution,
@@ -96,13 +172,14 @@ impl<'a> RingReader<'a> {
     /// Arcs of one circle whose pieces do not match one for one: [`InsertError::Ring`]. Other curves
     /// not decided to be one: [`InsertError::OneCurve`].
     // perf: a projection per vertex left inside the other side, a curve-to-surface gap per piece and
-    // face it goes on, and a curve-to-curve gap per piece (each way beside a rail that is no circle)
+    // face it goes on, and a curve-to-curve gap per piece each way beside a rail that is no circle
     pub(super) fn read(
         &self,
         new: &[EdgeId],
         old: &[EdgeId],
         budget: &mut Budget,
     ) -> Result<Option<Taken>, InsertError> {
+        self.pay(new.len() + old.len(), budget)?;
         let (Some(mut a), Some(mut b)) = (self.arcs(new), self.arcs(old)) else {
             return Ok(None);
         };
@@ -114,20 +191,22 @@ impl<'a> RingReader<'a> {
             Told::Circle => Err(InsertError::Ring { face: self.face }),
             Told::Loops => Ok(None),
         };
-        let Some(merges) = self.merges(&mut a, &mut b) else {
+        let within = self.within(told, &a, &b);
+        let Some(merges) = self.merges(&mut a, &mut b, within, budget)? else {
             return unmatched();
         };
-        if !(self.cut(&mut a, &b, budget)? && self.cut(&mut b, &a, budget)?) {
+        if !(self.cut(&mut a, &b, within, budget)? && self.cut(&mut b, &a, within, budget)?) {
             return unmatched();
         }
+        self.pay(a.iter().chain(&b).map(|x| 1 + x.cuts.len()).sum(), budget)?;
         let (Some(news), Some(olds)) = (stretches(&a), stretches(&b)) else {
             return unmatched();
         };
-        let Some(pairs) = self.pairs(&news, &olds, budget)? else {
+        let Some(pairs) = self.pairs(&news, &olds, within, budget)? else {
             return unmatched();
         };
         for (n, o) in &pairs {
-            for f in self.beside(n.piece.edge) {
+            for f in self.beside(n.piece.edge, budget)? {
                 if !self.holds(f, o, budget)? {
                     return Ok(None);
                 }
@@ -135,26 +214,14 @@ impl<'a> RingReader<'a> {
         }
         let mut open = false;
         for (n, o) in &pairs {
+            self.pay(1, budget)?;
             if (self.apart)([(o.piece.edge, o.over), (n.piece.edge, n.over)], budget)? {
                 return unmatched();
             }
-            let mut ways = vec![(*o, *n)];
-            if told == Told::Loops {
-                ways.push((*n, *o));
-            }
-            for (on, x) in ways {
-                match along_within(
-                    (on.curve, &on.over),
-                    (x.curve, &x.over),
-                    self.reach,
-                    budget,
-                    self.stop,
-                )? {
-                    Some(true) => {}
-                    Some(false) => return unmatched(),
-                    None if told == Told::Circle => return unmatched(),
-                    None => open = true,
-                }
+            match self.runs_with(n, o, within, budget)? {
+                Some(true) => {}
+                Some(false) => return unmatched(),
+                None => open = true,
             }
         }
         if open {
@@ -175,6 +242,20 @@ impl<'a> RingReader<'a> {
             cuts,
             pairs,
         }))
+    }
+
+    fn pay(&self, steps: usize, budget: &mut Budget) -> Result<(), InsertError> {
+        pay(steps, budget, self.stop)
+    }
+
+    /// How near points of the two sides are one: the reach, and for two circles what the rounding of
+    /// their coordinates alone may add ([`not_told`], row `PF10289`), as the two rims are read.
+    fn within(&self, told: Told, a: &[Arc<'_>], b: &[Arc<'_>]) -> f64 {
+        let more = match (told, a.first(), b.first()) {
+            (Told::Circle, Some(a), Some(b)) => not_told(a.curve, b.curve, self.reach),
+            _ => 0.0,
+        };
+        self.reach + more
     }
 
     /// The edges `set` as they are; `None` where one has no curve.
@@ -214,9 +295,8 @@ impl<'a> RingReader<'a> {
                 })
                 .collect::<Option<Vec<(Circle, Extent1d)>>>()
         };
-        let count = (new.len() + old.len()) as u64;
+        self.pay(new.len() + old.len(), budget)?;
         if let (Some(a), Some(b)) = (circles(new), circles(old)) {
-            budget.charge(count)?;
             let Some((first, _)) = a.first().or_else(|| b.first()) else {
                 return Ok(None);
             };
@@ -227,7 +307,7 @@ impl<'a> RingReader<'a> {
             let one = a
                 .iter()
                 .chain(&b)
-                .all(|(c, _)| same_circle(first, c) <= self.reach);
+                .all(|(c, _)| same_circle(first, c) <= self.within(Told::Circle, new, old));
             return Ok((one && whole(&a) && whole(&b)).then_some(Told::Circle));
         }
         let Some(rec) = self.draft.face(self.face).map(scx_brep::Face::record) else {
@@ -236,50 +316,108 @@ impl<'a> RingReader<'a> {
         let [l, m] = rec.loops.as_slice() else {
             return Ok(None);
         };
-        let all = |l: &scx_brep::LoopRecord, set: &[Arc<'_>]| {
-            l.uses.len() == set.len() && l.uses.iter().all(|u| set.iter().any(|x| x.edge == u.edge))
+        let [mut news, mut olds] = [new, old].map(|x| x.iter().map(|x| x.edge).collect::<Vec<_>>());
+        news.sort_unstable();
+        olds.sort_unstable();
+        let mut all = |l: &LoopRecord, set: &[EdgeId]| -> Result<bool, InsertError> {
+            if l.uses.len() != set.len() {
+                return Ok(false);
+            }
+            self.pay(set.len(), budget)?;
+            Ok(l.uses.iter().all(|u| set.binary_search(&u.edge).is_ok()))
         };
-        if !((all(l, new) && all(m, old)) || (all(l, old) && all(m, new))) {
+        if !((all(l, &news)? && all(m, &olds)?) || (all(l, &olds)? && all(m, &news)?)) {
             return Ok(None);
         }
-        budget.charge(count)?;
-        let near = |x: &Arc<'_>, by: &[Arc<'_>]| {
-            let p = x.curve.point(x.over.mid());
-            by.iter().any(|y| {
-                let b = y.curve.enclose_over(y.over.min(), y.over.max());
-                [(b.x, p.x), (b.y, p.y), (b.z, p.z)]
-                    .iter()
-                    .all(|(b, p)| b.lo - self.reach <= *p && *p <= b.hi + self.reach)
-            })
-        };
-        let both = old.iter().all(|x| near(x, new)) && new.iter().all(|x| near(x, old));
+        let (a, b) = (self.places(new, budget)?, self.places(old, budget)?);
+        let both = self.near(&b, &a, budget)? && self.near(&a, &b, budget)?;
         Ok(both.then_some(Told::Loops))
     }
 
-    /// The vertices of the two sides that become one, each new end with the first old one within
-    /// the reach, and the sides' ends as they are then; `None` where a vertex is not there.
-    fn merges(&self, new: &mut [Arc<'a>], old: &mut [Arc<'a>]) -> Option<Vec<[VertexId; 2]>> {
+    /// The middle of each arc of `set` and the box it lies in, a unit for each pole of a net's row.
+    fn places(
+        &self,
+        set: &[Arc<'_>],
+        budget: &mut Budget,
+    ) -> Result<Vec<(Point3, [Ivl; 3])>, InsertError> {
+        let place = |x: &Arc<'_>| {
+            let poles = match x.curve {
+                Curve::Nurbs(c) => c.points().len(),
+                _ => 1,
+            };
+            self.pay(poles, budget)?;
+            let b = x.curve.enclose_over(x.over.min(), x.over.max());
+            Ok((x.curve.point(x.over.mid()), [b.x, b.y, b.z]))
+        };
+        set.iter().map(place).collect()
+    }
+
+    /// Whether the middle of each of `set` is within the reach of the box of one of `by`.
+    fn near(
+        &self,
+        set: &[(Point3, [Ivl; 3])],
+        by: &[(Point3, [Ivl; 3])],
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        for (p, _) in set {
+            let mut found = false;
+            for (_, b) in by {
+                self.pay(1, budget)?;
+                found = b
+                    .iter()
+                    .zip([p.x, p.y, p.z])
+                    .all(|(b, p)| b.lo - self.reach <= p && p <= b.hi + self.reach);
+                if found {
+                    break;
+                }
+            }
+            if !found {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The vertices of the two sides that become one, each new end with the first old one `within`
+    /// that, and the sides' ends as they are then; `None` where a vertex is not there.
+    fn merges(
+        &self,
+        new: &mut [Arc<'a>],
+        old: &mut [Arc<'a>],
+        within: f64,
+        budget: &mut Budget,
+    ) -> Result<Option<Vec<[VertexId; 2]>>, InsertError> {
+        let arcs = new.len() + old.len();
+        self.pay(arcs, budget)?;
         let mut merges = Vec::new();
+        let mut olds = ends_of(old);
         for v in ends_of(new) {
-            let olds = ends_of(old);
-            if olds.contains(&v) {
+            if olds.binary_search(&v).is_ok() {
                 continue;
             }
-            let at = self.point(v)?;
-            let one = olds.into_iter().find(|&w| {
-                self.point(w)
-                    .is_some_and(|p| (p - at).length() <= self.reach)
-            });
+            let Some(at) = self.point(v) else {
+                return Ok(None);
+            };
+            let mut one = None;
+            for &w in &olds {
+                self.pay(1, budget)?;
+                if self.point(w).is_some_and(|p| (p - at).length() <= within) {
+                    one = Some(w);
+                    break;
+                }
+            }
             let Some(w) = one else { continue };
-            let [keep, gone] = (self.survivor)([w, v]);
+            let [keep, gone] = (self.survivor)([w, v], budget)?;
+            self.pay(arcs, budget)?;
             for x in new.iter_mut().chain(old.iter_mut()) {
                 for end in x.ends.iter_mut().filter(|end| **end == gone) {
                     *end = keep;
                 }
             }
+            olds = ends_of(old);
             merges.push([keep, gone]);
         }
-        Some(merges)
+        Ok(Some(merges))
     }
 
     /// Cuts the arcs `side` where the ends of `by` that are none of theirs stand inside them;
@@ -288,17 +426,22 @@ impl<'a> RingReader<'a> {
         &self,
         side: &mut [Arc<'_>],
         by: &[Arc<'_>],
+        within: f64,
         budget: &mut Budget,
     ) -> Result<bool, InsertError> {
+        self.pay(side.len() + by.len(), budget)?;
         let own = ends_of(side);
-        for v in ends_of(by).into_iter().filter(|v| !own.contains(v)) {
-            budget.charge(1)?;
+        for v in ends_of(by) {
+            if own.binary_search(&v).is_ok() {
+                continue;
+            }
             let Some(p) = self.point(v) else {
                 return Ok(false);
             };
             let mut inside_one = false;
             for x in side.iter_mut() {
-                if let Some(t) = inside(x.curve, x.over, p, self.reach, budget, self.stop)? {
+                self.pay(1, budget)?;
+                if let Some(t) = inside(x.curve, x.over, p, within, budget, self.stop)? {
                     x.cuts.push((t, v));
                     inside_one = true;
                     break;
@@ -309,6 +452,7 @@ impl<'a> RingReader<'a> {
             }
         }
         for x in side {
+            self.pay(1 + x.cuts.len(), budget)?;
             x.cuts.sort_by(|p, q| p.0.total_cmp(&q.0));
         }
         Ok(true)
@@ -321,51 +465,105 @@ impl<'a> RingReader<'a> {
         &self,
         news: &'s [Stretch<'a>],
         olds: &'s [Stretch<'a>],
+        within: f64,
         budget: &mut Budget,
     ) -> Result<Option<Vec<(&'s Stretch<'a>, &'s Stretch<'a>)>>, InsertError> {
         if news.len() != olds.len() {
             return Ok(None);
         }
-        let mut pairs: Vec<(&Stretch<'_>, &Stretch<'_>)> = Vec::with_capacity(news.len());
+        self.pay(news.len() + olds.len(), budget)?;
+        // those between the same vertices together, in the order they were, each with whether it is
+        // taken
+        let mut by_ends: BTreeMap<[VertexId; 2], Vec<(&'s Stretch<'a>, bool)>> = BTreeMap::new();
+        for o in olds {
+            by_ends.entry(o.ends).or_default().push((o, false));
+        }
+        let mut pairs = Vec::with_capacity(news.len());
         for n in news {
-            let ends: Vec<&Stretch<'_>> = olds.iter().filter(|o| o.ends == n.ends).collect();
-            let found = if let [o] = ends.as_slice() {
-                Some(*o)
+            self.pay(1, budget)?;
+            let Some(ends) = by_ends.get_mut(&n.ends) else {
+                return Ok(None);
+            };
+            let found = if let [_] = ends.as_slice() {
+                Some(0)
             } else {
                 let mid = n.curve.point(n.over.mid());
                 let mut found = None;
-                for o in ends {
-                    budget.charge(1)?;
+                for (k, (o, _)) in ends.iter().enumerate() {
+                    self.pay(1, budget)?;
                     if let Some(Inversion::Inside(foot)) =
                         invert_on(o.curve, &o.over, mid, budget, self.stop)?
-                        && (o.curve.point(foot.at) - mid).length() <= self.reach
+                        && (o.curve.point(foot.at) - mid).length() <= within
                     {
-                        found = Some(o);
+                        found = Some(k);
                         break;
                     }
                 }
                 found
             };
-            let Some(o) = found.filter(|o| pairs.iter().all(|(_, p)| p.piece != o.piece)) else {
+            let Some((o, taken)) = found.and_then(|k| ends.get_mut(k)) else {
                 return Ok(None);
             };
-            pairs.push((n, o));
+            if core::mem::replace(taken, true) {
+                return Ok(None);
+            }
+            pairs.push((n, *o));
         }
         Ok(Some(pairs))
     }
 
+    /// Whether the stretches `n` and `o` run along each other from end to end, each `within` that of
+    /// the other everywhere; `None` where that is not decided.
+    ///
+    /// Two arcs about one axis in parallel planes, but for a rounding ([`one_axis`]), are a gap apart
+    /// that is constant only where they are exactly coaxial, and each is bounded over its own angles
+    /// against the other's in closed form ([`circle_on_arc`]): a search for that gap ends with a
+    /// bracket too wide to say anything of two that are just the reach apart (row `PF10289`). The gap of any other two, tilted or off one axis, changes along them, and what
+    /// holds at their ends and middles says nothing of the rest: it is searched for both ways.
+    fn runs_with(
+        &self,
+        n: &Stretch<'_>,
+        o: &Stretch<'_>,
+        within: f64,
+        budget: &mut Budget,
+    ) -> Result<Option<bool>, InsertError> {
+        self.pay(2, budget)?;
+        if let (Curve::Circle(c), Curve::Circle(d)) = (n.curve, o.curve)
+            && one_axis(c, d)
+            && circle_on_arc(c, n.over, d, o.over, within)
+            && circle_on_arc(d, o.over, c, n.over, within)
+        {
+            return Ok(Some(true));
+        }
+        let mut all = Some(true);
+        for (on, x) in [(o, n), (n, o)] {
+            match along_within(
+                (on.curve, &on.over),
+                (x.curve, &x.over),
+                self.reach,
+                budget,
+                self.stop,
+            )? {
+                Some(true) => {}
+                Some(false) => return Ok(Some(false)),
+                None => all = None,
+            }
+        }
+        Ok(all)
+    }
+
     /// The faces edge `e` bounds beside the ring.
-    fn beside(&self, e: EdgeId) -> Vec<FaceId> {
-        let mut faces: Vec<FaceId> = self
-            .draft
-            .edge(e)
+    fn beside(&self, e: EdgeId, budget: &mut Budget) -> Result<Vec<FaceId>, InsertError> {
+        let edge = self.draft.edge(e);
+        self.pay(1 + edge.map_or(0, |e| e.fins().len()), budget)?;
+        let mut faces: Vec<FaceId> = edge
             .into_iter()
             .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
             .filter(|&f| f != self.face)
             .collect();
         faces.sort_unstable();
         faces.dedup();
-        faces
+        Ok(faces)
     }
 
     /// Whether face `f` is proved to hold the old stretch `o` put on it. One whose distance is not
@@ -389,6 +587,24 @@ impl<'a> RingReader<'a> {
     fn point(&self, v: VertexId) -> Option<Point3> {
         self.draft.vertex(v).map(scx_brep::Vertex::point)
     }
+}
+
+/// Whether two circles stand about one axis in parallel planes, but for the rounding of their
+/// coordinates. A screen: the gap between them is the same all round only where they are exactly
+/// coaxial, and the caller bounds it.
+fn one_axis(a: &Circle, b: &Circle) -> bool {
+    let (p, q, z) = (
+        a.frame().origin(),
+        b.frame().origin(),
+        b.frame().z().as_vec(),
+    );
+    let place = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+    let far = place(p)
+        .max(place(q))
+        .max(a.radius().mm())
+        .max(b.radius().mm());
+    a.frame().z().as_vec().cross(z).length() <= EFF_ZERO_RAD
+        && (p - q).cross(z).length() <= rounding_of_copies(far).mm()
 }
 
 /// The ends of `side`, each once.
@@ -423,7 +639,7 @@ fn stretches<'a>(side: &[Arc<'a>]) -> Option<Vec<Stretch<'a>>> {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
-mod tests {
+pub(super) mod tests {
     use core::f64::consts::PI;
 
     use scx_brep::{EdgeGeom, EdgeUse, FaceRecord, LoopRecord, ShellRecord, UseGeom, VertexRecord};
@@ -439,6 +655,36 @@ mod tests {
 
     /// What the insert joins two vertices within: twice the resolution, and a trace's bound.
     const REACH: f64 = 2.42e-5;
+
+    /// The runs stopped during their walks, each known by its own [`Stop`], and how many more times
+    /// [`pay`] looks before that is set.
+    static LOOKS: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
+
+    /// Sets `stop` once [`pay`] has looked as often as [`stopped_after`] says.
+    pub(super) fn tick(stop: &Stop) {
+        let key = std::ptr::from_ref(stop) as usize;
+        let mut runs = LOOKS.lock().unwrap();
+        if let Some(run) = runs.iter_mut().find(|r| r.0 == key) {
+            match run.1.checked_sub(1) {
+                Some(left) => run.1 = left,
+                None => stop.set(),
+            }
+        }
+    }
+
+    /// `run` with its `stop` set at the look after `looks` of them, as one that comes during its
+    /// walks.
+    pub(in crate::insert) fn stopped_after<T>(
+        stop: &Stop,
+        looks: usize,
+        run: impl FnOnce() -> T,
+    ) -> T {
+        let key = std::ptr::from_ref(stop) as usize;
+        LOOKS.lock().unwrap().push((key, looks));
+        let out = run();
+        LOOKS.lock().unwrap().retain(|r| r.0 != key);
+        out
+    }
 
     fn mm(x: f64) -> Length {
         Length::from_mm(x)
@@ -496,7 +742,7 @@ mod tests {
         let reader = RingReader {
             draft,
             face,
-            survivor: &|[a, b]| if b < a { [b, a] } else { [a, b] },
+            survivor: &|[a, b], _| Ok(if b < a { [b, a] } else { [a, b] }),
             apart: &|_, _| Ok(false),
             reach: REACH,
             res: Resolution::default(),
@@ -627,6 +873,60 @@ mod tests {
             let top = face(&mut draft, plane(), &[&old, &new]);
             let got = read(&draft, top, &new, &old).unwrap();
             assert_eq!(got.is_none(), spike, "{got:?}");
+        }
+    }
+
+    /// Two circles about the origin, both from the X axis and split at 60 degrees, the first of
+    /// `radii` tilted about that axis by the angle of sine `sin`, as the two rims of a ring. The rim
+    /// `new` of the two is the new one, and lies on faces that hold the other.
+    fn tilted(radii: [f64; 2], sin: f64, new: usize) -> Result<Option<Taken>, InsertError> {
+        let mut draft = Draft::new();
+        let z = Vec3::new(0.0, -sin, (1.0 - sin * sin).sqrt());
+        let frames = [
+            Frame::new(Point3::ORIGIN, z, Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+            up(0.0),
+        ];
+        let rims = [0, 1].map(|k: usize| {
+            let circle = Circle::new(frames[k], mm(radii[k]), Sense::Forward).unwrap();
+            let [a, b] = [0.0, PI / 3.0].map(|t| {
+                let v = VertexRecord::new(circle.point(t));
+                draft.add_vertex(v).unwrap()
+            });
+            [([0.0, PI / 3.0], [a, b]), ([PI / 3.0, TAU], [b, a])].map(|([from, to], ends)| {
+                let shape = EdgeShape::Curve {
+                    curve: Curve::Circle(circle),
+                    interval: Extent1d::new(from, to).unwrap(),
+                };
+                draft.add_edge(EdgeGeom::new(shape, ends)).unwrap()
+            })
+        });
+        let old = 1 - new;
+        for e in rims[new] {
+            face(&mut draft, Surface::Plane(Plane::new(frames[old])), &[&[e]]);
+        }
+        let top = Surface::Plane(Plane::new(up(0.0)));
+        let top = face(&mut draft, top, &[&rims[new], &rims[old]]);
+        read(&draft, top, &rims[new], &rims[old])
+    }
+
+    /// Review 1369C: two tilted circles whose ends and middles are all within the reach of each other,
+    /// and which part by more at 270 degrees, inside the long arc. They are not one, whichever of the
+    /// two is new. The controls, one with half the tilt and one about one axis, are.
+    #[test]
+    fn tilted_circles_that_part_between_their_middles_are_not_one() {
+        // the reach is 1.21 times 2e-5 here
+        let (r, big) = (1.21e-4, 1.210_012_1e-4);
+        let sin: f64 = 0.1999;
+        let (h, out) = (r * sin, big - r * (1.0 - sin * sin).sqrt());
+        assert!(scx_num::fmath::hypot(h, out) > REACH && r * sin + big - r < REACH);
+        for new in [0, 1] {
+            let got = tilted([r, big], sin, new);
+            assert!(!matches!(got, Ok(Some(_))), "{new}: {got:?}");
+            for clear in [0.1, 0.0] {
+                let got = tilted([r, big], clear, new);
+                let taken = got.unwrap().unwrap();
+                assert_eq!(taken.pairs.len(), 2, "{new} {clear}");
+            }
         }
     }
 }

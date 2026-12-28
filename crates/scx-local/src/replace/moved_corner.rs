@@ -74,6 +74,7 @@
 //! end instead of a root on another turn").
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_brep::{EdgeShape, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
@@ -90,6 +91,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::patch::Jet;
 use scx_surface::{Plane, Surface, SurfaceError};
 
+use super::turned_arc::Flank;
 use super::{SIDES, SQUARE, Work, absent};
 use crate::error::LocalError;
 
@@ -123,6 +125,9 @@ pub(crate) struct Moves {
     /// here stays. Empty where the caller knows none: no place is read.
     pub(crate) along: BTreeMap<FaceId, f64>,
     places: BTreeMap<(VertexId, [FaceId; 3]), Option<Place>>,
+    /// The surfaces read for a thread's flank, by where each is kept, with what they were read as
+    /// ([`super::turned_arc`]).
+    pub(super) flanks: BTreeMap<usize, (Surface, Option<Arc<Flank>>)>,
     /// Where the moves point each corner, read once.
     pointed: BTreeMap<(VertexId, [FaceId; 3]), Option<Point3>>,
 }
@@ -132,6 +137,7 @@ impl Moves {
     pub(crate) const fn new(along: BTreeMap<FaceId, f64>) -> Self {
         Self {
             along,
+            flanks: BTreeMap::new(),
             places: BTreeMap::new(),
             pointed: BTreeMap::new(),
         }

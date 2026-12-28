@@ -280,7 +280,7 @@ impl VolumeMap {
             Self::Twist(t) => twist_curve(t, curve, over),
             Self::Chain(maps) => {
                 let mut at = (curve.clone(), over, CurveParam::Same);
-                for m in maps.iter() {
+                for m in maps.maps() {
                     let Some((c, e, p)) = m.exact_curve(&at.0, at.1)? else {
                         return Ok(None);
                     };

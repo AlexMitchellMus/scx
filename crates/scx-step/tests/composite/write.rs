@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Writing: what is read back is what was written, and what cannot be is refused.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use scx_brep::op::PlainCx;
@@ -12,7 +13,7 @@ use scx_p21::part42::geom::{Curve, Placement, Surface, Vector};
 use scx_p21::protocol::Ap242Edition;
 use scx_step::composite::validation::{Outcome, Quantity, areas, compare};
 use scx_step::composite::{
-    Basis, Composites, Outline, PlyKind, Segment, ShapeKind, TableKind, read,
+    Basis, Composites, OrientationKind, Outline, PlyKind, Segment, ShapeKind, TableKind, read,
 };
 use scx_step::write::composite::{
     Angle, Composite, Ply, PlyShape, Record, Rosette, Sequence, Stock, Table,
@@ -79,6 +80,7 @@ pub(super) fn four(sheets: &[Brep]) -> Composite<'_> {
             material: Some(0),
             thickness: Some(0.125),
             angle: Some(Angle {
+                kind: OrientationKind::default(),
                 radians: degrees.to_radians(),
                 name,
                 rosette: 0,
@@ -227,13 +229,139 @@ fn four_plies_come_back() {
     assert!(ex.header.schemas()[0].contains("10303 442 7 1 4"));
 }
 
+/// The three relationships have the same endpoints and measure in the source files.
+/// A change to another ply must not turn a laid or draped angle into the general one.
+#[test]
+fn ply_angle_kinds_come_back_with_their_basis() {
+    assert_eq!(OrientationKind::default(), OrientationKind::Unspecified);
+    let sheets = sheets();
+    let b = sheet(0.0);
+    let mut parts = parts(&b);
+    parts.push(Part {
+        name: "wing",
+        children: vec![Child::new(0, Frame::WORLD.turned(0.5).unwrap())],
+        ..Part::default()
+    });
+    let source = plate("PLY_LAMINATE", &FOUR, 30.0).file.whole();
+    for (record, kind) in [
+        ("PLY_ORIENTATION_ANGLE", OrientationKind::Unspecified),
+        ("LAID_ORIENTATION_ANGLE", OrientationKind::Laid),
+        ("DRAPED_ORIENTATION_ANGLE", OrientationKind::Draped),
+    ] {
+        let text = source.replace("PLY_ORIENTATION_ANGLE", record);
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let before = read(&ex, &ReadOptions::default());
+        let mut c = four(&sheets);
+        c.rosettes[0].basis = before.rosettes[0].basis.clone();
+        for (ply, from) in c.plies.iter_mut().zip(before.entries(&before.tables[0])) {
+            let o = before.orientation(&before.tables[0], from).unwrap();
+            assert_eq!(o.kind, kind);
+            ply.angle = Some(Angle {
+                kind: o.kind,
+                radians: o.angle,
+                name: &o.name,
+                rosette: o.rosette.unwrap(),
+            });
+        }
+        c.plies[3].name = "edited";
+        let doc = Document::default();
+        let opts = strict().in_edition(Ap242Edition::Fourth);
+        let w = write_composite(&parts, 1, &c, &opts, &mut PlainCx::new().cx(&doc)).unwrap();
+        let text = w.into_parts().0.text;
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let back = read(&ex, &ReadOptions::default());
+        assert_eq!(back.unread, []);
+        let t = &back.tables[0];
+        assert_eq!(back.entries(t).last().unwrap().name, "edited");
+        let ply = back.entries(t).nth(1).unwrap();
+        let o = back.orientation(t, ply).unwrap();
+        assert_eq!(o.kind, kind);
+        assert!(near(o.angle, 45_f64.to_radians()));
+        let basis = &back.rosettes[o.rosette.unwrap()];
+        assert_eq!(basis.basis, before.rosettes[0].basis);
+        // Check the relationship itself, independently of how the reader names its kind.
+        assert!(
+            ex.instances()
+                .any(|(_, e)| e.record(record).is_some_and(|p| {
+                    p[2].as_ref_id() == Some(basis.entity) && p[3].as_ref_id() == Some(o.entity)
+                }))
+        );
+    }
+}
+
+/// One angle stated on one basis as two kinds, or as a kind on no basis beside it, is still one
+/// angle: the fibres run where they did, and the values the file states of its layers hold.
+#[test]
+fn a_second_kind_of_one_angle_changes_neither_fibres_nor_counts() {
+    let sheets = sheets();
+    let b = sheet(0.0);
+    let ex = written(&parts(&b), &four(&sheets), &strict()).unwrap();
+    let plain = read(&ex, &ReadOptions::default());
+    let fibres = |c: &Composites| -> Vec<_> {
+        let t = &c.tables[0];
+        c.entries(t).map(|p| c.fibre(t, p)).collect()
+    };
+    assert!(fibres(&plain).iter().all(Option::is_some));
+    let links: Vec<_> = plain
+        .entries(&plain.tables[0])
+        .map(|p| {
+            let o = &p.orientations[0];
+            (plain.rosettes[o.rosette.unwrap()].entity, o.entity)
+        })
+        .collect();
+    let base = scx_p21::write(&ex).unwrap();
+    for (record, kinds, one) in [
+        (
+            "LAID_ORIENTATION_ANGLE('','',#B,#A)",
+            &[OrientationKind::Laid][..],
+            false,
+        ),
+        (
+            "DRAPED_ORIENTATION_ANGLE('','',$,#A)",
+            &[OrientationKind::Draped],
+            true,
+        ),
+        (
+            "(DRAPED_ORIENTATION_ANGLE()LAID_ORIENTATION_ANGLE()PLY_ORIENTATION_ANGLE()\
+             REPRESENTATION_RELATIONSHIP('','',#B,#A))",
+            &[OrientationKind::Laid, OrientationKind::Draped],
+            false,
+        ),
+    ] {
+        let mut more = String::new();
+        for (k, (basis, angle)) in links.iter().enumerate() {
+            let record = record
+                .replace("#B", &format!("#{basis}"))
+                .replace("#A", &format!("#{angle}"));
+            writeln!(more, "#{}={record};", 900_000 + k).unwrap();
+        }
+        let end = base.rfind("ENDSEC;").unwrap();
+        let text = format!("{}{more}{}", &base[..end], &base[end..]);
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let c = read(&ex, &ReadOptions::default());
+        assert_eq!(fibres(&c), fibres(&plain), "{record}");
+        assert_eq!(all_match(&ex, &c), 8 + 6 + 4);
+        let t = &c.tables[0];
+        for p in c.entries(t) {
+            let read: Vec<_> = p.orientations.iter().map(|o| o.kind).collect();
+            assert_eq!(read[0], OrientationKind::Unspecified);
+            assert_eq!(&read[1..], kinds);
+            let o = c.orientation(t, p);
+            assert_eq!(o.is_some(), one, "{record}");
+            assert!(o.is_none_or(|o| o.rosette.is_some()));
+        }
+    }
+}
+
 /// An earlier edition does not hold layers: asked for by name it is written without them, each
 /// table listed, or refused where nothing may be left out.
 #[test]
 fn an_earlier_edition_has_no_layers() {
     let sheets = sheets();
     let b = sheet(0.0);
-    let c = four(&sheets);
+    let mut c = four(&sheets);
+    c.plies[1].angle.as_mut().unwrap().kind = OrientationKind::Laid;
+    c.plies[2].angle.as_mut().unwrap().kind = OrientationKind::Draped;
     let doc = Document::default();
     for asked in [
         Ap242Edition::First,
@@ -244,8 +372,10 @@ fn an_earlier_edition_has_no_layers() {
             first: Ap242Edition::Fourth,
         };
         let opts = WriteOptions::default().in_edition(asked);
+        let plan = plan_composite(&parts(&b), 0, &c, &opts, &mut PlainCx::new().cx(&doc)).unwrap();
         let w = write_composite(&parts(&b), 0, &c, &opts, &mut PlainCx::new().cx(&doc)).unwrap();
         assert_eq!((w.edition, &w.needing[..]), (asked, &[][..]));
+        assert_eq!(plan.omitted, w.omitted);
         let omitted = Omitted::Composite {
             record: Record::Table(0),
             cause: cause.clone(),
@@ -255,7 +385,10 @@ fn an_earlier_edition_has_no_layers() {
         let plain = write(&parts(&b), 0, &opts, &mut PlainCx::new().cx(&doc)).unwrap();
         assert_eq!(w.into_parts().0.text, plain.into_parts().0.text);
 
-        let e = written(&parts(&b), &c, &opts.refusing_unwritable()).unwrap_err();
+        let strict = opts.refusing_unwritable();
+        let e = written(&parts(&b), &c, &strict).unwrap_err();
+        let planned = plan_composite(&parts(&b), 0, &c, &strict, &mut PlainCx::new().cx(&doc));
+        assert_eq!(planned.unwrap_err(), e);
         assert_eq!(e, WriteError::Composite { cause });
         assert_eq!(e.name(), "step_composite_edition");
         let line = e.one_line().to_string();
@@ -339,6 +472,7 @@ fn a_composite_assembly_with_everything() {
     ];
     let at = |rosette, radians| {
         Some(Angle {
+            kind: OrientationKind::default(),
             radians,
             name: "",
             rosette,
@@ -977,6 +1111,7 @@ fn again(ex: &Exchange) -> Exchange {
                 thickness: p.thickness,
                 percentage: p.percentage,
                 angle: p.orientations.first().map(|o| Angle {
+                    kind: o.kind,
                     radians: o.angle,
                     name: &o.name,
                     rosette: o.rosette.unwrap(),
@@ -1205,6 +1340,7 @@ fn every_ply_in_every_table_comes_back_or_is_left_out() {
                         3 => p.percentage = Some(40.0),
                         _ => {
                             p.angle = Some(Angle {
+                                kind: OrientationKind::default(),
                                 radians: 0.5,
                                 name: "a",
                                 rosette: 0,
@@ -1370,6 +1506,7 @@ fn geometry_with_no_form_leaves_the_table_out() {
 fn layers_of_one_part_need_one_angle() {
     let angle = |radians, rosette| {
         Some(Angle {
+            kind: OrientationKind::default(),
             radians,
             name: "a",
             rosette,
@@ -1401,7 +1538,9 @@ fn layers_of_one_part_need_one_angle() {
     assert_eq!(kept_come_back(&layers([angle(0.5, 0); 2])), (2, None));
     assert_eq!(kept_come_back(&layers([None; 2])), (2, None));
     let differ = Some(CompositeCause::Angles { ply: 1 });
-    for other in [angle(0.75, 0), angle(0.5, 1), None] {
+    let mut laid = angle(0.5, 0);
+    laid.as_mut().unwrap().kind = OrientationKind::Laid;
+    for other in [angle(0.75, 0), angle(0.5, 1), laid, None] {
         assert_eq!(kept_come_back(&layers([angle(0.5, 0), other])).1, differ);
     }
     let mut c = layers([None; 2]);

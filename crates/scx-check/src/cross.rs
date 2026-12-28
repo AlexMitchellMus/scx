@@ -116,6 +116,13 @@
 //! A parallel ruling or an inconclusive bound leaves the pair undecided
 //! by this test (module `ruling`).
 //!
+//! At the end of a cylinder beside a blend (#798), project the cylinder
+//! less its rim strips and the whole blend onto the cylinder's axis.
+//! A strict gap leaves every common point in a cylinder strip, even
+//! where a band on the blend near a pole is too narrow to prove.
+//! Only a pair sharing an edge is decided this way. Shell contacts
+//! still need the full coincidence reach ("Asks apart").
+//!
 //! **Narrow ends** (row `PF1811`, the `narrow` module). A face with a curve edge's pcurve on
 //! each of two opposite sides of its box (a chamfer between its rails) is no wider across,
 //! near an end where the surface collapses, than twice the allowance: every point there lies
@@ -3745,6 +3752,15 @@ fn pair<'n, 'b: 'n>(
             };
             (ia_box, ib_box)
         };
+        if !shared.is_empty() {
+            match ruling::scan(budget, stop, |share| {
+                ruling::past_end([(a, corner_wide[0]), (b, corner_wide[1])], share, stop)
+            }) {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(h) => return halt(h, open, out),
+            }
+        }
         // The bands beside shared edges (module doc): each edge's two bands are proved
         // apart, so the first face less all its bands is asked against the other as the
         // strips cut it, and each band of the first against the second less that edge's band.
@@ -9893,6 +9909,12 @@ mod tests {
             assert!(!apart(&wall, &net, end, slice, 0.011, &mut budget));
             assert_eq!(budget.used(), used);
             assert!(!apart(&wall, &net, end, whole, 0., &mut budget));
+            // #798. Keep the net whole. Only the cylinder has a rim
+            // strip taken off. A continuation can consume that gap.
+            let cut = bx(-2., -1e-5);
+            assert!(apart(&wall, &net, cut, whole, 1e-7, &mut budget));
+            assert!(!apart(&wall, &net, cut, whole, 2e-5, &mut budget));
+            assert!(!apart(&wall, &net, bx(-2., 1e-5), whole, 0., &mut budget));
             assert!(!apart(&wall, &net, end, bx(0.01, 3.), 0., &mut budget));
 
             let closed = wall

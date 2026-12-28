@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::Limits;
 use super::error::{Malformed, Position, ReadError};
-use super::xml::{Event, Reader};
+use super::xml::{Event, Reader, SPACES};
 use crate::uuid::Uuid;
 
 /// The most elements a reader keeps of one document unless its caller says otherwise
@@ -63,7 +63,8 @@ impl Work {
 struct Node<'a> {
     name: &'a str,
     /// Its attributes. Their values are kept without white space round them, so
-    /// that no look at them has to pass over it again.
+    /// that no look at them has to pass over it again, but where it is data
+    /// (`keep_attribute_spaces`).
     given: Vec<(String, String)>,
     text: Cow<'a, str>,
     /// Where it starts, in bytes.
@@ -84,13 +85,19 @@ const fn long(text: &str) -> usize {
     if text.len() > SHORT { text.len() } else { 0 }
 }
 
-/// `text` without white space round it.
-fn trimmed(text: Cow<'_, str>) -> Cow<'_, str> {
+/// `text` without the `blank` characters round it.
+fn trimmed(text: Cow<'_, str>, blank: fn(char) -> bool) -> Cow<'_, str> {
     match text {
-        Cow::Borrowed(t) => Cow::Borrowed(t.trim()),
-        Cow::Owned(t) if t.trim().len() == t.len() => Cow::Owned(t),
-        Cow::Owned(t) => Cow::Owned(t.trim().to_owned()),
+        Cow::Borrowed(t) => Cow::Borrowed(t.trim_matches(blank)),
+        Cow::Owned(t) if t.trim_matches(blank).len() == t.len() => Cow::Owned(t),
+        Cow::Owned(t) => Cow::Owned(t.trim_matches(blank).to_owned()),
     }
+}
+
+/// Whether `c` is white space to XML, whose schemas take no other from round a token: a
+/// no-break space is data.
+pub(super) fn xml_space(c: char) -> bool {
+    SPACES.contains(&c)
 }
 
 /// A document's elements in document order, the root first.
@@ -128,6 +135,16 @@ impl<'a> Tree<'a> {
     pub fn read(
         text: &'a str,
         limits: &Limits,
+        keep: impl FnMut(&str, &str) -> bool,
+    ) -> Result<Self, ReadError> {
+        Self::read_with(text, limits, char::is_whitespace, keep)
+    }
+
+    /// [`Tree::read`], with `blank` for what is white space round a text and between elements.
+    pub fn read_with(
+        text: &'a str,
+        limits: &Limits,
+        blank: fn(char) -> bool,
         mut keep: impl FnMut(&str, &str) -> bool,
     ) -> Result<Self, ReadError> {
         let mut reader = Reader::new(text, limits.nodes);
@@ -152,7 +169,7 @@ impl<'a> Tree<'a> {
             let run = std::mem::take(&mut run);
             if !run.is_empty()
                 && let Some(n) = open.last().and_then(|o| nodes.get_mut(o.0))
-                && (keep_spaces(n.name) || !run.trim().is_empty())
+                && (keep_spaces(n.name) || !run.trim_matches(blank).is_empty())
             {
                 if n.text.is_empty() {
                     n.text = run;
@@ -167,7 +184,7 @@ impl<'a> Tree<'a> {
                 let mut weight = 0;
                 if let Some(n) = nodes.get_mut(done) {
                     if n.holds || !keep_spaces(n.name) {
-                        n.text = trimmed(std::mem::take(&mut n.text));
+                        n.text = trimmed(std::mem::take(&mut n.text), blank);
                     }
                     if n.holds && !n.text.is_empty() {
                         return Err(ReadError::Malformed {
@@ -221,9 +238,10 @@ impl<'a> Tree<'a> {
                 }
             }
             let mut given = e.given;
-            for (_, v) in &mut given {
-                if v.trim().len() != v.len() {
-                    *v = v.trim().to_owned();
+            for (n, v) in &mut given {
+                let bare = v.trim_matches(blank);
+                if !keep_attribute_spaces(name, n) && bare.len() != v.len() {
+                    *v = bare.to_owned();
                 }
             }
             let weight = 1 + given.iter().map(|(_, v)| long(v)).sum::<usize>();
@@ -277,10 +295,30 @@ impl<'a> Tree<'a> {
     }
 }
 
-/// A report number is an xs:string. The fixed plan token applies to an empty element,
-/// whereas a run of spaces alone is no token.
+/// The elements whose white space is data. A report number is an xs:string, and so are the
+/// four a plan can hold (QIF 3.0 `PlanType` and every type it leads to). The fixed plan token
+/// applies to an empty element, whereas a run of spaces alone is no token. Where one holds
+/// elements, as the outer of two `TextInstruction`, the space between them is none of these.
 fn keep_spaces(name: &str) -> bool {
-    matches!(name, "ReportNumber" | "ReferencedQIFPlan")
+    matches!(
+        name,
+        "ReportNumber"
+            | "ReferencedQIFPlan"
+            | "TextInstruction"
+            | "OtherMeasureActionGroupFunction"
+            | "OtherFileSpec"
+            | "Description"
+    )
+}
+
+/// The attributes that are an xs:string: the names of a user's own attributes and the value of
+/// one that is text (`AttributeBaseType`, `AttributeUserType` and `AttributeStrType`).
+fn keep_attribute_spaces(element: &str, name: &str) -> bool {
+    match name {
+        "name" | "nameUserAttribute" => element.starts_with("Attribute"),
+        "value" => element == "AttributeStr",
+        _ => false,
+    }
 }
 
 /// `versionQIF`: any 3 is read by the schemas of 3.0, whose elements later ones keep.
@@ -308,6 +346,11 @@ impl<'t, 'a> At<'t, 'a> {
     /// Whether it holds an element, even one the reader passed over.
     pub fn has_children(self) -> bool {
         self.node().is_some_and(|n| n.holds)
+    }
+
+    /// The unqualified attributes, with the same values as `given`.
+    pub(super) fn attributes(self) -> &'t [(String, String)] {
+        self.node().map_or(&[], |n| n.given.as_slice())
     }
 
     pub fn given(self, name: &str) -> Option<&'t str> {

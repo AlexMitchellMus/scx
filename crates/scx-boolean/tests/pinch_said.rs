@@ -118,6 +118,41 @@ fn a_ball_on_a_plate_and_blocks_at_a_corner_say_where() {
     touch_at(&plate, &next, [10.0, 10.0, 0.0], "corner to corner");
 }
 
+/// Blocks corner to corner in a row, said on an account against themselves: each touch is held
+/// against those of the operand up to its own, so N of them cost N (N + 1) / 2 besides the two walks.
+/// Every comparison is paid for before it is made, and short of the whole nothing is said.
+#[test]
+fn each_comparison_of_touches_is_paid_for() {
+    let slots = |b: &Brep| b.vertex_slots() + b.edge_slots();
+    let mut whole_row = block([0.0; 3], [1.0; 3]);
+    for n in 1..6_u8 {
+        let next = block([f64::from(n); 3], [1.0; 3]);
+        let row = with(Proofs::Prove, |cx| boolean(&whole_row, &next, OR, cx)).unwrap();
+        whole_row = row.body.clone();
+        let touches = usize::from(n);
+        let body = row.body.clone();
+        let run = |operand: &Brep, grant: usize| {
+            let mut left = grant;
+            let mut asked = 0;
+            let done = row.clone().say_pinched_charged(&[operand], |units| {
+                asked += units;
+                left = left.checked_sub(units).ok_or(())?;
+                Ok::<(), ()>(())
+            });
+            (done.map(|d| said(&d.body, &d.report).len()), asked)
+        };
+        let whole = 2 * slots(&body) + touches * (touches + 1) / 2;
+        assert_eq!(run(&body, usize::MAX), (Ok(0), whole));
+        for grant in 0..whole {
+            assert!(run(&body, grant).0.is_err(), "{n}: {grant}");
+        }
+        // against a body with none, each is new
+        let plain = block([0.0; 3], [1.0; 3]);
+        let walks = slots(&body) + slots(&plain);
+        assert_eq!(run(&plain, walks), (Ok(touches), walks));
+    }
+}
+
 /// Two blocks that share an edge touch along a line, which is another matter: its ends are no
 /// points where they touch alone.
 #[test]

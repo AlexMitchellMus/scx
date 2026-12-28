@@ -90,6 +90,7 @@ use crate::Pole;
 use crate::approximate::{ApproximateError, BoxJet, Ended, NetCells};
 use crate::blend::NetError;
 use crate::edit::{UvMap, scale_of, similar};
+use crate::enclose;
 use crate::error::SurfaceError;
 use crate::extend::within;
 use crate::invert::{self, Closest, Inversion, Periods};
@@ -100,6 +101,7 @@ mod blend;
 mod draft;
 pub(crate) mod dual;
 mod fold;
+mod generator_pieces;
 mod in_volume;
 mod meridian;
 pub(crate) mod offset;
@@ -114,7 +116,8 @@ mod turned_twin;
 
 use base::{Depth, Top};
 pub use blend::BlendSurface;
-pub use draft::{DraftWall, MAX_DRAFT_PIECES, MAX_WALL_ORDER};
+pub use draft::{DraftWall, MAX_DRAFT_PIECES};
+pub use generator_pieces::{Lines, MAX_WALL_ORDER};
 pub use in_volume::InVolume;
 use meridian::Meridian;
 pub use meridian::SectionFault;
@@ -2183,6 +2186,12 @@ pub struct Procedural {
     net: Arc<NurbsSurface<3>>,
     bound: f64,
     ended: Ended,
+    /// How many stored numbers one evaluation of the definition may read
+    /// ([`Procedural::reads`]), counted once from a base's own count: a function of `def`.
+    reads: usize,
+    /// [`Procedural::domain`], taken once from a base's own: a function of `def`, so a reversed
+    /// surface keeps its reversed definition's.
+    domain: UvDomain,
     /// What building the definition again is known to give ([`Procedural::rebuilds_exactly`]).
     rebuilt: Rebuilt,
     /// The proved gap of a net whose bound is an estimate, once asked for
@@ -2211,6 +2220,31 @@ struct Proved {
 struct ProvedCells {
     cells: NetCells,
     gaps: Box<[OnceLock<ProvedGap>]>,
+}
+
+/// [`Procedural::domain`] of a definition being made; a base gives the one it keeps.
+fn domain_of(def: &Definition) -> UvDomain {
+    match def {
+        Definition::Revolution(r) => UvDomain::new(
+            ParamDomain::periodic(1.0, 0.0).unwrap_or(ParamDomain::Unbounded),
+            r.profile.domain(),
+        ),
+        Definition::Extrusion(e) => UvDomain::new(e.profile.domain(), ParamDomain::Bounded(e.v)),
+        Definition::Sweep(s) => {
+            let u = match &s.motion {
+                Motion::Screw(m) => m.turn(),
+                Motion::Path(m) => m.turn(),
+            };
+            UvDomain::new(ParamDomain::Bounded(u), s.profile.domain())
+        }
+        Definition::InVolume(iv) => iv.domain(),
+        Definition::Blend(b) => b.domain(),
+        Definition::Offset(o) => o.domain(),
+        Definition::DraftWall(w) => {
+            let u = w.turn().unwrap_or_else(|| w.profile.domain());
+            UvDomain::new(u, ParamDomain::Bounded(w.heights()))
+        }
+    }
 }
 
 /// The surface's value: its definition, net, bound and how its fit ended. What is known
@@ -2353,6 +2387,8 @@ impl Procedural {
         {
             let (net, bound, ended) = path::fit(&s.profile, &s.motion, m)?;
             return Ok(Self {
+                reads: enclose::numbers_read(&def),
+                domain: domain_of(&def),
                 def,
                 net: Arc::new(net),
                 bound,
@@ -2370,6 +2406,8 @@ impl Procedural {
             }
             let (net, bound, ended) = draft::fit(w)?;
             return Ok(Self {
+                reads: enclose::numbers_read(&def),
+                domain: domain_of(&def),
                 def,
                 net: Arc::new(net),
                 bound,
@@ -2393,6 +2431,8 @@ impl Procedural {
             _ => Ended::Within,
         };
         Ok(Self {
+            reads: enclose::numbers_read(&def),
+            domain: domain_of(&def),
             def,
             net,
             bound,
@@ -2515,8 +2555,11 @@ impl Procedural {
         let keep = matches!(base.rebuilt, Rebuilt::Fitted)
             && matches!(&base.def, Definition::Sweep(s)
                 if s.path().is_some_and(|m| identity_bits(m.place())));
+        let def = Definition::Sweep(placed);
         Ok(Self {
-            def: Definition::Sweep(placed),
+            reads: enclose::numbers_read(&def),
+            domain: domain_of(&def),
+            def,
             net: Arc::new(net),
             bound,
             ended: base.ended,
@@ -2575,8 +2618,11 @@ impl Procedural {
         } else {
             (proved.bound, Ended::Floor)
         };
+        let def = Definition::Sweep(placed);
         Ok(Self {
-            def: Definition::Sweep(placed),
+            reads: enclose::numbers_read(&def),
+            domain: domain_of(&def),
+            def,
             net: Arc::new(net),
             bound,
             ended,
@@ -2596,8 +2642,11 @@ impl Procedural {
             return Ok(Self::clone(&base));
         }
         let (net, bound) = base::mapped_net(&base.net, base.bound, &place)?;
+        let def = Definition::DraftWall(wall.placed(place));
         Ok(Self {
-            def: Definition::DraftWall(wall.placed(place)),
+            reads: enclose::numbers_read(&def),
+            domain: domain_of(&def),
+            def,
             net: Arc::new(net),
             bound,
             ended: base.ended,
@@ -3200,6 +3249,13 @@ impl Procedural {
         }
     }
 
+    /// How many stored numbers (knots, control points, stations, path pieces, volume maps) one
+    /// evaluation of the definition over a box may read, its bases' included, at least 1. Read,
+    /// not counted: no list and no base is visited.
+    pub(crate) const fn reads(&self) -> usize {
+        self.reads
+    }
+
     /// The arcs a box is cut at in each direction (`None`: no breaks), each arc in `per`.
     /// An in-volume surface cuts at its base's breaks itself ([`Procedural::eval`]).
     pub(crate) fn cuts(&self, per: usize) -> ((Option<Arcs>, usize), (Option<Arcs>, usize)) {
@@ -3603,32 +3659,11 @@ impl Procedural {
 
     /// The domain: a revolution's `u` periodic over `[0, 1]`; a generator's direction
     /// periodic for a conic's whole turn, else its range; an extrusion's `v` its range; a
-    /// drafted wall's `u` periodic where it closes smoothly ([`DraftWall::closes`]).
+    /// drafted wall's `u` periodic where it closes smoothly ([`DraftWall::closes`]). Read, not
+    /// worked out: no base is visited.
     #[must_use]
-    pub fn domain(&self) -> UvDomain {
-        match &self.def {
-            Definition::Revolution(r) => UvDomain::new(
-                ParamDomain::periodic(1.0, 0.0).unwrap_or(ParamDomain::Unbounded),
-                r.profile.domain(),
-            ),
-            Definition::Extrusion(e) => {
-                UvDomain::new(e.profile.domain(), ParamDomain::Bounded(e.v))
-            }
-            Definition::Sweep(s) => {
-                let u = match &s.motion {
-                    Motion::Screw(m) => m.turn(),
-                    Motion::Path(m) => m.turn(),
-                };
-                UvDomain::new(ParamDomain::Bounded(u), s.profile.domain())
-            }
-            Definition::InVolume(iv) => iv.domain(),
-            Definition::Blend(b) => b.domain(),
-            Definition::Offset(o) => o.domain(),
-            Definition::DraftWall(w) => {
-                let u = w.turn().unwrap_or_else(|| w.profile.domain());
-                UvDomain::new(u, ParamDomain::Bounded(w.heights()))
-            }
-        }
+    pub const fn domain(&self) -> UvDomain {
+        self.domain
     }
 
     /// The exact NURBS image over `over`, in the same uv: the net restricted to `over`
@@ -3968,6 +4003,8 @@ impl Procedural {
             (Definition::DraftWall(w), axis) => Definition::DraftWall(w.reversed(axis)),
         };
         let s = Self {
+            reads: enclose::numbers_read(&def),
+            domain: domain_of(&def),
             def,
             net: Arc::new(self.net.reversed(axis)),
             bound: self.bound,
@@ -4046,6 +4083,8 @@ impl Procedural {
                     _ => Rebuilt::Unknown,
                 };
                 let s = Self {
+                    reads: enclose::numbers_read(&def),
+                    domain: domain_of(&def),
                     def,
                     net: Arc::new(net),
                     bound,

@@ -111,11 +111,11 @@ const HALVINGS: u32 = 12;
 /// The blend's contacts at a parameter of the edge, the faces they were solved on in the same
 /// order, and their certified bound.
 #[derive(Clone, Copy)]
-struct Contacts {
-    t: f64,
-    faces: [FaceId; 2],
-    feet: [Point3; 2],
-    bound: f64,
+pub(super) struct Contacts {
+    pub(super) t: f64,
+    pub(super) faces: [FaceId; 2],
+    pub(super) feet: [Point3; 2],
+    pub(super) bound: f64,
 }
 
 /// One rail's contact: its face, its place and its certified bound.
@@ -1023,7 +1023,7 @@ fn rail(
 /// trace measures it, on its walls continued: a station with
 /// none (at a crossing where the blend vanishes) is left out.
 #[allow(clippy::too_many_arguments)] // the trace's reads
-fn contacts_along(
+pub(super) fn contacts_along(
     body: &Brep,
     e: EdgeId,
     chain: &[EdgeId],

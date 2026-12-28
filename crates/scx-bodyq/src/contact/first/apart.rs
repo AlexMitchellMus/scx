@@ -7,8 +7,9 @@
 //! its distance from. A part that moves across a direction loses nothing along it, so a ball that
 //! rolls along a wall is proved clear of it over the whole way at once.
 
-use scx_brep::FaceId;
+use scx_brep::{EdgeShape, FaceId};
 use scx_curve::Curve;
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath::hypot;
@@ -19,7 +20,8 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use super::super::{
-    Part, Piece, ROUND, band, box_gap, no_inner_least, on_domain_end, part_reach, range, scale,
+    Of, Part, Piece, ROUND, band, box_gap, no_inner_least, on_domain_end, part_reach, past_steps,
+    range, scale,
 };
 use super::travel::{Pose, Sweep, Travel, box_range};
 
@@ -309,7 +311,8 @@ struct Runs(Vec3<Ivl>, Option<Vec3<Ivl>>);
 fn runs(part: &Part<'_>, axes: [Vec3; 3]) -> Option<Runs> {
     match part {
         Part::Cell(c) if !on_domain_end(c) => {
-            let [x, y, z] = axes.map(|n| c.face.surface().along(n, c.uv));
+            let over = past_steps(c);
+            let [x, y, z] = axes.map(|n| c.face.surface().along(n, over));
             let (x, y, z) = (x?, y?, z?);
             let du = Vec3::new(x.du, y.du, z.du);
             Some(Runs(du, Some(Vec3::new(x.dv, y.dv, z.dv))))
@@ -317,9 +320,29 @@ fn runs(part: &Part<'_>, axes: [Vec3; 3]) -> Option<Runs> {
         // (a vertex has no way to go, so nothing is said of it)
         Part::Piece(Piece {
             span: Some((c, t0, t1)),
+            of,
             ..
         }) if t0 < t1 => {
-            let [d] = c.jet_over::<Ivl, 1>(Ivl::new(*t0, *t1), Approach::Above).d;
+            // (as a cell's: a piece that ends on a corner of its curve is read past it, but on a
+            // curve with a period)
+            let end = match of {
+                Of::Edge(e) => match e.shape() {
+                    EdgeShape::Curve { interval, .. } => interval.max(),
+                    EdgeShape::Collapsed => *t1,
+                },
+                Of::Probe(_, over) => over.max(),
+            };
+            let t1 = match c {
+                Curve::Nurbs(n)
+                    if *t1 < end
+                        && n.knot_vector().multiplicity(*t1) >= n.degree()
+                        && !matches!(c.domain(), ParamDomain::Periodic { .. }) =>
+                {
+                    t1.next_up()
+                }
+                _ => *t1,
+            };
+            let [d] = c.jet_over::<Ivl, 1>(Ivl::new(*t0, t1), Approach::Above).d;
             let [x, y, z] =
                 axes.map(|n| d.x * Ivl::from(n.x) + d.y * Ivl::from(n.y) + d.z * Ivl::from(n.z));
             Some(Runs(Vec3::new(x, y, z), None))

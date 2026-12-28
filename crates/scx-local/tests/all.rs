@@ -48,6 +48,7 @@ mod project_trim;
 mod remove;
 mod removed_carried;
 mod replace;
+mod room;
 mod round_divider;
 mod round_on_curved;
 mod round_walls;

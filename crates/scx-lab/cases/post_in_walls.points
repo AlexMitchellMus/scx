@@ -59,8 +59,7 @@ point four_walls
   expect match
 
 point four_walls_nurbs
-  note A failure: NURBS twin of four_walls, refused by scx (blend_capped_foot: the post stands where the round's fill would go) and built by solidcore to the same volume, 6443.290306.
-  row PF10851
+  note NURBS twin of four_walls: the post is put back on its net; the same volume, 6443.290306.
   mode sample
   param blend round
   param d 14.0
@@ -76,14 +75,11 @@ point four_walls_nurbs
   param walls four
   param where all
   pin {"area":3232.960313946549,"edges":47,"faces":20,"outcome":"valid","rank":4,"vertices":30,"volume":6443.290306309927}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_capped_foot","node":5,"outcome":"blend_capped_foot","rank":0,"volume":null}
-  twin scx PF10851 verdict right=analytic
+  expect match
   equivalence required the same body on nets
 
 point corner_past_the_post
-  note A failure: the corner's round, 8, runs into the post, and both kernels refuse. By the integral 13326.966128 is right: the post keeps its place and parts the round.
-  row PF10803
+  note The corner's round, 8, runs into the post, which keeps its place and parts the round. The volume by the integral, 13326.966128; solidcore refuses.
   mode sample
   param blend round
   param d 30.0
@@ -99,12 +95,10 @@ point corner_past_the_post
   param walls four
   param where all
   pin {"area":null,"kind":"pin","name":"NoRoom","node":5,"outcome":"NoRoom","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_breaks_through","node":5,"outcome":"blend_breaks_through","rank":0,"volume":null}
+  expect ahead
 
 point corner_past_the_post_nurbs
-  note NURBS twin of corner_past_the_post: A failure: the corner's round, 8, runs into the post, and both kernels refuse. By the integral 13326.966128 is right: the post keeps its place and parts the round.
-  row PF10803
+  note NURBS twin of corner_past_the_post: The corner's round, 8, runs into the post, which keeps its place and parts the round. The volume by the integral, 13326.966128; solidcore refuses.
   mode sample
   param blend round
   param d 30.0
@@ -120,8 +114,7 @@ point corner_past_the_post_nurbs
   param walls four
   param where all
   pin {"area":null,"kind":"pin","name":"NoRoom","node":5,"outcome":"NoRoom","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_breaks_through","node":5,"outcome":"blend_breaks_through","rank":0,"volume":null}
+  expect ahead
 
 point near_one_wall
   note The post near one wall only: that foot, 2, runs into it, the others are whole.
@@ -219,8 +212,7 @@ point corner_short_of_the_post
   expect match
 
 point corner_over_a_low_post
-  note A failure: as corner_past_the_post with the post 5 high, half the walls: the round goes on over it. Both kernels refuse; 12319.978744 is right by the integral.
-  row PF10803
+  note As corner_past_the_post with the post 5 high, half the walls: the round goes on over it. The volume by the integral, 12319.978744; solidcore refuses.
   mode sample
   param blend round
   param d 30.0
@@ -236,12 +228,10 @@ point corner_over_a_low_post
   param walls four
   param where all
   pin {"area":null,"kind":"pin","name":"NoRoom","node":5,"outcome":"NoRoom","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_breaks_through","node":5,"outcome":"blend_breaks_through","rank":0,"volume":null}
+  expect ahead
 
 point corner_chamfer_past_the_post
-  note A failure: as corner_past_the_post with a chamfer. Both kernels refuse; 13884.133831 is right by the integral.
-  row PF10803
+  note As corner_past_the_post with a chamfer. The volume by the integral, 13884.133831; solidcore refuses.
   mode sample
   param blend chamfer
   param d 30.0
@@ -257,12 +247,10 @@ point corner_chamfer_past_the_post
   param walls four
   param where all
   pin {"area":null,"kind":"pin","name":"NoRoom","node":5,"outcome":"NoRoom","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_breaks_through","node":5,"outcome":"blend_breaks_through","rank":0,"volume":null}
+  expect ahead
 
 point feet_and_corners
-  note A failure: feet and corners rounded 2 together, the feet running into the post. scx refuses; solidcore's body is 1.990005 short, its four floor corners without the ball (docs/12 corner-ball-left-out-beside-a-post). 6475.337514 is right by the integral.
-  row PF10804
+  note Feet and corners rounded 2 together, the feet running into the post. The volume by the integral, 6475.337514; solidcore's body is 1.990005 short, its four floor corners without the ball (docs/12 corner-ball-left-out-beside-a-post).
   mode sample
   param blend round
   param d 14.0
@@ -278,13 +266,10 @@ point feet_and_corners
   param walls four
   param where all
   pin {"area":3205.042734336753,"edges":63,"faces":24,"outcome":"valid","rank":4,"vertices":42,"volume":6473.347508724322}
-  pin_wrong corner-ball-left-out-beside-a-post truth 6475.337514
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_kept_feature","node":5,"outcome":"blend_kept_feature","rank":0,"volume":null}
+  expect truth 6475.337514 tol 0.001 bug corner-ball-left-out-beside-a-post
 
 point feet_and_corners_chamfer
-  note A failure: feet and corners chamfered 2 together, the feet running into the post. scx refuses; solidcore builds the integral's 6560.106149.
-  row PF10804
+  note Feet and corners chamfered 2 together, the feet running into the post: the volume by the integral, 6560.106149.
   mode sample
   param blend chamfer
   param d 14.0
@@ -300,5 +285,4 @@ point feet_and_corners_chamfer
   param walls four
   param where all
   pin {"area":3154.3133174718137,"edges":63,"faces":24,"outcome":"valid","rank":4,"vertices":42,"volume":6560.106149145771}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_kept_feature","node":5,"outcome":"blend_kept_feature","rank":0,"volume":null}
+  expect match

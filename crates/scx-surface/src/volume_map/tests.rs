@@ -121,7 +121,7 @@ fn jacobian_matches_differences() {
         twist(world(), 3.0),
         unbend(world(), 1.5),
         bend(skew(), 1.5),
-        VolumeMap::Chain(Arc::from([bend(skew(), 2.0), twist(pin_frame(), -3.0)])),
+        VolumeMap::Chain(MapChain::new([bend(skew(), 2.0), twist(pin_frame(), -3.0)])),
     ];
     for m in &maps {
         let jac = m.jacobian(at);
@@ -178,7 +178,7 @@ fn map_then_inverse_is_identity() {
             }
         }
     }
-    let chain = VolumeMap::Chain(Arc::from([
+    let chain = VolumeMap::Chain(MapChain::new([
         bend(skew(), 2.0),
         twist(skew(), 5.0),
         twist(pin_frame(), -3.0),
@@ -296,7 +296,7 @@ fn boxes_hold_sampled_images() {
         unbend(skew(), 2.0),
         unbend(world(), 1.0),
         twist(skew(), -3.0),
-        VolumeMap::Chain(Arc::from([bend(skew(), 2.0), twist(pin_frame(), 5.0)])),
+        VolumeMap::Chain(MapChain::new([bend(skew(), 2.0), twist(pin_frame(), 5.0)])),
     ];
     let boxes = [
         ext([0.2, -1.0, 0.0], [1.0, 1.5, 0.5]),
@@ -568,7 +568,7 @@ fn twist_images_by_rule() {
 #[test]
 fn chain_images_compose() {
     let f = skew();
-    let chain = VolumeMap::Chain(Arc::from([bend(f, 2.0), twist(f, 5.0)]));
+    let chain = VolumeMap::Chain(MapChain::new([bend(f, 2.0), twist(f, 5.0)]));
     let flat = grid(&[0.0, 0.7, 2.0], &[-2.0, 0.0, 1.5]);
     // u = 1.5 bends to a coaxial cylinder, which the twist keeps.
     let (s, uv) = assert_image(&chain, &plane(&f, [1.5, 0.0, 0.0], X, Y), &flat);
@@ -580,7 +580,7 @@ fn chain_images_compose() {
         Image::NotExact(NotExact::NoRule)
     );
     // A twist then its inverse keeps uv through both turns.
-    let there_and_back = VolumeMap::Chain(Arc::from([twist(f, 5.0), twist(f, -5.0)]));
+    let there_and_back = VolumeMap::Chain(MapChain::new([twist(f, 5.0), twist(f, -5.0)]));
     let (_, uv) = assert_image(&there_and_back, &plane(&f, [0.0, 0.0, 0.7], Z, X), &flat);
     assert_eq!(uv, Uv::Same);
 }

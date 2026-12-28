@@ -8490,7 +8490,7 @@ mod tests {
         use scx_num::units::Length;
         use scx_surface::frames::{Path, Piece};
         use scx_surface::{
-            Definition, InVolume, PathMotion, Plane, Procedural, Sweep, Twist, VolumeMap,
+            Definition, InVolume, MapChain, PathMotion, Plane, Procedural, Sweep, Twist, VolumeMap,
         };
         let region = Footprint {
             o: Point3::ORIGIN,
@@ -8516,10 +8516,10 @@ mod tests {
         let plane = Plane::new(Frame::new(at(0.0), Vec3::Z, Vec3::X).unwrap());
         // each twist undone by the next, so the image is the plane
         let twist = |mm| VolumeMap::Twist(Twist::new(Frame::WORLD, Length::from_mm(mm)).unwrap());
-        let maps = (0..64).flat_map(|_| [twist(1e6), twist(-1e6)]).collect();
+        let maps: Vec<_> = (0..64).flat_map(|_| [twist(1e6), twist(-1e6)]).collect();
         let chained = InVolume::new(
             Surface::from(plane),
-            VolumeMap::Chain(maps),
+            VolumeMap::Chain(MapChain::new(maps)),
             Extent2d::from_bounds(0.0, 0.0, 16.0, 1.0).unwrap(),
             1e-6,
             &mut Budget::new(50_000_000),

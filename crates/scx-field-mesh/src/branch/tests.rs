@@ -639,15 +639,27 @@ fn a_field_that_cannot_answer_off_the_grid_is_left_unfitted() -> Result<(), Mesh
     Ok(())
 }
 
-// The inner sphere breaks through the outer by 0.04 cell widths.
-// A fully oriented fan can still fold where these two sheets meet.
-#[test]
-fn near_tangent_cut_and_nested_creases_keep_their_embedding() -> Result<(), MeshError> {
+fn check_fit(raw: &Mesh, mesh: &Mesh) -> Result<(), MeshError> {
     let normal = |[a, b, c]: [Vec3; 3]| {
         let [x, y, z] = sub(b, a);
         let [u, v, w] = sub(c, a);
         [y * w - z * v, z * u - x * w, x * v - y * u]
     };
+    assert_eq!(mesh.triangles, raw.triangles);
+    assert_eq!(mesh.unresolved, raw.unresolved);
+    assert_eq!(mesh.visited_cells, raw.visited_cells);
+    for &t in &raw.triangles {
+        let a = normal(raw.triangle(t)?);
+        let b = normal(mesh.triangle(t)?);
+        assert!(a.into_iter().zip(b).map(|(u, v)| u * v).sum::<f64>() > 0.);
+    }
+    Ok(())
+}
+
+// The inner sphere breaks through the outer by 0.04 cell widths.
+// A fully oriented fan can still fold where these two sheets meet.
+#[test]
+fn near_tangent_cut_and_nested_creases_keep_their_embedding() -> Result<(), MeshError> {
     let stop = Stop::new();
     for (scale, extra, center, radius, inner) in [
         (1., None, [0.; 3], 0.58, 0.28),
@@ -697,14 +709,7 @@ fn near_tangent_cut_and_nested_creases_keep_their_embedding() -> Result<(), Mesh
         };
         let mut budget = Budget::unlimited();
         let mesh = fit(&mut budget)?;
-        assert_eq!(mesh.triangles, raw.triangles);
-        assert_eq!(mesh.unresolved, raw.unresolved);
-        assert_eq!(mesh.visited_cells, raw.visited_cells);
-        for &t in &raw.triangles {
-            let a = normal(raw.triangle(t)?);
-            let b = normal(mesh.triangle(t)?);
-            assert!(a.into_iter().zip(b).map(|(u, v)| u * v).sum::<f64>() > 0.);
-        }
+        check_fit(&raw, &mesh)?;
         if extra.is_none() {
             // Verify actual intersection points, not just a fallback to the
             // original piecewise linear approximation.
@@ -737,6 +742,82 @@ fn near_tangent_cut_and_nested_creases_keep_their_embedding() -> Result<(), Mesh
         };
         assert!(complex.is_closed_preview());
         assert_eq!(complex.self_contact(usize::MAX)?, Contact::Clear);
+    }
+    Ok(())
+}
+
+// At the narrow waist, two parts of a single branch can meet
+// after projection even though each triangle keeps its orientation.
+#[test]
+fn single_field_fitting_checks_both_sides_of_a_narrow_waist() -> Result<(), MeshError> {
+    use scx_num::fmath::hypot;
+
+    struct Torus(f64);
+    impl Field for Torus {
+        fn sample(&self, [x, y, z]: Vec3) -> Result<f64, Error> {
+            Ok(hypot(hypot(x, y) - 1., z) - self.0)
+        }
+        fn sample_with(&self, p: Vec3, b: &mut Budget, s: &Stop) -> Result<f64, Error> {
+            charge(b, s, 1)?;
+            self.sample(p)
+        }
+        fn gradient_with(&self, [x, y, z]: Vec3, b: &mut Budget, s: &Stop) -> Result<Vec3, Error> {
+            charge(b, s, 1)?;
+            let radial = hypot(x, y);
+            let delta = radial - 1.;
+            let length = hypot(delta, z);
+            if radial == 0. || length == 0. {
+                return Err(Error::Unknown);
+            }
+            let q = delta / radial;
+            Ok([x * q, y * q, z].map(|v| v / length))
+        }
+    }
+    let edge = 4.5 / 16.;
+    let shift = [0.1, 0.2, 0.3].map(|f| f * edge);
+    let domain = Aabb {
+        min: shift.map(|x| x - 2.25),
+        max: shift.map(|x| x + 2.25),
+    };
+    let settings = Settings {
+        tolerance: 1.74 * edge,
+        max_cells: 5000,
+    };
+    let stop = Stop::new();
+    for minor in [1., 0.998] {
+        let torus = Torus(minor);
+        let fields = [&torus as &dyn Field];
+        let raw = mesh_with_budget(
+            &fields,
+            &[F(0)],
+            domain,
+            settings,
+            &mut Budget::unlimited(),
+            &stop,
+        )?;
+        let fit = |budget: &mut Budget| {
+            fitted_with_budget(&fields, &[F(0)], domain, settings, budget, &stop)
+        };
+        let mut budget = Budget::unlimited();
+        let mesh = fit(&mut budget)?;
+        check_fit(&raw, &mesh)?;
+        assert_ne!(mesh.vertices, raw.vertices);
+        assert!(!mesh.unresolved.is_empty());
+        // Test the triangulations independently of sampling uncertainty.
+        for m in [raw, mesh] {
+            let complex = Mesh {
+                vertices: m.vertices,
+                triangles: m.triangles,
+                ..Mesh::default()
+            };
+            assert!(complex.is_closed_preview());
+            assert_eq!(complex.self_contact(usize::MAX)?, Contact::Clear);
+        }
+        let mut short = Budget::new(budget.used() / 2);
+        assert!(matches!(
+            fit(&mut short),
+            Err(MeshError::Field(Error::Limit))
+        ));
     }
     Ok(())
 }

@@ -5,10 +5,15 @@
 use super::rim::{dot, exact, height, xyz};
 use super::{Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Origin, Request, Surface, Vec3};
 use crate::thin::outward_plane;
-use scx_brep::{Face, FaceSide, op::Report};
+use scx_brep::{
+    Face, FaceSide,
+    op::{Closure, Mm, Report, UsedUp},
+};
 use scx_num::{eft, frame::Frame, interval::Ivl, units::Length, vector3d::Point3};
 use scx_surface::Cone;
 use std::collections::BTreeMap;
+
+mod disk;
 
 const EPS: f64 = 64. * f64::EPSILON;
 
@@ -113,16 +118,27 @@ impl Flat {
     }
 }
 
-/// How much of a bevel is left at its narrowest, measured along its generator from the flat's
-/// rim to the wall, with every step rounded outward. The wall and the bevel are round about
-/// parallel axes, so the narrowest place lies where the wall comes nearest the bevel's axis.
-/// Negative where the wall has cut into the flat.
+/// How much of a bevel is left, measured along its generator from the flat's rim to the wall,
+/// with every step rounded outward. The wall and the bevel are round about parallel axes, so the
+/// narrowest place lies where the wall comes nearest the bevel's axis, and the widest across from
+/// it. Negative where the wall has cut into the flat.
 #[derive(Debug)]
 struct Left {
+    /// At the narrowest.
     width: Ivl,
+    /// At the widest.
+    most: Ivl,
+    /// How far the wall's axis stands from the bevel's, and square to both, which way.
     apart: Ivl,
+    aside: Vec3,
     /// The radius of the flat's rim on the bevel.
     rim: Ivl,
+}
+
+/// The length along a generator of `c` over one unit of radius.
+fn along(c: &Cone) -> Ivl {
+    let slope = Ivl::from(c.slope());
+    (Ivl::from(1.) + slope.square()).sqrt() / Ivl::from(slope.mig())
 }
 
 impl Left {
@@ -137,17 +153,21 @@ impl Left {
         let a_ = exact(a);
         // The two axes may lean apart by a rounding, over the part.
         let lean = (norm(cross(exact(axis.z), a_)) * Ivl::from(reach)).hi;
-        let apart = norm(cross(off, a_)) / norm(a_) + Ivl::new(-lean, lean);
+        let turned = cross(off, a_);
+        let apart = norm(turned) / norm(a_) + Ivl::new(-lean, lean);
+        let [x, y, w] = turned.map(Ivl::mid);
         // So may the flat and the plane square to the bevel, over the wall's disk.
         let disk = (radius + apart).mag();
         let tilt = (norm(cross(exact(cap.n), a_)) * Ivl::from(disk)).hi;
         let v = cap.meets(o, a) * norm(a_) + Ivl::new(-tilt, tilt);
         let slope = Ivl::from(c.slope());
         let rim = Ivl::from(c.radius().mm()) + v * slope;
-        let along = (Ivl::from(1.) + slope.square()).sqrt() / Ivl::from(slope.mig());
+        let along = along(c);
         Self {
             width: (radius - apart - rim) * along,
+            most: (radius + apart - rim) * along,
             apart,
+            aside: a.cross(Vec3::new(x, y, w)),
             rim,
         }
     }
@@ -156,6 +176,11 @@ impl Left {
     /// than the resolution is gone: a width of just that, or one not told from it, stays.
     fn pinched(&self, zone: f64) -> bool {
         self.apart.lo > zone && self.width.hi < zone
+    }
+
+    /// Nothing of the bevel is left all round but what is thinner than the resolution.
+    fn gone(&self, zone: f64) -> bool {
+        self.most.hi < zone
     }
 }
 
@@ -174,6 +199,10 @@ struct Plan {
     caps: [Flat; 2],
     /// The most the built planes may stand off the asked ones.
     hair: f64,
+    /// The one end asked for, where its bevel is gone.
+    disk: Option<disk::Disk>,
+    /// The bevels that are gone, each with how far its cap had gone by then.
+    closed: Vec<(UsedUp, f64)>,
 }
 
 fn plan(b: &Brep, ids: &[FaceId], motion: Motion) -> Option<Plan> {
@@ -233,20 +262,23 @@ fn plan(b: &Brep, ids: &[FaceId], motion: Motion) -> Option<Plan> {
     // What is built are planes square to the wall and cones about its direction, through
     // rounded points. Where that is not the asked part to a hair, the ordinary route has it.
     let hair = zone * 1e-4;
-    let spread = axis.on.iter().map(|x| x.hi - x.lo).fold(0., f64::max);
-    if spread > hair {
+    let near_enough = |off: f64| off <= hair;
+    if !axis.on.iter().all(|x| near_enough(x.hi - x.lo)) {
         return None;
     }
     let mut change = false;
     let mut bands = Vec::new();
     let mut seams = Vec::new();
+    let mut disk = None;
+    let mut closed = Vec::new();
+    let mut gone = Vec::new();
     let mut start = low;
     let mut end = high;
     for (upper, station) in [(false, low), (true, high)] {
         let [under, over] = &caps;
         let cap = if upper { over } else { under };
         let Some(&id) = sources.get(&Support::Bevel(upper)) else {
-            if cap.off(centre + z * station, z, radius) > hair {
+            if !near_enough(cap.off(centre + z * station, z, radius)) {
                 return None;
             }
             continue;
@@ -271,17 +303,62 @@ fn plan(b: &Brep, ids: &[FaceId], motion: Motion) -> Option<Plan> {
             eft::fma(a.y, v, origin.y),
             eft::fma(a.z, v, origin.z),
         );
-        // Certify a full circular section halfway along the bar. At
-        // the cap both disks must have interior in common, and the
-        // cone must still contribute a nonempty patch.
-        if small <= zone
-            || distance + zone >= small + radius
-            || small + zone >= distance + radius
+        // What is built stands where it is asked to, to a hair.
+        let built = small > zone
+            && distance.is_finite()
+            && near_enough((now.rim - Ivl::from(small)).mag())
+            && near_enough(now.apart.hi - now.apart.lo)
+            && near_enough(cap.off(point, z, radius + distance))
+            && near_enough(a.cross(z).length() * height * 2.);
+        if !built {
+            return None;
+        }
+        // The last of a bevel cut open lies on the generator farthest from the bevel's axis.
+        // Once the wall's whole disk fits into the bevel at the cap, it fits at every wider
+        // section farther in: the end is that disk.
+        if now.gone(zone) {
+            let &cap_id = sources.get(&Support::Cap(upper))?;
+            if now.apart.lo <= zone || !ids.contains(&cap_id) || moved {
+                return None;
+            }
+            // How far the cap had gone when it came to that generator, and where that is. A
+            // piece thinner than the resolution may have been left.
+            let travel = -cap.lift.mid();
+            let after = (before.most / along(c)).mid() / slope;
+            if !(after.is_finite() && travel.is_finite()) {
+                return None;
+            }
+            let after = after.min(travel);
+            let x = now.aside.normalized()?.as_vec();
+            let at = centre + z * station + x * radius + cap.n * (travel - after);
+            let used = UsedUp {
+                face: id,
+                at: [at.x, at.y, at.z].map(Mm::new),
+                met: vec![cap_id, wall],
+                asked: None,
+            };
+            closed.push((used, after));
+            if ids.len() == 1 {
+                disk = Some(disk::Disk {
+                    wall,
+                    cap: cap_id,
+                    bevel: id,
+                    centre: centre + z * station,
+                    to: *cap,
+                    hair,
+                });
+            }
+            gone.push(Support::Bevel(upper));
+            change = true;
+            continue;
+        }
+        // At the cap the two disks must have interior in common, neither inside the other to the
+        // resolution: what is left of a bevel nearer its last contact is too narrow to cut here,
+        // and the ordinary route has it. Halfway along the bar the wall's must lie inside the
+        // bevel's.
+        if distance + zone >= small + radius
+            || small + zone >= radius + distance
             || small + slope * height * 0.5 <= radius + distance + zone
-            || (now.rim - Ivl::from(small)).mag() > hair
-            || (now.apart.hi - now.apart.lo) > hair
-            || cap.off(point, z, radius + distance) > hair
-            || a.cross(z).length() * height * 2. > hair
         {
             return None;
         }
@@ -310,6 +387,9 @@ fn plan(b: &Brep, ids: &[FaceId], motion: Motion) -> Option<Plan> {
         _ => None,
     };
     let x = x.unwrap_or_else(|| cylinder.frame().x().as_vec());
+    for bevel in gone {
+        sources.remove(&bevel);
+    }
     change.then_some(Plan {
         sources,
         wall: Frame::new(centre + z * start, z, x)?,
@@ -319,6 +399,8 @@ fn plan(b: &Brep, ids: &[FaceId], motion: Motion) -> Option<Plan> {
         span: Length::from_mm(2. * height),
         caps,
         hair,
+        disk,
+        closed,
     })
 }
 
@@ -343,6 +425,21 @@ pub(super) fn trim(
     // have the same faces, and an edge that turns inwards.
     if super::end::scan(cx, &mut budget, |tick| super::end::flat::convex(b, tick))?.is_none() {
         return Ok(None);
+    }
+    if let Some(end) = p.disk
+        && let Some(cut) = super::end::scan(cx, &mut budget, |tick| end.cut(b, tick))?
+    {
+        let draft = cut.apply(b, cx)?;
+        let (mut body, changes) = draft
+            .finish(cx.doc)
+            .map_err(|u| OffsetError::Defect(crate::OffsetDefect::Finish(u.cause)))?;
+        let pairs = scx_check::pairs_since(&body, b);
+        cx.metered(&mut budget, |cx| {
+            crate::join::gate_since(b, &mut body, &pairs, &std::collections::BTreeSet::new(), cx)
+        })?;
+        let mut report = Report::empty(budget.used());
+        report.closed = Closure::events(b, p.closed, b.resolution().zone().mm());
+        return Ok(Some(Done::new(body, changes, report)));
     }
     let mut solid = cx
         .metered(&mut budget, |cx| {
@@ -399,6 +496,7 @@ pub(super) fn trim(
     let (mut body, changes) =
         crate::regions::transplant(b, &solid, &origins, cx).map_err(OffsetError::Defect)?;
     cx.metered(&mut budget, |cx| crate::join::gate_moved(&mut body, cx))?;
+    report.closed = Closure::events(b, p.closed, b.resolution().zone().mm());
     report.work = budget.used();
     Ok(Some(Done::new(body, changes, report)))
 }
@@ -512,13 +610,17 @@ mod tests {
     fn a_bevel_of_just_the_resolution_stays() {
         let left = |lo: f64, hi: f64| Left {
             width: Ivl::new(lo, hi),
+            most: Ivl::new(lo, hi),
             apart: Ivl::from(1.),
+            aside: Vec3::X,
             rim: Ivl::from(9.),
         };
         let zone = 1e-5_f64;
-        assert!(left(0., zone.next_down()).pinched(zone));
+        let thin = left(0., zone.next_down());
+        assert!(thin.pinched(zone) && thin.gone(zone));
         for (lo, hi) in [(zone, zone), (0., zone), (0.9 * zone, 1.1 * zone)] {
-            assert!(!left(lo, hi).pinched(zone), "{lo} {hi}");
+            let left = left(lo, hi);
+            assert!(!left.pinched(zone) && !left.gone(zone), "{lo} {hi}");
         }
     }
 }

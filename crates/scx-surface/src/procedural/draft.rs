@@ -927,7 +927,5 @@ pub(super) fn fit_over(
 mod pieces;
 mod ruled;
 
-pub use pieces::MAX_WALL_ORDER;
-
 #[cfg(test)]
 mod tests;

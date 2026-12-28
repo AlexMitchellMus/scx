@@ -234,5 +234,6 @@ fn a_split_ends_searches_are_paid_for() {
     let alone = cost(&[]);
     // the roll, the strip's five uses, the run and at least one leave
     assert!(alone >= 8, "{alone}");
-    assert_eq!(cost(&[[20.0, 0.0], [20.0, 20.0]]), alone + 2);
+    // each other chain's edge twice: in the index of which chain rolls a side, and in the search
+    assert_eq!(cost(&[[20.0, 0.0], [20.0, 20.0]]), alone + 4);
 }

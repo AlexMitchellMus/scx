@@ -36,7 +36,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
@@ -149,17 +149,24 @@ impl Corner {
 }
 
 /// The section of `path` swept: a disc of radius `r`, or a ring with a hole.
-fn swept(c: &Corner, place: &Frame, r: f64, hole: Option<f64>) -> Result<Brep, String> {
-    made(c, place, r, hole).map(|made| made.body)
+fn made(c: &Corner, place: &Frame, r: f64, hole: Option<f64>) -> Result<Made<SweepFaces>, String> {
+    seamed(c, place, (r, hole), 0.0)
 }
 
-/// [`swept`] with all the sweep says of it.
-fn made(c: &Corner, place: &Frame, r: f64, hole: Option<f64>) -> Result<Made<SweepFaces>, String> {
+/// [`made`] with the seams of the section's circles turned by `seam` degrees.
+fn seamed(
+    c: &Corner,
+    place: &Frame,
+    (r, hole): (f64, Option<f64>),
+    seam: f64,
+) -> Result<Made<SweepFaces>, String> {
     let doc = Document::default();
     let mut plain = PlainCx::with_budget(BUDGET);
     let (pieces, section) = c.path(place);
     let path = Path::new(&pieces, doc.resolution()).unwrap();
-    let circle = |r: f64| Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward);
+    let (sin, cos) = fmath::sin_cos(seam.to_radians());
+    let at = Vec2::new(cos, sin).normalized().unwrap();
+    let circle = |r: f64| Segment::circle_from(Point2::new(0.0, 0.0), r, at, Sense::Forward);
     let holes = hole.map(|h| vec![circle(h)]).into_iter().collect();
     let region = Region::new(vec![circle(r)], holes, doc.resolution()).unwrap();
     sweep(
@@ -173,10 +180,20 @@ fn made(c: &Corner, place: &Frame, r: f64, hole: Option<f64>) -> Result<Made<Swe
 }
 
 /// What is wrong with the sweep of `c`: `faces` of them expected.
-fn wrong(c: &Corner, place: &Frame, (r, hole): (f64, Option<f64>), faces: usize) -> Vec<String> {
-    let what = format!("{c:?}, r {r}, hole {hole:?}");
-    let body = match swept(c, place, r, hole) {
-        Ok(body) => body,
+fn wrong(c: &Corner, place: &Frame, section: (f64, Option<f64>), faces: usize) -> Vec<String> {
+    wrong_seamed(c, place, section, (0.0, faces))
+}
+
+/// [`wrong`] with the section's seams turned by `seam` degrees.
+fn wrong_seamed(
+    c: &Corner,
+    place: &Frame,
+    (r, hole): (f64, Option<f64>),
+    (seam, faces): (f64, usize),
+) -> Vec<String> {
+    let what = format!("{c:?}, r {r}, hole {hole:?}, seam {seam}");
+    let body = match seamed(c, place, (r, hole), seam) {
+        Ok(made) => made.body,
         Err(e) => return vec![format!("{what}: {e}")],
     };
     let mut out = Vec::new();
@@ -207,9 +224,7 @@ fn wrong(c: &Corner, place: &Frame, (r, hole): (f64, Option<f64>), faces: usize)
     out
 }
 
-/// Two arcs of opposite bend, radii 8 and 10, at the corners of the issue, turning both ways. All but the
-/// one of 1e-5: there each rim stands the whole resolution off the mitre plane, no bound within it holds,
-/// and the walls are traced, which takes more than this budget.
+/// Two arcs of opposite bend, radii 8 and 10, at the corners of the issue, turning both ways.
 #[test]
 fn two_arcs_of_opposite_bend_are_united_at_any_corner() {
     let place = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
@@ -219,6 +234,8 @@ fn two_arcs_of_opposite_bend_are_united_at_any_corner() {
         (1e-2, 7),
         (1e-3, 6),
         (1e-4, 6),
+        // the rims stand the full resolution off the plane: 6 once a strip of exactly that stays (PF10945)
+        (1e-5, 4),
         (5e-6, 4),
         (1e-6, 4),
     ];
@@ -242,6 +259,7 @@ fn other_sections_and_paths_are_united_at_a_small_corner() {
         Vec3::new(3.0, 0.0, -1.0),
     )
     .unwrap();
+    let reported = Frame::new(Point3::ORIGIN, Vec3::Z, -Vec3::X).unwrap();
     let ring = (2.0, Some(1.0));
     let disc = (2.0, None);
     let line = |corner: f64| Corner {
@@ -258,6 +276,11 @@ fn other_sections_and_paths_are_united_at_a_small_corner() {
         // the hole's outlines are a quarter as far apart as the ring's: one crescent, not two
         (arcs(1e-2, [-8.0, 10.0]), &flat, ring, 11),
         (arcs(1e-3, [-8.0, 10.0]), &flat, ring, 10),
+        // The last ring in #753 and its reflection put the exposed half on opposite
+        // sides of the circle's seam. Neither corner leaves a straight wall, until a strip of
+        // exactly the resolution stays (PF10945): then there are 8 faces.
+        (arcs(-1e-5, [8.0, -10.0]), &reported, ring, 6),
+        (arcs(1e-5, [-8.0, 10.0]), &flat, ring, 6),
         (arcs(5e-6, [-8.0, 10.0]), &flat, ring, 6),
         (arcs(1e-3, [-10.0, 10.0]), &flat, disc, 6),
         (arcs(-1e-3, [-10.0, 10.0]), &flat, disc, 6),
@@ -270,6 +293,30 @@ fn other_sections_and_paths_are_united_at_a_small_corner() {
     let mut failed = Vec::new();
     for (c, place, section, faces) in cases {
         failed.extend(wrong(&c, place, section, faces));
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Where a rim stands off the mitre plane by most of the resolution, it lies on the other wall only as
+/// far as it reaches over it. At 8e-6 and 9e-6 both circles' rims stay uncut; at 1.5e-5 the outer
+/// ones are cut and the hole's are not.
+#[test]
+fn rims_that_lie_on_the_other_wall_in_part_are_united() {
+    let place = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let mut failed = Vec::new();
+    // the other way round, 1.5e-5 is refused by name: the foot of a cut on a NURBS edge
+    let corners = [(8e-6, 6), (-8e-6, 6), (9e-6, 6), (-9e-6, 6), (1.5e-5, 8)];
+    for (corner, faces) in corners {
+        let c = arcs(corner, [-8.0, 10.0]);
+        failed.extend(wrong(&c, &place, (2.0, Some(1.0)), faces));
+    }
+    // The seam in the exposed arc and out of it: stage 2 tells one of these rims as a whole turn. These
+    // counts change to 8 with PF10945 too, for the same strip.
+    for corner in [1e-5, -1e-5] {
+        for seam in [30.0, 180.0] {
+            let c = arcs(corner, [-8.0, 10.0]);
+            failed.extend(wrong_seamed(&c, &place, (2.0, Some(1.0)), (seam, 6)));
+        }
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }

@@ -27,7 +27,7 @@
 //! the same on both faces' reading; faces within the caller's smooth angle of each other have
 //! no convexity ([`Convexity::Tangent`]).
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, UseGeom, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -37,7 +37,7 @@ use scx_nurbs::Approach;
 
 use scx_num::math::Affine;
 
-use crate::along::Field;
+use crate::along::{Field, Pay};
 use crate::error::{BodyqError, BodyqRefusal, BodyqUnsupported};
 use scx_brep::Entity;
 
@@ -310,6 +310,43 @@ pub enum Convexity {
     NoEnd(Missing),
 }
 
+/// The one edge unlike the other three at a corner of four faces ([`odd_edge`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OddEdge {
+    /// Its place among the four.
+    pub at: usize,
+    /// Whether it is the convex one, the others concave.
+    pub convex: bool,
+}
+
+/// The edge unlike the other three of a corner of four faces, given whether each is convex.
+/// `None` with two of each, or four alike.
+///
+/// With one edge concave the body near the corner is `(P or Q) and R and S`, `P` and `Q` the faces
+/// at that edge; with one convex its complement is so. Where the four faces, moved, meet in two
+/// corners of three and an edge between them, that tells which side of each face the corner of the
+/// other three stands on ([`OddEdge::corner_within`]): the pin's `side_of_other`.
+#[must_use]
+pub fn odd_edge(convex: [bool; 4]) -> Option<OddEdge> {
+    let odd = match convex.iter().filter(|&&c| c).count() {
+        3 => false,
+        1 => true,
+        _ => return None,
+    };
+    let at = convex.iter().position(|&c| c == odd)?;
+    Some(OddEdge { at, convex: odd })
+}
+
+impl OddEdge {
+    /// Whether the corner of the other three faces stands inside a face, the solid's side of it: one
+    /// at the odd edge (`beside`), or one of the two others. Off a face at a concave odd edge it
+    /// stands outside, as the other face there takes over from it.
+    #[must_use]
+    pub const fn corner_within(self, beside: bool) -> bool {
+        beside == self.convex
+    }
+}
+
 /// A face at the edge's end: its unit normal into the material and the direction from the
 /// edge into the face, enclosed.
 type Reading = (Vec3<Ivl>, Vec3<Ivl>);
@@ -353,6 +390,39 @@ pub fn convex_at(
     vertex: VertexId,
     smooth: f64,
 ) -> Result<Convexity, BodyqError> {
+    convex_at_paid(body, edge, vertex, smooth, &mut |_| Ok(()))
+}
+
+/// [`convex_at`], each step of what it walks paid for before it is worked. The reading is at one point,
+/// but where a face has no closed-form normal it looks for the edge's use through the face's loops, and
+/// lists every polynomial piece of the use's pcurve and of a drafted wall's generator.
+///
+/// # Errors
+///
+/// As [`convex_at`]; [`BodyqError::Exhausted`] and [`BodyqError::Cancelled`] before a step that the
+/// budget does not cover, or a set `stop`.
+pub fn convex_at_metered(
+    body: &Brep,
+    edge: EdgeId,
+    vertex: VertexId,
+    smooth: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Convexity, BodyqError> {
+    convex_at_paid(body, edge, vertex, smooth, &mut |units| {
+        stop.check()?;
+        Ok(budget.charge(units as u64)?)
+    })
+}
+
+/// [`convex_at`], `pay` asked before each step.
+fn convex_at_paid(
+    body: &Brep,
+    edge: EdgeId,
+    vertex: VertexId,
+    smooth: f64,
+    pay: Pay<'_>,
+) -> Result<Convexity, BodyqError> {
     if !(smooth > 0.0 && smooth < core::f64::consts::FRAC_PI_2) {
         return Err(BodyqError::Refused(BodyqRefusal::Tolerance));
     }
@@ -366,7 +436,7 @@ pub fn convex_at(
     } else {
         Approach::Below
     };
-    convex_on(body, edge, curve, t, side, smooth)
+    convex_on(body, edge, curve, t, side, smooth, pay)
 }
 
 /// Whether edge `edge` is convex at the middle of its interval: [`convex_at`]'s reading
@@ -391,7 +461,9 @@ pub fn convex_mid(body: &Brep, edge: EdgeId, smooth: f64) -> Result<Convexity, B
         return Ok(Convexity::NoEnd(Missing::Collapsed));
     };
     let t = 0.5 * (interval.min() + interval.max());
-    convex_on(body, edge, curve, t, Approach::Above, smooth)
+    convex_on(body, edge, curve, t, Approach::Above, smooth, &mut |_| {
+        Ok(())
+    })
 }
 
 /// Whether edge `edge` is convex at parameter `t` of its curve: [`convex_at`]'s reading
@@ -419,7 +491,9 @@ pub fn convex_at_param(
         return Ok(Convexity::NoEnd(Missing::Collapsed));
     };
     let t = t.clamp(interval.min(), interval.max());
-    convex_on(body, edge, curve, t, Approach::Above, smooth)
+    convex_on(body, edge, curve, t, Approach::Above, smooth, &mut |_| {
+        Ok(())
+    })
 }
 
 /// How [`radial_sector`] reads an edge at a face's use: the pin's `is_convex_radial_sector`,
@@ -706,6 +780,19 @@ pub(crate) fn natural_normal(
     tangent: Vec3<Ivl>,
     t: f64,
 ) -> Result<Option<Vec3<Ivl>>, BodyqError> {
+    natural_paid(body, edge, fin, p, tangent, t, &mut |_| Ok(()))
+}
+
+/// [`natural_normal`], `pay` asked before each step.
+fn natural_paid(
+    body: &Brep,
+    edge: EdgeId,
+    fin: scx_brep::Fin,
+    p: Vec3<Ivl>,
+    tangent: Vec3<Ivl>,
+    t: f64,
+    pay: Pay<'_>,
+) -> Result<Option<Vec3<Ivl>>, BodyqError> {
     let face = body
         .face(fin.face)
         .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
@@ -713,12 +800,12 @@ pub(crate) fn natural_normal(
         }))?;
     Ok(match Field::of(face.surface()) {
         Some((field, sense)) => field.foot::<Ivl>(p).map(|f| f.n0 * Ivl::from(sense)),
-        None => crate::along::Side::net(body, edge, fin, 1.0)?.normal_at(p, tangent, t),
+        None => crate::along::Side::net_paid(body, edge, fin, 1.0, pay)?.normal_at(p, tangent, t),
     })
 }
 
 /// [`convex_at`]'s reading of `edge` at parameter `t` of its curve, the jet taken from
-/// `side`.
+/// `side`; `pay` is asked before each step.
 fn convex_on(
     body: &Brep,
     edge: EdgeId,
@@ -726,15 +813,16 @@ fn convex_on(
     t: f64,
     side: Approach,
     smooth: f64,
+    pay: Pay<'_>,
 ) -> Result<Convexity, BodyqError> {
     let at = Entity::Edge(edge);
     let e = body
         .edge(edge)
         .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity { entity: at }))?;
-    let fins: Vec<_> = e.fins().collect();
-    let [fa, fb] = match fins.as_slice() {
-        [a, b] => [*a, *b],
-        [] | [_] => return Err(BodyqError::Refused(BodyqRefusal::OneSided { edge })),
+    let mut fins = e.fins();
+    let [fa, fb] = match (fins.next(), fins.next(), fins.next()) {
+        (Some(a), Some(b), None) => [a, b],
+        (_, None, _) => return Err(BodyqError::Refused(BodyqRefusal::OneSided { edge })),
         _ => {
             return Err(BodyqError::Unsupported(BodyqUnsupported::NonManifold {
                 at,
@@ -747,7 +835,8 @@ fn convex_on(
 
     // Per face: its unit normal into the material, and the direction from the edge into the
     // face. A face with no material side ends the answer.
-    let reading = |fin: scx_brep::Fin| -> Result<Result<Reading, Convexity>, BodyqError> {
+    let mut reading = |fin: scx_brep::Fin| -> Result<Result<Reading, Convexity>, BodyqError> {
+        pay(1)?;
         let face = body
             .face(fin.face)
             .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
@@ -760,7 +849,7 @@ fn convex_on(
         if front == back {
             return Ok(Err(Convexity::NoMaterial { face: fin.face }));
         }
-        let Some(natural) = natural_normal(body, edge, fin, p, tangent, t)? else {
+        let Some(natural) = natural_paid(body, edge, fin, p, tangent, t, pay)? else {
             return Ok(Err(Convexity::Undecided));
         };
         let into = if front { natural } else { neg(natural) };
@@ -982,7 +1071,7 @@ fn corner_of(body: &Brep, h: FaceId, vertex: VertexId) -> Result<Option<Corner>,
     let Some(u) = ea.uses().find(|u| u.face().id() == h) else {
         return Ok(None);
     };
-    let scx_brep::UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+    let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
         return Ok(None);
     };
     let side = if at_start {
@@ -1120,5 +1209,39 @@ mod tests {
         assert_eq!(run(&[Convex; 5]), Ok(RadialSector::Convex));
         let after = [Ok((0.0, Concave)), Err(BodyqError::Cancelled)];
         assert_eq!(combined(after), Ok(RadialSector::Concave { at: 0.0 }));
+    }
+
+    /// The rule of [`odd_edge`] against the solids it speaks of, over every side of the four faces.
+    #[test]
+    fn a_corner_of_three_faces_stands_where_the_solid_turns_on_all_three() {
+        // edge 0 between faces 0 and 1 is the odd one: concave, and the complement's
+        let solid = |s: [bool; 4]| (s[0] || s[1]) && s[2] && s[3];
+        for flip in [false, true] {
+            let inside = |s: [bool; 4]| solid(s.map(|x| x != flip)) != flip;
+            let odd = odd_edge([flip, !flip, !flip, !flip]).unwrap();
+            assert_eq!((odd.at, odd.convex), (0, flip));
+            for off in 0..4 {
+                for within in [false, true] {
+                    // whether each of the other three faces bounds the solid, with `off` held `within`
+                    let bounds = |f: usize| {
+                        (0..16).any(|bits: u8| {
+                            let mut s = [0, 1, 2, 3].map(|i| bits >> i & 1 == 1);
+                            s[off] = within;
+                            let mut t = s;
+                            t[f] = !s[f];
+                            inside(s) != inside(t)
+                        })
+                    };
+                    let corner = (0..4).filter(|&f| f != off).all(bounds);
+                    assert_eq!(
+                        corner,
+                        odd.corner_within(off < 2) == within,
+                        "{flip} {off} {within}"
+                    );
+                }
+            }
+        }
+        assert_eq!(odd_edge([true, true, false, false]), None);
+        assert_eq!(odd_edge([true; 4]), None);
     }
 }

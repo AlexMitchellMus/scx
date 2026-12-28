@@ -63,12 +63,16 @@
 //! ([`crate::room`]) judges their blends. Rails that share an end do share a vertex: they are
 //! judged too where they close up again past that end, or leave it nearly along each other.
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 
+use crate::unroll::Homing;
 use crate::{BlendFace, FaceRail};
 use scx_brep::FaceId;
 use scx_curve::circle_gap::same_circle;
@@ -330,13 +334,22 @@ pub(crate) fn meetings<'s>(
         }
     }
     let mut crossing: Vec<Cross> = Vec::new();
+    // how each support closes on itself, read once for all its pairs
+    let mut homings: BTreeMap<FaceId, Homing> = BTreeMap::new();
     for (i, j, once) in near {
         let (Some(Some(a)), Some(Some(b))) = (sampled.get(i), sampled.get(j)) else {
             continue;
         };
-        match judge(a, b, || surface(a.on.face()), join) {
+        let face = a.on.face();
+        let on = surface(face);
+        if let (Some(on), Entry::Vacant(x)) = (on, homings.entry(face)) {
+            stop.check().map_err(|_| TouchError::Stopped)?;
+            x.insert(Homing::of(on, budget).map_err(TouchError::Exhausted)?);
+        }
+        let on = on.zip(homings.get(&face));
+        match judge(a, b, on, join) {
             Ok(Some(met)) => {
-                let pair = match surface(a.on.face()) {
+                let pair = match on {
                     Some(on) => lens(a, b, &met, on, reach, budget, stop)?,
                     None => None,
                 };
@@ -1474,16 +1487,16 @@ fn misses_line(l: [Point3; 2], s: [Point3; 2], reach: f64) -> bool {
 
 /// Where rails `a` and `b` touch, if they do, or the point they cross at. `on` is their
 /// support, asked only for a pair that may cross.
-fn judge<'s>(
+fn judge(
     a: &Sampled<'_>,
     b: &Sampled<'_>,
-    on: impl FnOnce() -> Option<&'s Surface>,
+    on: Option<(&Surface, &Homing)>,
     reach: f64,
 ) -> Result<Option<Meeting>, Point3> {
     let near = Near::of(a, b);
     let (met, judged) = meet(a, b, &near, reach);
     if judged
-        && let Some(on) = on()
+        && let Some(on) = on
         && let Some(p) =
             crosses(a, b, &near, on, reach).or_else(|| crosses(b, a, &Near::of(b, a), on, reach))
     {
@@ -1551,7 +1564,13 @@ fn returns(a: &Sampled<'_>, b: &Sampled<'_>, near: &Near, k: usize, reach: f64) 
 
 /// `b`'s foot under `p`, from `b`'s parameter `from`, as the signed offset of `p` across `b`
 /// in the support `on`. `None` where the foot is past `b`'s end, or nothing points across.
-fn offset(b: &Sampled<'_>, on: &Surface, closed: bool, from: f64, p: Point3) -> Option<f64> {
+fn offset(
+    b: &Sampled<'_>,
+    (on, homing): (&Surface, &Homing),
+    closed: bool,
+    from: f64,
+    p: Point3,
+) -> Option<f64> {
     /// Newton steps for a foot: it starts within a sample of it.
     const NEWTON: usize = 12;
     let (lo, hi) = (b.over.min(), b.over.max());
@@ -1584,7 +1603,7 @@ fn offset(b: &Sampled<'_>, on: &Surface, closed: bool, from: f64, p: Point3) -> 
         last = step.abs();
     }
     let jet = b.curve.jet::<1>(u, Approach::Above);
-    let (uv, _) = crate::unroll::home(on, b.on.on_support().point(u));
+    let uv = homing.place(b.on.on_support().point(u));
     let n = on.normal(uv, [Approach::Above; 2])?;
     let across = jet.d[0].cross(Vec3::from(n));
     let long = across.length();
@@ -1598,7 +1617,7 @@ fn crosses(
     a: &Sampled<'_>,
     b: &Sampled<'_>,
     near: &Near,
-    on: &Surface,
+    on: (&Surface, &Homing),
     reach: f64,
 ) -> Option<Point3> {
     /// Golden-section steps for a least offset: the bracket closes to 1e-5 of a sample, and
@@ -1900,7 +1919,7 @@ fn lens(
     a: &Sampled<'_>,
     b: &Sampled<'_>,
     met: &Meeting,
-    on: &Surface,
+    on: (&Surface, &Homing),
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -2075,6 +2094,7 @@ mod tests {
         Vec3, band_width_bound, in_corner_wedge, judge, lens, misses_line, one_circle, only_touch,
         rail_in_band, reach_band_clear, runs_along, straight_band_clear,
     };
+    use crate::unroll::Homing;
     use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
@@ -2127,8 +2147,8 @@ mod tests {
     fn both(a: &FaceRail, b: &FaceRail) -> Result<Option<Meeting>, Point3> {
         let plane = Surface::Plane(Plane::new(Frame::WORLD));
         let (s, t) = (Sampled::of([0; 3], a), Sampled::of([1, 0, 0], b));
-        let one = judge(&s, &t, || Some(&plane), REACH);
-        let two = judge(&t, &s, || Some(&plane), REACH);
+        let one = judge(&s, &t, Some((&plane, &Homing::read(&plane))), REACH);
+        let two = judge(&t, &s, Some((&plane, &Homing::read(&plane))), REACH);
         assert_eq!(one.is_err(), two.is_err(), "{one:?} {two:?}");
         one
     }
@@ -2158,11 +2178,21 @@ mod tests {
             (net(&round), net(&wall)),
         ] {
             let (s, t) = (Sampled::of([0; 3], &a), Sampled::of([1, 0, 0], &b));
-            let met = judge(&s, &t, || Some(&plane), REACH).unwrap().unwrap();
-            let mut budget = scx_num::budget::Budget::unlimited();
-            let pair = lens(&s, &t, &met, &plane, VERTEX, &mut budget, &stop)
+            let met = judge(&s, &t, Some((&plane, &Homing::read(&plane))), REACH)
                 .unwrap()
-                .expect("two crossings");
+                .unwrap();
+            let mut budget = scx_num::budget::Budget::unlimited();
+            let pair = lens(
+                &s,
+                &t,
+                &met,
+                (&plane, &Homing::read(&plane)),
+                VERTEX,
+                &mut budget,
+                &stop,
+            )
+            .unwrap()
+            .expect("two crossings");
             let mut at = pair.map(|m| m.point);
             at.sort_by(|p, q| p.y.total_cmp(&q.y));
             for (got, want) in at.iter().zip([-y, y]) {
@@ -2178,7 +2208,7 @@ mod tests {
                     &s,
                     &t,
                     &met,
-                    &plane,
+                    (&plane, &Homing::read(&plane)),
                     VERTEX,
                     &mut scx_num::budget::Budget::new(1),
                     &stop,

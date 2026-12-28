@@ -58,6 +58,64 @@ fn tetrahedra(offset: f64) -> Mesh {
 }
 
 #[test]
+fn genus_audit_requires_closed_links_and_a_complete_walk() -> Result<(), MeshError> {
+    use scx_num::budget::{Budget, Stop};
+    let mut m = tetrahedra(2.);
+    let stop = Stop::new();
+    let mut budget = Budget::unlimited();
+    let counts = m.shell_genera_with_budget(&mut budget, &stop)?;
+    assert_eq!(counts.into_iter().collect::<Vec<_>>(), [(0, 2)]);
+    assert!(matches!(
+        m.shell_genera_with_budget(&mut Budget::new(budget.used() - 1), &stop),
+        Err(MeshError::Field(Error::Limit))
+    ));
+    stop.set();
+    assert!(matches!(
+        m.shell_genera_with_budget(&mut Budget::unlimited(), &stop),
+        Err(MeshError::Field(Error::Cancelled))
+    ));
+    let rejects = |mesh: &Mesh| {
+        assert!(matches!(
+            mesh.shell_genera_with_budget(&mut Budget::unlimited(), &Stop::new()),
+            Err(MeshError::Field(Error::Unknown))
+        ));
+    };
+    rejects(&Mesh::default());
+    m.unresolved.push(Aabb {
+        min: [0.; 3],
+        max: [1.; 3],
+    });
+    rejects(&m);
+    m.unresolved.clear();
+    // Share only a vertex. Every edge still has two incident triangles.
+    m.vertices.remove(4);
+    for i in m.triangles.iter_mut().skip(4).flatten() {
+        *i = if *i == 4 { 0 } else { *i - 1 };
+    }
+    rejects(&m);
+    let mut open = tetrahedra(2.);
+    open.triangles.truncate(7);
+    rejects(&open);
+    Ok(())
+}
+
+// One tilted face and three along the axes on each shell.
+#[test]
+fn genus_does_not_depend_on_the_size() -> Result<(), MeshError> {
+    use scx_num::budget::{Budget, Stop};
+    let least = f64::from_bits(1);
+    for size in [1., least, f64::MIN_POSITIVE, 1e300] {
+        let mut m = tetrahedra(2.);
+        for p in &mut m.vertices {
+            *p = p.map(|x| x * size);
+        }
+        let counts = m.shell_genera_with_budget(&mut Budget::unlimited(), &Stop::new())?;
+        assert_eq!(counts.into_iter().collect::<Vec<_>>(), [(0, 2)], "{size:e}");
+    }
+    Ok(())
+}
+
+#[test]
 fn shell_winding_and_contact_are_independent() -> Result<(), MeshError> {
     let mut m = tetrahedra(2.);
     for t in m.triangles.iter_mut().skip(4) {

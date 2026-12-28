@@ -180,19 +180,52 @@ const fn says_pinched(w: &Warning) -> bool {
 /// The operands are walked only where the result has such a vertex. Each of its touches is then held
 /// against each of theirs: quadratic where both have many.
 pub(crate) fn say(warnings: &mut Vec<Warning>, body: &Brep, operands: &[&Brep]) {
-    warnings.retain(|w| !says_pinched(w));
-    let now: Vec<Placed> = placed(body).collect();
-    if now.is_empty() {
-        return;
+    let free = |_| Ok::<(), core::convert::Infallible>(());
+    match say_charged(warnings, body, operands, free) {
+        Ok(()) => {}
+        Err(never) => match never {},
     }
-    let had: Vec<Placed> = operands.iter().flat_map(|b| placed(b)).collect();
-    warnings.extend(now.iter().filter_map(|t| {
-        let old = had
-            .iter()
-            .any(|h| h.pieces >= t.pieces && h.at.distance(t.at) <= h.reach.max(t.reach));
-        (!old).then(|| t.warning())
-    }));
-    warnings.sort();
+}
+
+/// [`say`], `charge` asked before the work it pays for: a body's vertex and edge slots before its
+/// walk, and one for each pair of touches before the two are compared. Where it refuses, `warnings`
+/// is as it was.
+///
+/// # Errors
+///
+/// The first `charge` gives.
+pub(crate) fn say_charged<E>(
+    warnings: &mut Vec<Warning>,
+    body: &Brep,
+    operands: &[&Brep],
+    mut charge: impl FnMut(usize) -> Result<(), E>,
+) -> Result<(), E> {
+    let slots = |b: &Brep| b.vertex_slots().saturating_add(b.edge_slots());
+    charge(slots(body))?;
+    let now: Vec<Placed> = placed(body).collect();
+    let mut new = Vec::new();
+    if !now.is_empty() {
+        let mut had: Vec<Placed> = Vec::new();
+        for b in operands {
+            charge(slots(b))?;
+            had.extend(placed(b));
+        }
+        'touch: for t in &now {
+            for h in &had {
+                charge(1)?;
+                if h.pieces >= t.pieces && h.at.distance(t.at) <= h.reach.max(t.reach) {
+                    continue 'touch;
+                }
+            }
+            new.push(t.warning());
+        }
+    }
+    warnings.retain(|w| !says_pinched(w));
+    if !new.is_empty() {
+        warnings.extend(new);
+        warnings.sort();
+    }
+    Ok(())
 }
 
 /// Settles the [`WarningKind::Pinched`] warnings an operation's steps gave on its last body: each

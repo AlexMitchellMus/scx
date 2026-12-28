@@ -195,8 +195,11 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", mixed_chamfers: FillFirst"),
     ("opts", ", chamfers_meet: Ridge"),
     ("opts", ", small_turns: Bend"),
+    ("opts", ", past_side: Fills"),
+    ("opts", ", opened: []"),
     ("opts", ", edge_extensions: []"),
     ("opts", ", ends: AsBefore, end_at: []"),
+    ("opts", ", max_scan_points: None"),
 ];
 
 /// How a case's replay landed.

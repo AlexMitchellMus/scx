@@ -32,6 +32,53 @@ fn holes([x, y, z]: Vec3) -> f64 {
 }
 
 #[test]
+fn shell_genera_distinguish_equal_total_handle_counts() -> Result<(), MeshError> {
+    // Two panels with four bores in total. Counting shells and adding
+    // Euler characteristics cannot distinguish the two arrangements.
+    let stop = Stop::new();
+    for (bores, expected) in [([1, 3], vec![(1, 1), (3, 1)]), ([2, 2], vec![(2, 2)])] {
+        let mut mesh = Mesh::default();
+        for (y0, n) in [0., 6.].into_iter().zip(bores) {
+            let field = Probe(|[x, y, z]: Vec3| {
+                let dx = x % 4. - 2.;
+                let dy = y - y0 - 2.;
+                (1. - dx * dx - dy * dy).max(z.abs() - 1.)
+            });
+            let part = preview(
+                &field,
+                Aabb {
+                    min: [0., y0, -1.],
+                    max: [4. * f64::from(n), y0 + 4., 1.],
+                },
+                Layout {
+                    tiles: [n, 1],
+                    ..LAYOUT
+                },
+                &mut Budget::unlimited(),
+                &stop,
+            )?;
+            let offset = u32::try_from(mesh.vertices.len()).map_err(|_| MeshError::Budget)?;
+            mesh.vertices.extend(part.vertices);
+            mesh.triangles
+                .extend(part.triangles.into_iter().map(|t| t.map(|i| i + offset)));
+            mesh.unresolved.extend(part.unresolved);
+        }
+        for _ in 0..2 {
+            let counts = mesh.shell_genera_with_budget(&mut Budget::unlimited(), &stop)?;
+            assert_eq!(counts.into_iter().collect::<Vec<_>>(), expected);
+            let last = u32::try_from(mesh.vertices.len() - 1).map_err(|_| MeshError::Budget)?;
+            mesh.vertices.reverse();
+            mesh.triangles.reverse();
+            for face in &mut mesh.triangles {
+                *face = face.map(|v| last - v);
+                face.reverse();
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn shares_indices_with_different_profiles_on_each_axis() -> Result<(), MeshError> {
     for axis in [Axis::X, Axis::Y, Axis::Z] {
         let stock = Aabb {

@@ -54,6 +54,10 @@
 //!   surface there, and the way over the gap is taken off the reach that the climb may use. So a common
 //!   point is within the reach of a place that was found. The face's other edges are farther from the
 //!   plane, and cut nothing there.
+//!   Two tori at a mitre whose rims stand too far off the plane for that, by the full reach or so far that
+//!   part of a rim is past the end of the other face, can instead use [`tube_ends`]. Both
+//!   circles must still lie along the opposite surfaces throughout. Their spans on the faces
+//!   need only cover the arcs reachable from a common point, as [`covers_cap`] checks.
 //! - *One cut* ([`RimsShow::ByCut`]). The caller made both rims by one cut, and names the two faces it left.
 //!   Every edge near the plane bounds the one of them, or ends on an edge that does, and its curve stands
 //!   on its own side of the plane as far as the coordinates tell it ([`TOLD`]). Two faces that end on one
@@ -68,9 +72,10 @@
 
 use std::collections::BTreeSet;
 
-use scx_brep::{Edge, EdgeShape, Face, FaceId, Use, UseGeom, UvSide};
-use scx_curve::{Curve2, CurveError};
+use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId, Use, UseGeom, UvSide};
+use scx_curve::{Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
@@ -85,7 +90,7 @@ use crate::error::BodyqError;
 const MOST_CELLS: u32 = 512;
 
 /// The most climb asked for: that of a wall that leaves the plane nearly squarely. Two rims that need
-/// more, each nearly the reach off the plane, are not proved.
+/// more can still be read by resolving the distance into two components ([`tube_ends`]).
 const SQUARE: f64 = 0.9;
 
 /// How near a rim must be to the surface it runs along, as a share of the reach: half, so that the edge
@@ -148,7 +153,8 @@ pub fn meet_at_rims_on_a_plane(
 /// Why the rims of two faces show every place where the faces meet ([`rims_show`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RimsShow {
-    /// Every edge of either rim near the plane runs along the other face from end to end.
+    /// Each near edge runs along the opposite surface throughout, with spans on the face
+    /// close enough to every common point.
     Along,
     /// Both rims were made by one cut, as the caller says. Not proved on the pcurves' images: a result
     /// that rests on it owes that.
@@ -199,7 +205,31 @@ pub fn rims_show(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<RimsShow>, BodyqError> {
-    let near = asked([a, b], reach, Some(known), budget, stop)?;
+    rims_show_with_span(a, b, reach, known, &|_, _| None, budget, stop)
+}
+
+/// An overlap span of the edge with the opposite face's surface, indexed as in [`EdgeLies`]: each
+/// point the edge and that face have in common is within the reach of a point on it. The whole
+/// span is not proved to be inside the face's trims. A closed edge's interval may run through its
+/// seam. Read from an index, in one work unit.
+pub type SpanOf<'a> = &'a dyn Fn(usize, EdgeId) -> Option<[f64; 2]>;
+
+/// [`rims_show`] with the span of a circular rim on the other wall, where one is known.
+/// A sampled stretch is not a span.
+///
+/// # Errors
+///
+/// As [`rims_show`].
+pub fn rims_show_with_span(
+    a: Face<'_>,
+    b: Face<'_>,
+    reach: f64,
+    known: RimsKnown<'_>,
+    span: SpanOf<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<RimsShow>, BodyqError> {
+    let near = asked([a, b], reach, Some((known, span)), budget, stop)?;
     Ok(near.and_then(|(near, shown)| shown.filter(|_| near <= reach)))
 }
 
@@ -207,7 +237,7 @@ pub fn rims_show(
 fn asked(
     faces: [Face<'_>; 2],
     reach: f64,
-    known: Option<RimsKnown<'_>>,
+    known: Option<(RimsKnown<'_>, SpanOf<'_>)>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Near>, BodyqError> {
@@ -233,7 +263,7 @@ fn asked(
 fn on_either_side(
     [a, b]: [Face<'_>; 2],
     reach: f64,
-    known: Option<RimsKnown<'_>>,
+    known: Option<(RimsKnown<'_>, SpanOf<'_>)>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Near>, BodyqError> {
@@ -285,7 +315,7 @@ fn parted(
     sides: [(Face<'_>, &[Use<'_>], UnitVec3); 2],
     o: Point3,
     (reach, told): (f64, f64),
-    known: Option<RimsKnown<'_>>,
+    known: Option<(RimsKnown<'_>, SpanOf<'_>)>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Near>, BodyqError> {
@@ -299,6 +329,20 @@ fn parted(
     // The least climb that can do, by what is told of the rims so far: a wall without it is not
     // proved, however near its images are to the edges, and those are dear to tell.
     let least = (low_a.top + low_b.top) / 2.0 / (reach - low_a.image.max(low_b.image));
+    // Two tori that one cut left: their exposed arcs can show what the whole rims do not.
+    let ends = known.filter(|(known, _)| {
+        !known.cuts.is_empty()
+            && matches!(
+                (a.surface(), b.surface()),
+                (Surface::Torus(_), Surface::Torus(_))
+            )
+    });
+    if least > SQUARE
+        && let Some((known, span)) = ends
+    {
+        let sides = [(a, low_a, up_a), (b, low_b, up_b)];
+        return tube_ends(sides, o, reach, (known.cuts, span), budget, stop);
+    }
     if least.is_nan()
         || least < 0.0
         || least > SQUARE
@@ -310,10 +354,15 @@ fn parted(
     // what the caller knows costs less than the climb, and most pairs have none of it
     let hope = match known {
         None => None,
-        Some(known) => {
+        Some((known, _)) => {
             let hope = hoped([&low_a, &low_b], reach, known, budget, stop)?;
             if hope.gap.is_none() && !hope.cut {
-                return Ok(None);
+                // the rims lie on the other wall only as far as they reach over it
+                let Some((known, span)) = ends else {
+                    return Ok(None);
+                };
+                let sides = [(a, low_a, up_a), (b, low_b, up_b)];
+                return tube_ends(sides, o, reach, (known.cuts, span), budget, stop);
             }
             Some(hope)
         }
@@ -359,6 +408,158 @@ fn parted(
     let held = climbs(a, (o, up_a), -rim_b.top, climb, budget, stop)?
         && climbs(b, (o, up_b), -rim_a.top, climb, budget, stop)?;
     Ok(held.then_some((reach, shown)))
+}
+
+/// The usual bound can use up the entire reach at a small corner (#753). On each torus
+/// bound the distance only on the part above the plane. Every common point is on at least
+/// one of those parts. Require one whole circular rim per end and a proved span on the
+/// opposite wall wherever that rim can be reached.
+fn tube_ends(
+    sides: [(Face<'_>, RimLow<'_>, UnitVec3); 2],
+    o: Point3,
+    reach: f64,
+    (cuts, span): (&[[FaceId; 2]], SpanOf<'_>),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Near>, BodyqError> {
+    let [(a, low_a, up_a), (b, low_b, up_b)] = sides;
+    let (near_a, near_b) = (low_a.near(reach), low_b.near(reach));
+    let ([ea], [eb]) = (near_a.as_slice(), near_b.as_slice()) else {
+        return Ok(None);
+    };
+    let mut same_cut = false;
+    for &[ca, cb] in cuts {
+        one_read(budget, stop)?;
+        if ends_on(&near_a, ca, budget, stop)? && ends_on(&near_b, cb, budget, stop)? {
+            same_cut = true;
+            break;
+        }
+    }
+    if !same_cut {
+        return Ok(None);
+    }
+    for (k, face, low, up, edge) in [(0, a, low_a, up_a, *ea), (1, b, low_b, up_b, *eb)] {
+        one_read(budget, stop)?;
+        let Some(held) = span(k, edge.id()) else {
+            return Ok(None);
+        };
+        let level = (o, up);
+        let Some(rim) = rim_top((face, low), reach, budget, stop)? else {
+            return Ok(None);
+        };
+        if !close_to_circle(face.surface(), level, &rim, reach)
+            || !covers_cap(edge, held, level, (reach, rim.image), budget, stop)?
+            || !climbs(face, level, 0.0, SQUARE, budget, stop)?
+        {
+            return Ok(None);
+        }
+    }
+    on_a_share(budget, |own| {
+        let along = run_along(&near_a, b.surface(), reach, own, stop)?
+            && run_along(&near_b, a.surface(), reach, own, stop)?;
+        Ok(along.then_some((reach, Some(RimsShow::Along))))
+    })
+}
+
+/// Above the plane a torus can be nearly square to it. Bound the rise and the sideways travel
+/// separately. Adding the image gap to the length of the climb can spend the same height twice.
+///
+/// At a point C + (R + r cos v) D + r sin v Z, the wall normal is D cos v + Z sin v. So between
+/// heights 0 and H the projection of D on the plane normal is at most
+/// `(|height(C)| + H + r |Z.n|) / (R - r)`. Add the axis projection to bound the absolute
+/// projection of the wall normal. This is the sine of the angle the steepest climb makes
+/// with the plane normal. The climb drifts sideways by at most that sine times its length.
+///
+/// From a common point above the plane climb to the rim image and go to its edge. The height
+/// gained is at most the edge's height, and the height lost at most the gap. A point below the
+/// plane is handled on the other wall.
+fn close_to_circle(surface: &Surface, (o, up): Level, rim: &RimTop<'_>, reach: f64) -> bool {
+    let Surface::Torus(t) = surface else {
+        return false;
+    };
+    let n = up.as_vec().map(Ivl::from);
+    let frame = t.frame();
+    let centre = (frame.origin().map(Ivl::from) - o.map(Ivl::from)).dot(n);
+    let axis = Ivl::from(frame.z().as_vec().map(Ivl::from).dot(n).mag());
+    let r = Ivl::from(t.minor().mm());
+    let inner = Ivl::from(t.major().mm()) - r;
+    if inner.lo <= 0.0 {
+        return false;
+    }
+    let top = Ivl::from(rim.top) + Ivl::from(ROUND) * Ivl::from(rim.image);
+    let radial = (Ivl::from(centre.mag()) + top + r * axis) / inner;
+    let sine = (axis + radial) / n.norm() + Ivl::from(ROUND);
+    let sideways = sine * top / Ivl::from(SQUARE) + Ivl::from(rim.image);
+    let rise = Ivl::from((Ivl::from(rim.edge_top) / n.norm()).hi.max(rim.image));
+    (rise.square() + sideways.square()).hi <= Ivl::from(reach).square().lo
+}
+
+/// A single span covers the exposed part of a closed circular edge. On the missing arc the
+/// image stays below the plane, except possibly next to the ends. There a climb starts at
+/// height >= 0 and ends below reach/4. Even with the image gap and the walk to the span's
+/// endpoint this costs less than reach (climb >= SQUARE).
+fn covers_cap(
+    edge: Edge<'_>,
+    [lo, hi]: [f64; 2],
+    (o, up): Level,
+    (reach, image): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    use core::f64::consts::TAU;
+
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(false);
+    };
+    let Curve::Circle(circle) = curve else {
+        return Ok(false);
+    };
+    if edge.start().id() != edge.end().id()
+        || interval.length() != TAU
+        || !(lo < hi && lo.is_finite() && hi.is_finite())
+        || image > reach / 8.0
+    {
+        return Ok(false);
+    }
+    // the whole edge, vertex and all: no arc is missing
+    if lo <= interval.min() && hi >= interval.max() {
+        return Ok(true);
+    }
+    // Read the gap in one turn from the span's end, even when the span crosses the seam.
+    // The upper end encloses the next copy of lo. Keep that copy inside the last short piece.
+    let from = hi;
+    let next = Ivl::from(lo) + Ivl::outward_ulp(TAU, TAU);
+    let to = next.hi;
+    if from >= to {
+        return Ok(true);
+    }
+    let step = reach / (8.0 * circle.radius().mm());
+    let (left, right) = (from + step, to - step);
+    if left >= right || right > next.lo {
+        return Ok(false);
+    }
+    for (a, b) in [(from, left), (right, to)] {
+        one_read(budget, stop)?;
+        let Some((_, r)) = curve.piece_ball(a, b) else {
+            return Ok(false);
+        };
+        if 2.0 * r > reach / 4.0 {
+            return Ok(false);
+        }
+    }
+    let mut below = |x, y, limit| {
+        one_read(budget, stop)?;
+        let Some(range) = Extent1d::new(x, y) else {
+            return Ok(false);
+        };
+        match curve.heights_over(range, o, up, reach * FINE, budget, stop) {
+            Ok(Some(h)) => Ok(h.most.hi < limit),
+            Err(CurveError::Exhausted(x)) => Err(BodyqError::of_budget(x)),
+            Err(CurveError::Stopped) => Err(BodyqError::Cancelled),
+            _ => Ok(false),
+        }
+    };
+    Ok(below(from, to, reach / 8.0)? && below(left, right, -2.0 * image)?)
 }
 
 /// What the caller knows that can show every common point of two faces ([module](self), "What the rims
@@ -629,6 +830,8 @@ fn seen(
 
 /// The rim of a face against a plane ([`rim_top`]).
 struct RimTop<'a> {
+    /// Highest edge curve, without the image gap.
+    edge_top: f64,
     /// How far over the plane it reaches at most, no less than 0: its edges' curves, and the pcurves'
     /// images.
     top: f64,
@@ -745,6 +948,7 @@ fn rim_top<'a>(
     stop: &Stop,
 ) -> Result<Option<RimTop<'a>>, BodyqError> {
     let mut held = RimTop {
+        edge_top: 0.0,
         top: 0.0,
         image: 0.0,
         near: rim.near(reach),
@@ -778,6 +982,7 @@ fn rim_top<'a>(
         if off.is_nan() || off > reach {
             return Ok(None);
         }
+        held.edge_top = held.edge_top.max(heights);
         held.top = held.top.max((Ivl::from(heights) + Ivl::from(off)).hi);
         held.image = held.image.max(off);
     }
@@ -851,7 +1056,9 @@ fn climbs(
         if (height - level).hi < low - room {
             continue;
         }
-        let Some((su, sv)) = surface.partials_over(cell) else {
+        // (past a side on a crease: two cells that climb to a ridge from its two sides do not
+        // climb on it, PF10912)
+        let Some((su, sv)) = surface.partials_over(surface.past_steps(cell, over)) else {
             return Ok(false);
         };
         let size = |s: Vec3<Ivl>| (s.x * s.x + s.y * s.y + s.z * s.z).sqrt();
@@ -897,4 +1104,49 @@ fn halved(cell: Extent2d, across_u: bool) -> Option<[Extent2d; 2]> {
     ];
     let smaller = |h: &Extent2d| h.x_length() < cell.x_length() || h.y_length() < cell.y_length();
     halves.iter().all(smaller).then_some(halves)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::covers_cap;
+    use core::f64::consts::{FRAC_PI_2, PI, TAU};
+    use scx_brep::Document;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_testkit::bodies::made::cylinder;
+
+    /// A plane through the rim's centre exposes half the circle. A span over the
+    /// wrong half or one that stops short of the exposed end cannot stand for it.
+    #[test]
+    fn a_span_must_cover_the_exposed_arc_even_across_the_seam() {
+        let mm = Length::from_mm;
+        let rod = cylinder(&Frame::WORLD, mm(2.0), mm(3.0), &Document::default()).unwrap();
+        let base = rod.body.face(rod.faces.bottom).unwrap();
+        let edge = base.uses().next().unwrap().edge();
+        let covers = |direction: Vec3, span| {
+            let up = (Vec3::Z + direction * 5e-6).normalized().unwrap();
+            covers_cap(
+                edge,
+                span,
+                (Point3::ORIGIN, up),
+                (1e-5, 0.0),
+                &mut Budget::new(1_000),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        assert!(covers(Vec3::Y, [0.0, PI]));
+        assert!(!covers(Vec3::Y, [PI, TAU]));
+        assert!(!covers(Vec3::Y, [0.0, PI - 1e-3]));
+        // a span of the whole edge has no arc missing, whichever half is exposed
+        for direction in [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y] {
+            assert!(covers(direction, [0.0, TAU]));
+        }
+        assert!(covers(Vec3::X, [TAU - FRAC_PI_2, TAU + FRAC_PI_2]));
+        assert!(!covers(-Vec3::X, [TAU - FRAC_PI_2, TAU + FRAC_PI_2]));
+    }
 }

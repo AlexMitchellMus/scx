@@ -17,7 +17,9 @@
 //! The volumes are apart from both kernels: over each point near the edge the plate is left up
 //! to the highest ball of the law (the law carried on in a straight line past both ends),
 //! integrated by the midpoint rule at 160, 320 and 640 divisions and extrapolated (each step
-//! a quarter of the one before). The same integral of a constant 2 gives its closed form.
+//! a quarter of the one before). The same integral of a constant 2 gives its closed form. Those of
+//! a law wider than the top (row `PF10879`) are cut at the back plane, by Gauss's rule at 24 to
+//! 192 panels, and give the smooth peak at 3 below to 1e-6.
 
 #![allow(
     clippy::unwrap_used,
@@ -27,6 +29,7 @@
 )]
 
 use scx_blend::{BlendAsk, BlendOptions, EdgeLaw, Size, blend_with};
+use scx_bodyq::nurbs_twin_of;
 use scx_brep::op::{Cx, PlainCx};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
 use scx_check::{Class, Contacts, Scope};
@@ -224,6 +227,98 @@ fn a_smooth_law_that_peaks_along_a_chain_takes_the_balls_volume() {
 fn a_straight_law_that_peaks_along_a_chain_takes_the_balls_volume() {
     let knots = [0.0, 0.0, 0.5, 1.0, 1.0];
     holds(1, &knots, &[2.0, 3.0, 2.0], &[40.0], 1_832.174_705, 4);
+}
+
+/// The x at which the round's border crosses the plate's back top edge, y = 5 and z = 10, short of
+/// its two ends, rising.
+fn crossings(out: &Brep) -> Vec<f64> {
+    let mut at: Vec<f64> = out
+        .vertices()
+        .map(scx_brep::Vertex::point)
+        .filter(|p| (p.y - 5.0).abs() < 1e-6 && (p.z - 10.0).abs() < 1e-6)
+        .map(|p| p.x)
+        .filter(|x| *x > 5.0 && *x < 35.0)
+        .collect();
+    at.sort_by(f64::total_cmp);
+    at
+}
+
+/// Holds the plate rounded 2 to 5.5 at 0.47 of the chain and back to 2, wider there than its top
+/// is deep (row `PF10879`): the volume `want`, 11 faces (the top in two pieces), and the border on
+/// the back wall between the places `x` where the law's radius is 5.
+fn holds_past(degree: usize, knots: &[f64], radii: &[f64], want: f64, x: [f64; 2]) {
+    let out = built(&plate(), degree, knots, radii, [0.0, 5.0]).unwrap();
+    let (v, n) = measured(&out).unwrap();
+    assert!(
+        (v - want).abs() < 1e-5 && n == 11,
+        "want {want}, got {v}, {n}"
+    );
+    let got = crossings(&out);
+    assert!(
+        got.len() == 2 && got.iter().zip(x).all(|(a, b)| (a - b).abs() < 1e-5),
+        "want {x:?}, got {got:?}"
+    );
+}
+
+/// The ball rolls on the top's plane past the back edge, and the back wall cuts the round.
+#[test]
+fn a_smooth_law_wider_than_the_top_is_cut_by_the_back_wall() {
+    let knots = [0.0, 0.0, 0.0, 0.0, 0.47, 0.47, 0.47, 1.0, 1.0, 1.0, 1.0];
+    let near = 2.0 + 3.5 / 3.0;
+    let radii = [2.0, near, 5.5, 5.5, 5.5, near, 2.0];
+    holds_past(3, &knots, &radii, 1_725.013_381, [12.421_371, 25.628_585]);
+}
+
+/// The same straight between its stations: the radius is 5 at 3 / 3.5 of the way to its largest.
+#[test]
+fn a_straight_law_wider_than_the_top_is_cut_by_the_back_wall() {
+    let knots = [0.0, 0.0, 0.47, 1.0, 1.0];
+    holds_past(
+        1,
+        &knots,
+        &[2.0, 5.5, 2.0],
+        1_748.906_365,
+        [15.559_798, 22.089_507],
+    );
+}
+
+/// Two peaks past the top, 5.3 at 0.3 of the chain and the higher 5.7 at 0.7, with 3 between them:
+/// the round is cut by the back wall at both, and the top is in three pieces.
+#[test]
+fn a_law_with_two_unequal_peaks_wider_than_the_top_is_cut_at_both() {
+    let knots = [0.0, 0.0, 0.3, 0.5, 0.7, 1.0, 1.0];
+    let radii = [2.0, 5.3, 3.0, 5.7, 2.0];
+    let out = built(&plate(), 1, &knots, &radii, [0.0, 5.0]).unwrap();
+    let (v, n) = measured(&out).unwrap();
+    assert!((v - 1_740.230_55).abs() < 2e-5, "{v}, {n}");
+    let (got, want) = (
+        crossings(&out),
+        [9.611_827, 12.050_789, 26.771_55, 31.735_828],
+    );
+    assert!(
+        got.len() == 4 && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5),
+        "want {want:?}, got {got:?}"
+    );
+}
+
+/// A millionth past the top is past it: the top is in two pieces, and the volume the integral's.
+#[test]
+fn a_straight_law_a_hair_wider_than_the_top_is_cut_too() {
+    let knots = [0.0, 0.0, 0.47, 1.0, 1.0];
+    let out = built(&plate(), 1, &knots, &[2.0, 5.000_001, 2.0], [0.0, 5.0]).unwrap();
+    let (v, n) = measured(&out).unwrap();
+    assert!((v - 1_768.543_80).abs() < 2e-5 && n == 11, "{v}, {n}");
+}
+
+/// The plate with every face a net: the pass is refused by name.
+#[test]
+fn a_law_wider_than_the_top_of_a_plate_of_nets_is_refused() {
+    let b = plate();
+    let faces: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
+    let nets = nurbs_twin_of(&b, &faces).unwrap().body;
+    let knots = [0.0, 0.0, 0.47, 1.0, 1.0];
+    let why = built(&nets, 1, &knots, &[2.0, 5.5, 2.0], [0.0, 5.0]).unwrap_err();
+    assert!(why.starts_with("Unrolled"), "{why}");
 }
 
 /// 1 to 4, the steepest here: at the far joint the arc's centre runs at under a third of

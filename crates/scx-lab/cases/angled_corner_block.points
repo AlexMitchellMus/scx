@@ -1,5 +1,5 @@
 points 1
-pin 1551075095c1dee8473104478e865a814d2ffcb9
+pin a892a8b7eac7c8bf391b524506b186589d496e39
 
 point design
   note The SolidCraft design (the defaults). Integrated from the design's own numbers, apart from either kernel: 71393.3.
@@ -1463,3 +1463,99 @@ point side_round_4_3_cut_20_angle_20_nurbs
   twin scx PF10978 verdict right=analytic
   twin pin PF10978 verdict right=analytic
   equivalence required the NURBS images are the same faces, so the rounded body is one solid on either input
+
+point top_round_6_81_with_cut
+  note Brett's report: the corner rounded 15, the bore 21, the cuts' top edges rounded 6.81 and the edge between them 3, in one blend. The two top rounds just use up that edge (from 6.8045 on), and the small round runs on along their mitre. Solidcore refuses it for want of room. Integrated without a kernel: 70863.615394.
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 3.0
+  param flat none
+  param hole none
+  param hole_d 21.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side none
+  param side_size 2.0
+  param together yes
+  param top round
+  param top_size 6.81
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":6,"outcome":"NoRoom","rank":0,"volume":null}
+  expect ahead
+
+point top_round_6_81_with_cut_nurbs
+  note NURBS twin of top_round_6_81_with_cut: Brett's report: the corner rounded 15, the bore 21, the cuts' top edges rounded 6.81 and the edge between them 3, in one blend. The two top rounds just use up that edge (from 6.8045 on), and the small round runs on along their mitre. Solidcore refuses it for want of room. Integrated without a kernel: 70863.615394.
+  row PF11246
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 3.0
+  param flat none
+  param hole none
+  param hole_d 21.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side none
+  param side_size 2.0
+  param together yes
+  param top round
+  param top_size 6.81
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":6,"outcome":"NoRoom","rank":0,"volume":null}
+  expect match
+  twin scx PF11246 verdict right=analytic
+  equivalence required the same solid, its faces and curves stored as NURBS
+
+point top_round_10_with_cut
+  note As top_round_6_81_with_cut, the top rounds 10: another route. The ball leaves both walls past the bore, so the mitre alone is rounded. Integrated without a kernel: 70624.529737. Solidcore differs on purpose: it rounds the line the edge had and leaves the mitre sharp (docs/12).
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 3.0
+  param flat none
+  param hole none
+  param hole_d 21.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side none
+  param side_size 2.0
+  param together yes
+  param top round
+  param top_size 10.0
+  pin {"area":10285.012684645175,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":70625.11249067223}
+  expect truth 70624.529737 tol 0.001 bug round-on-a-used-up-edge-left-with-a-sharp-mitre
+
+point top_round_10_with_cut_nurbs
+  note NURBS twin of top_round_10_with_cut: As top_round_6_81_with_cut, the top rounds 10: another route. The ball leaves both walls past the bore, so the mitre alone is rounded. Integrated without a kernel: 70624.529737. Solidcore differs on purpose: it rounds the line the edge had and leaves the mitre sharp (docs/12).
+  row PF11246
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 3.0
+  param flat none
+  param hole none
+  param hole_d 21.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side none
+  param side_size 2.0
+  param together yes
+  param top round
+  param top_size 10.0
+  pin {"area":10285.012664384793,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":70625.11249067234}
+  pin_wrong round-on-a-used-up-edge-left-with-a-sharp-mitre truth 70624.529737
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":6,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF11246 verdict right=analytic
+  equivalence required the same solid, its faces and curves stored as NURBS

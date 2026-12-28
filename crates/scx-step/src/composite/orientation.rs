@@ -13,18 +13,44 @@ use super::graph::{Graph, items, representation, text};
 use super::shape::{Geometry, Links, Outline, Unsaid};
 use super::unit::{NoValue, angle, boolean, named, one_of};
 
+/// What the relationship to the basis says about a ply's angle, independent of its shape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OrientationKind {
+    /// The file does not say whether the angle is laid or draped.
+    #[default]
+    Unspecified,
+    /// The angle as laid.
+    Laid,
+    /// The angle as draped.
+    Draped,
+}
+
+impl OrientationKind {
+    /// The STEP relationship between the basis and the angle representation.
+    #[must_use]
+    pub const fn entity(self) -> &'static str {
+        match self {
+            Self::Unspecified => "PLY_ORIENTATION_ANGLE",
+            Self::Laid => "LAID_ORIENTATION_ANGLE",
+            Self::Draped => "DRAPED_ORIENTATION_ANGLE",
+        }
+    }
+}
+
 /// A fibre angle of a ply and the basis it is measured from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Orientation {
     /// The `PLY_ANGLE_REPRESENTATION` (entity id).
     pub entity: u64,
+    /// How this angle was supplied. It does not change the angle or the basis.
+    pub kind: OrientationKind,
     /// The angle's name, such as `45`; empty: none.
     pub name: String,
     /// The angle as stated (radians), right-handed about the direction from the base surface to
     /// the topmost ply.
     pub angle: f64,
     /// The basis (an index into [`Composites::rosettes`](super::Composites::rosettes)); `None`
-    /// where the file gives none.
+    /// where the file gives none or the reference cannot be resolved.
     pub rosette: Option<usize>,
 }
 
