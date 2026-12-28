@@ -18,6 +18,7 @@ use scx_local::{
 use scx_make::{Bound, face};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -305,4 +306,161 @@ fn a_cone_a_ball_and_a_ring_of_two_faces_grow_to_a_turn_and_no_further() {
             }
         }
     }
+}
+
+/// `s` over the angles `u` and `v`, its angles split into `n` faces a quarter turn or less wide.
+fn cut_round(s: &Surface, u: [f64; 2], v: [f64; 2], n: u32) -> Brep {
+    let step = (u[1] - u[0]) / f64::from(n);
+    let parts: Vec<Brep> = (0..n)
+        .map(|i| {
+            let a = u[0] + f64::from(i) * step;
+            part(s, [a, a + step], v)
+        })
+        .collect();
+    if n == 1 {
+        parts[0].clone()
+    } else {
+        sewn(&parts)
+    }
+}
+
+/// A band by a ball's pole and one near the rim of a nearly flat cone: along the axis they have
+/// next to no height, along the meridian 0.02. The far side in one edge and in two.
+#[test]
+fn a_band_by_a_pole_grows_to_a_turn_and_no_further() {
+    let f = Frame::WORLD;
+    let ball = Surface::Sphere(Sphere::new(f, mm(100.0), Sense::Forward).unwrap());
+    let flat = 0.5 * PI - 1e-4;
+    let cone = Surface::Cone(Cone::new(f, mm(0.03), flat, Sense::Forward).unwrap());
+    let (lo, hi) = (0.5 * PI - 4e-4, 0.5 * PI - 2e-4);
+    let mid = 0.5 * (lo + hi);
+    let cases = [
+        // its middle's radius and height, and the area per radian
+        (
+            &ball,
+            [lo, hi],
+            [100.0 * fmath::cos(mid), 100.0 * fmath::sin(mid)],
+            1e4 * (fmath::sin(hi) - fmath::sin(lo)),
+        ),
+        (
+            &cone,
+            [0.0, 0.02],
+            [0.03 + 0.01 * fmath::sin(flat), 0.01 * fmath::cos(flat)],
+            0.02 * (0.03 + 0.01 * fmath::sin(flat)),
+        ),
+    ];
+    for (k, (s, v, [rho, h], per)) in cases.into_iter().enumerate() {
+        let v = if k == 1 {
+            [v[0], v[1] * fmath::cos(flat)]
+        } else {
+            v
+        };
+        let half = 0.5 * (v[0] + v[1]);
+        let whole = cut_round(s, [0.0, PI], v, 2);
+        let split = sewn(&[
+            part(s, [0.0, 0.5 * PI], v),
+            part(s, [0.5 * PI, PI], [v[0], half]),
+            part(s, [0.5 * PI, PI], [half, v[1]]),
+        ]);
+        for b in [&whole, &split] {
+            let e = [edge_through(b, [rho, 0.0, h])];
+            for turn in [1.0, 3.0] {
+                for proofs in BOTH {
+                    let out = grown(b, &e, turn * rho, Measure::AtMiddle, proofs).unwrap();
+                    let got = total_area(&out.body);
+                    assert!(rel(got, per * (PI + turn)) < 1e-6, "{k} {turn}: {got}");
+                }
+            }
+            for turn in [PI, 3.25, 5.0] {
+                wraps(b, &e, turn * rho, Measure::AtMiddle);
+            }
+        }
+    }
+}
+
+/// Two meridians of a ring over the tube's outside, top and inside: nearest each other on the
+/// inside, at radius 8, not at an end or the middle, whose radii are 12, 9 and 9.
+#[test]
+fn a_ring_is_asked_where_its_inside_is_narrowest() {
+    let ring = Surface::Torus(Torus::new(Frame::WORLD, mm(10.0), mm(2.0), Sense::Forward).unwrap());
+    let v = [0.0, 4.0 / 3.0 * PI];
+    let b = cut_round(&ring, [0.0, PI], v, 2);
+    let mid = 2.0 / 3.0 * PI;
+    let rho = 10.0 + 2.0 * fmath::cos(mid);
+    let e = [edge_through(&b, [rho, 0.0, 2.0 * fmath::sin(mid)])];
+    // the default section tolerance is 2e-5: left at the inside is 8 / 8.5 of it, then 8 / 7
+    wraps(&b, &e, (PI - 2e-5 / 8.5) * rho, Measure::AtMiddle);
+    for proofs in BOTH {
+        grown(&b, &e, (PI - 2e-5 / 7.0) * rho, Measure::AtMiddle, proofs).unwrap();
+    }
+}
+
+/// What is left of the turn, up to one section tolerance (2e-5 by default), is no room, for one
+/// face as for two.
+#[test]
+fn one_section_tolerance_is_no_room_for_one_face_or_two() {
+    let s = tube(false);
+    for n in [1, 2] {
+        let b = cut_round(&s, [0.0, PI], [0.0, H], n);
+        let e = [edge_through(&b, on(&s, 0.0, 5.0))];
+        for left in [1e-6, 1.5e-5] {
+            wraps(&b, &e, PI * R - left, Measure::AllAlong);
+        }
+        for left in [2.5e-5, 1e-3] {
+            let d = PI * R - left;
+            grows(&b, &e, d, Measure::AllAlong, (PI * R + d) * H);
+        }
+    }
+}
+
+/// The read of the faces round a turned edge is paid for and can be stopped: a tube of many
+/// narrow faces, on every short grant tried, never comes out otherwise than whole or out of
+/// budget, and its work grows with its faces.
+#[test]
+fn the_faces_round_a_turned_edge_are_paid_for() {
+    let s = tube(false);
+    let doc = doc();
+    let run = |n: u32, d: f64, limit: u64, stopped: bool| {
+        let b = cut_round(&s, [0.0, PI], [0.0, H], n);
+        let e = [edge_through(&b, on(&s, 0.0, 5.0))];
+        let settings = Settings::new().with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        extend_sheet(
+            &b,
+            &e,
+            mm(d),
+            Continuation::Natural,
+            Measure::AllAlong,
+            &mut cx,
+        )
+        .map(|x| x.report.work)
+    };
+    let [few, many] = [8, 64].map(|n| run(n, 1.0, u64::MAX, false).unwrap());
+    // three edges a face more, and their fins
+    assert!(many >= few + 56 * 6, "{few} {many}");
+    // the far side is the last thing met, and is met
+    assert!(matches!(
+        run(64, PI * R + 0.1, u64::MAX, false),
+        Err(LocalError::Refused(LocalRefusal::Extend(
+            ExtendRefusal::Wraps(_)
+        )))
+    ));
+    let mut limit = many;
+    while limit > 0 {
+        limit = limit * 3 / 4;
+        let got = run(64, 1.0, limit, false);
+        assert!(
+            matches!(got, Err(LocalError::Exhausted { .. })),
+            "{limit}: {got:?}"
+        );
+    }
+    assert!(run(64, 1.0, many, false).is_ok());
+    assert!(matches!(
+        run(64, 1.0, u64::MAX, true),
+        Err(LocalError::Stopped)
+    ));
 }
