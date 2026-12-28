@@ -136,7 +136,14 @@ const HANGS: [(&str, &str); 0] = [];
 /// removed 442.6 mm³ where the truth is 492 to 556. A chamfer held at every station (row PF1992)
 /// is refused there under Prove: its rail finds no end (row PF8076). Under Sample it is built and
 /// within that truth (row PF10048).
-const KNOWN: [(&str, &str); 0] = [];
+///
+/// The neck's round and then the head's bottom edge (`17991-…-then-head-bottom-round-r8#8`) is a call
+/// of the blend track, whose gate reads its count line (`built MISSED`) and not this list: it stands
+/// here so that the wrong body has its row's name.
+const KNOWN: [(&str, &str); 1] = [(
+    "17991-fillet-neck-underside-round-then-head-bottom-round-r8#8",
+    "PF11284",
+)];
 
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
@@ -618,9 +625,37 @@ const DIFFERS: [(&str, &str); 60] = [
 /// the round rolled past the rim, the pin's (docs/12 `keep-edges-narrowing-plate-rolls-past`); scx-blend
 /// `basin_walls::a_lone_round_wider_than_the_rim_keeps_it_unless_asked_to_roll_past` holds both.
 ///
+/// `17991-fillet-neck-underside-round-then-head-bottom-round-r8` #8 (row `PF11284`): the case brackets its
+/// truth in 2315 mm3, wide enough for a wrong body. After the neck's round only 2 of the head's front wall
+/// are left under the neck, so the second ball of 8 rolls on that round, 16 from its centre curve, where the
+/// neck is within 18.61 of the middle, and on the wall outside it. The part after the first round is
+/// 265435.859058 (Pappus over the sole, the two quarter arcs and the sides); the second takes what lies under
+/// its ball up to the line where the two touch. Midpoint sums over the edge's length and the depth give
+/// 264415.2833, .2166, .1935 and .1855 from 500 x 200 steps, doubled each time, which run to 264415.181 with
+/// about 0.005 open. The pin's 264415.181240 is inside; no more is claimed for it. scx cuts the plain round along the
+/// whole edge, `84 * 64 (1 - pi / 4)` = 1153.699474, and leaves 264282.159584.
+///
+/// `21345-fillet-roof-slopes-with-a-0-016-strip-between-them-r2` #5: the case brackets its truth in
+/// 264.5 mm3 and the pin refuses the call, so nothing else judged it. The pentagon under the slopes
+/// `z = 70.01 - (57.01 / 45) |x|`, cut at 70, 10 thick, is 37354.499211. At a distance `s` in from the nearer
+/// slope each of the four rounds takes `2 - sqrt(4 - (2 - s)^2)` of the thickness; over the line at that
+/// distance from the middle (or from the strip, for `s` under 0.0062) to the side, that leaves 37105.114462.
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 136] = [
+const TRUTHS: [(&str, usize, f64, f64); 138] = [
+    (
+        "21345-fillet-roof-slopes-with-a-0-016-strip-between-them-r2",
+        5,
+        37_105.114_462,
+        ACCURACY,
+    ),
+    (
+        "17991-fillet-neck-underside-round-then-head-bottom-round-r8",
+        8,
+        264_415.181,
+        4e-8,
+    ),
     (
         "1080-fillet-sloped-basin-1-mm-rim-r4",
         3,
