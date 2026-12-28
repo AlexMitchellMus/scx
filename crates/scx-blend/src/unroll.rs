@@ -88,7 +88,7 @@ pub(crate) fn home(s: &Surface, uv: Point2) -> (Point2, Option<Moves>) {
 /// Each axis `s` closes on, u then v: a net closed both ways (a torus's) has two
 /// ([`closed_on`] names the axis of one closed one way only).
 fn closings(s: &Surface) -> [Option<(ParamAxis, f64, Extent1d)>; 2] {
-    if let Surface::Nurbs(n) = s {
+    if let Some(n) = net_of(s) {
         return [ParamAxis::U, ParamAxis::V].map(|axis| {
             let l = closed_exactly(n, axis)?;
             Some((axis, l, n.knot_vector(axis).domain()))
@@ -184,16 +184,28 @@ pub(crate) fn at_cut(s: &Surface, c: &Curve2, over: Extent1d, t: f64) -> Option<
     })
 }
 
-/// The axis `s` closes on, its length and its domain along it: a NURBS face's that closes
-/// exactly ([`closed_axis`]), or an offset's whose definition has a period along one axis
+/// The net `s` is, in its own `uv`: a NURBS face's, or that of a round kept as its blend
+/// ([`scx_surface::Procedural::exact_net`]). The band of a round rolled once about a circle closes on that net as a
+/// NURBS face does, and has no period to say so (row `PF11229`: the rail past its cut, traced on the
+/// unrolled net, stayed a turn outside the face).
+fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
+    match s {
+        Surface::Nurbs(n) => Some(n),
+        Surface::Procedural(p) => p.exact_net(),
+        _ => None,
+    }
+}
+
+/// The axis `s` closes on, its length and its domain along it: that of a NURBS face or a round's
+/// band whose net ([`net_of`]) closes exactly ([`closed_axis`]), or an offset's whose definition has a period along one axis
 /// (its base closing smoothly, research 88 `PF960`), where a closed chamfer's support was
 /// a net of it unrolled ([`crate::trace`]).
 fn closed_on(s: &Surface) -> Option<(ParamAxis, f64, Extent1d)> {
+    if let Some(n) = net_of(s) {
+        let (axis, l) = closed_axis(n)?;
+        return Some((axis, l, n.knot_vector(axis).domain()));
+    }
     match s {
-        Surface::Nurbs(n) => {
-            let (axis, l) = closed_axis(n)?;
-            Some((axis, l, n.knot_vector(axis).domain()))
-        }
         Surface::Procedural(p) if matches!(p.definition(), Definition::Offset(_)) => {
             let d = p.domain();
             let (axis, period, base) = match (d.u, d.v) {
@@ -319,15 +331,15 @@ fn norm(v: &[f64]) -> f64 {
 /// for an offset closed by its definition ([`closed_on`]); `None` where `s` does not close or
 /// the gap is not bounded.
 pub(crate) fn home_gap(s: &Surface) -> Option<f64> {
-    match s {
-        Surface::Nurbs(n) => {
-            let gaps = closings(s).into_iter().flatten();
-            let mut all = None;
-            for (axis, l, _) in gaps {
-                all = Some(all.unwrap_or(0.0) + copy_gap(n, axis, l)?);
-            }
-            all
+    if let Some(n) = net_of(s) {
+        let gaps = closings(s).into_iter().flatten();
+        let mut all = None;
+        for (axis, l, _) in gaps {
+            all = Some(all.unwrap_or(0.0) + copy_gap(n, axis, l)?);
         }
+        return all;
+    }
+    match s {
         // the face is read by its definition, whose period is exact: the copy the rail was
         // traced on is its support's, whose gap the rail's bound carries already
         // (`crate::trace`, research 88 `PF960`)
