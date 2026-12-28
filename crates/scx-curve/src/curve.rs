@@ -343,15 +343,38 @@ impl Curve {
     /// `None` for anything else, and for ends at one place.
     #[must_use]
     pub fn line_within(&self, interval: Extent1d, tol: f64) -> Option<(Point3, Vec3)> {
+        let read = self.line_within_paid(interval, tol, || Ok::<_, core::convert::Infallible>(()));
+        match read {
+            Ok(line) => line,
+            Err(never) => match never {},
+        }
+    }
+
+    /// [`Curve::line_within`], with `each` asked before the curve's ends are evaluated and before each
+    /// pole is read, for a caller that pays for the read or may stop it: a curve that leaves its line at
+    /// its last pole is read to there. A line is not read.
+    ///
+    /// # Errors
+    ///
+    /// `each`'s, at once.
+    pub fn line_within_paid<E>(
+        &self,
+        interval: Extent1d,
+        tol: f64,
+        mut each: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<(Point3, Vec3)>, E> {
         let unit = |v: Vec3| {
             let l = v.length();
             (l > 0.0 && l.is_finite()).then(|| v / l)
         };
         match self {
-            Self::Line(l) => Some((l.point(interval.min()), unit(l.direction())?)),
+            Self::Line(l) => Ok(unit(l.direction()).map(|d| (l.point(interval.min()), d))),
             Self::Nurbs(n) => {
+                each()?;
                 let (a, b) = (self.point(interval.min()), self.point(interval.max()));
-                let dir = unit(b - a)?;
+                let Some(dir) = unit(b - a) else {
+                    return Ok(None);
+                };
                 let chord = Chord { a, b, tol };
                 let mut top: Option<StoredPole> = None;
                 let mut runs = |h: &[f64; 3], w: f64| {
@@ -363,13 +386,24 @@ impl Curve {
                     top = far.flatten();
                     top.is_some()
                 };
-                let straight = match (n.weighted_points(), n.weights()) {
-                    (Some(h), Some(w)) => h.iter().zip(w).all(|(h, &w)| w > 0.0 && runs(h, w)),
-                    _ => n.points().iter().all(|p| runs(p, 1.0)),
-                };
-                straight.then_some((a, dir))
+                if let (Some(h), Some(w)) = (n.weighted_points(), n.weights()) {
+                    for (h, &w) in h.iter().zip(w) {
+                        each()?;
+                        if !(w > 0.0 && runs(h, w)) {
+                            return Ok(None);
+                        }
+                    }
+                } else {
+                    for p in n.points() {
+                        each()?;
+                        if !runs(p, 1.0) {
+                            return Ok(None);
+                        }
+                    }
+                }
+                Ok(Some((a, dir)))
             }
-            _ => None,
+            _ => Ok(None),
         }
     }
 
