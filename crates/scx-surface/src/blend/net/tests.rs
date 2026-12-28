@@ -6507,3 +6507,61 @@ fn a_coarse_round_on_a_sloping_lid_reads_back_as_the_same_net() {
     }
     assert!(merged > 0, "no net was coarsened");
 }
+
+/// An edit pays for the proof its net is coarsened by, a certificate a span, a span kept from
+/// before too, and asks the stop flag before each. A grant that ends in it is no net kept fine:
+/// that is the geometry's answer alone.
+#[test]
+fn a_coarse_nets_edit_pays_for_every_span_it_proves_again() {
+    use super::Spend;
+    let b = on_sloping_lid(0.05, 1.0, [Side::Back, Side::Back], true);
+    let old = laid_apart(&b, run(0.0, 0.1), 32, 5e-6).coarsened(0.0);
+    assert_ne!(old.net(), old.hermite(), "nothing was merged");
+    // on a span end, so every span left is kept, and the edit itself has nothing to certify
+    let along = run(old.spans()[2].along().max(), 0.1);
+    let (go, set) = (Stop::new(), Stop::new());
+    set.set();
+    let all = &mut Budget::unlimited();
+    let kept = old.edited(along, all, &go).unwrap();
+    assert_eq!(kept.spans(), &old.spans()[3..]);
+    assert_eq!(all.used(), 29);
+    assert_ne!(kept.net(), kept.hermite(), "nothing was merged");
+    assert_eq!(kept, kept.coarsened(0.0));
+    let read = stored(&kept).unwrap();
+    assert_eq!(read.net(), kept.net());
+    assert_eq!(read.removed().to_bits(), kept.removed().to_bits());
+
+    let just = &mut Budget::new(29);
+    assert_eq!(old.edited(along, just, &go).as_ref(), Ok(&kept));
+    for limit in [0, 1, 28] {
+        let short = &mut Budget::new(limit);
+        let ended = old.edited(along, short, &go);
+        assert!(matches!(ended, Err(NetError::Exhausted(e)) if e.limit == limit));
+        // the certificate that was not paid for is not made, nor any after it
+        assert_eq!(short.used(), limit + 1);
+    }
+    // a flag set once the edit's own spans are done: the proof asks it before it pays
+    let fine = old.edited_fine(along, &mut Budget::unlimited(), &go);
+    let paid = &mut Budget::new(29);
+    let ended = fine.and_then(|n| n.coarsened_by(0.0, Some(&mut Spend::new(paid, &set))));
+    assert_eq!((ended, paid.used()), (Err(NetError::Stopped), 0));
+}
+
+/// The geometry's answer and the grant's stay apart: a net whose spans the radii apart do not
+/// certify is kept fine, the certificate that failed paid for.
+#[test]
+fn a_net_the_radii_apart_do_not_prove_is_kept_fine() {
+    use super::Spend;
+    let b = on_sloping_lid(0.25, 0.01, [Side::Back, Side::Back], true);
+    let n = net(&b, run(0.0, 0.5), 5e-6);
+    assert!(n.bound().is_some());
+    let (paid, go) = (&mut Budget::unlimited(), Stop::new());
+    let kept = n
+        .coarsened_by(0.0, Some(&mut Spend::new(paid, &go)))
+        .unwrap();
+    assert_eq!((kept.net(), kept.reserve()), (n.hermite(), Some(0.0)));
+    assert!((1..=n.spans().len() as u64).contains(&paid.used()));
+    let none = &mut Budget::new(0);
+    let ended = n.coarsened_by(0.0, Some(&mut Spend::new(none, &go)));
+    assert!(matches!(ended, Err(NetError::Exhausted(_))));
+}

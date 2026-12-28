@@ -94,7 +94,7 @@ use core::fmt;
 
 use scx_algo::krawczyk::{Invert, radii_in, scaled_contraction, solve4};
 use scx_curve::INNER_POLE_ZONE;
-use scx_num::budget::{Budget, Stop, Stopped};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{Basis, Owed};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -443,11 +443,15 @@ pub enum NetError {
         cause: SpanCause,
     },
     /// Two enclosures of one span's sections, or one knot's, have no point in common, though
-    /// each is proved to hold them (`exact_controls`): a fault of this kernel.
+    /// each is proved to hold them (`exact_controls`): a fault of this kernel. Where the span was
+    /// only proposed, to stand for others that are proved, those stay and nothing is refused.
     EnclosuresApart {
         /// The span's spine parameters (the knot's twice).
         t: [f64; 2],
     },
+    /// The budget ran out in the proof an edited net is coarsened by ([`BlendNet::edited`]). A
+    /// budget that runs out before it leaves spans [`Undecided::Budget`], and is no error.
+    Exhausted(Exhausted),
     /// The caller's stop flag was set.
     Stopped,
     /// A span of the pin's sampled fit under [`scx_num::Proofs::Defer`] whose estimate,
@@ -493,6 +497,7 @@ impl NetError {
             Self::Net(e) => e.kind(),
             Self::Offset(e) => e.kind(),
             Self::EnclosuresApart { .. } => ErrorKind::Defect,
+            Self::Exhausted(e) => e.kind(),
             Self::Stopped => ErrorKind::Cancelled,
         }
     }
@@ -514,6 +519,7 @@ impl NetError {
             Self::Offset(_) => "blend_net_offset",
             Self::Span { .. } => "blend_net_span",
             Self::EnclosuresApart { .. } => "blend_net_enclosures_apart",
+            Self::Exhausted(e) => e.name(),
             Self::Stopped => "stopped",
             Self::Stalled { .. } => "blend_net_stalled",
         }
@@ -560,6 +566,7 @@ impl fmt::Display for NetError {
                     SpanCause::Weight(w) => write!(f, "has the weight {w}, not above zero"),
                 }
             }
+            Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
             Self::Stalled {
                 t: [a, b],
@@ -5713,6 +5720,12 @@ impl<'a> Spend<'a> {
         }
         !self.out
     }
+
+    /// Asks the stop flag, then charges one certificate: for a proof that has no unproven form.
+    fn pay(&mut self) -> Result<(), NetError> {
+        self.stop.check()?;
+        self.budget.charge(1).map_err(NetError::Exhausted)
+    }
 }
 
 /// What a span merged by [`collapse_pole_spans`] is decided against: the net's own.
@@ -6671,7 +6684,7 @@ impl BlendNet {
             return Err(NetError::Parts(PartsCause::Joint));
         }
         let bounds = n
-            .proved(open, at.as_ref(), Radii::Common)
+            .proved(open, at.as_ref(), Radii::Common, None)
             .map_err(|e| match e {
                 // a joint with no crossing, cut support or enclosed sections to prove it by
                 NetError::Joint { t } => NetError::NotProved {
@@ -6733,12 +6746,14 @@ impl BlendNet {
 
     /// The bound of each certified span, proved from the net's stored rows as its build did:
     /// region by region between the joints `at` of the run `open`, with the region's
-    /// allowance and what the span owes its joints, their boxes proved again too.
+    /// allowance and what the span owes its joints, their boxes proved again too. Each
+    /// certificate is paid from `spend` before it is made, where one is given.
     fn proved(
         &self,
         open: Extent1d,
         at: Option<&JointsAt>,
         radii: Radii,
+        mut spend: Option<&mut Spend<'_>>,
     ) -> Result<Vec<Option<f64>>, NetError> {
         let claimed = |p: SpanProof| matches!(p, SpanProof::Certified { .. });
         let mut out = vec![None; self.spans.len()];
@@ -6794,6 +6809,9 @@ impl BlendNet {
             // four-foot proof for an older record, must verify the actual
             // rows. New construction never switches proof methods.
             let mut verify = |method: Option<&mitre::Mitre>, cache: &mut Option<(usize, Knot)>| {
+                if let Some(spend) = spend.as_deref_mut() {
+                    spend.pay()?;
+                }
                 let mut at_knot = |t| {
                     knot_with(
                         blend,
@@ -6936,53 +6954,94 @@ impl BlendNet {
     /// coarsens nothing and records none.
     #[must_use]
     pub fn coarsened(&self, reserve: f64) -> Self {
+        // unpaid, the proof ends with the geometry's answer alone
+        self.coarsened_by(reserve, None).unwrap_or_else(|_| Self {
+            coarse: None,
+            reserve: None,
+            ..self.clone()
+        })
+    }
+
+    /// [`Self::coarsened`], its proof paid from `spend` where one is given.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::Stopped`] and [`NetError::Exhausted`], of `spend` alone: a net the geometry
+    /// lets no span merge in is kept fine, and is no error.
+    fn coarsened_by(&self, reserve: f64, spend: Option<&mut Spend<'_>>) -> Result<Self, NetError> {
         let mut out = Self {
             coarse: None,
             reserve: None,
             ..self.clone()
         };
         if !(reserve >= 0.0) || !reserve.is_finite() {
-            return out;
+            return Ok(out);
         }
-        out.coarse = self.coarse_net(reserve);
+        out.coarse = match self.slack(reserve, spend)? {
+            Some(slack) => self.coarse_net(slack),
+            None => None,
+        };
         out.reserve = Some(reserve);
-        out
+        Ok(out)
     }
 
-    fn coarse_net(&self, reserve: f64) -> Option<coarse::Coarse> {
+    /// How far [`Self::coarsened`] may move the net's spans: the least over them of what the
+    /// allowance leaves of the bound, less `reserve`. `None` where the net is one it leaves as it
+    /// is, or a span has no bound to read it from.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::coarsened_by`].
+    fn slack(&self, reserve: f64, spend: Option<&mut Spend<'_>>) -> Result<Option<f64>, NetError> {
+        let unproven = |s: &SpanBound| matches!(s.proof, SpanProof::Unproven { .. });
         if self.how != How::Certified
             || self.leader != Leader::Spine
             || self.degree() != HERMITE_DEGREE
+            || self.spans.iter().any(unproven)
         {
-            return None;
+            return Ok(None);
         }
-        let open = self.open(self.along)?;
+        let Some(open) = self.open(self.along) else {
+            return Ok(None);
+        };
         // The slack is what the bounds of [`Radii::Apart`] leave, on writing and on reading:
         // nets were stored coarsened by those, and a record names no method, so a tighter bound
         // would merge other spans than the saved face has. None where those prove a span not.
-        // perf: a second certificate of each span, on a coarsened round of a plane and a cylinder
+        // perf: a second certificate of each span, one an edit kept too, on a coarsened round of a
+        // plane and a cylinder: a net has no place for the bounds it does not report
         let apart = if by_normals(&self.blend, self.layout) {
-            let at = JointsAt::of(open, &self.joints).ok()?;
-            Some(self.proved(open, at.as_ref(), Radii::Apart).ok()?)
+            let Ok(at) = JointsAt::of(open, &self.joints) else {
+                return Ok(None);
+            };
+            match self.proved(open, at.as_ref(), Radii::Apart, spend) {
+                Ok(bounds) => Some(bounds),
+                Err(e @ (NetError::Stopped | NetError::Exhausted(_))) => return Err(e),
+                Err(_) => return Ok(None),
+            }
         } else {
             None
         };
         let mut slack = f64::INFINITY;
         for (i, s) in self.spans.iter().enumerate() {
-            match s.proof {
-                SpanProof::Certified { bound } => {
-                    let bound = match &apart {
-                        Some(b) => b.get(i).copied().flatten()?,
-                        None => bound,
-                    };
-                    let (a, b) = (s.along.min(), s.along.max());
-                    let allow = self.fit.allowance(self.tolerance, open, a, b);
-                    slack = slack.min(round_down(round_down(allow - bound) - reserve));
-                }
-                SpanProof::Closing { .. } => {}
-                SpanProof::Unproven { .. } => return None,
-            }
+            let SpanProof::Certified { bound } = s.proof else {
+                continue;
+            };
+            let bound = match &apart {
+                Some(b) => b.get(i).copied().flatten(),
+                None => Some(bound),
+            };
+            let Some(bound) = bound else {
+                return Ok(None);
+            };
+            let (a, b) = (s.along.min(), s.along.max());
+            let allow = self.fit.allowance(self.tolerance, open, a, b);
+            slack = slack.min(round_down(round_down(allow - bound) - reserve));
         }
+        Ok(Some(slack))
+    }
+
+    /// The net's spans merged where that moves them no more than `slack`; `None` where none are.
+    fn coarse_net(&self, slack: f64) -> Option<coarse::Coarse> {
         if !(slack > 0.0) || !slack.is_finite() {
             return None;
         }
@@ -7487,15 +7546,19 @@ impl BlendNet {
     ///
     /// # Errors
     ///
-    /// Those of [`Blend::to_nurbs`].
+    /// Those of [`Blend::to_nurbs`], and [`NetError::Exhausted`] where the budget runs out in the
+    /// proof a coarsened net is coarsened again by.
     pub fn edited(
         &self,
         along: Extent1d,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, NetError> {
-        self.edited_fine(along, budget, stop)
-            .map(|n| self.coarsened_as(n))
+        let net = self.edited_fine(along, budget, stop)?;
+        match self.reserve {
+            Some(r) => net.coarsened_by(r, Some(&mut Spend::new(budget, stop))),
+            None => Ok(net),
+        }
     }
 
     /// This net built again over its run with the joint at `t` taken as the run's start
