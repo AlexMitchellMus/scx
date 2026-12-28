@@ -14428,9 +14428,10 @@ fn net_within(
 
 /// The crossings of the line edge `e` over `interval` with the cylinder `k` where the edge's
 /// point at `at` lies between them and they are farther apart than `reach`: the middles of the
-/// closed-form roots' enclosures ([`line_cylinder_roots`]), both inside `interval`. `None`
-/// where the roots do not part by more than the reach, or either is not inside. The caller
-/// decides whether a shallow dip is a crossing pair or the touch strip (PF3258).
+/// closed-form roots' enclosures ([`line_cylinder_roots`]), root midpoints inside `interval`:
+/// the ends of the enclosures are not asked. `None` where the enclosures do not part by more
+/// than the reach, or either midpoint is not inside. The caller decides whether a shallow dip is
+/// a crossing pair or the touch strip (PF3258).
 // perf: one closed-form root pair per tangent hit of a line on a cylinder.
 pub(crate) fn proved_cylinder_crossings(
     l: &scx_curve::Line,

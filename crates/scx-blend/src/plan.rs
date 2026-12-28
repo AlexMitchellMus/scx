@@ -6964,14 +6964,7 @@ fn run_on_read<'a>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<RunOnRead<'a>>, PlanError> {
-    // the budget's and the stop's stay the plan's own: a reading cut short is not one that failed
-    let read_err = |edge: EdgeId| {
-        move |cause: TraceError| match cause {
-            TraceError::Exhausted(x) => PlanError::Exhausted(x),
-            TraceError::Stopped => PlanError::Stopped,
-            cause => PlanError::Read { edge, cause },
-        }
-    };
+    let read_err = |edge: EdgeId| move |cause: TraceError| plan_read(edge, cause);
     let Some(a) = run_on_face(body, e, o)? else {
         return Ok(None);
     };

@@ -108,7 +108,9 @@ mod window;
 ///
 /// A face used up on the way, and an end asked for that is not reached, is said once for each
 /// event (`FaceUsedUp`, `EndedShort`, row `PF7500`). A face that a flat one went past and left
-/// where it was is said too (`LeftStanding`, row `PF8520`).
+/// where it was is said too (`LeftStanding`, row `PF8520`), and so is one whose end it ran on past
+/// (`EndRunsOn`, row `PF10599`). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
+/// outside the work reported; where it ends early `EndRunsOnUnread` says so.
 pub fn move_faces(
     body: &Brep,
     faces: &[FaceId],
@@ -124,7 +126,7 @@ pub fn move_faces(
     );
     let done = crate::shells_meet::apart(body, done, cx)?;
     let done = done.say_used_up(body, faces);
-    Ok(left_standing(done, body, faces, request, cx))
+    left_standing(done, body, faces, request, cx)
 }
 
 /// Delete the selected faces and heal the opening. A complete corner
@@ -164,6 +166,9 @@ pub fn delete_faces(
 /// replacement surface must agree with the corner rebuilt on the
 /// selected supports.
 ///
+/// The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
+/// outside the work reported; where it ends early `EndRunsOnUnread` says so.
+///
 /// # Errors
 ///
 /// As for [`move_faces`]. Repeated picks are rejected.
@@ -177,18 +182,19 @@ pub fn replace_faces(
     let done =
         crate::shells_meet::apart(body, edit(body, &ids, request, &mut Vec::new(), cx)?, cx)?;
     let done = done.say_used_up(body, &ids);
-    Ok(left_standing(done, body, &ids, request, cx))
+    left_standing(done, body, &ids, request, cx)
 }
 
 /// `done`, the edit of `faces` by `request`, with the faces they went past and left standing
-/// said ([`scx_local::say_left_standing`]).
+/// said ([`scx_local::say_left_standing`]), and those whose end they ran on past
+/// ([`scx_local::say_runs_on`]).
 fn left_standing(
     done: Done<Moved>,
     body: &Brep,
     faces: &[FaceId],
     request: Request<'_>,
     cx: &mut Cx<'_>,
-) -> Done<Moved> {
+) -> Result<Done<Moved>, OffsetError> {
     let goes = |id: FaceId| match request {
         Request::Motion(by) => body.face(id).map(|f| Goes::of(f, by)),
         Request::Supports(with) => {
@@ -197,7 +203,8 @@ fn left_standing(
         }
     };
     let asks: Vec<_> = faces.iter().filter_map(|&f| Some((f, goes(f)?))).collect();
-    scx_local::say_left_standing(done, body, &asks, cx)
+    let done = scx_local::say_left_standing(done, body, &asks, cx);
+    scx_local::say_runs_on(done, body, &asks, cx).map_err(OffsetError::of_read)
 }
 
 #[derive(Clone, Copy)]
@@ -1273,7 +1280,7 @@ impl Prepared<'_> {
             aside.hold(noted, &mut Vec::new(), out, cx)
         })
         .and_then(|done| crate::shells_meet::apart(self.body, done, cx))
-        .map(|done| {
+        .and_then(|done| {
             let picked: Vec<_> = self.faces.iter().chain(&self.corner).copied().collect();
             let done = offset_noted(done, self.body, &self.faces, by);
             let done = done.say_used_up(self.body, &picked);
@@ -1612,6 +1619,20 @@ fn without_corners(
             ));
         }
         return Ok(own(made));
+    }
+    // One that runs on past the end of a face beside it (Brett's D188) is the winding route's.
+    if let Some(asks) = levels(body, faces, request)
+        && cx.metered(remaining, |cx| pull::runs_past(body, &asks, cx))?
+    {
+        let prior = remaining.used();
+        let made: Done<Moved> = stage(
+            cx,
+            remaining,
+            |cx| crate::join::wound(body, &asks, cx),
+            |d| Some(&d.report),
+        )?
+        .kind();
+        return Ok(include(followed(made), prior));
     }
     // One whose walls lean runs them on into the stock, as the face
     // offset does.
@@ -2111,6 +2132,9 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     // And the one for edges of a bar that may leave its wall: this body has none.
     let shared = end::corner::shared::of(&cut, &[id], &mut scan.cx(&doc), &mut unmetered).unwrap();
     assert!(shared.is_empty());
+    // And the one for a face beside it whose end it runs on past: it goes out of the stock.
+    let asks = levels(&cut, &[id], request).unwrap();
+    assert!(!pull::runs_past(&cut, &asks, &mut scan.cx(&doc)).unwrap());
     let prior = scan.charged();
     assert!(prior > vanishing);
     let mut edit = PlainCx::new();
@@ -2199,6 +2223,9 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     let end = shoulder::move_end(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     let recess = end::recess(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     assert!(strip.is_none() && end.is_none() && recess.is_none());
+    // And for a face beside it whose end it runs on past.
+    let asks = levels(&cut, &[id], request).unwrap();
+    assert!(!pull::runs_past(&cut, &asks, &mut scan.cx(&doc)).unwrap());
     let mut edit = PlainCx::new();
     let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
     let discovery = window_work(&cut, local.body.face(id).unwrap());
