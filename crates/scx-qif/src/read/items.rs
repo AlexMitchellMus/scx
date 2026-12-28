@@ -27,6 +27,12 @@ impl ItemDocument {
 /// `Characteristics/CharacteristicItems`. A document without items can still be
 /// distinguished from one the caller did not supply. No plan or model is required.
 ///
+/// Only the items are looked at: neither their nominals, nor whether something that is no item
+/// has the number of one, which QIF does not allow.
+///
+/// It takes no stop. [`ReadOptions`]' limits bound this one document, not all that a caller
+/// reads: whoever reads many bounds their sum, and looks at a stop between two.
+///
 /// # Errors
 ///
 /// [`ReadError`] for invalid QIF XML, a reader limit, a missing or invalid document
@@ -81,7 +87,8 @@ pub struct ExternalItem<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ItemResolution<'a> {
-    /// The document and item are unique and the kinds agree.
+    /// One supplied document has the identifier, one of its items the number, and the kinds
+    /// agree. The item's own nominal is not looked at.
     Resolved {
         /// The shared QIF kind, such as `Diameter`.
         kind: &'a str,
@@ -105,6 +112,12 @@ impl Results {
     /// Check each external characteristic item in result set and measurement order.
     /// Local items were checked by [`results`](super::results()). Only the documents
     /// supplied here are searched. A plan instance, value or verdict cannot supply a link.
+    ///
+    /// A measurement that was not read has no answer here, whatever it refers to: it is in
+    /// [`Results::skipped`]. So a report is checked in full only if both are looked at.
+    ///
+    /// It takes no stop and has no limit of its own: it looks each supplied document and each
+    /// measurement up once.
     #[must_use]
     pub fn resolve_external_items<'a>(
         &'a self,

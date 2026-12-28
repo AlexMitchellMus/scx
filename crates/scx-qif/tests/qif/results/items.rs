@@ -3,8 +3,8 @@
 
 use scx_qif::Uuid;
 use scx_qif::read::{
-    ItemDocument, ItemResolution, Malformed, ReadError, ReadOptions, Status, item_document,
-    plan_document,
+    ItemDocument, ItemResolution, Malformed, ReadError, ReadOptions, Skipped, Status, Unreadable,
+    item_document, plan_document,
 };
 
 use super::{MM, OWN, PLAN, STANDARD, all, characteristics, item, measured, results, text};
@@ -218,4 +218,34 @@ fn duplicate_items_are_refused_only_when_the_item_index_is_requested() {
             ..
         })
     ));
+}
+
+/// A reading that can't be read has no link to check. It is not missing without a word.
+#[test]
+fn a_reading_that_is_not_read_is_named_beside_the_links() {
+    let source = report(101).replacen("<Value>10</Value>", "<Value>ten</Value>", 1);
+    let report = results(source.as_bytes()).unwrap();
+    let docs = [index(&plan())];
+    let links = report.resolve_external_items(&docs);
+    assert_eq!(links.len(), 5);
+    assert!(links.iter().all(|l| l.measurement != 11));
+    assert_eq!(
+        report.skipped,
+        [Skipped::Measurement {
+            set: 901,
+            id: Some(11),
+            why: Unreadable::Number
+        }]
+    );
+}
+
+/// Item 21 of the plan taken for a nominal's number, 3: the document is there, the item is not.
+#[test]
+fn a_number_of_something_else_is_no_item() {
+    let source = report(101).replacen(r#"xId="21""#, r#"xId="3""#, 1);
+    let report = results(source.as_bytes()).unwrap();
+    let docs = [index(&plan())];
+    let links = report.resolve_external_items(&docs);
+    assert_eq!(links[0].item, 3);
+    assert_eq!(links[0].resolution, ItemResolution::MissingItem);
 }

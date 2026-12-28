@@ -34,6 +34,7 @@ It writes no measured results.
   `Results::resolve_external_items` with those indexes to check the document QPId, item
   number and kind for each external measurement reference. A missing or repeated document,
   a missing item and a different kind give distinct answers. The report stays unchanged.
+  A measurement the reader could not read has no answer here: look at `Results::skipped` too.
 - `read::plan_document`: read each available document once. Call `PlanReference::resolve`
   with the result document's identifier and the documents to search. Include the result
   document itself for a reference to `ThisFile`. With no document list the resolver looks
