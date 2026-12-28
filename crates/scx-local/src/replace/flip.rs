@@ -2107,8 +2107,6 @@ mod tests {
         }
     }
 
-    /// A winding loop is refused by its own edge, whichever loop's edge was left first; by none
-    /// where the edge left is another loop's, or two of its own were (review 1333D).
     /// The prism over an L, its inner corner at (1, 1): of all its corners only the two of the
     /// caps there go in, whichever edge of the two is asked. With a cap's ring given first the
     /// caps have the edges forward, with the walls' first reversed, so an edge comes to the
@@ -2161,6 +2159,8 @@ mod tests {
         assert_eq!(seen.len(), 4, "{seen:?}");
     }
 
+    /// A winding loop is refused by its own edge, whichever loop's edge was left first; by none
+    /// where the edge left is another loop's, or two of its own were (review 1333D).
     #[test]
     fn a_winding_loop_is_named_by_its_own_edge() {
         use scx_planar::{Region, Segment};

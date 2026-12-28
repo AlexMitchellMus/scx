@@ -2165,7 +2165,7 @@ fn plain_joints(body: &Brep, picked: &[EdgeId]) -> Vec<Point3> {
 /// The vertices `at` of `body` taken out where the fill parted one curve of the part (the
 /// pin's `join_run_on`): a vertex of two edges between the same two faces, the two edges
 /// joined into one. A vertex that joins anything else, or whose join is refused, stays.
-fn join_run_on(body: Brep, at: &[VertexId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
+pub(crate) fn join_run_on(body: Brep, at: &[VertexId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
     let mut draft = body.edit();
     let none = std::collections::BTreeSet::new();
     let mut any = false;

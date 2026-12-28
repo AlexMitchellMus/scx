@@ -1,3 +1,4 @@
+doubt angled_corner_block top_round_10_with_cut_nurbs
 doubt angled_corner_block top_round_with_cut_nurbs
 doubt concave_square_loft design
 doubt concave_square_loft design_nurbs
@@ -67,6 +68,8 @@ scx angled_corner_block side_chamfer_2_cut_chamfer_6
 scx angled_corner_block side_chamfer_2_cut_chamfer_6_nurbs
 scx angled_corner_block side_round_corner_10_8125_nurbs
 scx angled_corner_block side_round_corner_10_nurbs
+scx angled_corner_block top_round_10_with_cut
+scx angled_corner_block top_round_6_81_with_cut
 scx ball_shell_window half_the_wall
 scx ball_shell_window strip_left
 scx bar_through_sphere r_10

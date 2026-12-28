@@ -65,6 +65,7 @@ pub(crate) mod quadric_ball;
 pub(crate) mod saddle;
 mod support_ball;
 mod swept;
+pub(crate) mod used_up_edge;
 
 use core::cmp::Ordering;
 use core::f64::consts::{FRAC_PI_2, TAU};

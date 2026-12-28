@@ -48,7 +48,7 @@ fn prism_y(profile: &[[f64; 2]], y0: f64, y1: f64) -> Brep {
 }
 
 /// The polygon drafted `lean` radians inward over `h`, up z from 0 or (`up` -1) down.
-fn drafted(outline: &[[f64; 2]], lean: f64, h: f64, up: f64) -> Brep {
+pub fn drafted(outline: &[[f64; 2]], lean: f64, h: f64, up: f64) -> Brep {
     let flat: Vec<[f64; 2]> = outline.iter().map(|p| [p[0], p[1] * up]).collect();
     let flat = if up < 0.0 {
         flat.into_iter().rev().collect()
@@ -101,7 +101,7 @@ fn dot(a: V, b: V) -> f64 {
 }
 
 /// The `n`-point Gauss rule on `[-1, 1]`: Newton on the Legendre polynomial.
-fn gauss(n: u32) -> Vec<(f64, f64)> {
+pub fn gauss(n: u32) -> Vec<(f64, f64)> {
     (0..n)
         .map(|i| {
             let mut x = fmath::cos(PI * (f64::from(i) + 0.75) / (f64::from(n) + 0.5));
