@@ -11,7 +11,19 @@ use scx_num::frame::Frame2;
 /// The world plane bounded by an ellipse a loop about the origin, each of semi-axes `[a, b]`,
 /// run counter-clockwise where its flag says so.
 fn sheet(loops: &[([f64; 2], bool)]) -> Brep {
+    sheets(&[loops])
+}
+
+/// One face for each of `faces`, as [`sheet`] makes it.
+fn sheets(faces: &[&[([f64; 2], bool)]]) -> Brep {
     let mut d = Draft::new();
+    for loops in faces {
+        add(&mut d, loops);
+    }
+    d.finish_unoriented(&Document::default()).unwrap().0
+}
+
+fn add(d: &mut Draft, loops: &[([f64; 2], bool)]) {
     let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
     let mut records = Vec::new();
     for &([a, b], ccw) in loops {
@@ -37,7 +49,6 @@ fn sheet(loops: &[([f64; 2], bool)]) -> Brep {
     let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
     d.add_face(FaceRecord::new(plane, [shell, shell], records))
         .unwrap();
-    d.finish_unoriented(&Document::default()).unwrap().0
 }
 
 /// What [`loops_hold`] says of the one face of `made`, which was `was`.
@@ -77,4 +88,84 @@ fn a_face_that_lost_its_outer_loop_is_named() {
         assert_eq!(asked(was, made), named);
     }
     assert_eq!(asked(&hole, &hole), Ok(()));
+}
+
+/// A thin ring with both its loops wound the other way round, at 1e7 mm: the sign does not show,
+/// and with the inner ellipse 100 mm further in it does. Nothing turned over between the two: a
+/// face not proved finite before is no evidence, and doubt stays the caller's to judge.
+#[test]
+fn a_face_not_proved_finite_before_is_not_turned_over() {
+    let a = 1e7;
+    let turned = |by: f64| {
+        let i = a - by;
+        sheet(&[([i, 0.8 * i], true), ([a, 0.8 * a], false)])
+    };
+    let (was, made) = (turned(0.001), turned(100.0));
+    assert_eq!((region(&was), region(&made)), (None, Some(false)));
+    assert_eq!(asked(&was, &made), Ok(()));
+    let faces: BTreeSet<_> = made.faces().map(Face::id).collect();
+    let face = *faces.first().unwrap();
+    let proved = judge_loops(
+        (&was, &made),
+        &faces,
+        Judge::Proved,
+        Crossings::Refused,
+        &Stop::new(),
+    );
+    assert_eq!(proved, Err(ReplaceRefusal::LoopsUnchecked { face }.into()));
+    // The same result from a face proved finite is one turned over.
+    let disc = sheet(&[([a, 0.8 * a], true)]);
+    let over = Err(ReplaceRefusal::TurnedOver { face }.into());
+    assert_eq!((region(&disc), asked(&disc, &made)), (Some(true), over));
+}
+
+/// A new face with no outer loop is refused beside faces all proved finite, and left beside one
+/// that was unbounded or whose sign does not show.
+#[test]
+fn a_new_face_is_judged_by_the_flat_faces_before() {
+    let (disc, hole) = ([([5.0, 4.0], true)], [([5.0, 4.0], false)]);
+    let (a, i) = (1e7, 1e7 - 0.001);
+    let ring = [([a, 0.8 * a], true), ([i, 0.8 * i], false)];
+    for (old, refused) in [(&disc[..], true), (&hole[..], false), (&ring[..], false)] {
+        let (was, made) = (sheet(old), sheets(&[old, &hole]));
+        let face = made.faces().last().unwrap().id();
+        assert!(was.face(face).is_none());
+        let want = if refused {
+            Err(ReplaceRefusal::TurnedOver { face }.into())
+        } else {
+            Ok(())
+        };
+        assert_eq!(asked(&was, &made), want, "{old:?}");
+    }
+}
+
+/// A draft that finds no box of a face says it turned over only for a flat one: a patch of a
+/// cylinder wound the other way round has none either, its rulings having no end.
+#[test]
+fn only_a_flat_face_with_no_box_is_turned_over() {
+    let patch = |[from, to]: [f64; 2]| {
+        let sides = [
+            (Some([0.0; 3]), [from, to]),
+            (None, [to, to]),
+            (Some([1.0, 0.0, 0.0]), [to, from]),
+            (None, [from, from]),
+        ];
+        crate::loops::tests::round_loop(1.0, &sides).unwrap()
+    };
+    let (disc, hole) = (sheet(&[([5.0, 4.0], true)]), sheet(&[([5.0, 4.0], false)]));
+    for (was, made, flat) in [
+        (patch([0.0, 1.0]), patch([1.0, 0.0]), false),
+        (disc, hole, true),
+    ] {
+        assert_eq!((region(&was), region(&made)), (Some(true), Some(false)));
+        let f = made.faces().next().unwrap();
+        assert_eq!(f.uv_box(), None);
+        let none = LocalError::Unsupported(LocalCause::NoUvBox(f.id()));
+        let named = if flat {
+            ReplaceRefusal::TurnedOver { face: f.id() }.into()
+        } else {
+            none.clone()
+        };
+        assert_eq!(no_box(&was, &made, none, &Stop::new()), named);
+    }
 }

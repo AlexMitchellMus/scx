@@ -2834,7 +2834,7 @@ fn bisect(rings: &mut [Ring<'_>], suspect: Vec<Vec<bool>>, sc: [f64; 2], pad: f6
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use scx_brep::{Brep, Document, Draft, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, ShellRecord};
     use scx_brep::{FaceId, RegionId, VertexRecord};
     use scx_curve::{Curve, Line, Line2};
@@ -2879,7 +2879,7 @@ mod tests {
     /// The loop on the cylinder of radius `r` whose side `i` runs from corner `i` to the next: at
     /// the height `mean + x cos a + y sin a`, the angle `a` from `ends[i][0]` to `ends[i][1]`, or
     /// up the ruling where there is no wave. None where the face's own checks refuse it.
-    fn round_loop(r: f64, sides: &[(Option<[f64; 3]>, [f64; 2])]) -> Option<Brep> {
+    pub(crate) fn round_loop(r: f64, sides: &[(Option<[f64; 3]>, [f64; 2])]) -> Option<Brep> {
         use scx_curve::{AngleAxis, AngleLine2, AngleWave2, Ellipse, arcs::Arcs};
         use scx_num::units::Length;
 

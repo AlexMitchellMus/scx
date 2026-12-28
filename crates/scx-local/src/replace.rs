@@ -2172,9 +2172,9 @@ pub(crate) const LOOP_BOX_PAD: f64 = 8.0;
 /// reader does not take, or one whose region the planar check leaves undecided, is not
 /// checked here. Faces whose loops' boxes and joints stand apart
 /// ([`loops_apart`]) are cleared without the exact check. A plane face whose loops pass a
-/// vertex more than once is judged with those corners cut ([`touches_hold`]). Last, a plane face
-/// finite in `body` and proved to have no outer loop in `made` is refused ([`turned_over`]); one
-/// whose loops' sign does not show is left as the checks above found it.
+/// vertex more than once is judged with those corners cut ([`touches_hold`]). After these checks
+/// of its own loops, a plane face proved to have lost its outer one is refused ([`turned_over`]);
+/// one whose loops' sign does not show is left as the checks found it.
 pub(crate) fn loops_hold(
     body: &Brep,
     made: &Brep,
@@ -2254,6 +2254,7 @@ fn judged(
         Judge::Seen => Ok(()),
         Judge::Proved => Err(LocalError::from(ReplaceRefusal::LoopsUnchecked { face: f })),
     };
+    let mut finite = None;
     for &f in faces {
         let Some(face) = made.face(f) else {
             continue;
@@ -2273,11 +2274,8 @@ fn judged(
         if !plane_holds(face, crossings, made.resolution())? {
             unsure(f)?;
         }
-        if crossings == Crossings::Refused {
-            stop.check().map_err(|_| LocalError::Stopped)?;
-            if turned_over(body, face) {
-                return Err(ReplaceRefusal::TurnedOver { face: f }.into());
-            }
+        if crossings == Crossings::Refused && turned_over(body, face, &mut finite, stop)? {
+            return Err(ReplaceRefusal::TurnedOver { face: f }.into());
         }
     }
     Ok(())
@@ -2324,20 +2322,67 @@ fn plane_holds(face: Face<'_>, crossings: Crossings, res: Resolution) -> Result<
     }
 }
 
-/// Whether plane face `made`, which was finite in `body` or is new, is proved to have no outer
-/// loop left: its loops wind the wrong way round, so it would be all of its plane but what they
-/// hold. An arc whose ends each went half its circle round turns a cap over so with no edge
-/// crossing another. `false` where the sign of the loops' area does not show.
+/// Whether `made` is a plane face proved to have lost its outer loop: its loops wind the wrong
+/// way round, so it would be all of its plane but what they hold. An arc whose ends each went half
+/// its circle round turns a cap over so with no edge crossing another.
 ///
-/// perf: the face's own boundary cell, filled here where nothing has read it yet.
-pub(crate) fn turned_over(body: &Brep, made: Face<'_>) -> bool {
-    let unbounded =
-        |f: Face<'_>| f.loops().len() > 0 && f.record().is_bounded_region() == Some(false);
-    unbounded(made)
-        && !match body.face(made.id()) {
-            Some(was) => unbounded(was),
-            None => body.faces().any(unbounded),
+/// - A face of `body` must be proved finite there: one unbounded before, or whose loops' sign did
+///   not show before or does not now, is not found turned over.
+/// - A face not in `body` has no before to compare. It is found turned over only where every plane
+///   face of `body` is proved finite, since a body of such faces gives no unbounded one. `finite`
+///   holds that answer, read once and only when such a face asks.
+///
+/// perf: the face's own boundary cell, before and now, filled where nothing has read it yet.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`] once `stop` is set, asked before each face.
+fn turned_over(
+    body: &Brep,
+    made: Face<'_>,
+    finite: &mut Option<bool>,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    let plane = |f: Face<'_>| matches!(f.surface(), Surface::Plane(_));
+    let region = |f: Face<'_>| -> Result<Option<bool>, LocalError> {
+        stop.check().map_err(|_| LocalError::Stopped)?;
+        Ok(f.record().is_bounded_region())
+    };
+    if !plane(made) || made.loops().len() == 0 || region(made)? != Some(false) {
+        return Ok(false);
+    }
+    if let Some(was) = body.face(made.id()) {
+        return Ok(plane(was) && region(was)? == Some(true));
+    }
+    if let Some(known) = *finite {
+        return Ok(known);
+    }
+    let mut all = true;
+    for f in body.faces().filter(|&f| plane(f)) {
+        if region(f)? != Some(true) {
+            all = false;
+            break;
         }
+    }
+    *finite = Some(all);
+    Ok(all)
+}
+
+/// `why`, or [`ReplaceRefusal::TurnedOver`] where it is that a face of `made` has no box in uv
+/// ([`LocalCause::NoUvBox`]) and that face is proved to have lost its outer loop
+/// ([`turned_over`]). A face on another surface may have no box for its own reasons.
+pub(crate) fn no_box(body: &Brep, made: &Brep, why: LocalError, stop: &Stop) -> LocalError {
+    let LocalError::Unsupported(LocalCause::NoUvBox(f)) = why else {
+        return why;
+    };
+    let Some(face) = made.face(f) else {
+        return why;
+    };
+    match turned_over(body, face, &mut None, stop) {
+        Ok(true) => ReplaceRefusal::TurnedOver { face: f }.into(),
+        Ok(false) => why,
+        Err(stopped) => stopped,
+    }
 }
 
 /// [`judge_loops`]' finding on a face not on a plane, read from its uv loops alone (so the
