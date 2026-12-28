@@ -548,17 +548,25 @@ fn pair_gap(x: Turn<'_>, bx: &Extent3d, y: Turn<'_>, by: &Extent3d) -> Option<f6
 }
 
 /// The discs of the plane faces a search meets ([`disc`]), each body's by itself: they are read
-/// from the faces' edges alone, so each is worked out once.
+/// from the faces' edges alone, so each is worked out once, and so is what the trims of a face of
+/// the other body leave between them and its centre.
 #[derive(Default)]
-pub(super) struct Discs([BTreeMap<FaceId, Option<(Point3, f64)>>; 2]);
+pub(super) struct Discs {
+    own: [BTreeMap<FaceId, Option<(Point3, f64)>>; 2],
+    /// How near and how far each disc's centre comes to a face of the other body ([`face_reach`]).
+    reach: [BTreeMap<(FaceId, FaceId), (f64, f64)>; 2],
+}
 
 impl Discs {
     /// A lower bound on the distance between a cell `a` of a plane face of the first body and one
-    /// `b` of the second, both reaching their trims, from either face's disc ([`disc_to_flat`]).
+    /// `b` of the second, both reaching their trims, from either face's disc: every point of a face is at
+    /// most `r` from its disc's centre `c` ([`disc`]), and the other cell's points are at least
+    /// `near` from `c`'s foot in their plane and `h` across it, so `sqrt(near^2 + h^2) - r`. The
+    /// radius is only subtracted: unlike the circle in [`pair_gap`], a disc has an interior.
     /// Coplanar caps can be separated by a narrow annulus (#655): the planes' gap alone vanishes,
     /// and boxes along the rims part only at the gap's scale.
     // perf: a unit an edge read: a face's own once a search, up to the first that is no circle,
-    // and all of the other face's for each pair of cells where the face has a disc
+    // and all of the other face's once for each pair of faces where the first has a disc
     ///
     /// # Errors
     /// The budget's and the stop's, before the edges are read: nothing is kept then.
@@ -579,24 +587,48 @@ impl Discs {
             return Ok(None);
         }
         let mut best = None;
-        for (kept, (cap, flat)) in self.0.iter_mut().zip([(a, b), (b, a)]) {
+        let kept = self.own.iter_mut().zip(&mut self.reach);
+        for ((own, reach), (cap, flat)) in kept.zip([(a, b), (b, a)]) {
             let (Part::Cell(cap), [Some(flat), _]) = (cap, cell_turns(flat)) else {
                 continue;
             };
             let id = cap.face.id();
-            let held = if let Some(&d) = kept.get(&id) {
+            let held = if let Some(&d) = own.get(&id) {
                 d
             } else {
                 let d = disc_within(cap.face, budget, stop)?;
-                kept.insert(id, d);
+                own.insert(id, d);
                 d
             };
-            let (Some(held), Turn::Flat { rim: Some(rim), .. }) = (held, flat) else {
+            let (
+                Some((c, r)),
+                Turn::Flat {
+                    o,
+                    x,
+                    y,
+                    n,
+                    uv,
+                    rim: Some(rim),
+                },
+            ) = (held, flat)
+            else {
                 continue;
             };
-            stop.check()?;
-            budget.charge(rim.loops().map(|l| l.len() as u64).sum())?;
-            best = max_of(best, disc_to_flat(held, flat));
+            let w = Point2::new(x.dot(c - o), y.dot(c - o));
+            let pair = (id, rim.id());
+            let trims = if let Some(&t) = reach.get(&pair) {
+                t
+            } else {
+                stop.check()?;
+                budget.charge(rim.loops().map(|l| l.len() as u64).sum())?;
+                let t = face_reach(rim, w);
+                reach.insert(pair, t);
+                t
+            };
+            let (near, far) = span_within(uv, Some(trims), w);
+            let mag = c.to_vec().max_dimension() + o.to_vec().max_dimension() + r;
+            let slack = 16.0 * ROUND * (mag + w.x.abs() + w.y.abs() + far);
+            best = max_of(best, Some(norm(near, n.dot(c - o)) - r - slack));
         }
         Ok(best)
     }
@@ -623,29 +655,6 @@ fn disc_within(
         }
     }
     Ok(disc(face))
-}
-
-/// The first plane face inside a disc, the other outside it (#655). Every point of
-/// the first is at most `r` from the centre `c` by [`disc`]. The other cell's points are at
-/// least `near` away in the plane from the centre's foot, and `h` away across it. Only
-/// subtract the radius: unlike the circle in [`pair_gap`], a disc has an interior.
-/// Both cells must reach their trims, where this improves on the untrimmed boxes.
-fn disc_to_flat((c, r): (Point3, f64), flat: Turn<'_>) -> Option<f64> {
-    let Turn::Flat {
-        o,
-        x,
-        y,
-        n,
-        uv,
-        rim: Some(rim),
-    } = flat
-    else {
-        return None;
-    };
-    let (u, v, h) = (x.dot(c - o), y.dot(c - o), n.dot(c - o));
-    let (near, far) = flat_span(uv, Some(rim), Point2::new(u, v));
-    let mag = c.to_vec().max_dimension() + o.to_vec().max_dimension() + r;
-    Some(norm(near, h) - r - 16.0 * ROUND * (mag + u.abs() + v.abs() + far))
 }
 
 /// The larger of two optional bounds.
@@ -1030,16 +1039,20 @@ fn band_of(k: &Circle, [t0, t1]: [f64; 2], d: Vec3, zc: f64) -> Option<Arc> {
 /// plane cell over `uv` (the uv being the plane's own lengths), narrowed for a cell that
 /// may reach past its face's boundary (`rim`) to the face's own reach from `w`.
 fn flat_span(uv: Extent2d, rim: Option<Face<'_>>, w: Point2) -> (f64, f64) {
+    span_within(uv, rim.map(|face| face_reach(face, w)), w)
+}
+
+/// [`flat_span`], the face's own reach from `w` given.
+fn span_within(uv: Extent2d, trims: Option<(f64, f64)>, w: Point2) -> (f64, f64) {
     let (lo, hi) = (uv.min(), uv.max());
     let near = norm(w.x - w.x.clamp(lo.x, hi.x), w.y - w.y.clamp(lo.y, hi.y));
     let far = norm(
         (w.x - lo.x).abs().max((w.x - hi.x).abs()),
         (w.y - lo.y).abs().max((w.y - hi.y).abs()),
     );
-    let Some(face) = rim else {
+    let Some((floor, ceil)) = trims else {
         return (near, far);
     };
-    let (floor, ceil) = face_reach(face, w);
     // a cell and its face that the bounds leave apart: keep the cell's own
     if floor > ceil {
         return (near, far);
@@ -1986,6 +1999,12 @@ mod tests {
                 first(&p) + first(&q)
             };
             assert_eq!(all.used(), discs);
+            // the same two faces asked again: both reads are kept
+            let mut kept = Discs::default();
+            kept.gap(&p, &q, &mut Budget::unlimited(), &Stop::new())
+                .unwrap();
+            let again = kept.gap(&p, &q, &mut Budget::new(0), &Stop::new());
+            assert_eq!(again.unwrap(), told);
             for grant in 0..discs {
                 let mut kept = Discs::default();
                 let short = kept.gap(&p, &q, &mut Budget::new(grant), &Stop::new());
