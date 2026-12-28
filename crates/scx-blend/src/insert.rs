@@ -779,14 +779,15 @@ fn touch_stretches(
 }
 
 /// Row PF11295: the meetings `stretches` of a closed rail (one that ends at its own vertex) with an
-/// edge, where one on either side of that vertex is joined to it by rail that stays within `reach`
-/// of the edge: both taken to the vertex. A rail that dips past the edge by less than that is one
-/// touch, read at its middle where the dip is inside the rail ([`Curve::meetings`]); one whose own
-/// vertex lies in the dip is met on either side of it instead, and its touch is at that vertex
-/// ([`Insert::touches_at_ends`]). A meeting on one side alone is a touch beside the vertex and stays
-/// where it was read.
+/// edge, where one on either side of that vertex is joined to it by rail proved to stay within
+/// `reach` of the edge all the way: both taken to the vertex. A rail that dips past the edge by less
+/// than that is one touch, read at its middle where the dip is inside the rail
+/// ([`Curve::meetings`]); one whose own vertex lies in the dip is met on either side of it instead,
+/// and its touch is at that vertex ([`Insert::touches_at_ends`]). A meeting on one side alone is a
+/// touch beside the vertex, and one with a stretch not proved is none of these: they stay
+/// where they were read.
 ///
-/// perf: two feet a point meeting of a closed rail and one end.
+/// perf: a foot and a certified gap for the first and the last meeting of a closed rail.
 fn to_the_vertex(
     mut stretches: Vec<Stretch>,
     (rail, ri): (&Curve, Extent1d),
@@ -795,41 +796,40 @@ fn to_the_vertex(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Stretch>, InsertError> {
-    let mut near = |t: f64| match edge.invert_within(rail.point(t), Some(&over), budget, stop) {
-        Ok(Inversion::Inside(f)) => Ok((f.distance <= reach).then_some((f.at, f.distance))),
-        Err(CurveError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
-        Err(CurveError::Stopped) => Err(InsertError::Stopped),
-        Ok(Inversion::Outside(_)) | Err(_) => Ok(None),
-    };
     // the first and the last along the rail are the two beside its vertex
-    let last = stretches.len().saturating_sub(1);
-    let mut drawn = [None; 2];
-    for (at, (i, end)) in drawn.iter_mut().zip([(0, ri.min()), (last, ri.max())]) {
-        let Some(read) = stretches.get(i).filter(|_| last > 0) else {
+    let [first, .., last] = stretches[..] else {
+        return Ok(stretches);
+    };
+    let point = |s: &Stretch| s.along[0][0] == s.along[0][1];
+    if !(point(&first) && point(&last)) {
+        return Ok(stretches);
+    }
+    let mut drawn = Vec::with_capacity(2);
+    for (read, end) in [(first, ri.min()), (last, ri.max())] {
+        spend(budget, stop)?;
+        let from = read.along[0][0];
+        let Some(between) =
+            Extent1d::new(from.min(end), from.max(end)).filter(|b| b.length() > 0.0)
+        else {
             return Ok(stretches);
         };
-        let [from, to] = read.along[0];
-        if from == to
-            && from != end
-            && let Some((te, gap)) = near(end)?
-            && near(0.5 * (from + end))?.is_some()
-        {
-            *at = Some((
-                i,
-                Stretch {
-                    along: [[end; 2], [te; 2]],
-                    gap,
-                    ..*read
-                },
-            ));
+        let foot = match edge.invert_within(rail.point(end), Some(&over), budget, stop) {
+            Ok(Inversion::Inside(f)) if f.distance <= reach => f,
+            Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+            Ok(_) | Err(_) => return Ok(stretches),
+        };
+        if gap_within((edge, &over), (rail, &between), [reach; 2], budget, stop)? != Some(true) {
+            return Ok(stretches);
         }
+        drawn.push(Stretch {
+            along: [[end; 2], [foot.at; 2]],
+            gap: foot.distance,
+            ..read
+        });
     }
-    if let [Some(a), Some(b)] = drawn {
-        for (i, to) in [a, b] {
-            if let Some(s) = stretches.get_mut(i) {
-                *s = to;
-            }
-        }
+    if let ([a, b], [first, .., last]) = (&drawn[..], &mut stretches[..]) {
+        (*first, *last) = (*a, *b);
     }
     Ok(stretches)
 }
@@ -12375,52 +12375,130 @@ fn leaves_closed_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
         })
 }
 
-/// Whether a face `made` by the trim is proved to go through a wall of `out` beside `left`, the face
-/// a rail of `chain` runs off (row PF11295): the wall it leaves onto, or another its own vertex
-/// stands past. Where a notch is about as deep as the resolution at the
-/// chamfer's seam, the sheet's split may weld a crease to the rail beside it and leave the wall
-/// uncut there. An undecided pair is no answer, and the body stands.
+/// Row PF11295: `made` as it is, where none of its chamfers is proved to go through a wall its rail
+/// was held at or left its face onto. Two kinds of wall are asked, whichever route cut the chamfer:
+/// - one a run held a foot at within the tolerance ([`crate::Run::held`]): the feet between the
+///   places the trace read are told by nothing before this;
+/// - of a closed chain whose rail runs off a face, every wall beside that face. Where a notch is
+///   about as deep as the resolution at the chamfer's seam, the sheet's split may weld a
+///   crease to the rail beside it and leave the wall uncut there.
 ///
-/// perf: one capped crossing test for each made face and such a wall whose boxes meet, on a body
-/// trimmed past a face.
-fn through_a_wall_beside(
-    (out, changes, made): (&Brep, &Changes, &[MadeFace]),
-    (body, chain, left): (&Brep, &crate::Chain, FaceId),
+/// A pair the test leaves open at its own cap is not proved clear: the body stands and owes
+/// [`Owed::CrossPairs`] on the chamfer's face, under every [`scx_brep::op::Proofs`].
+///
+/// perf: one capped crossing test for each made face and such a wall whose boxes meet; nothing on
+/// a blend with no such wall.
+///
+/// # Errors
+///
+/// A proved crossing: [`RollWhy::RunsOff`] where a rail leaves its face, else
+/// [`InsertError::BreaksThrough`]. The budget's, a pair it cut short among them, and the stop's.
+fn clear_of_walls(
+    (body, plan, asks): (&Brep, &Plan, &[BlendAsk]),
+    made: Blended,
     budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, InsertError> {
-    let supports: BTreeSet<FaceId> = chain
-        .links()
-        .iter()
-        .filter_map(|l| body.edge(l.lead()))
-        .flat_map(|x| x.fins().map(|f| f.face))
-        .flat_map(|f| changes.faces.kept(f))
-        .collect();
-    // the made faces are left out: their crossings of each other are the room check's
-    let mine: Vec<FaceId> = made.iter().map(MadeFace::face).collect();
-    let walls: BTreeSet<FaceId> = body
-        .face(left)
-        .into_iter()
-        .flat_map(scx_brep::Face::uses)
-        .flat_map(|u| u.edge().fins())
-        .map(|f| f.face)
-        .filter(|&f| f != left)
-        .flat_map(|f| changes.faces.kept(f))
-        .filter(|f| !mine.contains(f))
-        .collect();
-    let mut pairs: Vec<(FaceId, FaceId)> = Vec::new();
-    for &m in &mine {
-        let Some(bx) = out.face(m).and_then(scx_brep::Face::bounding_box) else {
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let stop = cx.stop;
+    // each chain's walls, of the body given
+    let mut asked: Vec<(&crate::plan::Planned, BTreeSet<FaceId>)> = Vec::new();
+    let mut left = None;
+    for one in plan.chains() {
+        spend(budget, stop)?;
+        if !chord_ask(asks, one.ask()) {
             continue;
-        };
-        for w in out.faces_meeting(bx).map(scx_brep::Face::id) {
-            // the chamfer's own support on the other side meets it along its rail
-            if walls.contains(&w) && !supports.contains(&w) {
-                pairs.push((m.min(w), m.max(w)));
+        }
+        let mut walls = BTreeSet::new();
+        for run in one.trace().into_iter().flat_map(crate::Trace::runs) {
+            spend(budget, stop)?;
+            walls.extend(run.held().iter().copied());
+        }
+        if plan.chains().len() == 1
+            && one.chain().is_closed()
+            && let Some(off) = left_face(body, plan)
+        {
+            left = Some(off);
+            for u in body.face(off.0).into_iter().flat_map(scx_brep::Face::uses) {
+                spend(budget, stop)?;
+                walls.extend(u.edge().fins().map(|f| f.face).filter(|&f| f != off.0));
+            }
+        }
+        if !walls.is_empty() {
+            asked.push((one, walls));
+        }
+    }
+    if asked.is_empty() {
+        return Ok(made);
+    }
+    let out = &made.done.body;
+    let kept = (made.done.changes.faces).kept_index(|_| spend(budget, stop))?;
+    // the made faces are left out: their crossings of each other are the room check's
+    let mine: BTreeSet<FaceId> = made.made.iter().map(MadeFace::face).collect();
+    let mut pairs: Vec<(FaceId, FaceId)> = Vec::new();
+    for (one, walls) in asked {
+        let mut here: BTreeSet<FaceId> = BTreeSet::new();
+        for w in walls {
+            spend(budget, stop)?;
+            here.extend(kept.of(w).filter(|f| !mine.contains(f)));
+        }
+        // the chamfer's own supports meet it along its rails
+        for l in one.chain().links() {
+            spend(budget, stop)?;
+            for f in body
+                .edge(l.lead())
+                .into_iter()
+                .flat_map(scx_brep::Edge::fins)
+            {
+                for s in kept.of(f.face) {
+                    here.remove(&s);
+                }
+            }
+        }
+        for m in made.made.iter().filter(|m| m.ask() == one.ask()) {
+            spend(budget, stop)?;
+            let Some(bx) = out.face(m.face()).and_then(scx_brep::Face::bounding_box) else {
+                continue;
+            };
+            for w in out.faces_meeting(bx).map(scx_brep::Face::id) {
+                spend(budget, stop)?;
+                if here.contains(&w) {
+                    pairs.push((m.face(), w));
+                }
             }
         }
     }
-    crate::room::cross_beside(out, &pairs, budget, stop)
+    let beside = crate::room::cross_beside(out, &pairs, budget, stop)?;
+    if let Some((face, at)) = beside.crossed {
+        if let Some((face, at, onto)) = left
+            && let Some(first) = plan.overflows().first()
+        {
+            return Err(InsertError::Unrolled {
+                overflow: Box::new(*first),
+                why: RollWhy::RunsOff { face, at, onto },
+            });
+        }
+        let by = made.made.iter().find(|m| m.face() == face);
+        return Err(by.map_or(InsertError::Stopped, |m| {
+            crate::room::reached(m.edge(), m.ask(), at)
+        }));
+    }
+    let mark = cx.scratch.owed_mark();
+    for face in beside.open {
+        cx.defer_at(Owed::CrossPairs, Some(Entity::Face(face)));
+    }
+    let Blended {
+        done,
+        made,
+        corners,
+        ends,
+    } = settled(made, cx, mark);
+    let report = reported(&done.body, budget.used());
+    Ok(Blended {
+        done: Done::new(done.body, done.changes, report),
+        made,
+        corners,
+        ends,
+    })
 }
 
 /// Whether `e` is the crease's refusal of an open convex chain whose rails leave a face of every
@@ -14093,7 +14171,9 @@ fn blend_metered(
             Rolled::Refused(why) => refused = why,
         }
     }
-    match passes(body, &plan, &routes, asks, opts, cx, budget) {
+    let made = passes(body, &plan, &routes, asks, opts, cx, budget)
+        .and_then(|made| clear_of_walls((body, &plan, asks), made, budget, cx));
+    match made {
         // a concave chain whose end face is split on its own plane, as a Roll-over's first pass
         // leaves it: blended on the body with the two faces one (the second pass, and the same
         // chain asked as its own later feature)
@@ -16916,25 +16996,6 @@ fn passes(
             }
             Ok(made) => made,
         };
-        // row PF11295: whichever route cut the chamfer, it may not stand through a wall its rail
-        // leaves its face onto
-        if let [one] = plan.chains()
-            && one.chain().is_closed()
-            && chord_ask(asks, one.ask())
-            && let Some((face, at, onto)) = left_face(body, plan)
-            && let Some(first) = plan.overflows().first()
-            && through_a_wall_beside(
-                (&out, &changes, &made),
-                (body, one.chain(), face),
-                budget,
-                cx.stop,
-            )?
-        {
-            return Err(InsertError::Unrolled {
-                overflow: Box::new(*first),
-                why: RollWhy::RunsOff { face, at, onto },
-            });
-        }
         let mut out = out;
         let _ = record_owed(&mut out, cx.scratch, mark);
         return Ok(Blended::new(
@@ -41412,6 +41473,49 @@ impl scx_brep::Located for SwallowedWhy {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use core::f64::consts::PI;
+
+    /// Row PF11295: a rail met 1 either side of its own vertex is drawn to it only where it stays
+    /// within the reach of the edge all the way. One that goes to three times the reach a quarter
+    /// of the way along and is back within it at the middle is met where it was read.
+    #[test]
+    fn meetings_beside_a_rails_vertex_are_drawn_to_it_only_along_the_edge() {
+        use super::*;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let reach = 1e-5;
+        let edge = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let over = Extent1d::new(-1.0, 11.0).unwrap();
+        // straight from place to place, its parameter the place along the edge
+        let rail = |first: f64, last: f64| {
+            let at = [0.0, 0.25, 0.5, 1.0, 5.0, 9.0, 9.5, 9.75, 10.0];
+            let off = [0.5, first, 0.5, 0.9, 40.0, 0.9, 0.5, last, 0.5];
+            let points: Vec<[f64; 3]> = (at.iter().zip(off))
+                .map(|(x, y)| [*x, y * reach, 0.0])
+                .collect();
+            let knots = [&at[..1], &at[..], &at[8..]].concat();
+            Curve::Nurbs(Arc::new(
+                NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap(),
+            ))
+        };
+        let meeting = |t: f64| Stretch {
+            along: [[t; 2]; 2],
+            gap: 0.9 * reach,
+            joined: false,
+        };
+        let read = vec![meeting(1.0), meeting(9.0)];
+        let drawn = |rail: &Curve, read: &[Stretch]| {
+            let ri = Extent1d::new(0.0, 10.0).unwrap();
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let edge = (&edge, over);
+            let to = to_the_vertex(read.to_vec(), (rail, ri), edge, reach, &mut budget, &stop);
+            to.unwrap().iter().map(|s| s.along[0]).collect::<Vec<_>>()
+        };
+        assert_eq!(drawn(&rail(0.5, 0.5), &read), [[0.0; 2], [10.0; 2]]);
+        for strays in [rail(3.0, 0.5), rail(0.5, 3.0), rail(3.0, 3.0)] {
+            assert_eq!(drawn(&strays, &read), [[1.0; 2], [9.0; 2]]);
+        }
+        // a touch on one side alone is a touch beside the vertex
+        assert_eq!(drawn(&rail(0.5, 0.5), &read[..1]), [[1.0; 2]]);
+    }
 
     /// `body` with `edge` stored the other way: its curve, its ends and its uses.
     fn stored_the_other_way(body: &Brep, edge: scx_brep::EdgeId, doc: scx_brep::Document) -> Brep {

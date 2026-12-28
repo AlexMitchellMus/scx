@@ -47,10 +47,8 @@ fn bored(seam: f64) -> Brep {
     })
 }
 
-/// The rim chamfered with the rail `h` past the wall: the volume and a clean Full check, and how
-/// far below the top the deepest notch in the wall goes.
-fn chamfered(body: &Brep, h: f64, down: f64, proofs: Proofs) -> Option<f64> {
-    let tag = format!("h {h:e} down {down} {proofs:?}");
+/// The chamfer of the bore's top rim, `wide` across the top and `down` the bore.
+fn rim_ask(body: &Brep, wide: f64, down: f64) -> BlendAsk {
     let rim = body
         .edges()
         .find(|e| {
@@ -64,8 +62,7 @@ fn chamfered(body: &Brep, h: f64, down: f64, proofs: Proofs) -> Option<f64> {
         .map(|f| f.face)
         .find(|&f| matches!(body.face(f).unwrap().surface(), Surface::Plane(_)))
         .unwrap();
-    let wide = 0.3 + h;
-    let ask = BlendAsk {
+    BlendAsk {
         edges: vec![rim.id()],
         size: Size::Chamfer(Chamfer::Distances {
             first: mm(wide),
@@ -73,7 +70,15 @@ fn chamfered(body: &Brep, h: f64, down: f64, proofs: Proofs) -> Option<f64> {
             along: top,
         }),
         section: Section::Chord,
-    };
+    }
+}
+
+/// The rim chamfered with the rail `h` past the wall: the volume and a clean Full check, and how
+/// far below the top the deepest notch in the wall goes.
+fn chamfered(body: &Brep, h: f64, down: f64, proofs: Proofs) -> Option<f64> {
+    let tag = format!("h {h:e} down {down} {proofs:?}");
+    let wide = 0.3 + h;
+    let ask = rim_ask(body, wide, down);
     let made = with_cx(proofs, |cx| {
         blend_with(body, &[ask], &BlendOptions::default(), cx)
     })
@@ -152,6 +157,47 @@ fn a_rail_that_dips_past_the_wall_at_its_own_vertex_touches_it_there() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
         for down in [0.3, 1.0, 2.0] {
             assert_eq!(chamfered(&body, 5e-7, down, proofs), None, "down {down}");
+        }
+    }
+}
+
+/// Two walls beside the bore, the chamfer's rail a millionth past each: refused in the end, as the
+/// finished body still goes through a wall. With less and less work allowed it runs out of
+/// budget, and no size of budget gives the body that main gave.
+#[test]
+fn a_test_of_the_wall_cut_short_gives_no_body() {
+    let body = with_cx(Proofs::Prove, |cx| {
+        let corner = Frame::new(Point3::new(-WALL, -5.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let block = scx_make::block(&corner, [2.0 * WALL, 10.0, TOP].map(mm), cx).unwrap();
+        let axis = Frame::new(Point3::new(0.0, 0.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+        let tool = scx_make::cylinder(&axis, mm(1.0), mm(6.0), cx).unwrap();
+        boolean(&block.body, &tool.body, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let ask = rim_ask(&body, 0.3 + 1e-6, 3.5);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let made = |limit: u64| {
+            let doc = Document::default();
+            let settings = Settings::new().with_proofs(proofs).with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            blend_with(&body, &[ask.clone()], &BlendOptions::default(), &mut cx)
+        };
+        let short = |limit: u64| {
+            made(limit).is_err_and(|e| e.kind() == scx_num::error::ErrorKind::Exhausted)
+        };
+        let whole = 1 << 40;
+        assert!(made(whole).is_err(), "{proofs:?}");
+        assert!(!short(whole) && short(0), "{proofs:?}");
+        let (mut under, mut over) = (0, whole);
+        while over - under > 1 {
+            let mid = under + (over - under) / 2;
+            *(if short(mid) { &mut under } else { &mut over }) = mid;
+        }
+        for less in [1, 2, 10, 100, 500, 1000, 2000, 4000] {
+            let limit = over.saturating_sub(less);
+            assert!(made(limit).is_err(), "{proofs:?}: {less} short of {over}");
         }
     }
 }

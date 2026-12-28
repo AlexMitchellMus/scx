@@ -20,6 +20,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`chamfer-a-hair-past-a-wall-leaves-the-wall-standing`](#chamfer-a-hair-past-a-wall-leaves-the-wall-standing): a steep chamfer of a hole's rim that reaches a few 1e-6 past the side of the block goes through that side, which is left whole; at 5e-5 past it some bodies come out 0.004 to 0.02 mm3 wrong.
 - [`wall-at-a-fold-s-corner-moved-loses-a-wedge`](#wall-at-a-fold-s-corner-moved-loses-a-wedge): a wall moved beside an inside corner where the top or the floor folds comes out short of a small wedge at the corner.
 - [`post-a-hair-through-a-small-ball-negative-cut`](#post-a-hair-through-a-small-ball-negative-cut): a post that comes 1e-6 through the wall of a ball of radius 0.1, cut out of it, leaves a negative volume, and the two joined weigh too little.
 - [`twisted-flute-on-the-bar-s-wall-refused-one-way-round`](#twisted-flute-on-the-bar-s-wall-refused-one-way-round): a twisted flute cut from a bar whose wall it touches is refused for one direction of the twist and built for the other.
@@ -10209,3 +10210,18 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (1551075095, every fix on, run): no answer in 200 s. At 2 it takes a second and is right.
 - scx: 24135.415656 in under a second. Row: none (scx right).
 - Evidence: crates/scx-lab/cases/two_bosses_on_plate.rhai with foot_a 2.00002, foot_b 0, lean 0.
+
+### `chamfer-a-hair-past-a-wall-leaves-the-wall-standing`
+
+**A chamfer whose upper rail passes the block's side by up to 1e-5 mm is built as if it touched that side.**
+
+- Input: a block 4 high with a bore of radius 1 along z, one side (or two opposite ones) 1.3 from the axis; the bore's top rim
+  chamfered `0.3 + h` across the top and 0.05 to 3.5 down the bore, the bore's seam at 0, 45, 90, 180 or 200 degrees.
+- Truth: the cone meets the side `h down / (0.3 + h)` below the top edge, so the side has a notch that deep. By hand.
+- solidcore (97225bb2a3, every fix on, run): it builds every one of the 1,120 sizes asked and its own check calls each valid. Of the
+  490 whose notch is deeper than 1e-5, 122 have the edges of a touch and no notch, the deepest of them 1.17e-4 (`h` 1e-5, 3.5 down).
+  Read from the counts of edges and vertices, not by an intersection. The other 368 have the notch.
+- Also, at `h` 5e-5 with the seam at 45 or 200 degrees, ten bodies have a wrong volume: 0.0039 and 0.0063 too much (0.05 and
+  0.1 down) and 0.022 or 0.012 too little (0.5 down, one side and two).
+- scx: cuts the notch where it is the resolution or more, or refuses. Row: PF11295; what it still refuses there is PF11422.
+- Evidence: scx-blend `tests/chamfer_through_wall.rs`.

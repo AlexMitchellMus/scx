@@ -5,8 +5,10 @@
 // `!(x < bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, UvSide, VertexId};
@@ -43,6 +45,7 @@ use crate::closed::{self, Closed};
 use crate::cone_join::{Conic, conic_between};
 use crate::end_sheet::SheetExit;
 use crate::flat::{Flatness, Halt};
+use crate::graze::{Wall, breaks_wall};
 use crate::link_edge::LinkEdge;
 use crate::own_turn::OwnTurn;
 use crate::pieces::EdgePieces;
@@ -297,6 +300,8 @@ pub struct Run {
     /// Per support, the axis and length of the seam it is unrolled across ([`crate::unroll`]):
     /// a group joined on from the run goes on along those copies (row `PF9123`).
     unrolled: [Option<(ParamAxis, f64)>; 2],
+    /// [`Run::held`].
+    held: Vec<FaceId>,
     /// The proofs it was traced under ([`Run::proofs`]).
     proofs: Proofs,
     /// [`Run::stops`].
@@ -756,6 +761,13 @@ impl Run {
     #[must_use]
     pub const fn joined_debts(&self) -> Debts {
         self.joined
+    }
+
+    /// The faces across the edges a chamfer's rails were held at within the tolerance (the
+    /// grazing rule). The feet between the places read are not told to clear those walls, so
+    /// the finished body is asked (row PF11295).
+    pub(crate) fn held(&self) -> &[FaceId] {
+        &self.held
     }
 
     /// Everything its trace owes: what it is sampled for, its exits, its spine, and what it was
@@ -5410,6 +5422,9 @@ struct Tracer<'a> {
     blend: Blend,
     edge_t: [f64; 2],
     tol: f64,
+    /// The walls a chamfer's feet were held at ([`Run::held`]), one list for the tracers made
+    /// of one another.
+    held: Rc<RefCell<BTreeSet<FaceId>>>,
     /// The asked size's scale, for the knife-edge rule on a boundary edge at a join.
     scale: f64,
     /// The joint a span with an end at its parameter owes (a [`RailJoint`]'s side of it),
@@ -7792,6 +7807,7 @@ fn run<R: Reach>(
             .then_some(Owed::TraceAtSeam)
         },
         exits: None,
+        held: Rc::default(),
         exit_past_end: None,
         to_crossing: [0.0; 2],
         fold: None,
@@ -8268,6 +8284,7 @@ fn run<R: Reach>(
                 rails: m.rails,
                 ends: m.ends,
                 exact: m.exact,
+                held: m.closed.held.clone(),
                 closed: Some(m.closed),
                 joints: Vec::new(),
                 closes,
@@ -8573,6 +8590,7 @@ fn run<R: Reach>(
                 blend: tracer.blend.clone(),
                 far_edge: along_far_edge(tracer, &first, [ta, tb], asked, budget, stop)?,
                 sides: tracer.sides.clone(),
+                held: Rc::clone(&tracer.held),
                 ..*tracer
             };
             &along_far
@@ -8787,6 +8805,7 @@ fn run<R: Reach>(
         let on = Tracer {
             blend,
             sides: tracer.sides.clone(),
+            held: Rc::clone(&tracer.held),
             ..tracer
         };
         // row PF8634: the centre curve's stations are its own, not the edge's at the same
@@ -11316,6 +11335,7 @@ fn march_run<R: Reach>(
                 blend: tracer.blend.clone(),
                 sampled: Some(Owed::TraceContraction),
                 sides: tracer.sides.clone(),
+                held: Rc::clone(&tracer.held),
                 ..*tracer
             };
             let knot = contracted.rail_knot(&first, Approach::Above);
@@ -11381,6 +11401,7 @@ fn march_run<R: Reach>(
             blend: tracer.blend.clone(),
             sampled: Some(Owed::TraceAlongKnot),
             sides: tracer.sides.clone(),
+            held: Rc::clone(&tracer.held),
             ..*tracer
         };
         let k0 = along_line
@@ -11585,6 +11606,7 @@ fn march_run<R: Reach>(
         sampled: tracer.sampled.or_else(|| {
             (tracer.far_edge.contains(&Some(FarEdge::Sampled))).then_some(Owed::ChamferAlong)
         }),
+        held: tracer.held_walls(&[]),
         exits: tracer.exits,
         exit_past_end: tracer
             .exit_past_end
@@ -14434,6 +14456,7 @@ impl<'a> Tracer<'a> {
             blend,
             entry: Some(entry),
             sides: self.sides.clone(),
+            held: Rc::clone(&self.held),
             ..*self
         }
     }
@@ -15795,6 +15818,7 @@ impl<'a> Tracer<'a> {
         let mut here = Tracer {
             blend: self.blend.clone(),
             sides: self.sides.clone(),
+            held: Rc::clone(&self.held),
             ..*self
         };
         let mut cur = *k0;
@@ -16672,6 +16696,7 @@ impl<'a> Tracer<'a> {
                 Ok(Tracer {
                     blend: self.blend.clone(),
                     sides: self.sides.clone(),
+                    held: Rc::clone(&self.held),
                     ..*self
                 })
             }
@@ -18228,6 +18253,13 @@ impl<'a> Tracer<'a> {
         self.held_by(j, end, &mut None, budget, stop)
     }
 
+    /// The walls feet were held at ([`Run::held`]), with those `before` it: each once, in order.
+    fn held_walls(&self, before: &[FaceId]) -> Vec<FaceId> {
+        let mut all = self.held.borrow().clone();
+        all.extend(before);
+        all.into_iter().collect()
+    }
+
     /// [`Tracer::held_on_face`] with the face's boundary edges read once into `cands` (left
     /// `None` until the first foot is asked about) for a search that asks of many feet.
     fn held_by(
@@ -18249,48 +18281,43 @@ impl<'a> Tracer<'a> {
         }
         let mut held = false;
         for c in cands.iter().flatten() {
-            let Some(at) = self.near_edge(c, foot, budget, stop)? else {
+            if !self.near_edge(c, foot, budget, stop)? {
                 continue;
-            };
-            // row PF11295: a chamfer that goes through the wall past that edge is off the face
+            }
+            // row PF11295: a chamfer that goes through the wall past that edge is off the face.
+            // One held there, or not told, is held subject to the test of the finished body
             if !self.edge.covers(c.edge)
+                && self.blend.section() == Section::Chord
                 && let Some(&other) = end.feet().get(1 - j)
-                && crate::graze::breaks_wall(
-                    self.body,
-                    &self.blend,
-                    c,
-                    [foot, other],
-                    at,
-                    0.0,
-                    budget,
-                    stop,
-                )?
             {
-                return Ok(false);
+                let feet = [foot, other];
+                let at = breaks_wall(self.body, &self.blend, c, feet, end.bound(), budget, stop)?;
+                if at == Wall::Broken {
+                    return Ok(false);
+                }
+                self.held.borrow_mut().insert(c.onto);
             }
             held = true;
         }
         Ok(held)
     }
 
-    /// The point of candidate `c`'s edge nearest `foot`, over the edge's span, where that is
-    /// within the tolerance (and the edge's accuracy).
+    /// Whether `foot` lies within the tolerance (and the edge's accuracy) of candidate `c`'s
+    /// edge, over the edge's span.
     fn near_edge(
         &self,
         c: &crate::leave::Candidate<'_>,
         foot: Point3,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<Point3>, TraceError> {
+    ) -> Result<bool, TraceError> {
         budget.charge(1)?;
         let domain = Extent1d::new(c.interval[0], c.interval[1]);
         match c.curve.invert_within(foot, domain.as_ref(), budget, stop) {
-            Ok(Inversion::Inside(f)) => {
-                Ok((f.distance <= self.tol + c.accuracy).then_some(f.point))
-            }
+            Ok(Inversion::Inside(f)) => Ok(f.distance <= self.tol + c.accuracy),
             Err(CurveError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
             Err(CurveError::Stopped) => Err(TraceError::Stopped),
-            Ok(Inversion::Outside(_)) | Err(_) => Ok(None),
+            Ok(Inversion::Outside(_)) | Err(_) => Ok(false),
         }
     }
 
@@ -19697,6 +19724,7 @@ mod tests {
                 continued: [false; 2],
                 sampled: None,
                 exits: None,
+                held: Rc::default(),
                 exit_past_end: None,
                 to_crossing: [0.0; 2],
                 fold: None,
@@ -21145,6 +21173,7 @@ mod tests {
             zeros: [None; 2],
             sampled: None,
             exits: None,
+            held: Rc::default(),
             exit_past_end: None,
             to_crossing: [0.0; 2],
             fold: None,
@@ -23091,6 +23120,7 @@ mod tests {
             passes_side: [false; 2],
             sampled: None,
             exits: None,
+            held: Rc::default(),
             exit_past_end: None,
             to_crossing: [0.0; 2],
             fold: None,
@@ -23158,6 +23188,7 @@ mod tests {
                 blend: t.blend.clone(),
                 sides: Sides::default(),
                 inward: [Vec2::default(); 2],
+                held: Rc::default(),
                 ..t
             };
             t.close(from, 1.0, leg, back, refused(), &mut budget, &stop)

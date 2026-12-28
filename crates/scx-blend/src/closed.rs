@@ -103,7 +103,7 @@ use scx_surface::{
     SurfaceError, curve_curve_gap, intersect_curve, pcurve_edge_gap, pcurve_of, pcurve_through,
 };
 
-use crate::graze::breaks_wall;
+use crate::graze::{Wall, breaks_wall};
 use crate::leave::{self, Candidate};
 use crate::link_edge::LinkEdge;
 use crate::meridian::point_zero;
@@ -174,6 +174,10 @@ pub(crate) struct Closed {
     /// The centre of a ball that stands still along its edge, its blend's spine the ball's
     /// great circle ([`still`]).
     pub(crate) still: Option<Point3>,
+    /// The faces across the edges a chamfer's rails were taken to touch ([`Run::held`]).
+    ///
+    /// [`Run::held`]: crate::Run::held
+    pub(crate) held: Vec<FaceId>,
 }
 
 /// A rail that stays at one point on the spine's axis: the ball's foot there while its
@@ -879,6 +883,7 @@ pub(crate) fn run(
     let mut rails = [ask.lims; 2];
     let mut ends = [[TraceEnd::RunsOut { t: ask.tm }; 2]; 2];
     let mut leaves = Vec::new();
+    let mut held = Vec::new();
     let unmet = |end: usize| {
         let lim = ask.lims.get(end).copied().unwrap_or(ask.tm);
         match ask.joins.get(end).copied().flatten() {
@@ -956,6 +961,7 @@ pub(crate) fn run(
             ask,
             face,
             (rail, (&rails3, j)),
+            &mut held,
             &reach,
             &cands,
             bound,
@@ -1166,6 +1172,7 @@ pub(crate) fn run(
             leaves,
             pole,
             still: centre,
+            held,
         },
         sampled,
         close,
@@ -2393,6 +2400,7 @@ fn crossings(
     ask: &Ask<'_, '_>,
     face: FaceId,
     (rail, rails): (&Curve, (&[Rail3], usize)),
+    held: &mut Vec<FaceId>,
     reach: &Extent1d,
     cands: &[&Candidate<'_>],
     bound: f64,
@@ -2426,7 +2434,7 @@ fn crossings(
             Ok(h) => h,
             Err(e) => return surface_err(e).map_or(Ok(None), Err),
         };
-        let hits = told_apart(
+        let Some(hits) = told_apart(
             ask,
             rails,
             (rail, reach),
@@ -2436,7 +2444,10 @@ fn crossings(
             bound,
             budget,
             stop,
-        )?;
+        )?
+        else {
+            return Ok(None);
+        };
         for h in every_lap(rail, reach, hits) {
             let h = inside_limit(ask, rail, reach, across.surface(), &se, h, budget, stop)?;
             if at_join(ask, rail, &h) {
@@ -2471,6 +2482,9 @@ fn crossings(
             {
                 // the rail touches its face's boundary circle and stays on one side of it
                 // within the tolerance (row PF4860, the grazing rule): it leaves nowhere there
+                if ask.blend.section() == Section::Chord {
+                    held.push(c.onto);
+                }
                 continue;
             }
             let CurveSurfaceHit::Point {
@@ -2563,22 +2577,27 @@ fn left_past_tolerance(
     for c in cands {
         match stands_past(ask, (rails, j), t, c, bound, budget, stop)? {
             Stands::Broken(_) => return Ok(true),
-            Stands::Within => past = false,
-            Stands::Past(_) => {}
+            // one place tells of no other: the dip is left to the general trace
+            Stands::Within | Stands::NotTold(_) => past = false,
+            Stands::Past(_) | Stands::Beyond => {}
         }
     }
     Ok(past)
 }
 
-/// How the point of a rail stands to an edge of its face.
+/// How the point of a rail stands to an edge of its face; a distance is the point's from it.
 enum Stands {
-    /// Within the tolerance of it: the grazing rule's reach.
+    /// Within the tolerance of it, the grazing rule's reach, its section clear of the wall there.
     Within,
-    /// Farther than that: its distance.
+    /// Farther than that.
     Past(f64),
+    /// Farther than that from the end of the edge nearest it: the edge does not pass there.
+    Beyond,
     /// Within the tolerance, but the chamfer goes through the wall past the edge there
-    /// ([`breaks_wall`], row PF11295): its distance.
+    /// ([`breaks_wall`], row PF11295).
     Broken(f64),
+    /// Within the tolerance, and not told whether the chamfer goes through that wall.
+    NotTold(f64),
 }
 
 /// How rail `j` of `rails` at `t` stands to the edge of `c`: the tolerance, the run's `bound` and
@@ -2601,29 +2620,37 @@ fn stands_past(
     };
     budget.charge(1)?;
     let inv = crate::foot::on_curve(c.curve.invert_within(p, Some(&domain), budget, stop))?;
-    let (at, d) = (inv.foot().point, inv.foot().distance);
-    let within = ask.tol + bound + c.accuracy;
-    if d > within {
-        return Ok(Stands::Past(d));
+    let d = inv.foot().distance;
+    if d > ask.tol + bound + c.accuracy {
+        return Ok(match inv {
+            Inversion::Inside(_) => Stands::Past(d),
+            Inversion::Outside(_) => Stands::Beyond,
+        });
     }
-    let broken = !ask.edge.covers(c.edge)
-        && match foot(1 - j) {
-            Some(q) => breaks_wall(ask.body, ask.blend, c, [p, q], at, bound, budget, stop)?,
-            None => false,
-        };
-    Ok(if broken {
-        Stands::Broken(d)
-    } else {
-        Stands::Within
-    })
+    if ask.edge.covers(c.edge) || ask.blend.section() != Section::Chord {
+        return Ok(Stands::Within);
+    }
+    let Some(q) = foot(1 - j) else {
+        // the other rail is one point, which is not read here
+        return Ok(Stands::NotTold(d));
+    };
+    Ok(
+        match breaks_wall(ask.body, ask.blend, c, [p, q], bound, budget, stop)? {
+            Wall::Broken => Stands::Broken(d),
+            Wall::NotTold => Stands::NotTold(d),
+            Wall::Clear => Stands::Within,
+        },
+    )
 }
 
-/// `hits` of rail `j` with the surface across `c`'s edge, read again at a finer resolution where
-/// one of them stands for a dip that is none (row PF11295): two crossings nearer than the
+/// `hits` of a chamfer's rail `j` with the surface across `c`'s edge, each that stands for a dip
+/// that is none (row PF11295) read again at a finer resolution: two crossings nearer than the
 /// resolution allows read as one touch between them, and a crossing that close to the run's end
-/// reads as at the end. Where the rail there is past the edge as [`left_past_tolerance`] tells
-/// it, the crossings are told apart at a quarter of that distance. Where that reads no crossing the
-/// rail stands off the edge inside its face, and `hits` stand.
+/// reads as at the end. Where the rail there is past the edge, or not told to be held at it
+/// ([`stands_past`]), the crossings about it, half way to the hits beside it, are told apart
+/// at a quarter of its distance, never more than a quarter of the resolution. The other hits stand
+/// as they were read. `None` where that reads no crossing there, or a touch again: the dip is
+/// not told, and the general trace decides it.
 ///
 /// perf: an inversion for each touch and each hit at an end; a second closed-form intersection
 /// only where one is past the edge.
@@ -2638,42 +2665,80 @@ fn told_apart(
     bound: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<CurveSurfaceHit>, TraceError> {
-    let mut least: Option<f64> = None;
-    for h in &hits {
+) -> Result<Option<Vec<CurveSurfaceHit>>, TraceError> {
+    if ask.blend.section() != Section::Chord {
+        return Ok(Some(hits));
+    }
+    let mut suspect: Vec<(usize, f64)> = Vec::new();
+    for (i, h) in hits.iter().enumerate() {
         let CurveSurfaceHit::Point { t, contact, .. } = *h else {
-            return Ok(hits);
+            return Ok(Some(hits));
         };
         if contact == Contact::Crossing && t != reach.min() && t != reach.max() {
             continue;
         }
-        if let Stands::Past(d) | Stands::Broken(d) =
+        if let Stands::Past(d) | Stands::Broken(d) | Stands::NotTold(d) =
             stands_past(ask, rails, t, c, bound, budget, stop)?
         {
-            least = Some(least.map_or(d, |l| l.min(d)));
+            suspect.push((i, d));
         }
     }
-    let Some(fine) = least.and_then(|d| Resolution::new(Length::from_mm(0.25 * d))) else {
-        return Ok(hits);
+    let Some(least) = suspect.iter().map(|s| s.1).min_by(f64::total_cmp) else {
+        return Ok(Some(hits));
+    };
+    let zone = ask.body.resolution().zone().mm();
+    let Some(fine) = Resolution::new(Length::from_mm(0.25 * least.min(zone))) else {
+        return Ok(None);
     };
     budget.charge(1)?;
-    match intersect_curve(rail, reach, across, se, fine, budget, stop) {
-        Ok(told)
-            if told.iter().any(|h| {
-                matches!(
-                    h,
-                    CurveSurfaceHit::Point {
-                        contact: Contact::Crossing,
-                        ..
-                    }
-                )
-            }) =>
-        {
-            Ok(told)
+    let told = match intersect_curve(rail, reach, across, se, fine, budget, stop) {
+        Ok(told) => told,
+        Err(e) => return surface_err(e).map_or(Ok(None), Err),
+    };
+    Ok(refined(&hits, &suspect, &told, reach))
+}
+
+/// `hits` with each of `suspect` (its index first) replaced by the crossings `told` holds
+/// between the places half way to the hits beside it; `None` where it holds none there or
+/// something other than a crossing.
+fn refined(
+    hits: &[CurveSurfaceHit],
+    suspect: &[(usize, f64)],
+    told: &[CurveSurfaceHit],
+    reach: &Extent1d,
+) -> Option<Vec<CurveSurfaceHit>> {
+    let at = |h: &CurveSurfaceHit| match h {
+        CurveSurfaceHit::Point { t, .. } => *t,
+        CurveSurfaceHit::Overlap { t } => t.min(),
+    };
+    let mut out = Vec::with_capacity(hits.len() + suspect.len());
+    for (i, h) in hits.iter().enumerate() {
+        if !suspect.iter().any(|s| s.0 == i) {
+            out.push(h.clone());
+            continue;
         }
-        Ok(_) => Ok(hits),
-        Err(e) => surface_err(e).map_or(Ok(hits), Err),
+        let half = |k: Option<usize>, end: f64| {
+            k.and_then(|k| hits.get(k))
+                .map_or(end, |x| 0.5 * (at(h) + at(x)))
+        };
+        let from = half(i.checked_sub(1), reach.min());
+        let to = half(i.checked_add(1), reach.max());
+        let here = out.len();
+        for x in told.iter().filter(|x| from <= at(x) && at(x) <= to) {
+            let CurveSurfaceHit::Point {
+                contact: Contact::Crossing,
+                ..
+            } = x
+            else {
+                return None;
+            };
+            out.push(x.clone());
+        }
+        if out.len() == here {
+            return None;
+        }
     }
+    Some(out)
 }
 
 /// The crossing a hit at an open limit of `reach` stands for, where that lies inside it.
@@ -3377,7 +3442,7 @@ fn short_of_turn(over: &Extent1d) -> f64 {
 }
 
 /// `b` widened by a quarter of each side (and a little where a side has no width).
-fn padded(b: &Extent2d) -> Option<Extent2d> {
+pub(crate) fn padded(b: &Extent2d) -> Option<Extent2d> {
     let (x, y) = (b.x_interval(), b.y_interval());
     let px = 0.25 * x.length() + 1e-6;
     let py = 0.25 * y.length() + 1e-6;
@@ -3430,6 +3495,38 @@ mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_testkit::bodies::made;
+
+    /// Row PF11295: the touch at 5 is read as its two crossings; the crossings at 2 and 9, one on
+    /// the far side of the finer list's own, stand as they were. No crossing about the touch, or
+    /// a touch again, tells nothing.
+    #[test]
+    fn a_touch_told_apart_leaves_the_other_hits_as_they_were() {
+        let hit = |t: f64, contact| CurveSurfaceHit::Point {
+            t,
+            uv: Point2::new(0.0, 0.0),
+            point: Point3::new(t, 0.0, 0.0),
+            contact,
+        };
+        let (x, o) = (Contact::Crossing, Contact::Tangent);
+        let reach = Extent1d::new(0.0, 10.0).unwrap();
+        let old = [hit(2.0, x), hit(5.0, o), hit(9.0, x)];
+        let read = |told: &[CurveSurfaceHit]| refined(&old, &[(1, 1e-5)], told, &reach);
+        let told = [hit(2.001, x), hit(4.99, x), hit(5.01, x), hit(8.999, x)];
+        assert_eq!(
+            read(&told).unwrap(),
+            [hit(2.0, x), hit(4.99, x), hit(5.01, x), hit(9.0, x)]
+        );
+        // a crossing elsewhere is none of the touch's
+        assert!(read(&[hit(2.001, x), hit(8.999, x)]).is_none());
+        assert!(read(&[hit(2.001, x), hit(5.0, o), hit(8.999, x)]).is_none());
+        // the rail's far end, read as a hit there: only what lies about it takes its place
+        let old = [hit(2.0, x), hit(10.0, x)];
+        let told = [hit(2.001, x), hit(9.98, x)];
+        assert_eq!(
+            refined(&old, &[(1, 1e-5)], &told, &reach).unwrap(),
+            [hit(2.0, x), hit(9.98, x)]
+        );
+    }
 
     /// A rail must be proved clear of a NURBS neighbour's boundary even
     /// if its surface box is far away. Test the box partition directly,
