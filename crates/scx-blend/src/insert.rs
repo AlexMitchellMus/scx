@@ -38080,14 +38080,8 @@ fn circular_section(
         return None;
     };
     let net = Surface::Nurbs(Arc::clone(p.exact_shared_net()?));
-    let pc = pcurve_of(curve, &net, over, res).ok()?;
-    let Curve2::AngleLine(line) = &pc else {
-        return None;
-    };
-    if line.axis() != AngleAxis::V || line.rate() != 0.0 || line.other() != u {
-        return None;
-    }
-    let gap = scx_surface::circle_row_gap(curve, &pc, &net, over, res)?.mm();
+    let (pc, gap) = scx_surface::circle_on_row(curve, &net, u, over, res)?;
+    let gap = gap.mm();
     if !(gap <= tol) {
         return None;
     }
