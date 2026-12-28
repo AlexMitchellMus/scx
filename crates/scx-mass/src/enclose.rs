@@ -76,7 +76,7 @@ use crate::error::{MassDefect, MassError, MassRefusal, MassUnsupported};
 use crate::face::{self as face_mass, fail};
 use crate::flux::Flux;
 use crate::integrand::Set as Integral;
-use crate::kronrod::Meter;
+use crate::kronrod::{Fail, Meter};
 use crate::patch::{self, P3, PatchFail};
 use crate::rechart;
 use crate::sign_memo;
@@ -1786,7 +1786,7 @@ fn work(n: usize) -> u64 {
 }
 
 /// The work of a walk over `n` numbers, a comparison or two each: few are none.
-fn walked(n: usize) -> u64 {
+pub(crate) fn walked(n: usize) -> u64 {
     n as u64 / 16
 }
 
@@ -4009,22 +4009,22 @@ impl Slits {
 
 /// The most numbers that [`Slits::of`] reads between two looks at the stop flag and the budget, but
 /// for those of one trim, which are paid whole before it is read.
-const BLOCK: usize = 1 << 10;
+pub(crate) const BLOCK: usize = 1 << 10;
 
 /// Counts the numbers of a walk and pays for them block by block: a walk over many small things is
 /// charged as one over their numbers, and ends in the block where the budget does.
-struct Toll<'x, P> {
+pub(crate) struct Toll<'x, P> {
     pay: &'x mut P,
     owed: usize,
 }
 
 impl<'x, P: FnMut(u64) -> Result<(), MassError>> Toll<'x, P> {
-    fn new(pay: &'x mut P) -> Self {
+    pub(crate) fn new(pay: &'x mut P) -> Self {
         Self { pay, owed: 0 }
     }
 
     /// `n` numbers more, about to be read.
-    fn add(&mut self, n: usize) -> Result<(), MassError> {
+    pub(crate) fn add(&mut self, n: usize) -> Result<(), MassError> {
         self.owed = self.owed.saturating_add(n);
         if self.owed < BLOCK {
             return Ok(());
@@ -4033,14 +4033,14 @@ impl<'x, P: FnMut(u64) -> Result<(), MassError>> Toll<'x, P> {
     }
 
     /// Pays what is counted so far.
-    fn settle(&mut self) -> Result<(), MassError> {
+    pub(crate) fn settle(&mut self) -> Result<(), MassError> {
         let owed = core::mem::take(&mut self.owed);
         (self.pay)(walked(owed))
     }
 }
 
 /// How many numbers a use's pcurve is read from, or the curve seen through its chart.
-fn numbers(u: &UseGeom) -> usize {
+pub(crate) fn numbers(u: &UseGeom) -> usize {
     let of = |points: usize, rational: bool| points.saturating_mul(if rational { 2 } else { 1 });
     match u {
         UseGeom::Point(_) => 0,
@@ -4102,6 +4102,66 @@ fn joined<P: FnMut(u64) -> Result<(), MassError>>(
         }
     }
     Ok(())
+}
+
+/// A bound on the area of `s`, a net, over the span `[a, b]` of its knots across `dir` and the
+/// range `over` of the other parameter; not finite where it cannot be read. `meter` is asked for
+/// each patch before it is read.
+pub(crate) fn span_area(
+    s: &Surface,
+    dir: Dir,
+    [a, b]: [f64; 2],
+    (lo, hi): (f64, f64),
+    meter: &mut Meter<'_>,
+) -> Result<f64, Fail> {
+    let (other, axis) = match dir {
+        Dir::U => (Dir::V, ParamAxis::V),
+        Dir::V => (Dir::U, ParamAxis::U),
+    };
+    let Some(n) = s.net() else {
+        return Ok(f64::INFINITY);
+    };
+    // Over more than the net's own copy, as often as the range has copies in it.
+    let (first, last) = n.knot_vector(axis).ends();
+    let times = match patch::copies(s, axis).period() {
+        Some(p) if lo < first || last < hi => ((hi - lo) / p).ceil() + 1.0,
+        _ => 1.0,
+    };
+    let (lo, hi) = if times == 1.0 {
+        (lo, hi)
+    } else {
+        (first, last)
+    };
+    // Each part is paid when it is read: the list is limited, and its walk hears a stop.
+    let lines = inner_lines_within(s, other, (lo, hi), MAX_SEAM_PARTS, || meter.charge(0))?;
+    let Some(mut ends) = lines else {
+        return Ok(f64::INFINITY);
+    };
+    ends.insert(0, lo);
+    ends.push(hi);
+    let mut area = Ivl::from(0.0);
+    for w in ends.windows(2) {
+        let [c, d] = *w else { continue };
+        meter.charge(work(1))?;
+        let across = (Ivl::new(a, b), a);
+        let along = (Ivl::new(c, d), c + (d - c) / 2.0);
+        let ((u, nu), (v, nv)) = match dir {
+            Dir::U => (across, along),
+            Dir::V => (along, across),
+        };
+        let (us, vs) = (Ser::<SMALL>::var_t(u, 1), Ser::var_s(v, 1));
+        let Ok(p) = patch::eval(s, &us, &vs, Point2::new(nu, nv)) else {
+            return Ok(f64::INFINITY);
+        };
+        let speeds = norm(p.map(|c| c.at(1, 0))) * norm(p.map(|c| c.at(0, 1)));
+        area = area + speeds * (Ivl::from(b) - Ivl::from(a)) * (Ivl::from(d) - Ivl::from(c));
+    }
+    let area = area * Ivl::from(times);
+    Ok(if area.is_finite() {
+        area.hi
+    } else {
+        f64::INFINITY
+    })
 }
 
 /// The one of `[along u, along v]` that is along `dir`.

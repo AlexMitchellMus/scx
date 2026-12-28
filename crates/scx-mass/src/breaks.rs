@@ -330,6 +330,60 @@ pub(crate) fn untold(s: &Surface, dir: Dir, range: (f64, f64)) -> bool {
     closed_ends(s, dir).is_some_and(|(period, ends)| copies_over(period, ends, range).is_none())
 }
 
+/// The place of a short span of a net's knots on some copy, and the span on the net's own.
+pub(crate) type ShortSpan = (f64, [f64; 2]);
+
+/// The spans across `dir` of the net that `s` is or reads, up to `short` long, with the place of
+/// each on every copy that `(lo, hi)` reaches, the net's own with them: the spans that an integral
+/// over samples can pass by. `None` where there are some and the copies cannot be told
+/// ([`untold`]), and over more than `most`. `poll` is asked before each [`POLL`] knots and places;
+/// its error ends the walk.
+pub(crate) fn short_spans<E>(
+    s: &Surface,
+    dir: Dir,
+    (lo, hi): (f64, f64),
+    short: f64,
+    most: usize,
+    mut poll: impl FnMut() -> Result<(), E>,
+) -> Result<Option<Vec<ShortSpan>>, E> {
+    let knots = s.net().map_or(&[][..], |n| n.knots(axis_of(dir)));
+    let (period, copies) = match closed_ends(s, dir) {
+        Some((period, ends)) => (period, copies_over(period, ends, (lo, hi))),
+        None => (0.0, Some(0..=0)),
+    };
+    let mut walked = 0_usize;
+    let mut step = || {
+        walked += 1;
+        if (walked - 1).is_multiple_of(POLL) {
+            poll()
+        } else {
+            Ok(())
+        }
+    };
+    let mut out = Vec::new();
+    for w in knots.windows(2) {
+        step()?;
+        let [a, b] = *w else { continue };
+        if !(a < b && b - a <= short) {
+            continue;
+        }
+        let Some(copies) = copies.clone() else {
+            return Ok(None);
+        };
+        for m in copies {
+            step()?;
+            let at = m as f64 * period;
+            if a + at <= hi && lo <= b + at {
+                if out.len() >= most || out.try_reserve(1).is_err() {
+                    return Ok(None);
+                }
+                out.push((a + at, [a, b]));
+            }
+        }
+    }
+    Ok(Some(out))
+}
+
 /// How many cuts of `s` across `dir` lie strictly inside `(lo, hi)`: none where it does not close,
 /// and no count (infinite) where they cannot be told ([`untold`]).
 pub(crate) fn cuts(s: &Surface, dir: Dir, range: (f64, f64)) -> f64 {
@@ -1330,5 +1384,51 @@ mod tests {
         // a touch at a sample is not a crossing
         let touch: Vec<(f64, f64)> = [(0.0, 0.0), (1.0, 1.0), (2.0, 0.0)].to_vec();
         assert!(crossings(&touch, &[1.0], |t| 1.0 - (t - 1.0).abs()).is_empty());
+    }
+
+    /// PF11244: the walk over a net's short spans hears a stop, ends at a limit, and gives none where
+    /// there are some on copies that cannot be told apart.
+    #[test]
+    fn the_short_spans_are_listed_to_a_limit() {
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let net = |pairs: u32| {
+            let inner = (0..pairs).flat_map(|i| {
+                let k = 0.4 + 0.2 * f64::from(i) / f64::from(pairs);
+                [k, k.next_up()]
+            });
+            let knots = [0.0, 0.0].into_iter().chain(inner).chain([1.0, 1.0]);
+            let u = scx_nurbs::KnotVector::new(1, knots.collect()).unwrap();
+            let v = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let rows = 2 * pairs + 2;
+            let x = |i: u32| if i == 0 || i + 1 == rows { 0.0 } else { 1.0 };
+            let points = (0..rows).flat_map(|i| [[x(i), 0.0, 0.0], [x(i), 0.0, 1.0]]);
+            let net = Net::new(rows as usize, 2, points.collect()).unwrap();
+            let net = NurbsSurface::new(u, v, net, None).unwrap();
+            Surface::Nurbs(std::sync::Arc::new(net.with_period(ParamAxis::U).unwrap()))
+        };
+        let s = net(5_000);
+        let list = |over, most, last: u32| {
+            let mut asked = 0;
+            let all = short_spans(&s, Dir::U, over, 1e-13, most, || {
+                asked += 1;
+                if asked == last { Err("stop") } else { Ok(()) }
+            });
+            (all, asked)
+        };
+        let (all, asked) = list((0.0, 30.0), usize::MAX, u32::MAX);
+        assert_eq!(
+            all,
+            Ok(short_spans(&s, Dir::U, (0.0, 30.0), 1e-13, 150_000, || Ok::<_, ()>(())).unwrap())
+        );
+        assert_eq!(all.unwrap().unwrap().len(), 150_000);
+        assert!(asked > 30, "{asked}");
+        assert_eq!(list((0.0, 30.0), 149_999, u32::MAX).0, Ok(None));
+        for last in [1, 20] {
+            assert_eq!(list((0.0, 30.0), usize::MAX, last), (Err("stop"), last));
+        }
+        // Over more periods than are told one by one: none, but where there is no such span.
+        assert_eq!(list((0.0, 100.0), usize::MAX, u32::MAX).0, Ok(None));
+        let long = short_spans(&s, Dir::U, (0.0, 100.0), 1e-17, 9, || Ok::<_, ()>(()));
+        assert_eq!(long, Ok(Some(Vec::new())));
     }
 }
