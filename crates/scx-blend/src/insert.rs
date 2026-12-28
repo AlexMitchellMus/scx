@@ -21058,38 +21058,30 @@ fn once_routed(
         proofs: cx.settings.proofs,
         limit: cx.budget().limit(),
         tol,
-        walks: Budget::new(budget.remaining()),
         ..Insert::over(&mut draft, body, plan, asks, &rolls, &caps, reach, cx.stop)
     };
-    let built = (|| -> Result<_, InsertError> {
-        ins.whole_spokes()?;
-        // a Mixed corner's vertices off its rails, before any edge finds its ends (row BL65)
-        for (v, p, faces) in points {
-            for f in faces {
-                ins.vertex_at(v, p, Some(f))?;
-            }
+    ins.whole_spokes()?;
+    // a Mixed corner's vertices off its rails, before any edge finds its ends (row BL65)
+    for (v, p, faces) in points {
+        for f in faces {
+            ins.vertex_at(v, p, Some(f), budget)?;
         }
-        ins.all(
-            &all,
-            &blends_of,
-            &extra,
-            &setbacks,
-            tol,
-            budget,
-            &mut made,
-            &mut corners,
-        )?;
-        ins.place_short_seam_holes()?;
-        let mut turned = Vec::with_capacity(panels.len());
-        for panel in &panels {
-            turned.push(ins.split_panel(panel, *cx.doc)?);
-        }
-        Ok(turned)
-    })();
-    // what the lookups walked is the operation's, built or not
-    budget.record(ins.walks.used());
-    let turned = built?;
-    budget.charge(0)?;
+    }
+    ins.all(
+        &all,
+        &blends_of,
+        &extra,
+        &setbacks,
+        tol,
+        budget,
+        &mut made,
+        &mut corners,
+    )?;
+    ins.place_short_seam_holes()?;
+    let mut turned = Vec::with_capacity(panels.len());
+    for panel in &panels {
+        turned.push(ins.split_panel(panel, *cx.doc)?);
+    }
     let continued = core::mem::take(&mut ins.continued);
     let rail_ends = core::mem::take(&mut ins.rail_ends);
     let leave_ends = core::mem::take(&mut ins.leave_ends);
@@ -22345,7 +22337,8 @@ struct NewVertex {
 /// reach of each other no answer is right for every order the three are asked in, so that is
 /// refused with the one of the pair, whichever comes first.
 ///
-/// Four passes over `verts` at most, two of them only with an opened line ([`Insert::walked`]).
+/// Four passes over `verts` at most, two of them only with an opened line. With one each pass is told
+/// to `walk`, block by block and before the block is read, how many entries it reads.
 fn taken(
     verts: &[NewVertex],
     [at, across]: [VertexId; 2],
@@ -22353,38 +22346,63 @@ fn taken(
     skipped: impl Fn(VertexId) -> bool,
     other_end: Option<VertexId>,
     near: impl Fn(&NewVertex) -> Option<f64>,
-) -> Result<Option<(usize, bool)>, VertexId> {
+    mut walk: impl FnMut(usize) -> Result<(), InsertError>,
+) -> Result<Option<(usize, bool)>, Untaken> {
+    const BLOCK: usize = 1024;
     let mut held: BTreeSet<VertexId> = BTreeSet::new();
     if !opened.is_empty() {
         // the ids within reach, by any entry; then every source each of them has
-        let close: BTreeSet<VertexId> = (verts.iter())
-            .filter(|n| near(n).is_some() && !skipped(n.id))
-            .map(|n| n.id)
-            .collect();
+        let mut close: BTreeSet<VertexId> = BTreeSet::new();
+        for block in verts.chunks(BLOCK) {
+            walk(block.len()).map_err(Untaken::Cut)?;
+            let on = block.iter().filter(|n| near(n).is_some() && !skipped(n.id));
+            close.extend(on.map(|n| n.id));
+        }
         let partners = opened.get(&at);
-        for n in verts {
-            if n.at == at || !close.contains(&n.id) {
-                continue;
-            }
-            if partners.is_some_and(|p| p.contains(&n.at)) {
-                held.insert(n.id);
-            } else if partners.is_some() {
-                return Err(at);
-            } else if opened.contains_key(&n.at) {
-                return Err(n.at);
+        for block in verts.chunks(BLOCK) {
+            walk(block.len()).map_err(Untaken::Cut)?;
+            for n in block {
+                if n.at == at || !close.contains(&n.id) {
+                    continue;
+                }
+                if partners.is_some_and(|p| p.contains(&n.at)) {
+                    held.insert(n.id);
+                } else if partners.is_some() {
+                    return Err(Untaken::Pair(at));
+                } else if opened.contains_key(&n.at) {
+                    return Err(Untaken::Pair(n.at));
+                }
             }
         }
     }
-    let nearest = |own: bool| {
-        (verts.iter().enumerate())
-            .filter(|(_, n)| (n.at == at || n.at == across) == own)
-            .filter(|(_, n)| own || Some(n.id) != other_end)
-            .filter(|(_, n)| !skipped(n.id) && !held.contains(&n.id))
-            .filter_map(|(k, n)| Some((near(n)?, k)))
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, k)| (k, own))
-    };
-    Ok(nearest(true).or_else(|| nearest(false)))
+    for own in [true, false] {
+        let mut nearest: Option<(f64, usize)> = None;
+        for (i, block) in verts.chunks(BLOCK).enumerate() {
+            if !opened.is_empty() {
+                walk(block.len()).map_err(Untaken::Cut)?;
+            }
+            nearest = (block.iter().enumerate())
+                .filter(|(_, n)| (n.at == at || n.at == across) == own)
+                .filter(|(_, n)| own || Some(n.id) != other_end)
+                .filter(|(_, n)| !skipped(n.id) && !held.contains(&n.id))
+                .filter_map(|(k, n)| Some((near(n)?, i * BLOCK + k)))
+                .chain(nearest)
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        }
+        if let Some((_, k)) = nearest {
+            return Ok(Some((k, own)));
+        }
+    }
+    Ok(None)
+}
+
+/// Why [`taken`] says nothing.
+#[derive(Debug)]
+enum Untaken {
+    /// A vertex of an opened pair and a third are within reach of each other: the one of the pair.
+    Pair(VertexId),
+    /// The budget or the stop.
+    Cut(InsertError),
 }
 
 /// For each vertex an opened line parted ([`crate::touch_strip`]), those it was parted from.
@@ -22613,8 +22631,6 @@ struct Insert<'a> {
     exit_verts: BTreeSet<VertexId>,
     /// Row `PF10807`: the vertices an opened line parted ([`taken`]).
     opened: Partners,
-    /// What the lookups for them walked, on a grant of its own: they have no budget at hand.
-    walks: Budget,
     /// The retries the edges made took on the way: a spoke traced by the general intersector
     /// whose answer owes PF1216's [`Owed::ScxRetry`] ([`corner::SpokePiece::owed`]).
     retried: Vec<Owed>,
@@ -23563,7 +23579,6 @@ impl<'a> Insert<'a> {
             seams_ended: Vec::new(),
             exit_verts: BTreeSet::new(),
             opened: partners(plan.opened()),
-            walks: Budget::unlimited(),
             retried: Vec::new(),
             stood: Vec::new(),
             run_past: Vec::new(),
@@ -23718,7 +23733,7 @@ impl Insert<'_> {
                     if let FaceEnd::Corner { vertex } = end
                         && self.vanishes(*vertex)
                     {
-                        *slot = Some(self.vanished(f, k, *vertex)?);
+                        *slot = Some(self.vanished(f, k, *vertex, budget)?);
                         continue;
                     }
                     *slot = Some(match end {
@@ -23735,8 +23750,10 @@ impl Insert<'_> {
                             // link's rib, the section both end on, on its two vertices
                             let section = sections.iter().find(|(v, ..)| v == vertex);
                             let id = match section {
-                                Some(&(_, own, feet)) => self.joined_rib(*vertex, own, feet)?,
-                                None => self.shared(*vertex, None, rib)?,
+                                Some(&(_, own, feet)) => {
+                                    self.joined_rib(*vertex, own, feet, budget)?
+                                }
+                                None => self.shared(*vertex, None, rib, budget)?,
                             };
                             self.joined.push(id);
                             if f.turns_across(rib, self.tol, budget)
@@ -23750,11 +23767,11 @@ impl Insert<'_> {
                             id
                         }
                         FaceEnd::Rounded { vertex, slot, rib } => {
-                            self.shared(*vertex, Some(*slot), rib)?
+                            self.shared(*vertex, Some(*slot), rib, budget)?
                         }
-                        FaceEnd::Seam { vertex, rib } => self.seam_shared(*vertex, rib)?,
+                        FaceEnd::Seam { vertex, rib } => self.seam_shared(*vertex, rib, budget)?,
                         FaceEnd::Cut { vertex, face, rib } => {
-                            let id = self.rib(*vertex, rib.curve(), rib.over())?;
+                            let id = self.rib(*vertex, rib.curve(), rib.over(), budget)?;
                             self.cut_at.push((id, *vertex));
                             self.sampled(id, rib);
                             if self.plan.corner(*vertex).map(crate::Corner::kind)
@@ -23776,7 +23793,7 @@ impl Insert<'_> {
                             id
                         }
                         FaceEnd::Capped { vertex, rib, wall } => {
-                            let id = self.rib(*vertex, rib.curve(), rib.over())?;
+                            let id = self.rib(*vertex, rib.curve(), rib.over(), budget)?;
                             self.sampled(id, rib);
                             capped.push((
                                 *vertex,
@@ -23790,7 +23807,7 @@ impl Insert<'_> {
                         // an open end's section (#24959): a free edge of the round, the
                         // vertex's other edges re-ended at its ends as at any corner
                         FaceEnd::Open { vertex, rib } => {
-                            let id = self.rib(*vertex, rib.curve(), rib.over())?;
+                            let id = self.rib(*vertex, rib.curve(), rib.over(), budget)?;
                             self.sampled(id, rib);
                             id
                         }
@@ -23816,7 +23833,7 @@ impl Insert<'_> {
                             // row BL16-cove)
                             let mut chain = Vec::with_capacity(two.len());
                             for (i, (f, rib)) in two.iter().enumerate() {
-                                let id = self.cut_rib(*vertex, rib, faces)?;
+                                let id = self.cut_rib(*vertex, rib, faces, budget)?;
                                 let on_face =
                                     rib.on_face().ok_or(InsertError::Loop { face: *f })?;
                                 self.ran_on(c, *f, id, rib)?;
@@ -23856,10 +23873,10 @@ impl Insert<'_> {
                             // `PF1619`, a turn ending on its end face), the cut's end there
                             // is a new vertex on that face
                             for t in [cut.over().min(), cut.over().max()] {
-                                self.vertex_or_new(*vertex, cut.curve().point(t), *face)?;
+                                self.vertex_or_new(*vertex, cut.curve().point(t), *face, budget)?;
                             }
-                            let shared = self.shared(*vertex, Some(*slot), mitre)?;
-                            let id = self.rib(*vertex, cut.curve(), cut.over())?;
+                            let shared = self.shared(*vertex, Some(*slot), mitre, budget)?;
+                            let id = self.rib(*vertex, cut.curve(), cut.over(), budget)?;
                             self.sampled(id, cut);
                             if gap.is_none() {
                                 self.off_side_edge(id, shared);
@@ -23918,16 +23935,21 @@ impl Insert<'_> {
                                 [(faces[0], cut0), (faces[1], cut1)].into_iter().enumerate()
                             {
                                 for t in [cut.over().min(), cut.over().max()] {
-                                    self.vertex_or_new(*vertex, cut.curve().point(t), face)?;
+                                    self.vertex_or_new(
+                                        *vertex,
+                                        cut.curve().point(t),
+                                        face,
+                                        budget,
+                                    )?;
                                 }
-                                let id = self.rib(*vertex, cut.curve(), cut.over())?;
+                                let id = self.rib(*vertex, cut.curve(), cut.over(), budget)?;
                                 self.sampled(id, cut);
                                 let on_face = cut.on_face().ok_or(InsertError::Loop { face })?;
                                 self.ran_on(c, face, id, cut)?;
                                 cuts.push((face, id, on_face.clone(), cut.over()));
                                 side_cuts.push((id, face, (c, r), [None; 2]));
                                 if i == 1 {
-                                    chain.push(self.shared(*vertex, Some(*slot), mitre)?);
+                                    chain.push(self.shared(*vertex, Some(*slot), mitre, budget)?);
                                 }
                                 chain.push(id);
                                 halves.push(id);
@@ -23952,7 +23974,7 @@ impl Insert<'_> {
                             crest,
                         } => {
                             let [cut, section] = &**two;
-                            let id = self.cut_rib(*vertex, cut, &[*face])?;
+                            let id = self.cut_rib(*vertex, cut, &[*face], budget)?;
                             let on_face = cut.on_face().ok_or(InsertError::Loop { face: *face })?;
                             self.ran_on(c, *face, id, cut)?;
                             let met = facing
@@ -23996,7 +24018,8 @@ impl Insert<'_> {
                                     _ => return Err(InsertError::Rib { vertex: *vertex }),
                                 }
                             } else {
-                                let sec = self.rib(*vertex, section.curve(), section.over())?;
+                                let sec =
+                                    self.rib(*vertex, section.curve(), section.over(), budget)?;
                                 self.sampled(sec, section);
                                 if let (Some(_), Some(key)) = (met, met_key(crest)) {
                                     met_sections.push((key, sec, (f, section)));
@@ -24012,6 +24035,7 @@ impl Insert<'_> {
                                     Some(crest.support),
                                     Reach::Wide(crest.reach.min(self.reach)),
                                     None,
+                                    budget,
                                 )?;
                                 if let Some(n) = self.verts.iter_mut().find(|n| n.id == q)
                                     && !n.faces.contains(face)
@@ -24050,13 +24074,13 @@ impl Insert<'_> {
                             let [c0, section, c1] = &**three;
                             let mut on = Vec::with_capacity(3);
                             for rib in [c0, &lens.cut, c1] {
-                                let id = self.cut_rib(*vertex, rib, &[*face])?;
+                                let id = self.cut_rib(*vertex, rib, &[*face], budget)?;
                                 let on_face =
                                     rib.on_face().ok_or(InsertError::Loop { face: *face })?;
                                 self.ran_on(c, *face, id, rib)?;
                                 on.push((id, on_face.clone(), rib.over()));
                             }
-                            let sec = self.rib(*vertex, section.curve(), section.over())?;
+                            let sec = self.rib(*vertex, section.curve(), section.over(), budget)?;
                             let (Some(first), Some(tip), Some(last)) =
                                 (on.first(), on.get(1), on.get(2))
                             else {
@@ -24083,13 +24107,13 @@ impl Insert<'_> {
                                     // a support cut beside a sharp edge (row PF1297): the
                                     // support takes it in the gap its re-ended edges leave
                                     Some(&(_, g)) => {
-                                        let id = self.cut_rib(*vertex, rib, &[g])?;
+                                        let id = self.cut_rib(*vertex, rib, &[g], budget)?;
                                         let on =
                                             rib.on_face().ok_or(InsertError::Loop { face: g })?;
                                         support_cuts.push((g, (id, on.clone(), rib.over())));
                                         id
                                     }
-                                    None => self.shared_free(*vertex, *s, rib)?,
+                                    None => self.shared_free(*vertex, *s, rib, budget)?,
                                 };
                                 chain.push(id);
                             }
@@ -24104,7 +24128,7 @@ impl Insert<'_> {
                             });
                         }
                         // row PF5338 s4d: the piece's own section, one side of the lune
-                        FaceEnd::Valley { rib, .. } => self.valley_rib(c, f, k, rib)?,
+                        FaceEnd::Valley { rib, .. } => self.valley_rib(c, f, k, rib, budget)?,
                     });
                 }
                 let [Some(a), Some(b)] = pair else {
@@ -24365,7 +24389,7 @@ impl Insert<'_> {
         for c in &crests {
             spend(budget, self.stop)?;
             if c.met.is_none() {
-                self.add_crest(c, &mut spoke_faces, &mut spoke_edges)?;
+                self.add_crest(c, &mut spoke_faces, &mut spoke_edges, budget)?;
             }
         }
         self.meet_crests(&crests, &mut spoke_faces, budget)?;
@@ -24608,7 +24632,7 @@ impl Insert<'_> {
             for seam in &cf.seams {
                 let key = (cf.vertex, Some(seam.slot));
                 if !self.ribs.iter().any(|(k, _)| *k == key) {
-                    let id = self.free_rib(cf.vertex, &seam.curve, seam.over)?;
+                    let id = self.free_rib(cf.vertex, &seam.curve, seam.over, budget)?;
                     self.ribs.push((key, id));
                     contact_edges.push(id);
                 }
@@ -24637,7 +24661,7 @@ impl Insert<'_> {
         for cf in extra {
             let mut out = Vec::with_capacity(cf.contacts.len());
             for c in &cf.contacts {
-                let id = self.rib(cf.vertex, &c.curve, c.over)?;
+                let id = self.rib(cf.vertex, &c.curve, c.over, budget)?;
                 let piece = (id, c.on_face.clone(), c.over);
                 if let Some(off) = c.on_face_stands {
                     contacts_stand.push((c.face, id, off.mm()));
@@ -25645,7 +25669,7 @@ impl Insert<'_> {
             for (j, r) in f.rails().iter().enumerate() {
                 if r.is_pole() {
                     budget.charge(1)?;
-                    poles.push((i, j, self.pole(f, r, *ends)?));
+                    poles.push((i, j, self.pole(f, r, *ends, budget)?));
                 }
             }
         }
@@ -25734,18 +25758,20 @@ impl Insert<'_> {
                 cuts.sort_by(|a, b| a.0.t.total_cmp(&b.0.t));
                 // row PF2639: each end and cut of the rail is told apart from other new
                 // vertices by its run's bound there, not by the worst span of any run
-                let first = match self.valley_vertex(chain, f, 0, r.curve().point(over.min()))? {
-                    Some(id) => id,
-                    None => self.rail_end_vertex(
-                        f,
-                        j,
-                        0,
-                        ends[0],
-                        r.curve().point(over.min()),
-                        self.end_reach(chain, f, (j, r), over.min(), is_piece),
-                        None,
-                    )?,
-                };
+                let first =
+                    match self.valley_vertex(chain, f, 0, r.curve().point(over.min()), budget)? {
+                        Some(id) => id,
+                        None => self.rail_end_vertex(
+                            f,
+                            j,
+                            0,
+                            ends[0],
+                            r.curve().point(over.min()),
+                            self.end_reach(chain, f, (j, r), over.min(), is_piece),
+                            None,
+                            budget,
+                        )?,
+                    };
                 let mut inner = Vec::with_capacity(cuts.len());
                 for (cut, v, seam, owed) in cuts {
                     let Cut { t, gap, proved, .. } = cut;
@@ -25757,6 +25783,7 @@ impl Insert<'_> {
                         (r.curve().point(t), r.face()),
                         exit || cut.beside_end,
                         self.end_reach(chain, f, (j, r), t, is_piece),
+                        budget,
                     )?;
                     if !proved {
                         self.owe(id, gap, owed.unwrap_or(Owed::RailEnd));
@@ -25787,8 +25814,8 @@ impl Insert<'_> {
                 let split_at = match split {
                     Some(c) => {
                         let at = r.curve().point(c.t);
-                        let id = self.vertex_at(c.vertex, at, Some(r.face()))?;
-                        self.vertex_at(c.vertex, at, Some(c.onto))?;
+                        let id = self.vertex_at(c.vertex, at, Some(r.face()), budget)?;
+                        self.vertex_at(c.vertex, at, Some(c.onto), budget)?;
                         inner.push((c.t, id));
                         Some((c, id))
                     }
@@ -25812,18 +25839,20 @@ impl Insert<'_> {
                     (mid - o).length() <= self.reach
                 })
                 .then_some(first);
-                let last = match self.valley_vertex(chain, f, 1, r.curve().point(over.max()))? {
-                    Some(id) => id,
-                    None => self.rail_end_vertex(
-                        f,
-                        j,
-                        1,
-                        ends[1],
-                        r.curve().point(over.max()),
-                        self.end_reach(chain, f, (j, r), over.max(), is_piece),
-                        apart,
-                    )?,
-                };
+                let last =
+                    match self.valley_vertex(chain, f, 1, r.curve().point(over.max()), budget)? {
+                        Some(id) => id,
+                        None => self.rail_end_vertex(
+                            f,
+                            j,
+                            1,
+                            ends[1],
+                            r.curve().point(over.max()),
+                            self.end_reach(chain, f, (j, r), over.max(), is_piece),
+                            apart,
+                            budget,
+                        )?,
+                    };
                 knots.push((over.max(), last));
                 for (k, h) in seam_ends {
                     self.seam_cut(h.seam, h.key, if k == 0 { first } else { last })?;
@@ -25999,7 +26028,7 @@ impl Insert<'_> {
                     } else {
                         (over.max(), ends[1])
                     };
-                    self.vertex_at(key, r.curve().point(at), Some(c.onto))?;
+                    self.vertex_at(key, r.curve().point(at), Some(c.onto), budget)?;
                     let onto = self.in_split_window(c.onto, c.seam, r.curve(), c.t, onto)?;
                     self.free_pieces.push((c.onto, onto, span, c.vertex));
                     news = rest;
@@ -26705,6 +26734,7 @@ impl Insert<'_> {
                         old.get(k).copied().ok_or(InsertError::Full)?,
                         r.curve().point(t),
                         Some(support),
+                        budget,
                     )?;
                     (vec![other], id)
                 }
@@ -27767,15 +27797,16 @@ impl Insert<'_> {
         p: Point3,
         reach: Reach,
         apart: Option<VertexId>,
+        budget: &mut Budget,
     ) -> Result<VertexId, InsertError> {
         let face = f.rails().get(j).map(FaceRail::face);
         let basis = f.sampled();
         let joined = self.joined_foot(f, j, k);
         let meet = f.meet.get(k).and_then(|m| m.get(j).copied().flatten());
         let Some(x) = joined.or(meet) else {
-            return self.vertex_within(at, p, face, reach, apart);
+            return self.vertex_within(at, p, face, reach, apart, budget);
         };
-        let id = self.vertex_within(at, x, face, reach, apart)?;
+        let id = self.vertex_within(at, x, face, reach, apart, budget)?;
         let gap = (p - x).length();
         if let Some(owed) = basis.and_then(|b| b.owed()) {
             self.owe(id, gap, owed);
@@ -28727,10 +28758,11 @@ impl Insert<'_> {
         f: &BlendFace,
         r: &FaceRail,
         ends: [VertexId; 2],
+        budget: &mut Budget,
     ) -> Result<Piece, InsertError> {
         let over = r.over();
         let p = r.curve().point(over.mid());
-        let v = self.vertex_at(ends[0], p, Some(r.face()))?;
+        let v = self.vertex_at(ends[0], p, Some(r.face()), budget)?;
         if ends[1] != ends[0] {
             let there = self
                 .verts
@@ -29424,13 +29456,14 @@ impl Insert<'_> {
         vertex: VertexId,
         slot: Option<usize>,
         rib: &Rib,
+        budget: &mut Budget,
     ) -> Result<EdgeId, InsertError> {
         let key = (vertex, slot);
         if let Some(&(_, id)) = self.ribs.iter().find(|(k, _)| *k == key) {
             self.stood_on(id, rib);
             return Ok(id);
         }
-        let id = self.rib(vertex, rib.curve(), rib.over())?;
+        let id = self.rib(vertex, rib.curve(), rib.over(), budget)?;
         self.sampled(id, rib);
         self.ribs.push((key, id));
         Ok(id)
@@ -29446,6 +29479,7 @@ impl Insert<'_> {
         vertex: VertexId,
         rib: &Rib,
         feet: [Point3; 2],
+        budget: &mut Budget,
     ) -> Result<EdgeId, InsertError> {
         let key = (vertex, None);
         if let Some(&(_, id)) = self.ribs.iter().find(|(k, _)| *k == key) {
@@ -29461,8 +29495,8 @@ impl Insert<'_> {
         } else {
             [y, x]
         };
-        let a = self.vertex_at(vertex, fp, None)?;
-        let b = self.vertex_at(vertex, fq, None)?;
+        let a = self.vertex_at(vertex, fp, None, budget)?;
+        let b = self.vertex_at(vertex, fq, None, budget)?;
         if a == b {
             return Err(InsertError::Rib { vertex });
         }
@@ -29485,7 +29519,12 @@ impl Insert<'_> {
     /// roll-on across both seams at a join (row `PF1929`) has two seam ribs there, one at
     /// each crossing, and each is shared only by the faces that end on it (its end points
     /// within the reach of the made rib's end vertices).
-    fn seam_shared(&mut self, vertex: VertexId, rib: &Rib) -> Result<EdgeId, InsertError> {
+    fn seam_shared(
+        &mut self,
+        vertex: VertexId,
+        rib: &Rib,
+        budget: &mut Budget,
+    ) -> Result<EdgeId, InsertError> {
         let key = (vertex, SEAM_RIB);
         let over = rib.over();
         let ends = [rib.curve().point(over.min()), rib.curve().point(over.max())];
@@ -29507,7 +29546,7 @@ impl Insert<'_> {
             self.stood_on(id, rib);
             return Ok(id);
         }
-        let id = self.rib(vertex, rib.curve(), over)?;
+        let id = self.rib(vertex, rib.curve(), over, budget)?;
         self.sampled(id, rib);
         self.ribs.push((key, id));
         Ok(id)
@@ -29520,13 +29559,14 @@ impl Insert<'_> {
         vertex: VertexId,
         slot: usize,
         rib: &Rib,
+        budget: &mut Budget,
     ) -> Result<EdgeId, InsertError> {
         let key = (vertex, Some(slot));
         if let Some(&(_, id)) = self.ribs.iter().find(|(k, _)| *k == key) {
             self.stood_on(id, rib);
             return Ok(id);
         }
-        let id = self.free_rib(vertex, rib.curve(), rib.over())?;
+        let id = self.free_rib(vertex, rib.curve(), rib.over(), budget)?;
         self.stood_on(id, rib);
         self.ribs.push((key, id));
         Ok(id)
@@ -29540,11 +29580,12 @@ impl Insert<'_> {
         vertex: VertexId,
         curve: &Curve,
         over: Extent1d,
+        budget: &mut Budget,
     ) -> Result<EdgeId, InsertError> {
         let mut ends = [vertex; 2];
         for (end, t) in ends.iter_mut().zip([over.min(), over.max()]) {
             let p = curve.point(t);
-            let near = self.vertex_at(vertex, p, None);
+            let near = self.vertex_at(vertex, p, None, budget);
             *end = if let Ok(id) = near {
                 id
             } else if let Err(
@@ -30133,8 +30174,8 @@ impl Insert<'_> {
                     .map(|f| f.face)
                     .find(|f| *f != s.face)
                     .ok_or_else(|| bad.clone())?;
-                self.vertex_at(v, s.foot, Some(s.face))?;
-                self.vertex_at(v, s.foot, Some(across))?;
+                self.vertex_at(v, s.foot, Some(s.face), budget)?;
+                self.vertex_at(v, s.foot, Some(across), budget)?;
                 for face in [s.face, step] {
                     let left = self.draft.edit_face(face, |rec| {
                         let before: usize = rec.loops.iter().map(|l| l.uses.len()).sum();
@@ -30229,7 +30270,7 @@ impl Insert<'_> {
                 pieces.push((id, geom.ends, on_cap, *interval));
                 continue;
             }
-            let p = self.vertex_at(v, s.foot, Some(s.face))?;
+            let p = self.vertex_at(v, s.foot, Some(s.face), budget)?;
             let at = self
                 .verts
                 .iter()
@@ -30580,8 +30621,8 @@ impl Insert<'_> {
         budget: &mut Budget,
     ) -> Result<StepCut, InsertError> {
         let bad = InsertError::Rib { vertex: v };
-        let x = self.vertex_at(v, cross.point, Some(host))?;
-        self.vertex_at(v, cross.point, Some(cross.wall_face))?;
+        let x = self.vertex_at(v, cross.point, Some(host), budget)?;
+        self.vertex_at(v, cross.point, Some(cross.wall_face), budget)?;
         // the wall, re-ended at the crossing; its piece from there to `v` is the cap's edge
         let wall_geom = self
             .draft
@@ -30810,6 +30851,7 @@ impl Insert<'_> {
         c: &CrestEnd,
         faces: &mut Vec<FaceId>,
         edges: &mut Vec<EdgeId>,
+        budget: &mut Budget,
     ) -> Result<(), InsertError> {
         let bad = InsertError::Rib { vertex: c.vertex };
         let q = c.q.ok_or_else(|| bad.clone())?;
@@ -30873,7 +30915,7 @@ impl Insert<'_> {
         faces.push(host);
         // Q to D, the end face's crossing of the plane
         let side = &c.crest.side;
-        let qd = self.rib(c.vertex, side.curve(), side.over())?;
+        let qd = self.rib(c.vertex, side.curve(), side.over(), budget)?;
         self.sampled(qd, side);
         let qd_ends = ends(self, qd).ok_or_else(|| bad.clone())?;
         let on_face = side
@@ -31205,12 +31247,13 @@ impl Insert<'_> {
         at: VertexId,
         p: Point3,
         face: FaceId,
+        budget: &mut Budget,
     ) -> Result<VertexId, InsertError> {
         let near = self
             .verts
             .iter()
             .any(|n| n.at == at && (n.point - p).length() <= self.reach);
-        self.vertex_at(at, p, (!near).then_some(face))
+        self.vertex_at(at, p, (!near).then_some(face), budget)
     }
 
     /// The new vertex at old vertex `at`'s corner within the reach of `p`, else a new one;
@@ -31220,8 +31263,9 @@ impl Insert<'_> {
         at: VertexId,
         p: Point3,
         face: Option<FaceId>,
+        budget: &mut Budget,
     ) -> Result<VertexId, InsertError> {
-        self.vertex_within(at, p, face, Reach::Wide(self.reach), None)
+        self.vertex_within(at, p, face, Reach::Wide(self.reach), None, budget)
     }
 
     /// [`Self::vertex_at`] telling points apart within `reach`. A new vertex `apart` from
@@ -31234,10 +31278,8 @@ impl Insert<'_> {
         face: Option<FaceId>,
         reach: Reach,
         apart: Option<VertexId>,
+        budget: &mut Budget,
     ) -> Result<VertexId, InsertError> {
-        if !self.opened.is_empty() {
-            self.walked(2 * self.verts.len())?;
-        }
         let whole = self.reach;
         let within = |n: &NewVertex, d: f64| reach.holds(d, n.local, whole);
         let local = match reach {
@@ -31259,6 +31301,7 @@ impl Insert<'_> {
         // same point (04's merged-points rule), as where both ends of a rail touch one side
         // edge at a tangency (the drum's rim round whose rail meets the boss's rim there): the
         // point is held once, and `at` reaches it as its own
+        let stop = self.stop;
         let found = taken(
             &self.verts,
             [at, across],
@@ -31266,8 +31309,15 @@ impl Insert<'_> {
             |id| self.exit_verts.contains(&id),
             apart,
             |n| Some((n.point - p).length()).filter(|&d| within(n, d)),
+            |work| {
+                stop.check().map_err(|_| InsertError::Stopped)?;
+                Ok(budget.charge(work as u64)?)
+            },
         )
-        .map_err(|v| self.two_at_one(v, p))?;
+        .map_err(|e| match e {
+            Untaken::Pair(v) => self.two_at_one(v, p),
+            Untaken::Cut(e) => e,
+        })?;
         if let Some((k, own)) = found
             && let Some(n) = self.verts.get_mut(k)
         {
@@ -31308,13 +31358,6 @@ impl Insert<'_> {
         Ok(id)
     }
 
-    /// The stop polled and `work` units charged to the insert's own count of what its lookups walk,
-    /// before they do: the build adds it to the operation's budget ([`Self::walks`]).
-    fn walked(&mut self, work: usize) -> Result<(), InsertError> {
-        self.stop.check().map_err(|_| InsertError::Stopped)?;
-        Ok(self.walks.charge(work as u64)?)
-    }
-
     /// The refusal where a new vertex at `p` made for `v`, one of two an opened line parted, would
     /// be one with a new vertex of an old one that is neither.
     fn two_at_one(&self, vertex: VertexId, p: Point3) -> InsertError {
@@ -31332,11 +31375,12 @@ impl Insert<'_> {
         (p, face): (Point3, FaceId),
         own: bool,
         reach: Reach,
+        budget: &mut Budget,
     ) -> Result<VertexId, InsertError> {
         if own {
             self.exit_vertex(at, p, face)
         } else {
-            self.vertex_within(at, p, Some(face), reach, None)
+            self.vertex_within(at, p, Some(face), reach, None, budget)
         }
     }
 
@@ -31378,9 +31422,15 @@ impl Insert<'_> {
     }
 
     /// A rib edge at old vertex `at`, between two rails' ends there.
-    fn rib(&mut self, at: VertexId, curve: &Curve, over: Extent1d) -> Result<EdgeId, InsertError> {
-        let a = self.vertex_at(at, curve.point(over.min()), None)?;
-        let b = self.vertex_at(at, curve.point(over.max()), None)?;
+    fn rib(
+        &mut self,
+        at: VertexId,
+        curve: &Curve,
+        over: Extent1d,
+        budget: &mut Budget,
+    ) -> Result<EdgeId, InsertError> {
+        let a = self.vertex_at(at, curve.point(over.min()), None, budget)?;
+        let b = self.vertex_at(at, curve.point(over.max()), None, budget)?;
         if a == b {
             return Err(InsertError::Rib { vertex: at });
         }
@@ -32371,15 +32421,16 @@ impl Insert<'_> {
         at: VertexId,
         rib: &Rib,
         faces: &[FaceId],
+        budget: &mut Budget,
     ) -> Result<EdgeId, InsertError> {
         let (curve, over) = (rib.curve(), rib.over());
         let f0 = *faces.first().ok_or(InsertError::Rib { vertex: at })?;
         let mut ends = [at; 2];
         for (end, t) in ends.iter_mut().zip([over.min(), over.max()]) {
             let p = curve.point(t);
-            let id = match self.vertex_at(at, p, None) {
+            let id = match self.vertex_at(at, p, None, budget) {
                 Ok(id) => id,
-                Err(_) => self.vertex_at(at, p, Some(f0))?,
+                Err(_) => self.vertex_at(at, p, Some(f0), budget)?,
             };
             // the end faces' shared edge ends here where it crosses at a rail's end (row
             // BL14j), so a found end lies on the end faces too
@@ -35393,13 +35444,19 @@ impl Insert<'_> {
 
     /// The collapsed rib at end `k` of `f`, vanishing at `at` (research 80 `BL52d`): an edge
     /// that stands at the vertex both rails end at.
-    fn vanished(&mut self, f: &BlendFace, k: usize, at: VertexId) -> Result<EdgeId, InsertError> {
+    fn vanished(
+        &mut self,
+        f: &BlendFace,
+        k: usize,
+        at: VertexId,
+        budget: &mut Budget,
+    ) -> Result<EdgeId, InsertError> {
         let [r0, _] = f.rails();
         let over = r0.over();
         let p = r0
             .curve()
             .point(if k == 0 { over.min() } else { over.max() });
-        let v = self.vertex_at(at, p, None)?;
+        let v = self.vertex_at(at, p, None, budget)?;
         let id = self
             .draft
             .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))?;
@@ -47367,7 +47424,10 @@ mod touch_place_tests {
         let edge = body.edge(rail).unwrap();
         let (v, face) = (edge.ends()[0], edge.fins().next().unwrap().face);
         let p = |x: f64| (Point3::new(5.0 + x * reach, 7.0, 9.0), face);
-        let mut cut = |x: f64, own: bool| ins.cut_vertex(v, p(x), own, Reach::Wide(reach)).unwrap();
+        let mut cut = |x: f64, own: bool| {
+            ins.cut_vertex(v, p(x), own, Reach::Wide(reach), &mut budget)
+                .unwrap()
+        };
         let end = cut(0.0, false);
         assert_eq!(cut(0.9, false), end, "within the reach of the end");
         let own = cut(0.75, true);
@@ -47420,7 +47480,7 @@ mod touch_place_tests {
             let face = body.edge(rail).unwrap().fins().next().unwrap().face;
             let p = Point3::new(5.0, 7.0, 9.0);
             (order.iter())
-                .map(|&v| ins.vertex_at(v, p, Some(face)))
+                .map(|&v| ins.vertex_at(v, p, Some(face), budget))
                 .collect::<Result<Vec<_>, _>>()
         };
         let orders = [
@@ -47447,12 +47507,14 @@ mod touch_place_tests {
     }
 
     /// A long list of vertices far off, one pair opened, and a late entry that gives a near id another
-    /// source: each entry is measured a fixed number of times, and through the insert the walk is
-    /// paid for and polled before it is made.
+    /// source. Each entry is read once a pass, and the passes are paid for block by block out of the
+    /// one budget all other work is, the stop asked at each. With other work done they end where the
+    /// two together are one unit over; and a grant that ends before a vertex is refused for where it
+    /// is says so, not that refusal.
     #[test]
     fn a_long_miss_beside_an_opened_line_is_walked_once() {
-        use core::sync::atomic::Ordering::Relaxed;
         const MANY: usize = 20_000;
+        const OTHER: u64 = 1_000;
         let (body, rail, _) = plate(0.0, false);
         let ids: Vec<VertexId> = body.vertices().map(scx_brep::Vertex::id).take(5).collect();
         let &[a, b, c, x, y] = ids.as_slice() else {
@@ -47465,41 +47527,7 @@ mod touch_place_tests {
             faces: Vec::new(),
             local: None,
         };
-        let mut verts = vec![entry(a, x, 0.0)];
-        verts.extend((0..MANY).map(|_| entry(c, y, 5.0)));
-        let reads = core::sync::atomic::AtomicUsize::new(0);
-        let ask = |verts: &[NewVertex]| {
-            reads.store(0, Relaxed);
-            taken(
-                verts,
-                [b, b],
-                &partners(&[[a, b]]),
-                |_| false,
-                None,
-                |n| {
-                    reads.fetch_add(1, Relaxed);
-                    (n.point.x <= 1.0).then_some(n.point.x)
-                },
-            )
-        };
-        assert_eq!(ask(&verts), Ok(None));
-        assert!(
-            reads.load(Relaxed) <= 3 * verts.len(),
-            "{}",
-            reads.load(Relaxed)
-        );
-        // the near id has the third vertex for a source too, said last and far off
-        verts.push(entry(c, x, 5.0));
-        assert_eq!(ask(&verts), Err(b));
-        assert!(
-            reads.load(Relaxed) <= 3 * verts.len(),
-            "{}",
-            reads.load(Relaxed)
-        );
-
-        let far = body
-            .edges()
-            .map(scx_brep::Edge::id)
+        let far = (body.edges().map(scx_brep::Edge::id))
             .find(|&e| e != rail)
             .unwrap();
         let asks = [BlendAsk {
@@ -47507,26 +47535,72 @@ mod touch_place_tests {
             size: crate::Size::Radius(Length::from_mm(0.1)),
             section: scx_surface::blend::Section::Circle,
         }];
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let stop = Stop::new();
         let tol = body.resolution().approx();
-        let mut plan = crate::plan::plan(&body, &asks, tol, &mut budget, &stop).unwrap();
+        let mut plan =
+            crate::plan::plan(&body, &asks, tol, &mut Budget::unlimited(), &stop).unwrap();
         plan.open(&[[a, b]]);
         let rolls = OverflowPlan::default();
-        let mut draft = body.edit();
         let reach = vertex_reach(tol.mm(), 0.0);
-        let mut ins = Insert::over(&mut draft, &body, &plan, &asks, &rolls, &[], reach, &stop);
         let face = body.edge(rail).unwrap().fins().next().unwrap().face;
-        ins.verts = (0..MANY).map(|_| entry(c, y, 5.0)).collect();
-        let work = 2 * MANY as u64;
-        let mut at = |grant: u64| {
-            ins.walks = Budget::new(grant);
-            ins.vertex_at(b, Point3::ORIGIN, Some(face))
+        // `b` asked for at the origin under `limit`, other work done first
+        let run = |alias: bool, limit: u64, stop: &Stop| {
+            let mut draft = body.edit();
+            let mut ins = Insert::over(&mut draft, &body, &plan, &asks, &rolls, &[], reach, stop);
+            ins.verts = vec![entry(a, x, 0.0)];
+            ins.verts.extend((0..MANY).map(|_| entry(c, y, 5.0)));
+            if alias {
+                ins.verts.push(entry(c, x, 5.0));
+            }
+            let had = ins.verts.len();
+            let mut budget = Budget::new(limit);
+            budget.charge(OTHER).unwrap();
+            let got = ins.vertex_at(b, Point3::ORIGIN, Some(face), &mut budget);
+            assert_eq!(ins.verts.len() - had, usize::from(got.is_ok()));
+            (got, budget.used())
         };
-        assert!(matches!(at(work - 1), Err(InsertError::Exhausted(_))));
+        let miss = OTHER + 4 * (MANY as u64 + 1);
+        let (got, used) = run(false, miss, &stop);
+        assert!(got.is_ok() && used == miss, "{got:?} {used}");
+        assert!(matches!(
+            run(false, miss - 1, &stop).0,
+            Err(InsertError::Exhausted(_))
+        ));
+
+        let two = OTHER + 2 * (MANY as u64 + 2);
+        let (got, used) = run(true, two, &stop);
+        assert!(
+            matches!(got, Err(InsertError::TouchLine { vertex, .. }) if vertex == b) && used == two,
+            "{got:?} {used}"
+        );
+        assert!(matches!(
+            run(true, two - 1, &stop).0,
+            Err(InsertError::Exhausted(_))
+        ));
+
+        // a stop set late in a pass ends the walk at the next block
+        let verts: Vec<_> = (0..MANY).map(|_| entry(c, y, 5.0)).collect();
+        let mut walked = 0;
+        let got = taken(
+            &verts,
+            [b, b],
+            &partners(&[[a, b]]),
+            |_| false,
+            None,
+            |_| None,
+            |n| {
+                if walked > MANY {
+                    return Err(InsertError::Stopped);
+                }
+                walked += n;
+                Ok(())
+            },
+        );
+        assert!(matches!(got, Err(Untaken::Cut(InsertError::Stopped))));
+        assert!((MANY + 1..=MANY + 1024).contains(&walked), "{walked}");
         stop.set();
-        assert!(matches!(at(work), Err(InsertError::Stopped)));
-        assert_eq!(ins.walks.used(), 0);
-        assert_eq!(ins.verts.len(), MANY);
+        let (got, used) = run(false, u64::MAX, &stop);
+        assert!(matches!(got, Err(InsertError::Stopped)) && used == OTHER);
     }
 
     /// [`two_vertices_an_opening_parted_are_never_one`] where a bridge joins two of the three:
@@ -47538,7 +47612,7 @@ mod touch_place_tests {
         let &[a, b, c, x, y] = ids.as_slice() else {
             panic!("five vertices")
         };
-        let run = |order: &[VertexId], [p, q]: [VertexId; 2]| -> Result<Vec<VertexId>, VertexId> {
+        let run = |order: &[VertexId], [p, q]: [VertexId; 2]| -> Result<Vec<VertexId>, Untaken> {
             let mut verts: Vec<NewVertex> = Vec::new();
             for &at in order {
                 let across = if at == p {
@@ -47555,6 +47629,7 @@ mod touch_place_tests {
                     |_| false,
                     None,
                     |_| Some(0.0),
+                    |_| Ok(()),
                 )?;
                 let id = match found {
                     Some((k, _)) => verts[k].id,
@@ -47582,8 +47657,8 @@ mod touch_place_tests {
                 assert!(run(&order, bridge).is_err(), "{order:?} {bridge:?}");
             }
         }
-        assert_eq!(run(&[a, b], [a, b]), Ok(vec![x, y]));
-        assert_eq!(run(&[b, a], [a, b]), Ok(vec![x, y]));
+        assert_eq!(run(&[a, b], [a, b]).unwrap(), vec![x, y]);
+        assert_eq!(run(&[b, a], [a, b]).unwrap(), vec![x, y]);
     }
 
     /// Row `PF8450`: a block 2 long whose back edge `y = 0`, straight, is the rail and whose foot is

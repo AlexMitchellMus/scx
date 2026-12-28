@@ -578,6 +578,7 @@ impl Insert<'_> {
         f: &BlendFace,
         k: usize,
         p: Point3,
+        budget: &mut Budget,
     ) -> Result<Option<VertexId>, InsertError> {
         let Some((t, lune)) = valley_end(f, k) else {
             return Ok(None);
@@ -585,7 +586,7 @@ impl Insert<'_> {
         let i = self.valley_made(f, k)?;
         // s4e3c-3: where the cap cuts both sections, the far piece's rail on the folded
         // support starts on the cap (`e1`), its other rail at `w`
-        if let Some(m) = self.far_made(chain, f, k)? {
+        if let Some(m) = self.far_made(chain, f, k, budget)? {
             let v = self.valleys.get(i).ok_or(InsertError::Full)?;
             let w = v.verts[0];
             let gap = (p - lune.other).length();
@@ -695,6 +696,7 @@ impl Insert<'_> {
         f: &BlendFace,
         k: usize,
         rib: &Rib,
+        budget: &mut Budget,
     ) -> Result<EdgeId, InsertError> {
         let (_, lune) = valley_end(f, k).ok_or(InsertError::Full)?;
         let i = self.valley_made(f, k)?;
@@ -753,14 +755,15 @@ impl Insert<'_> {
         let far = valley_cap(f, k)
             .and_then(CapPiece::far)
             .map(|x| x.section().clone());
-        let (id, rib) = if let (Some(m), Some(section)) = (self.far_made(chain, f, k)?, far) {
+        let (id, rib) = if let (Some(m), Some(section)) = (self.far_made(chain, f, k, budget)?, far)
+        {
             (m.section, section)
         } else {
             let over = rib.over();
             let [a, b] = [over.min(), over.max()].map(|s| rib.curve().point(s));
             let ends = [
-                self.valley_vertex(chain, f, k, a)?,
-                self.valley_vertex(chain, f, k, b)?,
+                self.valley_vertex(chain, f, k, a, budget)?,
+                self.valley_vertex(chain, f, k, b, budget)?,
             ];
             let [Some(va), Some(vb)] = ends else {
                 return Err(InsertError::Full);
@@ -806,6 +809,7 @@ impl Insert<'_> {
         chain: usize,
         f: &BlendFace,
         k: usize,
+        budget: &mut Budget,
     ) -> Result<Option<FarMade>, InsertError> {
         let Some(piece) = valley_cap(f, k) else {
             return Ok(None);
@@ -839,7 +843,7 @@ impl Insert<'_> {
         let at = piece.vertex.ok_or_else(refuse)?;
         let rail = f.rails().get(piece.support() ^ 1).ok_or_else(refuse)?;
         let e1p = rail.end_point(piece.end());
-        let e1 = self.vertex_at(at, e1p, Some(rail.face()))?;
+        let e1 = self.vertex_at(at, e1p, Some(rail.face()), budget)?;
         // t2 1218zzAB (as zz96 for `far_cap`): each edge's intended pair, the section from
         // `w` to `b` and the cut from `b` to `e1`, in the one orientation that fits its
         // curve's ends; after `vertex_at` (`e1` may be a vertex already there) its two
@@ -1033,8 +1037,8 @@ impl Insert<'_> {
         }
         // the vertices at the cap's vertex (its spokes start there) and the base's cut
         let e0p = piece.rail().end_point(piece.end());
-        let e0 = self.vertex_at(at, e0p, Some(face_s))?;
-        let kv = self.vertex_at(at, k, Some(face_o))?;
+        let e0 = self.vertex_at(at, e0p, Some(face_s), budget)?;
+        let kv = self.vertex_at(at, k, Some(face_o), budget)?;
         let bcv = self.draft.add_vertex(VertexRecord::new(bc))?;
         self.draft.derive(bcv, Origin::Edge(edge))?;
         let a = piece.a();
@@ -1402,7 +1406,7 @@ impl Insert<'_> {
         }
         // the vertices: the lune's, `e0` at the cap's vertex (its spoke starts there), and
         // each further valley's
-        let e0 = self.vertex_at(at, e0p, Some(face_s))?;
+        let e0 = self.vertex_at(at, e0p, Some(face_s), budget)?;
         let mut ids = vec![w, a_v, b_v, e0];
         for &p in pts.get(4..).unwrap_or_default() {
             let id = self.draft.add_vertex(VertexRecord::new(p))?;
