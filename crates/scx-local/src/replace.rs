@@ -440,7 +440,9 @@ pub enum ReplaceUnsupported {
 /// # Errors
 ///
 /// [`ReplaceRefusal::Repeated`] for a face asked with two surfaces.
-fn once_each(with: &[(FaceId, Surface)]) -> Result<Option<Vec<(FaceId, Surface)>>, LocalError> {
+pub(crate) fn once_each(
+    with: &[(FaceId, Surface)],
+) -> Result<Option<Vec<(FaceId, Surface)>>, LocalError> {
     let mut first: BTreeMap<FaceId, &Surface> = BTreeMap::new();
     let mut repeats = false;
     for (f, s) in with {
