@@ -37,7 +37,8 @@
 //!   other one, and the tip is not outside that one ([`square_ends`], which is told the supports);
 //! - the end is a triangle that touches the stop at the tip alone, as after the wall is turned, or
 //!   along its side from the wall's foot to the tip, where the stop holds a line of the wall. No sharp
-//!   edge goes on from the tip: both supports end there on the one stop (`stops_at`).
+//!   edge goes on from the tip: both supports end there on the one stop (`stops_at`). Its plane is
+//!   the builder's own, or leans on it where a support was turned since.
 //!
 //! An end wall drawn on the part has no sharp edge going on through it, and a face that a later
 //! operation cut has lost its foot or its tip. Neither is read, and the caller does what it did before.
@@ -528,18 +529,21 @@ fn read(
         } else {
             line.as_vec()
         };
-        if !goes_on(v, &|way| crate::chain::within_tangency(way, line))
-            && !stops_at(body, end, v, [(a, feet[0]), (b, feet[1])])
-        {
+        let on = [(a, feet[0]), (b, feet[1])];
+        let stopped = stops_at(body, end, v, on);
+        if !stopped && !goes_on(v, &|way| crate::chain::within_tangency(way, line)) {
             continue;
         }
-        let Some((built, setbacks)) = built_plane(
-            body,
-            (end, blend),
-            [(a, feet[0]), (b, feet[1])],
-            (at, line),
-            tol,
-        ) else {
+        // the builder's plane within the resolution over the end's own size
+        let built = built_plane(body, (end, blend), on, (at, line), tol)
+            .filter(|(built, back)| built.cross(n).length() * back[0].max(back[1]) <= tol)
+            .map(|(_, back)| back);
+        // Up to a stop the plane may lean: where a support was turned since, the blend is made again on
+        // it and cut by the plane as it was. The tip is still where both supports meet the stop, so
+        // without the two the edge ends at a corner that is there already.
+        let setback = |foot| body.vertex(foot).map(|f| f.point().distance(at));
+        let leaning = || Some([setback(feet[0])?, setback(feet[1])?]);
+        let Some(setbacks) = built.or_else(|| stopped.then(leaning).flatten()) else {
             continue;
         };
         // The feet lie into the supports from the sharp edge, one like the other: a cut's off a convex
@@ -551,25 +555,21 @@ fn read(
         if !turned.iter().all(|&t| t != 0.0 && (t > 0.0) == fills) {
             continue;
         }
-        // the builder's plane within the resolution over the end's own size
-        let size = setbacks.iter().copied().fold(0.0, f64::max);
-        if built.cross(n).length() * size <= tol {
-            let one = SquareEnd {
-                face: end,
-                blend,
-                supports: [a, b],
-                tip: v.id(),
-                at,
-                away,
-                setbacks,
-                over: None,
-            };
-            return Ok(Some(if leaves {
-                Read::End(one)
-            } else {
-                Read::Support(one)
-            }));
-        }
+        let one = SquareEnd {
+            face: end,
+            blend,
+            supports: [a, b],
+            tip: v.id(),
+            at,
+            away,
+            setbacks,
+            over: None,
+        };
+        return Ok(Some(if leaves {
+            Read::End(one)
+        } else {
+            Read::Support(one)
+        }));
     }
 }
 
