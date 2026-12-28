@@ -1625,6 +1625,26 @@ fn without_corners(
         .kind();
         return Ok(include(followed(made), prior));
     }
+    // The end of a notch or a rib that closes on its way goes through its own space, as the face
+    // offset has it (row `PF10599`).
+    if let Some(asks) = levels(body, faces, request)
+        && let Some(mut made) =
+            cx.metered(remaining, |cx| crate::tip::end::closed(body, &asks, cx))?
+    {
+        cx.metered(remaining, |cx| crate::join::gate_moved(&mut made.body, cx))?;
+        let mut made: Done<Moved> = made.kind();
+        let parted = cx.metered(remaining, |cx| pull::parted(body, &asks, &made, cx))?;
+        if !parted.is_empty() {
+            return Err(OffsetError::Local(
+                LocalRefusal::Move(MoveRefusal::Separates { faces: parted }).into(),
+            ));
+        }
+        made.report = scx_brep::op::Report {
+            work: remaining.used(),
+            ..made.report
+        };
+        return Ok(made);
+    }
     // A planar end pulled back past a face it becomes flush with. No
     // bevel ends here: its walls are square to it. One that passes the floor of a hole in it, or the
     // top of a boss on it, takes that along first.
@@ -2157,6 +2177,9 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     // And the one for a face beside it whose end it runs on past: it goes out of the stock.
     let asks = levels(&cut, &[id], request).unwrap();
     assert!(!pull::runs_past(&cut, &asks, &mut scan.cx(&doc)).unwrap());
+    // And for its closing on the way, which its neighbours do not make it do.
+    let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));
+    assert!(closed.unwrap().is_none());
     let prior = scan.charged();
     assert!(prior > vanishing);
     let mut edit = PlainCx::new();
@@ -2248,6 +2271,9 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     // And for a face beside it whose end it runs on past.
     let asks = levels(&cut, &[id], request).unwrap();
     assert!(!pull::runs_past(&cut, &asks, &mut scan.cx(&doc)).unwrap());
+    // And for its closing on the way, which its neighbours do not make it do.
+    let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));
+    assert!(closed.unwrap().is_none());
     let mut edit = PlainCx::new();
     let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
     let discovery = window_work(&cut, local.body.face(id).unwrap());
