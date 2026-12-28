@@ -219,9 +219,13 @@ pub(super) fn parted(
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use scx_brep::op::PlainCx;
-    use scx_brep::{Brep, Document, EdgeId};
+    use scx_brep::{Brep, Document, EdgeId, UseGeom};
+    use scx_curve::{Curve2, Line2};
+    use scx_num::extent1d::Extent1d;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_surface::Cylinder;
 
     use super::*;
 
@@ -360,5 +364,83 @@ mod tests {
         let stored = held(&torus, |_, _| false);
         let got = chained(stored, Vec::new(), &mut Budget::unlimited(), &stop);
         assert!(matches!(got, Err(InsertError::Stopped)));
+    }
+
+    /// A box in uv from `[u0, v0]` to `[u1, v1]`: counter-clockwise, or an opening's way.
+    fn boxed([u0, v0]: [f64; 2], [u1, v1]: [f64; 2], opening: bool) -> LoopRecord {
+        let mut at = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+        if opening {
+            at.reverse();
+        }
+        let uses = (0..4).map(|k| {
+            let [a, b] = [at[k], at[(k + 1) % 4]].map(|[x, y]| Point2::new(x, y));
+            EdgeUse::new(
+                EdgeId::from_raw(k as u32),
+                Sense::Forward,
+                UseGeom::Pcurve {
+                    curve: Curve2::Line(Line2::new(a, b - a).unwrap()),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
+                },
+            )
+        });
+        LoopRecord::new(uses.collect())
+    }
+
+    /// [`parted`] of `loops` on the wall of a rod, by the places of the loops in each face.
+    fn faces_of(loops: &[LoopRecord], units: u64) -> Result<Option<Vec<Vec<usize>>>, InsertError> {
+        let rod = Cylinder::new(Frame::WORLD, mm(5.0), Sense::Forward).unwrap();
+        let sides = [scx_brep::ShellId::from_raw(0); 2];
+        let rec = FaceRecord::new(rod.into(), sides, Vec::new());
+        let got = parted(loops.to_vec(), &rec, &mut Budget::new(units), &Stop::new())?;
+        let place = |l: &LoopRecord| loops.iter().position(|x| x == l).unwrap();
+        Ok(got.map(|faces| {
+            faces
+                .iter()
+                .map(|f| f.iter().map(place).collect())
+                .collect()
+        }))
+    }
+
+    /// Two pieces of a wall: each opening goes to the piece it is in, one drawn a turn over too.
+    /// One in neither, or on a piece's border, is not placed.
+    #[test]
+    fn an_opening_goes_with_the_piece_it_is_in() {
+        let far = std::f64::consts::TAU;
+        let pieces = [
+            boxed([0.0, 0.0], [2.0, 4.0], false),
+            boxed([3.0, 0.0], [5.0, 4.0], false),
+        ];
+        let with = |more: &[LoopRecord]| [&pieces[..], more].concat();
+        let all = with(&[
+            boxed([3.5, 1.0], [4.0, 2.0], true),
+            boxed([0.5, 1.0], [1.0, 2.0], true),
+            boxed([1.2 + far, 1.0], [1.4 + far, 2.0], true),
+        ]);
+        let want = vec![vec![0, 3, 4], vec![1, 2]];
+        assert_eq!(faces_of(&all, 1000), Ok(Some(want)));
+        // the order of the loops is the faces' order, whichever comes first
+        let turned: Vec<LoopRecord> = all.iter().rev().cloned().collect();
+        let want = vec![vec![3, 2], vec![4, 0, 1]];
+        assert_eq!(faces_of(&turned, 1000), Ok(Some(want)));
+        for off in [
+            boxed([2.3, 1.0], [2.7, 2.0], true),
+            boxed([2.0, 1.0], [2.5, 2.0], true),
+        ] {
+            assert_eq!(faces_of(&with(&[off]), 1000), Ok(None));
+        }
+        assert_eq!(faces_of(&all[2..], 1000), Ok(None));
+    }
+
+    /// Every use read is paid for: once for each loop's turn, and a piece's for each opening
+    /// asked of it.
+    #[test]
+    fn the_places_of_the_openings_are_paid_for() {
+        let all = [
+            boxed([0.0, 0.0], [2.0, 4.0], false),
+            boxed([0.5, 1.0], [1.0, 2.0], true),
+            boxed([1.2, 1.0], [1.4, 2.0], true),
+        ];
+        assert_eq!(faces_of(&all, 20), Ok(Some(vec![vec![0, 1, 2]])));
+        assert!(matches!(faces_of(&all, 19), Err(InsertError::Exhausted(_))));
     }
 }
