@@ -9,7 +9,7 @@ use core::f64::consts::PI;
 
 use scx_brep::Document;
 use scx_brep::op::{PlainCx, Scratch};
-use scx_make::loft::{Loft, LoftFaces, Section, loft_rails};
+use scx_make::loft::{Loft, LoftEnd, LoftFaces, Section, loft_rails};
 use scx_make::{Made, RailFit};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -63,9 +63,19 @@ fn lofted(sections: &[Section], rail: &NurbsCurve<3>, tol: f64) -> Made<LoftFace
 }
 
 fn along(sections: &[Section], rails: &[NurbsCurve<3>], tol: f64) -> Made<LoftFaces> {
+    ended(sections, LoftEnd::Free, rails, tol)
+}
+
+/// [`along`], the loft leaving its first section as `start` says.
+fn ended(
+    sections: &[Section],
+    start: LoftEnd,
+    rails: &[NurbsCurve<3>],
+    tol: f64,
+) -> Made<LoftFaces> {
     loft_rails(
         sections,
-        &Loft::new(),
+        &Loft::new().with_ends(start, LoftEnd::Free),
         rails,
         RailFit::Scale,
         Accuracy::new(Length::from_mm(tol)).unwrap(),
@@ -548,5 +558,73 @@ fn a_quarter_bend_along_one_rail_is_the_pipe_from_any_sections_and_side() {
                 }
             }
         }
+    }
+}
+
+/// Bars 12 deep, 10, 10 and 20 wide, at 0, 45 and 90 degrees round a bend of radius 40, along a rail
+/// round the middle of their outer side, that leave the first one free, square, or drafted.
+///
+/// Laid out they are the same bars along a straight line `20 pi` long, and every row is as deep there and
+/// here, its middle on the bend's circle: by Pappus the two volumes are one. Left free, the equal bars are
+/// held: 10 wide between them, then `10 + 10 (3 t^2 - t^3) / 2`, together `12 * 10 pi * 23.75`. With a
+/// square or drafted end they are not, here as along the line, and the volume is that loft's. The skin
+/// runs through a few rows of each bend, so 2e-3 is allowed; the ends make more of a difference.
+#[test]
+fn a_bend_leaves_a_square_or_drafted_end_as_the_straight_loft_does() {
+    let quarter = PI / 2.0;
+    let widths = [5.0, 5.0, 10.0];
+    let bar = |w: f64| {
+        let p = [[-6.0, -w], [6.0, -w], [6.0, w], [-6.0, w]].map(|[x, y]| Point2::new(x, y));
+        (0..4)
+            .map(|i| Segment::line(p[i], p[(i + 1) % 4]))
+            .collect::<Vec<_>>()
+    };
+    let angles = [0.0, 0.5 * quarter, quarter];
+    let round: Vec<Section> = angles
+        .iter()
+        .zip(widths)
+        .map(|(&a, w)| standing(40.0 * fmath::cos(a), 40.0 * fmath::sin(a), a, bar(w)))
+        .collect();
+    let straight: Vec<Section> = angles
+        .iter()
+        .zip(widths)
+        .map(|(&a, w)| standing(40.0, 40.0 * a, 0.0, bar(w)))
+        .collect();
+    let outside = chords(&arc([0.0; 2], 46.0, 0.0, quarter, 100));
+    let beside = chords(&[[46.0, 0.0, 0.0], [46.0, 20.0 * PI, 0.0]]);
+    let free = 2850.0 * PI;
+    for (what, end) in [
+        ("free", LoftEnd::Free),
+        (
+            "square",
+            LoftEnd::Square {
+                weight: 1.0,
+                order: 1,
+            },
+        ),
+        (
+            "drafted",
+            LoftEnd::Drafted {
+                angle: 0.1,
+                weight: 1.0,
+                order: 1,
+            },
+        ),
+    ] {
+        let bent = volume(&ended(&round, end, core::slice::from_ref(&outside), 6e-3));
+        let right = if end == LoftEnd::Free {
+            free
+        } else {
+            let line = volume(&ended(&straight, end, core::slice::from_ref(&beside), 6e-3));
+            assert!(
+                (line - free).abs() > 5e-3 * free,
+                "{what}: {line}, free {free}"
+            );
+            line
+        };
+        assert!(
+            (bent - right).abs() < 2e-3 * right,
+            "{what}: {bent} for {right}"
+        );
     }
 }

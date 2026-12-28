@@ -79,7 +79,7 @@ use super::build::{Loft, LoftEnd, LoftFaces, Plan, RailHeld};
 use super::error::{LoftError, LoftRefusal};
 use super::free::{Free, GAUSS_8};
 use super::guide::{
-    Guides, MAX_WIRES, RailNode, Wire, WireAt, check_tolerance, guided, rail_corners,
+    Guides, MAX_WIRES, RailNode, Wire, WireAt, check_tolerance, guided, pay, rail_corners,
     turned_sections, turned_skin,
 };
 use super::held::{HeldSections, LAID};
@@ -283,10 +283,10 @@ fn ready(
     }
     // Equal neighbours keep their shape between them, corners or not ([`held`](super::held)).
     if plan.ends.iter().all(LoftEnd::is_free) {
-        plan.held = HeldSections::of(&plan.curves, &plan.v, &shares)?;
+        plan.held = HeldSections::of(&plan.curves, &plan.v, &shares, budget, stop)?;
     }
     if let Some(held) = &plan.held {
-        plan.plain = held.plain(&plan.curves, &plan.v)?;
+        plan.plain = held.plain(&plan.curves, &plan.v, budget, stop)?;
     } else if !shares.is_empty() {
         plan.plain = turned_skin(&plan.curves, &plan.v, &shares, budget, stop)?;
     } else if rails.len() >= 3 {
@@ -812,6 +812,9 @@ pub(super) struct Parts<'a> {
     pub(super) drawn: Vec<bool>,
     /// What one rail does at the sections it turns a corner at, and by how much it turns.
     pub(super) corners: Vec<(usize, Corner, f64)>,
+    /// Whether nothing is asked of the loft at its ends. Else the plain rows are the loft's with those
+    /// ends, laid out as `lay` makes it, and equal neighbours are not held ([`ready`]).
+    pub(super) free: bool,
 }
 
 /// What a span's stations turn about.
@@ -1033,6 +1036,7 @@ impl<'a> Railed<'a> {
                 res: reach.res,
                 within: reach.within,
                 held,
+                free: plan.ends.iter().all(LoftEnd::is_free),
             },
             &plan.curves,
             &lay,
@@ -1066,6 +1070,7 @@ impl<'a> Railed<'a> {
             held,
             drawn,
             corners,
+            free,
         } = parts;
         for (r, a) in anchors.iter().enumerate() {
             for b in anchors.iter().skip(r + 1) {
@@ -1099,6 +1104,7 @@ impl<'a> Railed<'a> {
             [met] => {
                 let at: Vec<(usize, Corner)> = corners.iter().map(|&(k, c, _)| (k, c)).collect();
                 let apex = v.len() > sections;
+                pay(curves.points().len(), budget, stop)?;
                 Rolled::of(curves, &normals, &drawn, &at, apex)?
                     // (a flat side the rail runs in stays flat: only turned in its own plane)
                     .filter(|r| {
@@ -1112,12 +1118,18 @@ impl<'a> Railed<'a> {
             _ => None,
         };
         let rolled = if let Some((rolled, met)) = rolled {
+            // (the laying out, and the plain loft made there)
+            pay(curves.points().len().saturating_mul(2), budget, stop)?;
             let flat = rolled.unrolled(curves)?;
             let shares = laid_shares(&rolled, met, &corners);
             let (at, skin, owed) = lay(&flat, &rolled)?;
-            let equal = HeldSections::within(&flat, &at, &shares, LAID)?;
+            let equal = if free {
+                HeldSections::within(&flat, &at, &shares, LAID, budget, stop)?
+            } else {
+                None
+            };
             plain = if let Some(equal) = equal {
-                equal.plain(&flat, &at)?.surface
+                equal.plain(&flat, &at, budget, stop)?.surface
             } else if shares.is_empty() {
                 laid = owed;
                 skin.surface

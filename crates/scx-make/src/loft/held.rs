@@ -23,12 +23,14 @@
 //! are, there is nothing to hold and the one curve stays: round a bend it follows the bend more
 //! closely.
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::CompatibleCurves;
 use scx_nurbs_surface::skin::{Across, Joint, Skinned, skin_hermite, skin_joined};
 
 use super::build::MAX_DEGREE;
 use super::error::{LoftDefect, LoftError};
+use super::guide::pay;
 
 /// How far two equal sections' control points may be from one shift, relative to the sections'
 /// coordinates: the rounding of placing one drawn shape on two planes, a few sums and products of
@@ -59,25 +61,33 @@ impl HeldSections {
         sections: &CompatibleCurves<3>,
         v: &[f64],
         corners: &[(usize, f64)],
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Option<Self>, LoftError> {
-        Self::within(sections, v, corners, PLACED)
+        Self::within(sections, v, corners, PLACED, budget, stop)
     }
 
     /// [`HeldSections::of`] of sections whose equal ones are equal within `placed` of their coordinates.
+    /// A row's control points are paid for each time they are gone over.
     pub(super) fn within(
         sections: &CompatibleCurves<3>,
         v: &[f64],
         corners: &[(usize, f64)],
         placed: f64,
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Option<Self>, LoftError> {
         let rows = rows(sections);
-        let equal: Vec<bool> = rows
-            .windows(2)
-            .map(|w| matches!(w, [a, b] if only_shifted(a, b, placed)))
-            .collect();
+        let width = sections.knot_vector().point_count();
+        let mut equal = Vec::with_capacity(rows.len());
+        for w in rows.windows(2) {
+            pay(width, budget, stop)?;
+            equal.push(matches!(w, [a, b] if only_shifted(a, b, placed)));
+        }
         if !equal.contains(&true) || equal.iter().all(|e| *e) {
             return Ok(None);
         }
+        pay(sections.points().len(), budget, stop)?;
         let ways: Vec<Way> = rows
             .windows(2)
             .zip(v.windows(2))
@@ -108,6 +118,7 @@ impl HeldSections {
         let last = rows.len().saturating_sub(1);
         let mut out = Vec::with_capacity(rows.len());
         for (k, row) in rows.iter().enumerate() {
+            pay(width, budget, stop)?;
             // The one span at an end ends straight there, as a natural cubic does.
             let [into, on] = if k == 0 {
                 let [beside, _] = sides(1)?;
@@ -144,7 +155,10 @@ impl HeldSections {
         &self,
         sections: &CompatibleCurves<3>,
         v: &[f64],
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Skinned<3>, LoftError> {
+        pay(sections.points().len(), budget, stop)?;
         Ok(skin_hermite(sections, v, &self.slopes)?)
     }
 
@@ -152,7 +166,9 @@ impl HeldSections {
     /// every span between equal sections whose stations, if any, lie on it within `zone`, and beside
     /// it a skin of its own that leaves it by its tangent. It turns a corner at each of the wires
     /// `corners`. `places` are the wires' spans and shares of them ([`Start`](super::guide::Start)).
-    /// `None` where no span runs straight.
+    /// `None` where no span runs straight. The wires are paid for as they are looked at, and all of them
+    /// again for the skin.
+    #[allow(clippy::too_many_arguments)] // the wires, where they are and the run's
     pub(super) fn skin(
         &self,
         wires: &CompatibleCurves<3>,
@@ -160,6 +176,8 @@ impl HeldSections {
         corners: &[usize],
         places: &[(usize, f64)],
         zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Option<Skinned<3>>, LoftError> {
         let rows = rows(wires);
         let last = rows.len().saturating_sub(1);
@@ -183,11 +201,14 @@ impl HeldSections {
                 continue;
             };
             let way = Way::of(from, to, vb - va);
-            let on = (a..=b).all(|k| {
-                rows.get(k)
-                    .zip(v.get(k))
-                    .is_some_and(|(row, v)| way.meets(from, row, v - va, zone))
-            });
+            let mut on = true;
+            for (row, v) in rows.iter().zip(v).take(b + 1).skip(a) {
+                pay(from.0.len(), budget, stop)?;
+                on = way.meets(from, row, v - va, zone);
+                if !on {
+                    break;
+                }
+            }
             if !on {
                 continue;
             }
@@ -207,6 +228,7 @@ impl HeldSections {
             return Ok(None);
         }
         joints.sort_by_key(|&(k, _)| k);
+        pay(wires.points().len(), budget, stop)?;
         Ok(Some(skin_joined(wires, v, MAX_DEGREE, &joints)?))
     }
 }
@@ -412,6 +434,9 @@ mod tests {
     /// A row of control points and their one weight.
     type Ring = (Vec<[f64; 3]>, f64);
 
+    /// A step that pays as it goes.
+    type Ask<'a> = dyn Fn(&mut Budget, &Stop) -> Result<bool, LoftError> + 'a;
+
     /// The corners of the square from -7 to 7, times `scale`, moved by `to`, the first again last.
     fn square(scale: f64, to: [f64; 3]) -> Ring {
         let corner = |x: f64, y: f64| [scale * x + to[0], scale * y + to[1], to[2]];
@@ -429,8 +454,9 @@ mod tests {
 
     fn held(rings: &[Ring], v: &[f64]) -> Option<Skinned<3>> {
         let s = sections(rings);
-        let held = HeldSections::of(&s, v, &[]).unwrap()?;
-        Some(held.plain(&s, v).unwrap())
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let held = HeldSections::of(&s, v, &[], budget, stop).unwrap()?;
+        Some(held.plain(&s, v, budget, stop).unwrap())
     }
 
     fn placed(loft: &Skinned<3>, u: f64, v: f64) -> Point3 {
@@ -443,6 +469,35 @@ mod tests {
             let u = f64::from(i) / 4.0;
             m.max(placed(loft, u, v).distance(Point3::from_array(*p)))
         })
+    }
+
+    // Finding the equal sections, the plain loft and a round's skin over the wires each pay for the rows
+    // they go over: with one unit less, or stopped, each says so.
+    #[test]
+    fn the_rows_gone_over_are_charged_and_polled() {
+        let at = |z: f64| square(1.0, [0.0, 0.0, z]);
+        let s = sections(&[at(0.0), at(63.0), square(0.7, [11.0, 0.0, 82.0])]);
+        let v = [0.0, 0.75, 1.0];
+        let free = (&mut Budget::unlimited(), &Stop::new());
+        let held = HeldSections::of(&s, &v, &[], free.0, free.1)
+            .unwrap()
+            .unwrap();
+        let find: &Ask = &|b, stop| Ok(HeldSections::of(&s, &v, &[], b, stop)?.is_some());
+        let plain: &Ask = &|b, stop| held.plain(&s, &v, b, stop).map(|_| true);
+        let places = [(0, 0.0), (1, 0.0), (1, 1.0)];
+        let skin: &Ask = &|b, stop| Ok(held.skin(&s, &v, &[], &places, 1e-5, b, stop)?.is_some());
+        // Rows of 5: two pairs, three rows, three rows; three rows; two wires, three rows.
+        for (ask, rows) in [(find, 8), (plain, 3), (skin, 5)] {
+            let mut budget = Budget::new(1 << 20);
+            assert_eq!(ask(&mut budget, &Stop::new()), Ok(true));
+            assert_eq!(budget.used(), 5 * rows);
+            let short = ask(&mut Budget::new(5 * rows - 1), &Stop::new());
+            assert!(matches!(short, Err(LoftError::Exhausted(_))), "{short:?}");
+            let stop = Stop::new();
+            stop.set();
+            let stopped = ask(&mut Budget::new(1 << 20), &stop);
+            assert!(matches!(stopped, Err(LoftError::Stopped(_))), "{stopped:?}");
+        }
     }
 
     // solidcore `sweep/loft_rails/held.rs`, `equal_sections_stay_equal_before_a_taper`: two equal

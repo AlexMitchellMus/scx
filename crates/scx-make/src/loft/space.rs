@@ -562,9 +562,9 @@ fn held(
         }
     }
     // Equal neighbours keep their shape between them ([`held`](super::held)).
-    let keeps = HeldSections::of(&compatible, &v, &shares)?;
+    let keeps = HeldSections::of(&compatible, &v, &shares, budget, stop)?;
     if let Some(keeps) = &keeps {
-        plain = keeps.plain(&compatible, &v)?.surface;
+        plain = keeps.plain(&compatible, &v, budget, stop)?.surface;
     }
     let corners = match (rails, anchors.as_slice()) {
         ([rail], [met]) if closed => {
@@ -595,6 +595,7 @@ fn held(
             res,
             within: reach.within,
             held,
+            free: true,
         },
         &compatible,
         &lay,
@@ -623,15 +624,19 @@ fn held(
     } else {
         Around::Open
     };
-    let skin =
-        |wires: &CompatibleCurves<3>, v: &[f64], corners: &[usize], places: &[(usize, f64)]| {
-            if let Some(keeps) = &keeps
-                && let Some(skin) = keeps.skin(wires, v, corners, places, res)?
-            {
-                return Ok(skin);
-            }
-            skin_of(wires, v, corners)
-        };
+    let skin = |wires: &CompatibleCurves<3>,
+                v: &[f64],
+                corners: &[usize],
+                places: &[(usize, f64)],
+                budget: &mut Budget,
+                stop: &Stop| {
+        if let Some(keeps) = &keeps
+            && let Some(skin) = keeps.skin(wires, v, corners, places, res, budget, stop)?
+        {
+            return Ok(skin);
+        }
+        skin_of(wires, v, corners)
+    };
     let mut done = rounds(start, 1.0, &guides, tolerance, &skin, around, budget, stop)?;
     if moved > 0.0 {
         done.skinned.through = (done.skinned.through + moved).next_up();

@@ -456,6 +456,63 @@ impl Guides for Corners {
     }
 }
 
+/// [`Corners`], never with wires enough between two sections.
+struct Winding(Corners);
+
+impl Guides for Winding {
+    fn rails(&self) -> &[NurbsCurve<3>] {
+        self.0.rails()
+    }
+
+    fn nodes(&self, wire: &Wire<'_>) -> Result<Vec<RailNode>, LoftError> {
+        self.0.nodes(wire)
+    }
+
+    fn station(
+        &self,
+        span: usize,
+        f: f64,
+        skin: &NurbsCurve<3>,
+    ) -> Result<NurbsCurve<3>, LoftError> {
+        self.0.station(span, f, skin)
+    }
+
+    fn wide(&self, _span: usize, _f: f64) -> bool {
+        true
+    }
+}
+
+/// A loft that wants more wires than there may be is refused as what it is: by its rail where that is
+/// not held, and by its bend where every rail is.
+#[test]
+fn a_bend_past_the_most_wires_is_not_blamed_on_a_held_rail() {
+    let ask = |tol: f64, to: [f64; 3]| {
+        let rails = vec![rail(vec![[-5.0, -5.0, 0.0], to])];
+        let got = loft_guided(
+            &similar(),
+            &Loft::new(),
+            &Winding(Corners { rails }),
+            Accuracy::new(Length::from_mm(tol)).unwrap(),
+            &mut PlainCx::new().cx(&Document::default()),
+        );
+        match got {
+            Err(MakeError::Loft(e)) => e,
+            other => panic!("not a loft error: {other:?}"),
+        }
+    };
+    let held = ask(1e-4, [-10.0, -10.0, 10.0]);
+    let LoftError::Refused(LoftRefusal::BendPastStationCap { span, asked, wires }) = held else {
+        panic!("{held:?}")
+    };
+    assert_eq!((span, asked, wires), (0, 1e-4, 257));
+    // the rail ends a hundredth beside the corner
+    let off = ask(1e-4, [-10.01, -10.0, 10.0]);
+    let LoftError::Refused(LoftRefusal::RailPastStationCap { asked, reached, .. }) = off else {
+        panic!("{off:?}")
+    };
+    assert!(reached > asked, "{reached}");
+}
+
 fn rail(points: Vec<[f64; 3]>) -> NurbsCurve<3> {
     let d = points.len() - 1;
     let mut knots = vec![0.0; d + 1];

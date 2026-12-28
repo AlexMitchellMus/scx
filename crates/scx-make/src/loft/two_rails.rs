@@ -39,7 +39,7 @@
 //! the rails come together, or run along the chord; and a tolerance not above the resolution.
 
 use scx_brep::op::Cx;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use std::sync::Arc;
 
 use scx_brep::{Document, FaceId};
@@ -124,7 +124,9 @@ fn sweep_two_rails_within(
     let skin_of = |wires: &CompatibleCurves<3>,
                    v: &[f64],
                    _corners: &[usize],
-                   _places: &[(usize, f64)]|
+                   _places: &[(usize, f64)],
+                   _budget: &mut Budget,
+                   _stop: &Stop|
      -> Result<Skinned<3>, LoftError> {
         let degree = wires.count().saturating_sub(1).min(3);
         let open = Skin::Open {

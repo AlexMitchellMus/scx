@@ -19,14 +19,17 @@
 //! made there, and each of its rows is carried back by its span's motion ([`Rolled::at`]). So
 //!
 //! - sections that do not lean have the plain loft they always had: nothing is unrolled;
-//! - sections on one circle, however many, lie along a line there, and give the one pipe;
+//! - the circles of a pipe round one bend lie along a line there: from two, three or four of them, evenly
+//!   apart or not, the loft is that pipe (measured). Middles that do not lie so need not come to stand
+//!   along a line, and nothing is said of the volume there;
 //! - what the plain loft does beside the straight way between two sections (a path in space, a size that
 //!   swells) it does beside the arc, and the middle has one tangent at a section, as it has unrolled.
 //!
 //! **Where the rail turns a corner** the sections' lean beside it is the corner's own: a bar's mitre leans
 //! by half the turn and nothing bends. Along a leg the rail runs straight there is no turn. Along one that
 //! bends, a mitre counts as far turned as the rail comes in, or goes on ([`Corner`]). A section that is
-//! square to one leg is no mitre and turns by nothing, so parallel sections keep the loft they had there.
+//! square to one leg is no mitre and turns by nothing. Parallel sections keep the loft they had there,
+//! mitres or not.
 //!
 //! What stays a choice: a flat side that the rail runs in stays flat
 //! ([`side_planes`](super::rails::side_planes)), so nothing turns where the turn would take it out of its
@@ -159,14 +162,16 @@ impl Rolled {
             let straight =
                 before.is_some_and(|c| c.straight[1]) || after.is_some_and(|c| c.straight[0]);
             let has = |k: usize| drawn.get(k) == Some(&true);
-            if straight || !has(span) || !has(span + 1) {
+            // (before the mitre is taken off: parallel sections do not bend, whatever the corner beside them)
+            let level = angle_between(n0, n1) <= PARALLEL;
+            if straight || level || !has(span) || !has(span + 1) {
                 turns.push(None);
                 continue;
             }
             let a = before.map_or(n0, |c| c.beside(n0)[1]);
             let b = after.map_or(n1, |c| c.beside(n1)[0]);
             let across = a.cross(b);
-            let angle = fmath::atan2(across.length(), a.dot(b));
+            let angle = angle_between(a, b);
             if core::f64::consts::PI - angle < OPPOSITE {
                 return Err(LoftError::Refused(LoftRefusal::Turning { span }));
             }
@@ -303,6 +308,11 @@ impl Rolled {
             f * angle > (24.0 * tol / radius).sqrt().sqrt().max(LEAST)
         })
     }
+}
+
+/// The angle (radians) between the unit vectors `a` and `b`.
+fn angle_between(a: Vec3, b: Vec3) -> f64 {
+    fmath::atan2(a.cross(b).length(), a.dot(b))
 }
 
 /// `sin(x) / x`.
@@ -446,5 +456,34 @@ mod tests {
         leaning[2] = leg(1e-3);
         let turn = of(&leaning).unwrap().turn(1).unwrap().1;
         assert!((turn - 1e-3).abs() < 1e-14, "{turn}");
+    }
+
+    // Parallel sections with the rail's mitre at the middle one: the leg that bends turns by nothing either,
+    // from either end. With the end section leaning a little, that leg turns by the mitre less the lean, or
+    // and the lean.
+    #[test]
+    fn a_mitre_bends_no_parallel_sections() {
+        let leg = |a: f64| Vec3::new(-fmath::sin(a), fmath::cos(a), 0.0);
+        let places = [-30.0, 0.0, 20.0].map(|y| (Point3::new(0.0, y, 0.0), Vec3::Y));
+        let (curves, normals) = squares(&places);
+        for (straight, end, bent, right) in [
+            ([true, false], 2, 1, 0.4 - 1e-3),
+            ([false, true], 0, 0, 0.4 + 1e-3),
+        ] {
+            let corner = Corner {
+                into: leg(-0.4),
+                on: leg(0.4),
+                straight,
+            };
+            let of =
+                |n: &[Vec3]| Rolled::of(&curves, n, &[true; 3], &[(1, corner)], false).unwrap();
+            assert!(of(&normals).is_none(), "{straight:?}");
+            let mut leaning = normals.clone();
+            leaning[end] = leg(1e-3);
+            let rolled = of(&leaning).unwrap();
+            assert!(rolled.turn(1 - bent).is_none(), "{straight:?}");
+            let turn = rolled.turn(bent).unwrap().1;
+            assert!((turn - right).abs() < 1e-14, "{straight:?}: {turn}");
+        }
     }
 }
