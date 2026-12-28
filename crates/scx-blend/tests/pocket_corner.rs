@@ -165,13 +165,17 @@ fn a_pocket_floor_rounded_round_its_rounded_corner_is_the_torus() {
 /// #798. Keep the difference in mm as the block grows. Pick all four arcs and all
 /// four lines in one ask, using the same sampled operations as the report.
 fn pocket_floor(k: f64, eps: f64, pose: Map) {
+    pocket_floor_as(k, eps, pose, Proofs::Sample, false);
+}
+
+/// [`pocket_floor`] in either proof mode, the floor's edges picked as they are or `backwards`:
+/// the arcs, last first, before the lines.
+fn pocket_floor_as(k: f64, eps: f64, pose: Map, proofs: Proofs, backwards: bool) {
     use core::f64::consts::{PI, SQRT_2};
 
     let case = format!("k={k}, eps={eps}, {}", pose.name);
     let doc = Document::default();
-    let settings = Settings::new()
-        .with_budget(1 << 30)
-        .with_proofs(Proofs::Sample);
+    let settings = Settings::new().with_budget(1 << 30).with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let point = |x, y, z| pose.point(Point3::new(x * k, y * k, z * k));
@@ -206,6 +210,9 @@ fn pocket_floor(k: f64, eps: f64, pose: Map) {
         let dy = if y < 30.0 { 0.2 } else { -0.2 };
         pick(&walls, x + dx * corner / k, y + dy * corner / k, 12.0)
     }));
+    if backwards {
+        edges.reverse();
+    }
     let floor = BlendAsk {
         edges,
         size: Size::Radius(mm(r)),
@@ -284,6 +291,12 @@ fn a_small_floor_rail_turns_with_the_pocket() {
 #[test]
 fn a_small_floor_rail_moves_with_the_turned_pocket() {
     pocket_floor(1000.0, 1e-4, relations::far());
+}
+
+#[test]
+fn a_small_floor_rail_builds_when_proved_and_picked_backwards() {
+    pocket_floor_as(1000.0, 2e-5, Map::IDENTITY, Proofs::Prove, false);
+    pocket_floor_as(1000.0, 2e-5, Map::IDENTITY, Proofs::Sample, true);
 }
 
 #[test]
