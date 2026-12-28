@@ -1018,6 +1018,7 @@ mod tests {
                     true,
                     None,
                     None,
+                    super::super::RunOn::Across,
                 );
                 let past = past.unwrap().unwrap();
                 let ends = past.ends()[end].unwrap();
