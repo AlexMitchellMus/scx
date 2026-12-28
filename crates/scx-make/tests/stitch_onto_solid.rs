@@ -406,6 +406,66 @@ fn a_sheet_that_closes_nothing_is_refused_and_leaves_the_solid() {
     ));
 }
 
+/// #2386: at exactly 2^-13 mm the two ends used to join without their edge.
+/// Turning the sheets rounds the gap, sometimes in opposite directions at
+/// the two ends. Either result is sound there if the whole side agrees.
+#[test]
+fn a_sheet_edge_and_both_ends_join_at_the_gap_limit() {
+    let gap: f64 = 1.0 / 8192.0;
+    let u = ([1.0, 0.0, 0.0], 2.0);
+    let v = ([0.0, 1.0, 0.0], 1.0);
+    let [world, turned, far] = At::all();
+    let tilted = At::new([0.0; 3], Vec3::new(1.0, 2.0, 3.0), Vec3::X);
+    let apart = (8, 8, 8);
+    let joined = (7, 6, 6);
+    let check = |at: At, tolerance: f64, reverse: bool, exact: bool| {
+        let a = at.rect([0.0; 3], u, v);
+        let b = at.rect([2.0 + gap, 0.0, 0.0], u, v);
+        let sheets = if reverse { [&b, &a] } else { [&a, &b] };
+        let d = doc();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&d);
+        let stitched =
+            stitch_within(&sheets, Length::from_mm(tolerance), Want::Sheets, cx).unwrap();
+        let body = &stitched.done.body;
+        let found = scx_check::check(body, cx, Scope::Full).unwrap();
+        let case = format!("{:?}, {:?}, {tolerance} mm, reversed {reverse}", at.o, at.z);
+        assert!(found.is_proved(), "{case}: {found:?}");
+        assert_eq!(body.faces().len(), 2, "{case}");
+        let counts = (
+            body.edges().len(),
+            scx_stitch::open_edges(body).len(),
+            body.vertices().len(),
+        );
+        assert!(counts == apart || counts == joined, "{case}: {counts:?}");
+        let report = &stitched.report;
+        let joins = usize::from(counts == joined);
+        assert_eq!(report.joined.len(), joins, "{case}");
+        assert_eq!(report.identified.len(), 2 * joins, "{case}");
+        if exact && counts == joined {
+            // The reported upper bound must equal the gap at equality.
+            let bound = report.joined[0].gap.mm();
+            assert!((gap..=tolerance).contains(&bound), "{case}: {bound}");
+        }
+        counts
+    };
+    for (at, exact) in [
+        (world, true),
+        (turned, false),
+        (far, false),
+        (tilted, false),
+    ] {
+        let rows = [0.0001220703124, gap, 0.0001220703126];
+        for tolerance in rows.into_iter().chain(exact.then_some(gap.next_down())) {
+            let counts = check(at, tolerance, false, exact);
+            assert_eq!(check(at, tolerance, true, exact), counts);
+            if exact || tolerance != gap {
+                assert_eq!(counts, if tolerance < gap { apart } else { joined });
+            }
+        }
+    }
+}
+
 /// The cap stands 1e-4 off the cube: beyond coincidence, so it is left open; within a gap that
 /// holds it, it closes; within one that does not, it is left open again. Nothing is padded.
 #[test]

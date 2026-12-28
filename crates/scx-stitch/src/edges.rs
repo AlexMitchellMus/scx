@@ -2,8 +2,8 @@
 //! The edge stage (74 §4.3 steps 2 and 3): each sheet edge cut at the other sheets' vertices
 //! that lie within coincidence of its inside, then each pair of edges of two sheets with the
 //! same ends joined where the certified symmetric Hausdorff distance of their curves is
-//! within coincidence. Every distance is a [`Bracket`] from `scx_surface`'s gaps (SU6), so
-//! a pair is proved within, proved beyond, or left [`Left::Undecided`]: never sampled.
+//! within coincidence. The [`Bracket`]s from `scx_surface`'s gaps (SU6) and an exact test
+//! for straight sides at the limit prove a pair within or beyond, or leave it [`Left::Undecided`].
 //!
 //! | solidcore at the pin (`heal/stitch`) | here |
 //! |---|---|
@@ -24,7 +24,7 @@ use scx_brep::{
     FinOrderError, FitCause, Operand, Origin, PcurveWriteError, RegionId, ShellId, UseGeom,
     VertexId,
 };
-use scx_curve::{Curve, CurveError};
+use scx_curve::{Curve, CurveError, Line};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{
     Basis, BoundSite, Cert, Claim, DecisionSite, Mark, Method, Proofs, Reads, Recorded,
@@ -44,6 +44,7 @@ use scx_surface::{
 use crate::error::{
     EdgePending, StitchDefect, StitchError, StitchRefusal, StitchUnsupported, too_large,
 };
+use crate::points::Item;
 use crate::report::{Joined, Left, Split};
 use crate::stitch::{Build, Index, Seam};
 
@@ -455,6 +456,112 @@ fn join_test(
     Ok((test, mark))
 }
 
+/// Rounding a placement can put the two ends of an open straight side on
+/// opposite sides of the gap limit. Do not identify just one end. The interval
+/// here only finds candidates for the joint test, never widens the gap.
+pub(crate) fn match_ends_at_limit(
+    sheets: &[&Brep],
+    ix: &Index<'_>,
+    pairs: &mut Vec<(usize, usize)>,
+    gap: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), StitchError> {
+    use scx_num::interval::Ivl;
+
+    let borderline = |a: Point3, b: Point3| {
+        let placed = |p: Point3| p.map(|x| Ivl::checked(x, x));
+        let distance = (placed(a) - placed(b)).norm();
+        distance.lo <= gap && gap <= distance.hi
+    };
+    let vertex = |it: &Item| sheets.get(it.operand.index())?.vertex(it.vertex);
+    let mut apart = BTreeSet::new();
+    for &(i, j) in pairs.iter() {
+        let (Some(a), Some(b)) = (ix.items.get(i), ix.items.get(j)) else {
+            return Err(StitchError::Defect(StitchDefect::Draft));
+        };
+        if a.operand == b.operand || a.reach > gap || b.reach > gap || !borderline(a.point, b.point)
+        {
+            continue;
+        }
+        stop.check()?;
+        let (Some(va), Some(vb)) = (vertex(a), vertex(b)) else {
+            return Err(StitchError::Defect(StitchDefect::Draft));
+        };
+        for (pa, la) in va.edges().filter_map(|e| open_line(e, a.vertex, gap)) {
+            for (pb, lb) in vb.edges().filter_map(|e| open_line(e, b.vertex, gap)) {
+                budget.charge(UNIT)?;
+                if pa.accuracy().is_some_and(|r| r.acc.length().mm() > gap)
+                    || pb.accuracy().is_some_and(|r| r.acc.length().mm() > gap)
+                    || !borderline(pa.point(), pb.point())
+                {
+                    continue;
+                }
+                let (Some(k), Some(l)) = (
+                    ix.item(a.operand.index(), pa.id()),
+                    ix.item(b.operand.index(), pb.id()),
+                ) else {
+                    return Err(StitchError::Defect(StitchDefect::Draft));
+                };
+                let other = paired(k, l);
+                // If both ends matched, test the side once, from its first pair.
+                if ix.coincide(k, l) && (other < (i, j) || line_ends_within(la, lb, gap)) {
+                    continue;
+                }
+                apart.insert((i, j));
+                apart.insert(other);
+            }
+        }
+    }
+    pairs.retain(|pair| !apart.contains(pair));
+    Ok(())
+}
+
+/// A line and its parameters in the order the two ends are paired.
+type LinePiece<'a> = (&'a Line, [f64; 2]);
+
+/// The other end and the straight side from `from`, where the caller's gap governs it.
+fn open_line(
+    e: scx_brep::Edge<'_>,
+    from: VertexId,
+    gap: f64,
+) -> Option<(scx_brep::Vertex<'_>, LinePiece<'_>)> {
+    if e.fins().len() != 1 || e.accuracy().is_some_and(|r| r.acc.length().mm() > gap) {
+        return None;
+    }
+    let EdgeShape::Curve {
+        curve: Curve::Line(line),
+        interval,
+    } = e.shape()
+    else {
+        return None;
+    };
+    let (lo, hi) = (interval.min(), interval.max());
+    Some(if e.start().id() == from {
+        (e.end(), (line, [lo, hi]))
+    } else {
+        (e.start(), (line, [hi, lo]))
+    })
+}
+
+/// A correspondence of the ends bounds the whole distance of two segments:
+/// at equal fractions their displacement is a convex combination of the two
+/// end displacements. Use the line records themselves (not rounded points or
+/// the vertices a merge has moved), and compare squares without rounding.
+fn line_ends_within((a, ta): LinePiece<'_>, (b, tb): LinePiece<'_>, allowance: f64) -> bool {
+    use scx_num::expansion::{Expansion, add3, difference3, dot3, scale3, sub3, vec3};
+
+    let r = Expansion::of(allowance);
+    let limit = r.mul(&r);
+    let delta = difference3(a.origin(), b.origin());
+    ta.into_iter().zip(tb).all(|(s, t)| {
+        let u = scale3(&vec3(a.direction()), &Expansion::of(s));
+        let v = scale3(&vec3(b.direction()), &Expansion::of(t));
+        let d = add3(&delta, &sub3(&u, &v));
+        dot3(&d, &d).sub(&limit).sign() <= 0
+    })
+}
+
 /// Whether two pieces lie within `allowance` of each other, each of the other: both directed
 /// gaps, the symmetric one the larger. Lines are read in closed form, any other pair by
 /// [`join_test`], whose mark it gives.
@@ -471,7 +578,7 @@ fn pair_test(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Test, Option<Mark>), StitchError> {
-    let (Curve::Line(_), Curve::Line(_)) = (ei.curve, ej.curve) else {
+    let (Curve::Line(a), Curve::Line(b)) = (ei.curve, ej.curve) else {
         return join_test(proofs, (ei, pi), (ej, pj), allowance, mine, budget, stop);
     };
     // A point's distance from a segment is convex along another segment, so each directed gap
@@ -499,6 +606,17 @@ fn pair_test(
             )
         })?;
         both = larger(both, test(r, allowance, e.operand(), Entity::Edge(e.id))?);
+    }
+    // A rounded bracket can straddle even an exactly equal gap. A proved
+    // correspondence makes the allowance itself a certified upper bound.
+    if let Test::Open(_, _, None) = both {
+        let ta = [pi.interval.min(), pi.interval.max()];
+        let [lo, hi] = [pj.interval.min(), pj.interval.max()];
+        if line_ends_within((a, ta), (b, [lo, hi]), allowance)
+            || line_ends_within((a, ta), (b, [hi, lo]), allowance)
+        {
+            both = Test::Within(allowance);
+        }
     }
     Ok((both, None))
 }
