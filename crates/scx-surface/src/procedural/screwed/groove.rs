@@ -14,7 +14,8 @@
 //! **Two readings of one screw.** The heights are those of the first flank's screw. A second screw
 //! that is not that one to the last bit, read back from a net of its own for one, carries its line
 //! away from where the first would: a pitch a little greater adds up over the turns. How far, over
-//! every turn of its flank and one more at each end, is enclosed ([`apart`]), and the flank is read
+//! every turn of its flank and one more at each end, is enclosed ([`apart`], from the difference of the
+//! two rises itself: two pitches a last bit apart may give one rise a radian), and the flank is read
 //! at every distance that far to either side of the one asked. So is the little by which a line
 //! stands out of the half-plane. The enclosure holds for each turn of one flank against each turn
 //! of the other, not for the first pair alone. How near two screws must be to be tried at all is
@@ -28,12 +29,12 @@
 
 use core::f64::consts::TAU;
 
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::ScrewLine;
-use super::order::{Affine, Flank, STOPPED};
+use super::order::{Affine, Flank, SPENT, STOPPED};
 use super::section::LineSection;
 use crate::one_to_one::Halted;
 use crate::procedural::Screw;
@@ -70,17 +71,30 @@ struct Side {
 }
 
 /// How far from where `screw` carries it a point within `size` of `at`, a point of `screw`'s axis,
-/// may be carried by `other`, over every turn of `other`'s stations and one more at each end: over
-/// a turn by `t` the axes' directions `k`, `j` with a difference `e` turn it at most `5 e size`
-/// apart, axes `g` apart `2 g`, and the lifts `|l k - m j| |t|`.
+/// may be carried by `other`, over every turn of `other`'s stations and one more at each end, from
+/// above: over a turn by `t` the axes' directions `k`, `j` with a difference `e` turn it at most
+/// `5 e size` apart, axes `g` apart `2 g`, and the rises `p k`, `q j` a turn `|p k - q j| |t| / 2 pi`.
+///
+/// `t` may be thousands of turns, so nothing is rounded before it is multiplied by: the difference
+/// of the rises is `(p - q) k + q (k - j)`, each difference of two stored numbers enclosed to its
+/// last bit and nought where the two are one.
 fn apart(screw: &Screw, other: &Screw, at: Point3, size: f64) -> f64 {
     let (k, j) = (screw.axis().as_vec(), other.axis().as_vec());
-    let to = other.origin() - at;
-    let across = (to - j * to.dot(j)).length();
-    let lift = (k * (screw.pitch() / TAU) - j * (other.pitch() / TAU)).length();
+    let (p, q) = (screw.pitch(), other.pitch());
+    let less = |x: Vec3, y: Vec3| {
+        let of = Ivl::difference;
+        Vec3::new(of(x.x, y.x), of(x.y, y.y), of(x.z, y.z))
+    };
+    let (kk, jj) = (k.map(Ivl::from), j.map(Ivl::from));
+    let bend = less(k, j);
+    let rise = kk * Ivl::difference(p, q) + bend * Ivl::from(q);
+    let to = less(other.origin().to_vec(), at.to_vec());
+    let across = to - jj * to.dot(jj);
     let turn = other.turn();
-    let most = turn.min().abs().max(turn.max().abs()) + TAU;
-    5.0 * (k - j).length() * size + 2.0 * across + lift * most
+    let round = Ivl::new(TAU, TAU.next_up());
+    let most = Ivl::from(turn.min().abs().max(turn.max().abs())) + round;
+    let bend = Ivl::from(5.0) * bend.norm() * Ivl::from(size);
+    (bend + Ivl::from(2.0) * across.norm() + rise.norm() * most / round).hi
 }
 
 /// Whether a condition holds over a range of radii.
@@ -128,7 +142,6 @@ impl Side {
             return Err(Unread::Not);
         }
         let d = Ivl::from(d) + Ivl::new(-off, off);
-        let mut work = 0;
         let flank = Flank {
             section: &self.section,
             radius: Affine {
@@ -144,18 +157,13 @@ impl Side {
             Ivl::new(a.min(b), a.max(b)),
             Affine::fixed(r),
             family,
-            &mut work,
+            &mut *budget,
         );
-        // The search is capped (4096 cells and 48 steps); what it took is paid for once it is known.
-        budget
-            .charge(work)
-            .map_err(|e| Unread::Halted(Halted::Exhausted(e)))?;
-        let at = at.map_err(|why| {
-            if why == STOPPED {
-                Unread::Halted(Halted::Stopped)
-            } else {
-                Unread::Not
-            }
+        let limit = budget.limit();
+        let at = at.map_err(|why| match why {
+            STOPPED => Unread::Halted(Halted::Stopped),
+            SPENT => Unread::Halted(Halted::Exhausted(Exhausted { limit })),
+            _ => Unread::Not,
         })?;
         let found = (self.section).family_bounds(at.lo, at.hi, radial, d);
         (found.ok().flatten().map(|b| b.section.height)).ok_or(Unread::Not)
@@ -176,7 +184,7 @@ impl ThreadGroove {
         let at = origin + axis * (first.points[0] - origin).dot(axis);
         let lines = || first.points.iter().chain(&second.points);
         let size = lines()
-            .map(|&p| (p - at).length())
+            .map(|&p| (p.map(Ivl::from) - at.map(Ivl::from)).norm().hi)
             .fold(pitch.abs(), f64::max);
         // Reading the points and the origins rounds each coordinate, and their differences.
         let rounding = 32.0
@@ -216,7 +224,7 @@ impl ThreadGroove {
                 section,
                 grows,
                 radius: [from, to - from],
-                off: off + a_off.max(b_off) + rounding,
+                off: (Ivl::from(off) + Ivl::from(a_off.max(b_off)) + Ivl::from(rounding)).hi,
             })
         };
         let [a, b] = [side(flanks[0], off[0])?, side(flanks[1], off[1])?];
@@ -265,7 +273,7 @@ impl ThreadGroove {
     /// # Errors
     ///
     /// The stop, and the budget: a unit for the question and one for each cell and step of the two
-    /// flanks' searches.
+    /// flanks' searches, each paid before it is read.
     pub fn width(
         &self,
         moves: [f64; 2],

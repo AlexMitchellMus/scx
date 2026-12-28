@@ -135,8 +135,9 @@ pub use same_revolution::same_revolution;
 pub use screw::{RadialLaw, Screw};
 pub use screwed::{
     MeridianError, NetScrew, OverRadii, RECOGNISED as SCREW_RECOGNISED, Rail, ScrewLine,
-    ScrewedError, ScrewedOffset, Separator, ThreadGroove, as_screw, continued_along_profile,
-    controls_in_meridian, meridian_rail, net_screw, net_screw_cost, offset_screwed, screw_line,
+    ScrewedError, ScrewedOffset, Separator, ThreadGroove, as_screw, as_screw_within,
+    continued_along_profile, controls_in_meridian, meridian_rail, net_screw, net_screw_within,
+    offset_screwed, screw_line,
 };
 pub use smoothness::Smoothness;
 pub use turned_twin::{Climb, RevolutionTwin, climb, revolution_twin};

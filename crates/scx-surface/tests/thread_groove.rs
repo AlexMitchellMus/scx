@@ -13,7 +13,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::one_to_one::Halted;
 use scx_surface::{
     Generator, Motion, OverRadii, Procedural, Screw, ScrewLine, Surface, Sweep, ThreadGroove,
-    net_screw, net_screw_cost, screw_line,
+    net_screw, net_screw_within, screw_line,
 };
 
 /// The M6x1 groove: its floor's radius, half its floor's width.
@@ -267,7 +267,69 @@ fn a_question_ends_with_its_budget_and_its_stop() {
     assert!(matches!(stopped, Err(Halted::Stopped)), "{stopped:?}");
 }
 
-/// Only a net laid out as a screw's is paid for by its points; any other is turned away at a look.
+/// Two square flanks of the pitches `p` and `q`, the upper one starting `p - gap` over the lower,
+/// by `turns` turns from the angle `start` on: whether their turns are proved apart, both orders.
+fn two_pitches(start: f64, turns: i32, gap: f64) -> [Option<OverRadii>; 2] {
+    let (p, q) = (
+        0.8_f64.next_up().next_up(),
+        0.8_f64.next_up().next_up().next_up(),
+    );
+    let line = |z: f64, pitch: f64| ScrewLine {
+        points: [Point3::new(3.0, 0.0, z), Point3::new(2.3, 0.0, z)],
+        parameters: (0.0, 1.0),
+        screw: Screw::stationed(
+            Point3::ORIGIN,
+            Vec3::Z.normalized().unwrap(),
+            pitch,
+            None,
+            (0..=10 * turns)
+                .map(|i| start + TAU * f64::from(i) / 10.0)
+                .collect(),
+        )
+        .unwrap(),
+    };
+    both_orders(&(line(0.0, p), -1.0), &(line(p - gap, q), 1.0), 0.0)
+}
+
+/// Pitches a last bit apart give one rise a radian once divided, and the upper flank still runs
+/// past the next lower turn after 1500 turns, or one turn after a start far round (t2 1360P).
+#[test]
+fn pitches_a_last_bit_apart_add_up_over_the_angle() {
+    assert_eq!(0.8_f64.next_up().next_up(), 0.800_000_000_000_000_3);
+    for (start, turns, gap) in [(0.0, 2000, 1.0e-13), (1.0e10, 3, 1.0e-7)] {
+        for got in two_pitches(start, turns, gap) {
+            assert!(got.is_some());
+            assert_ne!(got, Some(OverRadii::Everywhere), "{start} {turns}");
+        }
+    }
+    // room for all that the pitches differ by: apart
+    for (start, turns, gap) in [(0.0, 2000, 1.0e-9), (1.0e10, 3, 1.0e-5)] {
+        for got in two_pitches(start, turns, gap) {
+            assert_eq!(got, Some(OverRadii::Everywhere), "{start} {turns}");
+        }
+    }
+}
+
+/// A search is paid for cell by cell and step by step: one unit short of any part of it, nothing
+/// past the grant is read.
+#[test]
+fn a_flank_s_search_is_paid_for_as_it_goes() {
+    let g = groove(1.0, 0.0, false);
+    let ask = |budget: &mut Budget| g.width([0.2; 2], Ivl::from(2.9), budget, &Stop::new());
+    let mut whole = Budget::unlimited();
+    let width = ask(&mut whole).unwrap();
+    assert!(width.is_some() && whole.used() > 4);
+    assert_eq!(ask(&mut Budget::new(whole.used())).unwrap(), width);
+    for grant in 0..whole.used() {
+        let mut budget = Budget::new(grant);
+        let got = ask(&mut budget);
+        assert!(matches!(got, Err(Halted::Exhausted(_))), "{grant}: {got:?}");
+        assert_eq!(budget.used(), grant + 1);
+    }
+}
+
+/// Only a net with a screw's knots is paid for by its points; any other is turned away at a look
+/// or on the way through its knots.
 #[test]
 fn a_net_that_is_no_screw_s_costs_no_reading() {
     let screw = Screw::stationed(
@@ -287,9 +349,17 @@ fn a_net_that_is_no_screw_s_costs_no_reading() {
     let made = Procedural::new(scx_surface::Definition::Sweep(sweep)).unwrap();
     let net = made.net();
     // 16 stations, 15 rows between them, two points each
-    assert_eq!(net_screw_cost(net), 62);
+    let ask = |net, limit| {
+        let mut budget = Budget::new(limit);
+        let found = net_screw_within(net, &mut budget, &Stop::new());
+        (found.map(|x| x.is_some()), budget.used())
+    };
+    // its 28 knots between the ends are one block
+    assert_eq!(ask(net, 63), (Ok(true), 63));
+    assert!(matches!(ask(net, 62), (Err(Halted::Exhausted(_)), 63)));
+    assert!(matches!(ask(net, 0), (Err(Halted::Exhausted(_)), 1)));
     assert!(net_screw(net).is_some());
     let other = net.swapped();
-    assert_eq!(net_screw_cost(&other), 1);
+    assert_eq!(ask(&other, 0), (Ok(false), 0));
     assert!(net_screw(&other).is_none());
 }

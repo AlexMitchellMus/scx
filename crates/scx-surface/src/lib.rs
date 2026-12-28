@@ -274,11 +274,11 @@ pub use procedural::{
     OffsetProof, OffsetWritten, OverRadii, PathMotion, Place, Procedural, ProceduralError,
     REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw, Rail, RailPiece, Revolution, RevolutionTwin,
     RevolvedError, RevolvedOffset, SCREW_RECOGNISED, Screw, ScrewLine, ScrewedError, ScrewedOffset,
-    SectionFault, Separator, Smoothness, Sweep, ThreadGroove, Turning, WholeBox, as_screw, climb,
-    collapses_everywhere, continued_along_meridian, continued_along_profile, controls_in_meridian,
-    fit_floor, meridian_rail, net_revolution, net_screw, net_screw_cost, offset_revolved,
-    offset_revolved_rimmed, offset_screwed, revolution_axis, revolution_twin, same_revolution,
-    screw_line, turning,
+    SectionFault, Separator, Smoothness, Sweep, ThreadGroove, Turning, WholeBox, as_screw,
+    as_screw_within, climb, collapses_everywhere, continued_along_meridian,
+    continued_along_profile, controls_in_meridian, fit_floor, meridian_rail, net_revolution,
+    net_screw, net_screw_within, offset_revolved, offset_revolved_rimmed, offset_screwed,
+    revolution_axis, revolution_twin, same_revolution, screw_line, turning,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as, read_stated};
