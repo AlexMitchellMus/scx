@@ -1671,8 +1671,8 @@ fn a_chain_s_side_holds_over_edges_walked_backwards() {
             let toward = n0 + n1;
             let out = |toward| {
                 let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-                let mut uses = Uses::new(&a, &walk, &mut budget, &stop);
-                walk.leaves_outward(&mut uses, &[Some(f); 2], toward)
+                let mut uses = Uses::new(&a, &mut budget, &stop);
+                walk.leaves_outward(&mut uses, [Some(f); 2], toward)
             };
             assert!(out(toward).unwrap());
             assert!(!out(-toward).unwrap());

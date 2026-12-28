@@ -30,7 +30,7 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use super::error::{SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, refused};
-use super::uses::Uses;
+use super::uses::{Uses, Work};
 use super::within::way;
 use crate::blend::{EndOrder, MIN_STATIONS, SectionFrame};
 
@@ -304,43 +304,52 @@ fn frames_leaving(
         .normalized()
         .map(Vec3::from)
         .ok_or(refused(SheetBlendRefusal::NotFinite))?;
-    let walk = Walk::new(body, chain)?;
+    let mut uses = Uses::new(body, budget, stop);
+    let walk = match how {
+        Leave::Along => Walk::new(body, chain)?,
+        Leave::Across => Walk::paid(body, chain, &mut uses.work)?,
+    };
     // One support face bounding every edge where there is one (the one keeping most of `leave`
     // at the first edge's middle); a chain along several faces (a tube's rim along the halves of
     // its wall) takes, for each edge, the face of its own that keeps most of `leave` at that
     // edge's middle (the pin's `support_faces`).
     let stations = walk.stations(stations)?;
-    let mut uses = Uses::new(body, &walk, budget, stop);
     let common = if walk.faces.is_empty() {
         None
     } else {
         let at = walk.first_middle();
         Some(walk.support(&mut uses, &walk.faces, &at, leave, min_in_plane)?)
     };
-    let mut faces = vec![common; walk.runs.len()];
+    let mut faces = Vec::new();
     let out = match how {
         // each run's face is looked for when a station falls on it
-        Leave::Along => true,
+        Leave::Along => {
+            faces.resize(walk.runs.len(), common);
+            true
+        }
         Leave::Across => {
-            if common.is_none() {
-                let mut stood = vec![false; faces.len()];
-                for s in &stations {
-                    if let Some(on) = stood.get_mut(s.run) {
-                        *on = true;
-                    }
+            // the stations run on along the chain
+            let mut next = stations.iter().peekable();
+            for run in 0..walk.runs.len() {
+                uses.work.charge(1)?;
+                let mut stood = false;
+                while next.next_if(|s| s.run <= run).is_some() {
+                    uses.work.charge(1)?;
+                    stood = true;
                 }
-                for (run, (face, stood)) in faces.iter_mut().zip(stood).enumerate() {
-                    // a run no station falls on need not have a face that holds enough of
-                    // `leave`, but where its way is not determined, neither is what it says of
-                    // the side the chain is left on
-                    *face = match walk.own_support(&mut uses, run, leave, min_in_plane) {
+                // a run no station falls on need not have a face that holds enough of `leave`,
+                // but where its way is not determined, neither is what it says of the side the
+                // chain is left on
+                faces.push(match common {
+                    Some(f) => Some(f),
+                    None => match walk.own_support(&mut uses, run, leave, min_in_plane) {
                         Ok(f) => Some(f),
                         Err(e) if stood || e.ends_the_choice() => return Err(e),
                         Err(_) => None,
-                    };
-                }
+                    },
+                });
             }
-            walk.leaves_outward(&mut uses, &faces, leave)?
+            walk.leaves_outward(&mut uses, faces.iter().copied(), leave)?
         }
     };
     stations
@@ -416,7 +425,7 @@ pub(super) fn frames_outward(
     }
     let middle = walk.first_middle();
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let mut uses = Uses::new(body, &walk, &mut budget, &stop);
+    let mut uses = Uses::new(body, &mut budget, &stop);
     let mut best: Option<(f64, FaceId)> = None;
     for &f in &walk.faces {
         let Some(out) = walk
@@ -558,6 +567,8 @@ pub(super) struct Walk {
     /// The faces bounding every edge, in id order (none when the chain runs along several
     /// faces, each edge bounded by its own).
     pub(super) faces: Vec<FaceId>,
+    /// The runs' arc lengths together.
+    length: f64,
     /// What the frames read on it have to hold. Only the terms of that order are read on the
     /// face's own side where an edge's way is not determined ([`way`]).
     order: EndOrder,
@@ -567,6 +578,20 @@ impl Walk {
     /// Walks `chain` of `body`: each edge turned to run on from the one before (the first to
     /// run into the second), by its vertices.
     pub(super) fn new(body: &Brep, chain: &[EdgeId]) -> Result<Self, SheetBlendError> {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut work = Work {
+            budget: &mut budget,
+            stop: &stop,
+        };
+        Self::paid(body, chain, &mut work)
+    }
+
+    /// [`Walk::new`], a unit paid for each edge before it is read.
+    pub(super) fn paid(
+        body: &Brep,
+        chain: &[EdgeId],
+        work: &mut Work<'_>,
+    ) -> Result<Self, SheetBlendError> {
         let first = *chain.first().ok_or(refused(SheetBlendRefusal::NoChain))?;
         let edge_of = |e: EdgeId| {
             body.edge(e)
@@ -575,7 +600,9 @@ impl Walk {
         let mut runs: Vec<Run> = Vec::with_capacity(chain.len());
         let mut at = None;
         let mut faces: Option<Vec<FaceId>> = None;
+        let mut length = 0.0;
         for (i, &e) in chain.iter().enumerate() {
+            work.charge(1)?;
             let edge = edge_of(e)?;
             let [s, t] = edge.ends();
             let backwards = match at {
@@ -610,20 +637,23 @@ impl Walk {
                 None => own.clone(),
                 Some(f) => f.into_iter().filter(|x| own.contains(x)).collect(),
             });
-            runs.push(Run {
+            let run = Run {
                 faces: own,
                 edge: e,
                 curve: curve.clone(),
                 interval: *interval,
                 backwards,
                 lengths: piece_lengths(curve, *interval, backwards),
-            });
+            };
+            length += run.length();
+            runs.push(run);
         }
         let faces = faces.unwrap_or_default();
         let _ = first;
         Ok(Self {
             runs,
             faces,
+            length,
             order: EndOrder::G3,
         })
     }
@@ -695,11 +725,8 @@ impl Walk {
     }
 
     /// The total arc length.
-    pub(super) fn length(&self) -> f64 {
-        self.runs
-            .iter()
-            .map(|r| r.lengths.last().copied().unwrap_or(0.0))
-            .sum()
+    pub(super) const fn length(&self) -> f64 {
+        self.length
     }
 
     /// `count` stations at even arc length, the chain's ends included.

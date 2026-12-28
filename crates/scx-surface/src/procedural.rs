@@ -3032,6 +3032,33 @@ impl Procedural {
         }
     }
 
+    /// How many pieces of the definition its partials over `u` by `v`, one arc of each direction
+    /// at most, are read from: the generator's spans and the motion's legs or stations. Told by
+    /// bisection, none read.
+    pub(crate) fn pieces_over(&self, u: Ivl, v: Ivl) -> usize {
+        let spans = |knots: &[f64], t: Ivl| {
+            let past = knots.partition_point(|&k| k <= t.lo);
+            1 + knots.partition_point(|&k| k < t.hi).saturating_sub(past)
+        };
+        let t = match &self.def {
+            Definition::Extrusion(_) | Definition::DraftWall(_) => u,
+            _ => v,
+        };
+        let generator = self.profile().map_or(1, |p| match &p.shape {
+            Shape::Closed(_) => 1,
+            Shape::Nurbs(n) => spans(n.knots(), t),
+            Shape::Meridian(m) => spans(m.source_knots(), t),
+        });
+        let motion = match &self.def {
+            Definition::Sweep(s) => match &s.motion {
+                Motion::Path(m) => m.legs_over(u.lo, u.hi),
+                Motion::Screw(m) => m.spans_over(u.lo, u.hi),
+            },
+            _ => 0,
+        };
+        generator + motion
+    }
+
     /// The closed form of a revolution or extrusion of a line or conic; `None` for a NURBS
     /// generator and for a sweep (its angle is not a ring's: [`Procedural::eval`] reads it).
     pub(crate) fn closed_form(&self) -> Option<ClosedForm<'_>> {

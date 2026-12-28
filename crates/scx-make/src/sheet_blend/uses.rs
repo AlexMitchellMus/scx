@@ -2,14 +2,13 @@
 //! The uses of a chain's edges on the faces it may be left by, each face looked through once,
 //! and the grant that choosing the chain's support and side is paid from.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use scx_brep::{Brep, EdgeId, Face, FaceId, Use};
 use scx_num::budget::{Budget, Stop};
 use scx_surface::SurfaceError;
 
 use super::error::{SheetBlendError, SheetBlendRefusal, refused};
-use super::frames::Walk;
 
 /// A budget, and the stop polled with every charge to it: the largest charge is the most work
 /// done between two polls.
@@ -27,27 +26,25 @@ impl Work<'_> {
     }
 }
 
-/// The first use of each of a chain's edges on a face, a face looked through when it is first
+/// The first use of each edge on a face, a face looked through when it is first
 /// asked for.
 pub(super) struct Uses<'b, 'w> {
     body: &'b Brep,
-    chain: BTreeSet<EdgeId>,
     faces: BTreeMap<FaceId, BTreeMap<EdgeId, Use<'b>>>,
     pub(super) work: Work<'w>,
 }
 
 impl<'b, 'w> Uses<'b, 'w> {
-    /// None looked for yet, those of `walk`'s edges to be paid from `budget`.
-    pub(super) fn new(body: &'b Brep, walk: &Walk, budget: &'w mut Budget, stop: &'w Stop) -> Self {
+    /// None looked for yet, and all to be paid from `budget`.
+    pub(super) const fn new(body: &'b Brep, budget: &'w mut Budget, stop: &'w Stop) -> Self {
         Self {
             body,
-            chain: walk.runs.iter().map(|r| r.edge).collect(),
             faces: BTreeMap::new(),
             work: Work { budget, stop },
         }
     }
 
-    /// `face`, and its first use of `edge` (a seam's in loop order), an edge of the chain. A unit
+    /// `face`, and its first use of `edge` (a seam's in loop order). A unit
     /// for the question, whatever its answer, and one for each use of a face not asked for before.
     pub(super) fn on(
         &mut self,
@@ -63,10 +60,7 @@ impl<'b, 'w> Uses<'b, 'w> {
             let mut first = BTreeMap::new();
             for u in f.uses() {
                 self.work.charge(1)?;
-                let e = u.record().edge;
-                if self.chain.contains(&e) {
-                    first.entry(e).or_insert(u);
-                }
+                first.entry(u.record().edge).or_insert(u);
             }
             self.faces.insert(face, first);
         }

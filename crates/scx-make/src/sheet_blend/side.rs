@@ -18,11 +18,11 @@
 //!
 //! **What is paid.** Every read is charged before it is done and the stop polled with it
 //! ([`Work`]): a unit for each edge, each of its knots, each piece as it is told and as it is
-//! summed, and under a piece each further span of the pcurve and patch of the net. A cone over
-//! more than [`BLOCK`] of either is not asked for; the piece is halved first.
+//! summed, and under a piece each further span of the pcurve and piece the face's normals are read
+//! from ([`Surface::normal_pieces`]). A cone over more than [`BLOCK`] of either is not asked for;
+//! the piece is halved first.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 
 use scx_brep::{Face, FaceId, Use, UseGeom};
 use scx_curve::{Curve, Curve2};
@@ -59,7 +59,9 @@ const MOST: [usize; 2] = [16, 1024];
 /// The halvings of a knot span before the normals are read at points, where they have no cone.
 const SAMPLED: u32 = 4;
 
-/// The most spans of a pcurve, and patches of a net, read at once.
+/// The most spans of a pcurve, and pieces of a surface, a cone is asked for over. A limit on the
+/// patches between a net's knots: one whose weights are not proved positive is halved inside, to a
+/// fixed depth of six.
 pub(super) const BLOCK: usize = 64;
 
 /// A piece of an edge: its parameters, the lesser first, and how often its knot span was halved.
@@ -93,12 +95,12 @@ impl Walk {
     pub(super) fn leaves_outward(
         &self,
         uses: &mut Uses<'_, '_>,
-        faces: &[Option<FaceId>],
+        faces: impl IntoIterator<Item = Option<FaceId>>,
         toward: Vec3,
     ) -> Result<bool, SheetBlendError> {
         let least = LEAST * self.length();
         let (mut sum, mut size, mut length) = (0.0, 0.0, 0.0);
-        for (run, (r, &face)) in self.runs.iter().zip(faces).enumerate() {
+        for (run, (r, face)) in self.runs.iter().zip(faces).enumerate() {
             let Some(face) = face else { continue };
             let (f, u) = uses.on(face, r.edge)?;
             let work = &mut uses.work;
@@ -200,7 +202,7 @@ fn station(run: usize, r: &Run, t: f64) -> Station {
 
 /// The half angle of a cone proved to hold the normals of `surface` along the use `geom` between
 /// `ends`. `None` where it has none, and where it would take more than [`BLOCK`] spans of the
-/// pcurve or patches of the net: then none is read. Each past the first is charged.
+/// pcurve or pieces of the surface: then none is read. Each past the first is charged.
 pub(super) fn half_angle(
     surface: &Surface,
     geom: &UseGeom,
@@ -220,18 +222,10 @@ pub(super) fn half_angle(
         UseGeom::Point(p) => Extent2d::from_corners(*p, *p),
     };
     let Some(uv) = uv else { return Ok(None) };
-    // a blend's normals are read from its net; another procedural surface's from a definition
-    // with no more pieces than its net has
-    let net = match surface {
-        Surface::Procedural(p) => Some(Surface::Nurbs(Arc::clone(
-            p.exact_shared_net().unwrap_or_else(|| p.shared_net()),
-        ))),
-        _ => None,
-    };
-    let Some(patches) = net.as_ref().unwrap_or(surface).jet_parts(uv, BLOCK) else {
+    let Some(pieces) = surface.normal_pieces(uv, BLOCK) else {
         return Ok(None);
     };
-    work.charge((patches as u64).saturating_sub(1))?;
+    work.charge((pieces as u64).saturating_sub(1))?;
     Ok(surface.normal_cone_over(uv).map(|(_, half)| half))
 }
 

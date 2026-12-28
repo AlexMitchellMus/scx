@@ -452,29 +452,45 @@ impl Surface {
     /// more than `most`, and where a net's copies cannot be told, and it has no jet either.
     #[must_use]
     pub fn jet_parts(&self, uv: Extent2d, most: usize) -> Option<usize> {
-        let Self::Nurbs(n) = self else {
+        match self {
+            Self::Nurbs(n) => net_parts(n, uv, most),
+            _ => Some(1),
+        }
+    }
+
+    /// How many pieces [`Surface::normal_over`] reads `uv` from: a net's patches, each copy of a
+    /// period counted, or the definition's own pieces, a generator's spans and a path's legs. Told
+    /// by a search before any is read. `None` for more than `most`, and where the box cannot be
+    /// enclosed. A patch whose weights are not proved positive is read again in halves, to a fixed
+    /// depth, which is not counted.
+    #[must_use]
+    pub fn normal_pieces(&self, uv: Extent2d, most: usize) -> Option<usize> {
+        if let Some(n) = self.exact_net() {
+            return net_parts(n, uv, most);
+        }
+        let Self::Procedural(p) = self else {
             return Some(1);
         };
-        let count = |axis: ParamAxis, lo: f64, hi: f64| {
-            let knots = n.knot_vector(axis).knots();
-            let mut count = 0_usize;
-            for (lo, hi) in parts_read(n, axis, lo, hi)? {
-                count += 1;
-                let mut next = knots.partition_point(|&x| x <= lo);
-                while let Some(&k) = knots.get(next).filter(|&&k| k < hi) {
-                    count += 1;
-                    if count > most {
-                        return None;
-                    }
-                    next = knots.partition_point(|&x| x <= k);
-                }
-            }
-            Some(count)
+        let (u, v) = ((uv.min().x, uv.max().x), (uv.min().y, uv.max().y));
+        let home = match p.definition() {
+            Definition::DraftWall(_) => off_period(p.domain(), uv),
+            _ => None,
         };
-        let (lo, hi) = (uv.min(), uv.max());
-        let us = count(ParamAxis::U, lo.x, hi.x)?;
-        let vs = count(ParamAxis::V, lo.y, hi.y)?;
-        Some(us.saturating_mul(vs)).filter(|&parts| parts <= most)
+        let [us, vs] = match home {
+            Some(at) => at?,
+            None => [vec![u], vec![v]],
+        };
+        let (cu, cv) = p.cuts(1);
+        let mut count = 0_usize;
+        for &u in &us {
+            for &v in &vs {
+                // each arc's part reads no more pieces than the whole box
+                let arcs = parts(u, cu)?.len().saturating_mul(parts(v, cv)?.len());
+                let each = p.pieces_over(Ivl::new(u.0, u.1), Ivl::new(v.0, v.1));
+                count = count.saturating_add(arcs.saturating_mul(each));
+            }
+        }
+        Some(count).filter(|&pieces| pieces <= most)
     }
 
     /// [`Surface::jet_over`]'s parts, not hulled: each piece's jet over its own part of the box.
@@ -2090,6 +2106,30 @@ fn parts_read(n: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> Option<
     }
     let parts = n.parts_read(axis, Ivl::new(lo, hi))?;
     Some(parts.into_iter().map(|t| (t.lo, t.hi)).collect())
+}
+
+/// How many patches of `n`, each copy of a period counted, `uv` meets: [`Surface::jet_parts`].
+fn net_parts(n: &NurbsSurface<3>, uv: Extent2d, most: usize) -> Option<usize> {
+    let count = |axis: ParamAxis, lo: f64, hi: f64| {
+        let knots = n.knot_vector(axis).knots();
+        let mut count = 0_usize;
+        for (lo, hi) in parts_read(n, axis, lo, hi)? {
+            count += 1;
+            let mut next = knots.partition_point(|&x| x <= lo);
+            while let Some(&k) = knots.get(next).filter(|&&k| k < hi) {
+                count += 1;
+                if count > most {
+                    return None;
+                }
+                next = knots.partition_point(|&x| x <= k);
+            }
+        }
+        Some(count)
+    };
+    let (lo, hi) = (uv.min(), uv.max());
+    let us = count(ParamAxis::U, lo.x, hi.x)?;
+    let vs = count(ParamAxis::V, lo.y, hi.y)?;
+    Some(us.saturating_mul(vs)).filter(|&parts| parts <= most)
 }
 
 /// The range of `d . S` over `uv` on a procedural surface's net, as [`nurbs`] boxes it: past

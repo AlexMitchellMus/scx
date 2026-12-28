@@ -1290,6 +1290,12 @@ impl Screw {
         self.stations.len().saturating_sub(1)
     }
 
+    /// How many spans [`Screw::partials_over`] reads over `lo..hi`.
+    pub(crate) fn spans_over(&self, lo: f64, hi: f64) -> usize {
+        let from = self.span_of(lo, Approach::Above);
+        self.span_of(hi, Approach::Below).saturating_sub(from) + 1
+    }
+
     /// The span holding `t`, `side` picking at a station; the end spans reach past the turn.
     pub(crate) fn span_of(&self, t: f64, side: Approach) -> usize {
         let n = self.spans();

@@ -1380,6 +1380,73 @@ fn the_patches_of_a_blend_under_an_edge_are_charged_with_its_side() {
     paid(&b, &[e], v(0.0, 1.0, 0.0), 200..300);
 }
 
+/// The cone of the normals under `geom` from a grant of `limit`, and what was charged.
+fn cone_paid(
+    s: &Surface,
+    geom: &UseGeom,
+    ends: [f64; 2],
+    limit: u64,
+) -> (Result<Option<f64>, SheetBlendError>, u64) {
+    let (mut budget, stop) = (Budget::new(limit), Stop::new());
+    let mut work = Work {
+        budget: &mut budget,
+        stop: &stop,
+    };
+    let got = half_angle(s, geom, ends, &mut work);
+    (got, budget.used())
+}
+
+/// A wall swept along a path of many legs is charged for the legs under a piece and the spans of
+/// its profile, however few patches its net has; a short piece meets few of them.
+#[test]
+fn the_legs_of_a_path_under_an_edge_are_charged() {
+    use scx_surface::frames::{Path, Piece};
+    use scx_surface::{PathMotion, Procedural, Sweep};
+    let res = scx_num::units::Resolution::new(scx_num::units::Length::from_mm(1e-3)).unwrap();
+    let at = |i: u32| Point3::new(0.0, 0.0, f64::from(i));
+    let legs: Vec<Piece> = (0..300)
+        .map(|i| Piece::Line {
+            from: at(i),
+            to: at(i + 1),
+        })
+        .collect();
+    let path = Path::new(&legs, res).unwrap();
+    let motion = PathMotion::new(path, 0.0, 1.0, res).unwrap();
+    // a straight profile of ten spans
+    let mut knots: Vec<f64> = (0..=10).map(f64::from).collect();
+    knots.insert(0, 0.0);
+    knots.push(10.0);
+    let points = (0..=10).map(|i| [f64::from(i), 0.0, 0.0]).collect();
+    let profile = NurbsCurve::<3>::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+    let over = Extent1d::new(0.0, 10.0).unwrap();
+    let swept = Sweep::new(&Curve::Nurbs(Arc::new(profile)), over, motion).unwrap();
+    let s = Surface::from(Procedural::new(swept).unwrap());
+    let ruling = |v0: f64, slope: f64| UseGeom::Pcurve {
+        curve: Curve2::Line(
+            Line2::new(
+                Point2::new(0.0, v0),
+                scx_num::vector2d::Vec2::new(1.0, slope),
+            )
+            .unwrap(),
+        ),
+        interval: Extent1d::new(0.0, 300.0).unwrap(),
+    };
+    // a unit pays for the first piece: the legs, and the profile's spans past it
+    for (geom, ends, paid) in [
+        (ruling(5.5, 0.0), [150.25, 150.75], 1..3),
+        (ruling(5.5, 0.0), [150.5, 190.5], 41..43),
+        (ruling(0.5, 0.2), [0.5, 40.5], 49..51),
+    ] {
+        let (got, used) = cone_paid(&s, &geom, ends, u64::MAX);
+        assert!(got.unwrap().is_some_and(|h| h < 1e-6), "{ends:?}");
+        assert!(paid.contains(&used), "{ends:?}: {used}");
+        assert!(cone_paid(&s, &geom, ends, used - 1).0.is_err());
+    }
+    // more than is read at once: not asked for, and not paid
+    let (got, used) = cone_paid(&s, &ruling(5.5, 0.0), [0.0, 300.0], u64::MAX);
+    assert_eq!((got.unwrap(), used), (None, 0));
+}
+
 /// A pcurve that is a curve in space seen through its surface's chart is charged for the spans of
 /// that curve; over more than a block of them none is read.
 #[test]
@@ -1407,15 +1474,7 @@ fn the_spans_of_a_curve_on_a_chart_are_charged() {
             curve: Curve2::OnChart(Arc::new(on.unwrap())),
             interval: Extent1d::new(ends[0], ends[1]).unwrap(),
         };
-        let ask = |limit: u64| {
-            let (mut budget, stop) = (Budget::new(limit), Stop::new());
-            let mut work = Work {
-                budget: &mut budget,
-                stop: &stop,
-            };
-            let got = half_angle(&plane, &geom, ends, &mut work);
-            (got, budget.used())
-        };
+        let ask = |limit| cone_paid(&plane, &geom, ends, limit);
         let (got, used) = ask(u64::MAX);
         let read = spans <= BLOCK;
         assert_eq!(got.unwrap().is_some(), read, "{spans}");
@@ -1446,10 +1505,10 @@ fn the_uses_of_a_face_are_looked_through_once_and_charged() {
         .collect();
     let toward = v(1.0, 0.0, 0.0);
     let n = u64::from(n);
-    // the last edge of the loop alone
-    paid(&b, &rim[rim.len() - 1..], toward, n..n + 10);
+    // the last edge of the loop alone, with its five stations
+    paid(&b, &rim[rim.len() - 1..], toward, n..n + 20);
     // the whole rim: the face once, then a few units an edge
-    paid(&b, &rim, toward, 4 * n..5 * n);
+    paid(&b, &rim, toward, 6 * n..7 * n);
 }
 
 /// Where a curve on `[0, 1]` with no inner knots is at `t`, exactly, as its numerators and weight.

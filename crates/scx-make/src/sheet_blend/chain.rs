@@ -176,39 +176,38 @@ impl<'b> ChainLine<'b> {
             .and_then(Vec3::normalized)
             .map(Vec3::from)
             .ok_or(refused(SheetBlendRefusal::NotFinite))?;
-        let walk = Walk::new(body, chain)?.holding(order);
-        let middle = walk.first_middle();
         // along a given direction no side is chosen, and nothing is charged
         let (mut free, never) = (Budget::unlimited(), Stop::new());
         let (budget, stop) = match leave {
             Leave::Along => (&mut free, &never),
             Leave::Across => (budget, stop),
         };
-        let mut uses = Uses::new(body, &walk, budget, stop);
+        let mut uses = Uses::new(body, budget, stop);
+        let walk = Walk::paid(body, chain, &mut uses.work)?.holding(order);
+        let middle = walk.first_middle();
         let common = match walk.support(&mut uses, &walk.faces, &middle, toward, min_in_plane) {
             Ok(f) => Some(f),
             Err(e) if e.ends_the_choice() => return Err(e),
             Err(_) => None,
         };
-        let faces = (0..walk.runs.len())
-            .map(|run| match common {
-                Some(f) => Ok(f),
-                None => walk.own_support(&mut uses, run, toward, min_in_plane),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let out = match leave {
-            Leave::Along => true,
-            Leave::Across => {
-                let faces: Vec<_> = faces.iter().copied().map(Some).collect();
-                walk.leaves_outward(&mut uses, &faces, toward)?
-            }
-        };
+        let mut faces = Vec::new();
         let mut starts = vec![0.0];
         let mut total = 0.0;
-        for r in &walk.runs {
+        for (run, r) in walk.runs.iter().enumerate() {
+            uses.work.charge(1)?;
+            faces.push(match common {
+                Some(f) => f,
+                None => walk.own_support(&mut uses, run, toward, min_in_plane)?,
+            });
             total += r.length();
             starts.push(total);
         }
+        let out = match leave {
+            Leave::Along => true,
+            Leave::Across => {
+                walk.leaves_outward(&mut uses, faces.iter().copied().map(Some), toward)?
+            }
+        };
         if !(total.is_finite() && total > 0.0) {
             return Err(refused(SheetBlendRefusal::NotFinite));
         }
