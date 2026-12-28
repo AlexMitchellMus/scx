@@ -16,6 +16,9 @@
 //! wall and the box face's two caps, an edge of four fins as the parts' sole link, as the
 //! union's ruling edge was.
 //!
+//! A plane crossing a ring and its tangent flat (#645) has a separate whole-span proof
+//! before this decision (see [`ring`]). For the remaining pairs:
+//!
 //! The shorter section is kept whole; the longer is cut where the kept one's ends stand
 //! beside it (at its foot of each, the kept end's vertex), and its piece between is folded
 //! into the kept one ([`Build::fold`]) where every point of it is proved within the two
@@ -64,6 +67,8 @@ use crate::mouth::Pinch;
 /// radial readers' own (`scx_brep`'s radial order).
 const TIED: f64 = 1e-9;
 
+mod ring;
+
 /// A section's edge, with the face of the other operand it cuts besides the one it is
 /// listed under, and its two faces as stage 4 gives them (`a`'s, then `b`'s).
 #[derive(Clone, Copy, Debug)]
@@ -109,8 +114,7 @@ impl Build<'_> {
     /// of (module docs), where the walls' order is read (the decision site `WallsOrder`,
     /// Owed 212): under `Proofs::Sample` at three points of the kept section
     /// ([`sampled::paired`]), the folded edges recorded `Basis::Decided` (and warned); under
-    /// Prove and Defer no fold is made, the sections left as the stages before left them,
-    /// since the order is not proved over the whole edge.
+    /// Prove and Defer only ring strips with a proof over the whole span fold.
     ///
     /// # Errors
     ///
@@ -122,6 +126,7 @@ impl Build<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), BooleanError> {
+        self.ring_strips(ff, pinch, budget, stop)?;
         let proofs = self.proofs;
         let mut decided = None;
         let folded = proofs
