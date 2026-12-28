@@ -210,6 +210,7 @@ mod repin_c38;
 mod repin_c39;
 mod repin_c6_offset;
 mod repin_shells;
+mod replaced_beside_a_notch;
 mod replaced_past_a_bevel;
 mod rib_in_a_hole;
 mod ridge_ends;
