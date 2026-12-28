@@ -142,14 +142,16 @@ pub struct Station {
     pub beyond_end: [bool; 3],
 }
 
-/// Stations in order and the exact reduction where one is proved.
+/// Stations in order, and a request for rounds of one radius where a geometric bound with an estimated
+/// floating-point allowance allows it.
 #[derive(Debug, Clone)]
 pub struct Trace {
     /// End stations included. The two cuts bound the centres, not the wall feet.
     pub stations: Vec<Station>,
     /// An edge ask for a translated section: over the whole strip the ball's centre, radius
-    /// and feet stay within the resolution of the first station's, by a bound and not by the
-    /// stations. `None` also where the bound is too weak to tell, as between supports that
+    /// and feet stay within the resolution of the first station's, by a geometric bound that uses
+    /// an estimated floating-point allowance, and not by the stations. It is no interval
+    /// certificate. `None` also where the bound is too weak to tell, as between supports that
     /// are nearly tangent and not quite straight, or a ball that a cylinder nearly fits. This
     /// describes the supports only.
     /// The builder must still check wall reach, trim the ends and consume the middle.
