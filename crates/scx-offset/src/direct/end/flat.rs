@@ -699,10 +699,10 @@ pub(super) fn event(
             !ends.contains(&cap) && h.mid() >= -0.5 * zone
         };
     }
-    // Gone at both ends within the resolution is an event wherever the
-    // chord that goes last still stands. All of the enclosure is within
-    // it: where the rounding reaches past, the flat stays.
-    let gone = d >= 0. && left.hi <= zone;
+    // Gone at both ends, thinner than the resolution, is an event wherever
+    // the chord that goes last still stands. One of exactly the resolution
+    // stays, and so does one that rounding cannot tell from it.
+    let gone = d >= 0. && wall.thinner(left, to, [a.1, z.1], zone);
     if oblique {
         let reach = wall.height(a.1, z.1)[0];
         if !gone || !reach.is_finite() || reach.hi >= -zone {
@@ -1109,7 +1109,7 @@ fn lift(
     }
     convex(b, tick)?;
     // What the plane asked for leaves of the partner's section of the
-    // wall, enclosed: it goes only where all of that is within the
+    // wall, enclosed: it goes only where all of that is thinner than the
     // resolution.
     let [left, full] = reach(b, (wall, axis), (q, m), to, 0., tick)?;
     // An end that holds none of the chord can go, and leaves the other
@@ -1123,7 +1123,7 @@ fn lift(
     } else {
         id
     };
-    if left.hi > zone {
+    if !wall.thinner(left, to, [(q, m); 2], zone) {
         return Some(Event::Lift(end));
     }
     let clear = clear_of(face.surface(), (p, n), d + left.hi, zone, |to| {
@@ -1240,10 +1240,14 @@ pub(super) fn apart(
     for u in b.face(first.0)?.uses() {
         tick()?;
         let g = b.face(u.edge().fins().find(|f| f.face != first.0)?.face)?;
-        if let Surface::Cylinder(c) = g.surface() {
-            wall = Some(c);
-            break;
+        match g.surface() {
+            Surface::Cylinder(c) => wall = Some(*c),
+            // Only the rims are read here. The single-flat plan proves the
+            // nets to be their cylinder, or keeps them and declines.
+            Surface::Nurbs(_) => wall = Some(net::flanks(b, first.0, tick)?.1),
+            _ => continue,
         }
+        break;
     }
     let c = wall?;
     let axis = c.frame().z().as_vec();
@@ -1271,14 +1275,16 @@ pub(super) fn apart(
     let disks = [a, z].into_iter().map(|end| (&wall, end));
     if [a, z]
         .into_iter()
-        .any(|end| wall.height(end, to)[0].hi > zone)
+        .any(|end| !wall.thinner(wall.height(end, to)[0], to, [a, z], zone))
         || !support::separated(disks, axis, from, target, zone)
     {
         return None;
     }
     // The single-flat plan also proves clearance from the original
     // cut and every fixed flat, and checks the rest of the cylinder.
-    matches!(event(b, first.0, from, to, d, None, tick)?, Event::Gone(_)).then_some(())
+    // On nets it does so once it has read them as the cylinder.
+    let event = event(b, first.0, from, to, d, None, tick)?;
+    matches!(event, Event::Gone(_) | Event::Net).then_some(())
 }
 
 #[cfg(test)]
@@ -1329,6 +1335,70 @@ mod tests {
                 assert!(past.lo <= 1e-14 && past.hi >= -1e-14, "{past:?}");
                 assert!(past.hi - past.lo <= 1e-6, "{past:?}");
             }
+        }
+    }
+
+    /// Reading whether two flats stand apart ends at the unit a stop comes on, and at the unit a
+    /// grant ends on.
+    #[test]
+    fn a_stop_ends_the_reading_of_two_flats_where_it_comes() {
+        use scx_num::budget::{Budget, Stop};
+        let doc = scx_brep::Document::default();
+        let mut pc = scx_brep::op::PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let at = |o, z, x| Frame::new(o, z, x).unwrap();
+        let mm = scx_num::units::Length::from_mm;
+        let low = Point3::new(0., 0., -8.);
+        let bar = scx_make::cylinder(&at(low, Vec3::Z, Vec3::X), mm(11.), mm(16.), cx).unwrap();
+        let corner = Point3::new(-9., -20., -20.);
+        let block = scx_make::block(
+            &at(corner, Vec3::Z, Vec3::X),
+            [mm(19.), mm(40.), mm(40.)],
+            cx,
+        )
+        .unwrap();
+        let op = scx_boolean::BooleanOp::Intersect;
+        let b = scx_boolean::boolean(&bar.body, &block.body, op, cx)
+            .unwrap()
+            .body;
+        let flat = |n: Vec3, d: f64| {
+            let side = b
+                .faces()
+                .find(|&f| outward_plane(f).is_some_and(|(_, m)| m.dot(n) > 0.9));
+            let (p, _) = outward_plane(side.unwrap()).unwrap();
+            let to = scx_surface::Plane::new(at(p + n * d, n, Vec3::Z));
+            (side.unwrap().id(), Surface::Plane(to))
+        };
+        let [x, y] = [flat(Vec3::X, 2.), flat(-Vec3::X, 1.)];
+        let read = |stopped: Option<u32>, grant: u64| {
+            let stop = Stop::new();
+            let settings = scx_brep::op::Settings::new();
+            let mut scratch = scx_brep::op::Scratch::new();
+            let trace = scx_brep::op::NoTrace;
+            let mut cx = scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &trace);
+            let mut budget = Budget::new(grant);
+            let mut units = 0;
+            let out = super::super::scan(&mut cx, &mut budget, |tick| {
+                apart(&b, &x, &y, &mut || {
+                    if stopped == Some(units) {
+                        stop.set();
+                    }
+                    units += 1;
+                    tick()
+                })
+            });
+            (out, units)
+        };
+        let (out, all) = read(None, u64::MAX);
+        assert!(matches!(out, Ok(Some(()))));
+        assert!(all > 8);
+        for n in 0..all {
+            let (out, units) = read(Some(n), u64::MAX);
+            assert!(matches!(out, Err(crate::OffsetError::Stopped)), "{n}");
+            assert_eq!(units, n + 1);
+            let (out, units) = read(None, u64::from(n));
+            assert!(matches!(out, Err(crate::OffsetError::Exhausted)), "{n}");
+            assert_eq!(units, n + 1);
         }
     }
 }

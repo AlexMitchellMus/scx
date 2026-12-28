@@ -1587,3 +1587,216 @@ fn flats_that_still_meet_are_kept_where_their_edge_starts_beside_a_knot() {
         assert!((v - want).abs() < 1e-6, "{v} {want}");
     });
 }
+
+/// PF10987. Two flats that face each other, or stand far apart on the wall, go out in one edit as
+/// they do one after the other: both, or one while the other comes in. The nets of a wall proved to
+/// be the cylinder of their rims give the same. With promotion off they are refused by name.
+#[test]
+fn separate_flats_leave_a_bar_as_they_do_one_by_one() {
+    use scx_brep::op::{NoTrace, Proofs, Settings};
+    for (proofs, nets, off) in [
+        (Proofs::Prove, false, false),
+        (Proofs::Sample, false, false),
+        (Proofs::Prove, true, false),
+        (Proofs::Sample, true, false),
+        (Proofs::Prove, true, true),
+    ] {
+        let settings = Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(off);
+        let (doc, stop) = (Document::default(), Stop::new());
+        let mut scratch = Scratch::new();
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        for angle in [100., 180.] {
+            let bar = stock(&[(0., 9.), (angle, 10.)], 8.5, cx);
+            let b = if nets { as_nets(&bar, false, doc) } else { bar };
+            let ids = [0., angle].map(|a| facing(&b, at(a)));
+            // Each contact exactly, one unit of 1e-5 to either side, and well past it. One unit
+            // short both flats stay.
+            for out in [
+                [2., 1.],
+                [2. - 1e-5, 1. - 1e-5],
+                [2. + 1e-5, 1. + 1e-5],
+                [2.5, 1.5],
+                [0.5, 1.5],
+                [-0.5, 1.5],
+                [2.5, -0.5],
+            ] {
+                let to = |i: usize| {
+                    let by = Affine::translation(at([0., angle][i]) * out[i]);
+                    let plane = b.face(ids[i]).unwrap().surface();
+                    (ids[i], plane.transformed(&by).unwrap().0)
+                };
+                let left = [9. + out[0], 10. + out[1]];
+                let want = apart(17., &left.map(|h: f64| h.min(11.)));
+                for order in [[0, 1], [1, 0]] {
+                    let ask = order.map(to);
+                    let made = direct::replace_faces(&b, &ask, cx);
+                    // Both stay at exactly the resolution, so no flat leaves and the nets stay
+                    // nets. Their section with a plane that close to touching is unread.
+                    let grazes = nets && out[0] == 2. - 1e-5;
+                    if off || grazes {
+                        // At a contact the unread section names the edge instead.
+                        let e = format!("{:?}", made.unwrap_err());
+                        let named = e.contains("FaceId(") || e.contains("EdgeId(");
+                        assert!(named && !e.contains("Defect"), "{e}");
+                        continue;
+                    }
+                    let made = made.unwrap();
+                    no_tool(&made.changes);
+                    assert!(
+                        (valid(&made.body, cx) - want).abs() < 1e-5,
+                        "{angle} {out:?}"
+                    );
+                    // Alone, the flat that leaves goes first. On nets the other one first would
+                    // march along them, and say so.
+                    let mut ask = ask;
+                    if left[usize::from(ask[0].0 == ids[1])] < 11. - 2e-5 {
+                        ask.reverse();
+                    }
+                    let mut one = direct::replace_faces(&b, &ask[..1], cx).unwrap();
+                    if let &[next] = one.changes.faces.kept(ask[1].0).as_slice() {
+                        let ask = [(next, ask[1].1.clone())];
+                        let then = direct::replace_faces(&one.body, &ask, cx).unwrap();
+                        one = one.then(then);
+                    }
+                    for i in ids {
+                        let kept = |d: &Done<Moved>| d.changes.faces.kept(i).len();
+                        assert_eq!(kept(&made), kept(&one), "{angle} {out:?}");
+                    }
+                    assert_eq!(made.report.warnings.len(), one.report.warnings.len());
+                    assert_eq!(made.body.edges().len(), one.body.edges().len());
+                }
+            }
+        }
+    }
+}
+
+/// PF10987. One flat goes well past the wall and the other stops beside it, asked for in one edit
+/// in either order. The one of exactly the resolution, 1e-5, stays with its face and nothing is
+/// said, though the plane asked for is stored an ulp higher; so does a higher one. A thinner one
+/// goes, and the body and the report say so. All as the second edit alone does on the bar the first
+/// flat has left, also where the walls are nets and that bar is the cylinder they stand for.
+#[test]
+fn a_flat_of_exactly_the_resolution_stays_when_another_leaves() {
+    use scx_brep::{Entity, op::WarningKind};
+    let turn = Affine::rotation(Point3::new(3., -7., 2.), Vec3::new(1., 2., 3.), 0.7).unwrap();
+    in_both(|cx| {
+        for (place, nets) in [(None, false), (Some(&turn), false), (None, true)] {
+            for (h, angle) in [(9., 90.), (8., 90.), (9., 180.)] {
+                // The plane asked for leaves less than 1e-5 once it is stored.
+                assert!(10. - (h + (10. - h - 1e-5)) < 1e-5);
+                let mut bar = scx_make::cylinder(&frame(0., 0., -8.), mm(10.), mm(16.), cx)
+                    .unwrap()
+                    .body;
+                for (a, h) in [(0., h), (angle, 8.5)] {
+                    bar = flat(&bar, a, Vec3::Y, h, cx);
+                }
+                let mut b = if nets {
+                    as_nets(&bar, false, *cx.doc)
+                } else {
+                    bar
+                };
+                let mut n = [0., angle].map(at);
+                if let Some(place) = place {
+                    let mut draft = b.edit();
+                    draft.transform(place, cx.doc).unwrap();
+                    b = draft.finish(cx.doc).unwrap().0;
+                    n = n.map(|n| place.apply_vec(n));
+                }
+                let [x, y] = n.map(|n| facing(&b, n));
+                for (left, stays) in [
+                    (1e-5 + 1e-9, true),
+                    (1e-5, true),
+                    (1e-5 - 1e-9, false),
+                    (5e-6, false),
+                ] {
+                    let to = |i: usize, d: f64| {
+                        let by = Affine::translation(n[i] * d);
+                        let plane = b.face([x, y][i]).unwrap().surface();
+                        ([x, y][i], plane.transformed(&by).unwrap().0)
+                    };
+                    let [near, past] = [to(0, 10. - h - left), to(1, 2.)];
+                    let what = format!("{nets} {h} {angle} {left}");
+                    let judge = |made: &Done<Moved>, cx: &mut Cx<'_>| {
+                        let kept = |id| made.changes.faces.kept(id).len();
+                        assert_eq!([kept(x), kept(y)], [usize::from(stays), 0], "{what}");
+                        assert_eq!(made.body.faces().len(), 3 + usize::from(stays), "{what}");
+                        let gone = usize::from(!stays);
+                        assert_eq!(made.body.removed().len(), gone, "{what}");
+                        let said: Vec<_> = made
+                            .report
+                            .warnings
+                            .iter()
+                            .filter(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }))
+                            .map(|w| w.entity)
+                            .collect();
+                        assert_eq!(said, vec![Entity::Face(x); gone], "{what}");
+                        // The segment holds 2/3 of its chord times its height: 3e-6 here.
+                        let cut = 16. * 2. / 3. * 2. * (20. * left).sqrt() * left;
+                        let want = 1600. * std::f64::consts::PI - if stays { cut } else { 0. };
+                        assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{what}");
+                    };
+                    for ask in [[near.clone(), past.clone()], [past.clone(), near.clone()]] {
+                        let made = direct::replace_faces(&b, &ask, cx).unwrap();
+                        no_tool(&made.changes);
+                        judge(&made, cx);
+                    }
+                    let one = direct::replace_faces(&b, &[past], cx).unwrap();
+                    let [next] = one.changes.faces.kept(x)[..] else {
+                        panic!()
+                    };
+                    let then = direct::replace_faces(&one.body, &[(next, near.1)], cx).unwrap();
+                    judge(&one.then(then), cx);
+                }
+            }
+        }
+    });
+}
+
+/// PF10987. On a bar turned in space, two flats 75 degrees apart sent a hair past the wall together
+/// left a body 114 mm3 larger than the whole bar, and nothing was said.
+#[test]
+fn two_flats_sent_past_a_turned_bar_leave_the_bar() {
+    in_both(|cx| {
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.7).unwrap();
+        let mut draft = stock(&[(0., 10.), (75., 10.)], 8.5, cx).edit();
+        draft.transform(&turn, cx.doc).unwrap();
+        let b = draft.finish(cx.doc).unwrap().0;
+        let [x, y] = [0., 75.].map(|a| facing(&b, turn.apply_vec(at(a))));
+        for d in [1.000_01, 1.001, 1.5] {
+            for ids in [[x, y], [y, x]] {
+                let made = direct::move_faces(&b, &ids, Motion::Offset(mm(d)), cx).unwrap();
+                assert!(
+                    (valid(&made.body, cx) - apart(17., &[])).abs() < 1e-6,
+                    "{d}"
+                );
+                assert_eq!(made.body.faces().len(), 3);
+            }
+        }
+    });
+}
+
+/// Wherever the grant ends, two flats that leave together are exhausted, not refused as geometry.
+#[test]
+fn a_short_grant_for_two_flats_is_exhaustion() {
+    let doc = Document::default();
+    let b = stock(&[(0., 9.), (180., 10.)], 8.5, &mut PlainCx::new().cx(&doc));
+    let ids = [0., 180.].map(|a| facing(&b, at(a)));
+    let run =
+        |pc: &mut PlainCx| direct::move_faces(&b, &ids, Motion::Offset(mm(2.5)), &mut pc.cx(&doc));
+    let mut full = PlainCx::new();
+    let out = run(&mut full).unwrap();
+    let total = full.charged();
+    assert_eq!(out.report.work, total);
+    let step = usize::try_from(total / 60 + 1).unwrap();
+    for limit in (0..total.min(120)).chain((0..total).step_by(step)) {
+        let out = run(&mut PlainCx::with_budget(limit));
+        assert_eq!(
+            out.as_ref().err().map(scx_offset::OffsetError::kind),
+            Some(scx_num::error::ErrorKind::Exhausted),
+            "limit {limit} of {total}: {:?}",
+            out.err()
+        );
+    }
+}
