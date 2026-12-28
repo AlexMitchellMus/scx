@@ -113,3 +113,31 @@ fn a_v_left_closed_narrows_no_mouth() {
         }
     }
 }
+
+/// Four sides meet where the V ends on the bars' walls. With one bar's end closed, its wall alone
+/// moves in, and the corner parts into two of three sides.
+#[test]
+fn bars_with_one_end_open_and_the_other_closed_are_shelled() {
+    for (angle, want) in [
+        (5.0, 14341.732511),
+        (12.7, 16560.988254),
+        (16.0, 17606.709907),
+    ] {
+        let (body, ends) = bars(angle, [false; 2]);
+        let open: Vec<FaceId> = (ends.into_iter())
+            .filter(|&f| {
+                let face = body.face(f).unwrap();
+                matches!(face.surface(), Surface::Plane(p)
+                    if p.frame().z().as_vec().cross(Vec3::new(0.0, 0.0, 1.0)).length() < 1e-9)
+            })
+            .collect();
+        assert_eq!(open.len(), 2, "{angle} degrees");
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let case = format!("{angle} degrees, one end closed, {proofs:?}");
+            let made =
+                shelled(&body, &open, 2.0, proofs).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &made);
+            assert!(rel(vol(&made), want) < 1e-9, "{case}: {}", vol(&made));
+        }
+    }
+}
