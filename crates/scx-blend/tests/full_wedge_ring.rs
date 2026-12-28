@@ -318,6 +318,38 @@ fn a_ring_bored_off_centre_or_leaning_is_refused() {
     }
 }
 
+/// A bore that leans by a hair, its rims still round with the ring's within the resolution, builds
+/// as if upright. The check leaves the two halves of the round undecided against each other, so
+/// these four are not among the clean rings. A larger lean is refused.
+#[test]
+fn a_ring_whose_bore_leans_by_a_hair_is_built_with_one_pair_undecided() {
+    let v = (2.0 - FRAC_PI_2) * 4.0 * PI * 32.0;
+    for groove in [false, true] {
+        for lean in [1e-8, 3e-7, 1e-6] {
+            let what = format!("lean {lean:e}, groove {groove}");
+            let (b, (walls, middle)) = ring([14.0, 18.0], groove, 1.0, [0.0, lean]);
+            let out = run(&b, walls, middle);
+            if lean > 5e-7 {
+                assert!(matches!(out, Err(FullError::NotFlat { .. })), "{what}");
+                continue;
+            }
+            let out = out.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let body = &out.done.body;
+            let added = if groove { v } else { -v };
+            let got = vol(body) - vol(&b);
+            assert!((got - added).abs() < 1e-6, "{what}: {got} for {added}");
+            let found = with_cx(|cx| scx_check::check(body, cx, scx_check::Scope::Full)).unwrap();
+            assert!(found.list.is_empty(), "{what}: {found:?}");
+            let [scx_check::Undecided::SsiRefused { a, b, .. }] = found.undecided[..] else {
+                panic!("{what}: {found:?}")
+            };
+            for f in [a, b] {
+                assert!(out.made.iter().any(|m| m.face() == f), "{what}: {f:?}");
+            }
+        }
+    }
+}
+
 /// Two walls whose edges have unlike lengths along each other, the one straight and the other
 /// leaning in by `d` over 60, are parallel or a wedge whichever is named first: at `d` a hair
 /// under a tenth of the resolution, where their own spreads fall on either side of it, and at
