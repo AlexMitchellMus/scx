@@ -175693,3 +175693,12 @@ line with a flat triangle and past its end is at its distance, where both copies
 
 - 8,062 Sample checks, each with and without the proof: 74 undecided pairs are decided with it and one decided pair is open (`pt-341ca86fce90dddb#0`, faces 3 and 4, a body with ten more open; its grant is short). No check decided before is undecided, no finding changes. The ridges of issue 610: 56 pairs decided, none lost.
 - Left: where the search leaves a pair open and the proof fails too, the check pays for both. 17 of the checks pay over 3 % more and 15 of them gain nothing, the dearest at 2.28 million units for 0.70.
+
+## PF9838 as built (2026-12-28): two foot blends that touch where rails already have a vertex (#641, PR #1031)
+
+- **The fault.** Two feet touch in one point of the plate. A rail is split at the touch and the plate's two loops are joined there, but only where the touch lies inside a rail. With both posts' seams at the contact neither rail is split, so nothing joined the loops: `VertexOnTwoLoops`, or `TooLarge { fits: 0.0 }`.
+- **The rule** (scx-blend, `insert.rs`). The loops of a support are joined at every vertex that four rail ends of the insert share, whatever the curves are. A middle foot whose seam lies at one contact and whose rail is split at the other is covered too.
+- **One foot after the other.** The second foot's rail started on the vertex the first left and kept one of its own at the same place, a finding of the full check. `ends_at_old_vertices` gives a rail end the old vertex of another loop where the two coincide at the body's resolution. A foot that reaches the seam of a bare post or bore is the same case.
+- Seams stay where they are.
+- Debts: with both seams at the contact the body owes `RailMeetings` there, as the search takes a meeting at two rail ends without proving it the only one.
+- Tests: scx-blend `touching_rails.rs`.
