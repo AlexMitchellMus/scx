@@ -61,6 +61,8 @@ pub(crate) enum Shape {
 }
 
 /// The edges of one body as they were read, each once: to know a net's curve straight takes all its poles.
+/// They are paid for before, 16 to a unit, and the stop is looked at as they are ([`Walk`]); the reading
+/// itself ([`scx_curve::Curve::line_within`]) then runs in one go.
 #[derive(Default)]
 pub(crate) struct Shapes(BTreeMap<EdgeId, Shape>);
 

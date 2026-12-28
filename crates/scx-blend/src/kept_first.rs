@@ -15,7 +15,8 @@
 //! - a picked round that keeps no edge rolls over it: one and the same piece of that edge bounds the face
 //!   the round runs off, runs side by side with it for a stretch, and is passed by it there, not only
 //!   reached. That is told of parallel straight edges, the round's between planes ([`crate::side_by_side`]);
-//!   where it is undecided the edge is not kept on a guess, and the round rolls past it, named as below;
+//!   where it is undecided the edge is not kept on a guess, and the round rolls past it, named as below,
+//!   which does not show that the other round took the edge;
 //! - at a face's concave corner the round there beside it keeps no far edge: the two are mitred, and a
 //!   mitre of a kept and a rolled round is not built;
 //! - a corner style, a setback or a swept turn is asked by name at the vertex where it meets another
