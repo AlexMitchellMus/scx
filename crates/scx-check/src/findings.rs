@@ -1534,6 +1534,35 @@ pub fn faces_cross_pairs_marched(
     pairs_asked(body, pairs, Touching::Unasked, march, budget, stop)
 }
 
+/// [`faces_touch_pairs`] with no pair granted over `cap` units: a pair that would take more is
+/// left undecided ([`Why::Ceiling`]), whatever is left of `budget`. For a caller that has the body
+/// either way and says what was left open.
+///
+/// # Errors
+///
+/// As [`faces_cross_pairs`].
+pub fn faces_touch_pairs_within(
+    body: &Brep,
+    pairs: &[(FaceId, FaceId)],
+    cap: u64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError> {
+    stop.check().map_err(|_| CheckError::Cancelled)?;
+    let (touch, march, lifts) = (Touching::Any, March::PROVED, gaps::Lifts::SEARCHED);
+    let cap = cap.min(cross::PAIR_WORK);
+    let found = cross::run_pairs_capped(body, pairs, touch, march, lifts, cap, budget, stop)?;
+    Ok(in_order(found))
+}
+
+/// The findings and the undecided of `found`, each in [`faces_cross`]'s order.
+fn in_order(found: Found) -> (Vec<Finding>, Vec<Undecided>) {
+    let (mut list, mut undecided) = (found.list, found.undecided);
+    list.sort_by_key(gaps::finding_key);
+    undecided.sort_by_key(gaps::undecided_key);
+    (list, undecided)
+}
+
 /// The findings and the undecided of the given pairs, each in [`faces_cross`]'s order.
 fn pairs_asked(
     body: &Brep,
@@ -1545,10 +1574,7 @@ fn pairs_asked(
 ) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError> {
     stop.check().map_err(|_| CheckError::Cancelled)?;
     let crossed = cross::run_pairs_marched(body, pairs, touch, march, budget, stop)?;
-    let (mut list, mut undecided) = (crossed.list, crossed.undecided);
-    list.sort_by_key(gaps::finding_key);
-    undecided.sort_by_key(gaps::undecided_key);
-    Ok((list, undecided))
+    Ok(in_order(crossed))
 }
 
 /// [`faces_cross_pairs`], and of each pair that shares no edge and does not cross, whether it

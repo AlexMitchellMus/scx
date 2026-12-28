@@ -423,15 +423,14 @@ fn was_there(
     Ok(feet.is_some_and(|(p, q)| p.distance(q) <= allowed))
 }
 
-/// The touches of `done`, a move of faces of `body`, between two shells, and whether a pair was left
-/// undecided. One that `body` had ([`was_there`]) is not listed.
-fn new_touches<K>(
+/// The pairs of near faces of `made`, a move of faces of `body`, that bound no shell in common and that
+/// their edges do not show clear.
+fn near_pairs(
     body: &Brep,
-    done: &Done<K>,
+    made: &Brep,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Vec<Touch>, bool), OffsetError> {
-    let made = &done.body;
+) -> Result<Vec<(FaceId, FaceId)>, OffsetError> {
     let (res, size) = (made.resolution(), size(made));
     let mut pairs = Vec::new();
     for (a, b) in scx_check::pairs_since(made, body) {
@@ -445,6 +444,71 @@ fn new_touches<K>(
             pairs.push((a, b));
         }
     }
+    Ok(pairs)
+}
+
+/// The most work a pair of walls may take of [`stand_clear`]. Measured on a block with a slot, a cone and
+/// crossing bores, walls from 1e-5 to 1 mm: half of it leaves a pair open that it settles (bores of radius
+/// 5 and 4, 0.1 out), and four times it settles no more, only takes longer to say so.
+const CLEAR_WORK: u64 = 1 << 16;
+
+/// `done`, walls grown from the faces of `body` on both sides of it, where no wall of one shell meets
+/// one of another. They were grown away from each other, so a pair that takes more than [`CLEAR_WORK`] or
+/// that could not be told is no refusal: it is owed ([`Owed::EditPairs`]).
+///
+/// # Errors
+///
+/// [`OffsetUnsupported::TopologyChanges`] with the faces of `body` whose walls meet;
+/// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`].
+pub(crate) fn stand_clear<K>(
+    body: &Brep,
+    mut done: Done<K>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<K>, OffsetError> {
+    let before = budget.used();
+    let pairs = near_pairs(body, &done.body, budget, cx.stop)?;
+    let found =
+        scx_check::faces_touch_pairs_within(&done.body, &pairs, CLEAR_WORK, budget, cx.stop);
+    let (list, open) = found.map_err(|e| match e {
+        CheckError::Cancelled => OffsetError::Stopped,
+        _ => OffsetError::Exhausted,
+    })?;
+    if open.iter().any(scx_check::Undecided::ran_short) {
+        return Err(OffsetError::Exhausted);
+    }
+    if let Some(&(Finding::FacesCross { a, b, .. } | Finding::ShellsTouch { a, b, .. })) =
+        list.first()
+    {
+        return Err(OffsetError::Unsupported(
+            OffsetUnsupported::TopologyChanges {
+                faces: [a, b]
+                    .into_iter()
+                    .filter_map(|f| face_was(body, &done, f))
+                    .collect(),
+                cause: None,
+            },
+        ));
+    }
+    if !open.is_empty() {
+        let mark = cx.scratch.owed_mark();
+        cx.scratch.owe(Owed::EditPairs, None);
+        done.settle(cx.scratch, mark);
+    }
+    done.report = done.report.plus_work(budget.used() - before);
+    Ok(done)
+}
+
+/// The touches of `done`, a move of faces of `body`, between two shells, and whether a pair was left
+/// undecided. One that `body` had ([`was_there`]) is not listed.
+fn new_touches<K>(
+    body: &Brep,
+    done: &Done<K>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Touch>, bool), OffsetError> {
+    let made = &done.body;
+    let pairs = near_pairs(body, made, budget, stop)?;
     if pairs.is_empty() {
         return Ok((Vec::new(), false));
     }
