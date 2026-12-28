@@ -562,6 +562,9 @@ scx tube_window_seam chamfer_convex
 scx tube_window_seam seam_clear
 scx tube_window_seam seam_clear_nurbs
 scx tube_window_seam seam_on_corner
+scx twisted_bar along
+scx twisted_bar along_nurbs
+scx twisted_bar end_small
 scx twisted_star_sweeps arc9_along
 scx twisted_star_sweeps arc9_along_nurbs
 scx twisted_star_sweeps arc9_hole_vertex
