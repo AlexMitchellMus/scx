@@ -1335,13 +1335,19 @@ says Ra 0.8, so the reader keeps it and reports the disagreement. Text alone sup
   is ISO 21920-1 or ISO 1302. One value is the upper limit, two are both. What the symbol says
   besides (the lay, the cut-off, the count, the allowance, the process) is not compared.
 - A hardness text is compared by number, scale, load and dwell time. One that says less than the
-  scale does can contradict, but not agree.
-- A note that agrees with one requirement of its feature is not held against another of it.
+  scale does can contradict, but not agree. The scale is what its name and the number's unit say
+  together (`HV` with the unit `HV30/20`). One space may stand after the letters; with any other
+  it is not compared.
+- A note that agrees with one requirement of its feature is not held against another of it. A
+  descriptive item is held against every representation that has it.
 - A note on the same faces by another shape aspect is looked at too. It is added only where it
   contradicts.
 - Two requirements on the same faces, by the same method and of the same quantity (a parameter; a
   scale at a depth and position), that give different values name each other's link. Each one is
   compared with the 16 before it.
+- The values are read first. Texts, comparisons and relationships take what room is left, each
+  counted before it is gone through. A requirement for which that is not enough says once that it
+  is `Unfinished`.
 
 The tests also break B's face link. Its observation stays in `unbound_surfaces`
 with the reason in `skipped`, keyed by #90121. So does a requirement of the whole part, which is on

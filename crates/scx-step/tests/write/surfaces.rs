@@ -224,6 +224,10 @@ fn a_hardness_text_is_compared_with_its_scale_load_and_dwell_time() {
         ("HV", "640 HRC", differs),
         ("HBW 5/750", "640 HBW 5/750", agree),
         ("HBW 5/750", "640 HBW 10/3000", differs),
+        // One load, however it is written; and digits apart are no one number.
+        ("HV30/20", "640 HV 30.0/20", agree),
+        ("HV30/20", "640 HV 3 0/20", open),
+        ("HV30/20", "640 HV3 0/20", open),
         ("HRC", "640 HRC", agree),
         ("HRC", "HRC 640", agree),
         ("HRC", "HRC 60", differs),
@@ -404,4 +408,153 @@ fn many_links_on_one_representation_meet_a_limit_of_their_own() {
         close(mm(textures(&s.requirement)[0].value), 0.0008, 1e-16);
     }
     assert!(read.unbound_surfaces.is_empty());
+}
+
+/// The hardness of `second`, on the first face.
+fn on_the_first(depth: &str, value: &str) -> String {
+    second(depth, value).replace("$,#90003", "$,#90001")
+}
+
+/// One descriptive item in the representations of two faces, of which it is right for one.
+#[test]
+fn a_shared_text_is_held_against_each_face_it_is_given_for() {
+    let item = "#90700=DESCRIPTIVE_REPRESENTATION_ITEM('indication','640 HV30/20');\n";
+    let with_item = |records: String| {
+        records
+            .replace("#90306),#90102", "#90306,#90700),#90102")
+            .replace("#90506),#90102", "#90506,#90700),#90102")
+    };
+    for (first, other) in [("640.", "450."), ("450.", "640.")] {
+        let two = HARDNESS.replace("640.", first) + &on_the_first("LENGTH_MEASURE(0.3)", other);
+        let read = read_of(&format!("{}{item}", with_item(two)));
+        for s in &read.parts[0].pmi.surfaces {
+            let r = &s.requirement;
+            let right = hardness(r).value == Some(640.0);
+            let expected = if right {
+                vec![]
+            } else {
+                vec![Finding::Disagreement(90700)]
+            };
+            assert_eq!(r.findings, expected, "{first} {}", r.link);
+            assert_eq!(r.text[0].name.as_deref(), Some("indication"));
+        }
+        assert_eq!(read.parts[0].pmi.surfaces.len(), 2);
+    }
+}
+
+/// Two requirements on one face by two features, the note on the second's.
+#[test]
+fn a_note_is_compared_with_the_other_feature_of_its_faces_too() {
+    let aspect = "#90410=SHAPE_ASPECT('',$,$PDS,.T.);\n\
+                  #90411=GEOMETRIC_ITEM_SPECIFIC_USAGE('',$,#90410,$REP,$F1);\n";
+    let deeper = second("LENGTH_MEASURE(1.)", "450.").replace("$,#90003", "$,#90410");
+    let both = &[Finding::Disagreement(90400)][..];
+    let none = &[][..];
+    for (text, expected) in [
+        // Wrong for both, right for its own feature's, right for the other's.
+        ("600 HV30/20", [both, both]),
+        ("450 HV30/20", [none, none]),
+        ("640 HV30/20", [none, both]),
+    ] {
+        let note = note(90400, 90410, text);
+        let read = read_of(&format!("{HARDNESS}{aspect}{deeper}{note}"));
+        let [a, b] = &read.parts[0].pmi.surfaces[..] else {
+            panic!()
+        };
+        let found = [a, b].map(|s| &s.requirement.findings[..]);
+        assert_eq!(found, expected, "{text}");
+    }
+}
+
+/// The scale's own name and the number's unit are read together, whichever says more.
+#[test]
+fn a_scale_and_a_unit_that_says_more_are_compared_as_one() {
+    let differs = &[Finding::Disagreement(90400)][..];
+    let open = &[Finding::NotCompared(90400)][..];
+    let item = "#90308=DESCRIPTIVE_REPRESENTATION_ITEM('scale','SCALE');\n";
+    let stated = |scale: &str, unit: &str| {
+        let records = HARDNESS.replace("#90306),#90102", "#90306,#90308),#90102");
+        let records = records.replace("'HV30/20'", &format!("'{unit}'"));
+        records + &item.replace("SCALE", scale)
+    };
+    for (scale, unit) in [("HV", "HV30/20"), ("HV30/20", "HV")] {
+        for (text, expected) in [
+            ("640 HV", open),
+            ("640 HV10", differs),
+            ("640 HV30/20", &[]),
+            ("600 HV", differs),
+        ] {
+            let records = stated(scale, unit);
+            let r = only(&format!("{records}{}", note(90400, 90003, text)));
+            assert_eq!(r.findings, expected, "{scale}, {unit}: {text}");
+            assert_eq!(hardness(&r).scale.as_deref(), Some(scale));
+            assert_eq!(hardness(&r).unit, Some((90307, unit.to_owned())));
+        }
+        // Another requirement with the whole scale in one name.
+        let other = second("LENGTH_MEASURE(0.3)", "600.");
+        let read = read_of(&format!("{}{other}", stated(scale, unit)));
+        let found: Vec<_> = read.parts[0].pmi.surfaces.iter().collect();
+        assert_eq!(
+            found[0].requirement.findings,
+            [Finding::Disagreement(90501)]
+        );
+        assert_eq!(
+            found[1].requirement.findings,
+            [Finding::Disagreement(90301)]
+        );
+    }
+    // Two that contradict: the unit is named, and a text can't settle which one is meant.
+    let records = stated("HV10", "HV30/20") + &note(90400, 90003, "640 HV10");
+    let expected = [Finding::Disagreement(90307), Finding::NotCompared(90400)];
+    assert_eq!(only(&records).findings, expected);
+}
+
+/// Many links on one representation with many relationships: each link has all of them or says
+/// once that they are not all named, and every value is there.
+#[test]
+fn many_links_and_relationships_do_not_multiply() {
+    const EACH: u64 = 400;
+    let mut records = TEXTURE.replace(
+        "#90201=PROPERTY_DEFINITION_REPRESENTATION(#90200,#90202);",
+        "",
+    );
+    for k in 0..EACH {
+        let (property, link, relation) = (92_000 + k, 93_000 + k, 94_000 + k);
+        records += &format!(
+            "#{property}=PROPERTY_DEFINITION('surface texture',$,#90001);\n\
+             #{link}=PROPERTY_DEFINITION_REPRESENTATION(#{property},#90202);\n\
+             #{relation}=REPRESENTATION_RELATIONSHIP('',$,#90202,#90210);\n"
+        );
+    }
+    let read = read_of(&records);
+    let all = &read.parts[0].pmi.surfaces;
+    assert_eq!(all.len(), 400);
+    let (mut whole, mut cut) = (0, 0);
+    for s in all {
+        let findings = &s.requirement.findings;
+        assert_eq!(textures(&s.requirement).len(), 2);
+        if findings.contains(&Finding::Unfinished) {
+            // The two items that are not read, and the mark.
+            assert_eq!(findings.len(), 3);
+            cut += 1;
+        } else {
+            assert_eq!(findings.len(), 2 + 401);
+            whole += 1;
+        }
+    }
+    // The room is 65,536 entries for a file of this size.
+    assert!(
+        cut > 0 && whole > 0 && whole * 401 <= 1 << 16,
+        "{whole} {cut}"
+    );
+}
+
+/// A note that cannot be read does not hide the next one.
+#[test]
+fn an_unreadable_note_does_not_hide_the_next() {
+    let broken = note(90400, 90003, "640 HV30/20").replace("(#90402)", "$");
+    let next = note(90410, 90003, "600 HV30/20");
+    let r = only(&format!("{HARDNESS}{broken}{next}"));
+    let expected = [Finding::Unread(90400), Finding::Disagreement(90410)];
+    assert_eq!(r.findings, expected);
 }

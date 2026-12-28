@@ -19,7 +19,7 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::representation_params;
 
 use super::losses::{Room, attributes};
-use super::notes::{Budget, described, is_aspect};
+use super::notes::{Budget, Notes, described, is_aspect};
 use super::{FileItem, NoteOn, Pmi, Reader, RecordIds, Skip, Skipped, Symbol, Why};
 
 /// One requirement, on all the faces of the named feature.
@@ -63,8 +63,8 @@ pub struct Requirement {
 pub struct Indication {
     /// The note's property, or the descriptive item.
     pub source: u64,
-    /// The descriptive item's name; empty for a note.
-    pub name: String,
+    /// The descriptive item's name, which may be empty; `None` for a note.
+    pub name: Option<String>,
     /// The text, a line break between two items of a note.
     pub text: String,
 }
@@ -103,7 +103,8 @@ pub struct Hardness {
     /// The name of its scale, with the load and the dwell time where the file writes them there
     /// (`HV30/20`).
     pub scale: Option<String>,
-    /// The unit entity and its name, if the number came with a unit.
+    /// The unit entity and its name, if the number came with a unit. Of the units of a value and
+    /// of a range, the one that says more.
     pub unit: Option<(u64, String)>,
     /// The depth of the observation.
     pub depth: Option<Length>,
@@ -146,6 +147,9 @@ pub enum Finding {
     Disagreement(u64),
     /// The indication cannot be compared to the typed value.
     NotCompared(u64),
+    /// The room for a file's surface data was used up: not every note on its faces was compared,
+    /// or not every relationship of the representation is named.
+    Unfinished,
 }
 
 const TEXTURE: &str = "SURFACE_TEXTURE_REPRESENTATION";
@@ -157,73 +161,113 @@ pub(crate) fn is_surface(e: &Instance) -> bool {
     e.has(TEXTURE) || e.has(HARDNESS)
 }
 
-/// A hardness scale taken apart: its letters, and what is written after them.
+/// A hardness scale taken apart.
+#[derive(Clone, Debug, PartialEq)]
 struct Scale {
     letters: String,
-    /// The ball, the load and the dwell time of a Vickers, Knoop or Brinell scale, as written.
-    conditions: String,
+    /// The sign of a Rockwell scale's ball: `W` tungsten carbide, `S` steel.
+    ball: Option<char>,
+    /// The ball, the load and the dwell time of a Vickers, Knoop or Brinell scale, as far as they
+    /// are written.
+    conditions: Vec<f64>,
 }
 
 impl Scale {
     /// The scales of ISO 6506 (Brinell), 6507 (Vickers), 6508 (Rockwell) and 4545 (Knoop).
     fn parse(name: &str) -> Option<Self> {
-        let name = joined(name);
+        Self::of_words(&name.split_whitespace().collect::<Vec<_>>())
+    }
+
+    /// `HV30/20`, or `HV 30/20` with its one space after the letters. Any other space leaves open
+    /// which digits are one number.
+    fn of_words(words: &[&str]) -> Option<Self> {
+        let (name, conditions) = match *words {
+            [name] => (name.to_ascii_uppercase(), None),
+            [name, conditions] => (name.to_ascii_uppercase(), Some(conditions)),
+            _ => return None,
+        };
         for letters in ["HBW", "HV", "HK"] {
-            let Some(conditions) = name.strip_prefix(letters) else {
+            let Some(rest) = name.strip_prefix(letters) else {
                 continue;
             };
-            let each = |c: &str| decimal(c).is_some() && !c.starts_with(['+', '-']);
-            return (conditions.is_empty() || conditions.split('/').all(each)).then(|| Self {
+            let conditions = match conditions {
+                None => rest,
+                Some(apart) if rest.is_empty() => apart,
+                Some(_) => return None,
+            };
+            let each = conditions.split('/').filter(|_| !conditions.is_empty());
+            return Some(Self {
                 letters: letters.to_owned(),
-                conditions: conditions.to_owned(),
+                ball: None,
+                conditions: each.map(plain).collect::<Option<_>>()?,
             });
         }
-        let rockwell = ball(name.strip_prefix("HR")?);
+        let own = name.strip_prefix("HR").filter(|_| conditions.is_none())?;
         let superficial = ["15", "30", "45"]
             .iter()
-            .find_map(|load| rockwell.strip_prefix(load));
-        let known = match superficial {
-            Some(letter) => ["N", "T", "W", "X", "Y"].contains(&letter),
-            None => ["A", "B", "C", "D", "E", "F", "G", "H", "K"].contains(&rockwell),
+            .find_map(|load| own.strip_prefix(load));
+        let mut letter = superficial.unwrap_or(own).chars();
+        let (scale, ball) = (letter.next()?, letter.next());
+        let known = if superficial.is_some() {
+            "NTWXY"
+        } else {
+            "ABCDEFGHK"
         };
-        known.then_some(Self {
-            letters: name,
-            conditions: String::new(),
+        let good = known.contains(scale) && matches!(ball, None | Some('W' | 'S'));
+        let signs = ball.map_or(0, char::len_utf8);
+        let letters = name.get(..name.len().checked_sub(signs)?)?.to_owned();
+        (good && letter.next().is_none()).then_some(Self {
+            letters,
+            ball,
+            conditions: Vec::new(),
         })
     }
 
     /// Whether the two are one scale; `None` where one says more than the other.
     fn is(&self, other: &Self) -> Option<bool> {
-        if self.letters != other.letters {
-            return (ball(&self.letters) != ball(&other.letters)).then_some(false);
+        let balls = self.ball.zip(other.ball).is_none_or(|(a, b)| a == b);
+        let mut common = self.conditions.iter().zip(&other.conditions);
+        if self.letters != other.letters || !balls || common.any(|(a, b)| !same(*a, *b)) {
+            return Some(false);
         }
-        let (a, b) = (&self.conditions, &other.conditions);
-        if a == b {
-            return Some(true);
+        let whole = self.ball == other.ball && self.conditions.len() == other.conditions.len();
+        whole.then_some(true)
+    }
+
+    /// All that the two say of one scale; `None` where they contradict each other.
+    fn with(self, other: Self) -> Option<Self> {
+        if self.is(&other) == Some(false) {
+            return None;
         }
-        let more = |a: &str, b: &str| {
-            a.strip_prefix(b)
-                .is_some_and(|rest| b.is_empty() || rest.starts_with('/'))
-        };
-        (!more(a, b) && !more(b, a)).then_some(false)
+        let longer = self.conditions.len() >= other.conditions.len();
+        Some(Self {
+            letters: self.letters,
+            ball: self.ball.or(other.ball),
+            conditions: if longer {
+                self.conditions
+            } else {
+                other.conditions
+            },
+        })
     }
 }
 
-/// `text` in capitals and without spaces.
-fn joined(text: &str) -> String {
-    let marks = text.chars().filter(|c| !c.is_whitespace());
-    marks.map(|c| c.to_ascii_uppercase()).collect()
+/// A number of digits and at most a point.
+fn plain(text: &str) -> Option<f64> {
+    let digits = text.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    decimal(text).filter(|_| digits)
 }
 
-/// A Rockwell scale without the sign of its ball (`W` tungsten carbide, `S` steel).
-fn ball(scale: &str) -> &str {
-    let bare = scale.strip_suffix(['W', 'S']).unwrap_or(scale);
-    // `HR30W` is a scale, its W no ball.
-    if bare.ends_with(|c: char| c.is_ascii_alphabetic()) {
-        bare
-    } else {
-        scale
-    }
+/// The words of `text` in capitals, one space between two.
+fn words(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words.join(" ").to_ascii_uppercase()
+}
+
+/// Whether two names may be of one hardness scale.
+fn compatible(a: &str, b: &str) -> bool {
+    let scales = Scale::parse(a).zip(Scale::parse(b));
+    words(a) == words(b) || scales.is_some_and(|(a, b)| a.is(&b) != Some(false))
 }
 
 /// What follows the profile's letter (R, W or P) in the names of the parameters that are heights
@@ -355,26 +399,6 @@ impl Reader<'_> {
                 leave(no_room(why));
                 continue;
             }
-            for &id in related.get(&representation).into_iter().flatten() {
-                requirement.findings.push(Finding::Unread(id));
-            }
-            // Only a note on this very aspect can qualify the observation. In particular a
-            // general note or a symbol on a neighbouring face cannot fill in the value.
-            if let Some(ids) = aspect.and_then(|a| notes.get(&a)) {
-                for &id in ids {
-                    let reps = links
-                        .representations
-                        .get(&id)
-                        .map_or(&[][..], Vec::as_slice);
-                    if self
-                        .indication(id, reps, &mut links.budget, &mut requirement)
-                        .is_err()
-                    {
-                        requirement.findings.push(Finding::Unread(id));
-                        break;
-                    }
-                }
-            }
             requirement.check();
             let faces = self.surface_faces(aspect, room);
             if let Err(why) = &faces {
@@ -382,9 +406,24 @@ impl Reader<'_> {
             }
             placed.push((requirement, faces));
         }
+        // Every value is read before the texts and relationships take of the same room.
+        for (requirement, _) in &mut placed {
+            self.indications(&notes, &mut links, requirement);
+        }
         compare_texts(&mut placed);
         compare_notes(&mut placed, parts, &mut links.budget);
         compare_requirements(&mut placed);
+        for (requirement, _) in &mut placed {
+            let Some(ids) = related.get(&requirement.representation) else {
+                continue;
+            };
+            if links.budget.take(ids.len(), 0).is_ok() {
+                let findings = ids.iter().map(|&id| Finding::Unread(id));
+                requirement.findings.extend(findings);
+            } else {
+                requirement.unfinished();
+            }
+        }
         let mut unbound = Vec::new();
         for (requirement, faces) in placed {
             let Ok((shape, faces)) = faces else {
@@ -396,6 +435,29 @@ impl Reader<'_> {
             pmi.surfaces.push(Surface { faces, requirement });
         }
         unbound
+    }
+
+    /// Adds the notes on the requirement's own feature, `notes` being those of each. In particular
+    /// a general note or a symbol on a neighbouring face says nothing of the value.
+    fn indications(
+        &self,
+        notes: &BTreeMap<u64, Vec<u64>>,
+        links: &mut Notes,
+        requirement: &mut Requirement,
+    ) {
+        let ids = requirement.aspect.and_then(|a| notes.get(&a));
+        for &id in ids.into_iter().flatten() {
+            let reps = links.representations.get(&id);
+            let reps = reps.map_or(&[][..], Vec::as_slice);
+            match self.indication(id, reps, &mut links.budget, requirement) {
+                Ok(()) => (),
+                Err(Skip::TooManyNotes) => {
+                    requirement.unfinished();
+                    return;
+                }
+                Err(_) => requirement.findings.push(Finding::Unread(id)),
+            }
+        }
     }
 
     /// Adds the text of the note `id`, whose representations are `reps`.
@@ -425,7 +487,7 @@ impl Reader<'_> {
         if !lines.is_empty() {
             data.text.push(Indication {
                 source: id,
-                name: String::new(),
+                name: None,
                 text: lines.join("\n"),
             });
         }
@@ -699,7 +761,7 @@ impl Requirement {
         let Some(slot) = slot else {
             self.text.push(Indication {
                 source: id,
-                name: name.to_owned(),
+                name: Some(name.to_owned()),
                 text: text.to_owned(),
             });
             return;
@@ -743,11 +805,7 @@ impl Requirement {
                 check_limits(h.value, h.lower, h.upper, findings);
                 if let Some((unit, name)) = &h.unit {
                     let scale = h.scale.get_or_insert_with(|| name.clone());
-                    let agree = joined(scale) == joined(name)
-                        || Scale::parse(scale)
-                            .zip(Scale::parse(name))
-                            .is_some_and(|(a, b)| a.is(&b) != Some(false));
-                    if !agree {
+                    if !compatible(scale, name) {
                         findings.push(Finding::Disagreement(*unit));
                     }
                 }
@@ -755,6 +813,13 @@ impl Requirement {
                     findings.push(Finding::UnknownScale);
                 }
             }
+        }
+    }
+
+    /// Notes once that not everything about it was gone through.
+    fn unfinished(&mut self) {
+        if !self.findings.contains(&Finding::Unfinished) {
+            self.findings.push(Finding::Unfinished);
         }
     }
 
@@ -789,8 +854,8 @@ impl Requirement {
                 })
             }),
             (Kind::Hardness(a), Kind::Hardness(b)) => {
-                let scale = |h: &Hardness| h.scale.as_deref().and_then(Scale::parse);
-                let one = scale(a).zip(scale(b)).and_then(|(a, b)| a.is(&b)) == Some(true);
+                let scales = a.whole_scale().zip(b.whole_scale());
+                let one = scales.and_then(|(a, b)| a.is(&b)) == Some(true);
                 let depth = match (a.depth, b.depth) {
                     (None, None) => true,
                     (Some(a), Some(b)) => same(a.mm, b.mm),
@@ -824,24 +889,34 @@ fn check_limits(
 }
 
 /// Compares each requirement with its own texts. One feature may have two requirements and a note
-/// for each: a note that agrees with one of them is not held against the other.
+/// for each: a note that agrees with one of them is not held against another of that feature. A
+/// descriptive item is part of its representation, so it is held against that one, whatever other
+/// representation has it too.
 fn compare_texts(placed: &mut [Placed]) {
     let mut agreed = BTreeSet::new();
     let mut said = Vec::with_capacity(placed.len());
     for (requirement, _) in &*placed {
-        let each = |i: &Indication| (i.source, requirement.agrees(&i.text));
-        let texts: Vec<_> = requirement.text.iter().map(each).collect();
-        agreed.extend(texts.iter().filter(|t| t.1 == Some(true)).map(|t| t.0));
-        said.push(texts);
-    }
-    for ((requirement, _), texts) in placed.iter_mut().zip(said) {
-        for (source, agrees) in texts {
-            if !agreed.contains(&source) {
-                requirement.findings.push(match agrees {
-                    Some(false) => Finding::Disagreement(source),
-                    _ => Finding::NotCompared(source),
-                });
+        let mut answers = Vec::with_capacity(requirement.text.len());
+        for text in &requirement.text {
+            let answer = requirement.agrees(&text.text);
+            let note = text.name.is_none();
+            if note && answer == Some(true) {
+                agreed.insert((requirement.aspect, text.source));
             }
+            answers.push((text.source, note, answer));
+        }
+        said.push(answers);
+    }
+    for ((requirement, _), answers) in placed.iter_mut().zip(said) {
+        for (source, note, answer) in answers {
+            let elsewhere = note && agreed.contains(&(requirement.aspect, source));
+            if answer == Some(true) || elsewhere {
+                continue;
+            }
+            requirement.findings.push(match answer {
+                Some(false) => Finding::Disagreement(source),
+                _ => Finding::NotCompared(source),
+            });
         }
     }
 }
@@ -865,34 +940,39 @@ fn by_faces(placed: &[Placed]) -> BTreeMap<(u64, Vec<FileItem>), Vec<usize>> {
     out
 }
 
-/// Compares the requirements with the notes that are on the same faces by a feature of their own,
-/// as systems write that give each annotation one. Only one that contradicts is added: any other
-/// may be about something else.
+/// Compares the requirements with the notes that are on the same faces by another feature, as
+/// systems write that give each annotation one. Only one that contradicts is added: any other may
+/// be about something else, as may one that agrees with any requirement on these faces.
+///
+/// Each requirement a note comes to is counted in `budget` first. Where that has no room nothing
+/// more is compared, and the requirements on the faces of the notes left are marked, each once.
 fn compare_notes(placed: &mut [Placed], parts: &Parts, budget: &mut Budget) {
-    let known: BTreeSet<u64> = placed
-        .iter()
-        .flat_map(|(r, _)| r.text.iter().map(|i| i.source))
-        .collect();
-    let by_faces = by_faces(placed);
+    // The notes on a requirement's own feature are compared already.
+    let mut own = BTreeSet::new();
+    for (k, (requirement, _)) in placed.iter().enumerate() {
+        let notes = requirement.text.iter().filter(|i| i.name.is_none());
+        own.extend(notes.map(|i| (k, i.source)));
+    }
+    let mut by_faces = by_faces(placed);
+    let mut full = false;
     for (&shape, (pmi, ids)) in parts {
         for (note, &source) in pmi.notes.iter().zip(&ids.notes) {
             let NoteOn::Items(items) = &note.on else {
                 continue;
             };
-            if known.contains(&source) {
-                continue;
-            }
-            let Some(at) = by_faces.get(&on_faces(shape, items)) else {
+            let on = on_faces(shape, items);
+            let Some(at) = by_faces.get(&on) else {
                 continue;
             };
             let text = note.text();
-            if budget
-                .take(at.len(), text.len().saturating_mul(at.len()))
-                .is_err()
-            {
-                for &k in at {
+            full = full
+                || budget
+                    .take(at.len(), text.len().saturating_mul(at.len()))
+                    .is_err();
+            if full {
+                for k in by_faces.remove(&on).into_iter().flatten() {
                     if let Some((r, _)) = placed.get_mut(k) {
-                        r.findings.push(Finding::NotCompared(source));
+                        r.unfinished();
                     }
                 }
                 continue;
@@ -904,12 +984,13 @@ fn compare_notes(placed: &mut [Placed], parts: &Parts, budget: &mut Budget) {
             }
             for (&k, agrees) in at.iter().zip(answers) {
                 if agrees == Some(false)
+                    && !own.contains(&(k, source))
                     && let Some((r, _)) = placed.get_mut(k)
                 {
                     r.findings.push(Finding::Disagreement(source));
                     r.text.push(Indication {
                         source,
-                        name: String::new(),
+                        name: None,
                         text: text.clone(),
                     });
                 }
@@ -931,7 +1012,7 @@ fn compare_requirements(placed: &mut [Placed]) {
                 let (Some((x, _)), Some((y, _))) = (placed.get(a), placed.get(b)) else {
                     continue;
                 };
-                let method = |r: &Requirement| r.method.as_deref().map(joined);
+                let method = |r: &Requirement| r.method.as_deref().map(words);
                 if x.representation != y.representation
                     && method(x) == method(y)
                     && x.contradicts(y)
@@ -1053,25 +1134,41 @@ impl Hardness {
             return;
         };
         if let Some((_, known)) = &self.unit {
-            if joined(known) != joined(name) {
+            if !compatible(known, name) {
                 findings.push(Finding::Disagreement(unit));
+                return;
             }
-        } else {
-            self.unit = Some((unit, name.to_owned()));
+            let known = Scale::parse(known);
+            let both = known.clone().zip(Scale::parse(name));
+            if both.and_then(|(a, b)| a.with(b)) == known {
+                return;
+            }
+        }
+        self.unit = Some((unit, name.to_owned()));
+    }
+
+    /// The scale with what its name and the unit's say together; `None` where either is unknown or
+    /// they contradict each other.
+    fn whole_scale(&self) -> Option<Scale> {
+        let named = Scale::parse(self.scale.as_deref()?)?;
+        match &self.unit {
+            Some((_, unit)) => named.with(Scale::parse(unit)?),
+            None => Some(named),
         }
     }
 
     /// Compares one line: `60 HRC`, `HRC 60`, or `640 HV 30/20` with the load and the dwell time.
     fn agrees(&self, line: &str) -> Option<bool> {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let (value, scale) = match words[..] {
-            [value, ref scale @ ..] if let Some(v) = decimal(value) => (v, scale.concat()),
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let (value, said) = match parts[..] {
+            [value, ref scale @ ..] if let Some(v) = decimal(value) => (v, Scale::of_words(scale)?),
             // In `HV 30` the number may be the load.
-            [scale, value] if joined(scale).starts_with("HR") => (decimal(value)?, scale.into()),
+            [scale, value] if words(scale).starts_with("HR") => {
+                (decimal(value)?, Scale::parse(scale)?)
+            }
             _ => return None,
         };
-        let said = Scale::parse(&scale)?;
-        let one = said.is(&Scale::parse(self.scale.as_deref()?)?);
+        let one = said.is(&self.whole_scale()?);
         if one == Some(false) {
             return one;
         }
@@ -1081,5 +1178,92 @@ impl Hardness {
             _ => return None,
         };
         if equal { one } else { Some(false) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pmi::Note;
+
+    /// The hardness 640 HV30/20 on the first face, by the feature 1.
+    fn requirement(link: u64) -> Placed {
+        let requirement = Requirement {
+            link,
+            property: link,
+            aspect: Some(1),
+            representation: link,
+            kind: Kind::Hardness(Hardness {
+                value: Some(640.0),
+                scale: Some("HV30/20".to_owned()),
+                ..Hardness::default()
+            }),
+            method: None,
+            standard: None,
+            edition: None,
+            text: Vec::new(),
+            findings: Vec::new(),
+        };
+        (requirement, Ok((9, vec![FileItem::Face(5)])))
+    }
+
+    /// 50 requirements and 1,000 notes on one face, with room for two notes: those are compared
+    /// (100 visits, counted), and then each requirement is marked once (50 more).
+    #[test]
+    fn notes_past_the_room_mark_each_requirement_once() {
+        let mut placed: Vec<Placed> = (0..50).map(requirement).collect();
+        let mut parts = Parts::new();
+        let (pmi, ids) = parts.entry(9).or_default();
+        for k in 0..1000 {
+            let on = NoteOn::Items(vec![FileItem::Face(5)]);
+            pmi.notes.push(Note::new("600 HV30/20", on));
+            ids.notes.push(1000 + k);
+        }
+        let mut budget = Budget::of(120, 1 << 20);
+        compare_notes(&mut placed, &parts, &mut budget);
+        assert_eq!(budget.left().0, 20);
+        for (r, _) in &placed {
+            let expected = [
+                Finding::Disagreement(1000),
+                Finding::Disagreement(1001),
+                Finding::Unfinished,
+            ];
+            assert_eq!(r.findings, expected);
+            assert_eq!(r.text.len(), 2);
+        }
+    }
+
+    #[test]
+    fn a_scale_is_read_by_its_words() {
+        let scale = |text: &str| Scale::parse(text);
+        for (a, b, expected) in [
+            ("HV30/20", "hv 30.0/20", Some(true)),
+            ("HV30/20", "HV30", None),
+            ("HV30/20", "HV3", Some(false)),
+            ("HBW 5/750", "HBW5/750", Some(true)),
+            ("HRB", "HRBW", None),
+            ("HRBS", "HRBW", Some(false)),
+            ("HR30W", "HR30WS", None),
+            ("HR30N", "HR15N", Some(false)),
+        ] {
+            let (a, b) = (scale(a).unwrap(), scale(b).unwrap());
+            assert_eq!(a.is(&b), expected, "{a:?} {b:?}");
+            assert_eq!(b.is(&a), expected, "{a:?} {b:?}");
+        }
+        for text in [
+            "HV 3 0/20",
+            "HV3 0/20",
+            "HV30/",
+            "HV-30",
+            "HV30/20s",
+            "HR",
+            "HRZ",
+            "HRCC",
+            "HRBWW",
+            "HRC 60",
+            "",
+        ] {
+            assert_eq!(scale(text), None, "{text}");
+        }
     }
 }

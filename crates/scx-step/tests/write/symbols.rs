@@ -712,8 +712,8 @@ fn texture_and_hardness_keep_their_own_faces_units_and_text() {
     assert_eq!(t.edition.as_deref(), Some("2021"));
     let [said] = &t.text[..] else { panic!() };
     assert_eq!(
-        (said.source, &said.name[..], &said.text[..]),
-        (90104, "", r"SRFMRR\w\w\wTURN\w0.8 / Ra 0.8")
+        (said.source, said.name.as_deref(), &said.text[..]),
+        (90104, None, r"SRFMRR\w\w\wTURN\w0.8 / Ra 0.8")
     );
     assert!(t.findings.is_empty(), "{:?}", t.findings);
     let range = parameter(&t.kind);
@@ -841,8 +841,8 @@ fn a_hardness_unit_names_the_scale_without_converting_the_number() {
     assert_eq!(h.unit, Some((90127, "HRC".to_owned())));
     let [said] = &data.text[..] else { panic!() };
     assert_eq!(
-        (said.source, &said.name[..], &said.text[..]),
-        (90125, "text", "60 HV")
+        (said.source, said.name.as_deref(), &said.text[..]),
+        (90125, Some("text"), "60 HV")
     );
     assert_eq!(data.findings, [Finding::Disagreement(90125)]);
 }
