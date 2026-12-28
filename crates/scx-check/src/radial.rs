@@ -1462,13 +1462,19 @@ pub(crate) fn run(
         let share = budget.remaining() / (n - i) as u64;
         let mut sub = Budget::new(share);
         one(edge, zone, contact, scope, proofs, &mut sub, stop, &mut out);
-        // The certificate ends at a set flag as at a spent share: no answer is made of it.
-        stop.check().map_err(|_| CheckError::Cancelled)?;
         out.short |= sub.used() > share;
-        // A share is at most what is left, so this charge fits.
-        budget.record(sub.used().min(share));
+        hand_back(budget, &sub, stop)?;
     }
     Ok(out)
+}
+
+/// Charges `budget` with what an edge's certificate spent of its share `sub`, then asks `stop`:
+/// the certificate ends at a set flag as at a spent share, so no answer is made of it, and its
+/// work is told all the same.
+fn hand_back(budget: &mut Budget, sub: &Budget, stop: &Stop) -> Result<(), CheckError> {
+    // A share is at most what is left, so this charge fits.
+    budget.record(sub.used().min(sub.limit()));
+    stop.check().map_err(|_| CheckError::Cancelled)
 }
 
 /// Whether the angles of an edge's consecutive pairs, none tied, turn once about it
@@ -2461,6 +2467,25 @@ mod tests {
         let rim = Extent2d::from_bounds(0.0, 1.0, 1.0, 1.0).unwrap();
         let own = round.normal_over(rim).unwrap();
         assert!(own.z.lo < 0.0 && own.z.hi > 0.0, "{own:?}");
+    }
+
+    /// A stop that comes in an edge's certificate ends the check, and what the edge spent is told.
+    #[test]
+    fn a_stopped_edges_work_is_charged() {
+        let (run, set) = (Stop::new(), Stop::new());
+        set.set();
+        // spent within the share, and past it: a charge that fails is recorded, the share is told
+        for (spent, told) in [(4, 4), (11, 10)] {
+            for stop in [&run, &set] {
+                let mut budget = Budget::new(100);
+                budget.record(7);
+                let mut sub = Budget::new(10);
+                sub.record(spent);
+                let ended = super::hand_back(&mut budget, &sub, stop);
+                assert_eq!(ended.is_err(), stop.check().is_err());
+                assert_eq!(budget.used(), 7 + told);
+            }
+        }
     }
 
     /// An edge of a block, one use straight along a net of 4,096 spans in the other face's own
