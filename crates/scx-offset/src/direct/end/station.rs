@@ -51,21 +51,18 @@ fn interior(
                     _ => None,
                 });
                 let sides = planes.next().zip(planes.next());
-                match curve {
-                    scx_curve::Curve::Line(l) => {
-                        let away = if e.start().id() == v.id() { 1. } else { -1. };
-                        let l = l.direction() * away;
-                        match sides {
-                            Some((f, g)) => chords.push((l, [f, g])),
-                            None => ruling = Some(l),
-                        }
+                if let scx_curve::Curve::Line(l) = curve {
+                    let away = if e.start().id() == v.id() { 1. } else { -1. };
+                    let l = l.direction() * away;
+                    match sides {
+                        Some((f, g)) => chords.push((l, [f, g])),
+                        None => ruling = Some(l),
                     }
-                    _ => {
-                        if near_end(curve, *interval, q, (p, n), contact, acc)? {
-                            return None;
-                        }
-                        arc = true;
+                } else {
+                    if near_end(curve, *interval, q, (p, n), contact, acc)? {
+                        return None;
                     }
+                    arc = true;
                 }
             }
             for (l, sides) in &chords {
