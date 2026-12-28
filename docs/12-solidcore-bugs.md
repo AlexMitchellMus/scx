@@ -554,6 +554,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`square-ended-round-refused-on-a-body-read-back`](#square-ended-round-refused-on-a-body-read-back): a round of a front edge either side of a boss is refused once the body has been stored and read back.
 - [`grazing-union-invalid-on-operands-read-back`](#grazing-union-invalid-on-operands-read-back): the acid test's near-touching union is valid on the bodies as built and fails solidcore's check on the same bodies read back.
 - [`end-past-the-last-of-its-sloping-cut`](#end-past-the-last-of-its-sloping-cut): a bar end moved out to where a sloping cut takes the last of it gives the bar without the cut, without a word.
+
+- [`post-across-the-rim-moved-refused`](#post-across-the-rim-moved-refused): a round post moved by its wall across the rim of the face it stands on, either way, is refused, but for some short moves
 - [`bevel-between-two-moved-walls-refused`](#bevel-between-two-moved-walls-refused): a bevel whose two walls, or a wall and an end, are offset together is refused once they pass the place where it closes.
 
 - [`cap-past-a-chord-s-end-refused`](#cap-past-a-chord-s-end-refused): a sloping end of a clipped bar offset towards or past the end of the flat's chord is refused.
@@ -10168,6 +10170,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (58b1877ee3): right up to 0.75. At 0.750001 it is 0.400 too large, at 0.875 0.677 too large. With flats at 9.5 and a chamfer of 0.125 it is 0.048 too small 5e-7 past the contact and 0.074 too large 5e-4 past it. The body passes solidcore's own check. The same bevel cut on the moved stock is refused there (`TooLarge`).
 - scx: right on both sides of the contact (PF10735), and back again on this plain stock. Refused by name: a stop about a resolution long, and with a bore in the cap the move back, or any move where the bore is wide (`Delete(MeetsOtherFaces)`, PF10855).
 - Evidence: crates/scx-offset/tests/direct/reclip.rs.
+
+### `post-across-the-rim-moved-refused`
+
+**A round post moved across the rim of the face it stands on is refused.**
+
+- Input: a cube of 20 mm, or a round bar of radius 10 and 20 high, with a round post of radius 3 and 6 high on its top. The post's wall is moved sideways as one face, from x 0, 8 or 11.5 to places between 0 and 14.
+- Truth: the post stands on the plane of the top wherever its axis is, so the volume does not change: 8000 + 54 pi and 2054 pi, by hand.
+- solidcore (a892a8b7ea, `transform_face`): right while the post stays wholly on the top (0 to 4 and 6.9), at the hair 7.00001, and for some short moves over the rim (8 to 8.5, 11.5 to 12 and to 14). Refused from 0 to 7.1, 8, 8.5, 12 and 14, from 8 and 11.5 back to 0, 4 and 6.9, and from 8 to 12 and 14.
+- scx: builds them by `direct::move_faces`. A post that only touches the rim, at 7 and 13, is refused by both.
+- Row: PF11273. Evidence: crates/scx-offset/tests/direct/overhung.rs and `an_overhanging_post_can_move_back_across_the_rim` in crates/scx-offset/tests/direct.rs.
 
 ### `bevel-between-two-moved-walls-refused`
 
