@@ -23,6 +23,27 @@ fn patch() -> Mesh {
     }
 }
 #[test]
+fn a_flat_sliver_can_use_its_broad_neighbor() -> Result<(), MeshError> {
+    for x in [0., -1., 1.] {
+        let mut m = patch();
+        m.vertices[2] = [x, 0., 0.];
+        let count =
+            m.improve_slivers(&Plane(1.), 0.0001, &mut Budget::unlimited(), &Stop::new())?;
+        if x == 0. {
+            assert_eq!(count, 1);
+            for &face in &m.triangles {
+                assert!(shape(m.triangle(face)?).is_some_and(|(n, h, _)| n[2] > 0. && h > 0.1));
+            }
+        } else {
+            // Coincident endpoints would leave another zero-area face.
+            assert_eq!(count, 0);
+            assert_eq!(m.triangles, patch().triangles);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn either_winding_and_field_scale() -> Result<(), MeshError> {
     for s in [1., 1e-12, -1e10] {
         let mut m = patch();

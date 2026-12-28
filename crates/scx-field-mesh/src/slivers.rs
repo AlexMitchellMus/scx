@@ -46,7 +46,9 @@ fn shape([a, b, c]: [Vec3; 3]) -> Option<(Vec3, f64, usize)> {
     let [x, y, z] = edges[0].map(|v| v / length);
     let [u, v, w] = edges[1].map(|v| v / length);
     let n = [y * w - z * v, z * u - x * w, x * v - y * u];
-    Some((unit(n)?, norm(n), longest))
+    // A collinear face can supply a long edge. Its broad neighbor
+    // supplies the normal. Both replacements still need positive area.
+    Some((unit(n).unwrap_or([0.; 3]), norm(n), longest))
 }
 
 fn dot([a, b, c]: Vec3, [x, y, z]: Vec3) -> f64 {
