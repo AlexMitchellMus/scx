@@ -44602,8 +44602,12 @@ mod fit_named {
     }
 }
 
-/// How far circle `b` lies from circle `a` at most: their centres apart, plus the radii
-/// apart, plus `b`'s radius times the sine of the angle between their planes.
+/// How far apart the circles `a` and `b` look, to screen pairs with: their centres apart, plus the
+/// radii apart, plus how high `b` rises over a plane parallel to `a`'s (its radius times the sine of
+/// the angle between the planes). The distance of the two where their planes agree. No bound where
+/// they do not: a tilted circle also draws in towards the axis, so a point of it can be farther from
+/// the other circle than this (review 1369C). What must hold all along asks
+/// [`circle_on_arc`](scx_curve::circle_gap::circle_on_arc) or [`along_within`].
 fn same_circle(a: &Circle, b: &Circle) -> f64 {
     let (na, nb) = (a.frame().z().as_vec(), b.frame().z().as_vec());
     let sin = na.cross(nb).length();

@@ -9,18 +9,18 @@ use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Draft, EdgeId, EdgeShape, FaceId, FaceRecord, LoopRecord, VertexId};
+use scx_curve::circle_gap::circle_on_arc;
 use scx_curve::{Circle, Curve, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
+use scx_num::math::EFF_ZERO_RAD;
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::Resolution;
 use scx_num::vector3d::Point3;
 use scx_surface::pcurve_of;
 
-use super::{
-    InsertError, along_within, inside, invert_on, not_told, piece_distance, round_holds,
-    same_circle,
-};
+use super::{InsertError, along_within, inside, invert_on, not_told, round_holds, same_circle};
 
 /// Pays for `steps` places about to be looked at, and looks whether to stop: before every walk of a
 /// ring's lists, one that finds nothing too.
@@ -218,24 +218,10 @@ impl<'a> RingReader<'a> {
             if (self.apart)([(o.piece.edge, o.over), (n.piece.edge, n.over)], budget)? {
                 return unmatched();
             }
-            if told == Told::Circle {
-                if !self.runs_with(n, o, within, budget)? {
-                    return unmatched();
-                }
-                continue;
-            }
-            for (on, x) in [(*o, *n), (*n, *o)] {
-                match along_within(
-                    (on.curve, &on.over),
-                    (x.curve, &x.over),
-                    self.reach,
-                    budget,
-                    self.stop,
-                )? {
-                    Some(true) => {}
-                    Some(false) => return unmatched(),
-                    None => open = true,
-                }
+            match self.runs_with(n, o, within, budget)? {
+                Some(true) => {}
+                Some(false) => return unmatched(),
+                None => open = true,
             }
         }
         if open {
@@ -526,34 +512,44 @@ impl<'a> RingReader<'a> {
         Ok(Some(pairs))
     }
 
-    /// Whether the stretch `n` of a circle runs along the stretch `o`, between the same vertices, of
-    /// one `within` that of it everywhere ([`same_circle`]): the two are then one stretch, or the two
-    /// halves of a turn, and the middle of `n` says which. Its ends may lie past those of `o`, where
-    /// they are the farthest from it.
+    /// Whether the stretches `n` and `o` run along each other from end to end, each `within` that of
+    /// the other everywhere; `None` where that is not decided.
     ///
-    /// In closed form: a search for the gap of two arcs ends with a bracket too wide to say anything
-    /// of two that are just the reach apart (row `PF10289`).
+    /// Two arcs about one axis in parallel planes ([`one_axis`]) are a constant gap apart, and each is
+    /// bounded over its own angles against the other's in closed form ([`circle_on_arc`]): a search
+    /// for that gap ends with a bracket too wide to say anything of two that are just the reach apart
+    /// (row `PF10289`). The gap of any other two, tilted or off one axis, changes along them, and what
+    /// holds at their ends and middles says nothing of the rest: it is searched for both ways.
     fn runs_with(
         &self,
         n: &Stretch<'_>,
         o: &Stretch<'_>,
         within: f64,
         budget: &mut Budget,
-    ) -> Result<bool, InsertError> {
-        let (Curve::Circle(c), Curve::Circle(d)) = (n.curve, o.curve) else {
-            return Ok(false);
-        };
-        if same_circle(d, c) > within {
-            return Ok(false);
+    ) -> Result<Option<bool>, InsertError> {
+        self.pay(2, budget)?;
+        if let (Curve::Circle(c), Curve::Circle(d)) = (n.curve, o.curve)
+            && one_axis(c, d)
+            && circle_on_arc(c, n.over, d, o.over, within)
+            && circle_on_arc(d, o.over, c, n.over, within)
+        {
+            return Ok(Some(true));
         }
-        for t in [n.over.min(), n.over.mid(), n.over.max()] {
-            self.pay(1, budget)?;
-            let off = piece_distance(o.curve, &o.over, c.point(t), budget, self.stop)?;
-            if off.is_none_or(|off| off > within) {
-                return Ok(false);
+        let mut all = Some(true);
+        for (on, x) in [(o, n), (n, o)] {
+            match along_within(
+                (on.curve, &on.over),
+                (x.curve, &x.over),
+                self.reach,
+                budget,
+                self.stop,
+            )? {
+                Some(true) => {}
+                Some(false) => return Ok(Some(false)),
+                None => all = None,
             }
         }
-        Ok(true)
+        Ok(all)
     }
 
     /// The faces edge `e` bounds beside the ring.
@@ -591,6 +587,23 @@ impl<'a> RingReader<'a> {
     fn point(&self, v: VertexId) -> Option<Point3> {
         self.draft.vertex(v).map(scx_brep::Vertex::point)
     }
+}
+
+/// Whether two circles stand about one axis in parallel planes, but for the rounding of their
+/// coordinates: the gap between them is then the same all round.
+fn one_axis(a: &Circle, b: &Circle) -> bool {
+    let (p, q, z) = (
+        a.frame().origin(),
+        b.frame().origin(),
+        b.frame().z().as_vec(),
+    );
+    let place = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+    let far = place(p)
+        .max(place(q))
+        .max(a.radius().mm())
+        .max(b.radius().mm());
+    a.frame().z().as_vec().cross(z).length() <= EFF_ZERO_RAD
+        && (p - q).cross(z).length() <= rounding_of_copies(far).mm()
 }
 
 /// The ends of `side`, each once.
@@ -859,6 +872,60 @@ pub(super) mod tests {
             let top = face(&mut draft, plane(), &[&old, &new]);
             let got = read(&draft, top, &new, &old).unwrap();
             assert_eq!(got.is_none(), spike, "{got:?}");
+        }
+    }
+
+    /// Two circles about the origin, both from the X axis and split at 60 degrees, the first of
+    /// `radii` tilted about that axis by the angle of sine `sin`, as the two rims of a ring. The rim
+    /// `new` of the two is the new one, and lies on faces that hold the other.
+    fn tilted(radii: [f64; 2], sin: f64, new: usize) -> Result<Option<Taken>, InsertError> {
+        let mut draft = Draft::new();
+        let z = Vec3::new(0.0, -sin, (1.0 - sin * sin).sqrt());
+        let frames = [
+            Frame::new(Point3::ORIGIN, z, Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+            up(0.0),
+        ];
+        let rims = [0, 1].map(|k: usize| {
+            let circle = Circle::new(frames[k], mm(radii[k]), Sense::Forward).unwrap();
+            let [a, b] = [0.0, PI / 3.0].map(|t| {
+                let v = VertexRecord::new(circle.point(t));
+                draft.add_vertex(v).unwrap()
+            });
+            [([0.0, PI / 3.0], [a, b]), ([PI / 3.0, TAU], [b, a])].map(|([from, to], ends)| {
+                let shape = EdgeShape::Curve {
+                    curve: Curve::Circle(circle),
+                    interval: Extent1d::new(from, to).unwrap(),
+                };
+                draft.add_edge(EdgeGeom::new(shape, ends)).unwrap()
+            })
+        });
+        let old = 1 - new;
+        for e in rims[new] {
+            face(&mut draft, Surface::Plane(Plane::new(frames[old])), &[&[e]]);
+        }
+        let top = Surface::Plane(Plane::new(up(0.0)));
+        let top = face(&mut draft, top, &[&rims[new], &rims[old]]);
+        read(&draft, top, &rims[new], &rims[old])
+    }
+
+    /// Review 1369C: two tilted circles whose ends and middles are all within the reach of each other,
+    /// and which part by more at 270 degrees, inside the long arc. They are not one, whichever of the
+    /// two is new. The controls, one with half the tilt and one about one axis, are.
+    #[test]
+    fn tilted_circles_that_part_between_their_middles_are_not_one() {
+        // the reach is 1.21 times 2e-5 here
+        let (r, big) = (1.21e-4, 1.210_012_1e-4);
+        let sin: f64 = 0.1999;
+        let (h, out) = (r * sin, big - r * (1.0 - sin * sin).sqrt());
+        assert!(scx_num::fmath::hypot(h, out) > REACH && r * sin + big - r < REACH);
+        for new in [0, 1] {
+            let got = tilted([r, big], sin, new);
+            assert!(!matches!(got, Ok(Some(_))), "{new}: {got:?}");
+            for clear in [0.1, 0.0] {
+                let got = tilted([r, big], clear, new);
+                let taken = got.unwrap().unwrap();
+                assert_eq!(taken.pairs.len(), 2, "{new} {clear}");
+            }
         }
     }
 }
