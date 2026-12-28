@@ -2450,10 +2450,10 @@ fn a_tight_bend_s_chords_are_halved_on_the_curve() {
     let mut old = vs.iter().peekable();
     for v in &got {
         if old.next_if(|o| o.p == v.p).is_none() {
-            // solved to the march's coincidence, an eighth of the bar, and no farther from the
-            // field side than its residual says
+            // solved to rounding (row PF11281), and no farther from the field side than its
+            // residual says
             let off = (scx_num::fmath::hypot(v.p.x, v.p.y) - r).abs();
-            assert!(off <= 1e-6 / super::PROVED_SHARE, "{off}");
+            assert!(off <= 1e-15, "{off}");
             assert!(off <= v.residual + 1e-15, "{off} {v:?}");
             assert!(v.p.z == 0.0 && v.err > 0.0, "{v:?}");
         }
@@ -2515,7 +2515,7 @@ fn a_run_that_touches_its_extent_s_side_keeps_its_cubics() {
 #[test]
 fn a_run_that_passes_beside_its_extent_s_side_keeps_its_slope() {
     let e = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
-    for off in [0.0, 2.0_f64.powi(30)] {
+    for off in [0.0, f64::from(1_u32 << 30)] {
         let at = |x: f64, y: f64| Point3::new(x, y, off);
         let ns = Surface::Plane(Plane::new(
             Frame::new(at(0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),

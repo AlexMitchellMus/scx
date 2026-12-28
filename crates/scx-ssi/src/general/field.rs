@@ -5444,9 +5444,10 @@ fn chords_cosine(a: Point3, m: Point3, b: Point3) -> f64 {
 /// quarter as far off it, so a smooth bend's spans come within the limit.
 ///
 /// So are the spans at a vertex that turns that far with a radius under [`TIGHT_BEND`] times the
-/// least the curve check allows the run, cubic or not (row PF11281). The parabola's slopes leave
-/// the cubic's curvature out by as much as the bend's changes over a span, so at 8 degrees a
-/// vertex a bend of least radius `1.03e-4` was written with `9.86e-5`, under the check's `1e-4`.
+/// least the curve check allows the run, cubic or not, down to [`TIGHT_SPAN`] (row PF11281). The
+/// parabola's slopes leave the cubic's curvature out by as much as the bend's changes over a span,
+/// so at 8 degrees a vertex a bend of least radius `1.03e-4` was written with `9.86e-5`, under the
+/// check's `1e-4`.
 ///
 /// Where no work is spent; none of it says whether the curve is smooth there. A vertex whose turn
 /// does not fall by a quarter when its spans are halved is left, as halving does not help it (a
@@ -5516,8 +5517,8 @@ fn bent_through(
         move |i: usize| (radii.get(i - 1)).is_some_and(|&r| r < TIGHT_BEND * least)
     };
     // The point halving the chord from `a` to `b`, with its bound (above).
-    let mut halved = |a: &Placed, b: &Placed| -> Result<Option<Placed>, SsiError> {
-        if (b.p - a.p).length() <= 2.0 * INNER_POLE_ZONE {
+    let mut halved = |a: &Placed, b: &Placed, least: f64| -> Result<Option<Placed>, SsiError> {
+        if (b.p - a.p).length() <= least {
             return Ok(None);
         }
         let end = |v: &Placed| {
@@ -5566,13 +5567,18 @@ fn bent_through(
             let (Some(a), Some(m), Some(b)) = (vs.get(i - 1), vs.get(i), vs.get(i + 1)) else {
                 continue;
             };
+            let least = if chord(i - 1) || chord(i) {
+                2.0 * INNER_POLE_ZONE
+            } else {
+                TIGHT_SPAN
+            };
             let mut near = [a.p, b.p];
             let mut new = [None, None];
             for (k, (x, y)) in [(a, m), (m, b)].into_iter().enumerate() {
                 let span = i - 1 + k;
                 let got = match add.get(&span) {
                     Some(v) => Some(*v),
-                    None => halved(x, y)?,
+                    None => halved(x, y, least)?,
                 };
                 if let (Some(v), Some(p), Some(slot)) = (got, near.get_mut(k), new.get_mut(k)) {
                     (*p, *slot) = (v.p, Some((span, v)));
@@ -5608,10 +5614,15 @@ fn bent_through(
     Ok((vs, halves))
 }
 
-/// The part of the curve check's least radius under which [`bent_through`] writes a bend on
-/// spans of a degree: twice it, well past the few percent a cubic on spans of eight degrees is
-/// out by.
+/// How many times the curve check's least radius a bend may be for [`bent_through`] to halve its
+/// spans whether they are chords or not: well past the few percent a cubic on spans of eight
+/// degrees is out by.
 const TIGHT_BEND: f64 = 2.0;
+
+/// The longest span [`bent_through`] leaves in such a bend, mm: its halves are four of the check's
+/// inner pole zones and up. A bend cut off as an edge of its own ([`scx_curve::bend_pieces`]) is cut
+/// inside a span, and with spans of `1.2e-6` there no cut left both its parts out of that zone.
+const TIGHT_SPAN: f64 = 8.0 * INNER_POLE_ZONE;
 
 /// The rounds [`bent_through`] halves spans in at most: from the field's own step to the
 /// check's place in halvings, `log2(1e-2 / 1e-6)`.
