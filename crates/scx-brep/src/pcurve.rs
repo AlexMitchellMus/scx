@@ -69,13 +69,13 @@ use scx_num::interval::{Ivl, round_up};
 use scx_num::math::EFF_ZERO;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{Ended, FitError};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, Closest, CurveKind, Definition, GapError, GapRoute, PcurveAim, PcurveError,
-    PcurveFitError, Pole, Short, Standing, Surface, SurfaceKind, curve_surface_gap,
+    PcurveFitError, Pole, Short, Sphere, Standing, Surface, SurfaceKind, curve_surface_gap,
     flat_projection, is_chart_image, lifts_in_kind, pcurve_edge_gap, pcurve_edge_gap_then,
     pcurve_gap_route, pcurve_gap_under, pcurve_net_proof, pcurve_of_projection, pcurve_seen_gap,
     pcurve_standing, rounding_covers_radius, ruling_past_apex, samples_bound_a_turn,
@@ -1468,7 +1468,11 @@ impl Draft {
                                     ),
                                     PcurveError::NoClosedForm { .. }
                                         if matches!(curve, Curve::Circle(_))
-                                            || matches!(surface, Surface::Procedural(_)) =>
+                                            || matches!(surface, Surface::Procedural(_))
+                                            || matches!(
+                                                (curve, surface),
+                                                (Curve::Nurbs(_), Surface::Sphere(_))
+                                            ) =>
                                     {
                                         let vertex = [view.start(), view.end()].map(|v| {
                                             v.map(|v| (v.point(), reach(v.accuracy(), zone)))
@@ -3734,6 +3738,77 @@ fn circle_to_pole(
     Circle::new(frame, Length::from_mm(to.length()), c.sense()).ok()
 }
 
+/// The spline `curve` of the ball `ball` over `interval`, moved on the ball so that each end within
+/// `zone` of a pole and held to it ([`held_to_pole`]) is at the pole, and an end that is not stays;
+/// `None` where neither end is moved.
+///
+/// Each place `p` moves by `w x (p - o)`, `o` the ball's centre: a turn of the ball to first order,
+/// so the curve stays on the ball, and by no more than its ends do. `w` runs evenly over the
+/// interval from the first end's turn to the last's, read at the control points' own parameters,
+/// and a translation that runs evenly too takes up what that leaves at the two ends.
+///
+/// The curve is not cut to the interval: a section cut a rounding past one of its knots would get
+/// a span that long, over which no fit is proved.
+fn spline_to_poles(
+    curve: &NurbsCurve<3>,
+    ball: &Sphere,
+    interval: Extent1d,
+    zone: f64,
+    held: [Option<(Point3, f64)>; 2],
+) -> Option<NurbsCurve<3>> {
+    let o = ball.frame().origin();
+    let r2 = ball.radius().mm() * ball.radius().mm();
+    let (lo, hi) = (interval.min(), interval.max());
+    let from = curve.point(lo, Approach::Above).ok()?;
+    let to = curve.point(hi, Approach::Below).ok()?;
+    let ends = [(from, held[0]), (to, held[1])].map(|([x, y, z], held)| {
+        let e = Point3::new(x, y, z);
+        (ball.poles().into_iter())
+            .map(|p| (e.distance(p.point), p.point))
+            // as `circle_to_pole` reads an end at the pole, and one a zone off it
+            .filter(|&(off, p)| {
+                off > zone * POLE_ROUNDING
+                    && off <= zone * (1.0 + POLE_ROUNDING)
+                    && held_to_pole(e, held, zone, p)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, p)| (p, (e - o).cross(p - o) / r2))
+    });
+    if ends.iter().all(Option::is_none) {
+        return None;
+    }
+    let (degree, knots) = (curve.degree(), curve.knots());
+    let shares: Vec<f64> = (0..curve.points().len())
+        .map(|i| {
+            let own = knots.get(i + 1..=i + degree)?;
+            let at = own.iter().sum::<f64>() / f64::from(u32::try_from(degree).ok()?);
+            Some((at - lo) / (hi - lo))
+        })
+        .collect::<Option<_>>()?;
+    // The curve with each control point `p`, at the share `s` of the interval, at `to(p, s)`.
+    let moved = |c: &NurbsCurve<3>, to: &dyn Fn(Point3, f64) -> Point3| {
+        let points = c.points().iter().zip(&shares).map(|(&[x, y, z], &s)| {
+            let q = to(Point3::new(x, y, z), s);
+            [q.x, q.y, q.z]
+        });
+        let weights = c.weights().map(<[f64]>::to_vec);
+        NurbsCurve::new(c.knot_vector().clone(), points.collect(), weights).ok()
+    };
+    let even = |[a, b]: [Vec3; 2], s: f64| a * (1.0 - s) + b * s;
+    let turns = ends.map(|e| e.map_or(Vec3::ZERO, |(_, turn)| turn));
+    let turned = moved(curve, &|p, s| p + even(turns, s).cross(p - o))?;
+    let [first, last] = ends.map(|e| e.map(|(pole, _)| pole));
+    let miss = |t: f64, side: Approach, own: [f64; 3], pole: Option<Point3>| {
+        let at = turned.point(t, side).ok()?;
+        Some(pole.unwrap_or_else(|| Point3::from(own)) - Point3::from(at))
+    };
+    let left = [
+        miss(lo, Approach::Above, from, first)?,
+        miss(hi, Approach::Below, to, last)?,
+    ];
+    moved(&turned, &|p, s| p + even(left, s))
+}
+
 /// What holds one end of an edge in its loop.
 struct Held {
     /// The vertex there: its point and its reach.
@@ -5587,13 +5662,13 @@ impl Fitter<'_> {
         self.certified(edge, curve, surface, interval, pc, t)
     }
 
-    /// The pcurve of a ball's circle that ends beside a pole, up to a zone off it: the fit of the
-    /// ball's circle beside it, in a plane as its own, that ends at the pole itself, its gap
-    /// certified within D10's sum. The circle followed to the letter goes round the pole there in
-    /// no length at all, and a pcurve so fitted turns sharply next to its end (the check's
-    /// `TrimShape` `Sharp`, row PF7666). `None` for any other curve, and where the gap is not so
-    /// certified; the caller fits the curve.
-    // perf: a circle on a ball that ends within a zone of a pole: one gap search past the fit's.
+    /// The pcurve of a ball's circle or spline that ends beside a pole, up to a zone off it: the fit
+    /// of the ball's curve beside it that ends at the pole itself ([`circle_to_pole`],
+    /// [`spline_to_poles`]), its gap certified within D10's sum. The curve followed to the letter
+    /// goes round the pole there in no length at all, and a pcurve so fitted turns sharply next to
+    /// its end (the check's `TrimShape` `Sharp`, rows PF7666 and PF10296). `None` for any other
+    /// curve, and where the gap is not so certified; the caller fits the curve.
+    // perf: a curve on a ball that ends within a zone of a pole: one gap search past the fit's.
     fn ended_at_pole(
         &mut self,
         edge: EdgeId,
@@ -5605,7 +5680,12 @@ impl Fitter<'_> {
         if let Some(done) = self.done.get(&edge) {
             return Some(done.clone());
         }
-        let beside = Curve::Circle(circle_to_pole(curve, surface, interval, t.zone, held)?);
+        let beside = match (curve, surface) {
+            (Curve::Nurbs(c), Surface::Sphere(ball)) => {
+                Curve::Nurbs(Arc::new(spline_to_poles(c, ball, interval, t.zone, held)?))
+            }
+            _ => Curve::Circle(circle_to_pole(curve, surface, interval, t.zone, held)?),
+        };
         let aim = PcurveAim::within(t.zone / 4.0).with_proofs(self.proofs);
         let fit =
             spline_pcurve(&beside, surface, interval, aim, res, self.budget, self.stop).ok()?;
