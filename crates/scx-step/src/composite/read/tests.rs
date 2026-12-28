@@ -9,7 +9,7 @@ use scx_p21::exchange::Exchange;
 use scx_p21::parse;
 
 use super::super::parts::border;
-use super::super::{Fault, UnreadKind};
+use super::super::{Fault, OrientationKind, UnreadKind, measured};
 use super::{Graph, Links, Reading};
 use crate::ReadOptions;
 
@@ -45,18 +45,27 @@ const ONE: &str = "\
 #52=PLY_ORIENTATION_ANGLE('','',#40,#50);
 ";
 
-fn one() -> Exchange {
+fn one(records: &str) -> Exchange {
     let text = format!(
         "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\n\
          FILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA(('AP242'));\nENDSEC;\nDATA;\n\
-         {ONE}ENDSEC;\nEND-ISO-10303-21;\n"
+         {records}ENDSEC;\nEND-ISO-10303-21;\n"
     );
     parse(&text).unwrap().exchange
 }
 
 /// Walks [`ONE`] with `links` and `steps` left; gives the walk to `seen`, and what it took.
 fn walked(links: usize, steps: usize, seen: impl Fn(&Reading<'_>)) -> BTreeSet<u64> {
-    let (ex, normal, opts) = (one(), Exchange::default(), ReadOptions::default());
+    walked_in(ONE, links, steps, seen)
+}
+
+fn walked_in(
+    records: &str,
+    links: usize,
+    steps: usize,
+    seen: impl Fn(&Reading<'_>),
+) -> BTreeSet<u64> {
+    let (ex, normal, opts) = (one(records), Exchange::default(), ReadOptions::default());
     let graph = Graph::new(&ex);
     let border = border(&ex, &graph, None);
     let mut r = Reading::new(&ex, &graph, &normal, border, &opts, true);
@@ -67,10 +76,11 @@ fn walked(links: usize, steps: usize, seen: impl Fn(&Reading<'_>)) -> BTreeSet<u
 }
 
 /// The ply's steps are its angle's one item, once for a thickness and once for the angle, and
-/// then the basis. With two of them the angle is read, and the basis by the table, but nothing
-/// joins the two: the ply is said, and the relationship is not taken.
+/// then the basis. With two of them the angle is read, and the basis by the table, but not what
+/// joins the two: the ply is said and has no angle, which would pass for one without a basis, and
+/// neither the angle nor the relationship is taken.
 #[test]
-fn an_angle_whose_basis_a_limit_leaves_out_does_not_take_the_relationship() {
+fn an_angle_whose_basis_a_limit_leaves_out_is_not_read() {
     let whole = walked(9, 3, |r| {
         assert_eq!(r.unread.unread, []);
         let ply = r.out.plies.first().unwrap();
@@ -84,11 +94,57 @@ fn an_angle_whose_basis_a_limit_leaves_out_does_not_take_the_relationship() {
         let unread: Vec<_> = unread.map(|u| (u.entity, u.what.name())).collect();
         assert_eq!(unread, [(14, UnreadKind::TooMany.name())]);
         let ply = r.out.plies.first().unwrap();
-        assert_eq!(ply.orientations.first().unwrap().rosette, None);
+        assert_eq!(ply.orientations, []);
         assert_eq!(r.out.tables.first().unwrap().rosettes, [0]);
     });
-    let records = records.into_iter().filter(|id| *id != 52);
+    let records = records.into_iter().filter(|id| ![49, 50, 52].contains(id));
     assert_eq!(short, records.collect());
+}
+
+/// One relationship that is both subtypes is one step and gives both kinds or neither; of two
+/// relationships a limit that comes between them leaves neither. The public answer never names a
+/// kind that is not the only one.
+#[test]
+fn a_limit_does_not_make_one_of_two_kinds_the_only_one() {
+    let link = "#52=PLY_ORIENTATION_ANGLE('','',#40,#50);";
+    let both = "#52=(DRAPED_ORIENTATION_ANGLE()LAID_ORIENTATION_ANGLE()PLY_ORIENTATION_ANGLE()\
+                REPRESENTATION_RELATIONSHIP('','',#40,#50));";
+    let two = "#52=LAID_ORIENTATION_ANGLE('','',#40,#50);\n\
+               #54=DRAPED_ORIENTATION_ANGLE('','',#40,#50);";
+    let all = [14, 16, 17, 23, 24, 33, 40, 49, 50, 52];
+    for (links, needs, more) in [(both, 3, None), (two, 4, Some(54))] {
+        assert!(ONE.contains(link));
+        let records = ONE.replace(link, links);
+        let kinds = |steps| {
+            walked_in(&records, 9, steps, |r| {
+                let (c, whole) = (&r.out, steps >= needs);
+                let ply = c.plies.first().unwrap();
+                let kinds: Vec<_> = ply.orientations.iter().map(|o| o.kind).collect();
+                let table = c.tables.first().unwrap();
+                assert_eq!(c.orientation(table, ply), None);
+                // The dry walk makes no direction of the basis: `measured` is what `fibre` asks.
+                assert_eq!(measured(table, &ply.orientations).is_some(), whole);
+                if whole {
+                    assert_eq!(kinds, [OrientationKind::Laid, OrientationKind::Draped]);
+                    assert_eq!(r.unread.unread, []);
+                } else {
+                    assert_eq!(kinds, []);
+                    let unread = r.unread.unread.iter();
+                    let unread: Vec<_> = unread.map(|u| (u.entity, u.what.name())).collect();
+                    assert_eq!(unread, [(14, UnreadKind::TooMany.name())]);
+                }
+            })
+        };
+        let whole: BTreeSet<u64> = all.into_iter().chain(more).collect();
+        assert_eq!(kinds(needs), whole);
+        let short: BTreeSet<u64> = whole
+            .into_iter()
+            .filter(|id| ![49, 50, 52, 54].contains(id))
+            .collect();
+        for steps in 2..needs {
+            assert_eq!(kinds(steps), short, "{steps}");
+        }
+    }
 }
 
 /// Of a table whose chain a limit ends only the table is taken: neither what the part is made

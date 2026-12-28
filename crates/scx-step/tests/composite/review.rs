@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use scx_step::composite::{Basis, Composites, Fault, UnreadKind, read};
+use scx_step::composite::{Basis, Composites, Fault, OrientationKind, UnreadKind, read};
 use scx_step::{ImportWarning, ReadOptions};
 
 use super::file::{FOUR, File, plate};
@@ -135,16 +135,55 @@ fn a_share_in_no_ratio_unit_is_none() {
     assert!(said(&c, m, &UnreadKind::Unit));
 }
 
-/// The schema has two subtypes of `PLY_ORIENTATION_ANGLE`, many of `SHAPE_ASPECT`, and one of
-/// `COMPOSITE_CURVE_SEGMENT`.
+/// The angle kind belongs to the relationship, even if the angle or the basis is shared.
+#[test]
+fn one_angle_can_have_distinct_relationships() {
+    let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
+    let c = p.file.composites();
+    let angle = c.plies[0].orientations[0].entity;
+    let basis = c.rosettes[0].entity;
+    p.file.add(format!(
+        "(LAID_ORIENTATION_ANGLE()PLY_ORIENTATION_ANGLE()REPRESENTATION_RELATIONSHIP('','',#{basis},#{angle}))"
+    ));
+    p.file
+        .add(format!("DRAPED_ORIENTATION_ANGLE('','',#{basis},#{angle})"));
+    let c = p.file.composites();
+    let ply = &c.plies[0];
+    let kinds: Vec<_> = ply.orientations.iter().map(|o| o.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            OrientationKind::Unspecified,
+            OrientationKind::Laid,
+            OrientationKind::Draped
+        ]
+    );
+    assert_eq!(c.orientation(&c.tables[0], ply), None);
+}
+
+#[test]
+fn a_missing_basis_does_not_change_a_draped_angle() {
+    let p = plate("PLY_LAMINATE", &FOUR[1..2], 30.0);
+    let basis = p.file.composites().rosettes[0].entity;
+    let text = p.file.whole().replace(
+        &format!("PLY_ORIENTATION_ANGLE('','',#{basis},"),
+        "DRAPED_ORIENTATION_ANGLE('','',$,",
+    );
+    let c = of(&text);
+    let ply = &c.plies[0];
+    let o = c.orientation(&c.tables[0], ply).unwrap();
+    assert_eq!((o.kind, o.rosette), (OrientationKind::Draped, None));
+    assert!((o.angle - 45_f64.to_radians()).abs() < 1e-15);
+    assert_eq!(c.fibre(&c.tables[0], ply), None);
+}
+
+/// The schema has many subtypes of `SHAPE_ASPECT`, and one of `COMPOSITE_CURVE_SEGMENT`.
 #[test]
 fn subtypes_are_read_as_what_they_are() {
     let p = plate("PLY_LAMINATE", &FOUR, 0.0);
     let whole = p.file.whole();
     let plain = p.file.composites();
     for (from, to) in [
-        ("=PLY_ORIENTATION_ANGLE(", "=LAID_ORIENTATION_ANGLE("),
-        ("=PLY_ORIENTATION_ANGLE(", "=DRAPED_ORIENTATION_ANGLE("),
         ("=SHAPE_ASPECT(", "=COMPOSITE_SHAPE_ASPECT("),
         ("=SHAPE_ASPECT(", "=COMPOSITE_GROUP_SHAPE_ASPECT("),
     ] {

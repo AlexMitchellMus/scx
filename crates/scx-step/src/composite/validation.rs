@@ -265,6 +265,7 @@ fn sheet_area(
 pub fn compare(ex: &Exchange, c: &Composites, areas: &Areas) -> Vec<Answer> {
     let places = Places::new(c);
     let mut found: BTreeMap<On, Vec<(Quantity, Found)>> = BTreeMap::new();
+    let mut angles = Angles::default();
     let mut out = Vec::new();
     let mut left = Links(super::MAX_LINKS);
     for (_, e) in ex.in_id_order().iter() {
@@ -283,7 +284,9 @@ pub fn compare(ex: &Exchange, c: &Composites, areas: &Areas) -> Vec<Answer> {
             continue;
         };
         let on = places.of(ex, own.get(2).and_then(Param::as_ref_id));
-        let found = found.entry(on).or_insert_with(|| places.found(on, areas));
+        let found = found
+            .entry(on)
+            .or_insert_with(|| places.found(on, areas, &mut angles));
         for item in ex.get(rep).into_iter().flat_map(items) {
             if !left.one() {
                 let why = Why::TooMany;
@@ -373,6 +376,32 @@ fn count(e: &Instance) -> Option<f64> {
     }
 }
 
+/// An angle and its basis, an index into the rosettes.
+type Measured = (f64, Option<usize>);
+
+/// The angle and basis of each ply in each table (its entity id), once asked for, also where the
+/// file does not say which: a ply can stand in a table any number of times, with any number of
+/// angles.
+#[derive(Default)]
+struct Angles {
+    of: BTreeMap<(u64, usize), Option<Measured>>,
+    /// How many times a ply's angles were gone through.
+    #[cfg(test)]
+    walks: usize,
+}
+
+impl Angles {
+    fn of(&mut self, t: &LaminateTable, ply: usize, p: &Ply) -> Option<Measured> {
+        *self.of.entry((t.entity, ply)).or_insert_with(|| {
+            #[cfg(test)]
+            {
+                self.walks += 1;
+            }
+            super::measured(t, &p.orientations).map(|o| (o.angle, o.rosette))
+        })
+    }
+}
+
 /// Where the entities a property can be of are in what was read.
 struct Places<'a> {
     c: &'a Composites,
@@ -430,24 +459,26 @@ impl<'a> Places<'a> {
     }
 
     /// The values `on` has.
-    fn found(&self, on: On, areas: &Areas) -> Vec<(Quantity, Found)> {
+    fn found(&self, on: On, areas: &Areas, angles: &mut Angles) -> Vec<(Quantity, Found)> {
         match on {
             On::Part(id) => {
                 let tables = self.parts.get(&id).map_or(&[][..], Vec::as_slice);
-                let mut out = self.tables(tables, areas);
+                let mut out = self.tables(tables, areas, angles);
                 out.push((Quantity::Tables, Found::Count(tables.len())));
                 out
             }
             On::Table(id) => self
                 .c
                 .table(id)
-                .map_or_else(Vec::new, |t| self.tables(&[t], areas)),
+                .map_or_else(Vec::new, |t| self.tables(&[t], areas, angles)),
             On::Sequence(id) => {
                 let Some(&(t, i)) = self.sequences.get(&id) else {
                     return Vec::new();
                 };
                 let entries = t.sequences.get(i).map_or(&[][..], |s| s.entries.as_slice());
-                Self::counts(tally(entries.iter().filter_map(|&p| self.entry(t, p))))
+                Self::counts(tally(
+                    entries.iter().filter_map(|&p| self.entry(t, p, angles)),
+                ))
             }
             On::Ply(id) => {
                 let pieces = self.plies.get(&id).map_or(0, |p| p.pieces.len());
@@ -457,15 +488,15 @@ impl<'a> Places<'a> {
         }
     }
 
-    fn entry(&self, t: &LaminateTable, ply: usize) -> Option<Entry> {
+    fn entry(&self, t: &LaminateTable, ply: usize, angles: &mut Angles) -> Option<Entry> {
         let p = self.c.plies.get(ply)?;
-        let o = self.c.orientation(t, p);
+        let o = angles.of(t, ply, p);
         Some(Entry {
             ply,
             kind: p.kind,
             material: p.material,
-            angle: o.map(|o| o.angle),
-            rosette: o.and_then(|o| o.rosette),
+            angle: o.map(|o| o.0),
+            rosette: o.and_then(|o| o.1),
         })
     }
 
@@ -481,19 +512,24 @@ impl<'a> Places<'a> {
         .to_vec()
     }
 
-    fn tables(&self, tables: &[&LaminateTable], areas: &Areas) -> Vec<(Quantity, Found)> {
-        let entries = || {
-            tables.iter().flat_map(|t| {
-                let plies = t.sequences.iter().flat_map(|s| &s.entries);
-                plies.filter_map(|&p| self.entry(t, p))
-            })
-        };
-        let mut out = Self::counts(tally(entries()));
+    fn tables(
+        &self,
+        tables: &[&LaminateTable],
+        areas: &Areas,
+        angles: &mut Angles,
+    ) -> Vec<(Quantity, Found)> {
+        let mut entries = Vec::new();
+        for t in tables {
+            let plies = t.sequences.iter().flat_map(|s| &s.entries);
+            entries.extend(plies.filter_map(|&p| self.entry(t, p, angles)));
+        }
+        let mut out = Self::counts(tally(entries.iter().copied()));
         let sequences = tables.iter().flat_map(|t| &t.sequences);
         let sequences = sequences.filter(|s| s.entity.is_some()).count();
         out.push((Quantity::Sequences, Found::Count(sequences)));
         // Each ply once, as it is counted.
-        let mut plies: Vec<usize> = entries()
+        let mut plies: Vec<usize> = entries
+            .iter()
             .filter(|e| e.kind == PlyKind::Ply)
             .map(|e| e.ply)
             .collect();
@@ -511,3 +547,6 @@ impl<'a> Places<'a> {
         out
     }
 }
+
+#[cfg(test)]
+mod tests;
