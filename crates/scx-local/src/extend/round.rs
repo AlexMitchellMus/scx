@@ -12,6 +12,10 @@
 //! its own turn off the way. A rest no wider than one section tolerance where the two are nearest
 //! the axis is none, as for one arc ([`whole_turn`](crate::turns)).
 //!
+//! A ring grown round its own tube is the same with the two ways exchanged (row PF11469): a
+//! parallel rolls about the tube, meets the sheet's other side after less than the tube's turn,
+//! and what two parallels share is an angle about the axis.
+//!
 //! What two edges share is measured along the ruling or meridian itself: along the axis a band by
 //! a sphere's pole, or on a flat cone, has next to no height. A length no longer than one section
 //! tolerance is no contact, but a side cut into short edges is still one side: lengths along one
@@ -44,7 +48,7 @@ use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Surface, same_surface};
 
-use super::{ExtendRefusal, ExtendUnsupported, Grow, Moved, SQUARE, Turn};
+use super::{ExtendRefusal, ExtendUnsupported, Grow, Moved, Roll, SQUARE, Turn};
 use crate::error::LocalError;
 use crate::replace::absent;
 
@@ -63,6 +67,49 @@ enum Along {
     Meridian(f64),
     /// A torus's, round the tube: its spine and tube radii.
     Tube { spine: f64, tube: f64 },
+    /// No ruling but a torus's parallel, that rolls about the tube: from `at`, round the tube, the
+    /// way `out` (1 or -1) says. Its lengths are those on the outermost parallel.
+    Parallel {
+        spine: f64,
+        tube: f64,
+        at: f64,
+        out: f64,
+    },
+}
+
+/// How a picked edge goes over its surface.
+#[derive(Clone, Copy)]
+enum Motion {
+    /// A ruling or a meridian about the axis.
+    Turn(Turn),
+    /// A torus's parallel about the tube.
+    Roll(Roll),
+}
+
+impl Motion {
+    fn of(m: &Moved) -> Option<Self> {
+        m.turn.map(Self::Turn).or_else(|| m.roll.map(Self::Roll))
+    }
+
+    /// The angle gone.
+    fn by(self) -> f64 {
+        match self {
+            Self::Turn(t) => t.by.abs(),
+            Self::Roll(r) => r.by.abs(),
+        }
+    }
+
+    /// Whether the two go to meet each other; `None` where they go about different axes. Each
+    /// angle is counted about its own face's axis, and two faces of one surface may have theirs
+    /// opposed.
+    fn meets(self, other: Self) -> Option<bool> {
+        let (a, b, by) = match (self, other) {
+            (Self::Turn(a), Self::Turn(b)) => (a.axis, b.axis, a.by * b.by),
+            (Self::Roll(a), Self::Roll(b)) => (a.axis, b.axis, a.by * b.by),
+            _ => return None,
+        };
+        (a.cross(b).length() <= SQUARE).then(|| by * a.dot(b) < 0.0)
+    }
 }
 
 /// The turned edge's surface, read about its axis from where the edge stood.
@@ -91,7 +138,7 @@ enum Way {
 }
 
 impl Round {
-    fn of(s: &Surface, t: &Turn, curve: &Curve, over: Extent1d) -> Option<Self> {
+    fn turned(s: &Surface, t: &Turn, curve: &Curve, over: Extent1d) -> Option<Self> {
         let from = t.from.normalized()?.as_vec();
         let round = t.axis.cross(from);
         let mut at = Self {
@@ -125,6 +172,47 @@ impl Round {
         Some(at)
     }
 
+    /// `s`, a torus, read from its parallel `curve` over `over` that rolls by `by`.
+    fn rolled(s: &Surface, by: f64, curve: &Curve, over: Extent1d) -> Option<Self> {
+        let Surface::Torus(k) = s else { return None };
+        let (f, spine, tube) = (k.frame(), k.major().mm(), k.minor().mm());
+        let mut at = Self {
+            base: f.origin(),
+            axis: f.z().as_vec(),
+            from: f.x().as_vec(),
+            out: f.y().as_vec(),
+            along: Along::Tube { spine, tube },
+            low: 0.0,
+            high: 0.0,
+        };
+        let stood = at.place(curve.point(over.mid())) / tube;
+        at.along = Along::Parallel {
+            spine,
+            tube,
+            at: stood,
+            out: by.signum(),
+        };
+        [at.low, at.high] = at.lies(curve, over);
+        Some(at)
+    }
+
+    /// How far `p` is from what the edge goes about: the axis, or the middle of the tube.
+    fn arm(&self, p: Point3) -> f64 {
+        let rho = self.radial(p).length();
+        match self.along {
+            Along::Parallel { spine, .. } => {
+                let (h, x) = ((p - self.base).dot(self.axis), rho - spine);
+                (h * h + x * x).sqrt()
+            }
+            _ => rho,
+        }
+    }
+
+    /// Whether the edge rolls about the tube.
+    fn rolls(&self) -> bool {
+        matches!(self.along, Along::Parallel { .. })
+    }
+
     fn radial(&self, p: Point3) -> Vec3 {
         let rel = p - self.base;
         rel - self.axis * rel.dot(self.axis)
@@ -138,6 +226,10 @@ impl Round {
             Along::Slant { sin, cos, .. } => h * cos + rho * sin,
             Along::Meridian(r) => r * fmath::atan2(h, rho),
             Along::Tube { spine, tube } => tube * fmath::atan2(h, rho - spine),
+            Along::Parallel { spine, tube, .. } => {
+                let r = self.radial(p);
+                (spine + tube) * fmath::atan2(r.dot(self.out), r.dot(self.from))
+            }
         }
     }
 
@@ -153,6 +245,7 @@ impl Round {
                 let x = rho - spine;
                 (tube, (h * h + x * x).sqrt())
             }
+            Along::Parallel { spine, tube, .. } => (spine + tube, rho),
         };
         (ball < off).then(|| r * fmath::asin(ball / off) * (1.0 + 1e-12))
     }
@@ -164,6 +257,7 @@ impl Round {
             Along::Slant { rho, sin, cos } => rho * cos * cos + s * sin,
             Along::Meridian(r) => r * fmath::cos(s / r),
             Along::Tube { spine, tube } => spine + tube * fmath::cos(s / tube),
+            Along::Parallel { tube, .. } => tube,
         };
         let (a, b) = (of(lo), of(hi));
         let [mut least, mut most] = [a.min(b), a.max(b)];
@@ -173,7 +267,7 @@ impl Round {
             at + k * turn <= hi
         };
         match self.along {
-            Along::Straight(_) | Along::Slant { .. } => {}
+            Along::Straight(_) | Along::Slant { .. } | Along::Parallel { .. } => {}
             Along::Meridian(r) => {
                 if lo <= 0.0 && hi >= 0.0 {
                     most = r;
@@ -194,17 +288,27 @@ impl Round {
     /// How far round `p` lies on the way out, in `[0, 2 pi)`.
     fn way(&self, p: Point3) -> f64 {
         let r = self.radial(p);
-        let turned = fmath::atan2(r.dot(self.out), r.dot(self.from));
+        let turned = if let Along::Parallel { spine, at, out, .. } = self.along {
+            let w = fmath::atan2((p - self.base).dot(self.axis), r.length() - spine);
+            out * (w - at) % TAU
+        } else {
+            fmath::atan2(r.dot(self.out), r.dot(self.from))
+        };
         if turned < 0.0 { turned + TAU } else { turned }
     }
 
     /// Where a ruling or a meridian lies.
     fn lies(&self, curve: &Curve, over: Extent1d) -> [f64; 2] {
-        if let (Along::Tube { tube, .. }, Curve::Circle(_)) = (self.along, curve) {
-            // its parameter's step is the tube's angle
+        let scale = match self.along {
+            Along::Tube { tube, .. } => Some(tube),
+            Along::Parallel { spine, tube, .. } => Some(spine + tube),
+            _ => None,
+        };
+        if let (Some(scale), Curve::Circle(_)) = (scale, curve) {
+            // its parameter's step is the angle round the tube, or about the axis
             let (mid, half) = (
                 self.place(curve.point(over.mid())),
-                0.5 * tube * over.length(),
+                0.5 * scale * over.length(),
             );
             return [mid - half, mid + half];
         }
@@ -212,10 +316,12 @@ impl Round {
         [a.min(b), a.max(b)]
     }
 
-    /// The length of a whole turn of the tube, after which a place comes again; `None` elsewhere.
+    /// The length of a whole turn, after which a place comes again: of the tube or, for a
+    /// parallel, about the axis; `None` elsewhere.
     fn whole(&self) -> Option<f64> {
         match self.along {
             Along::Tube { tube, .. } => Some(TAU * tube),
+            Along::Parallel { spine, tube, .. } => Some(TAU * (spine + tube)),
             _ => None,
         }
     }
@@ -254,6 +360,9 @@ impl Round {
 
     /// `curve` over `over`, an edge on the same surface, in the way of the turned edge.
     fn meets(&self, curve: &Curve, over: Extent1d, tol: f64) -> Way {
+        if let Along::Parallel { tube, .. } = self.along {
+            return self.rolls_to(curve, over, tube, tol);
+        }
         let straight = match curve {
             Curve::Line(_) => true,
             Curve::Circle(c) => {
@@ -281,6 +390,23 @@ impl Round {
         Way::Ruling(self.way(far.0))
     }
 
+    /// [`Round::meets`] for a parallel that rolls about the tube, of radius `tube`.
+    fn rolls_to(&self, curve: &Curve, over: Extent1d, tube: f64, tol: f64) -> Way {
+        let Curve::Circle(c) = curve else {
+            return Way::Other;
+        };
+        let (z, off) = (c.frame().z().as_vec(), c.frame().origin() - self.base);
+        if z.dot(self.axis).abs() <= SQUARE && (c.radius().mm() - tube).abs() <= tol {
+            // A meridian: the edges at its ends are in the way before it is.
+            return Way::Clear;
+        }
+        let aside = (off - self.axis * off.dot(self.axis)).length();
+        if z.cross(self.axis).length() > SQUARE || aside > tol {
+            return Way::Other;
+        }
+        Way::Ruling(self.way(curve.point(over.mid())))
+    }
+
     /// Whether the edge turned by `by` sweeps over a point of `curve`; `None` where it is not
     /// settled.
     fn sweeps(
@@ -305,24 +431,21 @@ impl Round {
             let ball = Vec3::from([box_.x, box_.y, box_.z].map(|i| i.hi - i.lo)).length()
                 * (0.5 + 1e-12)
                 + 1e-12 * (1.0 + (c - self.base).length());
-            let rho = self.radial(c).length();
+            let arm = self.arm(c);
             if let Some(by) = self.spread(c, ball)
                 && self.off(self.place(c), by, near)
             {
                 continue;
             }
-            if rho > ball {
-                let (way, wide) = (self.way(c), fmath::asin(ball / rho));
-                if way - wide > by + tol / (rho - ball) && way + wide < TAU {
+            if arm > ball {
+                let (way, wide) = (self.way(c), fmath::asin(ball / arm));
+                if way - wide > by + tol / (arm - ball) && way + wide < TAU {
                     continue;
                 }
             }
             let m = 0.5 * (a + b);
             let p = curve.point(m);
-            if self.radial(p).length() > tol
-                && self.way(p) <= by
-                && !self.off(self.place(p), 0.0, near)
-            {
+            if self.arm(p) > tol && self.way(p) <= by && !self.off(self.place(p), 0.0, near) {
                 return Ok(Some(true));
             }
             if ball <= near || !(a < m && m < b) {
@@ -387,7 +510,7 @@ struct Contact {
     edge: EdgeId,
     /// The length they share.
     span: [f64; 2],
-    /// Where the two stand, angles about the axis from one place for the whole sheet.
+    /// Where the two stand, angles about the axis, or round the tube, from one place for the whole sheet.
     at: [f64; 2],
     /// How far round the second is from the first, in `[0, 2 pi)`, the way the first is turned.
     way: f64,
@@ -799,7 +922,7 @@ fn joined(body: &Brep, f: FaceId, budget: &mut Budget, stop: &Stop) -> Result<Jo
 }
 
 impl Grow<'_, '_> {
-    /// Refuses a turned edge of `moved` that would sweep over its own sheet (see the
+    /// Refuses a turned or rolled edge of `moved` that would sweep over its own sheet (see the
     /// [module](self)). A sheet of one face on the surface is left to the arcs beside the edge
     /// and to its loops' own check.
     pub(super) fn room_round(
@@ -818,7 +941,7 @@ impl Grow<'_, '_> {
         for (&e, m) in moved {
             let (budget, stop) = (&mut *self.work.budget, self.work.stop);
             step(1, budget, stop)?;
-            let Some(turn) = m.turn else { continue };
+            let Some(goes) = Motion::of(m) else { continue };
             let surface = |f: FaceId| body.face(f).map(Face::surface);
             let (mut known, mut home) = (None, None);
             for (k, (f, sheet)) in read.iter().enumerate() {
@@ -848,13 +971,21 @@ impl Grow<'_, '_> {
                 continue;
             };
             let s = self.work.surface_of(m.face)?;
-            let round = Round::of(s, &turn, curve, *interval).ok_or(ExtendUnsupported::Curve(e))?;
+            let round = match goes {
+                Motion::Turn(turn) => Round::turned(s, &turn, curve, *interval),
+                Motion::Roll(roll) => Round::rolled(s, roll.by, curve, *interval),
+            }
+            .ok_or(ExtendUnsupported::Curve(e))?;
             let home = home.unwrap_or(known);
             let mut held = None;
             for (k, c) in contacts.iter().enumerate() {
                 step(1, &mut *self.work.budget, self.work.stop)?;
-                // on a ball two faces may be read about different axes
-                if c.sheet == home && c.home.axis.cross(round.axis).length() <= SQUARE {
+                // on a ball two faces may be read about different axes, and lengths along edges
+                // that turn and along those that roll are not of one kind
+                if c.sheet == home
+                    && c.home.rolls() == round.rolls()
+                    && c.home.axis.cross(round.axis).length() <= SQUARE
+                {
                     held = Some(k);
                     break;
                 }
@@ -887,22 +1018,19 @@ impl Grow<'_, '_> {
                     Way::Clear => {}
                     Way::Ruling(way) => {
                         // One turned the other way comes to meet this one.
-                        let theirs = match moved.get(&n).map(|m| m.turn) {
-                            None => 0.0,
-                            Some(Some(t)) if t.axis.cross(turn.axis).length() <= SQUARE => {
-                                if t.by * turn.by * t.axis.dot(turn.axis) < 0.0 {
-                                    t.by.abs()
-                                } else {
-                                    0.0
-                                }
-                            }
+                        let theirs = match moved
+                            .get(&n)
+                            .map(|m| Motion::of(m).map(|t| (t, goes.meets(t))))
+                        {
+                            None | Some(Some((_, Some(false)))) => 0.0,
+                            Some(Some((t, Some(true)))) => t.by(),
                             // on a ball read about another axis: how near it comes isn't known
                             Some(_) => {
                                 open.push(m.face);
                                 0.0
                             }
                         };
-                        let gone = theirs + turn.by.abs();
+                        let gone = theirs + goes.by();
                         let at = [stood, home.way(curve.point(interval.mid()))];
                         let poles = own.ends().map(|v| {
                             let p = body.vertex(v)?.point();
@@ -936,7 +1064,7 @@ impl Grow<'_, '_> {
                     Way::Other => {
                         let (budget, stop) = (&mut *self.work.budget, self.work.stop);
                         let work = enclosing(curve);
-                        let swept = round.sweeps(curve, *interval, turn.by.abs(), tol, || {
+                        let swept = round.sweeps(curve, *interval, goes.by(), tol, || {
                             step(work, budget, stop)
                         })?;
                         match swept {
@@ -1298,8 +1426,18 @@ mod tests {
             spine: 10.0,
             tube: 2.0,
         };
+        let parallel = Along::Parallel {
+            spine: 10.0,
+            tube: 2.0,
+            at: 0.0,
+            out: 1.0,
+        };
         // each with the radius at its place 0
-        let homes = [(round(Along::Straight(10.0)), 10.0), (round(ring), 12.0)];
+        let homes = [
+            (round(Along::Straight(10.0)), 10.0),
+            (round(ring), 12.0),
+            (round(parallel), 2.0),
+        ];
         for (home, r) in homes {
             let on = |k: u32, a: f64, b: f64| Contact {
                 edge: EdgeId::from_raw(0),
@@ -1414,18 +1552,26 @@ mod tests {
         ] {
             assert!(!blocked(home, &[one, other]), "{other:?}");
         }
-        // over the tube's cut a run goes on, in one round and the next
-        let ring = round(Along::Tube {
+        // over the tube's cut a run goes on, and over the axis' for a parallel
+        let ring = Along::Tube {
             spine: 10.0,
             tube: 2.0,
-        });
-        let whole = 2.0 * TAU;
-        let over = [
-            piece(0, whole - step, whole, 1e-7),
-            piece(1, 0.0, step, 1e-7),
-        ];
-        assert!(blocked(ring, &over));
-        assert!(!blocked(ring, &over[..1]));
+        };
+        let parallel = Along::Parallel {
+            spine: 10.0,
+            tube: 2.0,
+            at: 0.0,
+            out: 1.0,
+        };
+        for (home, whole) in [(round(ring), 2.0 * TAU), (round(parallel), 12.0 * TAU)] {
+            let over = [
+                piece(0, whole - step, whole, 1e-7),
+                piece(1, 0.0, step, 1e-7),
+            ];
+            assert!(blocked(home, &over));
+            assert!(!blocked(home, &over[..1]));
+            assert!(!blocked(home, &over[1..]));
+        }
     }
 
     /// A cone's sense and slope: the place along its ruling is the length there, and its radius
@@ -1447,7 +1593,7 @@ mod tests {
                 let at = |v: f64| s.point(Point2::new(0.0, v));
                 let line = Curve::Line(Line::through(at(0.0), at(2.0)).unwrap());
                 let over = Extent1d::new(0.0, 1.0).unwrap();
-                let round = Round::of(&s, &turn, &line, over).unwrap();
+                let round = Round::turned(&s, &turn, &line, over).unwrap();
                 let long = at(0.0).distance(at(2.0));
                 assert!(
                     (round.high - round.low - long).abs() < 1e-12,
@@ -1458,5 +1604,41 @@ mod tests {
                 assert!((a - end.min(10.0)).abs() < 1e-12 && (b - end.max(10.0)).abs() < 1e-12);
             }
         }
+    }
+    /// Two rolls the same way about opposed axes meet, as two turns do; about one axis they
+    /// follow each other.
+    #[test]
+    fn motions_meet_in_one_frame() {
+        let roll = |z: f64, by: f64| {
+            Motion::Roll(Roll {
+                axis: Vec3::new(0.0, 0.0, z),
+                by,
+            })
+        };
+        let turn = |axis: Vec3, by: f64| {
+            Motion::Turn(Turn {
+                rot: Affine::IDENTITY,
+                base: Point3::ORIGIN,
+                side: Vec3::X,
+                axis,
+                from: Vec3::X,
+                by,
+            })
+        };
+        let of: [&dyn Fn(f64, f64) -> Motion; 2] =
+            [&roll, &|z, by| turn(Vec3::new(0.0, 0.0, z), by)];
+        for of in of {
+            for (z, by, meet) in [
+                (1.0, -1.6, false),
+                (1.0, 1.6, true),
+                (-1.0, -1.6, true),
+                (-1.0, 1.6, false),
+            ] {
+                assert_eq!(of(1.0, -1.6).meets(of(z, by)), Some(meet), "{z} {by}");
+                assert_eq!(of(z, by).meets(of(1.0, -1.6)), Some(meet), "{z} {by}");
+            }
+        }
+        assert_eq!(turn(Vec3::Z, 1.0).meets(turn(Vec3::X, 1.0)), None);
+        assert_eq!(turn(Vec3::Z, 1.0).meets(roll(1.0, 1.0)), None);
     }
 }

@@ -877,6 +877,8 @@ struct Moved {
     wall: Surface,
     /// The turn that took a ruling or a meridian there.
     turn: Option<Turn>,
+    /// The roll about the tube that took a ring's parallel there.
+    roll: Option<Roll>,
 }
 
 /// A ruling's or meridian's turn about its surface's axis.
@@ -1563,6 +1565,7 @@ impl Grow<'_, '_> {
                     curve: new.into(),
                     wall: Surface::Plane(wall),
                     turn: None,
+                    roll: None,
                 })
             }
             (Surface::Plane(pl), Curve::Circle(c)) => {
@@ -1583,6 +1586,7 @@ impl Grow<'_, '_> {
                     curve: new.into(),
                     wall: Surface::Cylinder(wall),
                     turn: None,
+                    roll: None,
                 })
             }
             (Surface::Cylinder(cy), Curve::Circle(c)) => {
@@ -1607,6 +1611,7 @@ impl Grow<'_, '_> {
                     curve: new.into(),
                     wall: Surface::Plane(wall),
                     turn: None,
+                    roll: None,
                 })
             }
             (Surface::Cylinder(cy), Curve::Line(l)) => {
@@ -1641,6 +1646,7 @@ impl Grow<'_, '_> {
                         from: radial,
                         by: phi,
                     }),
+                    roll: None,
                 })
             }
             (Surface::Cone(k), Curve::Line(_)) => {
@@ -1689,7 +1695,7 @@ impl Grow<'_, '_> {
             }
             (Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_), Curve::Circle(c)) => {
                 let par = parallel(&s, c, p, o, d, tol).ok_or(ExtendUnsupported::Curve(e))?;
-                let (centre, radius, wall) = par.map_err(|why| why.of(e))?;
+                let (centre, radius, wall, roll) = par.map_err(|why| why.of(e))?;
                 let new_frame = frame(centre, c.frame().z().as_vec(), c.frame().x().as_vec())?;
                 let new = Circle::new(new_frame, Length::from_mm(radius), c.sense())?;
                 Ok(Moved {
@@ -1697,6 +1703,7 @@ impl Grow<'_, '_> {
                     curve: new.into(),
                     wall,
                     turn: None,
+                    roll,
                 })
             }
             (Surface::Plane(_), Curve::Nurbs(_) | Curve::Ellipse(_)) => {
@@ -1729,6 +1736,7 @@ impl Grow<'_, '_> {
                     curve: off.curve,
                     wall: Surface::Nurbs(Arc::clone(raised.shared_net())),
                     turn: None,
+                    roll: None,
                 })
             }
             _ => Err(ExtendUnsupported::Curve(e).into()),
@@ -1793,6 +1801,7 @@ impl Grow<'_, '_> {
                 from: rm,
                 by: phi,
             }),
+            roll: None,
         })
     }
 
@@ -2288,6 +2297,7 @@ impl Grow<'_, '_> {
             curve,
             wall: mating,
             turn: None,
+            roll: None,
         })
     }
 
@@ -4424,12 +4434,26 @@ impl Past {
     }
 }
 
+/// How a ring's parallel went round the tube.
+#[derive(Clone, Copy)]
+struct Roll {
+    /// The axis of the ring's frame.
+    axis: Vec3,
+    /// The angle about the tube, above nought from the outside to the top, the side the axis
+    /// points to.
+    by: f64,
+}
+
+/// A moved parallel's centre, radius and wall, and a torus's roll about the tube.
+type Rolled = (Point3, f64, Surface, Option<Roll>);
+
 /// The circle `c` on the cone, sphere or torus `s`, moved `d` along the surface's meridians
 /// the way `o` points at its point `p` (a meridian meets every parallel square, and its arc
 /// length is the distance on the surface, so the moved circle is the parallel at geodesic
 /// distance `d`): its centre, radius and wall. The wall is a plane square to the axis, or
 /// for a torus near its top or bottom a coaxial cylinder, which the meridians cross
-/// transversally. `None` when `c` is not a parallel of `s` (a torus's meridian, a circle
+/// transversally. On a torus with the angle round the tube too, from the outside up. `None` when
+/// `c` is not a parallel of `s` (a torus's meridian, a circle
 /// off the cone's or torus's axis): those move by no closed form.
 fn parallel(
     s: &Surface,
@@ -4438,7 +4462,7 @@ fn parallel(
     o: Vec3,
     d: f64,
     tol: f64,
-) -> Option<Result<(Point3, f64, Surface), Past>> {
+) -> Option<Result<Rolled, Past>> {
     let centre = c.frame().origin();
     let rho = c.radius().mm();
     let along = |fr: &Frame| -> Option<(Vec3, Point3, f64)> {
@@ -4468,7 +4492,7 @@ fn parallel(
                 return Some(Err(Past::Centre));
             }
             let at = base + axis * (h + dh);
-            Ok((at, r2, Surface::Plane(flat(at, axis, x)?)))
+            Ok((at, r2, Surface::Plane(flat(at, axis, x)?), None))
         }
         Surface::Sphere(sp) => {
             // Every circle on a sphere is a parallel about the line through its centre.
@@ -4490,7 +4514,7 @@ fn parallel(
                 return Some(Err(Past::Centre));
             }
             let at = base + n * (big * fmath::cos(phi2));
-            Ok((at, r2, Surface::Plane(flat(at, n, x)?)))
+            Ok((at, r2, Surface::Plane(flat(at, n, x)?), None))
         }
         Surface::Torus(t) => {
             let (axis, base, h) = along(t.frame())?;
@@ -4500,11 +4524,12 @@ fn parallel(
             }
             let w = fmath::atan2(h, rho - big);
             let round = axis * fmath::cos(w) - radial * fmath::sin(w);
-            let w2 = if o.dot(round) > 0.0 {
-                w + d / small
+            let roll = if o.dot(round) > 0.0 {
+                d / small
             } else {
-                w - d / small
+                -d / small
             };
+            let w2 = w + roll;
             let (sin, cos) = (fmath::sin(w2), fmath::cos(w2));
             let r2 = big + small * cos;
             if r2 <= tol {
@@ -4517,7 +4542,7 @@ fn parallel(
                 let fr = Frame::new(base, axis, x)?;
                 Surface::Cylinder(Cylinder::new(fr, Length::from_mm(r2), Sense::Forward).ok()?)
             };
-            Ok((at, r2, wall))
+            Ok((at, r2, wall, Some(Roll { axis, by: roll })))
         }
         _ => return None,
     };

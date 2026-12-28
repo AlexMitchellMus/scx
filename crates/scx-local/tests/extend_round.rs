@@ -696,3 +696,152 @@ fn a_shared_pole_says_nothing_of_the_other_rim() {
         wraps(&b, &e, rho * PI, Measure::AtMiddle);
     }
 }
+
+/// The parts of a ring of radii 10 and 2 over each of `v` round the tube, all over the angles `u`
+/// about the axis.
+fn tube_parts(u: [f64; 2], v: &[f64]) -> Brep {
+    let ring = Surface::Torus(Torus::new(Frame::WORLD, mm(10.0), mm(2.0), Sense::Forward).unwrap());
+    let parts: Vec<Brep> = v.windows(2).map(|w| part(&ring, u, [w[0], w[1]])).collect();
+    if let [one] = &parts[..] {
+        one.clone()
+    } else {
+        sewn(&parts)
+    }
+}
+
+/// The area of the ring of radii 10 and 2 over the angle `u` about the axis and from `a` to `b`
+/// round the tube.
+fn tube_area(u: f64, a: f64, b: f64) -> f64 {
+    2.0 * u * (10.0 * (b - a) + 2.0 * (fmath::sin(b) - fmath::sin(a)))
+}
+
+/// A ring grown round its own tube (row PF11469), the edge a parallel: half the tube in one, two
+/// and three faces, a quarter about the axis and all the way round it. One side by up to the tube's
+/// other half, both by up to a quarter, and no further, the limit as elsewhere.
+#[test]
+fn a_ring_grown_round_its_tube_grows_to_its_turn_and_no_further() {
+    for u in [0.5 * PI, 2.0 * PI] {
+        for v in [&[0.0, PI][..], &[0.0, 0.5 * PI, PI], &[0.0, 0.3, 2.0, PI]] {
+            let b = tube_parts([0.0, u], v);
+            let at =
+                |rho: f64| edge_through(&b, [rho * fmath::cos(0.7), rho * fmath::sin(0.7), 0.0]);
+            // the parallels at the outside and at the inside
+            let (one, two) = ([at(12.0)], [at(12.0), at(8.0)]);
+            for m in [Measure::AllAlong, Measure::AtMiddle] {
+                for d in [3.0, 6.2, 2.0 * PI - 1e-3, 2.0 * PI - 2.5e-5] {
+                    grows(&b, &one, d, m, tube_area(u, -0.5 * d, PI));
+                    grows(&b, &two, 0.5 * d, m, tube_area(u, -0.25 * d, PI + 0.25 * d));
+                }
+                for d in [2.0 * PI - 1.5e-5, 2.0 * PI, 6.4, 8.0, 12.0] {
+                    wraps(&b, &one, d, m);
+                    wraps(&b, &two, 0.5 * d, m);
+                }
+            }
+        }
+    }
+}
+
+/// The far side reaches further round the tube over one half of the edge than over the other: the
+/// nearer part is met first. What stands beside the edge about the axis is not met at all.
+#[test]
+fn a_rings_tube_is_told_by_what_the_edge_shares_about_the_axis() {
+    let ring = Surface::Torus(Torus::new(Frame::WORLD, mm(10.0), mm(2.0), Sense::Forward).unwrap());
+    let near = part(&ring, [0.0, 0.4], [0.0, 0.5 * PI]);
+    let far = part(&ring, [0.4, 0.8], [0.0, 0.5 * PI]);
+    let on_near = part(&ring, [0.0, 0.4], [0.5 * PI, 1.2 * PI]);
+    let on_far = part(&ring, [0.4, 0.8], [0.5 * PI, PI]);
+    let at = |b: &Brep, a: f64| edge_through(b, [12.0 * fmath::cos(a), 12.0 * fmath::sin(a), 0.0]);
+    let b = sewn(&[near, far, on_near, on_far]);
+    let both = [at(&b, 0.2), at(&b, 0.6)];
+    let was = tube_area(0.4, 0.0, 1.2 * PI) + tube_area(0.4, 0.0, PI);
+    // left: 0.8 pi of the tube's turn over the first half, pi over the other
+    let d = 1.5 * PI;
+    grows(
+        &b,
+        &both,
+        d,
+        Measure::AllAlong,
+        was + tube_area(0.8, -0.5 * d, 0.0),
+    );
+    for d in [1.6 * PI + 0.01, 1.9 * PI, 2.1 * PI] {
+        wraps(&b, &both, d, Measure::AllAlong);
+    }
+    // one pick raises the whole side, so either half alone is the same
+    let d = 1.5 * PI;
+    for one in both {
+        grows(
+            &b,
+            &[one],
+            d,
+            Measure::AllAlong,
+            was + tube_area(0.8, -0.5 * d, 0.0),
+        );
+        wraps(&b, &[one], 1.6 * PI + 0.01, Measure::AllAlong);
+    }
+    // a part that reaches further round, but beside the edge, is not in its way
+    let cells = [
+        ([0.4, 0.8], [0.0, 0.5]),
+        ([0.4, 0.8], [0.5, 0.9]),
+        ([0.4, 0.8], [0.9, 1.0]),
+        ([0.3, 0.4], [0.5, 0.9]),
+        ([0.0, 0.3], [0.5, 0.9]),
+        ([0.0, 0.3], [0.9, 1.2]),
+    ];
+    let b = sewn(&cells.map(|(u, v)| part(&ring, u, v.map(|v| v * PI))));
+    let was: f64 = cells
+        .iter()
+        .map(|(u, v)| tube_area(u[1] - u[0], v[0] * PI, v[1] * PI))
+        .sum();
+    let e = [at(&b, 0.6)];
+    let d = 1.9 * PI;
+    grows(
+        &b,
+        &e,
+        d,
+        Measure::AllAlong,
+        was + tube_area(0.4, -0.5 * d, 0.0),
+    );
+    wraps(&b, &e, 2.0 * PI, Measure::AllAlong);
+}
+
+/// Two quarters of the tube whose rings have opposed axes, one surface all the same: both edges
+/// go down their own frame's angle, and meet. Grown by 3.2 each they would lie on each other; by
+/// 3.0 each they have room. The same with one frame for both, and with the edges either way round.
+#[test]
+fn rings_with_opposed_axes_meet_round_the_tube() {
+    let ring = |z: f64| {
+        let f = Frame::new(Point3::ORIGIN, Vec3::new(0.0, 0.0, z), Vec3::X).unwrap();
+        Surface::Torus(Torus::new(f, mm(10.0), mm(2.0), Sense::Forward).unwrap())
+    };
+    let h = 0.5 * PI;
+    let first = part(&ring(1.0), [0.0, h], [0.0, h]);
+    let next = [
+        part(&ring(-1.0), [-h, 0.0], [-PI, -h]),
+        part(&ring(1.0), [0.0, h], [h, PI]),
+    ];
+    for (opposed, second) in [true, false].into_iter().zip(next) {
+        for parts in [[&first, &second], [&second, &first]] {
+            let b = sewn(&parts.map(Clone::clone));
+            let axes: Vec<Vec3> = b
+                .faces()
+                .map(|f| match f.surface() {
+                    Surface::Torus(t) => t.frame().z().as_vec(),
+                    _ => panic!("a ring"),
+                })
+                .collect();
+            assert_eq!(axes.len(), 2);
+            assert_eq!(axes[0].dot(axes[1]) < 0.0, opposed);
+            let at =
+                |rho: f64| edge_through(&b, [rho * fmath::cos(0.7), rho * fmath::sin(0.7), 0.0]);
+            for two in [[at(12.0), at(8.0)], [at(8.0), at(12.0)]] {
+                for m in [Measure::AllAlong, Measure::AtMiddle] {
+                    grows(&b, &two, 3.0, m, tube_area(h, -1.5, PI + 1.5));
+                    for d in [3.2, 4.0] {
+                        wraps(&b, &two, d, m);
+                    }
+                }
+            }
+            wraps(&b, &[at(12.0)], 6.4, Measure::AllAlong);
+        }
+    }
+}
