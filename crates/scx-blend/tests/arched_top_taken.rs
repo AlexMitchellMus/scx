@@ -776,15 +776,26 @@ fn the_two_rounds_on_an_eccentric_bore_on_a_leaning_disc() {
                 let out =
                     made_by(proofs, &b, &edges, ask).unwrap_or_else(|e| panic!("{case}: {e}"));
                 if near {
-                    // with a seam within the resolution of the crossing the check may leave the two
-                    // rounds' own crossing undecided, as it did before where the body was built
+                    // with a seam this near the crossing the check may leave one pair undecided,
+                    // the two rounds' own, as it did before where the body was built
                     let got = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full));
                     let got = got.unwrap();
-                    let open = |u: &scx_check::Undecided| {
-                        !matches!(u, scx_check::Undecided::SsiRefused { .. })
+                    let tube = |f| match out.face(f).map(scx_brep::Face::surface) {
+                        Some(scx_surface::Surface::Torus(t)) => Some(t.frame().origin()),
+                        _ => None,
+                    };
+                    let own = |u: &scx_check::Undecided| match u {
+                        scx_check::Undecided::SsiRefused { a, b, .. } => {
+                            match (tube(*a), tube(*b)) {
+                                (Some(p), Some(q)) => ((p - q).length() - d).abs() < 1e-9,
+                                _ => false,
+                            }
+                        }
+                        _ => false,
                     };
                     assert!(got.list.is_empty(), "{case}: {got:?}");
-                    assert!(!got.undecided.iter().any(open), "{case}: {got:?}");
+                    assert!(got.undecided.len() <= 1, "{case}: {got:?}");
+                    assert!(got.undecided.iter().all(own), "{case}: {got:?}");
                     assert_eq!(got.class, scx_check::Class::Solid, "{case}");
                 } else {
                     sound(&case, &out);

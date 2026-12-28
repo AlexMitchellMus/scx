@@ -1507,13 +1507,14 @@ fn whole_crossing(
     let (Curve::Circle(c), Curve::Circle(e)) = (a.curve, b.curve) else {
         return None;
     };
-    // a turn from a start past zero may round to a hair less than one
-    let whole = |rail: &Sampled<'_>| {
-        let (lo, hi) = (rail.over.min(), rail.over.max());
-        let rounding = 4.0 * f64::EPSILON * lo.abs().max(hi.abs());
-        hi - lo >= core::f64::consts::TAU - rounding
+    // a turn from a start past zero may round to a hair less than one: what the trim leaves
+    // out is bounded along the circle, however far out its parameters lie
+    let whole = |rail: &Sampled<'_>, k: &Circle| {
+        let turn = Ivl::from(rail.over.max()) - Ivl::from(rail.over.min());
+        let left = Ivl::from(core::f64::consts::TAU) - turn;
+        (Ivl::from(k.radius().mm()) * left).hi <= reach
     };
-    if !(whole(a) && whole(b)) {
+    if !(whole(a, c) && whole(b, e)) {
         return None;
     }
     let f = plane.frame();
@@ -2281,8 +2282,30 @@ mod tests {
         };
         assert!(found(from, from + TAU, 0.0));
         assert!(found(from, from + TAU, 1e-16));
-        assert!(!found(from, from + TAU - 1e-9, 0.0));
+        // what is left out counts along the circle
+        assert!(found(from, from + TAU - 0.5 * REACH / 14.5, 0.0));
+        assert!(!found(from, from + TAU - 2.0 * REACH / 14.5, 0.0));
         assert!(!found(from, from + TAU, 0.1));
+    }
+
+    /// An arc whose parameters start far out, where a unit in the last place is a quarter: 5.5 of a
+    /// turn is no whole circle, and it holds neither crossing of the two circles.
+    #[test]
+    fn an_arc_far_out_in_its_parameter_is_no_whole_circle() {
+        use core::f64::consts::TAU;
+
+        let circle = |x: f64| {
+            let f = Frame::new(p(x, 0.0), Vec3::Z, Vec3::X).unwrap();
+            Curve::Circle(Circle::new(f, Length::from_mm(1.0), Sense::Forward).unwrap())
+        };
+        let far = f64::from(1 << 25) * f64::from(1 << 25);
+        let arc = rail(circle(0.0), far, far + 5.5);
+        let other = rail(circle(1.98), 0.0, TAU);
+        let plane = Plane::new(Frame::WORLD);
+        let (s, t) = (Sampled::of([0; 3], &arc), Sampled::of([1, 0, 0], &other));
+        assert!(s.points.iter().all(|q| q.x < 0.98));
+        assert!(whole_crossing(&s, &t, &plane, 1e-5).is_none());
+        assert!(whole_crossing(&t, &s, &plane, 1e-5).is_none());
     }
 
     /// Row `PF7677`: a rail bulging `d` past a straight one crosses it at `y = +-sqrt(R^2 -
