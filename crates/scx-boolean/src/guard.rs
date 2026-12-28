@@ -49,6 +49,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::consts::{EPS_REL, PARALLEL_ANGLE_RAD};
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -60,8 +61,8 @@ use crate::classify::material_back;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, NurbsSite};
 use crate::faceface::{Coincidence, FaceFace, Lying, Section};
 use crate::film::{NetFilms, NetRead};
-use crate::geom::{Operands, Side, nurbs_at, surface_foot};
-use scx_ssi::analytic::{BallAtPlane, Contact, ball_at_plane};
+use crate::geom::{Operands, Side, face_foot, nurbs_at, surface_foot};
+use scx_ssi::analytic::{BallAtPlane, Contact, ball_at_plane, near_touch};
 
 /// Units in the last place of a foot's coordinates that the offset between two feet may
 /// carry: each foot is a closed form of a few roundings at the coordinates' magnitude, and
@@ -560,7 +561,79 @@ pub(crate) fn thin_at_contacts(
             thin.lose(faces);
         }
     }
+    if let Some(faces) = film_at_near_touch(ops, ff, rule, labels, budget, stop)? {
+        return Err(thinner(faces));
+    }
     Ok(thin)
+}
+
+/// The pair of a ball's and a post's face that cross a hair beside their touch with a wall thinner
+/// than the resolution between them there, solid between two voids (PF10296: a post cut out of a
+/// ball, 1e-6 short of its wall). Such a wall counts as absent, and the body opened there is not
+/// built yet, so the caller refuses it.
+///
+/// The wall is thinnest at the touch and nothing marks that place: only a seam that happens to pass
+/// it lies on the other face, or is cut beside it. So it is asked at the touch itself, and the answer
+/// is one wherever the seams lie. A wall of the resolution or more stays, as does what stands within
+/// the feet's rounding, which is a touch.
+// perf: only for a ball and a post that cross within the tolerance of touching: two feet and the
+// place of each against its face.
+fn film_at_near_touch(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    rule: &Rule<'_>,
+    labels: Labels<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[FaceId; 2]>, BooleanError> {
+    let res = ops.a.resolution();
+    let pairs: BTreeSet<[FaceId; 2]> = ff.sections.iter().map(|s| s.faces).collect();
+    for faces in pairs {
+        let Some((a, b)) = ops.a.face(faces[0]).zip(ops.b.face(faces[1])) else {
+            continue;
+        };
+        if !matches!(
+            (a.surface(), b.surface()),
+            (Surface::Sphere(_), Surface::Cylinder(_)) | (Surface::Cylinder(_), Surface::Sphere(_))
+        ) {
+            continue;
+        }
+        let Some((ae, be)) = a.uv_box().zip(b.uv_box()) else {
+            continue;
+        };
+        let acc = Accuracy::new(Length::from_mm(ops.coincidence(a.accuracy(), b.accuracy())))
+            .ok_or(BooleanError::Defect(BooleanDefect::Build))?;
+        let Some(near) = near_touch(a.surface(), &ae, b.surface(), &be, [acc; 2], res) else {
+            continue;
+        };
+        stop.check()?;
+        let mut on_both = true;
+        for (face, side) in [(a, Side::A), (b, Side::B)] {
+            on_both &=
+                face_foot(face, side, near.touch, budget, stop)?.side != Some(UvSide::Outside);
+        }
+        if !on_both {
+            continue;
+        }
+        let reading = lost_sliver(
+            ops,
+            faces,
+            near.touch,
+            Asked::Section,
+            false,
+            (0.0, None),
+            false,
+            rule,
+            labels,
+            &|_| false,
+            budget,
+            stop,
+        )?;
+        if matches!(reading, Reading::Lost { depth, .. } if depth < res.zone().mm()) {
+            return Ok(Some(faces));
+        }
+    }
+    Ok(None)
 }
 
 /// Whether a convex edge lying inside a face of the other side stands off it by more than

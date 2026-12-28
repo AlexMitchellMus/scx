@@ -11,7 +11,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Scope, check};
@@ -137,7 +137,8 @@ fn alike(r: f64, gap: f64, common: f64, faces: usize) {
 
 /// A post that stops a hair short of the ball's wall. One of half the ball's radius passes the
 /// ball's pole as near. One 1e-6 short is not cut out of the ball here: that leaves a wall thinner
-/// than the resolution. Nor is one 1e-5 short where both seams run up that wall: they stand the
+/// than the resolution ([`a_wall_thinner_than_the_resolution_is_refused_alike_at_every_seam`]). Nor
+/// is one 1e-5 short where both seams run up that wall: they stand the
 /// resolution itself apart, and whether that is one place is left undecided, as the numbers leave
 /// it.
 #[test]
@@ -176,6 +177,48 @@ fn a_small_post_touching_a_ball_far_out_meets_it_as_at_the_origin() {
         for seam in SEAMS {
             let ops = [BooleanOp::Intersect, BooleanOp::Union];
             pair.holds(&ops, [0.0, seam], (common, 1e-10), 3);
+        }
+    }
+}
+
+/// A post short of the ball's wall by less than the resolution, cut out of the ball, would leave a
+/// wall that counts as absent, and a ball cut out of a post through that wall one of the post. The
+/// answer may not turn on where the seams lie: the wall is refused by name, never kept in a body.
+#[test]
+fn a_wall_thinner_than_the_resolution_is_refused_alike_at_every_seam() {
+    for (big, gap, turned) in [
+        (10.0, -1e-6, false),
+        (10.0, -3e-6, true),
+        (0.1, -1e-6, false),
+        (10.0, 1e-6, true),
+    ] {
+        let pair = Pair {
+            big,
+            r: 0.5 * big,
+            gap,
+            centre: [0.0; 3],
+            turned,
+        };
+        for seams in [[0.0, 0.0], [0.0, 2.5], [0.6131, 2.5], [FRAC_PI_2, 0.0]] {
+            let [ball, post] = pair.bodies(seams);
+            let [from, tool] = if gap < 0.0 {
+                [&ball, &post]
+            } else {
+                [&post, &ball]
+            };
+            let got = with(Proofs::Sample, |cx| {
+                boolean(from, tool, BooleanOp::Subtract, cx)
+            });
+            assert!(
+                matches!(
+                    got.as_ref().map(|_| ()),
+                    Err(BooleanError::Refused(
+                        BooleanRefusal::ThinnerThanResolution { .. }
+                    ))
+                ),
+                "ball {big}, gap {gap:e}, turned {turned}, seams {seams:?}: {:?}",
+                got.map(|done| done.body.faces().count())
+            );
         }
     }
 }
