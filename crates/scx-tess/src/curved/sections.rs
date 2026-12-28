@@ -11,6 +11,15 @@
 use super::{Budget, Point2, Points, Split, Stop, Surface, TessError};
 use crate::shape::cuttable;
 
+/// How many zones apart two stations on a segment may be and still be one: past the one zone
+/// within which a straight edge takes no second point (`Straight::slot` in `crate::face`), as
+/// the distance is read off the chord.
+const NEAR: f64 = 2.0;
+
+/// The same in units in the last place of the parameter: past what a curved edge takes for one
+/// of its samples ([`crate::edge::station_slack`]).
+const ULPS: f64 = 512.0;
+
 /// Local indices on both rails, from the tip out, and along the far arc
 /// from the first rail to the second. The pole runs the same way as the arc.
 pub(crate) struct Sections {
@@ -179,8 +188,10 @@ impl Sections {
     /// One rail can have an extra sample from the face on its other
     /// side. On straight pcurves only, the fraction in u is also the
     /// fraction of the edge parameter. Request the missing stations
-    /// on the shared wire first. Never insert a point a rounding away
-    /// from a sample or move either endpoint.
+    /// on the shared wire first. A station the wire would take for the
+    /// sample beside it ([`NEAR`], [`ULPS`]) is that sample's: asked for
+    /// again it is never put in, and the asking uses up every other
+    /// face's rounds of cuts. No endpoint moves.
     pub(crate) fn align(&self, s: &Points, zone: f64) -> Option<Vec<Split>> {
         let [a, b] = &self.rails;
         let mut cuts = Vec::new();
@@ -188,7 +199,7 @@ impl Sections {
             s.uv.get(k as usize)
                 .map(|p| if self.reverse { -p.x } else { p.x })
         };
-        let noise = 32.0 * f64::EPSILON * x(*a.first()?)?.abs().max(x(*a.last()?)?.abs());
+        let noise = ULPS * f64::EPSILON * x(*a.first()?)?.abs().max(x(*a.last()?)?.abs());
         for (src, dst) in [(a, b), (b, a)] {
             let mut j = 0;
             for &k in src.iter().skip(1).take(src.len() - 2) {
@@ -198,7 +209,9 @@ impl Sections {
                 }
                 let (i, l) = (*dst.get(j)?, *dst.get(j + 1)?);
                 let (lo, hi) = (x(i)?, x(l)?);
-                if u - lo <= noise || hi - u <= noise {
+                let at = (u - lo) / (hi - lo);
+                let long = (*s.at.get(l as usize)? - *s.at.get(i as usize)?).length();
+                if at.min(1.0 - at) * long <= NEAR * zone || u - lo <= noise || hi - u <= noise {
                     continue;
                 }
                 cuttable(s, i, l, zone)?;
@@ -206,10 +219,7 @@ impl Sections {
                     s.mesh.get(i as usize).copied()??,
                     s.mesh.get(l as usize).copied()??,
                 ];
-                cuts.push(Split {
-                    ends,
-                    at: (u - lo) / (hi - lo),
-                });
+                cuts.push(Split { ends, at });
             }
         }
         (a.len() == b.len() || !cuts.is_empty()).then_some(cuts)

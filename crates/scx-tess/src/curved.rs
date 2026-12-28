@@ -4129,7 +4129,9 @@ pub(crate) fn refine(
     let surface = face.surface();
     // A torus bounded apart ([`Rules::is_apart`]).
     let narrow = matches!(surface, Surface::Torus(t) if tighter_round_axis(t));
-    let taper = !rims && cap.is_none() && (positive_round(surface) || flat_tip(surface));
+    let taper = !rims
+        && cap.is_none()
+        && (positive_round(surface) || (flat_tip(surface) && s.pole.contains(&true)));
     let mut tris;
     let mut worst: f64;
     let mut round = 0;
@@ -9337,6 +9339,33 @@ mod tests {
         );
         s.uv[3] = Point2::new(0.9, 0.9);
         assert!(Sections::of(&s, [2, 1, 3]).is_none());
+    }
+
+    /// The wire takes no second point within a zone of one it has, so a station that near on
+    /// the other rail is the same one: asked for, it would never come. One past that is asked
+    /// for on both rails.
+    #[test]
+    fn a_station_the_wire_would_not_take_is_the_one_beside_it() {
+        let rim = |off: f64| {
+            let mut s = gathered(&[vec![
+                [0., 0.],
+                [0.25, 0.],
+                [1., 0.],
+                [1., 1.],
+                [0.25 + off, 1.],
+                [0., 1.],
+            ]]);
+            s.pole[0] = true;
+            s.pole[5] = true;
+            s.mesh[5] = s.mesh[0];
+            Sections::of(&s, [2, 1, 2]).unwrap().align(&s, 1e-5)
+        };
+        for off in [1e-12, 1e-9, 9e-6, -9e-6] {
+            assert_eq!(rim(off), Some(Vec::new()), "{off}");
+        }
+        for off in [1e-3, -1e-3] {
+            assert_eq!(rim(off).unwrap().len(), 2, "{off}");
+        }
     }
 
     #[test]
