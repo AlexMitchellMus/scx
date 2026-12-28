@@ -80,6 +80,30 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// Runs `f`, unless this is asked inside another such `f` on the same scratch: then `None`, and
+    /// `f` is not run. For a route whose steps blend again, so that no input can take it into itself
+    /// without end (row `PF10564`). The mark is off again however `f` ends.
+    pub fn once<R>(&mut self, f: impl FnOnce(&mut Cx<'_>) -> R) -> Option<R> {
+        struct Mark<'s>(&'s mut Scratch);
+        impl Drop for Mark<'_> {
+            fn drop(&mut self) {
+                self.0.once = false;
+            }
+        }
+        if self.scratch.once {
+            return None;
+        }
+        self.scratch.once = true;
+        let mark = Mark(&mut *self.scratch);
+        Some(f(&mut Cx::new(
+            self.doc,
+            self.settings,
+            &mut *mark.0,
+            self.stop,
+            self.trace,
+        )))
+    }
+
     /// Runs `f` on this context with a budget of what `budget` has left, then charges `budget`
     /// the work the constructors inside charged: for a caller that meters its own budget across
     /// several calls.
@@ -621,6 +645,8 @@ pub struct Scratch {
     /// The warnings a step deep inside an operation noted for its result
     /// ([`Scratch::note_warning`]), not yet taken into a report.
     warned: Vec<Warning>,
+    /// Whether a route that may not start inside itself is running ([`Cx::once`]).
+    once: bool,
 }
 
 impl Default for Scratch {
@@ -644,6 +670,7 @@ impl core::fmt::Debug for Scratch {
             .field("decided", &self.decided.len())
             .field("settled", &self.settled.len())
             .field("warned", &self.warned.len())
+            .field("once", &self.once)
             .finish()
     }
 }
@@ -942,6 +969,7 @@ impl Scratch {
             decided: Vec::new(),
             settled: Vec::new(),
             warned: Vec::new(),
+            once: false,
         }
     }
 
@@ -1355,6 +1383,14 @@ pub enum WarningKind {
     /// or the part or the section where its ends' planes meet could not be told. The blend is as asked;
     /// not known, never known to be lost.
     BlendContactsUnread,
+    /// The blend of the entity, a picked piece of an edge an opening parts, ends at the opening's `wall`,
+    /// and whether every line of the blend leaves the part through the opening was not told: one only
+    /// touches a face of it, or runs along it (row `PF10564`). The blend stands as made: right where the
+    /// opening parts the blend as was read, else up to the opening's other faces short or over there.
+    BlendEndUnread {
+        /// The wall, a face of the body given.
+        wall: FaceId,
+    },
     /// The entity, a face an offset or a shell moved, lies on a net that folds past the face (row
     /// `PF9058`), and the margin with the fold could not be cut off: the full check reads the whole net and
     /// finds the fold there, and an offset of the face again may meet it. The face and its bounds are as made.
@@ -1562,8 +1598,9 @@ pub enum WarningKind {
     /// result is made of it (row `PF7500`, Brett's D128). The part still ends where it was
     /// asked to; an end that was itself asked for and not reached is
     /// [`EndedShort`](WarningKind::EndedShort) instead, never both. One warning for the faces
-    /// that go at one distance and touch each other, naming the first by id; the changes
-    /// list every one as removed.
+    /// that go at one distance and touch each other, naming the first by id (the wall, where a
+    /// round one closes on its axis and takes its ends along); the changes list every one as
+    /// removed.
     ///
     /// Also said by a deletion, of a face that was not picked and has nothing left of it once its
     /// neighbours close the gap (a flat at an end of a bevel across a round's end arc, rows
@@ -1716,6 +1753,18 @@ pub enum WarningKind {
     EndWentWithBlend {
         /// The picked blend it was the end of.
         blend: FaceId,
+    },
+    /// Whether the tip of a web, at the entity, stands over `face` was not told (row `PF9669`). A
+    /// local edit cuts such a tip off. Here the corner is within the resolution of the plane of
+    /// `face`, and how high an edge that ends there, or at a corner of the tip, rises over that plane
+    /// was not told from the resolution, after the edit or before it, or was not read as the
+    /// units set aside for that ended first. So nothing was cut or filled there: the body is the plain
+    /// edit, and a tip may stand over the face, or a groove go down through it, by more than the
+    /// resolution; how far is not known. Not known, never known to be there. The entity is the corner, a vertex of
+    /// the body given. One for each corner and face.
+    WebTipUnread {
+        /// The face, of the body given.
+        face: FaceId,
     },
 }
 
@@ -2559,7 +2608,9 @@ pub struct UsedUp {
     /// The faces that met there: two along an edge, more at a vertex, none where not known.
     pub met: Vec<FaceId>,
     /// How far the face was itself asked to go, away from the material (into it where
-    /// negative). `None` for a face nothing was asked of.
+    /// negative). `None` for a face nothing was asked of, and for one that goes along with the
+    /// face that closed, whatever was asked of it: a blind hole's floor when its round wall comes to
+    /// its axis.
     pub asked: Option<Mm>,
 }
 
@@ -2568,7 +2619,7 @@ pub struct UsedUp {
 /// it, once ([`Done::say_used_up`], row `PF7500`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Closure {
-    /// The faces, in id order.
+    /// The faces, in id order; a round wall that closes on its axis before the ends that go with it.
     pub faces: Vec<UsedUp>,
     /// How far the operation had gone. `None` where no closed form gives it.
     pub after: Option<Mm>,

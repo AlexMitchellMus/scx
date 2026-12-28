@@ -454,6 +454,12 @@ impl Tree {
         self.nodes.len() - 1
     }
 
+    /// Whether a disc swept along a curve is one of the nodes.
+    pub(super) fn has_disc(&self) -> bool {
+        let disc = |n: &Node| matches!(n.what, What::Solid(Plan::Swept(_)));
+        self.nodes.iter().any(disc)
+    }
+
     /// How many nodes are made of each.
     fn uses(&self) -> Vec<usize> {
         let mut uses = vec![0; self.nodes.len()];
@@ -1027,6 +1033,14 @@ mod tests {
                     "#900001=EXTRUDED_AREA_SOLID('',#900002,#900015,1.);
 #900002=CURVE_BOUNDED_SURFACE('',#900012,(#900003),.F.);
 #900003=COMPOSITE_CURVE('',({list},$),.F.);\n"
+                ),
+            ),
+            (
+                "directrix",
+                900_002,
+                format!(
+                    "#900001=SWEPT_DISK_SOLID('',#900002,1.,$,0.,1.);
+#900002=COMPOSITE_CURVE('',({list},$),.F.);\n"
                 ),
             ),
         ] {

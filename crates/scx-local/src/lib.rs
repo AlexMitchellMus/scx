@@ -48,7 +48,6 @@
 
 mod beyond;
 pub mod blend;
-mod corner_ahead;
 mod corner_stop;
 mod crevice;
 mod crossing;
@@ -86,10 +85,10 @@ mod subdivide;
 mod swept;
 mod turns;
 mod untrim;
+mod web_tip;
 mod wedge;
 
 pub use beyond::{BEYOND_PIECES, beyond_surface, covers, outward_normal};
-pub use corner_ahead::{Meter, Post, Sides, posts, side_of};
 pub use crevice::split_lobes;
 pub use crossing::{
     Cavity, Resolved, cut_past_opening, resolve_crossing_loops,
@@ -106,7 +105,7 @@ pub use defeature::{Feature, FeatureBody, Separated, defeature, separate};
 pub use delete::{
     ChordEnds, DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, Rebuild, chord_ends,
     delete_faces, delete_faces_within, delete_picks_alone, delete_picks_and_ends, name_ends_left,
-    stands_in_reach,
+    stands_in_reach, wall_range,
 };
 pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
 pub use draft::{
@@ -128,7 +127,7 @@ pub use fans::{FanRefusal, FanUnsupported, FansSplit, join_vertex_fans, split_ve
 pub use grown::{LumpBound, emptied_rounds, fallen_lump, open_direction, stands, stranded_faces};
 pub use junction::{remove_crossing_pair, remove_round_junction};
 pub use left_standing::{Goes, say_left_standing};
-pub use loops::nurbs_spans;
+pub use loops::{flat_face, nurbs_spans};
 pub use motion::{
     Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, clip_end, move_faces,
     move_faces_alone, move_faces_through, move_faces_unread,
@@ -149,3 +148,4 @@ pub use seams::poles::{poles_off_rims, restore_sphere_cap};
 pub use subdivide::{KnotLines, SubdivideError, SubdivideRefusal, Subdivided, subdivide_face};
 pub use swept::moved_through;
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};
+pub use web_tip::without_web_tips;

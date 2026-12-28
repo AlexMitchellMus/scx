@@ -159,6 +159,15 @@ fn past(r: f64, d: f64) -> f64 {
     r * r * fmath::acos(d / r) - d * (r * r - d * d).sqrt()
 }
 
+/// What discs of radius `a` and `b <= a`, their centres `d` apart, have in common.
+fn lens_of([a, b]: [f64; 2], d: f64) -> f64 {
+    if d <= a - b {
+        return 0.5 * TAU * b * b;
+    }
+    let x = (d * d + a * a - b * b) / (2.0 * d);
+    past(a, x) + past(b, d - x)
+}
+
 /// The lens of two posts of radius `r`, their axes `d` apart, and what is left of it `w` in.
 fn lens(r: f64, d: f64) -> ([Side; 2], impl Fn(f64) -> f64) {
     let sides = [Side::Post([0.0; 2], r), Side::Post([d, 0.0], r)];
@@ -651,6 +660,148 @@ fn a_lens_with_a_post_or_a_hole_in_it() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// #649. A hole 9.9 or 9.99 mm off centre in a disc, with both top
+/// rims rounded. At inset w the section is a disc of radius 15-w less
+/// its intersection with the hole of radius 5+w. Past first contact
+/// the intersection consists of the two circular segments.
+#[test]
+fn the_two_rounds_on_an_eccentric_bore_do_not_depend_on_the_seams() {
+    let cylinder = |x, z, r, h, degrees: f64| {
+        let direction = match degrees {
+            0. => Vec3::X,
+            90. => Vec3::Y,
+            180. => -Vec3::X,
+            _ => {
+                let (s, c) = fmath::sin_cos(degrees.to_radians());
+                Vec3::new(c, s, 0.)
+            }
+        };
+        let frame = Frame::new(Point3::new(x, 0., z), Vec3::Z, direction).unwrap();
+        with_cx(|cx| scx_make::cylinder(&frame, mm(r), mm(h), cx).unwrap().body)
+    };
+    let ask = Blend {
+        size: 0.5,
+        round: true,
+    };
+    for (d, expected) in [(9.9, 3_135.087_086), (9.99, 3_135.193_930)] {
+        let area = |w: f64| {
+            let (a, b) = (15. - w, 5. + w);
+            let disc = |r: f64| 0.5 * TAU * r * r;
+            if d <= a - b {
+                return disc(a) - disc(b);
+            }
+            let x = (d * d + a * a - b * b) / (2. * d);
+            disc(a) - past(a, x) - past(b, d - x)
+        };
+        let want = volume_of(area, 5., ask);
+        assert!((want - expected).abs() < 1e-6, "{want}");
+        for (outer, inner) in [
+            (180., 180.),
+            (180., 0.),
+            (0., 180.),
+            (0., 0.),
+            (37., 37.),
+            (90., 90.),
+            (0., 90.),
+        ] {
+            let b = cut(
+                &cylinder(0., 0., 15., 5., outer),
+                &cylinder(d, -1., 5., 7., inner),
+            );
+            let edges = rim(&b, Point3::new(0., 0., 5.), Vec3::Z);
+            assert_eq!(edges.len(), 2);
+            for proofs in BOTH {
+                let case = format!("offset {d}, seams {outer}/{inner}, {proofs:?}");
+                let out =
+                    made_by(proofs, &b, &edges, ask).unwrap_or_else(|e| panic!("{case}: {e}"));
+                sound(&case, &out);
+                let got = vol(&out);
+                assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
+            }
+        }
+    }
+}
+
+/// Such a pair of rounds beside what they don't reach: a floor or a step under the rounds, another
+/// hole in the top, a cavity, on a disc that leans and stands far off. They take off what they do
+/// of the plain disc, wherever the seams are. With a floor above the round's foot they don't.
+#[test]
+fn the_two_rounds_on_an_eccentric_bore_beside_other_features() {
+    let at = Point3::new(120.0, -45.0, 33.0);
+    let place = Frame::new(at, Vec3::new(0.3, -0.5, 0.8), Vec3::new(1.0, 0.2, 0.1)).unwrap();
+    let post = |c: [f64; 2], r: f64, [low, high]: [f64; 2], seam: f64| {
+        let foot = place.origin() + Vec3::from(place.z()) * low;
+        let f = Frame::new(foot, Vec3::from(place.z()), Vec3::from(place.x())).unwrap();
+        part(&f, &[Side::Post(c, r)], high - low, seam)
+    };
+    let (d, size) = (9.9, 0.5);
+    let left = |w: f64| {
+        let a = 15.0 - w;
+        0.5 * TAU * a * a - lens_of([a, 5.0 + w], d)
+    };
+    let ask = Blend { size, round: true };
+    let taken = HIGH * left(0.0) - volume_of(left, HIGH, ask);
+    let top = at + Vec3::from(place.z()) * HIGH;
+    for (outer, inner) in [(0.0, 0.0), (180.0, 0.0), (0.0, 180.0), (180.0, 180.0)] {
+        let disc = post([0.0; 2], 15.0, [0.0, HIGH], outer);
+        let bore = |low: f64| cut(&disc, &post([d, 0.0], 5.0, [low, 7.0], inner));
+        let through = bore(-1.0);
+        for (name, b, builds) in [
+            ("blind", bore(2.0), true),
+            (
+                "counterbore",
+                cut(&bore(3.0), &post([d, 0.0], 2.0, [-1.0, 7.0], 20.0)),
+                true,
+            ),
+            (
+                "another hole",
+                cut(&through, &post([-8.0, 0.0], 2.0, [-1.0, 7.0], 20.0)),
+                true,
+            ),
+            (
+                "cavity",
+                cut(&through, &post([-8.0, 0.0], 2.0, [1.0, 4.0], 0.0)),
+                true,
+            ),
+            (
+                "a hole in the disc's round",
+                cut(&through, &post([-13.2, 0.0], 1.5, [-1.0, 7.0], 20.0)),
+                true,
+            ),
+            ("shallow", bore(HIGH - 0.3), false),
+        ] {
+            let case = format!("{name}, seams {outer}/{inner}");
+            let edges: Vec<EdgeId> = rim(&b, top, Vec3::from(place.z()))
+                .into_iter()
+                .filter(|&e| {
+                    let EdgeShape::Curve { curve, interval } = b.edge(e).unwrap().shape() else {
+                        return false;
+                    };
+                    let far = (curve.point(interval.mid()) - curve.point(interval.min())).length();
+                    far > 5.0
+                })
+                .collect();
+            assert_eq!(edges.len(), 2, "{case}");
+            let made = made_by(Proofs::Sample, &b, &edges, ask);
+            if !builds {
+                crate::sc::refused(made);
+                continue;
+            }
+            let out = made.unwrap_or_else(|e| panic!("{case}: {e}"));
+            sound(&case, &out);
+            // the round's part over the small hole was open before
+            let open = |w: f64| left(w) - lens_of([15.0 - w, 1.5], 13.2);
+            let taken = if name == "a hole in the disc's round" {
+                HIGH * open(0.0) - volume_of(open, HIGH, ask)
+            } else {
+                taken
+            };
+            let (got, want) = (vol(&out), vol(&b) - taken);
+            assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
         }
     }
 }

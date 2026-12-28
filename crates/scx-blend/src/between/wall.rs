@@ -78,6 +78,11 @@ impl Seat {
         [x, ivl_cross(&z, &x), z]
     }
 
+    /// The point at `p` of the seat's coordinates.
+    pub(super) fn place(&self, p: Vec3) -> Point3 {
+        self.at(Point2::new(p.x, p.y), p.z)
+    }
+
     /// The height of `p` along the axes.
     pub(super) fn height(&self, p: Point3) -> f64 {
         (p - self.origin).dot(self.z)
@@ -233,7 +238,7 @@ pub(super) fn turned_out(cylinder: &Cylinder) -> bool {
 
 /// Whether `face`'s material is on its surface's front, and the solid it is, or `None` where
 /// it bounds no solid or has solids on both sides.
-pub(super) fn material(body: &Brep, face: FaceId) -> Option<(bool, RegionId)> {
+pub(crate) fn material(body: &Brep, face: FaceId) -> Option<(bool, RegionId)> {
     let f = body.face(face)?;
     let [front, back] = [FaceSide::Front, FaceSide::Back].map(|side| f.shell(side).region());
     match (front.is_solid(), back.is_solid()) {

@@ -425,3 +425,109 @@ fn making_is_deterministic() {
     };
     assert_eq!(bits(&a), bits(&b));
 }
+
+/// A bevel uses the direction of the picked edge. Rounding its two ends in
+/// world coordinates must not tilt the edge out of either supporting plane.
+#[test]
+fn a_distant_rotated_block_keeps_its_edge_directions() {
+    let doc = doc();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for at in [Point3::ORIGIN, Point3::new(630000., -220500., 693000.)] {
+        let frame = Frame::new(at, Vec3::new(1., 2., 3.), Vec3::new(2., -1., 0.)).unwrap();
+        let m = block(&frame, [mm(3.25), mm(10.), mm(0.75)], cx).unwrap();
+        assert_closed_solid(&m.body, &m.faces);
+        let zone = doc.resolution().zone().mm();
+        for e in m.body.edges() {
+            let EdgeShape::Curve {
+                curve: scx_curve::Curve::Line(line),
+                interval,
+            } = e.shape()
+            else {
+                panic!("expected a line")
+            };
+            let d = line.direction();
+            for fin in e.fins() {
+                let Surface::Plane(p) = m.body.face(fin.face).unwrap().surface() else {
+                    panic!("expected a plane")
+                };
+                let n = p.frame().z().as_vec();
+                assert!(
+                    d.dot(n).abs() <= 32. * f64::EPSILON * d.length(),
+                    "{at:?} {d:?} {n:?}"
+                );
+            }
+            assert!(line.point(interval.min()).distance(e.start().point()) <= zone);
+            assert!(line.point(interval.max()).distance(e.end().point()) <= zone);
+        }
+    }
+}
+
+/// Every edge of the block at `frame`: its direction, and how far its curve's end is off its
+/// vertex.
+fn edges_of(frame: &Frame, size: [f64; 3], doc: Document) -> Vec<(Vec3, f64)> {
+    let m = block(frame, size.map(mm), &mut PlainCx::new().cx(&doc)).unwrap();
+    m.body
+        .edges()
+        .map(|e| {
+            let EdgeShape::Curve {
+                curve: scx_curve::Curve::Line(line),
+                interval,
+            } = e.shape()
+            else {
+                panic!("expected a line")
+            };
+            let off = line.point(interval.max()).distance(e.end().point());
+            (line.direction(), off)
+        })
+        .collect()
+}
+
+/// A block's edges run the same way to the last bit wherever it stands, and each ends within the
+/// rounding of its corners' coordinates.
+#[test]
+fn the_directions_of_a_blocks_edges_do_not_depend_on_its_place() {
+    let doc = doc();
+    for (z, x) in [
+        (Vec3::Z, Vec3::X),
+        (Vec3::new(1., 2., 3.), Vec3::new(2., -1., 0.)),
+    ] {
+        for size in [[21., 23.5, 20.], [3.3, 10.1, 0.7]] {
+            let home = edges_of(&Frame::new(Point3::ORIGIN, z, x).unwrap(), size, doc);
+            for at in [
+                Point3::new(0.1, 0.7, -3.3),
+                Point3::new(123.4, -567.8, 91.2),
+                Point3::new(630000., -220500., 693000.),
+                Point3::new(1e9, -3e8, 9e8),
+            ] {
+                let far = edges_of(&Frame::new(at, z, x).unwrap(), size, doc);
+                let reach = (at - Point3::ORIGIN).length() + 40.;
+                for (&(a, _), &(b, off)) in home.iter().zip(&far) {
+                    assert_eq!(a.to_array(), b.to_array(), "{at:?}");
+                    assert!(off <= 4. * f64::EPSILON * reach, "{at:?} {off}");
+                }
+            }
+        }
+    }
+}
+
+/// Where a corner's rounding is more than the resolution, an edge keeps to its corners: a thin
+/// block square to the axes is made as before, no edge ending further off its corner than the
+/// resolution, and some with the length its corners have.
+#[test]
+fn an_edge_keeps_to_its_corners_where_they_round_past_the_resolution() {
+    let doc = Document::with_resolution(Resolution::new(mm(1e-9)).unwrap());
+    let zone = doc.resolution().zone().mm();
+    let size = [0.4, 0.03, 0.1];
+    let home = edges_of(&at(0.), size, doc);
+    let mut chords = 0;
+    for far in [1e5, 1e7, 3e7, 1e8] {
+        let frame =
+            Frame::new(Point3::new(0.909 * far, -0.35 * far, far), Vec3::Z, Vec3::X).unwrap();
+        for (&(a, _), &(b, off)) in home.iter().zip(&edges_of(&frame, size, doc)) {
+            assert!(off <= zone, "{far} {off}");
+            chords += usize::from(a.to_array() != b.to_array());
+        }
+    }
+    assert!(chords > 0, "no edge took its chord");
+}

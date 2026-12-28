@@ -13,19 +13,18 @@
 //! Every function is correctly rounded (round to nearest, ties to even; for `erfc` and
 //! `ln_gamma` at every input known, by a search and not by a proof, see Accuracy), by Ziv's
 //! strategy: the double-double result carries a proven error bound, and a rounding test
-//! (`dd::round_or` and its scaled forms) keeps it only when every value within the bound
-//! rounds to the same double. Otherwise a slower path decides: for `sin`, `cos`, `tan`,
-//! the inverse trigonometric functions and `cbrt` first a tighter double-double, then
+//! (`dd::round_if` and its scaled form) keeps it only when every value within the bound
+//! rounds to the same double. Otherwise a slower path decides: for `sin`, `cos`, `tan` and
+//! the inverse trigonometric functions first a tighter double-double, then
 //! multi-precision evaluation (`accurate`, on `big`'s fixed-point numbers, again with a
 //! bound and a test, at rising precision), which also detects the exact results and
-//! the halfway points (`hypot`, `cbrt`, `powf`, `powi`) and rounds those exactly. On the
+//! the halfway points (`powf`, `powi`) and rounds those exactly. On the
 //! inputs below the multi-precision path ran for under 0.04% of calls, the tighter
 //! double-double for under 2%.
-//! `cos`, `asin`, `acos`, `atan`, `atan2` and `cbrt` keep a plain-double fast path ahead of the
+//! `cos`, `asin`, `acos`, `atan` and `atan2` keep a plain-double fast path ahead of the
 //! double-double, tested the same way. `docs/research/70-fmath-correct-rounding.md` holds the design
 //! and each bound's proof.
-//! `hypot` keeps a shorter double-double root ahead of its double-double one, tested the same way.
-//! `cbrt` keeps a second plain-double fast path, without scaling, ahead of its first.
+//! `cbrt` and `hypot` have one fast root. After it, an exact search (`exact_root`) decides.
 //!
 //! Depends on nothing in the crate but [`crate::eft`], so the two can move to a crate of
 //! their own.
@@ -127,6 +126,7 @@ mod big;
 pub(crate) mod dd;
 mod degrees;
 mod erf;
+mod exact_root;
 mod exp;
 #[cfg(test)]
 mod fast_check;

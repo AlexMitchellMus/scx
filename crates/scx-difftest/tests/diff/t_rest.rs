@@ -191,10 +191,15 @@ diff!(
         )
     }
 );
-diff!(mx_svd, recorded, |a: MatR| {
-    let mut p = m::mat(&a);
-    (p.sv_decompose(), p)
-});
+diff!(
+    mx_svd,
+    recorded,
+    pin_defect = crate::pin_defects::mx_svd,
+    |a: MatR| {
+        let mut p = m::mat(&a);
+        (p.sv_decompose(), p)
+    }
+);
 
 // --- small matrices (geom_utility)
 diff!(sm_vec_triple_product, recorded, |a: V, b: V, c: V| {

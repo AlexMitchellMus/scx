@@ -197,7 +197,7 @@
 
 use std::cell::OnceCell;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 use std::ops::Range;
 use std::sync::Arc;
@@ -208,6 +208,9 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::domain::ParamDomain;
+use scx_num::eft::two_sum;
+use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -221,10 +224,12 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::bezier::{patches_within, restriction_error};
 use scx_nurbs_surface::hull::Hull;
 use scx_nurbs_surface::{About, Boundary, NurbsSurface, ParamAxis};
+use scx_surface::trace_refit::image_speed;
 use scx_surface::{Pole, Sector, Surface, SurfaceError};
 
 use super::coincide;
 use super::difference::SpindlePair;
+use super::feet::{Feet, Meter, as_net};
 use super::flat::FlatEdges;
 use super::form_runs::FormRun;
 use super::implicit::Implicit;
@@ -297,6 +302,16 @@ fn unresolved_at(p: Point3, size: f64) -> SsiError {
     SsiError::Unresolved {
         at: p,
         size: Length::from_mm(size),
+    }
+}
+
+/// The refusal of a foot search from `p`: out of budget and stopped stay the caller's own, and any
+/// other cause leaves the point undecided.
+fn no_foot(e: &SurfaceError, p: Point3) -> SsiError {
+    match *e {
+        SurfaceError::Exhausted(e) => e.into(),
+        SurfaceError::Stopped => SsiError::Stopped,
+        _ => unresolved_at(p, 0.0),
     }
 }
 
@@ -2165,7 +2180,7 @@ impl FieldRules<'_> {
             let inv = self
                 .fs
                 .invert(x, None, None, budget, stop)
-                .map_err(|_| unresolved_at(x, 0.0))?;
+                .map_err(|e| no_foot(&e, x))?;
             Ok(inv.into_foot().at)
         };
         let periods = periods(self.fs, self.fe, self.tol);
@@ -2408,7 +2423,7 @@ impl FieldRules<'_> {
             } else {
                 self.ns
                     .invert(p, None, Some(uv), budget, stop)
-                    .map_err(|_| unresolved_at(p, 0.0))?
+                    .map_err(|e| no_foot(&e, p))?
                     .into_foot()
                     .at
             };
@@ -2567,9 +2582,20 @@ fn below(x: f64) -> f64 {
 enum Cut {
     RimNet,
     RimField,
-    Seam(usize),
+    /// At a seam or a pole of the field side, by its node; with the turn the seam was cut over
+    /// where the extent is wider than one ([`seam_cut`]).
+    Seam(usize, Option<Turn>),
     /// At a crossing node ([`NodeKind::Crossing`]), by its index.
     Node(usize),
+}
+
+/// The turn of the field side between the two places a seam cut names, one period apart: which
+/// parameter goes round, and its values there (row PF9743).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Turn {
+    along_u: bool,
+    lo: f64,
+    hi: f64,
 }
 
 /// The context of the output stage.
@@ -2646,6 +2672,94 @@ fn feet_on(fs: &Surface, fe: &Extent2d) -> Option<(Surface, f64)> {
     Some((Surface::Nurbs(Arc::new(part)), off))
 }
 
+/// The extent `fe` of the field side `fs`, no longer than one period along each axis a net closes
+/// on itself: from its low end where it is longer (row PF10451). Every place of the net then has
+/// one parameter in it, so two feet beside each other jump by a period at its two ends alone, where
+/// a run is cut ([`seam_cut`]). Of a longer extent, two copies of one place are both in it, and
+/// which one a foot is given turned over somewhere inside. An extent longer by rounding is a turn.
+fn one_turn(fs: &Surface, fe: &Extent2d) -> Extent2d {
+    let Surface::Nurbs(n) = fs else {
+        return *fe;
+    };
+    let end = |axis, lo: f64, hi: f64| match n.period(axis) {
+        Some(p) if hi - lo > p + gamma(4) * p.max(lo.abs()).max(hi.abs()) => lo + p,
+        _ => hi,
+    };
+    let (u, v) = (
+        end(ParamAxis::U, fe.x_min(), fe.x_max()),
+        end(ParamAxis::V, fe.y_min(), fe.y_max()),
+    );
+    Extent2d::from_bounds(fe.x_min(), fe.y_min(), u, v).unwrap_or(*fe)
+}
+
+/// A foot on a net, on the copy of it an extent lies on ([`on_copy`]).
+struct Copied {
+    /// The parameter as it is stored: the foot's, moved by whole periods and rounded.
+    at: Point2,
+    /// Whether it was moved: then `at` names another point than the foot was measured at.
+    moved: bool,
+    /// Whether it is in the extent.
+    inside: bool,
+}
+
+/// The foot `at` of a point on the net `fs`, on the copy of a closed net that lies in the extent
+/// `fe`, a turn long at most ([`one_turn`]), else the copy nearest it. The search of a net's foot
+/// answers on the net's own copy, the one its knots are written on, and a face may lie on another,
+/// or over the cut between two (row PF10451: a spindle's half over `u` in -1..0 has every foot in
+/// 0..1, so each crossing of it was read as past its side and left out with nothing said). A foot
+/// in the extent and one on a surface that is no closed net stay as they are, bit for bit.
+///
+/// Which side of the extent's ends the moved foot is on is told exactly, before the sum is rounded.
+/// `None` where the stored parameter is on another side of an end than that: there it does not say
+/// whether the foot is in the extent.
+fn on_copy(fs: &Surface, fe: &Extent2d, at: Point2) -> Option<Copied> {
+    let own = |inside| Copied {
+        at,
+        moved: false,
+        inside,
+    };
+    let (true, Surface::Nurbs(n)) = (at.x.is_finite() && at.y.is_finite(), fs) else {
+        return Some(own(fe.contains_point(at, 0.0)));
+    };
+    // The parameter, whether it is moved and whether it is within the ends.
+    let moved = |axis, t: f64, lo: f64, hi: f64| -> Option<(f64, bool, bool)> {
+        let within = |x: f64| lo <= x && x <= hi;
+        let (Some(p), false) = (n.period(axis), within(t)) else {
+            return Some((t, false, within(t)));
+        };
+        // The side of the two ends `t` is on `k` periods over: below, in, above.
+        let side = |k: f64| {
+            let x = Expansion::of(k)
+                .mul(&Expansion::of(p))
+                .add(&Expansion::of(t));
+            let past = |end: f64| x.sub(&Expansion::of(end)).sign();
+            if past(lo) < 0 {
+                -1
+            } else {
+                i32::from(past(hi) > 0)
+            }
+        };
+        let near = ((lerp(lo, hi, 0.5) - t) / p).round();
+        let k = [near, near - 1.0, near + 1.0]
+            .into_iter()
+            .find(|k| side(*k) == 0)
+            .unwrap_or(near);
+        if k == 0.0 {
+            return Some((t, false, false));
+        }
+        let x = t + k * p;
+        let stored = if x < lo { -1 } else { i32::from(x > hi) };
+        (stored == side(k)).then_some((x, true, stored == 0))
+    };
+    let (u, over_u, in_u) = moved(ParamAxis::U, at.x, fe.x_min(), fe.x_max())?;
+    let (v, over_v, in_v) = moved(ParamAxis::V, at.y, fe.y_min(), fe.y_max())?;
+    Some(Copied {
+        at: Point2::new(u, v),
+        moved: over_u || over_v,
+        inside: in_u && in_v,
+    })
+}
+
 /// How near the field side a point is taken as its own foot there ([`Out::foot_beside`]), over the bar.
 const BESIDE: f64 = 1.0 / 64.0;
 
@@ -2693,11 +2807,14 @@ impl Out<'_> {
         let Some(at) = self.fs.point_near(p, from, budget, stop)? else {
             return Ok(None);
         };
+        let Some(Copied { at, inside, .. }) = on_copy(self.fs, self.fe, at) else {
+            return Ok(None);
+        };
+        // Measured at the parameter as it is stored, on whichever copy.
         let near = |q: Point2, d: f64| (self.fs.point(q) - p).length() <= d;
         if !near(at, BESIDE * self.bar) {
             return Ok(None);
         }
-        let inside = self.fe.contains_point(at, 0.0);
         Ok((inside || !near(self.fe.clamp_point(at), self.bar)).then_some((at, inside)))
     }
 
@@ -2736,7 +2853,7 @@ impl Out<'_> {
         stop: &Stop,
     ) -> Result<Placed, SsiError> {
         let p = self.ns.point(uv);
-        let refused = |_| unresolved_at(p, 0.0);
+        let refused = |e| no_foot(&e, p);
         let beside = self.foot_beside(p, near, budget, stop).map_err(refused)?;
         let (inv, gap) = if let Some((at, inside)) = beside {
             let point = self.fs.point(at);
@@ -2764,6 +2881,37 @@ impl Out<'_> {
                 .invert(p, near, Some(self.fe), budget, stop)
                 .map_err(refused)?;
             (inv, None)
+        };
+        // How far the point is at least from the field side, by the search that found the foot: a
+        // bound of the point's own, whichever copy its foot is named on (row PF10451).
+        let apart = gap.map_or(0.0, |gap| {
+            let off = inv.foot().distance;
+            // The foot and its distance are evaluated, each to the rounding of the size.
+            below(off - up(gap + self.cut + gamma(64) * p.max_dimension()))
+        });
+        // A net's foot comes on the net's own copy, the face may lie on another (row PF10451). A
+        // moved foot is the point at its stored parameter, as far off as that is: far out, the sum's
+        // rounding is a step on the surface.
+        let inv = match inv {
+            Inversion::Outside(f) => {
+                let c = on_copy(self.fs, self.fe, f.at).ok_or_else(|| unresolved_at(p, 0.0))?;
+                let f = if c.moved {
+                    let point = self.fs.point(c.at);
+                    Foot {
+                        at: c.at,
+                        point,
+                        distance: (point - p).length(),
+                    }
+                } else {
+                    f
+                };
+                if c.inside {
+                    Inversion::Inside(f)
+                } else {
+                    Inversion::Outside(f)
+                }
+            }
+            inside @ Inversion::Inside(_) => inside,
         };
         // A cone's implicit form has the other nappe too. The foot of a point there is the
         // apex, which the cone's extent may end at, so it reads as inside; it is not on the
@@ -2817,10 +2965,7 @@ impl Out<'_> {
             } else {
                 foot.distance
             },
-            // The foot and its distance are evaluated, each to the rounding of the size.
-            apart: gap.map_or(0.0, |gap| {
-                below(foot.distance - up(gap + self.cut + gamma(64) * p.max_dimension()))
-            }),
+            apart,
         })
     }
 
@@ -3160,7 +3305,13 @@ fn past_end(fs: &Surface, p: Point3, q: Point2, foot: Point3) -> u8 {
     ];
     let mut past = 0;
     for (bit, (on, axis, out)) in sides.into_iter().enumerate() {
-        if !on {
+        // A closed net runs on over its cut.
+        let around = if axis == 0 {
+            ParamAxis::U
+        } else {
+            ParamAxis::V
+        };
+        if !on || n.period(around).is_some() {
             continue;
         }
         // The one-sided partial from inside the domain.
@@ -3797,13 +3948,13 @@ fn runs_from(
         let jumps = seam_jumps(out, &vs, periods, chain.sag);
         let mut cur: Vec<Placed> = Vec::new();
         let mut start = ends.first().copied().unwrap_or(Cut::RimField);
-        let mut first_node = None;
+        let mut first_seam = None;
         for (k, v) in vs.iter().enumerate() {
             cur.push(*v);
             if jumps.contains(&k)
                 && let Some(next) = vs.get(k + 1)
             {
-                let (end_v, start_v, kind) = seam_cut(out, v, next, periods, chain.sag)?;
+                let (end_v, start_v, kind, turn) = seam_cut(out, v, next, periods, chain.sag)?;
                 let node = nodes.len();
                 let uvs = if out.nside == 0 {
                     [end_v.uv, end_v.q]
@@ -3816,16 +3967,17 @@ fn runs_from(
                     kind,
                     owed: None,
                 });
-                first_node.get_or_insert(node);
+                let seam = Cut::Seam(node, turn);
+                first_seam.get_or_insert(seam);
                 cur.push(end_v);
-                result.push((std::mem::take(&mut cur), [start, Cut::Seam(node)], false));
+                result.push((std::mem::take(&mut cur), [start, seam], false));
                 cur.push(start_v);
-                start = Cut::Seam(node);
+                start = seam;
             }
         }
         if !cur.is_empty() {
             let end = if closed && all_inside {
-                first_node.map_or(Cut::RimField, Cut::Seam)
+                first_seam.unwrap_or(Cut::RimField)
             } else {
                 ends.last().copied().unwrap_or(Cut::RimField)
             };
@@ -4397,6 +4549,114 @@ fn past_poles(
     Ok(result)
 }
 
+/// The width of `[lo, hi]` less `period`, the rounding of its subtractions kept: 0 only where the two
+/// are one period apart exactly, and of the right sign. Far out the stored numbers are coarse, so a
+/// width a few steps over a turn is a real one, not its rounding: at `2^34` turns one step is
+/// `3.8e-6` of a turn.
+fn over_a_turn(lo: f64, hi: f64, period: f64) -> f64 {
+    let (width, rest) = two_sum(hi, -lo);
+    (width - period) + rest
+}
+
+/// Whether the extent `[lo, hi]` holds more than one `period`, a grown face's, which then has the
+/// places of one period's end twice. One end stored as the other a period on is one turn, its
+/// rounding aside, which [`seam_cut`] counts.
+fn past_a_turn(lo: f64, hi: f64, period: f64) -> bool {
+    over_a_turn(lo, hi, period) > 0.0 && lo + period != hi && hi - period != lo
+}
+
+/// How far apart the field side's points at `q`, the two places of a seam cut, may be, where they
+/// are not whole periods apart but `by` more along `u` and `v`: the way over both, at no more than
+/// the surface's speed about the places, and no less than between the points as evaluated. Those
+/// alone do not tell: far out the evaluation rounds two places to one angle (at `2^34` turns of a
+/// cylinder of radius 3, 7.6e-6 mm apart, to the bit). Infinite where the speed has no bound.
+/// perf: two nets over a part of the period, only for places not a period apart to the last bit.
+fn images_apart(out: &Out<'_>, q: [Point2; 2], by: [f64; 2], periods: [Option<f64>; 2]) -> f64 {
+    let (domain, fe) = (out.fs.domain(), out.fe);
+    // Along a parameter that goes round, about the place and wider than the way and its rounding
+    // (the whole extent may be over a turn, which has no net); in the surface's own period, where
+    // it has one. Along another, the extent.
+    let part = |at: f64, by: f64, period: Option<f64>, own: ParamDomain, whole: [f64; 2]| {
+        let Some(p) = period else { return whole };
+        let at = match own {
+            ParamDomain::Periodic { base, .. } => at - p * ((at - base) / p).floor(),
+            _ => at,
+        };
+        let wide = (p / 64.0).max(2.0 * by.abs());
+        [at - wide, at + wide]
+    };
+    let ([by_u, by_v], [pu, pv]) = (by, periods);
+    let speed = q.iter().fold(0.0_f64, |m, q| {
+        let u = part(q.x, by_u, pu, domain.u, [fe.x_min(), fe.x_max()]);
+        let v = part(q.y, by_v, pv, domain.v, [fe.y_min(), fe.y_max()]);
+        m.max(image_speed(out.fs, [u, v]).unwrap_or(f64::INFINITY))
+    });
+    let [a, b] = q;
+    let way = up(up(up(by_u.abs()) + up(by_v.abs())) * speed);
+    way.max(foot_off(out.fs, b, out.fs.point(a)))
+}
+
+/// The turn between the two places a seam cut of the chord `x0` to `x1` names, on an extent
+/// `[lo, hi]` wider than `period` ([`past_a_turn`]): the next piece's feet are `turns` periods on
+/// from the chord's. Both places lie in the extent, and the one at the chord's side on the chord.
+/// The surface's own seam (`base` and its copies) first, then the turn from the extent's low edge
+/// and the one up to its high edge. `None` where none of them is crossed that way: feet that
+/// change their copy of one place inside the extent.
+fn turn_cut(
+    [lo, hi]: [f64; 2],
+    [base, period]: [f64; 2],
+    [x0, x1]: [f64; 2],
+    turns: f64,
+) -> Option<[f64; 2]> {
+    // Upwards the piece leaves the turn at its high end and the next starts at its low one.
+    let up = x1 > x0;
+    if turns != if up { -1.0 } else { 1.0 } {
+        return None;
+    }
+    let first = base + period * ((lo - base) / period).ceil();
+    [
+        [first, first + period],
+        [lo, lo + period],
+        [hi - period, hi],
+    ]
+    .into_iter()
+    .find(|&[a, b]| {
+        let at = if up { b } else { a };
+        lo <= a && b <= hi && x0.min(x1) <= at && at <= x0.max(x1)
+    })
+}
+
+/// The extent a run's nets are read over: the field side's, and along a parameter whose seam cut
+/// the run on an extent wider than a turn, the turn it was cut over (row PF9743): no net goes
+/// round more than once. An end at any other node, or at the extent's own limit, is no cut and
+/// narrows nothing: a net of a run no seam cuts is refused there, and a caller with a march of its
+/// own for it takes that.
+///
+/// # Errors
+///
+/// [`SsiError::Unresolved`] where the run does not fit the turn, or its two ends name two of them.
+fn run_extent(fe: &Extent2d, run: &[Placed], cuts: [Cut; 2]) -> Result<Extent2d, SsiError> {
+    let turns = cuts.map(|c| match c {
+        Cut::Seam(_, turn) => turn,
+        Cut::RimNet | Cut::RimField | Cut::Node(_) => None,
+    });
+    let mut u = [fe.x_min(), fe.x_max()];
+    let mut v = [fe.y_min(), fe.y_max()];
+    for t in turns.into_iter().flatten() {
+        let one = |o: &Turn| o.along_u != t.along_u || *o == t;
+        let off = run.iter().find(|x| {
+            let x = if t.along_u { x.q.x } else { x.q.y };
+            x < t.lo || t.hi < x
+        });
+        let two = || run.first().filter(|_| !turns.iter().flatten().all(one));
+        if let Some(x) = off.or_else(two) {
+            return Err(unresolved_at(x.p, 0.0));
+        }
+        *(if t.along_u { &mut u } else { &mut v }) = [t.lo, t.hi];
+    }
+    Ok(Extent2d::from_bounds(u[0], v[0], u[1], v[1]).unwrap_or(*fe))
+}
+
 /// The two sides of the seam crossing between `a` and `b`: the end of the piece before (on
 /// `a`'s side of the seam) and the start of the piece after, at one point.
 fn seam_cut(
@@ -4405,7 +4665,7 @@ fn seam_cut(
     b: &Placed,
     periods: [Option<f64>; 2],
     sag: f64,
-) -> Result<(Placed, Placed, NodeKind), SsiError> {
+) -> Result<(Placed, Placed, NodeKind, Option<Turn>), SsiError> {
     if let Some((pole, t, dist)) = pole_on(out, a, b, periods, sag) {
         // Through a pole: the branch is cut there, each side keeping its own `u` (the
         // pole's is any), at the pole's `v`: the copy nearest its own foot ([`pole_v`]). Where
@@ -4433,7 +4693,7 @@ fn seam_cut(
             apart: a.apart_at(p).max(b.apart_at(p)),
         };
         let start = Placed { q: qb, ..end };
-        return Ok((end, start, NodeKind::Pole));
+        return Ok((end, start, NodeKind::Pole, None));
     }
     let [pu, pv] = periods;
     let unwrap =
@@ -4448,6 +4708,26 @@ fn seam_cut(
     } else {
         (a.q.y, bq.y, fe.y_min(), fe.y_max())
     };
+    // An extent wider than the period, a grown face's, holds the seam inside or a place twice: its
+    // two edges are then not one place, and the cut is over a turn (row PF9743). There the feet must
+    // name one seam alone. On one turn a jump along `u` is cut there, and where the feet jump along
+    // `v` too, the two places as stored say below whether that is one point.
+    let domain = out.fs.domain();
+    let (own, by, across) = if along_u {
+        (domain.u, shift.x, shift.y)
+    } else {
+        (domain.v, shift.y, shift.x)
+    };
+    let mut turn = None;
+    if let ParamDomain::Periodic { period, base, .. } = own
+        && past_a_turn(lo, hi, period)
+    {
+        let [lo, hi] = turn_cut([lo, hi], [base, period], [x0, x1], (by / period).round())
+            .filter(|_| across == 0.0)
+            .ok_or_else(|| unresolved_at(a.p, 0.0))?;
+        turn = Some(Turn { along_u, lo, hi });
+    }
+    let (lo, hi) = turn.map_or((lo, hi), |t| (t.lo, t.hi));
     // The edge crossed, and the one the next piece starts from.
     let (bound, other) = if x1 > x0 { (hi, lo) } else { (lo, hi) };
     let d = x1 - x0;
@@ -4476,28 +4756,54 @@ fn seam_cut(
     // within that bound plus the sag, as the chord was. Placed on the surface instead, it
     // would be within the sag of the chord, and its spans would count the sag twice.
     let p = a.p + (b.p - a.p) * t;
-    let err = a.err.max(b.err);
-    let residual = a.residual.max(b.residual);
+    let (q, q_after) = (fe.clamp_point(q), fe.clamp_point(q_after));
+    // Two places not a period apart to the last bit are two points: how far apart is the cut's own,
+    // in its bound and its feet's distance, and past the bar they are no one cut. Both parameters
+    // count, as stored: an end rounded, an extent short of a turn, or a second seam crossed at
+    // another place of the chord, whose foot the extent's edge then holds back.
+    let [[lo, hi], [other_a, other_b]] = if along_u {
+        [[bound, other], [q.y, q_after.y]]
+    } else {
+        [[bound, other], [q.x, q_after.x]]
+    }
+    .map(|[a, b]| [a.min(b), a.max(b)]);
+    let by = match own {
+        ParamDomain::Periodic { period, .. } => over_a_turn(lo, hi, period),
+        // A net's own extent, closed on itself: its width is the period.
+        _ => 0.0,
+    };
+    let aside = if across == 0.0 {
+        0.0
+    } else {
+        let other_period = if along_u { pv } else { pu };
+        let once = other_period.filter(|p| (across / p).round().abs() == 1.0);
+        once.map_or(f64::INFINITY, |p| over_a_turn(other_a, other_b, p))
+    };
+    let ways = if along_u { [by, aside] } else { [aside, by] };
+    let apart = (ways != [0.0; 2]).then(|| images_apart(out, [q, q_after], ways, periods));
+    if let Some(d) = apart.filter(|d| d.is_nan() || *d > out.bar) {
+        return Err(unresolved_at(a.p, d));
+    }
+    let widened = |x: f64| apart.map_or(x, |d| up(x + d));
+    let err = widened(a.err.max(b.err));
+    let residual = widened(a.residual.max(b.residual));
     let end = Placed {
         uv,
         p,
-        q: fe.clamp_point(q),
+        q,
         inside: true,
         past: 0,
         err,
         residual,
         apart: a.apart_at(p).max(b.apart_at(p)),
     };
-    let start = Placed {
-        q: fe.clamp_point(q_after),
-        ..end
-    };
-    Ok((end, start, NodeKind::Seam))
+    let start = Placed { q: q_after, ..end };
+    Ok((end, start, NodeKind::Seam, turn))
 }
 
 /// The first- and second-partial bounds of `n` over the uv box `b`: the lengths of `S_u` and
 /// `S_v` each, and of `S_uu`, `S_uv` and `S_vv` each.
-fn jet_bounds(n: &NurbsSurface<3>, b: Option<Extent2d>) -> Option<([f64; 2], [f64; 3])> {
+pub(super) fn jet_bounds(n: &NurbsSurface<3>, b: Option<Extent2d>) -> Option<([f64; 2], [f64; 3])> {
     let b = b?;
     let jet = n
         .partials_over::<2>(
@@ -4525,7 +4831,7 @@ fn jet_bounds(n: &NurbsSurface<3>, b: Option<Extent2d>) -> Option<([f64; 2], [f6
 /// 2 S_uv du dv + S_vv dv^2`, term by term. Each partial is weighed by its own step, so a
 /// surface curved hard along `u` (a cone's `u` is in turns) does not charge that curvature
 /// to the step along its straight `v` (research 75, BO29).
-fn along(d: Vec2, k: [f64; 3]) -> f64 {
+pub(super) fn along(d: Vec2, k: [f64; 3]) -> f64 {
     let (u, v) = (d.x.abs(), d.y.abs());
     let [uu, uv, vv] = k;
     up(uu * u * u + 2.0 * uv * u * v + vv * v * v)
@@ -5237,7 +5543,7 @@ struct SeamPoint {
 /// or would move further than the march lets a traced point (a curve near tangent to the
 /// seam line), stays.
 fn on_seams(
-    out: &Out<'_>,
+    (out, over): (&Out<'_>, &Extent2d),
     mut vs: Vec<Placed>,
     ends: [End; 2],
     nodes: &[Node],
@@ -5246,9 +5552,9 @@ fn on_seams(
     stop: &Stop,
 ) -> Result<Vec<Placed>, SsiError> {
     let (surfaces, extents) = if out.nside == 0 {
-        ([out.ns, out.fs], [out.ne, out.fe])
+        ([out.ns, out.fs], [out.ne, over])
     } else {
-        ([out.fs, out.ns], [out.fe, out.ne])
+        ([out.fs, out.ns], [over, out.ne])
     };
     let last = vs.len().saturating_sub(1);
     for (end, i) in ends.into_iter().zip([0, last]) {
@@ -5288,10 +5594,9 @@ fn on_seams(
                 solved
             }
         };
-        let fe = out.fe;
         let q = Point2::new(
-            keep(v.q.x, at.q.x, fe.x_min(), fe.x_max()),
-            keep(v.q.y, at.q.y, fe.y_min(), fe.y_max()),
+            keep(v.q.x, at.q.x, over.x_min(), over.x_max()),
+            keep(v.q.y, at.q.y, over.y_min(), over.y_max()),
         );
         if let Some(slot) = vs.get_mut(i) {
             *slot = Placed {
@@ -5329,7 +5634,7 @@ fn on_seams(
 /// 163630). Where they cross steeply the floor is far under the bar and the bar decides
 /// alone (a saddle's gap of 3e-7 read as its hyperbola: there the cubic stays the closer).
 fn proved(
-    out: &Out<'_>,
+    (out, over): (&Out<'_>, &Extent2d),
     vs: &[Placed],
     ends: [End; 2],
     closed: bool,
@@ -5347,9 +5652,9 @@ fn proved(
         return Ok(Proof::Cubic);
     }
     let (surfaces, extents) = if out.nside == 0 {
-        ([out.ns, out.fs], [out.ne, out.fe])
+        ([out.ns, out.fs], [out.ne, over])
     } else {
-        ([out.fs, out.ns], [out.fe, out.ne])
+        ([out.fs, out.ns], [over, out.ne])
     };
     let pts: Vec<([Point2; 2], Point3)> = vs
         .iter()
@@ -5585,7 +5890,7 @@ fn prepared(
     let to_end = |c: Cut| match c {
         Cut::RimNet => End::Rim(net_rim),
         Cut::RimField => End::Rim(field_rim),
-        Cut::Seam(n) | Cut::Node(n) => End::Node(n),
+        Cut::Seam(n, _) | Cut::Node(n) => End::Node(n),
     };
     let mut ends = cuts.map(to_end);
     // The orientation, at the middle chord.
@@ -5771,7 +6076,8 @@ fn knots_missed(ns: &Surface, vs: &[Placed]) -> Option<f64> {
 
 /// One output branch from a run's vertices `vs` and `ends` ([`prepared`]), on a chord-length
 /// parameter, with its certificate: `claim` of the bound its vertices' errors and the chords'
-/// sag give (a contact chain's vertices are within the coincidence of the field side).
+/// sag give (a contact chain's vertices are within the coincidence of the field side). `over`: the
+/// field side's extent as the run is read over ([`run_extent`]).
 ///
 /// # Errors
 ///
@@ -5779,7 +6085,7 @@ fn knots_missed(ns: &Surface, vs: &[Placed]) -> Option<f64> {
 /// vertex is farther from it than the bound: a crossing, not placed, is no contact.
 #[allow(clippy::needless_pass_by_value)] // Built for its own run, as `prepared` hands it on.
 fn branch(
-    out: &Out<'_>,
+    (out, over): (&Out<'_>, &Extent2d),
     (vs, halves): (Vec<Placed>, Vec<bool>),
     ends: [End; 2],
     closed: bool,
@@ -5821,10 +6127,7 @@ fn branch(
     // The net side's only where a bound below needs it.
     let nn = OnceCell::new();
     let nn = || nn.get_or_init(|| out.ns.to_nurbs(out.ne).ok()).as_ref();
-    let nf = out
-        .fs
-        .to_nurbs(out.fe)
-        .map_err(|_| unresolved_at(at, 0.0))?;
+    let nf = out.fs.to_nurbs(over).map_err(|_| unresolved_at(at, 0.0))?;
     // The net side's chords' distances the arcs bound, span by span: along the chords they were
     // traced by, so not along the halves [`bent_through`] made.
     let mut known = Vec::new();
@@ -6316,7 +6619,7 @@ fn face_clear(
 }
 
 /// `q` cut in quarters at its middle; `None` where a side is too short to halve.
-fn quarters(q: &Extent2d) -> Option<[Extent2d; 4]> {
+pub(super) fn quarters(q: &Extent2d) -> Option<[Extent2d; 4]> {
     let m = q.mid();
     let halves = |lo: f64, m: f64, hi: f64| lo < m && m < hi;
     if !(halves(q.x_min(), m.x, q.x_max()) && halves(q.y_min(), m.y, q.y_max())) {
@@ -7877,6 +8180,46 @@ fn split_at_joins(chains: &mut Vec<Chain>, tangent: &[Chain], abouts: &[Extent2d
     }
 }
 
+/// Where a crossing run leaves a node that ends a touch line of a long floor
+/// ([`valley::Floor::long`]): `None` where none does.
+///
+/// Two crossings that leave a touch line so slowly keep the surfaces within the coincidence of
+/// each other well past the point they part at, and the node is where the field first passes it:
+/// `0.0175` from both crossings where they part by 1 in 200. No distance of such a run from the
+/// crossing is known, and a caller that brings it nearer the surfaces solves for the crossing, which
+/// does not reach the node. So the pair is refused here, before a run is built, and left to
+/// the march, as it was when a floor was proved in a small square only.
+///
+/// Kept narrow: it says nothing of a short floor, nor of one a [`knot_fork`] took. `nodes` come from the
+/// floors as they were joined ([`valley::Joined::long_nodes`]), so the chains' ends alone are read,
+/// each chain's paid for as it is come to.
+pub(super) fn long_node(
+    chains: &[Chain],
+    nodes: &BTreeSet<usize>,
+    work: &mut Meter<'_>,
+) -> Result<Option<Point2>, SsiError> {
+    if nodes.is_empty() {
+        return Ok(None);
+    }
+    for c in chains {
+        work.pay(1)?;
+        let hit = node_ends(c).find_map(|(n, at)| at.filter(|_| nodes.contains(&n)));
+        if hit.is_some() {
+            return Ok(hit);
+        }
+    }
+    Ok(None)
+}
+
+/// The nodes a chain ends at, each with the chain's vertex there.
+fn node_ends(c: &Chain) -> impl Iterator<Item = (usize, Option<Point2>)> {
+    let tips = [c.verts.first(), c.verts.last()].map(|v| v.map(|v| v.0));
+    (c.ends.into_iter().flatten().zip(tips)).filter_map(|(e, at)| match e {
+        Open::Node(n) => Some((n, at)),
+        _ => None,
+    })
+}
+
 /// The crossing chains a valley floor may answer (row PF5311, ruled 12-17; narrowed by
 /// PF5444 and PF5471, 12-18): each a candidate only, decided by [`floor_kept`] once the
 /// floor's own branch is built. Rig 1207's corner fill: its floor runs along edge 21 into
@@ -8195,6 +8538,7 @@ pub(super) fn traced(
     } else {
         (sb, sa, eb, ea)
     };
+    let fe = &one_turn(fs, fe);
     let tol = found.tolerance();
     let bar = bar.min(tol);
     // On a difference form the arcs say which seams, rims and nodes a branch runs between, and
@@ -8207,7 +8551,8 @@ pub(super) fn traced(
     };
     // The pieces of the net side the pairs name, in order of first appearance, each with
     // its partners' boxes.
-    let mut order: Vec<(Extent2d, Extent3d, Vec<Extent3d>)> = Vec::new();
+    // The field side's uv over them, one box.
+    let mut order: Vec<(Extent2d, Extent3d, Vec<Extent3d>, Extent2d)> = Vec::new();
     let mut at: BTreeMap<[u64; 4], usize> = BTreeMap::new();
     for pair in found.pairs() {
         let (np, fp) = if nside == 0 {
@@ -8222,11 +8567,12 @@ pub(super) fn traced(
             np.uv.y_max().to_bits(),
         ];
         let k = *at.entry(key).or_insert_with(|| {
-            order.push((np.uv, np.bbox, Vec::new()));
+            order.push((np.uv, np.bbox, Vec::new(), fp.uv));
             order.len() - 1
         });
         if let Some(c) = order.get_mut(k) {
             c.2.push(fp.bbox);
+            c.3 = c.3.union(fp.uv);
         }
     }
     let field_slack = slack(fs, fe, tol);
@@ -8238,7 +8584,7 @@ pub(super) fn traced(
         (Some(a), Some(b)) => valley::CONTACT_RES * diagonal(&a.union(b)),
         _ => 0.0,
     };
-    let pieces: Vec<(Extent2d, Extent3d)> = order.iter().map(|(uv, b, _)| (*uv, *b)).collect();
+    let pieces: Vec<(Extent2d, Extent3d)> = order.iter().map(|(uv, b, ..)| (*uv, *b)).collect();
     let mut arcs = Vec::new();
     let mut ports = BTreeMap::new();
     let mut overlaps = Vec::new();
@@ -8298,7 +8644,9 @@ pub(super) fn traced(
     // so no run through such a piece says of itself that they cross, wherever in it the run is.
     let mut grazed: Vec<Extent2d> = Vec::new();
     let mut flat = FlatEdges::new(&uvs, |k| form.field(&Net::of(ns, uvs.get(k)?)?));
-    for (id, (uv, bbox, partners)) in order.into_iter().enumerate() {
+    // The field side as its NURBS form, in its own uv, for the valleys' chords ([`Feet`]).
+    let feet_net = OnceCell::new();
+    for (id, (uv, bbox, partners, feet_uv)) in order.into_iter().enumerate() {
         let refuse = || unresolved(&bbox);
         let net = Net::of(ns, &uv).ok_or_else(refuse)?;
         let g = match flat.asked(id) {
@@ -8418,6 +8766,15 @@ pub(super) fn traced(
             rim: rim(&uv, ne),
             rules: &piece,
         };
+        // The net side's second partial along `u` alone and along `v` alone.
+        let over = [
+            Ivl::new(uv.x_min(), uv.x_max()),
+            Ivl::new(uv.y_min(), uv.y_max()),
+        ];
+        let bend = |d: [f64; 2]| {
+            path_bend(&cell.net, over, d.map(Ivl::from), [Ivl::from(0.0); 2])
+                .map_or(d2, |k| k.min(d2))
+        };
         let margins = || Margins {
             form: &form,
             ns,
@@ -8426,6 +8783,13 @@ pub(super) fn traced(
             tol,
             bar,
             d2,
+            bends: [bend([1.0, 0.0]), d2, bend([0.0, 1.0])],
+            feet: Feet::new(
+                (ns, uv),
+                feet_net.get_or_init(|| as_net(fs, fe)).as_ref(),
+                feet_uv,
+                tol,
+            ),
             net: OnceCell::new(),
             rim: *ne,
             j,
@@ -8684,6 +9048,8 @@ pub(super) fn traced(
     let stood = standing(&near, &live);
     let found = match touches(&out, &stood, &arcs, tol, budget, stop) {
         Ok(t) => t,
+        // The caller's budget and stop are no word on the touches.
+        Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => return Err(e),
         Err(e) => {
             // Touches that do not make isolated contacts: the pieces that gave only
             // touches, as valleys, else the refusal stands.
@@ -8715,14 +9081,15 @@ pub(super) fn traced(
     // A floor's node joins are numbered past every port, whose roots name the crossing nodes.
     let base = ports.len();
     let mut tangent = if floors.is_empty() {
-        Some(Vec::new())
+        Some(valley::Joined::default())
     } else {
         valley::chains(
             ne,
             &floors,
             |e| node_join(e, &abouts, &chains, base),
             |e| out.apart_over(*e).is_some(),
-        )
+            &mut Meter { budget, stop },
+        )?
     };
     // Floors refused: a fork on a knot line (row PF2444) is tried on them, else the refusal
     // stands.
@@ -8736,9 +9103,13 @@ pub(super) fn traced(
             &floors,
             |e| node_join(e, &abouts, &chains, base).or_else(|| knot.at(e)),
             |e| out.apart_over(*e).is_some(),
-        );
+            &mut Meter { budget, stop },
+        )?;
     }
-    let tangent = tangent.ok_or_else(|| {
+    let valley::Joined {
+        chains: tangent,
+        long_nodes,
+    } = tangent.ok_or_else(|| {
         let at = floors
             .first()
             .and_then(valley::Floor::first)
@@ -8746,6 +9117,9 @@ pub(super) fn traced(
         unresolved_at(ns.point(at), tol)
     })?;
     split_at_joins(&mut chains, &tangent, &abouts, base);
+    if let Some(at) = long_node(&chains, &long_nodes, &mut Meter { budget, stop })? {
+        return Err(unresolved_at(ns.point(at), tol));
+    }
     // Row PF2528: a node group on a cell's inner edge whose edges read no crossing has its
     // node where a floor's end was joined, inside a square proved a saddle about it (one
     // node at most there), and the crossing chain is split there, at a vertex within the
@@ -8924,6 +9298,7 @@ pub(super) fn traced(
             let grazes = comes_into(&run, &grazed);
             // Read before the run is thinned, which may take all its length from it.
             let spot = no_length(&out, &run, cuts, closed, chain.d2, tol);
+            let over = run_extent(fe, &run, cuts);
             let Some((vs, ends)) = prepared(&out, run, cuts, closed) else {
                 if let Some(t) = spot?
                     && !traced
@@ -8967,7 +9342,16 @@ pub(super) fn traced(
                 hulls.push(hull);
                 continue;
             }
-            let refused = match proved(&out, &vs, ends, closed, &traced.nodes, budget, stop)? {
+            let over = over?;
+            let refused = match proved(
+                (&out, &over),
+                &vs,
+                ends,
+                closed,
+                &traced.nodes,
+                budget,
+                stop,
+            )? {
                 Proof::Proved(mut b) => {
                     // A branch with a span the march's sampled arm took is no proof of its own:
                     // the samples hold it near both surfaces, as the cubic's bounds do below.
@@ -8984,7 +9368,15 @@ pub(super) fn traced(
             };
             // The march solved its ends on the seam itself (PF1528); the cubic's are moved
             // there the same way, so the arcs either side of a seam node meet.
-            let mut vs = on_seams(&out, vs, ends, &traced.nodes, &mut seam_at, budget, stop)?;
+            let mut vs = on_seams(
+                (&out, &over),
+                vs,
+                ends,
+                &traced.nodes,
+                &mut seam_at,
+                budget,
+                stop,
+            )?;
             collapse_pole_spans(&mut vs, out.bar, chain.sag);
             let (vs, halves) = bent_through(&out, vs, closed, chain, budget, stop)?;
             let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
@@ -9027,7 +9419,7 @@ pub(super) fn traced(
             }
             let kept = refuted.as_ref().map(|_| form_run(&vs, nside, closed, true));
             let written = branch(
-                &out,
+                (&out, &over),
                 (vs, halves),
                 ends,
                 closed,
@@ -9052,7 +9444,9 @@ pub(super) fn traced(
                     traced.owe(Owed::RimCornerLeave);
                     near_surfaces(&mut b.certificate);
                 }
-                if refused {
+                // A run cut over a turn owes it at a crossing or a pole too ([`Proof::Cubic`]), where
+                // the march is not asked: over the whole extent it is refused.
+                if refused || over != *fe {
                     // Owed::ScxRetry (PF1216, scx's own; the pin has no twin): the march's
                     // proof of this run refused (a vertex it could not solve, `Uncertified`)
                     // or its bounds missed the bar, and the dense cubic writes the branch
@@ -9081,12 +9475,13 @@ pub(super) fn traced(
             stop,
         )? {
             let first = run.first().map(|v| (v.p, v.uv, v.q));
+            let over = run_extent(fe, &run, cuts);
             let built = match prepared(&out, run, cuts, closed) {
                 Some((mut vs, ends)) => {
                     collapse_pole_spans(&mut vs, out.bar, chain.sag);
                     let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
                     branch(
-                        &out,
+                        (&out, &over?),
                         (vs, Vec::new()),
                         ends,
                         closed,

@@ -1,4 +1,4 @@
-# pin 58b1877ee343f0bfc8cd1b225eb0c6419f6c132b driver 057f6ba6a5afe30d
+# pin 1551075095c1dee8473104478e865a814d2ffcb9 driver 057f6ba6a5afe30d
 booleans%2f1107-join-hollow-hub-with-nine-blades%2330 3f2358f75e2656bf built 0 ok 40b1f3ace94c80b4 ok 40ba9f097334f28b
 booleans%2f114-extrude-join-on-curved-body-coincident-wall%236 c69c147a2e05e077 built 0 ok 40b268639437ef05 ok 40988b2f70498700
 booleans%2f1140-hollow-lofted-tube-cut-in-half-and-joined%236 c212d1d3f5df3f1c built 0 ok 415f1e5e94d778c5 ok 41358b1f37102c11
@@ -300,7 +300,7 @@ sweeps%2f1853-revolve-cut-half-a-slot-about-its-centreline%236 036bd0d48a8f87c1 
 sweeps%2f1856-disk-and-36-twisted-lofted-blades-joined%23108 af77d0029fc1fa11 built 0 ok 40f3d14b016dc4c8 ok 40e7ff6c90d56837
 sweeps%2f2005-closed-sweep-twisted-cut-inside-a-torus%236 58a4555b04e4ee90 built 0 ok 40d93ae42ac94084 ok 40ce4b9a9b9c7aac
 sweeps%2f2056-rib-grows-along-the-sketch-normal-to-the-part%236 7c9b70a344d7f2ab built 0 ok 40d8ffffffffffff ok 40c0900000000000
-sweeps%2f2295-revolve-cut-torus-by-an-overlapping-ring%236 c9dbcbaf329f502d built 0 ok 40a3b5ced0e1cf0b ok 409b7b12504436d0
+sweeps%2f2295-revolve-cut-torus-by-an-overlapping-ring%236 c9dbcbaf329f502d built 0 ok 40a3b5ced0e1cf13 ok 409b7b12504436d2
 sweeps%2f23057-sweep-circle-round-a-bend-tighter-than-it-square%233 89e94949cd116740 unsupported operand%20made%20by%20revolve
 sweeps%2f23057-sweep-circle-round-a-bend-tighter-than-it-square%234 fbe8147e785eea5a unsupported operand%20made%20by%20boolean
 sweeps%2f23057-sweep-circle-round-a-bend-tighter-than-it-tilted-1e-10%233 a4403332be829950 unsupported operand%20made%20by%20revolve

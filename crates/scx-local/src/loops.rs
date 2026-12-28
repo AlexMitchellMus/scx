@@ -9,16 +9,19 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use core::ops::RangeInclusive;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Drafting, EdgeId, EdgeShape, Face, Stage, Use, UseGeom, VertexId};
+use scx_brep::{Drafting, EdgeId, EdgeShape, Face, FaceSide, Stage, Use, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Stop, Stopped};
+use scx_num::eft::two_prod;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{InnerLine, Segment};
 use scx_ssi::general::Implicit;
 use scx_surface::Surface;
@@ -130,6 +133,100 @@ pub(crate) fn flat_net(s: &Surface, tol: f64) -> Option<Frame> {
     };
     let (origin, z, within) = Implicit::planar(s, &net.domain())?.plane()?;
     (within <= tol).then(|| Frame::toward_first(origin, z, &[Vec3::X, Vec3::Y]))?
+}
+
+/// A point of the plane that `f` lies on, or that its net lies within `tol` of, and the plane's
+/// unit normal away from the material; `None` for any other face, and for one with material on
+/// both sides or none. For reading how a move goes, never to put a plane in the net's place.
+///
+/// A net's plane is the one square to its normal in the middle of the face, held to every control
+/// point ([`net_height`]) of the net over the whole trim. [`flat_net`]'s bound is on the
+/// rounding of a net made flat, which one offset far from the origin and run on may pass.
+#[must_use]
+pub fn flat_face(f: Face<'_>, tol: f64) -> Option<(Point3, Vec3)> {
+    let (o, n) = match f.surface() {
+        Surface::Plane(p) => (p.frame().origin(), p.frame().z().as_vec()),
+        s @ Surface::Nurbs(net) => {
+            let trim = f.uv_box()?;
+            let mid = Point2::new(trim.x_interval().mid(), trim.y_interval().mid());
+            let n = s.normal(mid, [Approach::Above; 2])?.as_vec();
+            let &[x, y, z] = net.points().points().first()?;
+            let o = Point3::new(x, y, z);
+            if net_height(net, trim, o, n).is_none_or(|h| h > tol) {
+                return None;
+            }
+            (o, n)
+        }
+        _ => return None,
+    };
+    let solid = |side| f.shell(side).region().is_solid();
+    match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+        (false, true) => Some((o, n)),
+        (true, false) => Some((o, -n)),
+        _ => None,
+    }
+}
+
+/// A bound on how far `net` stands from the plane through `o` square to the unit vector `n`, over
+/// all of `trim`; `None` where it has none.
+///
+/// Inside its domain a net lies between its control points, the weights being above zero. A
+/// trim that runs past an end is on the end piece continued, which those points do not hold (a
+/// level parabola of height 0, 0.9, 0 is 1.35 under its ends half as far again on), so it is read
+/// off the points of the net continued over the trim, with the bound on their rounding. Along a
+/// period nothing is continued. The points are the homogeneous ones of a rational net, by
+/// which it is evaluated.
+fn net_height(net: &NurbsSurface<3>, trim: Extent2d, o: Point3, n: Vec3) -> Option<f64> {
+    let own = net.domain();
+    let along = |axis, own: Extent1d, trim: Extent1d| match net.period(axis) {
+        Some(_) => own,
+        None => own.union(trim),
+    };
+    let over = Extent2d::from_intervals(
+        along(ParamAxis::U, own.x_interval(), trim.x_interval()),
+        along(ParamAxis::V, own.y_interval(), trim.y_interval()),
+    );
+    let (longer, off) = if over == own {
+        (None, 0.0)
+    } else {
+        let (longer, off) = net.extended_bounded(over).ok()?;
+        (Some(longer), off)
+    };
+    let net = longer.as_ref().unwrap_or(net);
+    let points = net.weighted_points().unwrap_or_else(|| net.points());
+    let weights = net.weights().map(|w| w.points().iter().copied());
+    let mut weights = weights.into_iter().flatten();
+    let point = Ivl::from;
+    let along = |v: [Ivl; 3]| v[0] * point(n.x) + v[1] * point(n.y) + v[2] * point(n.z);
+    // What `off` in each homogeneous coordinate moves a height by, before the weight is divided out.
+    let foot = along([o.x, o.y, o.z].map(point)).mag();
+    let lengths = point(n.x.abs()) + point(n.y.abs()) + point(n.z.abs());
+    let off_height = point(off) * (lengths + point(foot));
+    let mut most = 0.0_f64;
+    for &[x, y, z] in points.points() {
+        let w = if net.is_rational() {
+            weights.next()?
+        } else {
+            1.0
+        };
+        // The point over its weight less `o`, times the weight. The product is taken exactly: far
+        // from the origin its rounding alone is over the zone.
+        let from = |stored: f64, o: f64| {
+            let (product, rest) = two_prod(o, w);
+            Ivl::difference(stored, product) - point(rest)
+        };
+        let least = Ivl::difference(w, off);
+        if !least.is_positive() {
+            return None;
+        }
+        let height = along([from(x, o.x), from(y, o.y), from(z, o.z)]).mag();
+        let h = ((point(height) + off_height) / least).mag();
+        if !h.is_finite() {
+            return None;
+        }
+        most = most.max(h);
+    }
+    Some(most)
 }
 
 /// [`plane_loops`] for a region check ([`crate::replace::judge_loops`]): each use's ends read
@@ -2185,6 +2282,175 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
     })
 }
 
+/// A cylinder section returning along its neighbour at a tangency.
+/// The two heights are graphs over the same angle. Away from the joint
+/// find a slope m between their slope enclosures, so v - m * angle
+/// increases along one arm and decreases along the other. If already
+/// ordered at the two cuts, the arms can only meet inside the joint.
+/// Unlike a test of the height difference at equal angles this gives
+/// one advancing coordinate along the two arms. Only these prefixes
+/// are covered. The rest, including later returns, still meet the boxes.
+fn parting(
+    a: &scx_curve::AngleWave2,
+    [x, end]: [f64; 2],
+    b: &scx_curve::AngleWave2,
+    [y, far]: [f64; 2],
+    scale: f64,
+    zone: f64,
+) -> bool {
+    // Use one physical angle for both cuts. Enclose its inverse
+    // on each arm so there is no gap between the two proofs.
+    let away = (end - x).signum() * a.sense().sign();
+    let mut span = (end - x).abs().min((far - y).abs());
+    for _ in 0..f64::MANTISSA_DIGITS {
+        span *= 0.5;
+        let cut = Ivl::from(a.angle(x) + span * away);
+        let at =
+            |c: &scx_curve::AngleWave2| (cut - Ivl::from(c.start())) * Ivl::from(c.sense().sign());
+        let (t, u) = (at(a), at(b));
+        let inside =
+            |i: Ivl, start: f64, stop: f64| i.lo > start.min(stop) && i.hi < start.max(stop);
+        if !inside(t, x, end) || !inside(u, y, far) {
+            return false;
+        }
+        let p = a.point_over(Ivl::from(x).hull(t));
+        let q = b.point_over(Ivl::from(y).hull(u));
+        let w = p.x.hull(q.x);
+        let h = p.y.hull(q.y);
+        if !w.is_finite()
+            || !h.is_finite()
+            || ((w - Ivl::from(w.lo)) * Ivl::from(scale)).hi > zone
+            || (h - Ivl::from(h.lo)).hi > zone
+        {
+            continue;
+        }
+        let slope = |c: &scx_curve::AngleWave2, v: Ivl, z: f64| {
+            let [d] = c.jet_over::<Ivl, 1>(v.hull(z.into()), Approach::Above).d;
+            d.y * Ivl::from(c.sense().sign() * away)
+        };
+        let gap = a.point_over(t).y - b.point_over(u).y;
+        let sa = slope(a, t, end);
+        let sb = slope(b, u, far);
+        return gap.is_finite()
+            && sa.is_finite()
+            && sb.is_finite()
+            && ((gap.lo > 0. && sa.lo > sb.hi) || (gap.hi < 0. && sa.hi < sb.lo));
+    }
+    false
+}
+
+#[derive(Clone, Copy)]
+struct Arm<'a> {
+    curve: &'a Curve2,
+    joint: f64,
+    end: f64,
+}
+
+impl Arm<'_> {
+    fn holds(&self, piece: &Piece<'_>) -> bool {
+        core::ptr::eq(self.curve, piece.curve)
+            && piece.a >= self.joint.min(self.end)
+            && piece.b <= self.joint.max(self.end)
+    }
+}
+
+/// The proven arms of each two neighbouring uses, by their edges in the loop's order.
+type Partings<'a> = BTreeMap<(EdgeId, EdgeId), [Arm<'a>; 2]>;
+
+/// Computed at most once per face. Never join across a chart shift
+/// or apply a proof to a different use of the same edge.
+///
+/// # Errors
+///
+/// [`Stopped`] once `stop` is set, polled before each prefix is tried.
+fn partings<'a>(
+    face: Face<'a>,
+    scale: f64,
+    zone: f64,
+    stop: &Stop,
+) -> Result<Partings<'a>, Stopped> {
+    let mut out = BTreeMap::new();
+    if !matches!(face.surface(), Surface::Cylinder(_)) {
+        return Ok(out);
+    }
+    for lp in face.loops() {
+        for (u, v) in lp.uses().zip(lp.uses().cycle().skip(1)) {
+            let from = u.edge().id();
+            let to = v.edge().id();
+            if from == to {
+                continue;
+            }
+            let [
+                UseGeom::Pcurve {
+                    curve: p,
+                    interval: i,
+                },
+                UseGeom::Pcurve {
+                    curve: q,
+                    interval: j,
+                },
+            ] = [u.geom(), v.geom()]
+            else {
+                continue;
+            };
+            let (Curve2::AngleWave(a), Curve2::AngleWave(b)) = (p, q) else {
+                continue;
+            };
+            let ends = |i: &Extent1d, rev: bool| {
+                if rev {
+                    [i.max(), i.min()]
+                } else {
+                    [i.min(), i.max()]
+                }
+            };
+            let mut first = ends(i, u.sense() == Sense::Forward);
+            let mut second = ends(j, v.sense() == Sense::Reversed);
+            if a.arcs() != b.arcs()
+                || (first[1] - first[0])
+                    * a.sense().sign()
+                    * (second[1] - second[0])
+                    * b.sense().sign()
+                    <= 0.
+            {
+                continue;
+            }
+            let mut span = (first[1] - first[0])
+                .abs()
+                .min((second[1] - second[0]).abs());
+            for _ in 0..f64::MANTISSA_DIGITS {
+                stop.check()?;
+                span *= 0.5;
+                first[1] = first[0] + span.copysign(first[1] - first[0]);
+                second[1] = second[0] + span.copysign(second[1] - second[0]);
+                if (a.point(first[1]).x - a.point(first[0]).x).abs() * scale <= zone
+                    || (b.point(second[1]).x - b.point(second[0]).x).abs() * scale <= zone
+                {
+                    break;
+                }
+                if parting(a, first, b, second, scale, zone) {
+                    out.insert(
+                        (from, to),
+                        [
+                            Arm {
+                                curve: p,
+                                joint: first[0],
+                                end: first[1],
+                            },
+                            Arm {
+                                curve: q,
+                                joint: second[0],
+                                end: second[1],
+                            },
+                        ],
+                    );
+                    break;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Whether face `face`'s loops stand apart in its uv, and each clear of itself, read
 /// through enclosures of their own pcurves rather than segments ([`Curve2::enclose_over`]),
 /// for a face [`uv_loops`] does not read (tasks `CO29d`, `CO29e`): a pcurve read exactly
@@ -2257,6 +2523,11 @@ pub(crate) fn uv_boxes_apart(
             m[0] as f64 * periods[0].unwrap_or(0.0),
             m[1] as f64 * periods[1].unwrap_or(0.0),
         )
+    };
+    let cusps: OnceCell<Partings<'_>> = OnceCell::new();
+    let parted = || match cusps.get() {
+        Some(map) => Ok(map),
+        None => partings(face, sc[0], zone, stop).map(|map| cusps.get_or_init(|| map)),
     };
     let mut rings: Vec<Ring<'_>> = Vec::new();
     // A periodic direction the face's seam edge cuts: an edge it uses twice, a period apart.
@@ -2446,8 +2717,28 @@ pub(crate) fn uv_boxes_apart(
                         if li == lj {
                             match along(ring, rs, tree, [i, j], shift) {
                                 Along::OneRun => return Ok(()),
-                                Along::Joint => stuck |= both_small,
-                                Along::Far => near_self |= both_small,
+                                other => {
+                                    if still
+                                        && p.off == q.off
+                                        && p.edge != q.edge
+                                        && matches!(p.curve, Curve2::AngleWave(_))
+                                        && matches!(q.curve, Curve2::AngleWave(_))
+                                    {
+                                        let map = parted()?;
+                                        let holds = |x: &Piece<'_>, y: &Piece<'_>| {
+                                            map.get(&(x.edge, y.edge))
+                                                .is_some_and(|[a, b]| a.holds(x) && b.holds(y))
+                                        };
+                                        if holds(p, q) || holds(q, p) {
+                                            return Ok(());
+                                        }
+                                    }
+                                    if matches!(other, Along::Joint) {
+                                        stuck |= both_small;
+                                    } else {
+                                        near_self |= both_small;
+                                    }
+                                }
                             }
                         } else {
                             near |= both_small;
@@ -2525,6 +2816,8 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::units::Resolution;
     use scx_num::vector3d::Vec3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
     use scx_surface::Plane;
 
     use super::*;
@@ -2648,6 +2941,22 @@ mod tests {
             (Some(back), [far, joint]),
         ];
         round_loop(r, &sides).is_some_and(|b| round_verdict(&b) == BoxVerdict::Apart)
+    }
+
+    #[test]
+    fn tangent_sections_can_part_but_must_not_cross_again() {
+        for sign in [-1., 1.] {
+            assert!(returns(1., [[0., 1., 0.], [2., -1., 0.]], 0., sign));
+            for e in [0.1, 0.001, 0.0001] {
+                // Reflected across the height cos(e), they cross at -e and +e.
+                assert!(!returns(
+                    1.,
+                    [[0., 1., 0.], [2. * fmath::cos(e), -1., 0.]],
+                    sign * e,
+                    -sign
+                ));
+            }
+        }
     }
 
     /// From PR #584, which asked it of a shortcut for such cuts, gone since (row PF9519).
@@ -3865,5 +4174,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The parabola of heights 0, 0.9, 0 over u from 0 to 1, in units of the tolerance, is flat to it
+    /// there with a level middle. Half as far again on it stands at -1.35, which its own points do
+    /// not say; so a trim that runs there is not flat. Weights that are one number change
+    /// nothing, and weights that come to nothing on the way leave no bound.
+    #[test]
+    fn a_net_is_held_flat_over_all_of_its_trim() {
+        const T: f64 = 1e-6;
+        let net = |weights: Option<[f64; 3]>| {
+            let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let rows = [(0.0, 0.0), (0.5, 0.9 * T), (1.0, 0.0)];
+            let points = rows.iter().flat_map(|&(x, z)| [[x, 0.0, z], [x, 1.0, z]]);
+            let points = Net::new(3, 2, points.collect()).unwrap();
+            let weights =
+                weights.map(|w| Net::new(3, 2, w.iter().flat_map(|&w| [w, w]).collect()).unwrap());
+            NurbsSurface::new(u, v, points, weights).unwrap()
+        };
+        let height = |net: &NurbsSurface<3>, u: f64| {
+            let trim = Extent2d::from_bounds(0.0, 0.0, u, 1.0).unwrap();
+            net_height(net, trim, Point3::ORIGIN, Vec3::Z)
+        };
+        // The figures' own roundings, the enclosure's among them: under ten operations, each two
+        // roundings wide at most.
+        let near = 20.0 * f64::EPSILON;
+        for (net, w) in [(net(None), 1.0), (net(Some([2.0; 3])), 2.0)] {
+            assert!((height(&net, 1.0).unwrap() - 0.9 * T).abs() <= 0.9 * T * near);
+            // Each point run on is within `off` of the exact one, which the height counts in: once
+            // for the point and once more for the reading, over a weight that may be less by it.
+            let trim = Extent2d::from_bounds(0.0, 0.0, 1.5, 1.0).unwrap();
+            let (_, off) = net.extended_bounded(trim).unwrap();
+            let most = (w * 1.35 * T + 2.0 * off) / (w - off);
+            let run_on = height(&net, 1.5).unwrap();
+            assert!(run_on >= 1.35 * T * (1.0 - near), "{run_on:e}");
+            assert!(run_on <= most * (1.0 + near), "{run_on:e} {off:e}");
+        }
+        assert!(height(&net(Some([1.0, 1.0, 0.1])), 1.0).is_some());
+        assert_eq!(height(&net(Some([1.0, 1.0, 0.1])), 1.5), None);
+    }
+
+    /// Far from the origin a weighted point's own rounding is over the zone: the points of a net all
+    /// at one height, times their weights, are stored off it, and the height says by how much.
+    #[test]
+    fn a_far_net_is_no_flatter_than_its_stored_points() {
+        let far = f64::from(1_u32 << 19) * f64::from(1_u32 << 19) + 1.0;
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = [0.0, 0.5, 1.0].iter();
+        let points = points.flat_map(|&x| [[x, 0.0, far], [x, 1.0, far]]);
+        let points = Net::new(3, 2, points.collect()).unwrap();
+        let weights = Net::new(3, 2, vec![1.1, 1.1, 1.4, 1.4, 1.1, 1.1]).unwrap();
+        let net = NurbsSurface::new(u, v, points, Some(weights)).unwrap();
+        let trim = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let height = net_height(&net, trim, Point3::new(0.0, 0.0, far), Vec3::Z).unwrap();
+        // The stored numerator at u = 0 less the exact 1.1 far, over 1.1, in whole numbers.
+        let want = 2.219_460_227_280_801_6e-5;
+        assert!(
+            (want..=want * (1.0 + 1e-12)).contains(&height),
+            "{height:e}"
+        );
     }
 }

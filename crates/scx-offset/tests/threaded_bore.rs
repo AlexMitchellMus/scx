@@ -215,32 +215,27 @@ fn an_outward_shell_whose_start_passes_the_seams_end_is_refused() {
     );
 }
 
-/// Under Prove the thread's blunt start is not made yet (row `PF10145`): the shell is refused there,
-/// wherever the groove starts, and no body comes out.
+/// Under Prove the thread's blunt start keeps its own turn too (row `PF10145`), wherever the groove
+/// starts: the shell by hand, clean in both modes. The full check there needs the old floor's
+/// cylinder and a grown flank, 0.1 apart, shown not to meet (row `PF9743`): the flank's extent on
+/// the floor is wider than a turn, and has the net's cut inside.
 #[test]
-fn under_prove_a_thread_is_refused_at_its_blunt_start() {
+fn under_prove_a_thread_is_shelled_as_by_hand() {
     for deg in [0.0, 37.0] {
         let body = threaded(deg, 1.1);
-        let e = with(Proofs::Prove, |cx| {
-            shell(&body, &[], mm(-0.1), Join::Extend, cx).map(|_| ())
+        let made = with(Proofs::Prove, |cx| {
+            shell(&body, &[], mm(-0.1), Join::Extend, cx).map(|d| d.body)
         })
-        .unwrap_err();
-        let OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
-            cause: Some(TopologyCause::Gap(GapCause::NoCurve { edge })),
-            ..
-        }) = e
-        else {
-            panic!("start {deg}: {e:?}");
-        };
-        // the edge between the flat start and a flank: both ends on the start's plane
-        let (sin, cos) = fmath::sin_cos(deg.to_radians());
-        for v in body.edge(edge).unwrap().ends() {
-            let p = body.vertex(v).unwrap().point();
-            assert!((p.y * cos - p.x * sin).abs() < 1e-9, "start {deg}: {p:?}");
-            assert!(
-                (p.x * cos + p.y * sin) > 0.0 && p.z < 11.0,
-                "start {deg}: {p:?}"
-            );
+        .unwrap_or_else(|e| panic!("start {deg}: {e:?}"));
+        let want = solid(0.0, 1.1) - solid(0.1, 1.1);
+        let (got, shells) = (vol(&made), solid_shells(&made));
+        assert!(
+            (got - want).abs() < 1e-4 && shells == 2,
+            "start {deg}: {shells} shells, volume {got} for {want}"
+        );
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let report = with(proofs, |cx| check(&made, cx, Scope::Full).unwrap());
+            assert!(report.is_clean(), "start {deg}, {proofs:?}: {report:?}");
         }
     }
 }

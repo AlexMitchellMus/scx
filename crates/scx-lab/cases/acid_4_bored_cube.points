@@ -8,6 +8,7 @@ point final
   param lift 1e-5
   param nurbs off
   param rounds yes
+  param seam 0.0
   pin {"area":16198.512971766422,"edges":189,"faces":76,"outcome":"valid","rank":4,"vertices":116,"volume":48737.526592146874}
   expect truth 48737.527 tol 0.05 bug bodies-the-resolution-deep-in-each-other-left-apart
   wrong pin
@@ -19,6 +20,7 @@ point bored_1e_5
   param lift 1e-5
   param nurbs off
   param rounds no
+  param seam 0.0
   pin {"area":12216.850376250706,"edges":141,"faces":48,"outcome":"valid","rank":4,"vertices":91,"volume":39190.47150779163}
   expect match
 
@@ -29,6 +31,7 @@ point rounds
   param lift 0.0
   param nurbs off
   param rounds yes
+  param seam 0.0
   pin {"area":11800.283930154761,"edges":189,"faces":80,"outcome":"valid","rank":4,"vertices":107,"volume":38789.14985582582}
   expect match
 
@@ -39,6 +42,18 @@ point pair
   param lift 0.0
   param nurbs off
   param rounds no
+  param seam 0.0
   pin {"area":4398.2290867074935,"edges":12,"faces":8,"outcome":"valid","rank":4,"vertices":9,"volume":9948.37673636611}
   expect truth 9948.377 tol 0.01 bug bodies-the-resolution-deep-in-each-other-left-apart
   wrong pin
+
+point seam_54_8721
+  note Stage 3 with the seam of the two bores r 4 along x where SolidCraft draws it: scx refused it (PF10078) where it built bored_1e_5. Derived volume 39190.472, the same at every seam.
+  mode sample
+  param body cube
+  param lift 1e-5
+  param nurbs off
+  param rounds no
+  param seam 54.8721
+  pin {"area":12216.850370937867,"edges":123,"faces":42,"outcome":"valid","rank":4,"vertices":79,"volume":39190.47150779161}
+  expect match

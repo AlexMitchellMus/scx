@@ -29,14 +29,14 @@ use scx_num::domain::ParamDomain;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::jet::{CurveJet, CurveJet2};
-use scx_num::math::{Affine, EFF_ZERO};
+use scx_num::math::{Affine, EFF_ZERO, square_and_even};
 use scx_num::trig::Trig;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
-use crate::conic::{SIMILAR, kept};
+use crate::conic::kept;
 use crate::edit::ParamShift;
 use crate::error::{CurveError, Degenerate, Part, SemiAxis};
 
@@ -246,8 +246,7 @@ impl Parabola {
         let (origin, ax, ay) = map_frame(&self.frame, a)?;
         let (f, b) = self.sizes();
         let (u, v) = (ax * f, ay * (0.5 * b));
-        let (p, q, r) = (ax.dot(ax), ay.dot(ay), ax.dot(ay));
-        let similar = (p - q).abs() <= SIMILAR * (p + q) && r.abs() <= SIMILAR * (p + q);
+        let similar = square_and_even(&[ax, ay]);
         let lu = u.length();
         focal_ok(Length::from_mm(lu))?;
         let (o, w, focal, shift) = if similar {
@@ -324,8 +323,7 @@ impl Hyperbola {
         let (origin, ax, ay) = map_frame(&self.frame, a)?;
         let (sa, sb) = self.sizes();
         let (u, v) = (ax * sa, ay * sb);
-        let (p, q, r) = (ax.dot(ax), ay.dot(ay), ax.dot(ay));
-        let similar = (p - q).abs() <= SIMILAR * (p + q) && r.abs() <= SIMILAR * (p + q);
+        let similar = square_and_even(&[ax, ay]);
         let (x, y, tau) = if similar {
             (u, v, 0.0)
         } else {

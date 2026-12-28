@@ -146,6 +146,7 @@ mod frustum;
 mod held;
 mod lens;
 mod mouths;
+mod notch;
 mod pierced;
 mod prism;
 mod rebuild;
@@ -985,6 +986,7 @@ fn planning<'a, 'b>(
         given: BTreeMap::new(),
         images: BTreeMap::new(),
         touching: BTreeMap::new(),
+        moves: crate::replace::Moves::default(),
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
@@ -1005,6 +1007,7 @@ fn planning<'a, 'b>(
         open: BTreeSet::new(),
         inverts: false,
         passing: false,
+        stage: crate::replace::Stage::Final,
         cut: BTreeSet::new(),
         distances,
     }
@@ -5411,6 +5414,18 @@ fn ring(
             [] => {}
             [s] => {
                 let edge = body.edge(s).ok_or_else(|| absent(s.into()))?;
+                // At a shared vertex a seam belongs to only one of
+                // the two neighbours. Visit it on that cycle so the
+                // hit below is against the other surface, independent
+                // of the order in which the cycles were found.
+                let other = nth(&b, 1 - i)?.face;
+                if b[0].from == b[1].from
+                    && b[0].face != b[1].face
+                    && edge.fins().len() == 2
+                    && edge.fins().all(|f| f.face == other)
+                {
+                    continue;
+                }
                 let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
                     return Err(DeleteUnsupported::Junction { vertex: x.from }.into());
                 };
@@ -7078,6 +7093,11 @@ fn collapse(
             count: k,
         }
         .into());
+    }
+    if k == 6
+        && let Some(patch) = notch::close(work, faces, &runs, given, plan)?
+    {
+        return Ok(patch);
     }
     // A stack of faces each met twice round the cycle, between two caps (a shaft's flat
     // whose wall is split across it, PF3200): read from the faces alone ([`stack_at`]). Its
@@ -12535,43 +12555,53 @@ fn fitted(draft: &Draft, f: FaceId, plan: &Plan) -> bool {
     })
 }
 
-/// The pin's fillet removal intersects its neighbours with their surfaces evaluated out of
-/// bounds over their domains grown by twice their size each way
-/// (`FilletRemoval::find_side_edge_extensions`, `expand_relative(2.0)`), and grows a face
-/// past its domain by its boundary spans (`grow_face`, `ExpandBoundarySpan`). A NURBS
-/// neighbour `f` is so continued here, by its end pieces' own polynomials
-/// ([`scx_surface::extend`], exact), into [`Work::wide`]. A continuation refused (a weight
-/// that would not stay positive) leaves the surface as it is, cut over its own domain.
+/// The parameters a net beside a round that comes off is continued over by its end pieces' own
+/// polynomials, and no others: twice its own range past each end, as the pin's fillet removal
+/// grows its neighbours' domains (`FilletRemoval::find_side_edge_extensions`,
+/// `expand_relative(2.0)`). A net that turns about an axis is continued round it no farther than
+/// [`turn_ends`]: the pin's growth takes an end piece of a wide turn past a half turn, where its
+/// weights do not stay positive, and the refusal would leave the net short along its rulings too.
+/// A direction the net repeats along is not continued. `None` for any other surface.
 ///
-/// A net that turns about an axis is continued round it no farther than [`turn_ends`]: the
-/// pin's growth takes an end piece of a wide turn past a half turn, where its weights do not
-/// stay positive, and the refusal would leave the net short along its rulings too.
-fn continue_nurbs(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> {
+/// `continue_nurbs` continues the wall over this very box, so what is proved of a net over it is
+/// proved of all that is built that way.
+#[must_use]
+pub fn wall_range(s: &Surface) -> Option<Extent2d> {
     /// The pin's growth of a neighbour's domain, in its own sizes each way.
     const PIN_GROWTH: f64 = 2.0;
-    if work.wide.contains_key(&f) {
-        return Ok(());
-    }
-    let s = work.body.face(f).ok_or_else(|| absent(f.into()))?.surface();
     let Surface::Nurbs(n) = s else {
-        return Ok(());
+        return None;
     };
     let d = n.domain();
     let turn = turn_ends(s, n, PIN_GROWTH);
     let grow = |axis: ParamAxis, e: Extent1d| match turn {
+        _ if n.period(axis).is_some() => Some(e),
         Some((turn, to)) if turn == axis => Some(to),
         _ => {
             let by = PIN_GROWTH * e.length();
             Extent1d::new(e.min() - by, e.max() + by)
         }
     };
-    let (Some(u), Some(v)) = (
-        grow(ParamAxis::U, d.x_interval()),
-        grow(ParamAxis::V, d.y_interval()),
-    ) else {
+    let u = grow(ParamAxis::U, d.x_interval())?;
+    let v = grow(ParamAxis::V, d.y_interval())?;
+    Some(Extent2d::from_intervals(u, v))
+}
+
+/// The pin's fillet removal intersects its neighbours with their surfaces evaluated out of
+/// bounds over their grown domains, and grows a face past its domain by its boundary spans
+/// (`grow_face`, `ExpandBoundarySpan`). A NURBS neighbour `f` is so continued here over
+/// [`wall_range`], by its end pieces' own polynomials ([`scx_surface::extend`], exact), into
+/// [`Work::wide`]. A continuation refused (a weight that would not stay positive) leaves the
+/// surface as it is, cut over its own domain.
+fn continue_nurbs(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> {
+    if work.wide.contains_key(&f) {
+        return Ok(());
+    }
+    let s = work.body.face(f).ok_or_else(|| absent(f.into()))?.surface();
+    let Some(to) = wall_range(s) else {
         return Ok(());
     };
-    if let Ok(x) = scx_surface::extend(s, Extent2d::from_intervals(u, v)) {
+    if let Ok(x) = scx_surface::extend(s, to) {
         work.wide.insert(f, x.surface);
     }
     Ok(())

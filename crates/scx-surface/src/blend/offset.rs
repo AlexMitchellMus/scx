@@ -29,16 +29,14 @@
 use core::fmt;
 use std::sync::Arc;
 
-use scx_curve::{Curve2, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::Clamp;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
-use scx_num::vector2d::Vec2;
 
 use super::exact::{Analysis, analyse};
 use super::{Blend, Section, Size, Support};
-use crate::{OffsetError, UvMap};
+use crate::OffsetError;
 
 impl Blend {
     /// The blend whose round is this one's offset by `d` along the round's normal (module
@@ -58,7 +56,8 @@ impl Blend {
     ///   cannot be made ([`crate::Surface::offset`]: a fold, the fit, the budget, the
     ///   stop);
     /// - [`OffsetBlendError::RailNotMapped`] where a support's offset moves its parameters
-    ///   (a cylinder's arc length) and its rail is not a line, which this does not map.
+    ///   (a cylinder's arc length) and its rail is neither a line nor an angle line
+    ///   ([`crate::UvMap::carried`]): a spline fitted to the contact stays fitted, and is not mapped.
     pub fn offset(
         &self,
         d: Length,
@@ -120,8 +119,9 @@ impl Blend {
             let (surface, map) = surface
                 .offset(Length::from_mm(sigma * dd), over, aim, budget, stop)
                 .map_err(|cause| OffsetBlendError::Support { support: i, cause })?;
-            let rail =
-                mapped(s.rail(), &map).ok_or(OffsetBlendError::RailNotMapped { support: i })?;
+            let rail = map
+                .carried(s.rail())
+                .ok_or(OffsetBlendError::RailNotMapped { support: i })?;
             Ok(Support::new(Arc::new(surface), s.side(), rail))
         };
         let [a, b] = &self.supports;
@@ -189,23 +189,6 @@ fn no_identity(section: Section, size: Size) -> OffsetBlendError {
     }
 }
 
-/// `rail` on the offset under `map`: itself for the identity, a line mapped exactly by a
-/// diagonal map, else `None`.
-fn mapped(rail: &Curve2, map: &UvMap) -> Option<Curve2> {
-    if *map == UvMap::IDENTITY {
-        return Some(rail.clone());
-    }
-    let Curve2::Line(l) = rail else {
-        return None;
-    };
-    let [[a, b], [c, e]] = map.matrix();
-    let v = l.direction();
-    let dir = Vec2::new(a * v.x + b * v.y, c * v.x + e * v.y);
-    Line2::new(map.apply(l.origin()), dir)
-        .ok()
-        .map(Curve2::Line)
-}
-
 /// Why a blend's offset has no identity as a blend ([`OffsetBlendError::NoIdentity`]).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -254,7 +237,8 @@ pub enum OffsetBlendError {
         /// Why.
         cause: OffsetError,
     },
-    /// A support's offset moves its parameters and its rail is not a line.
+    /// A support's offset moves its parameters and its rail is neither a line nor an
+    /// angle line.
     RailNotMapped {
         /// Which support, `0` or `1`.
         support: usize,
@@ -305,7 +289,7 @@ impl fmt::Display for OffsetBlendError {
             }
             Self::RailNotMapped { support } => write!(
                 f,
-                "support {support}'s offset moves its parameters and its rail is not a line"
+                "support {support}'s offset moves its parameters and its rail is neither a line nor an angle line"
             ),
         }
     }

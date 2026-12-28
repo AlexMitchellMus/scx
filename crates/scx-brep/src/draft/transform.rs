@@ -119,7 +119,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame2, Sense};
 use scx_num::interval::Ivl;
-use scx_num::math::Affine;
+use scx_num::math::{Affine, square_and_even, square_range};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -291,23 +291,25 @@ const SIMILAR: f64 = 16.0 * f64::EPSILON;
 /// singular value.
 fn stretch(a: &Affine) -> (f64, bool) {
     let axes = [a.x_axis(), a.y_axis(), a.z_axis()];
-    let similar = axes.iter().enumerate().all(|(i, p)| {
-        axes.iter().skip(i + 1).all(|q| {
-            let (pp, qq, pq) = (p.dot(*p), q.dot(*q), p.dot(*q));
-            (pp - qq).abs() <= SIMILAR * (pp + qq) && pq.abs() <= SIMILAR * (pp + qq)
-        })
-    });
-    if similar {
+    if square_and_even(&axes) {
         let k = mean_length(&axes);
         (if (k - 1.0).abs() <= SIMILAR { 1.0 } else { k }, true)
     } else {
-        (axes.iter().map(|v| v.dot(*v)).sum::<f64>().sqrt(), false)
+        (frobenius(&axes), false)
     }
 }
 
 /// The mean length of a map's columns: a similarity's scale.
 fn mean_length(axes: &[Vec3; 3]) -> f64 {
-    axes.iter().map(|v| v.length()).sum::<f64>() / 3.0
+    let by = square_range(axes);
+    axes.iter().map(|v| (*v * by).length()).sum::<f64>() / 3.0 / by
+}
+
+/// The Frobenius norm of a map's linear part, its columns' squares taken where they fit.
+fn frobenius(axes: &[Vec3; 3]) -> f64 {
+    let by = square_range(axes);
+    let sum: f64 = axes.iter().map(|v| (*v * by).length_squared()).sum();
+    sum.sqrt() / by
 }
 
 /// The unit roundoff.
@@ -351,12 +353,16 @@ struct Rounding {
 impl Rounding {
     fn new(a: &Affine, grow: f64) -> Self {
         let axes = [a.x_axis(), a.y_axis(), a.z_axis()];
-        let exact = axes.iter().enumerate().all(|(i, p)| {
-            axes.iter()
+        // out of an `f64`'s range for squares every pair would read as square and of one length
+        let by = square_range(&axes);
+        let ranged = axes.map(|v| v * by);
+        let exact = ranged.iter().enumerate().all(|(i, p)| {
+            ranged
+                .iter()
                 .skip(i + 1)
                 .all(|q| p.dot(*q) == 0.0 && p.dot(*p) == q.dot(*q))
         });
-        let norm = axes.iter().map(|v| v.dot(*v)).sum::<f64>().sqrt() * (1.0 + gamma(4.0));
+        let norm = frobenius(&axes) * (1.0 + gamma(4.0));
         let k = mean_length(&axes);
         let keeps = a.keeps_sizes();
         let (drift, scale) = if exact && !(keeps && k != 1.0) {
@@ -910,11 +916,9 @@ fn ends_moved(
 /// A first record of `gap`. Measured: it is read on the image as built, and what the
 /// entity had no record of before the map is not proved by it.
 fn measured(gap: Length, entity: Entity) -> Result<Arc<Recorded>> {
-    let acc = Accuracy::new(gap).ok_or(TransformError::Overflow { entity })?;
-    Ok(Arc::new(Recorded {
-        acc,
-        basis: Basis::Measured,
-    }))
+    Recorded::measured(gap)
+        .map(Arc::new)
+        .ok_or(TransformError::Overflow { entity })
 }
 
 /// The gap of a use's lift from its edge's curve, from above, searched to a 64th of `zone`;
@@ -2484,6 +2488,52 @@ mod mended {
                 let i = raised(i.rec, 1.0e-6, entity()).unwrap();
                 assert_eq!(i.acc.length().mm().to_bits(), least.to_bits());
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a kept certificate reads of the map holds at every size: a map that stretches x by 1.5
+    /// and y by 1 (on their diagonals) is no similarity, and what it adds is never lost to squares
+    /// that overflow or vanish.
+    #[test]
+    fn a_maps_growth_is_read_at_any_size() {
+        let c = core::f64::consts::FRAC_1_SQRT_2;
+        let map = |k: f64| {
+            Affine::from_axes(
+                Vec3::new(1.5 * k * c, -k * c, 0.0),
+                Vec3::new(1.5 * k * c, k * c, 0.0),
+                Vec3::new(0.0, 0.0, k),
+                Point3::ORIGIN,
+            )
+        };
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 0.8), 0.74)
+            .unwrap_or(Affine::IDENTITY);
+        let part = |x: f64, to: f64| (x / to - 1.0).abs() <= 8.0 * f64::EPSILON;
+        for k in [
+            1e-300, 1e-170, 1e-162, 1e-3, 1.0, 1e6, 1e153, 1e154, 1e160, 1e300,
+        ] {
+            // the norm of diag(1.5, 1, 1)
+            let (grow, similar) = stretch(&map(k));
+            assert!(
+                !similar && part(grow, 4.25_f64.sqrt() * k),
+                "{k:e}: {grow:e}"
+            );
+            let r = Rounding::new(&map(k), grow);
+            assert!(r.lin > 6.0 * SIMILAR * k && r.scale > 1.5 * k, "{k:e}");
+            let axes = [turn.x_axis(), turn.y_axis(), turn.z_axis()].map(|v| v * k);
+            let even = Affine::from_axes(axes[0], axes[1], axes[2], Point3::ORIGIN);
+            let (grow, similar) = stretch(&even);
+            assert!(similar && part(grow, k), "{k:e}: {grow:e}");
+            let r = Rounding::new(&even, grow);
+            assert!(
+                r.lin > 6.0 * SIMILAR * k * 0.999 && r.lin < 8.0 * SIMILAR * k,
+                "{k:e}: {:e}",
+                r.lin
+            );
         }
     }
 }

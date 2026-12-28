@@ -399,6 +399,45 @@ fn closed_form_singular_values() {
     }
 }
 
+/// A zero on the bidiagonal form's diagonal beside entries that are not: the entry beside it
+/// is rotated away row by row, so each rotation counts. The singular values of the first are
+/// the golden ratio, its inverse and 0; the others are every 3 x 3 and 4 x 3 matrix of the
+/// entries 0 and 1, and bidiagonal forms with one or more zeros on the diagonal.
+#[test]
+fn a_zero_on_the_diagonal_is_split_off() {
+    let first = [0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+    let first = Matrix::from_row_major(3, 3, first.to_vec()).unwrap();
+    let golden = f64::midpoint(1.0, 5f64.sqrt());
+    let got = check_decomposition(&first, "a zero column");
+    for (g, want) in got.iter().zip([golden, golden - 1.0, 0.0]) {
+        assert!((g - want).abs() <= 8.0 * f64::EPSILON, "{got:?}");
+    }
+    for m in [3, 4] {
+        for bits in 0..1_u32 << (3 * m) {
+            let data = (0..3 * m).map(|i| f64::from(bits >> i & 1)).collect();
+            let a = Matrix::from_row_major(m, 3, data).unwrap();
+            check_decomposition(&a, &format!("{m} x 3, entries {bits:b}"));
+        }
+    }
+    let mut rng = Rng(0x7704_0105);
+    for case in 0..200 {
+        let n = 3 + rng.below(4) as usize;
+        let mut data = vec![0.0; n * n];
+        for i in 0..n {
+            if rng.below(3) != 0 {
+                data[i * n + i] = rng.unit() * 2.0 - 1.0;
+            }
+            if i + 1 < n {
+                // some far below the others, so a rotation can end the pass
+                let size = [1.0, 1e-9, 1e-17][rng.below(3) as usize];
+                data[i * n + i + 1] = size * (rng.unit() * 2.0 - 1.0);
+            }
+        }
+        let a = Matrix::from_row_major(n, n, data).unwrap();
+        check_decomposition(&a, &format!("bidiagonal {case}"));
+    }
+}
+
 /// The singular values scale with the matrix: `sv(2^k A) = 2^k sv(A)` for powers of two far
 /// from overflow and underflow, to within rounding, and the factors keep their properties.
 #[test]
