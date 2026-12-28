@@ -78,12 +78,12 @@ pub(crate) fn breaks_wall(
     let within = c.accuracy * (1.0 - EXACT) + bound;
     let met = p + (q - p) * s;
     // `p` is within the tolerance of the edge, so most chords are done here
-    if !(met.distance(on_edge) > within) {
+    if met.distance(on_edge) <= within {
         return Ok(false);
     }
     budget.charge(1)?;
     let near = crate::foot::on_curve(c.curve.invert_within(met, Some(&over), budget, stop))?;
-    if !(near.foot().distance > within) {
+    if near.foot().distance <= within {
         return Ok(false);
     }
     let foot = crate::foot::on_surface(surface.invert(met, None, None, budget, stop))?;
