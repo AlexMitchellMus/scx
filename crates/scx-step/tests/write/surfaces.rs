@@ -142,6 +142,13 @@ fn a_range_is_two_limits_by_name_or_none() {
         assert_eq!(textures(&r).len(), 1, "{to}");
         assert!(r.findings.contains(&Finding::Unread(90205)), "{to}");
     }
+    // A limit's name is read up to a length, as an item's is.
+    for (space, read) in [(100, true), (200, false)] {
+        let name = format!("'lower limit{}'", " ".repeat(space));
+        let r = only(&TEXTURE.replace("'lower limit'", &name));
+        assert_eq!(textures(&r).len(), if read { 2 } else { 1 });
+        assert_eq!(r.findings.contains(&Finding::Unread(90205)), !read);
+    }
     // The same parameter twice: the first stays, the second is named.
     let twice = only(&TEXTURE.replace("'Rz'", "'Ra'"));
     assert_eq!(textures(&twice).len(), 1);

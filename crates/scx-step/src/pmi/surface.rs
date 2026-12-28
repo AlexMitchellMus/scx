@@ -156,6 +156,9 @@ const TEXTURE: &str = "SURFACE_TEXTURE_REPRESENTATION";
 const HARDNESS: &str = "HARDNESS_REPRESENTATION";
 const RANGE: &str = "VALUE_RANGE";
 
+/// The longest name read of an item or unit, in bytes: many records may share one.
+const LABEL: usize = 128;
+
 /// Surface observations belong to PMI, even if a property also carries user attributes.
 pub(crate) fn is_surface(e: &Instance) -> bool {
     e.has(TEXTURE) || e.has(HARDNESS)
@@ -178,8 +181,8 @@ impl Scale {
         Self::of_words(&name.split_whitespace().collect::<Vec<_>>())
     }
 
-    /// `HV30/20`, or `HV 30/20` with its one space after the letters. Any other space leaves open
-    /// which digits are one number.
+    /// `HV30/20`, or `HV 30/20` with white space of any length after the letters. Any other leaves
+    /// open which digits are one number.
     fn of_words(words: &[&str]) -> Option<Self> {
         let (name, conditions) = match *words {
             [name] => (name.to_ascii_uppercase(), None),
@@ -304,6 +307,53 @@ fn is_iso(name: &str) -> bool {
     }
 }
 
+/// What the comparisons need of a requirement's names, taken from them once: a file's name may be
+/// long, and any number of short texts may be held against it. No comparison reads the names.
+struct Keys {
+    /// Whether the standard is one whose symbols give heights in micrometres.
+    iso: bool,
+    /// The places in [`Kind::Texture`] of each parameter, by its name in small letters. One stated
+    /// in both forms has two.
+    parameters: BTreeMap<String, Vec<usize>>,
+    /// [`Hardness::whole_scale`].
+    scale: Option<Scale>,
+    /// The words of the method.
+    method: Option<String>,
+}
+
+impl Keys {
+    fn of(requirement: &Requirement) -> Self {
+        let mut parameters = BTreeMap::<_, Vec<usize>>::new();
+        let mut scale = None;
+        match &requirement.kind {
+            Kind::Texture(all) => {
+                for (k, t) in all.iter().enumerate() {
+                    if let Some(name) = t.parameter.as_deref() {
+                        parameters.entry(key(name)).or_default().push(k);
+                    }
+                }
+            }
+            Kind::Hardness(h) => scale = h.whole_scale(),
+        }
+        Self {
+            iso: requirement.standard.as_deref().is_some_and(is_iso),
+            parameters,
+            scale,
+            method: requirement.method.as_deref().map(words),
+        }
+    }
+
+    /// Those of each requirement.
+    fn of_all(placed: &[Placed]) -> Vec<Self> {
+        placed.iter().map(|(r, _)| Self::of(r)).collect()
+    }
+}
+
+/// A parameter's name without the space around it, in small letters.
+fn key(name: &str) -> String {
+    name.trim().to_ascii_lowercase()
+}
+
 /// A dimensionless reading and, if its unit names the scale, the unit and its name.
 type Reading<'a> = (f64, Option<(u64, &'a str)>);
 
@@ -410,9 +460,10 @@ impl Reader<'_> {
         for (requirement, _) in &mut placed {
             self.indications(&notes, &mut links, requirement);
         }
-        compare_texts(&mut placed);
-        compare_notes(&mut placed, parts, &mut links.budget);
-        compare_requirements(&mut placed);
+        let keys = Keys::of_all(&placed);
+        compare_texts(&mut placed, &keys);
+        compare_notes(&mut placed, &keys, parts, &mut links.budget);
+        compare_requirements(&mut placed, &keys);
         for (requirement, _) in &mut placed {
             let Some(ids) = related.get(&requirement.representation) else {
                 continue;
@@ -538,7 +589,7 @@ impl Reader<'_> {
                 .and_then(Param::as_str)
                 .unwrap_or("");
             // Bound even the work on a label shared by many records.
-            if name.len() > 128 {
+            if name.len() > LABEL {
                 data.findings.push(Finding::Unread(id));
                 continue;
             }
@@ -648,7 +699,9 @@ impl Reader<'_> {
         let (a, b) = (a.as_ref_id()?, b.as_ref_id()?);
         let is = |id: u64, role: &str| {
             let name = attributes(self.find(id)?, "REPRESENTATION_ITEM", 0).first()?;
-            Some(name.as_str()?.trim().eq_ignore_ascii_case(role))
+            // Many ranges may share one limit, as many representations may share an item.
+            let name = name.as_str().filter(|name| name.len() <= LABEL)?;
+            Some(name.trim().eq_ignore_ascii_case(role))
         };
         let pair = |lower, upper| Some(is(lower, "lower limit")? && is(upper, "upper limit")?);
         if pair(a, b)? {
@@ -693,7 +746,7 @@ impl Reader<'_> {
                 .record("CONTEXT_DEPENDENT_UNIT")?
                 .last()?
                 .as_str()?;
-            return (name.len() <= 128 && !name.trim().is_empty())
+            return (name.len() <= LABEL && !name.trim().is_empty())
                 .then_some((number(raw)?, Some((unit, name))));
         }
         for kind in [
@@ -783,7 +836,7 @@ impl Requirement {
                 }
                 // One parameter in both shapes of the data: neither is taken over the other.
                 if let [first, rest @ ..] = &all[..]
-                    && let Some(name) = first.parameter.as_deref()
+                    && let Some(name) = first.parameter.as_deref().map(str::trim)
                     && let Some(again) = rest.iter().find(|t| t.names(name))
                     && let Some(length) = again.value.or(again.upper)
                 {
@@ -823,39 +876,41 @@ impl Requirement {
         }
     }
 
-    /// Whether `text` says the same; `None` where that is not certain.
-    fn agrees(&self, text: &str) -> Option<bool> {
+    /// Whether `text` says the same; `None` where that is not certain. `keys` are its own.
+    fn agrees(&self, keys: &Keys, text: &str) -> Option<bool> {
         match &self.kind {
-            Kind::Texture(all) => {
-                let iso = self.standard.as_deref().is_some_and(is_iso);
-                texture_agrees(all, text, iso)
-            }
+            Kind::Texture(all) => texture_agrees(all, keys, text),
             Kind::Hardness(h) => every(
                 text.lines()
                     .filter(|l| !l.trim().is_empty())
-                    .map(|l| h.agrees(l)),
+                    .map(|l| h.agrees(keys.scale.as_ref(), l)),
             ),
         }
     }
 
-    /// Whether `other` gives another value for the same quantity, taken the same way.
-    fn contradicts(&self, other: &Self) -> bool {
+    /// Whether `other` gives another value for the same quantity, taken the same way. `keys` are
+    /// those of the two.
+    fn contradicts(&self, other: &Self, keys: [&Keys; 2]) -> bool {
         let differ = |a: Option<f64>, b: Option<f64>| a.zip(b).is_some_and(|(a, b)| !same(a, b));
         let mm = |l: Option<Length>| l.map(|l| l.mm);
         match (&self.kind, &other.kind) {
-            (Kind::Texture(a), Kind::Texture(b)) => a.iter().any(|a| {
-                let Some(name) = a.parameter.as_deref() else {
-                    return false;
-                };
-                b.iter().filter(|b| b.names(name)).any(|b| {
-                    differ(mm(a.value), mm(b.value))
-                        || differ(mm(a.lower), mm(b.lower))
-                        || differ(mm(a.upper), mm(b.upper))
+            (Kind::Texture(a), Kind::Texture(b)) => {
+                let [of_a, of_b] = keys.map(|k| &k.parameters);
+                of_a.iter().any(|(name, at)| {
+                    let again = of_b.get(name).into_iter().flatten();
+                    let again: Vec<_> = again.filter_map(|&k| b.get(k)).collect();
+                    at.iter().filter_map(|&k| a.get(k)).any(|a| {
+                        again.iter().any(|b| {
+                            differ(mm(a.value), mm(b.value))
+                                || differ(mm(a.lower), mm(b.lower))
+                                || differ(mm(a.upper), mm(b.upper))
+                        })
+                    })
                 })
-            }),
+            }
             (Kind::Hardness(a), Kind::Hardness(b)) => {
-                let scales = a.whole_scale().zip(b.whole_scale());
-                let one = scales.and_then(|(a, b)| a.is(&b)) == Some(true);
+                let [of_a, of_b] = keys.map(|k| k.scale.as_ref());
+                let one = of_a.zip(of_b).and_then(|(a, b)| a.is(b)) == Some(true);
                 let depth = match (a.depth, b.depth) {
                     (None, None) => true,
                     (Some(a), Some(b)) => same(a.mm, b.mm),
@@ -892,13 +947,13 @@ fn check_limits(
 /// for each: a note that agrees with one of them is not held against another of that feature. A
 /// descriptive item is part of its representation, so it is held against that one, whatever other
 /// representation has it too.
-fn compare_texts(placed: &mut [Placed]) {
+fn compare_texts(placed: &mut [Placed], keys: &[Keys]) {
     let mut agreed = BTreeSet::new();
     let mut said = Vec::with_capacity(placed.len());
-    for (requirement, _) in &*placed {
+    for ((requirement, _), keys) in placed.iter().zip(keys) {
         let mut answers = Vec::with_capacity(requirement.text.len());
         for text in &requirement.text {
-            let answer = requirement.agrees(&text.text);
+            let answer = requirement.agrees(keys, &text.text);
             let note = text.name.is_none();
             if note && answer == Some(true) {
                 agreed.insert((requirement.aspect, text.source));
@@ -946,7 +1001,7 @@ fn by_faces(placed: &[Placed]) -> BTreeMap<(u64, Vec<FileItem>), Vec<usize>> {
 ///
 /// Each requirement a note comes to is counted in `budget` first. Where that has no room nothing
 /// more is compared, and the requirements on the faces of the notes left are marked, each once.
-fn compare_notes(placed: &mut [Placed], parts: &Parts, budget: &mut Budget) {
+fn compare_notes(placed: &mut [Placed], keys: &[Keys], parts: &Parts, budget: &mut Budget) {
     // The notes on a requirement's own feature are compared already.
     let mut own = BTreeSet::new();
     for (k, (requirement, _)) in placed.iter().enumerate() {
@@ -977,7 +1032,7 @@ fn compare_notes(placed: &mut [Placed], parts: &Parts, budget: &mut Budget) {
                 }
                 continue;
             }
-            let says = |&k: &usize| placed.get(k).and_then(|(r, _)| r.agrees(&text));
+            let says = |&k: &usize| placed.get(k)?.0.agrees(keys.get(k)?, &text);
             let answers: Vec<_> = at.iter().map(says).collect();
             if answers.contains(&Some(true)) {
                 continue;
@@ -1004,7 +1059,7 @@ const NEAR: usize = 16;
 
 /// Finds two requirements on the same faces that contradict each other. Two methods may well give
 /// two values, so only those by one method are compared.
-fn compare_requirements(placed: &mut [Placed]) {
+fn compare_requirements(placed: &mut [Placed], keys: &[Keys]) {
     let mut found = Vec::new();
     for at in by_faces(placed).into_values() {
         for (n, &b) in at.iter().enumerate() {
@@ -1012,10 +1067,12 @@ fn compare_requirements(placed: &mut [Placed]) {
                 let (Some((x, _)), Some((y, _))) = (placed.get(a), placed.get(b)) else {
                     continue;
                 };
-                let method = |r: &Requirement| r.method.as_deref().map(words);
+                let (Some(of_x), Some(of_y)) = (keys.get(a), keys.get(b)) else {
+                    continue;
+                };
                 if x.representation != y.representation
-                    && method(x) == method(y)
-                    && x.contradicts(y)
+                    && of_x.method == of_y.method
+                    && x.contradicts(y, [of_x, of_y])
                 {
                     found.extend([(a, y.link), (b, x.link)]);
                 }
@@ -1054,11 +1111,11 @@ fn every(answers: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
 
 /// Compares what a text gives for each parameter with the typed values. Text never supplies a
 /// typed value, and a line of it that is not understood leaves the answer open.
-fn texture_agrees(all: &[Texture], text: &str, iso: bool) -> Option<bool> {
+fn texture_agrees(all: &[Texture], keys: &Keys, text: &str) -> Option<bool> {
     let mut lines: Vec<Option<(String, f64)>> = Vec::new();
     if let Ok(Symbol::Surface(symbol)) = Symbol::parse(text) {
         // The symbol carries no unit. Only use the ISO convention when stated, and for heights.
-        if !iso {
+        if !keys.iso {
             return None;
         }
         for line in symbol.values() {
@@ -1082,8 +1139,8 @@ fn texture_agrees(all: &[Texture], text: &str, iso: bool) -> Option<bool> {
         }
     }
     let answers = said.iter().map(|(name, mm)| {
-        let typed = all.iter().find(|t| t.names(name))?;
-        typed.is_said(mm)
+        let first = keys.parameters.get(name.trim())?.first()?;
+        all.get(*first)?.is_said(mm)
     });
     every(answers.chain(unsure.then_some(None)))
 }
@@ -1158,7 +1215,8 @@ impl Hardness {
     }
 
     /// Compares one line: `60 HRC`, `HRC 60`, or `640 HV 30/20` with the load and the dwell time.
-    fn agrees(&self, line: &str) -> Option<bool> {
+    /// `whole` is [`Self::whole_scale`].
+    fn agrees(&self, whole: Option<&Scale>, line: &str) -> Option<bool> {
         let parts: Vec<&str> = line.split_whitespace().collect();
         let (value, said) = match parts[..] {
             [value, ref scale @ ..] if let Some(v) = decimal(value) => (v, Scale::of_words(scale)?),
@@ -1168,7 +1226,7 @@ impl Hardness {
             }
             _ => return None,
         };
-        let one = said.is(&self.whole_scale()?);
+        let one = said.is(whole?);
         if one == Some(false) {
             return one;
         }
@@ -1220,7 +1278,8 @@ mod tests {
             ids.notes.push(1000 + k);
         }
         let mut budget = Budget::of(120, 1 << 20);
-        compare_notes(&mut placed, &parts, &mut budget);
+        let keys = Keys::of_all(&placed);
+        compare_notes(&mut placed, &keys, &parts, &mut budget);
         assert_eq!(budget.left().0, 20);
         for (r, _) in &placed {
             let expected = [
@@ -1230,6 +1289,100 @@ mod tests {
             ];
             assert_eq!(r.findings, expected);
             assert_eq!(r.text.len(), 2);
+        }
+    }
+
+    /// Each kind with names of 100,000 bytes, held against 10,000 short items, one item of 10,000
+    /// lines, 100 notes by another feature and 20 requirements like it. Once the keys are there the
+    /// names are exchanged for others that contradict all of it: the same findings show that each
+    /// name was taken apart for its key and never again.
+    #[test]
+    fn a_long_name_is_taken_apart_once_for_all_texts() {
+        const LONG: usize = 100_000;
+        const LINES: usize = 10_000;
+        let far = " ".repeat(LONG);
+        let hardness = Kind::Hardness(Hardness {
+            value: Some(640.0),
+            scale: Some(format!("HV{far}30/20")),
+            ..Hardness::default()
+        });
+        let length = Length {
+            item: 7,
+            value: 0.8,
+            unit: 8,
+            mm: 0.8,
+        };
+        let texture = Kind::Texture(vec![Texture {
+            parameter: Some(format!("Ra{far}")),
+            value: Some(length),
+            ..Texture::default()
+        }]);
+        // The symbol has no unit: it is right by the standard.
+        let symbol = r"SRFMRR\w\w\wTURN\wRa 800";
+        for (kind, right, too, wrong) in [
+            (hardness, "640 HV30/20", "640 HV 30/20", "600 HV30/20"),
+            (texture, "Ra 0.8 mm", symbol, "Ra 0.6 mm"),
+        ] {
+            let mut placed: Vec<Placed> = (0..20).map(requirement).collect();
+            for (r, _) in &mut placed {
+                r.kind = kind.clone();
+                r.standard = Some(format!("ISO{far}1302"));
+                r.method = Some(format!("one{far}method"));
+            }
+            let item = |source, text: String| Indication {
+                source,
+                name: Some("indication".to_owned()),
+                text,
+            };
+            let own = &mut placed[0].0.text;
+            own.extend((0..10_000).map(|k| item(k, right.to_owned())));
+            own.push(item(10_000, vec![right; LINES].join("\n")));
+            own.push(item(10_001, wrong.to_owned()));
+            own.push(item(10_002, too.to_owned()));
+            let mut parts = Parts::new();
+            let (pmi, ids) = parts.entry(9).or_default();
+            for k in 0..100 {
+                let on = NoteOn::Items(vec![FileItem::Face(5)]);
+                pmi.notes.push(Note::new(wrong, on));
+                ids.notes.push(20_000 + k);
+            }
+
+            let keys = Keys::of_all(&placed);
+            for (r, _) in &mut placed {
+                match &mut r.kind {
+                    Kind::Hardness(h) => h.scale = Some("HRC".to_owned()),
+                    Kind::Texture(all) => all[0].parameter = Some("Rz".to_owned()),
+                }
+                r.standard = None;
+                r.method = Some(format!("method {}", r.link));
+            }
+            // One that differs, to be found by the keys of the scale, the parameter and the method.
+            match &mut placed[19].0.kind {
+                Kind::Hardness(h) => h.value = Some(500.0),
+                Kind::Texture(all) => all[0].value = Some(Length { mm: 0.5, ..length }),
+            }
+            compare_texts(&mut placed, &keys);
+            compare_notes(
+                &mut placed,
+                &keys,
+                &parts,
+                &mut Budget::of(1 << 20, 1 << 20),
+            );
+            compare_requirements(&mut placed, &keys);
+
+            let notes = (0..100).map(|k| Finding::Disagreement(20_000 + k));
+            // A parameter has two limits at most, so 10,000 values of one are not compared.
+            let many = matches!(kind, Kind::Texture(_)).then_some(Finding::NotCompared(10_000));
+            let mut expected = Vec::from_iter(many);
+            expected.push(Finding::Disagreement(10_001));
+            expected.extend(notes.clone());
+            assert_eq!(placed[0].0.findings, expected, "{right}");
+            assert!(
+                placed[1].0.findings.iter().copied().eq(notes.clone()),
+                "{right}"
+            );
+            let other = notes.chain([Finding::Disagreement(19)]);
+            assert!(placed[18].0.findings.iter().copied().eq(other), "{right}");
         }
     }
 

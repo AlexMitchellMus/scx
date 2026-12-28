@@ -1336,12 +1336,14 @@ says Ra 0.8, so the reader keeps it and reports the disagreement. Text alone sup
   besides (the lay, the cut-off, the count, the allowance, the process) is not compared.
 - A hardness text is compared by number, scale, load and dwell time. One that says less than the
   scale does can contradict, but not agree. The scale is what its name and the number's unit say
-  together (`HV` with the unit `HV30/20`). One space may stand after the letters; with any other
-  it is not compared.
+  together (`HV` with the unit `HV30/20`). White space of any length may stand after the letters;
+  with any other it is not compared.
 - A note that agrees with one requirement of its feature is not held against another of it. A
   descriptive item is held against every representation that has it.
 - A note on the same faces by another shape aspect is looked at too. It is added only where it
-  contradicts.
+  contradicts, and not where it agrees with any requirement on these faces: faces may carry
+  different tests at different depths. Against its own feature's requirements the rule above holds
+  alone, so a note that contradicts those is named there even if it agrees with another feature's.
 - Two requirements on the same faces, by the same method and of the same quantity (a parameter; a
   scale at a depth and position), that give different values name each other's link. Each one is
   compared with the 16 before it.
