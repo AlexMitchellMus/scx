@@ -12,7 +12,7 @@ use scx_curve::Circle;
 use scx_num::expansion::Expansion;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector3d::{Point3, Vec3};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const EPS: f64 = 64. * f64::EPSILON;
 
@@ -378,19 +378,15 @@ impl Cut {
     // recovered by healing has B >= 0 and W <= 0, so a lower bound on
     // the affine residual proves that the cut takes the whole wedge.
     // Test the box corners to include drift along a nearly parallel rail.
-    fn clears(&self, body: &Brep, bevel: (Point3, Vec3), wall: (Point3, Vec3), q: Point3) -> bool {
+    fn clears(
+        &self,
+        body: &Brep,
+        bevel: (Point3, Vec3),
+        wall: (Point3, Vec3),
+        (a, c): (f64, f64),
+        q: Point3,
+    ) -> bool {
         let n = self.target.normal();
-        let (b, w) = (bevel.1, wall.1);
-        let d = b.cross(w);
-        let dd = d.dot(d);
-        if dd <= scx_local::TANGENT_ANGLE * scx_local::TANGENT_ANGLE {
-            return false;
-        }
-        let a = n.cross(w).dot(d) / dd;
-        let c = n.cross(b).dot(d) / dd;
-        if !(a > 0. && c > 0.) {
-            return false;
-        }
         let Some(bounds) = body.bounding_box() else {
             return false;
         };
@@ -404,11 +400,21 @@ impl Cut {
         })
     }
 
+    /// `a` and `c` of [`Cut::clears`]: the asked plane's normal is `a` of the bevel's less `c` of the
+    /// wall's. `None` where those two are too near parallel to say.
+    fn shares(&self, b: Vec3, w: Vec3) -> Option<(f64, f64)> {
+        let n = self.target.normal();
+        let d = b.cross(w);
+        let dd = d.dot(d);
+        (dd > scx_local::TANGENT_ANGLE * scx_local::TANGENT_ANGLE)
+            .then(|| (n.cross(w).dot(d) / dd, n.cross(b).dot(d) / dd))
+    }
+
     fn land(
         &self,
         body: &Brep,
         edge: scx_brep::Edge<'_>,
-        picks: &std::collections::BTreeSet<FaceId>,
+        picks: &BTreeSet<FaceId>,
         tick: &mut dyn FnMut() -> Option<()>,
     ) -> Option<(FaceId, FaceId, Point3, f64)> {
         use crate::thin::outward_plane;
@@ -443,7 +449,7 @@ impl Cut {
         }
         let axis = self.normal.cross(bevel.1).normalized()?.as_vec();
         let zone = body.resolution().zone().mm();
-        let mut opposite = None;
+        let mut opposite: Option<(FaceId, FaceId, Point3, f64)> = None;
         let mut farthest = 0_f64;
         for u in land.uses() {
             tick()?;
@@ -462,10 +468,10 @@ impl Cut {
                 return None;
             }
             farthest = farthest.max(-lo);
-            if !matches!(curve, Curve::Line(_)) || e.id() == edge.id() {
+            let wall = e.fins().find(|f| f.face != id)?.face;
+            if !matches!(curve, Curve::Line(_)) || wall == self.cap {
                 continue;
             }
-            let wall = e.fins().find(|f| f.face != id)?.face;
             let Some(plane) = outward_plane(body.face(wall)?) else {
                 continue;
             };
@@ -476,17 +482,27 @@ impl Cut {
             if along.cross(axis).length() > EPS {
                 continue;
             }
-            let q = curve.point(interval.mid());
-            let reach = (self.origin - q).dot(self.normal);
-            if opposite.is_some()
-                || picks.contains(&wall)
-                || reach <= zone
-                || !convex(e.id())
-                || !self.clears(body, bevel, plane, q)
-            {
+            if picks.contains(&wall) || !convex(e.id()) {
                 return None;
             }
-            opposite = Some((id, wall, q, reach));
+            // The roof of a recess in the cap ends the bevel from below, along
+            // the near rail. It is no wall that the cap will come to.
+            let share @ (a, c) = self.shares(bevel.1, plane.1)?;
+            if !(a > 0. && c > 0.) {
+                continue;
+            }
+            // A recess or a step cuts the far side into several rails. The
+            // cap has to pass each of them, and the deepest is the last.
+            let q = curve.point(interval.mid());
+            let reach = (self.origin - q).dot(self.normal);
+            // A bevel no wider than the zone is passed like any other. Held to the
+            // zone, one half of it could go and the other stay by their rounding.
+            if reach <= 0. || !self.clears(body, bevel, plane, share, q) {
+                return None;
+            }
+            if opposite.is_none_or(|(.., other)| reach > other) {
+                opposite = Some((id, wall, q, reach));
+            }
         }
         let hit @ (_, _, q, reach) = opposite?;
         let noise = (EPS * reach.max(1.))
@@ -510,7 +526,7 @@ pub(super) fn flats(
     }
     let Some(lands) = super::end::scan(cx, budget, |tick| {
         let mut gone = Lands::new();
-        let mut picks = std::collections::BTreeSet::new();
+        let mut picks = BTreeSet::new();
         for &face in faces {
             tick()?;
             picks.insert(face);
@@ -548,13 +564,15 @@ pub(super) fn flats(
         if gone.is_empty() {
             return None;
         }
+        // Nor can the gap be closed where one face comes to it twice, as a wall
+        // does on both sides of a bore through the rail. The move goes on with
+        // all the lands in place there: none is taken away alone.
         for &id in gone.keys() {
+            let mut round = BTreeSet::new();
             for u in body.face(id)?.uses() {
                 tick()?;
-                if u.edge()
-                    .fins()
-                    .any(|f| f.face != id && gone.contains_key(&f.face))
-                {
+                let other = u.edge().fins().find(|f| f.face != id)?.face;
+                if gone.contains_key(&other) || !round.insert(other) {
                     return None;
                 }
             }
@@ -564,5 +582,262 @@ pub(super) fn flats(
     else {
         return Ok(None);
     };
+    // A move that goes from closing to closing (`crate::between`) takes these bevels
+    // out in their turn, and with them one that closes only where the move ends.
+    if let Some(asks) = super::levels(body, faces, request)
+        && super::walked(body, &asks, budget, cx)?
+    {
+        return Ok(None);
+    }
+    // Another face may stand where the gap would close, as a small round just
+    // beside the end of a bevel does. The bevels stay in place there too. No two
+    // of them touch, so each is asked for alone.
+    let before = budget.used();
+    let free = wedges_free(body, &lands, budget, cx.stop);
+    cx.scratch.note_charged(budget.used() - before);
+    if !free.map_err(|e| OffsetError::of_spent(e.kind()).unwrap_or(OffsetError::Local(e)))? {
+        return Ok(None);
+    }
     close(body, faces, lands, cx, budget)
+}
+
+/// Whether nothing stands in the wedges that taking `lands` away fills for the time being, up to
+/// where each one's cap and walls meet: neither a face that crosses one nor a solid within. The
+/// cap may stop far short of that. One lookup of the body's faces serves them all; its work is
+/// charged before it is done. A wedge that is not read counts as filled.
+fn wedges_free(
+    body: &Brep,
+    lands: &Lands,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<bool, scx_local::LocalError> {
+    let faces = scx_local::room::Faces::of(body, budget, stop)?;
+    for (&id, (used, _)) in lands {
+        let mut spent = None;
+        let mut pay = |n| {
+            let paid = scx_local::room::pay(n, budget, stop);
+            paid.map_err(|e| spent = Some(e)).ok()
+        };
+        let cap = used.met.first();
+        let wedge = cap.and_then(|&cap| Wedge::of(body, id, cap, &mut pay));
+        if let Some(e) = spent {
+            return Err(e);
+        }
+        let Some(w) = wedge else {
+            return Ok(false);
+        };
+        if !faces.keep_clear(&w.corners, &w.axes, &w.own, budget, stop)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// What taking a flat bevel away fills, within the convex body over `corners`.
+struct Wedge {
+    corners: Vec<Point3>,
+    axes: Vec<Vec3>,
+    /// The bevel and the faces round it, which bound the wedge.
+    own: BTreeSet<FaceId>,
+}
+
+impl Wedge {
+    /// Between the bevel `id`, its cap and each wall along it, from end to end. A flat end runs on
+    /// to where cap and wall meet. A ball, a ring or a bore square to the bevel ends the wedge
+    /// somewhere on itself, so between its own two extremes; a ball or bore that the whole bevel
+    /// lies on one side of, between that extreme and its middle, where the two sides come
+    /// together. `None` for any other end.
+    /// One unit for each edge of the bevel, and again for each ball, ring or bore round it, and one
+    /// for each wall at each end.
+    fn of(
+        body: &Brep,
+        id: FaceId,
+        cap: FaceId,
+        pay: &mut dyn FnMut(usize) -> Option<()>,
+    ) -> Option<Self> {
+        use crate::thin::outward_plane;
+        let land = body.face(id)?;
+        let bevel = outward_plane(land)?;
+        let top = outward_plane(body.face(cap)?)?;
+        let axis = top.1.cross(bevel.1).normalized()?.as_vec();
+        let edges = land.uses().count();
+        pay(edges)?;
+        let mut own = BTreeSet::from([id, cap]);
+        let mut corners: Vec<Point3> = land.uses().map(|u| u.start().point()).collect();
+        let lies = |at: Point3| {
+            let on = corners.iter().map(|&p| (p - at).dot(axis));
+            on.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), h| {
+                (lo.min(h), hi.max(h))
+            })
+        };
+        let mut axes = vec![axis, bevel.1, top.1];
+        let (mut walls, mut ends) = (Vec::new(), Vec::new());
+        for u in land.uses() {
+            let next = u.edge().fins().find(|f| f.face != id)?.face;
+            if !own.insert(next) {
+                continue;
+            }
+            let face = body.face(next)?;
+            if let Some(plane) = outward_plane(face) {
+                axes.push(plane.1);
+                if plane.1.dot(axis).abs() > scx_local::TANGENT_ANGLE {
+                    ends.push(plane);
+                } else if plane.1.cross(top.1).length() > scx_local::TANGENT_ANGLE {
+                    walls.push(plane);
+                }
+                continue;
+            }
+            let (at, far, halves) = match face.surface() {
+                Surface::Sphere(s) => (s.frame().origin(), s.radius().mm(), true),
+                Surface::Torus(t) => {
+                    let far = t.major().mm() + t.minor().mm();
+                    (t.frame().origin(), far, false)
+                }
+                Surface::Cylinder(c) if c.frame().z().as_vec().dot(axis).abs() <= EPS => {
+                    (c.frame().origin(), c.radius().mm(), true)
+                }
+                _ => return None,
+            };
+            pay(edges)?;
+            let (lo, hi) = lies(at);
+            let near = if halves && lo >= 0. { 0. } else { -far };
+            let last = if halves && hi <= 0. { 0. } else { far };
+            ends.extend([near, last].map(|r| (at + axis * r, axis)));
+        }
+        for &end in &ends {
+            pay(1 + walls.len())?;
+            corners.push(scx_local::room::meet(top, bevel, end)?);
+            for &wall in &walls {
+                corners.push(scx_local::room::meet(wall, bevel, end)?);
+                corners.push(scx_local::room::meet(top, wall, end)?);
+            }
+        }
+        for wall in &walls {
+            axes.push(wall.1.cross(axis));
+        }
+        axes.extend([bevel.1.cross(axis), top.1.cross(axis)]);
+        Some(Self { corners, axes, own })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::error::ErrorKind;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+
+    /// `n` bars side by side, each with a bevel of 1 between its end x = 10 and its top, and a
+    /// small block in the corner before the bevel of the bar `blocked`; the ends.
+    fn bars(n: usize, blocked: Option<usize>) -> (Brep, Vec<FaceId>) {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let mut all: Option<Brep> = None;
+        let mut add = |b: Brep, cx: &mut Cx<'_>| {
+            all = Some(match all.take() {
+                Some(a) => boolean(&a, &b, BooleanOp::Union, cx).unwrap().body,
+                None => b,
+            });
+        };
+        let section = [[0., 0.], [10., 0.], [10., 9.], [9., 10.], [0., 10.]];
+        let mut loops = vec![(0..5).collect::<Vec<_>>(), (5..10).rev().collect()];
+        loops.extend((0..5).map(|i| vec![i, i + 5, (i + 1) % 5 + 5, (i + 1) % 5]));
+        for i in 0..n {
+            let y = 30. * i as f64;
+            let points: Vec<Point3> = [y, y + 20.]
+                .iter()
+                .flat_map(|&y| section.map(|[x, z]| Point3::new(x, y, z)))
+                .collect();
+            add(scx_make::polyhedron(&points, &loops, cx).unwrap().body, cx);
+            if blocked == Some(i) {
+                let at = Frame::new(Point3::new(9.7, y + 5., 9.7), Vec3::Z, Vec3::X).unwrap();
+                let size = [0.2; 3].map(Length::from_mm);
+                add(scx_make::block(&at, size, cx).unwrap().body, cx);
+            }
+        }
+        // Something round far off: a body of flat faces alone goes from closing to closing instead.
+        let at = Frame::new(Point3::new(-50., 0., 0.), Vec3::Z, Vec3::X).unwrap();
+        let (radius, height) = (Length::from_mm(1.), Length::from_mm(5.));
+        add(
+            scx_make::cylinder(&at, radius, height, cx).unwrap().body,
+            cx,
+        );
+        let b = all.unwrap();
+        let ends = b.faces().filter(|f| {
+            f.outward_flat()
+                .is_some_and(|(o, n)| n.x > 0.99 && (o.x - 10.).abs() < 1e-9)
+        });
+        let ends = ends.map(Face::id).collect();
+        (b, ends)
+    }
+
+    fn read(
+        b: &Brep,
+        ends: &[FaceId],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, ErrorKind> {
+        let (doc, settings, mut scratch) = (Document::default(), Settings::new(), Scratch::new());
+        let request = Request::Motion(Motion::Offset(Length::from_mm(-1.4)));
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let made = flats(b, ends, request, cx, budget);
+        made.map(|m| m.is_some()).map_err(|e| e.kind())
+    }
+
+    /// What asking for the walk from closing to closing costs, which reads every pick for each
+    /// bevel.
+    fn walk(b: &Brep, ends: &[FaceId]) -> u64 {
+        let doc = Document::default();
+        let asks: Vec<_> = ends.iter().map(|&f| (f, Length::from_mm(-1.4))).collect();
+        let mut budget = Budget::unlimited();
+        let cx = &mut PlainCx::new();
+        let taken = crate::direct::walked(b, &asks, &mut budget, &mut cx.cx(&doc)).unwrap();
+        assert!(!taken);
+        budget.used()
+    }
+
+    /// What stands in the corner of one bevel of many is found wherever it is, for work that
+    /// but for [`walk`] grows as the bars do, and each limit under that work and a stop end the search.
+    #[test]
+    fn many_bevels_are_asked_for_room_in_one_pass() {
+        let go = Stop::new();
+        let work = |n: usize, blocked| {
+            let (b, ends) = bars(n, blocked);
+            assert_eq!(ends.len(), n);
+            let mut budget = Budget::unlimited();
+            let taken = read(&b, &ends, &mut budget, &go).unwrap();
+            assert_eq!(taken, blocked.is_none(), "{n} {blocked:?}");
+            (budget.used(), b, ends)
+        };
+        work(3, None);
+        for at in 0..3 {
+            work(3, Some(at));
+        }
+        // The block is found last: its bar's bevel is the last one read.
+        let [two, four, eight] = [2, 4, 8].map(|n| {
+            let (used, b, ends) = work(n, Some(n - 1));
+            used - walk(&b, &ends)
+        });
+        // Linear, but for a candidate or two that the tree of boxes brings in another order.
+        let off = (eight - four).abs_diff(2 * (four - two));
+        assert!(off <= 4, "{two} {four} {eight}");
+        let (used, b, ends) = work(4, Some(3));
+        for limit in 0..used {
+            let got = read(&b, &ends, &mut Budget::new(limit), &go);
+            assert_eq!(got, Err(ErrorKind::Exhausted), "{limit} of {used}");
+        }
+        assert_eq!(read(&b, &ends, &mut Budget::new(used), &go), Ok(false));
+        let stopped = Stop::new();
+        stopped.set();
+        let faces = scx_local::room::Faces::of(&b, &mut Budget::unlimited(), &stopped);
+        assert_eq!(faces.err().map(|e| e.kind()), Some(ErrorKind::Cancelled));
+        let got = read(&b, &ends, &mut Budget::unlimited(), &stopped);
+        assert_eq!(got, Err(ErrorKind::Cancelled));
+    }
 }
