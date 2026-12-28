@@ -6918,8 +6918,20 @@ fn ring_fuse(
 /// which then holds the second face's edges within the tolerance over the whole span.
 fn one_surface(work: &Work<'_, '_>, fa: FaceId, fb: FaceId) -> Result<bool, LocalError> {
     let face = |f: FaceId| work.body.face(f).ok_or_else(|| absent(f.into()));
-    let (a, b) = (face(fa)?.surface(), face(fb)?.surface());
-    Ok(match (a, b) {
+    let (a, b) = (face(fa)?, face(fb)?);
+    Ok(same_surface(a.surface(), b.surface(), work.tol, || {
+        Some([a.bounding_box()?, b.bounding_box()?])
+    }))
+}
+
+/// [`one_surface`] of two surfaces, `boxes` those of the two faces: read for two cones alone.
+fn same_surface(
+    a: &Surface,
+    b: &Surface,
+    tol: f64,
+    boxes: impl FnOnce() -> Option<[Extent3d; 2]>,
+) -> bool {
+    match (a, b) {
         (Surface::Plane(p), Surface::Plane(q)) => one_plane(p, q),
         (Surface::Cylinder(p), Surface::Cylinder(q)) => {
             p.radius().mm() == q.radius().mm()
@@ -6928,12 +6940,12 @@ fn one_surface(work: &Work<'_, '_>, fa: FaceId, fb: FaceId) -> Result<bool, Loca
         }
         (Surface::Cone(p), Surface::Cone(q)) => {
             let Some(flip) = on_axis(p.frame(), q.frame()) else {
-                return Ok(false);
+                return false;
             };
             // The normal points away from the axis in one sense and toward it in the other,
             // whichever way the frame's z runs, as a cylinder's does.
             if q.sense() != p.sense() {
-                return Ok(false);
+                return false;
             }
             let slope = if flip {
                 -q.slope_along_z()
@@ -6941,8 +6953,8 @@ fn one_surface(work: &Work<'_, '_>, fa: FaceId, fb: FaceId) -> Result<bool, Loca
                 q.slope_along_z()
             };
             // The heights both faces reach along the first frame's z: their boxes' corners.
-            let (Some(ba), Some(bb)) = (face(fa)?.bounding_box(), face(fb)?.bounding_box()) else {
-                return Ok(false);
+            let Some([ba, bb]) = boxes() else {
+                return false;
             };
             let bx = ba.union(bb);
             let (o, z) = (p.frame().origin(), *p.frame().z());
@@ -6959,18 +6971,18 @@ fn one_surface(work: &Work<'_, '_>, fa: FaceId, fb: FaceId) -> Result<bool, Loca
             }
             // Rounded heights only widen or shift the span by an ulp of the box; the margin
             // keeps it a superset.
-            let m = work.tol + 1e-9 * (span[0].abs() + span[1].abs());
+            let m = tol + 1e-9 * (span[0].abs() + span[1].abs());
             cones_within(
                 p,
                 q.radius().mm(),
                 slope,
                 q.frame().origin(),
                 [span[0] - m, span[1] + m],
-                work.tol,
+                tol,
             )
         }
         _ => false,
-    })
+    }
 }
 
 /// Whether planes `p` and `q` are one, exactly on their stored numbers: equal normals and

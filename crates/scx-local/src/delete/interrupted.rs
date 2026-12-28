@@ -7,11 +7,12 @@
 use super::mouths::lines_apart;
 use super::{
     BTreeMap, BTreeSet, Curve, EdgeId, EdgeShape, FaceId, Held, Ins, Ivl, LocalError, Plan, Point3,
-    Reach, Run, Sense, Surface, Vec3, VertexId, Work, absent, bound_use, extend, nth, one_surface,
-    parallel, put_run, shared_ok, span_of,
+    Reach, Run, Sense, Surface, Vec3, VertexId, Work, absent, bound_use, extend, nth, parallel,
+    put_run, same_surface, shared_ok, span_of,
 };
 use core::f64::consts::{PI, TAU};
 use scx_num::fmath;
+use std::collections::btree_map::Entry;
 
 /// The closure, or `None` where the gap is not such a rim. A refusal met on the way is `None`
 /// too: `plan` is written only once the rim is complete, and another closure may still take the
@@ -39,17 +40,17 @@ fn closed(
         return Ok(None);
     }
 
-    let Some(i) = runs.iter().position(|r| {
-        matches!(
-            body.face(r.face).map(scx_brep::Face::surface),
-            Some(Surface::Plane(_))
-        )
-    }) else {
-        return Ok(None);
-    };
-    let cap = nth(runs, i)?;
-    let Surface::Plane(p) = work.surface_of(cap.face)?.clone() else {
-        return Ok(None);
+    // A gap whose first run is flat pays nothing here.
+    let mut i = 0;
+    let (cap, p) = loop {
+        let Some(r) = runs.get(i) else {
+            return Ok(None);
+        };
+        if let Surface::Plane(p) = work.surface_of(r.face)? {
+            break (r, *p);
+        }
+        pay(work)?;
+        i += 1;
     };
     let mut walls = Vec::new();
     let mut spokes = Vec::new();
@@ -60,7 +61,7 @@ fn closed(
     let mut side = None;
     let mut current = Vec::new();
     let mut corners = None;
-    let gone: BTreeSet<_> = faces.iter().copied().collect();
+    let mut boxes = Boxes::new();
     for r in runs.iter().cycle().skip(i + 1).take(runs.len() - 1) {
         let s = work.surface_of(r.face)?;
         let axis = match s {
@@ -72,7 +73,7 @@ fn closed(
             return Ok(None);
         }
         if let Some(f) = side {
-            if !one_surface(work, f, r.face)? {
+            if !one_wall(work, &mut boxes, f, r.face)? {
                 return Ok(None);
             }
         } else {
@@ -84,7 +85,7 @@ fn closed(
                 return Ok(None);
             }
             let v = body.vertex(tip).ok_or_else(|| absent(tip.into()))?;
-            let [one, more] = standing_at(work, &gone, tip)?;
+            let [one, more] = standing_at(work, faces, tip)?;
             if let Some(id) = one {
                 let e = body.edge(id).ok_or_else(|| absent(id.into()))?;
                 if more.is_some() || e.fins().len() != 2 || !shared_ok(body, plan, id, tip)? {
@@ -157,27 +158,31 @@ fn closed(
     let Some(circle) = rim else { return Ok(None) };
     let Some(f) = last else { return Ok(None) };
     let end = body.vertex(tip).ok_or_else(|| absent(tip.into()))?;
-    if !matches!(standing_at(work, &gone, tip)?, [Some(_), None]) {
+    if !matches!(standing_at(work, faces, tip)?, [Some(_), None]) {
         return Ok(None);
     }
     let Curve::Circle(c) = &circle else {
         return Ok(None);
     };
     let radius = c.radius().mm();
-    let Some((len, along)) = standing(work, cap, f, &circle, plan)? else {
-        return Ok(None);
-    };
     walls.push(Run {
         face: f,
         bounds: current,
         junction: tip,
     });
-    for b in cap.bounds.iter().skip(1) {
+    let lp = nth(&cap.bounds, 0)?.lp;
+    let mut taken = BTreeSet::new();
+    for (i, b) in cap.bounds.iter().enumerate() {
         pay(work)?;
-        if standing_at(work, &gone, b.from)?[0].is_some() {
+        if b.lp != lp || (i > 0 && standing_at(work, faces, b.from)?[0].is_some()) {
             return Ok(None);
         }
+        taken.insert(b.pos);
     }
+    let rest = standing(work, (cap.face, lp, &taken), f, c, (plan, &mut boxes))?;
+    let Some((len, along)) = rest else {
+        return Ok(None);
+    };
     // Where the closures before this one put the dividers' other ends: those alone, not every
     // place of the plan, which a body with many such cuts would copy for each.
     let mut before = BTreeMap::new();
@@ -244,6 +249,9 @@ fn closed(
         Some(m) => m.clear(work, &walls, along)?,
         None => BTreeSet::new(),
     };
+    for &f in faces {
+        pay_box(work, f)?;
+    }
     // The new arcs alone, not the whole circle: every ruling of the
     // new wall runs from one of them to an edge of the deleted faces,
     // and the new part of the cap lies between them and such edges.
@@ -316,9 +324,7 @@ fn core(
     };
     for &id in faces {
         let face = work.body.face(id).ok_or_else(|| absent(id.into()))?;
-        for _ in face.uses() {
-            pay(work)?;
-        }
+        pay_box(work, id)?;
         let r = match face.surface() {
             // The least it can be for any distance of the axes that the numbers allow.
             Surface::Cylinder(c) if parallel(c.frame(), &axis) => {
@@ -329,11 +335,10 @@ fn core(
                 if !super::outside_trim(work, id, work.held, &axis_point)?
                     || face.uses().any(|u| {
                         let e = u.edge();
-                        let Some(f) = e
-                            .fins()
-                            .find(|f| f.face != id)
-                            .filter(|_| e.fins().len() == 2)
-                        else {
+                        if e.fins().len() != 2 {
+                            return true;
+                        }
+                        let Some(f) = e.fins().find(|f| f.face != id) else {
                             return true;
                         };
                         work.body.face(f.face).is_none_or(
@@ -360,7 +365,7 @@ fn core(
                 at(b.z_min()).min(at(b.z_max())) - (1.0 + c.slope_along_z().abs()) * drift(&own, &b)
             }
             Surface::Torus(t) if super::on_axis(&axis, t.frame()).is_some() => {
-                t.major().mm() - t.minor().mm()
+                (Ivl::from(t.major().mm()) - Ivl::from(t.minor().mm())).lo
             }
             // An end of the cut is a plane along the axis: its box is tight along the plane, not
             // along the axis's own x and y.
@@ -383,7 +388,8 @@ fn core(
                 apart(&b, o) - drift(&radial, &b)
             }
         };
-        lo = lo.min(r - face.rim_accuracy().map_or(0., |a| a.length().mm()));
+        let loose = face.rim_accuracy().map_or(0., |a| a.length().mm());
+        lo = lo.min((Ivl::from(r) - Ivl::from(loose)).lo);
         // (`!(..)`: no number is no radius)
         if !(r > work.tol && lo > work.tol) {
             return Ok(None);
@@ -409,13 +415,76 @@ fn pay(work: &mut Work<'_, '_>) -> Result<(), LocalError> {
     Ok(())
 }
 
-/// The edges at `v` that stand when `gone` goes, the first two of them. An edge of the star is a
-/// unit, and so is each of its fins after the second.
+/// Pays for the control points of a curve that has any, before all of them are read at once.
+fn pay_curve(work: &mut Work<'_, '_>, shape: &EdgeShape) -> Result<(), LocalError> {
+    if let EdgeShape::Curve {
+        curve: Curve::Nurbs(n),
+        ..
+    } = shape
+    {
+        for _ in n.points() {
+            pay(work)?;
+        }
+    }
+    Ok(())
+}
+
+/// Pays for what a box of the face `f` made for the heal reads: each use, its edge's control
+/// points and those of the face's own surface.
+fn pay_box(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> {
+    let face = work.body.face(f).ok_or_else(|| absent(f.into()))?;
+    for u in face.uses() {
+        pay(work)?;
+        pay_curve(work, u.edge().shape())?;
+    }
+    if let Surface::Nurbs(n) = face.surface() {
+        for _ in n.points().points() {
+            pay(work)?;
+        }
+    }
+    Ok(())
+}
+
+/// The boxes of the conical wall patches a closure compares, each read once.
+type Boxes = BTreeMap<FaceId, Option<super::Extent3d>>;
+
+/// [`super::one_surface`] of two patches of a wall. The box of a cone's patch is asked for in a
+/// walk of its uses, which are paid for.
+fn one_wall(
+    work: &mut Work<'_, '_>,
+    boxes: &mut Boxes,
+    a: FaceId,
+    b: FaceId,
+) -> Result<bool, LocalError> {
+    let body = work.body;
+    let face = |f: FaceId| body.face(f).ok_or_else(|| absent(f.into()));
+    let (sa, sb) = (face(a)?.surface(), face(b)?.surface());
+    let mut of = [None; 2];
+    if matches!((sa, sb), (Surface::Cone(_), Surface::Cone(_))) {
+        for (f, b) in [a, b].into_iter().zip(&mut of) {
+            *b = match boxes.entry(f) {
+                Entry::Occupied(known) => *known.get(),
+                Entry::Vacant(new) => {
+                    for _ in face(f)?.uses() {
+                        pay(work)?;
+                    }
+                    *new.insert(face(f)?.bounding_box())
+                }
+            };
+        }
+    }
+    Ok(same_surface(sa, sb, work.tol, || Some([of[0]?, of[1]?])))
+}
+
+/// The edges at `v` that stand when the faces `gone`, in order, go: the first two of them. An edge
+/// of the star is a unit, and so is each of its fins after the second.
 fn standing_at(
     work: &mut Work<'_, '_>,
-    gone: &BTreeSet<FaceId>,
+    gone: &[FaceId],
     v: VertexId,
 ) -> Result<[Option<EdgeId>; 2], LocalError> {
+    // (a deletion's faces come out of a map by their ids)
+    debug_assert!(gone.is_sorted());
     let body = work.body;
     let mut found = [None; 2];
     for e in body.vertex(v).ok_or_else(|| absent(v.into()))?.edges() {
@@ -425,7 +494,7 @@ fn standing_at(
             if i > 1 {
                 pay(work)?;
             }
-            goes |= gone.contains(&f.face);
+            goes |= gone.binary_search(&f.face).is_ok();
             if goes {
                 break;
             }
@@ -458,11 +527,21 @@ struct Missing {
     radius: f64,
     sweep: f64,
     give: f64,
+    /// What the numbers of the two ends can hide of the angles.
+    doubt: f64,
 }
 
 /// What an edge or a face takes of the angles about the axis: the middle, half of the width, and
 /// how far out its farthest point is.
 type Span = (f64, f64, f64);
+
+/// What a few sums of angles under a few turns are rounded by, and [`TAU`] stands off a turn.
+const SUMS: f64 = 32.0 * f64::EPSILON;
+
+/// The size of the numbers a point is made of.
+fn size(p: Point3) -> f64 {
+    p.x.abs() + p.y.abs() + p.z.abs()
+}
 
 /// `t` less the whole turns nearest to it.
 fn wrapped(t: f64) -> f64 {
@@ -476,25 +555,30 @@ impl Missing {
         let d = ends[0] - centre;
         let x = (d - z * d.dot(z)).normalized()?.as_vec();
         let radius = c.radius().mm();
-        let out = Self {
+        let mut out = Self {
             centre,
             axes: [x, z.cross(x), z],
             radius,
             sweep,
             give: tol.min(0.25 * sweep * radius),
+            doubt: 0.0,
         };
-        let (at, half, far) = out.point(ends[1])?;
-        (sweep > 0.0 && sweep < TAU && (wrapped(at - sweep).abs() - half) * far <= out.give)
-            .then_some(out)
+        // The sweep is a sum of arcs; where the second end stands is what counts.
+        let (first, second) = (out.point(ends[0], 0.0)?, out.point(ends[1], 0.0)?);
+        let miss = wrapped(second.0 - sweep);
+        out.sweep += miss;
+        out.doubt = first.1 + second.1 + SUMS;
+        let is = miss.abs() * second.2 <= out.give && out.doubt * radius <= out.give;
+        (is && out.sweep > 0.0 && out.sweep < TAU).then_some(out)
     }
 
-    /// The angle of `p`, with what its numbers and those of the axis can hide of it.
-    fn point(&self, p: Point3) -> Option<Span> {
+    /// The angle of `p`, with what its numbers and those of the axis can hide of it. `made`: the
+    /// size of the numbers `p` itself was reckoned from, 0 for a stored point.
+    fn point(&self, p: Point3, made: f64) -> Option<Span> {
         let d = p - self.centre;
         let (x, y) = (d.dot(self.axes[0]), d.dot(self.axes[1]));
         let far = fmath::hypot(x, y);
-        let size = |p: Point3| p.x.abs() + p.y.abs() + p.z.abs();
-        let off = 32.0 * f64::EPSILON * (size(p) + size(self.centre));
+        let off = 32.0 * f64::EPSILON * (size(p) + size(self.centre) + made);
         (off < 0.25 * far).then(|| (fmath::atan2(y, x), 2.0 * off / far, far))
     }
 
@@ -519,21 +603,35 @@ impl Missing {
         let EdgeShape::Curve { curve, interval } = shape else {
             return None;
         };
-        let ends = || [interval.min(), interval.max()].map(|t| self.point(curve.point(t)));
         let (at, half, far, near) = match curve {
-            Curve::Line(_) => {
-                let [a, b] = ends();
+            Curve::Line(l) => {
+                let way = l.direction().length();
+                let end =
+                    |t: f64| self.point(curve.point(t), size(l.origin()) + 2.0 * (t * way).abs());
+                let [a, b] = [interval.min(), interval.max()].map(end);
                 let near = a?.2.min(b?.2);
                 let (at, half, far) = Self::over([a, b])?;
-                (at, half, far, near)
+                // (between its ends a line comes nearer to the axis than either)
+                (at, half, far, near * fmath::cos(half.min(PI)))
             }
             // An arc off the axis, or tilted, by a little: each point within `off` of the arc on
             // the axis that has its parameters.
             Curve::Circle(c) if self.off(c) <= 0.25 * c.radius().mm() => {
                 let r = c.radius().mm();
-                let (at, half, _) = self.point(curve.point(interval.mid()))?;
+                // How far each end stands from the middle as it is stored: far out in the
+                // parameter that is rounded, and half the length reaches neither end for sure.
+                let mid = Ivl::from(interval.mid());
+                let down = (mid - Ivl::from(interval.min())).hi;
+                let up = (Ivl::from(interval.max()) - mid).hi;
+                let middle = curve.point(mid.lo);
+                let (at, half, _) = self.point(middle, size(c.frame().origin()) + r)?;
+                let way = if direction(c).dot(self.axes[2]) > 0.0 {
+                    0.5
+                } else {
+                    -0.5
+                };
                 let off = 4.0 * self.off(c) / r;
-                (at, 0.5 * interval.length() + half + off, r, r)
+                (at + way * (up - down), 0.5 * (up + down) + half + off, r, r)
             }
             _ => {
                 let own = Held::along(self.axes);
@@ -548,23 +646,22 @@ impl Missing {
                     let (x, y) = (x - o.x, y - o.y);
                     Some((fmath::atan2(y, x), 0.0, fmath::hypot(x, y)))
                 };
-                let reach = 4.0 * (o.x.abs() + o.y.abs() + b.size().length() + near);
+                let reach = 4.0 * (size(b.min()) + size(b.max()) + size(o) + size(self.centre));
+                let drift = own.drift(reach);
+                if drift.partial_cmp(&(0.25 * near)) != Some(std::cmp::Ordering::Less) {
+                    return None;
+                }
                 let (at, half, far) = Self::over([
                     corner(b.x_min(), b.y_min()),
                     corner(b.x_max(), b.y_min()),
                     corner(b.x_max(), b.y_max()),
                     corner(b.x_min(), b.y_max()),
                 ])?;
-                let half = half + 2.0 * own.drift(reach + self.size()) / near;
-                (at, half, far, near)
+                (at, half + 2.0 * drift / near, far, near)
             }
         };
-        let half = half + 2.0 * loose / near;
+        let half = half + 2.0 * loose / near + SUMS;
         (loose < 0.25 * near && half < PI).then_some((at, half, far))
-    }
-
-    fn size(&self) -> f64 {
-        self.centre.x.abs() + self.centre.y.abs() + self.centre.z.abs()
     }
 
     /// How far a point of `c` can lie from the arc about the axis that has its parameters.
@@ -581,12 +678,41 @@ impl Missing {
 
     /// Whether `s` keeps out of the missing angles, but for their ends.
     fn misses(&self, s: Span) -> bool {
-        (self.past(s) - s.1) * s.2.max(self.radius) >= -self.give
+        (self.past(s) - s.1 - self.doubt) * s.2.max(self.radius) >= -self.give
     }
 
     /// Whether `s` lies within them.
     fn holds(&self, s: Span) -> bool {
-        (self.past(s) + s.1) * s.2.max(self.radius) <= self.give
+        (self.past(s) + s.1 + self.doubt) * s.2.max(self.radius) <= self.give
+    }
+
+    /// [`Self::edge`] of the edge `u` uses, which lies within its own records and those of its ends
+    /// of its curve: a unit for it, and one for each control point before a curve is boxed.
+    fn used(
+        &self,
+        work: &mut Work<'_, '_>,
+        u: &scx_brep::EdgeUse,
+    ) -> Result<Option<Span>, LocalError> {
+        pay(work)?;
+        let body = work.body;
+        let e = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+        let of = |r: Option<&scx_num::cert::Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
+        let ends = of(e.start().accuracy()).max(of(e.end().accuracy()));
+        let loose = of(u.bound.as_deref()).max(of(e.accuracy())).max(ends);
+        self.paid(work, e.shape(), loose)
+    }
+
+    /// [`Self::edge`], its control points paid for.
+    fn paid(
+        &self,
+        work: &mut Work<'_, '_>,
+        shape: &EdgeShape,
+        loose: f64,
+    ) -> Result<Option<Span>, LocalError> {
+        pay_curve(work, shape)?;
+        #[cfg(test)]
+        tests::read(work.stop);
+        Ok(self.edge(shape, loose))
     }
 
     /// Those of the patches `along` the standing rim that keep out of the missing angles whole,
@@ -602,32 +728,20 @@ impl Missing {
         for r in walls {
             along.remove(&r.face);
         }
-        let loose = |f: FaceId| {
-            body.face(f)
-                .and_then(scx_brep::Face::rim_accuracy)
-                .map_or(0.0, |a| a.length().mm())
-        };
         let mut out = BTreeSet::new();
         if along.is_empty() {
             return Ok(out);
         }
-        for r in walls {
-            let loose = loose(r.face);
-            for b in &r.bounds {
-                pay(work)?;
-                let id = bound_use(body, b)?.edge;
-                let e = body.edge(id).ok_or_else(|| absent(id.into()))?;
-                if !self.edge(e.shape(), loose).is_some_and(|s| self.holds(s)) {
-                    return Ok(out);
-                }
+        for b in walls.iter().flat_map(|r| &r.bounds) {
+            let s = self.used(work, &bound_use(body, b)?)?;
+            if !s.is_some_and(|s| self.holds(s)) {
+                return Ok(out);
             }
         }
         'patches: for id in along {
             let face = body.face(id).ok_or_else(|| absent(id.into()))?;
-            let loose = loose(id);
             for u in face.uses() {
-                pay(work)?;
-                let s = self.edge(u.edge().shape(), loose);
+                let s = self.used(work, u.record())?;
                 if !s.is_some_and(|s| self.misses(s)) {
                     continue 'patches;
                 }
@@ -639,35 +753,29 @@ impl Missing {
 }
 
 // The remaining arc can itself cross several wall partitions.
-// Walk the complement of the cap run in its loop. It must follow
+// Walk the complement of the cap run, whose places are `taken`, in
+// its loop. It must follow
 // one circle in the opposite direction to the replacement edges.
 // Also the wall patches on that chain: [`Missing::clear`] tells which
 // of them the fill cannot reach.
 fn standing(
     work: &mut Work<'_, '_>,
-    cap: &Run,
+    (cap, lp, taken): (FaceId, usize, &BTreeSet<usize>),
     side: FaceId,
-    circle: &Curve,
-    plan: &Plan,
+    section: &scx_curve::Circle,
+    (plan, boxes): (&Plan, &mut Boxes),
 ) -> Result<Option<(f64, BTreeSet<FaceId>)>, LocalError> {
     let body = work.body;
-    let Curve::Circle(section) = circle else {
-        return Ok(None);
-    };
-    let b = nth(&cap.bounds, 0)?;
-    let top = body.face(cap.face).ok_or_else(|| absent(cap.face.into()))?;
-    let lp = nth(&top.record().loops, b.lp)?;
-    if cap.bounds.iter().any(|x| x.lp != b.lp) {
-        return Ok(None);
-    }
-    let skip: BTreeSet<_> = cap.bounds.iter().map(|x| x.pos).collect();
-    let flip = super::out_reversed(body, cap.face)? || plan.sheet_turn.contains(&cap.face);
+    let top = body.face(cap).ok_or_else(|| absent(cap.into()))?;
+    let lp = nth(&top.record().loops, lp)?;
+    let flip = super::out_reversed(body, cap)? || plan.sheet_turn.contains(&cap);
     let z = direction(section);
     let mut length = 0.;
-    let mut beside = BTreeSet::new();
+    // Each face along the chain, and whether it is of the wall.
+    let mut beside = BTreeMap::new();
     for (pos, u) in lp.uses.iter().enumerate() {
         pay(work)?;
-        if skip.contains(&pos) {
+        if taken.contains(&pos) {
             continue;
         }
         let e = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
@@ -696,13 +804,14 @@ fn standing(
         length += interval.length();
         if e.fins().len() == 2 {
             let [a, b] = work.fins(u.edge)?;
-            let wall = if a == cap.face { b } else { a };
-            if !beside.contains(&wall) && one_surface(work, side, wall)? {
-                beside.insert(wall);
+            let wall = if a == cap { b } else { a };
+            if let Entry::Vacant(new) = beside.entry(wall) {
+                new.insert(one_wall(work, boxes, side, wall)?);
             }
         }
     }
-    Ok(Some((length, beside)))
+    let beside = beside.into_iter().filter_map(|(f, on)| on.then_some(f));
+    Ok(Some((length, beside.collect())))
 }
 
 /// Whether arcs of `turn` in all go once round a circle of `radius`, to `tol` along it: neither
@@ -799,13 +908,14 @@ pub(super) fn rim(
     let mut cap = None;
     let mut side = None;
     let mut walls = BTreeSet::new();
+    let mut boxes = Boxes::new();
     for b in cycles.iter().flatten() {
         pay(work)?;
         match work.surface_of(b.face)? {
             Surface::Plane(_) if cap.is_none() || cap == Some(b.face) => cap = Some(b.face),
             Surface::Cylinder(_) | Surface::Cone(_) => {
                 if let Some(id) = side {
-                    if walls.insert(b.face) && !one_surface(work, id, b.face)? {
+                    if walls.insert(b.face) && !one_wall(work, &mut boxes, id, b.face)? {
                         return Ok(());
                     }
                 } else {
@@ -869,6 +979,22 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_surface::{Cylinder, Plane};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    /// How many edges [`Missing::paid`] has read under a call (its stop, by address).
+    static READ: Mutex<BTreeMap<usize, u64>> = Mutex::new(BTreeMap::new());
+
+    fn reads() -> MutexGuard<'static, BTreeMap<usize, u64>> {
+        READ.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn key(stop: &Stop) -> usize {
+        std::ptr::from_ref(stop) as usize
+    }
+
+    pub(super) fn read(stop: &Stop) {
+        *reads().entry(key(stop)).or_default() += 1;
+    }
 
     /// The spans of a rim and what stands of it, added up: once round, short of it, past it, and
     /// twice round, which a divider just behind the cut's end gives.
@@ -941,6 +1067,127 @@ mod tests {
             let near = arc(r, 10.0, to, to + 0.5 * left);
             assert!(!gap.edge(&near, 1e-3).is_some_and(|s| gap.misses(s)));
         }
+    }
+
+    /// An arc whose parameters lie 2^26 rad out, where they stand 2^-26 apart (1372I): its middle is
+    /// stored a unit off, and half its length does not reach its first end. That end stands
+    /// 6.1e-5 mm inside the missing angles, or outside those that would hold it; so does the
+    /// other end of the arc run the other way.
+    #[test]
+    fn an_arc_far_out_in_its_parameter_is_read_to_both_of_its_ends() {
+        let (r, a, h) = (16384.0, 67_108_864.0, 1.0 / 67_108_864.0);
+        let b = a + 0.25 + 3.0 * h;
+        assert_eq!(Extent1d::new(a, b).unwrap().mid(), a + 0.125 + 2.0 * h);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let arc = Circle::new(upright(10.0), mm(r), sense).unwrap();
+            let way = if sense == Sense::Forward { 1.0 } else { -1.0 };
+            let edge = EdgeShape::Curve {
+                curve: Curve::Circle(arc),
+                interval: Extent1d::new(a, b).unwrap(),
+            };
+            // `by` on in the parameter from the point at `t`
+            let on = |t: f64, by: f64| {
+                let p = Curve::Circle(arc).point(t);
+                let (y, x) = (fmath::sin(way * by), fmath::cos(way * by));
+                Point3::new(p.x * x - p.y * y, p.x * y + p.y * x, p.z)
+            };
+            let gap = |from: Point3, sweep: f64| {
+                let c = Circle::new(upright(10.0), mm(r), sense).unwrap();
+                Missing::new(&c, [from, on_from(from, way * sweep)], sweep, 2e-5).unwrap()
+            };
+            let span = |m: &Missing| m.edge(&edge, 0.0).unwrap();
+            // before the first end and after the second: over it by h/4, and short of it
+            for (from, out) in [(on(a, -0.25), h / 4.0), (on(b, -h / 4.0), h / 4.0)] {
+                let over = gap(from, 0.25 + out);
+                assert!(!over.misses(span(&over)), "{sense:?}");
+            }
+            for from in [on(a, -0.25), on(b, h / 4.0)] {
+                let short = gap(from, 0.25 - h / 4.0);
+                assert!(short.misses(span(&short)), "{sense:?}");
+            }
+            // the missing angles start h/4 after the first end, or end h/4 before the second
+            for (from, sweep) in [(on(a, h / 4.0), 0.3), (on(b, -0.3), 0.3 - h / 4.0)] {
+                let cut = gap(from, sweep);
+                assert!(!cut.holds(span(&cut)), "{sense:?}");
+            }
+            let round = gap(on(a, -h / 4.0), 0.3);
+            assert!(round.holds(span(&round)), "{sense:?}");
+        }
+    }
+
+    /// `p` turned by `t` about the world's z.
+    fn on_from(p: Point3, t: f64) -> Point3 {
+        let (y, x) = (fmath::sin(t), fmath::cos(t));
+        Point3::new(p.x * x - p.y * y, p.x * y + p.y * x, p.z)
+    }
+
+    /// A grant ends before the next edge of a patch is read, and before a curve of a thousand
+    /// control points is: what was read is never more than what was paid for.
+    #[test]
+    fn a_short_grant_reads_no_patch_and_no_dense_curve() {
+        let doc = Document::default();
+        let (body, _) = recess(doc);
+        let res = doc.resolution();
+        let patch = body
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() == 20.0))
+            .max_by_key(|f| f.uses().count())
+            .unwrap();
+        let uses = patch.uses().count() as u64;
+        assert!(uses >= 4);
+        let c = Circle::new(upright(10.0), mm(20.0), Sense::Forward).unwrap();
+        let at = |t: f64| Point3::new(20.0 * fmath::cos(t), 20.0 * fmath::sin(t), 10.0);
+        let mid = patch.bounding_box().unwrap().mid();
+        let mid = fmath::atan2(mid.y, mid.x);
+        let far = Missing::new(&c, [at(mid + 3.0), at(mid + 3.2)], 0.2, 1e-5).unwrap();
+        let here = Missing::new(&c, [at(mid - 2.0), at(mid + 2.0)], 4.0, 1e-5).unwrap();
+        let points: Vec<_> = (0..1000)
+            .map(|i| {
+                let p = at(mid + 1e-3 * f64::from(i));
+                [p.x, p.y, p.z]
+            })
+            .collect();
+        let mut knots = vec![0.0];
+        knots.extend((0..1000).map(f64::from));
+        knots.push(999.0);
+        let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+        let dense = EdgeShape::Curve {
+            curve: Curve::Nurbs(std::sync::Arc::new(
+                scx_nurbs::NurbsCurve::new(knots, points, None).unwrap(),
+            )),
+            interval: Extent1d::new(0.0, 999.0).unwrap(),
+        };
+        let run = |limit: u64, f: &dyn Fn(&mut Work<'_, '_>) -> Result<bool, LocalError>| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let of = (res, res.xsect().mm());
+            let mut work = planning(&body, of, &mut budget, &stop, Distances::Automatic);
+            reads().remove(&key(&stop));
+            let out = f(&mut work);
+            (out, budget.used(), reads().remove(&key(&stop)).unwrap_or(0))
+        };
+        let clear = |m: &Missing, work: &mut Work<'_, '_>| {
+            let along = BTreeSet::from([patch.id()]);
+            Ok(m.clear(work, &[], along)?.contains(&patch.id()))
+        };
+        for limit in 0..uses {
+            let (out, used, read) = run(limit, &|w| clear(&far, w));
+            assert!(out.is_err());
+            assert_eq!((used, read), (limit + 1, limit));
+        }
+        assert!(
+            matches!(run(uses, &|w| clear(&far, w)), (Ok(true), u, r) if u == uses && r == uses)
+        );
+        // a patch in the missing angles is given up at its first edge there
+        let (out, used, read) = run(uses, &|w| clear(&here, w));
+        assert!(!out.unwrap() && used == read && read <= uses);
+        let read_dense =
+            |w: &mut Work<'_, '_>| Ok(far.paid(w, &dense, 0.0)?.is_some_and(|s| far.misses(s)));
+        for limit in [0, 1, 500, 999] {
+            let (out, used, read) = run(limit, &read_dense);
+            assert!(out.is_err());
+            assert_eq!((used, read), (limit + 1, 0));
+        }
+        assert!(matches!(run(1000, &read_dense), (Ok(true), 1000, 1)));
     }
 
     /// Two parallel axes 5e12 along from each other: the products as rounded put them 3 mm apart,
@@ -1116,20 +1363,18 @@ mod tests {
             .max_by_key(|x| x.1)
             .unwrap();
         assert!(star >= 3);
-        let run = |limit: u64, gone: &BTreeSet<FaceId>| {
+        let run = |limit: u64, gone: &[FaceId]| {
             let (mut budget, stop) = (Budget::new(limit), Stop::new());
             let of = (res, res.xsect().mm());
             let mut work = planning(&body, of, &mut budget, &stop, Distances::Automatic);
             let out = standing_at(&mut work, gone, v);
             (out, budget.used())
         };
-        assert!(matches!(
-            run(9, &BTreeSet::new()),
-            (Ok([Some(_), Some(_)]), 2)
-        ));
-        assert_eq!(run(1, &BTreeSet::new()).1, 2);
-        assert!(run(1, &BTreeSet::new()).0.is_err());
-        let all: BTreeSet<_> = body.faces().map(scx_brep::Face::id).collect();
+        assert!(matches!(run(9, &[]), (Ok([Some(_), Some(_)]), 2)));
+        assert_eq!(run(1, &[]).1, 2);
+        assert!(run(1, &[]).0.is_err());
+        let mut all: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
+        all.sort_unstable();
         let whole = star as u64;
         assert!(matches!(run(whole, &all), (Ok([None, None]), u) if u == whole));
         assert!(run(whole - 1, &all).0.is_err() && !gone.is_empty());
