@@ -220,6 +220,7 @@ mod nets;
 mod own_seam;
 pub(crate) use lone::{Lone, Under};
 pub(crate) use nets::Nets;
+mod past_touch;
 mod rings;
 mod sides;
 pub(crate) use rings::{rims_touch, rings, rings_meet};
@@ -605,6 +606,10 @@ struct Cut {
     /// ([`turned_cap`], row PF3983): the plane cuts nothing, and the region ends where it is
     /// run on to past the vertex ([`run_past`]), its whole section then out past that plane.
     touches: bool,
+    /// The end face whose plane this is, of a turned round, where it touches the edge at the vertex and the
+    /// round stops on it all the same: the region is kept on the side of the edge's middle
+    /// ([`parts_body`]).
+    against: Option<FaceId>,
     /// The plane is a ledge's ([`crate::free_cap::ledge_plane`], row PF6136): what stands in the
     /// corner there is cut with it ([`Ledged`]).
     ledge: bool,
@@ -847,6 +852,9 @@ struct Ready {
     /// The end faces beside each region's cap it must leave whole, with their vertex
     /// ([`Cut::beside`]).
     besides_of: Vec<[Option<(FaceId, VertexId)>; 2]>,
+    /// The end faces whose planes touch a turned round's edge ([`Cut::touches`]), by round: its region
+    /// leaves the body through them alone ([`past_touch`]).
+    touches_of: Vec<[Option<FaceId>; 2]>,
     /// The rounds' ends on the closed form of a net end face ([`Cuts::net_ends`]).
     net_ends: Vec<NetEnd>,
     /// The ledges the regions are cut on, by round.
@@ -3006,6 +3014,9 @@ fn cut_rounds(
             {
                 return Err(refuse(RollWhy::Cap { vertex: v }));
             }
+            if !fill && parts_body((body, &flats), r, v, &cut, budget, cx)? {
+                return Err(refuse(RollWhy::Cap { vertex: v }));
+            }
             if let Some((g, s, _)) = &held
                 && body.face(*g).is_some_and(|f| f.surface() != s)
             {
@@ -3095,6 +3106,7 @@ fn prepare(
     let mut cliffs_of: Vec<[Option<FaceId>; 2]> = Vec::with_capacity(rounds.len());
     // the curved end faces each region leaves whole, by round
     let mut besides_of: Vec<[Option<(FaceId, VertexId)>; 2]> = Vec::with_capacity(rounds.len());
+    let mut touches_of: Vec<[Option<FaceId>; 2]> = Vec::with_capacity(rounds.len());
     let mut ledges_of: Vec<[Option<Ledged>; 2]> = Vec::with_capacity(rounds.len());
     // a turned round ended on a wall along its axis, the wall still over its other end
     let mut ends_of = ends_of;
@@ -3171,6 +3183,7 @@ fn prepare(
             }
         }
         besides_of.push(besides);
+        touches_of.push(cuts.map(|c| c.filter(|c| c.touches).and_then(|c| c.past)));
         let mut ledges = [None; 2];
         for ((slot, c), other) in ledges.iter_mut().zip(cuts).zip([cuts[1], cuts[0]]) {
             *slot = c.filter(|c| c.ledge).map(|c| Ledged {
@@ -3278,6 +3291,7 @@ fn prepare(
         cuts_of,
         cliffs_of,
         besides_of,
+        touches_of,
         net_ends,
         ledges_of,
         flats,
@@ -3682,6 +3696,7 @@ fn taken(
         cuts_of,
         cliffs_of,
         besides_of,
+        touches_of,
         net_ends,
         ledges_of,
         flats,
@@ -3783,6 +3798,7 @@ fn taken(
             cx.stop.check().map_err(|_| InsertError::Stopped)?;
             budget.charge(1).map_err(InsertError::Exhausted)
         })?;
+        let mut reach: Option<past_touch::Reach> = None;
         for &i in &tool.members {
             let Some(r) = rounds.get(i) else {
                 continue;
@@ -3821,6 +3837,17 @@ fn taken(
                 && let Some(face) = strayed(body, step, plan, r, walls, &cut, &others)
             {
                 return Err(refuse(RollWhy::Blocked { face }));
+            }
+            // a region run on out through an end plane that touches its edge, past that face's own
+            // edge into the body beside it (row PF11417)
+            for g in (touches_of.get(i).into_iter().flatten()).filter_map(|g| *g) {
+                let reach = match &mut reach {
+                    Some(reach) => reach,
+                    none => none.insert(past_touch::Reach::of(step.1, &cut, budget, cx.stop)?),
+                };
+                if let Some(face) = reach.past(body, r, g, budget, cx.stop)? {
+                    return Err(refuse(RollWhy::Blocked { face }));
+                }
             }
             // a run-on that changed a face farther off answers the refusal it had before
             let ran = pasts.map(|p| p.map(|(g, _)| g));
@@ -4256,6 +4283,7 @@ pub(crate) fn tangent_ring(
         beside: None,
         end_wall: None,
         touches: false,
+        against: None,
         ledge: false,
         owed: None,
     };
@@ -6246,6 +6274,7 @@ fn end_cut(
                     beside: None,
                     end_wall: None,
                     touches: false,
+                    against: None,
                     ledge: true,
                     owed: None,
                 });
@@ -6393,6 +6422,7 @@ fn end_cut(
                     beside: None,
                     end_wall: None,
                     touches: false,
+                    against: None,
                     ledge: false,
                     owed: None,
                 });
@@ -6963,6 +6993,7 @@ fn plane_cap(r: &Round, v: VertexId, at: Point3, g: FaceId, n: Vec3) -> Option<C
         beside: None,
         end_wall: None,
         touches: false,
+        against: None,
         ledge: false,
         owed: None,
     })
@@ -7015,6 +7046,7 @@ fn end_wall_on(
         beside: other,
         end_wall: Some(wall),
         touches: false,
+        against: None,
         ledge: false,
         owed: None,
     })
@@ -7084,6 +7116,7 @@ fn section_cut(r: &Round, v: VertexId, at: Point3) -> Cut {
         beside: None,
         end_wall: None,
         touches: false,
+        against: None,
         ledge: false,
         owed: None,
     }
@@ -7181,6 +7214,7 @@ fn line_cap(
             beside: None,
             end_wall: None,
             touches: false,
+            against: None,
             ledge: false,
             owed: None,
         });
@@ -7333,6 +7367,7 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
         beside: None,
         end_wall: None,
         touches: false,
+        against: None,
         ledge: false,
         owed: None,
     })
@@ -8152,6 +8187,7 @@ fn band_cap(body: &Brep, r: &Round, v: VertexId, at: Point3, g: FaceId, tol: f64
                 beside: None,
                 end_wall: Some(wall),
                 touches: false,
+                against: None,
                 ledge: false,
                 owed: None,
             });
@@ -8220,6 +8256,7 @@ fn turned_end_wall(
         beside: None,
         end_wall: Some(wall),
         touches: false,
+        against: None,
         ledge: false,
         owed: None,
     })
@@ -8483,6 +8520,7 @@ fn crease_end(
             beside: None,
             end_wall: None,
             touches: false,
+            against: None,
             ledge: false,
             owed: None,
         });
@@ -8617,13 +8655,8 @@ fn turned_cap(
     // on past `v` until its whole section has crossed the plane onto the circle's side, out
     // of the part, the Boolean taking off what it meets of the part on the way
     let off = n.dot(t.centre - at);
-    let from_axis = {
-        let q = at - t.centre;
-        (q - t.axis * q.dot(t.axis)).length()
-    };
-    let touches = !through
-        && from_axis - off.abs() <= tol
-        && plan.corner(v).is_some_and(crate::Corner::runs_out);
+    let touch = touching(t, at, n, tol);
+    let touches = touch && plan.corner(v).is_some_and(crate::Corner::runs_out);
     // the side kept: the edge's middle; where the plane touches the edge, the side away
     // from the edge's circle, which the section run on leaves
     let n = if touches {
@@ -8707,9 +8740,76 @@ fn turned_cap(
         beside: None,
         end_wall: None,
         touches,
+        against: (touch && !touches).then_some(g),
         ledge: false,
         owed,
     })
+}
+
+/// Whether the plane through `at`, an end of the turned round `t`'s edge, with unit normal `n` touches the
+/// edge's circle there to `tol`: along the axis, and no nearer to it than the circle.
+fn touching(t: &Turned, at: Point3, n: Vec3, tol: f64) -> bool {
+    let q = at - t.centre;
+    let from_axis = (q - t.axis * q.dot(t.axis)).length();
+    n.dot(t.axis).abs() <= 1e-9 && from_axis - n.dot(q).abs() <= tol
+}
+
+/// Whether the region of the convex turned round `r`, cut at `v` on the plane of its end face
+/// ([`Cut::against`]) that touches its edge there and kept on the side of the edge's middle, leaves a part of
+/// the body behind that plane: the end face meets a face of the round's at `v` in a convex edge and looks into
+/// the side kept, so the body goes on behind it, and the plane, carried on back along the edge, would part the
+/// round from it (row PF11417). A wall that stands on the round's face past `v` meets it in a concave edge,
+/// and ends the round so (row PF3983); a face that looks the other way is the body's own back, nothing behind
+/// it (the wall of a plate that a hollow arc runs into, tangency-labs/solidcraft#851). The other faces at `v`
+/// say nothing of the plane.
+///
+/// **Cost.** A unit an edge at `v` and one a fin of each, and what the edges' own readings cost.
+fn parts_body(
+    (body, flats): (&Brep, &Flats),
+    r: &Round,
+    v: VertexId,
+    cut: &Cut,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let (Some(g), Some(x)) = (cut.against, body.vertex(v)) else {
+        return Ok(false);
+    };
+    let beside_another = cut.wall.is_some() || cut.gap.is_some() || cut.crossing.is_some();
+    let into = || {
+        flats
+            .facing(body, g)
+            .is_some_and(|m| m.dot(cut.normal) > 0.0)
+    };
+    if cut.ledge || beside_another || !into() {
+        return Ok(false);
+    }
+    let size = r.feet[0].length().max(r.feet[1].length());
+    for e in x.edges() {
+        budget.charge(1)?;
+        cx.stop.check()?;
+        if e.id() == r.edge {
+            continue;
+        }
+        // an edge of the end face with one face of the round's
+        let (mut own, mut end) = (0, 0);
+        for f in e.fins() {
+            budget.charge(1)?;
+            cx.stop.check()?;
+            own += usize::from(r.faces.contains(&f.face));
+            end += usize::from(f.face == g);
+        }
+        if (own, end) != (1, 1) {
+            continue;
+        }
+        match crate::plan::character(body, e.id(), size, budget, cx.stop) {
+            Ok(crate::plan::Character::Sharp(Bend::Convex)) => return Ok(true),
+            Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the turned round `r`'s section turned to `angle` (from the edge's start) lies on
@@ -10200,6 +10300,7 @@ fn mitre(r: &Round, o: &Round, v: VertexId, at: Point3, tol: f64) -> Check<Cut> 
         beside: None,
         end_wall: None,
         touches: false,
+        against: None,
         ledge: false,
         owed: None,
     })
@@ -10453,6 +10554,7 @@ impl TurnWalls {
             beside: None,
             end_wall: None,
             touches: false,
+            against: None,
             ledge: false,
             owed: None,
         }
@@ -10541,6 +10643,7 @@ fn uneven(o: &Round, at: Point3, w: &TurnWalls, tol: f64) -> Option<Cut> {
         beside: None,
         end_wall: None,
         touches: false,
+        against: None,
         ledge: false,
         owed: None,
     })
@@ -10605,6 +10708,7 @@ fn crossed(r: &Round, o: &Round, at: Point3, w: &TurnWalls) -> Option<Cut> {
         beside: None,
         end_wall: None,
         touches: false,
+        against: None,
         ledge: false,
         owed: None,
     })
@@ -13282,6 +13386,7 @@ mod tests {
     use super::*;
 
     mod over_supports;
+    mod touching_end;
 
     /// A slab under a ball pocket: its lower circle is in two arcs, and one once the rim's chamfer
     /// has moved the ball's seam. Each edge read is paid for first, whether the circle is the same
@@ -13653,6 +13758,7 @@ mod tests {
             beside: None,
             end_wall: None,
             touches: false,
+            against: None,
             ledge: false,
             owed: None,
         };
