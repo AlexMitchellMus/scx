@@ -65,8 +65,45 @@ impl Pass<'_, '_> {
             return Ok(None);
         }
         let candidate = offset(offset(p, d, t), axis, y);
-        let mut lo = -0.18 * width;
-        let mut hi = -lo;
+        let Some(delta) = self.project(candidate, axis, 0.18 * width)? else {
+            return Ok(None);
+        };
+        Ok((delta.abs() < 0.28 * y.abs() + 0.025 * self.probe)
+            .then(|| offset(candidate, axis, delta)))
+    }
+
+    pub(super) fn chord(&mut self, p: Vec3, q: Vec3, g: Vec3, h: Vec3) -> Result<Option<Vec3>> {
+        if dot(g, h) < 0.95 {
+            return Ok(None);
+        }
+        let Some(axis) = unit(offset(g, h, 1.)) else {
+            return Ok(None);
+        };
+        let d = sub(q, p);
+        let l = dot(g, d);
+        let r = dot(h, d);
+        // For a circular arc, (r-l)/8 is the first-order estimate of
+        // signed midpoint displacement. On a short smooth chord the
+        // two slopes should also be roughly equal and opposite.
+        let sag = (r - l) * 0.125;
+        let size = sag.abs();
+        if !size.is_normal() || size <= 0.12 * self.probe || (r + l).abs() > 0.32 * (r - l).abs() {
+            return Ok(None);
+        }
+        let mid = offset(p, d, 0.5);
+        let limit = (0.14 * norm(d)).min(1.8 * size + 0.25 * self.probe);
+        let Some(delta) = self.project(mid, axis, limit)? else {
+            return Ok(None);
+        };
+        Ok(
+            (delta.abs() > 0.2 * self.probe && (delta - sag).abs() < 0.45 * size)
+                .then(|| offset(mid, axis, delta)),
+        )
+    }
+
+    fn project(&mut self, candidate: Vec3, axis: Vec3, limit: f64) -> Result<Option<f64>> {
+        let mut lo = -limit;
+        let mut hi = limit;
         if self.sample(offset(candidate, axis, lo))? >= 0.
             || self.sample(offset(candidate, axis, hi))? <= 0.
         {
@@ -86,9 +123,7 @@ impl Pass<'_, '_> {
                 hi = mid;
             }
         }
-        let delta = lo.midpoint(hi);
-        Ok((delta.abs() < 0.28 * y.abs() + 0.025 * self.probe)
-            .then(|| offset(candidate, axis, delta)))
+        Ok(Some(lo.midpoint(hi)))
     }
 
     // Check the centroid and one point toward each side. A smaller

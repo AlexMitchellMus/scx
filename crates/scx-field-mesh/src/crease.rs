@@ -1,5 +1,5 @@
 // Written for solidcorex.
-//! Optional crease refinement of closed, indexed field previews.
+//! Optional crease and curvature refinement of closed, indexed field previews.
 //! Each incident triangle uses the same proposed point on a crossed edge.
 //! An insert may leave the old chord. The input vertices do not move.
 
@@ -87,6 +87,59 @@ pub fn refine_with_budget(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Mesh> {
+    refine(field, input, probe, max_triangles, budget, stop, Kind::Fold)
+}
+
+/// Split smooth chords whose projected midpoint moves by more than one
+/// fifth of `probe`. Both incident faces share the new vertex. A single
+/// pass only considers edges present in the input. Existing vertices
+/// stay fixed. Use [`refine_with_budget`] separately for sharp folds.
+///
+/// The stable field must be negative inside. Supply a closed indexed
+/// preview without unresolved cells, a positive sign probe distance in
+/// model units and an inclusive triangle cap. Nearly parallel endpoint
+/// normals and a bracketed sign change are local evidence of curvature,
+/// not an error bound. Small features can still escape detection.
+///
+/// # Errors
+///
+/// Invalid input, provider failures, cancellation, exhausted work or
+/// triangle limits and failed final closure or contact checks discard
+/// the entire result.
+pub fn refine_chords_with_budget(
+    field: &dyn Field,
+    input: &Mesh,
+    probe: f64,
+    max_triangles: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Mesh> {
+    refine(
+        field,
+        input,
+        probe,
+        max_triangles,
+        budget,
+        stop,
+        Kind::Chord,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Fold,
+    Chord,
+}
+
+fn refine(
+    field: &dyn Field,
+    input: &Mesh,
+    probe: f64,
+    max_triangles: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+    kind: Kind,
+) -> Result<Mesh> {
     let mut pass = Pass {
         field,
         work: Work::Shared(budget, stop),
@@ -100,7 +153,7 @@ pub fn refine_with_budget(
         return Err(MeshError::Budget);
     }
     input.check_closed(&mut pass.work)?;
-    let mut marks = pass.candidates(input)?;
+    let mut marks = pass.candidates(input, kind)?;
     pass.screen(&input.triangles, &mut marks, |pass, ids, marks| {
         let before = input.triangle(ids)?;
         pass.accept(before, &split::children(ids, before, marks))
@@ -120,7 +173,7 @@ pub fn refine_with_budget(
 }
 
 impl Pass<'_, '_> {
-    fn candidates(&mut self, input: &Mesh) -> Result<Marks> {
+    fn candidates(&mut self, input: &Mesh, kind: Kind) -> Result<Marks> {
         let mut normals = Vec::with_capacity(input.vertices.len());
         for &p in &input.vertices {
             self.work.step()?;
@@ -145,7 +198,11 @@ impl Pass<'_, '_> {
                 let ((p, Some(g)), (q, Some(h))) = (at(i)?, at(j)?) else {
                     continue;
                 };
-                if let Some(x) = self.propose(p, q, g, h)? {
+                let point = match kind {
+                    Kind::Fold => self.propose(p, q, g, h)?,
+                    Kind::Chord => self.chord(p, q, g, h)?,
+                };
+                if let Some(x) = point {
                     marks.insert([i, j], x);
                 }
             }
