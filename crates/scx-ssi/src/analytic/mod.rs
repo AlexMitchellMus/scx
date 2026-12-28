@@ -1226,8 +1226,11 @@ pub fn asks_capture(
 /// How the closed form reads two cylinders on axes that cross, or pass each other within the tolerance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Necks {
-    /// Walls of one radius on axes that meet: the section's two curves cross in two nodes.
+    /// Walls of one radius on axes that meet, or read as that: the section's two curves cross in two nodes.
     Nodes,
+    /// One wall touches the other from inside: the section's two curves cross in a node there, and pass each other
+    /// at the other neck.
+    One,
     /// The section is where the stored walls cross: two curves that pass each other at both necks.
     Branches,
 }
@@ -1247,10 +1250,10 @@ pub fn axes_apart(a: &Cylinder, b: &Cylinder) -> Option<f64> {
 }
 
 /// How the closed form reads the section of two cylinders that all but meet in two nodes: its own decision,
-/// for a caller that reads a seam against the section before it asks for that. `capture` is the caller's in
-/// [`Places::Rounded`], `None` for a pair it asks for as stored. A pair that meets in a node at one neck alone is
-/// given as two nodes too where one sphere is inscribed in both walls to the tolerance, though its walls pass
-/// each other at the other neck; else `None`, as for any other pair.
+/// for a caller that reads a seam against the section before it asks for that, with the `places` it will ask it by.
+/// A pair that meets in a node at one neck alone is given as that where the tee takes it ([`nodal`]). Else it is
+/// given as two nodes where one sphere is inscribed in both walls to the tolerance, though its walls pass each other
+/// at the other neck, and is traced where none is. `None` for any other pair.
 #[must_use]
 pub fn necks(
     a: &Surface,
@@ -1259,7 +1262,7 @@ pub fn necks(
     be: &Extent2d,
     [acc_a, acc_b]: [Accuracy; 2],
     res: Resolution,
-    capture: Option<Length>,
+    places: Places,
 ) -> Option<Necks> {
     let tol = coincident(res, acc_a, acc_b).mm();
     let on = [
@@ -1268,13 +1271,22 @@ pub fn necks(
     ];
     let walls = on.each_ref();
     let pair = crossing::Pair::of(walls[0], walls[1], tol)?;
-    if pair.node(tol).is_some() || capture.is_some_and(|c| pair.stored(walls, tol, c.mm())) {
-        Some(Necks::Nodes)
-    } else if pair.touches(tol) {
-        quadric::one_inscribed(walls, tol).map(|_| Necks::Nodes)
+    let capture = match places {
+        Places::Rounded { capture } => Some(capture.mm()),
+        Places::AsStored | Places::Stated => None,
+    };
+    // In the order the closed forms are asked in.
+    Some(if nodal::is_tee(walls, tol, capture.is_some()) {
+        Necks::One
+    } else if pair.node(tol).is_some() || capture.is_some_and(|c| pair.stored(walls, tol, c)) {
+        Necks::Nodes
+    } else if !pair.touches(tol) {
+        Necks::Branches
+    } else if quadric::one_inscribed(walls, tol).is_some() {
+        Necks::Nodes
     } else {
-        Some(Necks::Branches)
-    }
+        Necks::One
+    })
 }
 
 /// How [`lens_by`] certifies two NURBS nets one surface over their extents.

@@ -394,10 +394,15 @@ impl OwnCrossings {
                         Some(c) => Some(c),
                         None => Some(*capture.insert(ops.paid_capture(budget, stop)?)),
                     };
-                    let c = c.map(Length::from_mm);
+                    let places = if common {
+                        let capture = c.map_or_else(|| res.capture(), Length::from_mm);
+                        analytic::Places::Rounded { capture }
+                    } else {
+                        analytic::Places::AsStored
+                    };
                     stop.check()?;
                     budget.charge(1)?;
-                    if let Some(k) = analytic::necks(sa, &ae, sb, &be, [acc; 2], res, c) {
+                    if let Some(k) = analytic::necks(sa, &ae, sb, &be, [acc; 2], res, places) {
                         out.necks.insert((fa, fb), k);
                     }
                 }
@@ -1558,7 +1563,7 @@ fn generator_past(
         .fold(0.0_f64, |m, x| m.max(x.abs()));
     let round = ROUNDINGS * f64::EPSILON * far;
     // Each end in the plane square to the wall's axis: along the common normal, and across it.
-    // A section given as the nodes of two ellipses is read as that whatever its radii are: walls that touch
+    // A section given as the nodes of two ellipses is read as that whatever its radii are: some walls that touch
     // at one neck and pass each other at the other are given so too (`analytic::necks`).
     let nodes = necks == Some(Necks::Nodes);
     // Walls whose section the closed form gives (`necks`), and walls of one radius, are read from their axes; any
@@ -1605,8 +1610,12 @@ fn generator_past(
     } else {
         (r - big) + side * apart
     };
-    // Of walls on axes apart, one side alone comes to the other wall there.
-    if apart.abs() > reach && past > 0.0 && past <= reach + round {
+    // At the neck where one wall touches the other the two crests are one place.
+    let touched = necks == Some(Necks::One) && past.abs() <= ((r - big) - side * apart).abs();
+    let past = if nodes || touched { 0.0 } else { past };
+    // Of walls on axes apart, one side alone comes to the other wall there. Walls read off the stored line are on
+    // axes apart: were they not, their radii would be too far apart for one to come this near.
+    if (unlike || apart.abs() > reach) && past > 0.0 && past <= reach + round {
         return None;
     }
     // Half the way between the branches at the crest, or across the lens it stands in.
@@ -1633,7 +1642,6 @@ fn generator_past(
     // meet (`necks`), so is the seam.
     let size = (o - q).length() + r + from.length() + l.direction().length() * far_along(span);
     let grain = ROUNDINGS * f64::EPSILON * size;
-    let past = if nodes { 0.0 } else { past };
     let high_at = |a: f64| ((r - a) * (r + a)).max(0.0).sqrt();
     let under = |a: f64| a * a / (r + high_at(a));
     // The axes' distance is an exact sum, rounded, over a length.
@@ -1653,8 +1661,8 @@ fn generator_past(
         let round = match necks {
             Some(Necks::Nodes) => 0.0,
             Some(Necks::Branches) => doubt(a0).max(doubt(a1)),
-            // Traced by the general method, which knows a height no closer than this.
-            None => grain,
+            // Traced by the general method, which knows a height no closer than this, or nearly the tee.
+            Some(Necks::One) | None => grain,
         };
         let under = [a0, a1].map(under);
         (under.map(|u| r - u), under.map(|u| u - past), round)
