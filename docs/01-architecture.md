@@ -522,7 +522,8 @@ writer that needs one returns `Unsupported`.
     Closing one side only would leak more than closing neither.
     A face's area is closed onto its edges the same way (PF7143).
     **Not yet true of every writer** (PF818): callers of `EdgeUse::new` that pass no bound may leave
-    a form up to the resolution off (the walls of `scx-make`'s thread do). So a reader must not take
+    a form up to the resolution off (`scx-make`'s screw does where a wall runs up the axis, at the same
+    parameter: research 118). So a reader must not take
     `None` as proof that a form is exact: one that needs the gap reads `None` as "within the
     resolution", as the checkers do. Two readers do take it as exact: the volume and area integrals, for an
     edge with no bound on any use, so bodies from those writers keep their leak there, and

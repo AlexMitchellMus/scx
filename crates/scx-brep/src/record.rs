@@ -243,8 +243,9 @@ pub struct EdgeUse {
     /// curve at the same parameter, over the whole use. With `None` the writer promises
     /// they agree up to rounding. Even a gap inside the body's resolution needs a bound.
     ///
-    /// Area and volume close every face onto this edge if any use of it has a bound.
-    /// If all omit it, a gap can leave a strip out of both integrals (01 §2.1).
+    /// Area and volume close every face onto this edge if any use of it has a bound, or
+    /// the edge an accuracy of its own. If all omit it, a gap can leave a strip out of
+    /// both integrals (01 §2.1).
     pub bound: Option<Arc<Recorded>>,
 }
 
