@@ -12,10 +12,10 @@
 use core::f64::consts::{FRAC_PI_2, SQRT_2};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, CreaseError, InsertError, RollRefusedWhy, Size, blend_with,
+    BlendAsk, BlendOptions, Blended, CreaseError, InsertError, RollRefusedWhy, Size, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, FaceId, Origin};
+use scx_brep::{Brep, Document, EdgeId, Origin};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
@@ -539,11 +539,15 @@ fn the_history_names_every_asked_edge() {
         let back = |v: &[EdgeId]| v.iter().rev().copied().collect::<Vec<_>>();
         let turned_about = vec![ask(vec![across.1, wall], 3.0), ask(back(&rim), top)];
         let alone = vec![ask(rim.clone(), top), ask(vec![across.1], 3.0)];
-        let before = vol(&blended(&b, &alone, &settings).unwrap());
-        for asks in [asks, turned_about] {
+        let made = |asks: &[BlendAsk]| {
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let done = blend_with(&b, &asks, &BlendOptions::default(), &mut cx).unwrap();
+            blend_with(&b, asks, &BlendOptions::default(), &mut cx).unwrap()
+        };
+        let without = made(&alone);
+        let before = vol(&without.done.body);
+        for asks in [asks, turned_about] {
+            let done = made(&asks);
             let (body, changes) = (&done.done.body, &done.done.changes);
             let off = before - vol(body);
             let want = taken(part, [top, 3.0]);
@@ -556,34 +560,35 @@ fn the_history_names_every_asked_edge() {
                 changes.faces.created.is_sorted_by(|a, b| a.0 < b.0),
                 "{top}"
             );
-            let from = |f: FaceId| {
-                let mut made = changes.faces.created.iter().filter(|(x, _)| *x == f);
-                made.next().map(|(_, o)| o.as_slice().to_vec()).unwrap()
-            };
-            let faces = |e: EdgeId| -> Vec<FaceId> {
-                let of = done.made.iter().filter(|m| m.edge() == e);
-                of.map(|m| m.face()).collect()
-            };
             for &e in &rim {
-                assert!(!faces(e).is_empty(), "{top}: {e:?} has no round");
-                for f in faces(e) {
-                    assert!(
-                        from(f).contains(&Origin::Edge(e)),
-                        "{top}: {e:?}: {:?}",
-                        from(f)
-                    );
-                }
+                let of = origins(&done, e);
+                assert!(of.contains(&Origin::Edge(e)), "{top}: {e:?}: {of:?}");
             }
-            // a round of 3 comes of its edge, and of the edge's vertex along the mitre
-            for (e, corner) in [(wall, [part.top(); 2]), (across.1, [c.x, c.y])] {
-                let v = crate::sc::vertex_at(&b, [corner[0], corner[1], RISE]);
-                let mut all: Vec<Origin> = faces(e).into_iter().flat_map(from).collect();
-                all.sort_unstable();
-                all.dedup();
-                assert_eq!(all, [Origin::Edge(e), Origin::Vertex(v)], "{top}: {e:?}");
-            }
+            // the round comes of its edge, and of the edge's vertex along the mitre
+            let v = crate::sc::vertex_at(&b, [part.top(), part.top(), RISE]);
+            let of = origins(&done, wall);
+            assert_eq!(of, [Origin::Edge(wall), Origin::Vertex(v)], "{top}");
+            // and the corner that keeps its edge has the history it has without this one
+            assert_eq!(
+                origins(&done, across.1),
+                origins(&without, across.1),
+                "{top}"
+            );
         }
     }
+}
+
+/// What the faces made for the asked edge `e` come of.
+fn origins(done: &Blended, e: EdgeId) -> Vec<Origin> {
+    let created = &done.done.changes.faces.created;
+    let mut all = Vec::new();
+    for m in done.made.iter().filter(|m| m.edge() == e) {
+        let (_, of) = created.iter().find(|(f, _)| *f == m.face()).unwrap();
+        all.extend_from_slice(of.as_slice());
+    }
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
 /// Top rounds of two sizes meet in no plane mitre: that corner is not this row's, and is refused as
