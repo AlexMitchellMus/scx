@@ -3552,6 +3552,26 @@ fn small_set_checks_refuse_a_wrong_fit() {
         loop_truth(&ring, f64::NAN, n, b * b, &at[1..]),
         "answers to",
     );
+    // the middles of its sides are on a side, but the side's ends are in two quadrants about them:
+    // the pin measures it
+    let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    assert!(!near_in_one_quadrant(&ring, 1e-3 * b, axes));
+    // the centroid is the origin; the first side is 1.5556 from it, its ends are 1.5620 from it and
+    // in one quadrant, and each other side is as far as those ends or farther
+    let cut = Pts(vec![
+        [1.0, 1.2, 0.0],
+        [1.2, 1.0, 0.0],
+        [12.0, -10.0, 0.0],
+        [-4.2, -4.2, 0.0],
+        [-10.0, 12.0, 0.0],
+    ]);
+    assert!(near_in_one_quadrant(&cut, 1.56, axes));
+    assert!(!near_in_one_quadrant(&cut, 1.55, axes));
+    assert!(!near_in_one_quadrant(&cut, 1.57, axes));
+    // seen along axes turned by 45 degrees, that side's ends are in two quadrants
+    let h = 0.5_f64.sqrt();
+    let turned = [[h, h, 0.0], [-h, h, 0.0]];
+    assert!(!near_in_one_quadrant(&cut, 1.56, turned));
 }
 
 /// `best_fit_plane`'s truth check, which the point-set defects below use.
@@ -3688,14 +3708,19 @@ pub type LoopOut = Option<(f64, Vec<&'static str>)>;
 /// A loop through a small set: the pin's normal is the wrong one of [`gu_small_set_plane`], and
 /// the area and the containment are seen along it. The check: the set's fit is right
 /// ([`small_plane`]); the area is the polygon's along the set's own normal, which is the fit's
-/// (square to a linear set's line); a query within the tolerance of a point is on the boundary,
+/// (square to a linear set's line); a query within the tolerance of a segment is on the boundary,
 /// one clear of the loop by the tolerance is not, and is inside by the turns the loop makes
-/// about it as seen along the normal. A query between, or nearer the seen loop than rounding,
-/// has no one answer, nor has any at a tolerance that is NaN.
-/// `bug:small-point-set-fit-direction`.
+/// about it as seen along the normal. A query as far from a segment as the tolerance, or nearer
+/// the seen loop than rounding, has no one answer, nor has any at a tolerance that is NaN, nor
+/// one near only a segment shorter than `SM_EFF_ZERO`, which both kernels measure from its start.
+///
+/// The pin also measures no distance to a segment whose ends are in one quadrant about the
+/// query. For a set that is not small this is the only defect: the check asks for a query the pin
+/// must miss ([`near_in_one_quadrant`]), and for the normal of the points ([`extreme`]).
+/// `bug:small-point-set-fit-direction`, `bug:loop-boundary-in-one-quadrant-missed`.
 pub fn ps_loop() -> PinDefect<(Pts, f64), LoopOut> {
     PinDefect {
-        reason: "the pin's loop takes its normal from the plane fit, wrong for a small set",
+        reason: "the pin's loop takes its normal from the plane fit, wrong for a small set; and it measures no distance to a segment whose ends are in one quadrant about the query",
         applies: Applies::Disagreeing,
         check: |(pts, tol), r| {
             use crate::t_gutil::{xdir, xpt, xtype};
@@ -3710,8 +3735,18 @@ pub fn ps_loop() -> PinDefect<(Pts, f64), LoopOut> {
                 f.max_plane_gap,
                 f.max_centroid_gap,
             );
-            small_plane(pts, tol, &fit)?;
             let set = scx_algo::point_set::PointSet::new(p, tol).map_err(|e| format!("{e:?}"))?;
+            let [x, y, _] = set.frame().map(|a| a.to_array());
+            if unit_scatter(pts, f.point.to_array())?.1 < 1.0 {
+                small_plane(pts, tol, &fit)?;
+            } else if near_in_one_quadrant(pts, tol, [x, y]) {
+                // the pin's normal is right for this set, but not its boundary
+                let (c, n) = fit_centre(pts, &fit)?;
+                let (m, _, room) = unit_scatter(pts, c)?;
+                extreme(&m, n, true, room)?;
+            } else {
+                return Err("the set is not small, and the pin measures each near segment".into());
+            }
             let (n, d) = (
                 set.normal().to_array(),
                 fit.2.ok_or("the fit has a direction")?,
@@ -3727,6 +3762,41 @@ pub fn ps_loop() -> PinDefect<(Pts, f64), LoopOut> {
             loop_truth(pts, tol, n, *area, at)
         },
     }
+}
+
+/// The rounding of a distance from a query to the loop through `pts`.
+fn loop_room(pts: &Pts) -> f64 {
+    let far = pts.0.iter().fold(0.0_f64, |m, a| {
+        m.max(biggest(a)).max(biggest(&sub3(*a, pts.0[0])))
+    });
+    64.0 * GU_U * far
+}
+
+/// The distance from the origin to the segment from `a` to `b`.
+fn near(a: V, b: V) -> f64 {
+    let ab = sub3(b, a);
+    let l = dot3(ab, ab);
+    let t = if l > 0.0 {
+        (-dot3(a, ab) / l).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    len3(add3(a, scale3(ab, t)))
+}
+
+/// Whether the pin must miss the boundary for a query of `ps_loop`: a segment is within the
+/// tolerance, each point is farther than it, and each segment that is not clear of the tolerance
+/// has its two ends in one quadrant of `axes` about the query.
+fn near_in_one_quadrant(pts: &Pts, tol: f64, axes: [V; 2]) -> bool {
+    let (p, room) = (&pts.0, loop_room(pts));
+    let quadrant = |v: V| axes.map(|a| dot3(v, a) > 0.0);
+    crate::t_pset::queries(pts).iter().any(|&q| {
+        let to: Vec<V> = p.iter().map(|&a| sub3(a, q)).collect();
+        let sides = || to.iter().zip(to.iter().cycle().skip(1));
+        to.iter().all(|&a| len3(a) > tol + room)
+            && sides().any(|(&a, &b)| near(a, b) + room <= tol)
+            && sides().all(|(&a, &b)| near(a, b) > tol + room || quadrant(a) == quadrant(b))
+    })
 }
 
 fn loop_truth(pts: &Pts, tol: f64, n: V, area: f64, at: &[&str]) -> Result<(), String> {
@@ -3750,30 +3820,24 @@ fn loop_truth(pts: &Pts, tol: f64, n: V, area: f64, at: &[&str]) -> Result<(), S
         // no query is within or clear of a tolerance that is no number
         return Ok(());
     }
-    let far = p.iter().fold(size, |m, a| m.max(biggest(a)));
-    let room = 64.0 * GU_U * far;
-    // the distance from the origin to the segment `a b`
-    let near = |a: V, b: V| {
-        let ab = sub3(b, a);
-        let l = dot3(ab, ab);
-        let t = if l > 0.0 {
-            (-dot3(a, ab) / l).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        len3(add3(a, scale3(ab, t)))
-    };
+    let room = loop_room(pts);
     let flat = |a: V| sub3(a, scale3(n, dot3(a, n)));
     for (&q, &got) in qs.iter().zip(at) {
         let about = |i: usize| (sub3(p[i], q), sub3(next(i), q));
-        let point = p.iter().map(|&a| len3(sub3(a, q))).fold(f64::MAX, f64::min);
         let edge = (0..p.len())
             .map(|i| near(about(i).0, about(i).1))
+            .fold(f64::MAX, f64::min);
+        // both kernels measure a segment shorter than `SM_EFF_ZERO` from its start only
+        let told = (0..p.len())
+            .map(|i| match about(i) {
+                (a, _) if len3(sub3(next(i), p[i])) < 1.01 * NO_LENGTH => len3(a),
+                (a, b) => near(a, b),
+            })
             .fold(f64::MAX, f64::min);
         let seen = (0..p.len())
             .map(|i| near(flat(about(i).0), flat(about(i).1)))
             .fold(f64::MAX, f64::min);
-        let want = if point + room <= tol {
+        let want = if told + room <= tol {
             "OnBoundary"
         } else if edge <= tol + room || seen <= room {
             continue;
