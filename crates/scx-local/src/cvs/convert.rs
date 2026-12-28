@@ -29,8 +29,9 @@
 //! polled at each charge. Each read is paid before it is made, from the size of what it reads: a
 //! unit a pick; a face's loops one by one as they are reached, each with its uses, and each use with
 //! the control points of its curves ([`trims`]); its net or its image as large as its surface, or a
-//! plane's edges, can make it ([`net_size`], [`image_size`]); its uv box as far as it may be refined.
-//! The patch's certificates and the extent's searches charge what they did.
+//! plane's edges, can make it ([`net_size`], [`image_size`]); its uv box a part of a pcurve at a time
+//! ([`scx_brep::Face::uv_box_by`]). The patch's certificates and the extent's searches charge what they
+//! did.
 
 use scx_bodyq::{Kept, nurbs_image};
 use scx_curve::{Curve, Curve2, CurveError};
@@ -232,9 +233,8 @@ fn points_on(curve: &Curve) -> usize {
 
 /// Walks the loops of `f`, paying for each as it is reached: one unit and one a use, then each use's
 /// control points, its edge's and its pcurve's. So a face of many loops, or of a few long splines,
-/// is left where the grant ends. Returns what the face's uv box costs at most, with the sign of its
-/// area: for a curved pcurve the cuts that may be made until the sign shows (512 boxes, 16 to a
-/// unit), and its points at each of the eight cuts.
+/// is left where the grant ends. Returns what the face's uv box reads of the uses themselves, past the
+/// parts it pays for: each use, and its pcurve's points twice.
 fn trims(f: scx_brep::Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<usize, LocalError> {
     let mut boxes = 0_usize;
     for lp in f.loops() {
@@ -246,19 +246,18 @@ fn trims(f: scx_brep::Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<usiz
                 EdgeShape::Curve { curve, .. } => points_on(curve),
                 EdgeShape::Collapsed => 0,
             };
-            let (pcurve, cuts) = match u.geom() {
+            let pcurve = match u.geom() {
                 UseGeom::Pcurve { curve, .. } => match curve {
-                    Curve2::Line(_) => (0, 0),
-                    Curve2::Nurbs(n) => (n.points().len(), 32),
-                    Curve2::OnChart(c) => (points_on(c.curve()), 32),
-                    _ => (0, 32),
+                    Curve2::Nurbs(n) => n.points().len(),
+                    Curve2::OnChart(c) => points_on(c.curve()),
+                    _ => 0,
                 },
-                UseGeom::Point(_) => (0, 0),
+                UseGeom::Point(_) => 0,
             };
             if along + pcurve > 0 {
                 pay(budget, stop, along + pcurve)?;
             }
-            boxes = boxes.saturating_add(1 + cuts + pcurve.saturating_mul(8));
+            boxes = boxes.saturating_add(1 + 2 * pcurve);
         }
     }
     Ok(boxes)
@@ -365,7 +364,15 @@ fn plan(
     pay(budget, cx.stop, boxes)?;
     #[cfg(test)]
     tests::reached(tests::Read::Box);
-    f.uv_enclosure_within(budget, cx.stop)?;
+    let stop = cx.stop;
+    f.uv_box_by(|units| {
+        #[cfg(test)]
+        tests::reached_part();
+        // a boundary read before is asked for whole: it ends at the unit a first read ends at
+        let units = units.min(budget.remaining().saturating_add(1));
+        pay(budget, stop, usize::try_from(units).unwrap_or(usize::MAX))
+    })?;
+    f.uv_enclosure_within(budget, stop)?;
     pay(budget, cx.stop, image_size(f.surface()))?;
     #[cfg(test)]
     tests::reached(tests::Read::Image);

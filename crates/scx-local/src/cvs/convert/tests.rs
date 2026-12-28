@@ -33,37 +33,68 @@ pub(super) enum Read {
     Image,
 }
 
-/// The reads of each test that counts them, by its thread: loops, nets, boxes, images.
-static READS: Mutex<Vec<(ThreadId, [usize; 4])>> = Mutex::new(Vec::new());
+/// What a test counts on its thread.
+struct Count {
+    on: ThreadId,
+    /// Loops, nets, boxes, images.
+    reads: [usize; 4],
+    /// The charges of the uv box's enclosures: one a part, or one for a box read before.
+    parts: usize,
+    /// The part whose charge finds a stop set, and the stop.
+    fuse: Option<(usize, Arc<Stop>)>,
+}
+
+/// The counts of the tests that count, by thread.
+static READS: Mutex<Vec<Count>> = Mutex::new(Vec::new());
 
 /// Counts `read` for the test on this thread, if it counts.
 pub(super) fn reached(read: Read) {
     let mut all = READS.lock().unwrap_or_else(PoisonError::into_inner);
     let here = current().id();
-    if let Some((_, n)) = all.iter_mut().find(|(t, _)| *t == here) {
-        n[read as usize] += 1;
+    if let Some(n) = all.iter_mut().find(|n| n.on == here) {
+        n.reads[read as usize] += 1;
+    }
+}
+
+/// Counts a charge of the uv box's walk, and sets the stop where it is the fuse's.
+pub(super) fn reached_part() {
+    let mut all = READS.lock().unwrap_or_else(PoisonError::into_inner);
+    let here = current().id();
+    if let Some(n) = all.iter_mut().find(|n| n.on == here) {
+        n.parts += 1;
+        if let Some((at, stop)) = &n.fuse
+            && *at == n.parts
+        {
+            stop.set();
+        }
     }
 }
 
 /// Starts this thread's count at nothing.
-fn count_from_here() {
+fn count_from_here(fuse: Option<(usize, Arc<Stop>)>) {
     let mut all = READS.lock().unwrap_or_else(PoisonError::into_inner);
     let here = current().id();
-    all.retain(|(t, _)| *t != here);
-    all.push((here, [0; 4]));
+    all.retain(|n| n.on != here);
+    all.push(Count {
+        on: here,
+        reads: [0; 4],
+        parts: 0,
+        fuse,
+    });
 }
 
-/// What this thread has counted.
-fn counted() -> [usize; 4] {
+/// What this thread has counted: the reads, and the parts of the uv box.
+fn counted() -> ([usize; 4], usize) {
     let all = READS.lock().unwrap_or_else(PoisonError::into_inner);
     let here = current().id();
-    all.iter().find(|(t, _)| *t == here).unwrap().1
+    let n = all.iter().find(|n| n.on == here).unwrap();
+    (n.reads, n.parts)
 }
 
 /// The plan of `face` on a budget of `limit` units: the units spent, or `None` where they ran out,
 /// and the reads reached (loops, nets, boxes, images).
 fn planned(body: &Brep, face: FaceId, limit: u64) -> (Option<u64>, [usize; 4]) {
-    count_from_here();
+    count_from_here(None);
     let doc = Document::default();
     let mut budget = Budget::new(limit);
     let mut own = PlainCx::with_budget(limit);
@@ -73,7 +104,7 @@ fn planned(body: &Brep, face: FaceId, limit: u64) -> (Option<u64>, [usize; 4]) {
         Err(e) if e.kind() == ErrorKind::Exhausted => None,
         Err(e) => panic!("{e}"),
     };
-    (spent, counted())
+    (spent, counted().0)
 }
 
 /// The least grant, at most `most`, that reaches the read `k` of [`planned`]'s count.
@@ -173,6 +204,84 @@ fn a_large_conversion_is_paid_before_it_is_made() {
         assert!(first > 2 * u64::from(n), "{first}");
         let (short, reads) = planned(&body, m.faces, first - 1);
         assert_eq!((short, reads[k]), (None, 0));
+    }
+}
+
+/// A thin strip between a wave of three cubics, each `3 size` long, and the same wave `gap` above it,
+/// on a plane.
+fn wave(size: f64, gap: f64) -> scx_make::Made<FaceId> {
+    let doc = Document::default();
+    let p = Point2::new;
+    let piece = |k: u32, up: f64| {
+        let x = 3.0 * f64::from(k);
+        [
+            p(size * x, up),
+            p(size * (x + 1.0), up + size),
+            p(size * (x + 2.0), up - size),
+            p(size * (x + 3.0), up),
+        ]
+    };
+    let mut sides = (0..3)
+        .map(|k| {
+            let [a, b, c, d] = piece(k, 0.0);
+            Segment::cubic(a, b, c, d)
+        })
+        .collect::<Vec<_>>();
+    sides.push(Segment::line(p(9.0 * size, 0.0), p(9.0 * size, gap)));
+    sides.extend((0..3).rev().map(|k| {
+        let [a, b, c, d] = piece(k, gap);
+        Segment::cubic(d, c, b, a)
+    }));
+    sides.push(Segment::line(p(0.0, gap), p(0.0, 0.0)));
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+    let plane = Surface::Plane(Plane::new(plain()));
+    let bound = Bound::Region(region);
+    scx_make::face(&plane, &bound, &mut PlainCx::new().cx(&doc)).unwrap()
+}
+
+/// The strip's six curves are cut 64 times a part and then halved further before its area shows its
+/// sign. Each part is paid for before it is enclosed: on a face read for the first time a grant that
+/// ends on the way, or a stop set there, ends the walk at that part, with no image made and nothing
+/// kept, so the next read walks it whole again. A face read before is charged the same at once.
+#[test]
+fn a_thin_faces_box_is_paid_for_part_by_part() {
+    // four boxes a curve; its parts at each of the eight cuts, and the last cut's once more
+    const UNIFORM: usize = 6 * 4 * (1 + 1 + 1 + 2 + 4 + 8 + 16 + 32 + 64 + 64);
+    let run = |m: &scx_make::Made<FaceId>, limit: u64| {
+        let (spent, reads) = planned(&m.body, m.faces, limit);
+        (spent, reads, counted().1)
+    };
+    let (size, gap) = (200.0, 4e-5);
+    let m = wave(size, gap);
+    let (all, reads, parts) = run(&m, u64::MAX);
+    let all = all.unwrap();
+    assert_eq!(reads, [1, 1, 1, 1]);
+    assert!(parts > UNIFORM, "{parts} {UNIFORM}");
+    let warm = (Some(all), reads, 1);
+    assert_eq!(run(&m, u64::MAX), warm);
+    assert_eq!(run(&m, all), warm);
+
+    // the last two end in the rounds after the cuts
+    for paid in [1, UNIFORM / 2, UNIFORM + 1, parts - 1000] {
+        let grant = all - (parts - paid) as u64;
+        assert_eq!(run(&m, grant), (None, [1, 1, 1, 0], 1), "{grant}");
+        let cold = wave(size, gap);
+        let (spent, reads, some) = run(&cold, grant);
+        assert_eq!((spent, reads), (None, [1, 1, 1, 0]), "{grant}");
+        assert!(paid <= some && some < parts, "{grant}: {some}");
+        // nothing of it was kept
+        assert_eq!(run(&cold, all), (Some(all), [1, 1, 1, 1], parts), "{grant}");
+    }
+    for at in [1, UNIFORM / 2, UNIFORM + 1, parts] {
+        let (doc, stop, cold) = (Document::default(), Arc::new(Stop::new()), wave(size, gap));
+        count_from_here(Some((at, Arc::clone(&stop))));
+        let mut own = PlainCx::new();
+        let mut cx = own.cx_stopping(&doc, &stop);
+        let one = [cold.faces].into_iter();
+        let got = plans(&cold.body, one, &mut Budget::unlimited(), &mut cx);
+        assert!(matches!(got, Err(LocalError::Stopped)), "{at}");
+        assert_eq!(counted(), ([1, 1, 1, 0], at));
+        assert_eq!(run(&cold, all), (Some(all), [1, 1, 1, 1], parts), "{at}");
     }
 }
 
