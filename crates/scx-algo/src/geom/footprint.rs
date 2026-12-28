@@ -400,6 +400,50 @@ mod tests {
         ));
     }
 
+    /// Two squares with one common corner: a path through that corner alone enters neither, and
+    /// one along the diagonal runs through both.
+    #[test]
+    fn a_path_through_the_common_corner_of_two_regions_runs_inside_only_where_it_enters_one() {
+        let low = vec![path(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])];
+        let high = vec![path(&[[1.0, 1.0], [2.0, 1.0], [2.0, 2.0], [1.0, 2.0]])];
+        let between = [[-1.0, 3.0], [1.0, 1.0], [3.0, -1.0]];
+        let through = [[-1.0, -1.0], [1.0, 1.0], [3.0, 3.0]];
+        for both in [[low.clone(), high.clone()], [high, low]] {
+            for margin in [1e-6, 0.3, 0.6, 2.0] {
+                // with a point at the corner and without one, each way
+                for (way, inside) in [(between, false), (through, true)] {
+                    let [a, b, c] = way;
+                    for p in [path(&[a, b, c]), path(&[a, c]), path(&[c, b, a])] {
+                        assert_eq!(
+                            path_runs_inside(&p, &both, margin),
+                            inside,
+                            "{p:?} {margin}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The second region is shorter, so the path leaves the shared edge along the first one's
+    /// outline. It goes into neither until it turns.
+    #[test]
+    fn a_path_along_a_shared_edge_runs_inside_only_where_it_turns_into_a_region() {
+        let short = vec![path(&[[1.0, 2.0], [2.0, 2.0], [2.0, 8.0], [1.0, 8.0]])];
+        for both in [[strip(0.0, 1.0), short.clone()], [short, strip(0.0, 1.0)]] {
+            let along = path(&[[1.0, -5.0], [1.0, 5.0], [1.0, 15.0]]);
+            for margin in [1e-6, 0.4, 2.0] {
+                assert!(!path_runs_inside(&along, &both, margin));
+            }
+            for margin in [1e-6, 0.4] {
+                for x in [-5.0, 7.0] {
+                    let turns = path(&[[1.0, -5.0], [1.0, 5.0], [x, 5.0]]);
+                    assert!(path_runs_inside(&turns, &both, margin), "{x} {margin}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_cut_of_another_region_still_finds_a_deep_middle() {
         // The path ends in the first region, 1 from its loop. Alone, the middles of its pieces are
