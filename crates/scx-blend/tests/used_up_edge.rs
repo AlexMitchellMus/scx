@@ -12,7 +12,8 @@
 use core::f64::consts::{FRAC_PI_2, SQRT_2};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, CreaseError, InsertError, RollRefusedWhy, Size, blend_with,
+    BlendAsk, BlendOptions, Blended, CreaseError, EdgeOverflow, InsertError, RollRefusedWhy, Size,
+    blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, Origin};
@@ -224,10 +225,19 @@ pub fn asked(rim: &[EdgeId], wall: EdgeId, [big_r, r]: [f64; 2]) -> Vec<BlendAsk
 }
 
 pub fn blended(b: &Brep, asks: &[BlendAsk], settings: &Settings) -> Result<Brep, InsertError> {
+    blended_by(b, asks, &BlendOptions::default(), settings)
+}
+
+fn blended_by(
+    b: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    settings: &Settings,
+) -> Result<Brep, InsertError> {
     let doc = Document::default();
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
-    blend_with(b, asks, &BlendOptions::default(), &mut cx).map(|d| d.done.body)
+    blend_with(b, asks, opts, &mut cx).map(|d| d.done.body)
 }
 
 /// The tops alone and both sizes in one blend: the volume the smaller round takes off.
@@ -463,7 +473,9 @@ fn uneven(end: f64) -> Brep {
 }
 
 /// Walls that lean apart: the round ends as on a longer part cut to length afterwards, also where the
-/// end lies between the two rails and one wall still carries the ball.
+/// end lies between the two rails and one wall still carries the ball. The pair's rounds are asked to
+/// roll past the end: by default a round wider than its wall keeps that wall's far edge (row `PF7336`),
+/// which is another shape ([`rounds_wider_than_their_walls_keep_the_far_edges`]).
 #[test]
 fn walls_that_lean_apart_end_as_a_longer_part_cut_to_length() {
     let settings = Settings::new();
@@ -474,6 +486,10 @@ fn walls_that_lean_apart_end_as_a_longer_part_cut_to_length() {
         turned_about.reverse();
         [asked(&rim, wall, [10.0, 3.0]), turned_about]
     };
+    let past = BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
     let long = uneven(40.0);
     let long = blended(&long, &asks_on(&long)[0], &settings).unwrap();
     let mut wrong = Vec::new();
@@ -481,7 +497,7 @@ fn walls_that_lean_apart_end_as_a_longer_part_cut_to_length() {
         let b = uneven(end);
         let want = vol(&crate::sc::common(&long, &b));
         for asks in asks_on(&b) {
-            match blended(&b, &asks, &settings) {
+            match blended_by(&b, &asks, &past, &settings) {
                 Ok(one) => {
                     sound("uneven", &one);
                     if (vol(&one) - want).abs() > 1e-4 {
@@ -493,6 +509,62 @@ fn walls_that_lean_apart_end_as_a_longer_part_cut_to_length() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The same walls 10 high under rounds of 10, which need 12.2 and 10.2 of them: by default each round
+/// keeps its wall's far edge (row `PF7336`). The pair alone is held to an integral over the plan of
+/// how deep the deeper of the two rounds takes the slab from below; the smaller round then takes some
+/// more, on the piece of the walls' edge that is left.
+#[test]
+fn rounds_wider_than_their_walls_keep_the_far_edges() {
+    const END: f64 = 10.0;
+    const R: f64 = 10.0;
+    let l = fmath::sqrt(1.04);
+    // the ball's centre from each wall: 10 from the bottom plane and 10 from the wall's far edge
+    let ay = fmath::sqrt(R * R - (R - END / l).powi(2));
+    let (mut lo, mut hi) = (0.0, R);
+    for _ in 0..100 {
+        let x = 0.5 * (lo + hi);
+        let short = x * x + (0.2 * x + R * l - END).powi(2) < R * R;
+        *(if short { &mut lo } else { &mut hi }) = x;
+    }
+    let (ax, az) = (lo, 0.2 * lo + R * l);
+    let foot = ax + 0.2 * R / l;
+    // under a circle's arc from its middle to `t`, and the round at y = 0 taken from 0 to `y`
+    let arc = |t: f64| 0.5 * (t * fmath::sqrt(R * R - t * t) + R * R * fmath::asin(t / R));
+    let taken = |y: f64| l * (R * y - arc(y - ay) + arc(-ay));
+    let mut off = (60.0 - foot) * taken(ay);
+    for (t, w) in gauss(60) {
+        let x = 0.5 * foot * (1.0 + t);
+        let deep = az - fmath::sqrt(R * R - (x - ax).powi(2)) - 0.2 * x;
+        let level = ay - fmath::sqrt(R * R - (R - deep / l).powi(2));
+        off += 0.5 * foot * w * (taken(level) + (60.0 - level) * deep);
+    }
+    let want = 60.0 * 60.0 * END - off;
+    assert!((want - 32952.882_012).abs() < 1e-5, "{want}");
+
+    let b = uneven(END);
+    let rim = edges_at(&b, &[[30.0, 0.0, 6.0], [0.0, 30.0, 0.0]]);
+    let wall = edges_at(&b, &[[0.0, 0.0, 5.0]])[0];
+    let settings = Settings::new();
+    for rim in [[rim[0], rim[1]], [rim[1], rim[0]]] {
+        let asks = asked(&rim, wall, [R, 3.0]);
+        let pair = blended(&b, &asks[..1], &settings).unwrap();
+        sound("the pair", &pair);
+        assert!(
+            (vol(&pair) - want).abs() < 1e-4,
+            "{} for {want}",
+            vol(&pair)
+        );
+        let turned_about: Vec<BlendAsk> = asks.iter().rev().cloned().collect();
+        for asks in [asks, turned_about] {
+            let all = blended(&b, &asks, &settings).unwrap();
+            sound("all three", &all);
+            assert_eq!(all.faces().count(), 7);
+            let less = want - vol(&all);
+            assert!(less > 0.0 && less < 5.0, "{less}");
+        }
+    }
 }
 
 /// The history with a second corner in the same blend, one that keeps its edge: every list in order, and
