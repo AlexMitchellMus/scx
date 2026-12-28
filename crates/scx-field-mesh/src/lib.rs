@@ -17,6 +17,7 @@ pub mod branch;
 mod contour;
 #[cfg(test)]
 mod contour_tests;
+pub mod crease;
 pub mod panel;
 pub mod sections;
 pub mod sheet;

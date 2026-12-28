@@ -19,9 +19,12 @@ mesh does and does not show.
 - `sections::preview` for a tube along a known open path.
 - `branch::mesh_with_budget` and `branch::fitted_with_budget`, for Boolean creases on shared vertices.
 - `branch::refined_with_budget` for an optional second grid pass after extra sign probes.
+- `crease::refine_with_budget` to insert a crease across existing triangles.
+- `crease::refine_chords_with_budget` to refine smooth arcs.
 - `Settings`: the cell size and the cell limit. `Coarsening`: the limits of an adaptive mesh.
 - `Mesh`, `AdaptiveMesh`, `BoundedMesh`.
 - `Mesh::is_closed_preview`, `Mesh::self_contact`, `Mesh::shell_orientations`.
+- `Mesh::shell_genera_with_budget` to compare topology across samplings.
 - `MeshError`.
 
 A mesh made here is for viewing. To get a body from a field, see
@@ -57,6 +60,50 @@ the probes cross two surfaces. It cannot recover a missing feature.
 Check self-contact independently after the pass. When exporting, repeat
 the checks on the serialized triangles because rounding can introduce
 a new contact or collapse a face.
+
+## Smooth arcs
+
+An inscribed polygon can pass all the sign probes and still lose
+volume. For a finer preview use `crease::refine_chords_with_budget`.
+One pass tests the original edges for small turns with roughly
+symmetric endpoint slopes. It projects the midpoint along the normal
+bisector. The measured displacement must exceed a fifth of the sign
+probe distance and agree with the curvature estimate. This is a local
+sampling heuristic. It promises neither a tolerance nor an improvement
+on every solid. The same
+shared inserts, local tests and final audits apply as for a fold.
+
+## A fold across an existing preview
+
+Use `crease::refine_with_budget` on a closed, indexed preview with no
+unresolved cells. Supply the original stable field, a positive probe
+distance in model units, a triangle cap and a shared work limit. A
+budgeted point sampler is enough. The pass works without a Boolean tree
+or surface identifiers.
+
+Where an edge crosses a sharp change in normal, intersect the endpoint
+tangent planes and look for a sign change along their normal bisector.
+Both incident triangles share the new index. A face with two proposed
+points connects them directly. Original vertices stay in place. Each
+accepted point adds two triangles over the whole mesh.
+
+The probe distance controls both the central differences (one fiftieth
+of the distance) and sign checks at the centroid and near each side.
+Set it below the gap between nearby sheets. A split must keep the local
+orientation and the children together must have no more missed probes
+than the parent. A reversed probe on a child disqualifies the split
+unless a smaller offset at the same place succeeds. Removing one
+point can change the neighboring triangulation, so recheck the two
+incident faces when they still have cuts. Each round that schedules more
+work removes at least one point. The final link and contact checks spend
+from the same work budget.
+
+This is a local fit, and not every solid comes out closer to its surface.
+It cannot reconstruct an absent wall or distinguish
+all sharp folds from tightly curved surfaces. Nearly opposed normals,
+folds close to an endpoint and ambiguous corners can leave the original
+chord in place. Check the serialized coordinates separately if export
+rounds them to lower precision.
 
 ## Panels with a known layout
 
@@ -332,6 +379,12 @@ contacts. A common indexed vertex or edge is allowed. Extra contact,
 even between adjacent triangles, returns a pair of zero-based face
 indices. Treat an exhausted budget, unresolved cells, degenerate triangles
 or any query error as insufficient evidence.
+
+`Mesh::shell_genera_with_budget` counts shells by number of handles, using
+the same link checks as `is_closed_preview`. Compare the counts at different
+resolutions or grid offsets before spending work on contact tests. A change
+shows a sampling disagreement. Matching counts can still hide missed
+features, intersections or different nesting.
 
 `Mesh::shell_orientations(pair_budget)` additionally requires closed links
 and computes each connected component's winding from the exact sign of
