@@ -528,7 +528,7 @@ impl Work<'_, '_> {
     // arc between an axial plane and a transverse cut. Their line now
     // starts at the old generator's meeting with that cut.
     fn retract_arc(
-        &self,
+        &mut self,
         edge: EdgeId,
         pair: [FaceId; 2],
         places: [Point3; 2],
@@ -598,7 +598,8 @@ impl Work<'_, '_> {
             && peak.distance(tip) > self.tol
         {
             let run = (peak - tip).dot(chord) * half.signum();
-            if run <= self.tol || run + self.tol >= 2. * half.abs() {
+            let between = run > self.tol && run + self.tol < 2. * half.abs();
+            if !between {
                 return Ok(None);
             }
         }
@@ -622,7 +623,7 @@ impl Work<'_, '_> {
     // moves elsewhere on the body has no part in it. No seams or other
     // branches.
     fn cylinder_rails(
-        &self,
+        &mut self,
         round: FaceId,
         faces: [FaceId; 2],
         rails: [EdgeId; 2],
@@ -631,6 +632,7 @@ impl Work<'_, '_> {
         let Some(Surface::Cylinder(c)) = self.surface(round) else {
             return Ok(None);
         };
+        let c = *c;
         let z = c.frame().z().as_vec();
         let Some(Surface::Plane(to)) = self.new.get(&cap) else {
             return Ok(None);
@@ -662,16 +664,18 @@ impl Work<'_, '_> {
             match curve {
                 Curve::Line(_) if generator.is_none() && z.dot(n).abs() <= 128. * f64::EPSILON => {
                     let distance = (p - c.frame().origin()).dot(n).abs();
-                    if (distance - c.radius().mm()).abs() > self.tol {
-                        let a = rail.start().point();
-                        let b = rail.end().point();
-                        if distance >= c.radius().mm()
-                            || (a - b).cross(z).length() > self.tol
-                            || ((a - c.frame().origin()).cross(z).length() - c.radius().mm()).abs()
-                                > self.tol
-                        {
-                            return Ok(None);
-                        }
+                    let off = |d: f64| (d - c.radius().mm()).abs();
+                    let (a, b) = (rail.start().point(), rail.end().point());
+                    // Said as what holds, so that no number refuses.
+                    let tangent = off(distance) <= self.tol;
+                    if !tangent {
+                        super::joints::turn(1, self.budget, self.stop)?;
+                    }
+                    let secant = distance < c.radius().mm()
+                        && (a - b).cross(z).length() <= self.tol
+                        && off((a - c.frame().origin()).cross(z).length()) <= self.tol;
+                    if !(tangent || secant) {
+                        return Ok(None);
                     }
                     generator = Some(i);
                 }
