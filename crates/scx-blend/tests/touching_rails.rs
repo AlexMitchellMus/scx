@@ -638,3 +638,177 @@ fn overlapping_post_feet_name_the_radius_that_fits() {
     assert!((fits - gap / 2.0).abs() < 1e-9, "fits {fits}");
     post_feet(gap, seams, fits).unwrap();
 }
+
+/// A foot of a row of blends: where its axis stands, its seam in degrees, whether it is a post
+/// (or a bore through the plate), its radius, its size and whether that is a chamfer's.
+#[derive(Clone, Copy, Debug)]
+struct RowFoot {
+    x: f64,
+    seam: f64,
+    post: bool,
+    wall: f64,
+    r: f64,
+    flat: bool,
+}
+
+/// A 60 x 40 x 10 plate with `feet`, blended in `turns`, each one call, and its volume by
+/// Pappus: a square less a quarter disc for a round, half a square for a chamfer.
+fn row_of_feet(feet: &[RowFoot], turns: &[&[usize]]) -> (Brep, f64) {
+    let mut body = boxed([-30.0, -20.0, -10.0], [60.0, 40.0, 10.0]);
+    let mut want = 24000.0;
+    for f in feet {
+        let (s, c) = match f.seam {
+            180.0 => (0.0, -1.0),
+            a => fmath::sin_cos(a.to_radians()),
+        };
+        let z = if f.post { 0.0 } else { -12.0 };
+        let frame = Frame::new(
+            Point3::new(f.x, 0.0, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(c, s, 0.0),
+        )
+        .unwrap();
+        let h = if f.post { 8.0 } else { 14.0 };
+        let bar = with_cx(|cx| cylinder(&frame, mm(f.wall), mm(h), cx))
+            .unwrap()
+            .body;
+        let op = if f.post {
+            BooleanOp::Union
+        } else {
+            BooleanOp::Subtract
+        };
+        body = with_cx(|cx| boolean(&body, &bar, op, cx)).unwrap().body;
+        let (area, moment) = if f.flat {
+            (f.r * f.r / 2.0, f.r.powi(3) / 6.0)
+        } else {
+            let k = PI / 4.0;
+            (f.r * f.r * (1.0 - k), f.r.powi(3) * (5.0 / 6.0 - k))
+        };
+        let ring = 2.0 * PI * (f.wall * area + moment);
+        let disc = PI * f.wall * f.wall;
+        want += if f.post {
+            8.0 * disc + ring
+        } else {
+            -10.0 * disc - ring
+        };
+    }
+    for turn in turns {
+        let asks: Vec<BlendAsk> = turn
+            .iter()
+            .map(|&i| {
+                let f = feet[i];
+                let edges = edges_where(&body, |p| {
+                    p.z.abs() < 1e-9 && (fmath::hypot(p.x - f.x, p.y) - f.wall).abs() < 1e-9
+                });
+                assert!(!edges.is_empty());
+                let (size, section) = if f.flat {
+                    let set = scx_blend::Chamfer::Equal(mm(f.r));
+                    (Size::Chamfer(set), Section::Chord)
+                } else {
+                    (Size::Radius(mm(f.r)), Section::Circle)
+                };
+                BlendAsk {
+                    edges,
+                    size,
+                    section,
+                }
+            })
+            .collect();
+        body = with_cx(|cx| scx_blend::blend(&body, &asks, cx))
+            .unwrap_or_else(|e| panic!("{feet:?} {turns:?}: {e:?}"))
+            .done
+            .body;
+    }
+    (body, want)
+}
+
+/// `b` is one sound solid of volume `want`, with no vertex on two loops of a face and no two
+/// vertices at one place.
+fn one_contact(case: &str, b: &Brep, want: f64) {
+    assert!(loops_apart(b), "{case}");
+    let at: Vec<Point3> = b.vertices().map(scx_brep::Vertex::point).collect();
+    for (i, p) in at.iter().enumerate() {
+        assert!(
+            at.iter().skip(i + 1).all(|q| (*p - *q).length() > 1e-4),
+            "{case}: two vertices at {p:?}"
+        );
+    }
+    let report = with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+    assert!(report.is_clean(), "{case}: {report:?}");
+    with_cx(|cx| scx_check::contract(b, cx, Contacts::Manifold)).unwrap();
+    let got = vol(b);
+    assert!((got - want).abs() < 1e-6, "{case}: {got} vs {want}");
+}
+
+/// Both seams at the contact, for unlike feet and in every order: a round against a round of
+/// another size, a chamfer, a bore's rim. Made one after the other, the second foot's rail starts
+/// on the vertex the first one left, and used to keep one of its own there (#641).
+#[test]
+fn unlike_feet_touch_at_both_seams_in_every_order() {
+    let foot = |x, seam, post, wall, r, flat| RowFoot {
+        x,
+        seam,
+        post,
+        wall,
+        r,
+        flat,
+    };
+    let first = foot(-6.0, 0.0, true, 5.0, 1.0, false);
+    for second in [
+        foot(6.0, 180.0, true, 5.0, 1.0, false),
+        foot(5.0, 180.0, true, 3.0, 2.0, false),
+        foot(6.0, 180.0, true, 5.0, 1.0, true),
+        foot(6.0, 180.0, false, 5.0, 1.0, false),
+    ] {
+        let turns: [&[&[usize]]; 3] = [&[&[0, 1]], &[&[0], &[1]], &[&[1], &[0]]];
+        for turns in turns {
+            let (b, want) = row_of_feet(&[first, second], turns);
+            one_contact(&format!("{second:?} {turns:?}"), &b, want);
+        }
+    }
+}
+
+/// A foot's rail that starts on the vertex of a wall nobody rounds: the plate's face takes that
+/// vertex once.
+#[test]
+fn a_foot_reaches_the_seam_of_a_bare_post_or_bore() {
+    for post in [true, false] {
+        let bare = RowFoot {
+            x: 6.0,
+            seam: 180.0,
+            post,
+            wall: 5.0,
+            r: 0.0,
+            flat: false,
+        };
+        let foot = RowFoot {
+            x: -6.0,
+            seam: 0.0,
+            post: true,
+            r: 2.0,
+            ..bare
+        };
+        let (b, want) = row_of_feet(&[foot, bare], &[&[0]]);
+        one_contact(&format!("bare post {post}"), &b, want);
+    }
+}
+
+/// Three feet in a row: the middle one's seam at one contact, inside its rail at the other.
+#[test]
+fn three_feet_in_a_row_touch_at_two_points() {
+    for seams in [[0.0, 180.0, 180.0], [0.0, 0.0, 180.0], [0.0, 180.0, 90.0]] {
+        let feet = [0, 1, 2].map(|i| RowFoot {
+            x: [-12.0, 0.0, 12.0][i],
+            seam: seams[i],
+            post: true,
+            wall: 5.0,
+            r: 1.0,
+            flat: false,
+        });
+        let turns: [&[&[usize]]; 2] = [&[&[0, 1, 2]], &[&[0, 2], &[1]]];
+        for turns in turns {
+            let (b, want) = row_of_feet(&feet, turns);
+            one_contact(&format!("seams {seams:?} {turns:?}"), &b, want);
+        }
+    }
+}
