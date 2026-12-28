@@ -75,7 +75,11 @@ pub fn tessellate(
 ///
 /// On top of the wireframe, triangulation charges one unit of `budget` per point
 /// inserted and per flip, including each new triangulation during refinement.
-/// A cylinder strip instead charges one unit per initial triangle. Refining
+/// A cylinder strip, or a round to a point joined in whole sections, instead charges one
+/// unit per initial triangle. Preparing the sections of a round to a point charges a unit per
+/// boundary point, per point of its two long sides and per point of its end for each knot line
+/// down it. All its sections take at most 2^20 units a face, whatever `budget` allows: a round
+/// that needs more is refused ([`TessUnsupported::FaceKind`]). Refining
 /// an uncapped strip in place also charges one unit per
 /// triangle indexed, per queue entry taken, per neighbour examined while
 /// propagating a split and per triangle in the final scan. These scans cost
@@ -86,7 +90,7 @@ pub fn tessellate(
 /// [`TessRefusal::NoFace`] for an id that is not a live face; [`TessUnsupported::FaceKind`]
 /// for a listed NURBS or procedural face with no bound (no net over it, second partials
 /// that cannot be enclosed, or under an angle bound a pole's turn not proved or a C0 knot
-/// line not kept as triangle sides); [`TessRefusal::FaceTooFine`] when a curved face would need more
+/// line not kept as triangle sides) and for a round to a point past its 2^20 units; [`TessRefusal::FaceTooFine`] when a curved face would need more
 /// points than a mesh indexes; [`TessDefect::Crossing`] when two of a face's polyline
 /// segments cross: on a plane, two edges not proved apart, or still crossing after the most
 /// rounds of points put between; on a curved face, two edges closer than their chords
@@ -2583,6 +2587,44 @@ enum Work<'b> {
     Grid(&'b Grid, Option<&'b FaceGuides>),
 }
 
+/// The whole sections of a round to a point with the `creases` down it held, and the stations
+/// its rails still ask of the wire; `None` where it has none. Refused by name where
+/// this or the pass it leads to goes past the face's own share of the work
+/// ([`crate::curved::Share`]).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one face's wire, creases and points, and the caller's budget and stop"
+)]
+fn whole_sections(
+    mesh: &Mesh,
+    lines: &Lines<'_>,
+    face: Face<'_>,
+    zone: f64,
+    creases: &[(f64, f64)],
+    s: &mut Points,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(crate::curved::Sections, Vec<Split>)>, TessError> {
+    let check = || Ok(stop.check()?);
+    let mut poll = crate::curved::Poll::new(&check);
+    s.on_share(face, budget, |s, share| {
+        let found = crate::curved::Sections::on_wire(face, mesh, lines, s, zone, share, &mut poll)?;
+        let Some((mut r, cuts)) = found else {
+            return Ok(None);
+        };
+        if !r.hold(s, creases, share, &mut poll)? {
+            return Ok(None);
+        }
+        let mut ends: Vec<_> = cuts
+            .iter()
+            .map(|c| [c.ends[0].min(c.ends[1]), c.ends[0].max(c.ends[1])])
+            .collect();
+        ends.sort_unstable();
+        share.allows(r.next_pass(s, &ends, &mut poll)?)?;
+        Ok(Some((r, cuts)))
+    })
+}
+
 /// Triangulates the NURBS (or procedural) `face` onto `mesh` under `grid`.
 #[allow(clippy::too_many_arguments)]
 fn grid_face(
@@ -2623,14 +2665,45 @@ fn grid_face(
     // `grid::strip`), where the lattice is refined all over a narrow bump (PF7808).
     let chart = grid.chart(surface);
     let bare = guides.is_none() && grid.creases.is_empty();
-    if !(bare && is_strip(s, surface, &chart, &|c| bound(c).ok())) {
+    let mut whole = false;
+    if guides.is_none()
+        && !grid.is_sampled()
+        && s.pole.contains(&true)
+        && crate::curved::flat_tip(surface)
+        && let Some(creases) = grid.creases_down()
+        && let Some((r, cuts)) =
+            whole_sections(mesh, lines, face, grid.zone, &creases, s, budget, stop)?
+    {
+        if cuts.is_empty() {
+            let needed = r.needed();
+            if needed > crate::grid::MAX_POINTS {
+                return Err(crate::grid::too_many(face_index(id), needed, budget));
+            }
+            s.sections = Some(Box::new(r));
+            s.sided = !creases.is_empty();
+            whole = true;
+        } else if s.cut_folds {
+            s.stations.extend(cuts);
+            s.awaiting.push(id);
+            return Ok(());
+        }
+    }
+    // Under a flat tip's turn bound only whole sections come to an end: the general fill adds
+    // points toward the tip until the budget is gone. So the face is refused here by name.
+    if !whole && grid.has_flat_tip() {
+        return Err(TessError::Unsupported(TessUnsupported::FaceKind {
+            face: face_index(id),
+            kind: SurfaceKind::of(surface),
+        }));
+    }
+    if !(whole || bare && is_strip(s, surface, &chart, &|c| bound(c).ok())) {
         grid.lattice(surface, s, budget)
             .map_err(|needed| crate::grid::too_many(face_index(id), needed, budget))?;
     }
     // A crease not kept as edges leaves both bounds unproved across it: the chord's Taylor
     // form needs the surface C1 along a triangle, the angle its normal continuous. After the
     // lattice, so the lattice's points on a crease become its stops.
-    if grid.constrain(surface, s).is_err() {
+    if !whole && grid.constrain(surface, s).is_err() {
         return Err(TessError::Unsupported(TessUnsupported::FaceKind {
             face: face_index(id),
             kind: SurfaceKind::of(surface),
