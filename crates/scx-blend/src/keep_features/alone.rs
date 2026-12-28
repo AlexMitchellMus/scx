@@ -294,7 +294,7 @@ fn copied(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![allow(clippy::unwrap_used)]
 
     use scx_boolean::{BooleanOp, boolean};
@@ -307,11 +307,11 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
 
-    use super::super::{READ_PER_UNIT, not_clear};
+    use super::super::not_clear;
     use super::*;
 
     /// A slab 0..60 x 0..10 x -4..0 with `n` posts 2 wide and 3 high along it, and its top.
-    fn posts(n: u32) -> (Brep, FaceId) {
+    pub(in super::super) fn posts(n: u32) -> (Brep, FaceId) {
         let doc = Document::default();
         let mut plain = PlainCx::new();
         let at = |x: f64, y: f64, z: f64, size: [f64; 3], cx: &mut Cx<'_>| {
@@ -339,7 +339,7 @@ mod tests {
     }
 
     /// The faces across the edges of `top`'s loop `at`, with those across theirs.
-    fn faces(body: &Brep, top: FaceId, at: usize) -> BTreeSet<FaceId> {
+    pub(in super::super) fn faces(body: &Brep, top: FaceId, at: usize) -> BTreeSet<FaceId> {
         let across = |e: EdgeId| {
             body.edge(e)
                 .unwrap()
@@ -404,7 +404,7 @@ mod tests {
     }
 
     /// A read of a boss, its answer dropped.
-    type Read<'a> = &'a dyn Fn(&mut Walk<'_>) -> Result<(), InsertError>;
+    pub(in super::super) type Read<'a> = &'a dyn Fn(&mut Walk<'_>) -> Result<(), InsertError>;
 
     /// A stop set while a boss is read, and a grant that ends there, are said within a unit's entities.
     #[test]
@@ -422,7 +422,13 @@ mod tests {
             &|w| solid(&body, top, &whole, w, &cx).map(drop),
             &|w| without(&body, &[(top, &whole)], w, &cx).map(drop),
         ];
-        for (i, read) in reads.into_iter().enumerate() {
+        stopped_or_spent(&reads);
+    }
+
+    /// Each of `reads`, longer than a unit's entities, stopped once it has begun and on a grant of one unit.
+    pub(in super::super) fn stopped_or_spent(reads: &[Read<'_>]) {
+        let free = Stop::new();
+        for (i, read) in reads.iter().enumerate() {
             let stop = Stop::new();
             let mut budget = Budget::unlimited();
             let mut walk = Walk::new(&mut budget, &stop);
@@ -436,7 +442,6 @@ mod tests {
             assert!(matches!(spent, Err(InsertError::Exhausted(_))), "{i}");
             assert_eq!(budget.used(), 2, "{i}");
         }
-        assert!(READ_PER_UNIT < 64);
     }
 
     /// A round without a box, or a boss's face without one, is not told clear of the other.

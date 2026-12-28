@@ -13,7 +13,9 @@
     clippy::indexing_slicing
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, Chamfer, InsertError, Size, blend, blend_step};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, Chamfer, InsertError, KeepError, Size, blend, blend_step,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -412,7 +414,6 @@ fn a_grant_may_end_in_the_second_union() {
     assert_eq!(made.unwrap().done.report.work, whole);
     assert_eq!(spent, whole);
     let (made, spent) = granted(&b, &asks, whole - 1);
-    println!("whole {whole}, one less: {spent}");
     let e = made.unwrap_err();
     let InsertError::Exhausted(x) = e else {
         panic!("{e:?}");
@@ -454,33 +455,75 @@ fn many_posts_clear_of_the_fill_are_read_on_the_budget() {
     assert!(spent <= twenty, "{spent}");
 }
 
-/// The corner filled and a convex edge rounded in one call: clear of the post both are built; where the round's
-/// box meets the post's, it may take what the post stands on.
+/// The corner filled and a convex edge of the floor rounded in one call. Clear of the round the post stands as it
+/// is; where it stands on the round's band too, it goes on down to the round, as beside that edge alone.
 #[test]
 fn a_convex_edge_beside_the_post_may_be_rounded_too() {
-    for end in [5.0, 29.0] {
+    // the round takes 2 - sqrt(4 - u^2) off at u past 28: over the post's last 1 that stays
+    let under = 4.0 * (2.0 - (3.0_f64.sqrt() / 2.0 + 2.0 * fmath::asin(0.5)));
+    for (end, under) in [(5.0, 0.0), (29.0, under)] {
         let b = room(&[block([1.0, 1.0, -1.0], [end, 5.0, 14.0])]);
-        let asks = [
-            corner_filled(&b),
-            BlendAsk {
-                edges: vec![pick(&b, [30.0, 15.0, 0.0])],
-                size: Size::Radius(mm(2.0)),
-                section: Section::Circle,
-            },
-        ];
-        let (made, _) = granted(&b, &asks, u64::MAX);
-        match made {
-            Ok(m) => {
-                let post = 14.0 * 4.0 * (end - 1.0);
-                println!("{end}: built");
-                assert_volume(
-                    &m.done.body,
-                    ROOM + post + 80.0 - 20.0 - 30.0 * spandrel(2.0),
-                );
-            }
-            Err(e) => println!("{end}: {e:?}"),
-        }
+        let made = granted(
+            &b,
+            &[corner_filled(&b), rounded([30.0, 15.0, 0.0], &b)],
+            u64::MAX,
+        )
+        .0;
+        let post = 14.0 * 4.0 * (end - 1.0);
+        let round = 30.0 * spandrel(2.0) - under;
+        assert_volume(&made.unwrap().done.body, ROOM + post + 80.0 - 20.0 - round);
     }
+}
+
+fn rounded(q: [f64; 3], b: &Brep) -> BlendAsk {
+    BlendAsk {
+        edges: vec![pick(b, q)],
+        size: Size::Radius(mm(2.0)),
+        section: Section::Circle,
+    }
+}
+
+/// A round that takes away and whose box meets the post's is not told clear of it, though this one is: the
+/// floor's corner is cut off along x + y = 34. Refused naming that round; without the round it is built.
+#[test]
+fn a_round_not_told_clear_of_the_post_is_refused_by_name() {
+    let corners = [[4.0, 30.0], [30.0, 4.0], [31.0, 31.0]].map(|[x, y]| Point2::new(x, y));
+    let sides = (0..3)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 3]))
+        .collect();
+    let doc = Document::default();
+    let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let cut = made::extrude(&region, &frame.unwrap(), Span::new(mm(-5.0), mm(5.0)), &doc);
+    let whole = room(&[block([1.0, 1.0, -1.0], [5.0, 5.0, 14.0])]);
+    let b = boolean(
+        &whole,
+        &cut.unwrap().body,
+        BooleanOp::Subtract,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let round = rounded([17.0, 17.0, 0.0], &b);
+    let e = granted(&b, &[corner_filled(&b), round], u64::MAX).0;
+    let e = e.unwrap_err();
+    assert!(
+        matches!(
+            &e,
+            InsertError::Kept {
+                cause: KeepError::OtherRound { .. },
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    let alone = granted(&b, &[corner_filled(&b)], u64::MAX).0.unwrap();
+    let off = 26.0 * 26.0 / 2.0 * 4.0;
+    assert_volume(&alone.done.body, ROOM + 224.0 + 80.0 - 20.0 - off);
 }
 
 /// A post a thousandth clear of the fill and one a thousandth into it: the body differs by that sliver

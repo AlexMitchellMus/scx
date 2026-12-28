@@ -215,6 +215,9 @@ struct Reach {
     rounds: Vec<(Point3, [Vec3; 2])>,
 }
 
+/// A boss, and its reach where that is told.
+type Held = (Feature, Option<Reach>);
+
 impl Reach {
     /// The reach of `faces`; `None` where a face or an edge has no box.
     ///
@@ -434,7 +437,7 @@ pub(super) fn standing(
     // each face's loops, its plane and each loop's boss, read once for all the edges that end on it
     let mut loops: BTreeMap<FaceId, Vec<(usize, Loop<'_>)>> = BTreeMap::new();
     let mut planes: BTreeMap<FaceId, Option<Surface>> = BTreeMap::new();
-    let mut read: BTreeMap<(FaceId, usize), Option<(Feature, Option<Reach>)>> = BTreeMap::new();
+    let mut read: BTreeMap<(FaceId, usize), Option<Held>> = BTreeMap::new();
     for ask in asks {
         if matches!(ask.size, Size::Law(_)) {
             continue;
@@ -664,5 +667,39 @@ mod tests {
             assert!(met(1e-6 - 0.5 * fill.doubt), "{size}");
             assert!(!met(1e-6 - 4.0 * fill.doubt), "{size}");
         }
+    }
+    /// The reads before the blend, too: the faces an edge ends on, their loops, and how far a boss reaches.
+    #[test]
+    fn a_read_ends_where_it_is_stopped_or_spent() {
+        use super::super::alone::tests::{Read, faces, posts, stopped_or_spent};
+        let (body, top) = posts(8);
+        let boss: Vec<FaceId> = faces(&body, top, 3).into_iter().collect();
+        let asked = BTreeSet::new();
+        let stop = Stop::new();
+        let reach = Reach::of(
+            &body,
+            &boss,
+            &mut Walk::new(&mut Budget::unlimited(), &stop),
+        );
+        let reach = reach.unwrap().unwrap();
+        // four edges run up from the slab's corners: one is walked over and over
+        let edge = body
+            .face(top)
+            .unwrap()
+            .loops()
+            .next()
+            .unwrap()
+            .uses()
+            .next()
+            .unwrap();
+        let edge = edge.edge().id();
+        let (o, n) = (Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        let reads: [Read<'_>; 4] = [
+            &|w| (0..8).try_for_each(|_| ends(&body, edge, w).map(drop)),
+            &|w| inner(&body, top, &asked, w).map(drop),
+            &|w| Reach::of(&body, &boss, w).map(drop),
+            &|w| reach.along(o, n, w).map(drop),
+        ];
+        stopped_or_spent(&reads);
     }
 }

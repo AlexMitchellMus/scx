@@ -5676,7 +5676,7 @@ fn kept_in_steps(
                 boxes.push(body.face(f).and_then(scx_brep::Face::bounding_box));
             }
             let mut rounds = Vec::new();
-            for m in made.iter() {
+            for m in &made {
                 walk.step()?;
                 if !kept.adding.contains(&m.edge) {
                     let of = at.face(m.face).and_then(scx_brep::Face::bounding_box);
