@@ -860,6 +860,7 @@ mod crease_end;
 mod cusp;
 mod fan;
 mod fitted;
+mod flank;
 mod narrow;
 mod necked;
 mod node;
@@ -2972,88 +2973,6 @@ impl CornerCut {
     }
 }
 
-/// Choose the extra band and fold checks for a straight groove wall in a plane
-/// through the screw axis: a flank, or a floor or crest that runs along the axis.
-/// Read from the ends of the stretch the sweep carries: each lies within the zone
-/// of the plane through the axis and the end further from it. (The common normal
-/// of the two lines says nothing of a wall along the axis: it is rounding there.)
-/// This is only a choice of proof, never a claim of coincidence. A twisted
-/// section's skew sides and a coil's curved profile keep their usual checks.
-fn meridian_flank(surface: &Surface, zone: f64) -> bool {
-    use scx_surface::{Definition, Generator, Motion};
-
-    let Surface::Procedural(p) = surface else {
-        return false;
-    };
-    let Definition::Sweep(sweep) = p.definition() else {
-        return false;
-    };
-    let Motion::Screw(screw) = sweep.motion() else {
-        return false;
-    };
-    let Generator::Line { origin, direction } = sweep.generator() else {
-        return false;
-    };
-    let (axis, range) = (screw.axis().as_vec(), sweep.range());
-    let [p, q] =
-        [range.min(), range.max()].map(|t| axis.cross(origin + direction * t - screw.origin()));
-    p.cross(q).length() <= zone * p.length().max(q.length())
-}
-
-/// How many parts [`Surface::normal_over`] cuts `uv` into on a screw sweep or a net, one for any
-/// other surface: the units its enclosure is charged.
-fn normal_parts(surface: &Surface, uv: Extent2d) -> u64 {
-    use scx_surface::{Definition, Motion};
-
-    let parts = match surface {
-        Surface::Procedural(p) => match p.definition() {
-            Definition::Sweep(sweep) => match sweep.motion() {
-                Motion::Screw(screw) => {
-                    let (lo, hi) = (uv.min().x, uv.max().x);
-                    let inside = screw.stations().iter().filter(|&&t| lo < t && t < hi);
-                    1 + inside.count()
-                }
-                _ => 1,
-            },
-            _ => 1,
-        },
-        _ => surface.jet_parts(uv, usize::MAX).unwrap_or(1),
-    };
-    parts as u64
-}
-
-/// An edge of a screw cut can have no readable middle tangent at a seam (#742).
-/// Over both complete pcurves, bound the sine between the surface normals from
-/// below. This rules out a tangency only: the pair still has to pass the search.
-/// One unit of `budget` for each part of either face its normal is enclosed on.
-fn transverse_screw_edge(edge: Edge<'_>, budget: &mut Budget, stop: &Stop) -> Result<bool, Halt> {
-    stop.check().map_err(|_| Halt::Cancelled)?;
-    let mut uses = edge.uses();
-    let (Some(a), Some(b), None) = (uses.next(), uses.next(), uses.next()) else {
-        return Ok(false);
-    };
-    let boxes = [a, b].map(|u| {
-        let UseGeom::Pcurve { curve, interval } = u.geom() else {
-            return None;
-        };
-        let p = curve.point_over(Ivl::new(interval.min(), interval.max()));
-        Some((
-            u.face().surface(),
-            Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?,
-        ))
-    });
-    let [Some(x), Some(y)] = boxes else {
-        return Ok(false);
-    };
-    let units = normal_parts(x.0, x.1).saturating_add(normal_parts(y.0, y.1));
-    budget.charge(units).map_err(|_| Halt::Exhausted)?;
-    let [Some(x), Some(y)] = [x, y].map(|(s, uv)| s.normal_over(uv)) else {
-        return Ok(false);
-    };
-    let product = x.norm() * y.norm();
-    Ok(product.is_finite() && x.cross(y).norm().lo > (Ivl::from(crate::TIED) * product).hi)
-}
-
 /// The pair `(a, b)`, `a` the lower id; with `touch`, whether their shells touch too.
 /// `speeds` keeps each face's [`band::axis_speeds`] over its box as the pair asks it, by face
 /// and by whether it is read on a procedural face's definition (the bands, module doc,
@@ -3195,11 +3114,23 @@ fn pair<'n, 'b: 'n>(
                 slow_edges.push(e);
             }
             Some(Fold::Tied) | None => {
-                if ![a, b].iter().any(|f| meridian_flank(f.surface(), zone)) {
+                if ![a, b].iter().any(|f| flank::is_meridian(f.surface(), zone)) {
                     tied = tied.or(Some(e));
                     continue;
                 }
-                let transverse = match transverse_screw_edge(edge, budget, stop) {
+                let mut uses = edge.uses().map(|u| match u.geom() {
+                    UseGeom::Pcurve { curve, interval } => {
+                        Some((curve, *interval, u.face().surface()))
+                    }
+                    UseGeom::Point(_) => None,
+                });
+                let transverse = match (uses.next(), uses.next(), uses.next()) {
+                    (Some(Some(x)), Some(Some(y)), None) => {
+                        flank::transverse_screw_edge([x, y], budget, stop)
+                    }
+                    _ => Ok(false),
+                };
+                let transverse = match transverse {
                     Ok(t) => t,
                     Err(h) => return halt(h, open, out),
                 };
@@ -3601,24 +3532,32 @@ fn pair<'n, 'b: 'n>(
             .filter_map(|&e| crate::parting(body.edge(e)?, [ia, ib], zone))
             .fold(FRAC_PI_2, f64::min);
         let by_definition = !shared.is_empty() && band::pads_leave_no_band(pads, allowed, sharpest);
-        let own_speeds = [
+        let mut own_speeds = [None; 2];
+        for (own, (f, bx, pad, acc, grown)) in own_speeds.iter_mut().zip([
             (a, ea, pad_a, accs[0], on_net[0]),
             (b, eb, pad_b, accs[1], on_net[1]),
-        ]
-        .map(|(f, bx, pad, acc, grown)| {
+        ]) {
+            if pad <= 0.0 {
+                continue;
+            }
             // perf: such a pair was refused at once; its bands and asks now run (PF10904).
-            let screw = !shared.is_empty()
+            let wall = !shared.is_empty()
                 && grown >= allowed
                 && acc.length().mm() < allowed
-                && meridian_flank(f.surface(), zone);
-            if (by_definition || screw) && pad > 0.0 {
-                *speeds
-                    .entry((f.id(), true))
-                    .or_insert_with(|| band::axis_speeds(f.surface(), bx))
-            } else {
-                None
-            }
-        });
+                && flank::is_meridian(f.surface(), zone);
+            let key = (f.id(), true);
+            *own = match speeds.get(&key) {
+                Some(&kept) if by_definition || wall => kept,
+                None if by_definition => *speeds
+                    .entry(key)
+                    .or_insert_with(|| band::axis_speeds(f.surface(), bx)),
+                None if wall => match flank::speeds(f.surface(), bx, budget, stop) {
+                    Ok(read) => *speeds.entry(key).or_insert(read),
+                    Err(h) => return halt(h, open, out),
+                },
+                _ => None,
+            };
+        }
         // A face whose accuracy on its net reaches the allowance leaves no room under it:
         // no strip, band or claim read on the net can settle anything, so the pair is refused
         // as its surface would be, decided from the bounds before anything is asked (a draft

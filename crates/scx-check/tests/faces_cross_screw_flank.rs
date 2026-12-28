@@ -18,10 +18,10 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeShape, FaceRecord, Given, RegionId, ShellRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeShape, Face, FaceRecord, Given, RegionId, ShellRecord,
     VertexRecord,
 };
-use scx_check::{Findings, faces_cross};
+use scx_check::{Findings, faces_cross, faces_cross_of_capped};
 use scx_curve::{Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
@@ -227,5 +227,38 @@ fn a_wall_that_comes_back_through_the_flank_is_never_clear() {
             let quiet = f.list.is_empty() && f.undecided.is_empty();
             assert!(!quiet, "h {h}, {name}: {f:?}");
         });
+    }
+}
+
+/// Row PF10904: with less than it takes the pair stays open for its ceiling, whatever the walls'
+/// definitions read before the bands; with enough it is clear.
+#[test]
+fn a_flank_and_a_floor_short_of_work_are_open_never_clear() {
+    let b = sheet(
+        &straight([0.8, 0.0], [0.0, 1.0], 2.0, 1.25),
+        &Affine::IDENTITY,
+    );
+    let faces: Vec<_> = b.faces().map(Face::id).collect();
+    let pair = [(faces[0].min(faces[1]), faces[0].max(faces[1]))].into();
+    let doc = Document::with_resolution(b.resolution());
+    let read = |cap: u64| {
+        let settings = Settings::new().with_proofs(Proofs::Prove);
+        let (mut scratch, stop) = (Scratch::default(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        faces_cross_of_capped(&b, &pair, cap, &mut cx).unwrap()
+    };
+    let enough = read(1 << 24);
+    clear("enough", &enough);
+    let work = enough.spent.work;
+    for cap in [0, 1, 10, 100, 300, 600, 1000, 2000, 3000, work - 1] {
+        let f = read(cap.min(work - 1));
+        assert!(
+            f.list.is_empty() && f.undecided.len() == 1,
+            "{cap} of {work}: {f:?}"
+        );
+        assert!(
+            format!("{:?}", f.undecided[0]).contains("why: Ceiling"),
+            "{cap} of {work}: {f:?}"
+        );
     }
 }
