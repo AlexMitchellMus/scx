@@ -16,7 +16,7 @@
 //! - **Any other edge** of a flank runs along the cross product of their normals, the same
 //!   way about on the new faces as on the old: where that points on from the first new end to the
 //!   second, at both, the edge still runs that way ([`Work::still_runs`]). Asked only where a flank of
-//!   the two tells the turn of both corners.
+//!   the two, the same one, tells the turn of both corners.
 //!
 //! A seam cuts a rim in two arcs, and its end stays while the groove's corners may go past it
 //! more than once, round the whole rim. Which turn the seam's end is counted on is free: it moves
@@ -30,7 +30,7 @@
 //! side of the axis: the sheet past it is then the extension's alone. Where the generator itself runs
 //! through the axis, as a helicoid's does, the other half is as much the face's surface as this one.
 //! A whole section is past the axis where both its ends are and it stays clear of the axis from the
-//! one to the other: a sheet runs over into its opposite one at the axis alone
+//! one to the other, by one and the same flank: a sheet runs over into its opposite one at the axis alone
 //! ([`Work::this_side`], [`clear_of`]).
 //!
 //! **Which flanks tell it** ([`turned`]). A screw's sweep in general does not: a straight line that
@@ -48,6 +48,8 @@
 //! - one turn of the sheet stands off the next, along its normal, by more than four times all that
 //!   the places, their feet and the nets the two flanks are read from may be off by together: else a
 //!   chart a whole turn off, or a foot on the next turn, looks the same;
+//! - all of it with the rounding of the coordinates counted in ([`enclosed`]): far out along the axis
+//!   that may be more than a pitch, and nothing is told;
 //! - the new place's `(u, v)` is on the old generator's side or past the axis, and so is the moved
 //!   point there, each by more than the place's own slack.
 //!
@@ -67,6 +69,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
@@ -75,6 +78,7 @@ use scx_surface::{
     Cylinder, Definition, Generator, Motion, Screw, Surface, Sweep, as_screw_within,
 };
 
+use self::enclosed::{Across, exactly, from as from_axis, place, rad, reached, trial};
 use super::joints::PER_UNIT;
 use super::{SIDES, Work, absent, turn};
 use crate::error::LocalError;
@@ -111,10 +115,11 @@ pub(super) struct Flank {
 /// The points whose hull a generator over its range lies in, in as many blocks as there are to pay
 /// for.
 enum Hull {
-    /// A line's two ends, or a conic's box.
-    Few(Vec<Point3>),
-    /// A NURBS curve's control points, whose weights are positive.
-    Controls(Arc<NurbsCurve<3>>),
+    /// A line's two ends, or a conic's box, enclosed.
+    Few(Vec<Vec3<Ivl>>),
+    /// A NURBS curve's control points, whose weights are positive, and how far the generator may be
+    /// off that curve.
+    Controls(Arc<NurbsCurve<3>>, f64),
 }
 
 impl Hull {
@@ -123,16 +128,17 @@ impl Hull {
         Some(match s.generator() {
             Generator::Line { origin, direction } => {
                 let over = s.range();
-                Self::Few(
-                    [over.min(), over.max()]
-                        .map(|t| origin + direction * t)
-                        .to_vec(),
-                )
+                let at = |t: f64| {
+                    exactly(origin.to_vec()) + exactly(direction).map(|d| d * Ivl::from(t))
+                };
+                Self::Few([over.min(), over.max()].map(at).to_vec())
             }
             Generator::Conic { origin, a, b } => {
-                Self::Few([a + b, a - b, b - a, -a - b].map(|d| origin + d).to_vec())
+                let (o, a, b) = (exactly(origin.to_vec()), exactly(a), exactly(b));
+                Self::Few(vec![o + a + b, o + a - b, o - a + b, o - a - b])
             }
-            Generator::Nurbs(n) | Generator::Meridian { fit: n, .. } => Self::Controls(n),
+            Generator::Nurbs(n) => Self::Controls(n, 0.0),
+            Generator::Meridian { fit, aim, .. } => Self::Controls(fit, aim),
             _ => return None,
         })
     }
@@ -155,10 +161,10 @@ impl Flank {
         };
         let axis = (own.origin(), own.axis().as_vec());
         let (half, one_side) = match sweep(&surface).and_then(Hull::of) {
-            Some(Hull::Few(p)) => half_plane(p.iter().copied(), axis, tol, budget, stop)?,
-            Some(Hull::Controls(n)) => {
-                let controls = n.points().iter().map(|&p| Point3::from_array(p));
-                half_plane(controls, axis, tol, budget, stop)?
+            Some(Hull::Few(p)) => half_plane(p.iter().copied(), axis, [tol; 2], budget, stop)?,
+            Some(Hull::Controls(n, off)) => {
+                let controls = (n.points().iter()).map(|&p| exactly(Vec3::from_array(p)));
+                half_plane(controls, axis, [tol, tol + off], budget, stop)?
             }
             None => return Ok(None),
         };
@@ -173,26 +179,22 @@ impl Flank {
 }
 
 /// The unit direction, square to the axis through `o` along `z`, of the half-plane `points` lie in
-/// to `tol`, the farthest of them ahead; `None` where they lie in no plane through the axis. With it
-/// whether all of them are ahead, by more than `tol`. Two walks, each paid for and the stop looked at
-/// block by block.
+/// to `most`, the farthest of them ahead; `None` where they are not shown to lie in one plane through
+/// the axis. With it whether all of them are shown to be ahead, by more than `least`. Two walks, each
+/// paid for and the stop looked at block by block.
 fn half_plane(
-    points: impl Iterator<Item = Point3> + Clone,
+    points: impl Iterator<Item = Vec3<Ivl>> + Clone,
     (o, z): (Point3, Vec3),
-    tol: f64,
+    [most, least]: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Option<Vec3>, bool), LocalError> {
-    let out = |p: Point3| {
-        let w = p - o;
-        w - z * w.dot(z)
-    };
     let mut far = Vec3::ZERO;
     for (i, p) in points.clone().enumerate() {
         if i % PER_UNIT == 0 {
             turn(1, budget, stop)?;
         }
-        let r = out(p);
+        let r = trial(p.map(Ivl::mid).to_point(), (o, z));
         if r.length() > far.length() {
             far = r;
         }
@@ -200,25 +202,26 @@ fn half_plane(
     let Some(e) = far.normalized().map(UnitVec3::as_vec) else {
         return Ok((None, false));
     };
-    let aside = z.cross(e);
+    let (Some(ahead), Some(aside)) = (Across::near(e, z), Across::new(e, z)) else {
+        return Ok((None, false));
+    };
     let mut one_side = true;
     for (i, p) in points.enumerate() {
         if i % PER_UNIT == 0 {
             turn(1, budget, stop)?;
         }
-        let r = out(p);
-        // a NaN lies in no plane
-        let within = r.dot(aside).abs() <= tol;
-        if !within {
+        let w = reached(o, p);
+        if !aside.within(w, most) {
             return Ok((None, false));
         }
-        one_side &= r.dot(e) > tol;
+        one_side &= ahead.beyond(w, least);
     }
     Ok((Some(e), one_side))
 }
 
 /// Whether `curve` over `span` stays farther than `least` from the axis through `o` along `z`: the
-/// controls of each of its pieces there lie beyond one plane along the axis that far off. `false`
+/// controls of each of its pieces there are shown to lie beyond one plane along the axis that far
+/// off. `false`
 /// where that is not shown, and for no NURBS curve. A unit for each piece, with a look at the stop.
 fn clear_of(
     curve: &Curve,
@@ -242,15 +245,20 @@ fn clear_of(
         if !(from < to && from < span.max() && to > span.min()) {
             continue;
         }
-        let out = |p: &[f64; 3]| {
-            let w = Point3::from_array(*p) - o;
-            w - z * w.dot(z)
-        };
-        let middle = controls.iter().map(out).fold(Vec3::ZERO, |a, b| a + b);
-        let Some(e) = middle.normalized().map(UnitVec3::as_vec) else {
+        let at = |p: &[f64; 3]| Point3::from_array(*p);
+        let middle = (controls.iter())
+            .map(|p| trial(at(p), (o, z)))
+            .fold(Vec3::ZERO, |a, b| a + b);
+        let Some(e) = middle
+            .normalized()
+            .and_then(|e| Across::near(e.as_vec(), z))
+        else {
             return Ok(false);
         };
-        if !controls.iter().all(|p| out(p).dot(e) > least) {
+        if !controls
+            .iter()
+            .all(|p| e.beyond(from_axis(o, at(p)), least))
+        {
             return Ok(false);
         }
         found = true;
@@ -311,6 +319,22 @@ impl Turned {
     }
 }
 
+/// The flanks that tell of both of two places that they are past the axis (`past`), or that they are
+/// not, of what the flanks at each `told`: none where those at one place do not agree
+/// ([`Turned::agreed`]), and none where one flank tells the one place and another the other.
+fn witnesses([first, last]: [&[(FaceId, Turned)]; 2], past: bool) -> Vec<FaceId> {
+    let so = |told: &[(FaceId, Turned)]| {
+        let all: Vec<Turned> = told.iter().map(|(_, t)| *t).collect();
+        Turned::agreed(&all).is_some_and(|t| t.past_axis == past)
+    };
+    if !(so(first) && so(last)) {
+        return Vec::new();
+    }
+    (first.iter().map(|(f, _)| *f))
+        .filter(|f| last.iter().any(|(g, _)| g == f))
+        .collect()
+}
+
 /// How the flank `was`, moved by `by` along its normal to `now`, turns about the axis through `o`
 /// along `k` between the corner `old` and the place `to`, whose feet on the one and the other are
 /// `feet`, each with its distance; `None` wherever that is not proved (module docs, **Which
@@ -329,9 +353,11 @@ fn turned(
     let far = old.distance(o).max(to.distance(o));
     let about = |s: &Screw| {
         let (w, z) = (s.origin() - o, s.axis().as_vec());
-        let off = (w - k * w.dot(k)).length();
-        let lean = k.cross(z).length() * far.max(w.length());
-        (off <= tol && lean <= tol).then(|| z.dot(k).signum())
+        let axis = exactly(k);
+        let long = axis.norm();
+        let off = from_axis(o, s.origin()).cross(axis).norm() / long;
+        let lean = axis.cross(exactly(z)).norm() / long * Ivl::from(far.max(w.length()));
+        (off.hi <= tol && lean.hi <= tol).then(|| z.dot(k).signum())
     };
     let (za, zb) = (about(sa)?, about(sb)?);
     let (first, last) = (sa.turn_at(from.x), sb.turn_at(at.x));
@@ -342,47 +368,63 @@ fn turned(
     }
     // What the two nets may stand off their sweeps, and what is told of a place at all.
     let gaps = was.gap + now.gap;
-    let slack = tol + gaps + off.max(miss);
+    // each foot's distance as it was found, or as its place encloses it where that is more
+    let mut feet = off.max(miss);
+    for (s, uv, p) in [(&was.surface, from, old), (&now.surface, at, to)] {
+        feet = feet.max(reached(p, place(s, uv)?.0).norm().hi);
+    }
+    let slack = tol + gaps + feet;
     let near = sa.pitch().abs() / 16.0 + tol + gaps;
     // How far out along the half-plane the old generator's point at `v` is, and the new one's: the
     // same place moved by `by`, or the two are not charted alike. Both are read at the old corner's
-    // own turn: the one rigid motion carries them to every other.
+    // own turn: the one rigid motion carries them to every other. All of it is enclosed, so where
+    // the places' own rounding is as large as what is asked nothing is told.
     let z = sa.axis().as_vec();
     let (sin, cos) = fmath::sin_cos(first);
     let e = half * cos + z.cross(half) * sin;
+    let (ahead, aside) = (Across::near(e, z)?, Across::new(e, z)?);
     let out = |v: f64| {
         let uv = Point2::new(from.x, v);
-        let (p, q) = (was.surface.point(uv), now.surface.point(uv));
-        let n = was.surface.normal(uv, SIDES)?.as_vec();
+        let ((p, n), (q, _)) = (place(&was.surface, uv)?, place(&now.surface, uv)?);
+        // the way the face's own normal goes, by which its move is counted
+        let way = was.surface.normal(uv, SIDES)?.as_vec().dot(n.map(Ivl::mid));
         // The next turn stands off along the normal by this much, and a chart a turn off by no less:
         // a place, its foot or a chart is known for this turn's own only well within it.
-        let next = sa.pitch().abs() * n.dot(z).abs();
-        let own = 4.0 * slack < next;
-        let moved = p + n * by;
-        let aside = (p - sa.origin()).dot(z.cross(e)).abs();
-        (own && moved.distance(q) <= tol && aside <= tol)
-            .then(|| [(p - sa.origin()).dot(e), (q - sa.origin()).dot(e)])
+        let next = Ivl::from(sa.pitch()) * n.dot(exactly(z));
+        let own = 4.0 * (slack + p.map(|x| Ivl::from(rad(x))).norm().hi) < next.mig();
+        let shift = Ivl::from(if way < 0.0 { -by } else { by });
+        let off = p + n.map(|n| n * shift) - q;
+        let (p, q) = (reached(sa.origin(), p), reached(sa.origin(), q));
+        (own && off.norm().hi <= tol && aside.within(p, tol))
+            .then(|| [ahead.along(p), ahead.along(q)])
     };
     let ([was_out, _], [there, moved]) = (out(from.y)?, out(at.y)?);
-    if was_out.abs() <= near {
+    let side = if was_out.lo > near {
+        1.0
+    } else if was_out.hi < -near {
+        -1.0
+    } else {
         return None;
-    }
-    let side = was_out.signum();
-    let past_axis = match [there * side, moved * side] {
-        [a, b] if a > near && b > near => false,
+    };
+    let past_axis = match [there, moved].map(|x| x * Ivl::from(side)) {
+        [a, b] if a.lo > near && b.lo > near => false,
         // The old generator is on this side over all its range, so a place past the axis is on the
         // extension; on a generator that runs through the axis it may be the face's own.
-        [a, b] if was.one_side && a < -near && b < -near => true,
+        [a, b] if was.one_side && a.hi < -near && b.hi < -near => true,
         _ => return None,
     };
     let by = last * zb - first * za;
-    let square = |p: Point3| {
-        let w = p - o;
-        w - k * w.dot(k)
-    };
+    // The places from the axis, each turned by a right angle about it: the angle is the same.
+    let square = |p: Point3| exactly(k).cross(from_axis(o, p));
     let (a, b) = (square(old), square(to));
+    let (sin, cos) = (a.cross(b).dot(exactly(k)), a.dot(b));
+    // known by its place to the tolerance
+    let round = a.norm().hi.max(b.norm().hi);
+    if (rad(sin) + rad(cos)) * round > 0.5 * tol * (a.norm() * b.norm()).lo {
+        return None;
+    }
     // but for whole turns
-    let seen = fmath::atan2(a.cross(b).dot(k), a.dot(b));
+    let seen = fmath::atan2(sin.mid(), cos.mid());
     // the generator's own point went round by the rest: a small part of a turn, or half a turn
     // or so where the place is one the generator has past the axis
     let way = seen + ((by - seen) / TAU).round() * TAU;
@@ -599,14 +641,14 @@ impl Work<'_, '_> {
         Ok(turned([&was, &now], by, axis, [old, to], feet, self.tol))
     }
 
-    /// What the flanks among `faces`, each about its own axis, tell together of the way between the
-    /// place `old` of a corner of theirs and the place `p` on the new ones ([`turned`]).
+    /// What each of the flanks among `faces`, about its own axis, tells of the way between the place
+    /// `old` of a corner of theirs and the place `p` on the new ones ([`turned`]).
     fn flanks_tell(
         &mut self,
         faces: &[FaceId],
         old: Point3,
         p: Point3,
-    ) -> Result<Option<Turned>, LocalError> {
+    ) -> Result<Vec<(FaceId, Turned)>, LocalError> {
         let mut told = Vec::new();
         for &f in faces {
             let Some(now) = self.flank(f, true)? else {
@@ -615,9 +657,9 @@ impl Work<'_, '_> {
             let Some(axis) = screw(&now.surface).map(|s| (s.origin(), s.axis().as_vec())) else {
                 continue;
             };
-            told.extend(self.turned_on(f, axis, [old, p])?);
+            told.extend(self.turned_on(f, axis, [old, p])?.map(|t| (f, t)));
         }
-        Ok(Turned::agreed(&told))
+        Ok(told)
     }
 
     /// Whether the place `p`, met for a corner of the faces `faces` that was at `old`, is on a
@@ -635,11 +677,11 @@ impl Work<'_, '_> {
         p: Point3,
     ) -> Result<bool, LocalError> {
         let told = self.flanks_tell(faces, old, p)?;
-        Ok(told.is_some_and(|t| t.past_axis))
+        Ok(!witnesses([&told, &told], true).is_empty())
     }
 
     /// Of the sections `ps` of the faces `fins`, for an edge that ended at `old`, those not shown to be
-    /// past the axis of a flank among them over their whole span; `None` where that is all or none.
+    /// past the axis of one and the same flank among them over their whole span; `None` where that is all or none.
     ///
     /// # Errors
     ///
@@ -653,30 +695,29 @@ impl Work<'_, '_> {
         if ps.len() < 2 {
             return Ok(None);
         }
-        let mut axes = Vec::new();
-        for &f in fins {
-            if let (Some(was), Some(now)) = (self.flank(f, false)?, self.flank(f, true)?)
-                && was.one_side
-                && let Some(s) = screw(&now.surface)
-            {
-                axes.push(((s.origin(), s.axis().as_vec()), now.gap));
-            }
-        }
-        if axes.is_empty() {
-            return Ok(None);
-        }
         let mut kept = Vec::with_capacity(ps.len());
         for p in ps {
             turn(1, self.budget, self.stop)?;
-            let mut past = true;
-            for t in [p.span.min(), p.span.max()] {
-                past = past && self.past_axis(fins, old, p.curve.point(t))?;
-            }
-            for &(axis, gap) in &axes {
-                // how far the curve may be off the sheet
-                let off = p.on_surfaces.unwrap_or(p.near).max(p.near).mm();
-                let least = self.tol + gap + off;
-                past = past && clear_of(&p.curve, p.span, axis, least, self.budget, self.stop)?;
+            let [a, b] = [p.span.min(), p.span.max()].map(|t| p.curve.point(t));
+            let first = self.flanks_tell(fins, old, a)?;
+            let last = if first.is_empty() {
+                Vec::new()
+            } else {
+                self.flanks_tell(fins, old, b)?
+            };
+            // how far the curve may be off the sheet
+            let off = p.on_surfaces.unwrap_or(p.near).max(p.near).mm();
+            let mut past = false;
+            for f in witnesses([&first, &last], true) {
+                let Some(now) = self.flank(f, true)? else {
+                    continue;
+                };
+                let Some(s) = screw(&now.surface) else {
+                    continue;
+                };
+                let axis = (s.origin(), s.axis().as_vec());
+                let least = self.tol + now.gap + off;
+                past = past || clear_of(&p.curve, p.span, axis, least, self.budget, self.stop)?;
             }
             if !past {
                 kept.push(p.clone());
@@ -769,14 +810,20 @@ impl Work<'_, '_> {
                 return Ok(now * was.signum() > least);
             }
         }
-        // The way along the flank says nothing of an edge whose corners are not known to be the old
-        // ones gone round: that one is read as any other.
+        // The way along a flank says nothing of an edge whose corners are not known, by that one flank,
+        // to be the old ones gone round: such an edge is read as any other.
+        let mut told = [Vec::new(), Vec::new()];
         let corners = self.body.edge(e).ok_or_else(|| absent(e.into()))?.ends();
-        for (v, to) in corners.into_iter().zip(ends) {
+        for ((v, to), told) in corners.into_iter().zip(ends).zip(&mut told) {
             let old = (self.body.vertex(v).ok_or_else(|| absent(v.into()))?).point();
-            if (self.flanks_tell(&pair, old, to)?).is_none_or(|t| t.past_axis) {
+            *told = self.flanks_tell(&pair, old, to)?;
+            if told.is_empty() {
                 return Ok(false);
             }
+        }
+        let [first, last] = &told;
+        if witnesses([first, last], false).is_empty() {
+            return Ok(false);
         }
         let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -827,5 +874,6 @@ impl Work<'_, '_> {
     }
 }
 
+mod enclosed;
 #[cfg(test)]
 mod tests;
