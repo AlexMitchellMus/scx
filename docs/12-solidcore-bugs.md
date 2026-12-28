@@ -8118,7 +8118,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481): 1198.805513 (+6.9e-4) and 1117.606482 (+6.55e-2).
 - scx: 1198.804815 (-5e-6) and 1117.540908 (-6.2e-5), 34 faces, warned (sampled steps owed) under Sample.
 - Row: none (scx right). A family with `twisted-notch-bottom-round-volume`. Evidence: `tests/swept.rs` `rounds_along_a_twisted_path_meet_the_screw_derivation`.
-- Lab case `twisted_bar`: a square of 8 swept 10 with a full turn, its four swept edges rounded 1. Truth 572.511276, h times the slice's area (the integral in the case's script). solidcore 573.446481 (+0.935), scx 572.511217. The end's outline then rounded 0.25: truth 571.997249 by level slices, solidcore 572.729282 (+0.732), scx 571.997190.
+- Lab case `twisted_bar`: a square of 8 swept 10 with a full turn, its four swept edges rounded 1. Truth 572.511276, h times the slice's area (the integral in the case's script). solidcore 573.446481 (+0.935), scx 572.511217. The end's outline then rounded 0.25: truth 571.997249 by level slices, solidcore 572.729282 (+0.732; 572.729276 on NURBS inputs), scx 571.997190. That body on analytic inputs isn't read into scx: a pcurve is 6.8e-4 mm off its curve. Rounded 1 instead, the user's design: truth 564.597233 by the same slices, solidcore 565.064836 (+0.468), scx refuses (row PF11065).
 - Seen: pin 784a872481, 1551075095.
 
 ### `closed-mesh-negative-zero-reads-open`

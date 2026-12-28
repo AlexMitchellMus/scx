@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 // A user's design (55, 2026-12-28) from its plain values: a square of 8 swept 10 straight up while it
 // turns a whole turn, the four edges its corners sweep rounded 1, then the whole outline of the end
-// face rounded 1 in a second blend.
+// face rounded 1 in a second blend. That last round is the point `design`, refused today (PF11065), so
+// the sliders open with the end left sharp; `end` at round is the design.
 //
 // The section is `w` by `d` about the path, `h` high, turned `twist` degrees on the way. `along`
 // blends the four swept edges by `along_size`; `end` then blends the end face's outline, the arcs the
@@ -28,7 +29,7 @@ let h          = param("h", 10.0, #{ min: 1.0, max: 100.0, unit: "mm" });
 let twist      = param("twist", 360.0, #{ min: 0.0, max: 360.0, unit: "deg" });
 let along      = choice("along", "round", ["none", "round", "chamfer"]);   // the edges the corners sweep
 let along_size = param("along_size", 1.0, #{ min: 0.05, max: 10.0, unit: "mm" });
-let end        = choice("end", "round", ["none", "round", "chamfer"]);     // the end face's outline, after them
+let end        = choice("end", "none", ["none", "round", "chamfer"]);      // the end face's outline, after them
 let end_size   = param("end_size", 1.0, #{ min: 0.05, max: 10.0, unit: "mm" });
 
 fn turn(p, a) { [p[0] * cos(a) - p[1] * sin(a), p[0] * sin(a) + p[1] * cos(a)] }
