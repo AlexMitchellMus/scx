@@ -5,6 +5,7 @@ use super::{Affine, BTreeSet, Brep, Cx, Done, FaceId, Moved, OffsetError, Surfac
 use crate::OffsetDefect;
 use scx_boolean::BooleanOp;
 use scx_brep::{FaceSide, Origin, Origins, op::Report};
+use scx_num::extent3d::Extent3d;
 use scx_num::{expansion::Expansion, frame::Frame, interval::Ivl, units::Length, vector3d::Point3};
 
 /// Subtraction of the two rounded cylinder origins can leave a
@@ -75,7 +76,7 @@ fn internal_contact(
         let centre = c.frame().origin() + delta;
         let r = c.radius().mm();
         let own = if carried {
-            span(wall, centre, axis, cx, &mut budget)?
+            span(wall, centre, axis, cx, &mut budget)?.map(|s| s.heights)
         } else {
             None
         };
@@ -96,7 +97,7 @@ fn internal_contact(
                 continue;
             }
             if let Some(a) = own
-                && let Some(b) = span(f, centre, axis, cx, &mut budget)?
+                && let Some(Span { heights: b, .. }) = span(f, centre, axis, cx, &mut budget)?
                 && (a[0] - b[1]).max(b[0] - a[1]) > zone
             {
                 continue;
@@ -111,8 +112,8 @@ fn internal_contact(
                 let clear = |p: Point3| (p - centre).dot(side) > strip;
                 let mut apart = true;
                 for u in f.uses() {
-                    super::tick(cx, &mut budget)?;
                     let edge = u.edge();
+                    pay_edge(edge, cx, &mut budget)?;
                     apart = if straight(edge) {
                         clear(edge.start().point()) && clear(edge.end().point())
                     } else {
@@ -252,7 +253,7 @@ pub(super) fn translate(
         && ids.iter().all(|&id| {
             body.face(id)
                 .and_then(scx_brep::Face::bounding_box)
-                .and_then(|a| scx_num::extent3d::Extent3d::from_corners(a.min() + v, a.max() + v))
+                .and_then(|a| Extent3d::from_corners(a.min() + v, a.max() + v))
                 .is_some_and(|moved| moved.min_distance(&b) > body.resolution().zone().mm())
         })
     {
@@ -492,6 +493,8 @@ impl Overhang {
         let zone = body.resolution().zone().mm();
         let origin = self.cylinder.frame().origin();
         let centre = origin + axis * (self.foot - origin).dot(axis) + v;
+        // A post exactly the resolution past a tangency is not kept here:
+        // the local move leaves an unsound body on some of them.
         let gap = zone + 64. * f64::EPSILON * (centre.max_dimension() + v.length() + r);
         let on_wall = |e: scx_brep::Edge<'_>| borders(e, self.wall);
         // The rim under the post, its two ends, and an exposed arc.
@@ -539,7 +542,7 @@ impl Overhang {
                 }
                 on.push(e);
                 sides.extend(e.fins().map(|f| f.face));
-            } else if !beyond(e, centre, r + gap) {
+            } else if !beyond(e, centre, r + gap, cx, budget)? {
                 return Ok(false);
             }
         }
@@ -629,7 +632,11 @@ impl Overhang {
             // A side of the rim ends at the foot, on the rim read above.
             // Another face that ends there is met only at an edge that
             // comes up to it, and one that goes on above it by its box.
-            let Some([_, high]) = span(f, self.foot, axis, cx, budget)? else {
+            let Some(Span {
+                heights: [_, high],
+                around,
+            }) = span(f, self.foot, axis, cx, budget)?
+            else {
                 return Ok(false);
             };
             if high < -gap || (high <= gap && sides.contains(&f.id())) {
@@ -637,19 +644,22 @@ impl Overhang {
             }
             if high <= gap {
                 for u in f.uses() {
-                    super::tick(cx, budget)?;
-                    if !beyond(u.edge(), centre, r + gap) {
+                    if !beyond(u.edge(), centre, r + gap, cx, budget)? {
                         return Ok(false);
                     }
                 }
                 continue;
             }
-            let Some(b) = f.bounding_box() else {
+            let around = match around {
+                None => around_face(f, cx, budget)?,
+                known => known,
+            };
+            let Some((b, acc)) = around else {
                 return Ok(false);
             };
             let half = b.size() * 0.5;
             let mid = b.min() + half - centre;
-            if (mid - axis * mid.dot(axis)).length() - half.length() <= r + gap {
+            if (mid - axis * mid.dot(axis)).length() - half.length() <= r + gap + acc {
                 return Ok(false);
             }
         }
@@ -663,6 +673,9 @@ impl Overhang {
     /// connected piece of boundary above the foot is inside the wall or
     /// outside it as a whole. An opening that bites the rim adds no
     /// inner loop to any face: only what it has above the foot tells.
+    /// A bite is passed over only if it is seen to be thinner than the
+    /// resolution, with every doubt about its height added to it. Doubt
+    /// about a distance from the axis counts against the clearance.
     /// `false` where a face is not read.
     fn full(
         &self,
@@ -672,35 +685,46 @@ impl Overhang {
     ) -> Result<bool, OffsetError> {
         let r = self.cylinder.radius().mm();
         let far = self.foot - self.cylinder.frame().origin();
-        let gap = body.resolution().zone().mm()
-            + 64. * f64::EPSILON * (self.foot.max_dimension() + far.length() + r);
+        let zone = body.resolution().zone().mm();
+        let gap = zone + 64. * f64::EPSILON * (self.foot.max_dimension() + far.length() + r);
         let frame = self.cylinder.frame();
         let across = [frame.x().as_vec(), frame.y().as_vec()];
-        let outside = |p: Point3| {
-            let [x, y] = across.map(|d| (p - frame.origin()).dot(d));
-            scx_num::fmath::hypot(x, y) > r + gap
+        let outside = |v: scx_brep::Vertex<'_>| {
+            let [x, y] = across.map(|d| (v.point() - frame.origin()).dot(d));
+            scx_num::fmath::hypot(x, y) > r + gap + recorded(v.accuracy())
         };
-        let clear = |b: &scx_num::extent3d::Extent3d| {
+        let clear = |(b, acc): (Extent3d, f64)| {
             let [x, y] = across.map(|d| {
                 let [low, high] = b.span_along(frame.origin(), d);
                 low.max(-high).max(0.)
             });
-            scx_num::fmath::hypot(x, y) > r + gap
+            scx_num::fmath::hypot(x, y) > r + gap + acc
         };
         for f in body.faces() {
             super::tick(cx, budget)?;
             if self.picked().contains(&f.id()) || Some(f.id()) == self.landing {
                 continue;
             }
-            let Some([low, high]) = span(f, self.foot, self.out, cx, budget)? else {
+            let Some(Span {
+                heights: [low, high],
+                around,
+            }) = span(f, self.foot, self.out, cx, budget)?
+            else {
                 return Ok(false);
             };
-            if high <= gap || f.bounding_box().is_some_and(|b| clear(&b)) {
+            if high < zone {
+                continue;
+            }
+            let around = match around {
+                None => around_face(f, cx, budget)?,
+                known => known,
+            };
+            if around.is_some_and(clear) {
                 continue;
             }
             // Wholly above the foot, one point tells of the whole face.
-            if low > gap {
-                if f.uses().next().is_some_and(|u| outside(u.start().point())) {
+            if low > zone {
+                if f.uses().next().is_some_and(|u| outside(u.start())) {
                     continue;
                 }
                 return Ok(false);
@@ -712,21 +736,24 @@ impl Overhang {
                 return Ok(false);
             }
             for u in f.uses() {
-                super::tick(cx, budget)?;
                 let e = u.edge();
-                let Some([low, high]) = heights(e, self.foot, self.out) else {
+                let Some([low, high]) = heights(e, self.foot, self.out, cx, budget)? else {
                     return Ok(false);
                 };
-                if high <= gap {
+                if high < zone {
                     continue;
                 }
-                let (a, b) = (e.start().point(), e.end().point());
+                let (a, b) = (e.start(), e.end());
                 let out = if straight(e) {
-                    outside(if (b - a).dot(self.out) > 0. { b } else { a })
-                } else if low > gap {
+                    outside(if (b.point() - a.point()).dot(self.out) > 0. {
+                        b
+                    } else {
+                        a
+                    })
+                } else if low > zone {
                     outside(a)
                 } else {
-                    e.bounding_box().is_some_and(|b| clear(&b))
+                    around_edge(e, cx, budget)?.is_some_and(clear)
                 };
                 if !out {
                     return Ok(false);
@@ -799,54 +826,177 @@ impl Overhang {
     }
 }
 
-/// The least and the greatest height of `f` over `o` along `axis`. A
-/// plane face, and a cylinder's between its rims, lie between their
-/// edges. Any other is read by its box.
+/// A box, and how far what is in it may stand off it by the records.
+type Around = (Extent3d, f64);
+
+/// What [`span`] reads of a face.
+struct Span {
+    /// The least and the greatest height, every doubt taken outward.
+    heights: [f64; 2],
+    /// The face's box, where the heights are from it.
+    around: Option<Around>,
+}
+
+fn recorded(r: Option<&scx_num::cert::Recorded>) -> f64 {
+    r.map_or(0., |r| r.acc.length().mm())
+}
+
+/// `n` units of work, asked for before they are done.
+fn pay(n: usize, cx: &mut Cx<'_>, budget: &mut scx_num::budget::Budget) -> Result<(), OffsetError> {
+    if cx.stop.is_set() {
+        return Err(OffsetError::Stopped);
+    }
+    let n = n as u64;
+    cx.scratch.note_charged(n);
+    budget.charge(n).map_err(|_| OffsetError::Exhausted)
+}
+
+fn knots(c: &scx_curve::Curve) -> usize {
+    match c {
+        scx_curve::Curve::Nurbs(n) => n.knots().len(),
+        _ => 0,
+    }
+}
+
+/// For an edge's box, which can be made on this first read.
+fn pay_edge(
+    e: scx_brep::Edge<'_>,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<(), OffsetError> {
+    let held = match e.shape() {
+        scx_brep::EdgeShape::Curve { curve, .. } => knots(curve),
+        scx_brep::EdgeShape::Collapsed => 0,
+    };
+    pay(1 + held, cx, budget)
+}
+
+fn around_edge(
+    e: scx_brep::Edge<'_>,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Option<Around>, OffsetError> {
+    pay_edge(e, cx, budget)?;
+    let acc = [e.start(), e.end()]
+        .iter()
+        .fold(recorded(e.accuracy()), |a, v| a.max(recorded(v.accuracy())));
+    let b = match e.shape() {
+        scx_brep::EdgeShape::Curve { .. } => e.curve_box(),
+        scx_brep::EdgeShape::Collapsed => Extent3d::from_point(e.start().point()),
+    };
+    Ok(b.map(|b| (b, acc)))
+}
+
+/// A face's box and the largest record of its rim. The uses, the knots
+/// of the trims and what the surface holds are paid before each is read,
+/// as `scx_local`'s `room::Faces::of` pays them.
+fn around_face(
+    f: scx_brep::Face<'_>,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Option<Around>, OffsetError> {
+    use scx_brep::UseGeom;
+    use scx_curve::Curve2;
+    for u in f.uses() {
+        // Once for the box, twice for the records.
+        let held = match u.geom() {
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(n),
+                ..
+            } => n.knots().len(),
+            UseGeom::Pcurve {
+                curve: Curve2::OnChart(c),
+                ..
+            } => knots(c.curve()),
+            _ => 0,
+        };
+        pay(3 + held, cx, budget)?;
+    }
+    let held = f.uv_box().map_or(0, |uv| f.surface().box_work(uv));
+    pay(1 + held, cx, budget)?;
+    let acc = f.rim_accuracy().map_or(0., |a| a.length().mm());
+    Ok(f.surface_box().map(|b| (b, acc)))
+}
+
+/// The least and the greatest of `ends`, taken outward by `acc` and by
+/// the rounding of heights over a point at most `reach` away.
+fn outward([a, b]: [f64; 2], acc: f64, reach: f64) -> [f64; 2] {
+    let doubt = acc + 64. * f64::EPSILON * reach;
+    [a.min(b) - doubt, a.max(b) + doubt]
+}
+
+fn box_heights((b, acc): Around, o: Point3, axis: Vec3) -> [f64; 2] {
+    let reach = (b.min() - o).length().max((b.max() - o).length());
+    outward(b.span_along(o, axis), acc, reach)
+}
+
+/// The heights of `f` over `o` along `axis`. A plane face, and a
+/// cylinder's between its rims, lie between their edges. Any other is
+/// read by its box.
 fn span(
     f: scx_brep::Face<'_>,
     o: Point3,
     axis: Vec3,
     cx: &mut Cx<'_>,
     budget: &mut scx_num::budget::Budget,
-) -> Result<Option<[f64; 2]>, OffsetError> {
+) -> Result<Option<Span>, OffsetError> {
     if !matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)) {
-        return Ok(f.bounding_box().map(|b| b.span_along(o, axis)));
+        return Ok(around_face(f, cx, budget)?.map(|b| Span {
+            heights: box_heights(b, o, axis),
+            around: Some(b),
+        }));
     }
     let [mut low, mut high] = [f64::INFINITY, f64::NEG_INFINITY];
     for u in f.uses() {
-        super::tick(cx, budget)?;
-        let Some([a, b]) = heights(u.edge(), o, axis) else {
+        let Some([a, b]) = heights(u.edge(), o, axis, cx, budget)? else {
             return Ok(None);
         };
         (low, high) = (low.min(a), high.max(b));
     }
-    Ok(Some([low, high]))
+    Ok(Some(Span {
+        heights: [low, high],
+        around: None,
+    }))
 }
 
 /// The same for an edge: a line's by its ends, a circle's by the whole
 /// of it, any other's by its box.
-fn heights(e: scx_brep::Edge<'_>, o: Point3, axis: Vec3) -> Option<[f64; 2]> {
+fn heights(
+    e: scx_brep::Edge<'_>,
+    o: Point3,
+    axis: Vec3,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Option<[f64; 2]>, OffsetError> {
     use scx_brep::EdgeShape;
     use scx_curve::Curve;
-    let at = |p: Point3| (p - o).dot(axis);
-    Some(match e.shape() {
+    let (ends, reach) = match e.shape() {
         EdgeShape::Curve {
             curve: Curve::Line(_),
             ..
         } => {
-            let (a, b) = (at(e.start().point()), at(e.end().point()));
-            [a.min(b), a.max(b)]
+            let [a, b] = [e.start(), e.end()].map(|v| v.point() - o);
+            ([a.dot(axis), b.dot(axis)], a.length().max(b.length()))
         }
         EdgeShape::Curve {
             curve: Curve::Circle(c),
             ..
         } => {
-            let h = at(c.frame().origin());
-            let r = c.radius().mm() * c.frame().z().as_vec().cross(axis).length();
-            [h - r, h + r]
+            let q = c.frame().origin() - o;
+            let h = q.dot(axis);
+            let r = c.radius().mm();
+            let tilt = r * c.frame().z().as_vec().cross(axis).length();
+            ([h - tilt, h + tilt], q.length() + r)
         }
-        _ => e.bounding_box()?.span_along(o, axis),
-    })
+        _ => {
+            return Ok(around_edge(e, cx, budget)?.map(|b| box_heights(b, o, axis)));
+        }
+    };
+    super::tick(cx, budget)?;
+    let acc = [e.start(), e.end()]
+        .iter()
+        .fold(recorded(e.accuracy()), |a, v| a.max(recorded(v.accuracy())));
+    Ok(Some(outward(ends, acc, reach)))
 }
 
 /// Whether the edge has just two fins, one of them on `id`.
@@ -866,15 +1016,22 @@ fn straight(e: scx_brep::Edge<'_>) -> bool {
 
 /// Whether every point of `e` is farther than `reach` from `p`: a line
 /// by its nearest point, any other by its box.
-fn beyond(e: scx_brep::Edge<'_>, p: Point3, reach: f64) -> bool {
+fn beyond(
+    e: scx_brep::Edge<'_>,
+    p: Point3,
+    reach: f64,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<bool, OffsetError> {
+    pay_edge(e, cx, budget)?;
     if straight(e) {
         let (a, b) = (e.start().point(), e.end().point());
         let ab = b - a;
         let t = ((p - a).dot(ab) / ab.dot(ab)).clamp(0., 1.);
-        return (a + ab * t - p).length() > reach;
+        return Ok((a + ab * t - p).length() > reach);
     }
-    e.bounding_box()
-        .is_some_and(|b| b.min_distance_to_point(p) > reach)
+    Ok(e.bounding_box()
+        .is_some_and(|b| b.min_distance_to_point(p) > reach))
 }
 
 fn carry(

@@ -35,9 +35,46 @@ fn add(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Brep {
 }
 /// A cube of 20 mm, its top at z = 10, and a post of radius 3 across its rim x = 10.
 fn posted(cx: &mut Cx<'_>) -> Brep {
-    let stock = block([-10.; 3], [20.; 3], cx);
-    let post = rod(8., 10., 3., 6., cx);
+    posted_on(10., cx)
+}
+/// The same with the top of the stock at `z`.
+fn posted_on(z: f64, cx: &mut Cx<'_>) -> Brep {
+    let stock = block([-10., -10., z - 20.], [20.; 3], cx);
+    let post = rod(8., z, 3., 6., cx);
     add(&stock, &post, cx)
+}
+/// Moved along x by a power of two. No height changes, not in the last digit either.
+fn slid(b: &Brep) -> Brep {
+    let d = Document::default();
+    let mut e = b.edit();
+    e.transform(&Affine::translation(Vec3::X * 1_073_741_824.), &d)
+        .unwrap();
+    e.finish(&d).unwrap().0
+}
+/// A cut from below over x = 6.5 to 8.5, its roof at `at(x)`.
+fn from_below(at: impl Fn(f64) -> f64, cx: &mut Cx<'_>) -> Brep {
+    let [a, b] = [6.5, 8.5];
+    let low = -40.;
+    let p = [
+        [a, -1., low],
+        [b, -1., low],
+        [b, 1., low],
+        [a, 1., low],
+        [a, -1., at(a)],
+        [b, -1., at(b)],
+        [b, 1., at(b)],
+        [a, 1., at(a)],
+    ]
+    .map(|[x, y, z]| Point3::new(x, y, z));
+    let f: [&[usize]; 6] = [
+        &[0, 3, 2, 1],
+        &[4, 5, 6, 7],
+        &[0, 1, 5, 4],
+        &[1, 2, 6, 5],
+        &[2, 3, 7, 6],
+        &[3, 0, 4, 7],
+    ];
+    scx_make::polyhedron(&p, &f, cx).unwrap().body
 }
 fn side(b: &Brep) -> FaceId {
     b.faces()
@@ -207,4 +244,99 @@ fn a_late_miss_is_paid_from_what_is_left() {
     let both = cost(|cx| untouched(&bored, &ids, v, cx, heal));
     assert!(contact >= u64::from(2 * SIDES));
     assert!(both >= healing + contact, "{both}");
+}
+
+/// A bite of 1.5 resolutions is one wherever the part stands. What ends at the foot is none.
+#[test]
+fn a_shallow_bite_is_seen_far_from_the_origin() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let b = posted(cx);
+    assert!(full(&b) && full(&slid(&b)));
+    let wedge = from_below(|x| 10. + (x - 7.5) / 65_536., cx);
+    let bitten = cut(&b, &wedge, cx);
+    assert!(!full(&bitten));
+    assert!(!full(&slid(&bitten)));
+    let flush = from_below(|_| 10., cx);
+    let open = cut(&b, &flush, cx);
+    assert!(full(&open) && full(&slid(&open)));
+}
+
+/// Exactly the resolution stays. Only what is thinner is passed over.
+#[test]
+fn a_bite_of_exactly_the_resolution_counts() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    // The foot at zero, where heights are exact.
+    let b = posted_on(0., cx);
+    let zone = b.resolution().zone().mm();
+    for (depth, passed) in [(zone, false), (0.75 * zone, true), (2. * zone, false)] {
+        // Highest at one end, so that the roof crosses the foot.
+        let wedge = from_below(|x| depth * (x - 7.5), cx);
+        let bitten = cut(&b, &wedge, cx);
+        assert_eq!(full(&bitten), passed, "{depth}");
+    }
+}
+
+/// A face that is no plane is read by its box, and that by all that bounds it.
+#[test]
+fn a_long_round_face_is_paid_before_its_box() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let ball = scx_make::sphere(&frame(0., 0., 0., Vec3::X), mm(8.), cx)
+        .unwrap()
+        .body;
+    let prism = many_sided(10., 0., 0., cx);
+    let b = cut(&ball, &prism, cx);
+    let f = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)) && f.uses().count() >= SIDES as usize)
+        .unwrap();
+    let paid = cost(|cx| {
+        let mut budget = cx.budget();
+        span(f, Point3::ORIGIN, Vec3::Z, cx, &mut budget)
+    });
+    assert!(paid >= u64::from(3 * SIDES), "{paid}");
+}
+
+/// So are the knots of a dense edge, and the net of a dense face.
+#[test]
+fn dense_curves_and_nets_are_paid_before_their_boxes() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    const N: usize = 500;
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let line: Vec<f64> = (0..N).map(|i| i as f64 / (N - 1) as f64).collect();
+    let along = KnotVector::new(1, [vec![0.], line.clone(), vec![1.]].concat()).unwrap();
+    let across = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+    let net = line
+        .iter()
+        .flat_map(|t| [0., 1.].map(|v| [10. * t, v, t * t]))
+        .collect();
+    let s = NurbsSurface::new(along, across, Net::new(N, 2, net).unwrap(), None).unwrap();
+    let sheet = scx_make::nurbs_sheet(s, None, &mut pc.cx(&d)).unwrap().body;
+    let (f, e) = (
+        sheet.faces().next().unwrap(),
+        sheet
+            .edges()
+            .max_by_key(|e| match e.shape() {
+                scx_brep::EdgeShape::Curve { curve, .. } => knots(curve),
+                scx_brep::EdgeShape::Collapsed => 0,
+            })
+            .unwrap(),
+    );
+    let edge = cost(|cx| {
+        let mut budget = cx.budget();
+        heights(e, Point3::ORIGIN, Vec3::Z, cx, &mut budget)
+    });
+    let face = cost(|cx| {
+        let mut budget = cx.budget();
+        span(f, Point3::ORIGIN, Vec3::Z, cx, &mut budget)
+    });
+    assert!(edge >= N as u64, "{edge}");
+    assert!(face >= 2 * N as u64, "{face}");
 }

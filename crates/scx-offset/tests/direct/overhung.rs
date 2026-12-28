@@ -232,3 +232,84 @@ fn a_post_taken_back_pays_for_its_reading_and_hears_a_stop() {
     let e = shift(&b, -4., &mut pc.cx_stopping(&d, &stop)).unwrap_err();
     assert!(matches!(e, scx_offset::OffsetError::Stopped), "{e:?}");
 }
+
+/// A cut from below whose roof rises 2^-16 mm, 1.5 resolutions, into the post. Filled, the
+/// body would have that much too much.
+#[test]
+fn a_shallow_bite_in_the_post_is_not_filled() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let roof = |x: f64| FOOT + (x - 7.5) / 65_536.;
+    let (a, b) = (6.5, 8.5);
+    let p = [
+        [a, -1., -20.],
+        [b, -1., -20.],
+        [b, 1., -20.],
+        [a, 1., -20.],
+        [a, -1., roof(a)],
+        [b, -1., roof(b)],
+        [b, 1., roof(b)],
+        [a, 1., roof(a)],
+    ]
+    .map(|[x, y, z]| Point3::new(x, y, z));
+    let f: [&[usize]; 6] = [
+        &[0, 3, 2, 1],
+        &[4, 5, 6, 7],
+        &[0, 1, 5, 4],
+        &[1, 2, 6, 5],
+        &[2, 3, 7, 6],
+        &[3, 0, 4, 7],
+    ];
+    let wedge = scx_make::polyhedron(&p, &f, cx).unwrap().body;
+    let stock = cube(cx);
+    let posted = posted(&stock, 8., cx);
+    let b = joined(&posted, &wedge, Subtract, cx).compact().0;
+    let want = WITH_POST - 80.;
+    assert!((valid(&b, cx) - want).abs() < 1e-7);
+    // Slid along x by a power of two, nothing about the heights changes.
+    let mut far = b.edit();
+    let by = Affine::translation(Vec3::X * 1_073_741_824.);
+    far.transform(&by, &d).unwrap();
+    let far = far.finish(&d).unwrap().0.compact().0;
+    for b in [&b, &far] {
+        for x in [4., 6.5, 6.8, 7.5, 9.] {
+            if let Ok(done) = shift(b, x - 8., cx) {
+                assert!((valid(&done.body, cx) - want).abs() < 1e-7, "{x}");
+            }
+        }
+    }
+    for x in [7.5, 9.] {
+        assert!(shift(&b, x - 8., cx).is_ok());
+    }
+}
+
+/// Turned, a post moved to where it hangs over the rim by exactly the resolution is refused by
+/// name, though that much counts. The local move built this one. It leaves an unsound body on
+/// others that end there, so it is not asked.
+#[test]
+fn a_turned_post_over_the_rim_by_exactly_the_resolution_is_refused_by_name() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let seam = 37_f64.to_radians();
+    let at = Frame::new(
+        Point3::new(7.000_02, 0., FOOT),
+        Vec3::Z,
+        Vec3::new(scx_num::fmath::cos(seam), scx_num::fmath::sin(seam), 0.),
+    )
+    .unwrap();
+    let post = scx_make::cylinder(&at, mm(3.), mm(6.), cx).unwrap().body;
+    let stock = cube(cx);
+    let turn = Affine::rotation(Point3::new(3., 4., 5.), Vec3::new(0.6, 0.48, 0.64), 0.7).unwrap();
+    let mut e = joined(&stock, &post, Union, cx).edit();
+    e.transform(&turn, &d).unwrap();
+    let b = e.finish(&d).unwrap().0.compact().0;
+    let by = turn.apply_vec(Vec3::X * (7.000_01 - 7.000_02));
+    let e = direct::move_faces(&b, &[side(&b)], Motion::Translate(by), cx).unwrap_err();
+    assert_eq!(e.kind(), scx_num::error::ErrorKind::Unsupported, "{e:?}");
+    // Twice as far from the tangency it is moved.
+    let by = turn.apply_vec(Vec3::X * 1e-5);
+    let moved = direct::move_faces(&b, &[side(&b)], Motion::Translate(by), cx).unwrap();
+    assert!((valid(&moved.body, cx) - WITH_POST).abs() < 1e-7);
+}
