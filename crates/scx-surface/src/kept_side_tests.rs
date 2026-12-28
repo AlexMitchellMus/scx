@@ -628,14 +628,21 @@ fn an_arc_far_round_is_read_by_its_slope() {
     }
 }
 
-/// t2's arc (1372C): next to the angle `2^43 + 2.9375` it turns, 6.8e-6 past the knot. That is more
-/// than a billionth of the span, so its slope is read, wherever `u` has its zero: far out four
-/// roundings of `u` are more than that. Onto the wall, and mirrored onto the floor.
+/// t2's arcs. Next to the angle `2^43 + 2.9375` one turns 6.8e-6 past the knot (1372C), and next to
+/// `2^35 + 1143535 / 131072` one turns 4.1e-10 past it (1373D), which on a wall so large is 5e-5 in
+/// space. Each is more than a rounding of the span, so its slope is read, wherever `u` has its zero:
+/// far out four roundings of `u` are more than that. Onto the wall, and mirrored onto the floor.
 #[test]
 fn how_far_an_arc_goes_before_it_turns_has_no_origin() {
-    let t = fmath::powi(2.0, 43) + 2.9375;
-    for k in [1.0, fmath::powi(2.0, 34) - 1.0] {
-        let s = floor_and_wall([k - 1.0, k, k + 1.0], 0.0, 1.0);
+    let far = fmath::powi(2.0, 43) + 2.9375;
+    let near = fmath::powi(2.0, 35) + 1_143_535.0 / 131_072.0;
+    for (t, k, wide) in [
+        (far, 1.0, 1.0),
+        (far, fmath::powi(2.0, 34) - 1.0, 1.0),
+        (near, 1.0, 131_072.0),
+        (near, 524_287.0, 131_072.0),
+    ] {
+        let s = floor_and_wall([k - 1.0, k, k + 1.0], 0.0, wide);
         for (way, want) in [(1.0, 0.0), (-1.0, 1.0)] {
             let centre = Point2::new(k - way * fmath::cos(t), 0.5);
             let frame = Frame2::new(centre, Vec2::new(way, 0.0)).unwrap();

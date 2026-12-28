@@ -205,24 +205,25 @@ impl KeptSide {
         }
         self.into = terms.first();
         self.wide = widths(surface, uv, self.start());
-        // one that turns within a rounding of itself, by the narrower of the spans it meets, runs the
-        // way it turns; where there are no spans to tell by, its side is not known
-        let [lu, lv] = self.roundings(uv);
-        let far = Self {
-            wide: widths(surface, uv, self.start().map(other)),
-            ..*self
-        };
-        let [fu, fv] = far.roundings(uv);
-        let spans = self.wide.is_some();
-        let turned = |d: f64, turn: Option<Turn>, round: f64, untold: bool| match turn {
-            Some(turn) if spans && turn.off <= round => (turn.bend, false),
-            Some(_) if !spans => (d, true),
-            _ => (d, untold),
-        };
+        // one that turns within a rounding of the narrower of the spans it meets runs the way it turns;
+        // where there are no spans to tell by, its side is not known. This replaces a sign that may be
+        // certain, so where the parameter has its zero may not count: `roundings` only finds doubt.
+        let far = widths(surface, uv, self.start().map(other));
+        let least = self.wide.zip(far).map(|([wu, wv], [fu, fv])| {
+            let least = |w: f64, f: f64| Some(ROUNDING * w.min(f));
+            [least(wu, fu), least(wv, fv)]
+        });
+        let [lu, lv] = least.unwrap_or([None; 2]);
+        let turned =
+            |d: f64, turn: Option<Turn>, least: Option<f64>, untold: bool| match (turn, least) {
+                (Some(turn), Some(least)) if turn.off <= least => (turn.bend, false),
+                (Some(_), None) => (d, true),
+                _ => (d, untold),
+            };
         let ([du, dv], [tu, tv]) = (self.into, terms.turns);
         let [untold_u, untold_v] = terms.untold;
-        let (du, untold_u) = turned(du, tu, lu.min(fu), untold_u);
-        let (dv, untold_v) = turned(dv, tv, lv.min(fv), untold_v);
+        let (du, untold_u) = turned(du, tu, lu, untold_u);
+        let (dv, untold_v) = turned(dv, tv, lv, untold_v);
         self.into = [du, dv];
         self.wide = widths(surface, uv, self.start());
         let on = self.start();
