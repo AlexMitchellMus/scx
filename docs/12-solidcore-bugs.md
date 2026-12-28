@@ -8630,8 +8630,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (e5dbdcde30, the application's fixes on, run): refused, `NotManifoldSolid`; +y back in from the larger block, `LoopsCross`.
   The way back is worse: both sides of the block x -11..10, y -10..11, z -10..10 in by 1 together gives a body it calls valid of 7353.775864, the truth 7429.438490.
   Of 250 random edits of this kind it built 1 right, 19 wrong without an error (10 to 330 mm3 off) and refused 230.
+- Tilted instead (1551075095, run): the side +y turned about X through the origin by -0.08, -0.12, -0.2 or -0.35, or the top by as much the other way, is refused, "the face can't be moved by this amount".
+  Truth: the wedge less the ball, the ball less its two caps outside: 4000 (1 + 1/cos a) less that.
 - What a user sees: a wall beside a scooped-out edge cannot be dragged past the point where the scoop leaves the edge.
 - scx (PF9896): builds both ways. Exactly at contact it refuses.
+  Tilts too (PF10981), by the same test's neighbours `tilt_a_wall_past_a_spherical_notch_and_back` and `walls_turn_past_a_spherical_notch_wherever_the_block_stands`.
 - Row: none (scx right). Evidence: crates/scx-offset/tests/direct/vanish.rs `walls_pass_a_stationary_recess_at_a_ridge`.
 
 ### `offset-refused-where-a-recess-splits-the-face`

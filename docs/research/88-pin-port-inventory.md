@@ -176138,3 +176138,14 @@ A groove whose depth changes along the way left ten or eleven pairs of faces und
 - 100 tests of scx-boolean, instructions: 0.19 % more in all, measured before the last cache change. Most by far in two near-gap tests of `interference` and `interference_pin`: 4.3 % (`a_crevice_pair_the_check_cannot_settle_is_owed_under_sample_only`) and 1.3 % (`a_pin_past_its_play_is_as_deep_as_it_is_off_past_it`); 0.7 % at most elsewhere. A straight pin measured to a width takes 24 units more, whatever the search's size.
 - With a side stored from 2^34 the search no longer ends on the false bound: a ball 9.5e-6 beside such a sheet takes Full 8.1 million units, 1.1 before.
 - Tests: scx-boolean `thin_trims`, scx-check `a_circle_all_along_a_rim_is_outside_only_where_it_is`, scx-check `a_split_rim_s_reach_is_paid_for_once`, scx-bodyq `a_cap_beside_a_cap_is_bounded_by_its_disc`, `a_disc_s_edges_are_paid_for_and_can_be_stopped`, `a_long_boundary_is_left_to_the_other_bounds`, `a_side_stored_from_far_along_it_is_no_farther_than_it_is`. sampled: none new. retries: none. slow-downs: the figures above.
+
+## PF10981 as built (12-28), #1099: a wall turned past the ridge of a spherical recess
+
+- The ridge pass (`direct/feature/ridge/shift.rs`) took offsets and translations only. It now reads the target plane of a rigid turn and of any replacement plane. The two depths of the ball's centre and the angle between the planes are measured on each side of the edit by that side's own normals.
+- A rigid turn carries the outward normal with it, also through a right angle. For a replacement plane the side is the one that continues the old outside; one square to the old plane is left to the local edit.
+- The corners of the healed stock are checked against the target planes. Three planes without a common point, or a corner that is not finite, decline.
+- Counted against truth worked out apart from the kernel (the polytope less the ball, its caps, and the lenses two walls share): four blocks, one or two walls, five axes, both charts, angles from 1e-7 mm to a radius off the contact. Of 12,000 edits, 4,868 right before and after, 3,084 refused before and right now, none lost, none wrong. The greatest error is 1e-9 mm3. The same gain at 1e5 mm and turned, and in both modes.
+- Within 1e-5 mm of the contact it stays refused by name. So does a wall that would pass the centre of the ball.
+- Turned back, 1,793 of the turned bodies give the first one. 123 are refused, none is wrong: they end in the ordinary local edit, for the most part where an edge vanishes.
+- A ball kept as nets with promotion off is as before in the 6,832 of 12,000 edits compared; the run was stopped there by time.
+- solidcore refuses the tilts asked: docs/12 `walls-moved-past-a-recess-at-a-ridge-refused`.
