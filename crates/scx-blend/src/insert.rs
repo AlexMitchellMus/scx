@@ -2921,6 +2921,8 @@ pub enum OverOpeningWhy {
     Bodyq(scx_bodyq::BodyqError),
     /// The read of an asked edge's character.
     Plan(PlanError),
+    /// The faces and curves a column parted made one again.
+    Merge(FinishCause),
 }
 
 impl OverOpeningWhy {
@@ -2932,6 +2934,7 @@ impl OverOpeningWhy {
             Self::Make(cause) => cause.kind(),
             Self::Bodyq(cause) => cause.kind(),
             Self::Plan(cause) => cause.kind(),
+            Self::Merge(cause) => cause.kind(),
         }
     }
 }
@@ -2943,6 +2946,7 @@ impl fmt::Display for OverOpeningWhy {
             Self::Make(cause) => write!(f, "a solid was not made: {cause}"),
             Self::Bodyq(cause) => write!(f, "a read of the part failed: {cause}"),
             Self::Plan(cause) => write!(f, "an asked edge was not read: {cause}"),
+            Self::Merge(cause) => write!(f, "the filled part's faces were not merged: {cause}"),
         }
     }
 }
@@ -13890,6 +13894,19 @@ fn blend_metered(
     let noted = cx.scratch.charged();
     let carried = crate::past_opening::past_face::carried(body, &plan, asks, opts, cx, budget);
     *in_scratch = cx.scratch.charged().saturating_sub(noted);
+    if let Some(done) = carried? {
+        return Ok(done);
+    }
+    // a law's round along a chain, whose rail passes the far edge of a flat face it rolls on (row
+    // PF10879): the face carried on, the blend there, the face past the edge cut again; decided
+    // from the feet's places
+    // perf: PF10879: on every chain of two links or more under a varying law, 65 points of each
+    // edge read, and a link's rail traced at them only beside a wall not square to its flat face
+    // that may pass an edge; where the route applies, about six Booleans a column and a second plan
+    let noted = cx.scratch.charged();
+    let carried =
+        crate::past_opening::past_side::carried(body, &plan, asks, (opts, earlier), cx, budget);
+    *in_scratch += cx.scratch.charged().saturating_sub(noted);
     if let Some(done) = carried? {
         return Ok(done);
     }

@@ -631,6 +631,8 @@ scx variable_fillets chain_a_two
 scx variable_fillets chain_a_two_nurbs
 scx variable_fillets chain_b_two
 scx variable_fillets chain_b_two_nurbs
+scx variable_fillets chain_past_linear
+scx variable_fillets chain_past_smooth
 scx variable_fillets chain_runs_on_linear
 scx variable_fillets chain_runs_on_linear_nurbs
 scx variable_fillets chain_runs_on_smooth

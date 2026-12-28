@@ -1126,6 +1126,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: `crates/scx-blend/tests/law_chain.rs` `a_law_along_a_chain_whose_rim_runs_on_ends_square_to_it`; the case lab's `variable_fillets` point `chain_runs_on_linear`; research 88, "PF6401 as built".
 - Seen: pin c72e97cac7 (12-24). It refuses the same chain with the law 2 to 3 and with the smooth cubic (`NotSolidBecause`).
 - Pin 0b976da3bc (case lab, 12-25): `chain_runs_on_linear` on the NURBS images, refused before, is built at 15832.705251, 0.5305 over the truth, as on the analytic faces.
+- Pin 58b1877ee3 (case lab, 12-28, PF10879): the plate cut away behind y = 5, 2 to 4 at 0.47 of the way to 2, smooth: 1794.292784, valid; the integral of the balls and scx give 1792.79802.
 
 ### `variable-round-on-a-line-and-arc-chain-refused`
 
@@ -1137,6 +1138,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: builds them, within 1e-5 of the truth (row PF6400).
 - Evidence: `crates/scx-blend/tests/law_chain.rs`; the case lab's `variable_fillets` points `chain_a_*` and `chain_b_*`; research 88, "PF6400 as built".
 - Seen: pin 784a872481 (12-22).
+- Pin 58b1877ee3 (case lab, 12-28, PF10879): the plate cut away behind y = 5, 2 to 5.5 at 0.47 of the way to 2, wider than the top is deep: smooth `NotSolidBecause`, straight `BlendFailed`. The integral of the balls, cut at the back plane: 1725.013381 and 1748.906365. scx builds both: `crates/scx-blend/tests/law_chain.rs`, case lab `chain_past_smooth`, `chain_past_linear`.
 
 ### `thin-step-shell-cavity-too-big`
 
