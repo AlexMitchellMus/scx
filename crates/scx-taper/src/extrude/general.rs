@@ -25,7 +25,8 @@
 //! Nothing meets below the end: a line whose moved length reaches zero, or an arc whose
 //! moved radius does, is refused at the height where it does
 //! ([`TaperRefusal::WallsMeet`]); a drafted wall that folds by its fold check
-//! ([`TaperRefusal::Folds`]); and the region's [`walls_apart`] certificate proves that no
+//! ([`TaperRefusal::Folds`]), or whose top rim, just short of the fold, turns too tight for an
+//! edge ([`TaperRefusal::Rim`]); and the region's [`walls_apart`] certificate proves that no
 //! two moved segments meet otherwise, or the build stops undecided
 //! ([`TaperUnsupported::Undecided`]). There is no event search: an apex, a ridge or a
 //! change of the section's shape is not built for these regions.
@@ -419,7 +420,13 @@ impl Build<'_> {
         for (k, s) in segs.iter().enumerate() {
             walls.push(if s.is_general() {
                 let wall = self.draft_wall(s, at(k))?;
-                let wall = Procedural::new(wall).map_err(SurfaceError::Procedural)?;
+                let wall = Procedural::new(wall).map_err(|e| match e {
+                    ProceduralError::TightRow { .. } => TaperError::Refused(TaperRefusal::Rim {
+                        segment: at(k),
+                        at: Length::from_mm(self.h_top),
+                    }),
+                    e => SurfaceError::Procedural(e).into(),
+                })?;
                 Some((Wall::Drafted(wall), None))
             } else {
                 None

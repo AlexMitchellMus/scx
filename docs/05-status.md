@@ -730,7 +730,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a certified minimum of the side's radius of curvature over the box.
 - Pin method: `solidcore::offset::construction::sheets::largest_wall_among` (`solidcore-kernel/src/offset/construction/sheets.rs:6552`)
-- Sites: 1: `scx-surface/src/procedural/offset.rs (fold)`
+- Sites: 2: `scx-surface/src/procedural/draft.rs (fold)`, `scx-surface/src/procedural/offset.rs (fold)`
 - Cases: none
 
 ### `SplinePoleSampled`

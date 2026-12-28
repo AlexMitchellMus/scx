@@ -43,10 +43,12 @@
 //!
 //! The same polynomials prove the offset regular. `O' = B' (1 + d c / |B'|^3)` with
 //! `c = B' x B''`, so `O` runs the way `B` does while that factor stays positive. A fit is
-//! refused unless the factor is proved at least [`MIN_SPEED_RATIO`] everywhere. Below that,
-//! the offset folds (the distance passes a radius of curvature on the concave side) and is
-//! not one curve. The distance bound does not use the factor: a caller that has proved the
-//! offset regular itself says so ([`Regular::Known`]) and has a fit right up to the fold.
+//! refused unless the factor is proved at least [`MIN_SPEED_RATIO`] everywhere. That is what the
+//! fit asks, not where the offset folds: it folds, and is not one curve, where the factor reaches
+//! zero (the distance passes a radius of curvature on the concave side). The distance bound does
+//! not use the factor: a caller that has proved the offset regular itself says so
+//! ([`Regular::Known`]) and has a fit right up to the fold. How the fit turns there is not in
+//! that bound; [`turns_no_tighter`] proves it of the fit itself.
 //!
 //! | solidcore at the pin (`nurbs::planar_offset`) | here |
 //! |---|---|
@@ -298,6 +300,95 @@ fn dot_poly(a: &[P2], b: &[P2]) -> Option<Vec<f64>> {
     Some(x.iter().zip(&y).map(|(p, q)| p + q).collect())
 }
 
+/// Whether the offset by `d` of the piece with the hodographs `b1`, `b2` and `s = |B'|^2` is
+/// proved regular from its coefficients as they are: `1 + d c / |B'|^3 >= MIN_SPEED_RATIO`,
+/// `c = B' x B''`. Where `d c >= 0` it is at least 1; elsewhere `(1 - m)^2 s^3 - d^2 c^2 > 0`
+/// proves it.
+fn is_regular(b1: &[P2], b2: &[P2], s: &[f64], d: f64) -> Option<bool> {
+    let c = cross_poly(b1, b2).unwrap_or_else(|| vec![0.0]);
+    if coeff_min(&scale(&c, d)) >= 0.0 {
+        return Some(true);
+    }
+    let m = 1.0 - MIN_SPEED_RATIO;
+    above(s, m * m, &c, d * d)
+}
+
+/// Whether `m s^3 - n c^2 > 0` is proved from its coefficients, `s` and `c` polynomials on one
+/// interval, by more than `ROUNDING` of the terms.
+fn above(s: &[f64], m: f64, c: &[f64], n: f64) -> Option<bool> {
+    let s3 = product(&product(s, s)?, s)?;
+    let c2 = product(c, c)?;
+    let lhs = scale(&s3, m);
+    let rhs = scale(&elevate_poly(&c2, s3.len().saturating_sub(c2.len()))?, n);
+    let slack = ROUNDING * coeff_max_abs(&lhs).max(coeff_max_abs(&rhs));
+    Some(coeff_min(&sub(&lhs, &rhs)) > slack)
+}
+
+/// Whether the offset by `d` of `pieces` is close to a fold: somewhere its speed is not proved at
+/// least [`MIN_SPEED_RATIO`] of the profile's, within the splits a finished fit is proved in.
+#[must_use]
+pub fn near_fold(pieces: &[Piece], d: f64) -> bool {
+    fn clear(bz: &[P2], d: f64, depth: u32) -> bool {
+        let b1 = hodograph(bz);
+        let b2 = hodograph(&b1);
+        let Some(s) = dot_poly(&b1, &b1) else {
+            return false;
+        };
+        is_regular(&b1, &b2, &s, d) == Some(true)
+            || depth < MAX_BOUND_SPLITS
+                && split(bz, 0.5)
+                    .is_ok_and(|(l, r)| clear(&l, d, depth + 1) && clear(&r, d, depth + 1))
+    }
+    !pieces.iter().all(|p| clear(&p.cps, d, 0))
+}
+
+/// The halvings of a span in which [`turns_no_tighter`] is proved: the least of a radius just
+/// above the bound is closed in on quadratically in the length.
+const MAX_TURN_SPLITS: u32 = 24;
+
+/// Whether `curve` is proved to turn nowhere within the radius `radius` and to run nowhere slower
+/// than `speed`: `|C'|^2 >= speed^2` and `|C'|^6 > radius^2 (C' x C'')^2` by their Bernstein
+/// coefficients, a span halved while they are not all above. `false` for a curve that does, one
+/// not a clamped polynomial, or one not proved within [`MAX_TURN_SPLITS`] halvings. A bound on a
+/// curve's distance from another says nothing of either.
+#[must_use]
+pub fn turns_no_tighter(curve: &NurbsCurve<2>, radius: f64, speed: f64) -> bool {
+    // `h` the length of the whole span's parameter: `cps` is read in its own [0, 1]
+    fn clear(cps: &[P2], h: f64, radius: f64, speed: f64, depth: u32) -> bool {
+        let b1 = hodograph(cps);
+        let b2 = hodograph(&b1);
+        let Some(s) = dot_poly(&b1, &b1) else {
+            return false;
+        };
+        let least = (speed * h) * (speed * h);
+        // the end coefficients are the values there
+        let slow = |v: Option<&f64>| v.is_none_or(|v| v.is_nan() || *v < least);
+        if slow(s.first()) || slow(s.last()) {
+            return false;
+        }
+        let c = cross_poly(&b1, &b2).unwrap_or_else(|| vec![0.0]);
+        let tight = |s: Option<&f64>, c: Option<&f64>| {
+            let (Some(s), Some(c)) = (s, c) else {
+                return true;
+            };
+            s * s * s <= radius * radius * c * c
+        };
+        if tight(s.first(), c.first()) || tight(s.last(), c.last()) {
+            return false;
+        }
+        coeff_min(&s) >= least && above(&s, 1.0, &c, radius * radius) == Some(true)
+            || depth < MAX_TURN_SPLITS
+                && split(cps, 0.5).is_ok_and(|(l, r)| {
+                    clear(&l, 0.5 * h, radius, speed, depth + 1)
+                        && clear(&r, 0.5 * h, radius, speed, depth + 1)
+                })
+    }
+    pieces(curve).is_some_and(|ps| {
+        ps.iter()
+            .all(|p| clear(&p.cps, p.b - p.a, radius, speed, 0))
+    })
+}
+
 /// The proved bound of `|F - O|` for the profile piece `bz` and the fitted piece `fz`, both
 /// on the same span (their own `[0, 1]`), offset `d`, split while over `tol` up to
 /// `max_depth`; `None` where `F` is not proved on the offset's side or the offset regular
@@ -336,21 +427,7 @@ fn piece_bound(
     let s = dot_poly(&b1, &b1)?;
     let s_min = coeff_min(&s);
     let s_mag = coeff_max_abs(&s);
-    // the offset regular: 1 + d c / |B'|^3 >= MIN_SPEED_RATIO, c = B' x B''. Where d c >= 0
-    // it is at least 1; elsewhere (1 - m)^2 s^3 - d^2 c^2 > 0 proves it
-    let c = cross_poly(&b1, &b2).unwrap_or_else(|| vec![0.0]);
-    let regular = known == Regular::Known || coeff_min(&scale(&c, d)) >= 0.0 || {
-        let s3 = product(&product(&s, &s)?, &s)?;
-        let c2 = product(&c, &c)?;
-        let m = (1.0 - MIN_SPEED_RATIO) * (1.0 - MIN_SPEED_RATIO);
-        let lhs = scale(&s3, m);
-        let rhs = scale(
-            &elevate_poly(&c2, s3.len().saturating_sub(c2.len()))?,
-            d * d,
-        );
-        let h = sub(&lhs, &rhs);
-        coeff_min(&h) > ROUNDING * coeff_max_abs(&lhs).max(coeff_max_abs(&rhs))
-    };
+    let regular = known == Regular::Known || is_regular(&b1, &b2, &s, d)?;
     // F on the offset's side: p d >= 0
     let side = coeff_min(&scale(&p, d)) >= 0.0;
     if !(regular && side && s_min > ROUNDING * s_mag && s_min > 0.0) {
@@ -827,6 +904,39 @@ mod tests {
             let b = eval(&pcs[0].cps, t);
             assert!(hypot(a[0] - b[0], a[1] - b[1]) < 1.0e-12);
         }
+    }
+
+    /// Row PF7924: the parabola `(u, u^2)` over `[-1, 1]` turns within 1/2 at the least, at speed 1.
+    /// Both are proved a millionth below, and refused a millionth above.
+    #[test]
+    fn a_curves_least_radius_and_speed_are_proved_from_below() {
+        let k = KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+        let c = NurbsCurve::new(k, vec![[-1.0, 1.0], [0.0, -1.0], [1.0, 1.0]], None).unwrap();
+        for (radius, speed, holds) in [
+            (0.499_999, 0.999_999, true),
+            (0.500_001, 0.5, false),
+            (0.1, 1.000_001, false),
+        ] {
+            assert_eq!(
+                turns_no_tighter(&c, radius, speed),
+                holds,
+                "{radius} {speed}"
+            );
+        }
+    }
+
+    /// Row PF7924: an offset is near its fold from nine tenths of the least radius on.
+    #[test]
+    fn an_offset_is_near_its_fold_from_nine_tenths_of_the_radius() {
+        let pcs = vec![Piece {
+            a: -1.0,
+            b: 1.0,
+            cps: vec![[-1.0, 1.0], [0.0, -1.0], [1.0, 1.0]],
+        }];
+        // to the left, where the parabola turns: a negative distance
+        assert!(!near_fold(&pcs, -0.449));
+        assert!(near_fold(&pcs, -0.451));
+        assert!(!near_fold(&pcs, 5.0));
     }
 
     /// Row PF2635: a profile tangent-continuous at its knot (one derivative there) but with
