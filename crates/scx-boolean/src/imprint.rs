@@ -4743,6 +4743,10 @@ pub(crate) fn record_plane_run(
 /// that is proved within the coincidence too ([`Build::write_loops`], PF606), a straight run
 /// along a plane as [`record_plane_run`] reads it. The larger of that bound and `miss`, the
 /// writer's own rounded reading, so the writer's next reading is within it. Whether it was.
+///
+/// # Errors
+///
+/// A search ended by the budget, a stop or its own fault ([`reached_by`]).
 // perf: one certified curve-surface gap, only for an edge a writer refused off its face.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record_off(
@@ -4788,11 +4792,7 @@ pub(crate) fn record_off(
             first.upper().min(then.upper()),
         ),
         Ok((first, None)) => Some(first),
-        Err(GapError::Undecided {
-            why: Short::Stopped,
-            ..
-        }) => return Err(BooleanError::Cancelled),
-        Err(GapError::Undecided { reached, .. }) => Some(reached),
+        Err(GapError::Undecided { reached, why }) => Some(reached_by(edge, reached, why)?),
         Err(_) => None,
     };
     match gap {
@@ -5895,6 +5895,9 @@ mod left_off_tests;
 
 #[cfg(test)]
 mod raised_tests;
+
+#[cfg(test)]
+mod record_off_tests;
 
 #[cfg(test)]
 mod lens_tests;

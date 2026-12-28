@@ -74,8 +74,28 @@ same two vertices, the mesher bisects from the face center toward each
 opposite-sign corner to give each arc a distinct vertex. This prevents
 four triangles from sharing one indexed edge. The field must stay stable
 throughout the call. These choices are for display. Cells with disconnected
-corner signs remain unresolved, even when all triangle edges pair up. The
-fans of two cycles in one cell can still touch or cross each other.
+corner signs remain unresolved, even when all triangle edges pair up.
+
+The tangent planes can put the vertices of two cycles in one cell in
+reverse order, so that their fans cross. Two separate tests decide whether
+a vertex moves, and with three or four cycles each may be met by a
+different neighbour:
+
+- Its order against some other vertex is reversed or tied in projection on
+  the line between the centroids of their crossings.
+- It is no closer to its own centroid than to some other one.
+
+If both hold, it moves toward its own centroid by 1/8, 1/4 or 1/2 of the
+way, the least that ends the second condition, or else all the way. This
+is a placement heuristic: the fans can still touch or cross, the move can
+itself cause a contact, and an edge can be rounded. The vertex stays in
+its leaf. If the field is continuous, some edge of that leaf crosses the
+surface, so a point of it is within the leaf's diagonal. For moved vertices
+in our sweep of 100,000 fields, the largest absolute field value divided by
+the requested tolerance was 0.408, excluding gyroids. That is an
+observation, not a bound. Such a cell stays in `unresolved`, so
+`self_contact` never reports the mesh as clear. A cell with one cycle keeps
+its fit.
 
 Use `Mesh::is_closed_preview` before displaying a mesh as closed. It rejects
 empty data, unresolved cells, invalid indices, degenerate triangles,
@@ -192,6 +212,37 @@ cells visible. Exhausting the shared counter aborts the operation with
 `MeshError::Field(Error::Limit)`. Cancellation returns
 `MeshError::Field(Error::Cancelled)`. Neither returns a partial mesh.
 Standalone contact and orientation audits retain their own pair limits.
+
+## Helical stations
+
+Use `screw::Screw::preview` for a radial graph about z with known helical
+breaks and two flat caps. The caller must know that each section fills every
+ray from the axis to one positive radius. Between the caps the field must
+be negative before that radius and positive beyond. On a cap, zero is
+also allowed inside, so an intersection with an axial slab works. An
+annulus or a section with an overhang along a ray is outside this model.
+
+A phase `p` marks the lines
+`z = bottom + |pitch| (k + p) + pitch * angle / (2 pi)`, for integer `k`.
+Angles increase from +x toward +y. Pass phases in increasing order in
+`[0, 1)`. Include the crests, the joins with the root and any intermediate
+samples needed on a curved flank. Negative pitch reverses the hand.
+
+Each line crossing an end plane adds an angular station. A crossing at
+the bottom and one at the top that differ only by rounding, as when the
+length is a whole number of turns on paper, share one. Different phases
+on the same cap keep stations of their own. Where rounding of the ends is too coarse for
+the spacing of the phases, the preview is refused. Additional
+stations limit the angular gap. Each radial bisection uses the field at
+the actual height. An unbracketed intersection refuses the preview.
+The last sector connects directly to the first by shifting the row index
+by one pitch. Both cap fans and the side use the same rim vertices.
+
+The operation charges for phase ordering, traversed rows and strips,
+bisection samples and the closure audit. The field charges its own work
+to the same budget. The result has no octree cells. Closure and radial
+bracket width give no bound on the surface between samples. Use the
+separate contact audit when embedding matters.
 
 ## Two-way coverage
 

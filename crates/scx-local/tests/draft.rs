@@ -14,8 +14,9 @@ use common::{class, doc, mm, plain, with_cx, with_nurbs_image_over};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Done;
 use scx_brep::op::{NotHonoured, Undrafted, Warning, WarningKind};
-use scx_brep::{Brep, Entity, FaceId};
+use scx_brep::{Brep, EdgeShape, Entity, FaceId};
 use scx_check::Class;
+use scx_curve::Curve;
 use scx_local::{DraftRefusal, Drafted, LocalError, LocalRefusal, ReplaceRefusal, draft_faces};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
@@ -1946,4 +1947,82 @@ fn a_side_drafted_just_under_a_right_angle_is_refused() {
         draft(&b.body, &[side], &floor(), up(), 1.569_796_326_794_896),
         Err(LocalError::Unsupported(_))
     ));
+}
+
+/// All four sides of a block 20 x 20 x 10 drafted by 45 degrees meet in the tip (10, 10, 10). Its
+/// one round upright, of radius 5, touches the two walls beside it there half a turn on: the
+/// top's arc has gone to its circle's far side and the top is wound the wrong way round, though no
+/// edge of it crosses another. The top is named, with a bore through it too. A hair less and the
+/// arc's ends have passed each other: the arc is named, never the bore's rim. A hair more and the
+/// walls do not close.
+#[test]
+fn a_top_wound_the_wrong_way_round_by_its_arc_is_refused() {
+    let p = Point2::new;
+    let outline = vec![
+        Segment::line(p(0.0, 0.0), p(20.0, 0.0)),
+        Segment::line(p(20.0, 0.0), p(20.0, 15.0)),
+        Segment::arc(p(15.0, 15.0), p(20.0, 15.0), p(15.0, 20.0), Sense::Forward),
+        Segment::line(p(15.0, 20.0), p(0.0, 20.0)),
+        Segment::line(p(0.0, 20.0), p(0.0, 0.0)),
+    ];
+    // The same block with its round at the origin, and the bore.
+    let turned = vec![
+        Segment::arc(p(5.0, 5.0), p(0.0, 5.0), p(5.0, 0.0), Sense::Forward),
+        Segment::line(p(5.0, 0.0), p(20.0, 0.0)),
+        Segment::line(p(20.0, 0.0), p(20.0, 20.0)),
+        Segment::line(p(20.0, 20.0), p(0.0, 20.0)),
+        Segment::line(p(0.0, 20.0), p(0.0, 5.0)),
+    ];
+    let bore = vec![Segment::circle(p(9.6, 9.6), 0.1, Sense::Reversed)];
+    let span = Span::new(mm(0.0), mm(10.0));
+    let ways = [Vec3::X, Vec3::Y, -Vec3::X, -Vec3::Y];
+    let ceiling = neutral([0.0, 0.0, 10.0], [0.0, 0.0, 1.0]);
+    for (outline, holes) in [(outline, vec![]), (turned, vec![bore])] {
+        let region = Region::new(outline, holes, doc().resolution()).unwrap();
+        let b = with_cx(|cx| scx_make::extrude(&region, &Frame::WORLD, span, cx))
+            .unwrap()
+            .body;
+        let side = |n: Vec3| {
+            let on = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n) > 0.999);
+            b.faces().find(on).unwrap()
+        };
+        let faces = ways.map(|n| side(n).id());
+        let arc_of = |n: Vec3| {
+            let round = |u: &scx_brep::Use<'_>| matches!(&u.edge().geometry().shape, EdgeShape::Curve { curve: Curve::Circle(c), .. } if c.radius().mm() == 5.0);
+            side(n).uses().find(round).unwrap().edge().id()
+        };
+        let leaned = |lean: f64| {
+            let to = |n: Vec3| {
+                let at = Point3::new(10.0, 10.0, 0.0) + n * 10.0;
+                let frame = Frame::new(at, n + Vec3::Z * lean, Vec3::Z.cross(n)).unwrap();
+                Surface::Plane(Plane::new(frame))
+            };
+            let with: Vec<_> = faces.into_iter().zip(ways.map(to)).collect();
+            with_cx(|cx| scx_local::replace_faces(&b, &with, cx)).err()
+        };
+        let asked = |by: f64| {
+            let deg = 45.0 + by;
+            [
+                draft(&b, &faces, &floor(), up(), deg * DEG).err(),
+                leaned(fmath::tan(deg * DEG)),
+                draft(&b, &faces, &ceiling, up(), -deg * DEG).err(),
+            ]
+        };
+        let (top, foot) = (side(Vec3::Z).id(), side(-Vec3::Z).id());
+        let replaced = |r| Some(LocalError::Refused(LocalRefusal::Replace(r)));
+        let named = |face| replaced(ReplaceRefusal::TurnedOver { face });
+        assert_eq!(asked(0.0), [named(top), named(top), named(foot)]);
+        let passed = |n| replaced(ReplaceRefusal::EndsPassed { edge: arc_of(n) });
+        let less = [passed(Vec3::Z), passed(Vec3::Z), passed(-Vec3::Z)];
+        assert_eq!(asked(-1e-3), less);
+        for e in asked(1e-3) {
+            let open = matches!(
+                e,
+                Some(LocalError::Refused(LocalRefusal::Replace(
+                    ReplaceRefusal::GapDoesNotClose { .. }
+                )))
+            );
+            assert!(open, "{e:?}");
+        }
+    }
 }

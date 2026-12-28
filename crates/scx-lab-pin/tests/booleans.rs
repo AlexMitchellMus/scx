@@ -5,7 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
-use scx_lab_pin::booleans::{self, Refusal};
+use scx_lab_pin::booleans;
 use solidcore_ops as ops;
 use solidcore_ops::Body;
 use solidcore_ops::boolean::BooleanOp;
@@ -68,22 +68,13 @@ fn read_back(body: &Body) -> Body {
     Body::from_record(&record, true).unwrap().0
 }
 
-/// What SolidCraft's boolean is to give.
-enum Held {
-    /// A valid body of this volume, within the tolerance.
-    Volume(f64, f64),
-    /// A refusal.
-    Refused,
-    /// A body of this volume that fails the pin's own check, so none is given out.
-    Unsound(f64),
-}
-
 /// Two overlaps the bare call refuses at pin 0b976da3bc (`Status`; it gave wrong bodies before) and
 /// SolidCraft's builds: the first low rise right, the other 0.00108 mm3 short of 0.143195
-/// (docs/12 `pin-low-rise-gap-left-out`). An overlap and a cut at the second dip where the bare
-/// body passes its check with a wrong volume and SolidCraft's is refused, as the application's
-/// tests (`flush_side_that_dips.rs`) ask. Of the plate that dips between two flush runs the
-/// overlap is right both ways; both cuts fail the check, the bare one at the right volume.
+/// (docs/12 `pin-low-rise-gap-left-out`). Of the plate that dips twice through the box's face the
+/// bare overlap holds one dip and the bare cut has the other left on; SolidCraft's are the
+/// integrals of the side, 0.706145 in two pieces and 359.999072, from pin a892a8b7ea on (refused
+/// before). Of the plate that dips between two flush runs both overlaps are right; the bare cut
+/// fails the check at the right volume, SolidCraft's passes it (from the same pin on).
 #[test]
 fn solidcrafts_boolean_is_not_the_bare_one_on_the_plates_of_37335() {
     use BooleanOp::{Intersect, Subtract};
@@ -107,7 +98,8 @@ fn solidcrafts_boolean_is_not_the_bare_one_on_the_plates_of_37335() {
     let (low_a, low_b) = (plate(14, 5, &first, 0.5), plate(14, 4, &second, 0.5));
     let (dip_a, side_a) = (plate(16, 5, &twice, 8.0), plate(15, 5, &sides, 2.0));
     let (low_box, dip_box, side_box) = (under(14.0, 1.5), under(16.0, 9.0), under(15.0, 3.0));
-    let near = |want| Held::Volume(want, 2e-4);
+    let near = |want| (want, 2e-4);
+    let right = |want| (want, 1e-5);
     for (what, a, b, op, bare, held) in [
         (
             "rise 0.0003",
@@ -131,7 +123,7 @@ fn solidcrafts_boolean_is_not_the_bare_one_on_the_plates_of_37335() {
             &dip_box,
             Intersect,
             Some(0.075_346),
-            Held::Refused,
+            right(0.706_145),
         ),
         (
             "dip, cut",
@@ -139,7 +131,7 @@ fn solidcrafts_boolean_is_not_the_bare_one_on_the_plates_of_37335() {
             &dip_box,
             Subtract,
             Some(360.629_870),
-            Held::Refused,
+            right(359.999_072),
         ),
         (
             "sides, overlap",
@@ -147,7 +139,7 @@ fn solidcrafts_boolean_is_not_the_bare_one_on_the_plates_of_37335() {
             &side_box,
             Intersect,
             Some(0.798_992),
-            near(0.798_992),
+            right(0.798_992),
         ),
         (
             "sides, cut",
@@ -155,7 +147,7 @@ fn solidcrafts_boolean_is_not_the_bare_one_on_the_plates_of_37335() {
             &side_box,
             Subtract,
             Some(83.986_053),
-            Held::Unsound(84.0),
+            right(83.986_053),
         ),
     ] {
         let made = ops::boolean::boolean(a.copy().unwrap(), b.copy().unwrap(), op);
@@ -168,21 +160,13 @@ fn solidcrafts_boolean_is_not_the_bare_one_on_the_plates_of_37335() {
             (made, _) => panic!("{what}, bare: {:?}", made.map(|b| b.is_some())),
         }
         let made = booleans::boolean(&read_back(a), &read_back(b), op);
-        match (made, held) {
-            (Ok(Some(body)), Held::Volume(want, tol)) => {
-                let v = body.volume(1e-9).unwrap();
-                assert!((v - want).abs() < tol, "{what}: {v}");
-                let failures = body.check(CheckLevel::All).unwrap().failures;
-                assert_eq!(failures, 0, "{what}");
-            }
-            (Ok(Some(body)), Held::Unsound(want)) => {
-                let v = body.volume(1e-9).unwrap();
-                assert!((v - want).abs() < 1e-5, "{what}: {v}");
-                let failures = body.check(CheckLevel::All).unwrap().failures;
-                assert!(failures > 0, "{what}");
-            }
-            (Err(Refusal::Pin(_) | Refusal::Refuted), Held::Refused) => {}
-            (made, _) => panic!("{what}: built {}", matches!(made, Ok(Some(_)))),
-        }
+        let (want, tol) = held;
+        let Ok(Some(body)) = made else {
+            panic!("{what}: not built");
+        };
+        let v = body.volume(1e-9).unwrap();
+        assert!((v - want).abs() < tol, "{what}: {v}");
+        let failures = body.check(CheckLevel::All).unwrap().failures;
+        assert_eq!(failures, 0, "{what}");
     }
 }

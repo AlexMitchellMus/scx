@@ -1,4 +1,4 @@
-# pin 1551075095c1dee8473104478e865a814d2ffcb9 driver d7323f3f575e5a1f
+# pin a892a8b7eac7c8bf391b524506b186589d496e39 driver d7323f3f575e5a1f
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a274 ok
@@ -48,7 +48,7 @@
 15505-chamfer-end-cap-on-one-cylinder-face%233 1a8e0d5da7be30f6 built ok 40b2d40234a46924 ok
 1557-fillet-vertical-corners-after-bottom-rounds%233 b311c4c7bef913e7 built ok 40b7f72e0e7e0a00 ok
 15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5%233 8cf55798d417a01e built ok 40e57148f466b8b2 ok
-15768-fillet-ledge-concave-edge-beside-bore-r0-5%233 7edc5da3461c26d7 built ok 40e57148f466b8b3 ok
+15768-fillet-ledge-concave-edge-beside-bore-r0-5%233 7edc5da3461c26d7 built ok 40e57148f466b8b1 ok
 15858-chamfer-spline-loft-larger-end-rim%234 92b7aca31e5535de built ok 40ec412d4d97e80a ok
 15858-round-circle-loft-larger-end-rim%234 16c7b110f6489ac6 built ok 40ec510ac2e50e78 ok
 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11%234 32260ef59ef6a6be built ok 40ec4efed974157d ok
@@ -60,7 +60,7 @@
 16019-fillet-1-on-the-top-rim-of-a-cylinder-r50%233 0beeacd549d5531b built ok 40f6fe4a9611a414 ok
 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5%2312 40f4e41ebbb11a90 built ok 41133e05c68520b8 ok
 16654-fillet-drum-rim-under-a-box-standing-across-it-r4%2312 16715f35e5a131fe built ok 40fdd80111ead6cc ok
-16654-fillet-drum-rim-under-a-tube-standing-across-it-r4%2312 d68bdc078f6c9fe6 built ok 40fee2bf7f76569c ok
+16654-fillet-drum-rim-under-a-tube-standing-across-it-r4%2312 d68bdc078f6c9fe6 built ok 40fee2bf7f76569b ok
 16654-fillet-equal-tube-tee-pinched-at-the-sides-r2%2312 7a6e48439335183c built ok 40f284f32eb7ae8a ok
 16654-fillet-tube-joint-across-a-chamfer-crease-r1%2316 5d823a21d3102886 built ok 40fb77ad6c70fa27 ok
 16654-fillet-tube-joint-across-a-chamfer-crease-r1%234 6670f4d99d0c3a1e built ok 40fb19af0bfd0374 ok
@@ -103,7 +103,7 @@
 21936-chamfer-slot-edge-just-short-of-slot-corner-0-2076%232 790853423a9d23d3 refused too%20large:%20it%20builds%20at%20a%20Distance%20of%200.19401066341672707
 21936-chamfer-slot-edge-runs-on-into-slot-end-wall-0-4%232 3d0fb29de300f588 refused too%20large
 21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2%232 dc836bb0d30ef3dd refused too%20large
-22151-fillet-wing-cusps-tangent-chain-r2%235 6db7453074fc39af built ok 40fdc7cd2a142fc0 ok
+22151-fillet-wing-cusps-tangent-chain-r2%235 6db7453074fc39af built ok 40fdc7cd2a142fbf ok
 22186-free-caps-on-a-through-opening%230 92d8ac6bd75dcf8b built ok 40ee2f31cc15b487 ok
 22186-inside-edge-at-rounded-pocket-opening%230 a5d71c61191015c8 built ok 410169a546882559 ok
 22186-inside-round-in-a-hexagonal-socket%230 2830032240ad116e built ok 40ea3ddef8a9c56d ok
@@ -124,13 +124,13 @@
 24060-chamfer-slot-rim-running-into-post-foot%235 3bf1ad24cbb37824 built ok 40cfb353b3cbcc2d ok
 24294-round-corners-of-closed-over-pocket%235 a4ef3b6312b83a3a built ok 40def89585d6aac9 ok
 24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc%235 cb26da2e8aa84e90 built ok 40dee6fbc68c356d ok
-24512-round-disc-rim-ends-where-a-wall-leaves-it-inwards%235 e40fd25552aed51c built ok 40a7b18e8fcc7174 ok
-24512-round-end-misses-tangency-by-1e-4-rad%235 0e5dab1d1ce66af6 built ok 40dda19b24e0813a ok
+24512-round-disc-rim-ends-where-a-wall-leaves-it-inwards%235 e40fd25552aed51c built ok 40a7b18e8fcc7173 ok
+24512-round-end-misses-tangency-by-1e-4-rad%235 0e5dab1d1ce66af6 built ok 40dda19b24e08139 ok
 24691-chamfer-distance-angle-slot-rim-running-into-post-foot%235 05b2bef7e1f1a600 built ok 40cfb353b3cbcc2d ok
 24691-chamfer-two-distances-slot-rim-running-into-post-foot%235 190f6658f10f7b77 built ok 40cfb353b3cbcc2d ok
 2498-fillet-tiny-end-edges-rounded-rectangle%233 6bdd4c83f1b6c24a built ok 409aec4c090823b6 ok
 25210-chamfer-ceiling-rim-of-sealed-spline-cavity%232 0dc652d82804b2f6 built ok 40890851fcfd0d42 ok
-25836-round-tangent-chain-after-a-round-across-a-split-face%231 739f06879de522aa built ok 4158870ff4192fce ok
+25836-round-tangent-chain-after-a-round-across-a-split-face%231 739f06879de522aa built ok 4158870ff4192fcf ok
 2672-chamfer-one-pick-large-plate%233 3ddb2182839de76f built ok 410a3e25e630c156 ok
 2708-fillet-curvature-continuous-angled-ends%233 88df03c68452f5e4 built ok 40c707aa42a8c860 ok
 2719-chamfer-as-wide-as-corner-round%233 e41c5fdbd642a44b built ok 40df282f3282e92e ok
@@ -213,7 +213,7 @@
 4174-fillet-cylinder-base-arc-ending-at-block-edge%233 2484d286bf8c6102 built ok 40d00915a9cea508 ok
 4265-chamfers-meeting-on-a-face-as-tall-as-both%233 7f6fc71dfd62c70b built ok 40ad4c0000000000 ok
 4332-two-distance-chamfer-of-spline-rim%233 8e825eef7b80c4ae built ok 40d583b4d724a1c7 ok
-4365-fillet-top-outline-chain-ending-at-boss%233 ed92df4bc6f94970 built ok 40d987a0893b4246 ok
+4365-fillet-top-outline-chain-ending-at-boss%233 ed92df4bc6f94970 built ok 40d987a0893b4248 ok
 4369-fillet-boss-base-arc-running-out-at-outer-wall%233 df4b97be3c0ee158 built ok 40d9b4e2d31d814d ok
 4702-chamfer-slot-wall-edge-on-outer-cylinder%233 25847d47c1cce97d built ok 40adb65433cd19c8 ok
 477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit%233 f116abf6cabb0a0d built ok 40b05fee77b50c96 ok
@@ -232,7 +232,7 @@
 5181-two-distance-chamfer-runs-past-tapered-sides%233 b8affe72406aed18 built ok 4114789efefd3ca4 ok
 5236-fillet-cylinder-end-with-its-own-radius%233 fbf39fb9e55de856 built ok 40c05cca4adc62b0 ok
 5300-fillet-tube-rim-as-wide-as-its-wall%233 5a0684631a2ecc84 built ok 4092727d811dd8fc ok
-556-fillet-edge-ending-on-curved-boss%233 59949d201eb8aab5 built ok 40e64068084af0d5 ok
+556-fillet-edge-ending-on-curved-boss%233 59949d201eb8aab5 built ok 40e64068084af0d4 ok
 5747-round-plate-top-and-cove-round-a-standing-cylinder%235 3014ab81dfbedf07 built ok 40d2152b42d14f92 ok
 5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges%233 1623d08da30124c9 built ok 4101a3f154546663 ok
 5835-chamfer-sloped-basin-1-mm-rim-2-two-edges%233 12418f885c2334cc built ok 41019fa06ef82579 ok
@@ -280,12 +280,12 @@ cov-fillet-g2-mixed-corner%230 47fb73d4616be2e7 built ok 40c192a73a46f388 ok
 cov-fillet-g2-oblique-three-edge-corner%233 e34af60693327bb1 opened ok 409cc545c38d8617 1
 cov-fillet-pocket-floor-round-corners-r3-chain-r1%233 5c40abbd7b16338c built ok 40c5950c89f7fccc ok
 cov-fillet-section-chamfer-box-edge-3%233 8eb5aa775387a60e built ok 40d742ffffffffff ok
-cov-fillet-section-chamfer-pipe-on-plate-2%233 b5edae80f28b0acd built ok 40e3a90fb9148197 ok
+cov-fillet-section-chamfer-pipe-on-plate-2%233 b5edae80f28b0acd built ok 40e3a90fb9148198 ok
 cov-fillet-section-curvature-boss-root-r2%233 0e771fe481205d88 built ok 40d97209ca02e94c ok
 cov-fillet-section-curvature-box-edge-r3%233 0b03a478b5fc6ff7 built ok 40d75caf92dcffbd ok
-cov-fillet-section-curvature-pipe-on-plate-r2%233 d940cb60ecf429d6 built ok 40e3ae7c5718a11f ok
+cov-fillet-section-curvature-pipe-on-plate-r2%233 d940cb60ecf429d6 built ok 40e3ae7c5718a120 ok
 cov-fillet-section-round-box-edge-r3%233 2ef11ccb7c7419d0 built ok 40d75caf92dcffbe ok
-cov-fillet-section-round-pipe-on-plate-r2%233 1c740f2e617c78f3 built ok 40e3ad99cb4cd96f ok
+cov-fillet-section-round-pipe-on-plate-r2%233 1c740f2e617c78f3 built ok 40e3ad99cb4cd970 ok
 cov-fillet-tee-pipe-r8-into-pipe-r20-r3%233 bdc03a58dd277151 built ok 40ffb25f3f1a03d9 ok
 cov-fillet-turn-mitre-boss-base-r1%2312 a4e25a9de455e44b built ok 40c86e7bd8d62234 ok
 cov-fillet-turn-mitre-pocket-floor-corners-r1%2312 c4f79b15e79986a0 built ok 40c5823f0e763346 ok
@@ -324,7 +324,7 @@ every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain%233 eaddcb9e2c83b
 every-block-cylinder-crease-concave-arc-r2%233 ddaba9c60041cbb2 built ok 40cb576823a400e1 ok
 every-block-cylinder-crease-cylinder-top-rim-r2%233 1ec3ed19624a9e4e built ok 40cb392ade28580a ok
 every-block-cylinder-crease-top-edge-after-arc-round-r1%233 638ea617e0a790dc built ok 40cb541ea7701af4 ok
-every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain%233 94a02e1615887510 built ok 40d29721a6937330 ok
+every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain%233 94a02e1615887510 built ok 40d29721a6937331 ok
 every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain%233 00fd412b04eb31b2 built ok 40d2a4fd91770f0c ok
 every-block-cylinder-tangent-concave-arc-r2-partial-chain%233 6132c1dcbe85fa2d built ok 40d2a4fd91770f0c ok
 every-boss-root-round-r10-as-tall-as-boss%233 143714bd5eb2fe66 built ok 40dabfa0b9c76578 ok
@@ -356,7 +356,7 @@ every-hole-top-rim-r12-past-plate-bottom%233 de478c2d37ea4674 built ok 40caf9962
 every-l-bracket-both-bends-r3-r8-concentric%233 77e68cfa79375ab7 built ok 40bc5ff01f70a78d ok
 every-l-bracket-front-inner-outline-after-bend-round-r1%233 75ccae2a2b2967bd built ok 40bd63cea694c819 ok
 every-l-bracket-inside-bend-r3%233 941f8d9e22d46e5a built ok 40bd72a0da460082 ok
-every-l-bracket-inside-bend-r3-curvature%233 267c982d9fb0c30f built ok 40bd72a0da460084 ok
+every-l-bracket-inside-bend-r3-curvature%233 267c982d9fb0c30f built ok 40bd72a0da460080 ok
 every-l-bracket-inside-bend-r35-uses-both-faces%233 cfd4ab104a411df7 built ok 40c8eadf5c0dcd50 ok
 every-l-bracket-outside-bend-r5%233 288629567f8374fb built ok 40bce0b2f704a940 ok
 every-pocket-floor-and-rim-edges-r2%233 8349d1a261faf7f6 built ok 40d4807750a99981 ok
@@ -373,7 +373,7 @@ report-drafted-peg-front-and-concave-rounds-together-r2%235 97af802cf537ee0c bui
 report-drafted-peg-front-round-r2%233 709a80ebac56e101 built ok 40c024e0263d1e52 ok
 report-fillet-bar-top-edge-running-tangent-into-cylinder%233 74e459ca816fab50 built ok 40c253cfad2cf952 ok
 report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues%235 d48a1462a5b01eca built ok 40c2866f65790cef ok
-report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues%235 eca4756e3be77132 built ok 40c24c79e528b42b ok
+report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues%235 eca4756e3be77132 built ok 40c24c79e528b42a ok
 report-fillet-concave-arc-and-front-top-edge-together-solver-residues%235 28fab2ef090c5816 built ok 40c2b806e68bfe32 ok
 report-fillet-concave-arc-bar-top-into-cylinder%233 8f8920e104a6d408 built ok 40c26d31311643e0 ok
 report-fillet-concave-arc-bar-top-into-cylinder-solver-residues%233 6e7ef9d5cc204d83 built ok 40c2ca068c1f16e6 ok

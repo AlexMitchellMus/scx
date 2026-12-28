@@ -114,3 +114,106 @@ fn shared_arc_limit_and_determinism() -> Result<(), MeshError> {
     ));
     Ok(())
 }
+
+#[test]
+fn disjoint_sphere_fans_stay_apart_with_gradients() -> Result<(), MeshError> {
+    use crate::embedding::Contact;
+    use scx_field::Sphere;
+
+    struct Pair(Sphere, Sphere);
+    impl Field for Pair {
+        fn sample(&self, p: Vec3) -> Result<f64, Error> {
+            Ok(self.0.sample(p)?.min(self.1.sample(p)?))
+        }
+
+        fn gradient(&self, p: Vec3) -> Result<Vec3, Error> {
+            let a = self.0.sample(p)?;
+            let b = self.1.sample(p)?;
+            if a == b {
+                return Err(Error::Unknown);
+            }
+            if a < b {
+                self.0.gradient(p)
+            } else {
+                self.1.gradient(p)
+            }
+        }
+    }
+
+    // The nearest tangent planes can meet beyond the saddle even
+    // though the two spheres are separated by more than 0.2 mm.
+    for radius in [0.57, 0.6] {
+        for center in [[1., 1., 0.], [0., 1., 1.], [1., 0., 1.]] {
+            let pair = Pair(
+                Sphere {
+                    center: [0.; 3],
+                    radius: 0.6,
+                },
+                Sphere { center, radius },
+            );
+            let m = mesh(&pair, DOMAIN, SETTINGS)?;
+            assert_eq!((m.vertices.len(), m.triangles.len()), (16, 24));
+            assert!(!m.unresolved.is_empty());
+            assert!(!m.is_closed_preview());
+            assert_eq!(m.self_contact(1000)?, Contact::Unresolved);
+            let complex = Mesh {
+                vertices: m.vertices,
+                triangles: m.triangles,
+                ..Mesh::default()
+            };
+            assert!(complex.is_closed_preview());
+            assert_eq!(complex.self_contact(1000)?, Contact::Clear);
+        }
+    }
+    Ok(())
+}
+
+// Both sheets of a wall 0.1 thick run to a crease side by side. The first
+// fit is nearer to the second centroid, but nothing is crossed.
+#[test]
+fn fits_in_order_are_not_reversed_by_a_closer_centroid() {
+    let centers = [[0.; 3], [0.1, 0., 0.]];
+    let fits = [[0.06, 0.5, 0.], [0.16, 0.5, 0.]];
+    assert_ne!(separate_fit(fits[0], centers[0], &centers, 0), fits[0]);
+    assert!(!reversed(&fits, &centers, 0) && !reversed(&fits, &centers, 1));
+    let crossed = [[0.16, 0.5, 0.], [0.06, 0.5, 0.]];
+    assert!(reversed(&crossed, &centers, 0) && reversed(&crossed, &centers, 1));
+    // One cycle has nothing to be crossed with.
+    assert!(!reversed(&fits[..1], &centers[..1], 0));
+}
+
+#[test]
+fn a_tie_in_projection_counts_as_reversed() {
+    let centers = [[0.; 3], [1., 0., 0.]];
+    let fits = [[0.5, 0.5, 0.], [0.5, 0.25, 0.]];
+    assert!(reversed(&fits, &centers, 0) && reversed(&fits, &centers, 1));
+}
+
+// The first fit is reversed against the second cycle only, and closer to
+// the centroid of the third only. It moves halfway.
+#[test]
+fn the_two_tests_can_be_met_by_different_neighbours() {
+    let centers = [[0.; 3], [1., 0., 0.], [0., 1., 0.]];
+    let fits = [[0.25, 0.75, 0.], [0.2, 0., 0.], [0., 0.9, 0.]];
+    assert!(reversed(&fits[..2], &centers[..2], 0));
+    assert!(!reversed(&[fits[0], fits[2]], &[centers[0], centers[2]], 0));
+    let own = norm(sub(fits[0], centers[0]));
+    assert!(own < norm(sub(fits[0], centers[1])));
+    assert!(own > norm(sub(fits[0], centers[2])));
+    assert!(reversed(&fits, &centers, 0));
+    assert_eq!(
+        separate_fit(fits[0], centers[0], &centers, 0),
+        [0.125, 0.375, 0.]
+    );
+}
+
+#[test]
+fn crossed_fit_retreats_only_as_far_as_needed_on_the_dyadic_grid() {
+    let centers = [[0.; 3], [1., 0., 0.], [0., 1., 0.]];
+    let place = |p| separate_fit(p, centers[0], &centers, 0);
+    assert_eq!(place([0.49, 0.49, 0.]), [0.49, 0.49, 0.]);
+    assert_eq!(place([0.5, 0., 0.]), [0.4375, 0., 0.]);
+    assert_eq!(place([0., 0.625, 0.]), [0., 0.46875, 0.]);
+    assert_eq!(place([0.5, 0.75, 0.]), [0.25, 0.375, 0.]);
+    assert_eq!(place([1., 1., 0.]), [0.; 3]);
+}

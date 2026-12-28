@@ -15,16 +15,19 @@ use crate::common::nurbs_twin;
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use along_common::{
-    between, deg, doc, extrude_polygon, seams, span_of, stadium, tangency, tilted_sheet,
+    bent_rod, between, deg, doc, extrude_polygon, nested_rounds, railed_round, rimmed_wall, seams,
+    span_of, stadium, tangency, tilted_sheet,
 };
 use scx_bodyq::{
-    BodyqError, BodyqRefusal, Tangency, TubeRegularity, tangent_all_along, tube_regularity,
+    BodyqError, BodyqRefusal, Tangency, TubeRegularity, rounding_turn, tangent_all_along,
+    tangent_as_stored, tube_regularity,
 };
-use scx_brep::{EdgeId, Entity};
+use scx_brep::{Brep, EdgeId, Entity};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::{block, cone, cylinder, sphere, torus};
 
 /// The pin's "smooth" angle: half a degree.
@@ -32,7 +35,7 @@ const SMOOTH: f64 = 0.5 * PI / 180.0;
 
 /// Asserts the edge's angle is `want` to within `tol`: not tangent at `want - tol`, tangent
 /// at `want + tol` (with a bound in between).
-fn parts_by(body: &scx_brep::Brep, e: EdgeId, want: f64, tol: f64) {
+fn parts_by(body: &Brep, e: EdgeId, want: f64, tol: f64) {
     match tangency(body, e, want - tol) {
         Tangency::NotTangent { angle, .. } => {
             assert!(
@@ -292,9 +295,7 @@ fn closed_surface_seams_are_tangent() {
 fn refusals() {
     let m = block(&Frame::WORLD, [Length::from_mm(1.0); 3], &doc()).unwrap();
     let e = m.body.edges().next().unwrap().id();
-    let run = |b: &scx_brep::Brep, e, a| {
-        tangent_all_along(b, e, a, &mut Budget::unlimited(), &Stop::new())
-    };
+    let run = |b: &Brep, e, a| tangent_all_along(b, e, a, &mut Budget::unlimited(), &Stop::new());
     for bad in [-1.0, f64::NAN, f64::INFINITY, PI, 4.0] {
         assert_eq!(
             run(&m.body, e, bad),
@@ -320,6 +321,128 @@ fn refusals() {
         Err(BodyqError::Refused(BodyqRefusal::OneSided { edge: open }))
     );
     assert!(run(&sheet, rim, SMOOTH).is_ok());
+}
+
+/// A round of 0.02 on its floor's rail, wherever the coordinates across it are large (row
+/// PF10281): tangent as stored, and a rail off by twice what is allowed is not. The coordinate
+/// along the rail allows nothing, however large, nor does storage too coarse for the round.
+#[test]
+fn a_rail_is_tangent_as_far_as_the_coordinates_across_it_say() {
+    let (within, r) = (1e-8, 0.02);
+    let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
+    for axes in [[y, z], [z, x], [x, y], [y * -1.0, x], [z, y * -1.0]] {
+        let [axis, up] = axes;
+        let asked = |place: Vec3, off: f64| {
+            let (body, rail) = railed_round(Point3::ORIGIN + place, axes, r, off, None);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let got = tangent_as_stored(&body, rail, within, &mut budget, &stop).unwrap();
+            let raw = tangent_all_along(&body, rail, within, &mut budget, &stop).unwrap();
+            let told = [got, raw].map(|t| matches!(t, Tangency::Tangent { .. }));
+            (told, rounding_turn(&body, rail))
+        };
+        for far in [1e5, 1e6, 1e8, 1e9].into_iter().flat_map(|k| [k, -k]) {
+            // along the rail: the answers of the origin, a crease of each size a crease
+            for off in [1.5e-8, 1e-7, 1e-5, 1e-4].into_iter().flat_map(|k| [k, -k]) {
+                let (told, turn) = asked(axis * far, off);
+                assert_eq!(told, [false; 2], "{axes:?} {far} {off}");
+                assert!(turn.unwrap() < 1e-12, "{axes:?} {far}: {turn:?}");
+            }
+        }
+        // across it, the way that turns the round's normal
+        for far in [2e5, -2e5, 2e6, -2e6] {
+            let place = axis.cross(up) * far + axis * 0.3 * far;
+            let (told, turn) = asked(place, 0.0);
+            assert!(told[0], "{axes:?} {far}");
+            let turn = turn.unwrap();
+            assert!((turn * r / (16.0 * f64::EPSILON * far.abs()) - 1.0).abs() < 1e-4);
+            for off in [2.0, -2.0].map(|k| k * (within + turn)) {
+                assert!(!asked(place, off).0[0], "{axes:?} {far} {off}");
+            }
+        }
+        // a unit in the last place of 1e8 is 1.5e-8, near 1e-6 of this round
+        assert_eq!(asked(axis.cross(up) * 1e8, 0.0).1, None);
+    }
+}
+
+/// A cylinder's axis is stored by any point of it. Which one says nothing of the body: a crease of
+/// 1.3e-7 on an oblique rail is a crease from each, with the allowance of the nearest, and a true
+/// rail is tangent (row PF10281).
+#[test]
+fn where_an_axis_is_stored_does_not_make_a_crease_tangent() {
+    let within = 1e-8;
+    let read = |(body, rail): (Brep, EdgeId), angle: f64| {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let raw = tangent_all_along(&body, rail, angle, &mut budget, &stop).unwrap();
+        let got = tangent_as_stored(&body, rail, angle, &mut budget, &stop).unwrap();
+        ([raw, got], rounding_turn(&body, rail))
+    };
+    let creased = |t: &Tangency| matches!(t, Tangency::NotTangent { .. });
+    let tangent = |t: &Tangency| matches!(t, Tangency::Tangent { .. });
+    let half = 0.5_f64.sqrt();
+    let axes = [Vec3::new(half, half, 0.0), Vec3::Z];
+    // each exact in the coordinates it is added to, so the axis is the same line
+    let along = [0.0, 1.0, -1.0].map(|k| Vec3::new(k, k, 0.0) * 1_048_576.0);
+    // the round's axis moved off the rail's normal by the root of two of this
+    let slip = 1.0 / 536_870_912.0;
+    let off = 2.0_f64.sqrt() * slip / 0.02;
+    let mut turns = Vec::new();
+    for slid in along {
+        let o = Point3::new(slip, -slip, 0.02) + slid;
+        let (told, turn) = read(
+            railed_round(Point3::ORIGIN, axes, 0.02, off, Some(o)),
+            within,
+        );
+        assert!(told.iter().all(creased), "{slid:?}: {told:?}");
+        let (told, rim) = read(rimmed_wall(axes, off, Point3::ORIGIN + slid), within);
+        assert!(told.iter().all(creased), "{slid:?}: {told:?}");
+        // a bend has no crease to a rod it shares a circle with
+        let (told, bend) = read(bent_rod(axes, Point3::ORIGIN + slid), within);
+        assert!(!told.iter().any(creased), "{slid:?}: {told:?}");
+        turns.push([turn, rim, bend].map(Option::unwrap));
+    }
+    assert_eq!(turns, [turns[0]; 3]);
+    assert!(turns[0].iter().all(|t| *t < 1e-12), "{turns:?}");
+    // between two rounds the normal is read from the axes: the same but for that reading
+    let nested = along.map(|slid| {
+        let (told, turn) = read(nested_rounds(axes, slid), within);
+        assert!(!told.iter().any(creased), "{slid:?}: {told:?}");
+        turn
+    });
+    assert!(nested[0].unwrap() < 1e-12);
+    for turn in nested {
+        assert!((turn.unwrap() / nested[0].unwrap() - 1.0).abs() < 1e-6);
+    }
+    // and from 1.5e9 off a round of 0.02 has no normal to 1.7e-6: no answer, so no allowance
+    let gone = Vec3::new(1.0, 1.0, 0.0) * 1_073_741_824.0;
+    assert_eq!(read(nested_rounds(axes, gone), within).1, None);
+    // a true rail 2e5 out across it, its axis stored beside it and 1.8e5 along
+    let at = Point3::new(141_421.0, -141_421.0, 5e4);
+    for slid in [0.0, 131_072.0, -131_072.0] {
+        let o = at + Vec3::new(slid, slid, 0.02);
+        let (told, _) = read(railed_round(at, axes, 0.02, 0.0, Some(o)), within);
+        assert!(tangent(&told[1]), "{slid}: {told:?}");
+    }
+}
+
+/// The angle asked is checked before the rounding is added to it, and where the sum is not below
+/// pi the angle is asked as it is (row PF10281).
+#[test]
+fn the_angle_asked_is_checked_before_the_rounding_is_added() {
+    let place = Point3::new(2e5, 0.0, 0.0);
+    let (body, rail) = railed_round(place, [Vec3::Y, Vec3::Z], 0.02, 0.0, None);
+    assert!(rounding_turn(&body, rail).unwrap() > 1e-8);
+    let ask =
+        |angle: f64| tangent_as_stored(&body, rail, angle, &mut Budget::unlimited(), &Stop::new());
+    for angle in [-1e-9, -0.0_f64.next_up(), PI, f64::NAN, f64::INFINITY] {
+        assert!(
+            matches!(
+                ask(angle),
+                Err(BodyqError::Refused(BodyqRefusal::Tolerance))
+            ),
+            "{angle}"
+        );
+    }
+    assert!(matches!(ask(PI.next_down()), Ok(Tangency::Tangent { .. })));
 }
 
 #[test]
@@ -460,7 +583,7 @@ fn deterministic() {
 }
 
 /// [`tube_regularity`] of `e` at radius `d`.
-fn tube(body: &scx_brep::Brep, e: EdgeId, d: f64, outward: bool) -> TubeRegularity {
+fn tube(body: &Brep, e: EdgeId, d: f64, outward: bool) -> TubeRegularity {
     tube_regularity(body, e, d, outward, &mut Budget::unlimited(), &Stop::new()).unwrap()
 }
 

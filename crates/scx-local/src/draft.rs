@@ -716,10 +716,13 @@ fn draft_made(
     // perf: a face found crossing itself pays the meetings of each pair of its edges and one
     // section; the uv loops read here are taken by loops_hold where nothing was rebuilt.
     let (replaced, found) = crate::replace::themselves_resolved(replaced, &touched, cx)?;
-    let checked = break_through(body, &replaced.body, &moves, angle, &caps, cx)?;
+    // It reads boxes in uv before `loops_hold` below judges the loops: a flat face with none, having
+    // lost its outer loop, is named as that here.
+    let checked = break_through(body, &replaced.body, &moves, angle, &caps, cx)
+        .map_err(|e| crate::replace::no_box(body, &replaced.body, e, cx.stop))?;
     // A break-through names the face and the hole; any other crossing of the faces' loops
     // is the replacement's own refusal.
-    loops_hold_read(&replaced.body, &touched, &found.read, cx.stop)?;
+    loops_hold_read(body, &replaced.body, &touched, &found.read, cx.stop)?;
     Ok(Done::new(
         replaced.body,
         replaced.changes,
@@ -1594,6 +1597,7 @@ fn break_through(
         noded: Vec::new(),
         turns: BTreeMap::new(),
         node_runs: Vec::new(),
+        cone_pairs: crate::replace::cone_pair::ConePairs::default(),
         held: crate::delete::Held::WORLD,
         open: BTreeSet::new(),
         inverts: false,

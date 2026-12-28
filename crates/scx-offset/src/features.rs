@@ -77,6 +77,18 @@
 //! behind it alone; and the inset is `t` or more from every closed face. With a second open face
 //! the way could leave `A` there, so the cap moves.
 //!
+//! A cap that moves may narrow an opening. It is refused by name (row `PF10834`,
+//! [`under_opening`]) beside one that a wall of the pocket's own lies in one surface with. Such a
+//! wall asks for its thickness behind itself; past its rim, over a concave edge of `A`, the same
+//! surface is open and asks for none, so what the cap grows by there may stand under the opening.
+//! An edge whose turn is not read, or not decided, counts as concave. The V between the
+//! overlapping mouths of two bars is so filled up to where the bars meet, and their round sides,
+//! caps that are not flat, moved out under both mouths. A wall that is not in the opening's
+//! surface may lean past the cap, and then needs what the cap grows by (a level cap beside a
+//! sloping opening, above); a pocket with a wall of each kind is refused, though it may need that
+//! growth. Two net records that are not equal are not read as one surface, and a wall with no box
+//! is not read: such a shell is not refused.
+//!
 //! **A side in pieces** (rows `PF10193`, `PF10232`). A pocket that cuts a face in two leaves pieces
 //! that the filling joins again. A face of `A` is open where an open piece went into it, by the
 //! deletion's own changes ([`Sides`]). A closed piece of such a face still has its wall, which is
@@ -147,13 +159,14 @@ use scx_make::{MakeError, Span, extrude};
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
+use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Region;
-use scx_surface::Surface;
+use scx_surface::{Surface, same_surface};
 
 use crate::caps::{Walls, Work as CapWork};
 use crate::consumed::extent_from;
@@ -667,7 +680,7 @@ fn split(
         Err(e @ OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. }))
             if !landed.is_empty() =>
         {
-            let other = cavity(a, opened, thickness, join, cx)?;
+            let other = cavity(a, opened, thickness, join, cx).map_err(|e| sides.named(e))?;
             let made = other.ok_or(Unsplit::Step(e))?;
             cx.scratch.owe(Owed::ScxRetry, None);
             made
@@ -675,36 +688,50 @@ fn split(
         Err(e) => return Err(e.into()),
     };
     let material = solid_boolean(a, body, BooleanOp::Subtract, cx).map_err(OffsetError::Boolean)?;
-    let mut made = filled.then(inner);
-    if let Some(l) = landed
-        .iter()
-        .find(|l| !l.apart(&made.body, &made.changes, -thickness.mm()))
-    {
-        return Err(refused(ShellWhy::LandedCut { face: l.floor }));
-    }
-    let out = Length::from_mm(-thickness.mm());
-    // The pockets' material, and each lump of it grown alone: grown lumps may run into each
-    // other, which their union (taken here as one subtraction after another) settles.
-    made.report.extend(deleted.kind());
-    made.report.extend(Report::empty(scanned));
-    made.report.extend(material.report.kind());
-    let lumps: Vec<RegionId> = material.body.lumps().collect();
-    for &lump in &lumps {
-        let (b, _) = material.body.part(&[lump], cx.doc).map_err(parted)?;
-        let stay = resting(&b, &material.changes, opened, out, cx)?;
-        let b_asks: Vec<(FaceId, Length)> = b
-            .faces()
-            .map(Face::id)
-            .filter(|f| !stay.contains(f))
-            .map(|f| (f, out))
-            .collect();
-        let grown = offset_body_by(&b, &b_asks, join, cx)?;
-        let grown = crate::apex::capped(&b, &b_asks, join, grown, cx)?;
-        made.report.extend(grown.report);
-        let less = solid_boolean(&made.body, &grown.body, BooleanOp::Subtract, cx)
-            .map_err(OffsetError::Boolean)?;
-        made = made.then(less.kind());
-    }
+    let stop = cx.stop;
+    // perf: a convexity read for each edge of the filled body's open faces, and for each lump a
+    // look at its faces and at those edges; one budget for all of it.
+    let mut made = cx.own_budget(|budget, cx| {
+        let work = &mut CapWork { budget, stop };
+        let mouths = mouths(&filled.body, &sides, work)?;
+        let mut made = filled.then(inner);
+        if let Some(l) = landed
+            .iter()
+            .find(|l| !l.apart(&made.body, &made.changes, -thickness.mm()))
+        {
+            return Err(refused(ShellWhy::LandedCut { face: l.floor }));
+        }
+        let out = Length::from_mm(-thickness.mm());
+        // The pockets' material, and each lump of it grown alone: grown lumps may run into each
+        // other, which their union (taken here as one subtraction after another) settles.
+        made.report.extend(deleted.kind());
+        made.report.extend(Report::empty(scanned));
+        made.report.extend(material.report.kind());
+        let lumps: Vec<RegionId> = material.body.lumps().collect();
+        for &lump in &lumps {
+            let (b, _) = material.body.part(&[lump], cx.doc).map_err(parted)?;
+            let stay = resting(&b, &material.changes, opened, out, cx)?;
+            let b_asks: Vec<(FaceId, Length)> = b
+                .faces()
+                .map(Face::id)
+                .filter(|f| !stay.contains(f))
+                .map(|f| (f, out))
+                .collect();
+            let grown = offset_body_by(&b, &b_asks, join, cx)?;
+            let grown = crate::apex::capped(&b, &b_asks, join, grown, cx)?;
+            let work = &mut CapWork { budget, stop };
+            let lump = (&b, b_asks.as_slice(), &grown.body);
+            if let Some(face) = under_opening(&mouths, &material.changes, lump, work)? {
+                return Err(Unsplit::Named(ShellWhy::OpeningLost { face }));
+            }
+            made.report.extend(grown.report);
+            let less = solid_boolean(&made.body, &grown.body, BooleanOp::Subtract, cx)
+                .map_err(OffsetError::Boolean)?;
+            made = made.then(less.kind());
+        }
+        made.report.extend(Report::empty(budget.used()));
+        Ok::<_, Unsplit>(made)
+    })?;
     for wall in walls {
         made.report.extend(wall.report);
         let less = solid_boolean(&made.body, &wall.body, BooleanOp::Subtract, cx)
@@ -725,6 +752,8 @@ fn split(
 struct Sides {
     /// The filled body's faces that an open face of the body went into.
     open: BTreeSet<FaceId>,
+    /// The open face of the body behind each of those: the first by id where several went into one.
+    asked: BTreeMap<FaceId, FaceId>,
     /// The body's closed faces that went into one of those too.
     closed: Vec<FaceId>,
 }
@@ -739,12 +768,16 @@ impl Sides {
         gone: &BTreeSet<FaceId>,
     ) -> Result<Self, Unsplit> {
         let mut open = BTreeSet::new();
+        let mut asked = BTreeMap::new();
         for &face in opened {
             let kept = filled.faces.kept(face);
             if kept.is_empty() {
                 return Err(refused(ShellWhy::OpeningLost { face }));
             }
-            open.extend(kept);
+            for f in kept {
+                open.insert(f);
+                asked.entry(f).or_insert(face);
+            }
         }
         let mut closed = Vec::new();
         if !open.is_empty() {
@@ -754,7 +787,22 @@ impl Sides {
                     && filled.faces.kept(*f).iter().any(|k| open.contains(k))
             }));
         }
-        Ok(Self { open, closed })
+        Ok(Self {
+            open,
+            asked,
+            closed,
+        })
+    }
+
+    /// `e`, a refusal of the filled body's shell, naming the body's own opening where it names one.
+    fn named(&self, e: OffsetError) -> OffsetError {
+        match e {
+            OffsetError::Unsupported(OffsetUnsupported::Shell(ShellWhy::OpeningLost { face })) => {
+                let face = self.asked.get(&face).copied().unwrap_or(face);
+                OffsetError::Unsupported(OffsetUnsupported::Shell(ShellWhy::OpeningLost { face }))
+            }
+            e => e,
+        }
     }
 
     /// The closed pieces of `body` read for walls `t` thick, `a` the filled body, all on the one
@@ -849,6 +897,14 @@ fn pay(work: &mut CapWork<'_>, units: u64) -> Result<(), OffsetError> {
     (work.budget.charge(units)).map_err(|_| OffsetError::Exhausted)
 }
 
+/// The control points of a net, none of any other surface.
+fn net_of(s: &Surface) -> usize {
+    match s {
+        Surface::Nurbs(s) => s.points().points().len(),
+        _ => 0,
+    }
+}
+
 /// [`extent_from`], paid for by the edges and control points it reads.
 fn span_of(
     f: Face<'_>,
@@ -856,11 +912,7 @@ fn span_of(
     u: Vec3,
     work: &mut CapWork<'_>,
 ) -> Result<Option<[f64; 2]>, OffsetError> {
-    let net = match f.surface() {
-        Surface::Nurbs(s) => s.points().points().len(),
-        _ => 0,
-    };
-    let read = f.loops().map(|l| l.uses().len()).sum::<usize>() + net;
+    let read = f.loops().map(|l| l.uses().len()).sum::<usize>() + net_of(f.surface());
     pay(work, u64::try_from(read).unwrap_or(u64::MAX))?;
     Ok(extent_from(f, from, u).map(|(lo, hi)| [lo, hi]))
 }
@@ -1104,6 +1156,144 @@ fn resting(
         }
     }
     Ok(stay)
+}
+
+/// An open face of the filled body with the edges a cap may grow past, under it.
+struct Mouth {
+    /// The body's own open face behind it ([`Sides::asked`]).
+    face: FaceId,
+    on: Surface,
+    /// The face across each edge not proved convex or smooth all along, and the edge's box, where
+    /// it has one.
+    past: Vec<(FaceId, Option<Extent3d>)>,
+}
+
+/// The [`Mouth`]s of the filled body `a`. An edge whose turn is not read, or not decided, counts as
+/// one a cap may grow past.
+///
+/// # Errors
+///
+/// A stop, an exhausted budget or a defect of the reading.
+fn mouths(a: &Brep, sides: &Sides, work: &mut CapWork<'_>) -> Result<Vec<Mouth>, OffsetError> {
+    let mut found = Vec::new();
+    for (&open, &face) in &sides.asked {
+        let Some(open) = a.face(open) else {
+            continue;
+        };
+        let mut past = Vec::new();
+        for edge in open.uses().map(scx_brep::Use::edge) {
+            pay(work, 1)?;
+            match convex_along(a, edge.id(), EFF_ZERO_RAD, work.budget, work.stop) {
+                Ok(ConvexAlong::Convex | ConvexAlong::Tangent) => continue,
+                Ok(_) | Err(BodyqError::Refused(_) | BodyqError::Unsupported(_)) => {}
+                Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
+                Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
+                Err(e) => {
+                    return Err(OffsetError::Local(LocalError::Defect(LocalDefect::Query(
+                        e,
+                    ))));
+                }
+            }
+            let across = edge.fins().map(|x| x.face).filter(|&f| f != open.id());
+            past.extend(across.map(|f| (f, edge.bounding_box())));
+        }
+        if !past.is_empty() {
+            let on = open.surface().clone();
+            found.push(Mouth { face, on, past });
+        }
+    }
+    Ok(found)
+}
+
+/// The body's opening that a moved cap of a lump may grow under (module docs, **Caps**): that of
+/// one of the `mouths` with an edge whose far side the cap is of and whose box meets that of the
+/// lump grown, where a wall of the lump's own lies on the open face's surface. The lump is given
+/// with its faces that move and its grown body; `made` are the changes of the pockets' material,
+/// whose first operand is the filled body.
+///
+/// # Errors
+///
+/// A stop or an exhausted budget: every origin, edge and wall looked at is paid for.
+fn under_opening(
+    mouths: &[Mouth],
+    made: &Changes,
+    (b, asks, grown): (&Brep, &[(FaceId, Length)], &Brep),
+    work: &mut CapWork<'_>,
+) -> Result<Option<FaceId>, OffsetError> {
+    if mouths.is_empty() {
+        return Ok(None);
+    }
+    // The filled body's faces that the moved caps are of; one that kept its face's id has no origin.
+    let mut moved = BTreeSet::new();
+    for &(f, _) in asks {
+        pay(work, 1)?;
+        let Some(from) = made.faces.origins(f) else {
+            moved.insert(f);
+            continue;
+        };
+        for o in from {
+            pay(work, 1)?;
+            if let Origin::Face(x) = o {
+                moved.insert(*x);
+            }
+        }
+    }
+    let zone = grown.resolution().zone().mm();
+    let reach = grown.bounding_box();
+    let mut beside = Vec::new();
+    for mouth in mouths {
+        for (side, at) in &mouth.past {
+            pay(work, 1)?;
+            let apart = matches!((&reach, at), (Some(r), Some(e)) if r.are_disjoint(e, zone));
+            if !apart && moved.contains(side) {
+                beside.push(mouth);
+                break;
+            }
+        }
+    }
+    if beside.is_empty() {
+        return Ok(None);
+    }
+    let mut walls = Vec::new();
+    for f in b.faces() {
+        pay(work, 1)?;
+        let mut own = false;
+        for o in made
+            .faces
+            .origins(f.id())
+            .into_iter()
+            .flat_map(|o| o.iter())
+        {
+            pay(work, 1)?;
+            own |= matches!(o, Origin::Operand(..));
+        }
+        if own && let Some(over) = f.bounding_box() {
+            walls.push((f.surface(), over));
+        }
+    }
+    on_one_surface(&beside, &walls, b.resolution(), work)
+}
+
+/// The opening of the first of `beside` that one of `walls`, surfaces with their faces' boxes, lies
+/// on one surface with. Each pair is paid for, by the wall's control points too.
+fn on_one_surface(
+    beside: &[&Mouth],
+    walls: &[(&Surface, Extent3d)],
+    res: Resolution,
+    work: &mut CapWork<'_>,
+) -> Result<Option<FaceId>, OffsetError> {
+    for mouth in beside {
+        for (wall, over) in walls {
+            pay(
+                work,
+                1 + u64::try_from(net_of(wall)).unwrap_or(u64::MAX - 1),
+            )?;
+            if same_surface(wall, &mouth.on, over, res) {
+                return Ok(Some(mouth.face));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// A lump that could not be taken out of the pockets' material: a defect, as the lump is the
@@ -1586,6 +1776,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use std::f64::consts::PI;
+    use std::slice;
 
     use scx_boolean::{BooleanError, boolean};
     use scx_brep::Document;
@@ -1595,6 +1786,7 @@ mod tests {
     use scx_num::fmath;
     use scx_num::frame::Frame;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::Plane;
 
     use super::*;
     use crate::error::OffsetDefect;
@@ -2104,6 +2296,200 @@ mod tests {
         assert!(matches!(stopped, Err(Unsplit::Step(OffsetError::Stopped))));
     }
 
+    /// A block of 40 x 40 x 20 with a slot 4 wide and 6 deep along y across its top.
+    fn slotted(cx: &mut Cx<'_>) -> Brep {
+        let mut block = |at: [f64; 3], size: [f64; 3]| {
+            let frame = Frame::new(at.into(), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&frame, size.map(mm), cx).unwrap().body
+        };
+        let (body, slot) = (
+            block([0.0; 3], [40.0, 40.0, 20.0]),
+            block([18.0, -5.0, 14.0], [4.0, 50.0, 20.0]),
+        );
+        (boolean(&body, &slot, BooleanOp::Subtract, cx).unwrap()).body
+    }
+
+    /// The top pieces of [`slotted`], by id, and the slot's faces.
+    fn top_and_slot(body: &Brep) -> ([FaceId; 2], Vec<FaceId>) {
+        let up = |f: &Face<'_>| {
+            outward_plane(*f).is_some_and(|(at, n)| n.z > 0.9 && (at.z - 20.0).abs() < 1e-9)
+        };
+        let mut top: Vec<FaceId> = body.faces().filter(up).map(Face::id).collect();
+        top.sort_unstable();
+        let slot = (body.faces()).filter(|&f| {
+            let ends = |u: Vec3| extent_from(f, Point3::ORIGIN, u).unwrap();
+            ends(Vec3::X).0 > 17.0 && ends(Vec3::X).1 < 23.0
+        });
+        (top.try_into().unwrap(), slot.map(Face::id).collect())
+    }
+
+    /// Row PF10834: a slot cuts a block's top in two and its filling joins the pieces under one id,
+    /// which may be neither piece asked open. The piece asked is remembered, the first by id where
+    /// both are, and a refusal names it.
+    #[test]
+    fn an_opening_the_filling_renames_is_named_as_it_was_asked() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let body = slotted(cx);
+        let ([one, two], slot) = top_and_slot(&body);
+        let filled = scx_local::delete_picks_alone(&body, &slot, cx).unwrap();
+        let gone: BTreeSet<FaceId> = slot.into_iter().collect();
+        let mut renamed = 0;
+        for (asked, want) in [(vec![one], one), (vec![two], two), (vec![two, one], one)] {
+            let opened = asked.into_iter().collect();
+            let sides = (Sides::of(&body, &filled.changes, &opened, &gone).ok()).unwrap();
+            let kept: Vec<_> = sides.asked.iter().map(|(&f, &was)| (f, was)).collect();
+            let &[(now, was)] = kept.as_slice() else {
+                panic!("one face: {kept:?}");
+            };
+            assert_eq!((was, sides.open.contains(&now)), (want, true));
+            renamed += usize::from(now != was);
+            let lost = |face| {
+                OffsetError::Unsupported(OffsetUnsupported::Shell(ShellWhy::OpeningLost { face }))
+            };
+            assert_eq!(sides.named(lost(now)), lost(want));
+        }
+        assert!(renamed > 0, "a piece whose id the filling does not keep");
+    }
+
+    /// Row PF10834: the look at a lump beside an opening is paid for and looks at the stop, one that
+    /// finds nothing too: the lump is the block's slot filled, its caps those of the block's ends
+    /// and top, and the mouth's surface one that no wall lies on, or the slot's floor.
+    #[test]
+    fn a_lump_beside_an_opening_is_paid_for_also_where_no_wall_matches() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let body = slotted(cx);
+        let ([one, _], slot) = top_and_slot(&body);
+        let floor = (slot.iter().filter_map(|&f| body.face(f)))
+            .find(|&f| outward_plane(f).is_some_and(|(_, n)| n.z > 0.9))
+            .unwrap();
+        let filled = scx_local::delete_picks_alone(&body, &slot, cx)
+            .unwrap()
+            .body;
+        let made = boolean(&filled, &body, BooleanOp::Subtract, cx).unwrap();
+        let b = &made.body;
+        let asks: Vec<(FaceId, Length)> = b.faces().map(|f| (f.id(), mm(1.0))).collect();
+        // Every face of the filled block is past an edge of the mouth.
+        let past: Vec<_> = (filled.faces().map(|f| (f.id(), f.bounding_box()))).collect();
+        let far = Plane::new(Frame::new([0.0, 0.0, 99.0].into(), Vec3::Z, Vec3::X).unwrap());
+        for (on, want) in [
+            (Surface::Plane(far), None),
+            (floor.surface().clone(), Some(one)),
+        ] {
+            let mouth = Mouth {
+                face: one,
+                on,
+                past: past.clone(),
+            };
+            let look = |limit: u64, stop: &Stop| {
+                let budget = &mut Budget::new(limit);
+                let work = &mut CapWork { budget, stop };
+                let got =
+                    under_opening(slice::from_ref(&mouth), &made.changes, (b, &asks, b), work);
+                (got, work.budget.used())
+            };
+            let go = Stop::new();
+            let (got, used) = look(u64::MAX, &go);
+            assert_eq!(got.unwrap(), want);
+            assert_eq!(look(used, &go).0.unwrap(), want);
+            for limit in 0..used {
+                assert!(
+                    matches!(look(limit, &go).0, Err(OffsetError::Exhausted)),
+                    "{limit}"
+                );
+            }
+            // The matching alone: each wall it passes costs a unit, and it looks at the stop.
+            let own = |f: &Face<'_>| {
+                let from = made.changes.faces.origins(f.id());
+                from.is_some_and(|o| o.iter().any(|o| matches!(o, Origin::Operand(..))))
+            };
+            let walls: Vec<_> = (b.faces().filter(own))
+                .map(|f| (f.surface(), f.bounding_box().unwrap()))
+                .collect();
+            assert_eq!(walls.len(), 3, "the slot's floor and walls");
+            let stop = Stop::new();
+            let run = |limit: u64, stop: &Stop| {
+                let budget = &mut Budget::new(limit);
+                let work = &mut CapWork { budget, stop };
+                let got = on_one_surface(&[&mouth, &mouth], &walls, b.resolution(), work);
+                (got, work.budget.used())
+            };
+            let (got, used) = run(u64::MAX, &stop);
+            assert_eq!(got.unwrap(), want);
+            assert!(if want.is_some() { used <= 3 } else { used == 6 }, "{used}");
+            assert!(matches!(
+                run(used - 1, &stop).0,
+                Err(OffsetError::Exhausted)
+            ));
+            stop.set();
+            assert!(matches!(run(u64::MAX, &stop).0, Err(OffsetError::Stopped)));
+        }
+    }
+
+    /// Row PF10834: an edge proved smooth or convex is none a cap may grow past, a concave one is;
+    /// each is paid for, on the budget given.
+    #[test]
+    fn a_smooth_edge_of_an_opening_is_no_mouth() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mut block = |at: [f64; 3], size: [f64; 3]| {
+            let frame = Frame::new(at.into(), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&frame, size.map(mm), cx).unwrap().body
+        };
+        let (base, boss) = (
+            block([0.0; 3], [40.0, 40.0, 20.0]),
+            block([10.0, 10.0, 20.0], [20.0, 20.0, 9.0]),
+        );
+        // A side that runs on smooth into a round end.
+        let round = {
+            let frame = Frame::new([40.0, 20.0, 0.0].into(), Vec3::Z, Vec3::X).unwrap();
+            scx_make::cylinder(&frame, mm(20.0), mm(20.0), cx)
+                .unwrap()
+                .body
+        };
+        let slab = boolean(&base, &round, BooleanOp::Union, cx).unwrap().body;
+        let stepped = boolean(&base, &boss, BooleanOp::Union, cx).unwrap().body;
+        let facing = |body: &Brep, u: Vec3, high: f64| {
+            (body.faces())
+                .find(|&f| {
+                    outward_plane(f).is_some_and(|(at, n)| {
+                        n.dot(u) > 0.9 && ((at - Point3::ORIGIN).dot(u) - high).abs() < 1e-9
+                    })
+                })
+                .unwrap()
+                .id()
+        };
+        let side = facing(&slab, Vec3::Y, 40.0);
+        let top = facing(&stepped, Vec3::Z, 20.0);
+        for (body, open, want) in [(&slab, side, 0), (&stepped, top, 4)] {
+            let sides = Sides {
+                open: [open].into(),
+                asked: [(open, open)].into(),
+                closed: Vec::new(),
+            };
+            let read = |limit: u64, stop: &Stop| {
+                let budget = &mut Budget::new(limit);
+                let work = &mut CapWork { budget, stop };
+                let got = mouths(body, &sides, work);
+                (
+                    got.map(|m| m.iter().map(|m| m.past.len()).sum::<usize>()),
+                    work.budget.used(),
+                )
+            };
+            let (go, stop) = (Stop::new(), Stop::new());
+            let (got, used) = read(u64::MAX, &go);
+            assert_eq!(got.unwrap(), want);
+            assert_eq!(read(used, &go).0.unwrap(), want);
+            assert!(matches!(read(used - 1, &go).0, Err(OffsetError::Exhausted)));
+            stop.set();
+            assert!(matches!(read(u64::MAX, &stop).0, Err(OffsetError::Stopped)));
+        }
+    }
+
     /// An open face that looks away from a part's way costs a unit and a look at the stop too: a
     /// block's bottom, for a way up.
     #[test]
@@ -2117,6 +2503,7 @@ mod tests {
             .find(|&f| outward_plane(f).is_some_and(|(_, n)| n.z < -0.9))
             .unwrap();
         let sides = Sides {
+            asked: BTreeMap::new(),
             open: [bottom.id()].into(),
             closed: Vec::new(),
         };
@@ -2179,6 +2566,7 @@ mod tests {
             };
             let (opened, none) = ([side(false)].into(), BTreeSet::new());
             let sides = |open: BTreeSet<FaceId>| Sides {
+                asked: BTreeMap::new(),
                 open,
                 closed: vec![side(true)],
             };
