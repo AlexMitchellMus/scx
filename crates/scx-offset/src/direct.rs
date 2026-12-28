@@ -1130,8 +1130,8 @@ pub struct Prepared<'a> {
     faces: Vec<FaceId>,
     chamfers: Vec<FaceId>,
     /// A refusal is kept only where it [`waits`], for a pick a motion may still build as a run
-    /// of rounds ([`with_round`]) or with a cut round left where it is ([`is_cut`]), and given
-    /// where it does not.
+    /// of rounds ([`with_round`]), with a cut round left where it is ([`is_cut`]) or with one a
+    /// recess cuts carried along ([`slide::may_carry`]), and given where it does not.
     turn: Result<Option<crate::blends::Turn>, OffsetError>,
     /// The rounds that `turn` does not carry: a motion that takes a picked face of theirs out of its
     /// plane, or a mitre over a cut, is refused.
@@ -1167,8 +1167,8 @@ const fn is_cut(e: &OffsetError) -> bool {
 /// # Errors
 ///
 /// Fails on an invalid selection, a stop, a spent allowance or a defect, and on a blend that
-/// cannot be taken off. For flats picked with a cylinder that last refusal is given by
-/// [`Prepared::apply`], where the motion cannot be built as such a run either.
+/// cannot be taken off. For a flat picked with a cylinder or beside a round cut by a
+/// spherical recess, [`Prepared::apply`] can give that refusal once the motion is known.
 pub fn prepare<'a>(
     body: &'a Brep,
     faces: &[FaceId],
@@ -1193,9 +1193,13 @@ pub fn prepare_with_chamfers<'a>(
     chamfers: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Prepared<'a>, OffsetError> {
+    use scx_num::error::ErrorKind;
     validate(body, faces, cx)?;
     let before = cx.scratch.overruns();
-    let aside = crate::blends::Aside::off(body, faces, chamfers, cx)?;
+    let mut budget = cx.budget();
+    let aside = cx.metered(&mut budget, |cx| {
+        crate::blends::Aside::off(body, faces, chamfers, cx)
+    })?;
     let whole = body;
     let body = aside.as_ref().map_or(body, crate::blends::Aside::body);
     let (corner, faces) = if chamfers.is_empty()
@@ -1205,7 +1209,6 @@ pub fn prepare_with_chamfers<'a>(
     } else {
         (Vec::new(), faces.to_vec())
     };
-    let mut budget = cx.budget();
     let turn = cx.metered(&mut budget, |cx| {
         // a motion that leaves a cut round's faces in place is given its own ([`Prepared::apply`])
         crate::blends::prepare_turn(body, &faces, chamfers, &mut |_, _| Ok(false), cx)
@@ -1219,10 +1222,8 @@ pub fn prepare_with_chamfers<'a>(
     // A rail whose proof ran out of work reads as undecided, so its round as none, or as one a
     // hair off tangent: neither is an answer about the body.
     if cx.scratch.overruns() > before {
-        let spent = |e: &OffsetError| {
-            use scx_num::error::ErrorKind;
-            matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
-        };
+        let spent =
+            |e: &OffsetError| matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled);
         return Err(turn.err().filter(spent).unwrap_or(OffsetError::Exhausted));
     }
     let left = left?;
@@ -1231,17 +1232,23 @@ pub fn prepare_with_chamfers<'a>(
     {
         return Err(invalid_corner(patch));
     }
-    let still = Motion::Translate(Vec3::ZERO);
-    if let Err(e) = &turn
-        && (!corner.is_empty()
-            || !chamfers.is_empty()
-            || !waits(e)
-            || !is_cut(e) && with_round(body, &faces, still).is_none())
-    {
-        return Err(e.clone());
-    }
-    if turn.is_err() && cx.stop.is_set() {
-        return Err(OffsetError::Stopped);
+    if let Err(e) = &turn {
+        let still = Motion::Translate(Vec3::ZERO);
+        // Read on what the refused heal left.
+        let waits = waits(e)
+            && corner.is_empty()
+            && chamfers.is_empty()
+            && (is_cut(e)
+                || with_round(body, &faces, still).is_some()
+                || cx.metered(&mut budget, |cx| slide::may_carry(body, &faces, e, cx))?);
+        // A stop and a spent allowance come before the refusal, given now or kept.
+        if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) {
+            cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+            budget.charge(0).map_err(|_| OffsetError::Exhausted)?;
+        }
+        if !waits {
+            return Err(e.clone());
+        }
     }
     Ok(Prepared {
         body: whole,
@@ -1429,6 +1436,14 @@ fn bare(
     request: Request<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
+    // The searches below read a replacement by its place in the pick.
+    debug_assert!(
+        match request {
+            Request::Supports(with) => with.iter().map(|(id, _)| id).eq(faces),
+            Request::Motion(_) => true,
+        },
+        "the picks stand in the order of their replacements"
+    );
     let mut budget = cx.budget();
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;

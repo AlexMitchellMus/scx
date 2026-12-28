@@ -9,9 +9,13 @@
 
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface, Vec3};
 use crate::OffsetDefect;
-use scx_brep::{EdgeId, EdgeShape, FaceSide, op::Report};
+use scx_brep::{
+    EdgeId, EdgeShape, FaceSide,
+    op::{Event, Report},
+};
 use scx_curve::Curve;
 use scx_local::blend::{Identified, Recognised};
+use scx_num::budget::Budget;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::{extent1d::Extent1d, extent3d::Extent3d};
@@ -19,6 +23,12 @@ use scx_surface::{Cylinder, Torus};
 use std::collections::BTreeMap;
 
 const ANGLE: f64 = 64. * f64::EPSILON;
+
+/// The phase in which the faces beside a cap are read ([`rims`]).
+pub(super) const RIM: &str = "slide: beside a cap";
+
+/// The phase in which a carried round is read ([`carried_cut`]).
+pub(super) const CARRIED: &str = "slide: a carried round";
 
 struct Band {
     moving: BTreeSet<FaceId>,
@@ -237,85 +247,85 @@ fn outward(f: scx_brep::Face<'_>) -> Option<Vec3> {
     }
 }
 
-// perf: rigidly carrying the entire rounded end across unchanged
-// rulings gives the same geometry as stripping and reblending its rim.
-pub(super) fn slide(
+/// What goes along with the caps of a slide.
+struct Rims {
+    /// The caps, their rounds and the named chamfers beside them.
+    moving: BTreeSet<FaceId>,
+    /// The spherical recesses beside a cap picked `alone`. Where there is one, `sides` has the
+    /// other support of each round, a flat along the slide.
+    cuts: BTreeSet<FaceId>,
+    sides: BTreeMap<FaceId, FaceId>,
+}
+
+/// A unit of work as one more entry is read: a look at the stop and a charge, to the scratch too,
+/// so that a reading that declines still tells its caller what it cost.
+fn paid(cx: &mut Cx<'_>, budget: &mut Budget) -> Result<(), OffsetError> {
+    cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+    cx.scratch.note_charged(1);
+    budget.charge(1).map_err(|_| OffsetError::Exhausted)
+}
+
+/// The caps' [`Rims`], or `None` beside anything else: a unit for each chamfer, cap, use, face
+/// at an edge and member of a round read.
+fn rims(
     b: &Brep,
-    ids: &[FaceId],
-    request: Request<'_>,
+    caps: &[FaceId],
+    n: Vec3,
+    alone: bool,
     chamfers: &[FaceId],
     cx: &mut Cx<'_>,
-) -> Result<Option<Done<Moved>>, OffsetError> {
-    // A picked toroidal rim can share a translation with its cap. Let
-    // the caps prove which rounds they carry before checking the pick.
-    // Seeding the moving set with a rim would skip its recognition.
-    // A normal offset of the torus is not a translation.
-    let rigid = ids.len() > 1
-        && chamfers.is_empty()
-        && matches!(request, Request::Motion(Motion::Translate(_)));
-    let caps = ids.iter().filter(|&&id| {
-        !rigid
-            || !matches!(
-                b.face(id).map(scx_brep::Face::surface),
-                Some(Surface::Torus(_))
-            )
-    });
-    let mut rest = caps.clone();
-    let Some(f) = rest.next().and_then(|&id| b.face(id)) else {
-        return Ok(None);
-    };
-    let Surface::Plane(p) = f.surface() else {
-        return Ok(None);
-    };
-    let Some(n) = outward(f) else { return Ok(None) };
-    let distance = match request {
-        Request::Motion(Motion::Offset(d)) => d.mm(),
-        Request::Motion(Motion::Translate(v)) if v.cross(n).length() <= ANGLE * v.length() => {
-            v.dot(n)
-        }
-        Request::Supports([(_, Surface::Plane(q))])
-            if (q.frame().z().as_vec() - p.frame().z().as_vec()).length() <= ANGLE =>
-        {
-            (q.frame().origin() - p.frame().origin()).dot(n)
-        }
-        _ => return Ok(None),
-    };
-    if !distance.is_finite()
-        || distance == 0.
-        || ANGLE * distance.abs() > b.resolution().zone().mm()
-    {
-        return Ok(None);
+    budget: &mut Budget,
+) -> Result<Option<Rims>, OffsetError> {
+    let mut named = BTreeSet::new();
+    for &id in chamfers {
+        paid(cx, budget)?;
+        named.insert(id);
     }
-    // A group of parallel caps can share one translation and a single
-    // collision proof. Mixed directions need the general local operator.
-    if rest.any(|&other| b.face(other).and_then(outward) != Some(n)) {
-        return Ok(None);
+    let mut moving = BTreeSet::new();
+    for &id in caps {
+        paid(cx, budget)?;
+        moving.insert(id);
     }
-    let mut moving = caps.clone().copied().collect::<BTreeSet<_>>();
-    let named = moving.len() != ids.len();
+    let mut cuts = BTreeSet::new();
+    let mut sides = BTreeMap::new();
     for id in caps {
         let Some(f) = b.face(*id) else {
             return Ok(None);
         };
-        let near = f
-            .uses()
-            .flat_map(|u| u.edge().fins().map(|a| a.face))
-            .collect::<BTreeSet<_>>();
+        cx.trace.event(Event::Phase(RIM));
+        let mut near = BTreeSet::new();
+        for u in f.uses() {
+            paid(cx, budget)?;
+            for fin in u.edge().fins() {
+                paid(cx, budget)?;
+                if near.insert(fin.face) && alone && named.is_empty() {
+                    let Some(g) = b.face(fin.face) else {
+                        return Ok(None);
+                    };
+                    if hollow(g) {
+                        cuts.insert(fin.face);
+                    }
+                }
+            }
+        }
         for &other in &near {
+            paid(cx, budget)?;
             if moving.contains(&other) {
                 continue;
             }
             let Some(g) = b.face(other) else {
                 return Ok(None);
             };
-            if wall(g.surface(), n) {
+            if wall(g.surface(), n) || cuts.contains(&other) {
                 continue;
             }
-            if chamfers.contains(&other) {
+            if named.contains(&other) {
                 moving.insert(other);
                 continue;
             }
-            let Recognised::Found(chain) = crate::blends::identified(b, other, cx)? else {
+            let read = cx.metered(budget, |cx| crate::blends::identified(b, other, cx))?;
+            budget.charge(0).map_err(|_| OffsetError::Exhausted)?;
+            let Recognised::Found(chain) = read else {
                 return Ok(None);
             };
             if matches!(chain.how(), Identified::Sampled) {
@@ -327,23 +337,307 @@ pub(super) fn slide(
                 .zip(chain.supports())
                 .zip(chain.circles())
             {
-                if !near.contains(&member) || !rails.contains(id) || r.is_none() {
+                paid(cx, budget)?;
+                if !near.contains(&member) || r.is_none() {
                     return Ok(None);
+                }
+                let (mut on_cap, mut side) = (false, None);
+                for f in rails {
+                    paid(cx, budget)?;
+                    if f == id {
+                        on_cap = true;
+                    } else {
+                        side = side.or(Some(*f));
+                    }
+                }
+                if !on_cap {
+                    return Ok(None);
+                }
+                if !cuts.is_empty() {
+                    let Some(side) = side else {
+                        return Ok(None);
+                    };
+                    if rails.len() != 2
+                        || !matches!(b.face(side).map(scx_brep::Face::surface),
+                        Some(Surface::Plane(p)) if p.frame().z().as_vec().dot(n).abs() <= ANGLE)
+                    {
+                        return Ok(None);
+                    }
+                    sides.insert(member, side);
                 }
                 moving.insert(member);
             }
         }
     }
-    if named && !ids.iter().all(|id| moving.contains(id)) {
+    Ok(Some(Rims {
+        moving,
+        cuts,
+        sides,
+    }))
+}
+
+/// The outward normal of `f` and how far `request` slides it along that, where it is a slide.
+fn along(f: scx_brep::Face<'_>, request: Request<'_>) -> Option<(Vec3, f64)> {
+    let Surface::Plane(p) = f.surface() else {
+        return None;
+    };
+    let n = outward(f)?;
+    let distance = match request {
+        Request::Motion(Motion::Offset(d)) => d.mm(),
+        Request::Motion(Motion::Translate(v)) if v.cross(n).length() <= ANGLE * v.length() => {
+            v.dot(n)
+        }
+        Request::Supports([(_, Surface::Plane(q))])
+            if (q.frame().z().as_vec() - p.frame().z().as_vec()).length() <= ANGLE =>
+        {
+            (q.frame().origin() - p.frame().origin()).dot(n)
+        }
+        _ => return None,
+    };
+    Some((n, distance))
+}
+
+// perf: rigidly carrying the entire rounded end across unchanged
+// rulings gives the same geometry as stripping and reblending its rim.
+/// One balance runs through what is read here and the construction it chooses.
+pub(super) fn slide(
+    b: &Brep,
+    ids: &[FaceId],
+    request: Request<'_>,
+    chamfers: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let mut budget = cx.budget();
+    // A picked toroidal rim can share a translation with its cap. Let
+    // the caps prove which rounds they carry before checking the pick.
+    // Seeding the moving set with a rim would skip its recognition.
+    // A normal offset of the torus is not a translation.
+    let rigid = ids.len() > 1
+        && chamfers.is_empty()
+        && matches!(request, Request::Motion(Motion::Translate(_)));
+    let mut caps = Vec::new();
+    let mut lead = None;
+    for &id in ids {
+        paid(cx, &mut budget)?;
+        let Some(f) = b.face(id) else {
+            return Ok(None);
+        };
+        if rigid && matches!(f.surface(), Surface::Torus(_)) {
+            continue;
+        }
+        // A group of parallel caps can share one translation and a single
+        // collision proof. Mixed directions need the general local operator.
+        match lead {
+            Some((_, n, _)) if outward(f) != Some(n) => return Ok(None),
+            Some(_) => {}
+            None => {
+                let Some((n, distance)) = along(f, request) else {
+                    return Ok(None);
+                };
+                if !distance.is_finite()
+                    || distance == 0.
+                    || ANGLE * distance.abs() > b.resolution().zone().mm()
+                {
+                    return Ok(None);
+                }
+                lead = Some((f, n, distance));
+            }
+        }
+        caps.push(id);
+    }
+    let Some((f, n, distance)) = lead else {
         return Ok(None);
+    };
+    let Some(Rims {
+        moving,
+        cuts,
+        sides,
+    }) = rims(b, &caps, n, ids.len() == 1, chamfers, cx, &mut budget)?
+    else {
+        return Ok(None);
+    };
+    if caps.len() != ids.len() {
+        for id in ids {
+            paid(cx, &mut budget)?;
+            if !moving.contains(id) {
+                return Ok(None);
+            }
+        }
     }
     if moving.len() == 1 && matches!(request, Request::Supports(_)) {
         return Ok(None);
     }
+    if !cuts.is_empty() {
+        let to = match request {
+            Request::Supports([(_, to)]) => Some(to),
+            _ => None,
+        };
+        let by = n * distance;
+        let Some(targets) = carried_cut(b, (f, to), (&sides, &cuts), by, cx, &mut budget)? else {
+            return Ok(None);
+        };
+        let mut picked = Vec::new();
+        for (id, _) in &targets {
+            paid(cx, &mut budget)?;
+            picked.push(*id);
+        }
+        return cx
+            .metered(&mut budget, |cx| {
+                super::bare(b, &picked, Request::Supports(&targets), cx)
+            })
+            .map(Some);
+    }
     let Some(plan) = band(b, moving, n, distance) else {
         return Ok(None);
     };
-    plan.apply(b, cx).map(Some)
+    cx.metered(&mut budget, |cx| plan.apply(b, cx)).map(Some)
+}
+
+/// Whether to ask the motions, though the rounds in `e` could not be taken off: a cap whose sharp
+/// edge has left the recess, its rounds cut across by it where they stand ([`carried_cut`]). Read
+/// at no motion, which is enough to ask them and no proof about a drag it turns down: a sharp edge
+/// can be out of the recess at a motion's far end alone. A stop and a spent allowance are errors
+/// of their own, never a `false`.
+pub(super) fn may_carry(
+    b: &Brep,
+    ids: &[FaceId],
+    e: &OffsetError,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    use scx_local::{DeleteRefusal, LocalError, LocalRefusal, NoClosure};
+    let (
+        &[id],
+        OffsetError::Local(LocalError::Refused(LocalRefusal::Delete(
+            DeleteRefusal::GapDoesNotClose {
+                faces,
+                why: NoClosure::NoMeet,
+            },
+        ))),
+    ) = (ids, e)
+    else {
+        return Ok(false);
+    };
+    let mut budget = cx.budget();
+    paid(cx, &mut budget)?;
+    let Some((cap, n)) = b.face(id).and_then(|f| Some((f, outward(f)?))) else {
+        return Ok(false);
+    };
+    let Some(rims) = rims(b, &[id], n, true, &[], cx, &mut budget)? else {
+        return Ok(false);
+    };
+    for f in faces {
+        paid(cx, &mut budget)?;
+        if !rims.sides.contains_key(f) {
+            return Ok(false);
+        }
+    }
+    let beside = (&rims.sides, &rims.cuts);
+    let carried = carried_cut(b, (cap, None), beside, Vec3::ZERO, cx, &mut budget)?;
+    Ok(carried.is_some())
+}
+
+fn hollow(g: scx_brep::Face<'_>) -> bool {
+    matches!(g.surface(),Surface::Sphere(s) if g.shell(FaceSide::Front).region().is_solid() == (s.sense().sign() > 0.))
+}
+
+// The virtual sharp edge can miss a recess even while the actual round
+// is still cut across by it. In that case carry the round with its cap,
+// then use the usual reintersection, sweep and contact checks on both.
+// perf: visit the ends of rounds only beside a spherical recess.
+fn carried_cut(
+    b: &Brep,
+    (cap, onto): (scx_brep::Face<'_>, Option<&Surface>),
+    (sides, cuts): (&BTreeMap<FaceId, FaceId>, &BTreeSet<FaceId>),
+    delta: Vec3,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<Vec<(FaceId, Surface)>>, OffsetError> {
+    let map = scx_num::math::Affine::translation(delta);
+    let Surface::Plane(p) = cap.surface() else {
+        return Ok(None);
+    };
+    let zone = b.resolution().zone().mm();
+    paid(cx, budget)?;
+    let onto = match onto {
+        Some(s) => s.clone(),
+        None => match cap.surface().transformed(&map) {
+            Ok((s, _)) => s,
+            Err(_) => return Ok(None),
+        },
+    };
+    let mut targets = vec![(cap.id(), onto)];
+    let mut loses_edge = false;
+    for (&id, &side) in sides {
+        cx.trace.event(Event::Phase(CARRIED));
+        paid(cx, budget)?;
+        let (Some(f), Some(Surface::Plane(w))) =
+            (b.face(id), b.face(side).map(scx_brep::Face::surface))
+        else {
+            return Ok(None);
+        };
+        let Surface::Cylinder(c) = f.surface() else {
+            return Ok(None);
+        };
+        paid(cx, budget)?;
+        let Ok((target, _)) = f.surface().transformed(&map) else {
+            return Ok(None);
+        };
+        let Surface::Cylinder(to) = &target else {
+            return Ok(None);
+        };
+        for u in f.uses() {
+            paid(cx, budget)?;
+            for fin in u.edge().fins() {
+                paid(cx, budget)?;
+                let other = fin.face;
+                if other == id || other == cap.id() || other == side {
+                    continue;
+                }
+                let Some(g) = b.face(other) else {
+                    return Ok(None);
+                };
+                if matches!(g.surface(), Surface::Plane(_))
+                    && wall(g.surface(), p.frame().z().as_vec())
+                {
+                    continue;
+                }
+                let Surface::Sphere(s) = g.surface() else {
+                    return Ok(None);
+                };
+                if !cuts.contains(&other) {
+                    return Ok(None);
+                }
+                let center = s.frame().origin();
+                // The virtual edge is the intersection of two perpendicular
+                // planes. Use its distance only to choose the construction.
+                let across = super::height_over(center, w.frame().origin(), w.frame().z().as_vec());
+                for at in [p.frame().origin(), p.frame().origin() + delta] {
+                    paid(cx, budget)?;
+                    let height = super::height_over(center, at, p.frame().z().as_vec());
+                    loses_edge |= scx_num::fmath::hypot(across, height) >= s.radius().mm() - zone;
+                }
+                // Every ruling cuts the sphere twice if the axis distance
+                // plus radius is below its radius. That distance is convex
+                // along a translation, so the two ends suffice.
+                for cyl in [c, to] {
+                    paid(cx, budget)?;
+                    let [x, y] = [cyl.frame().x(), cyl.frame().y()].map(|axis| {
+                        let d = axis.as_vec();
+                        projection(center.to_vec(), d)
+                            - projection(cyl.frame().origin().to_vec(), d)
+                    });
+                    let gap = Ivl::from(s.radius().mm())
+                        - Ivl::from(cyl.radius().mm())
+                        - (x.square() + y.square()).sqrt();
+                    if !gap.is_finite() || gap.lo <= zone {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        targets.push((id, target));
+    }
+    Ok(loses_edge.then_some(targets))
 }
 
 impl Band {
@@ -436,3 +730,6 @@ impl Band {
         Ok(Done::new(body, changes, Report::empty(work)))
     }
 }
+
+#[cfg(test)]
+mod tests;

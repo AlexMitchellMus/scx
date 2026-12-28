@@ -175394,6 +175394,21 @@ A bar out of a block's side, or a slot in it, whose top cuts the round over that
 - Measured before the cells of a sign were changed, 200 ranges: coils and bars with one groove, three starts and a groove that runs out at the end, 2 to 40 turns, at the origin, turned, turned and back, 1e5 off and mirrored: every range holds the closed form. Apart from that, with the closed form of PF10661 (#962): 72 ranges of tapered bars of 2, 15 and 20 turns, none of 40, every one holds.
 - Tests: scx-paths `helix.rs` `long_thread`; scx-mass `enclose.rs`. sampled: none. retries: none. slow-downs: a body with a start past 32,768 cells whose sign is open at 131,072 cells and can't be decided is refused after up to four times its start.
 
+## PF10845 as built (2026-12-28): a round goes along with its cap while a ball's recess still cuts it (PR #1033)
+
+`direct/slide.rs`. A cap beside a spherical recess, with a circular round on one of its sides, used to be moved by taking the round off, moving the sharp cap and rolling the round again. The sharp edge leaves the ball before the round does, so a right move was refused, and a drag back from there failed as it was prepared.
+
+- **The choice comes first.** `carried_cut` reads the distance of the sharp edge from the ball's middle at both ends of the slide. Where it is out of the ball at either end, the cap and its rounds are replaced together (`bare`, with its sweep and contact checks). Everywhere else the route is as before, and a refusal of the chosen one is the answer.
+- **What must hold** for a round to be carried: its other support is a flat along the slide; it ends on flats along the slide or on the recess; and each ruling of its cylinder, the whole circle, cuts the ball twice at both ends of the slide. That distance is convex along a translation, so the ends suffice.
+- **A round the recess does not touch goes along too** (the far edge of the cap), and **`replace_faces` takes the same route** as a move.
+- **A prepared drag** keeps the refused heal only where `may_carry` finds the round carried at no motion. That is enough to ask the motions, and no proof about the drags it turns down: a sharp edge can be out of the ball at a motion's far end alone. Stops, spent work and defects are given at once, before the deferral and before the old refusal.
+- **One balance** runs through the reading and the construction (`paid`): each pick, chamfer, edge and face beside a cap, member of a round and end of it is a unit and a look at the stop as it is read, and a reading that declines leaves its cost with the caller. `prepare` reads on what the refused heal left.
+- **The picks stand in the order of their replacements**, by a debug assertion in `bare`: the searches there read a replacement by its place. In the wrong order they decline; no wrong body was found from it.
+- **Both constructions agree** where both build: 1,154 bodies on both sides of the choice, the same volumes and corners. The change map differs where a recess parts a round: rolled again, each piece is said to become both; carried, each becomes itself.
+- **Left as refused:** within about 1e-5 mm of the round's own contact, and past it where the sharp edge has already left the ball; a slanted wall or end; a cone or a cylinder in place of the ball; the body as nets.
+- Tests: scx-offset `round_at_recess.rs`; `direct::slide::tests` for the work, the limits and the stops.
+- Sampled: none new. Retries: none.
+
 ### PF10533 as built (12-27, PR #872, issue #871): a round that leaves a closed side and comes back
 
 - **The fault.** `Insert::reloop` joins what is left of a face to the rails that cross off it and back, by their vertices. At a closed face's seam two uses start at one vertex, and the first in the list was taken. On the wrong one the loop did not close, and the round was refused as `TooLarge`, naming the largest size and a point of the search that follows, on the far side of the body.
