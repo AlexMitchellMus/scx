@@ -2984,8 +2984,14 @@ fn overrun(s: &Surface, (u, v): (Ivl, Ivl), (du, dv): (Ivl, Ivl), slips: [f64; 2
         if slips == [0.0; 2] && q.u == own.u && q.v == own.v {
             continue;
         }
-        let x = Ser::<SMALL>::var_t(padded(q.u, slips[0]), 2);
-        let y = Ser::var_s(padded(q.v, slips[1]), 2);
+        // perf: the mixed partial is read below only times how far the trim runs along the line:
+        // a rim, which runs along one parameter, needs none.
+        let (on_u, on_v) = (q.u != own.u, q.v != own.v);
+        let still = |d: Ivl| d.lo == 0.0 && d.hi == 0.0;
+        let mixed = !((on_v || still(dv)) && (on_u || still(du)));
+        let n = if mixed { 2 } else { 1 };
+        let x = Ser::<SMALL>::var_t(padded(q.u, slips[0]), n);
+        let y = Ser::var_s(padded(q.v, slips[1]), n);
         let there = patch::eval(s, &x, &y, q.near()).ok()?;
         fast[0] = fast[0].hull(norm(there.map(|c| c.at(1, 0))));
         fast[1] = fast[1].hull(norm(there.map(|c| c.at(0, 1))));
@@ -3011,7 +3017,11 @@ fn overrun(s: &Surface, (u, v): (Ivl, Ivl), (du, dv): (Ivl, Ivl), slips: [f64; 2
         let (across_u, across_v) = (jump(1, 0), jump(0, 1));
         // On a line where the two sides meet, the partials along it are one.
         let along = |met: bool, across: Ivl, run: Ivl| {
-            if met { jump(1, 1) * run } else { across }
+            if met && mixed {
+                jump(1, 1) * run
+            } else {
+                across
+            }
         };
         let along_u = along(!on_u && slips[1] == 0.0, across_u, run_v);
         let along_v = along(!on_v && slips[0] == 0.0, across_v, run_u);
@@ -4849,7 +4859,7 @@ mod tests {
         let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 32.0, 32.0, 32.0]).unwrap();
         let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         let net = NurbsSurface::new(u, v, Net::new(3, 2, points).unwrap(), None).unwrap();
-        Surface::Nurbs(std::sync::Arc::new(net.with_period(ParamAxis::U).unwrap()))
+        Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()))
     }
 
     /// The area at a face's lines is over every copy's, also where the face runs over more
