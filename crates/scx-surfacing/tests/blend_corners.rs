@@ -947,7 +947,7 @@ fn the_pairing_of_corners_stops_and_keeps_to_its_budget() {
     );
 }
 
-/// So does choosing the side each chain is left on: a unit for each of the four straight edges.
+/// So does choosing the side each chain is left on.
 #[test]
 fn choosing_the_sides_stops_and_keeps_to_its_budget() {
     let side = |e| BridgeError::Frames(SheetBlendError::Surface(e));

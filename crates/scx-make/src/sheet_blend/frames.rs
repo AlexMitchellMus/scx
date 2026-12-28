@@ -768,6 +768,17 @@ impl Walk {
             why: "a station's run",
         })?;
         let (f, u) = Self::use_of(body, face, run.edge)?;
+        self.on_use(run, f, u, s)
+    }
+
+    /// The station `s` of `run` on its use `u` of the face `f`.
+    pub(super) fn on_use<'b>(
+        &self,
+        run: &Run,
+        f: Face<'b>,
+        u: Use<'b>,
+        s: &Station,
+    ) -> Result<On<'b>, SheetBlendError> {
         let (uv, along) = match u.geom() {
             UseGeom::Pcurve { curve, .. } => {
                 let uv = curve.point(s.t);

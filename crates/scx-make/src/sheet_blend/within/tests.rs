@@ -1283,6 +1283,39 @@ fn a_seam_s_angle_is_to_the_face_the_blend_leaves() {
     }
 }
 
+/// The side a chain is left on reads the face's normals over a net's patches: each is charged,
+/// also under an edge that has no knots of its own.
+#[test]
+fn the_patches_under_an_edge_are_charged_with_its_side() {
+    let at = |i: u32| f64::from(i) * 0.25;
+    let mut knots: Vec<f64> = (0..=40).map(at).collect();
+    knots.insert(0, 0.0);
+    knots.push(10.0);
+    let k = KnotVector::new(1, knots).unwrap();
+    let points = (0..=40).flat_map(|i| (0..=40).map(move |j| [at(i), at(j), 0.0]));
+    let net = Net::new(41, 41, points.collect()).unwrap();
+    let s = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(k.clone(), k, net, None).unwrap(),
+    ));
+    let corners = [[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]].map(Point2::from_array);
+    let sides = (0..3).map(|i| Segment::line(corners[i], corners[(i + 1) % 3]));
+    let b = curved(&s, sides.collect());
+    let e = edge(&b, &s, [5.0, 5.0]);
+    let ask = |budget: &mut Budget| {
+        section_frames_across(&b, &[e], v(1.0, 1.0, 0.0), 5, 0.1, budget, &Stop::new())
+    };
+    let mut spent = Budget::unlimited();
+    ask(&mut spent).unwrap();
+    assert!((1600..5000).contains(&spent.used()), "{}", spent.used());
+    let short = ask(&mut Budget::new(1000));
+    assert!(matches!(
+        short,
+        Err(SheetBlendError::Surface(
+            scx_surface::SurfaceError::Exhausted(_)
+        ))
+    ));
+}
+
 /// Where a curve on `[0, 1]` with no inner knots is at `t`, exactly, as its numerators and weight.
 fn exactly(c: &NurbsCurve<2>, t: &Rational) -> [Rational; 3] {
     let exact = |x: f64| Rational::from_f64(x).unwrap();

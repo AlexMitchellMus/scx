@@ -18,12 +18,13 @@
 
 use std::collections::VecDeque;
 
-use scx_brep::{Brep, FaceId, UseGeom};
-use scx_curve::Curve;
+use scx_brep::{Brep, Face, FaceId, Use, UseGeom};
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::vector3d::Vec3;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Surface, SurfaceError};
 
 use super::error::SheetBlendError;
@@ -60,15 +61,13 @@ struct Piece {
     halved: u32,
 }
 
-/// An edge and the face it is left by, as its pieces are read.
+/// An edge and its use of the face it is left by, as its pieces are read.
 struct Read<'w> {
     walk: &'w Walk,
-    body: &'w Brep,
     run: usize,
     r: &'w Run,
-    face: FaceId,
-    geom: &'w UseGeom,
-    surface: &'w Surface,
+    f: Face<'w>,
+    u: Use<'w>,
     /// Whether the surface's normals have a cone where the edge's middle lies.
     coned: bool,
     /// The size below which a piece is not halved.
@@ -82,8 +81,9 @@ impl Walk {
     /// quarter from `toward` still leaves its face the same way there. Out where neither side is
     /// more towards it (a whole ring in a plane, [`EVEN`]).
     ///
-    /// A unit of `budget` is charged for each piece read or halved and each knot, and `stop`
-    /// polled with it.
+    /// The work is charged to `budget` before it is done, and `stop` polled with it: a unit for
+    /// each edge, each of its knots, and each piece as it is told, with one for every knot of the
+    /// pcurve and patch of the surface under it, and as it is summed.
     pub(super) fn leaves_outward(
         &self,
         body: &Brep,
@@ -96,8 +96,20 @@ impl Walk {
         let (mut sum, mut size, mut length) = (0.0, 0.0, 0.0);
         for (run, (r, &face)) in self.runs.iter().zip(faces).enumerate() {
             let Some(face) = face else { continue };
-            for [a, b] in self.pieces(body, run, face, least, budget, stop)? {
-                let on = self.on_face(body, face, &station(run, r, 0.5 * (a + b)))?;
+            charge(1, budget, stop)?;
+            let (f, u) = Self::use_of(body, face, r.edge)?;
+            let mut read = Read {
+                walk: self,
+                run,
+                r,
+                f,
+                u,
+                coned: false,
+                least,
+            };
+            for [a, b] in read.pieces(budget, stop)? {
+                charge(1, budget, stop)?;
+                let on = self.on_use(r, f, u, &station(run, r, 0.5 * (a + b)))?;
                 let Some(n) = on.normal() else {
                     continue;
                 };
@@ -112,36 +124,19 @@ impl Walk {
         }
         Ok(sum >= -(EVEN * size).max(LEVEL * length * toward.length()))
     }
+}
 
-    /// The parameters run `run` is cut between so that neither it nor `face` along it turns past
+impl Read<'_> {
+    /// The parameters the edge is cut between so that neither it nor the face along it turns past
     /// [`TURN`] over a piece (module docs). In no order.
     fn pieces(
-        &self,
-        body: &Brep,
-        run: usize,
-        face: FaceId,
-        least: f64,
+        &mut self,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<[f64; 2]>, SheetBlendError> {
-        let r = self.runs.get(run).ok_or(SheetBlendError::Defect {
-            why: "a station's run",
-        })?;
-        let (f, u) = Self::use_of(body, face, r.edge)?;
-        let mut read = Read {
-            walk: self,
-            body,
-            run,
-            r,
-            face,
-            geom: u.geom(),
-            surface: f.surface(),
-            coned: false,
-            least,
-        };
-        let middle = 0.5 * (r.interval.min() + r.interval.max());
-        read.coned = read.normals([middle; 2]).is_some();
-        let mut left = spans(r, budget, stop)?;
+        let mut left = spans(self.r, budget, stop)?;
+        let middle = 0.5 * (self.r.interval.min() + self.r.interval.max());
+        self.coned = self.normals([middle; 2], budget, stop)?.is_some();
         let most = MOST[0] * left.len() + MOST[1];
         let mut out = Vec::with_capacity(left.len());
         let mut halvings = 0;
@@ -150,7 +145,7 @@ impl Walk {
             charge(1, budget, stop)?;
             let [a, b] = piece.ends;
             let m = 0.5 * (a + b);
-            if halvings >= most || !(a < m && m < b) || read.settled(&piece)? {
+            if halvings >= most || !(a < m && m < b) || self.settled(&piece, budget, stop)? {
                 out.push(piece.ends);
                 continue;
             }
@@ -160,17 +155,21 @@ impl Walk {
         }
         Ok(out)
     }
-}
 
-impl Read<'_> {
     /// Whether `piece` is read at its middle as it is.
-    fn settled(&self, piece: &Piece) -> Result<bool, SheetBlendError> {
+    fn settled(
+        &self,
+        piece: &Piece,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SheetBlendError> {
         let [a, b] = piece.ends;
         let cone = self.r.curve.tangent_cone(a, b);
         let straight = cone.is_some_and(|c| c.half_angle <= TURN);
         if straight {
             let level = if self.coned {
-                self.normals(piece.ends).is_some_and(|h| h <= TURN)
+                self.normals(piece.ends, budget, stop)?
+                    .is_some_and(|h| h <= TURN)
             } else {
                 piece.halved >= SAMPLED && self.normals_agree(piece.ends)?
             };
@@ -184,22 +183,42 @@ impl Read<'_> {
     }
 
     /// The half angle of a cone proved to hold the face's normals along the edge between `ends`.
-    fn normals(&self, ends: [f64; 2]) -> Option<f64> {
-        let uv = match self.geom {
+    /// Charged for each span of the pcurve and each patch of a net that it reads.
+    fn normals(
+        &self,
+        ends: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, SheetBlendError> {
+        let uv = match self.u.geom() {
             UseGeom::Pcurve { curve, .. } => {
+                if let Curve2::Nurbs(n) = curve {
+                    charge(inside(n.knots(), ends, false), budget, stop)?;
+                }
                 let q = curve.enclose_boxed_over(ends[0], ends[1]);
-                Extent2d::from_bounds(q.x.lo, q.y.lo, q.x.hi, q.y.hi)?
+                Extent2d::from_bounds(q.x.lo, q.y.lo, q.x.hi, q.y.hi)
             }
-            UseGeom::Point(p) => Extent2d::from_corners(*p, *p)?,
+            UseGeom::Point(p) => Extent2d::from_corners(*p, *p),
         };
-        self.surface.normal_cone_over(uv).map(|(_, half)| half)
+        let Some(uv) = uv else { return Ok(None) };
+        let surface = self.f.surface();
+        if let Surface::Nurbs(n) = surface {
+            let (lo, hi) = (uv.min(), uv.max());
+            let spans = |axis, over| inside(n.knots(axis), over, n.period(axis).is_some()) + 1;
+            let across = [
+                spans(ParamAxis::U, [lo.x, hi.x]),
+                spans(ParamAxis::V, [lo.y, hi.y]),
+            ];
+            charge(across[0].saturating_mul(across[1]) - 1, budget, stop)?;
+        }
+        Ok(surface.normal_cone_over(uv).map(|(_, half)| half))
     }
 
     /// Whether the normals at `ends` keep within [`TURN`] of the one midway.
     fn normals_agree(&self, [a, b]: [f64; 2]) -> Result<bool, SheetBlendError> {
         let at = |t: f64| -> Result<Option<Vec3>, SheetBlendError> {
             let s = station(self.run, self.r, t);
-            Ok(self.walk.on_face(self.body, self.face, &s)?.normal())
+            Ok(self.walk.on_use(self.r, self.f, self.u, &s)?.normal())
         };
         let (Some(m), Some(x), Some(y)) = (at(0.5 * (a + b))?, at(a)?, at(b)?) else {
             return Ok(false);
@@ -240,6 +259,20 @@ fn spans(r: &Run, budget: &mut Budget, stop: &Stop) -> Result<VecDeque<Piece>, S
         }
     }
     Ok(out)
+}
+
+/// How many of `knots` lie inside `over`. Past their ends the end span goes on, without a knot;
+/// where the direction `repeats` a period can take it to any, and all of them are counted.
+fn inside(knots: &[f64], [lo, hi]: [f64; 2], repeats: bool) -> u64 {
+    let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
+        return 0;
+    };
+    if repeats && (lo < first || last < hi) {
+        return knots.len() as u64;
+    }
+    let (lo, hi) = (lo.max(first), hi.min(last));
+    let below = |x: f64, with: bool| knots.partition_point(|&k| k < x || (with && k <= x));
+    below(hi, false).saturating_sub(below(lo, true)) as u64
 }
 
 fn charge(work: u64, budget: &mut Budget, stop: &Stop) -> Result<(), SheetBlendError> {

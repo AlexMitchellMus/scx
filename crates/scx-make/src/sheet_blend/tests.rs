@@ -1936,6 +1936,7 @@ fn uneven_ends() -> Vec<[f64; 6]> {
 #[test]
 fn a_nearly_whole_rim_of_uneven_knots_is_left_out_of_its_face() {
     for (turns, towards_gap) in [
+        ([60.0, 60.0, 60.0, 60.0, 60.0, 59.0], true),
         ([60.0, 60.0, 60.0, 60.0, 60.0, 40.0], true),
         ([50.0; 6], false),
     ] {
@@ -1965,7 +1966,7 @@ fn a_wall_s_rim_of_uneven_knots_is_left_the_way_asked() {
     }
 }
 
-/// Choosing the side is charged to the budget, a unit a knot and a piece, and stops when asked.
+/// Choosing the side is charged to the budget before the work is done, and stops when asked.
 #[test]
 fn choosing_a_chain_s_side_is_charged_and_stops() {
     let (b, rim) = uneven_strip(-170.0, &[340.0 / 6.0; 6], &uneven_ends()[3], true);
@@ -1974,7 +1975,9 @@ fn choosing_a_chain_s_side_is_charged_and_stops() {
     };
     let mut spent = Budget::unlimited();
     ask(&mut spent, &Stop::new()).unwrap();
-    assert!((12..200).contains(&spent.used()), "{}", spent.used());
+    // 114 pieces told and the 60 left summed, ten knots; the rest is for the next patch, which a
+    // box that ends on a double knot reads by a rounding
+    assert!((100..400).contains(&spent.used()), "{}", spent.used());
     for limit in [0, 6, spent.used() - 1] {
         assert!(matches!(
             ask(&mut Budget::new(limit), &Stop::new()),
