@@ -98,6 +98,13 @@ pub enum ImportWarning {
     /// The file's schema is not fully known (an unknown AP242 edition, an unknown or missing
     /// schema). It is read as far as it goes.
     Protocol(Doubt),
+    /// The file declares AP242 Edition 1 but uses a local spline surface.
+    LocalSplineInFirstEdition {
+        /// The first face with such a surface.
+        face: u64,
+        /// Its surface.
+        surface: u64,
+    },
     /// The file lists no body of a part that this crate reads or skips, and holds none outside
     /// every representation. It may have layers' ([`Imported::layers`](crate::Imported::layers))
     /// and construction geometry ([`Imported::construction`](crate::Imported::construction)).
@@ -370,6 +377,10 @@ impl core::fmt::Display for ImportWarning {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Protocol(doubt) => write!(f, "{doubt}"),
+            Self::LocalSplineInFirstEdition { face, surface } => write!(
+                f,
+                "face #{face} uses locally refined surface #{surface}, absent from AP242 Edition 1"
+            ),
             Self::NoBodies => f.write_str("the file lists no body"),
             Self::OnlyMeshes { meshes } => {
                 write!(

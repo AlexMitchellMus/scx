@@ -5,12 +5,15 @@
 
 **Purpose:** The sketch constraint residuals, written once over a scalar ring and evaluated in `f64`, in intervals (`Ivl`) and in the gradient dual `Grad`.
 
-**Layer:** 1 · **Path:** `scx_sketch` · **Depends on:** [`scx-num`](scx-num.md) · **Public items:** 90 (90 with a doc comment)
+**Layer:** 5 · **Path:** `scx_sketch` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md) · **Public items:** 160 (160 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_sketch::constraint_residual` | `fn constraint_residual(system: &System, id: ConstraintId, values: &[f64]) -> Result<f64, ResidualQueryError>` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | How far the constraint `id` of `system` is from holding at `values` (one per variable, met or not): its largest `\|residual\|` (mm), 0 where it holds. |
+| `scx_sketch::fillet::fillets_kept` | `fn fillets_kept(fillets: &[Fillet], before: &[f64], after: &[f64]) -> bool` | [fillet.rs](../../crates/scx-sketch/src/fillet.rs) | Every fillet is still an arc of its corner from `before` to `after` (one system's values, moved): its lines keep their sense at the arc and the arc its side of its chord. |
+| `scx_sketch::fillet::solve_sensed` | `fn solve_sensed(system: &System, fillets: &[Fillet], start: &[f64], reference: &[f64], resolution: Resolution, prepare: Prepare, objective: Objective, budget: &mut Budget, stop: &Stop) -> Result<Sensed, SensedError>` | [fillet.rs](../../crates/scx-sketch/src/fillet.rs) | `solve_from` keeping each fillet an arc of its corner (the pin's `solve_sensed`): a line tangent at an arc's end keeps its sense there (it leaves the arc, as it did in `reference`), and the arc stays on its side of its chord. |
 | `scx_sketch::operand::arc_circle_points` | `fn arc_circle_points(frame: &Frame, centre: Point2, start: Point2) -> [Point3; 3]` | [operand.rs](../../crates/scx-sketch/src/operand.rs) | Three points on the circle of an arc of `frame`'s plane about `centre`, the first the arc's `start` (to rounding). |
 | `scx_sketch::operand::circle_points` | `fn circle_points(frame: &Frame, centre: Point2, radius: f64, from: f64) -> [Point3; 3]` | [operand.rs](../../crates/scx-sketch/src/operand.rs) | Three points a third of a turn apart on the circle of `radius` about the plane point `centre` of `frame`, the first at the angle `from` (radians, from the frame's x axis towards its y axis). |
 | `scx_sketch::operand::lift` | `fn lift<T: Ring>(p: Point3) -> Point3<T>` | [operand.rs](../../crates/scx-sketch/src/operand.rs) | A point of `f64`s as a point of the ring `T` (constants, no derivatives). |
@@ -18,6 +21,8 @@
 | `scx_sketch::operand::plane_normal` | `fn plane_normal(frame: &Frame) -> UnitVec3` | [operand.rs](../../crates/scx-sketch/src/operand.rs) | The normal of `frame`'s plane, its z axis (`x × y`). |
 | `scx_sketch::operand::plane_point` | `fn plane_point(frame: &Frame, uv: Point2) -> Point3` | [operand.rs](../../crates/scx-sketch/src/operand.rs) | The point at plane coordinates `uv` of `frame`: `origin + u x + v y`. |
 | `scx_sketch::operand::same_plane` | `fn same_plane(a: &Frame, b: &Frame, resolution: Resolution, reach: Length) -> bool` | [operand.rs](../../crates/scx-sketch/src/operand.rs) | Whether the planes of `a` and `b` are one within `resolution` over a sketch of extent `reach`: `b`'s origin within the resolution of `a`'s plane once the tilt between the normals is carried across the reach, `\|(o_b - o_a)·n_a\| + reach \|n_a × n_b\| <= res`. |
+| `scx_sketch::pierce::pierce_point` | `fn pierce_point(plane: &Frame, curve: &[Point3]) -> Result<Point2, PierceError>` | [pierce.rs](../../crates/scx-sketch/src/pierce.rs) | The first point where `curve` crosses `plane`'s xy plane, in `plane`'s coordinates. |
+| `scx_sketch::pierce::pierce_points` | `fn pierce_points(plane: &Frame, curve: &[Point3]) -> Result<Vec<Point2>, PierceError>` | [pierce.rs](../../crates/scx-sketch/src/pierce.rs) | Every point where the world polyline `curve` crosses `plane`'s xy plane, in `plane`'s coordinates, in the order the curve meets it. |
 | `scx_sketch::rank::analyze` | `fn analyze(system: &System, values: &[f64], resolution: Resolution, budget: &mut Budget, stop: &Stop) -> Result<Analysis, RankError>` | [rank.rs](../../crates/scx-sketch/src/rank.rs) | Analyses `system` at `values`: rank, degrees of freedom, redundant and conflicting constraints. `resolution`'s zone decides redundant against conflicting. |
 | `scx_sketch::residual::circumcenter` | `fn circumcenter<T: Scalar>(a: Point3<T>, b: Point3<T>, c: Point3<T>) -> Result<Point3<T>>` | [residual.rs](../../crates/scx-sketch/src/residual.rs) | The centre of the circle through `a`, `b` and `c`, in their plane: `a + (n × u (v·v) + v × n (u·u)) / (2 n·n)` with `u = b - a`, `v = c - a`, `n = u × v`. |
 | `scx_sketch::residual::circumradius` | `fn circumradius<T: Scalar>(a: Point3<T>, b: Point3<T>, c: Point3<T>) -> Result<T>` | [residual.rs](../../crates/scx-sketch/src/residual.rs) | The radius of the circle through `a`, `b` and `c`: `\|ab\| \|bc\| \|ca\| / (2 \|ab × ac\|)`. |
@@ -35,6 +40,21 @@
 | `scx_sketch::solve_part` | `fn solve_part(system: &System, part: &Part, start: &[f64], resolution: Resolution, prepare: Prepare, budget: &mut Budget, stop: &Stop) -> Result<Solved, SolveError>` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | Solves one `Part` of `system` alone: only its constraints are read and judged, only its variables move, and every other variable keeps its start value. |
 | `scx_sketch::solve_part_for` | `fn solve_part_for(system: &System, part: &Part, start: &[f64], resolution: Resolution, prepare: Prepare, objective: Objective, budget: &mut Budget, stop: &Stop) -> Result<Solved, SolveError>` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | `solve_part` with the objective chosen (`solve_for`). |
 | `scx_sketch::solve_with` | `fn solve_with(system: &System, start: &[f64], resolution: Resolution, prepare: Prepare, budget: &mut Budget, stop: &Stop) -> Result<Solved, SolveError>` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | `solve` with the preparation chosen: `Prepare::AsGiven` hands every free variable and every constraint on one to LM (`SK3a`'s solve). |
+| `scx_sketch::wire::arc_through` | `fn arc_through(s: Point3, t: Point3, e: Point3) -> Option<(Point3, f64)>` | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) | The circle through an arc's start, through and end points: its centre and radius, `None` when the points are (nearly) in a line or the radius is out of range (the pin's `arc_from_3_points`). |
+| `scx_sketch::wire::axis_unit` | `fn axis_unit(axis: Axis) -> Vec3` | [kind.rs](../../crates/scx-sketch/src/wire/kind.rs) | The unit vector along a coordinate axis. |
+| `scx_sketch::wire::fillet_lines` | `fn fillet_lines(sys: &WireSystem, a: usize, b: usize, r: f64, fixed_alike: impl Fn(usize, usize) -> bool) -> Result<(WireSystem, DrawnFillet), FilletRefusal>` | [fillet.rs](../../crates/scx-sketch/src/wire/fillet.rs) | Round the corner where the drawn 3-D lines `a` and `b` (curve indices) share an end with an arc of radius `r` (mm) in the plane of the two lines: both lines are shortened to where the arc leaves them, and a Tangent holds each on its end of the arc. |
+| `scx_sketch::wire::num::circumcenter` | `fn circumcenter<T: Num>(a: V<T>, b: V<T>, c: V<T>) -> V<T>` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | The centre of the circle through three points, in their plane. |
+| `scx_sketch::wire::num::circumradius` | `fn circumradius<T: Num>(a: V<T>, b: V<T>, c: V<T>) -> T` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | The radius of the circle through three points: \|ab\| \|bc\| \|ca\| / (2 \|ab × ac\|). |
+| `scx_sketch::wire::num::plane_angle` | `fn plane_angle<T: Num>(start: V<T>, end: V<T>, normal: V<T>) -> (T, T)` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | The signed angle of the line from `start` to `end` to the plane of unit `normal`, and the line's length. |
+| `scx_sketch::wire::num::plane_angle_residual` | `fn plane_angle_residual<T: Num>(start: V<T>, end: V<T>, normal: V<T>, reversed: bool, value: f64, out: &mut Vec<T>)` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | The residuals of a line rising at `value` radians (0 to π/2) to the plane of unit `normal`; at π/2 the direction itself, which stays smooth there. |
+| `scx_sketch::wire::num::plane_distance` | `fn plane_distance<T: Num>(p: V<T>, origin: V<T>, normal: V<T>) -> T` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | The signed distance of `p` from the plane through `origin` with unit `normal`. |
+| `scx_sketch::wire::num::point_on_circle` | `fn point_on_circle<T: Num>(p: V<T>, a: V<T>, b: V<T>, c: V<T>) -> [T; 2]` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | The point's height above the circle's plane and its radial error in that plane; collinear circle points give residuals that are not finite, which the solve refuses. |
+| `scx_sketch::wire::num::point_on_curve` | `fn point_on_curve<T: Num>(p: V<T>, curve: &[V<T>], out: &mut Vec<T>)` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | Point-on-curve residuals: two operands are a line, three a circle; any other count gives a residual that is not finite. |
+| `scx_sketch::wire::num::point_on_line` | `fn point_on_line<T: Num>(p: V<T>, a: V<T>, b: V<T>) -> [T; 3]` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | The point's vector offset from the infinite line through `a` and `b` (the denominator floored at 1e-12, as for a vanishing direction). |
+| `scx_sketch::wire::num::size` | `fn size<T: Num>(u: V<T>, v: V<T>) -> T` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | The weight two directions are compared with in mm: the geometric mean of their lengths, as a constant (`weight`). |
+| `scx_sketch::wire::num::unit` | `fn unit<T: Num>(v: V<T>) -> V<T>` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | `v` scaled to length 1 (a vector of nothing stays one, pointing nowhere). |
+| `scx_sketch::wire::num::weight` | `fn weight<T: Num>(l: T) -> T` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | A length used as a weight: its value (at least 1e-9), without derivatives. |
+| `scx_sketch::wire::solve_wires` | `fn solve_wires(sys: &WireSystem, hold: Option<usize>, count: bool, budget: &mut Budget, stop: &Stop) -> Result<WireSolved, Stopped>` | [solve.rs](../../crates/scx-sketch/src/wire/solve.rs) | Solve a system's constraints, moving its points. |
 
 ### Types
 
@@ -59,10 +79,12 @@
 | `Part::constraints` | `fn constraints(&self) -> &[ConstraintId]` | [system.rs](../../crates/scx-sketch/src/system.rs) | Its constraints, ascending. |
 | `Part::vars` | `fn vars(&self) -> &[Var]` | [system.rs](../../crates/scx-sketch/src/system.rs) | Its free variables, ascending. |
 | `scx_sketch::Path` | `enum Path` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | Which factorisation a component's steps used. |
+| `scx_sketch::PatternDirection` | `struct PatternDirection` | [system.rs](../../crates/scx-sketch/src/system.rs) | A move of a `Constraint::PatternPoint` along a line: `distance[0]` along its unit from `a` to `b`, `distance[1]` across it (its unit turned a quarter counter-clockwise). |
 | `scx_sketch::PointVar` | `struct PointVar` | [system.rs](../../crates/scx-sketch/src/system.rs) | A point of a `System`: two variables. |
 | `scx_sketch::Prepare` | `enum Prepare` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | How a solve prepares the system before LM (research 79 `SK3b`, §35). |
 | `scx_sketch::Refinement` | `struct Refinement` | [motion.rs](../../crates/scx-sketch/src/motion.rs) | What refining one part cost and how it ended. |
 | `scx_sketch::Side` | `enum Side` | [system.rs](../../crates/scx-sketch/src/system.rs) | The side of the directed line from `a` to `b` a circle's centre keeps (`Constraint::TangentLine`). |
+| `scx_sketch::SmoothEnd` | `enum SmoothEnd` | [system.rs](../../crates/scx-sketch/src/system.rs) | A curve of a `Constraint::Smooth`. |
 | `scx_sketch::Solved` | `struct Solved` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | A solution. |
 | `scx_sketch::Stationarity` | `enum Stationarity` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | What the Jacobian's rank says about the point an inconsistent solve ended at (research 79 SK4, `crate::rank`). |
 | `scx_sketch::System` | `struct System` | [system.rs](../../crates/scx-sketch/src/system.rs) | A constraint system: its variables (free or fixed) and its constraints, in the order added. The order is the solve's: columns, rows and components follow it. |
@@ -80,6 +102,10 @@
 | `scx_sketch::Unmet` | `struct Unmet` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | A constraint left unmet. |
 | `scx_sketch::Var` | `struct Var` | [system.rs](../../crates/scx-sketch/src/system.rs) | A variable of a `System`: its index in the values. |
 | `Var::index` | `const fn index(self) -> usize` | [system.rs](../../crates/scx-sketch/src/system.rs) | The variable's index in the values. |
+| `scx_sketch::fillet::Fillet` | `struct Fillet` | [fillet.rs](../../crates/scx-sketch/src/fillet.rs) | An arc and the lines tangent at its ends: the caller's record of a fillet. |
+| `scx_sketch::fillet::FilletLine` | `struct FilletLine` | [fillet.rs](../../crates/scx-sketch/src/fillet.rs) | A line tangent to a `Fillet` at one of its ends. |
+| `scx_sketch::fillet::Sensed` | `struct Sensed` | [fillet.rs](../../crates/scx-sketch/src/fillet.rs) | A sensed solution. |
+| `scx_sketch::fillet::Turn` | `enum Turn` | [fillet.rs](../../crates/scx-sketch/src/fillet.rs) | What a solve did to a fillet, against how it started. |
 | `scx_sketch::rank::Analysis` | `struct Analysis` | [rank.rs](../../crates/scx-sketch/src/rank.rs) | The rank analysis of a system at values. |
 | `Analysis::dof` | `fn dof(&self) -> usize` | [rank.rs](../../crates/scx-sketch/src/rank.rs) | The degrees of freedom: unknowns the constraints leave free. |
 | `Analysis::certified` | `const fn certified(&self) -> bool` | [rank.rs](../../crates/scx-sketch/src/rank.rs) | Whether every component's rank is a certified count (`Analysis::gap` is `Some`). |
@@ -94,6 +120,30 @@
 | `Weight::of_vector` | `fn of_vector(v: Vec3) -> Result<Self>` | [residual.rs](../../crates/scx-sketch/src/residual.rs) | The weight of a vector's length (the pin's `weight(v.len())`). |
 | `Weight::mean` | `fn mean(a: Self, b: Self) -> Self` | [residual.rs](../../crates/scx-sketch/src/residual.rs) | The geometric mean of two weights, `sqrt(a) sqrt(b)` (the pin's `size`, the scale of a residual between two lengths), which neither overflows nor underflows where `a b` would. |
 | `Weight::get` | `const fn get(self) -> f64` | [residual.rs](../../crates/scx-sketch/src/residual.rs) | The weight's value. |
+| `scx_sketch::wire::CurveShape` | `enum CurveShape` | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) | How a drawn curve is built through its points: what a moved point must still allow. |
+| `scx_sketch::wire::DrawnFillet` | `struct DrawnFillet` | [fillet.rs](../../crates/scx-sketch/src/wire/fillet.rs) | What `fillet_lines` made, by index into the system it returned. |
+| `scx_sketch::wire::Operand` | `enum Operand` | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) | A constraint's operand: a drawn point of the system (by index into `WireSystem::points`), or a fixed place. |
+| `scx_sketch::wire::Oversized` | `struct Oversized` | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) | The largest connected group refused for its size. |
+| `scx_sketch::wire::WireConstraint` | `struct WireConstraint` | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) | A constraint: its kind and its operands, `None` when the caller could not place them. |
+| `scx_sketch::wire::WireCurve` | `struct WireCurve` | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) | A drawn curve: its points, a run of `WireSystem::points`. |
+| `scx_sketch::wire::WireKind` | `enum WireKind` | [kind.rs](../../crates/scx-sketch/src/wire/kind.rs) | A 3-D wire constraint. The operands (see `WireKind::operands`) are points in this order; a line is its two ends, an arc its start, through and end points. |
+| `WireKind::operands` | `fn operands(&self) -> Option<usize>` | [kind.rs](../../crates/scx-sketch/src/wire/kind.rs) | How many operand points it reads; `None` for `WireKind::PointOnCurve` (one, then two or three of its curve). |
+| `WireKind::value` | `fn value(&self) -> Option<f64>` | [kind.rs](../../crates/scx-sketch/src/wire/kind.rs) | A dimension's value (mm, or radians for an angle). |
+| `WireKind::measure` | `fn measure(&self, at: &[Point3]) -> Option<f64>` | [kind.rs](../../crates/scx-sketch/src/wire/kind.rs) | What a dimension measures with its operands at `at`; `None` where it measures nothing (an arc whose points are in a line has no radius) or is no dimension. |
+| `scx_sketch::wire::WirePlane` | `struct WirePlane` | [kind.rs](../../crates/scx-sketch/src/wire/kind.rs) | A plane a constraint is held to: a point of it and its unit normal (an origin plane, a model face's or construction plane's, resolved by the caller). |
+| `WirePlane::origin_square_to` | `fn origin_square_to(axis: Axis) -> WirePlane` | [kind.rs](../../crates/scx-sketch/src/wire/kind.rs) | The plane through the world origin square to `axis` (XY is square to Z). |
+| `scx_sketch::wire::WireReport` | `struct WireReport` | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) | How a solve went. |
+| `scx_sketch::wire::WireSolved` | `struct WireSolved` | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) | A solve's result: every point where it is placed, and the report. |
+| `scx_sketch::wire::WireSystem` | `struct WireSystem` | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) | A wire sketch to solve: its points, the curves through them and the (driving) constraints. A constraint's index is its id in a `WireReport`. |
+| `scx_sketch::wire::num::Dual` | `struct Dual` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | A value and its partial derivatives by the unknowns of one constraint. |
+| `Dual::var` | `fn var(v: f64, i: usize) -> Dual` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | Unknown `i` itself: derivative 1 by itself (none past `N`). |
+| `scx_sketch::wire::num::V` | `struct V<T>` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | A point or direction over `Num`. |
+| `V::of` | `fn of([x, y, z]: [f64; 3]) -> V<T>` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | A constant vector from plain coordinates. |
+| `V::dot` | `fn dot(self, o: V<T>) -> T` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | The scalar product. |
+| `V::cross` | `fn cross(self, o: V<T>) -> V<T>` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | The vector product. |
+| `V::len` | `fn len(self) -> T` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | The Euclidean length. |
+| `V::scale` | `fn scale(self, s: T) -> V<T>` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | Every coordinate scaled. |
+| `V::xyz` | `fn xyz(self) -> [T; 3]` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | The coordinates in order. |
 
 ### Traits
 
@@ -104,6 +154,11 @@
 | `Scalar::bounds` | `fn bounds(self) -> (f64, f64)` | [scalar.rs](../../crates/scx-sketch/src/scalar.rs) | The range of values the scalar stands for: `(v, v)` for a value (`f64`, a `Grad`'s value), `(lo, hi)` for an interval. |
 | `Scalar::hypot3` | `fn hypot3(x: Self, y: Self, z: Self) -> Self` | [scalar.rs](../../crates/scx-sketch/src/scalar.rs) | The length `sqrt(x^2 + y^2 + z^2)`, without overflow or underflow in its squares. |
 | `Scalar::representable` | `fn representable(self) -> bool` | [scalar.rs](../../crates/scx-sketch/src/scalar.rs) | Whether the scalar is a finite value with finite derivatives. An interval is always representable: a non-finite end is an honest enclosure. |
+| `scx_sketch::wire::num::Num` | `trait Num: Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> + Div<Output = Self> + Neg<Output = Self>` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | What a residual is computed in: plain numbers, or numbers with their derivatives. |
+| `Num::num` | `fn num(v: f64) -> Self` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | A constant, with no derivatives. |
+| `Num::val` | `fn val(self) -> f64` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | Its plain value. |
+| `Num::sqrt` | `fn sqrt(self) -> Self` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | Its square root. |
+| `Num::atan2` | `fn atan2(self, x: Self) -> Self` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | The angle of the point `(x, self)` from the x axis. |
 
 ### Errors
 
@@ -111,22 +166,46 @@
 |---|---|---|---|
 | `scx_sketch::Degenerate` | `enum Degenerate` | [error.rs](../../crates/scx-sketch/src/error.rs) | An operand configuration at which a residual (or its derivative) has no limit. Each is decided exactly on the operands' values, never by a tolerance. |
 | `scx_sketch::ResidualError` | `enum ResidualError` | [error.rs](../../crates/scx-sketch/src/error.rs) | Why a residual was refused. |
+| `scx_sketch::ResidualQueryError` | `enum ResidualQueryError` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | Why `constraint_residual` gave no value. |
 | `scx_sketch::SeedOutOfRange` | `struct SeedOutOfRange` | [error.rs](../../crates/scx-sketch/src/error.rs) | A `Grad::seed` index past the gradient's width. |
 | `scx_sketch::SolveError` | `enum SolveError` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | Why a solve did not give a solution. |
 | `scx_sketch::StartError` | `enum StartError` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | Why the start values were refused. |
 | `scx_sketch::SystemError` | `enum SystemError` | [system.rs](../../crates/scx-sketch/src/system.rs) | Why a constraint was not added. |
+| `scx_sketch::fillet::FilletError` | `enum FilletError` | [fillet.rs](../../crates/scx-sketch/src/fillet.rs) | Why a `Fillet` cannot be judged. |
+| `scx_sketch::fillet::SensedError` | `enum SensedError` | [fillet.rs](../../crates/scx-sketch/src/fillet.rs) | Why `solve_sensed` gave no solution. |
+| `scx_sketch::pierce::PierceError` | `enum PierceError` | [pierce.rs](../../crates/scx-sketch/src/pierce.rs) | Why a curve gives no pierce point. |
+| `PierceError::kind` | `const fn kind(&self) -> ErrorKind` | [pierce.rs](../../crates/scx-sketch/src/pierce.rs) | Always `ErrorKind::Refused`: the two sketches have no pierce. |
+| `PierceError::name` | `const fn name(&self) -> &'static str` | [pierce.rs](../../crates/scx-sketch/src/pierce.rs) | A stable name. |
 | `scx_sketch::rank::RankError` | `enum RankError` | [rank.rs](../../crates/scx-sketch/src/rank.rs) | Why the analysis was not made. |
+| `scx_sketch::wire::FilletRefusal` | `enum FilletRefusal` | [fillet.rs](../../crates/scx-sketch/src/wire/fillet.rs) | Why a corner is not rounded. The system given is left as it was. |
+
+### Constants, statics and macros
+
+| Item | Signature | Source | Description |
+|---|---|---|---|
+| `scx_sketch::pierce::PIERCE_REL_TOL` | `const PIERCE_REL_TOL: f64` | [pierce.rs](../../crates/scx-sketch/src/pierce.rs) | How near the plane a curve point counts as on it, as a share of the curve's reach from the plane's origin (the pin's `REL_TOL`). |
+| `scx_sketch::system::FULL_TURN_ZONE` | `const FULL_TURN_ZONE: f64` | [system.rs](../../crates/scx-sketch/src/system.rs) | The pin's lift of an arc's turn (sketch solver.rs `arc_length`, `segs`): a counter-clockwise turn of at most this (radians) is the full turn. |
+| `scx_sketch::wire::ACCEPT` | `const ACCEPT: f64` | [solve.rs](../../crates/scx-sketch/src/wire/solve.rs) | A constraint holds when each of its residuals is at most this (mm, or mm-weighted). |
+| `scx_sketch::wire::MAX_COORD` | `const MAX_COORD: f64` | [solve.rs](../../crates/scx-sketch/src/wire/solve.rs) | Largest coordinate a placed point may have (the pin's `MAX_COORD`). |
+| `scx_sketch::wire::MAX_WIRE_ROWS` | `const MAX_WIRE_ROWS: usize` | [solve.rs](../../crates/scx-sketch/src/wire/solve.rs) | Most residuals of one connected group. |
+| `scx_sketch::wire::MAX_WIRE_VARS` | `const MAX_WIRE_VARS: usize` | [solve.rs](../../crates/scx-sketch/src/wire/solve.rs) | Most unknowns of one connected group. |
+| `scx_sketch::wire::WIRE_WORK` | `const WIRE_WORK: u64` | [solve.rs](../../crates/scx-sketch/src/wire/solve.rs) | The work (multiply-adds) a caller gives the solve, as the pin's: about a second. |
+| `scx_sketch::wire::num::N` | `const N: usize` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | Most unknowns one constraint reads: three coordinates of each of its (at most six) points. |
 
 ### Public modules
 
 | Module | Source | Description |
 |---|---|---|
 | `scx_sketch::arc` | [lib.rs](../../crates/scx-sketch/src/lib.rs) | The 2-D arc arithmetic (research 79 §27, SK2), re-exported from `scx_num::math`. |
+| `scx_sketch::fillet` | [fillet.rs](../../crates/scx-sketch/src/fillet.rs) | Fillet sense: a solve that keeps each fillet an arc of its corner (research 88, PF1362; the pin's `solve_sensed`). |
 | `scx_sketch::operand` | [operand.rs](../../crates/scx-sketch/src/operand.rs) | Building residual operands from sketch planes (`Frame`): points of a plane, its normal, three points on a circle, and whether two planes are one. |
+| `scx_sketch::pierce` | [pierce.rs](../../crates/scx-sketch/src/pierce.rs) | Pierce (research 88 `PT26`): where a curve of another sketch crosses this sketch's plane, the point a Pierce constraint holds one of this sketch's points at. |
 | `scx_sketch::rank` | [rank.rs](../../crates/scx-sketch/src/rank.rs) | Rank and redundancy of a solved sketch (research 79 SK4): the Jacobian's numerical rank at the values, the degrees of freedom it leaves, and the constraints that add nothing (redundant) or add nothing and are not met (conflicting). |
 | `scx_sketch::residual` | [residual.rs](../../crates/scx-sketch/src/residual.rs) | The residual library (research 79 §1.3): each residual written once over a `Scalar` and evaluated in `f64`, `Ivl` and `Grad`. |
 | `scx_sketch::solve` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | The 2-D solve (research 79 `SK3a`, `SK3b`): construction and elimination (the private `reduce` module, research 79 §35) and then Levenberg-Marquardt over a `System`'s residuals with exact `Grad` Jacobians, split into independent components, each solved on a dense or a sparse factorisation chosen by the fill of its normal matrix. |
 | `scx_sketch::system` | [system.rs](../../crates/scx-sketch/src/system.rs) | A 2-D constraint system: scalar variables (free or fixed), points as pairs of them, and constraints over points whose residuals are SK1's (`crate::residual`), written once over a `Scalar` and evaluated in `f64`, `Grad` (the exact Jacobian) and `Ivl` (the certificate). |
+| `scx_sketch::wire` | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) | The 3-D wire sketch solve (research 88 PT25; the pin's `sketch::wire_solve`): drawn points in space, the curves through them and the constraints between them, solved by Levenberg–Marquardt per connected group with its freedoms counted by rank. |
+| `scx_sketch::wire::num` | [num.rs](../../crates/scx-sketch/src/wire/num.rs) | The 3-D wire solve's numbers: plain `f64`, or a value with its derivatives by the (up to `N`) unknowns of one constraint, and points over either (the pin's `solidcore::eval::constraint`). |
 
 ### Re-exports
 
@@ -147,13 +226,16 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_sketch::Objective` | `Objective` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::Part` | `Part` | [system.rs](../../crates/scx-sketch/src/system.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::Path` | `Path` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
+| `scx_sketch::PatternDirection` | `PatternDirection` | [system.rs](../../crates/scx-sketch/src/system.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::PointVar` | `PointVar` | [system.rs](../../crates/scx-sketch/src/system.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::Prepare` | `Prepare` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::Refinement` | `Refinement` | [motion.rs](../../crates/scx-sketch/src/motion.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::ResidualError` | `ResidualError` | [error.rs](../../crates/scx-sketch/src/error.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
+| `scx_sketch::ResidualQueryError` | `ResidualQueryError` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::Scalar` | `Scalar` | [scalar.rs](../../crates/scx-sketch/src/scalar.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::SeedOutOfRange` | `SeedOutOfRange` | [error.rs](../../crates/scx-sketch/src/error.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::Side` | `Side` | [system.rs](../../crates/scx-sketch/src/system.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
+| `scx_sketch::SmoothEnd` | `SmoothEnd` | [system.rs](../../crates/scx-sketch/src/system.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::SolveError` | `SolveError` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::Solved` | `Solved` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::StartError` | `StartError` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
@@ -171,15 +253,29 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_sketch::arc::circumcentre_2d` | [`scx-num`](scx-num.md) `circumcentre_2d` | [math.rs](../../crates/scx-num/src/math.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::arc::is_square_to_radius_2d` | [`scx-num`](scx-num.md) `is_square_to_radius_2d` | [math.rs](../../crates/scx-num/src/math.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::arc::left_normal_between_2d` | [`scx-num`](scx-num.md) `left_normal_between_2d` | [math.rs](../../crates/scx-num/src/math.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
+| `scx_sketch::arc::shorter_piece_middle_2d` | [`scx-num`](scx-num.md) `shorter_piece_middle_2d` | [math.rs](../../crates/scx-num/src/math.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::arc::tangent_arc_centre_2d` | [`scx-num`](scx-num.md) `tangent_arc_centre_2d` | [math.rs](../../crates/scx-num/src/math.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::arc::three_point_circle_2d` | [`scx-num`](scx-num.md) `three_point_circle_2d` | [math.rs](../../crates/scx-num/src/math.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::arc::unit_2d` | [`scx-num`](scx-num.md) `unit_2d` | [math.rs](../../crates/scx-num/src/math.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::arc::unit_between_2d` | [`scx-num`](scx-num.md) `unit_between_2d` | [math.rs](../../crates/scx-num/src/math.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
+| `scx_sketch::constraint_residual` | `constraint_residual` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::solve` | `solve` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::solve_for` | `solve_for` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::solve_from` | `solve_from` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::solve_part` | `solve_part` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::solve_part_for` | `solve_part_for` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
 | `scx_sketch::solve_with` | `solve_with` | [solve.rs](../../crates/scx-sketch/src/solve.rs) | [lib.rs](../../crates/scx-sketch/src/lib.rs) |
+| `scx_sketch::wire::ACCEPT` | `ACCEPT` | [solve.rs](../../crates/scx-sketch/src/wire/solve.rs) | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) |
+| `scx_sketch::wire::DrawnFillet` | `DrawnFillet` | [fillet.rs](../../crates/scx-sketch/src/wire/fillet.rs) | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) |
+| `scx_sketch::wire::FilletRefusal` | `FilletRefusal` | [fillet.rs](../../crates/scx-sketch/src/wire/fillet.rs) | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) |
+| `scx_sketch::wire::MAX_COORD` | `MAX_COORD` | [solve.rs](../../crates/scx-sketch/src/wire/solve.rs) | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) |
+| `scx_sketch::wire::MAX_WIRE_ROWS` | `MAX_WIRE_ROWS` | [solve.rs](../../crates/scx-sketch/src/wire/solve.rs) | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) |
+| `scx_sketch::wire::MAX_WIRE_VARS` | `MAX_WIRE_VARS` | [solve.rs](../../crates/scx-sketch/src/wire/solve.rs) | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) |
+| `scx_sketch::wire::WIRE_WORK` | `WIRE_WORK` | [solve.rs](../../crates/scx-sketch/src/wire/solve.rs) | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) |
+| `scx_sketch::wire::WireKind` | `WireKind` | [kind.rs](../../crates/scx-sketch/src/wire/kind.rs) | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) |
+| `scx_sketch::wire::WirePlane` | `WirePlane` | [kind.rs](../../crates/scx-sketch/src/wire/kind.rs) | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) |
+| `scx_sketch::wire::axis_unit` | `axis_unit` | [kind.rs](../../crates/scx-sketch/src/wire/kind.rs) | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) |
+| `scx_sketch::wire::fillet_lines` | `fillet_lines` | [fillet.rs](../../crates/scx-sketch/src/wire/fillet.rs) | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) |
+| `scx_sketch::wire::solve_wires` | `solve_wires` | [solve.rs](../../crates/scx-sketch/src/wire/solve.rs) | [mod.rs](../../crates/scx-sketch/src/wire/mod.rs) |
 
 <!-- api:end -->

@@ -5,7 +5,7 @@
 
 **Purpose:** Plastic-part features: emboss and raised lips (research 86 §3, task FE5; research 88 PT27 and PT38; research 89).
 
-**Layer:** 12 · **Path:** `scx_plastic` · **Depends on:** [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-deform`](scx-deform.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-offset`](scx-offset.md), [`scx-planar`](scx-planar.md), [`scx-surface`](scx-surface.md) · **Public items:** 33 (33 with a doc comment)
+**Layer:** 14 · **Path:** `scx_plastic` · **Depends on:** [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-deform`](scx-deform.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-offset`](scx-offset.md), [`scx-planar`](scx-planar.md), [`scx-surface`](scx-surface.md) · **Public items:** 34 (34 with a doc comment)
 
 ### Entry-point functions
 
@@ -15,7 +15,7 @@
 | `scx_plastic::emboss::emboss_anchor` | `fn emboss_anchor(body: &Brep, face: FaceId, at: Point3) -> Result<Point3, EmbossError>` | [emboss.rs](../../crates/scx-plastic/src/emboss.rs) | A point on the face's surface for a pick on it: a plane (the pick's foot), a cylinder or a sphere (the pick scaled to the radius). A pick on another surface is kept as given. |
 | `scx_plastic::emboss::emboss_cylinder` | `fn emboss_cylinder(body: &Brep, e: &CylinderEmboss<'_>, cx: &mut Cx<'_>) -> Result<Featured<NoItems>, EmbossError>` | [wrap.rs](../../crates/scx-plastic/src/emboss/wrap.rs) | The profiles wrapped round the cylindrical wall the sketch plane touches, raised or sunk by `depth` with an exact radial depth, joined to or cut from `body` in one Boolean. |
 | `scx_plastic::emboss::has_cylinder_emboss_wall` | `fn has_cylinder_emboss_wall(body: &Brep) -> bool` | [wrap.rs](../../crates/scx-plastic/src/emboss/wrap.rs) | Whether the body has a cylindrical face at all: the cheap check before the search for a wall the sketch touches. |
-| `scx_plastic::emboss::infer_cylinder_emboss` | `fn infer_cylinder_emboss(body: &Brep, e: &CylinderEmboss<'_>, cx: &Cx<'_>) -> Result<Option<(FaceId, Point3)>, EmbossError>` | [wrap.rs](../../crates/scx-plastic/src/emboss/wrap.rs) | Whether the sketch qualifies a cylindrical wall for `emboss_cylinder`, without building it: `Some((face, at))` with a point `at` on the wall face inside the first profile's footprint (or moved into the face), which names the wall when saved as the pick; `None` when no wall the sketch touches is reached by the profiles. |
+| `scx_plastic::emboss::infer_cylinder_emboss` | `fn infer_cylinder_emboss(body: &Brep, e: &CylinderEmboss<'_>, cx: &Cx<'_>) -> Result<Option<(FaceId, Point3)>, EmbossError>` | [wrap.rs](../../crates/scx-plastic/src/emboss/wrap.rs) | Whether the sketch qualifies a cylindrical wall for `emboss_cylinder`, without building it: `Some((face, at))` with a point `at` on the wall face inside the first profile's footprint (or moved into the face), which names the wall when saved as the pick; `None` when no wall the sketch touches is reached by the profiles within half a turn of where it does. |
 | `scx_plastic::exit_since` | `fn exit_since<C, E>(feature: Feature, base: &Brep, done: Done<C>, cx: &mut Cx<'_>, contacts: Contacts) -> Result<Featured<C>, FeatureError<E>>` | [exit.rs](../../crates/scx-plastic/src/exit.rs) | Runs `scx_check::contract_since` on the body `done` holds, for a feature that edited `base`, and returns it as `Featured`: it proves only what the edit touched when `base` was proved under the same `contacts` (research 74 CF7), and is the whole contract otherwise. |
 | `scx_plastic::raise_band` | `fn raise_band(body: &Brep, lip: &Lip, cx: &mut Cx<'_>) -> Result<Featured<NoItems>, Failure>` | [lip.rs](../../crates/scx-plastic/src/lip.rs) | The body with the band of the rim face at `lip.at` raised. |
 | `scx_plastic::rim_band` | `fn rim_band(body: &Brep, at: Point3, width: f64, free: f64, rim: Rim, doc: &scx_brep::Document) -> Result<RimBand, LipCause>` | [lip.rs](../../crates/scx-plastic/src/lip.rs) | The exact footprint of a band along the planar rim of `body` at `at`: the loop chosen by `rim` moved `width` into the face and `free` out of it (so a groove cutter crosses the wall). |
@@ -26,7 +26,6 @@
 |---|---|---|---|
 | `scx_plastic::Feature` | `enum Feature` | [error.rs](../../crates/scx-plastic/src/error.rs) | A plastic feature, by name: the feature of every step. |
 | `Feature::name` | `const fn name(self) -> &'static str` | [error.rs](../../crates/scx-plastic/src/error.rs) | The feature's stable name: lowercase letters, digits and `_`. |
-| `scx_plastic::Featured` | `struct Featured<C>` | [exit.rs](../../crates/scx-plastic/src/exit.rs) | What a feature returns: a proved body, what changed and the report. |
 | `scx_plastic::Lip` | `struct Lip` | [lip.rs](../../crates/scx-plastic/src/lip.rs) | A lip: the band of the planar face at `at`, `width` wide along one of its loops, raised `height` along the face's outward normal. |
 | `scx_plastic::Rim` | `enum Rim` | [lip.rs](../../crates/scx-plastic/src/lip.rs) | Which of the rim face's two loops the band runs along. |
 | `scx_plastic::RimBand` | `struct RimBand` | [lip.rs](../../crates/scx-plastic/src/lip.rs) | The footprint of a band (`rim_band`): the plane of the rim, its normal the face's outward normal, and the band as a region in that plane's x, y coordinates. |
@@ -36,6 +35,8 @@
 | `StepName::new` | `const fn new(feature: Feature, stage: Stage) -> Self` | [error.rs](../../crates/scx-plastic/src/error.rs) | The step `stage` of `feature`. |
 | `scx_plastic::emboss::CylinderEmboss` | `struct CylinderEmboss<'a>` | [wrap.rs](../../crates/scx-plastic/src/emboss/wrap.rs) | A wrap of profiles round a cylindrical wall the sketch plane touches. |
 | `scx_plastic::emboss::Emboss` | `struct Emboss<'a>` | [emboss.rs](../../crates/scx-plastic/src/emboss.rs) | An emboss: the profiles, where they are drawn, the face and how far. |
+| `scx_plastic::emboss::Miss` | `enum Miss` | [emboss.rs](../../crates/scx-plastic/src/emboss.rs) | Why a profile has none of the face under it (`Missed`). |
+| `scx_plastic::emboss::Missed` | `struct Missed` | [emboss.rs](../../crates/scx-plastic/src/emboss.rs) | A profile with none of the face under it (`EmbossCause::NotFitting`). |
 
 ### Traits
 
@@ -81,7 +82,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_plastic::Caused` | `Caused` | [error.rs](../../crates/scx-plastic/src/error.rs) | [lib.rs](../../crates/scx-plastic/src/lib.rs) |
 | `scx_plastic::Feature` | `Feature` | [error.rs](../../crates/scx-plastic/src/error.rs) | [lib.rs](../../crates/scx-plastic/src/lib.rs) |
 | `scx_plastic::FeatureError` | `FeatureError` | [error.rs](../../crates/scx-plastic/src/error.rs) | [lib.rs](../../crates/scx-plastic/src/lib.rs) |
-| `scx_plastic::Featured` | `Featured` | [exit.rs](../../crates/scx-plastic/src/exit.rs) | [lib.rs](../../crates/scx-plastic/src/lib.rs) |
+| `scx_plastic::Featured` | [`scx-check`](scx-check.md) `Featured` | [lib.rs](../../crates/scx-check/src/lib.rs) | [lib.rs](../../crates/scx-plastic/src/lib.rs) |
 | `scx_plastic::Lip` | `Lip` | [lip.rs](../../crates/scx-plastic/src/lip.rs) | [lib.rs](../../crates/scx-plastic/src/lib.rs) |
 | `scx_plastic::LipCause` | `LipCause` | [lip.rs](../../crates/scx-plastic/src/lip.rs) | [lib.rs](../../crates/scx-plastic/src/lib.rs) |
 | `scx_plastic::Rim` | `Rim` | [lip.rs](../../crates/scx-plastic/src/lip.rs) | [lib.rs](../../crates/scx-plastic/src/lib.rs) |

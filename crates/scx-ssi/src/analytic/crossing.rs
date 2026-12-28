@@ -83,7 +83,7 @@ const DEPTH: u32 = 52;
 const MOST: usize = 1 << 15;
 
 /// The share of the tolerance, and of a neck, the curve may stand from the section.
-const SHARE: f64 = 1.0 / 16.0;
+pub(super) const SHARE: f64 = 1.0 / 16.0;
 
 /// The most a cubic turns, in radians, the general method's own bound for a step
 /// (`general::march`): a cubic's end curvature is off by 0.57 of the turn squared, and a blend
@@ -99,7 +99,7 @@ pub(super) const ROUND: f64 = 64.0 * f64::EPSILON;
 const STUB: f64 = 1e-3;
 
 /// The share of the goal the cubics are first proved within, so that a joined one still is.
-const FIRST: f64 = 0.98;
+pub(super) const FIRST: f64 = 0.98;
 
 /// Two cylinders in the axes of the module docs.
 pub(super) struct Pair {
@@ -656,40 +656,20 @@ impl Pair {
                 [-self.d, a - self.versed * yb, self.s * yb]
             })
             .collect();
-        let g = 2.0 * slope.iter().map(|v| norm(*v)).fold(0.0, f64::max);
-        // Square to the cubic on `a` at its middle.
-        let [q0, q1, q2, q3] = *q;
-        let along = sub(add(q3, q2), add(q1, q0));
-        let mid = scale(add(add(q0, q3), scale(add(q1, q2), 3.0)), 0.125);
-        let out = [mid[0], mid[1], 0.0];
-        let m = cross(out, along);
-        let l = norm(m);
-        if l.is_nan() || l <= 0.0 {
-            return None;
-        }
-        let m = scale(m, 1.0 / l);
-        let toward = |v: &[f64; 3]| 2.0 * dot(m, *v);
-        let way = toward(slope.first()?).signum();
-        let rate = slope
-            .iter()
-            .map(|v| way * toward(v))
-            .fold(f64::INFINITY, f64::min);
-        let lean = q
-            .iter()
-            .map(|p| (m[0] * p[0] + m[1] * p[1]).abs())
-            .fold(0.0, f64::max)
-            / ra
-            + 2.0 * e / ra;
         // The slope's own rounding.
         let blur = ROUND * (self.d + terms + self.s * (terms + largest(&y)));
-        let k = rate - g * lean - 2.0 * self.s * e - blur;
-        let start = level + g * e + self.s * e * e;
-        let reach = 2.0 * start / k;
-        // The gradient over the run, `2 s` its greatest rate of change.
-        let bend = 2.0 * self.s + (g + 2.0 * self.s * (e + reach)) / ra;
+        let near = Level {
+            off: e,
+            most: level,
+            slope: &slope,
+            blur,
+            bend: self.s,
+            r: ra,
+        }
+        .reach(q, [0.0; 2])?;
         // A cubic may run past the window: its own far point's place in space.
         let placed = self.rounding + ROUND * q.iter().map(|p| norm(*p)).fold(0.0, f64::max);
-        (k > 0.0 && 2.0 * bend * reach <= k).then_some(e + reach + placed)
+        Some(near + placed)
     }
 
     /// The point `l` of the pair's axes in space.
@@ -738,19 +718,13 @@ impl Pair {
         self.fit(on, mid, (t1, to), goal, depth + 1, runs)
     }
 
-    /// Whether a cubic from `from` to `to` turns as the section does: no more than [`TURN`], and,
-    /// where the section turns tighter
-    /// than the shape check's least radius (a ten-thousandth of the curve's box, with twice
-    /// the room): the check passes such a knee over where the curve's curvature is within `8 a k^2`
-    /// of the surfaces' `k`, `a` the distance stated. A cubic's end on an arc of the angle `w`
-    /// reads `k (1 + 0.57 w^2)`, so within that where `length w <= 7 a`.
+    /// [`follows`], for a curve of this pair.
     fn follows(&self, from: &Place, to: &Place, length: f64, goal: f64) -> bool {
-        let turn = norm(sub(to.d, from.d));
         let [ra, rb] = self.r;
         let [w0, w1] = self.window;
         // No curve is taller than its loop, `|z| <= (|y'| + |y|) / s`.
         let tall = (w1 - w0).min(2.0 * (ra + rb) / self.s);
-        turn <= TURN && (length >= 2e-4 * (tall + 4.0 * ra) * turn || length * turn <= 7.0 * goal)
+        follows(from, to, length, tall + 4.0 * ra, goal)
     }
 
     /// One loop's cubics as runs, each proved within `goal`.
@@ -771,6 +745,75 @@ impl Pair {
         }
         Some(runs(parts))
     }
+}
+
+/// What a cubic beside a cylinder and a second quadric is proved from (module docs, "Fitted and
+/// proved"): `D`, zero on the second wall, a quadratic form whose second derivative is at most
+/// `2 bend`.
+pub(super) struct Level<'a> {
+    /// How far the cubic stands from the cylinder.
+    pub(super) off: f64,
+    /// The most of `|D|` along the cubic.
+    pub(super) most: f64,
+    /// Half the gradient of `D` at the cubic's control points.
+    pub(super) slope: &'a [[f64; 3]],
+    /// The rounding of a part of the gradient.
+    pub(super) blur: f64,
+    pub(super) bend: f64,
+    /// The cylinder's radius, its axis along the third coordinate.
+    pub(super) r: f64,
+}
+
+impl Level<'_> {
+    /// How far the cubic `q` may stand from where `D` is zero on the cylinder, whose axis stands
+    /// at `centre` in the axes of `q`.
+    pub(super) fn reach(&self, q: &[[f64; 3]; 4], centre: [f64; 2]) -> Option<f64> {
+        let (e, r) = (self.off, self.r);
+        let [cx, cy] = centre;
+        let g = 2.0 * self.slope.iter().map(|v| norm(*v)).fold(0.0, f64::max);
+        // Square to the cubic on the cylinder at its middle.
+        let [q0, q1, q2, q3] = *q;
+        let along = sub(add(q3, q2), add(q1, q0));
+        let mid = scale(add(add(q0, q3), scale(add(q1, q2), 3.0)), 0.125);
+        let m = cross([mid[0] - cx, mid[1] - cy, 0.0], along);
+        let l = norm(m);
+        if l.is_nan() || l <= 0.0 {
+            return None;
+        }
+        let m = scale(m, 1.0 / l);
+        let toward = |v: &[f64; 3]| 2.0 * dot(m, *v);
+        let way = toward(self.slope.first()?).signum();
+        let rate = self
+            .slope
+            .iter()
+            .map(|v| way * toward(v))
+            .fold(f64::INFINITY, f64::min);
+        let lean = q
+            .iter()
+            .map(|p| (m[0] * (p[0] - cx) + m[1] * (p[1] - cy)).abs())
+            .fold(0.0, f64::max)
+            / r
+            + 2.0 * e / r;
+        let k = rate - g * lean - 2.0 * self.bend * e - self.blur;
+        let start = self.most + g * e + self.bend * e * e;
+        let reach = 2.0 * start / k;
+        // The gradient over the run, `2 bend` its greatest rate of change.
+        let bend = 2.0 * self.bend + (g + 2.0 * self.bend * (e + reach)) / r;
+        (k > 0.0 && 2.0 * bend * reach <= k).then_some(e + reach)
+    }
+}
+
+/// Whether a cubic from `from` to `to` turns as the section does: no more than [`TURN`], and,
+/// where the section turns tighter
+/// than the shape check's least radius (a ten-thousandth of the curve's box, with twice
+/// the room): the check passes such a knee over where the curve's curvature is within `8 a k^2`
+/// of the surfaces' `k`, `a` the distance stated. A cubic's end on an arc of the angle `w`
+/// reads `k (1 + 0.57 w^2)`, so within that where `length w <= 7 a`.
+///
+/// `size` is no less than the curve's box.
+pub(super) fn follows(from: &Place, to: &Place, length: f64, size: f64, goal: f64) -> bool {
+    let turn = norm(sub(to.d, from.d));
+    turn <= TURN && (length >= 2e-4 * size * turn || length * turn <= 7.0 * goal)
 }
 
 /// The parts of a loop as runs: a run broken by nothing is closed, else the loop is read

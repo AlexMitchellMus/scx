@@ -800,6 +800,19 @@ fn the_writer_refuses_what_has_no_part_21_form() {
     );
     refused(r, NoPart42Form::SpaceCurveInParameterSpace);
 
+    // The other geometry of a surface curve, where the reader only named it.
+    let mut w = Writer::new();
+    let r = write::curve(
+        &mut w,
+        &Curve::SurfaceCurve {
+            kind: SurfaceCurveKind::Surface,
+            curve_3d: line(),
+            associated: vec![Associated::Unread(7)],
+            master: PreferredRep::Curve3d,
+        },
+    );
+    refused(r, NoPart42Form::UnreadGeometry);
+
     // A vector holds one magnitude, so its components must share a unit factor: in a model
     // space all three, in a parameter space the two it has.
     for (scale, ok_in_2d) in [([1.0, 1.0, 2.0], true), ([1.0, 2.0, 1.0], false)] {

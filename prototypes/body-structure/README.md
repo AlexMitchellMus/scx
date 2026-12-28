@@ -17,7 +17,8 @@ measured separately (see `docs/research/51-body-structure.md`).
   - `FaceBody`: one `Arc<FaceRecord>` per face. The record holds the face's loops, edge uses,
     trims, surface and cells. Edges and vertices stay in tables.
 - `src/body.rs`, edit types:
-  - `Draft`: an edit of either layout.
+  - `Draft`: an edit of either layout. Every write clears the affected face cells before
+    the next draft read, including writes to a face already touched by the edit.
   - `Draft::finish`: gives touched faces fresh cells and reports each one's `FaceFate` in an
     `Outcome`. The fates are sparse: a face that is absent is unchanged and keeps its id.
 - `src/model.rs`: the synthetic body. It is a closed torus quad mesh with geometry held by
@@ -37,6 +38,8 @@ measured separately (see `docs/research/51-body-structure.md`).
   - a transient draft writes in place;
   - stale generational ids are refused.
 - `src/lib.rs`: a compile-time `Send + Sync` assertion for every layout.
+- `tests/draft_cells.rs`: reads between writes, with cold and warm parent cells, both
+  discarding and finishing the edit. Also checks changed trims and edge tolerances.
 
 ## Running
 

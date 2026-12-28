@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use scx_base::hash::{Rng, mix};
 use scx_num::budget::{Budget, Stop};
 pub use scx_num::cert::Proofs;
 use scx_num::cert::{
@@ -23,7 +24,6 @@ use scx_num::cert::{
     NoteId, Owed, Recorded, Site, Stamp, Unproved,
 };
 use scx_num::frame::Sense;
-use scx_num::hash::{Rng, mix};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -1877,7 +1877,8 @@ pub enum NotHonoured {
     /// Or a lone blend passes a wall's foot that runs along it at a slant, which no one section
     /// ends on, or a foot its typed angle does not end at, or one picked together with an edge
     /// that shares a corner with it, or in a request where one pick's cut reaches another's that
-    /// would keep its foot, or that foot (row `PF7858`).
+    /// would keep its foot, or that foot (row `PF7858`). Or a round of a request of several gives its
+    /// outer far edge up to another pick there, or runs along a tangent chain (row `PF7336`).
     EdgeRolledPast,
     /// The pick (a round asked to end at `vertex` on the tangent plane of the face its wall
     /// stands on, `SurfaceExtension::Tangent`) ends there on that face carried on instead, as

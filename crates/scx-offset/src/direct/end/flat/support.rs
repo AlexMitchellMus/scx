@@ -263,6 +263,21 @@ impl Wall {
         [h, rim].map(|x| x.div_ulp(length(n)))
     }
 
+    /// Whether what stands past the plane `side`, `left` high, is known to be thinner than
+    /// `zone`. What is exactly as high stays. `left` encloses the height of the numbers as
+    /// stored, and the plane asked for was rounded when it was stored: a height of `zone` can
+    /// read an ulp less. So a pad for the roundoff of the points the height is read from counts
+    /// for what stays. It is a cautious choice, six half ulps of each coordinate's share along
+    /// the normal, and no bound for any chain of moves: the final coordinates do not show what
+    /// was rounded before it cancelled. A shift in a coordinate the normal has no part in adds
+    /// nothing; on a turned plane a shift along the plane can widen the pad.
+    pub(super) fn thinner(&self, left: Ivl, (q, n): Side, caps: [Side; 2], zone: f64) -> bool {
+        let size = |x: Point3| (n.x * x.x).abs() + (n.y * x.y).abs() + (n.z * x.z).abs();
+        let points = [self.o, q, caps[0].0, caps[1].0];
+        let round = 3. * f64::EPSILON * (self.r.hi + points.map(size).iter().sum::<f64>());
+        left.hi + round < zone
+    }
+
     /// As [`Self::height`], for the part of the end `cap` on the inner side of the plane
     /// `flat`. None unless that plane is known to cut the rim and to take away the point that
     /// reaches furthest: the furthest one left is then an end of the chord it cuts.

@@ -42,9 +42,13 @@ use crate::import::{GeomCause, Waits};
 pub(crate) mod bounded;
 mod breaks;
 pub(crate) mod circle;
+mod hull;
+pub(crate) mod refined;
 pub(crate) mod round_cone;
 mod swept;
 pub(crate) mod trims;
+pub use hull::Hull;
+pub(crate) use hull::poll;
 pub(crate) use swept::Halves;
 #[cfg(test)]
 mod swept_truth;
@@ -738,6 +742,10 @@ fn poles_within(
 pub struct Recognize<'a> {
     /// The accuracy a surface may be stated within as another kind.
     pub accuracy: Accuracy,
+    /// The hull of the solid the surface bounds, where one is known: a spline is then read as a
+    /// plane only where that moves it little beside the hull's width across the plane
+    /// ([`Hull::dwarfs`]). `None` where none is, and nothing is asked.
+    pub hull: Option<&'a mut Hull>,
     /// The budget the recognition's certificate is charged to.
     pub budget: &'a mut Budget,
     /// The stop.
@@ -906,10 +914,20 @@ pub(crate) fn cornered(
             // A quadric where one is proved within the allowance (SP2b); otherwise the
             // surface the file writes, exactly (SP5), or closed within the allowance. The faces take
             // the quadric's side to their poles, so one whose side is missing there is not taken.
-            match recognize(&given, &over, rec.accuracy, rec.budget, rec.stop)
+            // The move asked about is the recognition's alone, from the net as joined, closed and
+            // unfolded above; a plane not taken leaves that net.
+            let mut found = recognize(&given, &over, rec.accuracy, rec.budget, rec.stop)
                 .map_err(surface_err)?
-                .filter(Recognized::side_reaches_ends)
+                .filter(Recognized::side_reaches_ends);
+            if let (Some(r), Some(hull)) = (&found, rec.hull.as_deref_mut())
+                && let Surface::Plane(p) = &r.surface
+                && !hull
+                    .dwarfs(r.deviation.mm(), p, rec.budget, rec.stop)
+                    .map_err(|_| surface_err(SurfaceError::Stopped))?
             {
+                found = None;
+            }
+            match found {
                 Some(r) => Ok((
                     r.surface,
                     Some(closed.map_or(r.deviation, |c| c + r.deviation)),
@@ -1547,6 +1565,7 @@ mod tests {
         }
         let mut rec = Recognize {
             accuracy: accuracy(acc),
+            hull: None,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
         };
@@ -1732,6 +1751,7 @@ mod tests {
         };
         let mut rec = Recognize {
             accuracy: accuracy(1e-3),
+            hull: None,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
         };
@@ -1889,6 +1909,7 @@ mod tests {
         };
         let mut rec = Recognize {
             accuracy: accuracy(acc),
+            hull: None,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
         };
@@ -1923,6 +1944,7 @@ mod tests {
         let mut budget = Budget::new(1);
         let mut rec = Recognize {
             accuracy: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+            hull: None,
             budget: &mut budget,
             stop: &Stop::new(),
         };
@@ -2181,6 +2203,7 @@ mod tests {
             let mut budget = Budget::unlimited();
             let mut rec = Recognize {
                 accuracy: accuracy(TOL),
+                hull: None,
                 budget: &mut budget,
                 stop: &Stop::new(),
             };
@@ -2248,6 +2271,7 @@ mod tests {
     fn sheet_surface(bump: f64, acc: f64) -> Result<(Surface, Option<Length>), NotMade> {
         let mut rec = Recognize {
             accuracy: accuracy(acc),
+            hull: None,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
         };
@@ -2348,6 +2372,7 @@ mod tests {
             b.u_multiplicities = vec![3, 3 + extra as usize, 3];
             let mut rec = Recognize {
                 accuracy: accuracy(1e-3),
+                hull: None,
                 budget: &mut Budget::unlimited(),
                 stop: &Stop::new(),
             };

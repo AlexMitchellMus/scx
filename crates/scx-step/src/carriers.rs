@@ -15,7 +15,7 @@ use scx_p21::part42::geom;
 use scx_surface::Surface;
 
 use crate::BuildError;
-pub use crate::geom::Recognize;
+pub use crate::geom::{Hull, Recognize};
 use crate::write::Unwritable;
 
 /// The curve `c` is, named `entity` in an error.

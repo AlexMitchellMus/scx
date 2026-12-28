@@ -1569,6 +1569,41 @@ fn intersection_and_bounded_surface_curves() {
     );
 }
 
+/// The reader has no form for a locally refined surface. A curve that lies on one is still its
+/// curve in space, and the writer refuses to leave the association out.
+#[test]
+fn a_curve_on_a_locally_refined_surface_keeps_its_curve_in_space() {
+    for local in [
+        "LOCALLY_REFINED_SPLINE_SURFACE",
+        "RATIONAL_LOCALLY_REFINED_SPLINE_SURFACE",
+    ] {
+        let c = curve(
+            &format!(
+                "#10=CIRCLE('',#4,5.);#11={local}('');#12=PCURVE('',#11,#99);#14=PLANE('',#4);\
+                 #15=SURFACE_CURVE('',#10,(#12,#14),.CURVE_3D.);"
+            ),
+            15,
+            MM,
+        );
+        let Curve::SurfaceCurve {
+            curve_3d,
+            associated,
+            ..
+        } = &*c
+        else {
+            panic!("{c:?}")
+        };
+        assert!(matches!(**curve_3d, Curve::Circle { radius, .. } if radius == 5.0));
+        assert_eq!(
+            *associated,
+            [
+                Associated::Unread(12),
+                Associated::Surface(Arc::new(Surface::Plane { position: WORLD })),
+            ]
+        );
+    }
+}
+
 #[test]
 fn uniform_and_quasi_uniform_surfaces() {
     // Three rows along u, two points along v.

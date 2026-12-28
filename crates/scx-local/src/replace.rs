@@ -180,6 +180,7 @@ mod returned;
 mod runs_on;
 mod saddle_end;
 mod seam_end;
+mod shared_corner;
 mod socket_corner;
 mod split;
 mod step;
@@ -190,6 +191,7 @@ mod turned_over_tests;
 use ends_short::OnRun;
 use joints::{Joints, joined, turn, whole};
 pub(crate) use moved_corner::Moves;
+use shared_corner::{Choice, CornerEdge};
 
 use crate::feet::Feet;
 use crate::loops::{
@@ -440,7 +442,9 @@ pub enum ReplaceUnsupported {
 /// # Errors
 ///
 /// [`ReplaceRefusal::Repeated`] for a face asked with two surfaces.
-fn once_each(with: &[(FaceId, Surface)]) -> Result<Option<Vec<(FaceId, Surface)>>, LocalError> {
+pub(crate) fn once_each(
+    with: &[(FaceId, Surface)],
+) -> Result<Option<Vec<(FaceId, Surface)>>, LocalError> {
     let mut first: BTreeMap<FaceId, &Surface> = BTreeMap::new();
     let mut repeats = false;
     for (f, s) in with {
@@ -1143,7 +1147,13 @@ pub(crate) fn replace_open(
     // (PF3101, [`crate::crevice`]), decided from the geometry; the opening is kept.
     // perf: one look at each replaced cylinder face's line edges; an opened crevice is one
     // draft more.
-    let opened = crate::crevice::reopen(body, with, &replaced, cx);
+    let mut budget = cx.budget();
+    let opened = crate::crevice::reopen(body, with, &replaced, cx, &mut budget);
+    if opened.is_err() {
+        let spent = budget.used().min(budget.limit());
+        cx.scratch.note_unreported(spent);
+    }
+    let opened = opened?;
     let body = opened.as_ref().map_or(body, |(b, _)| b);
     let (done, touched) = replace_placed(body, with, &replaced, &mut known, cx)?;
     let Some((_, first)) = opened else {
@@ -3374,6 +3384,94 @@ pub(crate) enum Trace {
 
 /// A curve's crossing with a surface: its parameter on the curve, its point, how they meet.
 type Crossing = (f64, Point3, HitContact);
+
+/// Where a hit is looked for ([`Work::hit_contact`]): the old place, the run of an unchanged edge,
+/// and the vertex with the three faces that cross there.
+type Sought<'r> = (Point3, Option<OnRun<'r>>, Option<Corner>);
+
+/// What tells hits apart ([`Work::hit_contact`]): the places preferred, the two faces that touch at
+/// the vertex, and the ways into the faces of rounds that stay.
+type Told<'r> = (&'r [Point3], &'r [FaceId], &'r [&'r beside::Side]);
+
+/// A curve asked against a face at a vertex ([`Work::vertex`]), and how its hits are told apart.
+#[derive(Clone, Copy)]
+struct Hand<'r> {
+    curve: &'r Curve,
+    from: Sought<'r>,
+    by: Told<'r>,
+    /// The faces and the record of the curve's edge, where it is unchanged.
+    held: Option<(&'r [FaceId], HeldEdge)>,
+    crossed: FaceId,
+}
+
+impl<'r> Hand<'r> {
+    /// For a crossing at `t` on an unchanged edge's recorded run: the faces it is read against at
+    /// that edge's accuracy, the edge and the face crossed.
+    fn rides(&self, t: f64) -> Option<(&'r [FaceId], HeldEdge, FaceId)> {
+        self.held
+            .filter(|(_, h)| within_run(self.curve, &h.interval, t))
+            .map(|(fins, h)| (fins, h, self.crossed))
+    }
+}
+
+/// A corner of four or more faces, as [`shared_corner::Choice`] asks of it.
+struct AtCorner<'r, 'w, 'a, 'b> {
+    work: &'w mut Work<'a, 'b>,
+    faces: &'r BTreeSet<FaceId>,
+    edges: (&'r [CornerEdge], &'r BTreeMap<EdgeId, NewCurve>),
+}
+
+impl<'r> shared_corner::Corner for AtCorner<'r, '_, '_, '_> {
+    type Hand = Hand<'r>;
+
+    /// As [`Work::placed_within`] takes `p`: a face beside an unchanged edge whose run `p` rides
+    /// allows that edge's recorded accuracy.
+    fn on_faces(&mut self, p: Point3, at: Option<(Hand<'r>, f64)>) -> Result<bool, LocalError> {
+        let rides = at.and_then(|(hand, t)| hand.rides(t));
+        let Work {
+            wide,
+            new,
+            body,
+            tol,
+            budget,
+            stop,
+            ..
+        } = &mut *self.work;
+        let faces = self.faces.iter().map(|f| {
+            let own = || new.get(f).or_else(|| body.face(*f).map(Face::surface));
+            let s = wide
+                .get(f)
+                .or_else(own)
+                .ok_or_else(|| absent((*f).into()))?;
+            let held = rides.filter(|(fins, ..)| fins.contains(f));
+            Ok((s, held.map_or(*tol, |(_, h, _)| h.acc.max(*tol))))
+        });
+        shared_corner::on_faces(faces, p, budget, stop)
+    }
+
+    fn on_edges(&mut self, p: Point3) -> Result<bool, LocalError> {
+        let Work {
+            feet,
+            tol,
+            budget,
+            stop,
+            ..
+        } = &mut *self.work;
+        shared_corner::on_edges(self.edges, (p, *tol), feet, budget, stop)
+    }
+
+    fn choose(
+        &mut self,
+        hand: Hand<'r>,
+        hits: Vec<Crossing>,
+    ) -> Result<Option<Crossing>, LocalError> {
+        self.work.chosen(hand.curve, hits, hand.from, hand.by)
+    }
+
+    fn pay(&mut self) -> Result<(), LocalError> {
+        shared_corner::pay(self.work.budget, self.work.stop)
+    }
+}
 
 /// An edge's curve after the replacement, before its piece is chosen.
 #[derive(Clone)]
@@ -5912,11 +6010,17 @@ impl Work<'_, '_> {
         // come first, and its interval and recorded accuracy ([`HeldEdge`]).
         let into = self.round_sides(v)?;
         let mut cands: Vec<Candidate> = Vec::new();
+        // The corner's edges, where four or more faces meet ([`shared_corner`]).
+        let many = faces.len() > 3;
+        let mut edges: Vec<CornerEdge> = Vec::new();
         for e in round {
             let id = e.id();
             let fins = self.around(id)?;
             if let Some(NewCurve::Carried(c, _) | NewCurve::Given(c)) = curves.get(&id) {
                 cands.push((1, c.clone(), fins, None, None));
+                if many {
+                    edges.push(CornerEdge::Curve(c.clone(), None));
+                }
                 continue;
             }
             if !changed.contains(&id) {
@@ -5943,6 +6047,10 @@ impl Work<'_, '_> {
                         interval: *interval,
                         acc: r.acc.length().mm(),
                     });
+                    if many && !matches!(fins.as_slice(), [a, b] if a == b) {
+                        let held = held.map(|h| (h.interval, h.acc));
+                        edges.push(CornerEdge::Curve(curve.clone(), held));
+                    }
                     cands.push((0, curve, fins, run, held));
                 }
                 continue;
@@ -5987,6 +6095,9 @@ impl Work<'_, '_> {
                     if let Some(pc) = picked.transpose()?.flatten() {
                         let rank = if self.has_rulings(id) { RULING } else { 3 };
                         cands.push((rank, pc.curve.clone(), fins, None, None));
+                        if many {
+                            edges.push(CornerEdge::Section(id));
+                        }
                     }
                 }
                 None => {}
@@ -6047,6 +6158,8 @@ impl Work<'_, '_> {
         // A crossing on an unchanged edge's recorded run: the faces it is read against at that
         // edge's accuracy, the edge and the face crossed.
         let mut riding: Option<(&[FaceId], HeldEdge, FaceId)> = None;
+        // Where four or more faces meet, what stands of the crossings ([`shared_corner`]).
+        let mut choice = Choice::new();
         'cands: for (rank, c, fins, run, held) in &cands {
             for &t in &targets {
                 if fins.contains(&t) {
@@ -6085,25 +6198,44 @@ impl Work<'_, '_> {
                     _ => None,
                 };
                 let from = (old, run, corner);
-                match self.hit_contact(c, &s, from, (&prefer, &touching, into), corners) {
-                    Ok(Some((at, p, HitContact::Crossing))) => {
-                        // A seam bounds nothing: where three faces meet at the vertex, its
-                        // crossing is the corner only while it lies on all of them
-                        // ([`seam_end`]).
-                        if *rank == 2 && faces.len() > 2 && !self.on_all(&faces, p)? {
-                            continue;
-                        }
+                let by = (prefer.as_slice(), touching.as_slice(), into);
+                let hand = Hand {
+                    curve: c,
+                    from,
+                    by,
+                    held: held.map(|h| (fins.as_slice(), h)),
+                    crossed: t,
+                };
+                let hit = self.hit_contact(c, &s, from, by, (corners, many));
+                let hit = hit.and_then(|hit| match hit {
+                    // A seam bounds nothing: where three faces meet at the vertex, its
+                    // crossing is the corner only while it lies on all of them
+                    // ([`seam_end`]).
+                    Some(((_, p, HitContact::Crossing), _))
+                        if *rank == 2 && faces.len() > 2 && !self.on_all(&faces, p)? =>
+                    {
+                        Ok(None)
+                    }
+                    Some((first, hits)) if many => {
+                        let mut corner = AtCorner {
+                            work: self,
+                            faces: &faces,
+                            edges: (&edges, curves),
+                        };
+                        let place = choice.offer(hand, first, hits, &mut corner)?;
+                        Ok(place.map(|place| (HitContact::Crossing, place)))
+                    }
+                    hit => Ok(hit.map(|((at, p, contact), _)| (contact, (p, Some((hand, at)))))),
+                });
+                match hit {
+                    Ok(Some((HitContact::Crossing, (p, at)))) => {
                         found = Some(p);
                         // The crossing's own parameter, on the run itself: no other occurrence
                         // of the point on the curve, and no slack past the run's ends.
-                        if let Some(h) = held
-                            && within_run(c, &h.interval, at)
-                        {
-                            riding = Some((fins.as_slice(), *h, t));
-                        }
+                        riding = at.and_then(|(hand, t)| hand.rides(t));
                         break 'cands;
                     }
-                    Ok(Some((_, p, HitContact::Tangent))) => {
+                    Ok(Some((HitContact::Tangent, (p, _)))) => {
                         touch.get_or_insert(p);
                     }
                     Ok(None) => {}
@@ -6112,6 +6244,17 @@ impl Work<'_, '_> {
                     ))) => undecided = true,
                     Err(e) => return Err(e),
                 }
+            }
+        }
+        if many && found.is_none() {
+            let mut corner = AtCorner {
+                work: self,
+                faces: &faces,
+                edges: (&edges, curves),
+            };
+            if let Some((p, at)) = choice.left(&mut corner)? {
+                found = Some(p);
+                riding = at.and_then(|(hand, t)| hand.rides(t));
             }
         }
         let all: Vec<FaceId> = faces.iter().copied().collect();
@@ -6514,9 +6657,9 @@ impl Work<'_, '_> {
                 s,
                 (old, None, None),
                 (prefer.as_slice(), &[], &[]),
-                corners,
+                (corners, false),
             )?
-            .map(|(_, p, _)| p))
+            .map(|((_, p, _), _)| p))
     }
 
     /// [`hit_toward`](Self::hit_toward), with the hit's parameter on `c` and how the curve meets
@@ -6533,17 +6676,36 @@ impl Work<'_, '_> {
     /// to one on the face's. With `corner`, the vertex and the three faces that cross there, the
     /// hits where the faces' moves take it are the only ones left, where that is told
     /// ([`moved_corner`]).
+    ///
+    /// With `keep`, every hit is given beside the chosen one, for a corner of four or more faces
+    /// ([`shared_corner`]).
     fn hit_contact(
         &mut self,
         c: &Curve,
         s: &Surface,
-        (old, run, corner): (Point3, Option<OnRun<'_>>, Option<Corner>),
-        (prefer, touching, into): (&[Point3], &[FaceId], &[&beside::Side]),
-        corners: &[Point3; 8],
-    ) -> Result<Option<(f64, Point3, HitContact)>, LocalError> {
-        let Some(mut hits) = self.crossings(c, s, old, corners)? else {
+        from: Sought<'_>,
+        by: Told<'_>,
+        (corners, keep): (&[Point3; 8], bool),
+    ) -> Result<Option<(Crossing, Vec<Crossing>)>, LocalError> {
+        let Some(hits) = self.crossings(c, s, from.0, corners)? else {
             return Ok(None);
         };
+        let all = if keep {
+            shared_corner::copied(&hits, self.budget, self.stop)?
+        } else {
+            Vec::new()
+        };
+        Ok(self.chosen(c, hits, from, by)?.map(|first| (first, all)))
+    }
+
+    /// Of the hits of `c` on a surface, the one [`Self::hit_contact`] goes to.
+    fn chosen(
+        &mut self,
+        c: &Curve,
+        mut hits: Vec<Crossing>,
+        (old, run, corner): Sought<'_>,
+        (prefer, touching, into): Told<'_>,
+    ) -> Result<Option<Crossing>, LocalError> {
         let run = match run {
             Some(OnRun::Never(run)) => {
                 hits.retain(|&(t, _, _)| !self.on_run(c, run, t));

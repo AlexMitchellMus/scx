@@ -34,8 +34,12 @@
 //! crease trim, which takes only a plane end face.
 //!
 //! **A loop with no contact** is wholly on one side of the rib. It is cut off where the segment
-//! from the end's vertex to a point of it starts between the supports and reaches the point
-//! before the blend: the corner cut off is seen whole from the vertex.
+//! from the end face's vertex in the corner to a point of it starts between the supports and
+//! reaches the point before the blend: the corner cut off is seen whole from there. That vertex
+//! is the end's own, or on an end of several faces the far end of the support's edge that the
+//! rail ran out along to reach the face ([`given_up`]): from a vertex off the face the segment
+//! leaves the face and can pass the rib by. Where no edge at the end's vertex leads to the face,
+//! the segment still starts at the end's vertex.
 //!
 //! **A hollow met** (a pocket's mouth, a step down: the edge met is convex) would be opened by
 //! the blend. The insert asks the plain trim's room check ([`crate::room`]) first, which names
@@ -47,6 +51,8 @@
 //!
 //! **Not decided here.** A pair the crossing does not settle in [`WORK`] units: the end is
 //! trimmed as before.
+
+mod given_up;
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, VertexId};
 use scx_curve::{Curve, CurveError, Inversion, Line};
@@ -63,8 +69,8 @@ use scx_surface::{CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
 use crate::chain::read;
 use crate::geom::{bounds, exact_net, padded, padded_in_period};
 use crate::{
-    Bend, BlendAsk, BlendFace, Chamfer, CornerKind, FaceEnd, InsertError, Overflow, Plan, Rib,
-    Size, TraceError,
+    Bend, BlendAsk, BlendFace, Chamfer, CornerKind, FaceEnd, GeomError, InsertError, Overflow,
+    Plan, Rib, Size, TraceError,
 };
 
 /// The most work one edge's crossing with one blend is given: the closed forms take a few
@@ -93,33 +99,43 @@ pub(crate) fn overflow(
     stop: &Stop,
 ) -> Result<Fit, InsertError> {
     let mut panels = Vec::new();
+    let consumed = rolls.consumed_sides(body, budget, stop)?;
     for (chain, (planned, faces)) in plan.chains().iter().zip(faces).enumerate() {
         for blend in faces {
             for (k, end) in blend.ends().iter().enumerate() {
-                let (vertex, cuts, shared) = match end {
-                    FaceEnd::Cut { vertex, face, rib } => (*vertex, vec![(*face, rib)], &[][..]),
+                let (vertex, cuts, in_turn, shared) = match end {
+                    FaceEnd::Cut { vertex, face, rib } => {
+                        (*vertex, vec![(*face, rib)], &[][..], &[][..])
+                    }
                     FaceEnd::Cuts {
                         vertex,
                         cuts,
                         edges,
+                        faces,
                         spoke: None,
-                        ..
                     } => (
                         *vertex,
                         cuts.iter().map(|(f, r)| (*f, r)).collect(),
+                        &faces[..],
                         &edges[..],
                     ),
                     _ => continue,
                 };
                 // an end at a vertex of three edges only, as the pin's (row `PF1003`): at
                 // more, the end is cut by the faces round it in turn
-                if !plan.corner(vertex).is_some_and(|c| {
+                let Some(corner) = plan.corner(vertex).filter(|c| {
                     matches!(c.kind(), CornerKind::End(_))
                         && c.blended().len() + c.others().len() == 3
-                }) {
+                }) else {
                     continue;
-                }
-                for (id, rib) in cuts {
+                };
+                let turn = given_up::Turn {
+                    others: corner.others(),
+                    faces: in_turn,
+                    shared,
+                    supports: blend.rails().each_ref().map(crate::FaceRail::face),
+                };
+                for (nth, (id, rib)) in cuts.into_iter().enumerate() {
                     let (Some(face), Some(v)) = (body.face(id), body.vertex(vertex)) else {
                         continue;
                     };
@@ -130,10 +146,8 @@ pub(crate) fn overflow(
                     // A rail rolled onto the next face can pass within the zone of the
                     // old strip's end. Like a support edge, the strip side this end
                     // gives up cannot cross the new loop: the trim takes it out.
-                    near.retain(|e| {
-                        !e.ends().contains(&vertex)
-                            || !rolls.consumes_side(blend.at_vertex(body, vertex), id, e.id())
-                    });
+                    let own = blend.at_vertex(body, vertex);
+                    near.retain(|e| !consumed.contains(&(own, vertex, id, e.id())));
                     if near.is_empty() && face.loops().len() < 2 {
                         continue;
                     }
@@ -179,7 +193,7 @@ pub(crate) fn overflow(
                     let met = at.leaves(near, shared, budget, stop)?;
                     if met.is_some()
                         || (planned.bend() == Bend::Convex
-                            && at.cut_off(face, vertex, budget, stop)?)
+                            && at.cut_off(face, nth == 0, vertex, turn, budget, stop)?)
                     {
                         return Ok(Fit::Overflows(Overflow::End {
                             chain,
@@ -217,7 +231,7 @@ pub(crate) fn open_ledge(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<
                 let Some(face) = crate::free_cap::ledge_end(body, plan, v, e) else {
                     continue;
                 };
-                if crate::free_cap::on_tangent_plane(body, plan, v, e).is_err()
+                if crate::free_cap::on_tangent_plane(plan, v, e).is_err()
                     || climbs_out(body, ask, edge, (v, ledge), w)
                 {
                     return Some(Overflow::End {
@@ -231,6 +245,83 @@ pub(crate) fn open_ledge(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<
         }
     }
     None
+}
+
+/// The end of the convex blend that `refused` names as running past the far end of its side edge on a
+/// cone or a cylinder (row `PF11201`, the pin's #42534): a notch less deep than the blend. The rail on
+/// the wall passes under the notch's floor and meets the end face only where that is carried on past the
+/// floor. The blend still ends on that surface, which the crease trim takes the region less
+/// ([`crate::crease`]); an end flat across the edge would leave a step beside the notch.
+///
+/// Far from the origin the size that fits is not always read, and the same end is refused as a rail
+/// that runs out ([`GeomError::RunOut`]). That says only that the rail's end was not found on the face,
+/// nothing of a depth: the trim still has to build the end.
+///
+/// The end is the one the rail's judgement names; the plan is not searched for it. `None` for any
+/// other refusal, any other end face, and an edge whose other end touches the same face: a wall it
+/// both leaves and meets is not carried on.
+///
+/// **Cost.** A unit an edge at the edge's other end, on such a wall only.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`], never told as `None`.
+pub(crate) fn past_side_edge(
+    body: &Brep,
+    plan: &Plan,
+    refused: &InsertError,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Overflow>, InsertError> {
+    let InsertError::Geom { chain, cause } = refused else {
+        return Ok(None);
+    };
+    let (GeomError::PastSideEdge {
+        edge,
+        face,
+        end: vertex,
+        ..
+    }
+    | GeomError::RunOut {
+        edge,
+        face,
+        end: Some(vertex),
+    }) = *cause
+    else {
+        return Ok(None);
+    };
+    let curved = body
+        .face(face)
+        .is_some_and(|f| matches!(f.surface(), Surface::Cone(_) | Surface::Cylinder(_)));
+    let convex = plan
+        .chains()
+        .get(*chain)
+        .is_some_and(|c| c.bend() == Bend::Convex);
+    if !curved || !convex {
+        return Ok(None);
+    }
+    let other = match body.edge(edge).map(Edge::ends) {
+        Some([a, b]) if a == vertex && b != vertex => b,
+        Some([a, b]) if b == vertex && a != vertex => a,
+        _ => return Ok(None),
+    };
+    for e in body
+        .vertex(other)
+        .into_iter()
+        .flat_map(scx_brep::Vertex::edges)
+    {
+        stop.check()?;
+        budget.charge(1)?;
+        if e.fins().any(|n| n.face == face) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(Overflow::End {
+        chain: *chain,
+        vertex,
+        face,
+        met: None,
+    }))
 }
 
 /// Whether the ledge's plane at the end `v` of `edge` passes the plane face the edge ends on at
@@ -451,43 +542,40 @@ impl<'a> At<'a> {
         Ok(None)
     }
 
-    /// Whether a loop of the planar end face other than the vertex's lies in the corner the
-    /// rib cuts off. [`At::leaves`] has found none that meets the rib.
+    /// Whether a loop of the planar end face away from the cut lies in the corner the rib cuts
+    /// off ([`given_up`]). [`At::leaves`] has checked crossings first. `first` for the end's cut
+    /// at rail 0's end.
     fn cut_off(
         &self,
         face: Face<'_>,
+        first: bool,
         vertex: VertexId,
+        turn: given_up::Turn<'_>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, InsertError> {
         if face.loops().len() < 2 || !matches!(face.surface(), Surface::Plane(_)) {
             return Ok(false);
         }
-        let Some(corner) = Extent3d::from_point(self.vertex).map(|b| b.union(self.along)) else {
+        let at = (face.id(), first);
+        let from = given_up::seen_from(self.body, at, vertex, turn, budget, stop)?
+            .and_then(|v| self.body.vertex(v))
+            .map_or(self.vertex, scx_brep::Vertex::point);
+        let Some(corner) = Extent3d::from_point(from).map(|b| b.union(self.along)) else {
             return Ok(false);
         };
-        let mut sides = None;
-        for l in face.loops() {
-            let mut points = l.uses().filter_map(|u| match u.edge().shape() {
-                EdgeShape::Curve { curve, interval } => Some(curve.point(interval.min())),
-                EdgeShape::Collapsed => None,
-            });
-            let Some(p) = points.next() else { continue };
-            if l.uses().any(|u| u.edge().ends().contains(&vertex)) || !corner.contains_point(p, 0.0)
-            {
-                continue;
-            }
-            if sides.is_none() {
-                sides = self.inward(vertex, budget, stop)?;
-            }
-            let Some(inward) = sides else {
-                return Ok(false);
-            };
+        let points = given_up::loops_in(face, &corner, vertex, turn.shared, budget, stop)?;
+        if points.is_empty() {
+            return Ok(false);
+        }
+        let Some(inward) = self.inward(vertex, budget, stop)? else {
+            return Ok(false);
+        };
+        for p in points {
             if inward.iter().any(|n| n.dot(p - self.vertex) <= 0.0) {
                 continue;
             }
-            let (Ok(line), Some(over)) = (Line::through(self.vertex, p), Extent1d::new(0.0, 1.0))
-            else {
+            let (Ok(line), Some(over)) = (Line::through(from, p), Extent1d::new(0.0, 1.0)) else {
                 continue;
             };
             if !self.meets(&Curve::Line(line), &over, false, budget, stop)? {
@@ -694,6 +782,230 @@ impl From<CurveError> for Unsettled {
         match e {
             CurveError::Stopped => Self::Stopped,
             _ => Self::Crossing,
+        }
+    }
+}
+
+#[cfg(test)]
+mod past_side_tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+    use scx_brep::op::PlainCx;
+    use scx_brep::{Document, FaceId};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::blend::Section;
+
+    fn upright(x: f64, y: f64, z: f64) -> Frame {
+        Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap()
+    }
+
+    fn cut(a: &Brep, b: &Brep) -> Brep {
+        let doc = Document::default();
+        let op = scx_boolean::BooleanOp::Subtract;
+        scx_boolean::boolean(a, b, op, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    fn block(at: [f64; 3], size: [f64; 3]) -> Brep {
+        let (doc, at) = (Document::default(), upright(at[0], at[1], at[2]));
+        scx_make::block(&at, size.map(Length::from_mm), &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    fn vertex(b: &Brep, p: Point3) -> VertexId {
+        b.vertices()
+            .find(|v| (v.point() - p).length() < 1e-6)
+            .unwrap()
+            .id()
+    }
+
+    fn between(b: &Brep, ends: [VertexId; 2]) -> EdgeId {
+        b.edges()
+            .find(|e| ends.iter().all(|v| e.ends().contains(v)))
+            .unwrap()
+            .id()
+    }
+
+    /// The plan of a round of 0.5 along each of `edges`, an ask each.
+    fn planned(b: &Brep, edges: &[EdgeId]) -> Plan {
+        let asks: Vec<BlendAsk> = edges
+            .iter()
+            .map(|&e| BlendAsk {
+                edges: vec![e],
+                size: Size::Radius(Length::from_mm(0.5)),
+                section: Section::Circle,
+            })
+            .collect();
+        let tol = Length::from_mm(b.resolution().approx().mm());
+        crate::plan(b, &asks, tol, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    }
+
+    /// The refusal of ask `ask`'s rail at `end`, by a size or (`sized` false) as run out.
+    fn refused(
+        plan: &Plan,
+        ask: usize,
+        at: (EdgeId, FaceId, VertexId),
+        sized: bool,
+    ) -> InsertError {
+        let (edge, face, end) = at;
+        let chain = plan.chains().iter().position(|c| c.ask() == ask).unwrap();
+        let cause = if sized {
+            GeomError::PastSideEdge {
+                edge,
+                face,
+                fits: 0.1,
+                end,
+            }
+        } else {
+            GeomError::RunOut {
+                edge,
+                face,
+                end: Some(end),
+            }
+        };
+        InsertError::Geom { chain, cause }
+    }
+
+    /// A bar whose top back edge `slots` slots part, with a conical notch in its top front edge at
+    /// x 40; the back edge's pieces, and the front edge before the notch, its wall and its end there.
+    fn bar(slots: u32) -> (Brep, Vec<EdgeId>, (EdgeId, FaceId, VertexId)) {
+        let mut b = block([0.0; 3], [47.5, 17.5, 17.5]);
+        for i in 0..slots {
+            let x = 1.0 + 2.0 * f64::from(i);
+            b = cut(&b, &block([x, 15.0, 15.0], [1.0, 5.0, 5.0]));
+        }
+        let doc = Document::default();
+        let ends = [4.9, 5.1].map(Length::from_mm);
+        let foot = upright(40.0, 0.0, 16.5);
+        let tool = scx_make::cone(
+            &foot,
+            ends,
+            Length::from_mm(2.0),
+            &mut PlainCx::new().cx(&doc),
+        );
+        let b = cut(&b, &tool.unwrap().body);
+        let end = vertex(&b, Point3::new(35.0, 0.0, 17.5));
+        let edge = between(&b, [vertex(&b, Point3::new(0.0, 0.0, 17.5)), end]);
+        let wall = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap()
+            .id();
+        let back = |v: VertexId| {
+            let p = b.vertex(v).unwrap().point();
+            (p.y - 17.5).abs() < 1e-9 && (p.z - 17.5).abs() < 1e-9
+        };
+        let pieces = b
+            .edges()
+            .filter(|e| e.ends().into_iter().all(back))
+            .map(Edge::id)
+            .collect();
+        (b, pieces, (edge, wall, end))
+    }
+
+    /// What the lookup answers and charges.
+    fn asked(b: &Brep, plan: &Plan, e: &InsertError) -> (Option<Overflow>, u64) {
+        let mut budget = Budget::unlimited();
+        let got = past_side_edge(b, plan, e, &mut budget, &Stop::new()).unwrap();
+        (got, budget.used())
+    }
+
+    /// The end is the one the refusal names, whatever else is blended: with the notch's edge asked
+    /// after none and after 21 other edges, found or not, the work is the three edges at the edge's
+    /// other end at the most.
+    #[test]
+    fn the_end_that_ran_past_is_not_searched_for() {
+        for slots in [0, 20] {
+            let (b, mut edges, at) = bar(slots);
+            assert_eq!(edges.len(), slots as usize + 1);
+            edges.push(at.0);
+            let (plan, last) = (planned(&b, &edges), edges.len() - 1);
+            for sized in [true, false] {
+                let (got, work) = asked(&b, &plan, &refused(&plan, last, at, sized));
+                assert!(
+                    matches!(got, Some(Overflow::End { vertex, face, .. })
+                        if (vertex, face) == (at.2, at.1)),
+                    "{slots}: {got:?}"
+                );
+                assert_eq!(work, 3, "{slots}");
+            }
+            // the bar's other end named with the notch's wall: that wall stands at the other end
+            let ends = b.edge(at.0).unwrap().ends();
+            let start = ends.into_iter().find(|&v| v != at.2).unwrap();
+            let miss = refused(&plan, last, (at.0, at.1, start), true);
+            let (got, work) = asked(&b, &plan, &miss);
+            assert!(got.is_none() && work <= 3, "{slots}: {got:?}, {work}");
+            // a flat end face is not looked at
+            let flat = b
+                .faces()
+                .find(|f| matches!(f.surface(), Surface::Plane(_)))
+                .unwrap()
+                .id();
+            let (got, work) = asked(&b, &plan, &refused(&plan, last, (at.0, flat, at.2), true));
+            assert!(got.is_none() && work == 0, "{slots}: {got:?}, {work}");
+        }
+    }
+
+    /// A grant too short for the lookup and a stop are told as themselves, not as no end found.
+    #[test]
+    fn a_short_grant_and_a_stop_are_not_no_match() {
+        let (b, _, at) = bar(0);
+        let plan = planned(&b, &[at.0]);
+        let e = refused(&plan, 0, at, true);
+        for grant in 0..3 {
+            let got = past_side_edge(&b, &plan, &e, &mut Budget::new(grant), &Stop::new());
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))),
+                "{grant}: {got:?}"
+            );
+        }
+        let got = past_side_edge(&b, &plan, &e, &mut Budget::new(3), &Stop::new());
+        assert!(matches!(got, Ok(Some(_))), "{got:?}");
+        let stop = Stop::new();
+        stop.set();
+        let got = past_side_edge(&b, &plan, &e, &mut Budget::unlimited(), &stop);
+        assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
+    }
+
+    /// The top edge of a half cylinder's flat side: both its ends stand on the one round wall, which
+    /// is not carried on.
+    #[test]
+    fn an_edge_with_both_ends_on_one_wall_is_left_refused() {
+        let doc = Document::default();
+        let (r, h) = (Length::from_mm(10.0), Length::from_mm(8.0));
+        let whole = scx_make::cylinder(&Frame::WORLD, r, h, &mut PlainCx::new().cx(&doc));
+        let b = cut(
+            &whole.unwrap().body,
+            &block([-20.0, 0.0, -1.0], [40.0, 20.0, 10.0]),
+        );
+        let ends = [-10.0, 10.0].map(|x| vertex(&b, Point3::new(x, 0.0, 8.0)));
+        let edge = b
+            .edges()
+            .find(|e| {
+                ends.iter().all(|v| e.ends().contains(v))
+                    && !e
+                        .fins()
+                        .any(|n| matches!(b.face(n.face).unwrap().surface(), Surface::Cylinder(_)))
+            })
+            .unwrap()
+            .id();
+        let walls: Vec<FaceId> = b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .map(Face::id)
+            .collect();
+        let &[wall] = walls.as_slice() else {
+            panic!("{walls:?}")
+        };
+        let plan = planned(&b, &[edge]);
+        for end in ends {
+            let (got, work) = asked(&b, &plan, &refused(&plan, 0, (edge, wall, end), true));
+            assert!(got.is_none() && work <= 3, "{got:?}, {work}");
         }
     }
 }

@@ -794,6 +794,18 @@ pub(crate) fn read_with(
         mapped.extend(i.mapped_by.iter().copied());
     }
     let read = bodies.iter().chain(&layers).chain(&construction);
+    // Protocol declarations do not change the geometry read. Report a local
+    // surface outside the declared edition once, with its first face.
+    if declared.protocol == protocol::Protocol::Ap242(Some(protocol::Ap242Edition::First)) {
+        use crate::geom::refined::{LOCAL, RATIONAL};
+        let mut faces = read.clone().flat_map(|b| &b.shells).flat_map(|s| &s.faces);
+        if let Some(f) = faces.find(|f| matches!(f.surface_kind.as_str(), LOCAL | RATIONAL)) {
+            warnings.push(ImportWarning::LocalSplineInFirstEdition {
+                face: f.entity,
+                surface: f.surface,
+            });
+        }
+    }
     let read = read.map(|b| b.entity);
     let files = tree.parts.iter().flat_map(|p| &p.external_files);
     let mut taken = unused::Taken {

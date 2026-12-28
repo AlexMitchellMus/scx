@@ -47,20 +47,34 @@ fn cells_carry_and_invalidate() {
     d.apply_patch(&[5 * 16 + 5], 2.0);
     let (new, out) = d.finish();
     assert_eq!(out.fates.len(), 9);
-    assert_eq!(out.fates.get(&(5 * 16 + 5)), Some(&FaceFate::Modified { geometry: true }));
+    assert_eq!(
+        out.fates.get(&(5 * 16 + 5)),
+        Some(&FaceFate::Modified { geometry: true })
+    );
     let before = CELL_COMPUTES.load(Relaxed);
     for f in 0..n {
         if out.fates.contains_key(&f) {
             assert_ne!(old.record_ptr(f), new.record_ptr(f));
-            assert!(new.cells(f).tree.get().is_none(), "touched face {f} must start empty");
+            assert!(
+                new.cells(f).tree.get().is_none(),
+                "touched face {f} must start empty"
+            );
         } else {
-            assert_eq!(old.record_ptr(f), new.record_ptr(f), "untouched face {f} is shared");
+            assert_eq!(
+                old.record_ptr(f),
+                new.record_ptr(f),
+                "untouched face {f} is shared"
+            );
             assert!(new.cells(f).tree.get().is_some());
             new.tree(f);
             new.bbox(f);
         }
     }
-    assert_eq!(CELL_COMPUTES.load(Relaxed), before, "no untouched face recomputed");
+    assert_eq!(
+        CELL_COMPUTES.load(Relaxed),
+        before,
+        "no untouched face recomputed"
+    );
 
     // (2) a cell filled through the new body is visible through the old: it is the same face
     let mut d = old.edit();
@@ -77,7 +91,10 @@ fn cells_carry_and_invalidate() {
     assert!(fresh_old.cells(f).tree.get().is_none());
     let next = fresh_old.edit().finish().0; // an edit that touches nothing
     next.tree(f);
-    assert!(fresh_old.cells(f).tree.get().is_some(), "filled through next, seen through fresh_old");
+    assert!(
+        fresh_old.cells(f).tree.get().is_some(),
+        "filled through next, seen through fresh_old"
+    );
 
     // (3) changing a shared edge's tolerance invalidates both faces' cells, nothing else
     let e = 2 * (3 * 16 + 3);
@@ -102,11 +119,15 @@ fn racing_readers_get_one_value() {
                 let b = Arc::clone(&b);
                 s.spawn(move || {
                     // each reader walks the faces from a different start: they collide on fills
-                    (0..n).map(|i| b.tree((i + t * 197) % n)[3]).collect::<Vec<f64>>()
+                    (0..n)
+                        .map(|i| b.tree((i + t * 197) % n)[3])
+                        .collect::<Vec<f64>>()
                 })
             })
             .collect();
-        hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+        hs.into_iter()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
     });
     for t in 0..8u32 {
         // reader t's value for face f equals reader 0's
@@ -141,7 +162,10 @@ fn transient_draft_writes_in_place() {
     drop(b);
     // the transient draft allocates only the new geometry; the shared one also copies chunks
     // and face records. Allow for other tests' allocations on other threads.
-    assert!(transient_alloc < shared_alloc, "{transient_alloc} vs {shared_alloc}");
+    assert!(
+        transient_alloc < shared_alloc,
+        "{transient_alloc} vs {shared_alloc}"
+    );
 }
 
 #[test]

@@ -298,21 +298,24 @@ fn by_block(
     inside_back: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Sides, BooleanError> {
+    cx.own_budget(|budget, cx| by_block_on(body, block, inside_back, budget, cx))
+}
+
+/// [`by_block`] on `budget`.
+fn by_block_on(
+    body: &Brep,
+    block: &Brep,
+    inside_back: bool,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Sides, BooleanError> {
     let doc = *cx.doc;
     let rule = Rule {
         solid: &in_body,
         faces: Faces::Walls,
     };
-    let mut budget = cx.budget();
     cx.rest_on_nets(body);
-    let built = walls(
-        Operands { a: body, b: block },
-        &rule,
-        true,
-        doc,
-        &mut budget,
-        cx,
-    )?;
+    let built = walls(Operands { a: body, b: block }, &rule, true, doc, budget, cx)?;
     let cells = built.cells.ok_or_else(defect)?;
     let (mut inside, mut outside) = (Vec::new(), Vec::new());
     for (r, m) in cells {
@@ -396,13 +399,23 @@ fn by_sheet(
     if sheet.face(facing).is_none() {
         return Err(refused(SplitRefusal::NoFace(facing)));
     }
+    cx.own_budget(|budget, cx| by_sheet_on(body, sheet, facing, budget, cx))
+}
+
+/// [`by_sheet`] on `budget`, past its checks of the sheet.
+fn by_sheet_on(
+    body: &Brep,
+    sheet: &Brep,
+    facing: FaceId,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Sides, BooleanError> {
     let turned = turned(sheet, facing);
     let doc = *cx.doc;
     let rule = Rule {
         solid: &in_body,
         faces: Faces::Where(&both_in_body),
     };
-    let mut budget = cx.budget();
     cx.rest_on_nets(body);
     cx.rest_on_nets(sheet);
     let built = walls(
@@ -410,7 +423,7 @@ fn by_sheet(
         &rule,
         false,
         doc,
-        &mut budget,
+        budget,
         cx,
     )?;
     // Each region's side: `Some(true)` in front.

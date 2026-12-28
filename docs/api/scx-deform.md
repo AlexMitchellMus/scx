@@ -5,22 +5,41 @@
 
 **Purpose:** Deformations of bodies by closed-form maps (research 75 §5.5, 77 §5.1-§5.2): `deform` moves a whole body by a `VolumeMap` (a bend, twist, unbend or a chain of them) where every face and edge has an exact image by rule, and refuses by name where one has not.
 
-**Layer:** 5 · **Path:** `scx_deform` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-surface`](scx-surface.md) · **Public items:** 8 (8 with a doc comment)
+**Layer:** 5 · **Path:** `scx_deform` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 29 (29 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
 | `scx_deform::deform` | `fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoItems>>` | [lib.rs](../../crates/scx-deform/src/lib.rs) | `body` moved by `map`, every face, edge and vertex by its exact image (module docs), in `body.edit()`; the topology and ids are kept. |
+| `scx_deform::morph` | `fn morph(body: &Brep, map: &SurfaceMorph, faces: Faces<'_>, aim: Length, cx: &mut Cx<'_>) -> Result<Done<NoItems>, MorphError>` | [morph.rs](../../crates/scx-deform/src/morph.rs) | `body` moved by `map` (module docs), only `faces` where not all, each fit within a quarter of `aim` at its checks, in `body.edit()`; the topology and ids are kept. |
+| `scx_deform::morph::direction` | `fn direction(d: Vec3) -> Option<UnitVec3>` | [morph.rs](../../crates/scx-deform/src/morph.rs) | The unit vector along `d`, scaled first so that a tiny or huge finite vector has one (the pin's `normalize_direction`); `None` for a zero or not finite vector. |
 
 ### Types
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_deform::Carry` | `enum Carry` | [morph.rs](../../crates/scx-deform/src/morph.rs) | How the offset from the base surface is carried to the control surface. |
 | `scx_deform::DeformDefect` | `enum DeformDefect` | [lib.rs](../../crates/scx-deform/src/lib.rs) | The method's own failure on a valid body. |
 | `scx_deform::DeformRefusal` | `enum DeformRefusal` | [lib.rs](../../crates/scx-deform/src/lib.rs) | Where the body leaves the map's domain. `edge` is the edge that does, `None` when the face's surface alone shows it. |
 | `scx_deform::DeformUnsupported` | `enum DeformUnsupported` | [lib.rs](../../crates/scx-deform/src/lib.rs) | What has no exact image here. |
+| `scx_deform::Faces` | `enum Faces<'a>` | [morph.rs](../../crates/scx-deform/src/morph.rs) | Which faces of the body move. |
+| `scx_deform::MorphDefect` | `enum MorphDefect` | [morph.rs](../../crates/scx-deform/src/morph.rs) | A failure inside the method. |
+| `scx_deform::MorphRefusal` | `enum MorphRefusal` | [morph.rs](../../crates/scx-deform/src/morph.rs) | What the morph refuses. |
 | `scx_deform::NoItems` | `enum NoItems` | [lib.rs](../../crates/scx-deform/src/lib.rs) | A deformation has no items to skip: it finishes whole or fails. |
+| `scx_deform::Projection` | `enum Projection` | [morph.rs](../../crates/scx-deform/src/morph.rs) | How a point finds its parameter on the base surface. |
+| `scx_deform::Reference` | `struct Reference` | [morph.rs](../../crates/scx-deform/src/morph.rs) | A reference surface: the surface, the uv domain the morph normalises over, and whether its outward side is its natural normal's. |
+| `Reference::new` | `fn new(surface: Surface, domain: Extent2d, forward: bool) -> Result<Self, MorphRefusal>` | [morph.rs](../../crates/scx-deform/src/morph.rs) | `surface` over `domain`, its outward normal the natural one when `forward`. |
+| `Reference::of_face` | `fn of_face(body: &Brep, face: FaceId) -> Result<Self, MorphRefusal>` | [morph.rs](../../crates/scx-deform/src/morph.rs) | The face `face` of `body`: its surface over its uv box, forward unless its front is material and its back is not (the pin's face use orientation). |
+| `Reference::surface` | `const fn surface(&self) -> &Surface` | [morph.rs](../../crates/scx-deform/src/morph.rs) | The surface. |
+| `Reference::domain` | `const fn domain(&self) -> Extent2d` | [morph.rs](../../crates/scx-deform/src/morph.rs) | The uv domain. |
+| `scx_deform::SurfaceMorph` | `struct SurfaceMorph` | [morph.rs](../../crates/scx-deform/src/morph.rs) | The surface-to-surface map (module docs). |
+| `SurfaceMorph::new` | `fn new(base: Reference, control: Reference, projection: Projection, carry: Carry, uv: UvMatch, scale: f64) -> Result<Self, MorphRefusal>` | [morph.rs](../../crates/scx-deform/src/morph.rs) | The map from `base` to `control`, at `scale` (`1` the whole way, `0` the identity). |
+| `SurfaceMorph::scale` | `const fn scale(&self) -> f64` | [morph.rs](../../crates/scx-deform/src/morph.rs) | The scale. |
+| `SurfaceMorph::map` | `fn map(&self, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<Point3, MorphError>` | [morph.rs](../../crates/scx-deform/src/morph.rs) | The image of `p`. |
+| `SurfaceMorph::rigid` | `fn rigid(&self, body: &Extent3d, budget: &mut Budget, stop: &Stop) -> Result<Option<Affine>, MorphError>` | [morph.rs](../../crates/scx-deform/src/morph.rs) | The rigid motion the map is over `body` (the pin's `exact_rigid_matrix`): the identity at zero scale, or for an identical base and control read the same way, under the nearest-point projection or under a direction whose projection of every point of `body` is proved (an enclosure of the map over the whole box, the pin's `enclose_box`); and for two planes whose projection of `body` stays inside the base domain, a translation where the frames' tangents and the carried normal agree, or at full scale with the nearest point and the normal carry a rotation taking the base's frame to the control's where their sizes agree. |
+| `scx_deform::UvMatch` | `struct UvMatch` | [morph.rs](../../crates/scx-deform/src/morph.rs) | How the normalised base parameter is read on the control: swapped first, then each coordinate flipped. |
+| `UvMatch::SAME` | `const SAME: Self` | [morph.rs](../../crates/scx-deform/src/morph.rs) | The parameters as they are. |
 
 ### Errors
 
@@ -29,5 +48,30 @@
 | `scx_deform::DeformError` | `enum DeformError` | [lib.rs](../../crates/scx-deform/src/lib.rs) | Why `deform` did not finish. |
 | `DeformError::kind` | `const fn kind(&self) -> ErrorKind` | [lib.rs](../../crates/scx-deform/src/lib.rs) | The kind. |
 | `DeformError::name` | `const fn name(&self) -> &'static str` | [lib.rs](../../crates/scx-deform/src/lib.rs) | A stable name. |
+| `scx_deform::MorphError` | `enum MorphError` | [morph.rs](../../crates/scx-deform/src/morph.rs) | Why `morph` or `SurfaceMorph::map` did not finish. |
+| `MorphError::kind` | `const fn kind(&self) -> ErrorKind` | [morph.rs](../../crates/scx-deform/src/morph.rs) | The error's kind. |
+
+### Public modules
+
+| Module | Source | Description |
+|---|---|---|
+| `scx_deform::morph` | [morph.rs](../../crates/scx-deform/src/morph.rs) | A body moved by a surface-to-surface morph (the pin's #22231 `deform::surface_map` and `deform::brep`): space is carried from a base surface onto a control surface, and the body's faces and edges are fitted again to the moved points. |
+
+### Re-exports
+
+Names a `pub use` makes public at a path other than where they are defined.
+
+| Public path | Defined at | Source | `use` line |
+|---|---|---|---|
+| `scx_deform::Carry` | `Carry` | [morph.rs](../../crates/scx-deform/src/morph.rs) | [lib.rs](../../crates/scx-deform/src/lib.rs) |
+| `scx_deform::Faces` | `Faces` | [morph.rs](../../crates/scx-deform/src/morph.rs) | [lib.rs](../../crates/scx-deform/src/lib.rs) |
+| `scx_deform::MorphDefect` | `MorphDefect` | [morph.rs](../../crates/scx-deform/src/morph.rs) | [lib.rs](../../crates/scx-deform/src/lib.rs) |
+| `scx_deform::MorphError` | `MorphError` | [morph.rs](../../crates/scx-deform/src/morph.rs) | [lib.rs](../../crates/scx-deform/src/lib.rs) |
+| `scx_deform::MorphRefusal` | `MorphRefusal` | [morph.rs](../../crates/scx-deform/src/morph.rs) | [lib.rs](../../crates/scx-deform/src/lib.rs) |
+| `scx_deform::Projection` | `Projection` | [morph.rs](../../crates/scx-deform/src/morph.rs) | [lib.rs](../../crates/scx-deform/src/lib.rs) |
+| `scx_deform::Reference` | `Reference` | [morph.rs](../../crates/scx-deform/src/morph.rs) | [lib.rs](../../crates/scx-deform/src/lib.rs) |
+| `scx_deform::SurfaceMorph` | `SurfaceMorph` | [morph.rs](../../crates/scx-deform/src/morph.rs) | [lib.rs](../../crates/scx-deform/src/lib.rs) |
+| `scx_deform::UvMatch` | `UvMatch` | [morph.rs](../../crates/scx-deform/src/morph.rs) | [lib.rs](../../crates/scx-deform/src/lib.rs) |
+| `scx_deform::morph` | `morph` | [morph.rs](../../crates/scx-deform/src/morph.rs) | [lib.rs](../../crates/scx-deform/src/lib.rs) |
 
 <!-- api:end -->

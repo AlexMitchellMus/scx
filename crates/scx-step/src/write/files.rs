@@ -226,6 +226,9 @@ pub struct PartPlan {
 /// assembly's own shape, whose components stand there by their placements alone: read by itself,
 /// that file shows of such a view only what it has geometry of, the meshes of parts without a file.
 ///
+/// Construction geometry goes in the same file as the part's bodies. For a part
+/// without bodies it stays in the structure file.
+///
 /// A placement style ([`WriteOptions::occurrence_styles`]) needs its path and its body or face
 /// in one file. Here the path is in the structure file and the target in a part file. The
 /// structure file reports [`Omitted::OccurrenceStyle`] with [`super::StyleFault::Target`] for
@@ -408,7 +411,11 @@ impl<'a, 'b> Split<'a, 'b> {
             }
             external.insert(pi, name);
         }
-        if external.is_empty() {
+        let supplemental = parts
+            .iter()
+            .zip(&reach)
+            .any(|(p, &used)| used && !p.construction.is_empty());
+        if external.is_empty() && !supplemental {
             return Err(WriteError::Nothing);
         }
         // A part with bodies and components has its components in the structure file alone.
@@ -532,6 +539,7 @@ impl<'a, 'b> Split<'a, 'b> {
             if self.external.contains_key(&pi) {
                 Part {
                     bodies: Vec::new(),
+                    construction: Vec::new(),
                     pmi: Pmi::default(),
                     attributes: Vec::new(),
                     ..p.clone()
@@ -638,6 +646,14 @@ impl Held<'_> {
                 piece,
                 cause,
             },
+            WriteError::Construction { item, error, .. } => WriteError::Construction {
+                part: pi,
+                item,
+                error,
+            },
+            WriteError::ConstructionLimit { item, .. } => {
+                WriteError::ConstructionLimit { part: pi, item }
+            }
             WriteError::DrawnPart { .. } => WriteError::DrawnPart { part: pi },
             WriteError::Standard { standard, .. } => WriteError::Standard { part: pi, standard },
             e => e,

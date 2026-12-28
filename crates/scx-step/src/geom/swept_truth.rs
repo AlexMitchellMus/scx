@@ -205,6 +205,7 @@ fn made_at(
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let mut rec = Recognize {
         accuracy: Accuracy::new(Length::from_mm(acc)).unwrap(),
+        hull: None,
         budget: &mut budget,
         stop: &stop,
     };

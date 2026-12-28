@@ -18,6 +18,7 @@ mesh does and does not show.
 - `panel::preview` for a known grid of straight through-holes.
 - `sections::preview` for a tube along a known open path.
 - `branch::mesh_with_budget` and `branch::fitted_with_budget`, for Boolean creases on shared vertices.
+- `branch::refined_with_budget` for an optional second grid pass after extra sign probes.
 - `Settings`: the cell size and the cell limit. `Coarsening`: the limits of an adaptive mesh.
 - `Mesh`, `AdaptiveMesh`, `BoundedMesh`.
 - `Mesh::is_closed_preview`, `Mesh::self_contact`, `Mesh::shell_orientations`.
@@ -36,6 +37,26 @@ cargo run --release -p scx-field-mesh --example mesh_bench
 
 - Builds on [scx-num](../scx-num/README.md) and [scx-field](../scx-field/README.md).
 - Used by [scx-hybrid](../scx-hybrid/README.md).
+
+## Slivers near a crease
+
+A long, narrow triangle can give an otherwise straight crease a jagged
+outline. On a preview, call `Mesh::improve_slivers` with the original
+negative-inside field, a probe distance in model units, a work budget and
+a stop flag. It returns the number of diagonals changed. A failure leaves
+the mesh untouched. Vertex positions, face count and unresolved cells
+are unchanged.
+
+Each proposed triangle needs a normal consistent with the larger
+neighbor and the gradient at its center. The field must change sign in
+the right direction across its center and near each edge. Choose a
+probe distance small enough to stay inside the thinnest wall. The
+method can miss folds, especially when the field lacks gradients or
+the probes cross two surfaces. It cannot recover a missing feature.
+
+Check self-contact independently after the pass. When exporting, repeat
+the checks on the serialized triangles because rounding can introduce
+a new contact or collapse a face.
 
 ## Panels with a known layout
 
@@ -157,19 +178,52 @@ With `branch::fitted_with_budget`, three sweeps redistribute vertices along
 their patches or creases and project onto up to three active zero surfaces.
 Each move stays within 0.45 cell diagonals of the original vertex and
 preserves the local orientation relative to the original triangles. A
-singular solve or unavailable gradient skips that move. The mesh keeps its
-connectivity and unresolved cells. This does not exclude self-intersection
-or guarantee error bounds or survival under coordinate rounding. Walls much
-thinner than a cell are where the fit can make two surfaces cross. Check
-`Mesh::self_contact`, and use `branch::mesh_with_budget` there: it cuts both
-walls from the same simplices, which leaves them apart until the gap is near
-the rounding of the coordinates.
+singular solve or unavailable gradient skips that move. At seams the
+projection has up to eight iterations and can retry without sliding.
+For multiple fields, check contacts across fitted patches, including
+triangles without a common vertex. A hierarchy in octree order encloses
+the original and proposed positions. Only overlapping boxes require
+further tests. First shorten or discard the displacements of ordinary
+patch vertices, then those of the shared crease if needed. Recheck
+orientations and contacts after every adjustment. Each vertex can
+retreat twice. Tree visits, candidate pairs and rechecks cost work.
+Dense clusters of overlapping boxes can exhaust the caller's budget.
+
+This preserves connectivity and unresolved cells. Single-field fits
+skip contact repair, and contacts in the original geometry may persist.
+Use an independent contact audit on the result. The fit gives no error
+bound or guarantee of survival under coordinate rounding. Walls much
+thinner than a cell are where it withdraws most moves and costs most.
+`branch::mesh_with_budget` cuts both walls from the same simplices,
+which leaves them apart until the gap is near the rounding of the
+coordinates.
 
 Use `branch::mesh_with_budget` when the separate scalar fields are available.
 Pass the fields in order, plus a postfix program of `branch::Op`. For example,
 `[Field(0), Field(1), Difference]` removes the negative part of field 1
 from the negative part of field 0. Use the same index each time a field
 recurs. The limits are 64 fields and 255 instructions.
+
+Use `branch::refined_with_budget` when a small component or a narrow connection
+could fall between grid points. Supply `branch::Refinement { max_probes, fit }`.
+For a single field, the extra probes look for a sign change inside a cell
+that contributed no triangles. For several fields they look for a sign change
+of one field along another field's sampled zero surface. A sign change can
+add planes across the entire grid so both sides of each shared face agree.
+
+`max_probes` limits extra sample calls during this search, and only them: the
+work of the second pass is not in it. At a million probes a grid of one field took
+44 to 55 times the work of the plain one, one of several fields 3.5 to 6.9 times.
+Of 318 meshes of one field, 38 raw and 124 fitted ones touched themselves. Set it to
+zero to skip the search. When it runs out, extraction continues with the planes found
+so far. Inserting a plane can split distant cells too. Both passes spend the
+same work and cell budgets. Exhausting either limit aborts the operation.
+Set `fit` to true to project vertices on the final grid. These probes can miss
+features, and fitting can still introduce contacts. The added planes can also
+meet a link error that ends the call. Compare with a mesh made without the
+search, but do not go by the number of shells alone. The plain grid can catch
+one speck of a long, thin cavity and so have the right number. The refined
+grid then shows more of the cavity, but perhaps in several pieces.
 
 Each finest cell uses six tetrahedra. Inside one tetrahedron each field
 interpolates linearly. The other fields split its zero polygon into patches.
@@ -297,7 +351,9 @@ Use `mesh_adaptive_preview` for a lighter display mesh when the field cannot
 resolve every cell. Supply the same fine settings and coarsening controls
 as below and a positive `Length` for the probe offset. At each proposed
 edge contraction, check the field on both sides of each changed triangle
-at its center and two incident edge midpoints. If the signs do not bracket
+at its center and two incident edge midpoints. Repeat the center check
+at a quarter of the requested offset. A wide probe can cross a second
+wall and miss a reversed face. If the signs do not bracket
 the surface in the outward direction, keep the vertex. Smaller offsets
 tend to keep more triangles on curved regions. Keep the offset well below
 the thinnest wall and gap: a longer one can step over a neighboring sheet,

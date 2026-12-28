@@ -10,7 +10,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
-use super::{Hom, Layout, OFF_LINES, exact_controls, section_controls, station_solved_on};
+use super::{Hom, Layout, OFF_LINES, Radii, exact_controls, section_controls, station_solved_on};
 use crate::blend::section::SectionMemo;
 use crate::blend::{Blend, Station};
 
@@ -63,7 +63,9 @@ impl Blend {
         };
         let o = mid.centre() - Point3::ORIGIN;
         station_solved_on(self, ts, Approach::Above, x, OFF_LINES, &ov, order)
-            .and_then(|sol| exact_controls(self, layout, &sol, o, &mut SectionMemo::new()).ok())
+            .and_then(|sol| {
+                exact_controls(self, layout, &sol, o, Radii::Apart, &mut SectionMemo::new()).ok()
+            })
             .is_some_and(|q| {
                 let q: Vec<_> = q.iter().map(|h| h.map(|c| c.at(0))).collect();
                 behind(&q, layout, o, plane, clear)

@@ -3,7 +3,11 @@
 use super::*;
 
 fn stock(cx: &mut Cx<'_>) -> (Brep, [FaceId; 2]) {
-    let stock = scx_make::cylinder(&frame(0., 0., 0.), mm(10.), mm(17.), cx)
+    stock_of(17., cx)
+}
+
+fn stock_of(tall: f64, cx: &mut Cx<'_>) -> (Brep, [FaceId; 2]) {
+    let stock = scx_make::cylinder(&frame(0., 0., 0.), mm(10.), mm(tall), cx)
         .unwrap()
         .body;
     let edges = stock
@@ -23,7 +27,7 @@ fn stock(cx: &mut Cx<'_>) -> (Brep, [FaceId; 2]) {
     .unwrap()
     .done
     .body;
-    let ids = [0., 17.].map(|z| {
+    let ids = [0., tall].map(|z| {
         b.faces()
             .find(
                 |f| matches!(f.surface(), Surface::Plane(p) if (p.frame().origin().z - z).abs() < 1e-8),
@@ -40,6 +44,239 @@ fn volume(h: f64, lands: [f64; 2]) -> f64 {
         .map(|w| 10. * w * w - w * w * w / 3.)
         .sum::<f64>();
     core::f64::consts::PI * (100. * h - loss)
+}
+
+// Each horizontal slice is the overlap of disks of radii 10 and
+// min(9.8 + z, 9.8 + 17 - z), centres separated by the lateral travel.
+// The reference volumes integrate that lens area over the cap interval.
+#[test]
+fn an_eccentric_wall_leaves_only_part_of_each_bevel() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, [bottom, top]) = stock(cx);
+    let side = wall(&b);
+    let by = Vec3::new(0.18, 0.24, -0.05);
+    for picks in [[side, bottom], [bottom, side]] {
+        let prepared = direct::prepare(&b, &picks, cx).unwrap();
+        let mut full = PlainCx::new();
+        let moved = prepared
+            .apply(Motion::Translate(by), &mut full.cx(&doc))
+            .unwrap();
+        assert_eq!(moved.report.work, full.charged());
+        no_tool(&moved.changes);
+        assert_eq!(moved.body.faces().len(), 5);
+        let [c, lo, hi] = [side, bottom, top].map(|id| {
+            let kept = moved.changes.faces.kept(id);
+            assert_eq!(kept.len(), 1);
+            kept[0]
+        });
+        for f in [lo, hi] {
+            let cap = moved.body.face(f).unwrap();
+            assert!(cap.uses().any(|u| u.edge().fins().any(|fin| fin.face == c)));
+            assert!(cap.uses().any(|u| u.edge().fins().any(|fin| {
+                matches!(
+                    moved.body.face(fin.face).unwrap().surface(),
+                    Surface::Cone(_)
+                )
+            })));
+        }
+        assert!((valid(&moved.body, cx) - 5350.444029475856).abs() < 1e-7);
+        let back = direct::move_faces(&moved.body, &[lo, c], Motion::Translate(-by), cx).unwrap();
+        assert_eq!(back.body.edges().len(), b.edges().len());
+        assert!((valid(&back.body, cx) - volume(17., [0.2; 2])).abs() < 1e-7);
+    }
+}
+
+#[test]
+fn both_bevels_touch_at_a_single_generator_before_the_wall_cuts_the_caps() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, _) = stock(cx);
+    let side = wall(&b);
+    let motion = Motion::Translate(Vec3::new(0.12, 0.16, 0.));
+    let out = direct::move_faces(&b, &[side], motion, cx).unwrap();
+    no_tool(&out.changes);
+    assert!((valid(&out.body, cx) - 5336.954386496133).abs() < 1e-7);
+    assert_eq!(out.body.faces().len(), 5);
+    let mut short = PlainCx::with_budget(out.report.work - 1);
+    assert!(direct::move_faces(&b, &[side], motion, &mut short.cx(&doc)).is_err());
+}
+
+/// The wall stops a hair short of a bevel's narrow end, exactly on the seams of both: it still
+/// leaves the end whole, and the part goes back to where it was. The volumes integrate the
+/// overlap of the two discs of each level.
+#[test]
+fn a_wall_a_hair_short_of_a_bevels_end_on_both_seams_is_trimmed() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let steep = [[0., 0.], [10., 0.], [10., 14.], [9.8, 17.], [0., 17.]];
+    let thin = [
+        [0., 0.],
+        [0.4, 0.],
+        [0.5, 0.1],
+        [0.5, 39.8],
+        [0.4, 40.],
+        [0., 40.],
+    ];
+    for (profile, by, want) in [
+        (&steep[..], 0.199_999, 5_312.559_170_796_6),
+        (&thin[..], 0.099_991, 31.348_445_616_6),
+    ] {
+        let b = turned(profile, cx);
+        let by = Vec3::X * -by;
+        let out = direct::move_faces(&b, &[wall(&b)], Motion::Translate(by), cx).unwrap();
+        no_tool(&out.changes);
+        assert!((valid(&out.body, cx) - want).abs() < 1e-7);
+        let home = Motion::Translate(-by);
+        let back = direct::move_faces(&out.body, &[wall(&out.body)], home, cx).unwrap();
+        assert!((valid(&back.body, cx) - valid(&b, cx)).abs() < 1e-7);
+    }
+}
+
+/// The wall's seam and the bevels' at angles of their own. Moved along x the wall opens both bevels
+/// about angle 0, so a seam there crosses the rims that are cut. The part does not depend on any
+/// of them, and comes home with its faces and with no ring cut but at a seam. The volume
+/// integrates the overlap of the two discs of each level.
+#[test]
+fn the_wall_and_the_bevels_may_each_have_a_seam_of_their_own() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let turned = |z: f64, up: Vec3, degrees: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(degrees.to_radians());
+        Frame::new(Point3::new(0., 0., z), up, Vec3::new(c, s, 0.)).unwrap()
+    };
+    // The wall's in the opening, a bevel's in it, one shared by the bevels alone, and none.
+    for [side, low, high] in [
+        [0., 40., -70.],
+        [90., 0., 180.],
+        [90., 0., 0.],
+        [120., 200., -100.],
+    ] {
+        let name = format!("{side} {low} {high}");
+        let bar = scx_make::cylinder(&turned(0., Vec3::Z, side), mm(10.), mm(17.), cx).unwrap();
+        let mut b = bar.body;
+        for (z, up, seam) in [(0., Vec3::Z, low), (17., -Vec3::Z, high)] {
+            let f = turned(z, up, seam);
+            let tool = scx_make::cone(&f, [mm(9.8), mm(43.8)], mm(34.), cx).unwrap();
+            b = scx_boolean::boolean(&b, &tool.body, scx_boolean::BooleanOp::Intersect, cx)
+                .unwrap()
+                .body;
+        }
+        let whole = volume(17., [0.2; 2]);
+        assert!((valid(&b, cx) - whole).abs() < 1e-7, "{name}");
+        let by = Vec3::X * -0.3;
+        let out = direct::move_faces(&b, &[wall(&b)], Motion::Translate(by), cx).unwrap();
+        no_tool(&out.changes);
+        assert_eq!(out.body.faces().len(), 5, "{name}");
+        let got = valid(&out.body, cx);
+        assert!((got - 5_335.470_878_188_2).abs() < 1e-7, "{name}: {got}");
+        let home = Motion::Translate(-by);
+        let back = direct::move_faces(&out.body, &[wall(&out.body)], home, cx).unwrap();
+        assert!((valid(&back.body, cx) - whole).abs() < 1e-7, "{name}");
+        assert_eq!(back.body.faces().len(), 5, "{name}");
+        // Three seams and four rings, and a ring in two where its wall and bevel have seams that
+        // differ. Bevels with one seam between them share it with the wall.
+        let seam = |f: scx_brep::Face<'_>| match f.surface() {
+            Surface::Cylinder(c) => Some(c.frame().x().as_vec()),
+            Surface::Cone(c) => Some(c.frame().x().as_vec()),
+            _ => None,
+        };
+        let round: Vec<Vec3> = back.body.faces().filter_map(seam).collect();
+        let of_wall = seam(back.body.face(wall(&back.body)).unwrap()).unwrap();
+        let split = round.iter().filter(|x| (**x - of_wall).length() > 1e-6);
+        let split = split.count();
+        assert_eq!(back.body.edges().len(), 7 + split, "{name}");
+        assert!(split == 0 || (low - high).abs() > 1e-9, "{name}");
+    }
+}
+
+/// The wall stops 9e-6 short of a bevel's end. What decides is the bevel left there, measured
+/// along its slope: thinner than the resolution, it is cut open there, as at the contact itself.
+/// Else its two rings stay whole and the part has the edges it was given.
+#[test]
+fn a_bevel_is_cut_open_where_less_than_the_resolution_is_left() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    // The bevels at the bottom and at the top, `[in, up]`; the way; the volume; the edges.
+    let equal = [[0.2, 0.2], [0.2, 0.2]];
+    let (s, c) = scx_num::fmath::sin_cos(0.7);
+    for ([lo, hi], way, by, want, edges) in [
+        // 1.27e-5 left, then 2.0e-5, then nothing.
+        (equal, -Vec3::X, 0.199_991, 5_336.954_499_585_3, 7),
+        (
+            [[0.3, 0.6], [1., 0.4]],
+            Vec3::new(c, s, 0.),
+            0.299_991,
+            5_319.569_175_749_5,
+            7,
+        ),
+        (equal, -Vec3::X, 0.2, 5_336.954_386_496_1, 5),
+    ] {
+        let profile = [
+            [0., 0.],
+            [10. - lo[0], 0.],
+            [10., lo[1]],
+            [10., 17. - hi[1]],
+            [10. - hi[0], 17.],
+            [0., 17.],
+        ];
+        let b = turned(&profile, cx);
+        let out = direct::move_faces(&b, &[wall(&b)], Motion::Translate(way * by), cx).unwrap();
+        assert!((valid(&out.body, cx) - want).abs() < 1e-7, "{by}");
+        assert_eq!(out.body.edges().len(), edges, "{by}");
+    }
+    // 9.04e-6 left of a bevel ten times as wide as it is high.
+    let b = turned(&[[0., 0.], [8., 0.], [10., 0.2], [10., 17.], [0., 17.]], cx);
+    let by = Motion::Translate(Vec3::X * -1.999_991);
+    let out = direct::move_faces(&b, &[wall(&b)], by, cx).unwrap();
+    assert!((valid(&out.body, cx) - 5_322.711_530_307_4).abs() < 1e-7);
+    assert_eq!(out.body.edges().len(), 4);
+    // Just the resolution left, 6e-6 in and 8e-6 up: that strip is still there, 1e-5 wide.
+    let b = turned(
+        &[[0., 0.], [9.7, 0.], [10., 0.4], [10., 17.], [0., 17.]],
+        cx,
+    );
+    let by = Motion::Translate(Vec3::X * -0.299_994);
+    let out = direct::move_faces(&b, &[wall(&b)], by, cx).unwrap();
+    assert!((valid(&out.body, cx) - 5_335.090_524_863_7).abs() < 1e-7);
+    assert_eq!(out.body.edges().len(), 5);
+    let ends: Vec<Point3> = out.body.vertices().map(scx_brep::Vertex::point).collect();
+    let on = |p: Point3| ends.iter().any(|q| q.distance(p) < 1e-10);
+    assert!(on(Point3::new(9.7, 0., 0.)), "{ends:?}");
+    assert!(on(Point3::new(9.700_006, 0., 8e-6)), "{ends:?}");
+}
+
+/// A foot flaring out under a neck and a spire on a ledge have one face on each support too, a
+/// wall, two caps and a cone, but an edge that turns inwards: they are not what the supports
+/// bound together. The neck moved past the foot's rim is refused by name, and the wall under the
+/// spire, whose foot then hangs over, takes no material with it.
+#[test]
+fn a_part_with_an_edge_that_turns_inwards_is_not_trimmed() {
+    use scx_local::{LocalError, LocalRefusal, ReplaceRefusal};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let neck = core::f64::consts::PI * 25.;
+    let foot = turned(&[[0., 0.], [6.8, 0.], [5., 1.8], [5., 2.], [0., 2.]], cx);
+    assert!((valid(&foot, cx) - (frustum(6.8, 5., 1.8) + neck * 0.2)).abs() < 1e-9);
+    let by = Motion::Translate(Vec3::X * 0.3);
+    let out = direct::move_faces(&foot, &[wall(&foot)], by, cx);
+    let Err(scx_offset::OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
+        ReplaceRefusal::LoopCrossesItself { .. },
+    )))) = out
+    else {
+        panic!("{:?}", out.map(|d| valid(&d.body, cx)));
+    };
+    let spire = turned(&[[0., 0.], [5., 0.], [5., 5.], [3., 5.], [0., 6.5]], cx);
+    let by = Motion::Translate(Vec3::X * 2.05);
+    let out = direct::move_faces(&spire, &[wall(&spire)], by, cx).unwrap();
+    let truth = neck * 5. + frustum(3., 0., 1.5);
+    assert!((valid(&out.body, cx) - truth).abs() < 1e-9);
 }
 
 #[test]
@@ -577,5 +814,37 @@ fn the_other_end_can_slide_above_a_traced_conical_cut() {
         }
         let expected = before + 100. * core::f64::consts::PI * dz;
         assert!((valid(&moved.body, cx) - expected).abs() < 1e-7);
+    }
+}
+
+/// Moving the wall alone along its own axis changes nothing, however far: the ends stay where
+/// they were, to the last of the part's own digits (t2 1349N: a cap came back 0.00004 short).
+#[test]
+fn a_wall_moved_along_itself_leaves_the_ends_where_they_stand() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let tall = 17.00004;
+    let (b, _) = stock_of(tall, cx);
+    let far = 1_099_511_627_776.;
+    let ends = |b: &Brep| {
+        let mut z: Vec<_> = b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            .map(|f| f.uses().next().unwrap().start().point().z)
+            .collect();
+        z.sort_by(f64::total_cmp);
+        z
+    };
+    for along in [0., far, -far] {
+        let by = Motion::Translate(Vec3::new(-0.3, 0., along));
+        let got = direct::move_faces(&b, &[wall(&b)], by, cx).unwrap();
+        let z = ends(&got.body);
+        assert_eq!(z.len(), 2);
+        assert!(
+            z[0].abs() < 1e-9 && (z[1] - tall).abs() < 1e-9,
+            "{along}: {z:?}"
+        );
+        assert!((valid(&got.body, cx) - 5_335.483_444_558_848).abs() < 1e-6);
     }
 }

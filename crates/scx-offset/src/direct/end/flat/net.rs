@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 /// Two ruled patches bounded by the same analytic rim. The rim gives
 /// the exact axis and radius independently of either parameterization.
-fn flanks(
+pub(super) fn flanks(
     b: &Brep,
     id: FaceId,
     tick: &mut dyn FnMut() -> Option<()>,

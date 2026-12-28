@@ -5,14 +5,14 @@
 
 **Purpose:** Hidden-line removal on scx's own evaluators (research 74 §5, task HL1): views, scenes of placed bodies, and every face's silhouette in closed form.
 
-**Layer:** 6 · **Path:** `scx_hlr` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 83 (83 with a doc comment)
+**Layer:** 7 · **Path:** `scx_hlr` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 96 (96 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
 | `scx_hlr::crossings_along` | `fn crossings_along(a: &Curve, over_a: Extent1d, b: &Curve, over_b: Extent1d, along: UnitVec3, res: Resolution, cx: &mut Cx<'_>) -> Result<AlongCrossings, HlrError>` | [along.rs](../../crates/scx-hlr/src/along.rs) | Where `a` over `over_a` and `b` over `over_b` cross as seen along `along` (every pair of points with one image under the parallel projection along it), to the resolution `res`. |
-| `scx_hlr::drop_coincident` | `fn drop_coincident(curves: Vec<Curve2>, tol: f64) -> Vec<Curve2>` | [outline.rs](../../crates/scx-hlr/src/outline.rs) | `curves` with coincident pieces drawn once (within `tol`, in mm on the screen): lines on one line become the stretches they cover together; any other piece given twice (equal, or a conic run the other way) is kept once. |
+| `scx_hlr::drop_coincident` | `fn drop_coincident(curves: Vec<Curve2>, tol: f64) -> Vec<Curve2>` | [outline.rs](../../crates/scx-hlr/src/outline.rs) | `curves` with coincident pieces drawn once (within `tol`, in mm on the screen): lines on one line become the stretches they cover together; any other piece given twice is kept once: a conic with the same apex and weight, either way round; a Bézier with the same weights and its points within `tol`, and a polynomial one (every weight equal) also the other way round. |
 | `scx_hlr::outline` | `fn outline(body: &Brep, view: &View, cx: &mut Cx<'_>) -> Result<Outline, HlrError>` | [outline.rs](../../crates/scx-hlr/src/outline.rs) | The outline of `body` under `view`, in the body's coordinates. |
 | `scx_hlr::plane_projection` | `fn plane_projection(curve: &Curve, along: UnitVec3, onto: &Plane) -> Result<Projected, HlrError>` | [along.rs](../../crates/scx-hlr/src/along.rs) | The image of `curve` projected along `along` onto the plane `onto`, exactly. |
 | `scx_hlr::prepare` | `fn prepare<'a>(bodies: &[(&'a Brep, Frame)], cx: &mut Cx<'_>) -> Result<Scene<'a>, HlrError>` | [scene.rs](../../crates/scx-hlr/src/scene.rs) | The scene of `bodies`, each placed by its frame (body coordinates `(a, b, c)` are the world point `o + a x + b y + c z`). |
@@ -29,6 +29,7 @@
 | `scx_hlr::AlongOverlap` | `struct AlongOverlap` | [along.rs](../../crates/scx-hlr/src/along.rs) | A stretch the two curves' images share. |
 | `scx_hlr::BadView` | `enum BadView` | [error.rs](../../crates/scx-hlr/src/error.rs) | Why a view cannot be built. |
 | `scx_hlr::Branch` | `enum Branch` | [contour.rs](../../crates/scx-hlr/src/contour.rs) | Which branch of a torus's contour: the sign `σ` of its normal `σ (−da ρ̂ + k a) / s`. |
+| `scx_hlr::Cover` | `enum Cover` | [visibility.rs](../../crates/scx-hlr/src/visibility.rs) | Whether a span is drawn, or lies on another curve's (or its own curve's) span that draws the same place: a renderer draws `Cover::Drawn` spans only. |
 | `scx_hlr::Drawing` | `struct Drawing` | [visibility.rs](../../crates/scx-hlr/src/visibility.rs) | A scene's hidden-line drawing under a view. |
 | `scx_hlr::DrawnLine` | `struct DrawnLine` | [visibility.rs](../../crates/scx-hlr/src/visibility.rs) | One drawn curve, cut into spans. |
 | `scx_hlr::EdgeMeet` | `struct EdgeMeet` | [silhouette.rs](../../crates/scx-hlr/src/silhouette.rs) | A point where a silhouette meets a boundary edge of its face: the edge and its own parameter there (within the edge's interval). |
@@ -38,6 +39,10 @@
 | `scx_hlr::Images` | `struct Images` | [outline.rs](../../crates/scx-hlr/src/outline.rs) | The images of an outline's stretches, and the edges that have none yet. |
 | `scx_hlr::Lean` | `enum Lean` | [along.rs](../../crates/scx-hlr/src/along.rs) | Which way a face leans against a sweep's motion. |
 | `scx_hlr::LeanUnknown` | `enum LeanUnknown` | [along.rs](../../crates/scx-hlr/src/along.rs) | Why a face's lean is not found. |
+| `scx_hlr::Omissions` | `struct Omissions` | [clip.rs](../../crates/scx-hlr/src/clip.rs) | What a drawing leaves out besides what the view hides (the pin's `Prepared::omit_edges`, `restrict_line_edge` and `clip_silhouettes`): whole edges, parts of straight edges, and the parts of straight silhouettes inside coplanar strips. |
+| `Omissions::omit_edges` | `fn omit_edges(&mut self, body: usize, edges: impl IntoIterator<Item = EdgeId>)` | [clip.rs](../../crates/scx-hlr/src/clip.rs) | Leave the edges of the scene's body `body` out of the drawing. |
+| `Omissions::restrict_line_edge` | `fn restrict_line_edge(&mut self, body: usize, edge: EdgeId, ranges: &[[f64; 2]]) -> Result<(), BadRanges>` | [clip.rs](../../crates/scx-hlr/src/clip.rs) | Draw only the sorted, disjoint `ranges` of a straight edge of body `body`, each measured from 0 at the edge's start to 1 at its end. The edge is checked to be a line when the drawing is made. |
+| `Omissions::clip_silhouettes` | `fn clip_silhouettes(&mut self, body: usize, clips: impl IntoIterator<Item = SilhouetteClip>)` | [clip.rs](../../crates/scx-hlr/src/clip.rs) | Suppress the straight silhouettes of body `body` inside `clips`. |
 | `scx_hlr::OnFace` | `enum OnFace` | [silhouette.rs](../../crates/scx-hlr/src/silhouette.rs) | The part of a silhouette curve that lies on its face. |
 | `scx_hlr::Outline` | `struct Outline` | [outline.rs](../../crates/scx-hlr/src/outline.rs) | A body's outline stretches, and the edges whose outline is not found. |
 | `Outline::images` | `fn images(&self, body: &Brep, view: &View, origin: Point3) -> Result<Images, HlrError>` | [outline.rs](../../crates/scx-hlr/src/outline.rs) | The stretches' exact images on the screen of `view`, measured from `origin` (a point near the body keeps the coordinates small). A stretch seen end on has no image and is left out. |
@@ -54,7 +59,12 @@
 | `Scene::silhouettes` | `fn silhouettes(&self, view: &View, cx: &mut Cx<'_>) -> Result<Vec<Silhouettes>, HlrError>` | [scene.rs](../../crates/scx-hlr/src/scene.rs) | Every body's silhouettes under `view`, in world coordinates, in the scene's order, on one budget. |
 | `Scene::outlines` | `fn outlines(&self, view: &View, cx: &mut Cx<'_>) -> Result<Vec<Outline>, HlrError>` | [scene.rs](../../crates/scx-hlr/src/scene.rs) | Every body's outline stretches under `view`, in world coordinates, in the scene's order, on one budget. |
 | `Scene::hidden_lines` | `fn hidden_lines(&self, view: &View, cx: &mut Cx<'_>) -> Result<Drawing, HlrError>` | [visibility.rs](../../crates/scx-hlr/src/visibility.rs) | The scene's hidden-line drawing under `view`: every edge (but seams and the edges between faces of one surface) and every silhouette, cut where its visibility can change, each span classified once. |
+| `Scene::hidden_lines_without` | `fn hidden_lines_without(&self, view: &View, omissions: &Omissions, cx: &mut Cx<'_>) -> Result<Drawing, HlrError>` | [visibility.rs](../../crates/scx-hlr/src/visibility.rs) | `Scene::hidden_lines` with `omissions` left out of the drawing: whole edges, parts of straight edges, and parts of straight silhouettes (`Omissions`). |
 | `scx_hlr::Silhouette` | `struct Silhouette` | [silhouette.rs](../../crates/scx-hlr/src/silhouette.rs) | One silhouette curve of one face. |
+| `scx_hlr::SilhouetteClip` | `struct SilhouetteClip` | [clip.rs](../../crates/scx-hlr/src/clip.rs) | A strip of a plane where a straight silhouette is suppressed. |
+| `SilhouetteClip::new` | `fn new(start: Point3, end: Point3, up: Vec3, heights: Vec<[f64; 2]>, tolerance: f64) -> Result<Self, BadClip>` | [clip.rs](../../crates/scx-hlr/src/clip.rs) | The strip spans from `start` to `end` along its base, and across sorted disjoint `heights` along `up`. The two directions must be perpendicular. |
+| `SilhouetteClip::moved` | `fn moved(mut self, by: Vec3) -> Self` | [clip.rs](../../crates/scx-hlr/src/clip.rs) | The strip moved by `by` (a scene's offset). |
+| `SilhouetteClip::remaining` | `fn remaining(&self, a: Point3, b: Point3, ranges: Vec<[f64; 2]>) -> Vec<[f64; 2]>` | [clip.rs](../../crates/scx-hlr/src/clip.rs) | Keep the parts of a line's sorted, disjoint parameter ranges that fall outside the strip. Parameters run from 0 at `a` to 1 at `b`, with all ranges inside `[0, 1]`. |
 | `scx_hlr::SilhouetteCurve` | `enum SilhouetteCurve` | [silhouette.rs](../../crates/scx-hlr/src/silhouette.rs) | A silhouette curve, in closed form. |
 | `SilhouetteCurve::point` | `fn point(&self, t: f64) -> Point3` | [silhouette.rs](../../crates/scx-hlr/src/silhouette.rs) | The point at `t`. |
 | `scx_hlr::Silhouettes` | `struct Silhouettes` | [silhouette.rs](../../crates/scx-hlr/src/silhouette.rs) | A body's silhouettes, and the faces whose silhouettes are not found yet. |
@@ -96,6 +106,8 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_hlr::BadClip` | `enum BadClip` | [clip.rs](../../crates/scx-hlr/src/clip.rs) | Why a strip is not one. |
+| `scx_hlr::BadRanges` | `enum BadRanges` | [clip.rs](../../crates/scx-hlr/src/clip.rs) | Why ranges of an edge are not taken. |
 | `scx_hlr::HlrError` | `enum HlrError` | [error.rs](../../crates/scx-hlr/src/error.rs) | Why hidden-line work ended. |
 | `HlrError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-hlr/src/error.rs) | The class of failure: what the caller does next. |
 | `HlrError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-hlr/src/error.rs) | The cause's stable name. |
@@ -106,6 +118,7 @@
 |---|---|---|---|
 | `scx_hlr::EDGE_ON` | `const EDGE_ON: f64` | [outline.rs](../../crates/scx-hlr/src/outline.rs) | Below this lean a face is taken for edge-on at an edge and asked how it leans a hair inside. |
 | `scx_hlr::FACING` | `const FACING: f64` | [outline.rs](../../crates/scx-hlr/src/outline.rs) | Least lean toward the viewer (the cosine of the normal's angle with the view) that faces it. |
+| `scx_hlr::MAX_RANGES` | `const MAX_RANGES: usize` | [clip.rs](../../crates/scx-hlr/src/clip.rs) | The most ranges one edge is restricted to (the pin's `MAX_ITEMS`). |
 | `scx_hlr::PARALLEL` | `const PARALLEL: f64` | [tolerance.rs](../../crates/scx-hlr/src/tolerance.rs) | Below this length of the view's component across a cylinder's or cone's axis (the view is a unit vector), the view is taken as along the axis and the face has no silhouette line. |
 | `scx_hlr::ROUNDING` | `const ROUNDING: f64` | [tolerance.rs](../../crates/scx-hlr/src/tolerance.rs) | The rounding of one coordinate relative to its size: a point computed from a closed form at coordinates of size `s` is within `ROUNDING × s` of the true point. |
 | `scx_hlr::STEP` | `const STEP: f64` | [outline.rs](../../crates/scx-hlr/src/outline.rs) | The step inside a face, as a fraction of the face's size. |
@@ -119,8 +132,11 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_hlr::AlongCrossings` | `AlongCrossings` | [along.rs](../../crates/scx-hlr/src/along.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
 | `scx_hlr::AlongMeet` | `AlongMeet` | [along.rs](../../crates/scx-hlr/src/along.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
 | `scx_hlr::AlongOverlap` | `AlongOverlap` | [along.rs](../../crates/scx-hlr/src/along.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
+| `scx_hlr::BadClip` | `BadClip` | [clip.rs](../../crates/scx-hlr/src/clip.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
+| `scx_hlr::BadRanges` | `BadRanges` | [clip.rs](../../crates/scx-hlr/src/clip.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
 | `scx_hlr::BadView` | `BadView` | [error.rs](../../crates/scx-hlr/src/error.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
 | `scx_hlr::Branch` | `Branch` | [contour.rs](../../crates/scx-hlr/src/contour.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
+| `scx_hlr::Cover` | `Cover` | [visibility.rs](../../crates/scx-hlr/src/visibility.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
 | `scx_hlr::Drawing` | `Drawing` | [visibility.rs](../../crates/scx-hlr/src/visibility.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
 | `scx_hlr::DrawnLine` | `DrawnLine` | [visibility.rs](../../crates/scx-hlr/src/visibility.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
 | `scx_hlr::EDGE_ON` | `EDGE_ON` | [outline.rs](../../crates/scx-hlr/src/outline.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
@@ -133,6 +149,8 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_hlr::Images` | `Images` | [outline.rs](../../crates/scx-hlr/src/outline.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
 | `scx_hlr::Lean` | `Lean` | [along.rs](../../crates/scx-hlr/src/along.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
 | `scx_hlr::LeanUnknown` | `LeanUnknown` | [along.rs](../../crates/scx-hlr/src/along.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
+| `scx_hlr::MAX_RANGES` | `MAX_RANGES` | [clip.rs](../../crates/scx-hlr/src/clip.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
+| `scx_hlr::Omissions` | `Omissions` | [clip.rs](../../crates/scx-hlr/src/clip.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
 | `scx_hlr::OnFace` | `OnFace` | [silhouette.rs](../../crates/scx-hlr/src/silhouette.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
 | `scx_hlr::Outline` | `Outline` | [outline.rs](../../crates/scx-hlr/src/outline.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
 | `scx_hlr::OutlineUndecided` | `OutlineUndecided` | [outline.rs](../../crates/scx-hlr/src/outline.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
@@ -145,6 +163,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_hlr::STEP` | `STEP` | [outline.rs](../../crates/scx-hlr/src/outline.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
 | `scx_hlr::Scene` | `Scene` | [scene.rs](../../crates/scx-hlr/src/scene.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
 | `scx_hlr::Silhouette` | `Silhouette` | [silhouette.rs](../../crates/scx-hlr/src/silhouette.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
+| `scx_hlr::SilhouetteClip` | `SilhouetteClip` | [clip.rs](../../crates/scx-hlr/src/clip.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
 | `scx_hlr::SilhouetteCurve` | `SilhouetteCurve` | [silhouette.rs](../../crates/scx-hlr/src/silhouette.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
 | `scx_hlr::Silhouettes` | `Silhouettes` | [silhouette.rs](../../crates/scx-hlr/src/silhouette.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |
 | `scx_hlr::Source` | `Source` | [visibility.rs](../../crates/scx-hlr/src/visibility.rs) | [lib.rs](../../crates/scx-hlr/src/lib.rs) |

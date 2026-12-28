@@ -29,7 +29,11 @@
 //! fit (three passes over the points and a 3x3 eigen solve) and one pass for both boxes.
 //! [`PointSet::with_normal`] skips the eigen solve (one pass for the centroid, one for the
 //! boxes). [`PointSet::tight_pbox`] is not cached: one pass to project the points, a sort for
-//! their convex hull, a linear rotating-calipers walk over the hull and one box pass.
+//! their convex hull, a rotating-calipers walk over the hull and one box pass. The walk gives
+//! a lower bound of the area for each edge. One more pass over the hull measures each edge
+//! whose bound is less than the best area: usually one or two edges. It can be more
+//! when many vertices of the hull lie a few rounding steps apart or tie along an edge. The worst
+//! case is quadratic in the vertices of the hull.
 //! [`PointLoop::area`] is one pass, [`PointLoop::containment`] one pass after the box test.
 //!
 //! Deviations:
@@ -49,20 +53,29 @@
 //!   the closed form is ported, as [`PointLoop`].
 //! - [`PointLoop::area`] of no points is 0 (upstream's `polygon_area` fails and it
 //!   answers -1).
+//! - [`PointLoop::containment`] measures the distance to each segment whose two ends are not
+//!   both past the tolerance to one side of the point along an axis. Upstream measures it only
+//!   for a segment whose ends are in two quadrants about the point, so a segment that cuts the
+//!   corner of one quadrant within the tolerance did not count as the boundary.
 //! - A set with no points has no boxes (`None`; upstream's are empty extents).
 //! - `SetUpTightPseudoBox` tried five rotations about the normal and, for planar sets, one
 //!   that was meant to lay a hull edge on the box, so its base was only roughly the least
-//!   (a rectangle turned 53° in its plane got 13.44 for 10). The tight box here is exact
-//!   (`TV3b`): rotating calipers over the convex hull of the points projected along the
-//!   box's third vector, for every set type. A turned basis that `SetBasis` refuses keeps
-//!   the start box.
+//!   (a rectangle turned 53° in its plane got 13.44 for 10). The tight box here lies along
+//!   the edge with the least rectangle (`TV3b`) of the convex hull of the points projected
+//!   along the box's third vector, for every set type. Areas are rounded, and nothing is
+//!   promised where a projection, a difference or an area overflows. A turned basis that
+//!   `SetBasis` refuses keeps the start box.
 //! - The plane fit's gap is the largest absolute distance ([`best_fit_plane`]), so a set
 //!   bent to one side of its plane is [`PointSetType::Scattered`], with the frame and box
 //!   that follow.
 
+use core::cmp::Ordering;
+
 use scx_num::error::Result;
 use scx_num::extent3d::Extent3d;
-use scx_num::vector3d::{Point3, UnitVec3};
+use scx_num::predicates::orient2d;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 use crate::geom::fit::{PointSetType, best_fit_plane, best_fit_point};
 use crate::geom::line::segment_point_distance;
@@ -259,8 +272,8 @@ impl PointSet {
     }
 
     /// `SetUpTightPseudoBox`: `start` turned about its third vector to the least base
-    /// area, by rotating calipers over the convex hull of the points projected along it
-    /// (the least-area rectangle about a convex polygon has a side on a hull edge).
+    /// area, over the edges of the convex hull of the points projected along it (the
+    /// least-area rectangle about a convex polygon has a side on a hull edge).
     fn tighten(&self, start: PseudoBox) -> PseudoBox {
         let points = &self.points;
         let [x0, y0, z] = start.basis().vectors();
@@ -284,14 +297,19 @@ impl PointSet {
 /// The counter-clockwise convex hull of `pts` with no three vertices collinear (Andrew's
 /// monotone chain); fewer than three vertices when the points are coincident or collinear.
 fn convex_hull(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    // -0 is made +0: `total_cmp` puts it first, and the chains need the order of the numbers
+    for q in &mut pts {
+        *q = q.map(|c| c + 0.0);
+    }
     pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
     pts.dedup();
     if pts.len() < 3 {
         return pts;
     }
-    let turn = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| {
-        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-    };
+    // Exact: a point given twice, one rounding step apart, gives a turn that is all rounding,
+    // and the wrong sign keeps a point inside the hull and loses an edge.
+    let at = |[x, y]: [f64; 2]| Point2::new(x, y);
+    let left = |o, a, b| orient2d(at(o), at(a), at(b)) == Ordering::Greater;
     let mut hull: Vec<[f64; 2]> = Vec::with_capacity(pts.len() + 1);
     // the lower chain left to right, then the upper one back
     for pass in [pts.as_slice(), &[]] {
@@ -299,7 +317,7 @@ fn convex_hull(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     }
     for &p in &pts {
         while let [.., a, b] = hull[..] {
-            if turn(a, b, p) > 0.0 {
+            if left(a, b, p) {
                 break;
             }
             hull.pop();
@@ -310,7 +328,7 @@ fn convex_hull(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     for &p in pts.iter().rev().skip(1) {
         while hull.len() >= lower {
             let [.., a, b] = hull[..] else { break };
-            if turn(a, b, p) > 0.0 {
+            if left(a, b, p) {
                 break;
             }
             hull.pop();
@@ -323,8 +341,9 @@ fn convex_hull(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
 }
 
 /// The unit direction of the hull edge that the least-area bounding rectangle of the
-/// counter-clockwise convex polygon `hull` lies along (rotating calipers, linear in the
-/// vertices); `None` for fewer than two vertices.
+/// counter-clockwise convex polygon `hull` lies along: rotating calipers for a bound of each
+/// edge, then [`rectangle_area`] for the edges that the bounds leave open. `None` for fewer
+/// than two vertices.
 fn least_area_direction(hull: &[[f64; 2]]) -> Option<[f64; 2]> {
     let m = hull.len();
     let at = |i: usize| hull.get(i % m).copied().unwrap_or([0.0; 2]);
@@ -333,6 +352,10 @@ fn least_area_direction(hull: &[[f64; 2]]) -> Option<[f64; 2]> {
         let (a, b) = (at(i), at(i + 1));
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
         let len = scx_num::fmath::hypot(dx, dy);
+        if len < f64::MIN_POSITIVE {
+            // such a length has few digits: scaled first, or the direction is not unit
+            return scx_num::math::unit_2d([dx, dy]).unwrap_or([f64::NAN; 2]);
+        }
         [dx / len, dy / len]
     };
     match m {
@@ -349,38 +372,68 @@ fn least_area_direction(hull: &[[f64; 2]]) -> Option<[f64; 2]> {
     let mut far = arg(&|i| dot(at(i), e0));
     let mut top = arg(&|i| dot(at(i), n0));
     let mut back = arg(&|i| -dot(at(i), e0));
-    let mut best: Option<(f64, [f64; 2])> = None;
+    // The next vertex from `k` on where the key stops growing. It looks past one vertex, because
+    // a corner given twice ties with its copy. At most m steps.
+    let climb = |mut k: usize, key: &dyn Fn(usize) -> f64| {
+        for _ in 0..m {
+            let here = key(k);
+            if key(k + 1) > here {
+                k += 1;
+            } else if key(k + 2) > here {
+                k += 2;
+            } else {
+                break;
+            }
+        }
+        k
+    };
+    let mut bounds = Vec::with_capacity(m);
+    let mut least = (f64::INFINITY, e0);
     for i in 0..m {
         let e = edge(i);
         let n = [-e[1], e[0]];
-        // each extreme only moves forward as the edge turns; m steps bound each walk
-        for _ in 0..m {
-            if dot(at(far + 1), e) > dot(at(far), e) {
-                far += 1;
-            } else {
-                break;
-            }
+        // each extreme only moves forward as the edge turns
+        far = climb(far, &|k| dot(at(k), e));
+        top = climb(top, &|k| dot(at(k), n));
+        back = climb(back, &|k| -dot(at(k), e));
+        // Vertices one rounding step apart can tie and stop a walk too early, and the
+        // edge between them has a direction of its own. But each walk stops at a vertex, so
+        // this is at most the area around all vertices.
+        let bound = (dot(at(far), e) - dot(at(back), e)) * (dot(at(top), n) - dot(at(i), n));
+        if bound < least.0 {
+            least = (bound, e);
         }
-        for _ in 0..m {
-            if dot(at(top + 1), n) > dot(at(top), n) {
-                top += 1;
-            } else {
-                break;
+        bounds.push((bound, e));
+    }
+    // Only an edge whose bound is less than the best area can have a smaller one. A NaN is
+    // no bound.
+    let mut best = (rectangle_area(hull, least.1), least.1);
+    for (bound, e) in bounds {
+        if bound < best.0 || bound.is_nan() {
+            let area = rectangle_area(hull, e);
+            if area < best.0 {
+                best = (area, e);
             }
-        }
-        for _ in 0..m {
-            if dot(at(back + 1), e) < dot(at(back), e) {
-                back += 1;
-            } else {
-                break;
-            }
-        }
-        let area = (dot(at(far), e) - dot(at(back), e)) * (dot(at(top), n) - dot(at(i), n));
-        if best.is_none_or(|(a, _)| area < a) {
-            best = Some((area, e));
         }
     }
-    best.map(|(_, e)| e)
+    Some(best.1)
+}
+
+/// The area of the rectangle along the unit direction `e` around all vertices of `hull`.
+fn rectangle_area(hull: &[[f64; 2]], e: [f64; 2]) -> f64 {
+    let dot = |a: [f64; 2], d: [f64; 2]| a[0] * d[0] + a[1] * d[1];
+    let n = [-e[1], e[0]];
+    let [p, ..] = hull[..] else { return 0.0 };
+    let (along, across) = (dot(p, e), dot(p, n));
+    let (mut far, mut back, mut top, mut low) = (along, along, across, across);
+    for &q in hull {
+        let (along, across) = (dot(q, e), dot(q, n));
+        far = if along > far { along } else { far };
+        back = if along < back { along } else { back };
+        top = if across > top { across } else { top };
+        low = if across < low { across } else { low };
+    }
+    (far - back) * (top - low)
 }
 
 /// A closed loop of points, each joined to the next and the last to the first
@@ -436,25 +489,29 @@ impl PointLoop {
         }
         let normal = self.set.normal();
         let mut this_pt = last;
+        let mut to_this = this_pt - point;
         let mut prev_quad = self.quadrant(point, this_pt);
         let mut accum = 0;
         for &p in points {
-            let prev_pt = this_pt;
+            let (prev_pt, to_prev) = (this_pt, to_this);
             this_pt = p;
-            if this_pt.closer_than(tol, point) {
+            to_this = this_pt - point;
+            // A segment that stays in a quadrant counts too: it can cut the quadrant's corner
+            // and pass the point within the tolerance.
+            if !past_on_an_axis(to_prev, to_this, tol)
+                && (this_pt.closer_than(tol, point)
+                    || segment_point_distance(prev_pt, this_pt, point).0 <= tol)
+            {
                 return PointContainment::OnBoundary;
             }
             let this_quad = self.quadrant(point, this_pt);
             let delta = this_quad - prev_quad;
             if delta != 0 {
-                if segment_point_distance(prev_pt, this_pt, point).0 <= tol {
-                    return PointContainment::OnBoundary;
-                }
                 accum += match delta {
                     1 | -3 => 1,
                     -1 | 3 => -1,
                     // a diagonal step: clockwise or counter-clockwise about the point
-                    _ if (prev_pt - point).cross(this_pt - point).dot(*normal) > 0.0 => 2,
+                    _ if to_prev.cross(to_this).dot(*normal) > 0.0 => 2,
                     _ => -2,
                 };
             }
@@ -466,6 +523,19 @@ impl PointLoop {
             _ => PointContainment::Unknown,
         }
     }
+}
+
+/// Whether `a` and `b` are both above `tol` or both below `-tol`; `false` for a NaN.
+fn past(a: f64, b: f64, tol: f64) -> bool {
+    (a > tol && b > tol) || (a < -tol && b < -tol)
+}
+
+/// Whether the ends `a` and `b` of a segment, as differences from a point, are both past `tol`
+/// to one side of the point along an axis. Each point of the segment is then farther than
+/// `tol` from it. A difference is rounded, but one above `tol` is above it before the rounding
+/// too, as `tol` is a float.
+fn past_on_an_axis(a: Vec3, b: Vec3, tol: f64) -> bool {
+    past(a.x, b.x, tol) || past(a.y, b.y, tol) || past(a.z, b.z, tol)
 }
 
 #[cfg(test)]

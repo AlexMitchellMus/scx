@@ -191,8 +191,10 @@ fn a_chamfer_deleted_meets_at_the_corner_edge() {
         on(a) && on(b) && (a.z - b.z).abs() > 10.0 - 1e-12
     });
     assert!(corner);
-    // The pair of walls: two spoke hits and their section; the caps: one spoke hit misses.
-    assert_eq!(done.report.work, 4);
+    // The pair of walls: two spoke hits and their section; the caps: one spoke hit misses. Then
+    // whether the walls' closure runs through a place where the caps meet (row PF10921): one
+    // spoke hit for each of its two ends, and both miss, the caps being parallel.
+    assert_eq!(done.report.work, 6);
 
     metered(&m.body, &[chamfer], &done);
 }

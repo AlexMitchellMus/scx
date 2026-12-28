@@ -24,9 +24,9 @@
 //!
 //! The walks read each step in order. [`History::fold`] instead composes steps with
 //! [`Changes::then`](scx_brep::Changes::then) into one edit, which answers many queries for
-//! one composition. Where a later step splits the survivor of an earlier merge, the fold
-//! loses that the new pieces came partly from the absorbed entity (`then` reads one edit
-//! as splitting before it merges); the walk keeps it.
+//! one composition. The fold and the step-by-step walk give the same forward
+//! results and the same body sources when tracing back, including after a merge followed
+//! by a split.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 

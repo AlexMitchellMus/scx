@@ -154,6 +154,16 @@ impl SheetBlendError {
         matches!(self, Self::Refused(SheetBlendRefusal::NoWay))
     }
 
+    /// Whether a choice between faces ends with this and passes over no face for it: where it is
+    /// not decided ([`Self::is_no_way`]), and where its budget ran out or it was stopped.
+    pub(super) const fn ends_the_choice(&self) -> bool {
+        self.is_no_way()
+            || matches!(
+                self,
+                Self::Surface(SurfaceError::Exhausted(_) | SurfaceError::Stopped)
+            )
+    }
+
     /// The kind.
     #[must_use]
     pub fn kind(&self) -> ErrorKind {

@@ -381,11 +381,11 @@ fn rolling_past_the_disc_round_is_on_the_continued_wall() {
     holds(&done, 3, continued, 1e-9);
 }
 
-/// A request of two edges rolls past whatever it asks (the pin's `blend_session`: only a
-/// call of one edge keeps it): the plate's two opposite top edges rounded 20 at once lose the
-/// continued wall's section on each side.
+/// Row `PF7336` (Brett D123): the plate's two opposite top edges rounded 20 at once each keep
+/// their far edge, as alone. Before, and in the pin, a request of two edges rolled past both:
+/// each side lost [`lost_on_continued_wall`].
 #[test]
-fn a_request_of_two_edges_rolls_past() {
+fn a_request_of_two_edges_keeps_both_far_edges() {
     let r = 20.0;
     let b = block(L, W, T);
     let edges = vec![edge_near(&b, p(0.0, 50.0, T)), edge_near(&b, p(L, 50.0, T))];
@@ -396,7 +396,7 @@ fn a_request_of_two_edges_rolls_past() {
     holds(
         &done,
         6,
-        L * T * W - 2.0 * W * lost_on_continued_wall(T, r),
+        L * T * W - 2.0 * W * lost_keeping_the_edge(T, r),
         1e-9,
     );
 }

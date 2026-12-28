@@ -1680,6 +1680,31 @@ fn derivative_rounding<const D: usize>(curve: &NurbsCurve<D>, a: f64, b: f64) ->
     derivative_error(curve, (a, b), 0.0)
 }
 
+/// The control points of the spans of `curve` that `[a, b]` meets, found by search as
+/// [`derivative_error`] finds its first.
+fn window_points(curve: &NurbsCurve<3>, a: f64, b: f64) -> &[[f64; 3]] {
+    let (p, knots, points) = (curve.degree(), curve.knots(), curve.points());
+    let first = p.max(knots.partition_point(|&k| k <= a).saturating_sub(1));
+    let last = knots.partition_point(|&k| k < b).saturating_sub(1);
+    let last = last.clamp(p, points.len().saturating_sub(1));
+    points.get(first.min(last) - p..=last).unwrap_or(points)
+}
+
+/// A bound of the rounding of a spline's point over `[a, b]`, per axis: the sum `Σ N_i P_i` has
+/// terms of its control points' size, which its basis functions, not negative and one in sum, share
+/// out, and each carries the roundings [`derivative_rounding`] counts. A rational curve's weights
+/// share it out alike, and its quotient carries the weights' own sum's too. Without bound where the
+/// roundings overflow a count.
+fn spline_point_rounding(curve: &NurbsCurve<3>, a: f64, b: f64) -> f64 {
+    let Ok(rounds) = u32::try_from(4 * curve.degree() + 8) else {
+        return f64::INFINITY;
+    };
+    let points = window_points(curve, a, b).iter().flatten();
+    let size = points.fold(0.0_f64, |m, x| larger(x.abs(), m));
+    let sums = if curve.weights().is_some() { 2.0 } else { 1.0 };
+    sums * gamma(rounds) * size
+}
+
 /// [`derivative_rounding`] of a curve moved with its control points each off by up to `off`
 /// ([`NurbsCurve::less`]): as [`Polygon::moved`], over the same spans.
 fn derivative_error<const D: usize>(curve: &NurbsCurve<D>, (a, b): (f64, f64), off: f64) -> f64 {
@@ -1772,13 +1797,17 @@ pub(crate) fn derivative_error_at<const D: usize>(curve: &NurbsCurve<D>, t: f64,
 /// with `Q(v)` the chart's second derivative along `v` (a zero acceleration) and `s = |C'|`,
 /// exact in exact arithmetic. A face that converges never reaches that attempt: its result is
 /// the same bits as without it.
+///
+/// A NURBS curve's point is read there too (PF10296): it rounds at its control points' size
+/// ([`spline_point_rounding`]). The section of a ball of 10 and a post passing 1e-5 from the
+/// ball's pole, both turned off the world's axes, has the same noise as the weld's circle.
 struct ChartNoise<'c> {
     curve: &'c OnChart,
     /// [`derivative_rounding`] of the 3-D curve over the window, at its own parameter; a
     /// closed form's derivative's rounding per axis.
     rounding: f64,
-    /// A closed form's point's rounding per axis about the chart's origin; zero for a NURBS
-    /// curve (88 `PF1140` reads its derivative alone).
+    /// The curve's point's rounding per axis about the chart's origin; zero for a NURBS curve
+    /// outside a stuck face's last attempt (88 `PF1140` reads its derivative alone).
     point: f64,
 }
 
@@ -1792,7 +1821,15 @@ impl<'c> ChartNoise<'c> {
         let far = |c: Point3| max_abs(c - o);
         let g = gamma(PCURVE_ROUNDINGS);
         let (rounding, point) = match curve.curve() {
-            Curve::Nurbs(c) => (derivative_rounding(c, ca.min(cb), ca.max(cb)), 0.0),
+            Curve::Nurbs(c) => {
+                let point = if exact {
+                    spline_point_rounding(c, ca.min(cb), ca.max(cb))
+                        + g * max_abs(o - Point3::new(0.0, 0.0, 0.0))
+                } else {
+                    0.0
+                };
+                (derivative_rounding(c, ca.min(cb), ca.max(cb)), point)
+            }
             Curve::Circle(c) if exact => {
                 let r = c.radius().mm();
                 (g * r, g * (far(c.frame().origin()) + r))
@@ -1814,13 +1851,24 @@ impl<'c> ChartNoise<'c> {
         })
     }
 
+    /// The control points [`Self::of`] walks over `[a, b]`, twice at most: none on a closed form.
+    fn work(curve: &OnChart, a: f64, b: f64) -> u64 {
+        let shift = curve.shift();
+        let (ca, cb) = (shift.unapply(a), shift.unapply(b));
+        match curve.curve() {
+            Curve::Nurbs(c) => 2 * window_points(c, ca.min(cb), ca.max(cb)).len() as u64,
+            _ => 0,
+        }
+    }
+
     /// A bound of how far an exact pcurve's roundings can part its `u`'s run over `[lo, hi]` from
     /// the sum of `u'` at the `nodes`: the point's at the two ends, and the derivative's at each
     /// node by its weight. Beside a pole the derivative's is far larger at an end than at any
     /// node, and could excuse a run that is missing. The 3-D curve's point is taken to round
     /// at its size about the world's origin and the chart's, whatever its kind.
     fn run(curve: &'c OnChart, (lo, hi): (f64, f64), nodes: Nodes<'_>) -> f64 {
-        let own = Self::of(curve, lo, hi, true);
+        // A spline's point is read at its own size below, as it was before the last attempt read it.
+        let own = Self::of(curve, lo, hi, !matches!(curve.curve(), Curve::Nurbs(_)));
         let o = curve.chart().frame().origin();
         let g = gamma(PCURVE_ROUNDINGS);
         let read = |t: f64| {
@@ -1846,8 +1894,8 @@ impl<'c> ChartNoise<'c> {
     /// the chart with its derivative and with each axis's unit vector. The bound is `0`
     /// where the chart's map is not finite (on a turn's axis), which adds nothing.
     ///
-    /// Also the bound of the uv point's rounding there, from a closed form's point's
-    /// (zero for a NURBS curve).
+    /// Also the bound of the uv point's rounding there, from the 3-D curve's point's
+    /// ([`Self::point`]).
     fn at(&self, t: f64) -> (Point2, Vec2, f64, f64) {
         let mut seen = None;
         let j = self.curve.jet_through::<f64, 1>(t, Approach::Above, |at| {
@@ -1889,7 +1937,7 @@ impl<'c> ChartNoise<'c> {
         // The jets scale the `k`-th derivative by the shift's stretch to the `k`.
         let k = self.curve.shift().stretch();
         let s = tangent.length();
-        // perf: on a closed form only (a stuck face's last attempt), per sample that reads
+        // perf: in a stuck face's last attempt only, per sample that reads
         // its rounding: one more first-order jet and six second-order chart jets.
         if self.point > 0.0 && s > 0.0 && k > 0.0 {
             let zero = Vec3::new(0.0, 0.0, 0.0);
@@ -3227,7 +3275,16 @@ fn attempt(
                 Path::Curve {
                     curve: Curve2::OnChart(c),
                     ..
-                } => ChartNoise::of(c, a, b, inner_error == InnerError::Noise),
+                } => {
+                    // perf: a stuck face's last attempt alone is charged for the walk of its
+                    // spline's window; every other attempt walks and is charged as before.
+                    let last = inner_error == InnerError::Noise;
+                    if last {
+                        let work = ChartNoise::work(c, a, b);
+                        meter.charge_aside(work).map_err(|f| fail(at, f))?;
+                    }
+                    ChartNoise::of(c, a, b, last)
+                }
                 _ => None,
             };
             // How far `u` runs over a piece is known from its ends, where a chart can make it
@@ -4038,6 +4095,63 @@ mod tests {
                 Vec3::new(0.0, 0.0, step),
             ] {
                 let off = (at(e) - here).abs().max((at(-e) - here).abs());
+                assert!(off <= bound, "{t}: {off:e} against {bound:e}");
+                worst = worst.max(off);
+            }
+            own = own.max(gamma(PCURVE_ROUNDINGS) * got.x.abs());
+        }
+        assert!(worst > 1e3 * own, "{worst:e} against {own:e}");
+    }
+
+    /// PF10296: a spline beside a ball's pole, as the circle above: the section of a ball of 10 and
+    /// a post, 1e-5 from the pole, in a frame turned off the world's axes. Its point's rounding is
+    /// read with `exact` alone, leaves the pcurve's bits, and holds what a move of the point by
+    /// roundings of its size does to `u'`.
+    #[test]
+    fn a_spline_beside_a_pole_carries_the_charts_rounding() {
+        use scx_curve::{Chart, ChartKind};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Frame;
+        let z = Vec3::new(1.0, 2.0, 3.0).normalized().unwrap().as_vec();
+        let x = Vec3::new(3.0, 0.0, -1.0).normalized().unwrap().as_vec();
+        let y = z.cross(x);
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), z, x).unwrap();
+        let chart = Chart::new(frame, Sense::Forward, ChartKind::Sphere).unwrap();
+        // past the pole `10 z` at 1e-5, along `y`
+        let points: Vec<[f64; 3]> = [-3e-3, -1e-3, 1e-3, 3e-3]
+            .into_iter()
+            .map(|s| (z * 10.0 + x * 1e-5 + y * s).to_array())
+            .collect();
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let q = OnChart::new(curve, chart, over, [Point2::new(0.0, 0.0); 2]).unwrap();
+        let read = |t: f64| q.point(t);
+        let on = OnChart::new(q.curve().clone(), chart, over, [read(0.0), read(1.0)]).unwrap();
+        assert_eq!(ChartNoise::of(&on, 0.0, 1.0, false).unwrap().point, 0.0);
+        let noise = ChartNoise::of(&on, 0.0, 1.0, true).unwrap();
+        let (mut worst, mut own) = (0.0_f64, 0.0_f64);
+        for i in 0..=2000 {
+            let t = 0.49 + 1e-5 * f64::from(i);
+            let [got] = on.jet::<1>(t, Approach::Above).d;
+            let (_, dq, bound, moved) = noise.at(t);
+            assert_eq!(dq, got, "{t}");
+            assert!(moved > 0.0, "{t}");
+            let c = on.curve().jet_over::<f64, 1>(t, Approach::Above);
+            let at = |e: Vec3| {
+                let [w] = on
+                    .jet_through::<f64, 1>(t, Approach::Above, |_| CurveJet {
+                        point: c.point + e,
+                        d: c.d,
+                    })
+                    .d;
+                w.x
+            };
+            let (here, step) = (at(Vec3::ZERO), 4.0 * f64::EPSILON * 10.0);
+            for e in [Vec3::X, Vec3::Y, Vec3::Z] {
+                let off = (at(e * step) - here)
+                    .abs()
+                    .max((at(e * -step) - here).abs());
                 assert!(off <= bound, "{t}: {off:e} against {bound:e}");
                 worst = worst.max(off);
             }

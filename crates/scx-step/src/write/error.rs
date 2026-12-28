@@ -1041,7 +1041,23 @@ pub enum WriteError {
         /// Why the assignment could not be written.
         cause: super::StyleFault,
     },
-    /// No part, a root that is not one, or no body with a face in the parts the root reaches.
+    /// An instance of a construction item could not be written.
+    Construction {
+        /// The part.
+        part: usize,
+        /// The item's index in the part.
+        item: usize,
+        /// The exchange structure's reason.
+        error: Box<P21Error>,
+    },
+    /// The first construction item past [`crate::MAX_CONSTRUCTION`].
+    ConstructionLimit {
+        /// The part.
+        part: usize,
+        /// The index in the part, counting the items written for PMI after its own.
+        item: usize,
+    },
+    /// No part, a root that is not one, or no geometry to write in the parts it reaches.
     Nothing,
     /// A child that is not one of the parts.
     BadReference {
@@ -1198,6 +1214,7 @@ impl WriteError {
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Nothing
+            | Self::ConstructionLimit { .. }
             | Self::OccurrenceStyle { .. }
             | Self::BadReference { .. }
             | Self::ChildDensity { .. }
@@ -1213,7 +1230,7 @@ impl WriteError {
             Self::Id { cause, .. } => cause.kind(),
             Self::Net { cause, .. } => cause.kind(),
             Self::Composite { cause } => cause.kind(),
-            Self::Exchange(e) => e.kind(),
+            Self::Exchange(e) | Self::Construction { error: e, .. } => e.kind(),
             Self::Mesh { cause, .. } => cause.kind(),
             Self::Cancelled => ErrorKind::Cancelled,
         }
@@ -1224,6 +1241,8 @@ impl WriteError {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Nothing => "step_write_nothing",
+            Self::Construction { .. } => "step_write_construction",
+            Self::ConstructionLimit { .. } => "step_write_construction_limit",
             Self::OccurrenceStyle { .. } => "step_write_occurrence_style",
             Self::BadReference { .. } => "step_write_bad_reference",
             Self::ChildDensity { .. } => "step_write_child_density",
@@ -1317,6 +1336,14 @@ impl fmt::Display for WriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Nothing => f.write_str("nothing to write"),
+            Self::Construction { part, item, error } => {
+                write!(f, "part {part}, construction item {item}: {error}")
+            }
+            Self::ConstructionLimit { part, item } => write!(
+                f,
+                "part {part}, construction item {item} exceeds the file limit of {}",
+                crate::MAX_CONSTRUCTION
+            ),
             Self::BadReference { part } => write!(f, "part {part} has a child that is not a part"),
             Self::ChildDensity { part, child } => write!(
                 f,
@@ -1387,7 +1414,7 @@ impl std::error::Error for BodyCause {
 impl std::error::Error for WriteError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Exchange(e) => Some(e.as_ref()),
+            Self::Exchange(e) | Self::Construction { error: e, .. } => Some(e.as_ref()),
             Self::Body { cause, .. } => Some(cause),
             Self::Attribute { cause, .. } => Some(cause),
             Self::Pmi { cause, .. } => Some(cause),
@@ -1555,6 +1582,7 @@ impl scx_brep::Located for WriteError {
             Self::Composite { cause } => cause.loci(),
             Self::Drawn { cause, .. } => cause.loci(),
             Self::Nothing
+            | Self::ConstructionLimit { .. }
             | Self::OccurrenceStyle { .. }
             | Self::BadReference { .. }
             | Self::ChildDensity { .. }
@@ -1562,6 +1590,7 @@ impl scx_brep::Located for WriteError {
             | Self::Recursive
             | Self::FileName { .. }
             | Self::Standard { .. }
+            | Self::Construction { .. }
             | Self::Exchange(..)
             | Self::Unnamed(_)
             | Self::Cancelled => Vec::new(),

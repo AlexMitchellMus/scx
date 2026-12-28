@@ -130,6 +130,11 @@ prototype (`src/gap.rs`, tests in `tests/patch_lines.rs`) and here.
 - **C6. Which cost is which.** "Within is barely cheaper (2 to 16%)" is the prototype, with
   the tolerance at 1.1 times the gap. "Within is 9 to 12 times cheaper" (owner question 3) is
   the kernel probe on the vase offsets, against L. Both are now labelled.
+- **C7. `h/2` is the reach of an exact middle** (issue #971, 12-28). Where the text writes
+  `h/2 sup|g'|` or `h/2 sup|g'''|`, the prototype now takes the distance from the point `m` it
+  evaluates to the farther end of the piece, rounded outward. On a piece one ulp wide the
+  middle rounds to an end, and half the width covered only half of the piece. The remainder
+  `h^2/8 sup|g''|` keeps the whole width.
 
 Re-run of `gap-bench` after the fixes (MEASURED):
 - Offset section: identical to every printed digit except time. None of these cases has a

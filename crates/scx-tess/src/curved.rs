@@ -46,6 +46,7 @@ use std::hash::BuildHasherDefault;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use scx_base::hash::FixedState;
 use scx_brep::{EdgeShape, Face, FaceId, UseGeom};
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, Curve, Curve2};
@@ -56,7 +57,6 @@ use scx_num::eft::{fma, two_sum};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{acos, asin, cos, ln, powf, sin, tan};
 use scx_num::frame::Sense;
-use scx_num::hash::FixedState;
 use scx_num::polygon;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;

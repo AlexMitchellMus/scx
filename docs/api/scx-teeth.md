@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 4: involute spline teeth.
 
-**Layer:** 4 · **Path:** `scx_teeth` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-planar`](scx-planar.md) · **Public items:** 262 (262 with a doc comment)
+**Layer:** 5 · **Path:** `scx_teeth` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-planar`](scx-planar.md) · **Public items:** 263 (263 with a doc comment)
 
 ### Entry-point functions
 
@@ -184,12 +184,12 @@
 | `scx_teeth::master::Span` | `struct Span` | [master.rs](../../crates/scx-teeth/src/master.rs) | An arc about the axis: its radius and the angles (radians, counter-clockwise from the x axis) it starts and ends at. |
 | `scx_teeth::mesh::Body` | `struct Body` | [mesh.rs](../../crates/scx-teeth/src/mesh.rs) | A part in the plane of its teeth: the pieces of all its teeth, and the side its material is on. |
 | `Body::of_outline` | `fn of_outline(outline: &Outline, material: Material) -> Self` | [mesh.rs](../../crates/scx-teeth/src/mesh.rs) | The part of an outline: all its teeth, each tooth's pieces turned by the outline's exact turn. |
-| `Body::from_segments` | `fn from_segments(loop_: &[Segment], material: Material) -> Self` | [mesh.rs](../../crates/scx-teeth/src/mesh.rs) | A part of one closed loop of segments, counter-clockwise, as one tooth all the way round. |
+| `Body::from_segments` | `fn from_segments(loop_: &[Segment], material: Material) -> Result<Self, TeethError>` | [mesh.rs](../../crates/scx-teeth/src/mesh.rs) | A part of one closed loop of segments, counter-clockwise, as one tooth all the way round. |
 | `Body::material` | `const fn material(&self) -> Material` | [mesh.rs](../../crates/scx-teeth/src/mesh.rs) | The side the material is on. |
 | `Body::teeth` | `const fn teeth(&self) -> u32` | [mesh.rs](../../crates/scx-teeth/src/mesh.rs) | How many teeth go round (1 for a master spline: one tooth all the way round). |
 | `Body::reach` | `fn reach(&self) -> f64` | [mesh.rs](../../crates/scx-teeth/src/mesh.rs) | An upper bound of the distance of any point of the part from its axis. |
-| `Body::turned` | `fn turned(&self, angle: f64) -> Self` | [mesh.rs](../../crates/scx-teeth/src/mesh.rs) | The part turned about its axis by `angle`, on top of any turn it has, from `fmath::sin_cos` of the angle. |
-| `Body::placed` | `fn placed(&self, angle: f64, axis: Point2) -> Self` | [mesh.rs](../../crates/scx-teeth/src/mesh.rs) | The part turned about its axis (the origin of its outline) by `angle` and then moved so that its axis is at `axis`, in place of any earlier placement. |
+| `Body::turned` | `fn turned(&self, angle: f64) -> Result<Self, TeethError>` | [mesh.rs](../../crates/scx-teeth/src/mesh.rs) | The part turned about its axis by `angle`, on top of any turn it has, from `fmath::sin_cos` of the angle. |
+| `Body::placed` | `fn placed(&self, angle: f64, axis: Point2) -> Result<Self, TeethError>` | [mesh.rs](../../crates/scx-teeth/src/mesh.rs) | The part turned about its axis (the origin of its outline) by `angle` and then moved so that its axis is at `axis`, in place of any earlier placement. |
 | `scx_teeth::mesh::Gap` | `enum Gap` | [mesh.rs](../../crates/scx-teeth/src/mesh.rs) | The distance between the boundaries of two parts. |
 | `Gap::low` | `const fn low(&self) -> f64` | [mesh.rs](../../crates/scx-teeth/src/mesh.rs) | A lower bound of the distance between the boundaries. |
 | `Gap::high` | `const fn high(&self) -> f64` | [mesh.rs](../../crates/scx-teeth/src/mesh.rs) | An upper bound. |
@@ -244,6 +244,7 @@
 | `scx_teeth::shaft_spline::SplineNumbers` | `struct SplineNumbers` | [shaft_spline.rs](../../crates/scx-teeth/src/shaft_spline.rs) | A shaft spline's numbers as plain values: lengths in the caller's unit, angles in degrees. |
 | `scx_teeth::shaft_spline::SplinePlan` | `struct SplinePlan` | [shaft_spline.rs](../../crates/scx-teeth/src/shaft_spline.rs) | What the numbers make, before any body is touched. |
 | `scx_teeth::shaft_spline::SplineQuantity` | `enum SplineQuantity` | [shaft_spline.rs](../../crates/scx-teeth/src/shaft_spline.rs) | A number of a spline, as the caller names it. |
+| `SplineQuantity::name` | `const fn name(self) -> &'static str` | [shaft_spline.rs](../../crates/scx-teeth/src/shaft_spline.rs) | The quantity in words. |
 | `scx_teeth::shaft_spline::StraightNumbers` | `struct StraightNumbers` | [shaft_spline.rs](../../crates/scx-teeth/src/shaft_spline.rs) | The numbers of a straight-sided spline. |
 | `scx_teeth::straight::Play` | `struct Play` | [straight.rs](../../crates/scx-teeth/src/straight.rs) | How far a hub turns on its shaft before it touches. |
 | `scx_teeth::straight::SerratedHub` | `struct SerratedHub` | [straight.rs](../../crates/scx-teeth/src/straight.rs) | The hub that fits a serrated shaft: the shaft and the fit it was derived with (`serration_hub_for`). |

@@ -1,12 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! The disc of a `SWEPT_DISK_SOLID` and what it is swept along: a region, and the path of lines and
-//! circular arcs that `scx-make` sweeps it on.
+//! circular arcs that `scx-make` sweeps it on, or a full ellipse ([`ellipse`]).
 //!
 //! The curve may be of any kind that is made of such ([`directrix`]). It has no corner: what rounded
 //! numbers leave of one is taken out of it, where no point of the solid is moved for that by more than
 //! two points of the file may be apart ([`aligned`]).
 
 mod closed;
+mod ellipse;
 
 use std::f64::consts::{PI, TAU};
 
@@ -29,7 +30,7 @@ use scx_planar::{Region, Segment};
 use crate::curves::directrix::{self, Stretch};
 use crate::curves::{self, allowed};
 use crate::geom::bounded::CurvePiece;
-use crate::import::{BuildError, DirectrixFault};
+use crate::import::{BuildError, DirectrixFault, Note};
 use crate::units::Resolved;
 
 use super::tree::Count;
@@ -70,9 +71,9 @@ pub(super) fn read(
 }
 
 impl Disc {
-    /// The path the disc of the solid `#node` is swept along, on what is left of `work`, and how far
+    /// Sweep the disc of `#node` on what is left of `work`, reporting how far
     /// (mm) any point of the solid was moved for it at most: with the ends ([`directrix::part`]),
-    /// or with what follows a joint ([`aligned`]). That is no more than is [`allowed`], all taken
+    /// the fit of an ellipse or what follows a joint ([`aligned`]). That is no more than is [`allowed`], all taken
     /// together.
     ///
     /// # Errors
@@ -82,14 +83,14 @@ impl Disc {
     /// that starts at a corner, or that the disc reaches the centre of; and [`BuildError::Solid`]
     /// where the curves are apart, or too many, or come back so near that the solid would meet
     /// itself.
-    pub(super) fn path(
+    pub(super) fn build(
         &self,
         ex: &Exchange,
         node: u64,
         context: &Resolved,
         cx: &mut Cx<'_>,
         work: &mut Budget,
-    ) -> Result<(Path, f64), BuildError> {
+    ) -> Result<(Brep, Vec<Note>), BuildError> {
         let res = cx.doc.resolution();
         let zone = res.zone().mm();
         let near = allowed(context, zone);
@@ -106,6 +107,45 @@ impl Disc {
         )?;
         // Each is gone through a few times more, and then no more than a path has.
         charge(stretches.len(), cx.stop, work)?;
+        for s in &mut stretches {
+            if let Some(circle) = as_circle(&s.piece.curve) {
+                s.piece.curve = circle;
+            }
+        }
+        if let [s] = stretches.as_slice()
+            && let Curve::Ellipse(e) = &s.piece.curve
+            && (s.piece.range.length() - TAU).abs() <= 4.0 * f64::EPSILON * TAU
+        {
+            let (a, b) = (e.semi_x().mm(), e.semi_y().mm());
+            // The least radius of curvature is at the ends of the major axis.
+            let bend = a.min(b) * a.min(b) / a.max(b);
+            // Told as for an arc ([`tight`]).
+            if radius >= bend - zone {
+                return Err(fault(s.entity, DirectrixFault::Tight(bend)));
+            }
+            if self.radii.1.is_some() {
+                return Err(fault(s.entity, DirectrixFault::Kind));
+            }
+            // Stay inside the file allowance and clear of both the spine and the first pinch.
+            let tolerance = (near - ends)
+                .min(zone)
+                .min(0.25 * radius.min(bend - radius));
+            let (body, by) = ellipse::tube(
+                e,
+                s.piece.range.min(),
+                radius,
+                tolerance,
+                cx,
+                work,
+                node,
+                s.entity,
+            )?;
+            let by = (ends + by).next_up();
+            if by > near {
+                return Err(fault(s.entity, DirectrixFault::Wall));
+            }
+            return Ok((body, vec![Note::DirectrixMoved { solid: node, by }]));
+        }
         // Two points of a polyline that are one, or what a rounded parameter leaves of a curve: as
         // many as take the disc no farther than the zone, one after another.
         let mut passed = 0.0;
@@ -178,11 +218,18 @@ impl Disc {
                 clear.map_err(|why| solid(MakeError::Refused(why)))?;
             }
         }
-        Ok((path, moved))
+        let body = cx
+            .metered(work, |cx| self.swept(&path, cx))
+            .map_err(|cause| super::solid_error(node, cause))?;
+        let notes = (moved > zone).then_some(Note::DirectrixMoved {
+            solid: node,
+            by: moved,
+        });
+        Ok((body, notes.into_iter().collect()))
     }
 
     /// The disc swept along `path`.
-    pub(super) fn swept(&self, path: &Path, cx: &mut Cx<'_>) -> Result<Brep, MakeError> {
+    fn swept(&self, path: &Path, cx: &mut Cx<'_>) -> Result<Brep, MakeError> {
         let circle = |radius: f64| Segment::Circle {
             centre: Point2::new(0.0, 0.0),
             radius,
@@ -202,6 +249,20 @@ impl Disc {
         let plain = PathFrame::Shaped(Shape::PLAIN);
         Ok(sweep(&region, &start, path, &plain, cx)?.body)
     }
+}
+
+/// The circle that an ellipse of equal axes is, with the same parameter.
+fn as_circle(curve: &Curve) -> Option<Curve> {
+    let Curve::Ellipse(e) = curve else {
+        return None;
+    };
+    let radius = e.semi_x();
+    if radius != e.semi_y() {
+        return None;
+    }
+    Circle::new(*e.frame(), radius, e.sense())
+        .ok()
+        .map(Curve::Circle)
 }
 
 /// Charges `n` things to `work` before they are gone through, unless the caller has set `stop`.

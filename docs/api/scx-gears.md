@@ -5,18 +5,17 @@
 
 **Purpose:** Gear features: toothed bodies and splines made from `scx-teeth` outlines (research 86 §3, tasks `FE4` and `FE6c`; research 89).
 
-**Layer:** 9 · **Path:** `scx_gears` · **Depends on:** [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md), [`scx-record`](scx-record.md), [`scx-surface`](scx-surface.md), [`scx-teeth`](scx-teeth.md) · **Public items:** 45 (45 with a doc comment)
+**Layer:** 7 · **Path:** `scx_gears` · **Depends on:** [`scx-bodyq`](scx-bodyq.md), [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md), [`scx-record`](scx-record.md), [`scx-teeth`](scx-teeth.md) · **Public items:** 78 (78 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_gears::exit` | `fn exit<C, E>(feature: Feature, done: Done<C>, cx: &mut Cx<'_>, contacts: Contacts) -> Result<Featured<C>, FeatureError<E>>` | [exit.rs](../../crates/scx-gears/src/exit.rs) | Runs `scx_check::contract` on the body `done` holds and returns it as `Featured`. |
-| `scx_gears::exit_since` | `fn exit_since<C, E>(feature: Feature, base: &Brep, done: Done<C>, cx: &mut Cx<'_>, contacts: Contacts) -> Result<Featured<C>, FeatureError<E>>` | [exit.rs](../../crates/scx-gears/src/exit.rs) | As `exit`, for a feature that edited `base`: `scx_check::contract_since` proves only what the edit touched when `base` was proved under the same `contacts` (research 74 CF7), and is the whole contract otherwise. |
-| `scx_gears::gear` | `fn gear(gear: &Gear<'_>, cx: &mut Cx<'_>) -> Result<ToothedBody, ToothedError>` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | The body of `gear`, then the contract: the gear's outline extruded, `width` long. |
+| `scx_gears::gear` | `fn gear<K: Kernel>(gear: &Gear<'_>, cx: &mut K::Cx<'_>) -> Result<ToothedBody<K>, ToothedError<K>>` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | The body of `gear`, then the contract: the gear's outline extruded, `width` long. |
 | `scx_gears::pin_record` | `fn pin_record(mut numbers: SplineNumbers) -> SplineNumbers` | [spline_record.rs](../../crates/scx-gears/src/spline_record.rs) | `numbers` as the pin read a record that left the dedendum out: an involute spline with no dedendum gets `PIN_DEDENDUM` written in, so a saved design keeps the root it had. |
-| `scx_gears::shaft_spline` | `fn shaft_spline(body: &Brep, spline: &Spline, place: Place, cx: &mut Cx<'_>) -> Result<(Featured<NoItems>, Fit), Error>` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | `body` with the spline cut: one tool, one subtraction, then the contract. Returns what the numbers came to as `Fit`. |
-| `scx_gears::spline_body` | `fn spline_body(spline: &Spline, cx: &mut Cx<'_>) -> Result<SplineBody, Error>` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | The new shaft and/or hub the numbers make, from `z = 0` to the length along `z`, at the origin: the shaft's outline extruded, the hub's outside circle extruded with the opening as its hole. |
+| `scx_gears::shaft_spline` | `fn shaft_spline<K: Kernel>(body: &K::Body, spline: &Spline, place: Place, cx: &mut K::Cx<'_>) -> Result<(K::Featured, Fit), SplineError<K>>` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | `body` with the spline cut, then the contract. Returns what the numbers came to as `Fit`. |
+| `scx_gears::spline_body` | `fn spline_body<K: Kernel>(spline: &Spline, cx: &mut K::Cx<'_>) -> Result<SplineBody<K>, SplineError<K>>` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | The new shaft and/or hub the numbers make, from `z = 0` to the length along `z`, at the origin: the shaft's outline extruded, the hub's outside circle extruded with the opening as its hole. |
+| `scx_gears::toothed` | `fn toothed<K: Kernel>(feature: Feature, outline: &Outline, fill: Fill, frame: &Frame, [width, within]: [f64; 2], cx: &mut K::Cx<'_>) -> Result<ToothedBody<K>, ToothedError<K>>` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | The one construction behind `gear`: any tooth outline's loop with its fill, extruded along `frame`'s z axis from 0 to `width`, the curved pieces drawn within `within`, then the contract. |
 
 ### Types
 
@@ -27,23 +26,26 @@
 | `Canonical::bytes` | `fn bytes(&self) -> &[u8]` | [params.rs](../../crates/scx-gears/src/params.rs) | The bytes. |
 | `Canonical::feature` | `fn feature(bytes: &[u8]) -> Result<Feature, ParamError>` | [params.rs](../../crates/scx-gears/src/params.rs) | The feature the record names, if the header and tag are intact. |
 | `Canonical::decode` | `fn decode<P: Params>(bytes: &[u8]) -> Result<P, ParamError>` | [params.rs](../../crates/scx-gears/src/params.rs) | The parameters of `bytes`: exactly one record of `P`, no bytes left over. |
+| `scx_gears::Combine` | `enum Combine` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | How a Boolean combines two bodies. |
 | `scx_gears::Feature` | `enum Feature` | [params.rs](../../crates/scx-gears/src/params.rs) | A feature, by name: the tag on every parameter record and the feature of every step. |
 | `Feature::name` | `const fn name(self) -> &'static str` | [params.rs](../../crates/scx-gears/src/params.rs) | The feature's stable name: lowercase letters, digits and `_`. |
-| `scx_gears::Featured` | `struct Featured<C>` | [exit.rs](../../crates/scx-gears/src/exit.rs) | What a feature returns: a proved body, what changed and the report. |
 | `scx_gears::Fill` | `enum Fill` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | What fills a tooth outline. |
 | `scx_gears::Fit` | `enum Fit` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | What the plan did with the size the caller gave. |
 | `scx_gears::Gear` | `struct Gear<'a>` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | A gear body: the wheel's outline extruded along `frame`'s z axis from `0` to `width`. |
 | `scx_gears::Measure` | `enum Measure` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | A number the feature was given, for the causes that name it. |
+| `scx_gears::ParamError` | `type ParamError = scx_record::ParamError<Feature>` | [params.rs](../../crates/scx-gears/src/params.rs) | Why parameters did not encode or decode. |
 | `scx_gears::Place` | `enum Place` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | Where a spline is cut. |
 | `scx_gears::Seat` | `struct Seat` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | A round face of the part and where the teeth start on it. |
 | `scx_gears::Spline` | `struct Spline` | [spline_record.rs](../../crates/scx-gears/src/spline_record.rs) | A shaft spline's numbers: lengths in mm, angles in degrees, as `SplineNumbers` has them. |
-| `scx_gears::SplineBody` | `struct SplineBody` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | The new parts a spline makes. |
+| `scx_gears::SplineBody` | `struct SplineBody<K: Kernel>` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | The new parts a spline makes. |
+| `scx_gears::SplineError` | `type SplineError<K> = FeatureError<K, SplineCause<K>>` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | A spline feature's failure on the kernel `K`. |
 | `scx_gears::Stage` | `enum Stage` | [error.rs](../../crates/scx-gears/src/error.rs) | Which part of a feature ran. |
 | `Stage::name` | `const fn name(self) -> &'static str` | [error.rs](../../crates/scx-gears/src/error.rs) | The stage's stable name. |
 | `scx_gears::StepName` | `struct StepName` | [error.rs](../../crates/scx-gears/src/error.rs) | The step of a feature that failed: the feature and its stage. |
 | `StepName::new` | `const fn new(feature: Feature, stage: Stage) -> Self` | [error.rs](../../crates/scx-gears/src/error.rs) | The step `stage` of `feature`. |
 | `scx_gears::Teeth` | `enum Teeth<'a>` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | The teeth of a gear: which wheel's outline. |
-| `scx_gears::ToothedBody` | `struct ToothedBody` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | A toothed body and what is known of how close it is to the exact outline. |
+| `scx_gears::ToothedBody` | `struct ToothedBody<K: Kernel>` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | A toothed body and what is known of how close it is to the exact outline. |
+| `scx_gears::ToothedError` | `type ToothedError<K> = FeatureError<K, ToothedCause<K>>` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | A toothed body's failure on the kernel `K`. |
 | `scx_gears::Unbuilt` | `enum Unbuilt` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | What a spline feature does not build yet. |
 
 ### Traits
@@ -53,6 +55,39 @@
 | `scx_gears::Caused` | `trait Caused` | [error.rs](../../crates/scx-gears/src/error.rs) | A cause the caller can classify: what to do next, and a stable name. |
 | `Caused::kind` | `fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-gears/src/error.rs) | What the caller can do about it. |
 | `Caused::name` | `fn name(&self) -> &'static str` | [error.rs](../../crates/scx-gears/src/error.rs) | The cause's stable name. |
+| `scx_gears::Kernel` | `trait Kernel` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | The kernel operations a gear feature uses. |
+| `Kernel::Cx` | `type Cx` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | The run context: the document, budget, stop and scratch the kernel works in. |
+| `Kernel::Body` | `type Body` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | A body, opaque. |
+| `Kernel::Face` | `type Face` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | A face of one body, opaque. |
+| `Kernel::Done` | `type Done` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | One finished operation on a body, with what it changed. |
+| `Kernel::Edit` | `type Edit` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | The steps of one feature on one part, as one edit of that part. |
+| `Kernel::Featured` | `type Featured` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | A body proved by the contract, with what the feature changed and its report. |
+| `Kernel::MakeError` | `type MakeError` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | Why a body or a region was not made. |
+| `Kernel::BooleanError` | `type BooleanError` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | Why a Boolean failed. |
+| `Kernel::OffsetError` | `type OffsetError` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | Why a face offset failed. |
+| `Kernel::ContractError` | `type ContractError` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | Why the contract failed or was not decided. |
+| `Kernel::resolution` | `fn resolution(cx: &Self::Cx<'_>) -> Resolution` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | The document's resolution. |
+| `Kernel::budget` | `fn budget(cx: &Self::Cx<'_>) -> Budget` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | A fresh budget for one step of plain-value work. |
+| `Kernel::stop` | `fn stop<'s>(cx: &'s Self::Cx<'_>) -> &'s Stop` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | The stop the work polls. |
+| `Kernel::classify` | `fn classify(e: KernelError<'_, Self>) -> (ErrorKind, &'static str)` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | What to do about a kernel error, and its stable name. |
+| `Kernel::region_error` | `fn region_error(e: PlanarError) -> Self::MakeError` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | A region the planar layer refused, as the kernel's make error. |
+| `Kernel::extrude` | `fn extrude(region: &Region, frame: &Frame, span: [f64; 2], cx: &mut Self::Cx<'_>) -> Result<Self::Body, Self::MakeError>` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | `region` (in `frame`'s x, y plane) extruded along `frame`'s z axis over `from..to`. |
+| `Kernel::revolve` | `fn revolve(region: &Region, frame: &Frame, cx: &mut Self::Cx<'_>) -> Result<Self::Body, Self::MakeError>` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | `region` (in `frame`'s x, y plane) turned once about `frame`'s y axis. |
+| `Kernel::boolean` | `fn boolean(a: &Self::Body, b: &Self::Body, op: Combine, cx: &mut Self::Cx<'_>) -> Result<Self::Done, Self::BooleanError>` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | `a` combined with `b`; both are only read. |
+| `Kernel::done_body` | `fn done_body(done: &Self::Done) -> &Self::Body` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | The body a finished operation made. |
+| `Kernel::edit` | `fn edit(body: &Self::Body, cx: &mut Self::Cx<'_>) -> Self::Edit` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | An edit of `body` with no steps yet; what the kernel notes from here on is the edit's. |
+| `Kernel::edit_body` | `fn edit_body(edit: &Self::Edit) -> &Self::Body` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | The part as the edit has it so far. |
+| `Kernel::edit_boolean` | `fn edit_boolean(edit: &mut Self::Edit, tool: &Self::Body, op: Combine, cx: &mut Self::Cx<'_>) -> Result<bool, Self::BooleanError>` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | The edit's part combined with `tool`: `Kernel::boolean` as the edit's next step. Returns whether the step changed nothing; it is the edit's either way. |
+| `Kernel::edit_offset` | `fn edit_offset(edit: &mut Self::Edit, faces: &[Self::Face], by: f64, cx: &mut Self::Cx<'_>) -> Result<(), Self::OffsetError>` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | The edit's part with each of `faces` moved out by `by` along its normal, every face next to them carried on or cut back on its own surface, as the edit's next step. |
+| `Kernel::rejoin` | `fn rejoin(edit: &mut Self::Edit, input: &Self::Body, tool: &Self::Body, part: Self::Edit, cx: &mut Self::Cx<'_>) -> Result<(), Self::BooleanError>` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | A stretch replaced, as the edit's next step: `input` less `tool`, joined with `part` (an edit of `input` cut down to `tool` and changed). |
+| `Kernel::prove_made` | `fn prove_made(body: Self::Body, work: u64, cx: &mut Self::Cx<'_>) -> Result<Self::Featured, Self::ContractError>` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | The contract on a body made from nothing, with `work` the plain-value work counted. |
+| `Kernel::prove_edit` | `fn prove_edit(edit: Self::Edit, base: &Self::Body, cx: &mut Self::Cx<'_>) -> Result<Self::Featured, Self::ContractError>` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | The contract on the whole edit of `base`. |
+| `Kernel::box_in` | `fn box_in(body: &Self::Body, map: &Affine, cx: &mut Self::Cx<'_>) -> Option<Extent3d>` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | The exact box of `body` moved by the rigid map `map`; none where it cannot be read. |
+| `Kernel::tight_box` | `fn tight_box(body: &Self::Body, cx: &mut Self::Cx<'_>) -> Option<Extent3d>` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | The exact box of `body`; none where it cannot be read. |
+| `Kernel::is_empty` | `fn is_empty(body: &Self::Body) -> bool` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | Whether `body` has no faces. |
+| `Kernel::plane_frames` | `fn plane_frames(body: &Self::Body) -> Vec<Frame>` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | The frames of `body`'s plane faces, in the body's face order. |
+| `Kernel::band_faces` | `fn band_faces(body: &Self::Body, seat: &SeatFrame, radius: f64, near: &Near) -> Vec<Self::Face>` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | The faces of `body` that make the round face of `radius` on `seat` (none where it cannot be read). |
+| `Kernel::whole_band` | `fn whole_band(body: &Self::Body, seat: &SeatFrame, radius: f64, near: &Near) -> bool` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | Whether the round face of `radius` on `seat` is a whole band of `body`: nothing opens in it. False where it cannot be read. |
 | `scx_gears::Params` | `trait Params: Record` | [params.rs](../../crates/scx-gears/src/params.rs) | A feature's parameters: a `Record` of plain values (numbers, tags, ids, lists), each of which writes one way (R24). |
 | `Params::FEATURE` | `const FEATURE: Feature` | [params.rs](../../crates/scx-gears/src/params.rs) | The feature these parameters belong to. |
 
@@ -60,15 +95,13 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_gears::FeatureError` | `enum FeatureError<C>` | [error.rs](../../crates/scx-gears/src/error.rs) | Why a feature gave no body. Every variant names its step. `C` is the feature's own cause for an operation it called. |
+| `scx_gears::FeatureError` | `enum FeatureError<K: Kernel, C>` | [error.rs](../../crates/scx-gears/src/error.rs) | Why a feature gave no body. Every variant names its step. `K` is the kernel the feature ran on; `C` is the feature's own cause for an operation it called. |
 | `FeatureError::step` | `const fn step(&self) -> StepName` | [error.rs](../../crates/scx-gears/src/error.rs) | The step that failed. |
 | `FeatureError::kind` | `fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-gears/src/error.rs) | What the caller can do about it, read from the cause. |
 | `FeatureError::name` | `fn name(&self) -> &'static str` | [error.rs](../../crates/scx-gears/src/error.rs) | The cause's stable name. |
-| `scx_gears::ParamError` | `enum ParamError` | [params.rs](../../crates/scx-gears/src/params.rs) | Why parameters did not encode or decode. |
-| `ParamError::kind` | `fn kind(&self) -> ErrorKind` | [params.rs](../../crates/scx-gears/src/params.rs) | What the caller can do about it. |
-| `ParamError::name` | `fn name(&self) -> &'static str` | [params.rs](../../crates/scx-gears/src/params.rs) | The cause's stable name. |
-| `scx_gears::SplineCause` | `enum SplineCause` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | Why a spline feature gave no body. |
-| `scx_gears::ToothedCause` | `enum ToothedCause` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | Why a toothed body was not made. |
+| `scx_gears::KernelError` | `enum KernelError<'a, K: Kernel + ?Sized>` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | A kernel error a gear feature met, by the operation that gave it. |
+| `scx_gears::SplineCause` | `enum SplineCause<K: Kernel>` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | Why a spline feature gave no body, on the kernel `K`. |
+| `scx_gears::ToothedCause` | `enum ToothedCause<K: Kernel>` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | Why a toothed body was not made, on the kernel `K`. |
 
 ### Constants, statics and macros
 
@@ -85,12 +118,14 @@ Names a `pub use` makes public at a path other than where they are defined.
 |---|---|---|---|
 | `scx_gears::Canonical` | `Canonical` | [params.rs](../../crates/scx-gears/src/params.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::Caused` | `Caused` | [error.rs](../../crates/scx-gears/src/error.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
+| `scx_gears::Combine` | `Combine` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::Feature` | `Feature` | [params.rs](../../crates/scx-gears/src/params.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::FeatureError` | `FeatureError` | [error.rs](../../crates/scx-gears/src/error.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
-| `scx_gears::Featured` | `Featured` | [exit.rs](../../crates/scx-gears/src/exit.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::Fill` | `Fill` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::Fit` | `Fit` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::Gear` | `Gear` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
+| `scx_gears::Kernel` | `Kernel` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
+| `scx_gears::KernelError` | `KernelError` | [kernel.rs](../../crates/scx-gears/src/kernel.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::MAGIC` | `MAGIC` | [params.rs](../../crates/scx-gears/src/params.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::Measure` | `Measure` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::PIN_DEDENDUM` | `PIN_DEDENDUM` | [spline_record.rs](../../crates/scx-gears/src/spline_record.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
@@ -101,17 +136,18 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_gears::Spline` | `Spline` | [spline_record.rs](../../crates/scx-gears/src/spline_record.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::SplineBody` | `SplineBody` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::SplineCause` | `SplineCause` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
+| `scx_gears::SplineError` | `SplineError` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::Stage` | `Stage` | [error.rs](../../crates/scx-gears/src/error.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::StepName` | `StepName` | [error.rs](../../crates/scx-gears/src/error.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::Teeth` | `Teeth` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::ToothedBody` | `ToothedBody` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::ToothedCause` | `ToothedCause` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
+| `scx_gears::ToothedError` | `ToothedError` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::Unbuilt` | `Unbuilt` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
-| `scx_gears::exit` | `exit` | [exit.rs](../../crates/scx-gears/src/exit.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
-| `scx_gears::exit_since` | `exit_since` | [exit.rs](../../crates/scx-gears/src/exit.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::gear` | `gear` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::pin_record` | `pin_record` | [spline_record.rs](../../crates/scx-gears/src/spline_record.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::shaft_spline` | `shaft_spline` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 | `scx_gears::spline_body` | `spline_body` | [shaft_spline.rs](../../crates/scx-gears/src/shaft_spline.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
+| `scx_gears::toothed` | `toothed` | [toothed.rs](../../crates/scx-gears/src/toothed.rs) | [lib.rs](../../crates/scx-gears/src/lib.rs) |
 
 <!-- api:end -->

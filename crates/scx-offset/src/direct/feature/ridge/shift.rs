@@ -9,7 +9,7 @@ use super::{
 };
 use crate::direct::{end::scan, parallel_target};
 use crate::thin::outward_plane;
-use scx_num::math::{Affine, Vec3};
+use scx_num::math::{Affine, Point3, Vec3};
 use std::collections::BTreeMap;
 
 type Walls = BTreeMap<FaceId, Surface>;
@@ -19,33 +19,29 @@ fn targets(
     ids: &[FaceId],
     request: Request<'_>,
     pay: &mut dyn FnMut() -> Option<()>,
-) -> Option<Walls> {
+) -> Option<(Walls, Option<Affine>)> {
+    let motion = match request {
+        Request::Motion(by) => by.rigid(),
+        Request::Supports(_) => None,
+    };
     let mut walls = Walls::new();
     for (i, &id) in ids.iter().enumerate() {
         pay()?;
         let wall = body.face(id)?;
-        let (p, n) = outward_plane(wall)?;
+        let (_, n) = outward_plane(wall)?;
         let to = match request {
             Request::Motion(by) => {
-                let shift = match by {
-                    Motion::Offset(d) => n * d.mm(),
-                    Motion::Translate(v) => v,
-                    _ => return None,
+                let map = match by {
+                    Motion::Offset(d) => Affine::translation(n * d.mm()),
+                    _ => motion?,
                 };
-                wall.surface()
-                    .transformed(&Affine::translation(shift))
-                    .ok()?
-                    .0
+                wall.surface().transformed(&map).ok()?.0
             }
             Request::Supports(with) => {
-                let (face, plane @ Surface::Plane(q)) = with.get(i)? else {
+                let (face, plane @ Surface::Plane(_)) = with.get(i)? else {
                     return None;
                 };
-                let shift = n * (q.frame().origin() - p).dot(n);
-                if *face != id
-                    || q.frame().z().as_vec().cross(n).length() > 64. * f64::EPSILON
-                    || !parallel_target(body, wall.surface(), plane, shift)
-                {
+                if *face != id {
                     return None;
                 }
                 plane.clone()
@@ -55,7 +51,29 @@ fn targets(
             return None;
         }
     }
-    Some(walls)
+    Some((walls, motion))
+}
+
+// Measure each side with its own normal, including after a turn.
+// A replacement chart can face either way. Choose the side that
+// continues the old outside, leaving a square turn to the local edit.
+fn target_plane(
+    face: scx_brep::Face<'_>,
+    walls: &Walls,
+    motion: Option<&Affine>,
+) -> Option<(Point3, Vec3)> {
+    let (p, n) = outward_plane(face)?;
+    let Some(Surface::Plane(plane)) = walls.get(&face.id()) else {
+        return Some((p, n));
+    };
+    // A rigid motion carries the outside with it, even through a right
+    // angle. The face may use the back of its plane.
+    if let Some(map) = motion {
+        return Some((plane.frame().origin(), map.apply_vec(n)));
+    }
+    let m = plane.frame().z().as_vec();
+    let dot = n.dot(m);
+    (dot.abs() > 64. * f64::EPSILON).then(|| (plane.frame().origin(), m * dot.signum()))
 }
 
 fn crossed(a: f64, b: f64, zone: f64) -> bool {
@@ -69,6 +87,7 @@ fn crossed(a: f64, b: f64, zone: f64) -> bool {
 fn candidate(
     body: &Brep,
     walls: &Walls,
+    motion: Option<&Affine>,
     pay: &mut dyn FnMut() -> Option<()>,
 ) -> Option<(FaceId, Sphere)> {
     let mut ball = None;
@@ -90,17 +109,21 @@ fn candidate(
     let o = s.frame().origin();
     let r = s.radius().mm();
     let depths = |i| {
-        let (p, n) = outward_plane(body.face(i)?)?;
-        let q = match walls.get(&i) {
-            Some(Surface::Plane(t)) => t.frame().origin(),
-            _ => p,
-        };
-        Some((n, (p - o).dot(n), (q - o).dot(n)))
+        let face = body.face(i)?;
+        let depth = |(p, n): (Point3, Vec3)| (n, (p - o).dot(n));
+        Some((
+            depth(outward_plane(face)?),
+            depth(target_plane(face, walls, motion)?),
+        ))
+    };
+    let gap = |(n, u): (Vec3, f64), (m, v): (Vec3, f64)| {
+        let h = n.cross(m).length();
+        (h > 0.).then(|| scx_num::fmath::hypot(u, (v - n.dot(m) * u) / h) - r)
     };
     for &f in walls.keys() {
         pay()?;
-        let (n, u, a) = depths(f)?;
-        if u.min(a) > r + z {
+        let (before, after) = depths(f)?;
+        if before.1.min(after.1) > r + z {
             continue;
         }
         for edge in body.face(f)?.uses() {
@@ -109,14 +132,10 @@ fn candidate(
             if other == id {
                 continue;
             }
-            let (m, v, b) = depths(other)?;
-            let c = n.dot(m);
-            let h = n.cross(m).length();
-            let gap = |u: f64, v: f64| {
-                let w = (v - c * u) / h;
-                (u * u + w * w).sqrt() - r
-            };
-            if h > 0. && crossed(gap(u, v), gap(a, b), z) {
+            let (old, new) = depths(other)?;
+            if let (Some(a), Some(b)) = (gap(before, old), gap(after, new))
+                && crossed(a, b, z)
+            {
                 return Some((id, s));
             }
         }
@@ -307,17 +326,17 @@ fn whole(
 /// the moved stock has the same ridges: from each corner they lead to the
 /// same neighbours. Where a wall or a ridge would go, the healed stock
 /// cannot be moved, and the edit of the body as it is may still be.
-fn stands(stock: &Brep, with: &Walls, pay: &mut dyn FnMut() -> Option<()>) -> Option<()> {
+fn stands(
+    stock: &Brep,
+    with: &Walls,
+    motion: Option<&Affine>,
+    pay: &mut dyn FnMut() -> Option<()>,
+) -> Option<()> {
     let zone = stock.resolution().zone().mm();
     let mut planes = BTreeMap::new();
     for f in stock.faces() {
         pay()?;
-        let (p, n) = outward_plane(f)?;
-        let p = match with.get(&f.id()) {
-            Some(Surface::Plane(to)) => to.frame().origin(),
-            _ => p,
-        };
-        planes.insert(f.id(), (p, n));
+        planes.insert(f.id(), target_plane(f, with, motion)?);
     }
     for v in stock.vertices() {
         let mut at = std::collections::BTreeSet::new();
@@ -336,10 +355,17 @@ fn stands(stock: &Brep, with: &Walls, pay: &mut dyn FnMut() -> Option<()>) -> Op
             let sum = b.cross(c) * (p - o).dot(a)
                 + c.cross(a) * (q - o).dot(b)
                 + a.cross(b) * (r - o).dot(c);
-            o + sum * (1. / a.dot(b.cross(c)))
+            let det = a.dot(b.cross(c));
+            if det == 0. {
+                return None;
+            }
+            o + sum * (1. / det)
         } else {
             v.point()
         };
+        if !corner.is_finite() {
+            return None;
+        }
         for (f, &(p, n)) in &planes {
             pay()?;
             let inside = (corner - p).dot(n) < -zone;
@@ -359,10 +385,10 @@ pub(super) fn recut(
     budget: &mut Budget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
     let doc = *cx.doc;
-    let Some((id, ball, walls)) = scan(cx, budget, |pay| {
-        let walls = targets(body, ids, request, pay)?;
-        let (id, ball) = candidate(body, &walls, pay)?;
-        Some((id, ball, walls))
+    let Some((id, ball, walls, motion)) = scan(cx, budget, |pay| {
+        let (walls, motion) = targets(body, ids, request, pay)?;
+        let (id, ball) = candidate(body, &walls, motion.as_ref(), pay)?;
+        Some((id, ball, walls, motion))
     })?
     else {
         return Ok(None);
@@ -376,7 +402,7 @@ pub(super) fn recut(
         if !crate::polygons::convex(&base.body) {
             return None;
         }
-        stands(&base.body, &with, pay)?;
+        stands(&base.body, &with, motion.as_ref(), pay)?;
         Some((base, with.into_iter().collect::<Vec<_>>(), charts))
     })?
     else {
@@ -385,7 +411,15 @@ pub(super) fn recut(
     let moved = stage(
         cx,
         budget,
-        |cx| scx_local::replace_faces(&base.body, &with, cx).map_err(OffsetError::Local),
+        |cx| match request {
+            Request::Motion(by) => {
+                let picks = with.iter().map(|(i, _)| *i).collect::<Vec<_>>();
+                scx_local::move_faces(&base.body, &picks, by, cx).map_err(OffsetError::Local)
+            }
+            Request::Supports(_) => scx_local::replace_faces(&base.body, &with, cx)
+                .map(Done::kind)
+                .map_err(OffsetError::Local),
+        },
         |d| Some(&d.report),
     )?;
     if !crate::polygons::convex(&moved.body)

@@ -7,17 +7,18 @@
 //! Patches meet C^1 (a [`crate::surface::HermiteNet`]'s lines), and a piece whose trim
 //! enclosure meets a line is treated as crossing it: there `g` with `d = 0` is only C^1 (its
 //! `g''` jumps), and `g` with `d != 0` only Lipschitz (the normal is C^0 across the line, so
-//! `g'` jumps). Four enclosures of `max |g|` over a piece `[a, b]`, `h = b - a`, are compared:
+//! `g'` jumps). On a piece `[a, b]` let `h = b - a`, `m` be the rounded midpoint and
+//! `r = max(m - a, b - m)`. Four enclosures of `max |g|` are compared:
 //!
 //! - **second order**: `max(|g(a)|, |g(b)|) + h^2/8 sup|g''|` (the chord of `g` is a convex
 //!   combination of the end values, and each coordinate leaves it by at most
 //!   `(t - a)(b - t)/2 sup|g_i''|`); valid for `g` C^1 with bounded `g''`, so across a line
 //!   only with `d = 0`; with `d != 0` a piece across a line takes the first-order form;
-//! - **centred second order**: the same, with `sup|g''|` taken as `|g''(m)| + h/2 sup|g'''|`
-//!   at the middle `m` where that is smaller (third-order jets over the piece); valid only
+//! - **centred second order**: the same, with `sup|g''|` taken as `|g''(m)| + r sup|g'''|`
+//!   where that is smaller (third-order jets over the piece); valid only
 //!   where `g''` is continuous, so only on a piece within one patch. Across a line it takes
 //!   the plain `sup|g''|` (`d = 0`) or the first-order form (`d != 0`);
-//! - **first order (Lipschitz)**: `|g(m)| + h/2 sup|g'|` at the middle `m`;
+//! - **first order (Lipschitz)**: `|g(m)| + r sup|g'|`;
 //! - **direct**: the interval extension of `|g|` over the piece.
 //!
 //! Every enclosure is evaluated with outward-rounded intervals through jets (second order,
@@ -54,11 +55,10 @@ use crate::surface::{Frame, Surface};
 pub enum Method {
     /// End values plus `h^2/8 sup|g''|`.
     Second,
-    /// As [`Method::Second`], with `sup|g''|` in centred form: `|g''(m)| + h/2 sup|g'''|`
-    /// at the middle `m` (the smaller of that and the plain enclosure, coordinate by
-    /// coordinate).
+    /// As [`Method::Second`], with `sup|g''|` bounded by `|g''(m)| + r sup|g'''|`
+    /// or the plain enclosure, whichever is smaller in each coordinate.
     Centred,
-    /// Middle value plus `h/2 sup|g'|`.
+    /// Middle value plus `r sup|g'|`, where `r` reaches the farther end.
     Lipschitz,
     /// The interval extension of `|g|`.
     Direct,
@@ -127,12 +127,20 @@ pub fn offset_point<T: TayScalar>(f: &Frame<T>, d: f64) -> V3<T> {
 }
 
 fn hull_jet(a: Jet<Ci>, b: Jet<Ci>) -> Jet<Ci> {
-    Jet { v: a.v.hull(b.v), d: a.d.hull(b.d), dd: a.dd.hull(b.dd), ddd: a.ddd.hull(b.ddd) }
+    Jet {
+        v: a.v.hull(b.v),
+        d: a.d.hull(b.d),
+        dd: a.dd.hull(b.dd),
+        ddd: a.ddd.hull(b.ddd),
+    }
 }
 
 fn clip(j: Jet<Ci>, lo: f64, hi: f64) -> Option<Jet<Ci>> {
     let (l, h) = (j.v.0.lo.max(lo), j.v.0.hi.min(hi));
-    (l <= h).then_some(Jet { v: Ci::span(l, h), ..j })
+    (l <= h).then_some(Jet {
+        v: Ci::span(l, h),
+        ..j
+    })
 }
 
 /// The frame of `surf` over every parameter the jets' values hold: each patch the box meets
@@ -143,7 +151,13 @@ fn clip(j: Jet<Ci>, lo: f64, hi: f64) -> Option<Jet<Ci>> {
 pub fn frame_ci<S: Surface>(surf: &S, u: Jet<Ci>, v: Jet<Ci>) -> Option<(Frame<Ci>, bool)> {
     let [u0, u1, v0, v1] = surf.domain();
     let (ui, vi) = (u.v.0, v.v.0);
-    if !(ui.is_finite() && vi.is_finite() && ui.lo >= u0 && ui.hi <= u1 && vi.lo >= v0 && vi.hi <= v1) {
+    if !(ui.is_finite()
+        && vi.is_finite()
+        && ui.lo >= u0
+        && ui.hi <= u1
+        && vi.lo >= v0
+        && vi.hi <= v1)
+    {
         return None;
     }
     let mut out: Option<Frame<Ci>> = None;
@@ -232,12 +246,31 @@ impl<S: Surface> Problem<S> {
         let trim = Hermite::fit(gamma, t0, t1, n_trim);
         let on = |t: f64| {
             let (p, m) = gamma(t);
-            let f = frame_f64(&surf, Jet { v: p[0], d: m[0], dd: 0.0, ddd: 0.0 }, Jet { v: p[1], d: m[1], dd: 0.0, ddd: 0.0 });
+            let f = frame_f64(
+                &surf,
+                Jet {
+                    v: p[0],
+                    d: m[0],
+                    dd: 0.0,
+                    ddd: 0.0,
+                },
+                Jet {
+                    v: p[1],
+                    d: m[1],
+                    dd: 0.0,
+                    ddd: 0.0,
+                },
+            );
             let q = offset_point(&f, d);
             ([q[0].v, q[1].v, q[2].v], [q[0].d, q[1].d, q[2].d])
         };
         let edge = Hermite::fit(on, t0, t1, n_edge);
-        Self { surf, d, trim, edge }
+        Self {
+            surf,
+            d,
+            trim,
+            edge,
+        }
     }
 
     /// The parameter range.
@@ -315,7 +348,8 @@ impl<S: Surface> Problem<S> {
     /// `|g(t)|` enclosed (the whole line where not enclosed).
     fn norm_at(&self, t: f64) -> Ivl {
         let (kc, ke) = (self.trim.span(t, t), self.edge.span(t, t));
-        self.g_ci(Jet::var(Ci::point(t)), kc, ke).map_or(Ivl::whole(), |(g, _)| norm_v(&g))
+        self.g_ci(Jet::var(Ci::point(t)), kc, ke)
+            .map_or(Ivl::whole(), |(g, _)| norm_v(&g))
     }
 
     /// Upper bound of `|g|` on `[a, b]` by `method`, a value proved attained, and `|g|` at
@@ -327,13 +361,13 @@ impl<S: Surface> Problem<S> {
     ///   takes the plain `sup|g''|` there (review-55, P1);
     /// - with `d != 0`, the normal is only C^0 across the line, so `g'` jumps and no
     ///   second-order form holds; `Second` and `Centred` take the first-order form
-    ///   `|g(m)| + h/2 sup|g'|` there, which needs only `g` Lipschitz (review-55, P2).
+    ///   `|g(m)| + r sup|g'|` there, which needs only `g` Lipschitz (review-55, P2).
     fn enclose(&self, a: f64, b: f64, na: Ivl, nb: Ivl, method: Method) -> (f64, f64, Option<Ivl>) {
         let (kc, ke) = (self.trim.span(a, b), self.edge.span(a, b));
         let t = Jet::var(Ci::span(a, b));
         let h = Ci::point(b) - Ci::point(a);
+        let mid = a.midpoint(b);
         if method == Method::Centred {
-            let mid = 0.5 * (a + b);
             let gm = self.g_ci(Jet::var(Ci::point(mid)), kc, ke);
             set_third(true);
             let g = self.g_ci(t, kc, ke);
@@ -342,21 +376,25 @@ impl<S: Surface> Problem<S> {
                 return (f64::INFINITY, 0.0, None);
             };
             let nm = norm_v(&gm);
+            let r = reach(t.v, mid);
             if across && self.d != 0.0 {
-                return first_order(&g, nm, na, nb, h);
+                return first_order(&g, nm, na, nb, r);
             }
-            let half = h / Ci::point(2.0);
             let m: [Ci; 3] = core::array::from_fn(|i| {
                 let plain = g[i].dd.0.mag();
                 if across {
                     return Ci(Ivl::from(plain));
                 }
-                let centred = Ci(Ivl::from(gm[i].dd.0.mag())) + half * Ci(Ivl::from(g[i].ddd.0.mag()));
+                let centred = Ci::point(gm[i].dd.0.mag()) + r * Ci::point(g[i].ddd.0.mag());
                 Ci(Ivl::from(centred.0.hi.min(plain)))
             });
             let ends = Ci(Ivl::from(na.hi.max(nb.hi)));
             let up = ends + h * h * Ci(norm_mags(m)) / Ci::point(8.0);
-            return (finite_or_inf(up.0.hi), na.lo.max(nb.lo).max(nm.lo), Some(nm));
+            return (
+                finite_or_inf(up.0.hi),
+                na.lo.max(nb.lo).max(nm.lo),
+                Some(nm),
+            );
         }
         let Some((g, across)) = self.g_ci(t, kc, ke) else {
             return (f64::INFINITY, 0.0, None);
@@ -364,22 +402,15 @@ impl<S: Surface> Problem<S> {
         match method {
             Method::Second => {
                 if across && self.d != 0.0 {
-                    return first_order(&g, self.norm_at(0.5 * (a + b)), na, nb, h);
+                    return first_order(&g, self.norm_at(mid), na, nb, reach(t.v, mid));
                 }
                 let m = norm_mags([g[0].dd, g[1].dd, g[2].dd]);
                 let ends = Ci(Ivl::from(na.hi.max(nb.hi)));
                 let up = ends + h * h * Ci(m) / Ci::point(8.0);
                 (finite_or_inf(up.0.hi), na.lo.max(nb.lo), None)
             }
-            Method::Lipschitz => {
-                let mid = 0.5 * (a + b);
-                let nm = self.norm_at(mid);
-                let m = norm_mags([g[0].d, g[1].d, g[2].d]);
-                let up = Ci(Ivl::from(nm.hi)) + h * Ci(m) / Ci::point(2.0);
-                (finite_or_inf(up.0.hi), nm.lo, None)
-            }
+            Method::Lipschitz => first_order(&g, self.norm_at(mid), na, nb, reach(t.v, mid)),
             Method::Direct => {
-                let mid = 0.5 * (a + b);
                 let nm = self.norm_at(mid);
                 (finite_or_inf(norm_v(&g).hi), nm.lo, None)
             }
@@ -392,13 +423,19 @@ impl<S: Surface> Problem<S> {
     /// `max |g|` over `[a, b]`.
     pub fn piece_bound(&self, a: f64, b: f64, method: Method) -> f64 {
         let second = matches!(method, Method::Second | Method::Centred);
-        let (na, nb) = if second { (self.norm_at(a), self.norm_at(b)) } else { (Ivl::from(0.0), Ivl::from(0.0)) };
+        let (na, nb) = if second {
+            (self.norm_at(a), self.norm_at(b))
+        } else {
+            (Ivl::from(0.0), Ivl::from(0.0))
+        };
         self.enclose(a, b, na, nb, method).0
     }
 
     /// `max |g|` over `[a, b]` by sampling `n` equal steps (a reference for one piece).
     pub fn sampled_on(&self, a: f64, b: f64, n: usize) -> f64 {
-        (0..=n).map(|i| self.gap_f64(a + (b - a) * i as f64 / n as f64)).fold(0.0, f64::max)
+        (0..=n)
+            .map(|i| self.gap_f64(a + (b - a) * i as f64 / n as f64))
+            .fold(0.0, f64::max)
     }
 
     /// The certified bound of `max |g|` over the whole parameter range.
@@ -407,8 +444,11 @@ impl<S: Surface> Problem<S> {
         let ops0 = ops();
         let cuts = self.cuts();
         let second = matches!(method, Method::Second | Method::Centred);
-        let ends: Vec<Ivl> =
-            if second { cuts.iter().map(|&t| self.norm_at(t)).collect() } else { vec![Ivl::from(0.0); cuts.len()] };
+        let ends: Vec<Ivl> = if second {
+            cuts.iter().map(|&t| self.norm_at(t)).collect()
+        } else {
+            vec![Ivl::from(0.0); cuts.len()]
+        };
         let mut heap = BinaryHeap::new();
         let mut lower = 0.0_f64;
         for w in 0..cuts.len() - 1 {
@@ -416,7 +456,15 @@ impl<S: Surface> Problem<S> {
             let (na, nb) = (ends[w], ends[w + 1]);
             let (upper, lo, mid) = self.enclose(a, b, na, nb, method);
             lower = lower.max(lo);
-            heap.push(Piece { a, b, na, nb, mid, upper, depth: 0 });
+            heap.push(Piece {
+                a,
+                b,
+                na,
+                nb,
+                mid,
+                upper,
+                depth: 0,
+            });
         }
         let resolved;
         loop {
@@ -437,7 +485,7 @@ impl<S: Surface> Problem<S> {
                 break;
             }
             heap.pop();
-            let m = 0.5 * (top.a + top.b);
+            let m = top.a.midpoint(top.b);
             let nm = match (second, top.mid) {
                 (true, Some(x)) => x,
                 (true, None) => self.norm_at(m),
@@ -446,11 +494,26 @@ impl<S: Surface> Problem<S> {
             for (a, b, na, nb) in [(top.a, m, top.na, nm), (m, top.b, nm, top.nb)] {
                 let (upper, lo, mid) = self.enclose(a, b, na, nb, method);
                 lower = lower.max(lo);
-                heap.push(Piece { a, b, na, nb, mid, upper, depth: top.depth + 1 });
+                heap.push(Piece {
+                    a,
+                    b,
+                    na,
+                    nb,
+                    mid,
+                    upper,
+                    depth: top.depth + 1,
+                });
             }
         }
         let bound = heap.peek().map_or(0.0, |p| p.upper);
-        Outcome { bound, lower, pieces: heap.len(), ops: ops() - ops0, secs: start.elapsed().as_secs_f64(), resolved }
+        Outcome {
+            bound,
+            lower,
+            pieces: heap.len(),
+            ops: ops() - ops0,
+            secs: start.elapsed().as_secs_f64(),
+            resolved,
+        }
     }
 
     /// `max |g|` by dense sampling (`n` equal steps), each of the 32 largest local maxima
@@ -459,8 +522,9 @@ impl<S: Surface> Problem<S> {
         let [t0, t1] = self.range();
         let at = |i: usize| t0 + (t1 - t0) * i as f64 / n as f64;
         let vals: Vec<f64> = (0..=n).map(|i| self.gap_f64(at(i))).collect();
-        let mut peaks: Vec<usize> =
-            (0..=n).filter(|&i| (i == 0 || vals[i] >= vals[i - 1]) && (i == n || vals[i] >= vals[i + 1])).collect();
+        let mut peaks: Vec<usize> = (0..=n)
+            .filter(|&i| (i == 0 || vals[i] >= vals[i - 1]) && (i == n || vals[i] >= vals[i + 1]))
+            .collect();
         peaks.sort_by(|&x, &y| vals[y].total_cmp(&vals[x]));
         peaks.truncate(32);
         let mut best = (0.0, t0);
@@ -486,12 +550,22 @@ impl<S: Surface> Problem<S> {
     }
 }
 
-/// The first-order form on a piece of width `h`: `|g(m)| + h/2 sup|g'|`, with `nm = |g(m)|`
+/// Subtract the evaluation point from the whole piece with outward rounding.
+/// The larger magnitude covers both ends even when the midpoint rounded to one of them.
+fn reach(piece: Ci, mid: f64) -> Ci {
+    Ci::point((piece - Ci::point(mid)).0.mag())
+}
+
+/// The first-order form `|g(m)| + r sup|g'|`, with `nm = |g(m)|`
 /// enclosed and `g`'s jets over the piece. Valid for any Lipschitz `g`, `g'` jumps included.
-fn first_order(g: &V3<Ci>, nm: Ivl, na: Ivl, nb: Ivl, h: Ci) -> (f64, f64, Option<Ivl>) {
+fn first_order(g: &V3<Ci>, nm: Ivl, na: Ivl, nb: Ivl, r: Ci) -> (f64, f64, Option<Ivl>) {
     let m = norm_mags([g[0].d, g[1].d, g[2].d]);
-    let up = Ci(Ivl::from(nm.hi)) + h * Ci(m) / Ci::point(2.0);
-    (finite_or_inf(up.0.hi), na.lo.max(nb.lo).max(nm.lo), Some(nm))
+    let up = Ci::point(nm.hi) + r * Ci(m);
+    (
+        finite_or_inf(up.0.hi),
+        na.lo.max(nb.lo).max(nm.lo),
+        Some(nm),
+    )
 }
 
 fn finite_or_inf(x: f64) -> f64 {
@@ -500,4 +574,12 @@ fn finite_or_inf(x: f64) -> f64 {
     } else {
         x
     }
+}
+
+#[test]
+fn reach_rounds_an_inexact_distance_outwards() {
+    // The farther distance 1/2 + 2^-54 rounds down to 1/2 in binary64.
+    let a = -f64::EPSILON / 4.0;
+    let r = reach(Ci::span(a, 1.0), a.midpoint(1.0));
+    assert!(r.0.hi.is_finite() && r.0.hi > 0.5);
 }

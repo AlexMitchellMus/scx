@@ -2487,6 +2487,13 @@ fn search_within<'a>(
                 let round = ROUND * (scale(&pa.bx()) + scale(&pb.bx()));
                 lo = lo.max(g * (1.0 - ROUND) - round);
             }
+            if lo <= enough
+                && lo < best.upper
+                && let Some(g) = heap.discs.gap(&pa, &pb, budget, stop)?
+            {
+                let round = ROUND * (scale(&pa.bx()) + scale(&pb.bx()));
+                lo = lo.max(g * (1.0 - ROUND) - round);
+            }
             if lo < best.upper {
                 let along = axis.gap(&pa, &pb, false).filter(|&g| g > telling);
                 lo = lo.max(along.unwrap_or(0.0));
@@ -2820,6 +2827,8 @@ struct Queue<'a> {
     nested: nested::Nested,
     /// The tube bounds of the faces and edges of the pairs ([`tube`]).
     tubes: tube::Tubes,
+    /// The discs of their plane faces, for a cap beside another plane face.
+    discs: profile::Discs,
 }
 
 impl<'a> Queue<'a> {
@@ -2831,6 +2840,7 @@ impl<'a> Queue<'a> {
             queued: 0,
             nested: nested::Nested::default(),
             tubes: tube::Tubes::default(),
+            discs: profile::Discs::default(),
         }
     }
 
