@@ -175907,3 +175907,9 @@ line with a flat triangle and past its end is at its distance, where both copies
 - 148 STEP files of the repository, 609 answers: 139 files keep their bits and cells. Nine have a knot within 8 eps of another end; their enclosures overlap main's. Instructions: median +0.1%, at most +1.2%, but +9% on one elliptic ring (57,119 to 74,246 cells).
 - Open, on main too and repaired in #1029: a corner of the 3-D edge alone, and a pcurve with a moved parameter.
 - sampled: none. retries: none. slow-downs: the nine files above.
+
+## PF10864 as built (12-28, PR #1067 by maxwxyz, issue #1038): a benchmark case refuses unequal input counts in every build
+
+`Case::map` and `Case::fold` (`scx-bench`, `case.rs`) store one count, and criterion divides both sides' times by it. They compared the two sides' counts with debug assertions on only, so an optimized run of a case with two scx inputs and one of the pin's would have shown the pin at twice its rate. Now both ask `batch_len` when the case is made, before either side runs and outside what is timed. It panics with the case's name and both counts. The box tree's own check, that no seeded box is lost in the conversion, holds in every build too.
+
+No count of a present case changes: each one takes its inputs from `same`, from `both` (a value one side refuses is left out of both), as one value a side, or from the box tree's checked sets. A tree's self pairs still give each side one tree, with the number of boxes as the unit.
