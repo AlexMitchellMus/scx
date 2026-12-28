@@ -638,6 +638,38 @@ mod circular_sections {
         assert!(most > 4.9e-7, "{most}");
     }
 
+    /// A normal leaning by `t` = 2^-i makes the frame's second axis 1 + t^2 long, stored as 1: at `y`
+    /// along it the circle drawn is `y t^2` beyond its summed centre. That is a part of the zone at
+    /// a large `y`, also where the square of `t^2` is under the smallest double (from i = 269).
+    #[test]
+    fn a_second_axis_rounded_by_very_little_is_stated_at_a_great_length() {
+        let two = |k: i32| scx_num::fmath::powi(2.0, k);
+        let pair = |i: i32, y: f64| {
+            let t = two(-i);
+            made(&[(0.0, 20.0), (16.0, 8.0)].map(|(z, radius)| {
+                let mut s = circle(z, radius);
+                s.frame = frame([t * z, -y, z], [t, 0.0, 1.0], [1.0, 0.0, -t]);
+                if let [Segment::Circle { centre, .. }] = s.segments.as_mut_slice() {
+                    *centre = Point2::new(0.0, y);
+                }
+                s
+            }))
+        };
+        for i in [200, 267, 268, 269, 270, 300] {
+            // 2^-16 off, past a quarter of the zone: the circles keep their net.
+            let (sheet, through) = pair(i, two(2 * i - 16));
+            assert!(!cone(&sheet), "{i}: {through}");
+            // 2^-20 off: a cone, which states it.
+            let (sheet, through) = pair(i, two(2 * i - 20));
+            assert!(cone(&sheet), "{i}: {through}");
+            let off = two(-20);
+            assert!(
+                off <= through && through <= off + 1e-12,
+                "{i}: {off} {through}"
+            );
+        }
+    }
+
     /// The sheet and the distance stated of it.
     fn made(sections: &[Section]) -> (Brep, f64) {
         let made = with_cx(|cx| loft_uncapped(sections, &Loft::default(), cx)).unwrap();

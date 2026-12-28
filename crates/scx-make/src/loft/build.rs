@@ -73,7 +73,7 @@ use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::eft::{two_prod, two_sum};
 use scx_num::extent2d::Extent2d;
-use scx_num::interval::{norm3_upper, round_up};
+use scx_num::interval::{Ivl, norm3_upper, round_up};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::End as Held;
 use scx_nurbs::fit::averaging_repeated;
@@ -804,45 +804,66 @@ const fn sizes(v: Vec3) -> Vec3 {
     Vec3::new(v.x.abs(), v.y.abs(), v.z.abs())
 }
 
-/// What rounding took off `a b + c d` as the machine sums it: the exact value less the rounded one.
-fn lost_of_two([a, b]: [f64; 2], [c, d]: [f64; 2]) -> f64 {
-    let ((p, e), (q, f)) = (two_prod(a, b), two_prod(c, d));
-    e + f + two_sum(p, q).1
+/// The exact product `a b` as its double and an enclosure of the rest, one ulp to each side: the
+/// rest of a product near the smallest double is itself rounded.
+fn product_and_rest(a: f64, b: f64) -> (f64, Ivl) {
+    let (p, e) = two_prod(a, b);
+    (p, Ivl::outward_ulp(e, e))
+}
+
+/// The most rounding took off `o + a b + c d` as the machine sums it, first `o + a b`.
+fn lost_of_sum(o: f64, [a, b]: [f64; 2], [c, d]: [f64; 2]) -> f64 {
+    let ((p, e), (q, f)) = (product_and_rest(a, b), product_and_rest(c, d));
+    let (s, g) = two_sum(o, p);
+    let (_, h) = two_sum(s, q);
+    e.add_ulp(f)
+        .add_ulp(Ivl::from(g))
+        .add_ulp(Ivl::from(h))
+        .mag()
+}
+
+/// The most `u . v`, read exactly, is from `whole`.
+fn off_whole(u: Vec3, v: Vec3, whole: f64) -> f64 {
+    let times = |a: f64, b: f64| Ivl::from(a).mul_ulp(Ivl::from(b));
+    times(u.x, v.x)
+        .add_ulp(times(u.y, v.y))
+        .add_ulp(times(u.z, v.z))
+        .sub_ulp(Ivl::from(whole))
+        .mag()
 }
 
 /// How far, at most, the circle `(x, y)`, `radius` in the plane of `frame` stands, read exactly from
 /// the numbers stored, from the one of that radius about the centre as summed, square to the
 /// frame's normal. A plane drawn far from its circle rounds two products as long as the way between
-/// them, and what they lose is seen in no number of the sum once they have cancelled.
+/// them, and what they lose is seen in no number of the sum once they have cancelled. Infinite where
+/// the numbers leave the range.
 fn placing_lost(frame: &scx_num::frame::Frame, [x, y]: [f64; 2], radius: f64) -> f64 {
     let (a, b, n) = (*frame.x(), *frame.y(), *frame.z());
-    // The sum's three terms, in the order `Ring::of` takes them.
-    let along = |o: f64, a: f64, b: f64| {
-        let ((p, e), (q, f)) = (two_prod(a, x), two_prod(b, y));
-        let (s, g) = two_sum(o, p);
-        let h = two_sum(s, q).1;
-        // the parts themselves are summed with a few roundings of theirs
-        (e + f + g + h).abs() + gamma(4) * (e.abs() + f.abs() + g.abs() + h.abs())
-    };
-    // The second axis is not stored but the product of the other two, rounded.
-    let turned = Vec3::new(
-        lost_of_two([n.y, a.z], [-n.z, a.y]),
-        lost_of_two([n.z, a.x], [-n.x, a.z]),
-        lost_of_two([n.x, a.y], [-n.y, a.x]),
-    );
     let o = frame.origin();
+    // The sum's three terms, in the order `Ring::of` takes them.
     let centre = norm3_upper([
-        along(o.x, a.x, b.x),
-        along(o.y, a.y, b.y),
-        along(o.z, a.z, b.z),
+        lost_of_sum(o.x, [a.x, x], [b.x, y]),
+        lost_of_sum(o.y, [a.y, x], [b.y, y]),
+        lost_of_sum(o.z, [a.z, x], [b.z, y]),
     ]);
-    // The axes are square and of length one within what a frame takes.
-    let askew = (a.dot(a) - 1.0).abs()
-        + (b.dot(b) - 1.0).abs()
-        + a.dot(b).abs()
-        + a.dot(n).abs()
-        + b.dot(n).abs();
-    round_up(centre + turned.length() * (y.abs() + radius) * (1.0 + gamma(8)) + askew * radius)
+    // The second axis is not stored but the product of the other two, rounded. The rests may be
+    // far under the root of the smallest double and still count, times a large `y`.
+    let turned = norm3_upper([
+        lost_of_sum(0.0, [n.y, a.z], [-n.z, a.y]),
+        lost_of_sum(0.0, [n.z, a.x], [-n.x, a.z]),
+        lost_of_sum(0.0, [n.x, a.y], [-n.y, a.x]),
+    ]);
+    // The axes are square and of length one only within what a frame takes. The first is then off
+    // its place in the plane by what it leans and is too long, the second by that and the normal's
+    // length: under three times the sum.
+    let askew = 3.0 * (off_whole(a, n, 0.0) + off_whole(a, a, 1.0) + off_whole(n, n, 1.0));
+    let lost = Ivl::from(turned)
+        .mul_ulp(Ivl::from(y.abs()).add_ulp(Ivl::from(radius)))
+        .add_ulp(Ivl::from(askew).mul_ulp(Ivl::from(radius)))
+        .add_ulp(Ivl::from(centre))
+        .hi;
+    // `askew` itself is summed with a few roundings of its own.
+    round_up(lost * (1.0 + gamma(8)))
 }
 
 /// A circle of a section, placed: its centre, its radius, its plane's normal along the loft, `off`,
@@ -883,9 +904,9 @@ impl Ring {
     /// normal onto the other.
     fn from(&self, centre: Point3, radius: f64, axis: Vec3) -> f64 {
         self.lost
-            + (centre - self.centre).length()
+            + norm3_upper((centre - self.centre).to_array())
             + (radius - self.radius).abs()
-            + (axis - self.normal).length() * self.radius
+            + norm3_upper((axis - self.normal).to_array()) * self.radius
     }
 }
 
