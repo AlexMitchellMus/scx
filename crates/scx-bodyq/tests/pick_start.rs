@@ -17,9 +17,11 @@ use scx_brep::{Brep, Document, Edge, EdgeShape, Entity, EntityKind};
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath::{self, hypot};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_testkit::bodies::made::wire;
 
 /// More than any coincidence of these bodies.
@@ -66,9 +68,115 @@ fn an_edge_that_comes_from_behind_the_start_and_goes_back_is_picked_there() {
     }
 }
 
+/// The polyline through `at` in the plane y = 0, each its x and z, a unit of the parameter apart.
+fn zigzag(at: &[[f64; 2]]) -> (Curve, [f64; 2]) {
+    #[allow(clippy::cast_precision_loss)]
+    let mut knots: Vec<f64> = (0..at.len()).map(|k| k as f64).collect();
+    let last = knots[knots.len() - 1];
+    knots.insert(0, 0.0);
+    knots.push(last);
+    let points = at.iter().map(|&[x, z]| [x, 0.0, z]).collect();
+    let knots = KnotVector::new(1, knots).unwrap();
+    let curve = NurbsCurve::new(knots, points, None).unwrap();
+    (Curve::Nurbs(curve.into()), [0.0, last])
+}
+
+/// What a ray up from the origin picks of the polyline through `at` at aperture 1, run either way:
+/// one hit for each connected stretch within it, at each of `places` (x, z).
+#[track_caller]
+fn picked_of(at: &[[f64; 2]], places: &[[f64; 2]]) {
+    let back: Vec<_> = at.iter().rev().copied().collect();
+    for at in [at.to_vec(), back] {
+        let (curve, over) = zigzag(&at);
+        let mut hits = up(&curve, over, 1.0);
+        assert_eq!(hits.len(), places.len(), "{hits:?}");
+        hits.sort_by(|a, b| a.at.x.total_cmp(&b.at.x));
+        for (h, &[x, z]) in hits.iter().zip(places) {
+            assert!(h.at.distance(Point3::new(x, 0.0, z)) < 1e-6, "{h:?}");
+            assert!((h.distance - hypot(x, z.min(0.0))).abs() < 1e-9, "{h:?}");
+            assert!((h.depth - z.max(0.0)).abs() < 1e-6, "{h:?}");
+        }
+    }
+}
+
+/// Behind the start the aperture ends at the sphere about it: a wire that comes in there once has
+/// one place however often it turns inside, and one that comes in three times has three.
+#[test]
+fn a_wire_behind_the_start_is_picked_once_for_each_time_it_comes_within() {
+    let once = [
+        [0.1, -1.5],
+        [0.2, -0.4],
+        [0.3, -0.6],
+        [0.4, -0.3],
+        [0.5, -0.25],
+    ];
+    picked_of(&once, &[[0.2, -0.4]]);
+    let low = [0.1, 0.3, 0.5, 0.7].map(|x| [x, -1.5]);
+    let high = [0.2, 0.4, 0.6].map(|x| [x, -0.3]);
+    let thrice = [low[0], high[0], low[1], high[1], low[2], high[2], low[3]];
+    picked_of(&thrice, &high);
+}
+
+/// A wire that comes in beside the ray, turns twice there and goes out behind the start is one
+/// stretch, nearest at its turn before the start; it comes in behind the start once more.
+#[test]
+fn a_stretch_goes_on_from_beside_the_ray_to_behind_its_start() {
+    let first = [[2.0, 3.0], [0.3, 2.0], [0.6, 1.0], [0.5, -0.2], [2.0, -0.4]];
+    picked_of(&first, &[[0.3, 2.0]]);
+    let again = [first.as_slice(), &[[2.0, -3.0], [0.4, -0.8], [2.0, -3.5]]].concat();
+    picked_of(&again, &[[0.3, 2.0], [0.4, -0.8]]);
+}
+
+/// A closed edge whose own start lies within the aperture is one stretch across it.
+#[test]
+fn a_closed_edge_that_starts_within_the_aperture_is_picked_once() {
+    let turn = 0.2_f64;
+    let x = Vec3::new(fmath::sin(turn), 0.0, fmath::cos(turn));
+    let f = Frame::new(Point3::new(0.0, 0.0, -1.3), Vec3::Y, x).unwrap();
+    let c = Circle::new(f, Length::from_mm(1.0), Sense::Forward).unwrap();
+    let hits = up(&Curve::Circle(c), [0.0, core::f64::consts::TAU], 1.0);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!((hits[0].distance - 0.3).abs() < 1e-9, "{hits:?}");
+}
+
+/// What turns about the ray's line far behind its start costs the meeting with the tube alone, four
+/// units a turn, and no search: a wire with one end near the start, and as many turns across the
+/// line 20 behind it as asked. Searched for a least at each it was six.
+#[test]
+fn turns_far_behind_the_start_are_not_searched() {
+    let work = |turns: i32| {
+        let mut at = vec![[0.5, -0.2], [0.5, -20.0]];
+        at.extend((0..turns).map(|k| {
+            let x = if k % 2 == 0 { 2.0 } else { -2.0 };
+            [x, -20.0 - 0.01 * f64::from(k)]
+        }));
+        let (curve, [from, to]) = zigzag(&at);
+        let over = Extent1d::new(from, to).unwrap();
+        let body = wire(&curve, over, &Document::default()).unwrap();
+        let (mut w, stop) = (Budget::unlimited(), Stop::new());
+        let a = Length::from_mm(1.0);
+        let hits = pick(
+            &body,
+            Point3::ORIGIN,
+            Vec3::Z,
+            EntityKind::Edge,
+            a,
+            &mut w,
+            &stop,
+        );
+        let hits = hits.unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!((hits[0].distance - hypot(0.5, 0.2)).abs() < 1e-9);
+        w.used()
+    };
+    let (few, many) = (work(100), work(3200));
+    assert!(many - few < 5 * 3100, "{few} {many}");
+}
+
 /// The least distance from the ray to `edge` lies in the range given: the least of its distances
-/// at places along it, less half the step between two.
-fn to_edge(edge: Edge<'_>, o: Point3, d: Vec3) -> Option<[f64; 2]> {
+/// at places along it, less half the step between two. With it, how many connected stretches of
+/// those places lie within each of three apertures, the ends of a closed edge one place.
+fn to_edge(edge: Edge<'_>, o: Point3, d: Vec3, a: [f64; 3]) -> Option<([f64; 2], [usize; 3])> {
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
@@ -82,7 +190,15 @@ fn to_edge(edge: Edge<'_>, o: Point3, d: Vec3) -> Option<[f64; 2]> {
     let least = places.iter().map(|&q| off(o, d, q));
     let least = least.fold(f64::INFINITY, f64::min);
     // An arc is a little longer than its chord.
-    Some([least - 0.51 * step, least])
+    let closed = places[0].distance(places[4000]) < 1e-9;
+    let stretches = a.map(|a| {
+        let within: Vec<bool> = places.iter().map(|&q| off(o, d, q) < a).collect();
+        let comes_in = within.windows(2).filter(|w| !w[0] && w[1]).count();
+        // A closed edge that is within at its ends comes in there from its other end.
+        let starts = within[0] && !(closed && comes_in > 0);
+        comes_in + usize::from(starts)
+    });
+    Some(([least - 0.51 * step, least], stretches))
 }
 
 /// Numbers in [-1, 1) that are the same on every run.
@@ -146,15 +262,27 @@ fn starts(body: &Brep, draws: &mut Draws, each: usize) -> Vec<(Point3, Vec3, f64
 #[test]
 fn the_edges_picked_are_those_within_the_aperture_of_the_half_line() {
     let mut draws = Draws(1);
-    let (mut held, mut out, mut wrong) = (0, 0, Vec::new());
+    let (mut held, mut out, mut several, mut wrong) = (0, 0, 0, Vec::new());
     for (name, body) in bodies() {
         for (o, d, a) in starts(&body, &mut draws, 60) {
             let hits = ray(&body, o, d, EntityKind::Edge, a);
             for edge in body.edges() {
-                let Some([low, high]) = to_edge(edge, o, d) else {
+                let about = [a - 0.005, a, a + 0.005];
+                let Some(([low, high], [less, count, more])) = to_edge(edge, o, d, about) else {
                     continue;
                 };
-                let got = hits.iter().any(|h| h.entity == Entity::Edge(edge.id()));
+                let of = hits.iter().filter(|h| h.entity == Entity::Edge(edge.id()));
+                let got = of.clone().next().is_some();
+                // Judged where a little more or less aperture makes no other count.
+                if less == count && count == more {
+                    let n = of.count();
+                    if n != count {
+                        wrong.push(format!(
+                            "{name}: {n} hits, {count} stretches, {a}: {o:?} {d:?}"
+                        ));
+                    }
+                    several += usize::from(count > 1);
+                }
                 if high < a && !got {
                     wrong.push(format!("{name}: missed at {high}, {a}: {o:?} {d:?}"));
                 } else if low > a + CLEAR && got {
@@ -172,6 +300,7 @@ fn the_edges_picked_are_those_within_the_aperture_of_the_half_line() {
         &wrong[..wrong.len().min(12)]
     );
     assert!(held > 1000 && out > 1000, "{held} {out}");
+    assert!(several > 20, "{several}");
 }
 
 /// The faces by their distances from places along the ray ([`pick_at`]), a step apart.

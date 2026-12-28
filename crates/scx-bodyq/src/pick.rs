@@ -20,8 +20,10 @@
 //!
 //! **How an approach is found.** The edge's curve meets the thin cylinder of the aperture's
 //! radius about the ray (`intersect_curve`, closed form on every analytic curve); the nearest
-//! approach about each entry and exit is the least distance from the curve to the ray there,
-//! searched with proved bounds ([`least`]): the curve may have several dips between them. A
+//! approach in each stretch between an entry and an exit is the least distance from the curve to the ray
+//! there, searched with proved bounds ([`least`]): the curve may have several dips in it. Behind the
+//! ray's start the cylinder gives way to the sphere about the start; a stretch may pass from one to
+//! the other. A
 //! face's nearest approach is its boundary edges' (a ray not crossing a trimmed plane or a
 //! curved face's trim comes nearest on its boundary), or the ray's start's (a ray that starts
 //! beside the face and leaves it), or, for a sphere, cylinder, cone or torus, the dip of the distance to the
@@ -170,9 +172,23 @@ impl Ray {
         self.off(w).norm()
     }
 
+    /// The distance to the ray from the point at `w` from its start.
+    fn away(&self, w: Vec3) -> f64 {
+        (w - self.d * w.dot(self.d).clamp(0.0, self.len)).length()
+    }
+
+    /// The sphere of radius `r` about the ray's start, whole: behind the start it bounds what is
+    /// within `r` of the ray, as the [`tube`](Self::tube) does before it.
+    fn ball(&self, r: f64) -> Result<(Surface, Extent2d), BodyqError> {
+        let ray = BodyqError::Defect(BodyqDefect::Ray);
+        let frame = Frame::new(self.p, Vec3::Z, Vec3::X).ok_or(ray)?;
+        let ball = Sphere::new(frame, Length::from_mm(r), Sense::Forward).map_err(|_| ray)?;
+        let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).ok_or(ray)?;
+        Ok((Surface::Sphere(ball), se))
+    }
+
     /// The thin cylinder of radius `r` about the ray's line, with the uv box that spans the ray
-    /// and as far again behind it: a curve may come beside the ray's start and leave without
-    /// meeting the cylinder in front of it. No place of a body lies farther behind than `len`.
+    /// and `r` more at either end.
     fn tube(&self, r: f64) -> Result<(Surface, Extent2d), BodyqError> {
         let ray = BodyqError::Defect(BodyqDefect::Ray);
         // The axis the ray runs least along is a hint well off it.
@@ -185,8 +201,7 @@ impl Ray {
         };
         let frame = Frame::new(self.p, self.d, hint).ok_or(ray)?;
         let cyl = Cylinder::new(frame, Length::from_mm(r), Sense::Forward).map_err(|_| ray)?;
-        let se =
-            Extent2d::from_bounds(0.0, -self.len - r, 2.0 * PI * r, self.len + r).ok_or(ray)?;
+        let se = Extent2d::from_bounds(0.0, -r, 2.0 * PI * r, self.len + r).ok_or(ray)?;
         Ok((Surface::Cylinder(cyl), se))
     }
 }
@@ -1159,98 +1174,128 @@ fn edge_approaches(
         return Ok(Vec::new());
     };
     let reach = aperture + coincidence(body, recorded(edge.accuracy()));
-    let (tube, se) = ray.tube(reach)?;
     let zone = body.resolution().zone().mm();
-    let nurbs = BodyqError::Unsupported(BodyqUnsupported::Nurbs {
-        at: Entity::Edge(edge.id()),
-    });
-    let found = intersect_curve(curve, interval, &tube, &se, body.resolution(), budget, stop)
-        .map_err(|e| match e {
+    let at = Entity::Edge(edge.id());
+    let undecided = BodyqError::Unsupported(BodyqUnsupported::RayUndecided { at });
+    let mut meets = |(target, se): (Surface, Extent2d)| {
+        let found = intersect_curve(
+            curve,
+            interval,
+            &target,
+            &se,
+            body.resolution(),
+            budget,
+            stop,
+        );
+        let found = found.map_err(|e| match e {
             SurfaceError::Exhausted(x) => BodyqError::of_budget(x),
             SurfaceError::Stopped => BodyqError::Cancelled,
-            SurfaceError::Undecided { .. } => {
-                BodyqError::Unsupported(BodyqUnsupported::RayUndecided {
-                    at: Entity::Edge(edge.id()),
-                })
+            SurfaceError::Undecided { .. } => undecided,
+            SurfaceError::NurbsIntersection => {
+                BodyqError::Unsupported(BodyqUnsupported::Nurbs { at })
             }
-            SurfaceError::NurbsIntersection => nurbs,
             _ => BodyqError::Defect(BodyqDefect::Ray),
         })?;
-    let mut ss: Vec<f64> = Vec::new();
-    for h in found {
-        match h {
-            CurveSurfaceHit::Point { t, .. } => ss.push(t),
-            CurveSurfaceHit::Overlap { t } => {
-                ss.push(t.min());
-                ss.push(t.max());
-            }
-        }
+        let met = found.into_iter().map(|h| match h {
+            CurveSurfaceHit::Point { t, .. } => [t, t],
+            CurveSurfaceHit::Overlap { t } => [t.min(), t.max()],
+        });
+        Ok::<Vec<[f64; 2]>, BodyqError>(met.collect())
+    };
+    let place = |s: f64| ray.displacement(curve, s);
+    let mut met = meets(ray.tube(reach)?)?;
+    // Behind the start the reach ends at the ball about it, not at the tube. Within the coincidence
+    // alone the two are one: a curve that turns back between them does so under its accuracy.
+    let behind = edge.bounding_box().is_none_or(|b| {
+        b.min_distance_to_point(ray.p) <= reach && b.span_along(ray.p, ray.d)[0] < 0.0
+    });
+    if aperture > 0.0 && behind {
+        met.retain(|&[a, b]| a < b || ray.away(place(a)) <= reach + zone);
+        let ball = meets(ray.ball(reach)?)?.into_iter();
+        met.extend(ball.filter(|&[a, b]| a < b || place(a).dot(ray.d) <= zone));
     }
-    // An end inside the tube has no entry or exit there.
-    for s in [interval.min(), interval.max()] {
-        let w = ray.displacement(curve, s);
-        if (w - ray.d * w.dot(ray.d)).length() <= reach {
-            ss.push(s);
-        }
-    }
-    ss.sort_by(f64::total_cmp);
-    ss.dedup();
-    let found = curve_approaches(ray, curve, interval, &ss, zone, budget, stop)?;
-    let mut found = found.ok_or_else(|| {
-        BodyqError::Unsupported(BodyqUnsupported::RayUndecided {
-            at: Entity::Edge(edge.id()),
-        })
-    })?;
-    // The tube goes on past the ray's ends: a place in it may be farther than the reach.
-    found.retain(|(place, _)| place.distance <= reach);
-    Ok(found)
+    // An end within the reach has no entry or exit there.
+    let ends = [interval.min(), interval.max()].into_iter();
+    met.extend(
+        ends.filter(|&s| ray.away(place(s)) <= reach)
+            .map(|s| [s, s]),
+    );
+    met.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let runs = stretches(ray, curve, &met, reach, budget, stop)?;
+    let near = stretch_approaches(ray, curve, interval, &runs, zone, budget, stop)?;
+    let mut near = near.ok_or(undecided)?;
+    // A place the solver met may lie outside by its tolerance, and nothing near it within.
+    near.retain(|(place, _)| place.distance <= reach);
+    Ok(near)
 }
 
-/// The nearest approach of `curve` over `interval` in the bracket about each of the places `ss`
-/// where it met the thin tube, one place for a dip on the end two brackets share. `None` where
-/// one could not be bounded to `zone`.
-fn curve_approaches(
+/// The connected stretches of `curve` within `reach` of the ray, in order, from the places `met`
+/// in order where it goes in or out and its ends that are within: between two of them it is
+/// all within or all outside, as its middle there is. A stretch the curve runs along the bound of
+/// is one of `met` itself. The solver gives an entry and an exit nearer each other than its
+/// tolerance as one place: that is a stretch of its own.
+fn stretches(
+    ray: &Ray,
+    curve: &Curve,
+    met: &[[f64; 2]],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<[f64; 2]>, BodyqError> {
+    let mut runs: Vec<[f64; 2]> = Vec::new();
+    for &[a, b] in met {
+        budget.charge(1)?;
+        stop.check()?;
+        let within = |s: f64| ray.away(ray.displacement(curve, s)) <= reach;
+        match runs.last_mut() {
+            Some(last) if a <= last[1] || within(0.5 * (last[1] + a)) => last[1] = b.max(last[1]),
+            _ => runs.push([a, b]),
+        }
+    }
+    Ok(runs)
+}
+
+/// The nearest approach of `curve` over `interval` in each of the connected stretches `runs`, each
+/// searched as far as the middle to its neighbours: what lies between is farther. The first and the
+/// last of a closed curve are one where they meet at its ends. `None` where one could not be bounded
+/// to `zone`.
+fn stretch_approaches(
     ray: &Ray,
     curve: &Curve,
     interval: &Extent1d,
-    ss: &[f64],
+    runs: &[[f64; 2]],
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Vec<(Place, Ivl)>>, BodyqError> {
-    let mut found = Vec::new();
-    for (a, b, inner) in brackets(ss, interval.min(), interval.max()) {
+    let (lo, hi) = (interval.min(), interval.max());
+    let mut found: Vec<(Place, Ivl)> = Vec::with_capacity(runs.len());
+    for (i, &[from, to]) in runs.iter().enumerate() {
+        let before = i.checked_sub(1).and_then(|j| runs.get(j));
+        let after = runs.get(i + 1);
+        let a = before.map_or(lo, |r| 0.5 * (r[1] + from));
+        let b = after.map_or(hi, |r| 0.5 * (to + r[0]));
         budget.charge(1)?;
         let Some(l) = least::least(ray, curve, [a, b], zone, budget, stop)? else {
             return Ok(None);
         };
-        let on = [inner[0] && l.s == a, inner[1] && l.s == b];
-        found.push((l, on));
+        found.push((l.place, l.within));
     }
-    // The least of a bracket at an end it shares is a dip only where it is the neighbour's too;
-    // else the neighbour, which holds that end, has one as near.
-    let at = |i: Option<usize>, side: fn([bool; 2]) -> bool| {
-        i.and_then(|i| found.get(i)).is_some_and(|f| side(f.1))
-    };
-    let mut out: Vec<(Place, Ivl)> = Vec::new();
-    for (i, (l, [first, last])) in found.iter().enumerate() {
-        if *first && !at(i.checked_sub(1), |[_, last]| last)
-            || *last && !at(Some(i + 1), |[first, _]| first)
-        {
-            continue;
+    let round = matches!(runs, [first, .., last] if first[0] <= lo && last[1] >= hi)
+        && curve.point(lo).distance(curve.point(hi)) <= MERGE;
+    // Two runs at the least, so taking the last leaves the first.
+    if round
+        && let Some(last) = found.pop()
+        && let Some(first) = found.first_mut()
+    {
+        let nearer = last.1.hi < first.1.lo;
+        let as_near = last.1.lo <= first.1.hi && last.0.along(&first.0).is_lt();
+        if nearer || as_near {
+            first.0 = last.0;
         }
-        // The same place from two brackets: the nearer, its distance the lesser of the two.
-        let same = |k: &&mut (Place, Ivl)| k.0.at.distance(l.place.at) <= MERGE;
-        if let Some((place, within)) = out.iter_mut().find(same) {
-            if l.place.distance < place.distance {
-                *place = l.place;
-            }
-            *within = Ivl::new(within.lo.min(l.within.lo), within.hi.min(l.within.hi));
-        } else {
-            out.push((l.place, l.within));
-        }
+        first.1 = Ivl::new(first.1.lo.min(last.1.lo), first.1.hi.min(last.1.hi));
     }
-    Ok(Some(out))
+    Ok(Some(found))
 }
 
 /// Where a dip of a distance may lie, for each of the places `ts` where it met a thin tube:
@@ -1517,11 +1562,11 @@ mod tests {
     /// The places of `curve` over `[0, 1]`, all of it within the tube, as a face takes them.
     fn all_within(ray: &Ray, curve: &Curve) -> Vec<Approach> {
         let over = Extent1d::new(0.0, 1.0).unwrap();
-        curve_approaches(
+        stretch_approaches(
             ray,
             curve,
             &over,
-            &[0.0, 1.0],
+            &[[0.0, 1.0]],
             ZONE,
             &mut Budget::unlimited(),
             &Stop::new(),
@@ -1570,20 +1615,29 @@ mod tests {
         }
     }
 
-    /// A dip on the end two brackets share is one place, and at that end to rounding: a line
-    /// across the ray, 3 off it, entered and left 1.8 each side of the foot.
+    /// A line across the ray, 3 off it, entered and left 1.8 each side of the foot: one stretch, its
+    /// place at the foot to rounding. Within a reach of 2 the same two places are apart.
     #[test]
-    fn a_dip_between_two_brackets_is_one_place() {
+    fn an_entry_and_an_exit_are_one_stretch_where_the_curve_between_is_within() {
         let ray = up_from(0.0);
         let line = Line::new(Point3::new(-5.0, 3.0, 2.0), Vec3::X).unwrap();
-        let got = curve_approaches(
+        let curve = Curve::Line(line);
+        let (met, stop) = ([[3.2, 3.2], [6.8, 6.8]], Stop::new());
+        let runs = |reach| {
+            let mut w = Budget::unlimited();
+            stretches(&ray, &curve, &met, reach, &mut w, &stop).unwrap()
+        };
+        assert_eq!(runs(2.0), met);
+        let one = runs(12.24_f64.sqrt());
+        assert_eq!(one, [[3.2, 6.8]]);
+        let got = stretch_approaches(
             &ray,
-            &Curve::Line(line),
+            &curve,
             &Extent1d::new(0.0, 10.0).unwrap(),
-            &[3.2, 6.8],
+            &one,
             ZONE,
             &mut Budget::unlimited(),
-            &Stop::new(),
+            &stop,
         );
         let got = got.unwrap().unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
