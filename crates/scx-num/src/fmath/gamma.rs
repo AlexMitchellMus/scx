@@ -7,9 +7,14 @@
 //! that leaves `z B(z) - ln(1 + z)`, accurate there too. From 16 the Stirling series serves.
 //! Below -1/2, among the poles and the zeros between them, the accurate phase does it all
 //! (some hundred times slower).
+//!
+//! The code here follows a version with a proof (research note 70, section 4.2b, says where it is
+//! and what it covers), so the names, the expressions and the order of the operations stay as they
+//! are. Each value of a double-double phase is the double nearest to the true value. The last
+//! phase in `accurate` has a proof too.
 
 use super::accurate;
-use super::dd::{self, round_ball_or, round_or, round_scaled_or};
+use super::dd::{self, at, round_if, round_scaled_if};
 use super::log::{LN_1P_ERR, ln_1p_dd, ln_dd, ln_radius};
 use super::tables::{HALF_LN_2PI_LESS_HALF, LN_GAMMA_2, LN_GAMMA_2_TAIL};
 use crate::eft::two_sum;
@@ -21,25 +26,41 @@ const HUGE: f64 = 3.511119404027961e305; // 2^1015
 const STIRLING: f64 = 16.0;
 
 /// From here [`stirling`] works on `x 2^-DOWN`, as its product may overflow.
-const LARGE: f64 = 8.452712498170644e270; // 2^900
+const LARGE: f64 = f64::from_bits(0x7830_0000_0000_0000); // 2^900
 const DOWN: i32 = 200;
 
 /// Below this, `ln(1 + x)` is within `2^-109` of `x`.
 const TINY: f64 = 5.551115123125783e-17; // 2^-54
 
 /// The rounding tests' error radii (`docs/research/70-fmath-correct-rounding.md`), each at
-/// least twice its bound: [`series`]'s `2^-70.5`, relative.
+/// least twice its bound, but for [`STIRLING_ERR`]: [`series`]'s `2^-70.5`, relative.
 const SERIES_ERR: f64 = 1.6940658945086007e-21; // 2^-69
 /// The double-double sums, and [`below_16`]'s product (up to 13 factors, each within
 /// `2^-102`), against the size of the parts: `2^-97`.
 const PARTS_ERR: f64 = 2.524354896707238e-29; // 2^-95
-/// [`stirling`]'s: at 16, the worst, `ln x` within `2^-73.5` gives `2^-74.3` of the value, the
-/// first term left out `2^-75.2` and the terms in doubles, within 9 units of `2^-53` of
-/// `1/(360 x^3)`, `2^-75.1`; together `2^-73.2`.
-const STIRLING_ERR: f64 = 2.117582368135751e-22; // 2^-72
+/// [`stirling`]'s. This radius is less than twice the proved bound. 16 is the worst argument.
+/// There the parts are, in units of `2^-76` of the value: `ln x`, within `2^-72.76`, gives 5.3,
+/// the first term left out gives 1.7, and the terms in doubles give 5.5 at most. Together they
+/// are below 14 units, which is 7/8 of the radius. The rounding test is safe up to that part.
+const STIRLING_ERR: f64 = f64::from_bits(0x3b70_0000_0000_0000); // 2^-72
 
 /// `1/12` as a double-double.
-const TWELFTH: (f64, f64) = (1.0 / 12.0, 4.625_929_269_271_485e-18);
+const TWELFTH: (f64, f64) = (
+    f64::from_bits(0x3fb5_5555_5555_5555),
+    f64::from_bits(0x3c55_5555_5555_5555),
+);
+/// The next coefficients of the Stirling series: `-1/360`, `1/1260`, `-1/1680`, `1/1188`,
+/// `-691/360360`, `1/156` and `-3617/122400`.
+const REST_0: f64 = f64::from_bits(0xbf66_c16c_16c1_6c17);
+const REST_1: f64 = f64::from_bits(0x3f4a_01a0_1a01_a01a);
+const REST_2: f64 = f64::from_bits(0xbf43_8138_1381_3814);
+const REST_3: f64 = f64::from_bits(0x3f4b_951e_2b18_ff23);
+const REST_4: f64 = f64::from_bits(0xbf5f_6ab0_d999_3c7d);
+const REST_5: f64 = f64::from_bits(0x3f7a_41a4_1a41_a41a);
+const REST_6: f64 = f64::from_bits(0xbf9e_4286_cb0f_5398);
+const MINUS_ONE: f64 = -1.0;
+const MINUS_HALF: f64 = -0.5;
+const ZERO: f64 = 0.0;
 
 /// `ln |Gamma(x)|`.
 pub(super) fn ln_gamma(x: f64) -> f64 {
@@ -58,7 +79,10 @@ pub(super) fn ln_gamma(x: f64) -> f64 {
     }
     if x > -0.5 {
         let (h, l, err) = below_16(x);
-        return round_ball_or(h, l, err, || accurate::ln_gamma(x));
+        return match dd::round_ball(h, l, err) {
+            Some(v) => v,
+            None => accurate::ln_gamma(x),
+        };
     }
     accurate::ln_gamma(x)
 }
@@ -69,52 +93,85 @@ pub(super) fn ln_gamma(x: f64) -> f64 {
 /// below `2^-71.6`, and the doubles' roundings, `2 (n - 9) + 2` units of `2^-53` for the term in
 /// `z^n`, below `2^-71.5`.
 fn series(z: f64) -> (f64, f64) {
-    let tail = LN_GAMMA_2_TAIL.iter().rev().fold(0.0, |s, b| b + z * s);
-    LN_GAMMA_2
-        .iter()
-        .rev()
-        .fold((tail, 0.0), |s, &b| dd::add(b, dd::mul(s, (z, 0.0))))
+    let mut tail = 0.0;
+    let mut i = LN_GAMMA_2_TAIL.len();
+    while i > 0 {
+        i -= 1;
+        tail = f64::from_bits(at(&LN_GAMMA_2_TAIL, i)) + z * tail;
+    }
+    let mut sum = (tail, 0.0);
+    let mut n = LN_GAMMA_2.len();
+    while n > 0 {
+        n -= 1;
+        sum = with_term(n, sum, z);
+    }
+    sum
+}
+
+/// `b_n + z sum`, with `b_n` from [`LN_GAMMA_2`].
+#[inline]
+fn with_term(n: usize, sum: (f64, f64), z: f64) -> (f64, f64) {
+    let (high, low) = at(&LN_GAMMA_2, n);
+    dd::add((high, low), dd::mul(sum, (z, 0.0)))
+}
+
+/// `ln Gamma(2 + z)` for `|z| <= 1/2`.
+#[inline]
+fn near_2(z: f64) -> (f64, f64) {
+    dd::mul(series(z), (z, 0.0))
 }
 
 /// `ln |Gamma(x)|` for `-1/2 < x < 16` but 0, 1 and 2: `ln Gamma(2 + z)` and the logarithms of the
 /// factors between, `z` exact in each case: the value as a double-double, and the rounding
 /// test's radius. That is absolute, from each part's size, so what cancels between the parts
 /// is counted.
+#[expect(
+    clippy::manual_range_contains,
+    reason = "the two comparisons stay as in the copy that is proved"
+)]
 fn below_16(x: f64) -> (f64, f64, f64) {
-    let of = |z: f64| dd::mul(series(z), (z, 0.0));
-    if (1.5..2.5).contains(&x) {
-        let (h, l) = of(x - 2.0);
+    if 1.5 <= x && x < 2.5 {
+        let (h, l) = near_2(x - 2.0);
         return (h, l, SERIES_ERR * h.abs());
     }
-    let (s, a, b, b_err);
     if x < 0.5 {
         // Gamma(x) = Gamma(2 + x) / (x (1 + x))
-        s = of(x);
-        a = neg(ln_dd(x.abs()));
-        b = if x.abs() < TINY {
+        let b = if x.abs() < TINY {
             (-x, 0.0)
         } else {
             neg(ln_1p_dd(x, 0.0))
         };
-        b_err = LN_1P_ERR * b.0.abs();
-    } else if x < 1.5 {
-        // Gamma(x) = Gamma(1 + x) / x
-        s = of(x - 1.0);
-        a = neg(ln_dd(x));
-        (b, b_err) = ((0.0, 0.0), 0.0);
-    } else {
-        // Gamma(x) = (x - 1) (x - 2) ... y Gamma(y), y in [1.5, 2.5)
-        let mut y = x - 1.0;
-        let mut product = (y, 0.0);
-        while y >= 2.5 {
-            y -= 1.0;
-            product = dd::mul(product, (y, 0.0));
-        }
-        s = of(y - 2.0);
-        a = ln_dd(product.0);
-        // ln(p + q) = ln p + q/p, but for (q/p)^2 < 2^-104
-        (b, b_err) = ((product.1 / product.0, 0.0), 0.0);
+        return joined(near_2(x), neg(ln_dd(x.abs())), b, LN_1P_ERR * b.0.abs());
     }
+    if x < 1.5 {
+        // Gamma(x) = Gamma(1 + x) / x
+        return joined(near_2(x - 1.0), neg(ln_dd(x)), (0.0, 0.0), 0.0);
+    }
+    let (y, product) = lowered(x);
+    // ln(p + q) = ln p + q/p, but for (q/p)^2 < 2^-104
+    joined(
+        near_2(y - 2.0),
+        ln_dd(product.0),
+        (product.1 / product.0, 0.0),
+        0.0,
+    )
+}
+
+/// `y` in `[1.5, 2.5)` and the product with `Gamma(x) = (x - 1) (x - 2) ... y Gamma(y)`.
+#[inline]
+fn lowered(x: f64) -> (f64, (f64, f64)) {
+    let mut y = x - 1.0;
+    let mut product = (y, 0.0);
+    while y >= 2.5 {
+        y -= 1.0;
+        product = dd::mul(product, (y, 0.0));
+    }
+    (y, product)
+}
+
+/// The sum of the three parts, and the radius from the size of each.
+#[inline]
+fn joined(s: (f64, f64), a: (f64, f64), b: (f64, f64), b_err: f64) -> (f64, f64, f64) {
     let (h, l) = dd::add(dd::add(s, a), b);
     let err = SERIES_ERR * s.0.abs()
         + ln_radius(a.0)
@@ -123,37 +180,49 @@ fn below_16(x: f64) -> (f64, f64, f64) {
     (h, l, err)
 }
 
-fn neg((h, l): (f64, f64)) -> (f64, f64) {
-    (-h, -l)
+#[inline]
+fn neg(v: (f64, f64)) -> (f64, f64) {
+    (-v.0, -v.1)
 }
 
 /// `ln Gamma(x)` for `16 <= x < 2^1015`, rounded.
 fn stirling(x: f64) -> f64 {
-    let accurate = || accurate::ln_gamma(x);
-    if x >= LARGE {
-        // The other terms are below 2^-890 of this one.
-        let u = dd::add(ln_dd(x), (-1.0, 0.0));
-        let (h, l) = dd::mul(u, (x * dd::pow2(-DOWN), 0.0));
-        return round_scaled_or(h, l, STIRLING_ERR, DOWN, accurate);
+    match stirling_phase(x) {
+        Some(v) => v,
+        None => accurate::ln_gamma(x),
     }
-    let (h, l) = stirling_sum(x);
-    round_or(h, l, STIRLING_ERR, accurate)
 }
 
-/// `ln Gamma(x)` for `16 <= x < 2^900`, within half of [`STIRLING_ERR`]:
+/// [`stirling`], with `None` where the rounding test needs the accurate phase.
+#[inline]
+fn stirling_phase(x: f64) -> Option<f64> {
+    if x >= LARGE {
+        let (h, l) = stirling_large(x);
+        return round_scaled_if(h, l, STIRLING_ERR, DOWN);
+    }
+    let (h, l) = stirling_sum(x);
+    round_if(h, l, STIRLING_ERR)
+}
+
+/// `x (ln x - 1) 2^-DOWN` for `x >= 2^900`. The other terms of `ln Gamma(x)` are below `2^-890`
+/// of this one.
+#[inline]
+fn stirling_large(x: f64) -> (f64, f64) {
+    let u = dd::add(ln_dd(x), (MINUS_ONE, ZERO));
+    dd::mul(u, (x * dd::pow2(-DOWN), ZERO))
+}
+
+/// `ln Gamma(x)` for `16 <= x < 2^900`, within 7/8 of [`STIRLING_ERR`]:
 /// `(x - 1/2) (ln x - 1) + (ln(2 pi) - 1)/2 + 1/(12 x) - 1/(360 x^3) + ...`, eight terms of the
 /// series, the first of them in double-double. The first term left out, `43867/(244188 x^17)`,
 /// bounds the rest.
 fn stirling_sum(x: f64) -> (f64, f64) {
-    let u = dd::add(ln_dd(x), (-1.0, 0.0));
-    let main = dd::mul(u, two_sum(x, -0.5));
-    let w = dd::recip((x, 0.0));
+    let u = dd::add(ln_dd(x), (MINUS_ONE, ZERO));
+    let main = dd::mul(u, two_sum(x, MINUS_HALF));
+    let w = dd::recip((x, ZERO));
     let t = w.0 * w.0;
-    let rest = -1.0 / 360.0
-        + t * (1.0 / 1260.0
-            + t * (-1.0 / 1680.0
-                + t * (1.0 / 1188.0
-                    + t * (-691.0 / 360_360.0 + t * (1.0 / 156.0 + t * (-3617.0 / 122_400.0))))));
+    let rest = REST_0
+        + t * (REST_1 + t * (REST_2 + t * (REST_3 + t * (REST_4 + t * (REST_5 + t * REST_6)))));
     let first = dd::mul(TWELFTH, w);
     let small = dd::add(HALF_LN_2PI_LESS_HALF, (first.0, first.1 + w.0 * t * rest));
     dd::add(main, small)
@@ -340,7 +409,8 @@ mod tests {
             if let Some(&got) = LN_GAMMA_2.get(i) {
                 assert_eq!(got, pair(want), "{i}");
             } else {
-                assert_eq!(LN_GAMMA_2_TAIL[i - LN_GAMMA_2.len()], want.to_f64(), "{i}");
+                let got = f64::from_bits(LN_GAMMA_2_TAIL[i - LN_GAMMA_2.len()]);
+                assert_eq!(got, want.to_f64(), "{i}");
             }
         }
         let half_ln_pi = accurate::ln_gamma_big(0.5, 8);

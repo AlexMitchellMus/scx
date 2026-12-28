@@ -64,8 +64,8 @@ pub use body::{FaceNode, FaceTree};
 pub use boundary::UvSide;
 pub use brep::Brep;
 pub use changes::{
-    Carry, Changes, Coincidence, EntityChanges, LineageError, Merge, Operand, Origin, Origins,
-    Split, Touch, Tracked, carry,
+    Carry, Changes, Coincidence, EntityChanges, KeptIndex, LineageError, Merge, Operand, Origin,
+    Origins, Split, Touch, Tracked, carry,
 };
 pub use check::{edge_too_short, least_pole_reach};
 pub use cross_proof::{CrossProof, CrossWhy, OperandFace};

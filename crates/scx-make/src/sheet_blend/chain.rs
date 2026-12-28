@@ -28,8 +28,8 @@ use scx_surface::Surface;
 use scx_surface::frames::{is_smooth_joint, smooth_within};
 
 use super::error::{SheetBlendError, SheetBlendRefusal, refused};
-use super::frames::{Leave, Station, Walk, across, frame_and_sides, frame_at};
-use crate::blend::{MIN_STATIONS, SectionFrame};
+use super::frames::{Leave, Station, Walk, Within, across, frame_and_sides, frame_at};
+use crate::blend::{EndOrder, MIN_STATIONS, SectionFrame};
 
 /// A point of a chain: where it lies along it and the point there.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -121,6 +121,8 @@ struct Seat<'b> {
     own: Vec3,
     /// The unit vector square to `own` in the tangent plane, on the side the chain runs to.
     ahead: Vec3,
+    /// Where the face lies about the station.
+    within: Within,
 }
 
 const fn why(why: &'static str) -> SheetBlendError {
@@ -142,10 +144,16 @@ impl<'b> ChainLine<'b> {
     /// keeps most of it (the pin's `support_faces`: a box's rim blended upwards leaves its
     /// walls, not its top).
     ///
+    /// The frames are for a blend that holds `order`, and no term above it may be read: where the
+    /// face's side is not determined it may be that of another panel. For G0 that takes in the
+    /// direction, for G1 the bend, for G2 its change. An order that needs the side is refused
+    /// ([`SheetBlendRefusal::NoWay`]).
+    ///
     /// # Errors
     ///
     /// As [`section_frames`](crate::section_frames), with [`SheetBlendRefusal::NotFinite`] for a
     /// chain of no length.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         body: &'b Brep,
         chain: &[EdgeId],
@@ -153,6 +161,7 @@ impl<'b> ChainLine<'b> {
         toward: Vec3,
         leave: Leave,
         min_in_plane: f64,
+        order: EndOrder,
         res: Resolution,
     ) -> Result<Self, SheetBlendError> {
         let toward = Some(toward)
@@ -160,16 +169,13 @@ impl<'b> ChainLine<'b> {
             .and_then(Vec3::normalized)
             .map(Vec3::from)
             .ok_or(refused(SheetBlendRefusal::NotFinite))?;
-        let walk = Walk::new(body, chain)?;
-        let common = walk
-            .support(
-                body,
-                &walk.faces,
-                &walk.first_middle(),
-                toward,
-                min_in_plane,
-            )
-            .ok();
+        let walk = Walk::new(body, chain)?.holding(order);
+        let middle = walk.first_middle();
+        let common = match walk.support(body, &walk.faces, &middle, toward, min_in_plane) {
+            Ok(f) => Some(f),
+            Err(e) if e.is_no_way() => return Err(e),
+            Err(_) => None,
+        };
         let faces = (0..walk.runs.len())
             .map(|run| match common {
                 Some(f) => Ok(f),
@@ -365,13 +371,7 @@ impl<'b> ChainLine<'b> {
     /// The chain's derivative at a station, in the chain's direction.
     fn tangent(&self, s: &Station) -> Result<Vec3, SheetBlendError> {
         let r = self.walk.runs.get(s.run).ok_or(why("a station's run"))?;
-        // read from inside the edge
-        let side = if s.t >= r.interval.max() {
-            Approach::Below
-        } else {
-            Approach::Above
-        };
-        let d = r.curve.jet::<1>(s.t, side).d[0];
+        let d = r.direction(s.t);
         Ok(if r.backwards { -d } else { d })
     }
 
@@ -496,14 +496,11 @@ impl<'b> ChainLine<'b> {
 
     fn seat(&self, s: &Station) -> Result<Seat<'b>, SheetBlendError> {
         let face = self.faces.get(s.run).copied().ok_or(why("a run's face"))?;
-        let (surface, uv, used) = self.walk.on_face(self.body, face, s)?;
-        let normal = surface
-            .normal(uv, [Approach::Above; 2])
-            .map(Vec3::from)
-            .ok_or(refused(SheetBlendRefusal::NoSupport))?;
+        let on = self.walk.on_face(self.body, face, s)?;
+        let normal = on.normal().ok_or(refused(SheetBlendRefusal::NoSupport))?;
         let own = match self.leave {
             Leave::Along => unit(self.toward - normal * self.toward.dot(normal))?,
-            Leave::Across => across(surface, uv, used, self.toward)?,
+            Leave::Across => across(&on, self.toward)?,
         };
         let side = normal.cross(own);
         let ahead = if side.dot(self.tangent(s)?) < 0.0 {
@@ -512,11 +509,12 @@ impl<'b> ChainLine<'b> {
             side
         };
         Ok(Seat {
-            surface,
-            uv,
+            surface: on.surface,
+            uv: on.uv,
             normal,
             own,
             ahead,
+            within: on.within,
         })
     }
 
@@ -524,12 +522,12 @@ impl<'b> ChainLine<'b> {
     fn frame(&self, s: &Station, turn: Turn) -> Result<SectionFrame, SheetBlendError> {
         let seat = self.seat(s)?;
         if turn == Turn::NONE {
-            return frame_at(seat.surface, seat.uv, s.p, seat.own);
+            return frame_at(seat.surface, seat.uv, s.p, seat.own, &seat.within);
         }
         let (sin, cos) = fmath::sin_cos(turn.angle);
         let w = seat.own * cos + seat.ahead * sin;
         let g = seat.ahead * cos - seat.own * sin;
-        let (f, sides) = frame_and_sides(seat.surface, seat.uv, s.p, w)?;
+        let (f, sides) = frame_and_sides(seat.surface, seat.uv, s.p, w, &seat.within)?;
         let twist = second_form(seat.surface, seat.uv, sides, f.leave, g)?;
         let bend = f.bend + g * turn.bend;
         // a curve whose bend gains `turn.bend g` in the tangent plane turns off the plane faster by
@@ -546,7 +544,8 @@ impl<'b> ChainLine<'b> {
         })
     }
 
-    /// The frame at a point of the chain that is no corner.
+    /// The frame at a point of the chain that is no corner, to the order given to
+    /// [`ChainLine::new`].
     ///
     /// # Errors
     ///
@@ -592,7 +591,7 @@ impl<'b> ChainLine<'b> {
             return Ok(None);
         }
         let read = |s: &Seat<'_>| -> Result<_, SheetBlendError> {
-            let (f, sides) = frame_and_sides(s.surface, s.uv, at.p, w)?;
+            let (f, sides) = frame_and_sides(s.surface, s.uv, at.p, w, &s.within)?;
             // square to `w` in the plane, on the side the chain runs to
             let g = s.ahead * w.dot(s.own) - s.own * w.dot(s.ahead);
             Ok((f, g, second_form(s.surface, s.uv, sides, w, g)?))

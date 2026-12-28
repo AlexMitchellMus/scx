@@ -18,8 +18,10 @@
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod abuts;
 mod apex;
 mod bend_holes;
+mod between;
 mod blends;
 mod breakthrough;
 mod by_shell;

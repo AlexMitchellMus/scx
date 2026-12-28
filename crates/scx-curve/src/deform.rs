@@ -209,7 +209,7 @@ impl Curve {
 struct Motion {
     from: Point3,
     to: Point3,
-    turn: Option<(Vec3, f64)>,
+    turn: Option<(UnitVec3, f64)>,
 }
 
 impl Motion {
@@ -226,9 +226,13 @@ impl Motion {
         };
         let c = tangent.normalized().ok_or(DeformError::NoTangent { end })?;
         let axis = c.cross(*goal);
-        let turn = if axis.length_squared() > EFF_ZERO_SQ {
-            // the pin's `EFF_ZERO_SQ` test of `make_unit_ortho_vectors` for parallel
-            Some((axis, scx_num::fmath::atan2(axis.length(), c.dot(*goal))))
+        // the pin's `EFF_ZERO_SQ` test of `make_unit_ortho_vectors` for parallel, equality with
+        // it included, which `normalized` alone gives a direction
+        let about = Some(axis)
+            .filter(|a| a.length_squared() > EFF_ZERO_SQ)
+            .and_then(Vec3::normalized);
+        let turn = if let Some(about) = about {
+            Some((about, scx_num::fmath::atan2(axis.length(), c.dot(*goal))))
         } else if c.dot(*goal) > 0.0 {
             None
         } else {
@@ -236,7 +240,7 @@ impl Motion {
             let [_, _, z] = c
                 .make_unit_ortho_vectors(None)
                 .map_err(|_| DeformError::NoTangent { end })?;
-            Some((*z, core::f64::consts::PI))
+            Some((z, core::f64::consts::PI))
         };
         Ok(Self { from, to, turn })
     }

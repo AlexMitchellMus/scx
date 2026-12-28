@@ -709,3 +709,158 @@ fn a_chamfer_closes_beside_a_second_recess_that_does_not_reach_it() {
         }
     }
 }
+
+/// A bevel that broke into a round recess is moved back off it, at the origin and far out,
+/// straight and turned. The recess is a half ball of radius 1 about a point of the top face, its
+/// rim 0.1 from the ridge, so a bevel of 0.25 cuts it and one of less than 0.1 leaves it whole.
+/// The move takes the bevel's plane as square to the block's ends, which it is only where the
+/// ridge's direction is not that of two rounded corners (PF9581).
+///
+/// Truth: the block 10 x 10 x 4 less the half ball and less the bevel's prism, `5 w^2`.
+#[test]
+fn a_bevel_comes_back_off_a_recess_wherever_the_block_stands() {
+    let doc = Document::default();
+    let turns = [
+        (Vec3::Z, Vec3::X),
+        (Vec3::new(1., 2., 3.), Vec3::new(2., -1., 0.)),
+        (Vec3::Z, Vec3::new(0.75_f64.sqrt(), 0.5, 0.)),
+    ];
+    for at in [
+        Point3::ORIGIN,
+        Point3::new(630000., -220500., 693000.),
+        Point3::new(6300000., -2205000., 6930000.),
+    ] {
+        for (z, x) in turns {
+            let mut pc = PlainCx::new();
+            let cx = &mut pc.cx(&doc);
+            let f = Frame::new(at, z, x).unwrap();
+            let (x, z) = (f.x().as_vec(), f.z().as_vec());
+            let block = scx_make::block(&f, [mm(10.), mm(10.), mm(4.)], cx)
+                .unwrap()
+                .body;
+            let centre = at + (x * 8.9 + f.y().as_vec() * 5. + z * 4.);
+            let ball = scx_make::sphere(&Frame::new(centre, z, x).unwrap(), mm(1.), cx)
+                .unwrap()
+                .body;
+            let cut = scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+            let on_ridge = |p: Point3| {
+                let d = p - at;
+                (d.dot(x) - 10.).abs() < 1e-6 && (d.dot(z) - 4.).abs() < 1e-6
+            };
+            let ridge = cut
+                .edges()
+                .find(|e| on_ridge(e.start().point()) && on_ridge(e.end().point()))
+                .unwrap()
+                .id();
+            let ask = BlendAsk {
+                edges: vec![ridge],
+                size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.25))),
+                section: Section::Chord,
+            };
+            let body = scx_blend::blend(&cut, &[ask], cx).unwrap().done.body;
+            let lid = body
+                .faces()
+                .find(|g| {
+                    let Surface::Plane(p) = g.surface() else {
+                        return false;
+                    };
+                    let n = p.frame().z().as_vec();
+                    n.dot(x).abs() > 0.1 && n.dot(z).abs() > 0.1
+                })
+                .unwrap()
+                .id();
+            // Still a bevel, then past the ridge.
+            for (width, faces) in [(0.09, 8), (0.05, 8), (-0.1, 7)] {
+                let by = Motion::Offset(mm((0.25 - width) / SQRT_2));
+                let moved = direct::move_faces(&body, &[lid], by, cx)
+                    .unwrap_or_else(|e| panic!("{at:?} {z:?} to {width}: {e:?}"))
+                    .body;
+                let c = scx_check::check(&moved, cx, scx_check::Scope::Full).unwrap();
+                assert!(c.is_clean(), "{at:?} {z:?} to {width}: {c:?}");
+                assert_eq!(moved.faces().len(), faces, "{at:?} {z:?} to {width}");
+                let left = f64::max(width, 0.);
+                let truth = 400. - 5. * left * left - 2. * PI / 3.;
+                let v = volume(&moved);
+                // 300 mm2 of faces, each a few rounding steps of the place off (1e-9 at 7e6).
+                assert!(
+                    (v - truth).abs() < 1e-6,
+                    "{at:?} {z:?} to {width}: {v} against {truth}"
+                );
+            }
+        }
+    }
+}
+
+/// A bevel with a dimple in it is moved out exactly to the ridge it took off, near home: the block
+/// comes back whole with a hollow ball in it. The dimple is of radius `0.3 w` about the middle of the
+/// bevel, whose plane stands `w / √2` under the ridge, so the ball does not reach the moved plane.
+/// That the bevel's faces close to nothing there is told after rounding. From about 7e5 mm out it is
+/// told or not by the last bits (row PF9581), here it always is.
+#[test]
+fn a_dimpled_bevel_goes_back_to_its_ridge_near_home() {
+    let doc = Document::default();
+    let turns = [
+        (Vec3::Z, Vec3::X),
+        (Vec3::new(1., 2., 3.), Vec3::new(2., -1., 0.)),
+        (Vec3::Z, Vec3::new(0.75_f64.sqrt(), 0.5, 0.)),
+    ];
+    let (size, width) = ([10., 6., 4.], 1.);
+    for at in [
+        Point3::ORIGIN,
+        Point3::new(90.909, -31.818, 100.),
+        Point3::new(909.09, -318.18, 1000.),
+    ] {
+        for (z, x) in turns {
+            let mut pc = PlainCx::new();
+            let cx = &mut pc.cx(&doc);
+            let f = Frame::new(at, z, x).unwrap();
+            let (x, y, z) = (f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
+            let block = scx_make::block(&f, size.map(mm), cx).unwrap().body;
+            let on_ridge = |p: Point3| {
+                let d = p - at;
+                (d.dot(x) - 10.).abs() < 1e-6 && (d.dot(z) - 4.).abs() < 1e-6
+            };
+            let ridge = (block.edges())
+                .find(|e| on_ridge(e.start().point()) && on_ridge(e.end().point()))
+                .unwrap()
+                .id();
+            let ask = BlendAsk {
+                edges: vec![ridge],
+                size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(width))),
+                section: Section::Chord,
+            };
+            let bevelled = scx_blend::blend(&block, &[ask], cx).unwrap().done.body;
+            let centre = at + (x * (10. - width / 2.) + y * 3. + z * (4. - width / 2.));
+            let ball = scx_make::sphere(&Frame::new(centre, y, z).unwrap(), mm(0.3 * width), cx)
+                .unwrap()
+                .body;
+            let cut = scx_boolean::boolean(&bevelled, &ball, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+            let lid = (cut.faces())
+                .find(|g| {
+                    let Surface::Plane(p) = g.surface() else {
+                        return false;
+                    };
+                    let n = p.frame().z().as_vec();
+                    n.dot(x).abs() > 0.1 && n.dot(z).abs() > 0.1
+                })
+                .unwrap()
+                .id();
+            let by = Motion::Offset(mm(width / SQRT_2));
+            let moved = direct::move_faces(&cut, &[lid], by, cx)
+                .unwrap_or_else(|e| panic!("{at:?} {z:?}: {e:?}"))
+                .body;
+            let c = scx_check::check(&moved, cx, scx_check::Scope::Full).unwrap();
+            assert!(c.is_clean(), "{at:?} {z:?}: {c:?}");
+            assert_eq!(moved.faces().len(), 7, "{at:?} {z:?}");
+            let (v, truth) = (volume(&moved), 240. - 4. * PI / 3. * 0.027);
+            assert!(
+                (v - truth).abs() < 1e-6,
+                "{at:?} {z:?}: {v} against {truth}"
+            );
+        }
+    }
+}

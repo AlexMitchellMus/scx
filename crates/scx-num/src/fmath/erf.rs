@@ -5,9 +5,14 @@
 //! with `G(a) = e^(a^2) erfc a`, which falls slowly from 0.62 to 0.02: its Taylor series at the
 //! centre of each quarter of a binade, times the double-double exponential at the exact `a^2`.
 //! For `x < 0`, `2 - erfc |x|`.
+//!
+//! The code here follows a version with a proof (research note 70, section 4.2b, says where it is
+//! and what it covers), so the names, the expressions and the order of the operations stay as they
+//! are. Each value that [`erfc_phases`] gives is the double nearest to the true value. For the
+//! other arguments, the last phase in `accurate` has a proof too.
 
 use super::accurate;
-use super::dd::{self, round_or, round_scaled_or};
+use super::dd::{self, round_if, round_scaled_if};
 use super::exp::exp_core;
 use super::tables::{ERF, ERF_TAIL, ERFCX};
 use crate::eft::two_prod;
@@ -29,68 +34,94 @@ const ZERO: f64 = 27.3;
 /// The rounding test's error radii (`docs/research/70-fmath-correct-rounding.md`), each at
 /// least twice its bound.
 ///
-/// `erf`'s series is within `2^-71.9` of itself (the first term left out below `2^-75`, the
-/// doubles' part `2^-72.1`), and `1 -+ erf` is not below 0.92 of `erf`.
+/// `erf a` from the series is within `2^-72 a`, and `1 -+ erf a` is not below 0.47.
 const SERIES_ERR: f64 = 8.470329472543003e-22; // 2^-70
-/// `G` is within `2^-68.93` ([`scaled`]) and `e^(-a^2)` within `2^-68`: `2^-67.39` together.
+/// `G` is within `2^-70` ([`scaled`]) and `e^(-a^2)` within `2^-68.4`, of their own size:
+/// just above `2^-68` together.
 const TAIL_ERR: f64 = 1.3552527156068805e-20; // 2^-66
-/// `2 - erfc a` for `a >= 1/2`: `erfc a < 0.48` carries its `2^-67.39` to a value above 1.52.
+/// `2 - erfc a` for `a >= 1/2`: `erfc a < 0.81` carries the same error to a value above 1.19.
 const REFLECTED_ERR: f64 = 6.776263578034403e-21; // 2^-67
 
 /// `erfc x`.
 pub(super) fn erfc(x: f64) -> f64 {
+    match erfc_phases(x) {
+        Some(r) => r,
+        None => accurate::erfc(x),
+    }
+}
+
+/// [`erfc`], with `None` where it needs the multi-precision phase.
+#[inline]
+fn erfc_phases(x: f64) -> Option<f64> {
     if x.is_nan() {
-        return f64::NAN;
+        return Some(f64::NAN);
     }
     if x > ZERO {
-        return 0.0;
+        return Some(0.0);
     }
     if x < TWO {
-        return 2.0;
+        return Some(2.0);
     }
     let a = x.abs();
     if a <= TINY {
-        return 1.0;
+        return Some(1.0);
     }
     if a < SERIES {
         let (h, l) = dd::mul(erf_ratio(a), (-x, 0.0));
         let (h, l) = dd::add((1.0, 0.0), (h, l));
-        return round_or(h, l, SERIES_ERR, || accurate::erfc(x));
+        return round_if(h, l, SERIES_ERR);
     }
     let (p, e) = two_prod(a, a);
     let (gauss, m) = exp_core(-p, -e);
     let (h, l) = dd::mul(gauss, scaled(a));
     if x > 0.0 {
-        return round_scaled_or(h, l, TAIL_ERR, m, || accurate::erfc(x));
+        return round_scaled_if(h, l, TAIL_ERR, m);
     }
     // a <= 6, so e^(-a^2) > 2^-52.
     let s = dd::pow2(m);
     let (h, l) = dd::add((2.0, 0.0), (-h * s, -l * s));
-    round_or(h, l, REFLECTED_ERR, || accurate::erfc(x))
+    round_if(h, l, REFLECTED_ERR)
 }
 
 /// `erf(a) / a` for `0 < a <= 1/2`: the terms to `a^8` in double-double, those to `a^28` in
 /// doubles.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the loops stay as in the version with a proof, which covers each index"
+)]
 fn erf_ratio(a: f64) -> (f64, f64) {
     let t = two_prod(a, a);
-    let tail = ERF_TAIL.iter().rev().fold(0.0, |s, c| c + t.0 * s);
-    ERF.iter()
-        .rev()
-        .fold((tail, 0.0), |s, &c| dd::add(c, dd::mul(s, t)))
+    let mut tail = 0.0;
+    let mut k = ERF_TAIL.len();
+    while k > 0 {
+        k -= 1;
+        let c = ERF_TAIL[k];
+        tail = c + t.0 * tail;
+    }
+    let mut s = (tail, 0.0);
+    let mut k = ERF.len();
+    while k > 0 {
+        k -= 1;
+        let (c, d) = ERF[k];
+        s = dd::add((c, d), dd::mul(s, t));
+    }
+    s
 }
 
-/// `G(a) = e^(a^2) erfc a` for `1/2 <= a < 28`, within `2^-68.93` of itself.
+/// `G(a) = e^(a^2) erfc a` for `1/2 <= a < 28`, within `2^-70` of itself.
 ///
 /// The top bits of `a` pick its quarter of a binade `[2^e (1 + q/4), 2^e (1 + (q + 1)/4))`,
 /// with centre `c`; `h = a - c` is exact and `|h| <= 2^e / 8`. The terms to `h^5` are summed in
-/// double-double, those to `h^22` in doubles. The bound is the worst over the 23 intervals:
+/// double-double, those to `h^22` in doubles. The bound holds for each of the 23 intervals:
 ///
 /// - `G(a) = 2/sqrt(pi) int_0^inf e^(-s^2 - 2 a s) ds`, so its derivatives alternate in sign and fall
-///   in size as `a` grows. The rest of the series is then at most `|G^(23)| |h|^23 / 23!` at the
-///   interval's lower end: below `2^-69.48` of `G` (at 16).
-/// - Horner's rule rounds the doubles' term `g_k h^k` by at most `2 (k - 6) + 2` units of
-///   `2^-53`: below `2^-70.59` of `G` in all (at 16; the terms fall by 9 or more).
-/// - The double-double sums add below `2^-98`.
+///   in size as `a` grows. The rest of the series is then at most the rest at the interval's lower
+///   end. There all terms are positive, so the proof takes `G` less the sum of the terms.
+/// - The proof adds the rounding errors of Horner's rule, step by step, for each row of the table.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the loops stay as in the version with a proof, which covers each index"
+)]
 fn scaled(a: f64) -> (f64, f64) {
     let quarter = a.to_bits() >> 50;
     let c = f64::from_bits((quarter << 50) | (1 << 49));
@@ -99,10 +130,21 @@ fn scaled(a: f64) -> (f64, f64) {
     let Some((lead, tail)) = ERFCX.get((quarter as usize).wrapping_sub(4 * 1022)) else {
         return (f64::NAN, 0.0);
     };
-    let tail = tail.iter().rev().fold(0.0, |s, g| g + h * s);
-    lead.iter()
-        .rev()
-        .fold((tail, 0.0), |s, &g| dd::add(g, dd::mul(s, (h, 0.0))))
+    let mut low = 0.0;
+    let mut k = tail.len();
+    while k > 0 {
+        k -= 1;
+        let g = tail[k];
+        low = g + h * low;
+    }
+    let mut s = (low, 0.0);
+    let mut k = lead.len();
+    while k > 0 {
+        k -= 1;
+        let (g, d) = lead[k];
+        s = dd::add((g, d), dd::mul(s, (h, 0.0)));
+    }
+    s
 }
 
 #[cfg(test)]
@@ -163,6 +205,29 @@ mod tests {
         }
         println!("of the radius: {most:.3}");
         assert!(most <= 0.5, "{most}");
+    }
+
+    /// At the edges of each range and of each quarter of a binade, [`erfc`] has the bits of the last
+    /// phase alone. That phase takes no 0 and nothing from 28.
+    #[test]
+    fn the_edges_agree_with_the_last_phase() {
+        let mut edges = vec![TINY, SERIES, -TWO, 26.543, 27.226, ZERO];
+        edges.extend((0..23).map(|q| f64::from_bits((4 * 1022 + q) << 50)));
+        let mut decided = 0;
+        for b in edges {
+            for a in [b.next_down(), b, b.next_up()] {
+                for x in [a, -a] {
+                    let want = accurate::erfc(x);
+                    assert_eq!(erfc(x).to_bits(), want.to_bits(), "{x:e}");
+                    if let Some(r) = erfc_phases(x) {
+                        decided += 1;
+                        assert_eq!(r.to_bits(), want.to_bits(), "{x:e}");
+                    }
+                }
+            }
+        }
+        // The last phase alone would also pass the first comparison.
+        assert!(decided > 150, "{decided}");
     }
 
     /// `erf`'s series, recomputed at 512 bits: `c_k = 2/sqrt(pi) (-1)^k / (k! (2k + 1))`.

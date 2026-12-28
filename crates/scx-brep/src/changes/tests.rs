@@ -841,3 +841,57 @@ fn a_cut_from_an_earlier_merges_survivor_comes_from_what_it_absorbed() {
     let (_, once) = done(once);
     assert_eq!(both, once);
 }
+
+/// The index of the changes says of every entity what [`EntityChanges::kept`] does, in its order,
+/// for a unit an entry, and ends at the entry its charge refuses.
+#[test]
+fn the_index_of_the_changes_says_what_kept_does() {
+    let body = edit_of(7).1;
+    let f: Vec<FaceId> = body.faces().map(Face::id).collect();
+    let [a, b, c, d, e, g, h] = f[..] else {
+        panic!("{f:?}")
+    };
+    let changes = EntityChanges {
+        // `a` merged into a new face, `c` whose piece `b` took in, `h` gone for good
+        removed: vec![a, c, h],
+        merged: vec![Merge {
+            survivor: b,
+            absorbed: vec![d],
+            taken: vec![Origin::Face(c), Origin::Face(e)],
+        }],
+        // `e` keeps its id on one piece, and `b` took another in
+        split: vec![Split {
+            from: e,
+            pieces: vec![b, e, g],
+        }],
+        created: vec![
+            (
+                g,
+                Origins::new(vec![Origin::Face(a), Origin::Face(d), Origin::Face(e)]),
+            ),
+            (h, Origins::new(vec![Origin::Offset(a.into())])),
+        ],
+        ..EntityChanges::default()
+    };
+    let read = |limit: usize| {
+        let mut used = 0;
+        let index = changes.kept_index(|n| {
+            used += n;
+            if used > limit { Err(used) } else { Ok(()) }
+        });
+        (index, used)
+    };
+    let (index, used) = read(usize::MAX);
+    let index = index.unwrap();
+    for &x in &f {
+        assert_eq!(index.of(x).collect::<Vec<_>>(), changes.kept(x), "{x:?}");
+    }
+    assert_eq!(index.of(e).collect::<Vec<_>>(), [e, b, g]);
+    assert_eq!(index.of(d).collect::<Vec<_>>(), [b, g]);
+    assert_eq!(index.of(h).count(), 0);
+    // Three removed, a merge of one with two taken, a split of three, three origins and one.
+    assert_eq!(used, 3 + 4 + 4 + 4);
+    for limit in 0..used {
+        assert_eq!(read(limit).0.err(), Some(limit + 1));
+    }
+}

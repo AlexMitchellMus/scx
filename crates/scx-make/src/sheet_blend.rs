@@ -41,6 +41,7 @@ mod fillet;
 mod frames;
 mod nurbs_face;
 mod trim;
+mod within;
 
 pub use chain::{ChainLine, ChainPoint, CornerLeave};
 pub use crossing::{FilletCrossing, SheetSide, fillet_crossing};

@@ -55,6 +55,8 @@
 //! in upstream order, so results are bit-identical to the C++ (built with
 //! `-ffp-contract=off`).
 
+use core::ops::{Add, Div, Mul, Sub};
+
 use crate::extent1d::Extent1d;
 use crate::extent3d::Extent3d;
 pub use crate::vector2d::{Point2, Vec2};
@@ -123,6 +125,47 @@ impl Default for Affine {
 
 /// The operation name of the refusals of the maps built from their numbers.
 const OP_MAPS: &str = "math::Affine";
+
+/// A power of two that brings `vectors` where their squares, and sums of those, neither overflow
+/// nor lose the largest to underflow: 1 for all whose largest entry is within 2^-400 and 2^500, so
+/// ordinary vectors keep their bits. To multiply by it is exact for every entry that counts beside
+/// the largest.
+#[must_use]
+pub fn square_range(vectors: &[Vec3]) -> f64 {
+    const HIGH: f64 = f64::from_bits((1023 + 500) << 52);
+    const LOW: f64 = f64::from_bits((1023 - 400) << 52);
+    let largest = vectors
+        .iter()
+        .flat_map(|v| [v.x, v.y, v.z])
+        .fold(0.0, |m: f64, c| m.max(c.abs()));
+    if largest > HIGH {
+        f64::from_bits((1023 - 600) << 52)
+    } else if largest < LOW {
+        f64::from_bits((1023 + 600) << 52)
+    } else {
+        1.0
+    }
+}
+
+/// Whether `vectors` are pairwise square and of one length to 16 roundings, as every edit takes a
+/// similarity from the images of its axes: `|p.p - q.q|` and `|p.q|` at most that part of
+/// `p.p + q.q`. That is three times the most a computed rotation and uniform scale showed (5.2 over
+/// 200,000 random ones), so a turned circle stays a circle; to take such a map as a similarity costs
+/// at most twice the misfit, relative to the size. At any size ([`square_range`]): past 1e154 the squares are infinite, and under
+/// 1e-162 zero, and either would compare equal.
+#[must_use]
+pub fn square_and_even(vectors: &[Vec3]) -> bool {
+    let close = 16.0 * f64::EPSILON;
+    let by = square_range(vectors);
+    vectors.iter().enumerate().all(|(i, p)| {
+        let p = *p * by;
+        vectors.iter().skip(i + 1).all(|q| {
+            let q = *q * by;
+            let (pp, qq, pq) = (p.dot(p), q.dot(q), p.dot(q));
+            (pp - qq).abs() <= close * (pp + qq) && pq.abs() <= close * (pp + qq)
+        })
+    })
+}
 
 /// How far the mean length of a turn's columns may be from one by its entries' rounding: over
 /// 200,000 turns of [`Affine::rotation`] it is at most two roundings, of two composed three, of
@@ -494,14 +537,7 @@ impl Affine {
     pub fn keeps_sizes(&self) -> bool {
         let entries = |v: &Vec3| [v.x, v.y, v.z];
         let along = |v: &Vec3| entries(v).iter().filter(|&&x| x != 0.0).count() == 1;
-        let close = 16.0 * f64::EPSILON;
-        let similar = self.axes.iter().enumerate().all(|(i, p)| {
-            self.axes.iter().skip(i + 1).all(|q| {
-                let (pp, qq, pq) = (p.dot(*p), q.dot(*q), p.dot(*q));
-                (pp - qq).abs() <= close * (pp + qq) && pq.abs() <= close * (pp + qq)
-            })
-        });
-        if !similar {
+        if !square_and_even(&self.axes) {
             return false;
         }
         if self.axes.iter().all(along) {
@@ -732,25 +768,58 @@ impl Affine {
     /// `p = A⁻¹ (p' - t)`. With `a`, `b`, `c` the images of the axes (the columns of `A`),
     /// `A⁻¹`'s rows are `b × c`, `c × a` and `a × b` over `a · (b × c)`, its translation
     /// `-A⁻¹ t`. A mirror in a plane through the origin square to an axis is its own inverse
-    /// exactly. `None` for an entry not finite or a determinant not proved apart from 0.
+    /// exactly. `None` for an entry not finite, for a determinant [`Self::is_regular`] does not
+    /// prove apart from 0 (nor where two axes are some 1e160 times shorter than the third), where
+    /// an entry of the inverse, or a product or a sum on the way to its translation, is past the
+    /// range of a double, and where the axes are so near one plane that the determinant rounds
+    /// to 0 here. This is asked of the entries as computed, each with its roundings: `Some`
+    /// where all of them are finite. So one whose exact value is within those roundings of the
+    /// range's end can fall on either side of it.
+    ///
+    /// The products of three entries leave that range long before the inverse does (at a
+    /// uniform scale of 1e-103 or 1e103). So a map with an entry, other than 0, outside
+    /// `[2^-128, 2^128]` is inverted in numbers whose exponent has no limit (`Wide`). The
+    /// switch changes no bit: inside it every number on the way is 0 or a normal double. Outside
+    /// it an inverse keeps the bits of plain doubles too where every number on the way is 0 or
+    /// normal in them.
     #[must_use]
     pub fn inverse(&self) -> Option<Self> {
         if !self.is_regular(0.0).is_yes() {
             return None;
         }
-        let [a, b, c] = self.axes;
-        let (bc, ca, ab) = (b.cross(c), c.cross(a), a.cross(b));
-        let s = 1.0 / a.dot(bc);
+        let linear = if is_plain(&self.axes) {
+            // perf: most maps are here. A cofactor other than 0 is between 2^-361 and 2^257,
+            // the determinant 2^-594 and 2^387 unless it
+            // rounds to 0, an entry of the inverse 2^-748 and 2^851.
+            let [a, b, c] = self.axes;
+            let (rows, s) = rows_of_inverse(a, b, c, 1.0);
+            rows.map(|v| v * s)
+        } else {
+            self.inverse_wide()
+        };
+        let [p, q, r] = linear;
         let linear = Self::from_axes(
-            Vec3::new(bc.x, ca.x, ab.x) * s,
-            Vec3::new(bc.y, ca.y, ab.y) * s,
-            Vec3::new(bc.z, ca.z, ab.z) * s,
+            Vec3::new(p.x, q.x, r.x),
+            Vec3::new(p.y, q.y, r.y),
+            Vec3::new(p.z, q.z, r.z),
             Point3::ORIGIN,
         );
-        Some(Self {
+        let inverse = Self {
             shift: -linear.apply_vec(self.shift),
             ..linear
-        })
+        };
+        // every entry is a factor in the shift, so one not finite shows there
+        inverse.shift.is_finite().then_some(inverse)
+    }
+
+    /// The rows of the linear part of [`Self::inverse`] for a regular map of any size.
+    #[cold]
+    #[inline(never)]
+    fn inverse_wide(&self) -> [Vec3; 3] {
+        let wide = |v: Vec3| Vec3::from_array(v.to_array().map(|x| Wide::new(x, 0)));
+        let [a, b, c] = self.axes.map(wide);
+        let (rows, s) = rows_of_inverse(a, b, c, Wide::new(1.0, 0));
+        rows.map(|v| Vec3::from_array(v.to_array().map(|x| x.double_of_product(s))))
     }
 
     /// Not upstream: how far the linear part of this map (no translation) takes the point
@@ -829,7 +898,7 @@ impl Affine {
 /// Upstream's product also adds `0 * outer`'s translation into each entry of the linear part,
 /// which makes it NaN for a translation not finite; the linear part of a composition does not
 /// depend on a translation, and here it does not.
-impl core::ops::Mul for Affine {
+impl Mul for Affine {
     type Output = Self;
     #[allow(clippy::suspicious_arithmetic_impl)] // the translation adds: an affine product
     fn mul(self, inner: Self) -> Self {
@@ -1141,10 +1210,107 @@ pub fn rectangle_three_point(a: Point2, b: Point2, h: Point2, square: bool) -> O
         .then_some(corners)
 }
 
+/// Whether every entry is 0 or of a size in `[2^-128, 2^128]`.
+#[inline]
+fn is_plain(axes: &[Vec3; 3]) -> bool {
+    const LOW: f64 = f64::from_bits((1023 - 128) << 52);
+    const HIGH: f64 = f64::from_bits((1023 + 128) << 52);
+    let (mut least, mut most) = (1.0_f64, 1.0_f64);
+    for x in axes.iter().flat_map(|v| v.to_array()) {
+        let size = x.abs();
+        most = if size > most { size } else { most };
+        let size = if size == 0.0 { 1.0 } else { size };
+        least = if size < least { size } else { least };
+    }
+    least >= LOW && most <= HIGH
+}
+
+/// The rows `b × c`, `c × a` and `a × b` of the inverse of the matrix with the columns `a`,
+/// `b`, `c`, and what each is to be multiplied by: the reciprocal of `a · (b × c)`.
+#[inline]
+fn rows_of_inverse<T>(a: Vec3<T>, b: Vec3<T>, c: Vec3<T>, one: T) -> ([Vec3<T>; 3], T)
+where
+    T: Copy + Add<Output = T> + Sub<Output = T> + Mul<Output = T> + Div<Output = T>,
+{
+    let (bc, ca, ab) = (b.cross(c), c.cross(a), a.cross(b));
+    ([bc, ca, ab], one / a.dot(bc))
+}
+
+/// The number `m 2^e`, `|m|` in `[1, 2)` or `m` 0 or not finite (then `e` is 0). Each operation
+/// rounds as that of doubles does, but for an exponent without limit.
+#[derive(Clone, Copy)]
+struct Wide {
+    m: f64,
+    e: i32,
+}
+
+impl Wide {
+    /// `x 2^e`.
+    fn new(x: f64, e: i32) -> Self {
+        use crate::fmath::dd::{exponent, scale};
+        if x == 0.0 || !x.is_finite() {
+            return Self { m: x, e: 0 };
+        }
+        let k = exponent(x);
+        Self {
+            m: scale(x, -k),
+            e: e + k,
+        }
+    }
+
+    /// The double nearest `self * o`, infinite past their range. One rounding, as a product of
+    /// doubles has, also where the result is subnormal.
+    fn double_of_product(self, o: Self) -> f64 {
+        use crate::fmath::dd::scale;
+        // both factors are exact, and one of them holds what the other's exponent cannot
+        let e = self.e + o.e;
+        let near = e.clamp(-1022, 1023);
+        let far = (e - near).clamp(-1022, 1023);
+        scale(self.m, near) * scale(o.m, far)
+    }
+}
+
+impl Add for Wide {
+    type Output = Self;
+    fn add(self, o: Self) -> Self {
+        if self.m == 0.0 && o.m != 0.0 {
+            return o;
+        }
+        if o.m == 0.0 && self.m != 0.0 {
+            return self;
+        }
+        // a term 2^200 times smaller moves no rounding, whatever its size
+        let e = self.e.max(o.e);
+        let at = |x: Self| crate::fmath::dd::scale(x.m, (x.e - e).max(-200));
+        Self::new(at(self) + at(o), e)
+    }
+}
+
+impl Sub for Wide {
+    type Output = Self;
+    fn sub(self, o: Self) -> Self {
+        self + Self { m: -o.m, e: o.e }
+    }
+}
+
+impl Mul for Wide {
+    type Output = Self;
+    fn mul(self, o: Self) -> Self {
+        Self::new(self.m * o.m, self.e + o.e)
+    }
+}
+
+impl Div for Wide {
+    type Output = Self;
+    fn div(self, o: Self) -> Self {
+        Self::new(self.m / o.m, self.e - o.e)
+    }
+}
+
 /// Why [`box_extent_along`], [`axis_along_own_axes`] and [`plane_offset_square_to`] refuse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AxisRefusal {
-    /// A number of the map, the axis or the box is not finite.
+    /// A number of the map, of its inverse, of the axis or of the box is not finite.
     NotFinite,
     /// The axis has no direction (it is zero, or too short to unitize).
     ZeroAxis,
@@ -1158,7 +1324,17 @@ fn own_direction(placement: &Affine, axis: Vec3) -> Result<Vec3, AxisRefusal> {
     if !placement.is_finite() || !axis.is_finite() {
         return Err(AxisRefusal::NotFinite);
     }
-    let inverse = placement.inverse().ok_or(AxisRefusal::FlatMap)?;
+    let linear = Affine {
+        shift: Vec3::ZERO,
+        ..*placement
+    };
+    let inverse = linear.inverse().ok_or_else(|| {
+        if linear.is_regular(0.0).is_yes() {
+            AxisRefusal::NotFinite
+        } else {
+            AxisRefusal::FlatMap
+        }
+    })?;
     // The unit axis: a long one would overflow through the map, and only its direction counts.
     let axis = axis.normalized().ok_or(AxisRefusal::ZeroAxis)?;
     let own = inverse.apply_vec(*axis);
@@ -3051,6 +3227,34 @@ mod tests {
 
     /// A turn, a mirror and a few of them composed keep sizes; a scale written along the axes is
     /// that scale however small, and a scaled turn is one past the turn's own rounding.
+    /// A map's columns are told square and of one length at every size alike: three rounded ones of
+    /// a turn are, and are not once two of them lean or one is longer.
+    #[test]
+    fn square_and_even_is_told_at_any_size() {
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 0.8), 0.74).unwrap();
+        let [x, y, z] = [turn.x_axis(), turn.y_axis(), turn.z_axis()];
+        let c = core::f64::consts::FRAC_1_SQRT_2;
+        let uneven = [
+            Vec3::new(1.5 * c, -c, 0.0),
+            Vec3::new(1.5 * c, c, 0.0),
+            Vec3::Z,
+        ];
+        let sizes = [
+            1e-300, 1e-170, 1e-162, 1e-155, 1e-120, 1e-3, 1.0, 1e6, 1e150, 1e153, 1e154, 1.3e154,
+            1e160, 1e300,
+        ];
+        for k in sizes {
+            assert!(square_and_even(&[x * k, y * k, z * k]), "{k:e}");
+            assert!(!square_and_even(&uneven.map(|v| v * k)), "{k:e}");
+            assert!(!square_and_even(&[x * k, y * k, z * (3.0 * k)]), "{k:e}");
+            assert!(!square_and_even(&[x * k, (y + x * 1e-9) * k]), "{k:e}");
+        }
+        for k in [1e-119, 1e-3, 1.0, 1e6, 1e150] {
+            assert_eq!(square_range(&[x * k, Vec3::ZERO]), 1.0, "{k:e}");
+        }
+        assert_eq!(square_range(&[Vec3::ZERO]) * 0.0, 0.0);
+    }
+
     #[test]
     fn a_turn_keeps_sizes_and_a_scale_does_not() {
         let o = Point3::ORIGIN;
@@ -3459,6 +3663,234 @@ mod tests {
         // a flattening has none
         let flat = Affine::from_axes(Vec3::X, Vec3::Y, Vec3::ZERO, Point3::ORIGIN);
         assert_eq!(flat.inverse(), None);
+    }
+
+    /// The products of three entries underflow at a scale of 1e-103 and overflow at 1e103,
+    /// and the inverse is in the range at both. Past about 5.6e-309 no inverse is.
+    #[test]
+    fn a_map_of_any_size_has_its_inverse_while_a_double_holds_it() {
+        let map = |a: [f64; 3], b: [f64; 3], c: [f64; 3], t: [f64; 3]| {
+            Affine::from_axes(
+                Vec3::from_array(a),
+                Vec3::from_array(b),
+                Vec3::from_array(c),
+                Point3::from_array(t),
+            )
+        };
+        let near = |got: f64, want: f64| {
+            (got - want).abs() <= 4.0 * f64::EPSILON * want.abs() + f64::from_bits(1)
+        };
+        for k in [1e-300, 1e-103, 1e-3, 1.0, 1e103, 1e300] {
+            // the third of a turn about (1, 1, 1), scaled: the inverse is the turn back
+            let m = map(
+                [0.0, k, 0.0],
+                [0.0, 0.0, k],
+                [k, 0.0, 0.0],
+                [k, 2.0 * k, 3.0 * k],
+            );
+            let [a, b, c] = m.inverse().unwrap().axes.map(Vec3::to_array);
+            let t = m.inverse().unwrap().shift.to_array();
+            for (got, one) in [(a, 2), (b, 0), (c, 1)] {
+                for (i, x) in got.into_iter().enumerate() {
+                    let want = if i == one { 1.0 / k } else { 0.0 };
+                    assert!(near(x, want), "scale {k:e}: {x:e}, not {want:e}");
+                }
+            }
+            for (x, want) in t.into_iter().zip([-2.0, -3.0, -1.0]) {
+                assert!(near(x, want), "scale {k:e}: a shift of {x}, not {want}");
+            }
+        }
+        // two small axes, along the frame's own and in a shear: the determinant is 1e-320
+        let e = 1e-160;
+        let small = map([1.0, 0.0, 0.0], [0.0, e, 0.0], [0.0, 0.0, e], [0.0; 3]);
+        let shear = map([1.0, 0.0, 0.0], [1.0, e, 0.0], [1.0, 0.0, e], [0.0; 3]);
+        let shear_back = [
+            [1.0, 0.0, 0.0],
+            [-1.0 / e, 1.0 / e, 0.0],
+            [-1.0 / e, 0.0, 1.0 / e],
+        ];
+        // ordinary sizes but for one entry: the scaled determinant is 2^-1040, its reciprocal
+        // past the range, the inverse 2^1020 at the most
+        let (u, d) = (1_048_576.0, f64::from_bits(0x0030_0000_0000_0000));
+        let thin = map([u, u, u], [u, 0.0, 0.0], [u, 0.0, d], [0.0; 3]);
+        let thin_back = [
+            [0.0, 1.0 / u, 0.0],
+            [1.0 / u, 1.0 / d, -1.0 / d],
+            [0.0, -1.0 / d, 1.0 / d],
+        ];
+        // a row far below the others, which only its own scale keeps from the subnormals
+        let low = map(
+            [1e300, 1e-20, 0.0],
+            [1e300, 1e-10, 0.0],
+            [0.0, 0.0, 1e300],
+            [0.0; 3],
+        );
+        let d = 1.0 - 1e-10;
+        let low_back = [
+            [1e-300 / d, -1e-310 / d, 0.0],
+            [-1e10 / d, 1e10 / d, 0.0],
+            [0.0, 0.0, 1e-300],
+        ];
+        for (m, want) in [
+            (
+                small,
+                [[1.0, 0.0, 0.0], [0.0, 1.0 / e, 0.0], [0.0, 0.0, 1.0 / e]],
+            ),
+            (shear, shear_back),
+            (thin, thin_back),
+            (low, low_back),
+            // an entry that no scale of its row and column keeps in the range: the products
+            // that give the 1e-264 are 1e-364 of the largest beside it
+            (
+                map(
+                    [0.0, 1e-160, 1e126],
+                    [1e-2, 1e76, 0.0],
+                    [1e-100, 0.0, 0.0],
+                    [0.0; 3],
+                ),
+                [
+                    [0.0, 0.0, 1e100],
+                    [0.0, 1e-76, -1e22],
+                    [1e-126, 0.0, 1e-264],
+                ],
+            ),
+        ] {
+            let got = m.inverse().unwrap().axes.map(Vec3::to_array);
+            for (x, want) in got.iter().flatten().zip(want.iter().flatten()) {
+                assert!(near(*x, *want), "{x:e}, not {want:e}");
+            }
+        }
+        // 1e310 is not a double, nor is a shift of 1e200 / 1e-200
+        let k = 1e-310;
+        let tiny = map([k, 0.0, 0.0], [0.0, k, 0.0], [0.0, 0.0, k], [0.0; 3]);
+        assert!(tiny.is_regular(0.0).is_yes());
+        assert_eq!(tiny.inverse(), None);
+        let k = 1e-200;
+        let far = map(
+            [k, 0.0, 0.0],
+            [0.0, k, 0.0],
+            [0.0, 0.0, k],
+            [1e200, 0.0, 0.0],
+        );
+        assert_eq!(far.inverse(), None);
+        // of ordinary size and regular (the determinant is -7.7e-16), but it rounds to 0
+        let bits = |v: [u64; 3]| v.map(f64::from_bits);
+        let near_flat = map(
+            bits([
+                0xbc9d_0823_c02e_7620,
+                0x3ff1_4f45_a107_b320,
+                0x3ff1_30e1_bc2b_896b,
+            ]),
+            bits([
+                0xbff1_c53a_f5bc_f63e,
+                0x3ff0_a21d_d147_4278,
+                0xbc9d_9434_874f_0038,
+            ]),
+            bits([
+                0x3ff1_2cf4_6240_efdd,
+                0xbc9d_7d07_0128_1de3,
+                0x3fef_eeb8_5264_9b1f,
+            ]),
+            [0.0; 3],
+        );
+        assert!(near_flat.is_regular(0.0).is_yes());
+        assert_eq!(near_flat.inverse(), None);
+    }
+
+    /// The exact first entry of the inverse is 2^1024 for each `b`, one rounding past the range:
+    /// the entry as computed decides.
+    #[test]
+    fn an_inverse_at_the_end_of_the_range_is_decided_by_its_computed_entries() {
+        let least = f64::from_bits(1 << 50);
+        let inverse = |b: f64| {
+            let map = Affine::from_axes(Vec3::X * least, Vec3::Y * b, Vec3::Z, Point3::ORIGIN);
+            assert!(map.is_regular(0.0).is_yes(), "{b}");
+            map.inverse()
+        };
+        assert_eq!(inverse(1.03), None);
+        assert_eq!(inverse(1.27).unwrap().axes[0].x, f64::MAX);
+    }
+
+    /// An inverse that plain doubles give without leaving their range keeps their bits, inside
+    /// and outside the sizes where [`Affine::inverse`] changes to [`Wide`].
+    #[test]
+    fn an_inverse_that_doubles_hold_keeps_their_bits() {
+        let plain = |axes: [Vec3; 3]| {
+            let [a, b, c] = axes;
+            let (rows, s) = rows_of_inverse(a, b, c, 1.0);
+            rows.map(|v| (v * s).to_array().map(f64::to_bits))
+        };
+        let check = |axes: [Vec3; 3]| {
+            let [a, b, c] = axes;
+            let map = Affine::from_axes(a, b, c, Point3::ORIGIN);
+            let [x, y, z] = map.inverse().unwrap().axes;
+            let rows = [[x.x, y.x, z.x], [x.y, y.y, z.y], [x.z, y.z, z.z]];
+            assert_eq!(rows.map(|r| r.map(f64::to_bits)), plain(axes), "{axes:?}");
+            rows
+        };
+        // no one power of two for each row and column holds this map's first cofactor
+        let (k, t) = (1e90, 1e-90);
+        let rows = check([
+            Vec3::new(k, k, k),
+            Vec3::new(k, t, 0.0),
+            Vec3::new(k, 0.0, t),
+        ]);
+        assert!(
+            (rows[0][0] / -5e-271 - 1.0).abs() < 1e-14,
+            "{:e}",
+            rows[0][0]
+        );
+        // turned, sheared and stretched maps at the sizes of models and far past them
+        let u = Vec3::new(1.0, 2.0, -3.0).normalized().unwrap();
+        for step in 0..200 {
+            let angle = 0.1 + 0.031 * f64::from(step);
+            let [a, b, c] = [Vec3::X, Vec3::Y, Vec3::Z].map(|v| v.rotate_vec_about_axis(u, angle));
+            for size in [1e-60, 1e-6, 1.0, 25.4, 1e6, 1e60] {
+                check([a * size, b * size, c * size]);
+                check([a * size, (b + a * 0.3) * size, c * (0.01 * size)]);
+                check([a * size, b, c * (1.0 / size)]);
+            }
+        }
+        // an entry of the inverse under 2^-1022, where a second rounding would show: 1e-310 m^2
+        for step in 0..200 {
+            let m = 1.0 + f64::from(step) / 211.0;
+            let rows = check([
+                Vec3::new(1e100, 0.0, 0.0),
+                Vec3::new(1e-5 * m, 1e100, 0.0),
+                Vec3::new(0.0, 1e-5 * m, 1e100),
+            ]);
+            assert!(rows[0][2].is_subnormal(), "{:e}", rows[0][2]);
+        }
+    }
+
+    /// The inverse of `2^e A` is `2^-e` times that of `A`, bit for bit, on both sides of the
+    /// sizes where [`Affine::inverse`] changes from doubles to [`Wide`].
+    #[test]
+    fn the_size_of_a_map_changes_no_bit_of_its_inverse() {
+        let u = Vec3::new(1.0, 2.0, -3.0).normalized().unwrap();
+        let v = u.cross(Vec3::X).normalized().unwrap();
+        let turn = [u.as_vec(), v.as_vec(), u.cross(*v)];
+        // the entry of a turn that rounding leaves in place of a 0
+        let residue = [
+            Vec3::new(1.0, 6e-17, 0.0),
+            Vec3::new(-6e-17, 1.0, 0.0),
+            Vec3::Z,
+        ];
+        let shear = [Vec3::new(3.0, 0.1, 0.0), Vec3::new(1.0, 7.0, 0.3), Vec3::Z];
+        for axes in [turn, residue, shear] {
+            let sized = |k: f64| {
+                let [a, b, c] = axes.map(|v| v * k);
+                Affine::from_axes(a, b, c, Point3::ORIGIN)
+                    .inverse()
+                    .unwrap()
+            };
+            let one = sized(1.0).axes.map(|v| v.to_array().map(f64::to_bits));
+            for e in -300..=300 {
+                let k = crate::fmath::powi(2.0, e);
+                let back = sized(k).axes.map(|v| (v * k).to_array().map(f64::to_bits));
+                assert_eq!(back, one, "2^{e}");
+            }
+        }
     }
 
     #[test]

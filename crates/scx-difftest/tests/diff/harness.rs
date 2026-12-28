@@ -446,6 +446,12 @@ impl Gen for MatR {
         v.push(MatR(2, 3, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]));
         v.push(MatR(3, 2, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]));
         v.push(MatR(4, 2, vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, -1.0]));
+        // a zero column: the bidiagonal form has a 0 on its diagonal beside other entries
+        v.push(MatR(
+            3,
+            3,
+            vec![0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+        ));
         let e = edge_f64();
         for &x in &e {
             v.push(MatR(2, 2, vec![x, 1.0, 1.0, x]));

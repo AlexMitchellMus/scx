@@ -464,25 +464,38 @@ fn a_ball_with_a_chamfered_mouth_moves_whichever_way_its_seams_lie() {
     });
 }
 
-/// The box over the groove reaches the removed round. The groove itself
-/// stays behind the plane through the rails, including when tilted.
+/// At x = 0.7 the groove stays behind the rails even where its box
+/// reaches past. At 0.95 it interrupts one rail: the outer rim must
+/// close again, with its seam, when the round is removed.
 #[test]
-fn heal_a_straight_round_beside_a_ring_groove() {
+fn heal_a_straight_round_beside_or_across_a_recess() {
     let d = Document::default();
     let mut plain = PlainCx::new();
     let cx = &mut plain.cx(&d);
     let block = scx_make::block(&frame(-10., -11., -10.25), [mm(20.), mm(22.), mm(20.5)], cx)
         .unwrap()
         .body;
-    for angle in [0.0_f64, 0.02] {
-        let (s, c) = scx_num::fmath::sin_cos(angle);
-        let at = Frame::new(
-            Point3::new(0.7, 0., 9.),
-            Vec3::new(-s, 0., c),
-            Vec3::new(c, 0., s),
-        )
-        .unwrap();
-        let ring = scx_make::torus(&at, mm(7.), mm(2.), cx).unwrap().body;
+    for (x, angle, ball) in [
+        (0.7, 0., false),
+        (0.7, 0.02, false),
+        (0.95, 0., false),
+        (0.95, 0.02, false),
+        (0.95, 0., true),
+    ] {
+        let ring = if ball {
+            scx_make::sphere(&frame(x + 7., 0., 9.), mm(2.), cx)
+                .unwrap()
+                .body
+        } else {
+            let (s, c) = scx_num::fmath::sin_cos(angle);
+            let at = Frame::new(
+                Point3::new(x, 0., 9.),
+                Vec3::new(-s, 0., c),
+                Vec3::new(c, 0., s),
+            )
+            .unwrap();
+            scx_make::torus(&at, mm(7.), mm(2.), cx).unwrap().body
+        };
         let stock = scx_boolean::boolean(&block, &ring, scx_boolean::BooleanOp::Subtract, cx)
             .unwrap()
             .body;
@@ -501,15 +514,24 @@ fn heal_a_straight_round_beside_a_ring_groove() {
         let rounded = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
         let groove = rounded
             .faces()
-            .find(|f| matches!(f.surface(), Surface::Torus(_)))
+            .find(|f| matches!(f.surface(), Surface::Torus(_) | Surface::Sphere(_)))
             .unwrap()
             .id();
         let pick = wall(&rounded);
-        let healed = direct::delete_faces(&rounded, &[pick], cx).unwrap();
-        assert_eq!(healed.changes.faces.kept(groove), vec![groove]);
-        assert!(healed.changes.faces.kept(pick).is_empty());
-        assert_eq!(healed.body.faces().len(), stock.faces().len());
-        assert!((valid(&healed.body, cx) - valid(&stock, cx)).abs() < 1e-6);
+        let reference = valid(&stock, cx);
+        for turn in [0., 0.41] {
+            let mut draft = rounded.edit();
+            let map = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), turn).unwrap();
+            draft.transform(&map, &d).unwrap();
+            let placed = draft.finish(&d).unwrap().0;
+            let healed = direct::delete_faces(&placed, &[pick], cx).unwrap();
+            assert_eq!(healed.changes.faces.kept(groove), vec![groove]);
+            assert!(healed.changes.faces.kept(pick).is_empty());
+            assert_eq!(healed.body.faces().len(), stock.faces().len());
+            assert_eq!(healed.body.edges().len(), stock.edges().len());
+            assert_eq!(healed.body.vertices().len(), stock.vertices().len());
+            assert!((valid(&healed.body, cx) - reference).abs() < 1e-6);
+        }
     }
 }
 
@@ -581,4 +603,252 @@ fn a_round_comes_off_beside_a_ring_and_a_ball_almost_at_its_rails() {
             }
         }
     });
+}
+
+/// The seam of a recess is no feature of the solid: wherever it ends on
+/// the rim, in the gap the round left, on the rim that is left or at
+/// the very point where the two part, the round goes and the rim closes.
+#[test]
+fn a_recess_across_a_rounds_rail_closes_wherever_its_seam_lies() {
+    let d = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&d);
+    let block = scx_make::block(&frame(-10., -11., -10.25), [mm(20.), mm(22.), mm(20.5)], cx)
+        .unwrap()
+        .body;
+    let (r, depth, rail) = (2_f64, 1.25_f64, 9.1);
+    let open = (r * r - depth * depth).sqrt();
+    // what lies under the top: of the ball, and of the ring's circle
+    let ball = PI * (2. * r * r * r / 3. + r * r * depth - depth * depth * depth / 3.);
+    let under = r * r * (PI / 2. + scx_num::fmath::asin(depth / r)) + depth * open;
+    for (x, major, lean) in [
+        (0.95, 7., 0.),
+        (0.95, 7., 0.02),
+        (7.95, 0., 0.),
+        (7.95, 0., 0.4),
+        (7.95, 0., 1.4),
+    ] {
+        // the way from the axis to where the rim and the rail cross
+        let part = scx_num::fmath::acos((rail - x) / (major + open));
+        // a tilted ring's rim is traced, which takes its time
+        let some = if major > 0. && lean > 0. { 3 } else { 7 };
+        let turns = [
+            (0.1, 1.),
+            (part, 1.),
+            (2., 1.),
+            (-part, 1.),
+            (part + 1e-3, 1.),
+            (0.1, -1.),
+            (2., -1.),
+        ];
+        for (turn, up) in turns.into_iter().take(some) {
+            let (s, c) = scx_num::fmath::sin_cos(lean);
+            let (z, y) = (Vec3::new(0., -s, c), Vec3::new(0., c, s));
+            let (across, along) = scx_num::fmath::sin_cos(turn);
+            let to = Vec3::X * along + y * across;
+            let at = Frame::new(Point3::new(x, 0., 9.), z * up, to).unwrap();
+            let tool = if major > 0. {
+                scx_make::torus(&at, mm(major), mm(r), cx).unwrap().body
+            } else {
+                scx_make::sphere(&at, mm(r), cx).unwrap().body
+            };
+            let stock = scx_boolean::boolean(&block, &tool, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+            let on = |p: Point3| (p.x - 10.).abs() < 1e-9 && (p.z - 10.25).abs() < 1e-9;
+            let edge = stock
+                .edges()
+                .find(|e| on(e.start().point()) && on(e.end().point()))
+                .unwrap()
+                .id();
+            let ask = BlendAsk {
+                edges: vec![edge],
+                size: Size::Radius(mm(0.9)),
+                section: Section::Circle,
+            };
+            let rounded = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
+            let pick = wall(&rounded);
+            let healed = direct::delete_faces(&rounded, &[pick], cx)
+                .unwrap_or_else(|e| panic!("{major} {lean} {turn} {up}: {e:?}"));
+            for f in rounded
+                .faces()
+                .map(scx_brep::Face::id)
+                .filter(|f| *f != pick)
+            {
+                assert_eq!(healed.changes.faces.kept(f), vec![f]);
+            }
+            let made = &healed.body;
+            assert_eq!(made.edges().len(), stock.edges().len());
+            assert_eq!(made.vertices().len(), stock.vertices().len());
+            let volume = valid(made, cx);
+            assert!((volume - valid(&stock, cx)).abs() < 1e-6);
+            let cut = if major > 0. {
+                2. * PI * major * under
+            } else {
+                ball
+            };
+            if major == 0. || lean == 0. {
+                assert!((volume - (20. * 22. * 20.5 - cut)).abs() < 1e-6);
+            }
+        }
+    }
+}
+
+/// Row `PF10524`. A side wall 1e5 mm out moves in by 0.02 under a round that a ball pocket cuts, and
+/// the body is the one built there: its volume, faces, edges and corners, and clean. Under `Prove`
+/// the round's edge on the ball comes in three parts on both (row `PF10831`).
+#[test]
+fn a_side_far_out_moves_under_a_round_a_ball_cuts() {
+    let d = Document::default();
+    let place = Frame::new(
+        Point3::new(1e5, 4e4, -7e4),
+        Vec3::new(-0.3, 0.8, 0.1),
+        Vec3::X,
+    )
+    .unwrap();
+    let home = |p: Point3| {
+        let q = p - place.origin();
+        [q.dot(place.x().as_vec()), q.dot(place.z().as_vec())]
+    };
+    let settings = scx_brep::op::Settings::new().with_proofs(scx_num::cert::Proofs::Prove);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&d, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+    let open = (4_f64 - 1.25 * 1.25).sqrt();
+    let (s, c) = scx_num::fmath::sin_cos(3.);
+    // the side wall at `by`, its top edge rounded across the pocket
+    let rounded = |by: f64, cx: &mut Cx<'_>| {
+        let block = scx_make::block(
+            &frame(-24., -11., -22.),
+            [mm(24. + by), mm(22.), mm(22.)],
+            cx,
+        );
+        let at = Point3::new(0.5 * (-0.9 - open - 2.), 1.5, -1.25);
+        let at = Frame::new(at, Vec3::Z, Vec3::new(c, s, 0.)).unwrap();
+        let ball = scx_make::sphere(&at, mm(2.), cx).unwrap().body;
+        let stock = scx_boolean::boolean(
+            &block.unwrap().body,
+            &ball,
+            scx_boolean::BooleanOp::Subtract,
+            cx,
+        );
+        let mut draft = stock.unwrap().body.edit();
+        draft.transform(&place.to_affine(), &d).unwrap();
+        let stock = draft.finish(&d).unwrap().0;
+        let on = |p: Point3| {
+            let [x, z] = home(p);
+            (x - by).abs() < 1e-6 && z.abs() < 1e-6
+        };
+        let edge = (stock.edges())
+            .find(|e| on(e.start().point()) && on(e.end().point()))
+            .unwrap()
+            .id();
+        let ask = BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(mm(0.9)),
+            section: Section::Circle,
+        };
+        scx_blend::blend(&stock, &[ask], cx).unwrap().done.body
+    };
+    let (body, want) = (rounded(0., cx), rounded(-0.02, cx));
+    let side = |f: &scx_brep::Face<'_>| {
+        matches!(f.surface(), Surface::Plane(p)
+            if p.frame().z().as_vec().dot(place.x().as_vec()).abs() > 1. - 1e-9
+                && home(p.frame().origin())[0].abs() < 1e-5)
+    };
+    let side = body.faces().find(side).unwrap().id();
+    let made = direct::move_faces(&body, &[side], Motion::Offset(mm(-0.02)), cx)
+        .unwrap()
+        .body;
+    assert!((valid(&made, cx) - valid(&want, cx)).abs() < 1e-6);
+    assert_eq!(made.faces().len(), want.faces().len());
+    assert_eq!(made.edges().len(), want.edges().len());
+    assert_eq!(made.vertices().len(), want.vertices().len());
+}
+
+/// The round took one pole of a lying ball, 0.2 under the top. The pole
+/// would have to come back with its edge: refused by name.
+#[test]
+fn a_recess_whose_pole_the_round_took_is_refused() {
+    let d = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&d);
+    let block = scx_make::block(&frame(-10., -11., -10.25), [mm(20.), mm(22.), mm(20.5)], cx)
+        .unwrap()
+        .body;
+    let at = Frame::new(Point3::new(6.2, 1.5, 10.05), Vec3::X, Vec3::Z).unwrap();
+    let ball = scx_make::sphere(&at, mm(3.), cx).unwrap().body;
+    let stock = scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let on = |p: Point3| (p.x - 10.).abs() < 1e-9 && (p.z - 10.25).abs() < 1e-9;
+    let edge = stock
+        .edges()
+        .find(|e| on(e.start().point()) && on(e.end().point()))
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Radius(mm(1.6)),
+        section: Section::Circle,
+    };
+    let rounded = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
+    let why = direct::delete_faces(&rounded, &[wall(&rounded)], cx).unwrap_err();
+    assert!(format!("{why:?}").contains("NeighbourCount"), "{why:?}");
+}
+
+/// The rim that is left in many edges, split where nothing stands: the
+/// round goes, and the walk over them is within a grant and a stop.
+#[test]
+fn a_rim_in_many_edges_closes() {
+    let d = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&d);
+    let block = scx_make::block(&frame(-10., -11., -10.25), [mm(20.), mm(22.), mm(20.5)], cx)
+        .unwrap()
+        .body;
+    let ball = scx_make::sphere(&frame(7.95, 0., 9.), mm(2.), cx)
+        .unwrap()
+        .body;
+    let stock = scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let on = |p: Point3| (p.x - 10.).abs() < 1e-9 && (p.z - 10.25).abs() < 1e-9;
+    let edge = stock
+        .edges()
+        .find(|e| on(e.start().point()) && on(e.end().point()))
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Radius(mm(0.9)),
+        section: Section::Circle,
+    };
+    let rounded = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
+    let pick = wall(&rounded);
+    let rim = rounded
+        .edges()
+        .find(|e| {
+            let on = |of: fn(&Surface) -> bool| {
+                e.fins()
+                    .any(|f| of(rounded.face(f.face).unwrap().surface()))
+            };
+            on(|s| matches!(s, Surface::Sphere(_))) && on(|s| matches!(s, Surface::Plane(_)))
+        })
+        .unwrap();
+    let scx_brep::EdgeShape::Curve { interval, .. } = rim.shape() else {
+        unreachable!()
+    };
+    let (rim, lo, step) = (rim.id(), interval.min(), interval.length() / 24.);
+    let mut draft = rounded.edit();
+    // the first part keeps the edge, so from the far end
+    for k in (1..24).rev() {
+        draft.split_edge(rim, lo + step * f64::from(k)).unwrap();
+    }
+    let split = draft.finish(&d).unwrap().0;
+    assert_eq!(split.edges().len(), rounded.edges().len() + 23);
+    let healed = direct::delete_faces(&split, &[pick], cx).unwrap();
+    assert_eq!(healed.body.faces().len(), stock.faces().len());
+    assert!((valid(&healed.body, cx) - valid(&stock, cx)).abs() < 1e-6);
+    let short = direct::delete_faces(&split, &[pick], &mut PlainCx::with_budget(40).cx(&d));
+    assert!(short.is_err_and(|e| e.kind() == scx_num::error::ErrorKind::Exhausted));
 }

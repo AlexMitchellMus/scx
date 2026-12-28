@@ -22,7 +22,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::jet::{CurveJet, CurveJet2};
-use scx_num::math::{Affine, EFF_ZERO};
+use scx_num::math::{Affine, EFF_ZERO, square_and_even};
 use scx_num::trig::Trig;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -645,13 +645,6 @@ fn lift2<T: Trig>(v: Vec2) -> Vec2<T> {
 
 // ---------------------------------------------------------------- the affine image
 
-/// The relative misfit (`|p - q|` and `|m|` against `p + q`, for the squared lengths `p`,
-/// `q` of the images of the frame's x and y and their dot product `m`) at or below which a
-/// map is taken as a similarity on a conic's plane: 16 roundings, three times the most a
-/// computed rotation and uniform scale showed (5.2 over 200,000 random ones), so a turned
-/// circle stays a circle. Snapping costs at most twice the misfit, relative to the size.
-pub(crate) const SIMILAR: f64 = 16.0 * f64::EPSILON;
-
 /// A size's image `now` under the similarity `m`, or the size `was` itself to the bit where the
 /// map keeps sizes ([`Affine::keeps_sizes`]): a turn's rounded sines are no scale (PF7245).
 pub(crate) fn kept(m: &Affine, now: f64, was: f64) -> f64 {
@@ -690,8 +683,7 @@ fn image(f: &Frame, a: f64, b: f64, m: &Affine, circle: bool) -> crate::Result<I
     }
     let ax = m.apply_vec(f.x().as_vec());
     let ay = m.apply_vec(f.y().as_vec());
-    let (p, q, r) = (ax.dot(ax), ay.dot(ay), ax.dot(ay));
-    let similar = (p - q).abs() <= SIMILAR * (p + q) && r.abs() <= SIMILAR * (p + q);
+    let similar = square_and_even(&[ax, ay]);
     let (x, y, t0) = if similar {
         (ax * a, ay * b, 0.0)
     } else {
@@ -766,6 +758,42 @@ mod tests {
     use scx_testkit::analytic;
     use scx_testkit::dd::Dd;
     use scx_testkit::sample;
+
+    /// Under a map that stretches its plane by 1.5e154 one way and 1e154 the other, whose squares
+    /// overflow, no conic is taken as turned and scaled: the sizes of its image are refused, and at
+    /// 1e150 it is the ellipse those stretches give.
+    #[test]
+    fn a_map_whose_squares_overflow_makes_no_circle() {
+        let c = core::f64::consts::FRAC_1_SQRT_2;
+        let map = |k: f64| {
+            Affine::from_axes(
+                Vec3::new(1.5 * k * c, -k * c, 0.0),
+                Vec3::new(1.5 * k * c, k * c, 0.0),
+                Vec3::new(0.0, 0.0, k),
+                Point3::ORIGIN,
+            )
+        };
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X + Vec3::Y).unwrap();
+        let (one, s) = (Length::from_mm(1.0), Sense::Forward);
+        let circle = Circle::new(f, one, s).unwrap();
+        let Curve::Ellipse(e) = circle.transformed(&map(1e150)).unwrap().0 else {
+            panic!("an ellipse");
+        };
+        assert!((e.semi_x().mm() / 1.5e150 - 1.0).abs() < 1e-14);
+        assert!((e.semi_y().mm() / 1e150 - 1.0).abs() < 1e-14);
+        let a = map(1e154);
+        assert!(circle.transformed(&a).is_err());
+        assert!(
+            Ellipse::new(f, one, one, s)
+                .unwrap()
+                .transformed(&a)
+                .is_err()
+        );
+        let hyperbola = crate::Hyperbola::new(f, one, one, s).unwrap();
+        assert!(hyperbola.transformed(&a).is_err());
+        let parabola = crate::Parabola::new(f, one, s).unwrap();
+        assert!(parabola.transformed(&a).is_err());
+    }
 
     /// A turn keeps every conic's sizes to the bit; a scale past the 16 roundings is applied.
     #[test]

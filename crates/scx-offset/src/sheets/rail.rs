@@ -45,8 +45,6 @@ use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, Joined, fit_within};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Procedural, Smoothness, Surface, UvMap};
 
-use crate::smooth::mapped;
-
 /// The fit's degree: the pin's `ApproximateCurve` makes cubic rails, as [`VolumeMap`]'s
 /// fitted images are.
 ///
@@ -258,7 +256,7 @@ pub(super) fn image(
         }
         _ => return Err(Rail::NotProcedural),
     };
-    let moved = mapped(pcurve, map).ok_or(Rail::Unmapped)?;
+    let moved = map.carried(pcurve).ok_or(Rail::Unmapped)?;
     let mut breaks: Vec<f64> = match pcurve {
         Curve2::Nurbs(n) => n
             .knots()

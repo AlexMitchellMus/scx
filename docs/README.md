@@ -25,6 +25,7 @@ Before handing off a change, follow the [pull request instructions](../AGENTS.md
 | [12-solidcore-bugs.md](12-solidcore-bugs.md) | Every solidcore bug found, each with its input, the true answer, the size of the error and what scx does; also where scx differs on purpose, and suspected bugs |
 | [13-slower-than-solidcore.md](13-slower-than-solidcore.md) | Cases built correctly but at more than 1.5 times solidcore's cost, accepted on purpose: costs, where the time goes, what to try next |
 | [14-missing-from-solidcore.md](14-missing-from-solidcore.md) | What solidcore can do that scx can't yet, by capability, with sizes and rows |
+| [15-issue-tracking.md](15-issue-tracking.md) | How the public issues work: finding work, labels and priorities, claiming, triage, closing |
 | [research/](research/README.md) | 47 investigation reports with an index that says which to trust, plus reviews, issue texts and earlier plans |
 
 ## The plan in eight lines
