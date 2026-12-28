@@ -1859,7 +1859,7 @@ pub(crate) fn without(within: &Brep, others: &[RegionId], cx: &mut Cx<'_>) -> St
     let rest = |s: &scx_brep::ShellId| {
         within
             .shell(*s)
-            .is_some_and(|s| s.faces().any(|(f, _)| !faces.contains(&f.id())))
+            .is_some_and(|s| s.faces().any(|(f, _)| !gone.contains(&f.id())))
     };
     for s in shells.iter().filter(|s| !rest(s)) {
         draft.remove_shell(*s);
