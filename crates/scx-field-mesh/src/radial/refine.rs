@@ -4,6 +4,10 @@ use super::{
     dot, length, sub,
 };
 
+use crate::slivers::unit;
+use scx_num::{predicates::orient3d, vector3d::Point3};
+use std::cmp::Ordering;
+
 type Splits = BTreeMap<Edge, u32>;
 fn edge(a: u32, b: u32) -> Edge {
     (a.min(b), a.max(b))
@@ -78,12 +82,14 @@ impl Build<'_> {
         }
         let scaled = |edge: Vec3| edge.map(|x| x / scale);
         let (ab, ac) = (scaled(ab), scaled(ac));
-        let n = cross(ab, ac);
-        let h = length(n);
-        if !h.is_normal() {
+        // Scaling rounds, and the normal of a thin face can come out on the
+        // wrong side. Ask the corners themselves whether the center lies
+        // strictly behind the face. That also refuses three on a line.
+        let point = |[x, y, z]: Vec3| Point3::new(x, y, z);
+        if orient3d(point(a), point(b), point(c), point(self.cfg.center)) != Ordering::Greater {
             return Err(Refusal::Orientation);
         }
-        let n = n.map(|x| x / h);
+        let n = unit(cross(ab, ac)).ok_or(Refusal::Orientation)?;
         let facing = dot(n, sub(a, self.cfg.center));
         if !facing.is_finite() || facing <= 0. {
             return Err(Refusal::Orientation);
@@ -337,7 +343,7 @@ fn allocated<T>(n: usize) -> Result<Vec<T>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Budget, Coordinates, Error, Field, Limits, Settings, Stop, Vec3};
+    use super::super::{Budget, Coordinates, Error, Field, Limits, Refusal, Settings, Stop, Vec3};
     use super::{Build, Check, length};
     struct Ball;
     impl Field for Ball {
@@ -377,5 +383,60 @@ mod tests {
             Ok(Check::Split { reversed: false })
         ));
         assert!(matches!(builder.screen(tri,true),Ok(Check::Done(mask)) if mask!=0));
+    }
+
+    fn screened(tri: [Vec3; 3]) -> super::Result<Check> {
+        let mut budget = Budget::unlimited();
+        let stop = Stop::new();
+        let mut build = Build {
+            field: &Ball,
+            budget: &mut budget,
+            stop: &stop,
+            cfg: Settings {
+                center: [0.; 3],
+                radius: 2.,
+                probe: 0.03,
+                coordinates: Coordinates::Native,
+                limits: Limits::default(),
+            },
+            samples: 0,
+            repeated_zero_rays: 0,
+            zero_then_inside_rays: 0,
+            observed_zero_span: 0.,
+        };
+        build.screen(tri, false)
+    }
+
+    // Three points on a line have no side. Dividing their edges by a
+    // length that is no power of two can leave a normal made of rounding.
+    #[test]
+    fn a_face_of_three_points_on_a_line_is_refused() {
+        for i in 0..2000 {
+            let [x, y, z] = [i % 13 - 6, i % 11 - 5, i % 7 + 1].map(f64::from);
+            let (m, n) = (f64::from(i % 5 + 1), f64::from(i % 17 + 6));
+            let at = |t: f64| [0.5 + x * t / 64., 0.25 + y * t / 64., 1. + z * t / 64.];
+            for tri in [[at(0.), at(m), at(n)], [at(0.), at(n), at(m)]] {
+                let answer = screened(tri);
+                assert!(matches!(answer, Err(Refusal::Orientation)), "{tri:?}");
+            }
+        }
+    }
+
+    // The exact cross product of the edges is (0, 0, -k^2): the face looks at
+    // the center. In doubles its z comes out as +5.6e-17, and with that normal
+    // all four probes would pass.
+    #[test]
+    fn a_thin_face_that_looks_inward_is_refused() {
+        let k = 1. / f64::from(1u32 << 17) / f64::from(1u32 << 17);
+        let a = [0., 0., 1.];
+        let b = [701_408_733. * k, 1_134_903_170. * k, 1.];
+        let c = [433_494_437. * k, 701_408_733. * k, 1.];
+        let answer = screened([a, b, c]);
+        assert!(matches!(answer, Err(Refusal::Orientation)));
+        // A well-shaped face there passes, and turned round it does not.
+        let (b, c) = ([0.05, 0., 1.], [0., 0.05, 1.]);
+        assert!(matches!(screened([a, b, c]), Ok(Check::Done(0))));
+        let answer = screened([a, c, b]);
+        assert!(matches!(answer, Err(Refusal::Orientation)));
     }
 }

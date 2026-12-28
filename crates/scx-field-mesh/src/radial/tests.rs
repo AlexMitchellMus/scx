@@ -165,11 +165,6 @@ fn arithmetic_and_provider_faults_do_not_escape() {
         let bad = Fun(|p| if p == [0.; 3] { -1. } else { invalid });
         assert_eq!(run(&bad, settings()).unwrap_err(), Refusal::NonFiniteSample);
     }
-    let panic = Fun(|_| panic!("simulated unwinding provider"));
-    assert_eq!(
-        run(&panic, settings()).unwrap_err(),
-        Refusal::ProviderPanicked
-    );
     let mut cfg = settings();
     cfg.probe = f64::NAN;
     assert_eq!(
@@ -318,4 +313,100 @@ fn intersecting_balls_keep_their_concave_and_convex_rims() {
         }
         assert!(upper && lower);
     }
+}
+
+fn bent([x, y, z]: Vec3) -> f64 {
+    // A ball cut by a tilted plane and by one along an axis.
+    let cut = |d: f64| d - 0.6;
+    sphere([x, y, z])
+        .max(cut((x + 2. * y + 2. * z) / 3.))
+        .max(cut(-z))
+}
+
+// Every coordinate and every reading times one of these powers of two is exact,
+// so the mesh must be the same one, times that power.
+#[test]
+fn a_power_of_two_in_size_or_reading_changes_no_bit() {
+    let power = |e: i32| f64::from_bits(u64::try_from(e + 1023).unwrap() << 52);
+    let mut cfg = settings();
+    cfg.probe = 1. / 32.;
+    let plain = run(&Fun(bent), cfg).unwrap();
+    clean(&plain);
+    for reading in [power(-1000), power(1000)] {
+        let p = run(&Fun(|p: Vec3| reading * bent(p)), cfg).unwrap();
+        assert_eq!(p.geometry.vertices, plain.geometry.vertices);
+        assert_eq!(p.geometry.triangles, plain.geometry.triangles);
+    }
+    for size in [power(-900), power(900)] {
+        let mut cfg = cfg;
+        cfg.radius *= size;
+        cfg.probe *= size;
+        let p = run(&Fun(|p: Vec3| bent(p.map(|x| x / size))), cfg).unwrap();
+        let scaled = plain.geometry.vertices.iter().map(|p| p.map(|x| x * size));
+        assert!(p.geometry.vertices.iter().copied().eq(scaled));
+        assert_eq!(p.geometry.triangles, plain.geometry.triangles);
+        assert!(p.geometry.is_closed_preview());
+    }
+}
+
+// Whole multiples of the least double hold neither the shape nor its
+// readings. The answer is a refusal, never a mesh of rounded directions.
+#[test]
+fn the_least_double_is_refused_by_name() {
+    let least = f64::from_bits(1);
+    let e = run(&Fun(|p: Vec3| least * bent(p)), settings()).unwrap_err();
+    assert_eq!(e, Refusal::ZeroInterval);
+    for (ulps, name) in [(1., Refusal::ZeroInterval), (1024., Refusal::Precision)] {
+        let size = least * ulps;
+        let mut cfg = settings();
+        cfg.radius = 2. * size;
+        cfg.probe = least;
+        let e = run(&Fun(|p: Vec3| bent(p.map(|x| x / size))), cfg).unwrap_err();
+        assert_eq!(e, name, "{ulps}");
+    }
+}
+
+// Two samples of the scan are at least radius / 256 apart, and `zero_span`
+// is below radius / 1024: two zeros in the scan are never one allowed band.
+#[test]
+fn two_zeros_in_the_scan_are_wider_than_any_allowance() {
+    let mut cfg = settings();
+    cfg.limits.ray_intervals = 256;
+    cfg.probe = 1.99;
+    cfg.limits.zero_span = cfg.probe / 1024.;
+    cfg.validate().unwrap();
+    let step = cfg.radius / 256.;
+    assert!(step > cfg.limits.zero_span);
+    let band = Fun(|p| {
+        let r = length(p);
+        if r < 1. {
+            -1.
+        } else if r > 1. + step {
+            1.
+        } else {
+            0.
+        }
+    });
+    assert_eq!(run(&band, cfg).unwrap_err(), Refusal::ZeroInterval);
+}
+
+// A second ball begins exactly at a zero that the scan along +X samples. The
+// ray has already left the first one, whichever of the two is seen first.
+#[test]
+fn a_zero_beyond_an_exterior_sample_is_refused_in_either_order() {
+    let on_x = |x: f64| [x, 0., 0.];
+    let balls = |first: f64, center: f64| {
+        move |p: Vec3| (length(p) - first).min(length(sub(p, on_x(center))) - 0.03125)
+    };
+    // The scan has the exterior at 0.75, then the zero at 1.5.
+    let field = balls(0.7, 1.53125);
+    assert!(field(on_x(0.75)) > 0. && field(on_x(1.5)) == 0. && field(on_x(1.625)) > 0.);
+    assert_eq!(run(&Fun(field), settings()).unwrap_err(), Refusal::Reentry);
+    // The scan goes from the inside at 1.4 to the zero at 1.6. Only the
+    // bisection meets the exterior between them, at 1.5.
+    let mut cfg = settings();
+    cfg.limits.ray_intervals = 10;
+    let field = balls(1.44, 1.63125);
+    assert!(field(on_x(2. * 0.7)) < 0. && field(on_x(2. * 0.8)) == 0. && field(on_x(1.5)) > 0.);
+    assert_eq!(run(&Fun(field), cfg).unwrap_err(), Refusal::Reentry);
 }

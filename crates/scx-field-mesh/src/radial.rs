@@ -12,10 +12,7 @@
 use crate::Mesh;
 use scx_field::{Error, Field, Vec3};
 use scx_num::budget::{Budget, Stop};
-use std::{
-    collections::BTreeMap,
-    panic::{AssertUnwindSafe, catch_unwind},
-};
+use std::collections::BTreeMap;
 
 mod refine;
 #[cfg(test)]
@@ -50,7 +47,8 @@ pub struct Limits {
     pub report_at_limit: bool,
     /// Allowed uncertainty around numerical zeros during bisection. This also
     /// bounds a zero followed by negative samples before the final exit.
-    /// Strict exterior-to-interior transitions always refuse. Defaults to
+    /// Strict exterior-to-interior transitions always refuse, and so does
+    /// a zero beyond a strictly exterior sample. Defaults to
     /// zero and cannot exceed the smallest probe offset.
     pub zero_span: f64,
 }
@@ -90,15 +88,14 @@ pub enum Refusal {
     InvalidSettings,
     /// Field query failed. Cancellation and work exhaustion propagate here.
     Field(Error),
-    /// A provider unwound during a metered query.
-    ProviderPanicked,
     /// A provider returned a non-finite value.
     NonFiniteSample,
     /// The seed was not strictly interior.
     Seed,
     /// A ray was not exterior at the enclosing radius.
     Unbracketed,
-    /// An observed exterior or zero was followed by interior material.
+    /// An observed exterior or zero was followed by interior material, or
+    /// an exterior by a zero.
     Reentry,
     /// Observed distinct zeros farther apart than the ray solver can resolve.
     ZeroInterval,
@@ -238,8 +235,7 @@ impl Settings {
 /// # Errors
 /// Returns a structured refusal for invalid inputs, observed violations of
 /// the single-exit contract, ambiguous orientation, faults or exhausted
-/// resources. No partial mesh is returned. Provider unwinds can only be
-/// caught when the process is compiled with panic unwinding enabled.
+/// resources. No partial mesh is returned.
 pub fn mesh_with_budget(
     field: &dyn Field,
     cfg: Settings,
@@ -276,9 +272,7 @@ impl Build<'_> {
         }
         self.samples += 1;
         let mut local = Budget::new(self.budget.remaining());
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            self.field.sample_with(p, &mut local, self.stop)
-        }));
+        let result = self.field.sample_with(p, &mut local, self.stop);
         // A cancellation may have arrived during the query. Its completed
         // work still belongs to the caller, even when cancellation wins.
         let charged = self.budget.charge(local.used());
@@ -286,9 +280,7 @@ impl Build<'_> {
             .check()
             .map_err(|_| Refusal::Field(Error::Cancelled))?;
         charged.map_err(|_| Refusal::Field(Error::Limit))?;
-        let value = result
-            .map_err(|_| Refusal::ProviderPanicked)?
-            .map_err(Refusal::Field)?;
+        let value = result.map_err(Refusal::Field)?;
         if !value.is_finite() {
             return Err(Refusal::NonFiniteSample);
         }
@@ -325,6 +317,11 @@ impl Build<'_> {
                 last_in = t;
             } else {
                 if f == 0. {
+                    if t > first_positive {
+                        return Err(Refusal::Reentry);
+                    }
+                    // Two samples are at least radius / 256 apart, wider
+                    // than any `zero_span` that `validate` lets through.
                     if zero.is_some() {
                         return Err(Refusal::ZeroInterval);
                     }
@@ -361,7 +358,8 @@ impl Build<'_> {
                 }
                 low = t;
             } else if d > 0. {
-                if t < last_in {
+                // A zero already seen further out would be a second boundary.
+                if t < last_in || last_zero.is_some_and(|z| t < z) {
                     return Err(Refusal::Reentry);
                 }
                 high = t;
