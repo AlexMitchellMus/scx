@@ -2669,14 +2669,16 @@ fn told_apart(
     if ask.blend.section() != Section::Chord {
         return Ok(Some(hits));
     }
+    // at a join the chain runs on: the face across is the next link's, whose rail goes on. A closed
+    // edge's own vertex is no such join, and a dip may lie about it
+    let runs_on = !(ask.edge.ends(ask.body)).is_ok_and(|[v, w]| v == w);
     let mut suspect: Vec<(usize, f64)> = Vec::new();
     for (i, h) in hits.iter().enumerate() {
         let CurveSurfaceHit::Point { t, contact, .. } = *h else {
             return Ok(Some(hits));
         };
-        // at a join the chain runs on: the face across is the next link's, whose rail goes on
         let inside = t != reach.min() && t != reach.max();
-        if (contact == Contact::Crossing && inside) || near_join(ask, rail, [t, t]) {
+        if (contact == Contact::Crossing && inside) || (runs_on && near_join(ask, rail, [t, t])) {
             continue;
         }
         if let Stands::Past(d) | Stands::Broken(d) | Stands::NotTold(d) =
