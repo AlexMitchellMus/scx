@@ -152,7 +152,7 @@ const STATIONS: usize = 9;
 /// # Errors
 ///
 /// As [`tangent_all_along`](crate::tangent_all_along), with any tolerance not finite or
-/// negative refused.
+/// negative refused, and a screw's sweep `Unsupported`.
 pub fn continuity(
     body: &Brep,
     edge: EdgeId,
@@ -161,7 +161,7 @@ pub fn continuity(
     stop: &Stop,
 ) -> Result<Continuity, BodyqError> {
     let claims = claims_of(tol)?;
-    let e = Edge::of(body, edge)?;
+    let e = Edge::but_screws(body, edge)?;
     along(&e, &claims, budget, stop)
 }
 
@@ -183,7 +183,7 @@ pub fn seam_stations(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Station>, BodyqError> {
-    let e = Edge::of(body, edge)?;
+    let e = Edge::but_screws(body, edge)?;
     let mut out = Vec::with_capacity(count);
     let sampled = sampled_of(&e);
     stations(&e, &drop_claims(), count, budget, stop, |at, drops| {
@@ -519,7 +519,7 @@ pub fn join(
         angle,
         Claim::Bend(0, tolerance(tol.curvature)?),
     ];
-    let e = Edge::of(body, edge)?;
+    let e = Edge::but_screws(body, edge)?;
     let mut widest: Option<Measured> = None;
     stations(&e, &[angle], STATIONS, budget, stop, |at, [bracket]| {
         if widest.is_none_or(|w| bracket.lo > w.bracket.lo) {

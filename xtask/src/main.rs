@@ -1228,6 +1228,77 @@ fn headers(root: &Path) -> Result<String, String> {
     }
 }
 
+/// The crates that may be published, to crates.io alone, each packed with copies of the root's
+/// licence and notice.
+const PUBLISHED: [&str; 1] = ["scx-cadir-model"];
+
+/// The workspace's default is `publish = false`; every crate in `crates/` says that or takes it,
+/// but [`PUBLISHED`], each there with `publish = ["crates-io"]` and the root's `LICENSE` and
+/// `NOTICE`.
+fn published(root: &Path) -> Result<String, String> {
+    let mut bad = String::new();
+    if publish_in(&read(&root.join("Cargo.toml"))?, "[workspace.package]") != ["publish=false"] {
+        bad.push_str("Cargo.toml: `[workspace.package]` does not say `publish = false`\n");
+    }
+    for name in PUBLISHED {
+        if !root.join("crates").join(name).join("Cargo.toml").is_file() {
+            let _ = writeln!(bad, "crates/{name}: PUBLISHED names it and it is not there");
+        }
+    }
+    let dirs = fs::read_dir(root.join("crates")).map_err(|e| format!("crates: {e}"))?;
+    for dir in dirs {
+        let dir = dir.map_err(|e| format!("crates: {e}"))?.path();
+        let manifest = dir.join("Cargo.toml");
+        if !manifest.is_file() {
+            continue;
+        }
+        let name = dir
+            .file_name()
+            .map_or_default(|n| n.to_string_lossy().into_owned());
+        let text = read(&manifest)?;
+        let allowed = PUBLISHED.contains(&name.as_str());
+        let says = publish_in(&text, "[package]");
+        let says: Vec<_> = says.iter().map(String::as_str).collect();
+        let right = match says.as_slice() {
+            ["publish=[\"crates-io\"]"] => allowed,
+            ["publish=false" | "publish.workspace=true"] => !allowed,
+            _ => false,
+        };
+        if !right {
+            let _ = writeln!(
+                bad,
+                "crates/{name}/Cargo.toml: `publish` is not as PUBLISHED says"
+            );
+        }
+        if allowed {
+            for file in ["LICENSE", "NOTICE"] {
+                if read(&dir.join(file))? != read(&root.join(file))? {
+                    let _ = writeln!(bad, "crates/{name}/{file} is not the root's");
+                }
+            }
+        }
+    }
+    if bad.is_empty() {
+        Ok(format!("published crates: {}", PUBLISHED.join(", ")))
+    } else {
+        Err(format!("published crates:\n{bad}"))
+    }
+}
+
+/// What `table` of a manifest says of `publish`, each line without its spaces.
+fn publish_in(manifest: &str, table: &str) -> Vec<String> {
+    let mut here = false;
+    let mut out = Vec::new();
+    for line in manifest.lines().map(|l| strip_comment(l).trim()) {
+        if line.starts_with('[') {
+            here = line == table;
+        } else if here && line.starts_with("publish") {
+            out.push(line.split_whitespace().collect());
+        }
+    }
+    out
+}
+
 // ---- standing steps of a move ------------------------------------------------------
 
 fn run(root: &Path, program: &str, args: &[&str]) -> Result<(), String> {
@@ -1779,12 +1850,13 @@ fn lint_static(root: &Path) -> Result<String, String> {
 fn static_checks(root: &Path) -> Result<(), String> {
     let width = lint_width();
     let reports = syntax::checks(root, width)?;
-    let checks: [(&str, Check); 9] = [
+    let checks: [(&str, Check); 10] = [
         ("fmt outside the workspace", fmt_own_workspaces),
         ("solidcraft calls", sc_calls::check),
         ("layers", layers),
         ("display", display_lint::check),
         ("headers", headers),
+        ("published crates", published),
         ("own workspaces' lints", own_workspace_lints),
         ("composed reports", composed_reports),
         ("values", value_lint::check),
@@ -2344,6 +2416,24 @@ mod tests {
             "crates/scx-difftest/tests/diff/t_slice.rs"
         ])));
         assert!(!slow_diff_due(&[]));
+    }
+
+    #[test]
+    fn what_a_manifest_says_of_being_published_is_read_from_its_table() {
+        let of = |text: &str| publish_in(text, "[package]");
+        assert_eq!(
+            of("[package]\npublish = false # never\n"),
+            ["publish=false"]
+        );
+        assert_eq!(
+            of("[package]\npublish.workspace = true\n[lints]\npublish = false\n"),
+            ["publish.workspace=true"]
+        );
+        assert_eq!(
+            of("[package]\npublish = [\"crates-io\"]\n"),
+            ["publish=[\"crates-io\"]"]
+        );
+        assert!(of("[package]\n# publish = false\n").is_empty());
     }
 
     #[test]

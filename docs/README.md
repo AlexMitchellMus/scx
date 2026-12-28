@@ -26,6 +26,7 @@ Before handing off a change, follow the [pull request instructions](../AGENTS.md
 | [13-slower-than-solidcore.md](13-slower-than-solidcore.md) | Cases built correctly but at more than 1.5 times solidcore's cost, accepted on purpose: costs, where the time goes, what to try next |
 | [14-missing-from-solidcore.md](14-missing-from-solidcore.md) | What solidcore can do that scx can't yet, by capability, with sizes and rows |
 | [15-issue-tracking.md](15-issue-tracking.md) | How the public issues work: finding work, labels and priorities, claiming, triage, closing |
+| [16-releases.md](16-releases.md) | Publishing on crates.io: what is agreed, the rules for a release, and how a fix here reaches SolidCraft |
 | [research/](research/README.md) | 47 investigation reports with an index that says which to trust, plus reviews, issue texts and earlier plans |
 
 ## The plan in eight lines

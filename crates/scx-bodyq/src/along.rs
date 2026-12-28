@@ -669,6 +669,26 @@ impl<'a> Edge<'a> {
         }
     }
 
+    /// [`Edge::of`] for a question asked of every edge of a finished body: which way its crease
+    /// turns, how smooth it is. `Unsupported` beside a screw's sweep ([`Form::is_screw`]), as
+    /// beside a sweep along a path. A thread has thousands of pieces between its screw's
+    /// stations, each read at several places by interval jets, and what such a question adds to
+    /// a Boolean was ten times the Boolean (row PF11509). A question about one edge an operation
+    /// works on reads the sweep.
+    pub(crate) fn but_screws(body: &'a Brep, edge: EdgeId) -> Result<Self, BodyqError> {
+        let mut fins = body.edge(edge).into_iter().flat_map(scx_brep::Edge::fins);
+        if let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) {
+            for fin in [a, b] {
+                if (body.face(fin.face)).is_some_and(|f| Form::is_screw(f.surface())) {
+                    return Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
+                        at: Entity::Face(fin.face),
+                    }));
+                }
+            }
+        }
+        Self::of(body, edge)
+    }
+
     /// `edge` of `body`.
     ///
     /// The faces' normals are oriented coherently across the edge: face a's natural normal
