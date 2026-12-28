@@ -152,10 +152,10 @@ impl Left {
         }
     }
 
-    /// The bevel is gone at one side, by the resolution, and not all round. A width not told from
-    /// the resolution is not gone.
+    /// The bevel is gone at one side, by the resolution, and not all round. Only what is thinner
+    /// than the resolution is gone: a width of just that, or one not told from it, stays.
     fn pinched(&self, zone: f64) -> bool {
-        self.apart.lo > zone && self.width.hi <= zone
+        self.apart.lo > zone && self.width.hi < zone
     }
 }
 
@@ -254,9 +254,9 @@ fn plan(b: &Brep, ids: &[FaceId], motion: Motion) -> Option<Plan> {
         let Surface::Cone(c) = b.face(id)?.surface() else {
             return None;
         };
-        // A bevel no wider than the resolution at its narrowest is cut open there: the
-        // moved loops do not hold. One still wider keeps the ordinary route. A bevel
-        // opened before can close into a full ring again.
+        // A bevel thinner than the resolution at its narrowest is cut open there: the moved
+        // loops do not hold. Any other keeps the ordinary route. A bevel opened before can
+        // close into a full ring again.
         let now = Left::read(c, cap, &axis, grown, reach);
         let before = Left::read(c, &flat(upper, false)?, &stood, was, stood_reach);
         change |= now.pinched(zone) || before.pinched(zone);
@@ -504,6 +504,21 @@ mod tests {
                 );
                 assert!(!there.pinched(1e-5));
             }
+        }
+    }
+
+    /// Only what is proved thinner than the resolution is gone; just the resolution stays.
+    #[test]
+    fn a_bevel_of_just_the_resolution_stays() {
+        let left = |lo: f64, hi: f64| Left {
+            width: Ivl::new(lo, hi),
+            apart: Ivl::from(1.),
+            rim: Ivl::from(9.),
+        };
+        let zone = 1e-5_f64;
+        assert!(left(0., zone.next_down()).pinched(zone));
+        for (lo, hi) in [(zone, zone), (0., zone), (0.9 * zone, 1.1 * zone)] {
+            assert!(!left(lo, hi).pinched(zone), "{lo} {hi}");
         }
     }
 }

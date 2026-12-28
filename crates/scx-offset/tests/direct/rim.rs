@@ -195,10 +195,10 @@ fn the_wall_and_the_bevels_may_each_have_a_seam_of_their_own() {
 }
 
 /// The wall stops 9e-6 short of a bevel's end. What decides is the bevel left there, measured
-/// along its slope: wider than the resolution, its two rings stay whole and the part has the
-/// edges it was given; no wider, it is cut open there, as at the contact itself.
+/// along its slope: thinner than the resolution, it is cut open there, as at the contact itself.
+/// Else its two rings stay whole and the part has the edges it was given.
 #[test]
-fn a_bevel_is_cut_open_where_no_more_than_the_resolution_is_left() {
+fn a_bevel_is_cut_open_where_less_than_the_resolution_is_left() {
     let doc = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&doc);
@@ -236,6 +236,19 @@ fn a_bevel_is_cut_open_where_no_more_than_the_resolution_is_left() {
     let out = direct::move_faces(&b, &[wall(&b)], by, cx).unwrap();
     assert!((valid(&out.body, cx) - 5_322.711_530_307_4).abs() < 1e-7);
     assert_eq!(out.body.edges().len(), 4);
+    // Just the resolution left, 6e-6 in and 8e-6 up: that strip is still there, 1e-5 wide.
+    let b = turned(
+        &[[0., 0.], [9.7, 0.], [10., 0.4], [10., 17.], [0., 17.]],
+        cx,
+    );
+    let by = Motion::Translate(Vec3::X * -0.299_994);
+    let out = direct::move_faces(&b, &[wall(&b)], by, cx).unwrap();
+    assert!((valid(&out.body, cx) - 5_335.090_524_863_7).abs() < 1e-7);
+    assert_eq!(out.body.edges().len(), 5);
+    let ends: Vec<Point3> = out.body.vertices().map(scx_brep::Vertex::point).collect();
+    let on = |p: Point3| ends.iter().any(|q| q.distance(p) < 1e-10);
+    assert!(on(Point3::new(9.7, 0., 0.)), "{ends:?}");
+    assert!(on(Point3::new(9.700_006, 0., 8e-6)), "{ends:?}");
 }
 
 /// A foot flaring out under a neck and a spire on a ledge have one face on each support too, a
