@@ -181,10 +181,10 @@ fn two_bores(cx: &mut Cx<'_>) -> Brep {
     })
 }
 
-/// The ball of radius 12 cut flat at z 7.2, with a blind bore whose side runs just inside the rim
+/// The ball of radius 12 cut flat at z 7.2, with a blind bore at `x` whose side runs just inside the rim
 /// and six about its middle (row `PF1277`'s, a hundredth). Grown by a wall of 1.2 the first breaks
 /// through the moved flat; the body has more concave edges than are read as terms.
-fn by_the_rim(cx: &mut Cx<'_>) -> Brep {
+fn by_the_rim(x: f64, cx: &mut Cx<'_>) -> Brep {
     let from = |x, y, z| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
     let ball = scx_make::sphere(&from(0.0, 0.0, 0.0), mm(12.0), cx).unwrap();
     let above = scx_make::block(&from(-13.0, -13.0, 7.2), [26.0, 26.0, 12.0].map(mm), cx);
@@ -201,7 +201,7 @@ fn by_the_rim(cx: &mut Cx<'_>) -> Brep {
         (c, -s),
     ];
     let six = middle.map(|(x, y)| (x, y, -0.5, 0.95));
-    for (x, y, z, r) in [(8.449_999, 0.0, -2.4, 1.15)].into_iter().chain(six) {
+    for (x, y, z, r) in [(x, 0.0, -2.4, 1.15)].into_iter().chain(six) {
         let bore = scx_make::cylinder(&from(x, y, z), mm(r), mm(7.2 - z), cx).unwrap();
         body = boolean(&body, &bore.body, BooleanOp::Subtract, cx)
             .unwrap()
@@ -220,7 +220,9 @@ fn a_miss_and_the_split_after_it_spend_one_balance() {
     let mut plain = PlainCx::new();
     let cx = &mut plain.cx(&doc);
     let (opened, join) = (BTreeSet::new(), Join::Extend);
-    let rim = by_the_rim(cx);
+    // Clear of where the grown bore meets the ball's inside: 1e-6 short of it, where this bore once
+    // stood, the split is refused for a cavity that thin and there is no second reading to pay.
+    let rim = by_the_rim(8.44, cx);
     let meeting = two_bores(cx);
     let meeting_pinned = pinned(&meeting, cx);
     for (body, left, wall, pins) in [
@@ -254,5 +256,25 @@ fn a_miss_and_the_split_after_it_spend_one_balance() {
         assert!(shelled(&mut Budget::new(both.used()), cx).unwrap());
         let short = shelled(&mut Budget::new(both.used() - 1), cx);
         assert!(matches!(short, Err(OffsetError::Exhausted)), "{short:?}");
+    }
+}
+
+/// The bore of [`by_the_rim`], grown by the wall, ends `gap` short of the ball's own inside, so the
+/// cavity is that thin between the two. One thinner than the resolution is refused for that, by name
+/// (row PF11349; not the crossing on the moved flat, for which the cavity was split); one of exactly
+/// the resolution is made.
+#[test]
+fn a_cavity_thinner_than_the_resolution_is_refused_as_that() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    for (x, made) in [(8.449_999, false), (8.449_99, true)] {
+        let rim = by_the_rim(x, cx);
+        let look = &mut Budget::unlimited();
+        let got = hollow_on(&rim, &[], mm(-1.2), Join::Extend, landed, None, look, cx);
+        match got {
+            Ok(_) => assert!(made, "{x}"),
+            Err(e) => assert!(!made && is_film(&e), "{x}: {e:?}"),
+        }
     }
 }

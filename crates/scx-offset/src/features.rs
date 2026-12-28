@@ -149,7 +149,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
-use scx_boolean::{BooleanOp, NoItems};
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Origin, PartError, RegionId,
@@ -445,12 +445,14 @@ fn notches(body: &Brep, taken: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Vec<Feature> {
 
 /// The inward shell of `body` by the wall `thickness` (negative), built as the body less
 /// its feature split's cavity ([`cavity`]). `None` where the body has no feature, or a step
-/// refuses (the caller's refusal stands). A stop, an exhausted budget or a defect is returned.
-/// The threads' readings come out of `look`, as in [`cavity`].
+/// refuses (the caller's refusal stands), but for a cavity that would be thinner than the resolution
+/// somewhere: that is why there is no shell, and is returned. A stop, an exhausted budget or a
+/// defect is returned. The threads' readings come out of `look`, as in [`cavity`].
 ///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`], an exhausted budget and a defect from any step.
+/// [`OffsetError::Stopped`], an exhausted budget and a defect from any step, and the Boolean's
+/// [`BooleanRefusal::ThinnerThanResolution`].
 pub(crate) fn shell_by_features(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
@@ -460,7 +462,7 @@ pub(crate) fn shell_by_features(
     look: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
-    let Some(inner) = cavity(body, opened, thickness, join, look, cx)? else {
+    let Some(inner) = cavity_or_film(body, opened, thickness, join, look, cx)? else {
         return Ok(None);
     };
     let done = match solid_boolean(outer.body, &inner.body, BooleanOp::Subtract, cx) {
@@ -526,6 +528,31 @@ pub(crate) fn cavity(
     look: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
+    match cavity_or_film(body, opened, thickness, join, look, cx) {
+        Err(e) if is_film(&e) => Ok(None),
+        made => made,
+    }
+}
+
+/// Whether a step was refused for what it would leave thinner than the resolution.
+const fn is_film(e: &OffsetError) -> bool {
+    matches!(
+        e,
+        OffsetError::Boolean(BooleanError::Refused(
+            BooleanRefusal::ThinnerThanResolution { .. }
+        ))
+    )
+}
+
+/// [`cavity`], a step's refusal for a film ([`is_film`]) returned.
+fn cavity_or_film(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    thickness: Length,
+    join: Join,
+    look: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
     if thickness.mm() >= 0.0 {
         return Ok(None);
     }
@@ -547,6 +574,7 @@ pub(crate) fn cavity(
     match split(body, opened, thickness, join, pieces, not, look, cx) {
         Ok(made) => Ok(Some(made)),
         Err(Unsplit::NoFeature) => Ok(None),
+        Err(Unsplit::Step(e)) if is_film(&e) => Err(e),
         Err(Unsplit::Step(e)) => kept(e),
         // Never the body returned whole, and returned, not declined: the route after the split
         // returns the body whole (row PF6018).
