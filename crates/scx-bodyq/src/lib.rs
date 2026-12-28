@@ -373,7 +373,7 @@ pub use tight::{
 };
 pub use trimmed_face::{BOUNDARY_SAMPLES, FaceSample, TrimmedFace, trimmed_face};
 pub use tube::{MAX_TUBE_HALVINGS, MAX_TUBE_PIECES, TubeRegularity, tube_regularity};
-pub use twin::{Kept, Twin, TwinError, nurbs_twin, nurbs_twin_of};
+pub use twin::{Kept, Twin, TwinError, nurbs_image, nurbs_twin, nurbs_twin_of};
 pub use wall_read::{
     Ball, CLEAR_BALLS, COARSE, EDGE_POINTS, GRID, MAX_BALL_STEPS, MAX_EDGE_POINTS, MAX_FIELD,
     OffsetWall, Relation, SQUARE_SINE, Side, SideReading, WallLimits, WallReading,
