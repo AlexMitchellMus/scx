@@ -406,7 +406,7 @@ impl<'a> NetUse<'a> {
             let second = [at(2, 0)?, at(1, 1)?, at(0, 2)?];
             ([at(0, 0)?, at(1, 0)?, at(0, 1)?], Some(second))
         } else {
-            // perf: a normal's reading beside a screw costs a third less without them (PF11524)
+            // perf: a normal's reading beside a screw costs a fifth less without them (PF11524)
             let jet = self.over_box::<1>(&on, uv)?;
             let at = |a: usize, b: usize| jet.get(a, b).map(v3);
             ([at(0, 0)?, at(1, 0)?, at(0, 1)?], None)

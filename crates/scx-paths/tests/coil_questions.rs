@@ -1,21 +1,28 @@
 // Written for solidcorex. Apache-2.0.
 //! Rows PF11509 and PF11524: what is asked of every edge of a finished body beside a coil's walls,
 //! read by the coil's own sweep. A round groove of one turn at pitch 120 in a rod: its two long
-//! edges are creases that turn nowhere, and are asked for within a stated work.
+//! edges are creases that turn nowhere, and are asked for within a stated work. A straight-sided
+//! star swept up under a twist has a screw's walls too: the rails of a round on it are smooth.
 #![allow(clippy::unwrap_used)]
 
-use scx_bodyq::{BodyqError, Join, JoinTolerances, crease_turns, join};
+use scx_blend::{BlendAsk, Size, blend};
+use scx_bodyq::{
+    BodyqError, Join, JoinTolerances, Tangency, crease_turns, join, tangent_all_along,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Document;
-use scx_brep::op::PlainCx;
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
+use scx_make::{Orientation, PathFrame, Shape};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_paths::{Helix, sweep_helix};
+use scx_paths::{Helix, PathPiece, PathSeg, PointPath, sweep_helix, sweep_point_path};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
+use scx_surface::blend::Section;
 
 #[test]
 fn the_long_edges_of_a_coil_cut_are_creases_that_turn_nowhere() {
@@ -66,4 +73,57 @@ fn the_long_edges_of_a_coil_cut_are_creases_that_turn_nowhere() {
     }
     assert!(long >= 2, "{long}");
     assert!(budget.used() < 4_000, "{}", budget.used());
+}
+
+#[test]
+fn the_rails_of_a_round_up_a_twisted_star_are_smooth_all_along() {
+    let (doc, settings) = (
+        Document::default(),
+        Settings::new().with_proofs(Proofs::Sample),
+    );
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let third = core::f64::consts::FRAC_PI_3;
+    let corner = |i: u32| {
+        let r = if i.is_multiple_of(2) { 12.0 } else { 7.0 };
+        let a = f64::from(i) * third / 2.0;
+        Point2::new(r * fmath::cos(a), r * fmath::sin(a))
+    };
+    let sides = (0..12).map(|i| Segment::line(corner(i), corner((i + 1) % 12)));
+    let region = Region::new(sides.collect(), Vec::new(), doc.resolution()).unwrap();
+    let up = PathSeg::Line {
+        a: Point3::ORIGIN,
+        b: Point3::new(0.0, 0.0, 20.0),
+    };
+    let path = PointPath {
+        pieces: vec![PathPiece::Segs(vec![up])],
+    };
+    let twist = PathFrame::Shaped(Shape {
+        orientation: Orientation::Perpendicular,
+        twist: third,
+        end_scale: 1.0,
+    });
+    let mut budget = Budget::unlimited();
+    let star = sweep_point_path(&region, &Frame::WORLD, &path, &twist, cx, &mut budget).unwrap();
+    // the first point's edge has turned by half the twist half way up
+    let half = Point3::new(12.0 * fmath::cos(third / 2.0), 6.0, 10.0);
+    let edge = (star.body.edges())
+        .find(|e| (e.middle().unwrap() - half).length() < 1e-3)
+        .unwrap();
+    let ask = BlendAsk {
+        edges: vec![edge.id()],
+        size: Size::Radius(Length::from_mm(1.0)),
+        section: Section::Circle,
+    };
+    let round = blend(&star.body, &[ask], cx).unwrap().done.body;
+    let (mut budget, mut smooth) = (Budget::unlimited(), 0);
+    for e in round.edges() {
+        match tangent_all_along(&round, e.id(), 0.0087, &mut budget, &stop).unwrap() {
+            Tangency::Tangent { .. } => smooth += 1,
+            Tangency::NotTangent { .. } => {}
+            open @ Tangency::Undecided { .. } => panic!("{open:?}"),
+        }
+    }
+    assert_eq!(smooth, 2, "the round's two rails, and no other edge");
+    assert!(budget.used() < 1_000, "{}", budget.used());
 }

@@ -3,7 +3,8 @@
 //!
 //! An app asks how the faces meet along the edges of a body once the operation that made it is
 //! done: where a crease turns over ([`scx_bodyq::crease_turns`], each edge between two curved
-//! faces), how smooth a joint is ([`scx_bodyq::join`], [`scx_bodyq::continuity`], each edge).
+//! faces), how smooth a joint is ([`scx_bodyq::join`], [`scx_bodyq::continuity`], each edge),
+//! which edges go on smoothly from a picked one ([`scx_bodyq::tangent_all_along`]).
 //! The other corpora run the operation alone, so these questions could grow dear unseen: beside
 //! a thread they once cost thirty times the cut (docs/research/88, PF11509).
 //!
@@ -19,12 +20,17 @@
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
-use scx_bodyq::{ContinuityTolerances, Join, JoinTolerances, continuity, crease_turns, join};
+use scx_blend::{BlendAsk, Size, blend};
+use scx_bodyq::{
+    ContinuityTolerances, Join, JoinTolerances, Tangency, continuity, crease_turns, join,
+    tangent_all_along,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_make::{Orientation, PathFrame, Shape, block, cylinder};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -32,6 +38,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_paths::{Helix, PathPiece, PathSeg, PointPath, sweep_helix, sweep_point_path};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
+use scx_surface::blend::Section;
 
 const BLESS: &str = "SCX_BLESS_ASKS";
 const COUNT: &str = include_str!("asks_count.txt");
@@ -41,16 +48,23 @@ const COUNT_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/diff/asks_c
 const SMOOTH: f64 = 0.0087;
 
 const MODES: [(&str, Proofs); 2] = [("prove", Proofs::Prove), ("sample", Proofs::Sample)];
-const ASKS: [&str; 4] = ["nothing", "crease_turns", "join", "continuity"];
+const ASKS: [&str; 5] = [
+    "nothing",
+    "crease_turns",
+    "join",
+    "continuity",
+    "tangent_all_along",
+];
 
 /// A body by name, made under the mode given.
 type Make = fn(&mut Cx<'_>) -> Brep;
-const BODIES: [(&str, Make); 6] = [
+const BODIES: [(&str, Make); 7] = [
     ("round-groove-on-a-rod", round_groove),
     ("thread-on-a-rod", thread),
     ("square-coil-on-a-block", square_coil),
     ("pipe-with-a-coil", pipe),
     ("twisted-groove-in-a-hub", twisted),
+    ("round-on-a-twisted-star", star),
     ("crossed-rods", crossed),
 ];
 
@@ -126,27 +140,58 @@ fn pipe(cx: &mut Cx<'_>) -> Brep {
     combine(&tube, &wire, BooleanOp::Union, cx)
 }
 
-/// A round groove swept straight up a hub under half a turn of twist about a line beside the
-/// circle's centre: its wall is a screw's sweep, though no helix was asked for.
-fn twisted(cx: &mut Cx<'_>) -> Brep {
-    let ring = vec![Segment::circle(Point2::new(13.0, 0.0), 3.0, Sense::Forward)];
-    let region = Region::new(ring, Vec::new(), cx.doc.resolution()).unwrap();
+/// `region` swept `high` straight up from (`x`, 0, 0) under `twist` about that line.
+fn twist_up(region: &Region, x: f64, high: f64, twist: f64, cx: &mut Cx<'_>) -> Brep {
     let up = PathSeg::Line {
-        a: Point3::new(15.0, 0.0, 0.0),
-        b: Point3::new(15.0, 0.0, 40.0),
+        a: Point3::new(x, 0.0, 0.0),
+        b: Point3::new(x, 0.0, high),
     };
     let path = PointPath {
         pieces: vec![PathPiece::Segs(vec![up])],
     };
     let frame = PathFrame::Shaped(Shape {
         orientation: Orientation::Perpendicular,
-        twist: PI,
+        twist,
         end_scale: 1.0,
     });
-    let plane = at(0.0, 0.0, 0.0);
-    let tool = sweep_point_path(&region, &plane, &path, &frame, cx, &mut Budget::unlimited());
+    let (plane, mut budget) = (at(0.0, 0.0, 0.0), Budget::unlimited());
+    sweep_point_path(region, &plane, &path, &frame, cx, &mut budget)
+        .unwrap()
+        .body
+}
+
+/// A round groove swept straight up a hub under half a turn of twist about a line beside the
+/// circle's centre: its wall is a screw's sweep, though no helix was asked for.
+fn twisted(cx: &mut Cx<'_>) -> Brep {
+    let ring = vec![Segment::circle(Point2::new(13.0, 0.0), 3.0, Sense::Forward)];
+    let region = Region::new(ring, Vec::new(), cx.doc.resolution()).unwrap();
+    let tool = twist_up(&region, 15.0, 40.0, PI, cx);
     let body = rod(15.0, 40.0, cx);
-    combine(&body, &tool.unwrap().body, BooleanOp::Subtract, cx)
+    combine(&body, &tool, BooleanOp::Subtract, cx)
+}
+
+/// A six-pointed star swept up under a sixth of a turn, one of its edges up rounded by 1: the
+/// round's two rails lie on straight walls that twist, and are smooth all along.
+fn star(cx: &mut Cx<'_>) -> Brep {
+    let corner = |i: u32| {
+        let r = if i.is_multiple_of(2) { 12.0 } else { 7.0 };
+        let a = f64::from(i) * PI / 6.0;
+        [r * fmath::cos(a), r * fmath::sin(a)]
+    };
+    let sides = polygon(&(0..12).map(corner).collect::<Vec<_>>());
+    let region = Region::new(sides, Vec::new(), cx.doc.resolution()).unwrap();
+    let body = twist_up(&region, 0.0, 20.0, PI / 3.0, cx);
+    // the first point's edge: half way up it has turned by half the twist
+    let half = Point3::new(12.0 * fmath::cos(PI / 6.0), 6.0, 10.0);
+    let up = body
+        .edges()
+        .find(|e| (e.middle().unwrap() - half).length() < 1e-3);
+    let ask = BlendAsk {
+        edges: vec![up.unwrap().id()],
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    blend(&body, &[ask], cx).unwrap().done.body
 }
 
 /// Two rods of unlike radius through each other: curved faces, and no screw among them.
@@ -195,6 +240,16 @@ fn answers(body: &Brep, ask: &str) -> String {
                 continuity(body, e.id(), &tol, &mut budget, &stop)
                     .map(|c| format!("{:?}", c.proved))
             }
+            "tangent_all_along" => {
+                tangent_all_along(body, e.id(), SMOOTH, &mut budget, &stop).map(|t| {
+                    match t {
+                        Tangency::Tangent { .. } => "smooth",
+                        Tangency::NotTangent { .. } => "crease",
+                        _ => "open",
+                    }
+                    .to_owned()
+                })
+            }
             _ => return "-".to_owned(),
         };
         match answer {
@@ -213,12 +268,15 @@ fn answers(body: &Brep, ask: &str) -> String {
     )
 }
 
-fn ask(make: Make, proofs: Proofs, ask: &str) -> String {
+fn made(make: Make, proofs: Proofs) -> Brep {
     let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    let body = make(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace));
+    make(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+fn line(body: &Brep, ask: &str) -> String {
     let (faces, edges) = (body.faces().count(), body.edges().count());
-    format!("built faces={faces} edges={edges} {}", answers(&body, ask))
+    format!("built faces={faces} edges={edges} {}", answers(body, ask))
         .trim_end()
         .to_owned()
 }
@@ -229,10 +287,12 @@ fn asks_progress() {
     let mut rows: Vec<(String, String)> = Vec::new();
     for (name, make) in BODIES {
         for (mode, proofs) in MODES {
+            let mut body = None;
             for q in ASKS {
                 let id = format!("{name}/{mode}/{q}");
                 if only.as_deref().is_none_or(|f| id.contains(f)) {
-                    rows.push((id, ask(make, proofs, q)));
+                    let body = body.get_or_insert_with(|| made(make, proofs));
+                    rows.push((id, line(body, q)));
                 }
             }
         }
