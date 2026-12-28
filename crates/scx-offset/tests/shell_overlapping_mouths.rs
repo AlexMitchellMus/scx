@@ -13,6 +13,7 @@ use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_make::cylinder;
 use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{cos, sin};
 use scx_num::vector3d::Vec3;
 use scx_offset::{Join, OffsetError, OffsetUnsupported, ShellWhy, shell};
@@ -170,6 +171,38 @@ fn bars_with_one_end_open_and_the_other_closed_are_shelled() {
                 shelled(&body, &open, 2.0, proofs).unwrap_or_else(|e| panic!("{case}: {e:?}"));
             sound(&case, &made);
             assert!(rel(vol(&made), want) < 1e-9, "{case}: {}", vol(&made));
+        }
+    }
+}
+
+/// Three blocks 5 high whose inset has every corner of the body and yet would miss a stretch 1 by
+/// 0.75 if it were read as the overlap of their sides: 132.265625 for 130.203125. Closed, it is that
+/// shell or a refusal.
+#[test]
+fn a_stretch_left_out_between_right_corners_is_never_given() {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let [first, rest @ ..] = [
+        [2.0, 4.0, 5.0, 10.0],
+        [1.0, 6.0, 8.0, 8.0],
+        [0.0, 8.0, 3.0, 9.0],
+    ]
+    .map(|[x0, y0, x1, y1]: [f64; 4]| {
+        let at = frame([x0, y0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let size = [x1 - x0, y1 - y0, 5.0].map(mm);
+        scx_make::block(&at, size, &mut cx).unwrap().body
+    });
+    let body = rest.iter().fold(first, |a, b| {
+        boolean(&a, b, BooleanOp::Union, &mut cx).unwrap().body
+    });
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        match shelled(&body, &[], 1.125, proofs) {
+            Ok(made) => {
+                sound("the three blocks", &made);
+                assert!(rel(vol(&made), 130.203_125) < 1e-9, "{}", vol(&made));
+            }
+            Err(e) => assert!(e.kind() == ErrorKind::Unsupported, "{e:?}"),
         }
     }
 }

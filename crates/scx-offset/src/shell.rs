@@ -99,7 +99,7 @@ use scx_brep::{
     FaceSide, Fin, FitCause, FittedUse, LoopRecord, Origin, Origins, PcurveWriteError, RegionId,
     ShellId, ShellRecord, UseGeom, UvSide, VertexId,
 };
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_local::{
     LocalCause, LocalDefect, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported,
 };
@@ -1471,6 +1471,7 @@ pub(crate) fn hollow_on(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let t = thickness.mm();
+    let since = (cx.scratch.charged(), cx.scratch.unreported(), look.used());
     let pair = pair(body)?;
     let opened = asked_open(body, open)?;
     let asks: Vec<(FaceId, Length)> = body
@@ -1683,11 +1684,30 @@ pub(crate) fn hollow_on(
                                             body, &opened, outer, thickness, join, e, look, cx,
                                         ) {
                                             // Last, so that it changes nothing another route builds:
-                                            // bars whose open ends overlap (#905). A stop or a spent
-                                            // budget, however wrapped, is the answer; a defect is gone
-                                            // past, for what this builds is proved on its own.
-                                            Err(e) if !e.spent() => {
-                                                by_more_terms(body, &opened, outer, t, cx)?.ok_or(e)
+                                            // bars whose open ends overlap (#905). Only past a refusal
+                                            // by name: a stop, a spent budget or a defect is the answer.
+                                            Err(e) if e.declines() => {
+                                                // On one budget with the attempts before: what `look` paid,
+                                                // and the scratch's two counts, which overlap: at least the
+                                                // larger was done.
+                                                let mut budget = cx.budget();
+                                                let charged =
+                                                    cx.scratch.charged().saturating_sub(since.0);
+                                                let lost =
+                                                    cx.scratch.unreported().saturating_sub(since.1);
+                                                let looked = look.used().saturating_sub(since.2);
+                                                budget.record(
+                                                    charged.max(lost).saturating_add(looked),
+                                                );
+                                                by_more_terms(
+                                                    body,
+                                                    &opened,
+                                                    outer,
+                                                    t,
+                                                    &mut budget,
+                                                    cx,
+                                                )?
+                                                .ok_or(e)
                                             }
                                             made => made,
                                         }
@@ -1918,19 +1938,27 @@ pub(crate) fn hollow_on(
             // it: the cavity opens into the longer one's wall past the shorter one's end face, and
             // what stands over it there faces the other way (row `PF11015`). The Boolean is the
             // shell's definition.
-            let (leaves, work) = cx.own_budget(|budget, cx| {
-                let mut leaves = false;
-                for (&f, rim) in &rims {
-                    if t < 0.0 && !leaves && !kept.contains(&f) {
-                        leaves = hole_leaves_its_face((body, &made), f, rim, budget, cx.stop)?;
-                    }
+            // The walk and that Boolean are on one budget with the offset.
+            let mut budget = cx.budget();
+            let Report { work: before, .. } = other.report;
+            budget.record(before);
+            let asked = t < 0.0 && rims.keys().any(|f| !kept.contains(f));
+            let leaves = if asked {
+                a_hole_leaves((body, &made), &rims, &kept, &mut budget, cx.stop)
+            } else {
+                Ok(false)
+            };
+            let walked = budget.used().saturating_sub(before);
+            if matches!(leaves, Ok(true)) {
+                let walk = Report::empty(walked);
+                let made = cx.metered(&mut budget, |cx| by_boolean(outer, &other, t, walk, cx));
+                if made.is_err() {
+                    cx.scratch.note_unreported(walked);
                 }
-                Ok::<_, OffsetError>((leaves, budget.used()))
-            })?;
-            if leaves {
-                return fell_back(by_boolean(outer, &other, t, Report::empty(work), cx), cx);
+                return fell_back(made, cx);
             }
-            cx.scratch.note_unreported(work);
+            cx.scratch.note_unreported(walked);
+            leaves?;
             // The offset's report stands in the shell's (row `PF3482`).
             Ok(Done::new(made, changes, other.report.kind()))
         }
@@ -2099,9 +2127,33 @@ fn part_of_its_face(body: &Brep, made: &Brep, o: FaceId, rim: &Rim) -> bool {
     })
 }
 
+/// Whether a hole of one of the `rims` not in `kept` leaves its face ([`hole_leaves_its_face`]): read
+/// up to the first that does.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] or [`OffsetError::Stopped`].
+fn a_hole_leaves(
+    bodies: (&Brep, &Brep),
+    rims: &BTreeMap<FaceId, Rim>,
+    kept: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<bool, OffsetError> {
+    for (&f, rim) in rims {
+        crate::terms::pay(budget, stop, 1)?;
+        if !kept.contains(&f) && hole_leaves_its_face(bodies, f, rim, budget, stop)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether a hole the direct writer cut in the open face `o` of `body` is proved to leave it: a
-/// point of it lies outside the face, and all of the uv within the resolution of that point too.
-/// `false` is no proof that it stays inside, as where the two loops only touch.
+/// point of it lies outside the face, with all of the uv round it to the resolution's number. In a
+/// plane's uv, which is in millimetres, that is the resolution itself; in another chart it is no
+/// length, only a margin past the rounding, and that the point is outside is still proved.
+/// `false` is no proof that the hole stays inside, as where the two loops only touch.
 ///
 /// # Errors
 ///
@@ -2111,29 +2163,53 @@ fn hole_leaves_its_face(
     (body, made): (&Brep, &Brep),
     o: FaceId,
     rim: &Rim,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     stop: &scx_num::budget::Stop,
 ) -> Result<bool, OffsetError> {
     let (Rim::Hole, Some(own), Some(new)) = (rim, body.face(o), made.face(o)) else {
         return Ok(false);
     };
-    let holes = new.record().loops.iter().skip(1);
+    // what one reading of a pcurve over its range costs
+    let size = |g: &UseGeom| match g {
+        UseGeom::Pcurve { curve, interval } => match curve {
+            Curve2::Nurbs(net) => net.points().len(),
+            Curve2::OnChart(c) => 1 + c.spans_over(interval.min(), interval.max()),
+            _ => 1,
+        },
+        UseGeom::Point(_) => 1,
+    };
+    let mut boundary = 0_usize;
+    for l in &own.record().loops {
+        crate::terms::pay(budget, stop, 1)?;
+        for u in &l.uses {
+            crate::terms::pay(budget, stop, 1)?;
+            boundary = boundary.saturating_add(size(&u.geom));
+        }
+    }
+    // the boundary's enclosures, worked out at the first question
+    crate::terms::pay(budget, stop, boundary)?;
     let mut sides = own.cell_sides();
     let zone = body.resolution().zone().mm();
-    // three cells a piece, each against the face's own loop
-    let each = own.uses().count().saturating_mul(3);
+    let holes = new.record().loops.iter().skip(1);
     for u in holes.flat_map(|l| &l.uses) {
         crate::terms::pay(budget, stop, 1)?;
         let UseGeom::Pcurve { curve, interval } = &u.geom else {
             continue;
         };
+        // three cells a piece, each enclosed on the hole's edge and held against the face's loops
+        let each = boundary.saturating_add(size(&u.geom)).saturating_mul(3);
         let mut left = vec![(interval.min(), interval.max(), 0)];
         while let Some((a, b, halved)) = left.pop() {
             crate::terms::pay(budget, stop, each)?;
             // a corner that sticks out is the farthest point there is
             let out = [a, b].iter().any(|&w| {
-                let p = curve.point(w);
-                let about = Extent2d::from_bounds(p.x - zone, p.y - zone, p.x + zone, p.y + zone);
+                let p = curve.enclose_over(w, w);
+                let about = Extent2d::from_bounds(
+                    (p.x.lo - zone).next_down(),
+                    (p.y.lo - zone).next_down(),
+                    (p.x.hi + zone).next_up(),
+                    (p.y.hi + zone).next_up(),
+                );
                 about.and_then(|c| sides.side_of(c)) == Some(UvSide::Outside)
             });
             if out {
@@ -2192,10 +2268,7 @@ fn straight(u: &EdgeUse, along_v: bool) -> bool {
     let line = match &u.geom {
         UseGeom::Point(_) => true,
         UseGeom::Pcurve { curve, .. } => {
-            matches!(
-                curve,
-                scx_curve::Curve2::Line(_) | scx_curve::Curve2::AngleLine(_)
-            )
+            matches!(curve, Curve2::Line(_) | Curve2::AngleLine(_))
         }
     };
     let (a, b) = uv_ends(u);
@@ -4590,18 +4663,18 @@ mod tests {
         // Row `PF11015`: the hole past the face is known to leave it, by more than the resolution;
         // every grant below the need runs out, and a stop is seen.
         let stop = Stop::new();
-        let leaves = |made: &Brep, budget: &mut scx_num::budget::Budget| {
+        let leaves = |made: &Brep, budget: &mut Budget| {
             hole_leaves_its_face((&body, made), top, &Rim::Hole, budget, &stop)
         };
         for (made, out) in [(&inside, false), (&past, true), (&written(1e-3), true)] {
-            let mut whole = scx_num::budget::Budget::unlimited();
+            let mut whole = Budget::unlimited();
             assert_eq!(leaves(made, &mut whole).unwrap(), out);
             assert!(whole.used() > 0);
-            let short = leaves(made, &mut scx_num::budget::Budget::new(whole.used() - 1));
+            let short = leaves(made, &mut Budget::new(whole.used() - 1));
             assert!(matches!(short, Err(OffsetError::Exhausted)));
         }
         stop.set();
-        let halted = leaves(&past, &mut scx_num::budget::Budget::unlimited());
+        let halted = leaves(&past, &mut Budget::unlimited());
         assert!(matches!(halted, Err(OffsetError::Stopped)));
         // An edge of the outer loop restated: no longer the body's.
         let e = body.face(top).unwrap().uses().next().unwrap().edge().id();

@@ -1776,7 +1776,7 @@ fn overlapping_bars_of_two_lengths_shell_in_either_order() {
 /// Issue #905 seam invariance and rigid-motion invariance at 17° (inside the 16°–18.4° range)
 /// plus a three-bar overlapping join exercising multi-term minimal vertex covers.
 #[test]
-fn overlapping_bars_shell_inward_for_seams_far_from_origin_and_three_bars() {
+fn overlapping_bars_shell_inward_for_seams_and_far_from_origin_and_three_are_refused() {
     use scx_boolean::{BooleanOp, boolean};
     use scx_num::fmath;
     // Seam placements on both cylinders at 17°.
@@ -1851,59 +1851,6 @@ fn overlapping_bars_shell_inward_for_seams_far_from_origin_and_three_bars() {
         let b2 = bar(13.0, 0.0, 80.0, axes[2], cx);
         let j01 = boolean(&b0, &b1, BooleanOp::Union, cx).unwrap().body;
         let joined = boolean(&j01, &b2, BooleanOp::Union, cx).unwrap().body;
-        let c0 = bar(11.0, 2.0, 78.0, axes[0], cx);
-        let c1 = bar(11.0, 2.0, 78.0, axes[1], cx);
-        let c2 = bar(11.0, 2.0, 78.0, axes[2], cx);
-        let c01 = boolean(&c0, &c1, BooleanOp::Union, cx).unwrap().body;
-        let cavity = boolean(&c01, &c2, BooleanOp::Union, cx).unwrap().body;
-        let truth3 = vol(&boolean(&joined, &cavity, BooleanOp::Subtract, cx)
-            .unwrap()
-            .body);
-        // the same without the kernel: columns along z, each bar's part of one an interval
-        let part = |r: f64, from: f64, a: Vec3, x: f64, y: f64| -> Option<[f64; 2]> {
-            let at = Vec3::new(x, y, 0.0);
-            let (off, up) = (at - a * at.dot(a), Vec3::Z - a * a.z);
-            let (p, q, k) = (up.dot(up), off.dot(up), off.dot(off) - r * r);
-            let (mut lo, mut hi) = ((from - at.dot(a)) / a.z, (80.0 - at.dot(a)) / a.z);
-            if p < 1e-12 {
-                return (k <= 0.0).then_some([lo, hi]);
-            }
-            let root = q * q - p * k;
-            if root <= 0.0 {
-                return None;
-            }
-            lo = lo.max((-q - root.sqrt()) / p);
-            hi = hi.min((-q + root.sqrt()) / p);
-            (lo < hi).then_some([lo, hi])
-        };
-        let column = |r: f64, from: f64, x: f64, y: f64| {
-            let mut parts: Vec<[f64; 2]> = axes
-                .iter()
-                .filter_map(|&(a, _)| part(r, from, a, x, y))
-                .collect();
-            parts.sort_by(|p, q| p[0].total_cmp(&q[0]));
-            let (mut sum, mut top) = (0.0, f64::NEG_INFINITY);
-            for [lo, hi] in parts {
-                sum += (hi - lo.max(top)).max(0.0);
-                top = top.max(hi);
-            }
-            sum
-        };
-        let h = 0.05;
-        let mut by_columns = 0.0;
-        for i in 0..1100 {
-            for j in 0..1100 {
-                let (x, y) = (
-                    -15.0 + (f64::from(i) + 0.5) * h,
-                    -15.0 + (f64::from(j) + 0.5) * h,
-                );
-                by_columns += (column(13.0, 0.0, x, y) - column(11.0, 2.0, x, y)) * h * h;
-            }
-        }
-        assert!(
-            (truth3 - by_columns).abs() < 1e-3 * truth3,
-            "three bars: the Boolean {truth3}, by columns {by_columns}"
-        );
         let far3: Vec<FaceId> = joined
             .faces()
             .filter(|f| {
@@ -1917,14 +1864,7 @@ fn overlapping_bars_shell_inward_for_seams_far_from_origin_and_three_bars() {
             })
             .map(scx_brep::Face::id)
             .collect();
-        let done = shell(&joined, &far3, mm(-2.0), Join::Extend, cx).unwrap();
-        let chk = scx_check::check(&done.body, cx, Scope::Full).unwrap();
-        assert_eq!(chk.class, Class::Solid);
-        assert!(chk.is_clean(), "three bars: {:?}", chk.list);
-        let got = vol(&done.body);
-        assert!(
-            (got - truth3).abs() <= 1e-5 * truth3,
-            "three bars: {got} vs {truth3}"
-        );
+        // Three terms: the reading by terms is shown to leave nothing out for two only.
+        assert!(shell(&joined, &far3, mm(-2.0), Join::Extend, cx).is_err());
     });
 }

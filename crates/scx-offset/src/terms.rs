@@ -35,21 +35,42 @@
 //! the shell's cavity gives `None` (the stop and the budget are passed on); after a proved
 //! reading, [`inset`]'s failures are errors.
 //!
-//! **More terms.** A shell every other route refused is read once more ([`by_more_terms`],
+//! **More terms.** A shell every other route refused by name is read once more ([`by_more_terms`],
 //! [`Reach::More`]): with more concave pairs, whose terms are then those of the at most
 //! [`MAX_TERMS`] minimal vertex covers, and with open planes in concave pairs. No other caller
-//! reads so far, so what they build does not depend on it. Its cavity needs a proof of its own
-//! ([`meets_alike`]): terms that cover the body may, moved, leave a part of the cavity out, where
-//! two of them overlap by less than the wall or where the larger term they stand for holds both
-//! sides of a concave pair, and an open side that stays beside a closed one that moves may change
-//! which of them a term ends in.
+//! reads so far, so what they build does not depend on it.
+//!
+//! Terms that cover a body need not, moved, cover its cavity: where two of them overlap by less than
+//! the wall, a stretch is left out, and no edge or corner of the rest tells it. So this reading makes
+//! a cavity only of two terms `A` and `B` that are the body, and only where [`whole`] shows that
+//! nothing is left out. Let `x` be a point of the body in neither moved term, so that it fails (lies
+//! outside, where it now stands) a side of each.
+//!
+//! 1. It fails a closed side of both. The way from `x` to the nearest such side leaves the body
+//!    within the wall, by a closed face: `x` is in that face's wall.
+//! 2. It fails a side `p` of `A` alone and a side `q` of `B` alone that meet in a concave edge. No
+//!    body is past both, as `A` is inside `p` and `B` inside `q`: `x` is in the sharp corner that
+//!    their moved faces make with each other, as they do in every shell of such an edge. Where one
+//!    of the two is round, the cavity has to have that edge still.
+//! 3. Else it fails a `p` and a `q` that do not meet, and holds every side that meets either. The
+//!    nearest closed side of a term that holds `x` is within the wall. Past it is the outside, and
+//!    `x` is in its wall, or the other term. So `x` is within the wall of the body past `p` and of
+//!    the body past `q`. That there is no such point is shown for every such pair ([`missed`]), but
+//!    for what is thinner than the resolution.
+//!
+//! In 1 and 3 the way must not leave by an open face: none stands before a closed side of its term,
+//! nearer than the wall ([`Side::may_end_before`]), unless it holds the whole term without being
+//! asked to, as a long bar's end does a short one beside it ([`past_opening`]). Nor may the cavity
+//! come nearer than the wall to a closed face from its own opening: past an open side of the one
+//! term there is no closed face of the other, but for one that meets it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_boolean::{BooleanError, BooleanOp, NoItems};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, Fin, Origin, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, Fin, Origin};
 use scx_make::{MakeError, block, cone, cylinder, sphere, torus};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
@@ -105,6 +126,113 @@ pub(crate) fn pay(budget: &mut Budget, stop: &Stop, units: usize) -> Result<(), 
     budget.charge(units).map_err(|_| OffsetError::Exhausted)
 }
 
+/// What a reading spends on, and what its Booleans report.
+struct Purse<'b> {
+    budget: &'b mut Budget,
+    /// What was on the budget before.
+    before: u64,
+    /// Whether everything is on the one budget, a Boolean having what is left of it. Else the
+    /// convexity reads alone are, and each Boolean has the settings' limit.
+    one: bool,
+    report: Report<NoItems>,
+}
+
+impl<'b> Purse<'b> {
+    const fn new(budget: &'b mut Budget, one: bool) -> Self {
+        Self {
+            before: budget.used(),
+            budget,
+            one,
+            report: Report::empty(0),
+        }
+    }
+
+    /// The work done with it.
+    fn work(&self) -> u64 {
+        let own = self.budget.used().saturating_sub(self.before);
+        if self.one {
+            own
+        } else {
+            let Report { work, .. } = self.report;
+            own.saturating_add(work)
+        }
+    }
+
+    /// What it has to report, with all of its work.
+    fn reported<K>(self) -> Report<K> {
+        let work = self.work();
+        let mut report = self.report;
+        report.work = work;
+        report.kind()
+    }
+
+    /// `units` of the budget and a look at the stop, where everything is on it.
+    fn pay(&mut self, stop: &Stop, units: usize) -> Result<(), OffsetError> {
+        if self.one {
+            pay(self.budget, stop, units)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// `f`, a builder of a side's solid.
+    fn make<T>(
+        &mut self,
+        cx: &mut Cx<'_>,
+        f: impl FnOnce(&mut Cx<'_>) -> Result<T, MakeError>,
+    ) -> Result<T, OffsetError> {
+        self.pay(cx.stop, 1)?;
+        let made = if self.one {
+            cx.metered(self.budget, f)
+        } else {
+            f(cx)
+        };
+        made.map_err(|e| made_err(&e))
+    }
+
+    /// A Boolean's body and changes.
+    fn boolean(
+        &mut self,
+        a: &Brep,
+        b: &Brep,
+        o: BooleanOp,
+        cx: &mut Cx<'_>,
+    ) -> Result<(Brep, scx_brep::Changes), OffsetError> {
+        self.pay(cx.stop, 1)?;
+        let made = if self.one {
+            crate::join::counted(
+                self.budget,
+                cx,
+                |cx| boolean(a, b, o, cx),
+                |d| Some(&d.report),
+            )?
+        } else {
+            boolean(a, b, o, cx)
+        };
+        let made = made.map_err(boolean_err)?;
+        self.report.extend(made.report);
+        Ok((made.body, made.changes))
+    }
+
+    /// [`Purse::unproved`] of the step `f`.
+    fn try_to<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, OffsetError>,
+    ) -> Result<Option<T>, OffsetError> {
+        let made = f(self);
+        self.unproved(made)
+    }
+
+    /// `r`, with a step's refusal as `None`. The stop and a spent budget are passed on, and where
+    /// everything is on the one budget a defect too.
+    fn unproved<T>(&self, r: Result<T, OffsetError>) -> Result<Option<T>, OffsetError> {
+        match r {
+            Err(e) if self.one && !e.declines() => Err(e),
+            r => unproved(r),
+        }
+    }
+}
+
 /// All minimal vertex covers of `pairs` (each a set of sides whose removal leaves no concave
 /// pair), or `None` where there are more than `limit`.
 ///
@@ -129,8 +257,8 @@ fn covers(
         partners.entry(b).or_default().insert(a);
     }
     let filled = |mut held: BTreeSet<usize>, budget: &mut Budget| {
-        pay(budget, stop, partners.len() + 2 * pairs.len())?;
         for (&v, with) in &partners {
+            pay(budget, stop, 1 + with.len())?;
             if with.is_disjoint(&held) {
                 held.insert(v);
             }
@@ -141,7 +269,11 @@ fn covers(
     let mut found = BTreeSet::from([first.clone()]);
     let mut next = vec![first];
     while let Some(held) = next.pop() {
-        for (v, with) in partners.iter().filter(|(v, _)| !held.contains(v)) {
+        for (v, with) in &partners {
+            pay(budget, stop, 1 + held.len() + with.len())?;
+            if held.contains(v) {
+                continue;
+            }
             let mut other: BTreeSet<usize> = held.difference(with).copied().collect();
             other.insert(*v);
             let other = filled(other, budget)?;
@@ -153,11 +285,13 @@ fn covers(
             }
         }
     }
-    let left = |held: &BTreeSet<usize>| {
+    let mut left = BTreeSet::new();
+    for held in &found {
+        pay(budget, stop, partners.len())?;
         let all = partners.keys().copied();
-        all.filter(|v| !held.contains(v)).collect()
-    };
-    Ok(Some(found.iter().map(left).collect()))
+        left.insert(all.filter(|v| !held.contains(v)).collect());
+    }
+    Ok(Some(left))
 }
 
 /// How two sides meet in an edge.
@@ -187,120 +321,6 @@ fn bend(
         Err(BodyqError::Cancelled) => Err(OffsetError::Stopped),
         Ok(_) | Err(_) => Ok(None),
     }
-}
-
-/// How the sides of a body meet: what [`meets_alike`] holds a cavity to.
-#[derive(Debug, Default)]
-struct Meets {
-    /// The sides that meet in an edge, the lower first, and how.
-    edges: BTreeSet<(usize, usize, Bend)>,
-    /// The sides at each vertex, by its edges.
-    corners: BTreeMap<VertexId, BTreeSet<usize>>,
-}
-
-impl Meets {
-    /// The sides `a` and `b` lie along `edge`, with `bend` between them where they are two.
-    fn along(&mut self, edge: scx_brep::Edge<'_>, a: usize, b: usize, bend: Option<Bend>) {
-        for v in edge.ends() {
-            self.corners.entry(v).or_default().extend([a, b]);
-        }
-        if let Some(bend) = bend {
-            self.edges.insert((a.min(b), a.max(b), bend));
-        }
-    }
-}
-
-/// Whether every edge of `cavity` is of two sides that meet in an edge of the body with the same
-/// bend, and every corner of it of sides that meet in one corner of the body (`met`), all of that
-/// corner's or some. `at` holds where each side stands in the cavity (`None`: it is not there),
-/// `bx` the box the terms are read in, whose own faces are past the openings and not asked.
-///
-/// Then each face of the cavity ends where the walls beside it do, as in the offset face by face.
-/// Where a part of the cavity is left out, or an opening is walled up, sides meet that do not meet
-/// on the body. So do some that a face gone between them brings together, which is right: a
-/// `false` is no fault found, only no proof. A face that two of the sides stand on is not told
-/// apart, so not proved either.
-///
-/// # Errors
-///
-/// [`OffsetError::Exhausted`] or [`OffsetError::Stopped`].
-fn meets_alike(
-    cavity: &Brep,
-    at: &[Option<Side>],
-    met: &Meets,
-    bx: &Extent3d,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, OffsetError> {
-    // The number of a side of the box, which no side of the body has.
-    let past = at.len();
-    let tol = cavity.resolution().zone().mm();
-    let walls = box_sides(bx);
-    let mut of_face: BTreeMap<FaceId, usize> = BTreeMap::new();
-    for face in cavity.faces() {
-        pay(budget, stop, 1 + at.len() + walls.len())?;
-        let Some(side) = side_of(face) else {
-            return Ok(false);
-        };
-        let on = |s: &Option<Side>| s.is_some_and(|s| s.same(&side, tol));
-        let mut on = at.iter().enumerate().filter(|(_, s)| on(s));
-        let i = match (on.next(), on.next()) {
-            (Some((i, _)), None) => i,
-            (None, _) if walls.iter().any(|w| w.same(&side, tol)) => past,
-            _ => return Ok(false),
-        };
-        of_face.insert(face.id(), i);
-    }
-    let mut own = Meets::default();
-    for edge in cavity.edges() {
-        pay(budget, stop, 1)?;
-        if matches!(edge.shape(), EdgeShape::Collapsed) && on_sphere(cavity, edge.fins()) {
-            continue;
-        }
-        let Some([fa, fb]) = cavity.edge_face_pair(edge.id()) else {
-            return Ok(false);
-        };
-        let (Some(&a), Some(&b)) = (of_face.get(&fa), of_face.get(&fb)) else {
-            return Ok(false);
-        };
-        if a == b || a == past || b == past {
-            own.along(edge, a, b, None);
-            continue;
-        }
-        let Some(bend) = bend(cavity, edge.id(), budget, stop)? else {
-            return Ok(false);
-        };
-        if !met.edges.contains(&(a.min(b), a.max(b), bend)) {
-            return Ok(false);
-        }
-        own.along(edge, a, b, None);
-    }
-    // Two sides at a vertex are where a seam ends, wherever that is.
-    pay(budget, stop, met.corners.len())?;
-    let known: BTreeSet<&BTreeSet<usize>> = met.corners.values().collect();
-    for sides in own.corners.values() {
-        pay(budget, stop, 1)?;
-        if sides.len() <= 2 || sides.contains(&past) || known.contains(sides) {
-            continue;
-        }
-        // A corner of more sides parts into several where some of them move and some do not.
-        pay(budget, stop, known.len())?;
-        if !known.iter().any(|k| k.is_superset(sides)) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// The six sides of the box `bx`.
-fn box_sides(bx: &Extent3d) -> [Side; 6] {
-    let (lo, hi) = (bx.min(), bx.max());
-    let [x, y, z] = [
-        Vec3::new(1.0, 0.0, 0.0),
-        Vec3::new(0.0, 1.0, 0.0),
-        Vec3::new(0.0, 0.0, 1.0),
-    ];
-    [(hi, x), (hi, y), (hi, z), (lo, -x), (lo, -y), (lo, -z)].map(|(p, n)| Side::Plane { p, n })
 }
 
 /// Whether the unit directions `a` and `b` lie along one line (either way).
@@ -423,11 +443,86 @@ impl Side {
         }
     }
 
+    /// What the side leaves out: the same surface with its material on the other side.
+    fn flipped(self) -> Self {
+        let mut other = self;
+        match &mut other {
+            Self::Plane { n, .. } => *n = -*n,
+            Self::Round { inside, own, .. }
+            | Self::Ball { inside, own, .. }
+            | Self::Ring { inside, own, .. } => {
+                *inside = !*inside;
+                *own = None;
+            }
+        }
+        other
+    }
+
+    /// Whether the straight way from a point within `t` of the closed side `self`, inside it and
+    /// inside the open side `open`, to the nearest point of `self`'s surface may cross `open`:
+    /// `false` only where it is shown not to.
+    fn may_end_before(&self, open: &Self, t: f64, tol: f64) -> bool {
+        let Self::Plane { p: o, n } = *open else {
+            return true;
+        };
+        match *self {
+            // it runs along `m`: away from the opening's plane, or, side by side with it, to a wall
+            // that stands before the plane or the wall's thickness past it
+            Self::Plane { p, n: m } => {
+                let past = (p - o).dot(n);
+                m.dot(n) > 1e-12 && !(along(m, n) && (past <= -tol || past >= t))
+            }
+            // it runs square to the axis, and along it by the cone's slope
+            Self::Round { z, k, inside, .. } => {
+                let up = if inside { -k } else { k };
+                !along(z, n) || up * z.dot(n) > 1e-12
+            }
+            Self::Ball { .. } | Self::Ring { .. } => true,
+        }
+    }
+
     /// Forgets the face's frame.
     const fn unframe(&mut self) {
         if let Self::Round { own, .. } | Self::Ball { own, .. } | Self::Ring { own, .. } = self {
             *own = None;
         }
+    }
+
+    /// The way in which the depth grows at `q`, of unit length, and the radius about which that way
+    /// turns (no limit for a plane); `None` for a side whose way is not read so.
+    fn way(&self, q: Point3) -> Option<(Vec3, f64)> {
+        match *self {
+            Self::Plane { n, .. } => Some((-n, f64::INFINITY)),
+            Self::Round {
+                o,
+                z,
+                k: 0.0,
+                inside,
+                ..
+            } => {
+                let d = q - o;
+                let out = d - z * d.dot(z);
+                let rho = out.length();
+                let sign = if inside { -1.0 } else { 1.0 };
+                (rho > 0.0).then(|| (out * (sign / rho), rho))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this side's and `other`'s depths add up to less than `sum` all over the ball of radius
+    /// `reach` about `c`. Two sides that face each other nearly along one line keep the sum nearly as
+    /// it is at `c`, where each depth alone changes as fast as the place does.
+    fn apart_all_over(&self, other: &Self, c: Point3, reach: f64, sum: f64) -> bool {
+        let (Some((u, r)), Some((v, s))) = (self.way(c), other.way(c)) else {
+            return false;
+        };
+        // a way across an axis turns by no more than `reach` over what is left of the radius
+        if reach >= 0.5 * r || reach >= 0.5 * s {
+            return false;
+        }
+        let turned = reach / (r - reach) + reach / (s - reach);
+        self.depth(c) + other.depth(c) + reach * ((u + v).length() + turned) < sum
     }
 
     /// How far inside the side `q` lies (negative outside it).
@@ -636,13 +731,11 @@ fn unproved<T>(r: Result<T, OffsetError>) -> Result<Option<T>, OffsetError> {
 }
 
 /// The box `bx` as a block.
-fn box_solid(bx: &Extent3d, cx: &mut Cx<'_>) -> Result<Brep, OffsetError> {
+fn box_solid(bx: &Extent3d, purse: &mut Purse<'_>, cx: &mut Cx<'_>) -> Result<Brep, OffsetError> {
     let (lo, hi) = (bx.min(), bx.max());
     let fr = frame_along(lo, Vec3::new(0.0, 0.0, 1.0)).ok_or_else(unmade)?;
     let size = [hi.x - lo.x, hi.y - lo.y, hi.z - lo.z].map(Length::from_mm);
-    block(&fr, size, cx)
-        .map(|m| m.body)
-        .map_err(|e| made_err(&e))
+    purse.make(cx, |cx| block(&fr, size, cx).map(|m| m.body))
 }
 
 /// What a side holds of the box.
@@ -659,7 +752,7 @@ fn side_solid(
     s: Side,
     bx: &Extent3d,
     big: f64,
-    report: &mut Report<NoItems>,
+    purse: &mut Purse<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Piece, OffsetError> {
     match s {
@@ -668,9 +761,9 @@ fn side_solid(
             let (x, y) = (fr.x().as_vec(), fr.y().as_vec());
             let fr = Frame::new(p - x * big - y * big, -n, x).ok_or_else(unmade)?;
             let size = Length::from_mm(2.0 * big);
-            block(&fr, [size; 3], cx)
-                .map(|m| Piece::Solid(m.body))
-                .map_err(|e| made_err(&e))
+            purse.make(cx, |cx| {
+                block(&fr, [size; 3], cx).map(|m| Piece::Solid(m.body))
+            })
         }
         Side::Round {
             o,
@@ -717,18 +810,17 @@ fn side_solid(
                 };
                 let h = Length::from_mm(b - a);
                 let made = if k == 0.0 {
-                    cylinder(&fr, Length::from_mm(r0), h, cx)
-                        .map_err(|e| made_err(&e))?
-                        .body
+                    purse.make(cx, |cx| {
+                        cylinder(&fr, Length::from_mm(r0), h, cx).map(|m| m.body)
+                    })?
                 } else {
                     let end = |t: f64, at: bool| Length::from_mm(if at { 0.0 } else { r(t) });
-                    cone(&fr, [end(a, apex[0]), end(b, apex[1])], h, cx)
-                        .map_err(|e| made_err(&e))?
-                        .body
+                    let ends = [end(a, apex[0]), end(b, apex[1])];
+                    purse.make(cx, |cx| cone(&fr, ends, h, cx).map(|m| m.body))?
                 };
                 Some(made)
             };
-            held(inner, inside, bx, report, cx)
+            held(inner, inside, bx, purse, cx)
         }
         Side::Ball { o, r, inside, own } => {
             let inner = if r <= cx.doc.resolution().zone().mm() {
@@ -738,13 +830,10 @@ fn side_solid(
                     Some(f) => f,
                     None => frame_along(o, Vec3::new(0.0, 0.0, 1.0)).ok_or_else(unmade)?,
                 };
-                Some(
-                    sphere(&fr, Length::from_mm(r), cx)
-                        .map_err(|e| made_err(&e))?
-                        .body,
-                )
+                let r = Length::from_mm(r);
+                Some(purse.make(cx, |cx| sphere(&fr, r, cx).map(|m| m.body))?)
             };
-            held(inner, inside, bx, report, cx)
+            held(inner, inside, bx, purse, cx)
         }
         Side::Ring {
             o,
@@ -761,13 +850,10 @@ fn side_solid(
                     Some(f) => f,
                     None => frame_along(o, z).ok_or_else(unmade)?,
                 };
-                Some(
-                    torus(&fr, Length::from_mm(major), Length::from_mm(minor), cx)
-                        .map_err(|e| made_err(&e))?
-                        .body,
-                )
+                let [major, minor] = [major, minor].map(Length::from_mm);
+                Some(purse.make(cx, |cx| torus(&fr, major, minor, cx).map(|m| m.body))?)
             };
-            held(inner, inside, bx, report, cx)
+            held(inner, inside, bx, purse, cx)
         }
     }
 }
@@ -777,18 +863,17 @@ fn held(
     inner: Option<Brep>,
     inside: bool,
     bx: &Extent3d,
-    report: &mut Report<NoItems>,
+    purse: &mut Purse<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Piece, OffsetError> {
     match (inside, inner) {
         (true, None) => Ok(Piece::Empty),
         (true, Some(s)) => Ok(Piece::Solid(s)),
-        (false, None) => box_solid(bx, cx).map(Piece::Solid),
+        (false, None) => box_solid(bx, purse, cx).map(Piece::Solid),
         (false, Some(s)) => {
-            let all = box_solid(bx, cx)?;
-            let d = boolean(&all, &s, BooleanOp::Subtract, cx).map_err(boolean_err)?;
-            report.extend(d.report);
-            Ok(Piece::Solid(d.body))
+            let all = box_solid(bx, purse, cx)?;
+            let (body, _) = purse.boolean(&all, &s, BooleanOp::Subtract, cx)?;
+            Ok(Piece::Solid(body))
         }
     }
 }
@@ -824,19 +909,42 @@ impl Samples {
     }
 
     /// Whether a point lies strictly inside every side of the term.
-    fn leave(&self, term: &[Side]) -> bool {
-        self.0
-            .iter()
-            .any(|&(q, m)| term.iter().all(|s| s.depth(q) > m))
+    fn leave(
+        &self,
+        term: &[Side],
+        purse: &mut Purse<'_>,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        for &(q, m) in &self.0 {
+            purse.pay(stop, term.len())?;
+            if term.iter().all(|s| s.depth(q) > m) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether every point lies in one of `terms`, to its margin.
-    fn covered(&self, terms: &[(Vec<usize>, Vec<Side>)]) -> bool {
-        self.0.iter().all(|&(q, m)| {
-            terms
-                .iter()
-                .any(|(_, t)| t.iter().all(|s| s.depth(q) >= -m))
-        })
+    fn covered(
+        &self,
+        terms: &[(Vec<usize>, Vec<Side>)],
+        purse: &mut Purse<'_>,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        for &(q, m) in &self.0 {
+            let mut held = false;
+            for (_, t) in terms {
+                purse.pay(stop, t.len())?;
+                held = t.iter().all(|s| s.depth(q) >= -m);
+                if held {
+                    break;
+                }
+            }
+            if !held {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -851,21 +959,20 @@ fn term(
     sides: &[Side],
     bx: &Extent3d,
     big: f64,
-    report: &mut Report<NoItems>,
+    purse: &mut Purse<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, OffsetError> {
-    let mut acc = box_solid(bx, cx)?;
+    let mut acc = box_solid(bx, purse, cx)?;
     for &s in sides {
-        let solid = match side_solid(s, bx, big, report, cx)? {
+        let solid = match side_solid(s, bx, big, purse, cx)? {
             Piece::Empty => return Ok(None),
             Piece::Solid(b) => b,
         };
-        let d = boolean(&acc, &solid, BooleanOp::Intersect, cx).map_err(boolean_err)?;
-        report.extend(d.report);
-        if empty(&d.body) {
+        let (both, _) = purse.boolean(&acc, &solid, BooleanOp::Intersect, cx)?;
+        if empty(&both) {
             return Ok(None);
         }
-        acc = d.body;
+        acc = both;
     }
     Ok(Some(acc))
 }
@@ -874,43 +981,26 @@ fn empty(b: &Brep) -> bool {
     b.faces().len() == 0
 }
 
-/// `a op b`, with its work.
-///
-/// # Errors
-///
-/// The Boolean's refusal ([`boolean_err`]).
-fn op(
-    a: &Brep,
-    b: &Brep,
-    o: BooleanOp,
-    report: &mut Report<NoItems>,
-    cx: &mut Cx<'_>,
-) -> Result<Brep, OffsetError> {
-    let d = boolean(a, b, o, cx).map_err(boolean_err)?;
-    report.extend(d.report);
-    Ok(d.body)
-}
-
 /// The union of `terms`, each a list of sides, in the box (`None` when every one is empty).
 ///
 /// # Errors
 ///
-/// As [`term`] and [`op`].
+/// As [`term`], or the Boolean's refusal ([`boolean_err`]).
 fn union_of(
     terms: &[Vec<Side>],
     bx: &Extent3d,
     big: f64,
-    report: &mut Report<NoItems>,
+    purse: &mut Purse<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, OffsetError> {
     let mut acc: Option<Brep> = None;
     for t in terms {
-        let Some(solid) = term(t, bx, big, report, cx)? else {
+        let Some(solid) = term(t, bx, big, purse, cx)? else {
             continue;
         };
         acc = Some(match acc {
             None => solid,
-            Some(prev) => op(&prev, &solid, BooleanOp::Union, report, cx)?,
+            Some(prev) => purse.boolean(&prev, &solid, BooleanOp::Union, cx)?.0,
         });
     }
     Ok(acc)
@@ -929,45 +1019,464 @@ pub(crate) fn by_terms(
     t: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
-    sampled(
-        body,
-        opened,
-        outer,
-        (t, Reach::Few),
-        Samples::of,
-        &mut 0,
-        cx,
-    )
+    sampled(body, opened, outer, t, Samples::of, cx)
 }
 
 /// [`by_terms`] of a body it does not read: with more concave pairs, or with open planes in them
-/// (module docs). For a shell every other route refused. Where it makes none, its work is noted
-/// in the scratch, as no report carries it.
+/// (module docs). For a shell every other route refused. All of it is on `budget`, which holds what
+/// was spent before. Where it makes none, its own work is noted in the scratch, as no report
+/// carries it.
 ///
 /// # Errors
 ///
-/// As [`by_terms`].
+/// [`OffsetError::Exhausted`] or [`OffsetError::Stopped`], and any step's defect.
 pub(crate) fn by_more_terms(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
     outer: Outer<'_>,
     t: f64,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
-    let mut work = 0;
-    let made = sampled(
-        body,
-        opened,
-        outer,
-        (t, Reach::More),
-        Samples::of,
-        &mut work,
-        cx,
-    );
+    let before = budget.used();
+    let made = by_two_terms(body, opened, outer, t, Purse::new(budget, true), cx);
     if !matches!(made, Ok(Some(_))) {
-        cx.scratch.note_unreported(work);
+        cx.scratch
+            .note_unreported(budget.used().saturating_sub(before));
     }
     made
+}
+
+/// [`by_more_terms`] with its `purse`.
+fn by_two_terms(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    outer: Outer<'_>,
+    t: f64,
+    mut purse: Purse<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Shelled>>, OffsetError> {
+    let read = read(body, opened, (t, Reach::More), Samples::of, &mut purse, cx)?;
+    let Some(reading) = read else {
+        return Ok(None);
+    };
+    purse.pay(cx.stop, reading.sides.len())?;
+    let at = reading.standing(t);
+    let Some(two) = two_terms(body, &reading, &at, t, &mut purse, cx)? else {
+        return Ok(None);
+    };
+    purse.pay(cx.stop, two[0].len() + two[1].len())?;
+    let moved = two.map(|ids| reading.drawn(ids, &at));
+    let cavity = union_of(&moved, &reading.bx, reading.big, &mut purse, cx);
+    let Some(Some(cavity)) = purse.unproved(cavity)? else {
+        return Ok(None);
+    };
+    if !still_joined(&cavity, &reading, two, &at, &mut purse, cx.stop)? {
+        return Ok(None);
+    }
+    less_cavity(outer, &cavity, purse, cx)
+}
+
+/// Two of the reading's terms that are the body and whose cavity is [`whole`]: the first such, in
+/// their order.
+fn two_terms<'r>(
+    body: &Brep,
+    reading: &'r Reading,
+    at: &[Option<Side>],
+    t: f64,
+    purse: &mut Purse<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<[&'r [usize]; 2]>, OffsetError> {
+    let mut past = BTreeMap::new();
+    for (i, a) in reading.kept.iter().enumerate() {
+        for b in reading.kept.iter().skip(i + 1) {
+            purse.pay(cx.stop, a.len() + b.len())?;
+            let list = [a, b].map(|ids| {
+                let own = ids.iter().filter_map(|&i| reading.sides.get(i).copied());
+                (ids.clone(), own.collect::<Vec<_>>())
+            });
+            if !reading.samples.covered(&list, purse, cx.stop)? {
+                continue;
+            }
+            // with others beside them, these two are not proved to be the body yet
+            if reading.kept.len() > 2 {
+                let rest = beyond(body, &list, reading, purse, cx);
+                if purse.unproved(rest)? != Some(false) {
+                    continue;
+                }
+            }
+            let two = [a.as_slice(), b.as_slice()];
+            if whole(body, reading, two, at, t, &mut past, purse, cx)? {
+                return Ok(Some(two));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether anything of the body lies outside every one of `terms`.
+fn beyond(
+    body: &Brep,
+    terms: &[(Vec<usize>, Vec<Side>)],
+    reading: &Reading,
+    purse: &mut Purse<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let mut rest: Option<Brep> = None;
+    for (_, list) in terms {
+        let Some(solid) = term(list, &reading.bx, reading.big, purse, cx)? else {
+            continue;
+        };
+        let left = rest.as_ref().unwrap_or(body);
+        let (left, _) = purse.boolean(left, &solid, BooleanOp::Subtract, cx)?;
+        if empty(&left) {
+            return Ok(false);
+        }
+        rest = Some(left);
+    }
+    Ok(true)
+}
+
+/// Whether the cavity of the terms `two`, which are the body, is shown to leave nothing out and to
+/// keep the wall from every closed face (module docs, **More terms**). `past` holds the boxes of the
+/// body past a side, as they are read. `false` is no fault found, only no proof.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`], [`OffsetError::Stopped`] or a step's defect.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a reading, where it stands, and what it spends"
+)]
+fn whole(
+    body: &Brep,
+    reading: &Reading,
+    two: [&[usize]; 2],
+    at: &[Option<Side>],
+    t: f64,
+    past: &mut BTreeMap<usize, Option<Extent3d>>,
+    purse: &mut Purse<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let tol = body.resolution().zone().mm();
+    let open = |i: usize| reading.open.contains(&i);
+    // the terms' sides are in rising order
+    let holds = two.map(|ids| move |i: usize| ids.binary_search(&i).is_ok());
+    let all = || 0..reading.sides.len();
+    for g in all().filter(|&g| open(g)) {
+        purse.pay(cx.stop, 2 * reading.sides.len())?;
+        for s in all().filter(|&s| !open(s)) {
+            let beside = holds.iter().any(|h| h(g) && h(s));
+            let (Some(opening), Some(wall)) = (reading.sides.get(g), reading.sides.get(s)) else {
+                return Ok(false);
+            };
+            if !beside || !wall.may_end_before(opening, -t, tol) {
+                continue;
+            }
+            // the way stays in its own term, which the opening may hold whole without its own side
+            for ids in
+                (two.iter()).filter(|ids| [g, s].iter().all(|i| ids.binary_search(i).is_ok()))
+            {
+                let rest = past_opening(reading, ids, g, purse, cx);
+                if purse.unproved(rest)? != Some(false) {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    let [in_a, in_b] = holds;
+    let stood = two.map(|ids| {
+        let own = ids.iter().filter_map(|&i| reading.sides.get(i).copied());
+        own.collect::<Vec<_>>()
+    });
+    for p in all().filter(|&s| in_a(s) && !in_b(s)) {
+        for q in all().filter(|&s| in_b(s) && !in_a(s)) {
+            purse.pay(cx.stop, 1)?;
+            if open(p) && open(q) || reading.joined(p, q) {
+                continue;
+            }
+            for i in [p, q] {
+                if let std::collections::btree_map::Entry::Vacant(place) = past.entry(i) {
+                    let read = box_past(body, reading, i, purse, cx);
+                    let Some(read) = purse.unproved(read)? else {
+                        return Ok(false);
+                    };
+                    place.insert(read);
+                }
+            }
+            let over = |i: usize| past.get(&i).copied().flatten();
+            for (g, s) in [(p, q), (q, p)] {
+                let (true, false, Some(over)) = (open(g), open(s), over(g)) else {
+                    continue;
+                };
+                for (&f, &i) in &reading.of_face {
+                    purse.pay(cx.stop, 1)?;
+                    let clear = || {
+                        let face = body.face(f).and_then(Face::bounding_box);
+                        face.is_some_and(|b| b.are_disjoint(&over, 0.0))
+                    };
+                    if i == s && !clear() {
+                        return Ok(false);
+                    }
+                }
+            }
+            let (Some(a), Some(b)) = (over(p), over(q)) else {
+                continue;
+            };
+            // what meets either of them, and so holds the point
+            let mut sides = Vec::new();
+            for i in all() {
+                purse.pay(cx.stop, 1)?;
+                let stands = if open(i) {
+                    reading.sides.get(i).copied()
+                } else {
+                    at.get(i).copied().flatten()
+                };
+                let Some(side) = stands else {
+                    return Ok(false);
+                };
+                if i == p || i == q {
+                    sides.push(side.flipped());
+                } else if in_b(i) && !in_a(i) && reading.joined(p, i)
+                    || in_a(i) && !in_b(i) && reading.joined(q, i)
+                {
+                    sides.push(side);
+                }
+            }
+            let left = missed(body, &stood, &sides, [a, b], -t, reading.big, purse, cx);
+            if purse.unproved(left)? != Some(false) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the term `ids` without its open side `g` has anything past that side.
+fn past_opening(
+    reading: &Reading,
+    ids: &[usize],
+    g: usize,
+    purse: &mut Purse<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let opening = *reading.sides.get(g).ok_or_else(unmade)?;
+    let others = ids.iter().filter(|&&i| i != g);
+    let rest: Vec<Side> = others
+        .filter_map(|&i| reading.sides.get(i).copied())
+        .collect();
+    let Some(rest) = term(&rest, &reading.bx, reading.big, purse, cx)? else {
+        return Ok(false);
+    };
+    Ok(
+        match side_solid(opening, &reading.bx, reading.big, purse, cx)? {
+            Piece::Empty => true,
+            Piece::Solid(held) => !empty(&purse.boolean(&rest, &held, BooleanOp::Subtract, cx)?.0),
+        },
+    )
+}
+
+/// The box of what `body` has past the side `i`; `None` where it has nothing there.
+fn box_past(
+    body: &Brep,
+    reading: &Reading,
+    i: usize,
+    purse: &mut Purse<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Extent3d>, OffsetError> {
+    let side = *reading.sides.get(i).ok_or_else(unmade)?;
+    let rest = match side_solid(side, &reading.bx, reading.big, purse, cx)? {
+        Piece::Empty => return Ok(Some(reading.bx)),
+        Piece::Solid(held) => purse.boolean(body, &held, BooleanOp::Subtract, cx)?.0,
+    };
+    if empty(&rest) {
+        return Ok(None);
+    }
+    Ok(Some(rest.bounding_box().unwrap_or(reading.bx)))
+}
+
+/// The most boxes [`hollow_box`] looks at.
+const MAX_BOXES: usize = 1 << 14;
+
+/// Whether no point of the box `near` that lies in one of `terms` and within `t` of both is `deep`
+/// or more inside every one of `sides`: `Some(false)` where one was found, `None` for no answer
+/// within [`MAX_BOXES`]. The box is halved, the largest parts first, until each part is out by its
+/// middle: no side's depth changes faster than the place does, and the sum of two that face each
+/// other hardly at all ([`Side::apart_all_over`]). The Boolean has no answer where the sides only
+/// touch, as those of two like bars do in the plane between them.
+fn hollow_box(
+    near: Extent3d,
+    sides: &[Side],
+    terms: &[Vec<Side>; 2],
+    (t, deep): (f64, f64),
+    purse: &mut Purse<'_>,
+    stop: &Stop,
+) -> Result<Option<bool>, OffsetError> {
+    let mut left = VecDeque::from([(near.min().to_vec(), near.max().to_vec())]);
+    let far = near.min().to_vec().length() + near.max().to_vec().length();
+    let size = |s: &Side| match *s {
+        Side::Plane { p, .. } => p.to_vec().length(),
+        Side::Round { o, r0, .. } => o.to_vec().length() + r0.abs(),
+        Side::Ball { o, r, .. } => o.to_vec().length() + r,
+        Side::Ring { o, major, .. } => o.to_vec().length() + major,
+    };
+    let sizes = sides.iter().chain(terms.iter().flatten()).map(size);
+    let slack = 64.0 * f64::EPSILON * sizes.fold(far, f64::max);
+    if (8.0 * slack).partial_cmp(&deep) != Some(Ordering::Less) {
+        return Ok(None);
+    }
+    for _ in 0..MAX_BOXES {
+        let Some((lo, hi)) = left.pop_front() else {
+            return Ok(Some(true));
+        };
+        purse.pay(
+            stop,
+            1 + sides.len() * sides.len() + terms.iter().map(Vec::len).sum::<usize>(),
+        )?;
+        let mid = (lo + hi) * 0.5;
+        let c = Point3::new(mid.x, mid.y, mid.z);
+        let reach = 0.5 * (hi - lo).length() + slack;
+        if sides.iter().any(|s| s.depth(c) + reach < deep)
+            || (terms.iter()).all(|one| one.iter().any(|s| s.depth(c) + reach < 0.0))
+            || (terms.iter().flatten()).any(|s| s.depth(c) + reach < -t)
+        {
+            continue;
+        }
+        if sides.iter().all(|s| s.depth(c) >= deep)
+            && (terms.iter()).any(|one| one.iter().all(|s| s.depth(c) >= 0.0))
+            && (terms.iter().flatten()).all(|s| s.depth(c) >= -t)
+        {
+            return Ok(Some(false));
+        }
+        // the sum of two depths is off by less than the slack of each
+        let pair = |(i, a): (usize, &Side)| {
+            let rest = sides.iter().skip(i + 1);
+            rest.into_iter()
+                .any(|b| a.apart_all_over(b, c, reach, 2.0 * (deep - slack)))
+        };
+        if sides.iter().enumerate().any(pair) {
+            continue;
+        }
+        let d = hi - lo;
+        let (mut below, mut above) = (hi, lo);
+        if d.x >= d.y && d.x >= d.z {
+            (below.x, above.x) = (mid.x, mid.x);
+        } else if d.y >= d.z {
+            (below.y, above.y) = (mid.y, mid.y);
+        } else {
+            (below.z, above.z) = (mid.z, mid.z);
+        }
+        left.extend([(lo, below), (above, hi)]);
+    }
+    Ok(None)
+}
+
+/// Whether the body, which is `terms`, may have a point inside every one of `sides` and within `t`
+/// of both boxes, of the body past a side of the one term and past a side of the other: more than a
+/// quarter of the resolution inside, as what is thinner than the resolution goes. What is past a
+/// side of the one term is in the other, so such a point is within `t` of both.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a body in both its readings, a region, and what it spends"
+)]
+fn missed(
+    body: &Brep,
+    terms: &[Vec<Side>; 2],
+    sides: &[Side],
+    over: [Extent3d; 2],
+    t: f64,
+    big: f64,
+    purse: &mut Purse<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let zone = body.resolution().zone().mm();
+    // the common part of the two boxes, each grown by `by`: `None` where there is none
+    let common = |by: f64| {
+        let [Some(a), Some(b)] = over.map(|b| b.expanded(by)) else {
+            return Some(None);
+        };
+        if a.are_disjoint(&b, 0.0) {
+            return None;
+        }
+        let lo = |a: f64, b: f64| a.max(b);
+        let hi = |a: f64, b: f64| a.min(b);
+        Some(Extent3d::from_corners(
+            Point3::new(
+                lo(a.min().x, b.min().x),
+                lo(a.min().y, b.min().y),
+                lo(a.min().z, b.min().z),
+            ),
+            Point3::new(
+                hi(a.max().x, b.max().x),
+                hi(a.max().y, b.max().y),
+                hi(a.max().z, b.max().z),
+            ),
+        ))
+    };
+    // a little more than `t`, so that the box is never too thin to build
+    let Some(wide) = common(t + 8.0 * zone) else {
+        return Ok(false);
+    };
+    if let Some(Some(near)) = common(t)
+        && let Some(none) = hollow_box(near, sides, terms, (t, 0.25 * zone), purse, cx.stop)?
+    {
+        return Ok(!none);
+    }
+    let Some(near) = wide else {
+        return Ok(true);
+    };
+    let Some(solid) = term(sides, &near, big, purse, cx)? else {
+        return Ok(false);
+    };
+    let (left, _) = purse.boolean(body, &solid, BooleanOp::Intersect, cx)?;
+    Ok(!empty(&left))
+}
+
+/// Whether the closed sides of the two terms that meet in a concave edge of the body, one of them
+/// round, meet in one of `cavity` too, where they stand: else their moved faces have parted, and
+/// there is no corner between them.
+fn still_joined(
+    cavity: &Brep,
+    reading: &Reading,
+    [a, b]: [&[usize]; 2],
+    at: &[Option<Side>],
+    purse: &mut Purse<'_>,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    let tol = cavity.resolution().zone().mm();
+    let flat = |i: usize| matches!(reading.sides.get(i), Some(Side::Plane { .. }));
+    let side = |i: usize| at.get(i).copied().flatten();
+    for &(p, q) in &reading.pairs {
+        purse.pay(stop, 1 + a.len() + b.len())?;
+        let apart = [(p, q), (q, p)]
+            .iter()
+            .any(|(p, q)| a.contains(p) && !b.contains(p) && b.contains(q) && !a.contains(q));
+        if !apart || reading.open.contains(&p) || reading.open.contains(&q) || flat(p) && flat(q) {
+            continue;
+        }
+        let (Some(p), Some(q)) = (side(p), side(q)) else {
+            return Ok(false);
+        };
+        let mut found = false;
+        for edge in cavity.edges() {
+            purse.pay(stop, 1)?;
+            let faces = cavity.edge_face_pair(edge.id());
+            let on = faces.map(|f| f.map(|f| cavity.face(f).and_then(side_of)));
+            let Some([Some(f), Some(g)]) = on else {
+                continue;
+            };
+            if (f.same(&p, tol) && g.same(&q, tol) || f.same(&q, tol) && g.same(&p, tol))
+                && bend(cavity, edge.id(), purse.budget, stop)? == Some(Bend::Concave)
+            {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// `body` read as the union of the kept terms of its faces' sides (module docs) with `opened`
@@ -1000,7 +1509,14 @@ pub(crate) fn plane_pieces(
         pairs,
         kept,
         ..
-    }) = read(body, opened, (t, Reach::Few), Samples::of, &mut 0, cx)?
+    }) = read(
+        body,
+        opened,
+        (t, Reach::Few),
+        Samples::of,
+        &mut Purse::new(&mut cx.budget(), false),
+        cx,
+    )?
     else {
         return Ok(None);
     };
@@ -1047,86 +1563,86 @@ struct Reading {
     pairs: Vec<(usize, usize)>,
     /// The terms proved inside the body that cover it, by side.
     kept: Vec<Vec<usize>>,
+    /// The points the terms were tried on.
+    samples: Samples,
     /// The box every term is read in, past the wall.
     bx: Extent3d,
     /// Twice the box's diagonal: a plane side's block.
     big: f64,
-    /// How the sides meet on the body.
-    met: Meets,
 }
 
-/// [`by_terms`] with the points tried before the certificate, which alone accepts. `work` is what
-/// was spent where no shell is made.
+/// [`by_terms`] with the points tried before the certificate, which alone accepts.
 fn sampled(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
     outer: Outer<'_>,
-    (t, reach): (f64, Reach),
+    t: f64,
     samples: fn(&Brep) -> Samples,
-    work: &mut u64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
-    let Some(Reading {
-        sides,
-        open,
-        concave_open,
-        kept,
-        bx,
-        big,
-        met,
-        ..
-    }) = read(body, opened, (t, reach), samples, work, cx)?
-    else {
+    let mut budget = cx.budget();
+    let mut purse = Purse::new(&mut budget, false);
+    let Some(reading) = read(body, opened, (t, Reach::Few), samples, &mut purse, cx)? else {
         return Ok(None);
     };
-    let mut report = Report::<NoItems>::empty(*work);
-    // The cavity: the kept terms with the closed sides moved by the wall, an open side that
-    // holds the whole body dropped, and an open side meeting another open side in a concave edge
-    // kept un-moved so its term's cavity opens cleanly through it without entering another term's
-    // wall. With a sphere the cavity then runs on over the ball's far side past the opening; it
-    // is the same in the body (every term, so the body, is inside the open plane). The open
-    // plane was moved out by the wall here while the Boolean refused that union (PF763).
-    let at: Vec<Option<Side>> = sides
-        .iter()
-        .enumerate()
-        .map(
-            |(i, s)| match (concave_open.contains(&i), open.contains(&i)) {
-                (true, _) => Some(*s),
-                (false, true) => None,
-                (false, false) => Some(s.moved(-t)),
-            },
-        )
-        .collect();
-    let moved: Vec<Vec<Side>> = kept
-        .iter()
-        .map(|ids| {
-            ids.iter()
-                .filter_map(|&i| at.get(i).copied().flatten())
-                .collect()
-        })
+    let at = reading.standing(t);
+    let moved: Vec<Vec<Side>> = (reading.kept.iter())
+        .map(|ids| reading.drawn(ids, &at))
         .collect();
     // No cavity: the wall fills the body; left to the caller's refusal, as is a cavity or
     // difference whose Boolean refuses (the stop and the budget are passed on).
-    let cavity = union_of(&moved, &bx, big, &mut report, cx);
-    *work = report.work;
-    let Some(Some(cavity)) = unproved(cavity)? else {
+    let cavity = union_of(&moved, &reading.bx, reading.big, &mut purse, cx);
+    let Some(Some(cavity)) = purse.unproved(cavity)? else {
         return Ok(None);
     };
-    if reach == Reach::More {
-        let mut budget = cx.budget();
-        let proved = meets_alike(&cavity, &at, &met, &bx, &mut budget, cx.stop);
-        *work = work.saturating_add(budget.used());
-        report.work = *work;
-        if !proved? {
-            return Ok(None);
-        }
+    less_cavity(outer, &cavity, purse, cx)
+}
+
+/// The shell: the outer body less `cavity`.
+fn less_cavity(
+    outer: Outer<'_>,
+    cavity: &Brep,
+    mut purse: Purse<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Shelled>>, OffsetError> {
+    let made = purse.boolean(outer.body, cavity, BooleanOp::Subtract, cx);
+    let Some((body, changes)) = purse.unproved(made)? else {
+        return Ok(None);
+    };
+    Ok(Some(Done::new(body, changes, purse.reported())))
+}
+
+impl Reading {
+    /// Where each side stands in the cavity (`None`: it is not there): the closed sides moved by the
+    /// wall, an open side that holds the whole body dropped, and an open side meeting another side
+    /// in a concave edge kept un-moved, so its term's cavity opens cleanly through it without entering
+    /// another term's wall. With a sphere the cavity then runs on over the ball's far side past the
+    /// opening; it is the same in the body (every term, so the body, is inside the open plane). The
+    /// open plane was moved out by the wall here while the Boolean refused that union (PF763).
+    fn standing(&self, t: f64) -> Vec<Option<Side>> {
+        (self.sides.iter().enumerate())
+            .map(
+                |(i, s)| match (self.concave_open.contains(&i), self.open.contains(&i)) {
+                    (true, _) => Some(*s),
+                    (false, true) => None,
+                    (false, false) => Some(s.moved(-t)),
+                },
+            )
+            .collect()
     }
-    let difference = boolean(outer.body, &cavity, BooleanOp::Subtract, cx).map_err(boolean_err);
-    let Some(made) = unproved(difference)? else {
-        return Ok(None);
-    };
-    report.extend(made.report);
-    Ok(Some(Done::new(made.body, made.changes, report.kind())))
+
+    /// The sides `ids` where `at` has them.
+    #[expect(clippy::unused_self, reason = "the numbers are this reading's")]
+    fn drawn(&self, ids: &[usize], at: &[Option<Side>]) -> Vec<Side> {
+        (ids.iter())
+            .filter_map(|&i| at.get(i).copied().flatten())
+            .collect()
+    }
+
+    /// Whether the sides `a` and `b` meet in a concave edge of the body.
+    fn joined(&self, a: usize, b: usize) -> bool {
+        self.pairs.binary_search(&(a.min(b), a.max(b))).is_ok()
+    }
 }
 
 /// Every face of `body` offset inward by `d < 0` with [`crate::Join::Extend`], where `body`
@@ -1164,7 +1680,8 @@ pub(crate) fn inset(
     d: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
-    let mut work = 0;
+    let mut budget = cx.budget();
+    let mut purse = Purse::new(&mut budget, false);
     let Some(Reading {
         sides,
         of_face,
@@ -1177,22 +1694,21 @@ pub(crate) fn inset(
         &BTreeSet::new(),
         (d, Reach::Few),
         Samples::of,
-        &mut work,
+        &mut purse,
         cx,
     )?
     else {
         return Ok(None);
     };
-    let mut report = Report::<NoItems>::empty(work);
     if joins != 0 || sides.len() < 2 {
         return Ok(None);
     }
     let moved: Vec<Side> = sides.iter().map(|s| s.moved(-d)).collect();
-    let Some(made) = term(&moved, &bx, big, &mut report, cx)? else {
+    let Some(made) = term(&moved, &bx, big, &mut purse, cx)? else {
         return Err(OffsetError::NoSolid);
     };
     let (brep, changes) = derived(body, &made, &moved, &of_face, &BTreeSet::new(), cx)?;
-    Ok(Some(Done::new(brep, changes, report.kind())))
+    Ok(Some(Done::new(brep, changes, purse.reported())))
 }
 
 /// `made`, bounded by the sides `moved`, written over `body`'s records: a face is the offset of
@@ -1259,7 +1775,8 @@ pub(crate) fn cavity(
     if !opened.iter().all(plane) {
         return Ok(None);
     }
-    let mut work = 0;
+    let mut budget = cx.budget();
+    let mut purse = Purse::new(&mut budget, false);
     let Some(Reading {
         sides,
         of_face,
@@ -1268,11 +1785,10 @@ pub(crate) fn cavity(
         bx,
         big,
         ..
-    }) = read(body, opened, (d, Reach::Few), Samples::of, &mut work, cx)?
+    }) = read(body, opened, (d, Reach::Few), Samples::of, &mut purse, cx)?
     else {
         return Ok(None);
     };
-    let mut report = Report::<NoItems>::empty(work);
     let moved: Vec<Side> = sides
         .iter()
         .enumerate()
@@ -1282,11 +1798,11 @@ pub(crate) fn cavity(
         .iter()
         .map(|ids| ids.iter().filter_map(|&i| moved.get(i).copied()).collect())
         .collect();
-    let Some(made) = union_of(&terms, &bx, big, &mut report, cx)? else {
+    let Some(made) = union_of(&terms, &bx, big, &mut purse, cx)? else {
         return Err(OffsetError::NoSolid);
     };
     let (brep, changes) = derived(body, &made, &moved, &of_face, opened, cx)?;
-    Ok(Some(Done::new(brep, changes, report.kind())))
+    Ok(Some(Done::new(brep, changes, purse.reported())))
 }
 
 /// How far apart two places near `body` may read by the rounding of their coordinates.
@@ -1299,9 +1815,9 @@ fn rounding(body: &Brep) -> f64 {
 
 /// `body` read as a union of terms of its faces' sides and certified (module docs), for
 /// the inward wall `t < 0` with `opened` faces open; `None` when the reading is not proved.
-/// `work` grows by the convexity reads' and the certificate's work, whatever comes of it. Only the
-/// work: the certificate's Booleans are read for emptiness and their bodies dropped, so what they
-/// report is not of the result (a step's report follows its body, row `PF3482`).
+/// Of the certificate's Booleans `purse` keeps the work alone: they are read for emptiness and their
+/// bodies dropped, so what they report is not of the result (a step's report follows its body, row
+/// `PF3482`).
 ///
 /// # Errors
 ///
@@ -1309,31 +1825,11 @@ fn rounding(body: &Brep) -> f64 {
 fn read(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
-    how: (f64, Reach),
-    samples: fn(&Brep) -> Samples,
-    work: &mut u64,
-    cx: &mut Cx<'_>,
-) -> Result<Option<Reading>, OffsetError> {
-    let mut budget = cx.budget();
-    let mut report = Report::<NoItems>::empty(0);
-    let made = read_paying(body, opened, how, samples, (&mut budget, &mut report), cx);
-    *work = work
-        .saturating_add(budget.used())
-        .saturating_add(report.work);
-    made
-}
-
-/// [`read`] on `budget`, its Booleans' reports in `report`.
-fn read_paying(
-    body: &Brep,
-    opened: &BTreeSet<FaceId>,
     (t, reach): (f64, Reach),
     samples: fn(&Brep) -> Samples,
-    (budget, report): (&mut Budget, &mut Report<NoItems>),
+    purse: &mut Purse<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Reading>, OffsetError> {
-    // The reading for more terms pays for its walks too, the other for its Booleans and convexity
-    // reads alone.
     let more = reach == Reach::More;
     if t >= 0.0 {
         return Ok(None);
@@ -1342,9 +1838,7 @@ fn read_paying(
     let mut sides: Vec<Side> = Vec::new();
     let mut of_face: BTreeMap<FaceId, usize> = BTreeMap::new();
     for face in body.faces() {
-        if more {
-            pay(budget, cx.stop, 1 + sides.len())?;
-        }
+        purse.pay(cx.stop, 1 + sides.len())?;
         let Some(s) = side_of(face) else {
             return Ok(None);
         };
@@ -1358,11 +1852,8 @@ fn read_paying(
         of_face.insert(face.id(), i);
     }
     let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
-    let mut met = Meets::default();
     for edge in body.edges() {
-        if more {
-            pay(budget, cx.stop, 1)?;
-        }
+        purse.pay(cx.stop, 1)?;
         let e = edge.id();
         // A sphere's pole is a point of that one face, no join.
         if matches!(edge.shape(), EdgeShape::Collapsed) && on_sphere(body, edge.fins()) {
@@ -1375,13 +1866,11 @@ fn read_paying(
             return Ok(None);
         };
         if a == b {
-            met.along(edge, a, b, None);
             continue;
         }
-        let Some(bend) = bend(body, e, budget, cx.stop)? else {
+        let Some(bend) = bend(body, e, purse.budget, cx.stop)? else {
             return Ok(None);
         };
-        met.along(edge, a, b, Some(bend));
         if bend == Bend::Concave {
             pairs.insert((a.min(b), a.max(b)));
         }
@@ -1437,35 +1926,23 @@ fn read_paying(
     let drops = if pairs.len() <= MAX_CONCAVE {
         choices(&pairs)
     } else {
-        match covers(&pairs, MAX_TERMS, budget, cx.stop)? {
+        match covers(&pairs, MAX_TERMS, purse.budget, cx.stop)? {
             Some(least) => least,
             None => return Ok(None),
         }
     };
-    if more {
-        pay(budget, cx.stop, body.vertices().len() + body.edges().len())?;
-    }
+    purse.pay(cx.stop, body.vertices().len() + body.edges().len())?;
     let samples = samples(body);
-    if more {
-        // every point against every side of each term, once to drop it and once to cover the body
-        let each = samples.0.len().saturating_mul(sides.len());
-        for _ in 0..2 * drops.len() {
-            pay(budget, cx.stop, each)?;
+    let mut terms: Vec<(Vec<usize>, Vec<Side>)> = Vec::new();
+    for d in &drops {
+        purse.pay(cx.stop, sides.len())?;
+        let held = sides.iter().copied().enumerate();
+        let term: (Vec<usize>, Vec<Side>) = held.filter(|(i, _)| !d.contains(i)).unzip();
+        if !samples.leave(&term.1, purse, cx.stop)? {
+            terms.push(term);
         }
     }
-    let terms: Vec<(Vec<usize>, Vec<Side>)> = drops
-        .iter()
-        .map(|d| {
-            sides
-                .iter()
-                .copied()
-                .enumerate()
-                .filter(|(i, _)| !d.contains(i))
-                .unzip()
-        })
-        .filter(|(_, t): &(Vec<usize>, Vec<Side>)| !samples.leave(t))
-        .collect();
-    if !samples.covered(&terms) {
+    if !samples.covered(&terms, purse, cx.stop)? {
         return Ok(None);
     }
     let Some(bb) = body.bounding_box() else {
@@ -1481,13 +1958,14 @@ fn read_paying(
     let mut kept: Vec<Vec<usize>> = Vec::new();
     let mut cover: Option<Brep> = None;
     for (ids, list) in terms {
-        let Some(solid) = unproved(term(&list, &bx, big, report, cx))? else {
+        let Some(solid) = purse.try_to(|p| term(&list, &bx, big, p, cx))? else {
             return Ok(None);
         };
         let Some(solid) = solid else {
             continue;
         };
-        let Some(out) = unproved(op(&solid, body, BooleanOp::Subtract, report, cx))? else {
+        let Some((out, _)) = purse.try_to(|p| p.boolean(&solid, body, BooleanOp::Subtract, cx))?
+        else {
             return Ok(None);
         };
         if !empty(&out) {
@@ -1497,7 +1975,9 @@ fn read_paying(
         cover = Some(match cover {
             None => solid,
             Some(prev) => {
-                let Some(u) = unproved(op(&prev, &solid, BooleanOp::Union, report, cx))? else {
+                let Some((u, _)) =
+                    purse.try_to(|p| p.boolean(&prev, &solid, BooleanOp::Union, cx))?
+                else {
                     return Ok(None);
                 };
                 u
@@ -1507,9 +1987,16 @@ fn read_paying(
     let Some(cover) = cover else {
         return Ok(None);
     };
-    match unproved(op(body, &cover, BooleanOp::Subtract, report, cx))? {
-        Some(rest) if empty(&rest) => {}
+    match purse.try_to(|p| p.boolean(body, &cover, BooleanOp::Subtract, cx))? {
+        Some((rest, _)) if empty(&rest) => {}
         _ => return Ok(None),
+    }
+    // The Booleans so far were read for emptiness and their bodies dropped: of what they report the
+    // reading of one pair keeps the work alone. The wider one rests on them for its proof, and keeps
+    // all they say.
+    if !more {
+        let Report { work, .. } = purse.report;
+        purse.report = Report::empty(work);
     }
     Ok(Some(Reading {
         sides,
@@ -1519,9 +2006,9 @@ fn read_paying(
         joins: pairs.len(),
         pairs,
         kept,
+        samples,
         bx,
         big,
-        met,
     }))
 }
 
@@ -1534,6 +2021,8 @@ mod tests {
     use scx_brep::Document;
     use scx_brep::op::{PlainCx, Scratch};
     use scx_mass::{RelAccuracy, volume};
+    use scx_num::error::ErrorKind;
+    use scx_num::fmath;
 
     fn at(x: f64, y: f64, z: f64) -> Frame {
         frame_along(Point3::new(x, y, z), Vec3::new(0.0, 0.0, 1.0)).unwrap()
@@ -1647,9 +2136,8 @@ mod tests {
                 &covered,
                 &shut,
                 Outer::own(&covered, &shut),
-                (-0.1, Reach::Few),
+                -0.1,
                 none,
-                &mut 0,
                 &mut cx,
             )
             .unwrap();
@@ -1657,16 +2145,8 @@ mod tests {
                 made.is_some(),
                 "the hole right through reads without points"
             );
-            let made = sampled(
-                &body,
-                &shut,
-                Outer::own(&body, &shut),
-                (-0.1, Reach::Few),
-                none,
-                &mut 0,
-                &mut cx,
-            )
-            .unwrap();
+            let made =
+                sampled(&body, &shut, Outer::own(&body, &shut), -0.1, none, &mut cx).unwrap();
             assert!(made.is_none(), "gap {gap} without points");
         }
     }
@@ -1737,16 +2217,9 @@ mod tests {
             .unwrap()
             .body;
         let shut = BTreeSet::new();
-        let read = read(
-            &body,
-            &shut,
-            (-0.5, Reach::Few),
-            Samples::of,
-            &mut 0,
-            &mut cx,
-        )
-        .unwrap()
-        .unwrap();
+        let read = reading(&body, &shut, (-0.5, Reach::Few), &mut cx)
+            .unwrap()
+            .unwrap();
         assert_eq!((read.pairs.len(), read.kept.len()), (2, 3));
         assert_eq!(
             (
@@ -1767,8 +2240,43 @@ mod tests {
             vol(&made.body)
         );
         // and only a body it does not read is read for more
-        let more = by_more_terms(&body, &shut, Outer::own(&body, &shut), -0.5, &mut cx);
+        let more = more(&body, &shut, -0.5, &mut cx);
         assert!(more.unwrap().is_none());
+    }
+
+    /// `body` read for the wall `how.0`, on a budget of its own.
+    fn reading(
+        body: &Brep,
+        opened: &BTreeSet<FaceId>,
+        how: (f64, Reach),
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Reading>, OffsetError> {
+        let mut budget = Budget::unlimited();
+        let mut purse = Purse::new(&mut budget, how.1 == Reach::More);
+        read(body, opened, how, Samples::of, &mut purse, cx)
+    }
+
+    /// [`by_more_terms`] with nothing spent before.
+    fn more(
+        body: &Brep,
+        opened: &BTreeSet<FaceId>,
+        t: f64,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Done<Shelled>>, OffsetError> {
+        let mut budget = Budget::unlimited();
+        by_more_terms(body, opened, Outer::own(body, opened), t, &mut budget, cx)
+    }
+
+    /// The volume of the cavity that the terms of `reading` make, moved by the wall `t`.
+    fn drawn(reading: &Reading, t: f64, cx: &mut Cx<'_>) -> f64 {
+        let at = reading.standing(t);
+        let terms: Vec<_> = (reading.kept.iter())
+            .map(|ids| reading.drawn(ids, &at))
+            .collect();
+        let mut budget = Budget::unlimited();
+        let mut purse = Purse::new(&mut budget, true);
+        let made = union_of(&terms, &reading.bx, reading.big, &mut purse, cx);
+        vol(&made.unwrap().unwrap())
     }
 
     /// The union of blocks from `z = 0` to `high` over the rectangles `[x0, y0, x1, y1]`.
@@ -1819,23 +2327,173 @@ mod tests {
         );
         let shut = BTreeSet::new();
         // read as the terms' union it is, with more than four pairs
-        let more = |t: f64, cx: &mut Cx<'_>| {
-            let outer = Outer::own(&body, &shut);
-            by_more_terms(&body, &shut, outer, t, cx).unwrap()
-        };
-        let reading = read(
-            &body,
-            &shut,
-            (-1.125, Reach::More),
-            Samples::of,
-            &mut 0,
-            &mut cx,
-        );
+        let reading = reading(&body, &shut, (-1.125, Reach::More), &mut cx);
         let reading = reading.unwrap().unwrap();
         assert!(reading.pairs.len() > MAX_CONCAVE, "{:?}", reading.pairs);
         let before = cx.scratch.unreported();
-        assert!(more(-1.125, &mut cx).is_none());
+        assert!(more(&body, &shut, -1.125, &mut cx).unwrap().is_none());
         assert!(cx.scratch.unreported() > before, "its work is noted");
+    }
+
+    /// The same where neither an edge nor a corner tells it: what is left out is a stretch 1 by 0.75 by
+    /// 2.75, all round it the cavity has the body's own corners. The wall is given by hand: the body's
+    /// 230 less the cavity, which is the section moved in, 2.75 high.
+    #[test]
+    fn a_cavity_with_every_corner_right_and_a_stretch_out_is_not_taken() {
+        let doc = Document::default();
+        let mut p = PlainCx::new();
+        let mut cx = p.cx(&doc);
+        let body = stepped(
+            &[
+                [2.0, 4.0, 5.0, 10.0],
+                [1.0, 6.0, 8.0, 8.0],
+                [0.0, 8.0, 3.0, 9.0],
+            ],
+            5.0,
+            &mut cx,
+        );
+        let (shut, t) = (BTreeSet::new(), -1.125);
+        let read = reading(&body, &shut, (t, Reach::More), &mut cx);
+        let read = read.unwrap().unwrap();
+        // what its terms make is wrong, and it is not made
+        let wrong = vol(&body) - drawn(&read, t, &mut cx);
+        assert!((wrong - 130.203_125).abs() > 1.0, "{wrong}");
+        assert!(more(&body, &shut, t, &mut cx).unwrap().is_none());
+    }
+
+    /// Two blocks that share 1 of their length, with a wall of 0.75: the cavities of the two stand
+    /// apart, and the piece 0.5 by 0.5 by 0.5 between them is of neither.
+    #[test]
+    fn two_terms_whose_cavities_miss_the_piece_between_are_not_taken() {
+        let doc = Document::default();
+        let mut p = PlainCx::new();
+        let mut cx = p.cx(&doc);
+        let a = block(&at(2.0, 0.0, 2.0), [3.0, 4.0, 2.0].map(mm), &mut cx);
+        let b = block(&at(2.0, 3.0, 1.0), [2.0, 2.0, 4.0].map(mm), &mut cx);
+        let (a, b) = (a.unwrap().body, b.unwrap().body);
+        let body = boolean(&a, &b, BooleanOp::Union, &mut cx).unwrap().body;
+        let shut = BTreeSet::new();
+        for (t, right) in [(-0.75, false), (-0.4, true)] {
+            let read = reading(&body, &shut, (t, Reach::More), &mut cx);
+            let read = read.unwrap().unwrap();
+            assert_eq!(read.kept.len(), 2, "{t}");
+            // the two moved blocks, less what they share, and with what is between them
+            let inside = |[x, y, z]: [f64; 3]| (x + 2.0 * t) * (y + 2.0 * t) * (z + 2.0 * t);
+            let (two, shared) = (
+                inside([3.0, 4.0, 2.0]) + inside([2.0, 2.0, 4.0]),
+                (2.0 + 2.0 * t) * (1.0 + 2.0 * t) * (2.0 + 2.0 * t),
+            );
+            let want = two - shared;
+            let made = drawn(&read, t, &mut cx);
+            assert_eq!((made - want).abs() < 1e-9, right, "{t}: {made} {want}");
+            let shell = more(&body, &shut, t, &mut cx).unwrap();
+            assert_eq!(shell.is_some(), right, "{t}");
+            if let Some(shell) = shell {
+                let wall = vol(&body) - want;
+                assert!((vol(&shell.body) - wall).abs() < 1e-9 * wall, "{t}");
+            }
+        }
+    }
+
+    /// Two bars of radius 13, one along z and one turned from it by 17 degrees, open at their far
+    /// ends: no other way of the shell builds them.
+    fn two_bars(cx: &mut Cx<'_>) -> (Brep, Vec<FaceId>) {
+        let (sin, cos) = fmath::sin_cos(17.0_f64.to_radians());
+        let tilted = frame_along(Point3::new(0.0, 0.0, 0.0), Vec3::new(sin, 0.0, cos)).unwrap();
+        let bar = |f: &Frame, cx: &mut Cx<'_>| cylinder(f, mm(13.0), mm(80.0), cx).unwrap().body;
+        let (a, b) = (bar(&at(0.0, 0.0, 0.0), cx), bar(&tilted, cx));
+        let body = boolean(&a, &b, BooleanOp::Union, cx).unwrap().body;
+        let ends = body
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            .filter(|f| f.bounding_box().unwrap().min().z > 40.0);
+        let ends = ends.map(Face::id).collect();
+        (body, ends)
+    }
+
+    /// All of it is on one budget with what was spent before: a grant that pays the attempts before
+    /// and pays this reading does not pay their sum, no grant below the need gives a shell or a
+    /// refusal by name, and a stop between two attempts is seen.
+    #[test]
+    fn the_wider_reading_is_on_one_budget_with_the_attempts_before_it() {
+        let doc = Document::default();
+        let mut p = PlainCx::new();
+        let mut cx = p.cx(&doc);
+        let (body, ends) = two_bars(&mut cx);
+        let opened: BTreeSet<FaceId> = ends.iter().copied().collect();
+        let run = |budget: &mut Budget, cx: &mut Cx<'_>| {
+            by_more_terms(&body, &opened, Outer::own(&body, &opened), -2.0, budget, cx)
+        };
+        let mut whole = Budget::unlimited();
+        let made = run(&mut whole, &mut cx).unwrap().unwrap();
+        let need = whole.used();
+        let Report { work, .. } = made.report;
+        assert_eq!(work, need);
+        for (grant, before) in [(need - 1, 0), (need, 1), (need + 99, 100), (need / 2, 0)] {
+            let mut short = Budget::new(grant);
+            short.record(before);
+            let noted = cx.scratch.unreported();
+            let made = run(&mut short, &mut cx);
+            assert!(
+                matches!(made, Err(OffsetError::Exhausted)),
+                "{grant} {before}"
+            );
+            let noted = cx.scratch.unreported() - noted;
+            assert_eq!(noted, short.used() - before, "{grant} {before}");
+        }
+        let mut exact = Budget::new(need + 100);
+        exact.record(100);
+        assert!(run(&mut exact, &mut cx).unwrap().is_some());
+
+        // the shell's own attempts before it are counted too
+        let shell = |limit: u64| {
+            let mut p = PlainCx::with_budget(limit);
+            let made = crate::shell::hollow(
+                &body,
+                &ends,
+                mm(-2.0),
+                crate::join::Join::Extend,
+                None,
+                &mut p.cx(&doc),
+            );
+            made.map(|d| vol(&d.body))
+        };
+        let want = shell(u64::MAX).unwrap();
+        assert!((want - vol(&made.body)).abs() < 1e-9 * want);
+        let short = shell(need);
+        assert!(
+            matches!(&short, Err(e) if e.kind() == ErrorKind::Exhausted),
+            "{need}: {short:?}"
+        );
+
+        let stop = Stop::new();
+        stop.set();
+        let mut p = PlainCx::new();
+        let mut cx = p.cx_stopping(&doc, &stop);
+        let halted = run(&mut Budget::unlimited(), &mut cx);
+        assert!(matches!(halted, Err(OffsetError::Stopped)));
+    }
+
+    /// After a refusal by name another construction may be tried, after a defect, a stop or a spent
+    /// budget none: neither where the shell chooses it, nor inside it.
+    #[test]
+    fn a_defect_is_no_refusal() {
+        let mut budget = Budget::unlimited();
+        let one = Purse::new(&mut budget, true);
+        for (e, declines) in [
+            (OffsetError::NoSolid, true),
+            (unmade(), false),
+            (OffsetError::Stopped, false),
+            (OffsetError::Exhausted, false),
+        ] {
+            assert_eq!(e.declines(), declines, "{e:?}");
+            let read = one.unproved(Err::<(), _>(e));
+            assert_eq!(matches!(read, Ok(None)), declines);
+        }
+        // main's reading takes a step's defect for no reading
+        let mut budget = Budget::unlimited();
+        let few = Purse::new(&mut budget, false);
+        assert!(matches!(few.unproved(Err::<(), _>(unmade())), Ok(None)));
     }
 
     /// The same where no edge tells it: two slabs crossed by a third block, where each edge of the
@@ -1863,9 +2521,9 @@ mod tests {
         let body = body.unwrap();
         let shut = BTreeSet::new();
         let how = (-0.75, Reach::More);
-        let reading = read(&body, &shut, how, Samples::of, &mut 0, &mut cx).unwrap();
+        let reading = reading(&body, &shut, how, &mut cx).unwrap();
         assert!(reading.is_some(), "its terms cover it");
-        let made = by_more_terms(&body, &shut, Outer::own(&body, &shut), -0.75, &mut cx);
+        let made = more(&body, &shut, -0.75, &mut cx);
         assert!(made.unwrap().is_none());
     }
 
@@ -1892,22 +2550,102 @@ mod tests {
             let shut = BTreeSet::new();
             // the riser at 6 holds the whole body: main's reading takes it, and not this one
             let few = by_terms(&body, &open, Outer::own(&body, &open), -1.0, &mut cx);
-            let more = by_more_terms(&body, &open, Outer::own(&body, &open), -1.0, &mut cx);
+            let more = more(&body, &open, -1.0, &mut cx);
             assert_eq!(few.unwrap().is_some(), built, "{riser}");
             assert!(more.unwrap().is_none(), "{riser}");
             assert!(
-                read(
-                    &body,
-                    &shut,
-                    (-1.0, Reach::Few),
-                    Samples::of,
-                    &mut 0,
-                    &mut cx
-                )
-                .unwrap()
-                .is_some()
+                reading(&body, &shut, (-1.0, Reach::Few), &mut cx)
+                    .unwrap()
+                    .is_some()
             );
         }
+    }
+
+    /// Four sides about one point: a wedge under `x + y <= 0` and over `x - y >= 0`, and two more that
+    /// leave of it the point alone, a hair of it, or a piece. Only the piece is one, wherever it is.
+    #[test]
+    fn sides_that_only_touch_hold_nothing() {
+        let stop = Stop::new();
+        for far in [0.0, 1.0e3] {
+            let at = Point3::new(far, -far, 0.5 * far);
+            let near = Extent3d::from_corners(
+                at + Vec3::new(-3.0, -4.0, -5.0),
+                at + Vec3::new(5.0, 4.0, 3.0),
+            )
+            .unwrap();
+            let side = |x: f64, y: f64, z: f64, off: f64| {
+                let n = Vec3::new(x, y, z);
+                let n = n * (1.0 / n.length());
+                Side::Plane { p: at + n * off, n }
+            };
+            let all = vec![side(0.0, 0.0, 1.0, 50.0)];
+            let nothing = vec![side(0.0, 0.0, 1.0, -50.0)];
+            for (off, empty) in [(0.0, true), (1.0e-6, true), (1.0e-3, false), (1.0, false)] {
+                let sides = [
+                    side(1.0, 1.0, 0.0, 0.0),
+                    side(-1.0, 1.0, 0.0, 0.0),
+                    side(0.0, -1.0, 0.5, off),
+                    side(0.0, -1.0, -0.5, off),
+                ];
+                let mut budget = Budget::unlimited();
+                let mut ask = |terms: &[Vec<Side>; 2], t: f64| {
+                    let mut purse = Purse::new(&mut budget, true);
+                    hollow_box(near, &sides, terms, (t, 2.5e-6), &mut purse, &stop).unwrap()
+                };
+                let said = ask(&[all.clone(), nothing.clone()], 100.0);
+                assert_eq!(said, Some(empty), "{off} at {far}");
+                assert_eq!(ask(&[nothing.clone(), nothing.clone()], 100.0), Some(true));
+                // the wedge ends above z -2.3, and a term that starts at -3 is further off than 0.5
+                let low = vec![side(0.0, 0.0, 1.0, -3.0)];
+                assert_eq!(ask(&[all.clone(), low], 0.5), Some(true));
+                // further than the wall from the one term
+                assert_eq!(ask(&[all.clone(), nothing.clone()], 10.0), Some(true));
+            }
+        }
+    }
+
+    /// What two sides' depths add up to is held under the bound all over a ball, not at its middle
+    /// alone: two bars' walls that face each other, a wall and a plane, and two planes.
+    #[test]
+    fn two_depths_together_are_held_all_over_a_ball() {
+        let round = |tilt: f64, inside: bool| Side::Round {
+            o: Point3::new(0.0, 0.0, 0.0),
+            z: Vec3::new(fmath::sin(tilt), 0.0, fmath::cos(tilt)),
+            r0: 12.5,
+            k: 0.0,
+            inside,
+            own: None,
+        };
+        let plane = |n: Vec3| Side::Plane {
+            p: Point3::new(0.0, 0.0, 0.5),
+            n,
+        };
+        let pairs = [
+            (round(0.0, true), round(0.3, false)),
+            (round(0.3, false), plane(Vec3::Z)),
+            (plane(Vec3::Z), plane(-Vec3::Z)),
+        ];
+        let steps = || (-3..=3).map(f64::from);
+        let mut told = [0; 3];
+        for (k, (a, b)) in pairs.iter().enumerate() {
+            for (x, y) in steps().flat_map(|x| steps().map(move |y| (x, y))) {
+                let c = Point3::new(8.0 + x, 9.0 + y, 0.4 * x - 0.3 * y);
+                for reach in [0.01, 0.3, 3.0] {
+                    let most = (steps().flat_map(|x| steps().map(move |y| (x, y))))
+                        .flat_map(|(x, y)| steps().map(move |z| Vec3::new(x, y, z)))
+                        .filter(|v| v.length() > 0.0)
+                        .map(|v| c + v * (reach / v.length()))
+                        .map(|q| a.depth(q) + b.depth(q))
+                        .fold(a.depth(c) + b.depth(c), f64::max);
+                    for over in [1e-9, 0.1 * reach, reach] {
+                        let said = a.apart_all_over(b, c, reach, most + over);
+                        told[k] += usize::from(said);
+                    }
+                    assert!(!a.apart_all_over(b, c, reach, most));
+                }
+            }
+        }
+        assert!(told.iter().all(|&n| n > 0), "{told:?}");
     }
 
     /// Two cylinders whose overlap is thinner than the resolution have parted for the wider
