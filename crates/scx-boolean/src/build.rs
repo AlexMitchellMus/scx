@@ -457,6 +457,127 @@ pub(crate) fn kept_apart(
     Ok(out)
 }
 
+/// A strip of two planes ([`Classes::strips`], [`Classes::apart`]) whose far edge lies on a third
+/// face as well, one of the operand whose wall the strip runs along: that operand is there no
+/// thicker than the coincidence past the edge (PF11324). The edge was read as on both walls, and the
+/// operand's thin end between them is gone from the draft.
+struct ThirdWall {
+    /// The strip's faces, `a`'s then `b`'s, named in the refusal.
+    faces: [FaceId; 2],
+    /// The strip's two pieces.
+    strip: [FaceId; 2],
+    /// Every piece at the edge.
+    at: BTreeSet<FaceId>,
+    /// The third face's piece there.
+    piece: FaceId,
+    /// The normals of the plane pieces at the edge.
+    planes: BTreeMap<FaceId, Vec3>,
+    /// Whether the edge stands under the resolution off the strip's wall, and the two walls are the
+    /// resolution or more apart there.
+    narrowed: bool,
+}
+
+impl ThirdWall {
+    /// Whether the pieces `kept` would show the operand's end thinner than it is: two planes alone
+    /// that leave the edge one way, with no order between them ([`pinch::TIED`]); or, where
+    /// the end is cut away with both pieces of the strip, the solids either side nearer than the
+    /// resolution where the gap it leaves is not.
+    fn pinches(&self, kept: &BTreeMap<FaceId, Kept>) -> bool {
+        let at: Vec<FaceId> = (self.at.iter().copied())
+            .filter(|f| kept.contains_key(f))
+            .collect();
+        // The way out of the material, of a plane that bounds it on one side.
+        let out = |f: &FaceId| {
+            let k = kept.get(f).filter(|k| k.both.is_none())?;
+            let n = *self.planes.get(f)?;
+            Some(if k.back { n } else { -n })
+        };
+        if let [f, g] = at.as_slice()
+            && let (Some(f), Some(g)) = (out(f), out(g))
+            && f.dot(g) < 0.0
+            && f.cross(g).length() <= pinch::TIED
+        {
+            return true;
+        }
+        self.narrowed
+            && kept.contains_key(&self.piece)
+            && !self.strip.iter().any(|f| kept.contains_key(f))
+    }
+}
+
+/// Each [`ThirdWall`] of the strips of two planes, read before the selection removes a piece.
+///
+/// perf: per strip, its outline's edges' faces; a foot at each end of an edge a third face is at.
+fn third_walls(
+    ops: Operands<'_>,
+    m: &Imprint,
+    cls: &Classes,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<ThirdWall>, BooleanError> {
+    let zone = ops.a.resolution().zone().mm();
+    let mut out = Vec::new();
+    // A pair of two places whose pieces a cut keeps as one is in both lists.
+    let pairs: BTreeSet<[FaceId; 2]> = (cls.strips.iter().copied())
+        .chain(cls.apart.iter().map(|a| a.pieces))
+        .collect();
+    for strip in pairs {
+        let [Some(&(_, ga)), Some(&(_, gb))] = strip.map(|p| cls.owner.get(&p)) else {
+            return Err(BooleanError::Defect(BooleanDefect::Build));
+        };
+        for (p, side, g) in [(strip[0], Side::B, gb), (strip[1], Side::A, ga)] {
+            let (Some(piece), Some(wall)) = (m.draft.face(p), ops.of(side).face(g)) else {
+                return Err(BooleanError::Defect(BooleanDefect::Build));
+            };
+            let (Surface::Plane(_), Surface::Plane(w)) = (piece.surface(), wall.surface()) else {
+                continue;
+            };
+            let under = crate::guard::piece_within_plane(wall.surface(), piece, zone).is_some();
+            for u in piece.uses() {
+                stop.check()?;
+                budget.charge(1)?;
+                let (Some(e), Some(s), Some(z)) = (u.edge(), u.start(), u.end()) else {
+                    continue;
+                };
+                let at: BTreeSet<FaceId> = e.fins().map(|x| x.face).collect();
+                budget.charge(at.len() as u64)?;
+                let planes: BTreeMap<FaceId, Vec3> = (at.iter())
+                    .filter_map(|&f| match m.draft.face(f)?.surface() {
+                        Surface::Plane(t) => Some((f, t.frame().z().as_vec())),
+                        _ => None,
+                    })
+                    .collect();
+                for &f in &at {
+                    let Some(&(on, h)) = cls.owner.get(&f) else {
+                        continue;
+                    };
+                    if on != side || h == g || strip.contains(&f) {
+                        continue;
+                    }
+                    let Some(third) = ops.of(side).face(h) else {
+                        continue;
+                    };
+                    let mut apart = 0.0_f64;
+                    for x in [s.point(), z.point()] {
+                        let (_, _, off) = crate::geom::surface_foot(third, side, x, budget, stop)?;
+                        let height = (x - w.frame().origin()).dot(w.frame().z().as_vec()).abs();
+                        apart = apart.max(height + off);
+                    }
+                    out.push(ThirdWall {
+                        faces: [ga, gb],
+                        strip,
+                        at: at.clone(),
+                        piece: f,
+                        planes: planes.clone(),
+                        narrowed: under && apart >= zone,
+                    });
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The partner of `side`'s lone piece `f` (a piece of its face `of`) found on the other
 /// operand's face `g` ([`Labels::kept_patch`], [`Labels::kept_patch_of_a`]): the one piece
 /// of `g` across an edge of `f` that is no coincident piece itself (one that is stands for
@@ -1139,6 +1260,7 @@ fn selected(
             }
         }
     }
+    let third_walls = third_walls(ops, &m, cls, budget, stop)?;
     // Each draft face's edges, read before the selection removes any (the crevice roof
     // below reads the walls it dropped).
     let face_edges: BTreeMap<FaceId, Vec<EdgeId>> = if unites && !ff.opened.is_empty() {
@@ -1430,6 +1552,13 @@ fn selected(
                 mouth_pieces.push((pair, side, f, area));
             }
             m.draft.remove_face(f);
+        }
+    }
+    for wall in &third_walls {
+        if wall.pinches(&kept) {
+            return Err(BooleanError::Refused(
+                BooleanRefusal::ThinnerThanResolution { faces: wall.faces },
+            ));
         }
     }
     if unites {

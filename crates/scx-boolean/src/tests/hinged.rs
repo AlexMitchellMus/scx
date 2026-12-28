@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, Warning, WarningKind};
-use scx_brep::{Brep, Document, Entity, FaceId, RegionId};
+use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
@@ -20,7 +20,7 @@ use scx_testkit::bodies::made::{Span, extrude};
 use super::run;
 use crate::build::{Place, Told, kept_apart};
 use crate::cells::{Labels, Rule};
-use crate::classify::{Class, Classes, Reading, Strips, classify, strips};
+use crate::classify::{Class, Reading, Strips, classify, strips};
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
 use crate::imprint::{Dangling, Imprint, imprint};

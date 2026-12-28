@@ -251,3 +251,63 @@ fn a_ball_a_hair_past_a_rod_of_its_radius_is_followed_on_both_circles() {
         }
     }
 }
+
+/// PF11324: a hollow ball, its inner wall close under the bands it crosses the cone in. Each operation
+/// is the whole ball's but for the hollow. The cone's band was classified by a point 2e-3 mm inside the
+/// ball, past an inner wall nearer than that.
+#[test]
+fn a_hollow_ball_crosses_a_cone_in_a_band_however_thin_its_wall() {
+    use BooleanOp::{Intersect, Subtract, Union};
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+    let mm = Length::from_mm;
+    let run = |a: &Brep, b: &Brep, op: BooleanOp| {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = boolean(a, b, op, &mut cx)
+            .map_err(|e| format!("{e:?}"))?
+            .body;
+        let found = scx_check::check(&body, &mut cx, Scope::Full).unwrap();
+        if found.is_clean() {
+            Ok(volume(&body))
+        } else {
+            Err(format!("{:?} {:?}", found.list, found.undecided))
+        }
+    };
+    let shell = cone(&frame(Point3::ORIGIN), [mm(12.0), mm(2.0)], mm(10.0), &doc)
+        .unwrap()
+        .body;
+    let mut wrong = Vec::new();
+    for (off, dr) in [(1e-6, 0.0), (4e-6, 0.0), (0.0, 1e-6), (0.0, 3e-6)] {
+        let at = frame(Point3::new(off, 0.0, 5.0));
+        let r = 7.0 / 2f64.sqrt() + dr;
+        let ball = sphere(&at, mm(r), &doc).unwrap().body;
+        for wall in [1e-4, 5e-4, 1e-3, 1.9e-3, 3e-3] {
+            let core = sphere(&at, mm(r - wall), &doc).unwrap().body;
+            let hollow = boolean(
+                &ball,
+                &core,
+                Subtract,
+                &mut Cx::new(
+                    &doc,
+                    &Settings::new(),
+                    &mut Scratch::new(),
+                    &Stop::new(),
+                    &NoTrace,
+                ),
+            )
+            .unwrap()
+            .body;
+            let inner = volume(&core);
+            for (op, sign) in [(Union, 0.0), (Intersect, -1.0), (Subtract, 1.0)] {
+                let want = run(&shell, &ball, op).unwrap() + sign * inner;
+                match run(&shell, &hollow, op) {
+                    Ok(v) if (v - want).abs() <= 1e-7 => {}
+                    got => wrong.push(format!(
+                        "off {off:e} dr {dr:e} wall {wall:e} {op:?}: {got:?} for {want}"
+                    )),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}

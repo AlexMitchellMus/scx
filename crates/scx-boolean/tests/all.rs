@@ -235,6 +235,7 @@ mod stepped_boss_and_stops;
 mod stitched_back;
 mod straight_tip;
 mod strip_cubes;
+mod strip_near_wall;
 mod strip_plane_cylinder;
 mod sunk_chamfers;
 mod tangent_block;
