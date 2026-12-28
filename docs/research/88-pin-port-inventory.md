@@ -176613,3 +176613,10 @@ Open: both pairs close and a spoke is periodic (`Ambiguous`; PF10402). Where the
 - **As before:** only the middles of pieces and runs are tested, so "no" is no proof. A path that follows a region's left side and then turns into it can get "no" when the margin is larger than the region is deep: the part along the side counts as inside, and the middle of the run lies on it.
 - **Cost** (the author's figures): up to about 2 times for a "no" that reaches a region. The function has no budget, before and now, and no caller in the crates.
 - solidcore has the fault (12 `region-beside-another-hides-a-path`; run at the pin 1551075095). Tests: the author's four and two of ours. sampled: none. retries: none.
+
+## PF11016 as built (12-28, PR #1457 by mattiasgronlund): an integral with an infinite end or first step is refused
+- **The fault.** `OdeIntegrator::integrate` returned zeros early where `are_same` takes the two ends for one, or the first step for `EFF_ZERO`. The tolerance of `are_same` grows with the size, so it is infinite for an infinite end or step. The integral of `e^-t` from 0 to infinity was 0, with no error, and the integrand was not evaluated. `Quadrature::integrate` gave the same 0 for a range whose length overflows.
+- **The cure.** An end that is not finite is refused before the early return ("non-finite integration control"), and only a finite first step counts as `EFF_ZERO`. Two equal finite ends still give 0.
+- **Who is reached:** nobody. The one caller, `loft/centerline/along.rs`, integrates from 0 to a parameter in [0, 1].
+- **The comparison test** `t_ode` keeps the pin's record; its reference, a derived copy of the pin's integrator, refuses the same ends and steps, so 111 inputs with an infinite end are scx's by that reference.
+- solidcore has the fault (12 `integral-to-infinity-read-as-zero`; every range of the author's table run at the pin 1551075095). Not changed: `are_same` still takes 1e15 and 1e15 + 500 for one. Tests: the author's two. sampled: none. retries: none.
