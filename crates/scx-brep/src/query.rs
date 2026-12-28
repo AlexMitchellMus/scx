@@ -218,8 +218,10 @@ impl UseGeom {
         }
     }
 
-    /// How many control points the enclosure of the use reads, its own or those of the curve on the chart.
-    fn stored_points(&self) -> u64 {
+    /// How many control points the enclosure of the use reads, its own or those of the curve on the chart: what a
+    /// caller pays for before the first read of the face's box ([`Face::uv_box`]).
+    #[must_use]
+    pub fn stored_points(&self) -> u64 {
         #[cfg(test)]
         tests::count();
         let Self::Pcurve { curve, .. } = self else {
