@@ -38,6 +38,8 @@ fn the_bore_rims_chamfer_holds_its_size_at_every_station() {
     let truths = [
         (15.0, 0.25, 0.371_003),
         (15.0, 0.5, 1.521_704),
+        // PF8218: a foot passes onto the wall beside the cut's round before the corner's round
+        (15.0, 0.8, 4.012_303),
         (15.0, 1.0, 6.388_563),
         (10.0, 1.0, 8.785_122),
     ];
@@ -110,11 +112,13 @@ fn the_bore_rims_round_runs_over_the_breakout_rounds_in_whole_edges() {
 /// cylinder that leans to the rim, cuts the round's end; up to 1.39 it does so past the plane
 /// square to the rim at its end. What the round removes is integrated without a kernel, over the
 /// arcs of the balls rolled along the bore under the cut's round and walls, up to the corner's
-/// round (good to 1e-7). The round is three faces from 1.22 on, one up to 1.18.
+/// round (good to 1e-6). The round is three faces from 1.22 on. Up to 1.18 it is one: the foot
+/// is still on the cut's round where the corner's round cuts it, and past there that round is
+/// carried on, in the integral as in the blend.
 #[test]
 fn the_bore_rims_round_rolls_onto_the_wall_before_the_corners_round() {
     for (size, truth, counts) in [
-        (1.18, 0.623_156, (13, 33, 22)),
+        (1.18, 0.623_283, (13, 33, 22)),
         (1.22, 0.667_804, (15, 37, 24)),
         (1.25, 0.702_374, (15, 37, 24)),
         (1.3, 0.762_065, (15, 37, 24)),
@@ -138,7 +142,8 @@ fn the_bore_rims_round_rolls_onto_the_wall_before_the_corners_round() {
                     got.is_some_and(|r| (r - truth).abs() < 5e-6),
                     "{at}: {got:?}, not {truth}"
                 );
-                let got = body.map(|b| (b.faces().count(), b.edges().count(), b.vertices().count()));
+                let got =
+                    body.map(|b| (b.faces().count(), b.edges().count(), b.vertices().count()));
                 assert_eq!(got, Some(counts), "{at}");
             }
         }
