@@ -15,6 +15,7 @@
 use scx_brep::{Brep, UvSide};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -22,8 +23,9 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::blend::{Blend, Section};
-use scx_surface::{Contact, CurveSurfaceHit, Surface, intersect_curve};
+use scx_surface::{Contact, CurveSurfaceHit, Definition, Surface, intersect_curve};
 
 use crate::TraceError;
 use crate::leave::Candidate;
@@ -180,11 +182,13 @@ fn chord_at(
         }
     };
     for (point, uv, off) in met {
+        stop.check().map_err(|_| TraceError::Stopped)?;
         budget.charge(1)?;
         let near = crate::foot::on_curve(c.curve.invert_within(point, Some(&over), budget, stop))?;
         let d = near.foot().distance;
         let off = [bound + cut + off, slop];
-        let Some((known, round, cell)) = moved(wall.surface(), uv, q - p, off, budget)? else {
+        let Some((known, round, cell)) = moved(wall.surface(), uv, q - p, off, budget, stop)?
+        else {
             told = Wall::NotTold;
             continue;
         };
@@ -226,7 +230,8 @@ fn region(wall: scx_brep::Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<
 /// While the chord moves, the place met moves by at most `off` over the sine of the chord's angle to
 /// the wall there. The least of that sine over the cell, and the most a way on the wall covers in uv
 /// there, are proved from the surface's partials over it. Where such a way is too short to leave the
-/// cell, the place stays inside, so the chord goes on meeting the wall there.
+/// cell, the place stays inside, so the chord goes on meeting the wall there. That is so of a wall
+/// with no step in the cell alone, which no partial tells ([`unbroken`]).
 ///
 /// perf: one reading of the partials over a small cell, paid by what it reads.
 fn moved(
@@ -235,6 +240,7 @@ fn moved(
     way: Vec3,
     [measured, slop]: [f64; 2],
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<(f64, f64, Extent2d)>, TraceError> {
     let (long, off) = (way.length(), measured + slop);
     let sine = |n: UnitVec3| (way.dot(n.as_vec()) / long).abs();
@@ -243,7 +249,12 @@ fn moved(
     else {
         return Ok(None);
     };
-    budget.charge(1 + s.box_work(cell) as u64)?;
+    budget.charge(1)?;
+    if !unbroken(s, cell) {
+        return Ok(None);
+    }
+    stop.check().map_err(|_| TraceError::Stopped)?;
+    budget.charge(s.box_work(cell) as u64)?;
     let Some((su, sv)) = s.partials_over(cell) else {
         return Ok(None);
     };
@@ -260,6 +271,33 @@ fn moved(
     let within = far * up(sv) / area <= room(uv.x, cell.min().x, cell.max().x)
         && far * up(su) / area <= room(uv.y, cell.min().y, cell.max().y);
     Ok((least > 0.0 && within).then_some((known, round, cell)))
+}
+
+/// Whether `s` is known to have no step over `cell`, by its kind alone and with no gap read: an
+/// analytic kind has none anywhere. A net has none but at the cut of a direction it repeats in, where
+/// its ends may stand apart ([`Surface::step_over`]), so a cell that may reach one is refused however
+/// near they are; its knots inside are continuous. A blend is the net it is placed from, whatever its
+/// own domain says. A revolution or an extrusion steps only where its generator does, at the cut too.
+/// Of any other kind nothing is known.
+fn unbroken(s: &Surface, cell: Extent2d) -> bool {
+    let domains = match (s, s.exact_net()) {
+        (_, Some(n)) => [ParamAxis::U, ParamAxis::V].map(|axis| n.param_domain(axis)),
+        (Surface::Procedural(p), None) => match p.definition() {
+            Definition::Revolution(_) | Definition::Extrusion(_) => [p.domain().u, p.domain().v],
+            _ => return false,
+        },
+        (_, None) => return true,
+    };
+    let clear = |d: ParamDomain, lo: f64, hi: f64| {
+        let ParamDomain::Periodic { period, base, .. } = d else {
+            return true;
+        };
+        // the cuts are the whole numbers of this, each end rounded outward
+        let turns = |x: f64| (Ivl::from(x) - Ivl::from(base)) / Ivl::from(period);
+        turns(hi).hi.floor() < turns(lo).lo.ceil()
+    };
+    let (lo, hi, [u, v]) = (cell.min(), cell.max(), domains);
+    clear(u, lo.x, hi.x) && clear(v, lo.y, hi.y)
 }
 
 /// The uv cell about `uv` that holds the feet of every place on `s` within `off` of the one there:
@@ -282,7 +320,12 @@ mod tests {
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-    use scx_num::frame::Frame;
+    use scx_curve::Ellipse;
+    use scx_num::frame::{Frame, Sense};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::{Cylinder, Extrusion, Procedural};
+    use std::sync::Arc;
 
     use super::*;
 
@@ -433,6 +476,104 @@ mod tests {
         assert_eq!(told(0.0, bound), Wall::NotTold);
         // twenty times nearer known, the second place is told again
         assert_eq!(told(0.0, 0.05 * bound), Wall::Broken);
+    }
+
+    /// A wall of degree one round a rectangle whose ends stand `2 d` apart at the cut of its period
+    /// (review 1377J).
+    fn stepped(d: f64) -> Surface {
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let rows = [
+            [0.0, d],
+            [0.0, 1.0],
+            [3.0, 1.0],
+            [3.0, -1.0],
+            [0.0, -1.0],
+            [0.0, -d],
+        ];
+        let points = (rows.iter())
+            .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+            .collect();
+        let net = NurbsSurface::new(u, v, Net::new(6, 2, points).unwrap(), None).unwrap();
+        Surface::Nurbs(Arc::new(net.with_stated_period(ParamAxis::U).unwrap()))
+    }
+
+    /// Where the chord through `(0, y, 0.5)` along x meets `s`, and [`moved`] of it with its feet known
+    /// to `bound`.
+    fn across(s: &Surface, y: f64, bound: f64) -> (usize, Option<Extent2d>) {
+        let ends = [-0.1, 0.1].map(|x| Point3::new(x, y, 0.5));
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let chord = Curve::Line(Line::through(ends[0], ends[1]).unwrap());
+        let (over, fine) = (
+            Extent1d::new(0.0, 1.0).unwrap(),
+            Resolution::new(mm(1e-10)).unwrap(),
+        );
+        let se = Extent2d::from_bounds(0.0, 0.0, 5.0, 1.0).unwrap();
+        let hits = intersect_curve(&chord, &over, s, &se, fine, &mut budget, &stop).unwrap();
+        let cell = hits.first().and_then(|h| {
+            let CurveSurfaceHit::Point { uv, .. } = *h else {
+                panic!("{h:?}")
+            };
+            let off = [bound, 1e-14];
+            let told = moved(s, uv, ends[1] - ends[0], off, &mut budget, &stop).unwrap();
+            told.map(|t| t.2)
+        });
+        (hits.len(), cell)
+    }
+
+    /// The chord meets the wall square on beside the cut, and with its feet moved by their bound it
+    /// passes through the step there. The partials are one on both sides and tell nothing of it.
+    #[test]
+    fn a_place_met_beside_a_step_of_the_wall_is_not_told() {
+        let d = 1e-8;
+        let s = stepped(d);
+        assert_eq!(across(&s, 2.0 * d, 2.0 * d), (1, None));
+        assert_eq!(across(&s, 0.0, 0.0).0, 0, "through the step");
+        // known well enough, or well clear of the cut, the place is told
+        assert!(across(&s, 2.0 * d, 0.1 * d).1.is_some());
+        for y in [0.5, -0.5] {
+            assert!(across(&s, y, 2.0 * d).1.is_some(), "{y}");
+        }
+    }
+
+    /// The cut is where the kind has it, on every copy of the period. An extrusion's own domain says
+    /// it; a cylinder's turn has none.
+    #[test]
+    fn a_cell_that_may_reach_a_cut_is_not_unbroken() {
+        let cell = |u: f64| Extent2d::from_bounds(u - 0.01, 0.4, u + 0.01, 0.6).unwrap();
+        let s = stepped(1e-8);
+        for u in [0.0, 5.0, -5.0, 10.0, 0.01, 4.99] {
+            assert!(!unbroken(&s, cell(u)), "{u}");
+        }
+        for u in [0.02, 1.0, 4.98, 7.0] {
+            assert!(unbroken(&s, cell(u)), "{u}");
+        }
+        let oval = Ellipse::new(Frame::WORLD, mm(3.0), mm(2.0), Sense::Forward).unwrap();
+        let turn = Extent1d::new(0.0, core::f64::consts::TAU).unwrap();
+        let up = Extent1d::new(0.0, 1.0).unwrap();
+        let wall = Extrusion::new(&Curve::Ellipse(oval), turn, Vec3::Z, up).unwrap();
+        let wall = Surface::Procedural(Arc::new(Procedural::new(wall).unwrap()));
+        for (u, want) in [(0.0, false), (1.0, false), (0.5, true)] {
+            assert_eq!(unbroken(&wall, cell(u)), want, "{u}");
+        }
+        let round = Cylinder::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+        assert!(unbroken(&Surface::Cylinder(round), cell(0.0)));
+    }
+
+    /// A stop set before the partials are read ends there.
+    #[test]
+    fn a_place_met_is_not_priced_past_a_stop() {
+        let (s, stop) = (stepped(1e-8), Stop::new());
+        stop.set();
+        let got = moved(
+            &s,
+            Point2::new(0.5, 0.5),
+            Vec3::new(0.2, 0.0, 0.0),
+            [1e-8, 1e-14],
+            &mut Budget::unlimited(),
+            &stop,
+        );
+        assert!(matches!(got, Err(TraceError::Stopped)));
     }
 
     /// What counts as exactly the resolution is a place known but for rounding: feet known to

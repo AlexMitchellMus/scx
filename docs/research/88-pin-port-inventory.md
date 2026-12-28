@@ -176848,7 +176848,8 @@ Not a port: scx's own grazing rule (row PF2434) held to what the chamfer does be
   on the wall; the side of the wall's face is told for all the places the one met may be at. On a wall that
   bends the sine is the least over every place the one met may come to while the feet move, proved from the partials over that
   cell; where the cell is not proved to hold it the place is not told, as a chord nearly along the wall may meet it well to one
-  side and then miss it (review 1376N). A miss of a bent wall is no proof: held, and left to the finished body.
+  side and then miss it (review 1376N). Nor is it told where the cell may reach the cut of a net that repeats: its ends may
+  stand a step apart, which no partial tells (review 1377J). A miss of a bent wall is no proof: held, and left to the finished body.
 - **Who asks.** The closed form (`closed::stands_past`): one place between two crossings may witness a break and clears
   nothing; the general trace decides. The general trace (`Tracer::held_by`): through is off the face; clear and not told are held, and the run
   records the wall (`Run::held`), as the feet between the places it reads are told by nothing.
