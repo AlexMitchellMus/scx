@@ -76,6 +76,7 @@ mod log_on_nets;
 mod long_loft_shell;
 mod loops_on_nets;
 mod loose_ball;
+mod mass_after_motion;
 mod mid_surface;
 mod moved_face_extend;
 mod moved_fillet;
