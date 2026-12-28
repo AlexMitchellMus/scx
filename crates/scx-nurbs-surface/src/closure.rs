@@ -1632,7 +1632,8 @@ impl NurbsSurface<3> {
     /// is the poles' sum with shares that add up to 1, the negative ones at most `(held - 1) / 2` of
     /// it ([`shares_held`]), so it is at most that part of the poles' box past the box. A direction
     /// that repeats is read on its copies. `None` where the weights leave no bound so far out, and
-    /// where it is not finite.
+    /// where it is not finite. `poles` must be this very net's: another net's box bounds nothing here,
+    /// and is not told.
     #[must_use]
     pub fn box_past(&self, poles: &PoleBox, u: (f64, f64), v: (f64, f64)) -> Option<[Point3; 2]> {
         let of = |axis, over| match self.period(axis) {
