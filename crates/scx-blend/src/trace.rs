@@ -7850,10 +7850,11 @@ fn run<R: Reach>(
             }
         }
     }
-    // the joined end the run starts at, where it does ([`starts`])
+    // the joined end the run starts at, where it does ([`starts`]). A closed edge's own vertex
+    // joins it to no other link: a section read there is one like any other (row PF11236)
     let from = [(ta, start_join), (tb, end_join)]
         .into_iter()
-        .find_map(|(t, join)| join.filter(|_| first == Some(t)));
+        .find_map(|(t, join)| join.filter(|_| first == Some(t) && !ring(joins)));
     // where a ball's TooTight refusal names its size, whichever site reads it (rows PF5595,
     // PF5624)
     let tight = TightZone {
