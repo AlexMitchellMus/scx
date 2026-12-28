@@ -39,8 +39,9 @@ It writes no measured results.
 - `read::plan_file`: borrow a UTF-8 document for inspection or a fixture edit.
   `original()` gives the resolver its input as read. On each rule reference, call
   `check` with this file and the other files supplied by the caller. A local copy
-  must agree with the named copies. `unread()` names opaque rule bodies, other
-  measurement methods and resources, and unhandled steps.
+  must agree with the named copies, and the local numbers that agreeing copies share are
+  named (`unchecked`) as for a plan. `unread()` names opaque rule bodies, other
+  measurement methods and resources, unhandled steps, and parts such as work instructions.
 - `read::model`: its part, with its bodies and requirements.
 - `Header`, `Part`, `Body`, `LengthUnit`: what to write.
 - `Uuid`, `Identified`, `EntityId`: the persistent identifiers.
@@ -59,6 +60,11 @@ Selection covers a single plan with local characteristic items, manual and gage
 methods and fixtures. It refuses unsupported dependencies, including external
 numeric links and rules for choosing measurement equipment. Rule references
 still name the supplied documents. No rule is evaluated and no document is fetched.
+A selection that would keep a link to something left out is refused.
+
+The document and the plan keep their identifiers through an edit. Results that name the
+plan would find the edited one, so give both new identifiers before you use it beside the
+original.
 
 ## How it fits
 

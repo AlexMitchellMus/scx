@@ -5,8 +5,8 @@
 mod choices;
 
 pub use choices::{
-    ActionMethod, PlanAction, PlanChoices, PlanFile, PlanScope, PlanWriteError, RuleFinding,
-    RuleReference, UnreadPlanForm, plan_file,
+    ActionMethod, PlanAction, PlanChoices, PlanFile, PlanScope, PlanWriteError, RuleCheck,
+    RuleFinding, RuleReference, UnreadPlanForm, plan_file,
 };
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -3,7 +3,7 @@
 
 use scx_qif::read::{
     Malformed, PlanFile, PlanReference, PlanResolution, PlanScope, PlanWriteError, ReadError,
-    ReadOptions, Reference, RuleFinding, RuleReference, UnreadPlanForm, plan_file,
+    ReadOptions, Reference, RuleFinding, RuleReference, UnreadPlanForm, plan_document, plan_file,
 };
 
 use super::{MM, STANDARD};
@@ -199,29 +199,32 @@ fn conflicting_copies_and_missing_rules_are_separate_for_each_role() {
         [read(&different), read(&wrong)],
         [read(&wrong), read(&different)],
     ] {
-        assert_eq!(used.check(&file, &docs), [RuleFinding::Conflict]);
+        assert_eq!(used.check(&file, &docs).findings, [RuleFinding::Conflict]);
         assert_eq!(
-            next.check(&file, &docs),
+            next.check(&file, &docs).findings,
             [RuleFinding::NoSuchRules(uuid(43))]
         );
     }
     assert_eq!(
-        next.check(&file, &[read(&different)]),
+        next.check(&file, &[read(&different)]).findings,
         [RuleFinding::MissingDocument(uuid(43))]
     );
     assert_eq!(
-        used.check(&file, &[read(&same), read(&same)]),
+        used.check(&file, &[read(&same), read(&same)]).findings,
         [RuleFinding::RepeatedDocument(uuid(42))]
     );
     let docs = [read(&same), read(&right)];
-    assert!(used.check(&file, &docs).is_empty());
-    assert!(next.check(&file, &docs).is_empty());
+    assert!(used.check(&file, &docs).findings.is_empty());
+    assert!(next.check(&file, &docs).findings.is_empty());
     let open = RuleReference {
         item: uuid(2),
         documents: vec![],
     };
-    assert_eq!(open.check(&file, &[]), [RuleFinding::UnknownInstance]);
-    assert!(open.check(&file, &docs).is_empty());
+    assert_eq!(
+        open.check(&file, &[]).findings,
+        [RuleFinding::UnknownInstance]
+    );
+    assert!(open.check(&file, &docs).findings.is_empty());
 }
 
 #[test]
@@ -439,4 +442,172 @@ fn selection_refuses_unchecked_dependencies_and_an_edit_cannot_reuse_a_signature
         file.write(PlanScope::WholeDocument),
         Err(PlanWriteError::Unsupported("Signature".into()))
     );
+}
+
+/// The error of a document that is read, but not taken.
+fn malformed(xml: &str) -> Malformed {
+    match plan_file(xml, &ReadOptions::default()).map(|f| f.choices().clone()) {
+        Err(ReadError::Malformed { what, .. }) => what,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// QIF gives the links of a plan no assembly path. One that has it is no plain number.
+#[test]
+fn a_link_with_an_assembly_path_is_not_taken_for_a_local_one() {
+    let xml = input(false);
+    for link in ["<Id>23</Id>", "<Id>21</Id>", "<Id>12</Id>", "<Id>101</Id>"] {
+        for attribute in ["asmPathId", "asmPathXId"] {
+            let with = link.replace("<Id>", &format!("<Id {attribute}=\"5\">"));
+            assert_eq!(
+                malformed(&xml.replace(link, &with)),
+                Malformed::Attribute(attribute),
+                "{with}"
+            );
+        }
+    }
+}
+
+/// A plan or rule read for an edit is compared as one read by `plan_document`: only XML's own
+/// white space goes from the ends of a token.
+#[test]
+fn a_no_break_space_is_part_of_a_token_here_too() {
+    let r1 = rules(1, 7);
+    let spaced = |space: &str| r1.replace("val=\"3\"", &format!("val=\"{space}3\""));
+    let xml = input(false);
+    let file = read(&xml);
+    let used = file.choices().rules_used.as_ref().unwrap();
+    for (space, expected) in [
+        (" ", vec![]),
+        ("&#xA0;", vec![RuleFinding::Conflict]),
+        ("\u{2003}", vec![RuleFinding::Conflict]),
+    ] {
+        let copy = document(42, &spaced(space));
+        assert_eq!(used.check(&file, &[read(&copy)]).findings, expected);
+    }
+    let step = "<UnorderedPlanRoot>";
+    for space in ["", " ", "&#xA0;"] {
+        let xml = xml.replace(
+            step,
+            &format!("<Measurands><Parameter>{space}A</Parameter></Measurands>{step}"),
+        );
+        let plain = plan_document(xml.as_bytes(), &ReadOptions::default()).unwrap();
+        assert_eq!(read(&xml).original(), &plain);
+    }
+}
+
+/// Copies can agree on a number and mean two devices by it. The answer says which numbers.
+#[test]
+fn copies_of_rules_that_agree_name_the_local_numbers_they_share() {
+    let device = |link: &str| {
+        rules(1, 7).replace(
+            "</Rules>",
+            &format!(
+                "<DMESelectionRules n=\"1\"><DMEDecisionRule><DMEId>{link}</DMEId></DMEDecisionRule></DMESelectionRules></Rules>"
+            ),
+        )
+    };
+    let xml = input(false).replace(&rules(1, 7), &device("23"));
+    let file = read(&xml);
+    let used = file.choices().rules_used.as_ref().unwrap();
+    let same = document(42, &device("23"));
+    let other = document(42, &device("24"));
+    let check = used.check(&file, &[read(&same)]);
+    assert!(check.findings.is_empty());
+    assert_eq!(check.documents, [uuid(41), uuid(42)]);
+    assert_eq!(check.unchecked, [23]);
+    let check = used.check(&file, &[read(&other)]);
+    assert_eq!(check.findings, [RuleFinding::Conflict]);
+    assert!(check.unchecked.is_empty());
+    // One copy means what its own document says.
+    let plain = input(false).replace(&rules(1, 7), "");
+    let check = used.check(&read(&plain), &[read(&same)]);
+    assert!(check.findings.is_empty());
+    assert_eq!(check.documents, [uuid(42)]);
+    assert!(check.unchecked.is_empty());
+}
+
+/// F3 leaves the selection. Nothing that stays may still name it, wherever it stands.
+#[test]
+fn a_selection_names_nothing_that_is_gone() {
+    let root = "<UnorderedPlanRoot>";
+    let instruction = |file: String| {
+        file.replace(
+            "<ActionMethods",
+            "<WorkInstructions n=\"1\"><TextInstruction id=\"301\"><TextInstruction> Hold F4</TextInstruction></TextInstruction></WorkInstructions><ActionMethods",
+        )
+    };
+    let measurand = |item: u32| {
+        instruction(input(false)).replace(
+            root,
+            &format!(
+                "<Measurands n=\"1\"><EvaluateCharacteristicMeasurand id=\"302\"><CharacteristicItemId>{item}</CharacteristicItemId></EvaluateCharacteristicMeasurand></Measurands>{root}"
+            ),
+        ).replace(
+            "<CharacteristicItems n=\"1\">",
+            "<CharacteristicItems n=\"2\"><DiameterCharacteristicItem id=\"102\"><CharacteristicNominalId>51</CharacteristicNominalId></DiameterCharacteristicItem>",
+        )
+    };
+    let rule = |object: u32| {
+        input(false).replace(
+            "</NumberOfPoints>",
+            &format!("</NumberOfPoints><ArithmeticParameterValue><ObjectId>{object}</ObjectId></ArithmeticParameterValue>"),
+        )
+    };
+    let write = |xml: &str| {
+        let mut file = read(xml);
+        file.set_fixture(12, 0, 24).unwrap();
+        file.write(PlanScope::WholeDocument).unwrap();
+        file.write(PlanScope::Dependencies)
+    };
+    let gone = |name: &str| Err(PlanWriteError::Unsupported(name.into()));
+    assert_eq!(write(&measurand(102)), gone("CharacteristicItemId"));
+    assert_eq!(write(&rule(23)), gone("ObjectId"));
+    assert_eq!(write(&rule(777)), Err(PlanWriteError::Missing(777)));
+    let listed = |target: u32| {
+        instruction(input(false)).replace(
+            "</ChosenResourceIds></Gage",
+            &format!("</ChosenResourceIds><WorkInstructionIds n=\"1\"><Id>{target}</Id></WorkInstructionIds></Gage"),
+        )
+    };
+    assert_eq!(write(&listed(23)), gone("WorkInstructionIds"));
+    for (xml, stays) in [
+        (measurand(101), "<CharacteristicItemId>101<"),
+        (rule(24), "<ObjectId>24<"),
+        (listed(301), "<TextInstruction> Hold F4<"),
+    ] {
+        let part = write(&xml).unwrap();
+        assert!(part.contains(stays), "{part}");
+        assert!(!part.contains("F3"));
+        read(&part);
+    }
+    let twice = input(false).replace("</Characteristics>", "</Characteristics><Characteristics/>");
+    assert_eq!(write(&twice), Err(PlanWriteError::Structure));
+}
+
+/// What a method, a step or the plan has beside its choices is not left out without a word.
+#[test]
+fn work_instructions_are_named_as_not_read() {
+    let list = "<WorkInstructionIds n=\"1\"><Id>301</Id></WorkInstructionIds>";
+    let xml = input(false)
+        .replace(
+            "<ActionMethods",
+            "<WorkInstructions n=\"1\"><TextInstruction id=\"301\"><TextInstruction>Clean</TextInstruction></TextInstruction></WorkInstructions><ActionMethods",
+        )
+        .replace("</ChosenResourceIds></Gage", &format!("</ChosenResourceIds>{list}</Gage"))
+        .replace("<MeasureEvaluateSpecified>", &format!("<MeasureEvaluateSpecified>{list}"))
+        .replace("<Name>F4</Name>", "<Name>F4</Name><LocationId>21</LocationId>");
+    let file = read(&xml);
+    let part = |of, name: &str| UnreadPlanForm::Part(of, name.into());
+    for named in [
+        part(None, "WorkInstructions"),
+        part(Some(12), "WorkInstructionIds"),
+        part(None, "WorkInstructionIds"),
+        part(Some(24), "LocationId"),
+    ] {
+        assert!(file.unread().contains(&named), "{:?}", file.unread());
+    }
+    // Rules are named too: five in all.
+    assert_eq!(file.unread().len(), 5);
+    check(&file, 23, &[21, 22, 23, 24]);
 }

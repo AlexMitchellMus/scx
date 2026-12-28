@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     At, Definition, Malformed, PlanDocument, ReadError, ReadOptions, Tree, Uuid, Wrong, id,
+    xml_space,
 };
 use crate::read::{Position, Reference, XmlFault, XmlLimit, results};
 pub use write::{PlanScope, PlanWriteError};
@@ -18,6 +19,21 @@ pub struct RuleReference {
     pub item: Uuid,
     /// Where to look, in file order. An empty list leaves the search open.
     pub documents: Vec<Uuid>,
+}
+
+/// What the supplied files establish for one rule reference.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RuleCheck {
+    /// The documents that have the rules, in identifier order.
+    pub documents: Vec<Uuid>,
+    /// All the problems found; none where every wanted copy is there and they agree.
+    pub findings: Vec<RuleFinding>,
+    /// The numbers of what the rules refer to outside themselves, as a measuring device,
+    /// where several documents agree. Each document gives its own numbers, so the copies may
+    /// mean different things by one; that is not looked at. Empty for one document, and for
+    /// what is named by document identifier (`xId`).
+    pub unchecked: Vec<u32>,
 }
 
 /// A problem with one particular rule reference.
@@ -86,6 +102,10 @@ pub enum UnreadPlanForm {
     Resource(u32, String),
     /// Another kind of plan step.
     Step(String),
+    /// A part of the plan, or of a method, resource or step that is read otherwise, which may
+    /// refer to something: its element name and the method's or resource's number.
+    /// [`PlanScope::Dependencies`] still looks at the numbers in it.
+    Part(Option<u32>, String),
 }
 
 struct Rules {
@@ -117,7 +137,8 @@ impl PlanFile<'_> {
         &self.choices
     }
 
-    /// Forms left uninterpreted. Their references remain in the choices.
+    /// What is left uninterpreted, by name. A method or resource stands in the choices all the
+    /// same; what a rule, another step or a part refers to does not.
     #[must_use]
     pub fn unread(&self) -> &[UnreadPlanForm] {
         &self.unread
@@ -128,9 +149,13 @@ impl RuleReference {
     /// Check just this role against the plan file and the other files the caller
     /// supplies. A matching local copy must agree even if only an external copy
     /// was named. With no document list, consider every matching instance.
-    /// Agreement compares the XML definition as for a plan. No rule is run.
+    /// Agreement compares the XML definition as for a plan. No rule is run, and what the
+    /// rules refer to by local number is not looked at ([`RuleCheck::unchecked`]).
+    ///
+    /// It takes no stop and has no limit of its own: each file is looked up, and each copy
+    /// compared once with the first, so the work grows with what is supplied.
     #[must_use]
-    pub fn check(&self, here: &PlanFile<'_>, others: &[PlanFile<'_>]) -> Vec<RuleFinding> {
+    pub fn check(&self, here: &PlanFile<'_>, others: &[PlanFile<'_>]) -> RuleCheck {
         let mut wanted: BTreeSet<_> = self.documents.iter().collect();
         let matches = |rules: &Rules| rules.instance.as_ref() == Some(&self.item);
         let mut files = BTreeMap::new();
@@ -150,6 +175,7 @@ impl RuleReference {
         if wanted.is_empty() {
             findings.push(RuleFinding::UnknownInstance);
         }
+        let mut documents = Vec::new();
         let mut first = None;
         let mut conflict = false;
         for key in wanted {
@@ -161,6 +187,7 @@ impl RuleReference {
                         findings.push(RuleFinding::NoSuchRules(key.clone()));
                         continue;
                     };
+                    documents.push(key.clone());
                     let other = first.get_or_insert(&rules.definition);
                     conflict |= *other != &rules.definition;
                 }
@@ -169,7 +196,17 @@ impl RuleReference {
         if conflict {
             findings.push(RuleFinding::Conflict);
         }
-        findings
+        let unchecked = match first {
+            Some(rules) if !conflict && documents.len() > 1 => {
+                rules.outside.iter().copied().collect()
+            }
+            _ => Vec::new(),
+        };
+        RuleCheck {
+            documents,
+            findings,
+            unchecked,
+        }
     }
 }
 
@@ -177,10 +214,13 @@ impl RuleReference {
 /// Unlike [`plan_document`](super::plan_document), this borrows UTF-8 and counts
 /// all QIF elements against the caller's limits. No file or URI is opened.
 ///
+/// It takes no stop. The limits bound this one document, not all that a caller reads.
+///
 /// # Errors
 ///
 /// [`ReadError`] for an unreadable plan document, a repeated local number,
-/// invalid identifier or ambiguous field. This is not schema validation.
+/// invalid identifier, ambiguous field or a link of the plan with an assembly path, which
+/// QIF gives none there. This is not schema validation.
 pub fn plan_file<'a>(text: &'a str, options: &ReadOptions) -> Result<PlanFile<'a>, ReadError> {
     if text.len() > options.limits.bytes {
         return Err(ReadError::Xml {
@@ -188,7 +228,7 @@ pub fn plan_file<'a>(text: &'a str, options: &ReadOptions) -> Result<PlanFile<'a
             fault: XmlFault::Limit(XmlLimit::Bytes),
         });
     }
-    let tree = Tree::read(text, &options.limits, |_, _| true)?;
+    let tree = Tree::read_with(text, &options.limits, xml_space, |_, _| true)?;
     let root = tree.root();
     let read = || {
         let mut unread = Vec::new();
@@ -206,6 +246,9 @@ pub fn plan_file<'a>(text: &'a str, options: &ReadOptions) -> Result<PlanFile<'a
                     let key = resource.id()?;
                     if group.name() != "Fixtures" || resource.name() != "Fixture" {
                         unread.push(UnreadPlanForm::Resource(key, resource.name().to_owned()));
+                    }
+                    for part in resource.children().filter(|p| p.name() == "LocationId") {
+                        unread.push(UnreadPlanForm::Part(Some(key), part.name().to_owned()));
                     }
                     choices.resources.insert(key, resource.name().to_owned());
                 }
@@ -264,6 +307,12 @@ fn rule(at: At<'_, '_>) -> Result<RuleReference, Wrong> {
 }
 
 fn reference(at: At<'_, '_>, external: &BTreeMap<u32, Uuid>) -> Result<Reference, Wrong> {
+    // Taken for a plain number, it could be edited or selected as another thing than it names.
+    for path in ["asmPathId", "asmPathXId"] {
+        if at.given(path).is_some() {
+            return Err(at.wrong(Malformed::Attribute(path)));
+        }
+    }
     let local = id(at.text()).ok_or_else(|| at.wrong(Malformed::Id))?;
     let Some(target) = at.given("xId") else {
         return Ok(Reference {
@@ -310,6 +359,14 @@ impl PlanChoices {
     ) -> Result<(), Wrong> {
         self.rules_used = plan.only("RulesUsedQPId")?.map(rule).transpose()?;
         self.rules_to_use = plan.only("RulesToUseQPId")?.map(rule).transpose()?;
+        for part in plan.children().filter(|p| {
+            !matches!(
+                p.name(),
+                "Version" | "RulesUsedQPId" | "RulesToUseQPId" | "ActionMethods"
+            ) && !p.name().ends_with("PlanRoot")
+        }) {
+            unread.push(UnreadPlanForm::Part(None, part.name().to_owned()));
+        }
         for method in plan
             .only("ActionMethods")?
             .into_iter()
@@ -322,6 +379,12 @@ impl PlanChoices {
                 "ManualMeasureFeatureMethod" | "GageMeasureFeatureMethod"
             ) {
                 unread.push(UnreadPlanForm::Method(key, form.clone()));
+            }
+            for part in method
+                .children()
+                .filter(|p| p.name() != "ChosenResourceIds")
+            {
+                unread.push(UnreadPlanForm::Part(Some(key), part.name().to_owned()));
             }
             let chosen_resources = list(method, "ChosenResourceIds", external)?;
             self.methods.insert(
@@ -338,10 +401,24 @@ impl PlanChoices {
             .collect();
         while let Some(step) = pending.pop() {
             match step.name() {
+                part @ ("WorkInstructionIds" | "Attributes") => {
+                    unread.push(UnreadPlanForm::Part(None, part.to_owned()));
+                }
                 "MeasureEvaluateSpecified" => {
                     let characteristics = list(step, "CharacteristicItemIds", external)?;
                     if characteristics.is_empty() {
                         return Err(step.wrong(Malformed::Missing("CharacteristicItemIds")));
+                    }
+                    for part in step.children().filter(|p| {
+                        !matches!(
+                            p.name(),
+                            "CharacteristicItemIds"
+                                | "PreferredActionMethodId"
+                                | "AlternativeActionMethodIds"
+                                | "PreferredResourceIds"
+                        )
+                    }) {
+                        unread.push(UnreadPlanForm::Part(None, part.name().to_owned()));
                     }
                     self.actions.push(PlanAction {
                         characteristics,
@@ -353,8 +430,7 @@ impl PlanChoices {
                         preferred_resources: list(step, "PreferredResourceIds", external)?,
                     });
                 }
-                "SequenceNumber" | "Predecessors" | "Attributes" | "WorkInstructionIds"
-                | "NumberOfSteps" => {}
+                "SequenceNumber" | "Predecessors" | "NumberOfSteps" => {}
                 name if name.ends_with("PlanRoot")
                     || matches!(
                         name,

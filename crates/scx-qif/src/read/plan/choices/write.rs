@@ -14,7 +14,8 @@ use super::{At, PlanFile, Reference, UnreadPlanForm, id};
 pub enum PlanScope {
     /// Keep all definitions, used or not.
     WholeDocument,
-    /// The plan and its local dependencies in the supported subset.
+    /// The plan and its local dependencies in the supported subset. What is written has every
+    /// element its links of QIF name; a selection that would not is refused.
     Dependencies,
 }
 
@@ -92,6 +93,13 @@ impl PlanFile<'_> {
     /// can stay only if all its members are selected. External rule documents
     /// remain the caller's responsibility. This never updates signatures.
     ///
+    /// The text has no byte order mark, and its XML declaration is the source's: store it in
+    /// the encoding that names. The document and the plan keep their identifiers (`QPId`,
+    /// `ThisInstanceQPId`), whatever was edited or left out. Results that name the plan would
+    /// then find the edited one, so give it new identifiers before both are in use.
+    ///
+    /// It takes no stop: the source is gone through a fixed number of times.
+    ///
     /// # Errors
     ///
     /// [`PlanWriteError`] for an unsupported dependency, a missing local target
@@ -99,9 +107,6 @@ impl PlanFile<'_> {
     pub fn write(&self, scope: PlanScope) -> Result<String, Error> {
         let root = self.tree.root();
         let mut changes = Changes::new();
-        if scope == PlanScope::Dependencies {
-            self.select(root, &mut changes)?;
-        }
         for method in root
             .child("Plan")
             .and_then(|p| p.child("ActionMethods"))
@@ -120,6 +125,9 @@ impl PlanFile<'_> {
                 }
             }
         }
+        if scope == PlanScope::Dependencies {
+            self.select(root, &mut changes)?;
+        }
         if !changes.is_empty() && root.child("Signature").is_some() {
             return Err(Error::Unsupported("Signature".to_owned()));
         }
@@ -131,7 +139,8 @@ impl PlanFile<'_> {
             let name = match form {
                 // Feature rules do not reference resources. Check their
                 // enclosing section below, since DME selection rules can.
-                UnreadPlanForm::Rule(..) => continue,
+                // The numbers in a part are looked at with all that is kept.
+                UnreadPlanForm::Rule(..) | UnreadPlanForm::Part(..) => continue,
                 UnreadPlanForm::Method(_, name)
                 | UnreadPlanForm::Resource(_, name)
                 | UnreadPlanForm::Step(name) => name,
@@ -202,32 +211,56 @@ impl PlanFile<'_> {
                 changes,
             )?;
         }
-        let chars = root.child("Characteristics");
-        let group = |name| chars.and_then(|at| at.child(name));
-        let item_group = group("CharacteristicItems");
-        let nominal_group = group("CharacteristicNominals");
+        let chars = one(root, "Characteristics")?;
+        let group = |name| chars.map_or(Ok(None), |at| one(at, name));
+        let item_group = group("CharacteristicItems")?;
+        let nominal_group = group("CharacteristicNominals")?;
         let nominals = targets(item_group, &items, "CharacteristicNominalId")?;
         let definitions = targets(nominal_group, &nominals, "CharacteristicDefinitionId")?;
         keep(item_group, items, changes)?;
         keep(nominal_group, nominals, changes)?;
-        keep(group("CharacteristicDefinitions"), definitions, changes)?;
+        keep(group("CharacteristicDefinitions")?, definitions, changes)?;
 
         let mut standards = BTreeSet::new();
-        visit_kept(root, changes, |e| {
+        visit_kept(root, changes, |e, _| {
             if matches!(e.name(), "FormalStandardId" | "StandardId") {
                 standards.insert(id(e.text()).ok_or(Error::Structure)?);
             }
-            if e.given("xId").is_some() || e.name() == "SizeCharacteristicDefinitionId" {
+            let outside = ["xId", "asmPathId", "asmPathXId"];
+            if outside.iter().any(|a| e.given(a).is_some())
+                || e.name() == "SizeCharacteristicDefinitionId"
+            {
                 return Err(Error::Unsupported(e.name().to_owned()));
             }
             Ok(())
         })?;
-        keep(root.child("StandardsDefinitions"), standards, changes)?;
-        let mut highest = 0;
-        visit_kept(root, changes, |e| {
-            highest = highest.max(e.number().unwrap_or_default());
+        keep(one(root, "StandardsDefinitions")?, standards, changes)?;
+        let mut held = BTreeSet::new();
+        visit_kept(root, changes, |e, _| {
+            held.extend(e.number());
             Ok(())
         })?;
+        // The links above are those this reader follows. Whatever else is kept, as a rule, a
+        // measurand or a group, may name something too, and what it names has to be there.
+        let all = self.tree.by_id().map_err(|_| Error::Structure)?;
+        visit_kept(root, changes, |e, parent| {
+            let target = match changes.get(&e.offset()) {
+                Some(Change::Resource(n)) => Some(*n),
+                _ if is_link(e.name()) => id(e.text()),
+                _ => None,
+            };
+            match target {
+                Some(n) if held.contains(&n) => Ok(()),
+                // Of a list, its own name says more than `Id`.
+                Some(n) if all.contains_key(&n) => {
+                    let name = if e.name() == "Id" { parent } else { e.name() };
+                    Err(Error::Unsupported(name.to_owned()))
+                }
+                Some(n) => Err(Error::Missing(n)),
+                None => Ok(()),
+            }
+        })?;
+        let highest = held.last().copied().unwrap_or_default();
         if root.given("idMax").and_then(id) != Some(highest) {
             changes.insert(root.offset(), Change::Attribute("idMax", highest as usize));
         }
@@ -235,18 +268,35 @@ impl PlanFile<'_> {
     }
 }
 
+/// Whether an element of this name holds the number of another, in the sections a selection
+/// can keep: by QIF 3.0 every one whose name ends so, but for two that are the user's own
+/// words, and the features of a pair.
+fn is_link(name: &str) -> bool {
+    match name {
+        "EmployeeId" | "EntityId" => false,
+        "FirstFeature" | "SecondFeature" | "FirstFeatureZone" | "SecondFeatureZone" => true,
+        _ => name.ends_with("Id"),
+    }
+}
+
+/// The child of this name, of which there may be one.
+fn one<'t, 'a>(at: At<'t, 'a>, name: &'static str) -> Result<Option<At<'t, 'a>>, Error> {
+    at.only(name).map_err(|_| Error::Structure)
+}
+
 // A removed definition can itself have numbered children. Only count a
 // number or a dependency if all its ancestors survived the selection.
+// Each element is given with its parent's name.
 fn visit_kept(
     root: At<'_, '_>,
     changes: &Changes,
-    mut visit: impl FnMut(At<'_, '_>) -> Result<(), Error>,
+    mut visit: impl FnMut(At<'_, '_>, &str) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let mut pending = vec![root];
-    while let Some(at) = pending.pop() {
+    let mut pending = vec![(root, "")];
+    while let Some((at, parent)) = pending.pop() {
         if !matches!(changes.get(&at.offset()), Some(Change::Remove)) {
-            visit(at)?;
-            pending.extend(at.children());
+            visit(at, parent)?;
+            pending.extend(at.children().map(|c| (c, at.name())));
         }
     }
     Ok(())
@@ -287,10 +337,7 @@ fn check_groups(chars: At<'_, '_>, items: &BTreeSet<u32>) -> Result<(), Error> {
         .filter(|c| c.name() == "CharacteristicGroups")
         .flat_map(At::children)
     {
-        let members = group
-            .only("CharacteristicItemIds")
-            .map_err(|_| Error::Structure)?
-            .ok_or(Error::Structure)?;
+        let members = one(group, "CharacteristicItemIds")?.ok_or(Error::Structure)?;
         for member in members.children() {
             let item = id(member.text()).ok_or(Error::Structure)?;
             if member.given("xId").is_some() || !items.contains(&item) {
@@ -311,12 +358,12 @@ fn local(r: &Reference) -> Result<u32, Error> {
 fn targets(
     group: Option<At<'_, '_>>,
     wanted: &BTreeSet<u32>,
-    link: &str,
+    link: &'static str,
 ) -> Result<BTreeSet<u32>, Error> {
     let mut ids = BTreeSet::new();
     for entry in group.into_iter().flat_map(At::children) {
         if entry.number().is_some_and(|n| wanted.contains(&n)) {
-            let target = entry.child(link).ok_or(Error::Structure)?;
+            let target = one(entry, link)?.ok_or(Error::Structure)?;
             if target.given("xId").is_some() || target.given("asmPathId").is_some() {
                 return Err(Error::Unsupported(link.to_owned()));
             }

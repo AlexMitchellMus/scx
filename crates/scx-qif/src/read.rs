@@ -31,8 +31,8 @@ pub use error::{Malformed, Position, ReadError, XmlFault, XmlLimit};
 pub use model::{Model, ModelBody, model};
 pub use plan::{
     ActionMethod, PlanAction, PlanChoices, PlanDocument, PlanFile, PlanFinding, PlanResolution,
-    PlanScope, PlanWriteError, RuleFinding, RuleReference, UnreadPlanForm, plan_document,
-    plan_file,
+    PlanScope, PlanWriteError, RuleCheck, RuleFinding, RuleReference, UnreadPlanForm,
+    plan_document, plan_file,
 };
 pub use results::{
     Characteristic, Component, Measurement, PlanReference, Quantity, Reference, Requirement,
