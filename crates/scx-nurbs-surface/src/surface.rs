@@ -760,6 +760,29 @@ impl<const D: usize> NurbsSurface<D> {
         (x, side)
     }
 
+    /// How far at most a parameter of `lo..hi` along `axis` moved home ([`NurbsSurface::home`]) is
+    /// from the same one moved by whole periods exactly, a period further or nearer where it comes
+    /// out past an end of the domain. `None` without a period.
+    ///
+    /// The point at a parameter is read where it was moved to, so along a span shorter than this it
+    /// is any of the span's, or of the next one's: a bound on the surface over `lo..hi` on another
+    /// copy holds the net's own over the range moved home and this much more, both ways. Always
+    /// more than the parameter is off by, so the range so widened has some width wherever one of
+    /// its parameters comes out in the domain.
+    ///
+    /// `home` rounds `t - a`, the period added to a remainder below nought, and `a` added again,
+    /// each by half an ulp at most; the period itself is the domain's length rounded so. The
+    /// halves are counted whole, which covers this sum's own rounding. A move rounded once from its
+    /// exact place ([`ParamDomain::turned_to`]) is off by less.
+    #[must_use]
+    pub fn home_off(&self, axis: ParamAxis, lo: f64, hi: f64) -> Option<f64> {
+        let p = self.period(axis)?;
+        let (a, b) = self.knot_vector(axis).ends();
+        let far = (lo - a).abs().max((hi - a).abs());
+        let off = f64::EPSILON * (far + p + a.abs().max(b.abs()));
+        off.is_finite().then_some(off)
+    }
+
     /// The distinct knots of `axis` strictly inside `(lo, hi)`, lowest first, as a range on
     /// any copy of the surface reads them (PF826). Without a period, the knot vector's own
     /// breakpoints. Along a direction with a period, each copy's too, a whole number of
