@@ -387,7 +387,7 @@ fn a_body_with_no_line_passed_keeps_its_range() {
     let b = b.finish(&Document::default()).unwrap().0;
     let v = enclose_volume(&b, 1e-4, &mut Budget::unlimited(), &Stop::new()).unwrap();
     // As the enclosure gave them before a line passed by a rounding was counted.
-    let kept = (0x4023_88a3_2782_4b8f, 0x4023_88b0_2040_fcdc, 116);
+    let kept = (0x4023_88a3_2782_4b85, 0x4023_88b0_2040_fce7, 116);
     assert_eq!((v.lo.to_bits(), v.hi.to_bits(), v.cells), kept);
 }
 

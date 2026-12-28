@@ -65,9 +65,9 @@ use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::{NetProof, Surface};
 
 use crate::breaks::{
-    Corners, Dir, Extent, Lines, base_v, bracket, control_range, crossings, edge_joins, edge_knots,
-    in_order, knots_of, line_hits, looked_at, only_cuts, spline_knots, sure_breaks, sure_joins,
-    surface_breaks,
+    Corners, Dir, Extent, Lines, POLL, base_v, bracket, control_range, crossings, edge_joins,
+    edge_knots, in_order, inner_lines_within, knots_of, line_hits, looked_at, only_cuts,
+    spline_knots, sure_breaks, sure_joins, surface_breaks,
 };
 use crate::closed;
 use crate::error::{MassDefect, MassError, MassRefusal, MassUnsupported};
@@ -88,7 +88,8 @@ pub const ORDER: usize = 8;
 const STRIP_ORDER: usize = 4;
 // A strip evaluates in the small capacity.
 const _: () = assert!(STRIP_ORDER <= SMALL_TOP);
-/// The cells an enclosure may hold before it settles.
+/// The cells an enclosure may hold before it settles. A sign still open there may go on to
+/// [`sign_cap`].
 pub const CELL_BUDGET: usize = 1 << 17;
 /// A cell split this often whose halves along `t` are together over [`STUCK`] of its width is
 /// stuck where its trim runs along a line ([`Engine::on_a_line`]): the split made little progress.
@@ -99,6 +100,17 @@ const STUCK: f64 = 0.9;
 /// The part of the stuck cells' width that the rest may be where a width is given up
 /// ([`Engine::floored`]).
 const FLOOR_REST: f64 = 0.125;
+/// How many times the cells of its start a sign still open at [`CELL_BUDGET`] may hold. A
+/// thread's start and its sign both take cells by the turn, about twice as many for the sign, so
+/// past some 160 turns a fixed number ran out with the sign open (#739).
+/// perf: only a sign refused at [`CELL_BUDGET`] before goes on, with at most [`SIGN_EXTRA`]
+/// cells more than its start.
+const SIGN_GROWTH: usize = 4;
+/// The most cells a sign may add to its start past [`CELL_BUDGET`], whatever its size: at 144
+/// bytes a cell with its heap entry, 302 MB of them, beside what a step or a move of an array
+/// takes for a while. A thread of 1500 turns, the longest that is made,
+/// starts with 644,454 cells and may add 1,933,362.
+const SIGN_EXTRA: usize = 1 << 21;
 /// The splits a cell may take.
 const MAX_DEPTH: u32 = 60;
 /// The stretches [`lines_along`] reads a face's lines in at most.
@@ -116,7 +128,8 @@ const SAMPLES: u32 = 16;
 pub enum Settle {
     /// It is as narrow as asked (or its sign is decided).
     Reached,
-    /// It holds [`CELL_BUDGET`] cells.
+    /// It holds as many cells as it may ([`CELL_BUDGET`]), or a sign that went on past them
+    /// ended there: decided, or with no room for more.
     CellCap,
     /// No cell can be split further, or, for a width, most of what is left seems to be in
     /// cells that cannot: the arithmetic's floor. It tells of the width alone: the range
@@ -771,7 +784,8 @@ const SPLIT_BUDGET: u32 = 63;
 
 /// A box holding `surface` over the uv image of `curve` on `[lo, hi]`: the whole span's
 /// enclosure, or the hull of its halves' where that is not finite (a pcurve seen through a
-/// chart's inverse, near the chart's pole, encloses only in pieces), to `depth` halvings.
+/// chart's inverse, near the chart's pole, encloses only in pieces), to `depth` halvings. A
+/// thread's edge takes the [`whole_turn`] at its heights and is not halved.
 fn strip_box(surface: &Surface, curve: &Curve2, lo: f64, hi: f64, depth: u32) -> Option<Extent3d> {
     let mut left = SPLIT_BUDGET;
     strip_box_within(surface, curve, lo, hi, depth, &mut left)
@@ -788,6 +802,7 @@ fn strip_box_within(
 ) -> Option<Extent3d> {
     let trim = curve.enclose_over(lo, hi);
     let whole = Extent2d::from_bounds(trim.x.lo, trim.y.lo, trim.x.hi, trim.y.hi)
+        .or_else(|| whole_turn(surface, curve, (lo, hi), trim.y))
         .map(|uv| within_ends(surface, uv))
         .and_then(|uv| surface.box_over(uv));
     if whole.is_some() {
@@ -801,6 +816,32 @@ fn strip_box_within(
     let a = strip_box_within(surface, curve, lo, mid, depth - 1, left)?;
     let b = strip_box_within(surface, curve, mid, hi, depth - 1, left)?;
     Some(a.union(b))
+}
+
+/// One turn of a cylinder or cone at the heights `v`, for a pcurve on its chart that winds round it
+/// more than once over `[lo, hi]` and whose angle has no range (#739). It holds the surface over the
+/// pcurve: `S(u, v)` has the period in `u` at every `v`, past a cone's tip too, so whichever copy the
+/// angle is lifted to, and wherever the seam lies, its point is on this turn. Nothing is asked of the
+/// angle. The heights are enclosed apart from it, as the chart reads them along its axis alone.
+///
+/// Up to a turn and a half the span is halved instead ([`strip_box`]): the pieces' box is narrower
+/// where they leave part of the turn out (half a side at half a turn), and at most six pieces do.
+/// Past a turn both go all the way round, and the pieces only grow in number, four a turn. The
+/// limit lies clear of one turn, so that a closed edge's rounding doesn't choose.
+///
+/// On other surfaces the angle may bear on the height (a ball's near its pole), and a plane has no
+/// turn.
+fn whole_turn(surface: &Surface, curve: &Curve2, (lo, hi): (f64, f64), v: Ivl) -> Option<Extent2d> {
+    if !matches!(curve, Curve2::OnChart(_))
+        || !matches!(surface, Surface::Cylinder(_) | Surface::Cone(_))
+    {
+        return None;
+    }
+    let period = surface.domain().u.period()?;
+    let round = (curve.point(hi).x - curve.point(lo).x).abs();
+    (round > 1.5 * period)
+        .then(|| Extent2d::from_bounds(0.0, v.lo, period, v.hi))
+        .flatten()
 }
 
 /// `uv` cut to the ends of each bounded direction of `surface`'s domain: a trim lies on the
@@ -853,25 +894,78 @@ fn eval<const L: usize>(
 /// itself: the span is empty, its integrand zero (the pin's `constant_v_at`).
 fn column_spans(s: &Surface, base: f64, v: Ivl, level: Option<f64>) -> Vec<(End, End)> {
     // Lines that cannot be told split nothing: the one span is then found to cross them.
-    let ends: Vec<f64> = if v.lo >= base {
-        rough(s, Dir::V, base, f64::next_up(v.lo)).unwrap_or_default()
+    let lines = column_range(base, v).and_then(|(lo, hi)| rough(s, Dir::V, lo, hi));
+    Spans::new(base, lines.unwrap_or_default(), level).collect()
+}
+
+/// Where the lines of a column from `base` to a piece ranging over `v` lie; none where the
+/// range crosses the base.
+fn column_range(base: f64, v: Ivl) -> Option<(f64, f64)> {
+    if v.lo >= base {
+        Some((base, f64::next_up(v.lo)))
     } else if v.hi <= base {
-        let mut b = rough(s, Dir::V, f64::next_down(v.hi), base).unwrap_or_default();
-        b.reverse();
-        b
+        Some((f64::next_down(v.hi), base))
     } else {
-        Vec::new()
-    };
-    let mut out = Vec::with_capacity(ends.len() + 1);
-    let mut a = End::Const(base);
-    for b in ends.into_iter().map(End::Const).chain([End::Curve]) {
-        let empty = matches!((a, b, level), (End::Const(x), End::Curve, Some(l)) if x == l);
-        if !empty {
-            out.push((a, b));
-        }
-        a = b;
+        None
     }
-    out
+}
+
+/// The spans of [`column_spans`], one after the other, from the lines it has.
+#[derive(Default)]
+struct Spans {
+    /// Where the next span starts; none past the last.
+    from: Option<End>,
+    lines: std::vec::IntoIter<f64>,
+    level: Option<f64>,
+}
+
+impl Spans {
+    /// The spans from `base` over `lines`, given in increasing order, to the piece.
+    fn new(base: f64, mut lines: Vec<f64>, level: Option<f64>) -> Self {
+        if lines.first().is_some_and(|&l| l < base) {
+            lines.reverse();
+        }
+        Self {
+            from: Some(End::Const(base)),
+            lines: lines.into_iter(),
+            level,
+        }
+    }
+
+    /// Whether the piece is held at `end`: no span lies between.
+    fn empty(end: End, level: Option<f64>) -> bool {
+        matches!((end, level), (End::Const(x), Some(l)) if x == l)
+    }
+
+    /// How many are left.
+    fn left(&self) -> usize {
+        let last = self.lines.as_slice().last().map(|&l| End::Const(l));
+        self.from.map_or(0, |from| {
+            let held = Self::empty(last.unwrap_or(from), self.level);
+            self.lines.len() + usize::from(!held)
+        })
+    }
+}
+
+impl Iterator for Spans {
+    type Item = (End, End);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let from = self.from.take()?;
+        if let Some(l) = self.lines.next() {
+            self.from = Some(End::Const(l));
+            return Some((from, End::Const(l)));
+        }
+        (!Self::empty(from, self.level)).then_some((from, End::Curve))
+    }
+}
+
+/// What refining a cell past [`CELL_BUDGET`] lays, found and given room beforehand
+/// ([`Engine::room_for`]): a column's spans, and an empty vector that holds their cells.
+#[derive(Default)]
+struct Room {
+    spans: Spans,
+    cells: Vec<Cell>,
 }
 
 /// The lines across which `s` may not be smooth, strictly inside `(lo, hi)`: an analytic
@@ -1561,6 +1655,8 @@ struct Engine<'a, 'm> {
     set: Set<'a>,
     meter: Meter<'m>,
     cells: Vec<Cell>,
+    /// The most cells it may hold once it goes on past [`CELL_BUDGET`].
+    cap: usize,
     heap: BinaryHeap<Entry>,
     seq: u64,
     lo: f64,
@@ -1629,35 +1725,51 @@ impl<'a> Engine<'a, '_> {
         t1: f64,
         depth: u32,
     ) -> Result<(), MassError> {
-        for c in self.column_cells(face, piece, t0, t1, depth)? {
+        for c in self.column_cells((face, piece), (t0, t1), depth)? {
             self.insert(c);
         }
         Ok(())
     }
 
-    /// The span cells of a piece's column over `[t0, t1]`, evaluated, in order ([`Engine::column`]).
+    /// A piece's column over `[t0, t1]`: its base, its range of `v` and the `v` it is held at.
+    /// None where it is flat.
+    fn column_at(
+        &mut self,
+        (face, piece): (usize, usize),
+        (t0, t1): (f64, f64),
+    ) -> Option<(&'a Surface, f64, Ivl, Option<f64>)> {
+        let f = self.set.faces.get(face)?;
+        let p = f.pieces.get(piece).copied()?;
+        let (_, v, flat) = self.memo.ranges(&p, t0, t1);
+        (!flat).then(|| (f.face.surface(), f.base, v, p.level(1)))
+    }
+
+    /// The span cells of a piece's column over `[t0, t1]`, evaluated, in order
+    /// ([`Engine::column`]).
     fn column_cells(
         &mut self,
-        face: usize,
-        piece: usize,
-        t0: f64,
-        t1: f64,
+        at: (usize, usize),
+        t: (f64, f64),
         depth: u32,
     ) -> Result<Vec<Cell>, MassError> {
-        let Some(f) = self.face(face) else {
-            return Ok(Vec::new());
-        };
-        let Some(p) = f.pieces.get(piece).copied() else {
-            return Ok(Vec::new());
-        };
-        let s = f.face.surface();
-        let base = f.base;
-        let (_, v, flat) = self.memo.ranges(&p, t0, t1);
-        if flat {
-            return Ok(Vec::new());
-        }
-        let spans = column_spans(s, base, v, p.level(1));
-        let mut out = Vec::with_capacity(spans.len());
+        let spans = self
+            .column_at(at, t)
+            .map_or_else(Vec::new, |(s, base, v, level)| {
+                column_spans(s, base, v, level)
+            });
+        let out = Vec::with_capacity(spans.len());
+        self.lay(at, t, depth, spans, out)
+    }
+
+    /// The cells of `spans` of a piece's column over `[t0, t1]`, evaluated, put into `out`.
+    fn lay(
+        &mut self,
+        (face, piece): (usize, usize),
+        (t0, t1): (f64, f64),
+        depth: u32,
+        spans: impl IntoIterator<Item = (End, End)>,
+        mut out: Vec<Cell>,
+    ) -> Result<Vec<Cell>, MassError> {
         for (a, b) in spans {
             let mut cell = Cell {
                 kind: Kind::Span {
@@ -2667,8 +2779,9 @@ impl<'a> Engine<'a, '_> {
         Ok(cell)
     }
 
-    /// Refines cell `i`: raise its order, or split it; `false` when it can do neither.
-    fn refine(&mut self, i: usize) -> Result<bool, MassError> {
+    /// Refines cell `i`: raise its order, or split it; `false` when it can do neither. A
+    /// column's cells are those of `room` where it is given ([`Engine::room_for`]).
+    fn refine(&mut self, i: usize, room: Option<Room>) -> Result<bool, MassError> {
         let Some(c) = self.cells.get(i).copied() else {
             return Ok(false);
         };
@@ -2677,7 +2790,12 @@ impl<'a> Engine<'a, '_> {
                 return Ok(false);
             }
             // A flat column (no span cells) is spent: zero, never refined again.
-            let mut cells = self.column_cells(face, piece, c.t0, c.t1, 0)?.into_iter();
+            let (at, t) = ((face, piece), (c.t0, c.t1));
+            let mut cells = match room {
+                Some(room) => self.lay(at, t, 0, room.spans, room.cells)?,
+                None => self.column_cells(at, t, 0)?,
+            }
+            .into_iter();
             match cells.next() {
                 Some(first) => self.replace(i, first),
                 None => self.replace(
@@ -2689,7 +2807,10 @@ impl<'a> Engine<'a, '_> {
                     },
                 ),
             }
-            for x in cells {
+            for (k, x) in cells.enumerate() {
+                if k % POLL == 0 {
+                    self.poll()?;
+                }
                 self.insert(x);
             }
             return Ok(true);
@@ -2839,65 +2960,146 @@ impl<'a> Engine<'a, '_> {
         self.push(i);
     }
 
+    /// Looks at the stop flag, charging nothing: the walks over the cells do no work a budget
+    /// counts.
+    fn poll(&self) -> Result<(), MassError> {
+        let at = Entity::from(RegionId::OUTSIDE);
+        self.meter.poll().map_err(|f| fail(at, f))
+    }
+
     /// `lo` and `hi` summed afresh from the cells.
-    fn resum(&mut self) {
+    fn resum(&mut self) -> Result<(), MassError> {
         let (mut lo, mut hi) = (0.0, 0.0);
-        for c in &self.cells {
-            if c.value.is_finite() {
-                lo += c.value.lo;
-                hi += c.value.hi;
+        for block in self.cells.chunks(POLL) {
+            self.poll()?;
+            for c in block {
+                if c.value.is_finite() {
+                    lo += c.value.lo;
+                    hi += c.value.hi;
+                }
             }
         }
         (self.lo, self.hi, self.drift) = (lo, hi, 0.0);
+        Ok(())
+    }
+
+    /// `from` and every cell, rounded outward.
+    fn sum(&self, from: Ivl) -> Result<Ivl, MassError> {
+        self.cells.chunks(POLL).try_fold(from, |a, block| {
+            self.poll()?;
+            Ok(block.iter().fold(a, |a, c| a + c.value))
+        })
     }
 
     /// The rigorous sum: every cell and the caps, rounded outward.
-    fn total(&self) -> Ivl {
-        self.cells.iter().fold(self.set.caps, |a, c| a + c.value)
+    fn total(&self) -> Result<Ivl, MassError> {
+        self.sum(self.set.caps)
     }
 
     /// The rigorous sum without the caps' bound: what refining narrows.
-    fn inner(&self) -> Ivl {
-        self.cells.iter().fold(self.set.whole, |a, c| a + c.value)
+    fn inner(&self) -> Result<Ivl, MassError> {
+        self.sum(self.set.whole)
+    }
+
+    /// Makes room for all the cells it may hold past [`CELL_BUDGET`] in one step, so none of
+    /// them grows an array again; `false` when it may hold no more or the memory is declined.
+    /// The heap has at most one entry a cell.
+    fn go_on(&mut self) -> bool {
+        let more = self.cap.saturating_sub(self.cells.len());
+        let entries = self.cap.saturating_sub(self.heap.len());
+        more > 0
+            && self.cells.try_reserve_exact(more).is_ok()
+            && self.heap.try_reserve_exact(entries).is_ok()
+    }
+
+    /// Past [`CELL_BUDGET`]: room for the cells that refining cell `i` lays, all of them; `None`
+    /// when they would pass the cap or the memory is declined. A column's lines are walked no
+    /// further than its cells fit.
+    fn room_for(&mut self, i: usize) -> Result<Option<Room>, MassError> {
+        // Cell `i` gives its place to the first of them.
+        let free = self.cap.saturating_sub(self.cells.len()).saturating_add(1);
+        let Some(&Cell {
+            kind: Kind::Column { face, piece },
+            t0,
+            t1,
+            ..
+        }) = self.cells.get(i)
+        else {
+            return Ok((free >= 2).then(Room::default));
+        };
+        let Some((s, base, v, level)) = self.column_at((face, piece), (t0, t1)) else {
+            return Ok(Some(Room::default()));
+        };
+        // Its surface has a net ([`Engine::column_bound`]), and as many lines as spans at most.
+        let lines = match column_range(base, v) {
+            Some(range) => inner_lines_within(s, Dir::V, range, free, || self.poll())?,
+            None => Some(Vec::new()),
+        };
+        let Some(lines) = lines else {
+            return Ok(None);
+        };
+        let spans = Spans::new(base, lines, level);
+        let (laid, mut cells) = (spans.left(), Vec::new());
+        let fits = laid <= free && cells.try_reserve_exact(laid).is_ok();
+        Ok(fits.then_some(Room { spans, cells }))
     }
 
     /// Refines until `done` holds of the enclosure, the cell cap, or the floor.
     fn run(&mut self, done: impl Fn(Ivl) -> bool) -> Result<(Ivl, Settle), MassError> {
-        self.run_unless(done, |_, _| false)
+        self.run_unless(done, |_, _| false, |_| true)
     }
 
     /// [`Engine::run`], ended as at the floor once `spent(inner, corners)` says, of the
     /// enclosure without the caps' bound and of that bound, that no refinement can bring about
     /// `done`, or once little progress toward the width asked was observed
     /// ([`Engine::floored`]).
+    ///
+    /// The first time it holds [`CELL_BUDGET`] cells, its start's included, it ends with the
+    /// enclosure reached if its caller `accepts` that, narrow or not. Else it goes on, up to
+    /// [`Engine::cap`], to the first rigorous check the caller accepts. Where memory for that is
+    /// declined, or a column's cells don't all fit, it ends with the enclosure reached.
     fn run_unless(
         &mut self,
         done: impl Fn(Ivl) -> bool,
         spent: impl Fn(Ivl, f64) -> bool,
+        accepts: impl Fn(Ivl) -> bool,
     ) -> Result<(Ivl, Settle), MassError> {
-        let mut best = self.total();
+        let mut best = self.total()?;
         let (mut next_check, mut next_resum) = (0, 0);
         let mut next_spent = 0;
         let mut next_floor = 0;
+        let mut past = false;
+        let mut steps = 0_usize;
         loop {
+            // A cell that can't be refined charges nothing.
+            steps = steps.wrapping_add(1);
+            if steps.is_multiple_of(POLL) {
+                self.poll()?;
+            }
             if self.drift > 1e-9 * (1.0 + self.lo.abs().max(self.hi.abs()))
                 && self.cells.len() >= next_resum
             {
-                self.resum();
+                self.resum()?;
                 next_resum = self.cells.len() + self.cells.len() / 8 + 1;
             }
             let quick = Ivl::new(self.lo + self.set.caps.lo, self.hi + self.set.caps.hi);
-            if self.open == 0 && done(quick) && self.cells.len() >= next_check {
-                best = intersect(best, self.total());
+            if self.open == 0
+                && (done(quick) || past && accepts(quick))
+                && self.cells.len() >= next_check
+            {
+                best = intersect(best, self.total()?);
                 if done(best) {
                     return Ok((best, Settle::Reached));
+                }
+                if past && accepts(best) {
+                    return Ok((best, Settle::CellCap));
                 }
                 next_check = self.cells.len() + self.cells.len() / 8 + 1;
             }
             let quick = Ivl::new(self.lo + self.set.whole.lo, self.hi + self.set.whole.hi);
             if self.open == 0 && spent(quick, self.set.corners) && self.cells.len() >= next_spent {
-                if spent(self.inner(), self.set.corners) {
-                    return Ok((intersect(best, self.total()), Settle::Floor));
+                if spent(self.inner()?, self.set.corners) {
+                    return Ok((intersect(best, self.total()?), Settle::Floor));
                 }
                 next_spent = self.cells.len() + self.cells.len() / 8 + 1;
             }
@@ -2906,15 +3108,19 @@ impl<'a> Engine<'a, '_> {
                 && self.cells.len() >= next_floor
             {
                 if self.floored(asked) {
-                    return Ok((intersect(best, self.total()), Settle::Floor));
+                    return Ok((intersect(best, self.total()?), Settle::Floor));
                 }
                 next_floor = self.cells.len() + self.cells.len() / 8 + 1;
             }
-            if self.cells.len() >= CELL_BUDGET {
-                return Ok((intersect(best, self.total()), Settle::CellCap));
+            if !past && self.cells.len() >= CELL_BUDGET {
+                best = intersect(best, self.total()?);
+                if accepts(best) || !self.go_on() {
+                    return Ok((best, Settle::CellCap));
+                }
+                past = true;
             }
             let Some(e) = self.heap.pop() else {
-                best = intersect(best, self.total());
+                best = intersect(best, self.total()?);
                 let settle = if done(best) {
                     Settle::Reached
                 } else {
@@ -2930,7 +3136,16 @@ impl<'a> Engine<'a, '_> {
             if !current {
                 continue;
             }
-            if !self.refine(e.cell)?
+            let room = if past {
+                let Some(room) = self.room_for(e.cell)? else {
+                    self.heap.push(e);
+                    return Ok((intersect(best, self.total()?), Settle::CellCap));
+                };
+                Some(room)
+            } else {
+                None
+            };
+            if !self.refine(e.cell, room)?
                 && self.holds_corner(e.cell)
                 && let Some(c) = self.cells.get_mut(e.cell)
             {
@@ -2948,6 +3163,16 @@ impl<'a> Engine<'a, '_> {
             }
         })
     }
+}
+
+/// The most cells a sign whose start laid `start` may hold past [`CELL_BUDGET`].
+const fn sign_cap(start: usize) -> usize {
+    let (grown, most) = (
+        start.saturating_mul(SIGN_GROWTH),
+        start.saturating_add(SIGN_EXTRA),
+    );
+    let cap = if grown < most { grown } else { most };
+    if cap < CELL_BUDGET { CELL_BUDGET } else { cap }
 }
 
 /// A span cell's integral in closed form (the `closed` module) when its trim is a straight
@@ -3698,7 +3923,13 @@ fn settle(
         Goal::Width(w) if w > 0.0 => Some(w - 2.0 * pad),
         _ => None,
     };
-    let (v, settle, cells) = settle_nets(faces, budget, stop, (nets, start, asked), done, spent)?;
+    // At the cell cap a caller that asks for a sign takes any, firm or not.
+    let accepts = |x: Ivl| {
+        let x = padded(x, pad);
+        matches!(goal, Goal::Width(_)) || x.lo > 0.0 || x.hi < 0.0
+    };
+    let how = (nets, start, asked);
+    let (v, settle, cells) = settle_nets(faces, budget, stop, how, done, (spent, accepts))?;
     Ok((padded(v, pad), settle, cells))
 }
 
@@ -3709,12 +3940,12 @@ fn settle_nets(
     stop: &Stop,
     (nets, start, asked): (Nets, Start, Option<f64>),
     done: impl Fn(Ivl) -> bool,
-    spent: impl Fn(Ivl, f64) -> bool,
+    (spent, accepts): (impl Fn(Ivl, f64) -> bool, impl Fn(Ivl) -> bool),
 ) -> Result<(Ivl, Settle, usize), MassError> {
     let (v, settle, cells, recharted) = {
         let mut e = engine(faces, Meter::new(budget, stop), nets, true, start)?;
         e.asked = asked;
-        let (v, settle) = e.run_unless(&done, &spent)?;
+        let (v, settle) = e.run_unless(&done, &spent, &accepts)?;
         (v, settle, e.cells.len(), e.set.recharted)
     };
     if done(v) || !recharted {
@@ -3722,8 +3953,9 @@ fn settle_nets(
     }
     let mut e = engine(faces, Meter::new(budget, stop), nets, false, start)?;
     e.asked = asked;
-    let (w, settle) = e.run_unless(&done, &spent)?;
-    let both = Ivl::new(v.lo.max(w.lo), v.hi.min(w.hi));
+    let with = |w: Ivl| Ivl::new(v.lo.max(w.lo), v.hi.min(w.hi));
+    let (w, settle) = e.run_unless(&done, &spent, |w| accepts(with(w)))?;
+    let both = with(w);
     let settle = if done(both) { Settle::Reached } else { settle };
     Ok((both, settle, cells + e.cells.len()))
 }
@@ -3745,6 +3977,7 @@ fn unlaid<'a, 'm>(set: Set<'a>, meter: Meter<'m>) -> Engine<'a, 'm> {
         set,
         meter,
         cells: Vec::new(),
+        cap: CELL_BUDGET,
         heap: BinaryHeap::new(),
         seq: 0,
         lo: 0.0,
@@ -3849,6 +4082,11 @@ fn lay(e: &mut Engine<'_, '_>, start: Start) -> Result<(), MassError> {
                 e.add(cell.kind, a, b, 0)?;
             }
         }
+    }
+    // With faces taken whole the cells alone run after this ([`settle_nets`]) and may decide it:
+    // going on here would only put that off.
+    if start == Start::Columns && !e.set.recharted {
+        e.cap = sign_cap(e.cells.len());
     }
     Ok(())
 }
@@ -4705,7 +4943,8 @@ fn thick_sign_of(
         let mut thin: Option<f64> = None;
         let v = loop {
             let t = thin.unwrap_or(gate);
-            let (v, _) = e.run_unless(|x| decided(x) || inside(x, t), |x, c| spent(x, c, t))?;
+            let ends = |x: Ivl| decided(x) || inside(x, t);
+            let (v, _) = e.run_unless(ends, |x, c| spent(x, c, t), ends)?;
             if decided(v) || !inside(v, t) {
                 break v;
             }
@@ -4734,6 +4973,7 @@ fn thick_sign_of(
             Start::Columns,
         )?;
         let t = thin.unwrap_or(0.0);
+        let with = |w: Ivl| Ivl::new(v.lo.max(w.lo), v.hi.min(w.hi));
         let (w, _) = e.run_unless(
             |x| decided(x) || (thin.is_some() && inside(x, t)),
             |x, c| {
@@ -4743,8 +4983,9 @@ fn thick_sign_of(
                     signless(x, c, pad)
                 }
             },
+            |w| decided(with(w)) || (thin.is_some() && inside(with(w), t)),
         )?;
-        Ivl::new(v.lo.max(w.lo), v.hi.min(w.hi))
+        with(w)
     };
     if !decided(v) && thin.is_some_and(|t| inside(v, t)) {
         return Err(no_volume());
@@ -4997,6 +5238,136 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
     use super::*;
+    use crate::breaks::curve_joins;
+
+    #[test]
+    fn a_winding_strip_needs_no_halvings_to_cover_every_lift() {
+        use core::f64::consts::TAU;
+        use scx_curve::{Circle, OnChart};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::Vec3;
+        use scx_surface::{Cone, Cylinder, Plane};
+
+        let frame = Frame::new(Point3::new(1.0, 3.0, 7.0), Vec3::Y, Vec3::Z).unwrap();
+        let r = Length::from_mm(2.0);
+        let end = 200.0 * TAU;
+        for s in [
+            Surface::Cylinder(Cylinder::new(frame, r, Sense::Forward).unwrap()),
+            Surface::Cone(Cone::new(frame, r, 0.4, Sense::Forward).unwrap()),
+        ] {
+            let circle = Curve::Circle(Circle::new(frame, r, Sense::Forward).unwrap());
+            let u = 200.0 * s.domain().u.period().unwrap();
+            let ends = [Point2::new(0.0, 0.0), Point2::new(u, 0.0)];
+            let over = Extent1d::new(0.0, end).unwrap();
+            let pc = OnChart::new(circle.clone(), s.chart().unwrap(), over, ends).unwrap();
+            let trim = pc.enclose_over(0.0, end);
+            assert!(!trim.x.is_finite() && trim.y.is_finite());
+            let curve = Curve2::from(pc);
+            let b = strip_box(&s, &curve, 0.0, end, 0).unwrap();
+            for i in 0..4 {
+                assert!(b.contains_point(circle.point(f64::from(i) * TAU / 4.0), 0.0));
+            }
+            // An unbounded u on a plane cannot be replaced by a turn.
+            let plane = Surface::Plane(Plane::new(frame));
+            assert!(strip_box(&plane, &curve, 0.0, end, 0).is_none());
+        }
+    }
+
+    /// Where a pcurve's angle has no range, the whole turn at its heights holds the surface at
+    /// every parameter: 200 turns, wobbling in height, on a cylinder and on cones that open
+    /// either way, on both senses, turned, at the origin and 1e5 from it. The heights of the
+    /// cones' curves go through the tip.
+    #[test]
+    fn a_whole_turn_holds_a_winding_curve_through_the_tip() {
+        use core::f64::consts::TAU;
+        use scx_curve::{Circle, OnChart};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::fmath::tan;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::Vec3;
+        use scx_surface::{Cone, Cylinder};
+
+        let mm = Length::from_mm;
+        let end = 200.0 * TAU;
+        let over = Extent1d::new(0.0, end).unwrap();
+        let axis = Vec3::new(1.0, 2.0, 3.0);
+        for origin in [Point3::ORIGIN, Point3::new(1e5, -7e4, 3e4)] {
+            let frame = Frame::new(origin, axis, Vec3::new(3.0, 0.0, -1.0)).unwrap();
+            for sense in [Sense::Forward, Sense::Reversed] {
+                // The radius and the height of the tip, where there is one.
+                for (s, tip) in [
+                    (
+                        Surface::from(Cylinder::new(frame, mm(2.0), sense).unwrap()),
+                        0.0,
+                    ),
+                    (
+                        Cone::new(frame, mm(2.0), 0.4, sense).unwrap().into(),
+                        -2.0 / tan(0.4),
+                    ),
+                    (
+                        Cone::new(frame, mm(2.0), -0.4, sense).unwrap().into(),
+                        2.0 / tan(0.4),
+                    ),
+                ] {
+                    let along = frame.z().as_vec() * (tip * sense.sign());
+                    let tilted = axis + Vec3::new(0.9, -0.3, 0.2);
+                    let at = Frame::new(origin + along, tilted, Vec3::X).unwrap();
+                    let circle = Circle::new(at, mm(1.5), Sense::Forward).unwrap();
+                    let u = 200.0 * s.domain().u.period().unwrap();
+                    let ends = [Point2::new(0.0, tip), Point2::new(u, tip)];
+                    let pc = OnChart::new(circle.into(), s.chart().unwrap(), over, ends).unwrap();
+                    let trim = pc.enclose_over(0.0, end);
+                    assert!(!trim.x.is_finite());
+                    assert!(trim.y.lo < tip && tip < trim.y.hi, "{trim:?} {tip}");
+                    let curve = Curve2::from(pc);
+                    let b = strip_box(&s, &curve, 0.0, end, 0).unwrap();
+                    for i in 0..5000 {
+                        let p = s.point(curve.point(end * f64::from(i) / 5000.0));
+                        assert!(b.contains_point(p, 1e-10), "{s:?} {i}: {p:?} {b:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// An edge of up to a turn and a half is boxed by its pieces, as it was before there was a
+    /// [`whole_turn`], and half a turn has half the cylinder's box; past that the turn is taken.
+    #[test]
+    fn part_of_a_turn_keeps_its_own_box() {
+        use core::f64::consts::PI;
+        use scx_curve::{Circle, OnChart};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_surface::Cylinder;
+
+        let r = Length::from_mm(2.0);
+        let s = Surface::from(Cylinder::new(Frame::WORLD, r, Sense::Forward).unwrap());
+        let u = s.domain().u.period().unwrap();
+        let circle = Circle::new(Frame::WORLD, r, Sense::Forward).unwrap();
+        for (turns, low, whole) in [
+            (0.5, 0.0, false),
+            (1.0, -2.0, false),
+            (1.49, -2.0, false),
+            (1.51, -2.0, true),
+            (3.0, -2.0, true),
+        ] {
+            let over = Extent1d::new(0.0, 2.0 * PI * turns).unwrap();
+            let ends = [Point2::new(0.0, 0.0), Point2::new(turns * u, 0.0)];
+            let pc = OnChart::new(circle.into(), s.chart().unwrap(), over, ends).unwrap();
+            let curve = Curve2::from(pc);
+            assert_eq!(
+                whole_turn(&s, &curve, (0.0, over.max()), Ivl::from(0.0)).is_some(),
+                whole,
+                "{turns}"
+            );
+            let b = strip_box(&s, &curve, 0.0, over.max(), SPLITS).unwrap();
+            assert!((b.min().y - low).abs() < 0.3, "{turns}: {b:?}");
+        }
+    }
 
     /// A net sign closer to zero than its procedural faces' pad is not decided: the padded
     /// enclosure holds zero, so the sign is refused (`SignUndecided`), never taken from
@@ -5228,7 +5599,8 @@ mod tests {
                     let holds = |x: Ivl| x.lo <= want && want <= x.hi;
                     assert!(holds(cell.value), "{what}: {:?} {want:e}", cell.value);
                     lay(&mut e, Start::Spans).unwrap();
-                    assert!(holds(e.total()), "{what}: {:?} {want:e}", e.total());
+                    let total = e.total().unwrap();
+                    assert!(holds(total), "{what}: {total:?} {want:e}");
                     read += 1;
                 }
             }
@@ -5435,7 +5807,7 @@ mod tests {
                 lay(&mut e, Start::Spans)?;
                 // And as each cell is refined.
                 for i in 0..e.cells.len() {
-                    e.refine(i)?;
+                    e.refine(i, None)?;
                 }
                 Ok::<_, MassError>(e.cells.len())
             })
@@ -5469,7 +5841,7 @@ mod tests {
         assert!(e.cells.len() >= N, "{}", e.cells.len());
         // Its points are read by `control_range`, two a column of one span.
         assert!((2 * N..=16 * N).contains(&seen), "{seen}");
-        assert!(e.total().is_finite());
+        assert!(e.total().unwrap().is_finite());
     }
 
     /// A stuck cell whose order is raised, or that is split along `s`, is judged again: its mark
@@ -5504,7 +5876,7 @@ mod tests {
                         split_t: false,
                         stuck,
                     });
-                    assert!(e.refine(0).unwrap());
+                    assert!(e.refine(0, None).unwrap());
                     assert_eq!(e.cells.len(), cells);
                     assert!(e.cells.iter().all(|c| c.stuck == (stuck && stays)));
                 }
@@ -5745,7 +6117,7 @@ mod tests {
             let Kind::Column { face, piece } = c.kind else {
                 unreachable!()
             };
-            let cells = e.column_cells(face, piece, c.t0, c.t1, 0).unwrap();
+            let cells = e.column_cells((face, piece), (c.t0, c.t1), 0).unwrap();
             let sum = cells.iter().fold(Ivl::from(0.0), |a, x| a + x.value);
             assert!(
                 sum.lo <= c.value.hi && c.value.lo <= sum.hi,
@@ -5810,7 +6182,7 @@ mod tests {
             let Kind::Column { face, piece } = c.kind else {
                 unreachable!()
             };
-            let cells = e.column_cells(face, piece, c.t0, c.t1, 0).unwrap();
+            let cells = e.column_cells((face, piece), (c.t0, c.t1), 0).unwrap();
             let sum = cells.iter().fold(Ivl::from(0.0), |a, x| a + x.value);
             assert!(
                 sum.lo <= c.value.hi && c.value.lo <= sum.hi,
@@ -6352,17 +6724,9 @@ mod tests {
         assert!(matches!(stopped, Err(MassError::Cancelled)) && used == 0);
     }
 
-    /// A span across a trim's `C^1` joins (a quadratic's simple knots, its second
-    /// derivative jumping) holds the cells between them, each enclosed to its full order
-    /// (at the full order across the joins it would not); it is split at its middle join.
-    #[test]
-    fn a_cell_across_joins_holds_the_cells_between_them() {
-        use crate::breaks::curve_joins;
-        use scx_nurbs::{KnotVector, NurbsCurve};
-        let b = block();
-        // A face of constant `z`, clear of `z0`.
-        let flux = Flux::z(-3.0);
-        let face = body_weights(&b)
+    /// A face of constant `z` of `b`, clear of [`level_engine`]'s `z0`.
+    fn level_face(b: &Brep) -> Face<'_> {
+        body_weights(b)
             .into_iter()
             .map(|(f, _)| f)
             .find(|f| {
@@ -6371,13 +6735,17 @@ mod tests {
                 let z = at(0.0, 0.0);
                 (z - at(0.0, 1.0)).abs() < 1e-12 && (z - at(1.0, 0.0)).abs() < 1e-12
             })
-            .unwrap();
+            .unwrap()
+    }
+
+    /// `v` linear in `t` and `u` quadratic with a second derivative that jumps at nine knots: on
+    /// each span the integrand's third derivative is zero, so a full order there is exact, and
+    /// across the joins it would be wrong.
+    fn jumping_trim() -> Curve2 {
+        use scx_nurbs::NurbsCurve;
         let mut knots = vec![0.0; 3];
         knots.extend((1..10).map(|i| f64::from(i) / 10.0));
         knots.extend([1.0; 3]);
-        // `v` linear in `t` and `u` quadratic with a second derivative that jumps: on each
-        // span the integrand's third derivative is zero, so a full order there is exact,
-        // and across the joins it would be wrong.
         let points: Vec<[f64; 2]> = (0..12)
             .map(|i| {
                 let g = 0.5 * (knots[i + 1] + knots[i + 2]);
@@ -6385,37 +6753,37 @@ mod tests {
                 [g * g + bump, 0.2 + 0.5 * g]
             })
             .collect();
-        let c = Curve2::Nurbs(Arc::new(
+        Curve2::Nurbs(std::sync::Arc::new(
             NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap(),
-        ));
-        let joins = curve_joins(&c, 0.0, 1.0);
-        assert_eq!(joins.len(), 9);
-        assert!(joins.iter().all(|j| j.1 == 1));
-        let piece = piece_of(&c, (0.0, 1.0));
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let mut e = Engine {
+        ))
+    }
+
+    /// An engine with no cells over one piece, all of `c`, on `face`.
+    fn level_engine<'a, 'm>(face: Face<'a>, c: &'a Curve2, meter: Meter<'m>) -> Engine<'a, 'm> {
+        Engine {
             set: Set {
                 faces: vec![FaceData {
                     face,
                     weight: 1.0,
                     base: 0.0,
                     slips: [0.0; 2],
-                    pieces: vec![piece],
+                    pieces: vec![piece_of(c, (0.0, 1.0))],
                     strips: Vec::new(),
-                    piece_joins: vec![joins.clone()],
+                    piece_joins: vec![curve_joins(c, 0.0, 1.0)],
                     strip_joins: Vec::new(),
                     piece_corners: Vec::new(),
                     strip_corners: Vec::new(),
                     piece_brackets: Vec::new(),
                 }],
-                flux,
+                flux: Flux::z(-3.0),
                 caps: Ivl::from(0.0),
                 whole: Ivl::from(0.0),
                 corners: 0.0,
                 recharted: false,
             },
-            meter: Meter::new(&mut budget, &stop),
+            meter,
             cells: Vec::new(),
+            cap: CELL_BUDGET,
             heap: BinaryHeap::new(),
             seq: 0,
             lo: 0.0,
@@ -6427,8 +6795,12 @@ mod tests {
             asked: None,
             #[cfg(test)]
             runs_read: 0,
-        };
-        let span = |t0: f64, t1: f64, order: usize| Cell {
+        }
+    }
+
+    /// A span cell of [`level_engine`], not evaluated.
+    fn level_span(t0: f64, t1: f64, order: usize) -> Cell {
+        Cell {
             kind: Kind::Span {
                 face: 0,
                 piece: 0,
@@ -6445,7 +6817,286 @@ mod tests {
             rem: 0.0,
             split_t: true,
             stuck: false,
+        }
+    }
+
+    /// The cell of [`level_engine`] over the whole trim, evaluated, then `by` its size wider
+    /// at each end.
+    fn widened(b: &Brep, c: &Curve2, by: f64) -> Cell {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut cell = level_span(0.0, 1.0, FIRST_ORDER);
+        let mut e = level_engine(level_face(b), c, Meter::new(&mut budget, &stop));
+        e.evaluate(&mut cell).unwrap();
+        let (v, d) = (cell.value, by * cell.value.mag());
+        assert!(v.lo > 0.0);
+        cell.value = Ivl::new(v.lo - d, v.hi + d);
+        cell
+    }
+
+    fn signed(x: Ivl) -> bool {
+        x.lo > 0.0 || x.hi < 0.0
+    }
+
+    /// A sign's start of [`CELL_BUDGET`] cells ends with the range it has, one that is signed but
+    /// not firm, as an enclosure at that count always did: with no work left it is no spent
+    /// budget ([`net_volume_certified`]). An open one goes on, and then the spent budget is said;
+    /// a stop is its own error on both.
+    #[test]
+    fn a_sign_with_the_cells_of_an_enclosure_is_taken_as_it_is() {
+        let (b, c) = (block(), jumping_trim());
+        let run = |by: f64, stopped: bool| {
+            let (mut budget, stop) = (Budget::new(0), Stop::new());
+            let mut e = level_engine(level_face(&b), &c, Meter::new(&mut budget, &stop));
+            let cell = widened(&b, &c, by);
+            for _ in 0..CELL_BUDGET {
+                e.insert(cell);
+            }
+            e.cap = sign_cap(e.cells.len());
+            assert_eq!(e.cap, 4 * CELL_BUDGET);
+            if stopped {
+                stop.set();
+            }
+            let r = e.run_unless(|x| firm(x, CERTIFIED), |_, _| false, signed);
+            (r, e.cells.len(), budget.used())
         };
+        let (r, cells, used) = run(0.3, false);
+        let (v, settle) = r.unwrap();
+        assert_eq!((settle, cells, used), (Settle::CellCap, CELL_BUDGET, 0));
+        assert!(signed(v) && !firm(v, CERTIFIED), "{v:?}");
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6 * b;
+        assert!(
+            near(v.lo, 152_672.665_597_6) && near(v.hi, 283_534.950_404_8),
+            "{v:?}"
+        );
+        // Open: it goes on, and there is no work for that.
+        let (r, cells, _) = run(1.2, false);
+        assert!(matches!(r, Err(MassError::Exhausted { limit: 0 })), "{r:?}");
+        assert_eq!(cells, CELL_BUDGET);
+        for by in [0.3, 1.2] {
+            let (r, _, used) = run(by, true);
+            assert!(matches!(r, Err(MassError::Cancelled)), "{r:?}");
+            assert_eq!(used, 0);
+        }
+    }
+
+    /// A sign open at [`CELL_BUDGET`] cells is found by going on, and it ends there: not firm,
+    /// as asked, but signed. An enclosure that may not go on ends open.
+    #[test]
+    fn a_sign_open_at_the_cells_of_an_enclosure_goes_on() {
+        let (b, c) = (block(), jumping_trim());
+        let cell = widened(&b, &c, 1.2);
+        let run = |cap: usize| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut e = level_engine(level_face(&b), &c, Meter::new(&mut budget, &stop));
+            for _ in 0..CELL_BUDGET {
+                e.insert(cell);
+            }
+            e.cap = cap;
+            let (v, settle) = e
+                .run_unless(|x| firm(x, CERTIFIED), |_, _| false, signed)
+                .unwrap();
+            assert_eq!(settle, Settle::CellCap);
+            (v, e.cells.len())
+        };
+        let (open, cells) = run(CELL_BUDGET);
+        assert!(!signed(open) && cells == CELL_BUDGET, "{open:?}");
+        let (v, cells) = run(sign_cap(CELL_BUDGET));
+        assert!(signed(v) && !firm(v, CERTIFIED), "{v:?}");
+        assert!(open.lo <= v.lo && v.hi <= open.hi, "{v:?} {open:?}");
+        assert!(CELL_BUDGET < cells && cells < 2 * CELL_BUDGET, "{cells}");
+    }
+
+    /// Memory declined past [`CELL_BUDGET`] leaves the cells and the range as they are.
+    #[test]
+    fn a_declined_growth_keeps_the_range() {
+        let (b, c) = (block(), jumping_trim());
+        let cell = widened(&b, &c, 1.2);
+        let (mut budget, stop) = (Budget::new(0), Stop::new());
+        let mut e = level_engine(level_face(&b), &c, Meter::new(&mut budget, &stop));
+        for _ in 0..CELL_BUDGET {
+            e.insert(cell);
+        }
+        let before = e.total().unwrap();
+        // More than an address space holds: the reservation itself fails.
+        e.cap = usize::MAX;
+        let (v, settle) = e.run_unless(signed, |_, _| false, signed).unwrap();
+        assert_eq!((v, settle), (before, Settle::CellCap));
+        assert_eq!((e.cells.len(), e.heap.len()), (CELL_BUDGET, CELL_BUDGET));
+        assert_eq!(budget.used(), 0);
+    }
+
+    /// Past [`CELL_BUDGET`] a net's column is refined whole or not at all: where its span cells
+    /// don't fit it stays one cell, still queued, and the range holds the volume.
+    #[test]
+    fn a_column_that_does_not_fit_stays_whole() {
+        let b = bumped_block();
+        let faces = body_weights(&b);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let want = enclose_volume(&b, 1e-6, &mut budget, &stop).unwrap();
+        let mut meter = Meter::new(&mut budget, &stop);
+        let set = prepare(&faces, Nets::Refused, false, &mut meter).unwrap();
+        let mut e = build(set, meter, Start::Columns).unwrap();
+        // The widest cell is a column of more than two spans; the rest up to the count are zero.
+        let columns: Vec<Cell> = e
+            .cells
+            .iter()
+            .copied()
+            .filter(|c| matches!(c.kind, Kind::Column { .. }))
+            .collect();
+        let (i, spans) = columns
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let Kind::Column { face, piece } = c.kind else {
+                    unreachable!()
+                };
+                let laid = e.column_cells((face, piece), (c.t0, c.t1), 0).unwrap();
+                (i, laid.len())
+            })
+            .max_by_key(|x| x.1)
+            .unwrap();
+        assert!(spans > 2, "{spans}");
+        let tall = columns[i];
+        let zero = Cell {
+            value: Ivl::from(0.0),
+            depth: MAX_DEPTH,
+            ..tall
+        };
+        while e.cells.len() < CELL_BUDGET {
+            e.insert(zero);
+        }
+        let at = e
+            .cells
+            .iter()
+            .position(|c| {
+                matches!(c.kind, Kind::Column { .. })
+                    && (c.t0, c.t1, c.value) == (tall.t0, tall.t1, tall.value)
+            })
+            .unwrap();
+        // The tall column alone is queued, with room for all its cells but one.
+        let queued = e.heap.drain().find(|x| x.cell == at).unwrap();
+        e.heap.push(queued);
+        e.cap = CELL_BUDGET + spans - 2;
+        let used = e.meter.used();
+        let (v, settle) = e.run_unless(|_| false, |_, _| false, |_| false).unwrap();
+        assert_eq!((settle, e.cells.len()), (Settle::CellCap, CELL_BUDGET));
+        assert_eq!((e.heap.len(), e.meter.used()), (1, used));
+        assert!(matches!(e.cells[at].kind, Kind::Column { .. }));
+        assert!(v.lo <= want.lo && want.hi <= v.hi, "{v:?} {want:?}");
+        // With room for the last one too, all of them are laid.
+        e.cap += 1;
+        let (w, _) = e.run_unless(|_| false, |_, _| false, |_| false).unwrap();
+        assert_eq!(e.cells.len(), e.cap);
+        assert!(matches!(e.cells[at].kind, Kind::Span { .. }));
+        assert!(v.lo <= w.lo && w.hi <= v.hi, "{w:?} {v:?}");
+        assert!(w.lo <= want.lo && want.hi <= w.hi, "{w:?} {want:?}");
+    }
+
+    /// A column's lines are found under the stop flag: set by then, it is the error, and the
+    /// column stays as it is.
+    #[test]
+    fn a_stop_is_seen_while_a_column_is_prepared() {
+        let b = bumped_block();
+        let faces = body_weights(&b);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut meter = Meter::new(&mut budget, &stop);
+        let set = prepare(&faces, Nets::Refused, false, &mut meter).unwrap();
+        let mut e = build(set, meter, Start::Columns).unwrap();
+        e.cap = 2 * CELL_BUDGET;
+        let columns: Vec<usize> = (0..e.cells.len())
+            .filter(|&i| matches!(e.cells[i].kind, Kind::Column { .. }))
+            .collect();
+        let (at, laid) = columns
+            .into_iter()
+            .map(|i| (i, e.room_for(i).unwrap().unwrap().spans.left()))
+            .max_by_key(|x| x.1)
+            .unwrap();
+        assert!(laid > 2, "{laid}");
+        let (cells, used) = (e.cells.len(), e.meter.used());
+        stop.set();
+        let r = e.room_for(at).map(|room| room.is_some());
+        assert!(matches!(r, Err(MassError::Cancelled)), "{r:?}");
+        assert_eq!((e.cells.len(), e.meter.used()), (cells, used));
+        assert!(matches!(e.cells[at].kind, Kind::Column { .. }));
+    }
+
+    /// Room for a column holds the spans it is refined to, from above its base and below it, held
+    /// on a line and between lines.
+    #[test]
+    fn a_columns_spans_are_counted_as_they_come() {
+        for base in [0.0, 2.5, 9.0] {
+            for level in [None, Some(3.0), Some(base)] {
+                let lines: Vec<f64> = match base {
+                    9.0 => vec![3.0, 4.0, 5.0],
+                    0.0 => vec![1.0, 2.0, 3.0],
+                    _ => Vec::new(),
+                };
+                let mut spans = Spans::new(base, lines, level);
+                let mut left = spans.left();
+                while spans.next().is_some() {
+                    left -= 1;
+                    assert_eq!(spans.left(), left, "{base} {level:?}");
+                }
+                assert_eq!(left, 0, "{base} {level:?}");
+            }
+        }
+    }
+
+    /// Cells that can't be refined charge nothing: a stop set while they are drained is seen
+    /// within a block of them.
+    #[test]
+    fn a_stop_is_seen_among_cells_that_are_done() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let (b, c) = (block(), jumping_trim());
+        let cell = Cell {
+            depth: MAX_DEPTH,
+            ..widened(&b, &c, 1.2)
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut e = level_engine(level_face(&b), &c, Meter::new(&mut budget, &stop));
+        for _ in 0..CELL_BUDGET {
+            e.insert(cell);
+        }
+        e.cap = sign_cap(CELL_BUDGET);
+        let after = AtomicUsize::new(0);
+        let r = e.run_unless(
+            |_| false,
+            |_, _| {
+                after.fetch_add(usize::from(stop.is_set()), Relaxed);
+                false
+            },
+            |_| {
+                stop.set();
+                false
+            },
+        );
+        assert!(matches!(r, Err(MassError::Cancelled)), "{r:?}");
+        let after = after.into_inner();
+        assert!(after <= POLL, "{after}");
+    }
+
+    /// How far a sign may go on: four times its start, by no more than [`SIGN_EXTRA`] cells.
+    #[test]
+    fn a_signs_cells_are_bounded() {
+        assert_eq!(sign_cap(CELL_BUDGET / 4), CELL_BUDGET);
+        assert_eq!(sign_cap(644_454), 2_577_816);
+        assert_eq!(sign_cap(10_000_000), 10_000_000 + SIGN_EXTRA);
+        assert_eq!(sign_cap(usize::MAX), usize::MAX);
+        assert_eq!(size_of::<Cell>() + size_of::<Entry>(), 144);
+    }
+
+    /// A span across a trim's `C^1` joins (a quadratic's simple knots, its second
+    /// derivative jumping) holds the cells between them, each enclosed to its full order
+    /// (at the full order across the joins it would not); it is split at its middle join.
+    #[test]
+    fn a_cell_across_joins_holds_the_cells_between_them() {
+        let (b, c) = (block(), jumping_trim());
+        let joins = curve_joins(&c, 0.0, 1.0);
+        assert_eq!(joins.len(), 9);
+        assert!(joins.iter().all(|j| j.1 == 1));
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut e = level_engine(level_face(&b), &c, Meter::new(&mut budget, &stop));
+        let span = level_span;
         let mut coarse = span(0.0, 1.0, FIRST_ORDER);
         e.evaluate(&mut coarse).unwrap();
         let mut fine = Ivl::from(0.0);
@@ -6469,7 +7120,7 @@ mod tests {
         assert!(v.hi - v.lo < 1e-9, "{v:?}");
         assert!(v.lo <= fine.hi && fine.lo <= v.hi, "{v:?} {fine:?}");
         e.insert(coarse);
-        assert!(e.refine(0).unwrap());
+        assert!(e.refine(0, None).unwrap());
         assert_eq!((e.cells[0].t0, e.cells[0].t1), (0.0, 0.5));
         assert_eq!((e.cells[1].t0, e.cells[1].t1), (0.5, 1.0));
         // Between two constant ends the coarse cell follows the chord, one run in place of
