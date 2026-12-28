@@ -13731,6 +13731,20 @@ pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) ->
     };
     // a closed form reads a single spine's own curve (row `PF2406`)
     let single = run.blend().spine().single();
+    // a rolling ball of varying radius on a straight spine (row BL56c): the rail is the
+    // cone's ruling, the line through the run's end feet at the spine's rate. Asked before the
+    // spine's own copy, which a radius that varies by less than the reach also holds (row
+    // PF11268): that line leaves the cone toward the ends
+    if law_varies(run.blend()) && matches!(single, Some(Curve::Line(_))) {
+        let (a, b) = (at(over.min()), at(over.max()));
+        let d = (b - a) * (1.0 / over.length());
+        if let Ok(line) = Line::new(a - d * over.min(), d)
+            && let curve = Curve::Line(line)
+            && holds(&curve)
+        {
+            return Some(curve);
+        }
+    }
     if let Some(curve) = single.and_then(|s| crate::closed::rigid(s, foot, t0))
         && holds(&curve)
     {
@@ -13779,15 +13793,7 @@ pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) ->
     {
         return Some(curve);
     }
-    // a rolling ball of varying radius on a straight spine (row BL56c): the rail is the
-    // cone's ruling, the line through the run's end feet at the spine's rate
-    if !law_varies(run.blend()) || !matches!(single, Some(Curve::Line(_))) {
-        return None;
-    }
-    let (a, b) = (at(over.min()), at(over.max()));
-    let d = (b - a) * (1.0 / over.length());
-    let curve = Curve::Line(Line::new(a - d * over.min(), d).ok()?);
-    holds(&curve).then_some(curve)
+    None
 }
 
 /// What [`projected`] is asked: the resolution, the tolerance under which no bound need be
