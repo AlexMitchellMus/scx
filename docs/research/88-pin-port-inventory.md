@@ -178102,3 +178102,13 @@ A shaft of 15 between flats at x = 6 and x = -3, the edge at x = 6 chamfered 1.8
 - **A half-space cut skewed by rounding.** The plane cut of a region took its direction in the wall from the edge crossed with the wall's normal. For a wall square to the edge that is nothing but rounding on a body turned in space. It is taken across the foot there. No wall came that way before this row.
 - **Left:** upright walls past the edge (the swept corner is not cut by the plate); a NURBS floor (PF9922, PF10854); a floor that turns in within the band's reach.
 - Tests: `sharp_foot_past_sides.rs`; `overflow.rs` holds the single band to its volume; the lab's `named.rs` the chamfer past a ledge; `foot_over_drawn_lines.rs` now builds the user's triangle at 2.5 with its drawn lines. Lab: foot_over_split_lines has the triangle's volume past the edges. sampled: none new. retries: none new.
+
+## PF11338 and PF11339 as built (12-29): an end asked which old edges it has gone round
+
+- **The rule** (Brett's D188): with a wall used up, an end that a lip takes past one face is built and says `EndRunsOn`; past a second face it is refused, `PassesEnd { faces: [end, first, second] }`.
+- **The reading**, `scx-local/src/runs_on/gone_round.rs`, called from `refuse_spent`: a lip over a face covers the edge that it came round. That edge lies strictly inside the finished solid then, or strictly in the open for an end moved in. The edges are found from the walls of the notch, and only those that bend away from the end's way count.
+- **Several faces moved:** an end answers for a covered edge that its own moved face lies over, or that no other moved face has passed. Two risers moved together, or a tread and a riser that meet, are built.
+- **What a miss proves:** a line, circle or ellipse is cut where it crosses the flat faces round the lip, so with flat faces alone the middle of each piece tells it. Beside a round face it is asked at three points, and a miss where the edge is no longer one is no proof: `EndRunsOnUnread`.
+- **Lost on purpose:** the top of an arm pushed below the floor of the slot beside it goes past the slot's foot and its floor. It is refused although the body on the continued planes is clean.
+- **Not caught:** an end that the back cuts short of a step's open side and that spreads over that side level with the step's wall (up to 266 mm3, tray); a notch shut by a thin web (up to 26 mm3); a rounded corner that starts where the end stops (up to 22 mm3). No old edge that the notch leads to is covered there.
+- Tests: scx-offset `notch_mouth.rs`, `sides_of_a_section.rs`; scx-local `runs_on/tests.rs`. sampled: none. retries: none. slow-downs: only with a wall used up, some points classified on the operation's budget.
