@@ -869,11 +869,14 @@ fn hodograph_boxes<const D: usize, const E: usize>(
         let scale = Ivl::from((p - k + 1) as f64);
         for j in 0..q.len().checked_sub(1)? {
             let i = start + j;
-            let gap = Ivl::from(*knots.get(i + p + 1)?) - Ivl::from(*knots.get(i + k)?);
+            // The knots are exact: only two equal ones leave a point with no support. The
+            // enclosure of a gap under 1e-300 holds zero, and its quotient is the whole line.
+            let (below, above) = (*knots.get(i + k)?, *knots.get(i + p + 1)?);
             let next = *q.get(j + 1)?;
             let row = q.get_mut(j)?;
             *row = match (*row, next) {
-                (Some(c0), Some(c1)) if gap.lo > 0.0 => {
+                (Some(c0), Some(c1)) if below < above => {
+                    let gap = Ivl::from(above) - Ivl::from(below);
                     let mut d = c1;
                     for (v, y0) in d.iter_mut().zip(c0) {
                         *v = (*v - y0) * scale / gap;
@@ -1294,6 +1297,22 @@ mod tests {
         }
         let seed = hull(&quarter, 0.2, 0.5).unwrap();
         assert!(derivatives::<2, 2>(&quarter, 0.2, 0.5, (seed.point, seed.d)).is_some());
+    }
+
+    /// A span shorter than the 1e-300 an interval difference is widened by is still a span: its
+    /// second derivative, `2^1001` here, is not left out of the boxes.
+    #[test]
+    fn the_derivative_boxes_keep_a_span_shorter_than_the_rounding() {
+        let gap = f64::from_bits((1023 - 1000) << 52);
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, gap, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[0.0, 0.0], [0.0, 0.0], [1.0, 0.0], [2.0, 0.0]];
+        let c = NurbsCurve::<2>::new(kv, pts, None).unwrap();
+        let exact = 2.0 / gap;
+        let boxes = derivatives::<2, 2>(&c, 0.0, 1.0, NO_SEED);
+        assert!(
+            boxes.is_none_or(|[_, d2]| d2[0].lo <= exact && exact <= d2[0].hi),
+            "{exact:e} not in {boxes:?}"
+        );
     }
 
     /// Rational curves (row `PF992`): a quarter circle, a short quartic piece of weights
