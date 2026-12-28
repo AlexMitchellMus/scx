@@ -833,7 +833,10 @@ fn reach(
         if face.side_of_cell(part) == Some(UvSide::Outside) {
             continue;
         }
-        let Some(at) = face.surface().along(n, part) else {
+        // (read past a side where a partial may step: a ridge there has a slope of one sign over
+        // the part on either side of it, PF10912)
+        let s = face.surface();
+        let Some(at) = s.along(n, s.past_steps(part, uv)) else {
             return Ok(None);
         };
         let (a, b) = side(at.range.lo, at.range.hi, wide);
