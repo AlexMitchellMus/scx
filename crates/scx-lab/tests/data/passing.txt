@@ -34,7 +34,6 @@ doubt wedge_dimple_notch wide_chamfer_1_5_nurbs
 doubt wedge_dimple_notch wide_chamfer_2_nurbs
 pin acid_11_orrery just_over_shallow
 pin acid_9_twisted_loft bore_ball_nurbs
-pin foot_over_split_lines square_inside_the_lines
 pin foot_over_split_lines square_inside_the_lines_nurbs
 pin post_in_walls feet_and_corners_chamfer
 pin post_in_walls four_walls_nurbs
@@ -241,8 +240,12 @@ scx edge_of_one_face notch_top
 scx edge_of_one_face tip
 scx flat_disc_corner acute
 scx flat_disc_corner drawn_100_below
+scx foot_over_split_lines ellipse_over_inner
+scx foot_over_split_lines ellipse_over_outer
 scx foot_over_split_lines over_inner
 scx foot_over_split_lines over_outer
+scx foot_over_split_lines square_over_outer
+scx foot_over_split_lines triangle_over_inner
 scx groove_tip_in_sphere chamfer_runs_round
 scx groove_tip_in_sphere cyl_above_sstar
 scx groove_tip_in_sphere cyl_above_sstar_nurbs
