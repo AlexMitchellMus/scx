@@ -69,7 +69,7 @@ use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupport
 use crate::faceface::{Coincidence, FaceFace};
 use crate::geom::{Operands, Side, accuracy_near, face_foot, recorded};
 use crate::imprint::Imprint;
-use crate::plane_strip::plane_strip_class;
+use crate::plane_strip::{Between, plane_strip_class};
 
 #[cfg(test)]
 mod tests;
@@ -443,13 +443,14 @@ fn classify_pieces(
     // sides beside it read past the strip, within the tolerance of both planes, and seed nothing.
     let mut proved = BTreeSet::new();
     let mut apart_pairs = Vec::new();
+    let mut between = Between::new(ops);
     for (pieces, (a_out, lying)) in apart {
         let [Some(&(_, ga)), Some(&(_, gb))] = pieces.map(|p| owner.get(&p)) else {
             return Err(BooleanError::Defect(BooleanDefect::Draft));
         };
         for (side, p) in Side::BOTH.into_iter().zip(pieces) {
             let farther = a_out == (side == Side::A);
-            let c = plane_strip_class(ops, m, (side, p), [ga, gb], farther, budget, stop)?;
+            let c = plane_strip_class(&mut between, m, (side, p), [ga, gb], farther, budget, stop)?;
             put(&mut answer, &owner, &mut set, p, c)?;
             proved.insert(set.root(p));
         }
@@ -592,7 +593,7 @@ fn classify_pieces(
         // `band_witness`, which `classify_remaining` reads before any point).
         let mut banded = None;
         for &f in faces {
-            banded = band_class(ops, m, side, f, budget, stop)?;
+            banded = band_class(&mut between, m, side, f, budget, stop)?;
             if banded.is_some() {
                 break;
             }
@@ -2277,7 +2278,7 @@ fn read_pair(
     // one class holds for either whole piece (#640).
     // The shared outline and gap prove one place instead. So do planes
     // no corner tells apart beyond rounding (PF9846).
-    if let Some(p) = planes.filter(|p| same && p.one_sided()) {
+    if let Some(p) = planes.filter(|p| same && p.one_sided(ops.a.resolution().zone().mm())) {
         // `sides` is told along `b`'s normal, which runs out of the materials where they are
         // behind it.
         let a_out = p.sides[0] == backs[1];
@@ -2539,7 +2540,7 @@ fn bent_gap(s: &Surface, uv: Extent2d, to: &Plane, reach: f64) -> Option<(f64, b
 /// Two plane pieces with the same outline ([`flat_gap`]). A crossing at a boundary alone
 /// leaves the strip on one side (PF5222).
 #[derive(Debug, Clone, Copy)]
-struct FlatGap {
+pub(crate) struct FlatGap {
     /// The farthest a corner, where the draft keeps it, lies from the other plane.
     gap: f64,
     /// Whether the planes' normals agree.
@@ -2550,18 +2551,24 @@ struct FlatGap {
     least: f64,
     /// Whether a corner puts the one plane before the other beyond rounding, and behind it.
     sides: [bool; 2],
+    /// The farthest a corner that tells no order can stand from the other plane, rounding added.
+    unsure: f64,
 }
 
 impl FlatGap {
     /// Whether the planes cross inside the strip, each before the other on a part of it.
-    fn crosses(&self) -> bool {
+    pub(crate) fn crosses(&self) -> bool {
         self.sides == [true; 2]
     }
 
-    /// Whether the corners show one order of the two planes and not the other. The other is then
-    /// not resolved, which is no proof that there is none within the rounding.
-    fn one_sided(&self) -> bool {
-        self.sides[0] != self.sides[1]
+    /// Whether the corners prove one order of the two planes and none proves the other. That is no proof
+    /// that there is none: a corner may stand the other way by less than an order is proved past, 4e-13
+    /// for places 100 from the origin and 2e-9 at 1e5, and with it a part of the strip. Each piece takes
+    /// the side of the order proved, that part with it, and no record says so: it is under the resolution,
+    /// `zone`, or the pair is not read this way. Read as a crossing it would take the whole strip for one
+    /// place, and lose the wedge that is proved for one that is not.
+    pub(crate) fn one_sided(&self, zone: f64) -> bool {
+        self.sides[0] != self.sides[1] && self.unsure < zone
     }
 }
 
@@ -2571,7 +2578,7 @@ impl FlatGap {
 /// Bounded by lines, the piece is a polygon of its plane, and the distance from `to` is
 /// affine along it: its largest size is at a corner. Each corner's distance carries its
 /// rounding (the pin's `PlanePos::signed_distance` bound).
-fn flat_gap(
+pub(crate) fn flat_gap(
     draft: &Draft,
     piece: FaceId,
     own: &Plane,
@@ -2587,7 +2594,7 @@ fn flat_gap(
     let c = own.frame().z().dot(normal);
     let base = own.frame().origin();
     let (mut positive, mut negative) = (false, false);
-    let (mut apart, mut least) = (0.0_f64, 0.0_f64);
+    let (mut apart, mut least, mut unsure) = (0.0_f64, 0.0_f64, 0.0_f64);
     let mut gap: f64 = 0.0;
     for u in face.uses() {
         step(budget, stop)?;
@@ -2617,9 +2624,13 @@ fn flat_gap(
         let v = (c * b - a) * c.signum();
         let size = 2.0 * x.to_vec().length() + origin.to_vec().length() + base.to_vec().length();
         let err = gamma(32) * size;
-        positive |= u > err && v > err;
-        negative |= u < -err && v < -err;
+        let (before, behind) = (u > err && v > err, u < -err && v < -err);
+        positive |= before;
+        negative |= behind;
         let foot = u.abs().max(v.abs());
+        if !before && !behind {
+            unsure = unsure.max(foot + err);
+        }
         apart = apart.max(foot + err);
         least = least.max(foot - err);
     }
@@ -2629,6 +2640,7 @@ fn flat_gap(
         apart,
         least,
         sides: [positive, negative],
+        unsure,
     }))
 }
 

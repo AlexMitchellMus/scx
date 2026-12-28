@@ -200,6 +200,46 @@ fn a_ball_a_hair_off_a_cones_axis_away_from_its_seam_touches_it_in_a_circle() {
     }
 }
 
+/// PF11324: a ball 2e-6 past the inscribed radius with its centre 9e-6 off the cone's axis stands out of
+/// the wall by more than that on one side and inside it on the other. The section puts it on the axis, and
+/// each operation is right for the ball moved there, by less than the resolution. (Off towards the seam or
+/// away from it by more than half the resolution the cut fails before any band is read.)
+#[test]
+fn a_ball_farther_off_the_axis_than_it_stands_out_is_the_ball_on_the_axis() {
+    use BooleanOp::{Intersect, Subtract, Union};
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+    let shell = cone(
+        &frame(Point3::ORIGIN),
+        [12.0, 2.0].map(Length::from_mm),
+        Length::from_mm(10.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let r = 7.0 / 2f64.sqrt() + 2e-6;
+    let run = |off: [f64; 2], op: BooleanOp| {
+        let at = frame(Point3::new(off[0], off[1], 5.0));
+        let ball = sphere(&at, Length::from_mm(r), &doc).unwrap().body;
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = boolean(&shell, &ball, op, &mut cx)
+            .unwrap_or_else(|e| panic!("{off:?} {op:?}: {e:?}"))
+            .body;
+        let found = scx_check::check(&body, &mut cx, Scope::Full).unwrap();
+        assert!(found.is_clean(), "{off:?} {op:?}: {:?}", found.list);
+        volume(&body)
+    };
+    // the wall's ring the two disagree on, a resolution thick
+    let ring = 2.0 * PI * r * 2.0 * (2.0 * r * 1.1e-5).sqrt() * 1e-5;
+    for op in [Union, Intersect, Subtract] {
+        let on = run([0.0, 0.0], op);
+        for off in [[0.0, 9e-6], [0.0, -9e-6]] {
+            let got = run(off, op);
+            assert!((got - on).abs() <= ring, "{off:?} {op:?}: {got} for {on}");
+        }
+    }
+}
+
 /// PF10201: a ball of radius 5000 a hair past a rod of its radius crosses it in two circles
 /// `sqrt(2 r past)` to either side of the one they touch along, 1e-3 to 0.2 here, and each operation
 /// keeps an edge on both. The check follows the body on both.

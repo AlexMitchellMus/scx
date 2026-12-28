@@ -32,6 +32,7 @@
 use core::f64::consts::TAU;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use scx_brep::op::{
@@ -103,7 +104,7 @@ const PARALLEL: f64 = 0.5;
 /// lamina, the one kind both its sides are (solid for a wall, void for a lamina). A wall
 /// or lamina is kept facing as its operand face did: `back` is that face's material side.
 #[derive(Debug, Clone, Copy)]
-struct Kept {
+pub(crate) struct Kept {
     side: Side,
     of: FaceId,
     back: bool,
@@ -458,41 +459,54 @@ pub(crate) fn kept_apart(
 }
 
 /// A strip of two planes ([`Classes::strips`], [`Classes::apart`]) whose far edge lies on a third
-/// face as well, one of the operand whose wall the strip runs along: that operand is there no
-/// thicker than the coincidence past the edge (PF11324). The edge was read as on both walls, and the
+/// face as well, one of the operand whose wall the strip runs along: that operand is there not
+/// established to be thicker than the coincidence past the edge (PF11324). The edge was read as on
+/// both walls, and the
 /// operand's thin end between them is gone from the draft.
-struct ThirdWall {
+pub(crate) struct ThirdWall {
     /// The strip's faces, `a`'s then `b`'s, named in the refusal.
     faces: [FaceId; 2],
     /// The strip's two pieces.
     strip: [FaceId; 2],
-    /// Every piece at the edge.
-    at: BTreeSet<FaceId>,
+    /// The pieces at the edge, one reading for all the third faces there.
+    at: Rc<AtEdge>,
     /// The third face's piece there.
     piece: FaceId,
-    /// The normals of the plane pieces at the edge.
-    planes: BTreeMap<FaceId, Vec3>,
-    /// Whether the edge stands under the resolution off the strip's wall, and the two walls are the
-    /// resolution or more apart there.
+    /// Whether the strip's piece is proved under the resolution off the strip's wall, and the two walls
+    /// are the resolution or more apart at the edge.
     narrowed: bool,
 }
 
+/// Every piece at an edge, once and in order, with the normal of one that is a plane's.
+type AtEdge = BTreeMap<FaceId, Option<Vec3>>;
+
 impl ThirdWall {
-    /// Whether the pieces `kept` would show the operand's end thinner than it is: two planes alone
-    /// that leave the edge one way, with no order between them ([`pinch::TIED`]); or, where
-    /// the end is cut away with both pieces of the strip, the solids either side nearer than the
+    /// `n` of this one at an edge of the pieces `at`.
+    #[cfg(test)]
+    pub(crate) fn fan(&self, n: usize, at: &[FaceId]) -> Vec<Self> {
+        let at: Rc<AtEdge> = Rc::new(at.iter().map(|&f| (f, None)).collect());
+        let one = || Self {
+            faces: self.faces,
+            strip: self.strip,
+            at: Rc::clone(&at),
+            piece: self.piece,
+            narrowed: self.narrowed,
+        };
+        (0..n).map(|_| one()).collect()
+    }
+
+    /// Whether the pieces `kept`, those of them `at` the edge, would show the operand's end thinner than
+    /// it may be: two planes alone that leave the edge one way, with no order between them
+    /// ([`pinch::TIED`]); or, where the end is cut away with both pieces of the strip, the solids either side nearer than the
     /// resolution where the gap it leaves is not.
-    fn pinches(&self, kept: &BTreeMap<FaceId, Kept>) -> bool {
-        let at: Vec<FaceId> = (self.at.iter().copied())
-            .filter(|f| kept.contains_key(f))
-            .collect();
+    fn pinches(&self, at: &[FaceId], kept: &BTreeMap<FaceId, Kept>) -> bool {
         // The way out of the material, of a plane that bounds it on one side.
         let out = |f: &FaceId| {
             let k = kept.get(f).filter(|k| k.both.is_none())?;
-            let n = *self.planes.get(f)?;
+            let n = (*self.at.get(f)?)?;
             Some(if k.back { n } else { -n })
         };
-        if let [f, g] = at.as_slice()
+        if let [f, g] = at
             && let (Some(f), Some(g)) = (out(f), out(g))
             && f.dot(g) < 0.0
             && f.cross(g).length() <= pinch::TIED
@@ -505,10 +519,44 @@ impl ThirdWall {
     }
 }
 
+/// The first of `walls` that the pieces `kept` would pinch ([`ThirdWall::pinches`]): the pieces at an
+/// edge are read once for all the third faces there, which stand next to each other in the list.
+pub(crate) fn pinched<'w>(
+    walls: &'w [ThirdWall],
+    kept: &BTreeMap<FaceId, Kept>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<&'w ThirdWall>, BooleanError> {
+    let mut read: Option<&Rc<AtEdge>> = None;
+    let mut at = Vec::with_capacity(3);
+    for wall in walls {
+        step(budget, stop)?;
+        if !read.is_some_and(|r| Rc::ptr_eq(r, &wall.at)) {
+            read = Some(&wall.at);
+            at.clear();
+            for f in wall.at.keys() {
+                step(budget, stop)?;
+                if kept.contains_key(f) {
+                    at.push(*f);
+                    // three say as much as more
+                    if at.len() == 3 {
+                        break;
+                    }
+                }
+            }
+        }
+        if wall.pinches(&at, kept) {
+            return Ok(Some(wall));
+        }
+    }
+    Ok(None)
+}
+
 /// Each [`ThirdWall`] of the strips of two planes, read before the selection removes a piece.
 ///
-/// perf: per strip, its outline's edges' faces; a foot at each end of an edge a third face is at.
-fn third_walls(
+/// perf: per strip, its outline twice (its height off the wall where a third face is found) and its
+/// edges' faces; a foot at each end of an edge a third face is at. Each is paid for before it is read.
+pub(crate) fn third_walls(
     ops: Operands<'_>,
     m: &Imprint,
     cls: &Classes,
@@ -518,9 +566,11 @@ fn third_walls(
     let zone = ops.a.resolution().zone().mm();
     let mut out = Vec::new();
     // A pair of two places whose pieces a cut keeps as one is in both lists.
-    let pairs: BTreeSet<[FaceId; 2]> = (cls.strips.iter().copied())
-        .chain(cls.apart.iter().map(|a| a.pieces))
-        .collect();
+    let mut pairs = BTreeSet::new();
+    for strip in (cls.strips.iter().copied()).chain(cls.apart.iter().map(|a| a.pieces)) {
+        step(budget, stop)?;
+        pairs.insert(strip);
+    }
     for strip in pairs {
         let [Some(&(_, ga)), Some(&(_, gb))] = strip.map(|p| cls.owner.get(&p)) else {
             return Err(BooleanError::Defect(BooleanDefect::Build));
@@ -532,22 +582,25 @@ fn third_walls(
             let (Surface::Plane(_), Surface::Plane(w)) = (piece.surface(), wall.surface()) else {
                 continue;
             };
-            let under = crate::guard::piece_within_plane(wall.surface(), piece, zone).is_some();
+            let mut under = None;
             for u in piece.uses() {
-                stop.check()?;
-                budget.charge(1)?;
+                step(budget, stop)?;
                 let (Some(e), Some(s), Some(z)) = (u.edge(), u.start(), u.end()) else {
                     continue;
                 };
-                let at: BTreeSet<FaceId> = e.fins().map(|x| x.face).collect();
-                budget.charge(at.len() as u64)?;
-                let planes: BTreeMap<FaceId, Vec3> = (at.iter())
-                    .filter_map(|&f| match m.draft.face(f)?.surface() {
-                        Surface::Plane(t) => Some((f, t.frame().z().as_vec())),
-                        _ => None,
-                    })
-                    .collect();
-                for &f in &at {
+                let mut at = AtEdge::new();
+                for x in e.fins() {
+                    step(budget, stop)?;
+                    at.entry(x.face).or_insert_with(|| {
+                        match m.draft.face(x.face).map(scx_brep::Face::surface) {
+                            Some(Surface::Plane(t)) => Some(t.frame().z().as_vec()),
+                            _ => None,
+                        }
+                    });
+                }
+                let at = Rc::new(at);
+                for &f in at.keys() {
+                    step(budget, stop)?;
                     let Some(&(on, h)) = cls.owner.get(&f) else {
                         continue;
                     };
@@ -556,6 +609,15 @@ fn third_walls(
                     }
                     let Some(third) = ops.of(side).face(h) else {
                         continue;
+                    };
+                    let under = if let Some(known) = under {
+                        known
+                    } else {
+                        for _ in piece.uses() {
+                            step(budget, stop)?;
+                        }
+                        let read = crate::guard::piece_within_plane(wall.surface(), piece, zone);
+                        *under.insert(read.is_some())
                     };
                     let mut apart = 0.0_f64;
                     for x in [s.point(), z.point()] {
@@ -566,9 +628,8 @@ fn third_walls(
                     out.push(ThirdWall {
                         faces: [ga, gb],
                         strip,
-                        at: at.clone(),
+                        at: Rc::clone(&at),
                         piece: f,
-                        planes: planes.clone(),
                         narrowed: under && apart >= zone,
                     });
                 }
@@ -1554,12 +1615,10 @@ fn selected(
             m.draft.remove_face(f);
         }
     }
-    for wall in &third_walls {
-        if wall.pinches(&kept) {
-            return Err(BooleanError::Refused(
-                BooleanRefusal::ThinnerThanResolution { faces: wall.faces },
-            ));
-        }
+    if let Some(wall) = pinched(&third_walls, &kept, budget, stop)? {
+        return Err(BooleanError::Refused(
+            BooleanRefusal::ThinnerThanResolution { faces: wall.faces },
+        ));
     }
     if unites {
         for (pair, f, side, area) in crevice_roof(

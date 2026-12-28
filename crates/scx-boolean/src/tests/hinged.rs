@@ -14,17 +14,20 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 use scx_testkit::bodies::made::{Span, extrude};
 
 use super::run;
-use crate::build::{Place, Told, kept_apart};
+use super::whole::volume;
+use crate::build::{Place, Told, kept_apart, pinched, third_walls};
 use crate::cells::{Labels, Rule};
-use crate::classify::{Class, Reading, Strips, classify, strips};
+use crate::classify::{Class, Reading, Strips, classify, flat_gap, strips};
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
 use crate::imprint::{Dangling, Imprint, imprint};
-use crate::plane_strip::{clear_between, plane_strip_class};
+use crate::plane_strip::{Between, plane_strip_class};
 use crate::{BooleanError, BooleanOp, NoItems, boolean};
 
 /// The section `points` (x, then z), extruded over `y`.
@@ -131,7 +134,7 @@ fn a_wall_between_a_point_and_its_foot_is_seen() {
     let clear = |a: [f64; 3], b: [f64; 3]| {
         let ends = [a, b].map(|[x, y, z]| Point3::new(x, y, z));
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        clear_between(ops, Side::A, top, ends, &mut budget, &stop).unwrap()
+        (Between::new(ops).clear(Side::A, top, ends, &mut budget, &stop)).unwrap()
     };
     // Over the top, and beside either wall on one side of it, however near.
     assert!(clear([7.0, 0.0, 20.0], [7.0, 0.0, 20.0 + 9e-6]));
@@ -142,6 +145,171 @@ fn a_wall_between_a_point_and_its_foot_is_seen() {
     assert!(!clear([4.0 - 4e-6, 0.0, 18.0], [4.0 + 4e-6, 0.0, 18.0]));
     // Across the flat wall's plane above the wall.
     assert!(clear([10.0 - 4e-6, 0.0, 21.0], [10.0 + 4e-6, 0.0, 21.0]));
+}
+
+/// A run that leaves the body through a wall neither of its ends has its foot on: a pyramid upside down,
+/// `max(|x|, |y|) <= z`, under the plane `z + 1.25 y = 2.09375`. The point `(0.5, 0.875, 1)` of that plane is
+/// the foot of `(0.5, -0.375, 0)`, and the run between them passes through the wall `x = z` at
+/// `(0.5, 0.25, 0.5)`; the ends' feet on that wall are beside it. A run along the same way that stays
+/// inside is clear. Every step is paid for before it is taken, and the stop is asked.
+#[test]
+fn a_run_through_a_wall_beside_its_ends_feet_is_seen() {
+    let v = |half: f64| [[0.0, 0.0], [half, half], [-half, half]];
+    let along_y = prism(&v(100.0), [-150.0, 150.0]);
+    let along_x = {
+        let doc = Document::default();
+        let q = v(100.0).map(|[y, z]| Point2::new(y, z));
+        let sides = (0..3)
+            .map(|i| Segment::line(q[i], q[(i + 1) % 3]))
+            .collect();
+        let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+        let f = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+        let span = Span::new(Length::from_mm(-150.0), Length::from_mm(150.0));
+        extrude(&region, &f, span, &doc).unwrap().body
+    };
+    let over = {
+        let doc = Document::default();
+        let at = |y: f64| Point2::new(y, 2.09375 - 1.25 * y);
+        let q = [at(-200.0), at(200.0), Point2::new(200.0, 500.0)];
+        let sides = (0..3)
+            .map(|i| Segment::line(q[i], q[(i + 1) % 3]))
+            .collect();
+        let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+        let f = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+        let span = Span::new(Length::from_mm(-200.0), Length::from_mm(200.0));
+        extrude(&region, &f, span, &doc).unwrap().body
+    };
+    let whole = done(&along_y, &along_x, BooleanOp::Intersect).body;
+    let body = done(&whole, &over, BooleanOp::Subtract).body;
+    assert_eq!(body.faces().count(), 6);
+    let foot = Point3::new(0.5, 0.875, 1.0);
+    let ops = Operands { a: &body, b: &body };
+    let g = (body.faces())
+        .find(|f| {
+            let n = f
+                .surface()
+                .normal(Point2::new(0.0, 0.0), [Approach::Above; 2]);
+            n.is_some_and(|n| n.y.abs() > 0.75)
+        })
+        .unwrap();
+    let ask = |to: Point3, limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let got = (|| {
+            let mut between = Between::new(ops);
+            let on = between.foot(Side::A, g, to, &mut budget, stop)?.unwrap();
+            assert!((on.point - foot).length() < 1e-12);
+            between.clear(Side::A, g.id(), [on.point, to], &mut budget, stop)
+        })();
+        (got, budget.used())
+    };
+    let through = Point3::new(0.5, -0.375, 0.0);
+    let short = foot + (through - foot) * 0.4;
+    for (to, clear) in [(through, false), (short, true)] {
+        let (got, work) = ask(to, u64::MAX, &Stop::new());
+        assert_eq!(got.unwrap(), clear, "{to:?}");
+        for limit in 0..work {
+            let (got, did) = ask(to, limit, &Stop::new());
+            assert!(matches!(got, Err(BooleanError::Exhausted { .. })));
+            assert_eq!(did, limit + 1);
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (got, did) = ask(to, u64::MAX, &stop);
+        assert!(matches!(got, Err(BooleanError::Cancelled)));
+        assert_eq!(did, 0);
+    }
+}
+
+/// What the corners of a top say of another top 1e-8 over it at one end and `under` below it at the other,
+/// 130 m out: one order to 1e-9, the other not proved, and what may stand that way bounded; a crossing at
+/// 1e-8.
+#[test]
+fn an_order_is_told_only_past_the_rounding_of_its_place() {
+    let y = [130_000.0, 130_001.0];
+    let a = prism(&[[0.0, -5.0], [1.0, -5.0], [1.0, 0.0], [0.0, 0.0]], y);
+    let top = |b: &Brep| {
+        let up = |f: &scx_brep::Face<'_>| f.bounding_box().unwrap().min().z > -1.0;
+        let f = b.faces().find(up).unwrap();
+        let Surface::Plane(p) = f.surface() else {
+            panic!("a top is a plane");
+        };
+        (f.id(), *p)
+    };
+    for (under, one_sided, crosses) in [
+        (0.0, true, false),
+        (1e-10, true, false),
+        (1e-9, true, false),
+        (1e-8, false, true),
+    ] {
+        let b = prism(&[[0.0, -6.0], [1.0, -6.0], [1.0, -under], [0.0, 1e-8]], y);
+        let ((f, own), (_, to)) = (top(&a), top(&b));
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let gap = flat_gap(&a.edit(), f, &own, &to, &mut budget, &stop)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (gap.one_sided(1e-5), gap.crosses()),
+            (one_sided, crosses),
+            "{under:e} {gap:?}"
+        );
+        // Not where the part that is not told could be as thick as the resolution.
+        assert!(!gap.one_sided(1e-12), "{under:e} {gap:?}");
+    }
+}
+
+/// The cube and a block sunk 2 mm into its top, its end wall 1e-13 inside the cube's at its foot and 4e-6
+/// past it at the cube's top. The foot's side is not proved, and nothing is made of it: the wedge that is
+/// proved stays in the union and out of the common part, exact.
+#[test]
+fn a_corner_within_rounding_does_not_cost_the_wedge_beside_it() {
+    let past = 4e-6;
+    let sunk = [
+        [-5.0, 18.0],
+        [10.0 - 1e-13, 18.0],
+        [10.0 + 11.0 * past, 40.0],
+        [-5.0, 40.0],
+    ];
+    let (a, b) = (cube(), prism(&sunk, [-10.0, 10.0]));
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        // the wedge: 20 mm of a triangle 2 high and 4e-6 wide
+        for (op, want) in [
+            (BooleanOp::Union, 14_000.0 + 20.0 * past * 121.0),
+            (BooleanOp::Intersect, 600.0),
+        ] {
+            let got = volume(&done(x, y, op).body);
+            assert!((got - want).abs() < 1e-8, "{op:?}: {got} for {want}");
+        }
+    }
+}
+
+/// Two blocks whose tops cross by less than the rounding of where they stand: 1 mm wide and 130 m out,
+/// the second's 1e-8 over the first's at one end and 1e-10 under it at the other. The corners tell one
+/// order only. Each operation is right to the rounding there.
+#[test]
+fn tops_that_cross_within_the_rounding_of_their_place() {
+    let y = [130_000.0, 130_001.0];
+    let a = prism(&[[0.0, -5.0], [1.0, -5.0], [1.0, 0.0], [0.0, 0.0]], y);
+    let b = prism(&[[0.0, -6.0], [1.0, -6.0], [1.0, -1e-10], [0.0, 1e-8]], y);
+    for (x, z, own) in [(&a, &b, 0.0), (&b, &a, 1.0)] {
+        for (op, want) in [
+            (BooleanOp::Union, 6.0),
+            (BooleanOp::Intersect, 5.0),
+            (BooleanOp::Subtract, own),
+        ] {
+            let body = done(x, z, op).body;
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(found.is_clean(), "{op:?} {:?}", found.list);
+            let got = if body.faces().count() == 0 {
+                0.0
+            } else {
+                volume(&body)
+            };
+            assert!((got - want).abs() < 1e-7, "{op:?}: {got} for {want}");
+        }
+    }
 }
 
 /// The cube and a block sunk 2 mm into its top, their end walls 4e-6 to either side of each other,
@@ -428,6 +596,97 @@ fn many_dropped_pieces_are_asked_and_named_in_one_pass() {
     assert_eq!(did, 0);
 }
 
+/// A block under a roof of `n` ridges along x, its end wall leaning from `x = 10.000025` at z = 12 to 5e-6
+/// inside x = 10 at the ridges.
+fn ridged(n: u32) -> Brep {
+    let mut points = vec![Point2::new(-8.0, 5.0), Point2::new(8.0, 5.0)];
+    for i in 0..=2 * n {
+        let y = 8.0 - 16.0 * f64::from(i) / f64::from(2 * n);
+        points.push(Point2::new(y, if i % 2 == 0 { 19.75 } else { 20.0 }));
+    }
+    let next = points.iter().cycle().skip(1);
+    let sides = (points.iter().zip(next))
+        .map(|(a, b)| Segment::line(*a, *b))
+        .collect();
+    let doc = Document::default();
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+    let f = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(12.0));
+    let whole = extrude(&region, &f, span, &doc).unwrap().body;
+    let at = |z: f64| 10.0 - 5e-6 + 3e-5 / 8.0 * (20.0 - z);
+    let past = [[at(4.0), 4.0], [30.0, 4.0], [30.0, 21.0], [at(21.0), 21.0]];
+    done(&whole, &prism(&past, [-9.0, 9.0]), BooleanOp::Subtract).body
+}
+
+/// The third walls at a strip's far edges, for one strip whose upper outline is a row of ridges, each of
+/// its edges on both walls of a plate 1.1e-5 thick: the outline and the pieces at each edge are paid for
+/// before they are read, and a piece once, not again for each other one. So is a fan of pieces at one
+/// edge, when it is asked what is kept of it.
+#[test]
+fn third_walls_are_found_within_their_grant() {
+    let mut works = Vec::new();
+    for n in [8, 16, 32] {
+        let plate = [
+            [10.0 - 1.1e-5, 0.0],
+            [10.0, 0.0],
+            [10.0, 25.0],
+            [10.0 - 1.1e-5, 25.0],
+        ];
+        let (a, b) = (ridged(n), prism(&plate, [-10.0, 10.0]));
+        let ops = Operands { a: &a, b: &b };
+        let (f, m) = met(ops);
+        let read = Reading::certified(Proofs::Prove);
+        let c = classify(ops, &f, &m, read, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let ask = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let got = third_walls(ops, &m, &c, &mut budget, stop);
+            (got, budget.used())
+        };
+        let (got, work) = ask(u64::MAX, &Stop::new());
+        let walls = got.unwrap();
+        let [one] = c.apart.as_slice() else {
+            panic!("{:?}", c.apart);
+        };
+        let corners = m.draft.face(one.pieces[0]).unwrap().uses().count();
+        assert!(corners > 2 * n as usize && walls.len() > 4 * n as usize);
+        works.push(work);
+        if n > 8 {
+            continue;
+        }
+        for limit in 0..work {
+            let (short, did) = ask(limit, &Stop::new());
+            assert!(matches!(short, Err(BooleanError::Exhausted { .. })));
+            assert_eq!(did, limit + 1);
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (stopped, did) = ask(u64::MAX, &stop);
+        assert!(matches!(stopped, Err(BooleanError::Cancelled)));
+        assert_eq!(did, 0);
+        // a fan of 500 pieces with 100 third faces among them: 500 and 100, not 500 times 100
+        let fan: Vec<FaceId> = (100..600).map(FaceId::from_raw).collect();
+        let fan = walls[0].fan(100, &fan);
+        let kept = BTreeMap::new();
+        for limit in [0, 1, 499, 599, 600] {
+            let mut budget = Budget::new(limit);
+            let got = pinched(&fan, &kept, &mut budget, &Stop::new());
+            if limit < 600 {
+                assert!(matches!(got, Err(BooleanError::Exhausted { .. })));
+                assert_eq!(budget.used(), limit + 1);
+            } else {
+                assert!(got.unwrap().is_none());
+                assert_eq!(budget.used(), 600);
+            }
+        }
+        let got = pinched(&fan, &kept, &mut Budget::unlimited(), &stop);
+        assert!(matches!(got, Err(BooleanError::Cancelled)));
+    }
+    assert!(
+        works.windows(2).all(|w| w[1] as f64 <= 2.2 * w[0] as f64),
+        "{works:?}"
+    );
+}
+
 /// A strip of more than 160 corners is classified within its grant: its outline is charged corner by
 /// corner before its inner point is found, and the stop is asked.
 #[test]
@@ -459,7 +718,15 @@ fn a_strip_with_a_long_outline_is_classified_within_its_grant() {
     let farther = matches!(c.class[&pa], Class::Out(_));
     let ask = |limit: u64, stop: &Stop| {
         let mut budget = Budget::new(limit);
-        let got = plane_strip_class(ops, &m, (Side::A, pa), faces, farther, &mut budget, stop);
+        let got = plane_strip_class(
+            &mut Between::new(ops),
+            &m,
+            (Side::A, pa),
+            faces,
+            farther,
+            &mut budget,
+            stop,
+        );
         (got, budget.used())
     };
     let (got, work) = ask(u64::MAX, &Stop::new());

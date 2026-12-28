@@ -173,9 +173,10 @@ fn a_wedge_left_alone_goes_only_under_the_resolution_and_is_named() {
     }
 }
 
-/// A plate that ends no thicker than the resolution past the block's top edge: the cut would leave it
-/// folded to an edge there, front to back, or the block's two parts nearer than the plate is thick.
-/// Refused, naming the strip's two faces.
+/// A plate that cannot be established to be the resolution thick past the block's top edge (at 1.5e-5 less
+/// 5e-6 it is that exactly, which rounding leaves open): the cut would leave it folded to an edge there,
+/// front to back, or the block's two parts nearer than the plate is thick. Refused, naming the strip's two
+/// faces.
 #[test]
 fn a_plate_that_would_be_folded_or_narrowed_at_the_strips_edge_is_refused() {
     let mut other = Vec::new();

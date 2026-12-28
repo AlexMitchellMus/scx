@@ -15,8 +15,8 @@
 //! middles; one that is not proved to stay clear leaves a region whose place is not told, and the
 //! pair is refused.
 //!
-//! **The proof**, as the pin reads it. The ball's centre lies within the intersection
-//! tolerance `t` of the cone's axis. The band's piece is bounded by two circles about the axis
+//! **The proof**, as the pin reads it, for a ball whose centre lies on the cone's axis; `t` is the
+//! intersection tolerance. The band's piece is bounded by two circles about the axis
 //! (each closed, with at most one run of other edges, a seam, from one to the other), and the
 //! other operand has a piece bounded by the same two circles, each within half the sagitta of
 //! the other's; every circle lies within half the sagitta of both surfaces. The sagitta of the
@@ -29,9 +29,13 @@
 //!
 //! Deviations from the pin, both where scx builds a ball off the axis as the pin reads it
 //! (`scx_ssi`'s coaxial pairs, PF4383) and the pin classifies the bands by its radial sectors
-//! instead (it finds them coincident and drops one): a circle's distance from the ball's
-//! centre is read within half the sagitta plus the centre's distance from the axis (the pin's
-//! circles are about the axis, so round each that distance moves by up to as much), and the
+//! instead (it finds them coincident and drops one). The circles are then those of the ball with its
+//! centre moved, onto the axis or to where it stands in the plane of the axis and the cone's seam,
+//! and the proof holds of that ball: the bands are on one side of each other all round it. It says
+//! nothing of the ball as stored, which off the axis by more than the sagitta stands the other way
+//! on a part of the circle. So the move is held to the resolution, and both circles have to be on
+//! one ball moved by no more than that: the class is right for operands the resolution or less from
+//! those given, and no wall or gap it closes or opens is thicker. And the
 //! seam may be split in two by the touch point where the ball's own seam circle meets the
 //! cone at the band's middle.
 
@@ -45,9 +49,9 @@ use scx_surface::Surface;
 
 use crate::classify::{Class, class_of};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
-use crate::geom::{Operands, Side, face_foot};
+use crate::geom::{Operands, Side};
 use crate::imprint::Imprint;
-use crate::plane_strip::clear_between;
+use crate::plane_strip::Between;
 
 /// The length of the cross product of two unit axes within which they are parallel (the
 /// pin's `PARALLEL`).
@@ -73,13 +77,14 @@ struct Ring {
 // perf: a surface-kind check per face of the other operand; the rings read only where a cone
 // meets a ball centred on its axis; for a band, one walk of the other's face boxes about a point.
 pub(crate) fn band_class(
-    ops: Operands<'_>,
+    between: &mut Between<'_>,
     m: &Imprint,
     side: Side,
     f: FaceId,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Class>, BooleanError> {
+    let ops = between.ops;
     let Some(Beside {
         faces: [mine, g],
         middle,
@@ -90,13 +95,15 @@ pub(crate) fn band_class(
     };
     let (other, defect) = (side.other(), || BooleanError::Defect(BooleanDefect::Draft));
     let across = ops.of(other).face(g).ok_or_else(defect)?;
-    let foot = face_foot(across, other, middle, budget, stop)?;
     let faces = match side {
         Side::A => [mine, g],
         Side::B => [g, mine],
     };
     let refused = || BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { faces });
-    if !clear_between(ops, other, g, [foot.point, middle], budget, stop)? {
+    let Some(foot) = between.foot(other, across, middle, budget, stop)? else {
+        return Err(refused());
+    };
+    if !between.clear(other, g, [foot.point, middle], budget, stop)? {
         return Err(refused());
     }
     let normal = across
@@ -125,8 +132,9 @@ struct Beside {
 /// The pair the module's proof gives the draft face `f` of `side`; `None` where the proof does not
 /// hold.
 fn beside(ops: Operands<'_>, m: &Imprint, side: Side, f: FaceId) -> Option<Beside> {
+    let zone = ops.a.resolution().zone().mm();
     // the pin's `xsect_tol_3d` at normal size: twice the zone tolerance
-    let reach = 2.0 * ops.a.resolution().zone().mm();
+    let reach = 2.0 * zone;
     let &(_, mine) = m
         .pieces
         .iter()
@@ -149,7 +157,8 @@ fn beside(ops: Operands<'_>, m: &Imprint, side: Side, f: FaceId) -> Option<Besid
         let radius = ball.radius().mm();
         let over = centre - cone.frame().origin();
         let up = over.dot(axis);
-        if (over - axis * up).length() > reach {
+        let off = (over - axis * up).length();
+        if off > zone {
             continue;
         }
         let Some([low, high]) = rings(m, f, centre, axis, reach) else {
@@ -170,11 +179,18 @@ fn beside(ops: Operands<'_>, m: &Imprint, side: Side, f: FaceId) -> Option<Besid
         let same = |a: &Ring, b: &Ring| {
             fmath::hypot(a.radius - b.radius, a.height - b.height) <= 0.5 * apart
         };
-        // the ball's centre `off` from the axis moves each circle's distance from it by up
-        // to `off` round the circle
-        let off = (over - axis * up).length();
+        // Both circles on one ball, its centre moved square to the axis by no more than it stands
+        // off it (the module docs): a move by `s` changes a circle's distance from the centre by
+        // `s` times the slope of the ray to it.
+        let over_ball = |r: &Ring| {
+            let far = fmath::hypot(r.radius, r.height);
+            (far - radius, r.radius / far)
+        };
+        let [(e, c), (h, d)] = [over_ball(&low), over_ball(&high)];
+        let moved = ((e * c + h * d) / (c * c + d * d)).clamp(-off, off);
         let on_both = |r: &Ring| {
-            (fmath::hypot(r.radius, r.height) - radius).abs() <= 0.5 * apart + off
+            let (e, c) = over_ball(r);
+            (e - moved * c).abs() <= 0.5 * apart
                 && (cone.radius().mm() + cone.slope() * (up + r.height) - r.radius).abs()
                     <= 0.5 * apart
         };
