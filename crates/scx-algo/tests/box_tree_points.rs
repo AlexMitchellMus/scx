@@ -7,7 +7,7 @@
 
 #![allow(clippy::pedantic, clippy::unwrap_used, clippy::indexing_slicing)]
 
-use scx_algo::box_tree::BoxTree;
+use scx_algo::box_tree::{Bounds, BoxTree};
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Point3;
 
@@ -49,4 +49,43 @@ fn a_point_query_holds_every_point_within_tol_in_index_order() {
     let p = Point3::new(500.0, 0.0, 0.0);
     assert!(tree.overlapping(&point_box(p), 1.0).contains(&501));
     assert!(!tree.overlapping(&point_box(p), 1.0 - 1e-9).contains(&501));
+}
+
+/// An interval that may hold a NaN bound, which no extent does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Span(f64, f64);
+
+impl Bounds for Span {
+    type Axis = ();
+    const AXES: &'static [()] = &[()];
+    fn lo(&self, (): ()) -> f64 {
+        self.0
+    }
+    fn hi(&self, (): ()) -> f64 {
+        self.1
+    }
+    fn union(&self, other: &Self) -> Self {
+        Self(self.0.min(other.0), self.1.max(other.1))
+    }
+    fn are_disjoint(&self, other: &Self, tol: f64) -> bool {
+        self.0 - other.1 > tol || other.0 - self.1 > tol
+    }
+}
+
+/// An item that had a NaN bound at the build stays out of the tree: after a refit the queries
+/// find it by its new box, and `bounds` is still the union of the boxes in the tree.
+#[test]
+fn an_item_that_had_a_nan_is_found_after_a_refit_and_is_not_in_the_bounds() {
+    let nan = Span(f64::NAN, 1.0);
+    let new = Span(10.0, 11.0);
+    let mut tree = BoxTree::new(&[Span(0.0, 1.0), nan]);
+    assert_eq!(tree.bounds(), Some(Span(0.0, 1.0)));
+    assert!(tree.refit(1, new));
+    assert_eq!(tree.overlapping(&new, 0.0), [1]);
+    assert_eq!(tree.bounds(), Some(Span(0.0, 1.0)));
+
+    let mut alone = BoxTree::new(&[nan]);
+    assert!(alone.refit(0, new));
+    assert_eq!(alone.overlapping(&new, 0.0), [0]);
+    assert_eq!(alone.bounds(), None);
 }

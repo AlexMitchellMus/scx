@@ -176620,3 +176620,10 @@ Open: both pairs close and a spoke is periodic (`Ambiguous`; PF10402). Where the
 - **Who is reached:** nobody. The one caller, `loft/centerline/along.rs`, integrates from 0 to a parameter in [0, 1].
 - **The comparison test** `t_ode` keeps the pin's record; its reference, a derived copy of the pin's integrator, refuses the same ends and steps, so 111 inputs with an infinite end are scx's by that reference.
 - solidcore has the fault (12 `integral-to-infinity-read-as-zero`; every range of the author's table run at the pin 1551075095). Not changed: `are_same` still takes 1e15 and 1e15 + 500 for one. Tests: the author's two. sampled: none. retries: none.
+
+## PF11217 as built (12-28, PR #2063 by mattiasgronlund): comments in 30 places say what the code does
+- **What was wrong.** The doc comments promised more than the code does, or left a case out: an input that is passed over, refused or not checked, a limit that grows with the size, the formula of a constant. Only comments change, in `scx-algo` and `scx-num`, and two entries of 12's index that stood twice.
+- **One test,** `box_tree_points.rs`: an item that had a NaN bound at the build is found by its new box after a `refit`, and `bounds` does not hold it.
+- **Judged by** a reading of each sentence against its code, and a run of the author's inputs for 19 of the functions and constants: each answers as the new sentence says.
+- **Two sentences name a behaviour that is a question of its own:** `Quadrature::integrate` gives 0 for a range shorter than about 1e-12 of its place (1e-3 at 1e9), and `polyline_outside_rect` can cut away a piece that lies along the side of a turned rectangle.
+- sampled: none. retries: none.
