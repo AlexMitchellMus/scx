@@ -453,10 +453,8 @@ fn the_faces_round_a_turned_edge_are_paid_for() {
     while limit > 0 {
         limit = limit * 3 / 4;
         let got = run(64, 1.0, limit, false);
-        assert!(
-            matches!(got, Err(LocalError::Exhausted { .. })),
-            "{limit}: {got:?}"
-        );
+        let kind = got.as_ref().map(|_| ()).map_err(LocalError::kind);
+        assert_eq!(kind, Err(ErrorKind::Exhausted), "{limit}: {got:?}");
     }
     assert!(run(64, 1.0, many, false).is_ok());
     assert!(matches!(
