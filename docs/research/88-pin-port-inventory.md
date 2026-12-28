@@ -176645,3 +176645,9 @@ Open: both pairs close and a spoke is periodic (`Ambiguous`; PF10402). Where the
 - **As before:** a segment shorter than 1e-12 is measured from its start only.
 - **The comparison test:** one recorded input of `ps_loop`, 5526, differs from the pin. The check now judges a query near a segment. It takes a set that is not small only where the pin must miss a query: a segment within the tolerance, no point within it, and each near segment in one quadrant (`near_in_one_quadrant`; the author's test asked no quadrant, and the middle of nearly any side passed it).
 - solidcore has the fault (12 `loop-boundary-in-one-quadrant-missed`; the square with a cut corner of the author's first test run at the pin 1551075095: `Inside` at the tolerance 0.1). Tests: the author's two. sampled: none. retries: none.
+
+## PF10616 as built (2026-12-28), PR #2279 (maxwxyz), closes #929: text after an AP242 identifier
+- A `FILE_SCHEMA` name with anything but whitespace after the identifier's closing brace is AP242 without an edition, with `Doubt::TextAfterIdentifier` (at most 80 characters of the text). Before, the rest was dropped and the first identifier's edition was taken as certain; the pin still does that. The bodies are read as before.
+- A doubt repeats no control character: a tab or line break is a space (U+2028 and U+2029 too), any other is U+FFFD.
+- Unchanged: a name with one identifier, one without its closing brace, AP203 and AP214 names, and the first known name of a list deciding.
+- Tests: scx-p21 `protocol.rs`, scx-step `tests/tp_kernel.rs`. sampled: none. retries: none. slow-downs: none.

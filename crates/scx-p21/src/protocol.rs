@@ -8,8 +8,9 @@
 // Changes: the warning is a typed `Doubt` (was a `String` built in `declared`), its text
 // that of the pin, from `Doubt`'s `Display` (`Doubt::fmt`, new); `Declared::doubt` in place of
 // `Declared::warning`; `known` and `warned` folded into `declared`; `Ap242Edition::number` is
-// `const`; `of_exchange` is new (the schemas of a parsed exchange). `split`, `edition` and
-// `shown` are kept as the pin has them; the tests' let-chain is unrolled
+// `const`; `of_exchange` is new (the schemas of a parsed exchange). `ap242_edition` checks
+// for extra text after the identifier (#929); `shown` replaces control characters; `edition`
+// is as in the pin.
 // Tests: `ap242_without_identifier_is_read_with_a_warning`,
 // `unknown_identifier_is_read_with_a_warning` and `unknown_or_missing_schema_is_read_with_a_warning`
 // are merged into `doubts_are_typed_and_read_as_the_pin_words_them` (the doubts typed, their
@@ -116,6 +117,8 @@ pub enum Doubt {
     /// AP242 with an identifier that names no edition known here (shown, cut to
     /// `MAX_SHOWN` characters).
     UnknownEdition(String),
+    /// Extra text after the closing brace in one AP242 schema name (shown, cut).
+    TextAfterIdentifier(String),
     /// A first schema that is none of AP203, AP214 and AP242 (shown, cut).
     UnknownSchema(String),
     /// No schema at all, or an empty one.
@@ -131,6 +134,10 @@ impl fmt::Display for Doubt {
             Self::UnknownEdition(id) => write!(
                 f,
                 "the file declares AP242 with the identifier {{ {id} }}, which names no edition known here; it is read as AP242"
+            ),
+            Self::TextAfterIdentifier(text) => write!(
+                f,
+                "the file declares AP242 with extra text '{text}' after its identifier"
             ),
             Self::UnknownSchema(s) => write!(
                 f,
@@ -154,7 +161,8 @@ pub struct Declared {
 
 /// The protocol the `FILE_SCHEMA` names `schemas` declare: the first of the first
 /// [`MAX_SCHEMAS`] names that is AP203, AP214 or AP242, compared without case. An AP242
-/// edition comes from the identifier after the name.
+/// edition comes from the identifier after the name. Only whitespace may follow its
+/// closing brace within the same schema string.
 #[must_use]
 pub fn declared(schemas: &[String]) -> Declared {
     let known = |protocol| Declared {
@@ -162,19 +170,15 @@ pub fn declared(schemas: &[String]) -> Declared {
         doubt: None,
     };
     let found = schemas.iter().take(MAX_SCHEMAS).find_map(|schema| {
-        let (name, identifier) = split(schema);
+        let mut parts = schema.splitn(2, '{');
+        let name = parts.next()?.trim();
         let named = |names: &[&str]| names.iter().any(|n| n.eq_ignore_ascii_case(name));
         if name.eq_ignore_ascii_case(AP242) {
-            let edition = identifier.and_then(|(id, closed)| edition(id).filter(|_| closed));
-            Some(match (edition, identifier) {
-                (Some(e), _) => known(Protocol::Ap242(Some(e))),
-                (None, None) => Declared {
+            Some(match ap242_edition(parts.next()) {
+                Ok(e) => known(Protocol::Ap242(Some(e))),
+                Err(doubt) => Declared {
                     protocol: Protocol::Ap242(None),
-                    doubt: Some(Doubt::NoEdition),
-                },
-                (None, Some((id, _))) => Declared {
-                    protocol: Protocol::Ap242(None),
-                    doubt: Some(Doubt::UnknownEdition(shown(id))),
+                    doubt: Some(doubt),
                 },
             })
         } else if named(&AP203) {
@@ -203,20 +207,19 @@ pub fn of_exchange(ex: &Exchange) -> Declared {
     declared(&ex.header.schemas())
 }
 
-/// A schema's name and its identifier, both trimmed: the text inside the braces, and whether
-/// its `}` closes it. An identifier that is not closed names no edition, but is shown in the
-/// doubt.
-fn split(schema: &str) -> (&str, Option<(&str, bool)>) {
-    match schema.split_once('{') {
-        Some((name, rest)) => {
-            let identifier = match rest.split_once('}') {
-                Some((inside, _)) => (inside.trim(), true),
-                None => (rest.trim(), false),
-            };
-            (name.trim(), Some(identifier))
-        }
-        None => (schema.trim(), None),
+/// Check the whole declaration before interpreting the arcs, so that a second
+/// identifier is reported whichever one comes first.
+fn ap242_edition(after_open: Option<&str>) -> Result<Ap242Edition, Doubt> {
+    let rest = after_open.ok_or(Doubt::NoEdition)?;
+    let Some((inside, suffix)) = rest.split_once('}') else {
+        return Err(Doubt::UnknownEdition(shown(rest.trim())));
+    };
+    let extra = suffix.trim();
+    if !extra.is_empty() {
+        return Err(Doubt::TextAfterIdentifier(shown(extra)));
     }
+    let id = inside.trim();
+    edition(id).ok_or_else(|| Doubt::UnknownEdition(shown(id)))
 }
 
 /// The AP242 edition an identifier's arcs name, if it names one.
@@ -235,9 +238,16 @@ fn edition(identifier: &str) -> Option<Ap242Edition> {
     }
 }
 
-/// `text` as a doubt repeats it: at most [`MAX_SHOWN`] characters, then `…`.
+/// `text` as a doubt repeats it: at most [`MAX_SHOWN`] characters, then `…`. A tab or a line
+/// break is a space and any other control character is `U+FFFD`, so that a file's text cannot
+/// start a line of its own in a log or steer a terminal.
 fn shown(text: &str) -> String {
-    let mut chars = text.chars();
+    let mut chars = text.chars().map(|c| match c {
+        '\u{2028}' | '\u{2029}' => ' ',
+        c if !c.is_control() => c,
+        c if c.is_whitespace() => ' ',
+        _ => char::REPLACEMENT_CHARACTER,
+    });
     let mut out: String = chars.by_ref().take(MAX_SHOWN).collect();
     if chars.next().is_some() {
         out.push('…');
@@ -273,15 +283,116 @@ mod tests {
             ("1 0 10303 442 7 1 4", Ap242Edition::Fourth),
             ("1 0 10303 442 5 1 4", Ap242Edition::Fourth),
         ] {
-            assert_eq!(
-                of(&[&ap242(id)]),
-                known(Protocol::Ap242(Some(edition))),
-                "{id}"
-            );
+            let schema = ap242(id);
+            let expected = known(Protocol::Ap242(Some(edition)));
+            assert_eq!(of(&[&schema]), expected, "{id}");
+            assert_eq!(of(&[&format!("{schema} \t\r\n")]), expected, "{id}");
         }
         assert_eq!(
             Protocol::Ap242(Some(Ap242Edition::Fourth)).to_string(),
             "AP242 edition 4"
+        );
+    }
+
+    #[test]
+    fn only_whitespace_may_follow_the_ap242_identifier() {
+        let fourth = ap242("1 0 10303 442 7 1 4");
+        let unknown = ap242("1 0 10303 442 9 1 4");
+        for (first, extra) in [
+            (&fourth, "{ 1 0 10303 442 9 1 4 }"),
+            (&unknown, "{ 1 0 10303 442 7 1 4 }"),
+            (&fourth, "X"),
+        ] {
+            let schema = format!("{first} {extra}");
+            let d = of(&[&schema]);
+            assert_eq!(d.protocol, Protocol::Ap242(None), "{schema}");
+            assert_eq!(
+                d.doubt.unwrap().to_string(),
+                format!("the file declares AP242 with extra text '{extra}' after its identifier")
+            );
+        }
+        // A second name in the list does not belong to the first identifier.
+        assert_eq!(
+            of(&[&fourth, &unknown]),
+            known(Protocol::Ap242(Some(Ap242Edition::Fourth)))
+        );
+        assert_eq!(
+            of(&[&unknown, &fourth]),
+            Declared {
+                protocol: Protocol::Ap242(None),
+                doubt: Some(Doubt::UnknownEdition("1 0 10303 442 9 1 4".into())),
+            }
+        );
+    }
+
+    #[test]
+    fn the_doubt_shows_the_suffix_even_after_a_long_identifier() {
+        let schema = format!("{AP242}{{{}}}{}", "1 ".repeat(100), "é".repeat(81));
+        let d = of(&[&schema]);
+        assert_eq!(d.protocol, Protocol::Ap242(None));
+        assert_eq!(
+            d.doubt,
+            Some(Doubt::TextAfterIdentifier(format!("{}…", "é".repeat(80))))
+        );
+    }
+
+    #[test]
+    fn a_name_that_ends_early_or_holds_two_is_never_certain() {
+        let id = "1 0 10303 442 7 1 4";
+        for (schema, doubt) in [
+            // No closing brace: all of the rest is the identifier.
+            (
+                format!("{AP242} {{ {id} {{ {id}"),
+                Doubt::UnknownEdition(format!("{id} {{ {id}")),
+            ),
+            // A second opening brace inside the first pair.
+            (
+                format!("{AP242} {{ {{ {id} }}"),
+                Doubt::UnknownEdition(format!("{{ {id}")),
+            ),
+            (
+                format!("{AP242} {{ {id} }} }}"),
+                Doubt::TextAfterIdentifier("}".into()),
+            ),
+            // Two whole names in one string, the same edition twice.
+            (
+                format!("{0}, {0}", ap242(id)),
+                Doubt::TextAfterIdentifier(format!(", {}", ap242(id))),
+            ),
+        ] {
+            let d = of(&[&schema]);
+            assert_eq!(d.protocol, Protocol::Ap242(None), "{schema}");
+            assert_eq!(d.doubt, Some(doubt), "{schema}");
+        }
+    }
+
+    /// `\X\` in a Part 21 string can name any byte, a line break or an escape among them.
+    #[test]
+    fn a_doubt_repeats_no_control_character() {
+        let schema = format!("{} X\\X\\0A\\X\\1B[2J", ap242("1 0 10303 442 7 1 4"));
+        let t = format!("ISO-10303-21;HEADER;FILE_SCHEMA(('{schema}'));ENDSEC;END-ISO-10303-21;");
+        let ex = crate::parse(&t).unwrap().exchange;
+        assert!(ex.header.schemas()[0].contains("X\n\u{1b}[2J"));
+        assert_eq!(
+            of_exchange(&ex).doubt,
+            Some(Doubt::TextAfterIdentifier("X \u{fffd}[2J".into()))
+        );
+        // The line and paragraph separators, which are no control characters.
+        for separator in ["2028", "2029"] {
+            let schema = format!("{} A\\X2\\{separator}\\X0\\B", ap242("1 0 10303 442 7 1 4"));
+            let t =
+                format!("ISO-10303-21;HEADER;FILE_SCHEMA(('{schema}'));ENDSEC;END-ISO-10303-21;");
+            let ex = crate::parse(&t).unwrap().exchange;
+            assert!(!ex.header.schemas()[0].contains("A B"), "{separator}");
+            assert_eq!(
+                of_exchange(&ex).doubt,
+                Some(Doubt::TextAfterIdentifier("A B".into())),
+                "{separator}"
+            );
+        }
+        assert_eq!(
+            of(&["A\r\nB\u{85}\0"]).doubt,
+            Some(Doubt::UnknownSchema("A  B \u{fffd}".into()))
         );
     }
 
@@ -454,8 +565,10 @@ mod tests {
             }
             // The first schema decides when it is AP242 with a known identifier.
             if let Some(first) = schemas.first()
-                && let (name, Some((id, true))) = split(first)
-                && let Some(edition) = edition(id).filter(|_| name.eq_ignore_ascii_case(AP242))
+                && let Some((name, rest)) = first.split_once('{')
+                && name.trim().eq_ignore_ascii_case(AP242)
+                && let Some(id) = rest.trim_end().strip_suffix('}')
+                && let Some(edition) = edition(id)
             {
                 assert_eq!(d, known(Protocol::Ap242(Some(edition))), "{first:?}");
             }
