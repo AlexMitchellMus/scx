@@ -159,6 +159,7 @@ mod alike_tests;
 mod circle_cut_tests;
 #[cfg(test)]
 mod closure_tests;
+pub(crate) mod cone_pair;
 mod continued;
 mod ends_short;
 mod flip;
@@ -1560,6 +1561,7 @@ fn replace_once(
         noded: Vec::new(),
         turns: BTreeMap::new(),
         node_runs: Vec::new(),
+        cone_pairs: cone_pair::ConePairs::default(),
         held: crate::delete::Held::WORLD,
     };
     for (face, surface) in with {
@@ -2704,6 +2706,8 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) turns: BTreeMap<EdgeId, turned::Turn>,
     /// The certified runs of traced crossings beside their crossing nodes ([`NodeRun`]).
     pub(crate) node_runs: Vec<NodeRun>,
+    /// The cone bands told to turn with the one beside them, or not, in this plan.
+    pub(crate) cone_pairs: cone_pair::ConePairs,
     /// The frame the heal's reach is held in ([`crate::delete::Held`], PF808).
     pub(crate) held: crate::delete::Held,
     /// A shell's open faces, which stay ([`replace_faces_opened`]).
@@ -3669,6 +3673,7 @@ impl Work<'_, '_> {
 
     fn plan(&mut self) -> Result<Plan, LocalError> {
         let body = self.body;
+        self.cone_pairs = cone_pair::ConePairs::default();
         // The replaced faces' edges, the neighbours and the supported kinds.
         let mut changed: BTreeSet<EdgeId> = BTreeSet::new();
         let mut seams: BTreeSet<EdgeId> = BTreeSet::new();
@@ -5428,65 +5433,16 @@ impl Work<'_, '_> {
                 (Ok(a), Ok(b)) => a.x() == b.x() && a.z() == b.z(),
                 _ => false,
             };
-        // When two cone bands share a complete rim, their seam
-        // vertex is common even if the two zero angles differ. If
-        // their frames turn together, keep each seam's own angle.
-        // Leave an independently replaced band to the usual placement,
-        // and a pair whose new zero angles already meet at the rim.
-        let pair = match (&old, &new) {
-            (Surface::Cone(a), Surface::Cone(b))
-                if !same
-                    && a.sense() == b.sense()
-                    && a.radius() == b.radius()
-                    && a.half_angle() == b.half_angle() =>
-            {
-                let turned = |g, rim: f64| {
-                    let Surface::Cone(c) = self.body.face(g)?.surface() else {
-                        return None;
-                    };
-                    let Surface::Cone(d) = self.new.get(&g)? else {
-                        return None;
-                    };
-                    let on = |t: &Frame, v: Vec3| {
-                        Vec3::new(
-                            t.x().as_vec().dot(v),
-                            t.y().as_vec().dot(v),
-                            t.z().as_vec().dot(v),
-                        )
-                    };
-                    let agrees = |x: Vec3, y: Vec3| {
-                        (on(a.frame(), x) - on(b.frame(), y)).length()
-                            <= scx_num::certified::gamma(32)
-                    };
-                    let zeros = b.frame().x().as_vec() - d.frame().x().as_vec();
-                    Some(
-                        zeros.length() * rim > self.tol
-                            && c.sense() == d.sense()
-                            && c.radius() == d.radius()
-                            && c.half_angle() == d.half_angle()
-                            && agrees(c.frame().x().as_vec(), d.frame().x().as_vec())
-                            && agrees(c.frame().z().as_vec(), d.frame().z().as_vec()),
-                    )
-                };
-                self.body.face(f).is_some_and(|face| {
-                    face.uses().any(|u| {
-                        let e = u.edge();
-                        e.start().id() == e.end().id()
-                            && matches!(
-                                e.shape(),
-                                EdgeShape::Curve {
-                                    curve: Curve::Circle(c),
-                                    ..
-                                } if e.fins().any(|fin| {
-                                    fin.face != f
-                                        && turned(fin.face, c.radius().mm()) == Some(true)
-                                })
-                            )
-                    })
-                })
-            }
-            _ => false,
-        };
+        // Two cone bands that turn together keep the vertex their seams share ([`cone_pair`]).
+        let pair = !same
+            && matches!(new, Surface::Cone(_))
+            && self.cone_pairs.turned(
+                self.body,
+                &self.new,
+                f,
+                self.tol,
+                (&mut *self.budget, self.stop),
+            )?;
         if !same && !pair {
             return Ok(at);
         }
@@ -8956,6 +8912,7 @@ pub(crate) mod reach_extent_tests {
             noded: Vec::new(),
             turns: BTreeMap::new(),
             node_runs: Vec::new(),
+            cone_pairs: cone_pair::ConePairs::default(),
             held: crate::delete::Held::WORLD,
             open: BTreeSet::from([open]),
             inverts: false,
@@ -9704,6 +9661,7 @@ pub(crate) mod reach_extent_tests {
             noded: Vec::new(),
             turns: BTreeMap::new(),
             node_runs: Vec::new(),
+            cone_pairs: cone_pair::ConePairs::default(),
             held: crate::delete::Held::WORLD,
             open: BTreeSet::new(),
             inverts: false,

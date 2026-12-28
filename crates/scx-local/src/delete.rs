@@ -1003,6 +1003,7 @@ fn planning<'a, 'b>(
         noded: Vec::new(),
         turns: BTreeMap::new(),
         node_runs: Vec::new(),
+        cone_pairs: crate::replace::cone_pair::ConePairs::default(),
         held: Held::WORLD,
         open: BTreeSet::new(),
         inverts: false,
