@@ -239,7 +239,7 @@ impl<const N: usize> OdeIntegrator<N> {
     /// [`MAX_COMPONENTS`] components, controls that are not finite (a NaN accuracy, a rate
     /// that is not a finite non-negative number), a NaN scale floor and rounding bounds that
     /// are not finite and non-negative. An end that is not finite is refused before the early
-    /// return.
+    /// return; an infinite first step is refused too, unless `x1` and `x2` are the same.
     pub fn integrate<E, F>(
         &self,
         x1: f64,
@@ -261,7 +261,8 @@ impl<const N: usize> OdeIntegrator<N> {
             return Err(invalid("non-finite integration control"));
         }
         let mut counts = StepCounts::default();
-        if are_same(x1, x2) || are_same(self.initial_step, EFF_ZERO) {
+        let step = self.initial_step;
+        if are_same(x1, x2) || (step.is_finite() && are_same(step, EFF_ZERO)) {
             return Ok(OdeSolution {
                 values: [0.0; N],
                 counts,
@@ -990,6 +991,19 @@ mod tests {
                 assert_eq!(r, refused, "quadrature {a}..{b}");
             }
         }
+    }
+
+    /// An infinite first step is refused where the ends differ: `Quadrature` makes one of a
+    /// range whose length overflows.
+    #[test]
+    fn an_infinite_first_step_is_refused() {
+        let ode = OdeIntegrator::<1>::new(1e-6, f64::INFINITY, 0.0);
+        let r = ode.integrate(0.0, 1.0, |_, _| Err(Stop));
+        assert!(matches!(r, Err(SolveError::InvalidInput { .. })), "{r:?}");
+        let r = Quadrature::new(1e-6).integrate(-1e308, 1.7e308, |_| Err(Stop));
+        assert!(matches!(r, Err(SolveError::InvalidInput { .. })), "{r:?}");
+        let r = ode.integrate(2.0, 2.0, |_, _| Err(Stop));
+        assert_eq!(r.map(|s| s.values), Ok([0.0]));
     }
 
     /// A rate that is not a finite number at least zero is refused before the integrand is
