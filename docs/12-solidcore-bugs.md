@@ -160,7 +160,11 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`thin-lens-of-parallel-cylinders-on-a-seam`](#thin-lens-of-parallel-cylinders-on-a-seam): the common part of two parallel cylinders 2e-5 deep in each other is refused or invalid where a seam stands in the lens.
 - [`bar-end-tilted-through-the-other-refused`](#bar-end-tilted-through-the-other-refused): the end of a round bar tilted until it cuts the other end is refused, and so is the way back from such a bar.
 - [`creased-bar-turned-refused`](#creased-bar-turned-refused): a drafted (creased) bar turned 280 degrees about an axis beside it is refused with an internal status, though the pin's swept volume takes any body bounded by planes turned short of a whole turn.
+
 - [`draft-to-a-point-refused`](#draft-to-a-point-refused): round walls drafted until they meet in a point are refused, and so is a draft just short of it.
+
+- [`elbow-of-two-bars-shell-refused`](#elbow-of-two-bars-shell-refused): two equal round bars joined at their ends are not shelled past a right angle, nor by a thin wall at one.
+
 - [`top-between-arcs-used-up-refused`](#top-between-arcs-used-up-refused): a round or a chamfer all round the flat top of the lens two round posts share is refused at half the lens's thickness, where the top is used up, and just under it.
 - [`kept-hole-in-rim-band-loses-void`](#kept-hole-in-rim-band-loses-void): a hole kept in a rim round's band is built with the volume of the round without the hole.
 - [`concave-band-boss-lost`](#concave-band-boss-lost): a boss standing in a concave round's band, taller than the round's fill, is lost.
@@ -9955,6 +9959,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin e5dbdcde30, every fix on, run): 0.5 on the thick lens and 0.04 on the thin one are right. The rounds of 0.9999, 1 and 0.05 end in `corner_edges_not_computed`, the chamfers of 1, 1.0001 and 0.05 in a failed step of the fillet, the rounds of 1.0001, 1.5 and 0.06 in `TooLarge` with size 0.
 - scx: builds all four at the bound, Full clean, and past it names the bound.
 - Evidence: crates/scx-blend/tests/arched_top_taken.rs. Row: PF9836.
+
+### `elbow-of-two-bars-shell-refused`
+
+**Two equal round bars joined at their ends are not shelled where they turn by more than a right angle, nor by a thin wall at a right angle.**
+
+- Input: two cylinders of radius 13 and height 80 from one point, their axes at an angle, joined; shelled with both far ends open, or closed. Four faces meet at two corners: both walls and both near ends.
+- Truth: each bar cut at the plane halfway between the two, in closed form. At 120 degrees a wall of 2 outward is 28,448.645 and inward 24,372.198; at 90 degrees one of 0.1 outward is 1,297.459.
+- solidcore (58b1877ee3, every fix on, run): right at 20 to 60 degrees (0.1, 2 and 5, both ways, but for 5 outward at 20 and 25, where the mitre comes near the far ends), and at 90 for 2 and 5. At 90 a wall of 0.1 and at 120 and 150 every wall asked (0.1, 2, 5) is refused: outward "the body built is not a manifold solid", inward "its offset no longer meets the offset of face 1 at their corner".
+- scx: builds them, right by the closed form.
+- Evidence: `an_elbow_shells_both_ways_wherever_its_seams_run` in crates/scx-offset/tests/offset_shell.rs. Row: PF10574.
 
 ### `chamfer-angle-past-tangent-arcs`
 
