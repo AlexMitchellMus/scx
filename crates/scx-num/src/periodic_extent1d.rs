@@ -65,6 +65,8 @@
 //! - `add_interval` sets the full period where two spans that do not cross the seam run together
 //!   from `0` to `period`, and where the ends of the extent and the span are exactly `sz` apart;
 //!   upstream gives `[0, period]` without the flag, and an extent with a gap.
+//! - `add_interval` to the point on the seam stored as `[0, period]` without the flag adds to that
+//!   point; upstream takes the extent for the whole circle.
 //! - `complement` of the point on the seam `[period, 0]` is the full period, as of any other
 //!   point; upstream swaps the ends.
 
@@ -78,10 +80,11 @@ use crate::tol::{self, ScaledZero};
 /// - `min < max`: the interval `[min, max]`, not containing the seam.
 /// - `min > max`: crosses the seam, `[min, period]` plus `[0, max]`.
 /// - `min == max`: a single point.
-/// - `min == 0`, `max == period`: the full period. Every method that gives these ends sets
-///   [`Self::is_full_period`]; without it ([`Self::from_parts`]) the extent holds every value
-///   all the same.
-/// - `min == period`, `max == 0`: the point on the seam.
+/// - `min == 0`, `max == period`: the full period when [`Self::is_full_period`],
+///   otherwise a point on the seam. Only [`Self::from_parts`] makes the latter, and only
+///   [`Self::add_interval`] takes it for that point: the rest read its ends as they stand,
+///   as upstream does.
+/// - `min == period`, `max == 0`: the point on the seam, for every method.
 /// - Empty: `min == BIG_DOUBLE`, `max == -BIG_DOUBLE`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PeriodicExtent1d {
@@ -293,7 +296,11 @@ impl PeriodicExtent1d {
         // An unflagged `[0, period]` represents the seam point (not full coverage). Normalise it
         // to the crossing seam-point form `[period, 0]` before merging so `SeamCase::Neither`
         // cannot promote it to `full_period = true` when adding the same seam point.
-        let orig_seam_point = tol::in_tol(self.min, sz) && tol::in_tol(self.max - self.period, sz);
+        // Only what `set_min_max` would mark full is that point: an extent whose ends are near the
+        // seam and leave `sz` or more of the circle out is nearly all of it.
+        let orig_seam_point = tol::in_tol(self.min, sz)
+            && tol::in_tol(self.max - self.period, sz)
+            && self.period - (self.max - self.min) < sz;
         let (orig_min, orig_max) = (self.min, self.max);
         if orig_seam_point {
             self.min = self.period;

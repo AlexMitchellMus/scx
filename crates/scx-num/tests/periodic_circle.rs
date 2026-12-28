@@ -32,8 +32,11 @@ impl Arc {
         on <= length + by || on >= PERIOD - by
     }
 
+    /// The extent, the whole period where the type's own rule says so.
     fn extent(self) -> PeriodicExtent1d {
-        PeriodicExtent1d::from_parts(self.from, self.to, PERIOD, false)
+        let mut e = PeriodicExtent1d::full(PERIOD);
+        e.set_min_max(self.from, self.to, None, true).unwrap();
+        e
     }
 
     /// Whether an end is within two tolerances of the seam.
@@ -137,6 +140,36 @@ fn the_union_of_two_arcs_covers_what_they_do() {
             if !closed(1.1 * sz) {
                 assert!(!e.is_full_period(), "{a:?} {b:?}: a gap is lost");
             }
+        }
+    }
+}
+
+/// The point on the seam in both its forms: a span is added to it, or refused and the point left.
+#[test]
+fn a_span_is_added_to_the_point_on_the_seam() {
+    let sz = PERIOD.scaled_zero();
+    let (_, arcs) = arcs(sz);
+    for (min, max) in [(0.0, PERIOD), (PERIOD, 0.0), (0.4 * sz, PERIOD - 0.4 * sz)] {
+        let point = PeriodicExtent1d::from_parts(min, max, PERIOD, false);
+        for b in &arcs {
+            let mut e = point;
+            if e.add_interval(b.from, b.to, true).is_err() {
+                assert_eq!(e, point, "{b:?}: changed by a refusal");
+                assert!(!b.holds(0.0, 0.4 * sz), "{b:?}: apart, though they meet");
+                continue;
+            }
+            assert!(
+                b.holds(0.0, 1.6 * sz),
+                "{b:?}: {e:?}, though they are apart"
+            );
+            for v in places() {
+                assert_eq!(e.contains_value(v), b.holds(v, 0.0), "{b:?}: {e:?} at {v}");
+            }
+            let whole = b.extent().is_full_period();
+            assert!(
+                !e.is_full_period() || whole || b.at_seam(sz),
+                "{b:?}: {e:?}"
+            );
         }
     }
 }
