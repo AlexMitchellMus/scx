@@ -1249,6 +1249,129 @@ fn two_pieces_of_a_curve_share_at_most_the_resolution() {
     }
 }
 
+/// The same on circles down to twice the resolution, in either order: a stretch shared by the two arcs at
+/// one end is as long as it is, though they join within the resolution at the other. At the limit and
+/// under it they close the circle; past it they are drawn twice; a gap wider than it leaves an end that
+/// meets nothing. So does a line of two pieces, square to the block or not.
+#[test]
+fn two_arcs_of_a_tiny_circle_share_at_most_the_resolution() {
+    let (body, top) = cube();
+    let zone = body.resolution().zone().mm();
+    let refused = |c| BooleanError::Refused(BooleanRefusal::Cut(c));
+    for size in [2.0, 10.0, 100.0] {
+        let r = size * zone;
+        let c = Circle::new(frame([0.5, 0.5, 1.0]), Length::from_mm(r), Sense::Forward).unwrap();
+        let over = |a: f64, b: f64| Cut::over(Curve::Circle(c), Extent1d::new(a, b).unwrap());
+        // `k` of the resolution shared about the angle a half pi, a gap under 0
+        let arcs = |k: f64, swap: bool| {
+            let half = 0.5 * k * zone / r;
+            let mut cuts = [over(0.0, 0.5 * PI + half), over(0.5 * PI - half, TAU)];
+            if swap {
+                cuts.reverse();
+            }
+            run(&body, top, &cuts)
+        };
+        for swap in [false, true] {
+            for k in [-0.9, 0.0, 0.9, 0.999] {
+                let made = arcs(k, swap).unwrap();
+                assert_eq!(made.regions.len(), 2, "{size} {k}");
+            }
+            for k in [1.001, 1.00125, 1.1, 1.8, 5.0] {
+                assert_eq!(
+                    arcs(k, swap).err(),
+                    Some(refused(CutRefusal::Overlap([0, 1]))),
+                    "{size} {k}"
+                );
+            }
+            assert!(
+                matches!(
+                    arcs(-1.9, swap),
+                    Err(BooleanError::Refused(BooleanRefusal::Cut(
+                        CutRefusal::Dangles(_)
+                    )))
+                ),
+                "{size}"
+            );
+        }
+        // half the overlap at either end of the two: what they share is the sum
+        let both = |k: f64| {
+            let half = 0.25 * k * zone / r;
+            run(
+                &body,
+                top,
+                &[over(-half, PI + half), over(PI - half, TAU + half)],
+            )
+        };
+        assert_eq!(both(0.9).unwrap().regions.len(), 2);
+        assert_eq!(both(1.1).err(), Some(refused(CutRefusal::Overlap([0, 1]))));
+    }
+    // a line over the face in two, the first piece short
+    for turn in [0.0, 0.3, 1.1] {
+        let u = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+        let at = |t: f64| Point3::new(0.5, 0.5, 1.0) + u * t;
+        let piece = |a: f64, b: f64| {
+            let line = Line::through(at(a), at(b)).unwrap();
+            Cut::over(Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap())
+        };
+        let lines = |k: f64, swap: bool| {
+            let mut cuts = [piece(-1.0, 0.0), piece(-k * zone, 1.0)];
+            if swap {
+                cuts.reverse();
+            }
+            run(&body, top, &cuts)
+        };
+        for swap in [false, true] {
+            for k in [0.0, 0.9] {
+                assert_eq!(lines(k, swap).unwrap().regions.len(), 2, "{turn} {k}");
+            }
+            for k in [1.1, 1.8] {
+                assert_eq!(
+                    lines(k, swap).err(),
+                    Some(refused(CutRefusal::Overlap([0, 1]))),
+                    "{turn} {k}"
+                );
+            }
+        }
+    }
+}
+
+/// Two half circles that go on as one another, bent opposite ways or the same way, and a line closing
+/// them: tangent at the join, where neither passes from one side of the other to the other. In all
+/// directions, so that the ends are rounded either way.
+#[test]
+fn arcs_of_two_circles_go_on_as_one_another() {
+    let (body, top) = cube();
+    for k in 0..12 {
+        let turn = 0.37 * f64::from(k);
+        let u = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+        let at = |t: f64| Point3::new(0.5, 0.5, 1.0) + u * t;
+        let half = |c: f64, r: f64, from: f64| {
+            let f = Frame::new(at(c), Vec3::Z, u).unwrap();
+            let c = Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+            Cut::over(Curve::Circle(c), Extent1d::new(from, from + PI).unwrap())
+        };
+        let line = |a: f64, b: f64| {
+            let l = Line::through(at(a), at(b)).unwrap();
+            Cut::over(Curve::Line(l), Extent1d::new(0.0, 1.0).unwrap())
+        };
+        for (what, cuts) in [
+            // an S between -0.2 and 0.2 through the middle, over a line that crosses it there
+            (
+                "S",
+                vec![half(-0.1, 0.1, 0.0), half(0.1, 0.1, PI), line(-0.2, 0.2)],
+            ),
+            // a spiral: a half of 0.2 on into a half of 0.1
+            (
+                "spiral",
+                vec![half(0.0, 0.2, 0.0), half(-0.1, 0.1, PI), line(0.0, 0.2)],
+            ),
+        ] {
+            let made = run(&body, top, &cuts);
+            assert!(made.is_ok(), "{what} {k}: {:?}", made.err());
+        }
+    }
+}
+
 /// A square with rounded corners, its lines and quarter arcs end to end, wherever its arcs start: the
 /// pieces are smooth where they meet, and one arc runs over the angle 0.
 #[test]

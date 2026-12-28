@@ -38,6 +38,7 @@ use crate::imprint_op::finish_target;
 use crate::planar::{Reads, dist, face_region_reading, local};
 use crate::points::Point;
 
+mod joins;
 pub(crate) mod uv;
 
 /// A curve to imprint on a face, with the part of it that counts.
@@ -275,6 +276,11 @@ fn imprinted_on(
         note(&mut marks, &mut pts, i, at, coin);
         note(&mut marks, &mut pts, j, at, coin);
     }
+    // Where one goes on as another, which no crossing tells.
+    let joins = joins::joined(&cuts, &frame, res.zone().mm(), &mut || {
+        stop.check().map_err(|_| BooleanError::Cancelled)?;
+        budget.charge(1).map_err(BooleanError::of_budget)
+    })?;
     // Each cut against the boundary, then the later cuts.
     for (i, c) in cuts.iter().enumerate() {
         for p in &c.atoms {
@@ -288,18 +294,15 @@ fn imprinted_on(
             if touching.iter().any(|&(pair, _)| pair == [i, j]) {
                 continue;
             }
-            // Two cuts that end at one point meet there, though one goes on as the other did, which
-            // no crossing tells: a drawn line parted at a point of it (`PF10770`), whose pieces
-            // may also run a rounding over each other. What the two run along together is told
-            // over all their atoms: a stretch over an atom's end is in parts.
-            for a in ends_of(c, &frame) {
-                for b in ends_of(d, &frame) {
-                    if dist(a, b) <= res.zone().mm() {
-                        note(&mut marks, &mut pts, i, a, coin);
-                        note(&mut marks, &mut pts, j, a, coin);
-                    }
-                }
+            let join = joins.binary_search_by_key(&[i, j], |x| x.pair).ok();
+            let join = join.and_then(|k| joins.get(k));
+            for &at in join.iter().flat_map(|x| &x.at) {
+                note(&mut marks, &mut pts, i, at, coin);
+                note(&mut marks, &mut pts, j, at, coin);
             }
+            // What the two run along together is told over all their atoms: a stretch over an
+            // atom's end is in parts.
+            let told = join.is_some_and(|x| x.told);
             let mut along = 0.0;
             for p in &c.atoms {
                 for q in &d.atoms {
@@ -307,7 +310,7 @@ fn imprinted_on(
                         note(&mut marks, &mut pts, i, at, coin);
                         note(&mut marks, &mut pts, j, at, coin);
                     }
-                    if along > res.zone().mm() {
+                    if !told && along > res.zone().mm() {
                         return Err(refuse(CutRefusal::Overlap([i, j])));
                     }
                 }
@@ -661,15 +664,10 @@ pub(crate) fn segment(curve: &Curve, span: &Extent1d, closed: bool, frame: &Fram
     }
 }
 
-/// The ends of a cut in the plane; none of a whole circle.
-fn ends_of(c: &Read, frame: &Frame) -> Vec<Point2> {
-    let ends = [c.span.min(), c.span.max()].map(|t| local(frame, c.curve.point(t)).0);
-    if c.closed { Vec::new() } else { ends.to_vec() }
-}
-
 /// The places atoms `p` and `q` meet, on both: a meet moved onto both curves (or to an end
 /// of either within the resolution), a shared stretch's two ends, and an end of either
-/// within the resolution of the other. The length they share is added to `along`.
+/// within the resolution of the other. The length they share is added to `along`, no less than it
+/// is.
 fn meets(
     p: &Atom,
     q: &Atom,
@@ -687,14 +685,20 @@ fn meets(
         _ => BooleanError::Unsupported(BooleanUnsupported::PlanarUndecided),
     })?;
     let zone = res.zone().mm();
-    // by its middle: a stretch near a whole turn ends where it starts
+    // By its middle: a stretch near a whole turn ends where it starts. An atom is a quarter at
+    // most, so an arc is no longer than its two chords by `(pi / 8) / sin(pi / 8)`.
+    let bent = if matches!(p.conic(), scx_planar::Curve2::Line { .. }) {
+        1.0
+    } else {
+        1.027
+    };
     *along += found
         .overlaps
         .iter()
         .map(|o| {
             let [s, t] = o.a;
             let [a, m, b] = [s, 0.5 * (s + t), t].map(|t| point_on(p.conic(), t));
-            dist(a, m) + dist(m, b)
+            bent * (dist(a, m) + dist(m, b))
         })
         .sum::<f64>();
     let ends = found
