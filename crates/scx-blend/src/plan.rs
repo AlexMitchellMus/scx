@@ -8494,7 +8494,8 @@ fn past_end_faces(
                     return Ok(false);
                 }
                 let asked: BTreeSet<EdgeId> = bend_of.keys().copied().collect();
-                return cut_in_turn(body, &asked, run, [l, other], x, v, budget, stop);
+                let over = rolled.iter().any(|r| run.covers(r.edge));
+                return cut_in_turn(body, &asked, (run, over), [l, other], x, v, budget, stop);
             }
             Ok(b0.dot(b1) <= 0.0)
         }
@@ -8508,7 +8509,8 @@ fn past_end_faces(
 /// the blend in turn, each up to the fold:
 /// - the blend ends at `v`: at a turn onto another of the `asked` edges, the turn ends the rail;
 /// - the crease trim, which otherwise cuts a rail that leaves across a crease, does not take some
-///   corner of the request ([`crate::crease::takes_corner`]);
+///   corner of the request ([`crate::crease::takes_corner`]), or a side of the run rolled over
+///   (the second of `run`): that trim's ball stays between the edge's own faces (row `PF10980`);
 /// - `fold` is a line that meets the blend once, strictly between its rails.
 ///
 /// `false` too where the last is not read in closed form: a blend that is no plane or cylinder
@@ -8517,7 +8519,7 @@ fn past_end_faces(
 fn cut_in_turn(
     body: &Brep,
     asked: &BTreeSet<EdgeId>,
-    run: &Run,
+    (run, over): (&Run, bool),
     ls: [&Leave; 2],
     fold: EdgeId,
     v: VertexId,
@@ -8539,7 +8541,7 @@ fn cut_in_turn(
             let (on, others) = at(w);
             crate::crease::takes_corner(body, &on, &others, w)
         });
-    if trimmed || !matches!(at(v).0[..], [e] if run.covers(e)) {
+    if (trimmed && !over) || !matches!(at(v).0[..], [e] if run.covers(e)) {
         return Ok(false);
     }
     let (

@@ -9401,6 +9401,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: each foot the distance asked from the edge along its face (ruling D59), the arc's length and then straight on: 1.0160 taken at 0.5 (on the arcs, by a polygon of 8000 points), and in closed form past them 5.1266 at 1, 22.1537 at 2, 49.1808 at 3 and 133.2352 at 5.
 - solidcore (pin 0b976da3bc): 1.0221 at 0.5 (its straight distances, `chamfer-section-chord-setback`), 5.1579 at 1, 7.9485 at 2 and 7.4523 at 3, all `valid`; at 4, 5, 6 and 8 `TooLarge`.
 - scx: right at every size to the sides' length (row PF9405; before, 4.7 to 5.13 came out as slivers).
+- Past one arc of a bore's edge too (row PF10874, pin 58b1877ee3): the case lab's `angled_corner_block`, corner round 15, bore 23, cut round 20, the two edges where the bore leaves the corner's round chamfered equally. The round holds 3.5403 from the edge. Right, by an integral over the plan with each foot along its face: 70397.074534 at 4, 70356.129974 at 4.3, 70249.509143 at 5. solidcore has 70410.032055, 70382.316327 and 70321.769294, all `valid`: with its foot on the bore right, the other would be 3.83, 3.98 and 4.25 from the edge. scx is within 5e-9 of the integral.
 
 ### `split-rim-loses-its-far-edge`
 

@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! A round along an upright edge of a prism whose top is two faces, the round's two rails
-//! leaving onto the two (rows `PF8622`, `PF8896`, `angled_corner_block`), and a chamfer or round
+//! leaving onto the two (rows `PF8622`, `PF8896`, `PF10874`, `angled_corner_block`), and a chamfer or round
 //! of an edge between a bulging and a hollow wall there (row `PF8943`).
 //!
 //! The body is an upright prism cut by a top `z = h` that is a prism the other way, and the
@@ -163,6 +163,112 @@ fn a_round_rolled_onto_a_side_ends_across_a_rounded_top() {
             .unwrap_or_else(|e| panic!("r {r}: {e:?}"));
         assert!((got - truth).abs() < 1e-6, "r {r}: {got}, not {truth}");
     }
+}
+
+/// How the top falls from its level part (rises, `Up`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Fall {
+    Round,
+    Slope,
+    Up,
+}
+
+/// The body of [`a_round_rolled_onto_a_side_ends_across_a_rounded_top`] under a top that falls (or
+/// rises) from `x = level`, its upright edge rounded at four sizes that all roll off the arc onto the
+/// side. Below `x = 1` the line the top falls from crosses that arc, so the wall ends on both top
+/// faces and all of it lies in the round. Each result is held to its integral; `Err` is a refusal's
+/// name.
+fn rounded_under(kind: Fall, level: f64) -> Vec<Result<(), &'static str>> {
+    let (rim, fall, far): (f64, f64, f64) = (5.0, 20.0, 15.0);
+    let section = vec![
+        Segment::arc(q(rim, 3.0), q(0.0, 3.0), q(1.0, 0.0), Sense::Forward),
+        Segment::line(q(1.0, 0.0), q(20.0, 0.0)),
+        Segment::line(q(20.0, 0.0), q(20.0, 20.0)),
+        Segment::line(q(20.0, 20.0), q(0.0, 20.0)),
+        Segment::line(q(0.0, 20.0), q(0.0, 3.0)),
+    ];
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let gone = 3.0 * rim - (6.0 + 0.5 * rim * rim * fmath::atan2(3.0, 4.0));
+    let arc = |x: f64| 3.0 - (rim * rim - (rim - x) * (rim - x)).sqrt();
+    let drop = |x: f64| match kind {
+        Fall::Round => fall - (fall * fall - (x - level) * (x - level)).sqrt(),
+        Fall::Slope => 0.25 * (x - level),
+        Fall::Up => -0.25 * (x - level),
+    };
+    let (start, end) = (q(level, H), q(far, H - drop(far)));
+    let top = vec![
+        Segment::line(q(-5.0, -1.0), q(far, -1.0)),
+        Segment::line(q(far, -1.0), end),
+        if kind == Fall::Round {
+            Segment::arc(q(level, H - fall), end, start, Sense::Forward)
+        } else {
+            Segment::line(end, start)
+        },
+        Segment::line(start, q(-5.0, H)),
+        Segment::line(q(-5.0, H), q(-5.0, -1.0)),
+    ];
+    let body = under(section, &prism(top, &frame, [-25.0, 5.0]));
+    let edge = upright_at(&body, 1.0, 0.0);
+    let mut out = Vec::new();
+    // at 3.001 the rail stands 0.001 past the wall's far edge
+    for r in [3.001, 3.05, 3.2, 3.6] {
+        let ball = |x: f64| r - (r * r - (r - x) * (r - x)).sqrt();
+        let on_arc = integral(level.min(1.0), 1.0, |x| drop(x) * (ball(x) - arc(x)));
+        let upright = H * (r * r * (1.0 - PI / 4.0) - gone);
+        let truth = if kind == Fall::Up {
+            // a top that rises past the edge's end face does not cut the round, which stops
+            // at that face's plane
+            upright
+        } else {
+            upright - on_arc - integral(level.max(1.0), r, |x| drop(x) * ball(x))
+        };
+        let got = taken(&body, edge, Size::Radius(mm(r)), Section::Circle);
+        let case = format!("{kind:?} from {level}, r {r}");
+        match got {
+            Ok(got) => {
+                assert!((got - truth).abs() < 1e-6, "{case}: {got}, not {truth}");
+                out.push(Ok(()));
+            }
+            Err(e) => out.push(Err(e.name())),
+        }
+    }
+    out
+}
+
+/// PF10874: where the top falls as a round r 20 or as a slope from `x = 0.5`, the wall the ball
+/// rolls off ends on both top faces, and it is all used up.
+#[test]
+fn a_round_uses_up_a_wall_that_ends_on_two_top_faces() {
+    for kind in [Fall::Round, Fall::Slope] {
+        assert_eq!(rounded_under(kind, 0.5), vec![Ok(()); 4], "{kind:?}");
+    }
+}
+
+/// PF10980: at a slope's sharp fold the crease trim took the round of a ball still between the arc
+/// and the wall, 23.23 for 17.96 at r 3.6 from `x = 0.5`, with nothing found. The fold is met on the
+/// arc's own end and clear of it.
+#[test]
+fn a_round_rolled_off_a_wall_is_cut_by_two_tops_at_a_sharp_fold() {
+    for level in [0.5, 0.8, 1.5, 2.5] {
+        assert_eq!(
+            rounded_under(Fall::Slope, level),
+            vec![Ok(()); 4],
+            "from {level}"
+        );
+    }
+}
+
+/// A top that rises past the edge's end face does not cut the round. Where the hollow fold crosses
+/// the arc's own end (row PF10979) the round is refused by name.
+#[test]
+fn a_round_rolled_off_a_wall_stops_under_a_rising_top() {
+    assert_eq!(rounded_under(Fall::Up, 2.5), vec![Ok(()); 4]);
+    assert_eq!(rounded_under(Fall::Up, 0.5), vec![Err("blend_unrolled"); 4]);
 }
 
 /// PF8943: the edge at the origin between a bulging wall r 10 about `(10, 0)` and a hollow one of the
