@@ -175705,3 +175705,14 @@ Two readers use it: the band beside a smooth edge (`Surface::partial_across`) an
 A read is one unit of the check's budget however many knot spans it lies over, so both take the second enclosure only over a box of at most `LESS_PARTS` (8) spans, counted from the knots before anything is enclosed, and once a span, not on the halves of a span whose weights are not proved positive. Over a wider box they read what they did. Measured on 18 rounds of radius 0.003 to 0.02 whose nets have long spans (PR #956): none is proved at 0, 1 or 2 spans, all at 4, 8, 16 and 32; 8 leaves a factor of two. The first read of a leg's middle normal is charged now, and the band's strips and the radial order's pieces ask the stop flag.
 
 The Bernstein form (`partials_over_piece_tight`) is narrower still and costs about six times the first partials of a rational piece, so it is not used here.
+
+## PF10686 as built (2026-12-28): a small round on a cylinder's rim by its contact normals (PR #956)
+
+No pin function: the pin fits such a round's net from samples. Ours certifies each span, and the control series took the radii to the two feet as the feet less the centre, each enclosed alone. Their common travel along the rim stayed in, many times a small radius, so a round of 0.01 on a post of 10 under a tilted lid took all 4,096 spans and was not proved over all of them.
+
+For a ball of one radius between a plane and a cylinder the radii are `-r` times the two unit normals, which hold none of that travel. The middle control point's series now lies in the part common to both enclosures (`Radii::Common`): each is proved without the other, so their common part holds the point too, and it is never wider than the earlier one, so a net certified before is certified still. Two enclosures that stand apart are a fault of the kernel, `NetError::EnclosuresApart`, and no pass. On 50 rounds of 0.003 to 0.15 at lids tilted by 0.05 to 0.4 the nets fall from 193,460 spans to 14,090.
+
+- Read only where the lid's normal is nearer the cylinder's axis than square to it: on steeper walls the longer spans moved other steps' contacts and trims. Both forms are proved, so the limit is a choice and no bound rests on it.
+- The slack spans are merged with comes from the earlier enclosure, on writing and on reading, so a saved face keeps its spans.
+- The record format stays 37. A reader from before this change refuses a new long span (`NotCertified`); ours reads every net written before.
+- The check needs `PF10743` for these long spans: without it 18 of 80 such rounds that were proved came out undecided.

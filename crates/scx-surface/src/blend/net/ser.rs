@@ -678,6 +678,36 @@ mod tests {
         }
     }
 
+    /// Two enclosures of one series meet term by term over the orders both hold, the rest the
+    /// first's; where one term of theirs has no value in common, the series have none.
+    #[test]
+    fn the_common_part_of_two_series_is_term_by_term() {
+        let x = |lo: f64, hi: f64| Ivl::new(lo, hi);
+        let a = Ser::of([
+            x(0.0, 2.0),
+            x(1.0, 3.0),
+            x(-1.0, 1.0),
+            zero(),
+            zero(),
+            zero(),
+        ]);
+        let b = Ser::of([
+            x(1.0, 4.0),
+            x(0.0, 1.0),
+            x(2.0, 3.0),
+            zero(),
+            zero(),
+            zero(),
+        ]);
+        let c = a.common(b.to_order(2)).unwrap();
+        assert_eq!(
+            [c.c[0], c.c[1], c.c[2]],
+            [x(1.0, 2.0), x(1.0, 1.0), x(-1.0, 1.0)]
+        );
+        assert!(a.common(b).is_none(), "the third terms stand apart");
+        assert!(b.common(a).is_none());
+    }
+
     /// `sqrt(1 + s)` and `1 / (2 + s)` against their closed series at a point.
     #[test]
     fn series_match_closed_forms() {
