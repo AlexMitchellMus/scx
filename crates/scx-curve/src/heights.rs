@@ -18,7 +18,7 @@
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 use crate::curve::Curve;
@@ -75,6 +75,16 @@ impl HeightReach {
     }
 }
 
+/// A bound on the distance from `from` to a point held by `p`; infinite where it is not finite.
+fn farthest(from: Point3, p: Point3<Ivl>) -> f64 {
+    let far = norm3_upper([
+        (p.x - Ivl::from(from.x)).mag(),
+        (p.y - Ivl::from(from.y)).mag(),
+        (p.z - Ivl::from(from.z)).mag(),
+    ]);
+    if far.is_finite() { far } else { f64::INFINITY }
+}
+
 /// The height along `axis` from `from`.
 struct Heights {
     from: Point3,
@@ -97,6 +107,8 @@ struct Piece {
     over: [f64; 2],
     held: Ivl,
     ends: [Ivl; 2],
+    /// A bound on how far its points are from where the heights are measured.
+    far: f64,
 }
 
 impl Piece {
@@ -104,19 +116,20 @@ impl Piece {
     fn new(curve: &Curve, h: &Heights, x: f64, y: f64) -> Option<Self> {
         let (points, rounding) = piece_points(curve, x, y)?;
         let r = Ivl::new(-rounding, rounding);
-        let at = |p: &Point3| {
-            h.of(Point3::new(
-                Ivl::from(p.x) + r,
-                Ivl::from(p.y) + r,
-                Ivl::from(p.z) + r,
-            ))
-        };
+        let wide =
+            |p: &Point3| Point3::new(Ivl::from(p.x) + r, Ivl::from(p.y) + r, Ivl::from(p.z) + r);
+        let at = |p: &Point3| h.of(wide(p));
+        // the piece is in the hull of the points, and no point of a hull is past its corners
+        let far = points
+            .iter()
+            .fold(0.0, |a: f64, p| a.max(farthest(h.from, wide(p))));
         let ends = [at(points.first()?), at(points.last()?)];
         let held = points.iter().fold(ends[0], |a, p| a.hull(at(p)));
         held.is_finite().then_some(Self {
             over: [x, y],
             held,
             ends,
+            far,
         })
     }
 
@@ -173,6 +186,27 @@ impl Curve {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<HeightReach>, CurveError> {
+        let read = self.heights_and_far_over(over, from, axis, tol, budget, stop)?;
+        Ok(read.map(|(heights, _)| heights))
+    }
+
+    /// [`Curve::heights_over`], and a bound on how far the points of the curve over `over` are
+    /// from `from`: what an axis turned by a small angle would move the heights by, for each unit
+    /// of it. It is read off the same pieces, before any is halved, and costs no more. It may be
+    /// infinite.
+    ///
+    /// # Errors
+    ///
+    /// As [`Curve::heights_over`].
+    pub fn heights_and_far_over(
+        &self,
+        over: Extent1d,
+        from: Point3,
+        axis: UnitVec3,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(HeightReach, f64)>, CurveError> {
         let (lo, hi) = (over.min(), over.max());
         if !(tol.is_finite() && tol > 0.0 && lo.is_finite() && hi.is_finite()) {
             return Ok(None);
@@ -203,10 +237,12 @@ impl Curve {
         let held = stationary
             .into_iter()
             .fold(one(lo).hull(one(hi)), |a, t| a.hull(one(t)));
-        Ok((held.least.is_finite() && held.most.is_finite()).then_some(held))
+        // a line's, a circle's or an ellipse's box is a closed form
+        let far = farthest(from, self.enclose_over(lo, hi));
+        Ok((held.least.is_finite() && held.most.is_finite()).then_some((held, far)))
     }
 
-    /// [`Curve::heights_over`] of a curve read by the hulls of its pieces.
+    /// [`Curve::heights_and_far_over`] of a curve read by the hulls of its pieces.
     fn piece_heights(
         &self,
         lo: f64,
@@ -215,7 +251,7 @@ impl Curve {
         tol: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<HeightReach>, CurveError> {
+    ) -> Result<Option<(HeightReach, f64)>, CurveError> {
         let Some(cuts) = charged_breaks(self, lo, hi, budget, stop)? else {
             return Ok(None);
         };
@@ -231,6 +267,7 @@ impl Curve {
             lo: f64::INFINITY,
             hi: f64::NEG_INFINITY,
         };
+        let mut far = 0.0_f64;
         let mut todo = Vec::with_capacity(cuts.len());
         let nexts = cuts.iter().skip(1).chain((cuts.len() == 1).then_some(&lo));
         for (&x, &y) in cuts.iter().zip(nexts) {
@@ -238,6 +275,7 @@ impl Curve {
                 return Ok(None);
             };
             met.meet(&p);
+            far = far.max(p.far);
             todo.push(p);
         }
         let mut held: Option<Ivl> = None;
@@ -258,9 +296,12 @@ impl Curve {
             }
             held = Some(held.map_or(p.held, |a| a.hull(p.held)));
         }
-        Ok(held.map(|h| HeightReach {
-            least: Ivl::new(h.lo, met.lo),
-            most: Ivl::new(met.hi, h.hi),
+        Ok(held.map(|h| {
+            let heights = HeightReach {
+                least: Ivl::new(h.lo, met.lo),
+                most: Ivl::new(met.hi, h.hi),
+            };
+            (heights, far)
         }))
     }
 }

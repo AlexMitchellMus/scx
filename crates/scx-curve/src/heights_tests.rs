@@ -230,3 +230,29 @@ fn a_tolerance_that_is_not_a_length_has_no_answer() {
         assert_eq!(h, Ok(None));
     }
 }
+
+/// How far a rim is from a point is held, and by a hull's slack at most overshot, for the ellipse
+/// and for the rational curve of it. The heights beside it are the same bits, at the same cost.
+#[test]
+fn how_far_a_rim_reaches_is_read_with_its_heights() {
+    let rim = slanted(1.0);
+    let whole = ivl(0.0, TAU);
+    let spline = Curve::Nurbs(Arc::new(rim.nurbs_over(whole).unwrap()));
+    let from = Point3::new(3.0, -1.0, 7.0);
+    for curve in [&rim, &spline] {
+        let over = whole;
+        let (mut a, mut b, stop) = (Budget::unlimited(), Budget::unlimited(), Stop::new());
+        let alone = curve.heights_over(over, from, up(), 1e-6, &mut a, &stop);
+        let (heights, far) = curve
+            .heights_and_far_over(over, from, up(), 1e-6, &mut b, &stop)
+            .unwrap()
+            .unwrap();
+        assert_eq!(alone.unwrap(), Some(heights));
+        assert_eq!(a.used(), b.used());
+        let most = (0..=1000)
+            .map(|k| over.min() + (over.max() - over.min()) * f64::from(k) / 1000.0)
+            .map(|t| (curve.point(t) - from).length())
+            .fold(0.0, f64::max);
+        assert!(most <= far && far < 1.6 * most, "{far} for {most}");
+    }
+}

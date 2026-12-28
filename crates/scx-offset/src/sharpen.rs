@@ -111,6 +111,20 @@ fn grows_exactly(s: &Surface) -> bool {
     )
 }
 
+/// Whether a round of `radius` leaves an inside round above zero and below the smallest one, the
+/// wall `wall` in.
+pub(crate) fn hair(radius: f64, wall: f64, zone: f64) -> bool {
+    // The inside radius, enclosed: `r - t` is exact where they are within a factor two, but
+    // the interval says so for any pair.
+    let residual = Ivl::new(radius, radius).sub_ulp(Ivl::new(wall, wall));
+    let resolved = zone.is_finite()
+        && zone > 0.0
+        && wall >= 2.0 * zone
+        && residual.is_positive()
+        && residual.is_finite();
+    resolved && !scx_blend::radius_supported(residual.hi, zone)
+}
+
 /// Whether face `f` of `body` is a round whose inside round, the shell's wall `wall` in, is
 /// above zero and below the smallest round (module docs; the pin's `small_inside_round`).
 fn hair_round(
@@ -130,15 +144,7 @@ fn hair_round(
         _ => return Ok(false),
     };
     let zone = body.resolution().zone().mm();
-    // The inside radius, enclosed: `r - t` is exact where they are within a factor two, but
-    // the interval says so for any pair.
-    let residual = Ivl::new(radius, radius).sub_ulp(Ivl::new(wall, wall));
-    let resolved = zone.is_finite()
-        && zone > 0.0
-        && wall >= 2.0 * zone
-        && residual.is_positive()
-        && residual.is_finite();
-    if !resolved || scx_blend::radius_supported(residual.hi, zone) {
+    if !hair(radius, wall, zone) {
         return Ok(false);
     }
     // Convex: the face's outward normal points away from the spine, the surface's natural
