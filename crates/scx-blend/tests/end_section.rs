@@ -772,7 +772,6 @@ fn bar(at: &At, c: [f64; 2], r: f64, square: bool, turn: u32) -> Brep {
 /// corner, wherever its loop starts: the blend is the one of the body not bored, less the bore.
 #[test]
 fn a_bore_beside_the_corner_past_a_round_is_not_in_it() {
-    // what the blend of 4 takes from the box with its round, read from the body not bored
     let bore = PI * 0.04 * 10.0;
     for at in [At::world(), At::turned()] {
         let (plain, e) = over_a_round(&at, None);
@@ -784,6 +783,12 @@ fn a_bore_beside_the_corner_past_a_round_is_not_in_it() {
             (round, [[3.0, 1.0], [3.7, 1.7], [2.5, 2.1]]),
         ] {
             let less = vol(&blend(&plain, e, 4.0).unwrap());
+            if places[0] == [3.0, 1.6] {
+                // the box less the round of 2 along its top, less the chamfer's prism of base 8
+                // up to 10, or under the round where that is lower
+                let want = 4000.0 - 20.0 * (4.0 - PI) - (80.0 - (12.0 - 2.0 * PI - 8.0 / 3.0));
+                assert!((less - want).abs() < 1e-7, "{less} against {want}");
+            }
             for c in places {
                 for (square, hole) in [(false, bore), (true, 1.6)] {
                     for turn in 0..4 {
@@ -807,6 +812,78 @@ fn a_bore_in_the_corner_past_a_round_is_refused() {
             for turn in 0..4 {
                 let (body, e) = over_a_round(&at, Some(&bar(&at, [2.6, 0.5], 0.2, square, turn)));
                 why(chamfer(&body, e, 4.0));
+            }
+        }
+    }
+}
+
+/// The box `20 x 20 x 10` whose corner at the origin is cut by the plane through `(0, 0, 8)`,
+/// `(3, 0, 10)` and `(0, 12, 10)`, or its image with `x` and `y` changed over, and a bar out of it.
+/// The upright chamfered 5 leaves that triangle on one side only: one rail runs past `(3, 0)` onto
+/// the top, the other stays on the triangle, whose third corner `(0, 12)` stays too.
+fn over_a_triangle(at: &At, swap: bool, tool: Option<&Brep>) -> (Brep, EdgeId) {
+    let put = |[x, y, z]: [f64; 3]| at.point(if swap { [y, x, z] } else { [x, y, z] });
+    let points = [
+        [0.0, 0.0, 0.0],
+        [20.0, 0.0, 0.0],
+        [20.0, 20.0, 0.0],
+        [0.0, 20.0, 0.0],
+        [0.0, 0.0, 8.0],
+        [3.0, 0.0, 10.0],
+        [20.0, 0.0, 10.0],
+        [20.0, 20.0, 10.0],
+        [0.0, 20.0, 10.0],
+        [0.0, 12.0, 10.0],
+    ]
+    .map(put);
+    let mut faces: Vec<Vec<usize>> = vec![
+        vec![0, 3, 2, 1],
+        vec![0, 1, 6, 5, 4],
+        vec![1, 2, 7, 6],
+        vec![2, 3, 8, 7],
+        vec![3, 0, 4, 9, 8],
+        vec![5, 6, 7, 8, 9],
+        vec![4, 5, 9],
+    ];
+    if swap {
+        for f in &mut faces {
+            f.reverse();
+        }
+    }
+    let mut body = with_cx(|cx| scx_make::polyhedron(&points, &faces, cx).unwrap().body);
+    if let Some(tool) = tool {
+        body = cut(&body, tool);
+    }
+    let upright = at.edge(&body, [0.0, 0.0, 0.0], [0.0, 0.0, 8.0]);
+    (body, upright)
+}
+
+/// Both ends of the edge the triangle shares with the top are far ends of edges at the upright's
+/// vertex. The top's corner is seen from the one its rail ran past, on either side: a bore clear
+/// of the chamfer is kept, one whole in the corner goes with it.
+#[test]
+fn the_corner_past_a_triangle_is_seen_from_the_side_its_rail_ran_past() {
+    // the box less the corner cut; less the chamfer's prism of base 12.5 up to 10, less what the
+    // corner cut had taken of that prism
+    let less = 4000.0 - 12.0 - (125.0 - (8.0 / 3.0 + 665.0 / 108.0));
+    for at in [At::world(), At::turned()] {
+        for swap in [false, true] {
+            let (plain, e) = over_a_triangle(&at, swap, None);
+            assert_solid(&chamfer(&plain, e, 5.0).unwrap(), less, "no bore");
+            let side = |[x, y]: [f64; 2]| if swap { [y, x] } else { [x, y] };
+            for turn in 0..4 {
+                for c in [[3.5, 2.2], [4.5, 1.5]] {
+                    let tool = bar(&at, side(c), 0.2, false, turn);
+                    let (body, e) = over_a_triangle(&at, swap, Some(&tool));
+                    let what = format!("{c:?} swap {swap} turn {turn}");
+                    let out = chamfer(&body, e, 5.0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                    assert_solid(&out, less - PI * 0.4, &what);
+                }
+                let tool = bar(&at, side([3.5, 0.5]), 0.2, false, turn);
+                let (body, e) = over_a_triangle(&at, swap, Some(&tool));
+                let what = format!("in the corner, swap {swap} turn {turn}");
+                let out = chamfer(&body, e, 5.0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                assert_solid(&out, less, &what);
             }
         }
     }
