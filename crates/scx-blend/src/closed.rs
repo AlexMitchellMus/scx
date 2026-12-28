@@ -1120,7 +1120,7 @@ pub(crate) fn run(
                     Err(_) => return Ok(None),
                 }
             }
-            Rail3::Point => {
+            Rail3::Point(_) => {
                 let Some(pc) = pole.and_then(|p| constant2(p.uv)) else {
                     return Ok(None);
                 };
@@ -1248,7 +1248,7 @@ fn traced_on(
 /// its foot stays at (a pole of the round).
 enum Rail3 {
     Curve(Curve),
-    Point,
+    Point(Point3),
 }
 
 /// The rails, the bound and (where a rail is a pole) the round with its pole there.
@@ -1597,7 +1597,7 @@ fn dome(
     let mut rails3 = Vec::with_capacity(2);
     for (j, (s, f)) in supports.iter().zip(&feet).enumerate() {
         if j == pk {
-            rails3.push(Rail3::Point);
+            rails3.push(Rail3::Point(tip.1));
             continue;
         }
         let Some(rail) = rigid(spine, f.1, ask.tm) else {
@@ -1691,7 +1691,7 @@ fn apex(
     let mut rails3 = Vec::with_capacity(2);
     for (j, (s, f)) in supports.iter().zip(feet).enumerate() {
         if j == k {
-            rails3.push(Rail3::Point);
+            rails3.push(Rail3::Point(tip.1));
             continue;
         }
         let Some(rail) = rigid(spine, f.1, ask.tm) else {
@@ -2613,7 +2613,8 @@ fn stands_past(
 ) -> Result<Stands, TraceError> {
     let foot = |k: usize| match rails.get(k) {
         Some(Rail3::Curve(c)) => Some(c.point(t)),
-        Some(Rail3::Point) | None => None,
+        Some(Rail3::Point(p)) => Some(*p),
+        None => None,
     };
     let (Some(p), Some(domain)) = (foot(j), Extent1d::new(c.interval[0], c.interval[1])) else {
         return Ok(Stands::Within);
@@ -2631,7 +2632,6 @@ fn stands_past(
         return Ok(Stands::Within);
     }
     let Some(q) = foot(1 - j) else {
-        // the other rail is one point, which is not read here
         return Ok(Stands::NotTold(d));
     };
     Ok(
@@ -2674,7 +2674,9 @@ fn told_apart(
         let CurveSurfaceHit::Point { t, contact, .. } = *h else {
             return Ok(Some(hits));
         };
-        if contact == Contact::Crossing && t != reach.min() && t != reach.max() {
+        // at a join the chain runs on: the face across is the next link's, whose rail goes on
+        let inside = t != reach.min() && t != reach.max();
+        if (contact == Contact::Crossing && inside) || near_join(ask, rail, [t, t]) {
             continue;
         }
         if let Stands::Past(d) | Stands::Broken(d) | Stands::NotTold(d) =

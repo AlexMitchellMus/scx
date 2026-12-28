@@ -12376,9 +12376,12 @@ fn leaves_closed_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
 }
 
 /// Row PF11295: `made` as it is, where none of its chamfers is proved to go through a wall its rail
-/// was held at or left its face onto. Two kinds of wall are asked, whichever route cut the chamfer:
+/// was held at or left its face onto. Three kinds of wall are asked, whichever route cut the chamfer:
 /// - one a run held a foot at within the tolerance ([`crate::Run::held`]): the feet between the
 ///   places the trace read are told by nothing before this;
+/// - of a closed chain, every face across an edge of its supports: a trace that reads few places
+///   (the sampled one) may pass a dip without a foot in it. An open chain's ends are cut by such
+///   faces, and it is asked of those held only;
 /// - of a closed chain whose rail runs off a face, every wall beside that face. Where a notch is
 ///   about as deep as the resolution at the chamfer's seam, the sheet's split may weld a
 ///   crease to the rail beside it and leave the wall uncut there.
@@ -12386,8 +12389,8 @@ fn leaves_closed_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
 /// A pair the test leaves open at its own cap is not proved clear: the body stands and owes
 /// [`Owed::WallBeside`] on the chamfer's face, with its warning in the report, in every mode.
 ///
-/// perf: one capped crossing test for each made face and such a wall whose boxes meet; nothing on
-/// a blend with no such wall.
+/// perf: one capped crossing test for each made face and such a wall whose boxes meet; a box query
+/// for each face of a closed chamfer, and the uses of the faces it gives.
 ///
 /// # Errors
 ///
@@ -12423,7 +12426,7 @@ fn clear_of_walls(
                 walls.extend(u.edge().fins().map(|f| f.face).filter(|&f| f != off.0));
             }
         }
-        if !walls.is_empty() {
+        if !walls.is_empty() || one.chain().is_closed() {
             asked.push((one, walls));
         }
     }
@@ -12442,6 +12445,7 @@ fn clear_of_walls(
             here.extend(kept.of(w).filter(|f| !mine.contains(f)));
         }
         // the chamfer's own supports meet it along its rails
+        let mut supports: BTreeSet<FaceId> = BTreeSet::new();
         for l in one.chain().links() {
             spend(budget, stop)?;
             for f in body
@@ -12449,9 +12453,7 @@ fn clear_of_walls(
                 .into_iter()
                 .flat_map(scx_brep::Edge::fins)
             {
-                for s in kept.of(f.face) {
-                    here.remove(&s);
-                }
+                supports.extend(kept.of(f.face));
             }
         }
         for m in made.made.iter().filter(|m| m.ask() == one.ask()) {
@@ -12459,10 +12461,20 @@ fn clear_of_walls(
             let Some(bx) = out.face(m.face()).and_then(scx_brep::Face::bounding_box) else {
                 continue;
             };
-            for w in out.faces_meeting(bx).map(scx_brep::Face::id) {
+            for w in out.faces_meeting(bx) {
                 spend(budget, stop)?;
-                if here.contains(&w) {
-                    pairs.push((m.face(), w));
+                if supports.contains(&w.id()) || mine.contains(&w.id()) {
+                    continue;
+                }
+                let mut asks = here.contains(&w.id());
+                if !asks && one.chain().is_closed() {
+                    for u in w.uses() {
+                        spend(budget, stop)?;
+                        asks |= u.edge().fins().any(|f| supports.contains(&f.face));
+                    }
+                }
+                if asks {
+                    pairs.push((m.face(), w.id()));
                 }
             }
         }

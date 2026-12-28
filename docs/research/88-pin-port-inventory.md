@@ -176768,7 +176768,7 @@ Not a port: scx's own grazing rule (row PF2434) held to what the chamfer does be
   nothing; the general trace decides. The general trace (`Tracer::held_by`): through is off the face; clear and not told are held, and the run
   records the wall (`Run::held`), as the feet between the places it reads are told by nothing.
 - **The finished body** (`insert::clear_of_walls`), whichever route made it: each chamfer face against the walls its run was held at
-  and, for a closed chain that runs off a face, every wall beside that face, by the certified crossing test (at most 65,536 units a
+  and, for a closed chain, every wall beside its supports (the sampled trace may pass a dip without a foot in it), by the certified crossing test (at most 65,536 units a
   pair on average, paid and polled a pair at a time). Proved to cross: refused, `RunsOff` or `BreaksThrough`. Open at that cap: the body
   stands and owes `Owed::WallBeside` (127) on the chamfer's face, a warning in the report in both modes; the proof is PF11465. Cut short by the caller's budget: `Exhausted`.
 - **Told apart** (`closed::told_apart`, chamfers only): a touch, or a hit at the run's end, whose rail is past the edge or not
