@@ -5848,6 +5848,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Evidence: research 88, "PF3477 (delete-extend-1) as built".
 - Seen: pin ba1011fe0d.
 
+### `delete-sliver-face-between-leaning-ends-refused`
+
+**A limitation: a face deleted from a sliver whose two ends lean in and close it is refused when the ends meet on the far side of the axis.**
+
+- Input: the part right of `x = 8` of a disc of radius 10, or of two such discs 16 apart, between `y = -1.6` and `y = -1`, its two ends leaning in on each other to meet over the line `y = a`. The face at `y = -1` is deleted (scx-offset `delete_round::a_closure_alone_does_not_run_through_the_other_pairs_ridge`, `a_pair_that_closes_past_the_other_ones_ridge_does_not_stand_in_for_it`, PF10880, PF10921).
+- Truth: below `a = 6` the ends close the body at `y = a` (5 faces), volume the ends' distance over the disc's width, in closed form. From 6 on the walls meet first.
+- solidcore (58b1877ee3, SolidCraft's `kernel-solidcore` `delete_faces`, release, every fix on): `a` 0 builds the truth; 2.5 and 5.9 are refused ("healing this selection ..."), and so are 6.1, 8 and 26.
+- scx: `a` 0, 2.5 and 5.9 build the truth, Full clean; 6.1, 8 and 26 are refused before anything is built.
+- Seen: pin 58b1877ee3.
+
 ### `wall-edge-chamfer-at-shallow-cylinder-invalid`
 
 **A pin regression: a 1 mm chamfer on a box's top edge that ends on a cylinder wall leaving the side at 6 or 9.99 degrees now builds a body the pin's own check fails; at ba1011fe0d it built the closed form.**
