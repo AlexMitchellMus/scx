@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! A hole's rim blended so wide that the blend runs over a smooth edge onto the round beside it and
 //! back (issue #2218), on a face with more to it than the hole: other openings, the smooth edge a
-//! whole circle, a seam or the circle's one vertex under the blend.
+//! whole circle, a seam that ends on it or the circle's one vertex under the blend.
 //!
 //! The rod is a cylinder of radius 10 along Z from -30 to 0, its top rim rounded 4, so its side
 //! ends in a smooth circle at z = -4. A hole of radius 1.5 from the axis out along Y at z = -5.8
@@ -205,9 +205,9 @@ fn the_rim_of_a_slanted_hole_through_a_rounded_cone() {
         }
     });
     for (r, want) in [
-        (0.33, 4694.680_675),
-        (0.5, 4694.458_016),
-        (1.0, 4693.281_195),
+        (0.33, 4_694.680_675),
+        (0.5, 4_694.458_016),
+        (1.0, 4_693.281_195),
     ] {
         let what = format!("round {r}");
         let made =
@@ -218,14 +218,38 @@ fn the_rim_of_a_slanted_hole_through_a_rounded_cone() {
     }
 }
 
-/// The seam of the rod's side in the hole's rim, and beside it, under the blend.
+/// A second opening partly under the blend: the blend's own edge runs into it. The body is the one
+/// the opening is cut in after the blend.
 #[test]
-fn the_seam_of_the_wall_runs_through_the_hole() {
-    for turn in [90.0, 85.0, 98.0] {
+fn an_opening_the_blend_runs_into() {
+    let holed = side_hole(&rod(0.0));
+    let second = cylinder([0.0, 0.0, -7.9], Vec3::Y, Vec3::X, 0.4, 40.0);
+    let after = cut(&blended(&holed, rim(&holed), round(0.5)).unwrap(), &second);
+    let body = cut(&holed, &second);
+    let off = volume_of(&body) - volume_of(&after);
+    assert!((0.001..0.01).contains(&(ROUND_HALF - off)), "{off}");
+    takes(
+        &body,
+        rim(&body),
+        round(0.5),
+        off,
+        "opening under the blend",
+    );
+}
+
+/// The seam of the rod's side meets the smooth circle where the blend goes over it, at the
+/// circle's one vertex, and clears the hole's rim: it ends where it leaves the blend.
+#[test]
+fn the_seam_of_the_wall_ends_under_the_blend() {
+    for turn in [80.0, 100.0] {
         let body = side_hole(&rod(turn));
-        for (r, off) in [(0.5, ROUND_HALF), (1.0, ROUND_ONE)] {
-            let what = format!("seam at {turn}, round {r}");
-            takes(&body, rim(&body), round(r), off, &what);
+        for (what, how, off) in [
+            ("round 0.5", round(0.5), ROUND_HALF),
+            ("round 1", round(1.0), ROUND_ONE),
+            ("chamfer 0.5", chamfer(0.5), CHAMFER_HALF),
+        ] {
+            let what = format!("seam at {turn}, {what}");
+            takes(&body, rim(&body), how, off, &what);
         }
     }
 }
@@ -241,12 +265,9 @@ fn the_vertex_of_the_circle_under_the_blend() {
             is(p.z, 0.0) && is(fmath::hypot(p.x - 4.2, p.y), 1.5)
         });
         // solidcore's, the same with the vertex on any side
-        takes(
-            &body,
-            top,
-            round(0.5),
-            0.545_869,
-            &format!("vertex at {turn}"),
-        );
+        for (r, off) in [(0.5, 0.545_869), (1.0, 2.461_808)] {
+            let what = format!("vertex at {turn}, round {r}");
+            takes(&body, top.clone(), round(r), off, &what);
+        }
     }
 }

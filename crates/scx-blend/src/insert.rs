@@ -21787,6 +21787,12 @@ struct Insert<'a> {
     /// Where each seam ending on a chain leaves the strip the chain takes (row `PF7074`),
     /// read over every rail before the first is written.
     exits: seam_exit::SeamExits,
+    /// Of a closed round that rolls over an edge and back ([`Insert::creased_ring`]): each seam
+    /// the round takes the foot of there, with the vertex made for it on a rail.
+    crossed: Vec<(seam_exit::SeamExit, VertexId)>,
+    /// Of the same round: its rails' edges, and whether their face's loop runs along each
+    /// against its parameter ([`Insert::loop_runs_back`]).
+    ways: BTreeMap<EdgeId, bool>,
     /// What rails owe for being read at samples only (row `PF853`).
     open: Vec<OpenRail>,
     /// Each side edge's corner kept between it and its continuation (row `TB16`), joined
@@ -22749,6 +22755,8 @@ impl<'a> Insert<'a> {
             cut_seams: Vec::new(),
             over_feet: Vec::new(),
             exits: seam_exit::SeamExits::default(),
+            crossed: Vec::new(),
+            ways: BTreeMap::new(),
             open: Vec::new(),
             continued: Vec::new(),
             poles_left: Vec::new(),
@@ -24885,6 +24893,11 @@ impl Insert<'_> {
                     };
                     cuts.push((cut, key, Some(seam), e.owed));
                 }
+                // the seams whose feet lie on an edge the round rolls over and back
+                let mut taken: Vec<(seam_exit::SeamExit, Option<VertexId>)> =
+                    (self.exits.crossed([chain, i, j]).cloned())
+                        .map(|e| (e, None))
+                        .collect();
                 cuts.sort_by(|a, b| a.0.t.total_cmp(&b.0.t));
                 // row PF2639: each end and cut of the rail is told apart from other new
                 // vertices by its run's bound there, not by the worst span of any run
@@ -24918,6 +24931,22 @@ impl Insert<'_> {
                     if let Some(x) = seam {
                         self.seam_cut(x, v, id)?;
                     }
+                    inner.push((t, id));
+                }
+                for (e, vertex) in &mut taken {
+                    let seam_exit::At::Inside(t) = e.at else {
+                        continue;
+                    };
+                    let id = self.cut_vertex(
+                        e.foot.1,
+                        (r.curve().point(t), r.face()),
+                        true,
+                        self.end_reach(chain, f, (j, r), t, is_piece),
+                    )?;
+                    if let Some(owed) = e.owed {
+                        self.owe(id, 0.0, owed);
+                    }
+                    *vertex = Some(id);
                     inner.push((t, id));
                 }
                 // where another blend's rail meets this one (row LP1-NG7)
@@ -24979,6 +25008,17 @@ impl Insert<'_> {
                     )?,
                 };
                 knots.push((over.max(), last));
+                for (e, vertex) in taken {
+                    let id = match e.at {
+                        seam_exit::At::End(0) => first,
+                        seam_exit::At::End(_) => last,
+                        seam_exit::At::Inside(_) => vertex.unwrap_or(first),
+                    };
+                    if let (seam_exit::At::End(_), Some(owed)) = (e.at, e.owed) {
+                        self.owe(id, 0.0, owed);
+                    }
+                    self.crossed.push((e, id));
+                }
                 for (k, h) in seam_ends {
                     self.seam_cut(h.seam, h.key, if k == 0 { first } else { last })?;
                 }
@@ -25235,6 +25275,9 @@ impl Insert<'_> {
                         || creased
                         || self.meets_piece(f)
                     {
+                        if creased && let Some(back) = self.loop_runs_back(f, r.face()) {
+                            self.ways.extend(news.iter().map(|u| (u.edge, back)));
+                        }
                         self.free_pieces
                             .push((r.face(), news, [first, last], ends[0]));
                         continue;
@@ -26808,7 +26851,7 @@ impl Insert<'_> {
                 .into_iter()
                 .map(|(_, news, ends, _)| (news, ends))
                 .collect();
-            self.reloop(b.off, b.edge, pieces, budget)?;
+            self.reloop(b.off, b.edge, pieces, &[], budget)?;
         }
         Ok(free)
     }
@@ -26881,10 +26924,23 @@ impl Insert<'_> {
         ends.dedup();
         for crease in creases {
             budget.charge(1)?;
-            self.notch_at(crease, &ends, v, budget)?;
+            let foot = self.taken_vertex(crease, &mine, &ends, v, budget)?;
+            match foot {
+                None => self.notch_at(crease, &ends, v, budget)?,
+                Some(foot) => self.notch_round(crease, foot, &ends, v, budget)?,
+            }
+        }
+        // a seam carried across a rail parts it: on a face the rails only pass, each part fills
+        // its own gap
+        let mut carried: Vec<VertexId> = self.crossed.iter().map(|c| c.1).collect();
+        carried.sort_unstable();
+        carried.dedup();
+        let mut parts: Vec<FreePiece> = Vec::with_capacity(mine.len());
+        for piece in mine {
+            parts.extend(self.parted_at(piece, &carried)?);
         }
         let mut on_faces: Vec<(FaceId, Vec<FacePiece>)> = Vec::new();
-        for (face, news, ends, _) in mine {
+        for (face, news, ends, _) in parts {
             if ends[0] == ends[1] {
                 self.ring_on(face, edge, v, &news, budget)?;
                 continue;
@@ -26901,13 +26957,206 @@ impl Insert<'_> {
                     .iter()
                     .any(|l| l.uses.iter().any(|u| u.edge == edge))
             });
-            if let ([(news, ends)], false) = (pieces.as_slice(), holds_edge) {
-                self.splice_piece(face, news, *ends, v)?;
+            let seamed = pieces
+                .iter()
+                .any(|p| p.1.iter().any(|w| carried.contains(w)));
+            if !holds_edge && (seamed || pieces.len() == 1) {
+                for (news, ends) in pieces {
+                    self.splice_piece(face, &news, ends, v)?;
+                }
                 continue;
             }
-            self.reloop(face, edge, pieces, budget)?;
+            self.reloop(face, edge, pieces, &carried, budget)?;
         }
         Ok(others)
+    }
+
+    /// The piece `(face, news, ends, join)` of a rail parted at each of the vertices `at` that it
+    /// passes: each part with its own ends, in the rail's order.
+    fn parted_at(
+        &self,
+        (face, news, ends, join): FreePiece,
+        at: &[VertexId],
+    ) -> Result<Vec<FreePiece>, InsertError> {
+        let mut out = Vec::new();
+        let (mut part, mut from) = (Vec::new(), ends[0]);
+        let mut left = news.len();
+        for u in news {
+            let [a, b] = self
+                .draft
+                .edge(u.edge)
+                .map(scx_brep::Edge::ends)
+                .ok_or(InsertError::Loop { face })?;
+            let to = if u.sense == Sense::Forward { b } else { a };
+            part.push(u);
+            left -= 1;
+            if left > 0 && at.contains(&to) {
+                out.push((face, core::mem::take(&mut part), [from, to], join));
+                from = to;
+            }
+        }
+        out.push((face, part, [from, ends[1]], join));
+        Ok(out)
+    }
+
+    /// The one vertex of the closed edge `crease` where the arc the round takes of it runs over
+    /// that vertex; `None` where the arc lies between the two crossings as its parameter runs, or
+    /// the edge is open (then nothing else can be taken).
+    ///
+    /// The kept arc is told by the way a loop runs: along a rail of the round that comes to the
+    /// crease, in its face's own way round, the loop goes on along the crease as that face uses it.
+    /// The arc from there to the other crossing stays, and the other goes.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Trim`] where a closed crease is not crossed at two rail vertices, or no rail's
+    /// way is known, or two do not agree.
+    fn taken_vertex(
+        &self,
+        crease: EdgeId,
+        mine: &[FreePiece],
+        ends: &[VertexId],
+        v: VertexId,
+        budget: &mut Budget,
+    ) -> Result<Option<VertexId>, InsertError> {
+        let trim = InsertError::Trim {
+            edge: crease,
+            vertex: v,
+        };
+        let Some(edge) = self.draft.edge(crease) else {
+            return Err(trim);
+        };
+        let [foot, end] = edge.ends();
+        if foot != end {
+            return Ok(None);
+        }
+        let uses: Vec<(FaceId, Sense)> = edge.fins().map(|f| (f.face, f.sense)).collect();
+        let [(_, lo), (_, hi)] = self.crossed_at_two(crease, ends, v, budget)?;
+        let mut kept_round: Option<bool> = None;
+        for (face, news, _, _) in mine {
+            // the crease's one use on the piece's face
+            let mut on = uses.iter().filter(|u| u.0 == *face);
+            let (Some(&(_, sense)), None) = (on.next(), on.next()) else {
+                continue;
+            };
+            for u in news {
+                spend(budget, self.stop)?;
+                let Some((&back, [a, b])) =
+                    (self.ways.get(&u.edge)).zip(self.draft.edge(u.edge).map(scx_brep::Edge::ends))
+                else {
+                    continue;
+                };
+                // where the face's loop comes from along this rail, and where it goes to
+                let [from, to] = if back { [b, a] } else { [a, b] };
+                for (w, comes) in [(to, true), (from, false)] {
+                    if w != lo && w != hi {
+                        continue;
+                    }
+                    // the kept arc starts here (else ends): it runs from `lo` to `hi` as the
+                    // parameter does where it starts at `lo` run forward, or at `hi` turned
+                    let between = (w == lo) == (comes == (sense == Sense::Forward));
+                    if kept_round.is_some_and(|k| k != between) {
+                        return Err(trim);
+                    }
+                    kept_round = Some(between);
+                }
+            }
+        }
+        let kept_between = kept_round.ok_or(trim)?;
+        Ok(kept_between.then_some(foot))
+    }
+
+    /// Splits the closed edge `crease` at the two of the rails' vertices `ends` on it, and takes
+    /// the two pieces beside its one vertex `foot` out of both its faces' loops: the arc the round
+    /// takes runs over that vertex ([`Self::taken_vertex`]). Each seam that ended at `foot` ends
+    /// from then on where it leaves the round's strip ([`Self::crossed`]).
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Trim`] where the crossings are not two, or an edge at `foot` is no such seam.
+    fn notch_round(
+        &mut self,
+        crease: EdgeId,
+        foot: VertexId,
+        ends: &[VertexId],
+        v: VertexId,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let trim = |edge: EdgeId| InsertError::Trim { edge, vertex: v };
+        let [(lo, w_lo), (hi, w_hi)] = self.crossed_at_two(crease, ends, v, budget)?;
+        let (cut_lo, kept) = (self.draft.split_edge(crease, lo)).map_err(|_| trim(crease))?;
+        let (cut_hi, tail) = (self.draft.split_edge(kept, hi)).map_err(|_| trim(crease))?;
+        self.merge_vertex(cut_lo, w_lo)?;
+        self.merge_vertex(cut_hi, w_hi)?;
+        self.drop_edge(crease)?;
+        self.drop_edge(tail)?;
+        for (exit, w) in self.crossed.clone() {
+            if exit.foot.1 != foot {
+                continue;
+            }
+            spend(budget, self.stop)?;
+            for &(x, far) in &exit.gone {
+                self.drop_edge(x)?;
+                self.pass_on(far, w);
+            }
+            let (seam, from) = exit.leaves;
+            let k = (self.draft.edge(seam))
+                .and_then(|e| e.ends().iter().position(|&x| x == from))
+                .ok_or_else(|| trim(seam))?;
+            self.reend_onto(seam, from, foot, Onto::Cut(w), budget)?;
+            if (self.draft.edge(seam)).and_then(|e| e.ends().get(k).copied()) != Some(w) {
+                return Err(trim(seam));
+            }
+            for &(_, far) in &exit.gone {
+                self.draft.remove_vertex(far);
+            }
+        }
+        // an edge between two other faces that ends there would need the round to go over it too
+        let left = (self.draft.vertex(foot)).and_then(|x| x.edges().next().map(scx_brep::Edge::id));
+        if let Some(edge) = left {
+            return Err(trim(edge));
+        }
+        self.pass_on(foot, w_lo);
+        self.draft.remove_vertex(foot);
+        Ok(())
+    }
+
+    /// Where the closed round's rails cross edge `crease`: the two of their vertices `ends` on it,
+    /// each with its parameter, in the parameter's order.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Trim`] where there are not two.
+    fn crossed_at_two(
+        &self,
+        crease: EdgeId,
+        ends: &[VertexId],
+        v: VertexId,
+        budget: &mut Budget,
+    ) -> Result<[(f64, VertexId); 2], InsertError> {
+        let trim = InsertError::Trim {
+            edge: crease,
+            vertex: v,
+        };
+        let Some(EdgeShape::Curve { curve, interval }) =
+            self.draft.edge(crease).map(|e| e.geometry().shape.clone())
+        else {
+            return Err(trim);
+        };
+        let mut on: Vec<(f64, VertexId)> = Vec::with_capacity(2);
+        for &w in ends {
+            let Some(p) = self.draft.vertex(w).map(scx_brep::Vertex::point) else {
+                continue;
+            };
+            if let Some(Inversion::Inside(foot)) =
+                invert_on(&curve, &interval, p, budget, self.stop)?
+                && foot.distance <= self.reach
+            {
+                on.push((foot.at, w));
+            }
+        }
+        on.sort_by(|a, b| a.0.total_cmp(&b.0));
+        <[_; 2]>::try_from(on).map_err(|_| trim)
     }
 
     /// Row `PF2361`: each two-ended sliver ([`crate::overflow`]'s `Notched`): its far edge is
@@ -26943,7 +27192,7 @@ impl Insert<'_> {
                 .map(|p| p.3)
                 .ok_or(InsertError::Loop { face: n.onto })?;
             self.notch_at(n.far, &ends, v, budget)?;
-            self.reloop(n.off, n.edge, Vec::new(), budget)?;
+            self.reloop(n.off, n.edge, Vec::new(), &[], budget)?;
         }
         Ok(())
     }
@@ -26961,37 +27210,17 @@ impl Insert<'_> {
             edge: crease,
             vertex: v,
         };
-        let Some(EdgeShape::Curve { curve, interval }) =
-            self.draft.edge(crease).map(|e| e.geometry().shape.clone())
-        else {
-            return Err(trim);
-        };
-        let mut on: Vec<(f64, VertexId)> = Vec::with_capacity(2);
-        for &w in ends {
-            let Some(p) = self.draft.vertex(w).map(scx_brep::Vertex::point) else {
-                continue;
-            };
-            if let Some(Inversion::Inside(foot)) =
-                invert_on(&curve, &interval, p, budget, self.stop)?
-                && foot.distance <= self.reach
-            {
-                on.push((foot.at, w));
-            }
-        }
-        on.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let [(lo, w_lo), (hi, w_hi)] = on.as_slice() else {
-            return Err(trim);
-        };
+        let [(lo, w_lo), (hi, w_hi)] = self.crossed_at_two(crease, ends, v, budget)?;
         let (cut_lo, middle) = self
             .draft
-            .split_edge(crease, *lo)
+            .split_edge(crease, lo)
             .map_err(|_| trim.clone())?;
         let (cut_hi, _) = self
             .draft
-            .split_edge(middle, *hi)
+            .split_edge(middle, hi)
             .map_err(|_| trim.clone())?;
-        self.merge_vertex(cut_lo, *w_lo)?;
-        self.merge_vertex(cut_hi, *w_hi)?;
+        self.merge_vertex(cut_lo, w_lo)?;
+        self.merge_vertex(cut_hi, w_hi)?;
         let faces: Vec<FaceId> = self
             .draft
             .edge(middle)
@@ -27101,6 +27330,7 @@ impl Insert<'_> {
         face: FaceId,
         edge: EdgeId,
         pieces: Vec<FacePiece>,
+        carried: &[VertexId],
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
         let bad = InsertError::Loop { face };
@@ -27137,7 +27367,7 @@ impl Insert<'_> {
             }
             stored.push(uses);
         }
-        let loops = chained::chained(stored, pieces, budget, self.stop)?
+        let loops = chained::chained(stored, pieces, carried, budget, self.stop)?
             .ok_or_else(|| bad.clone())?
             .into_iter()
             .map(|lp| in_one_window(lp, &rec.surface).map(LoopRecord::new))

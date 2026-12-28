@@ -12,6 +12,10 @@
 //! The runs and the rails are then joined at their open ends. Where exactly one of them can go on
 //! from an end the join is forced. Where two could (a rail that ends on the seam's own vertex,
 //! two notches that touch), the vertices do not say which side each lies on, and none is taken.
+//!
+//! At a vertex the caller *carried* a seam to, across a rail, three ends meet and which goes on is
+//! known: the loop comes along one part of the rail, goes out along the seam's run and back, and on
+//! along the rail's other part.
 
 use std::collections::BTreeMap;
 
@@ -33,7 +37,9 @@ struct Run {
 
 /// The loops that what is left of the `stored` ones makes with the rails' `pieces`, in the order
 /// of the first use each has of the stored loops, and starting there. `None` where an end has
-/// nothing, or more than one thing, to go on to, or a piece is left over.
+/// nothing, or more than one thing, to go on to, or a piece is left over. At each vertex of
+/// `carried` the one stored run that starts and ends there goes between the two pieces that end
+/// there.
 ///
 /// The work is one unit for each stored use, each piece and each join.
 ///
@@ -43,6 +49,7 @@ struct Run {
 pub(super) fn chained(
     stored: Vec<Vec<Held>>,
     pieces: Vec<FacePiece>,
+    carried: &[VertexId],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Vec<Vec<EdgeUse>>>, InsertError> {
@@ -108,19 +115,32 @@ pub(super) fn chained(
         }
     }
     let mut runs: Vec<Option<Run>> = runs.into_iter().map(Some).collect();
+    // a run out along a carried seam and back is gone on to from its rail, never begun with
+    let seamed = |run: &Run| run.ends[0] == run.ends[1] && carried.contains(&run.ends[0]);
     for first in 0..stored {
-        let Some(run) = runs.get_mut(first).and_then(Option::take) else {
+        let Some(run) = (runs.get_mut(first)).and_then(|r| r.take_if(|r| !seamed(r))) else {
             continue;
         };
         let (mut lp, mut end, mut last) = (run.uses, run.ends[1], first);
         loop {
             spend(budget, stop)?;
             // each end is come to once at most, so its list is read once; a rail stands in the
-            // list of the end it came to as well
-            let mut on = at.remove(&end).unwrap_or_default();
-            if last >= stored {
-                on.retain(|&i| i != last);
-            }
+            // list of the end it came to as well. A carried seam's vertex is come to twice, by a
+            // rail and by the seam's run
+            let on = if carried.contains(&end) {
+                let from_rail = last >= stored;
+                let list = at.get(&end).map_or(&[][..], Vec::as_slice);
+                let goes = |i: &&usize| {
+                    (**i < stored) == from_rail && runs.get(**i).is_some_and(Option::is_some)
+                };
+                list.iter().filter(goes).copied().collect()
+            } else {
+                let mut on = at.remove(&end).unwrap_or_default();
+                if last >= stored {
+                    on.retain(|&i| i != last);
+                }
+                on
+            };
             let &[next] = on.as_slice() else {
                 return Ok(None);
             };
@@ -273,7 +293,14 @@ mod tests {
     }
 
     fn free(stored: Vec<Vec<Held>>) -> Option<Vec<Vec<EdgeUse>>> {
-        chained(stored, Vec::new(), &mut Budget::unlimited(), &Stop::new()).unwrap()
+        chained(
+            stored,
+            Vec::new(),
+            &[],
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
     }
 
     fn closed_bodies() -> [Brep; 3] {
@@ -329,7 +356,13 @@ mod tests {
         let want: Vec<EdgeUse> = whole[0].iter().flatten().map(|u| u.0.clone()).collect();
         for way in ways.clone() {
             let stored = held(&cylinder, |_, at| at == k);
-            let got = chained(stored, vec![way], &mut Budget::unlimited(), &Stop::new());
+            let got = chained(
+                stored,
+                vec![way],
+                &[],
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
             assert_eq!(
                 named(&got.unwrap().unwrap()),
                 named(core::slice::from_ref(&want))
@@ -339,6 +372,7 @@ mod tests {
         let two = chained(
             stored,
             ways.to_vec(),
+            &[],
             &mut Budget::unlimited(),
             &Stop::new(),
         );
@@ -352,7 +386,7 @@ mod tests {
         let ask = |units: u64| {
             let mut budget = Budget::new(units);
             let stored = held(&torus, |_, k| k == 1);
-            let got = chained(stored, Vec::new(), &mut budget, &Stop::new());
+            let got = chained(stored, Vec::new(), &[], &mut budget, &Stop::new());
             got.map(|l| (l.is_some(), budget.used()))
         };
         let (made, used) = ask(1000).unwrap();
@@ -362,7 +396,7 @@ mod tests {
         let stop = Stop::new();
         stop.set();
         let stored = held(&torus, |_, _| false);
-        let got = chained(stored, Vec::new(), &mut Budget::unlimited(), &stop);
+        let got = chained(stored, Vec::new(), &[], &mut Budget::unlimited(), &stop);
         assert!(matches!(got, Err(InsertError::Stopped)));
     }
 
@@ -405,7 +439,8 @@ mod tests {
     /// One in neither, or on a piece's border, is not placed.
     #[test]
     fn an_opening_goes_with_the_piece_it_is_in() {
-        let far = std::f64::consts::TAU;
+        // the wall's own u is a length: once round the rod of 5
+        let turn = std::f64::consts::TAU * 5.0;
         let pieces = [
             boxed([0.0, 0.0], [2.0, 4.0], false),
             boxed([3.0, 0.0], [5.0, 4.0], false),
@@ -414,7 +449,7 @@ mod tests {
         let all = with(&[
             boxed([3.5, 1.0], [4.0, 2.0], true),
             boxed([0.5, 1.0], [1.0, 2.0], true),
-            boxed([1.2 + far, 1.0], [1.4 + far, 2.0], true),
+            boxed([1.2 + turn, 1.0], [1.4 + turn, 2.0], true),
         ]);
         let want = vec![vec![0, 3, 4], vec![1, 2]];
         assert_eq!(faces_of(&all, 1000), Ok(Some(want)));
