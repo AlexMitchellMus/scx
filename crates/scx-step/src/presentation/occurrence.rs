@@ -11,6 +11,7 @@ use scx_p21::{Exchange, Instance, Param};
 
 use super::{Long, Presentation, Style, surface};
 use crate::callouts::{definition_of, refs};
+use crate::geom::refined;
 use crate::products::Related;
 use crate::{tessellated, unused};
 
@@ -526,6 +527,20 @@ fn contents(ex: &Exchange, e: &Instance) -> Vec<u64> {
             .iter()
             .filter_map(Param::as_ref_id)
             .filter(|&id| ex.get(id).is_some_and(tessellated::is_item))
+            .collect();
+    }
+    // Only the control points are geometry below a local patch. Following a
+    // stray face reference here would give another body's face this body's style.
+    if e.has(refined::LOCAL) || e.has(refined::RATIONAL) {
+        // A complex instance carries the inherited name in REPRESENTATION_ITEM
+        // and the points in the base component, even for a rational patch.
+        let points = if e.is_complex() {
+            e.record(refined::LOCAL).and_then(|p| p.get(4))
+        } else {
+            e.params().get(5)
+        };
+        return refs(points)
+            .filter(|&id| ex.get(id).is_some_and(|p| p.name() == "CARTESIAN_POINT"))
             .collect();
     }
     let geometry = |child: &Instance| {

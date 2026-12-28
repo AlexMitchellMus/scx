@@ -686,6 +686,82 @@ fn a_style_in_the_context_of_a_body_or_a_layer_is_the_parts_own() {
     }
 }
 
+// Two synthetic 10 × 8 mm sheets, 3 mm apart, with the upper face styled in
+// the context of the lower sheet.
+const SHEETS: &str = include_str!("../data/local_spline_style.step");
+
+/// A bad control point on the lower sheet
+/// must not make the upper face a member of the lower sheet for colour or hiding.
+#[test]
+fn a_bad_control_point_cannot_colour_or_hide_a_face_on_another_sheet() {
+    use scx_step::{BuildError, LocalSplineFault};
+
+    for bad_point in [false, true] {
+        for context in [10, 1010] {
+            let mut text = SHEETS.replace("(#9006),#10)", &format!("(#9006),#{context})"));
+            if bad_point {
+                text = text.replace("(#910,#911,#912,#913)", "(#1012,#911,#912,#913)");
+            }
+            let ex = parse(&text).unwrap().exchange;
+            let look = presentation(&ex);
+            let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+            assert_eq!(imp.presentation, look);
+            assert!(look.occurrences.is_empty());
+            if context == 10 {
+                assert_eq!(look.unresolved.len(), 1);
+                assert_eq!(look.unresolved[&9008], [10]);
+                assert!(look.styles.is_empty() && look.invisible.is_empty());
+            } else {
+                assert!(look.unresolved.is_empty());
+                assert_eq!(look.styles[&1012].colour, RED);
+                assert!(look.invisible.contains(&1012));
+            }
+
+            let upper = imp.built.iter().find(|b| b.entity == 1010).unwrap();
+            let [(1012, face)] = upper.faces[..] else {
+                panic!("expected face #1012 on sheet #1010");
+            };
+            assert!(upper.body.face(face).is_some());
+            if bad_point {
+                assert_eq!(imp.built.len(), 1);
+                assert_eq!(imp.unbuilt.len(), 1);
+                assert_eq!(imp.unbuilt[0].entity, 10);
+                assert!(matches!(
+                    imp.unbuilt[0].why,
+                    BuildError::LocalSpline {
+                        face: 12,
+                        surface: 920,
+                        cause: LocalSplineFault::Support,
+                        ..
+                    }
+                ));
+            } else {
+                assert!(imp.unbuilt.is_empty());
+                let lower = imp.built.iter().find(|b| b.entity == 10).unwrap();
+                assert!(matches!(lower.faces[..], [(12, _)]));
+            }
+        }
+    }
+}
+
+#[test]
+fn only_the_control_point_list_makes_a_point_part_of_a_local_patch() {
+    // #910 is a control point. Name the upper sheet's #1100 in place of
+    // a basis function: its type alone cannot make it a control point.
+    let text = SHEETS.replacen("(#901,#902,", "(#1100,#902,", 1);
+    for point in [910, 1100] {
+        let file = text.replace("(#9007),#1012", &format!("(#9007),#{point}"));
+        let look = presentation(&parse(&file).unwrap().exchange);
+        if point == 910 {
+            assert_eq!(look.styles[&point].colour, RED);
+            assert!(look.invisible.contains(&point));
+        } else {
+            assert_eq!(look.unresolved[&9008], [10]);
+            assert!(look.styles.is_empty() && look.invisible.is_empty());
+        }
+    }
+}
+
 /// Placement colours as Open CASCADE writes them: each usage has a `SHAPE_REPRESENTATION` of
 /// its own, which holds an axis system alone, and an `OVER_RIDING_STYLED_ITEM` over the
 /// block's colour has its style by context in it. A is green, B red, and the block blue.
