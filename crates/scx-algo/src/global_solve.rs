@@ -981,30 +981,34 @@ fn closest_t(p: Point3, v: Vec3, q: Point3) -> f64 {
     geom::line::line_closest_point(p, v, q).unwrap_or(0.0)
 }
 
-fn unit_or_z(v: Vec3) -> Vec3 {
-    v.normalized().map_or(Vec3::Z, |u| *u)
-}
-
-/// The largest squared length of the offsets `center ± dir r` perspective projected
-/// relative to `center` (the radius loops of the perspective test).
-fn max_projected_radius_sq(
+/// The radius around the perspective image of `center` that holds the image of the sphere, for
+/// `view` = (point of the plane, unit normal, eye). None when the sphere comes to the plane
+/// through the eye: there an image can be at each distance.
+///
+/// With the eye as the origin, `c` the centre, `z = c.n` and `h` the height of the plane, the
+/// images of `c + d` and of `c` differ by `h (z d - (d.n) c) / (z (z + d.n))`. The numerator is
+/// `h n x (d x c)`, thus for `|d| <= r` they differ by at most `h r |c| / (z (z - r))`. The
+/// image of the centre is not the centre of the image: offsets in some directions do not give
+/// this bound.
+///
+/// `pad` is the margin for the rounding. It goes on the radius for `c` and `z`, on the height,
+/// and on the result for the image of the centre, which grows with `|c| / z` as they do.
+fn image_radius(
     center: Point3,
-    dirs: [Vec3; 2],
     radius: f64,
     view: (Point3, Vec3, Point3),
-) -> f64 {
-    let [d1, d2] = dirs;
+    pad: f64,
+) -> Option<f64> {
     let (plane_point, normal, eye) = view;
-    let mut max_sq = 0.0;
-    for offset in [d1 * radius, -d1 * radius, d2 * radius, -d2 * radius] {
-        // (solidcore WR-608: the vector form already adds its base to the offset)
-        let r = offset.perspective_project_to_plane(center, plane_point, normal, eye);
-        let r_sq = r.length_squared();
-        if r_sq > max_sq {
-            max_sq = r_sq;
-        }
+    let away = center - eye;
+    let depth = away.dot(normal).abs();
+    let radius = radius + pad;
+    let clear = depth - radius;
+    if !(clear > pad) {
+        return None;
     }
-    max_sq
+    let height = (plane_point - eye).dot(normal).abs() + pad;
+    Some((height * (radius / clear) + pad) * (away.length() / depth))
 }
 
 /// `BranchMayContainAnswers`: whether nodes with `boxes` may hold solutions of `op` at
@@ -1047,6 +1051,9 @@ const LINE_PAD: f64 = 64.0 * f64::EPSILON;
 ///
 /// With `S` the size, a centre turned around the axis is wrong by at most `50 u S`, so the two
 /// centres by `100 u S`. The length and the sums add at most `40 u S`.
+///
+/// The perspective test uses the same share of a size that includes the eye and the point of
+/// the plane ([`image_radius`]).
 const AXIS_PAD: f64 = 128.0 * f64::EPSILON;
 
 /// The least size of a margin, so that the margin is more than the loss of a square that
@@ -1066,6 +1073,10 @@ fn foot_parameter(p: Point3, v: Vec3, q: Point3) -> Option<f64> {
     }
     geom::line::line_closest_point(p, v, q)
 }
+
+/// The size from which the perspective test prunes nothing. An image can be `2^48` times as
+/// far from the eye as the size ([`image_radius`]), and the square of that must be finite.
+const LARGEST_VIEW: f64 = 1e138;
 
 /// The size that bounds the rounding of a test of `b`: its largest coordinate, and at least
 /// [`LEAST_SIZE`].
@@ -1296,19 +1307,22 @@ fn projected_intersect(op: &Operation, b0: &Extent3d, b1: &Extent3d, tol: f64) -
             let p2 = s2
                 .center
                 .perspective_project_point_to_plane(plane_point, n, eye);
-            // a sphere projects to an ellipse: bound its largest radius
-            let dirs = |c: Point3| {
-                let eye_vec = c - eye;
-                let d1 = unit_or_z(eye_vec.cross(n)); // across the eye vector and the normal
-                let d2 = unit_or_z(d1.cross(eye_vec)); // across the eye vector, in the normal's plane
-                [d1, d2]
-            };
-            r1 -= tol;
+            let size = pair_size(b0, b1)
+                .max(tol)
+                .max(plane_point.max_dimension())
+                .max(eye.max_dimension());
+            if !(size < LARGEST_VIEW) {
+                return true;
+            }
             let view = (plane_point, n, eye);
-            let max1 = max_projected_radius_sq(s1.center, dirs(s1.center), r1, view);
-            let max2 = max_projected_radius_sq(s2.center, dirs(s2.center), r2, view);
-            r1 = sqrt(max1) + tol;
-            r2 = sqrt(max2);
+            let pad = AXIS_PAD * size;
+            let image1 = image_radius(s1.center, s1.radius, view, pad);
+            let image2 = image_radius(s2.center, s2.radius, view, pad);
+            let (Some(image1), Some(image2)) = (image1, image2) else {
+                return true;
+            };
+            r1 = image1 + tol;
+            r2 = image2;
             (p1, p2)
         }
         Operation::ProjectedIntersect { normal } => {

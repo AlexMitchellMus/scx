@@ -435,6 +435,128 @@ fn perspective_culling_keeps_what_overlaps_and_drops_distinct_points() {
     assert!(may(whole, p));
 }
 
+/// The image of a sphere is an ellipse, and it can be larger than the images of the offsets of
+/// the center in the plane. The corner `(1, 1, 2)` of the cube and the point `(0.5, 0.5, 1)` are
+/// on one line through the eye, thus their images are the same point and the pair is kept. The
+/// point `(1.5, 1.5, 1)` is outside the image of the cube, which ends at `(0.5, 0.5, 1)`.
+#[test]
+fn perspective_test_keeps_a_corner_on_the_line_of_a_point() {
+    let op = Operation::PerspectiveIntersect {
+        plane_point: Point3::new(0.0, 0.0, 1.0),
+        normal: UnitVec3::Z,
+        eye: Point3::new(0.0, 0.0, 0.0),
+    };
+    let cube = boxed([-1.0, -1.0, 2.0], [1.0, 1.0, 4.0]);
+    let point = |x: f64| boxed([x, x, 1.0], [x, x, 1.0]);
+    assert!(may_contain(&op, &[cube, point(0.5)], 0.0, f64::INFINITY));
+    assert!(may_contain(&op, &[point(0.5), cube], 0.0, f64::INFINITY));
+    assert!(!may_contain(&op, &[cube, point(1.5)], 0.0, f64::INFINITY));
+    assert!(!may_contain(&op, &[point(1.5), cube], 0.0, f64::INFINITY));
+}
+
+/// Two corners `eye + k v` and `eye + l v` have the same image. All numbers are whole numbers
+/// times a power of two, thus the corners are exact. A box at each corner, in each direction
+/// and also through the plane of the eye, is kept with the tolerance 0. Small boxes are dropped
+/// when one of them moves to the side by its depth: its image moves by the 16 units between the
+/// eye and the plane, and the two images are smaller. Above 1e138 no pair is dropped.
+#[test]
+fn perspective_test_keeps_boxes_with_corners_on_one_line_through_the_eye() {
+    let mut state = 7_u64;
+    let mut whole = |low: i32, high: i32| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let steps = u64::from(low.abs_diff(high)) + 1;
+        f64::from(low) + f64::from(u32::try_from((state >> 33) % steps).unwrap())
+    };
+    for scale in [-400, 0, 40, 400, 480, 1000].map(|e| 2_f64.powi(e)) {
+        let at = |p: [f64; 3], side: [f64; 3]| {
+            let end = [p[0] + side[0], p[1] + side[1], p[2] + side[2]];
+            boxed(
+                std::array::from_fn(|i| p[i].min(end[i]) * scale),
+                std::array::from_fn(|i| p[i].max(end[i]) * scale),
+            )
+        };
+        for i in 0..2000 {
+            let eye = [whole(-64, 64), whole(-64, 64), whole(-64, 64)];
+            let v = [whole(-64, 64), whole(-64, 64), whole(16, 64)];
+            let (k, l) = (whole(1, 8), whole(1, 8));
+            let op = Operation::PerspectiveIntersect {
+                plane_point: Point3::new(0.0, 0.0, (eye[2] + 16.0) * scale),
+                normal: UnitVec3::Z,
+                eye: Point3::new(eye[0] * scale, eye[1] * scale, eye[2] * scale),
+            };
+            let on_line = |k: f64| [eye[0] + k * v[0], eye[1] + k * v[1], eye[2] + k * v[2]];
+            let (p, q) = (on_line(k), on_line(l));
+            let mut sides =
+                |most: i32| [whole(-most, most), whole(-most, most), whole(-most, most)];
+            let pair = [at(p, sides(64)), at(q, sides(64))];
+            assert!(
+                may_contain(&op, &pair, 0.0, f64::INFINITY),
+                "{scale:e} {i}: {op:?} {pair:?}"
+            );
+            if scale < 1e130 {
+                let aside = [q[0] + l * v[2], q[1], q[2]];
+                let inward = |s: [f64; 3]| [s[0], s[1], s[2].abs()];
+                let pair = [at(p, inward(sides(1))), at(aside, inward(sides(1)))];
+                assert!(
+                    !may_contain(&op, &pair, 0.0, f64::INFINITY),
+                    "{scale:e} {i}: {op:?} {pair:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Points of one line through a far eye have the same image, and no box around them hides the
+/// rounding: only the margin holds them. It follows the size of the eye, not that of the points.
+#[test]
+fn perspective_test_keeps_points_on_one_line_through_a_far_eye() {
+    let normal = Vec3::new(2.0, 1.0, 2.0).normalized().unwrap();
+    for far in [1.0, 1e3, 1e6, 1e9] {
+        for i in 1..=200 {
+            let v = [f64::from(i % 7), f64::from(i % 11), f64::from(i % 13 + 1)];
+            let on_line = |k: f64| v.map(|x| k * x);
+            let eye = on_line(-8.0 * far);
+            let op = Operation::PerspectiveIntersect {
+                plane_point: Point3::new(1.0, 2.0, 3.0),
+                normal,
+                eye: Point3::new(eye[0], eye[1], eye[2]),
+            };
+            let point = |k: f64| boxed(on_line(k), on_line(k));
+            let pair = [point(1.0), point(f64::from(i % 5 + 2))];
+            assert!(may_contain(&op, &pair, 0.0, f64::INFINITY), "{far:e} {i}");
+        }
+    }
+}
+
+/// A thin box beside the plane through the eye has an image at `1e12` times its size. The square
+/// of that is above the doubles from the size 1e142, and a distance that is infinite is above
+/// each radius. The box and its own corner are kept at each size.
+#[test]
+fn perspective_test_keeps_a_corner_of_a_thin_box_beside_the_eye_at_any_size() {
+    for size in [1e-130, 1.0, 1e100, 1e137, 1e139, 1e145, 1e152, 1e300] {
+        let op = Operation::PerspectiveIntersect {
+            plane_point: Point3::new(0.0, 0.0, size),
+            normal: UnitVec3::Z,
+            eye: Point3::new(0.0, 0.0, 0.0),
+        };
+        for depth in [1e-13, 2e-13, 4e-13, 1e-12, 1e-10].map(|part| part * size) {
+            let (low, high) = (0.7 * depth, 1.3 * depth);
+            let thin = boxed([size, 0.0, low], [size, 0.0, high]);
+            let corner = boxed([size, 0.0, low], [size, 0.0, low]);
+            assert!(
+                may_contain(&op, &[thin, corner], 0.0, f64::INFINITY),
+                "{size:e} {depth:e}"
+            );
+            assert!(
+                may_contain(&op, &[corner, thin], 0.0, f64::INFINITY),
+                "{size:e} {depth:e}"
+            );
+        }
+    }
+}
+
 /// The projected distance of `(x, 0, 7)` along `N = (0, 0, s)` is `|N x V x N| = s^2 x`; the
 /// segment `x in [2, 4]` from the origin so has its least projected distance `2 s^2` and its
 /// greatest `4 s^2`. A branch is kept when it may beat the incumbent by less than the tolerance
