@@ -1522,6 +1522,10 @@ struct Plan {
     kept: BTreeSet<EdgeId>,
     /// Existing dividers continued to the rim, not requested fusions.
     dividers: BTreeSet<EdgeId>,
+    /// The wall patches along the part of an interrupted rim that stands: they bound the present
+    /// piece's fill at most ([`interrupted`]).
+    beside: BTreeSet<FaceId>,
+    /// A sheet's neighbours whose loops run against the cap's ([`interrupted::orient`]).
     sheet_turn: BTreeSet<FaceId>,
     /// Edges the heal may join across though no closure moved them (a fused pair's spokes).
     open: BTreeSet<EdgeId>,
@@ -1665,11 +1669,12 @@ fn plan(
 ) -> Result<Plan, LocalError> {
     let body = work.body;
     let mut bounds = bounds(work, gone)?;
-    let sheet_turn = if rebuild == Rebuild::Extend && loops.is_empty() && gone.len() > 1 {
+    let sheet_turn = if rebuild == Rebuild::Extend && loops.is_empty() {
         if let Some(b) = bounds.first()
             && body
                 .face(b.face)
                 .is_some_and(|f| f.record().sides[0] == f.record().sides[1])
+            && bounds.iter().any(|b| interrupted::on_wall(body, b.face))
         {
             for id in gone
                 .iter()
@@ -1734,6 +1739,7 @@ fn plan(
         work.held = Held::of(body, &faces);
         let held = work.held;
         let caps = plan.caps.len();
+        plan.beside.clear();
         let of = |want: Option<Rebuild>| -> Vec<Vec<Bound>> {
             cycles
                 .iter()
@@ -1806,7 +1812,6 @@ fn plan(
         };
         let cap = plan.caps.len() > caps;
         if !cap
-            && faces.len() > 1
             && to_cap.is_empty()
             && to_own.is_empty()
             && !faces.iter().any(|f| plan.opened.contains(f))
@@ -1859,11 +1864,12 @@ fn plan(
         // a neighbour's plane at the patch's height) overlap by twice it; a true overlap
         // under four zones (rounding room) is below the resolution.
         let touch = -4.0 * work.res.zone().mm();
-        let ridges = &plan.ridges;
+        let (ridges, beside) = (&plan.ridges, &plan.beside);
         let others = || {
             body.faces().filter(|f| {
                 !gone.contains(&f.id())
                     && !neighbours.contains(&f.id())
+                    && !beside.contains(&f.id())
                     && !ridges.contains(&f.id())
             })
         };
@@ -7461,8 +7467,7 @@ fn collapse(
         .into());
     };
     let k = runs.len();
-    if faces.len() > 1
-        && given.0.is_empty()
+    if given.0.is_empty()
         && let Some(patch) = interrupted::close(work, faces, &runs, plan)?
     {
         return Ok(patch);
@@ -12645,7 +12650,7 @@ fn apply(
     }
     for NewLoop { face, first, uses } in &plan.loops {
         let mut run = uses.clone();
-        if out_reversed(body, *face)? {
+        if out_reversed(body, *face)? || plan.sheet_turn.contains(face) {
             run.reverse();
             for (_, sense) in &mut run {
                 *sense = sense.reversed();

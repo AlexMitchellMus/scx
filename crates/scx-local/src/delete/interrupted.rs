@@ -9,7 +9,22 @@ use super::{
     Surface, Work, absent, extend, nth, one_surface, parallel, placed, put_run, shared_ok, span_of,
 };
 
+/// The closure, or `None` where the gap is not such a rim. A refusal met on the way is `None`
+/// too: `plan` is written only once the rim is complete, and another closure may still take the
+/// gap. A stop, a spent budget and a defect go out as they are.
 pub(super) fn close(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    runs: &[Run],
+    plan: &mut Plan,
+) -> Result<Option<Reach>, LocalError> {
+    match closed(work, faces, runs, plan) {
+        Err(LocalError::Refused(_) | LocalError::Unsupported(_)) => Ok(None),
+        done => done,
+    }
+}
+
+fn closed(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     runs: &[Run],
@@ -147,7 +162,11 @@ pub(super) fn close(
     {
         return Ok(None);
     }
-    let Some(len) = standing(work, cap, &circle, plan)? else {
+    let Curve::Circle(c) = &circle else {
+        return Ok(None);
+    };
+    let radius = c.radius().mm();
+    let Some((len, beside)) = standing(work, cap, f, &circle, plan)? else {
         return Ok(None);
     };
     walls.push(Run {
@@ -168,13 +187,17 @@ pub(super) fn close(
     let mut a = cap.junction;
     let mut q = body.vertex(a).ok_or_else(|| absent(a.into()))?.point();
     let mut turn = len;
+    let short = work.res.zone().mm();
     let mut merges = BTreeMap::new();
     for (i, wall) in walls.iter().enumerate() {
         let b = wall.junction;
         let to = moved.get(&b).copied().unwrap_or_else(|| end.point());
         // A divider can already line up with the end of the rim.
-        // Move only its lower vertex and leave no zero-length arc.
-        if q.distance(to) <= work.res.zone().mm() {
+        // Move only its lower vertex and leave no arc shorter than an
+        // edge may be, read as the body reads it: along the curve.
+        let ivl = span_of(work, &circle, q, to)?;
+        let arc = ivl.map_or(f64::INFINITY, |i| i.length() * radius);
+        if q.distance(to) < short || arc < short {
             if i == 0 && walls.len() > 1 {
                 merges.insert(b, a);
             } else if i + 1 == walls.len() && walls.len() > 1 {
@@ -189,7 +212,7 @@ pub(super) fn close(
             edges.push(None);
             continue;
         }
-        let Some(ivl) = span_of(work, &circle, q, to)? else {
+        let Some(ivl) = ivl else {
             return Ok(None);
         };
         turn += ivl.length();
@@ -200,17 +223,23 @@ pub(super) fn close(
     let Some(period) = circle.domain().period() else {
         return Ok(None);
     };
-    if !super::whole_turn(&circle, 0., turn, period, work.tol)? {
+    if !once_round(turn, period, radius, work.tol) {
         return Ok(None);
     }
-    let mut patch = work.held.curve(&circle, 0., period)?;
+    // The new arcs alone, not the whole circle: every ruling of the
+    // new wall runs from one of them to an edge of the deleted faces,
+    // and the new part of the cap lies between them and such edges.
+    let mut patch = super::gap_box(body, work.held, *nth(faces, 0)?)?;
+    for (curve, ivl, _) in edges.iter().flatten() {
+        patch = patch.union(work.held.curve(curve, ivl.min(), ivl.max())?);
+    }
     for (id, (curve, ivl)) in &trimmed {
         let prior = super::taken_before(plan, *id, curve);
         if let Some(part) = super::spoke_growth(body, work.held, *id, curve, *ivl, prior)? {
             patch = patch.union(part);
         }
     }
-    for &f in faces {
+    for &f in faces.iter().skip(1) {
         patch = patch.union(super::gap_box(body, work.held, f)?);
     }
     let mut top = Vec::new();
@@ -231,6 +260,7 @@ pub(super) fn close(
     plan.merges.extend(merges);
 
     plan.spokes.extend(trimmed);
+    plan.beside = beside;
     Ok(Some(Reach::fine(vec![patch])))
 }
 
@@ -249,6 +279,12 @@ fn core(
     };
     let axis = *c.frame();
     let mut lo = c.radius().mm();
+    let zone = work.res.zone().mm();
+    let apart = |b: &super::Extent3d, o: super::Point3| {
+        let x = (b.x_min() - o.x).max(o.x - b.x_max()).max(0.);
+        let y = (b.y_min() - o.y).max(o.y - b.y_max()).max(0.);
+        scx_num::fmath::hypot(x, y)
+    };
     let axis_point = work
         .held
         .hull([axis.origin()])
@@ -257,6 +293,7 @@ fn core(
     let o = radial.point(axis.origin());
     for &id in faces {
         let face = work.body.face(id).ok_or_else(|| absent(id.into()))?;
+        charge(work, face.uses().count())?;
         let r = match face.surface() {
             Surface::Cylinder(c) if parallel(c.frame(), &axis) => ((c.frame().origin()
                 - axis.origin())
@@ -272,14 +309,42 @@ fn core(
                 }) {return Ok(None)}
                 continue;
             }
-            _ => {
-                let Some(b) = radial.face(face, work.res.zone().mm()) else {
+            // On the axis its radius is least at one end of its heights.
+            Surface::Cone(c) if super::on_axis(&axis, c.frame()).is_some() => {
+                let own = super::Held::along([
+                    c.frame().x().as_vec(),
+                    c.frame().y().as_vec(),
+                    c.frame().z().as_vec(),
+                ]);
+                let Some(b) = own.face(face, zone) else {
                     return Ok(None);
                 };
-                (b.x_min() - o.x)
-                    .max(o.x - b.x_max())
-                    .max(b.y_min() - o.y)
-                    .max(o.y - b.y_max())
+                let foot = own.point(c.frame().origin()).z;
+                let at = |z: f64| c.radius().mm() + c.slope_along_z() * (z - foot);
+                at(b.z_min()).min(at(b.z_max()))
+            }
+            Surface::Torus(t) if super::on_axis(&axis, t.frame()).is_some() => {
+                t.major().mm() - t.minor().mm()
+            }
+            // An end of the cut is a plane along the axis: its box is tight along the plane, not
+            // along the axis's own x and y.
+            Surface::Plane(p) => {
+                let n = p.frame().z().as_vec();
+                let z = axis.z().as_vec();
+                let Some(x) = n.cross(z).normalized().map(scx_num::math::UnitVec3::as_vec) else {
+                    return Ok(None);
+                };
+                let own = super::Held::along([x, z.cross(x), z]);
+                let Some(b) = own.face(face, zone) else {
+                    return Ok(None);
+                };
+                apart(&b, own.point(axis.origin()))
+            }
+            _ => {
+                let Some(b) = radial.face(face, zone) else {
+                    return Ok(None);
+                };
+                apart(&b, o)
             }
         };
         lo = lo.min(r - face.rim_accuracy().map_or(0., |a| a.length().mm()));
@@ -290,30 +355,41 @@ fn core(
     Ok(Some(super::mouths::Core::cylinder(&axis, lo)))
 }
 
+/// One unit for each of `n` edges or uses walked, one at a time: a spent budget is passed by no more
+/// than the unit that ran out.
 pub(super) fn charge(work: &mut Work<'_, '_>, n: usize) -> Result<(), LocalError> {
     work.stop.check().map_err(|_| LocalError::Stopped)?;
-    work.budget
-        .charge(n as u64)
-        .map_err(super::CurveError::Exhausted)?;
+    for _ in 0..n {
+        work.budget
+            .charge(1)
+            .map_err(super::CurveError::Exhausted)?;
+    }
     Ok(())
 }
 
 // The remaining arc can itself cross several wall partitions.
 // Walk the complement of the cap run in its loop. It must follow
 // one circle in the opposite direction to the replacement edges.
+// Also the wall patches on that chain, which the fill cannot enter
+// though its box takes them in. On the wall's support the new part is
+// bounded by the gap's edges and the new arcs. A face is connected and
+// crosses no edge, and one that ends on a standing arc has a part
+// outside. It could come in only from above the cap, and the arcs it
+// would have to pass there are the cap's own edges.
 fn standing(
     work: &mut Work<'_, '_>,
     cap: &Run,
+    side: FaceId,
     circle: &Curve,
     plan: &Plan,
-) -> Result<Option<f64>, LocalError> {
+) -> Result<Option<(f64, BTreeSet<FaceId>)>, LocalError> {
     let body = work.body;
     let Curve::Circle(section) = circle else {
         return Ok(None);
     };
     let b = nth(&cap.bounds, 0)?;
-    let f = body.face(cap.face).ok_or_else(|| absent(cap.face.into()))?;
-    let lp = nth(&f.record().loops, b.lp)?;
+    let top = body.face(cap.face).ok_or_else(|| absent(cap.face.into()))?;
+    let lp = nth(&top.record().loops, b.lp)?;
     if cap.bounds.iter().any(|x| x.lp != b.lp) {
         return Ok(None);
     }
@@ -322,6 +398,7 @@ fn standing(
     let flip = super::out_reversed(body, cap.face)? || plan.sheet_turn.contains(&cap.face);
     let z = direction(section);
     let mut length = 0.;
+    let mut beside = BTreeSet::new();
     for (pos, u) in lp.uses.iter().enumerate() {
         if skip.contains(&pos) {
             continue;
@@ -350,8 +427,30 @@ fn standing(
             return Ok(None);
         }
         length += interval.length();
+        let on: Vec<_> = e.fins().map(|f| f.face).collect();
+        if let [a, b] = on[..] {
+            let wall = if a == cap.face { b } else { a };
+            if !beside.contains(&wall) && one_surface(work, side, wall)? {
+                beside.insert(wall);
+            }
+        }
     }
-    Ok(Some(length))
+    Ok(Some((length, beside)))
+}
+
+/// Whether arcs of `turn` in all go once round a circle of `radius`, to `tol` along it: neither
+/// a gap nor an overlap. A chain that runs round twice is no rim, though none of the first turn
+/// is left over.
+fn once_round(turn: f64, period: f64, radius: f64, tol: f64) -> bool {
+    (turn - period).abs() * radius <= tol
+}
+
+/// Whether face `f` lies on a cylinder or a cone, which the wall of such a rim does.
+pub(super) fn on_wall(body: &super::Brep, f: FaceId) -> bool {
+    matches!(
+        body.face(f).map(scx_brep::Face::surface),
+        Some(Surface::Cylinder(_) | Surface::Cone(_))
+    )
 }
 
 fn direction(c: &scx_curve::Circle) -> super::Vec3 {
@@ -439,6 +538,11 @@ pub(super) fn rim(
     let mut cap = None;
     let mut side = None;
     let mut walls = BTreeSet::new();
+    // A gap between flat faces alone has no such rim, and pays nothing for it.
+    if !cycles.iter().flatten().any(|b| on_wall(work.body, b.face)) {
+        return Ok(());
+    }
+    charge(work, cycles.iter().map(Vec::len).sum())?;
     for b in cycles.iter().flatten() {
         match work.surface_of(b.face)? {
             Surface::Plane(_) if cap.is_none() || cap == Some(b.face) => cap = Some(b.face),
@@ -470,10 +574,19 @@ pub(super) fn rim(
         return Ok(());
     }
     if walls.len() > 1 {
-        for &e in plan.spokes.keys() {
-            let [a, b] = work.fins(e)?;
-            if a != b && walls.contains(&a) && walls.contains(&b) {
-                plan.dividers.insert(e);
+        // This piece's own spokes, not the whole plan's: a body can have many such cuts.
+        for v in cycles.iter().flatten().map(|b| b.from) {
+            let v = work.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+            charge(work, v.edges().count())?;
+            for e in v.edges().filter(|e| plan.spokes.contains_key(&e.id())) {
+                let on: Vec<_> = e.fins().map(|f| f.face).collect();
+                if let [a, b] = on[..]
+                    && a != b
+                    && walls.contains(&a)
+                    && walls.contains(&b)
+                {
+                    plan.dividers.insert(e.id());
+                }
             }
         }
     }
@@ -481,4 +594,22 @@ pub(super) fn rim(
         added.core = core(work, faces, id)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::once_round;
+    use core::f64::consts::TAU;
+
+    /// The spans of a rim and what stands of it, added up: once round, short of it, past it, and
+    /// twice round, which a divider just behind the cut's end gives.
+    #[test]
+    fn a_chain_goes_round_once() {
+        let (r, tol) = (20.0, 1e-5);
+        let is = |turn: f64| once_round(turn, TAU, r, tol);
+        assert!(is(TAU));
+        assert!(is(TAU - 0.5 * tol / r) && is(TAU + 0.5 * tol / r));
+        assert!(!is(TAU - 2.0 * tol / r) && !is(TAU + 2.0 * tol / r));
+        assert!(!is(0.0) && !is(2.0 * TAU) && !is(2.0 * TAU - tol / r));
+    }
 }

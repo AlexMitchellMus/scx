@@ -1261,3 +1261,158 @@ fn a_recess_around_a_divided_rim_keeps_the_wall_patches() {
         }
     }
 }
+
+/// `stock` with `profile` (against its wall of radius `r`) turned from `from` to `to` cut out of
+/// its rim, or a full turn, the wall then divided by planes through the axis at `at`: the body
+/// and the faces of the cut.
+fn divided(
+    stock: &Brep,
+    profile: &[[f64; 2]],
+    r: f64,
+    turn: Option<[f64; 2]>,
+    at: &[f64],
+) -> (Brep, Vec<FaceId>) {
+    use scx_boolean::{Tool, split_faces};
+    let turn = turn.map_or(scx_make::Turn::Full, |[from, to]| scx_make::Turn::Partial {
+        from,
+        to,
+    });
+    let cut = minus(stock, &turned_by(polygon(profile), turn));
+    let gone = cut
+        .faces()
+        .filter(|f| !stock.faces().any(|g| g.surface() == f.surface()))
+        .map(scx_brep::Face::id)
+        .collect();
+    let wall: Vec<_> = cut
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() == r))
+        .map(scx_brep::Face::id)
+        .collect();
+    let planes: Vec<_> = at
+        .iter()
+        .map(|a| {
+            let across = Vec3::new(-fmath::sin(*a), fmath::cos(*a), 0.0);
+            Surface::Plane(scx_surface::Plane::new(
+                Frame::new(Point3::ORIGIN, across, Vec3::Z).unwrap(),
+            ))
+        })
+        .collect();
+    let tools: Vec<_> = planes.iter().map(Tool::Surface).collect();
+    let body = with_cx(|cx| split_faces(&cut, &wall, &tools, cx))
+        .unwrap()
+        .body;
+    (body, gone)
+}
+
+/// A wall patch that ends on the standing part of the rim, beside the cut's own neighbours, is
+/// not in the fill's way, though the box round the rim holds it: a small cut in a wall in four
+/// patches, one across the wall's seam, and a wall in six.
+#[test]
+fn a_patch_on_the_standing_rim_is_not_in_the_way() {
+    let stock = cylinder_at([0.; 3], 20., 10.);
+    let square = [[17., 8.], [23., 8.], [23., 12.], [17., 12.]];
+    for (turn, at) in [
+        ([0.4, 0.7], &[0.6][..]),
+        ([0.4, 0.7], &[0., PI / 2.]),
+        ([5.5, 7.1], &[0., PI / 2.]),
+        ([0., PI], &[0.1, 1.2, 2.3]),
+        ([0.05, 4.83], &[0.1, 1.2, 2.3]),
+    ] {
+        let (b, gone) = divided(&stock, &square, 20., Some(turn), at);
+        let done = healed(&b, &gone, vol(&stock));
+        assert_eq!(done.body.faces().len() + gone.len(), b.faces().len());
+    }
+}
+
+/// A loose block in the cut, one side of it on the wall's own cylinder: filling the cut would
+/// take it in, so the deletion is refused.
+#[test]
+fn a_loose_block_on_the_walls_cylinder_is_not_filled_over() {
+    let stock = cylinder_at([0.; 3], 20., 10.);
+    let square = [[17., 8.], [23., 8.], [23., 12.], [17., 12.]];
+    let block = turned_by(
+        polygon(&[[19., 8.5], [20., 8.5], [20., 9.5], [19., 9.5]]),
+        scx_make::Turn::Partial { from: 1., to: 1.3 },
+    );
+    for turn in [None, Some([0.4, 2.7])] {
+        let (b, gone) = divided(&stock, &square, 20., turn, &[0., PI / 2.]);
+        let both = with_cx(|cx| boolean(&b, &block, BooleanOp::Union, cx))
+            .unwrap()
+            .body;
+        assert_eq!(both.faces().len(), b.faces().len() + 6);
+        let gone: Vec<_> = both
+            .faces()
+            .filter(|f| {
+                gone.iter()
+                    .any(|g| b.face(*g).unwrap().surface() == f.surface())
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert!(matches!(
+            delete(&both, &gone),
+            Err(LocalError::Refused(_) | LocalError::Unsupported(_))
+        ));
+    }
+}
+
+/// A cut of one face all round, a chamfer, leaves the patches of the wall it stood on as a cut of
+/// several faces does: on a shaft and in a bore, a solid and a sheet without its floor. The bore's
+/// wall is the tool's face and looks the other way from the sheet's top.
+#[test]
+fn a_chamfer_round_a_divided_wall_leaves_its_patches() {
+    let shaft = cylinder_at([0.; 3], 20., 10.);
+    let tube = minus(&shaft, &cylinder_at([0., 0., -1.], 8., 12.));
+    for (stock, profile, r) in [
+        (&shaft, [[17., 10.], [23., 6.], [23., 12.], [17., 12.]], 20.),
+        (&tube, [[11., 12.], [5., 12.], [5., 6.], [11., 10.]], 8.),
+    ] {
+        let (b, gone) = divided(stock, &profile, r, None, &[0.1, 1.2]);
+        assert_eq!(gone.len(), 1);
+        let done = healed(&b, &gone, vol(stock));
+        assert_eq!(done.body.faces().len() + 1, b.faces().len());
+        let floor = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().origin().z == 0.0))
+            .unwrap()
+            .id();
+        let sheet = with_cx(|cx| scx_local::remove_faces(&b, &[floor], cx))
+            .unwrap()
+            .done
+            .body;
+        let done = delete(&sheet, &gone).unwrap();
+        assert_eq!(class(&done.body), Class::Sheet);
+        assert_eq!(done.body.faces().len() + 1, sheet.faces().len());
+    }
+}
+
+/// A divider of the wall that stands at the end of the cut, or nearer to it than an edge may be
+/// long, goes to that end; one farther off keeps its own arc.
+#[test]
+fn a_divider_at_the_end_of_the_cut_leaves_no_short_arc() {
+    let stock = cylinder_at([0.; 3], 20., 10.);
+    let square = [[17., 8.], [23., 8.], [23., 12.], [17., 12.]];
+    for off in [-1e-3, -5e-6, 0., 5e-6, 2e-5, 1e-3] {
+        for end in [0.5, 2.9] {
+            let (b, gone) = divided(
+                &stock,
+                &square,
+                20.,
+                Some([0.5, 2.9]),
+                &[end + off / 20., 1.7],
+            );
+            let done = healed(&b, &gone, vol(&stock));
+            assert_eq!(done.body.faces().len() + gone.len(), b.faces().len());
+        }
+    }
+}
+
+/// A divider just behind the end of the cut, by the length an edge may have: read on round the
+/// rim from the cut's end it stands nearly a turn away, and the arcs with what stands of the rim
+/// make two turns. Such a chain is no rim, and the cut closes as one on a single patch does.
+#[test]
+fn a_chain_twice_round_the_rim_is_not_taken_for_the_rim() {
+    let stock = cylinder_at([0.; 3], 20., 10.);
+    let square = [[17., 8.], [23., 8.], [23., 12.], [17., 12.]];
+    let (b, gone) = divided(&stock, &square, 20., Some([0.5, 2.9]), &[0.5 - 1e-5 / 20.]);
+    healed(&b, &gone, vol(&stock));
+}
