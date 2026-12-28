@@ -12,8 +12,8 @@ use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, EdgeId};
 use scx_check::Class;
 use scx_local::{
-    Continuation, ExtendRefusal, Extended, LocalError, LocalRefusal, Measure, extend_sheet,
-    remove_faces,
+    Continuation, ExtendRefusal, ExtendUnsupported, Extended, LocalCause, LocalError, LocalRefusal,
+    Measure, extend_sheet, remove_faces,
 };
 use scx_make::{Bound, face};
 use scx_num::budget::Stop;
@@ -83,6 +83,26 @@ fn wraps(b: &Brep, edges: &[EdgeId], d: f64, measure: Measure) {
             ),
             "{d}: {:?}",
             got.map(|x| total_area(&x.body))
+        );
+    }
+}
+
+/// `b` grown past `edges` by `d` is not refused as wrapping, whatever becomes of it.
+#[track_caller]
+fn clears(b: &Brep, edges: &[EdgeId], d: f64, measure: Measure) {
+    for proofs in BOTH {
+        let got = grown(b, edges, d, measure, proofs);
+        assert!(
+            !matches!(
+                got,
+                Err(
+                    LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::Wraps(_)))
+                        | LocalError::Unsupported(LocalCause::Extend(
+                            ExtendUnsupported::RunBackUndecided(_)
+                        ))
+                )
+            ),
+            "{d} {proofs:?}"
         );
     }
 }
@@ -599,15 +619,52 @@ fn a_cones_far_ruling_in_short_edges_leaves_the_same_room() {
         assert_eq!(on_far.count(), sides);
         let e = [edge_through(b, [rho, 0.0, 0.5 * long])];
         wraps(b, &e, rho * (PI - 0.0199), Measure::AtMiddle);
-        for proofs in BOTH {
-            let got = grown(b, &e, rho * (PI - 0.021), Measure::AtMiddle, proofs);
-            let refused = matches!(
-                got,
-                Err(LocalError::Refused(LocalRefusal::Extend(
-                    ExtendRefusal::Wraps(_)
-                )))
-            );
-            assert!(!refused, "{sides}");
+        clears(b, &e, rho * (PI - 0.021), Measure::AtMiddle);
+    }
+}
+
+/// Two quarters of a cone 1.9e-5 wide at its narrow end, under a section tolerance but no apex: with
+/// 0.8 rad left there are 1.52e-5 there, none, the far ruling whole or cut 3e-5 along. With 1.2 rad
+/// both have room.
+#[test]
+fn a_cone_narrower_than_a_tolerance_is_asked_where_it_is_narrowest() {
+    let (sin, long) = (0.1, 1e-3);
+    let half = fmath::asin(sin);
+    let k = Cone::new(Frame::WORLD, mm(1.9e-5), half, Sense::Forward).unwrap();
+    let s = Surface::Cone(k);
+    let up = |along: f64| along * fmath::cos(half);
+    let near = part(&s, [0.0, 0.5 * PI], [0.0, up(long)]);
+    let far = |a: f64, b: f64| part(&s, [0.5 * PI, PI], [up(a), up(b)]);
+    let whole = sewn(&[near.clone(), far(0.0, long)]);
+    let split = sewn(&[near, far(0.0, 3e-5), far(3e-5, long)]);
+    let rho = 1.9e-5 + 0.5 * long * sin;
+    for (b, faces) in [(&whole, 2), (&split, 3)] {
+        assert_eq!(b.faces().len(), faces);
+        let e = [edge_through(b, [rho, 0.0, up(0.5 * long)])];
+        wraps(b, &e, rho * (PI - 0.8), Measure::AtMiddle);
+        clears(b, &e, rho * (PI - 1.2), Measure::AtMiddle);
+    }
+}
+
+/// Half a cone up to its apex and a quarter ball up to its pole, two faces each: their meridians end
+/// in one vertex on the axis, which leaves them all the room there is where they are widest.
+#[test]
+fn sides_that_meet_on_the_axis_have_the_room_beside_it() {
+    let cone = Cone::new(Frame::WORLD, mm(10.0), 0.25 * PI, Sense::Forward).unwrap();
+    let ball = Sphere::new(Frame::WORLD, mm(10.0), Sense::Forward).unwrap();
+    let mid = 10.0 * fmath::cos(0.25 * PI);
+    let cases = [
+        (Surface::Cone(cone), [-10.0, 0.0], [5.0, -5.0]),
+        (Surface::Sphere(ball), [0.0, 0.5 * PI], [mid, mid]),
+    ];
+    for (s, v, [rho, h]) in cases {
+        let b = sewn(&[part(&s, [0.0, 0.5 * PI], v), part(&s, [0.5 * PI, PI], v)]);
+        let e = [edge_through(&b, [rho, 0.0, h])];
+        for turn in [1.0, PI - 0.8, PI - 1e-3] {
+            clears(&b, &e, rho * turn, Measure::AtMiddle);
+        }
+        for turn in [PI, PI + 0.1] {
+            wraps(&b, &e, rho * turn, Measure::AtMiddle);
         }
     }
 }
