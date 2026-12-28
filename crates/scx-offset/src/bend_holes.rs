@@ -11,7 +11,11 @@
 //! **Decided before the move**, where the pin moves first and takes this route on a refusal. A
 //! hole is taken where it opens on a curved face that is tangent to an asked plane, and
 //! that round follows the move once the hole is filled ([`crate::blends::follow_asks`]); where
-//! none does, the body is moved as it is. No refusal is retried.
+//! none does, the body is moved as it is. No refusal is retried. A hole that breaks out through the
+//! round leaves it in two strips, each tangent to one flat, or takes the whole line it ran into a flat
+//! along: it is filled as well, and the round is one again while it moves (row `PF10906`; the pin
+//! fills the first since #41724 and refuses what does not follow then). A notch, open to the side too and
+//! standing on a flat that is not its own, parts a round as well; it is left to the other routes.
 //!
 //! **What a hole is.** Its walls either turn about one axis (cylinders and cones, with the flat
 //! rings of a counterbore between them: a plain hole, a countersink, a stepped hole), or are
@@ -42,8 +46,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
-    Brep, Changes, Document, Edge, EdgeShape, Entity, EntityChanges, Face, FaceId, FaceSide, IdMap,
-    Origin, Origins, RegionId, Tracked, UseGeom, Vertex,
+    Brep, Changes, Document, Edge, EdgeId, EdgeShape, Entity, EntityChanges, Face, FaceId,
+    FaceSide, IdMap, Origin, Origins, RegionId, Tracked, UseGeom, Vertex, VertexId,
 };
 use scx_curve::AxialRange;
 use scx_local::Offsetting;
@@ -761,6 +765,88 @@ fn opened(face: Face<'_>) -> bool {
             .any(|(_, g)| g != face.id() && !met.insert(g))
 }
 
+/// The faces past the hollow walls beside `face`, which turn: what a hole that breaks out through it
+/// parts from it. Each with that wall's edge on `face`; none of the faces that `face` has an edge with.
+///
+/// **Cost.** A unit an edge of `face` and of each such wall.
+///
+/// # Errors
+///
+/// Stopped or exhausted.
+fn past_walls(
+    body: &Brep,
+    face: Face<'_>,
+    budget: &mut Budget,
+    rd: Reads<'_>,
+) -> Result<BTreeMap<FaceId, EdgeId>, OffsetError> {
+    let mut across = |of: Face<'_>| -> Result<BTreeMap<FaceId, EdgeId>, OffsetError> {
+        let mut out = BTreeMap::new();
+        for u in of.uses() {
+            crate::between::read(budget, 1, rd.stop)?;
+            crate::blends::each_side(u.edge(), budget, rd.stop, |g| {
+                out.entry(g).or_insert_with(|| u.edge().id());
+            })?;
+        }
+        out.remove(&of.id());
+        Ok(out)
+    };
+    let near = across(face)?;
+    let mut past = BTreeMap::new();
+    for (&g, &e) in &near {
+        let Some(wall) = body.face(g) else { continue };
+        let sense = match surface_of(body, g, rd) {
+            Some(Surface::Cylinder(c)) => c.sense(),
+            Some(Surface::Cone(c)) => c.sense(),
+            _ => continue,
+        };
+        if sense.sign() * outward_sign(wall) < 0.0 {
+            for h in across(wall)?.into_keys() {
+                past.entry(h).or_insert(e);
+            }
+        }
+    }
+    past.retain(|h, _| *h != face.id() && !near.contains_key(h));
+    Ok(past)
+}
+
+/// The other pieces of the round `face`, on its own cylinder `own`, among the faces `past` its walls:
+/// a hole that breaks out through the round leaves a strip of it on each side, and no face with an
+/// opening (the pin's #41724, row `PF10906`).
+///
+/// **Cost.** A unit a face of `past`.
+///
+/// # Errors
+///
+/// Stopped or exhausted.
+fn other_strips(
+    body: &Brep,
+    face: Face<'_>,
+    own: &Cylinder,
+    past: &BTreeMap<FaceId, EdgeId>,
+    budget: &mut Budget,
+    rd: Reads<'_>,
+) -> Result<Vec<FaceId>, OffsetError> {
+    let tol = body.resolution().zone().mm();
+    let own = Surface::Cylinder(*own);
+    let mut strips = Vec::new();
+    for &h in past.keys() {
+        crate::between::read(budget, 1, rd.stop)?;
+        if surface_of(body, h, rd).is_some_and(|s| alike(body, (face.id(), &own), (h, &s), tol)) {
+            strips.push(h);
+        }
+    }
+    Ok(strips)
+}
+
+/// Whether the round `face` on the cylinder `own` would run into the flat through `p` with the outward
+/// normal `n`, as it does where nothing has taken the line they meet in.
+fn touches(body: &Brep, face: Face<'_>, own: &Cylinder, (p, n): (Point3, Vec3)) -> bool {
+    let tol = body.resolution().zone().mm();
+    let way = own.sense().sign() * outward_sign(face);
+    let apart = (p - own.frame().origin()).dot(n) - way * own.radius().mm();
+    n.dot(own.frame().z().as_vec()).abs() * size(body, face.id()) <= tol && apart.abs() <= tol
+}
+
 /// The faces across one face from `face` that something opens on and that turn about the axis of
 /// the round `face`, where it is nearer than the corner `face`'s two flats run on to: the other
 /// side of a sheet's bend. The flats meet there while the round is off, past the far side, so
@@ -816,22 +902,48 @@ fn other_side(body: &Brep, face: Face<'_>, own: &Cylinder, rd: Reads<'_>) -> Vec
 /// The rounds beside the asked planes that holes may open on.
 #[derive(Default)]
 struct Rounds {
-    /// Cylinders along an asked plane and tangent to it, not asked themselves, where something opens on them
-    /// or on the other side of their bend.
+    /// Cylinders along an asked plane and tangent to it, not asked themselves, where something opens
+    /// on them, parts them in strips ([`other_strips`]) or from a flat ([`touches`]), or opens on the
+    /// other side of their bend.
     beside: BTreeSet<FaceId>,
     /// Those something opens on, of `beside` and of the other sides ([`other_side`]).
     opened: BTreeSet<FaceId>,
+    /// Those of `opened` that are there for a line or a middle a hole took, and no loop or edge of theirs
+    /// says more: an open notch parts a round as well ([`stands`]).
+    parted: BTreeSet<FaceId>,
 }
 
 /// The [`Rounds`] of `asks`.
 fn rounds(body: &Brep, asks: &[(FaceId, Length)], cx: &mut Cx<'_>) -> Result<Rounds, OffsetError> {
     let asked = |f: FaceId| asks.iter().any(|a| a.0 == f);
     let mut out = Rounds::default();
+    let mut budget = cx.budget();
     for &(f, _) in asks {
         let Some(face) = body.face(f) else { continue };
-        let Some((_, n)) = flat_of(body, face, reads(cx)) else {
+        let Some((p, n)) = flat_of(body, face, reads(cx)) else {
             continue;
         };
+        // a round whose whole line on this flat a hole has taken
+        let rd = reads(cx);
+        let past = crate::blends::charged(cx, &mut budget, |b, _| past_walls(body, face, b, rd))?;
+        for (&g, &e) in &past {
+            let (Some(round), Some(Surface::Cylinder(own))) =
+                (body.face(g), surface_of(body, g, rd))
+            else {
+                continue;
+            };
+            if !asked(g) && touches(body, round, &own, (p, n)) && !tangent(body, e, cx)? {
+                let strips = crate::blends::charged(cx, &mut budget, |b, _| {
+                    let beyond = past_walls(body, round, b, rd)?;
+                    other_strips(body, round, &own, &beyond, b, rd)
+                })?;
+                out.beside.insert(g);
+                for h in strips.into_iter().filter(|h| !asked(*h)).chain([g]) {
+                    out.opened.insert(h);
+                    out.parted.insert(h);
+                }
+            }
+        }
         for (e, g) in beside(face) {
             if asked(g) || out.beside.contains(&g) {
                 continue;
@@ -851,6 +963,32 @@ fn rounds(body: &Brep, asks: &[(FaceId, Length)], cx: &mut Cx<'_>) -> Result<Rou
             };
             let mut found = other_side(body, round, &own, reads(cx));
             found.extend(opened(round).then_some(g));
+            let rd = reads(cx);
+            // or the whole line it runs into another flat along is gone
+            let lost = |h: FaceId| {
+                body.face(h)
+                    .and_then(|h| flat_of(body, h, rd))
+                    .is_some_and(|(p, m)| {
+                        m.cross(n).length() > PARALLEL && touches(body, round, &own, (p, m))
+                    })
+            };
+            let (strips, parted) = crate::blends::charged(cx, &mut budget, |b, stop| {
+                let past = past_walls(body, round, b, rd)?;
+                let strips = other_strips(body, round, &own, &past, b, rd)?;
+                let mut parted = !strips.is_empty();
+                for &h in past.keys() {
+                    crate::between::read(b, 1, stop)?;
+                    parted = parted || lost(h);
+                }
+                Ok((strips, parted))
+            })?;
+            let mut cut = Vec::new();
+            if parted {
+                cut.push(g);
+                cut.extend(strips);
+                cut.retain(|h| !asked(*h) && !found.contains(h));
+                found.extend(&cut);
+            }
             found.retain(|h| !asked(*h));
             if !found.is_empty()
                 && body.edge(e).is_some_and(|e| e.fins().count() == 2)
@@ -858,6 +996,7 @@ fn rounds(body: &Brep, asks: &[(FaceId, Length)], cx: &mut Cx<'_>) -> Result<Rou
             {
                 out.beside.insert(g);
                 out.opened.extend(found);
+                out.parted.extend(cut);
             }
         }
     }
@@ -909,6 +1048,45 @@ fn holes(
         }
     }
     Ok(out)
+}
+
+/// Whether a hole that breaks out through a round of `parted` stands on a flat that is no floor of its
+/// own ([`End::Floor`]): it is a notch, open to the side too, and there is no filling it by its walls. A
+/// flat a hole opens on faces out at that end; one that faces in along the axis is what it stands on.
+///
+/// **Cost.** A unit an edge of its walls.
+///
+/// # Errors
+///
+/// Stopped or exhausted.
+fn stands(
+    body: &Brep,
+    hole: &Hole,
+    parted: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    rd: Reads<'_>,
+) -> Result<bool, OffsetError> {
+    let mid = 0.5 * (hole.ends[0].height() + hole.ends[1].height());
+    let (mut cuts, mut on) = (false, false);
+    for u in hole
+        .faces
+        .iter()
+        .filter_map(|&f| body.face(f))
+        .flat_map(Face::uses)
+    {
+        crate::between::read(budget, 1, rd.stop)?;
+        let mut others = Vec::new();
+        crate::blends::each_side(u.edge(), budget, rd.stop, |g| others.push(g))?;
+        for g in others.into_iter().filter(|g| !hole.faces.contains(g)) {
+            cuts |= parted.contains(&g);
+            let flat = body.face(g).and_then(|g| flat_of(body, g, rd));
+            on |= flat.is_some_and(|(p, n)| {
+                let up = n.dot(hole.axis.along);
+                up.abs() > PARALLEL && (up > 0.0) == (hole.axis.height(p) < mid)
+            });
+        }
+    }
+    Ok(cuts && on)
 }
 
 /// The farthest the move takes a point of a round between two planes, each asked by its
@@ -1475,6 +1653,57 @@ pub(crate) struct Filled {
     past: f64,
 }
 
+/// `cut`, `body` with the `walls` of its holes deleted, with the edges run on over the corners of their
+/// mouths that the filling leaves between two edges on one curve. Kept, such a corner stands beside
+/// the drilled hole's own once the side has moved, as near as it moved. Where the draft refuses, `cut`
+/// stands, as sound.
+///
+/// **Cost.** A unit an edge of the walls and one a corner of theirs.
+///
+/// # Errors
+///
+/// Stopped or exhausted.
+fn mouths_closed<K>(
+    body: &Brep,
+    walls: &[FaceId],
+    cut: Done<K>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<K>, OffsetError> {
+    let mut budget = cx.budget();
+    let corners = crate::blends::charged(cx, &mut budget, |budget, stop| {
+        let mut out = BTreeSet::new();
+        for u in walls
+            .iter()
+            .filter_map(|&f| body.face(f))
+            .flat_map(Face::uses)
+        {
+            crate::between::read(budget, 1, stop)?;
+            out.extend(u.edge().ends());
+        }
+        Ok(out)
+    })?;
+    let bare = |v: &VertexId| cut.body.vertex(*v).is_some_and(|v| v.edges().count() == 2);
+    let mut draft = cut.body.edit();
+    let doc = cx.doc;
+    let joined = crate::blends::charged(cx, &mut budget, |budget, stop| {
+        let mut joined = false;
+        for v in corners {
+            crate::between::read(budget, 1, stop)?;
+            joined |= bare(&v)
+                && (draft.join_edges_at(v, &BTreeSet::new(), doc).is_ok()
+                    || draft.join_curves_at(v, doc).is_ok());
+        }
+        Ok(joined)
+    })?;
+    if !joined {
+        return Ok(cut);
+    }
+    Ok(match draft.finish(cx.doc) {
+        Ok((whole, changes)) => cut.then(Done::new(whole, changes, Report::empty(0))),
+        Err(_) => cut,
+    })
+}
+
 /// `body` with the holes filled that open on a round which follows the move of `asks` (module
 /// docs), or `None` where there is none.
 ///
@@ -1492,8 +1721,20 @@ pub(crate) fn filled(
         return Ok(None);
     }
     let rounds = rounds(body, asks, cx)?;
-    let found = holes(body, asks, &rounds.opened, cx)?;
+    let mut found = holes(body, asks, &rounds.opened, cx)?;
     cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+    if !rounds.parted.is_empty() {
+        let (mut budget, rd) = (cx.budget(), reads(cx));
+        found = crate::blends::charged(cx, &mut budget, |b, _| {
+            let mut kept = Vec::with_capacity(found.len());
+            for h in found {
+                if !stands(body, &h, &rounds.parted, b, rd)? {
+                    kept.push(h);
+                }
+            }
+            Ok(kept)
+        })?;
+    }
     // a hole whose walls bound no one solid is none this reads
     let Some(holes) = found
         .into_iter()
@@ -1530,6 +1771,7 @@ pub(crate) fn filled(
             return Err(refused_all(&holes, HoleWhy::Fill));
         }
     };
+    let cut = mouths_closed(body, &faces, cut, cx)?;
     let mut on: Vec<(FaceId, Length)> = Vec::new();
     for &(f, d) in asks {
         for g in cut.changes.faces.kept(f) {
