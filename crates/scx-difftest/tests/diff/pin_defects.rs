@@ -1319,7 +1319,7 @@ fn pe_union(
         // Both across the seam: whole where the later end meets the earlier start.
         (true, true) => {
             let gap = a.min(f) - b.max(t);
-            (-z <= gap && a.min(f) < b.max(t) + z).then_some(whole)
+            (-z <= gap && a.min(f) <= b.max(t) + z).then_some(whole)
         }
         // Neither: whole where the union runs from seam to seam.
         (false, false) => {

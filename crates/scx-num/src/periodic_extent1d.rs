@@ -390,7 +390,7 @@ impl PeriodicExtent1d {
                 if to > self.max {
                     self.max = to;
                 }
-                if self.min < self.max + sz {
+                if self.min <= self.max + sz {
                     // full case, also where the ends only meet (upstream: a point)
                     self.set_full();
                     return Ok(());

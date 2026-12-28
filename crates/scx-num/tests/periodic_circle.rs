@@ -1,0 +1,156 @@
+// Written for solidcorex. Apache-2.0.
+//! [`PeriodicExtent1d`] against a plain model of the circle: an arc is every place reached going
+//! forward from its start, no further than its length, and two arcs are one where no place between
+//! them is farther than the tolerance from both. The ends lie on a few places of the circle and up to
+//! two tolerances beside them, exactly one tolerance among those.
+//!
+//! Not asked, as the type does not answer it: `0` and the period are one place of the circle and two
+//! values to it, so two extents that meet only there are apart, and one that ends at one of them does
+//! not hold the other.
+#![allow(clippy::unwrap_used, clippy::float_cmp)]
+
+use scx_num::periodic_extent1d::PeriodicExtent1d;
+use scx_num::tol::ScaledZero;
+
+const PERIOD: f64 = 12.0;
+
+#[derive(Clone, Copy, Debug)]
+struct Arc {
+    from: f64,
+    to: f64,
+}
+
+impl Arc {
+    /// Whether `v` is on the arc, or within `by` of an end of it.
+    fn holds(self, v: f64, by: f64) -> bool {
+        let length = if self.to >= self.from {
+            self.to - self.from
+        } else {
+            PERIOD - self.from + self.to
+        };
+        let on = (v - self.from).rem_euclid(PERIOD);
+        on <= length + by || on >= PERIOD - by
+    }
+
+    fn extent(self) -> PeriodicExtent1d {
+        PeriodicExtent1d::from_parts(self.from, self.to, PERIOD, false)
+    }
+
+    /// Whether an end is within two tolerances of the seam.
+    fn at_seam(self, sz: f64) -> bool {
+        [self.from, self.to]
+            .iter()
+            .any(|&v| v <= 2.0 * sz || v >= PERIOD - 2.0 * sz)
+    }
+}
+
+/// The ends, and the arcs between them. Ends that agree to the tolerance the wrong way round are a
+/// point by the type's own rule and the whole circle by the model's, and are left out.
+fn arcs(sz: f64) -> (Vec<f64>, Vec<Arc>) {
+    let mut ends: Vec<f64> = [0.0, 3.0, 5.0, 8.0, PERIOD]
+        .iter()
+        .flat_map(|at| [-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0].map(|k| at + k * sz))
+        .filter(|v| (0.0..=PERIOD).contains(v))
+        .collect();
+    ends.sort_by(f64::total_cmp);
+    let arcs = ends
+        .iter()
+        .flat_map(|&from| ends.iter().map(move |&to| Arc { from, to }))
+        .filter(|a| !(a.from > a.to && a.from - a.to <= 1.5 * sz))
+        .collect();
+    (ends, arcs)
+}
+
+/// Places well away from every end.
+fn places() -> impl Iterator<Item = f64> {
+    (0..12).map(|k| f64::from(k) + 0.5)
+}
+
+#[test]
+fn an_extent_and_its_complement_cover_what_the_arcs_do() {
+    let sz = PERIOD.scaled_zero();
+    let (ends, arcs) = arcs(sz);
+    for a in &arcs {
+        let e = a.extent();
+        for v in places() {
+            assert_eq!(e.contains_value(v), a.holds(v, 0.0), "{a:?} {v}");
+        }
+        for &v in &ends {
+            let seam = v <= 2.0 * sz || v >= PERIOD - 2.0 * sz;
+            if a.holds(v, 0.4 * sz) && !(seam && a.at_seam(sz)) {
+                assert!(e.contains_value(v), "{a:?} leaves {v} out");
+            }
+            if !a.holds(v, 1.6 * sz) {
+                assert!(!e.contains_value(v), "{a:?} lets {v} in");
+            }
+        }
+        let mut c = e;
+        c.complement();
+        for v in places().filter(|_| !c.is_full_period()) {
+            assert_eq!(c.contains_value(v), !a.holds(v, 0.0), "{a:?} {c:?} {v}");
+        }
+        if places().any(|v| a.holds(v, 0.0)) {
+            assert!(!c.is_full_period(), "{a:?}");
+        }
+    }
+    let mut seam = Arc {
+        from: PERIOD,
+        to: 0.0,
+    }
+    .extent();
+    seam.complement();
+    assert!(
+        seam.is_full_period(),
+        "the complement of the point on the seam"
+    );
+}
+
+#[test]
+fn the_union_of_two_arcs_covers_what_they_do() {
+    let sz = PERIOD.scaled_zero();
+    let (ends, arcs) = arcs(sz);
+    let between = ends.windows(2).map(|w| 0.5 * (w[0] + w[1]));
+    let fine: Vec<f64> = ends.iter().copied().chain(between).collect();
+    for a in &arcs {
+        for b in &arcs {
+            let mut e = a.extent();
+            let done = e.add_interval(b.from, b.to, true);
+            let meet = |by: f64| {
+                a.holds(b.from, by) || a.holds(b.to, by) || b.holds(a.from, by) || b.holds(a.to, by)
+            };
+            if done.is_err() {
+                assert_eq!(e, a.extent(), "{a:?} {b:?}: changed by a refusal");
+                if !(a.at_seam(sz) && b.at_seam(sz)) {
+                    assert!(!meet(0.4 * sz), "{a:?} {b:?}: apart, though they meet");
+                }
+                continue;
+            }
+            assert!(meet(1.6 * sz), "{a:?} {b:?}: {e:?}, though they are apart");
+            for v in places() {
+                let on = a.holds(v, 0.0) || b.holds(v, 0.0);
+                assert_eq!(e.contains_value(v), on, "{a:?} {b:?}: {e:?} at {v}");
+            }
+            let closed = |by: f64| fine.iter().all(|&v| a.holds(v, by) || b.holds(v, by));
+            if closed(0.4 * sz) {
+                assert!(e.is_full_period(), "{a:?} {b:?}: {e:?} is the whole circle");
+            }
+            if !closed(1.1 * sz) {
+                assert!(!e.is_full_period(), "{a:?} {b:?}: a gap is lost");
+            }
+        }
+    }
+}
+
+/// Nothing is called contained that is not.
+#[test]
+fn an_extent_lies_only_in_what_covers_it() {
+    let (_, arcs) = arcs(PERIOD.scaled_zero());
+    for a in &arcs {
+        for b in &arcs {
+            if a.extent().is_contained_by(&b.extent()) {
+                let covered = places().all(|v| !a.holds(v, 0.0) || b.holds(v, 0.0));
+                assert!(covered, "{a:?} is not in {b:?}");
+            }
+        }
+    }
+}
