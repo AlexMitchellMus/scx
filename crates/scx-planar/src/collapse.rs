@@ -22,6 +22,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::cert::{IP, Iv, greater};
+use crate::general::sweep;
 use crate::region::joint_closes;
 use crate::winding::arc_sweep;
 use crate::{PlanarError, Region, Segment};
@@ -393,7 +394,8 @@ fn line_stays(was: [Point2; 2], ends: [End; 2], reach: f64) -> bool {
 }
 
 /// [`stays`] of the arc `was`, its end put at `to`, a point of the loop: it turns about its centre
-/// the way it did, and neither loses its sweep nor gains a whole turn. Proved in enclosures.
+/// the way it did, and neither loses its sweep nor gains a whole turn. Proved in enclosures, and
+/// asked of the sweeps the crate will read back for it ([`turn_as_read`]).
 ///
 /// Over the angles it had, a point moves by no more than the radii differ. Past them the arc is in
 /// the box `[0, l] x [0, h]` of angle and radius that has its old end and `to` at opposite corners
@@ -412,9 +414,13 @@ fn arc_stays(was: &Segment, to: Point2, reach: f64) -> bool {
     };
     let (u, v) = (from - centre, to - centre);
     let turn = sense.sign() * scx_num::fmath::atan2(u.cross(v), u.dot(v));
-    let sweep = |end| sense.sign() * arc_sweep(centre, start, end, sense);
+    let [Some(old), Some(new)] =
+        [from, to].map(|end| turn_as_read(centre, [start, end], sense, reach))
+    else {
+        return false;
+    };
     // the same angle but for whole turns
-    if (sweep(to) - (sweep(from) + turn)).abs() > 1.0 {
+    if (new - (old + turn)).abs() > 1.0 {
         return false;
     }
     let [s, u, v] = [start, from, to].map(|q| IP::exact(q).sub(IP::exact(centre)));
@@ -448,6 +454,50 @@ fn arc_stays(was: &Segment, to: Point2, reach: f64) -> bool {
     // (an arc given with its ends on two circles is that much nearer neither)
     let all = Iv::exact(past.max(h.hi())) + Iv::exact(off);
     greater(all, Iv::exact(reach)) == Verdict::No
+}
+
+/// The angle in `(0, 2 pi)` an arc turns through from the first of `ends` to the second, the way
+/// `sense` says; `None` where that is not proved, and where a sweep the crate reads for the arc would
+/// end more than `reach` from the arc's own end.
+///
+/// The points of an arc are read from the difference of its two ends' polar angles
+/// ([`Segment::point_at`], [`Segment::points`]), its area and length from the angle between its radii
+/// ([`arc_sweep`]). On a circle so wide that the polar angles of both ends round to one number, the
+/// first is a whole turn where the second is the short arc. So both are held to the side the end is
+/// proved to be on, read from the chord.
+fn turn_as_read(
+    centre: Point2,
+    [start, end]: [Point2; 2],
+    sense: Sense,
+    reach: f64,
+) -> Option<f64> {
+    use core::f64::consts::TAU;
+    let [u, v] = [start, end].map(|q| IP::exact(q).sub(IP::exact(centre)));
+    let chord = IP::exact(end).sub(IP::exact(start));
+    let (across, facing) = (Iv::exact(sense.sign()) * u.cross(chord), u.dot(v));
+    let [(a, da), (f, df)] = [across, facing].map(|x| (0.5 * (x.0.lo + x.0.hi), x.0.hi - x.0.lo));
+    let angle = scx_num::fmath::atan2(a, f);
+    let turn = if across.pos() == Verdict::Yes {
+        angle
+    } else if across.neg_sign() == Verdict::Yes {
+        angle + TAU
+    } else if facing.neg_sign() == Verdict::Yes {
+        // half a turn, from either side of it
+        angle.rem_euclid(TAU)
+    } else {
+        return None;
+    };
+    // twice the first order of what the two widths can turn it by, and the rounding of the turn
+    let slack = 2.0 * (da * f.abs() + df * a.abs()) / (a * a + f * f) + 8.0 * f64::EPSILON * turn;
+    let radius = u.norm2().hull(v.norm2()).sqrt().hi();
+    let angle_at = |w: Point2| scx_num::fmath::atan2(w.y - centre.y, w.x - centre.x);
+    [
+        arc_sweep(centre, start, end, sense),
+        sweep(angle_at(start), angle_at(end), sense),
+    ]
+    .into_iter()
+    .all(|read| ((sense.sign() * read - turn).abs() + slack) * radius <= reach)
+    .then_some(turn)
 }
 
 /// What of two lines running back along each other is left.
@@ -528,6 +578,7 @@ impl Region {
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+    use scx_num::units::Length;
 
     fn p(x: f64, y: f64) -> Point2 {
         Point2::new(x, y)
@@ -1066,6 +1117,117 @@ mod tests {
                     let to = p(x * t, y * t);
                     assert_eq!(arc_stays(&was, to, reach), stays, "{x} {y} {sign}");
                 }
+            }
+        }
+    }
+
+    /// The resolution of the next test, fine enough that the polar angles of an arc's two ends
+    /// can round to one number within the coordinates a region takes.
+    fn fine() -> Resolution {
+        Resolution::new(Length::from_mm(1e-5 / 64.0)).expect("a resolution")
+    }
+
+    /// A region of about 110 mm² whose first side is a short arc about `(o, -o)`, from `(s, s)`
+    /// (in zones, as `e`) to a sliver by the origin, before another arc: closed, its end moves from
+    /// `(e, e)` to the origin. `turned` is the same mirrored in the x axis, which turns the arc the
+    /// other way and only changes the sign of each polar angle. Each both ways round.
+    fn short_arc_of_a_wide_circle(o: f64, [s, e]: [f64; 2], turned: bool) -> [Vec<Segment>; 2] {
+        let t = fine().zone().mm();
+        let (s, e) = (p(s * t, s * t), p(e * t, e * t));
+        let at = |q: Point2| if turned { p(q.x, -q.y) } else { q };
+        let sense = if turned {
+            Sense::Reversed
+        } else {
+            Sense::Forward
+        };
+        let arc = |c, a, b| Segment::arc(at(c), at(a), at(b), sense);
+        let line = |a, b| Segment::line(at(a), at(b));
+        let zero = p(0.0, 0.0);
+        let (q, r) = (p(5.0, -15.0), p(15.0, -5.0));
+        let loop_ = vec![
+            arc(p(o, -o), s, e),
+            line(e, p(10.0, e.y)),
+            line(p(10.0, e.y), p(10.0, 0.0)),
+            line(p(10.0, 0.0), zero),
+            arc(p(32.5, 2.5), zero, q),
+            line(q, r),
+            line(r, s),
+        ];
+        let back = loop_.iter().rev().map(Segment::reversed).collect();
+        [loop_, back]
+    }
+
+    /// The reviewer's arc: with its end put at the origin it is 1.02 zones long, and its two ends
+    /// have one polar angle, which reads as a whole turn. The joint stays open, whichever way the
+    /// arc turns and from every start. Where the angles can be told apart, on the same circle or on a
+    /// smaller one, the loop is read and the arc is the short one. The other way round it is the arc
+    /// after the sliver that comes before the joint and moves, and the wide one stays as given.
+    #[test]
+    fn an_arc_that_would_read_as_a_whole_turn_is_left_open() {
+        let res = fine();
+        let t = res.zone().mm();
+        for (o, s, read) in [
+            (468_750_000.0, 0.72, false),
+            (468_750_000.0, 0.90, false),
+            (468_750_000.0, 3.0, true),
+            (1e8, 0.72, true),
+            (1e6, 0.72, true),
+        ] {
+            for turned in [false, true] {
+                let [there, back] = short_arc_of_a_wide_circle(o, [s, -0.71], turned);
+                let ways = [(&there, read, s), (&back, true, s + 0.71)];
+                for ((l, read, long), k) in ways
+                    .into_iter()
+                    .flat_map(|w| (0..w.0.len()).map(move |k| (w, k)))
+                {
+                    let mut l = l.clone();
+                    l.rotate_left(k);
+                    let got = Region::new_collapsing(l, Vec::new(), res);
+                    if !read {
+                        assert!(matches!(got, Err(PlanarError::Open { .. })), "{k}: {got:?}");
+                        continue;
+                    }
+                    let region = got.expect("closes");
+                    let wide =
+                        region.outer().segments().iter().find(
+                            |x| matches!(x, Segment::Arc { centre, .. } if centre.x.abs() == o),
+                        );
+                    let wide = wide.expect("the short arc");
+                    let chord = wide.start().distance(wide.end());
+                    assert!((chord - long * core::f64::consts::SQRT_2 * t).abs() < 1e-3 * t);
+                    for middle in [wide.point_at(0.5), wide.points().point(0.5)] {
+                        assert!(middle.distance(wide.start()) < chord, "{o} {k}: {middle:?}");
+                        assert!(middle.distance(wide.end()) < chord, "{o} {k}: {middle:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The turn itself: an end past the start by as little as a coordinate can say is all but a
+    /// whole turn, the start itself is no answer, and half a turn is one from either side.
+    #[test]
+    fn a_turn_is_read_from_the_side_the_end_is_on() {
+        use core::f64::consts::{PI, TAU};
+        let (reach, o) = (1e-5, 5e8);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            // forward the arc leaves the origin down and to the left
+            let at = |q: f64| p(q * sense.sign(), q * sense.sign());
+            let turn = |end| turn_as_read(p(o, -o), [p(0.0, 0.0), end], sense, reach);
+            for d in [1e-3, 1e-5] {
+                let read = turn(at(-d)).expect("a short arc");
+                assert!((read * o - d).abs() < 1e-3 * d, "{read}");
+                let read = turn(at(d)).expect("all but a turn");
+                assert!((TAU - read) * o < 2.0 * d && read < TAU, "{read}");
+            }
+            // both angles round to one: a whole turn as read, and the end is just before it ...
+            assert!(turn(at(1e-9)).is_some());
+            // ... or just past the start
+            assert!(turn(at(-1e-9)).is_none());
+            assert!(turn(p(0.0, 0.0)).is_none());
+            for y in [-1e-9, 0.0, 1e-9] {
+                let half = turn_as_read(p(0.0, 0.0), [p(9.0, 0.0), p(-9.0, y)], sense, reach);
+                assert!((half.expect("half a turn") - PI).abs() < 1e-8);
             }
         }
     }
