@@ -9365,7 +9365,14 @@ fn pairs<'o>(
                         runs.gap((side, edge, face), budget, stop)
                     },
                 };
-                scx_bodyq::rims_show(face_a, face_b, reach, known, budget, stop)
+                let span = |k, edge| {
+                    let (side, face) = if k == 0 { (Side::A, fb) } else { (Side::B, fa) };
+                    let [t] = runs.0.get(&(side, edge, face))?.as_slice() else {
+                        return None;
+                    };
+                    Some(*t)
+                };
+                scx_bodyq::rims_show_with_span(face_a, face_b, reach, known, &span, budget, stop)
             } else {
                 Ok(None)
             };
