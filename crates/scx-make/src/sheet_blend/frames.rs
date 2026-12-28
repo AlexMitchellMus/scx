@@ -19,6 +19,8 @@
 //! the one behind it where it leaves the face. The span past a trimmed edge that lies on a knot
 //! is no part of the face, and may bend another way.
 
+use std::collections::BTreeSet;
+
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face, FaceId, Use, UseGeom};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -245,7 +247,8 @@ pub fn section_frames(
 /// stands along the chain.
 ///
 /// The support face is chosen as [`section_frames`] chooses it, by how much of `toward` its
-/// tangent plane keeps.
+/// tangent plane keeps. The face of a chain that runs once round a free boundary of one face (a
+/// ring's rim, no seam) needs no minimum of it, also straight below the other sheet.
 ///
 /// # Errors
 ///
@@ -317,8 +320,7 @@ fn frames_leaving(
     let common = if walk.faces.is_empty() {
         None
     } else {
-        let at = walk.first_middle();
-        Some(walk.support(&mut uses, &walk.faces, &at, leave, min_in_plane)?)
+        Some(walk.common_support(&mut uses, leave, min_in_plane, how)?)
     };
     let mut faces = Vec::new();
     let out = match how {
@@ -569,6 +571,9 @@ pub(super) struct Walk {
     pub(super) faces: Vec<FaceId>,
     /// The runs' arc lengths together.
     length: f64,
+    /// The face the chain runs once round a boundary of: every edge is used once, by this face
+    /// alone (no seam), no edge comes twice, and no vertex but the one the chain closes at.
+    circuit: Option<FaceId>,
     /// What the frames read on it have to hold. Only the terms of that order are read on the
     /// face's own side where an edge's way is not determined ([`way`]).
     order: EndOrder,
@@ -601,6 +606,8 @@ impl Walk {
         let mut at = None;
         let mut faces: Option<Vec<FaceId>> = None;
         let mut length = 0.0;
+        let mut circuit: Option<FaceId> = None;
+        let (mut once, mut passed) = (true, (BTreeSet::new(), BTreeSet::new()));
         for (i, &e) in chain.iter().enumerate() {
             work.charge(1)?;
             let edge = edge_of(e)?;
@@ -624,6 +631,14 @@ impl Walk {
                 },
             };
             at = Some(if backwards { s } else { t });
+            // counted by fin: a seam is used twice by its one face
+            let mut fins = edge.fins();
+            once =
+                once && match (fins.next(), fins.next()) {
+                    (Some(fin), None) => *circuit.get_or_insert(fin.face) == fin.face,
+                    _ => false,
+                } && passed.0.insert(e)
+                    && passed.1.insert(if backwards { t } else { s });
             let EdgeShape::Curve { curve, interval } = edge.shape() else {
                 return Err(refused(SheetBlendRefusal::NotEdge(e)));
             };
@@ -649,11 +664,16 @@ impl Walk {
             runs.push(run);
         }
         let faces = faces.unwrap_or_default();
-        let _ = first;
+        let start = edge_of(first)?.ends();
+        let start = match runs.first() {
+            Some(r) if r.backwards => start[1],
+            _ => start[0],
+        };
         Ok(Self {
             runs,
             faces,
             length,
+            circuit: circuit.filter(|_| once && at == Some(start)),
             order: EndOrder::G3,
         })
     }
@@ -701,6 +721,29 @@ impl Walk {
         match best {
             Some((keeps, f)) if keeps >= min_in_plane && keeps > 0.0 => Ok(f),
             _ => Err(refused(SheetBlendRefusal::NoSupport)),
+        }
+    }
+
+    /// The one face that bounds the whole chain and holds enough of `toward` at the first edge's
+    /// middle ([`Walk::support`]).
+    ///
+    /// Leaving [`Leave::Across`], the face of a chain that runs once round a free boundary of it
+    /// needs no minimum projection (a ring under a hexagon whose middle is right above its own):
+    /// there is no other face to choose, and [`Walk::leaves_outward`] says the side.
+    pub(super) fn common_support(
+        &self,
+        uses: &mut Uses<'_, '_>,
+        toward: Vec3,
+        min_in_plane: f64,
+        how: Leave,
+    ) -> Result<FaceId, SheetBlendError> {
+        let middle = self.first_middle();
+        match self.support(uses, &self.faces, &middle, toward, min_in_plane) {
+            Err(e) if !e.ends_the_choice() => match self.circuit {
+                Some(face) if how == Leave::Across => Ok(face),
+                _ => Err(e),
+            },
+            found => found,
         }
     }
 

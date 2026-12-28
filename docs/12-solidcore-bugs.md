@@ -10288,3 +10288,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 58b1877ee3, every fix on, run): one of the 90 is built, right. The rest are refused (`OffsetRefused`, status 1001). The plain bevel, and one with a second bevel on the face's other side, are right at every depth.
 - scx (PF10696, #960): builds them, Full clean, by the direct move, but for the ball over the face's own rail, which it refuses too (`NoPoint`).
 - Row: none (scx right). Evidence: scx-offset `tests/direct/rim.rs`, `flat_bevels_run_out_on_their_far_rails`, `a_bore_through_the_far_rail_is_passed`.
+
+### `pin-ring-blend-straight-up`
+
+**The pin's `blend_between` refuses a ring's edge blended to a closed line whose middle is right above the ring's.**
+
+- Input: a flat ring, radii 25 and 40, its outer edge (radius 40) blended to a hexagon of corner radius 70, or an ellipse of semiaxes 80 and 50, 20 above it, both about the ring's axis. No `align` point.
+- Truth: the outer edge bounds one face, so there is no other face to choose. The blend to a circle of radius 70 at G0 is a cone's wall, `pi * 110 * sqrt(1300)` = 12,459.9 mm2.
+- solidcore (pin 97225bb2a3, `support_faces`, read): the face must keep a fifth of the way to the other chain's middle in its plane. That way is square to the ring, so the call is refused and asks for `align` points, which lead a closed edge to one side only.
+- scx (PF11492): builds both at G0, G1 and G2, Full clean. The face of a chain that runs once round a free boundary of it needs no minimum projection.
+- Row: PF11492. Evidence: scx-surfacing `tests/blend_corners.rs`, `a_ring_s_edge_blends_to_a_closed_line_right_above`.
