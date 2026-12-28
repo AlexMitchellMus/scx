@@ -50,8 +50,7 @@ point foot
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":5,"outcome":"blend_via_setback","rank":0,"volume":null}
 
 point uprights
-  note The half disc's two upright edges. A failure: refused; solidcore builds 17477.725478.
-  row PF9632
+  note The half disc's two upright edges: 17477.633445 by two integrals outside the kernels (each round ends on the level the walls stand on, the groove floor's tangent plane there); solidcore runs the floor's cylinder on back under the walls and builds 17477.725478 (docs/12 pin-upright-round-over-a-groove-floor).
   mode sample
   param edges uprights
   param lean 5.0
@@ -59,12 +58,23 @@ point uprights
   param r 2.0
   param ramp 60.0
   pin {"area":4608.390259355909,"edges":30,"faces":13,"outcome":"valid","rank":4,"vertices":19,"volume":17477.725478313587}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":5,"outcome":"blend_via_setback","rank":0,"volume":null}
+  expect truth 17477.633445 tol 0.0001 bug pin-upright-round-over-a-groove-floor
+
+point uprights_nurbs
+  note NURBS twin of uprights, every face turned to its net: 17477.633445 by the same integrals; solidcore refuses the nets (docs/12 pin-upright-round-over-a-groove-floor).
+  mode sample
+  param edges uprights
+  param lean 5.0
+  param nurbs on
+  param r 2.0
+  param ramp 60.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect truth 17477.633445 tol 0.0001 bug pin-upright-round-over-a-groove-floor
+  twin pin pin-upright-round-over-a-groove-floor verdict right=analytic
+  equivalence required the images are the same faces, so the rounds are one solid; the pin refuses them with nurbs on
 
 point uprights_straight
-  note The two upright edges with no lean, so no crease at their corners. A failure: refused; solidcore builds 17874.578069.
-  row PF9632
+  note The two upright edges with no lean, so no crease at their corners: 17874.532055 by two integrals outside the kernels (each round ends on the level the walls stand on); solidcore runs the floor's cylinder on at one of them and builds 17874.578069 (docs/12 pin-upright-round-over-a-groove-floor).
   mode sample
   param edges uprights
   param lean 0.0
@@ -72,8 +82,23 @@ point uprights_straight
   param r 2.0
   param ramp 60.0
   pin {"area":4715.940506820777,"edges":28,"faces":12,"outcome":"valid","rank":4,"vertices":18,"volume":17874.578069057647}
+  expect truth 17874.532055 tol 0.0001 bug pin-upright-round-over-a-groove-floor
+
+point uprights_straight_nurbs
+  note NURBS twin of uprights_straight, every face turned to its net. Both kernels refuse; the analytic faces give 17874.532055. scx builds the upright on the tip's side alone and refuses the one on the disc's: the end's new line across the disc's wall is not proved clear of that wall's other edges when the wall is a net.
+  row PF9720
+  mode sample
+  param edges uprights
+  param lean 0.0
+  param nurbs on
+  param r 2.0
+  param ramp 60.0
+  pin {"area":null,"kind":"pin","name":"ContinuesInto","node":5,"outcome":"ContinuesInto","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":5,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF9720 verdict right=analytic
+  twin pin pin-upright-round-over-a-groove-floor verdict right=analytic
+  equivalence required the images are the same faces, so the rounds are one solid
 
 point corner_straight
   note Groove arc, foot and one upright meet at (18, 0, 0), no lean: 17955.259885 by an integral outside the kernels (the foot filled first, then the wall's edge rounded, the floor's round running on into the ramp); solidcore builds 17953.589354 (docs/12 pin-three-rounds-over-a-groove-floor-short).

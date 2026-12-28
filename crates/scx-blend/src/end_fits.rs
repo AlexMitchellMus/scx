@@ -216,7 +216,7 @@ pub(crate) fn open_ledge(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<
                 let Some(face) = crate::free_cap::ledge_end(body, plan, v, e) else {
                     continue;
                 };
-                if crate::free_cap::on_tangent_plane(body, plan, v, e).is_err()
+                if crate::free_cap::on_tangent_plane(plan, v, e).is_err()
                     || climbs_out(body, ask, edge, (v, ledge), w)
                 {
                     return Some(Overflow::End {

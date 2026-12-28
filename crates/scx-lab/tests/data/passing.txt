@@ -38,8 +38,6 @@ pin foot_over_split_lines square_inside_the_lines_nurbs
 pin post_in_walls feet_and_corners_chamfer
 pin post_in_walls four_walls_nurbs
 pin post_pushed_back under_7_push_nurbs
-pin ramped_groove_disc uprights
-pin ramped_groove_disc uprights_straight
 pin slanted_cut past_base_rim_round_2_nurbs
 pin slit_in_block blind_end_knife_nurbs
 pin slit_in_block blind_knife_edge_nurbs
@@ -398,6 +396,9 @@ scx ramp_foot_edges both_2
 scx ramp_foot_edges design
 scx ramped_groove_disc corner_straight
 scx ramped_groove_disc ends_disc_nurbs
+scx ramped_groove_disc uprights
+scx ramped_groove_disc uprights_nurbs
+scx ramped_groove_disc uprights_straight
 scx rounds_beside_chamfer over_each_other
 scx six_edge_vertex concave
 scx six_edge_vertex concave_nurbs
