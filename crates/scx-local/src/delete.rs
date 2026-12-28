@@ -102,9 +102,7 @@ use scx_brep::{
 };
 use scx_curve::plane_of::PlaneError;
 use scx_curve::proximity::Overlap;
-use scx_curve::{
-    Circle, Curve, Curve2, CurveError, Unsupported as CurveUnsupported, enclosure_units,
-};
+use scx_curve::{Curve, Curve2, CurveError, Unsupported as CurveUnsupported, enclosure_units};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Mark, Proofs, Recorded};
 use scx_num::domain::ParamDomain;
@@ -205,6 +203,7 @@ mod tests;
 mod tips;
 mod touched_rim;
 mod underside;
+mod whole_arcs;
 
 /// Nothing is skipped by a deletion: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3339,7 +3338,7 @@ fn ruled_within(
     face: scx_brep::Face<'_>,
     zone: f64,
     point: impl Fn(Vec3<Ivl>, Ivl) -> bool,
-    round: impl Fn(&Circle, Ivl) -> bool,
+    round: impl Fn(&scx_curve::Circle, Ivl) -> bool,
 ) -> bool {
     let at = |p: Point3| exact(p - Point3::ORIGIN);
     let apex = match face.surface() {
@@ -10744,7 +10743,7 @@ fn seam_iso(
     let line = |at: Point3, along: Vec3| scx_curve::Line::new(at, along).ok().map(Curve::Line);
     let circle = |at: Point3, r: Length| {
         Frame::new(at, normal, d)
-            .and_then(|fr| Circle::new(fr, r, Sense::Forward).ok())
+            .and_then(|fr| scx_curve::Circle::new(fr, r, Sense::Forward).ok())
             .map(Curve::Circle)
     };
     let iso = match surface {
@@ -11294,13 +11293,13 @@ fn meet_edge(
     // A run's first edge may be the short foot of a stop at an arc's end, or a short piece of the
     // arc, nearer the arc the other way round (a deep chamfer three quarters round a post,
     // PF10718): where both runs are arcs about the new edge's axis, whole arcs are read
-    // ([`arcs_replaced`]).
+    // ([`whole_arcs::replaced`]).
     // The junctions' centroid is not that side when the strip turns more than half way round
     // (a round of three quarters of a post's rim, the pin's #17650): its ends' centroid lies
     // off the short arc's middle. With seams carried, the arc through their new points.
     let (curve, ivl) = if lifted.is_empty() {
         let sides = [nth(runs, t)?, nth(runs, at(t + 2))?];
-        let near = match arcs_replaced(body, sides, &pc.curve, [pb, pa], tol)? {
+        let near = match whole_arcs::replaced(work, sides, &pc.curve, [pb, pa])? {
             Some(mids) => mids,
             None => [
                 edge_middle(body, gap_edge)?,
@@ -11988,114 +11987,6 @@ fn edge_middle(body: &Brep, e: EdgeId) -> Result<Point3, LocalError> {
         EdgeShape::Curve { curve, interval } => Ok(curve.point(interval.mid())),
         EdgeShape::Collapsed => Err(LocalDefect::Boundary.into()),
     }
-}
-
-/// The middles of the arcs that a new circular edge `c` stands for, one from each of the two runs
-/// it replaces, where both lie on the same side of the axis. The new edge's ends are given as the
-/// first run goes; the second goes the other way. `None` where a run is no such arc
-/// ([`arc_of`]).
-fn arcs_replaced(
-    body: &Brep,
-    [r, o]: [&Run; 2],
-    c: &Curve,
-    [from, to]: [Point3; 2],
-    tol: f64,
-) -> Result<Option<[Point3; 2]>, LocalError> {
-    let Curve::Circle(c) = c else {
-        return Ok(None);
-    };
-    let Some(a) = arc_of(body, r, c, [from, to], tol)? else {
-        return Ok(None);
-    };
-    let Some(b) = arc_of(body, o, c, [to, from], tol)? else {
-        return Ok(None);
-    };
-    Ok((out_from(c, a).dot(out_from(c, b)) > 0.0).then_some([a, b]))
-}
-
-/// From the axis of `c` to `p`, square to the axis.
-fn out_from(c: &Circle, p: Point3) -> Vec3 {
-    let (d, z) = (p - c.frame().origin(), c.frame().z().as_vec());
-    d - z * d.dot(z)
-}
-
-/// The middle of the arc that `r` runs along: one arc about the axis of `c`, in any number of
-/// pieces, with at most straight feet before and after it, also in any number (the stops of a
-/// chamfer on an arc have them). Each foot stays within a quarter turn of the end of the new edge
-/// it leads to, so the arc and the new edge turn about the axis the same way, with
-/// middles less than a quarter turn apart.
-fn arc_of(
-    body: &Brep,
-    r: &Run,
-    c: &Circle,
-    [first, last]: [Point3; 2],
-    tol: f64,
-) -> Result<Option<Point3>, LocalError> {
-    let place = |v: VertexId| -> Result<Point3, LocalError> {
-        Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
-    };
-    // a foot is straight, so it stays where its two ends do
-    let beside = |p: Point3, end: Point3| out_from(c, p).dot(out_from(c, end)) > 0.0;
-    let z = c.frame().z().as_vec();
-    let mut on: Option<Circle> = None;
-    let mut pieces: Vec<(&Curve, Extent1d, bool)> = Vec::new();
-    let mut past = false;
-    for b in &r.bounds {
-        let used = bound_use(body, b)?;
-        let edge = body
-            .edge(used.edge)
-            .ok_or_else(|| absent(used.edge.into()))?;
-        let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
-            return Ok(None);
-        };
-        let (from, to) = (place(b.from)?, place(b.to)?);
-        match curve {
-            Curve::Line(_) => {
-                past = !pieces.is_empty();
-                let end = if past { last } else { first };
-                if !beside(from, end) || !beside(to, end) {
-                    return Ok(None);
-                }
-            }
-            Curve::Circle(k) if !past => {
-                let same = match &on {
-                    None => {
-                        out_from(c, k.frame().origin()).length() <= tol
-                            && k.frame().z().as_vec().cross(z).length() * k.radius().mm() <= tol
-                    }
-                    Some(o) => {
-                        o.frame().origin().distance(k.frame().origin()) <= tol
-                            && (o.radius().mm() - k.radius().mm()).abs() <= tol
-                    }
-                };
-                if !same {
-                    return Ok(None);
-                }
-                on = on.or(Some(*k));
-                pieces.push((curve, *interval, edge.start().id() == b.from));
-            }
-            _ => return Ok(None),
-        }
-    }
-    let (Some(a), Some(b)) = (r.bounds.first(), r.bounds.last()) else {
-        return Ok(None);
-    };
-    if !beside(place(a.from)?, first) || !beside(place(b.to)?, last) {
-        return Ok(None);
-    }
-    let mut left = 0.5 * pieces.iter().map(|(_, i, _)| i.length()).sum::<f64>();
-    for (curve, i, forward) in pieces {
-        if left <= i.length() {
-            let at = if forward {
-                i.min() + left
-            } else {
-                i.max() - left
-            };
-            return Ok(Some(curve.point(at)));
-        }
-        left -= i.length();
-    }
-    Ok(None)
 }
 
 /// The arc of `c` from `from` to `to` (either sense of `c`) whose middle is nearest `near`.
