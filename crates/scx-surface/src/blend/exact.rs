@@ -1046,23 +1046,20 @@ fn class_reads(surfaces: [&Surface; 2], points: [Point3; 2]) -> Option<([Read; 2
     Some(([r0, r1], ROUNDING * scale))
 }
 
-/// A band of a spindle torus swept from a circle's own arc, read at its point nearest `p`: a round
-/// about a hole narrower than twice its ball is one, and its section through the axis is that circle
-/// (row `PF11237`). `None` for any other surface, one that crosses the axis, and a `p` on the axis or
-/// at the tube's centre. A circle read off a NURBS arc is not taken: that promotes geometry, which
-/// only an operation asks for ([`Support::on_spindle`]). The normal is the torus formula's, which may
-/// be the band's turned round: nothing the classes compare here depends on its sign.
+/// A band of a spindle torus read at its point nearest `p`: a round about a hole narrower than twice
+/// its ball is one, and its section through the axis is the ball's circle (row `PF11237`). `None` for
+/// any other surface, one that crosses the axis, and a `p` on the axis or at the tube's centre. A
+/// circle read off a NURBS arc is not taken: that promotes geometry, which only an operation asks for
+/// ([`Support::on_spindle`]). The normal is the torus formula's, which may be the band's turned round:
+/// nothing the classes compare here depends on its sign.
 fn swept_spindle(s: &Surface, p: Point3) -> Option<Read> {
-    let Surface::Procedural(s) = s else {
-        return None;
-    };
-    let Definition::Revolution(r) = s.definition() else {
-        return None;
-    };
-    if !matches!(r.generator(), Generator::Conic { .. }) {
+    if let Surface::Procedural(s) = s
+        && let Definition::Revolution(r) = s.definition()
+        && !matches!(r.generator(), Generator::Conic { .. })
+    {
         return None;
     }
-    let view = r.spindle()?;
+    let view = SpindleView::of(s)?;
     let part = view.generator_part()?;
     let out = view.formula_normal(part, p)?;
     let n = *out.normalized()?;
