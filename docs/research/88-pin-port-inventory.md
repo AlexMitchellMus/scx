@@ -176107,3 +176107,11 @@ Still refused: two cones whose turns differ by more than rounding (some from 1e-
 - **Left as it is:** feet of unlike size or slant. The end then closes on the squarer of the two feet's planes alone (`free_cap::end_plane`, row PF922; a tie is cut by both), at every size, which leaves a step over the other foot. The pin gives the same body for feet 5 and 2, made one after the other. Feet of one height and unlike slant are open (row PF10697): 1 up and 3 and 2 back, upright 12 and 7, add 1185.3333 here and 1194.4800, on both feet, at pin 1551075095.
 - pin answers that are wrong: docs/12 `boss-upright-chamfer-ends-on-one-foot-only`, `round-ends-that-pass-each-other-kept`.
 - Tests: scx-blend `upright_over_feet.rs`. sampled: none new. retries: none.
+
+## PF10923 as built (2026-12-28): an end beside the tip of a side chord
+
+The square end of a bar and a leaning one share the chord of an upright side. Moved a hair past the tip where the chord passes from one to the other, the end was refused, because the boolean's split also makes the discarded side, where its intersections overlap. The pin (58b1877ee3) refuses every such move past a tip (`offset_faces`: a vertex moves onto or past the edge's other end), and from 4e-7 mm before the nearer one.
+
+- **The route** (PR #1063, `direct/end/station.rs`): the split is made at another plane of the same interval of parallel planes, half way to the next change, and `scx_local::replace_faces` puts the plane asked for back. The interval's bounds are the heights of the vertices and the extremes of the circles and ellipses over their trims, enclosed (`conic_range`), less each entity's accuracy. Only planes and cylinders whose rulings the plane crosses.
+- **Chosen from the lengths left**, before anything is cut. The split keeps the plane asked for on exact contact, where a chord or an arc would be within the contact distance, where a short chord on the plane itself would be within the intersection tolerance (the replacement joins two moved ends there, unless the face has three edges), and where the line of the two ends passes a kept corner within the contact distance.
+- **What is left**: other moves within 1e-5 mm of a tip are still refused, as before (two sides that meet inside the bar most of all). Some, built before too, still join two corners 1.2e-5 to 3.6e-5 mm apart and do not say so.
