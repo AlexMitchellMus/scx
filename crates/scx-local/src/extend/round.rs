@@ -18,8 +18,9 @@
 //! ruling that run on from each other, gone the same way by as much, are joined first, whichever
 //! edges they are of, and the length and its narrowest rest are asked of the whole. Different
 //! rulings stay apart, whatever stands elsewhere on the sheet. Two that end in one vertex on the
-//! axis meet there at any angle, so those are asked where they are widest apart; two that come as
-//! near the axis with no such vertex are not settled, unless they leave no room there either.
+//! axis meet there at any angle, so that end is not asked; the other is, for a ball's meridian
+//! narrows to both. Two that come as near the axis with no such vertex are not settled, unless they
+//! leave no room somewhere else.
 //!
 //! The pin asks it of cylinders, and tells nothing where an edge that is no ruling stands in the
 //! way (it builds). Here cones, spheres and tori are read too, and any other edge in the way is
@@ -27,6 +28,7 @@
 //! past the sweep or off its length is room; what neither settles is
 //! [`ExtendUnsupported::RunBackUndecided`] under [`Proofs::Prove`], and owed otherwise.
 
+use core::cmp::Ordering;
 use core::f64::consts::{PI, TAU};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -235,6 +237,18 @@ impl Round {
             .filter(|[a, b]| b > a)
     }
 
+    /// Which ends of `span`, shared by two edges that end in a vertex at `p` on the axis, that
+    /// vertex is: the nearer, or both of a whole turn of the tube, to `gap`.
+    fn ends_at(&self, p: Point3, span: [f64; 2], gap: f64) -> [bool; 2] {
+        let at = self.place(p);
+        let [a, b] = span.map(|x| {
+            self.turns()
+                .map(|t| (at + t - x).abs())
+                .fold(f64::INFINITY, f64::min)
+        });
+        [a <= b + gap, b <= a + gap]
+    }
+
     /// Whether every place within `by` of `at` is off the turned edge, or within `near` of its
     /// ends.
     fn off(&self, at: f64, by: f64, near: f64) -> bool {
@@ -383,8 +397,8 @@ struct Contact {
     way: f64,
     /// How far the two go to meet each other.
     gone: f64,
-    /// Whether both end in one vertex on the axis.
-    apex: bool,
+    /// Whether both end in one vertex on the axis at the length's low end, and at its high end.
+    apex: [bool; 2],
 }
 
 impl Contact {
@@ -490,20 +504,31 @@ impl Contacts {
         let least = |was: Option<EdgeId>, e: EdgeId| Some(was.map_or(e, |w| w.min(e)));
         for mut side in sides.into_values() {
             step(units(side.len()), budget, stop)?;
-            // over the place where a whole turn comes round again too
+            // Over the place where a whole turn comes round again too: three turns, and of the runs
+            // those of the middle one, for one of the outer two may be cut where the copies end.
+            let mut middle = [f64::NEG_INFINITY, f64::INFINITY];
             if let Some(whole) = self.home.whole() {
+                middle = [whole, 2.0 * whole];
                 for c in &mut side {
                     let by = (c.span[0] / whole).floor() * whole;
                     c.span = c.span.map(|x| x - by);
                 }
-                side.extend_from_within(..);
-                let half = side.len() / 2;
-                for c in side.iter_mut().skip(half) {
-                    c.span = c.span.map(|x| x + whole);
+                let turn = side.clone();
+                for k in [whole, 2.0 * whole] {
+                    side.extend(turn.iter().map(|c| Contact {
+                        span: c.span.map(|x| x + k),
+                        ..*c
+                    }));
                 }
             }
             side.sort_by(|x, y| x.span[0].total_cmp(&y.span[0]).then(x.edge.cmp(&y.edge)));
             for run in self.runs(&side, gap, budget, stop)? {
+                if !run
+                    .iter()
+                    .any(|c| c.span[0] >= middle[0] && c.span[0] < middle[1])
+                {
+                    continue;
+                }
                 match self.asked(&run, [tol, gap], budget, stop)? {
                     Room::Left => {}
                     Room::Blocked(e) => none = least(none, e),
@@ -565,7 +590,7 @@ impl Contacts {
         if one {
             return Ok(run.room(home, tol, gap));
         }
-        run.apex = false;
+        (run.apex, run.pole) = ([false; 2], false);
         if run.room(home, tol, gap) == Room::Left {
             return Ok(Room::Left);
         }
@@ -604,7 +629,10 @@ struct Run {
     /// The least and the greatest way round, and the furthest gone.
     way: [f64; 2],
     gone: f64,
-    apex: bool,
+    /// [`Contact::apex`] of those that reach furthest at each end.
+    apex: [bool; 2],
+    /// Whether any has one: a tube has one place on the axis at most, and a run may go on over it.
+    pole: bool,
 }
 
 impl Run {
@@ -619,6 +647,7 @@ impl Run {
             way: [c.way; 2],
             gone: c.gone,
             apex: c.apex,
+            pole: c.apex.contains(&true),
         }
     }
 
@@ -646,15 +675,24 @@ impl Run {
     fn add(&mut self, home: &Round, c: &Contact) {
         (self.off, self.far) = self.with(home, c);
         let ([a, b], [lo, hi]) = (c.span, self.span);
+        let further = [a.total_cmp(&lo), hi.total_cmp(&b)];
+        for ((mine, theirs), further) in self.apex.iter_mut().zip(c.apex).zip(further) {
+            *mine = match further {
+                Ordering::Less => theirs,
+                Ordering::Equal => *mine && theirs,
+                Ordering::Greater => *mine,
+            };
+        }
+        self.pole |= c.apex.contains(&true);
         self.covered += (lo.min(b) - a).max(0.0) + (b - hi.max(a)).max(0.0);
         self.span = [lo.min(a), hi.max(b)];
         self.edge = self.edge.min(c.edge);
         self.way = [self.way[0].min(c.way), self.way[1].max(c.way)];
         self.gone = self.gone.max(c.gone);
-        self.apex |= c.apex;
     }
 
-    /// Whether it is a contact and leaves no room where it is nearest the axis.
+    /// Whether it is a contact and leaves no room where it is nearest the axis: at either end, and
+    /// between them on a tube's inside. An end in a vertex the edges share there is not asked.
     fn room(&self, home: &Round, tol: f64, gap: f64) -> Room {
         let [least, most] = home.radii(self.span[0], self.span[1]).map(|r| r.max(0.0));
         let blocks = |rho: f64| {
@@ -667,17 +705,33 @@ impl Run {
             (way - self.gone) * rho <= tol
         };
         if self.covered <= tol {
-            Room::Left
-        } else if blocks(most) {
-            Room::Blocked(self.edge)
-        } else if self.apex || !blocks(least) {
-            Room::Left
-        } else if least > gap {
-            Room::Blocked(self.edge)
-        } else {
-            // on the axis, or as good as: whether they meet there no vertex says
-            Room::Open(self.edge)
+            return Room::Left;
         }
+        if blocks(most) {
+            return Room::Blocked(self.edge);
+        }
+        let [low, high] = self.span.map(|x| home.radii(x, x)[0].max(0.0));
+        let [first, last] = self.apex;
+        // one that runs on into itself after a whole turn has no ends
+        let closed = home
+            .whole()
+            .is_some_and(|w| self.span[1] - self.span[0] > w + gap);
+        let mut room = Room::Left;
+        for (rho, shared) in [
+            (low, first || closed),
+            (high, last || closed),
+            (least, self.pole),
+        ] {
+            if shared || !blocks(rho) {
+                continue;
+            }
+            if rho > gap {
+                return Room::Blocked(self.edge);
+            }
+            // on the axis, or as good as: whether they meet there no vertex says
+            room = Room::Open(self.edge);
+        }
+        room
     }
 }
 
@@ -854,10 +908,10 @@ impl Grow<'_, '_> {
                         };
                         let gone = theirs + turn.by.abs();
                         let at = [stood, home.way(curve.point(interval.mid()))];
-                        let apex = own.ends().iter().any(|v| {
-                            let on_axis = |p: Point3| home.radial(p).length() <= gap;
-                            edge.ends().contains(v)
-                                && body.vertex(*v).is_some_and(|v| on_axis(v.point()))
+                        let poles = own.ends().map(|v| {
+                            let p = body.vertex(v)?.point();
+                            (edge.ends().contains(&v) && home.radial(p).length() <= gap)
+                                .then_some(p)
                         });
                         for span in home.common(home.lies(curve, *interval), mine) {
                             // the next edge of the same side only touches this one
@@ -865,6 +919,11 @@ impl Grow<'_, '_> {
                             if beside && span[1] - span[0] <= tol && way.min(TAU - way) * rho <= tol
                             {
                                 continue;
+                            }
+                            let mut apex = [false; 2];
+                            for p in poles.iter().flatten() {
+                                let [a, b] = home.ends_at(*p, span, gap);
+                                apex = [apex[0] || a, apex[1] || b];
                             }
                             contacts.all.push(Contact {
                                 edge: e,
@@ -1028,15 +1087,19 @@ mod tests {
         room != Room::Left
     }
 
-    /// The far ruling opposite the turned edge, `left` to go, over `spans`.
-    fn opposite(left: f64, apex: bool, spans: &[[f64; 2]]) -> Vec<Contact> {
+    /// The far ruling opposite the turned edge, `left` to go, over `spans`, ascending: `apex`,
+    /// whether the two share a vertex on the axis at the low end of them all and at the high one.
+    fn opposite(left: f64, apex: [bool; 2], spans: &[[f64; 2]]) -> Vec<Contact> {
         let contact = |(i, &span): (u32, &[f64; 2])| Contact {
             edge: EdgeId::from_raw(i),
             span,
             at: [0.0, PI],
             way: PI,
             gone: PI - left,
-            apex: apex && i == 0,
+            apex: [
+                apex[0] && i == 0,
+                apex[1] && units(spans.len()) == u64::from(i) + 1,
+            ],
         };
         (0..).zip(spans).map(contact).collect()
     }
@@ -1071,7 +1134,8 @@ mod tests {
                 let whole = [[ends[0], ends[2]]];
                 let split = [[ends[0], ends[1]], [ends[1], ends[2]]];
                 for spans in [&whole[..], &split] {
-                    let of = |left: f64, apex: bool| room(home, &opposite(left, apex, spans));
+                    let of =
+                        |left: f64, apex: bool| room(home, &opposite(left, [apex, false], spans));
                     let none = Room::Blocked(EdgeId::from_raw(0));
                     let open = Room::Open(EdgeId::from_raw(0));
                     let small = least > 1e-5;
@@ -1083,7 +1147,84 @@ mod tests {
                 }
             }
         }
-        assert!(blocked(cone(1.9e-5), &opposite(0.8, false, &[[0.0, 3e-5]])));
+        assert!(blocked(
+            cone(1.9e-5),
+            &opposite(0.8, [false; 2], &[[0.0, 3e-5]])
+        ));
+    }
+
+    /// A vertex shared at one pole says nothing of the other end: a ball's meridian from it over the
+    /// equator to 0.01 off the axis leaves 1.5e-5 there with 0.0015 rad to go, whole, cut at the
+    /// equator or beside either end, from the south pole or the north. With 0.0025 rad there is
+    /// room, and with both poles shared the equator alone is asked. So on a
+    /// horn torus, whose one pole is both ends of its tube's turn.
+    #[test]
+    fn a_shared_pole_excuses_its_own_end_only() {
+        let none = Room::Blocked(EdgeId::from_raw(0));
+        let open = Room::Open(EdgeId::from_raw(0));
+        let ball = round(Along::Meridian(10.0));
+        let horn = round(Along::Tube {
+            spine: 10.0,
+            tube: 10.0,
+        });
+        // each with its pole's place and how far from the other end of the meridian its rim is
+        let homes = [
+            (ball, 5.0 * PI, 10.0 * (0.5 * PI - fmath::acos(0.001))),
+            (horn, 10.0 * PI, 10.0 * fmath::acos(0.999)),
+        ];
+        for (home, pole, short) in homes {
+            let rim = pole - short;
+            assert!((home.radii(rim, rim)[0] - 0.01).abs() < 1e-9);
+            for (lo, hi, apex) in [(-pole, rim, [true, false]), (-rim, pole, [false, true])] {
+                for cut in [None, Some(0.0), Some(lo + 0.1), Some(hi - 0.1)] {
+                    let spans = cut.map_or_else(|| vec![[lo, hi]], |c| vec![[lo, c], [c, hi]]);
+                    let of = |left: f64, apex: [bool; 2]| room(home, &opposite(left, apex, &spans));
+                    assert_eq!(of(0.0015, apex), none, "{home:?} {spans:?}");
+                    assert_eq!(of(0.0025, apex), Room::Left, "{home:?} {spans:?}");
+                    // the pole with no vertex: open, but for the rim that has none
+                    assert_eq!(of(0.0015, [false; 2]), none);
+                    assert_eq!(of(0.0025, [false; 2]), open);
+                }
+            }
+            for spans in [
+                &[[-pole, pole]][..],
+                &[[-pole, 0.0], [0.0, pole]],
+                &[[-pole, 0.1 - pole], [0.1 - pole, pole]],
+                &[[-pole, pole - 0.1], [pole - 0.1, pole]],
+            ] {
+                let of = |left: f64| room(home, &opposite(left, [true; 2], spans));
+                assert_eq!(of(0.0015), Room::Left);
+                assert_eq!(of(0.5e-6), none);
+            }
+        }
+    }
+
+    /// The end a vertex on the axis is: of a ball's meridian the pole's own, of a horn torus's tube
+    /// the pole's at whichever end it stands, or both of a whole turn.
+    #[test]
+    fn a_pole_is_the_end_it_stands_at() {
+        let ball = round(Along::Meridian(10.0));
+        let (lo, hi) = (-5.0 * PI, 5.0 * PI);
+        for (z, low) in [(-10.0, true), (10.0, false)] {
+            let p = Point3::new(0.0, 0.0, z);
+            let rim = 10.0 * fmath::acos(0.001);
+            for span in [[lo, hi], if low { [lo, rim] } else { [-rim, hi] }] {
+                assert_eq!(ball.ends_at(p, span, 1e-5), [low, !low]);
+            }
+        }
+        let horn = round(Along::Tube {
+            spine: 10.0,
+            tube: 10.0,
+        });
+        let turn = 10.0 * PI;
+        for (span, want) in [
+            ([-turn, 0.9 * turn], [true, false]),
+            ([-0.9 * turn, turn], [false, true]),
+            ([turn, 2.9 * turn], [true, false]),
+            ([-turn, turn], [true, true]),
+        ] {
+            assert_eq!(horn.ends_at(Point3::ORIGIN, span, 1e-5), want, "{span:?}");
+        }
     }
 
     /// Two short lengths of rulings three resolutions apart are no side, whatever stands elsewhere:
@@ -1104,7 +1245,7 @@ mod tests {
                 at: [0.0, PI + f64::from(k) * 7.5e-6 / r],
                 way: PI + f64::from(k) * 7.5e-6 / r,
                 gone: PI - 1.5e-5 / r,
-                apex: false,
+                apex: [false; 2],
             };
             let step = 1.5e-5;
             let two = [on(0, 0.0, step), on(4, step, 2.0 * step)];
@@ -1166,7 +1307,7 @@ mod tests {
             at: [0.0, PI],
             way: PI,
             gone: PI - left,
-            apex: false,
+            apex: [false; 2],
         };
         let step = 1.5e-5;
         let four = |left: f64| -> Vec<Contact> {

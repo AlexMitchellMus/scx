@@ -668,3 +668,31 @@ fn sides_that_meet_on_the_axis_have_the_room_beside_it() {
         }
     }
 }
+
+/// Two quarters of a ball from a pole over the equator to 0.01 off the axis: the pole they share
+/// says nothing of the rim, where 0.0015 rad leaves 1.5e-5 and 0.0025 rad leaves room. From pole
+/// to pole both have it.
+#[test]
+fn a_shared_pole_says_nothing_of_the_other_rim() {
+    let ball = Sphere::new(Frame::WORLD, mm(10.0), Sense::Forward).unwrap();
+    let (s, pole, rim) = (Surface::Sphere(ball), 0.5 * PI, fmath::acos(0.001));
+    let cases = [
+        ([-pole, rim], true),
+        ([-rim, pole], true),
+        ([-pole, pole], false),
+    ];
+    for (v, narrow) in cases {
+        let b = sewn(&[part(&s, [0.0, 0.5 * PI], v), part(&s, [0.5 * PI, PI], v)]);
+        let mid = 0.5 * (v[0] + v[1]);
+        let rho = 10.0 * fmath::cos(mid);
+        let e = [edge_through(&b, [rho, 0.0, 10.0 * fmath::sin(mid)])];
+        let short = rho * (PI - 0.0015);
+        if narrow {
+            wraps(&b, &e, short, Measure::AtMiddle);
+        } else {
+            clears(&b, &e, short, Measure::AtMiddle);
+        }
+        clears(&b, &e, rho * (PI - 0.0025), Measure::AtMiddle);
+        wraps(&b, &e, rho * PI, Measure::AtMiddle);
+    }
+}
