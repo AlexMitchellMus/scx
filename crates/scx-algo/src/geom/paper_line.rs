@@ -46,8 +46,8 @@ pub fn nearest_on_polylines(lines: &[Vec<Point2>], to: Point2) -> Option<Point2>
 /// The runs of a polyline outside a rectangle, given by its corners in order, with `gap` extra
 /// space on all sides. The boundary itself is outside, but for rounding: a piece along it can be
 /// cut away, for example along a side of a turned rectangle. A single point, a piece of no length
-/// and a piece with a NaN give no run. A rectangle with a side not longer than `1e-9`, or not
-/// finite, cuts nothing: the result is `points` as one run.
+/// and a piece with a NaN give no run. Where a side at the first corner is not longer than `1e-9`,
+/// or not finite, nothing is cut: the result is `points` as one run.
 #[must_use]
 pub fn polyline_outside_rect(
     points: &[Point2],
