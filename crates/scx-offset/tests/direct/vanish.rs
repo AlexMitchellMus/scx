@@ -4274,3 +4274,155 @@ fn turn_a_notched_side_through_a_right_angle() {
         assert!((valid(&back.body, cx) - valid(&b, cx)).abs() < 1e-6);
     }
 }
+
+/// PF10981. Two walls turned together, picked in either order, also far from the origin on a turned
+/// block, and near the angle where the ridge touches the ball. There the two openings would share
+/// a point: refused by name, and right 1e-4 mm to either side. A plane written facing inwards, with
+/// its origin far along it, is the same plane.
+#[test]
+fn walls_turn_past_a_spherical_notch_wherever_the_block_stands() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (c, r) = (Vec3::new(0., 7., 6.), 5.5);
+    let far = Affine::translation(Vec3::new(1e5, -6e4, 3e4))
+        * Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.7).unwrap();
+    let cap = |h: f64| std::f64::consts::PI / 3. * (r - h) * (r - h) * (2. * r + h);
+    let ball = 4. / 3. * std::f64::consts::PI * r * r * r;
+    // Turned about the origin's X, a wall 10 from it stays 10 from it.
+    let normal = |start: f64, a: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(start + a);
+        Vec3::new(0., c, s)
+    };
+    let quarter = std::f64::consts::FRAC_PI_2;
+    // The ridge of the turned side and the still top, from the centre of the ball.
+    let ridge = |a: f64| {
+        let n = normal(0., a);
+        let (u, v) = (10. - n.dot(c), 4.);
+        scx_num::fmath::hypot(u, (v - n.z * u) / n.y) - r
+    };
+    let (mut lo, mut hi) = (-0.12, 0.);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if ridge(mid) > 0. { lo = mid } else { hi = mid }
+    }
+    let touch = 0.5 * (lo + hi);
+    let slope = (ridge(touch + 1e-6) - ridge(touch - 1e-6)) / 2e-6;
+    for place in [None, Some(far)] {
+        let vec = |v: Vec3| place.map_or(v, |p| p.apply_vec(v));
+        let point = |v: Vec3| place.map_or(Point3::ORIGIN + v, |p| p.apply(Point3::ORIGIN + v));
+        let mut b = balled([-10.; 3], [10.; 3], [0., 7., 6.], r, cx);
+        if let Some(p) = place {
+            let mut draft = b.edit();
+            draft.transform(&p, &doc).unwrap();
+            b = draft.finish(&doc).unwrap().0;
+        }
+        let near = if place.is_some() { 1e-3 } else { 1e-6 };
+        let start = valid(&b, cx);
+        let [side, top] = [Vec3::Y, Vec3::Z].map(|n| looking(&b, vec(n))[0]);
+        let turn = |angle| Motion::Rotate {
+            point: point(Vec3::ZERO),
+            axis: vec(Vec3::X).normalized().unwrap(),
+            angle,
+        };
+
+        // Both walls one way: a prism on the outline of its end.
+        let a = 0.25;
+        let [n, m] = [normal(0., a), normal(quarter, a)];
+        let corner = |p: Vec3, d: f64, q: Vec3, e: f64| {
+            let det = p.y * q.z - p.z * q.y;
+            ((d * q.z - e * p.z) / det, (e * p.y - d * q.y) / det)
+        };
+        let outline = [
+            (-10., -10.),
+            corner(n, 10., -Vec3::Z, 10.),
+            corner(n, 10., m, 10.),
+            corner(-Vec3::Y, 10., m, 10.),
+        ];
+        let area: f64 = (0..4)
+            .map(|i| {
+                let ((y, z), (v, w)) = (outline[i], outline[(i + 1) % 4]);
+                0.5 * (y * w - v * z)
+            })
+            .sum();
+        // The ridge between them turns away from the ball.
+        let [u, v] = [n, m].map(|n| 10. - n.dot(c));
+        assert!(scx_num::fmath::hypot(u, v) > r + 1e-3);
+        let want =
+            20. * area - (ball - [u, v].into_iter().filter(|h| *h < r).map(cap).sum::<f64>());
+        for ids in [[side, top], [top, side]] {
+            let out = direct::move_faces(&b, &ids, turn(a), cx).unwrap();
+            no_tool(&out.changes);
+            assert!((valid(&out.body, cx) - want).abs() < near);
+            for i in ids {
+                assert_eq!(out.changes.faces.kept(i).len(), 1);
+            }
+        }
+
+        // One wall about the contact.
+        let wedge = |a: f64| 4000. * (1. + 1. / scx_num::fmath::cos(a));
+        for gap in [0., 1e-4, -1e-4] {
+            let a = touch + gap / slope;
+            let n = normal(0., a);
+            let flipped = Point3::ORIGIN + n * 10. + n.cross(Vec3::X) * 1e3 - Point3::ORIGIN;
+            let plane = Surface::Plane(scx_surface::Plane::new(
+                Frame::new(point(flipped), vec(-n), vec(Vec3::X)).unwrap(),
+            ));
+            let made = [
+                direct::move_faces(&b, &[side], turn(a), cx),
+                direct::replace_faces(&b, &[(side, plane)], cx),
+            ];
+            for made in made {
+                if gap == 0. {
+                    let e = format!("{:?}", made.unwrap_err());
+                    assert!(e.contains(&format!("{side:?}")), "{e}");
+                    continue;
+                }
+                let made = made.unwrap();
+                let u = 10. - n.dot(c);
+                // The caps overlap by nothing, or by a sliver under 1e-6 mm3.
+                let want = wedge(a) - (ball - cap(u) - cap(4.));
+                assert!((valid(&made.body, cx) - want).abs() < near, "{gap}");
+                let kept = made.changes.faces.kept(side);
+                let loops = made.body.face(kept[0]).unwrap().loops().count();
+                assert_eq!(loops, if gap > 0. { 2 } else { 1 });
+                let back = direct::move_faces(&made.body, &kept, turn(-a), cx).unwrap();
+                assert!((valid(&back.body, cx) - start).abs() < near);
+            }
+        }
+    }
+}
+
+/// A grant that ends anywhere in the turn is exhaustion, never a refusal of the geometry.
+#[test]
+fn a_short_grant_for_a_turn_past_a_notch_is_exhaustion() {
+    let doc = Document::default();
+    let b = balled(
+        [-10.; 3],
+        [10.; 3],
+        [0., 7., 6.],
+        5.5,
+        &mut PlainCx::new().cx(&doc),
+    );
+    let side = looking(&b, Vec3::Y);
+    let turn = Motion::Rotate {
+        point: Point3::ORIGIN,
+        axis: Vec3::X.normalized().unwrap(),
+        angle: -0.12,
+    };
+    let run = |pc: &mut PlainCx| direct::move_faces(&b, &side, turn, &mut pc.cx(&doc));
+    let mut full = PlainCx::new();
+    let out = run(&mut full).unwrap();
+    let total = full.charged();
+    assert_eq!(out.report.work, total);
+    let step = usize::try_from(total / 60 + 1).unwrap();
+    for limit in (0..total.min(120)).chain((0..total).step_by(step)) {
+        let out = run(&mut PlainCx::with_budget(limit));
+        assert_eq!(
+            out.as_ref().err().map(scx_offset::OffsetError::kind),
+            Some(scx_num::error::ErrorKind::Exhausted),
+            "limit {limit} of {total}: {:?}",
+            out.err()
+        );
+    }
+}
