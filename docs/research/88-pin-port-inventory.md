@@ -175704,3 +175704,15 @@ line with a flat triangle and past its end is at its distance, where both copies
 - **Just past the limit** (`end_fits`) the strip's second side edge stands within the zone of the blend's end and was read as crossing it. The blend gives that edge up too, at that end alone.
 - **Not built.** An inward fold across the strip is refused (`blend_unrolled`, PF10979). The NURBS twins past the limit are refused by both kernels (PF10978).
 - Tests, in `blend_end_over_two_faces`: `a_round_uses_up_a_wall_that_ends_on_two_top_faces`, `a_round_rolled_off_a_wall_is_cut_by_two_tops_at_a_sharp_fold`, `a_round_rolled_off_a_wall_stops_under_a_rising_top`. Sampled: none new. Retries: none.
+
+## PF10876 as built (2026-12-28): a small round whose edge the rounds beside it use up
+
+`angled_corner_block`: corner round 15, bore 21, the cuts' top edges rounded 6.81 and the edge between the cuts 3, in one blend. The bore leaves 4.501 of that edge, and the two top rounds use it up at 6.8045. Main dropped the corner from `leaning_rim`'s passes there and its setback refused.
+
+- **What is built.** The pair first, then the small round along their mitre alone (t2 1361G). Solidcore rounds the edge's old line and leaves the mitre sharp above it: docs/12 `round-on-a-used-up-edge-left-with-a-sharp-mitre`.
+- **Two ends**, told in closed form before anything is built (`corner/used_up_edge.rs`). The ball leaves the walls for the pair's rounds in one section. Where that section lies past the end face (from 9.1157 here), the mitre alone is rounded. Below that the ball still touches the walls beside the mitre's foot, though their edge is gone: a wedge of the two walls and the top, rounded as the pair, is put back past the end face, the round runs along its edge and the mitre, and what the wedge added is cut away again. As sets that is the part less what the round takes.
+- **Taken** for a cutting corner whose wall edge ends at a vertex of three edges on one plane, or on the inside of one cylinder (read from a net too), with none of that face's edges picked. Any other corner without room keeps its setback, as before.
+- **Refused by name**, `blend_edge_used_up`: something else than that end face bounds the part inside the wedge, or a solid or Boolean is not made. A mitre that is not one edge from the end face to the top is `RollRefused`, `NoArc`. No second construction is tried.
+- **Not built.** A filling corner (a pocket's), an end on any other face, and an end face with a picked edge keep main's answer.
+- perf: the wedge costs a solid, its two rounds and three Booleans at each such corner, all of them refused before.
+- Tests: `used_up_edge`, held to an integral without a kernel. Sampled: none new. Retries: none.

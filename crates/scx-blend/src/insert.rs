@@ -857,6 +857,15 @@ pub enum InsertError {
         /// Why.
         cause: CreaseError,
     },
+    /// The round of `edge`, which larger rounds beside its corner use up, so that it runs on along
+    /// their mitre (row `PF10876`, `crate::corner::used_up_edge`), did not finish: the part past
+    /// the edge's end is not open behind one face, or a solid or a Boolean was not made.
+    EdgeUsedUp {
+        /// The picked edge.
+        edge: EdgeId,
+        /// Why.
+        cause: CreaseError,
+    },
     /// A split of one surface taken out for the blend (rows `PF2374`, `PF2375`,
     /// [`crate::split_back`]) was not put back after it.
     SplitBack {
@@ -1796,6 +1805,7 @@ impl InsertError {
             Self::Mitre { cause, .. } => cause.kind(),
             Self::Crease { cause, .. }
             | Self::KeptEdge { cause, .. }
+            | Self::EdgeUsedUp { cause, .. }
             | Self::FaceUsedUp { cause, .. } => cause.kind(),
             Self::Kept { cause, .. } | Self::WholeRim { cause, .. } => cause.kind(),
             Self::SplitBack { cause, .. } => cause.kind(),
@@ -1844,6 +1854,7 @@ impl InsertError {
             Self::Kept { .. } => "blend_kept_feature",
             Self::WholeRim { .. } => "blend_whole_rim",
             Self::FaceUsedUp { .. } => "blend_face_used_up",
+            Self::EdgeUsedUp { .. } => "blend_edge_used_up",
             Self::KeptEdge { .. } => "blend_kept_edge",
             Self::SplitBack { .. } => "blend_split_back",
             Self::OneFace { .. } => "blend_one_face",
@@ -2252,6 +2263,12 @@ impl fmt::Display for InsertError {
                 write!(
                     f,
                     "chain {chain}'s round keeping an edge: {cause} (row PF3892)"
+                )
+            }
+            Self::EdgeUsedUp { cause, .. } => {
+                write!(
+                    f,
+                    "a round whose edge the rounds beside it use up: {cause} (row PF10876)"
                 )
             }
             Self::FaceUsedUp { cause, .. } => {
@@ -6373,6 +6390,7 @@ fn picked_named(refused: InsertError, back: &BTreeMap<EdgeId, EdgeId>) -> Insert
         match e {
             InsertError::NoRoom { edge, .. }
             | InsertError::FaceUsedUp { edge, .. }
+            | InsertError::EdgeUsedUp { edge, .. }
             | InsertError::ClosedTurn { edge, .. }
             | InsertError::SeamUndecided { edge, .. }
             | InsertError::RimCone { edge, .. }
@@ -15224,10 +15242,11 @@ fn saddle_first(
     let rolled = corner::saddle::rolled(body, plan, asks, opts, &held)?;
     // then a smaller round between two leaning walls (row PF8003, the pin's order): the rim it
     // runs into first, and along that rim's mitre; a selection with a corner above keeps those
-    let Some(saddle) = rolled
-        .or(saddle)
-        .or_else(|| corner::leaning_rim::leaning_rim(body, plan, asks, opts))
-    else {
+    let saddle = match rolled.or(saddle) {
+        Some(saddle) => Some(saddle),
+        None => corner::leaning_rim::leaning_rim(body, plan, asks, opts, budget, cx.stop)?,
+    };
+    let Some(saddle) = saddle else {
         return Ok(None);
     };
     // beside nets a smaller odd round goes second, along the crease of the larger two (row
@@ -15309,6 +15328,8 @@ fn saddle_passes(
     if let Some((vertex, why)) = saddle.doubt {
         return Err(InsertError::RollRefused { vertex, why });
     }
+    // a wall edge the first pass used up has its end put back until the second is built (row PF10876)
+    let (first, put_back) = corner::used_up_edge::filled(first, &saddle.used_up, cx, &mut left)?;
     room_left(body, &first.done, saddle)?;
     // the asked edges the odd rounds took away whole, carried after (row PF2798)
     let mut swallowed = Vec::new();
@@ -15368,7 +15389,17 @@ fn saddle_passes(
     let mut rolled: Vec<(EdgeId, VertexId)> = Vec::new();
     if !second.is_empty() {
         let at = &first.done.body;
+        // the mitre that stands for its wall edge (row PF10876) is asked already: it is its own arc
+        let mitre_alone = |c: &corner::saddle::SaddleCorner| {
+            let mut used = saddle.used_up.iter();
+            used.any(|u| u.is_mitre_at(c.vertex))
+        };
         for c in &saddle.corners {
+            if mitre_alone(c) {
+                let mitre = left_of(&first.done, c.pair[0]);
+                rolled.extend(mitre.into_iter().map(|e| (e, c.vertex)));
+                continue;
+            }
             // the corner's own odd round: where two corners share both pair runs, each round
             // leaves an arc between them, and each corner's is its own (row PF6609)
             let made_faces: Vec<FaceId> = first
@@ -15630,6 +15661,7 @@ fn saddle_passes(
     made.sort_by_key(|m| m.chain);
     let report = reported(&out, budget.used() + work);
     let built = Blended::new(Done::new(out, changes, report), made, corners);
+    let built = corner::used_up_edge::emptied(built, &put_back, cx, &mut left)?;
     if swallowed.is_empty() {
         return Ok(Passed::Built(Box::new(built)));
     }
@@ -39576,7 +39608,9 @@ impl scx_brep::Located for InsertError {
                 [edge.loci(), vertex.loci()].concat()
             }
             Self::Crease { cause, .. } | Self::KeptEdge { cause, .. } => cause.loci(),
-            Self::FaceUsedUp { edge, cause } => [edge.loci(), cause.loci()].concat(),
+            Self::FaceUsedUp { edge, cause } | Self::EdgeUsedUp { edge, cause } => {
+                [edge.loci(), cause.loci()].concat()
+            }
             Self::Kept { face, cause } | Self::WholeRim { face, cause } => {
                 [face.loci(), cause.loci()].concat()
             }
@@ -39753,6 +39787,7 @@ impl InsertError {
             | Self::Side { edge }
             | Self::RunOutDefect { edge, .. }
             | Self::FaceUsedUp { edge, .. }
+            | Self::EdgeUsedUp { edge, .. }
             | Self::BallEnds { edge, .. }
             | Self::CrossingPasses { edge, .. }
             | Self::EndPick { edge, .. }

@@ -737,6 +737,7 @@ mod unequal_nets;
 mod unequal_turn;
 mod unpicked_past_opening;
 mod upright_between_rims;
+mod used_up_edge;
 mod valley_end_faces;
 mod valley_lune;
 mod vertex_chamfer;

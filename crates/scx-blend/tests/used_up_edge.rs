@@ -1,0 +1,421 @@
+// Written for solidcorex. Apache-2.0.
+//! A wall edge its rim's larger rounds use up (row `PF10876`): the smaller round goes on along their
+//! mitre to where the edge ended, in one blend with them. Held to integrals without a kernel.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::cast_precision_loss
+)]
+
+use core::f64::consts::{FRAC_PI_2, SQRT_2};
+
+use scx_blend::{BlendAsk, BlendOptions, CreaseError, InsertError, Size, blend_with};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId};
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
+use scx_num::fmath;
+use scx_num::math::Affine;
+use scx_num::vector3d::Vec3;
+use scx_surface::blend::Section;
+use scx_testkit::relations::{Map, mirrored, moved, turned};
+
+use crate::leaning_rim::{drafted, gauss};
+use crate::sc::{block, cut, cylinder, edges_at, mm, sound, vol};
+
+/// Two walls leaning alike meet at 127 degrees seen from above under a flat top at this height, their
+/// edge over x = y.
+const RISE: f64 = 30.0;
+/// The walls' horizontal normals, (1, 3) and (3, 1) over this.
+const PLAN: f64 = 3.162_277_660_168_379_5;
+
+/// x and y of a bore's axis back from the edge's top end, 12.513 along the diagonal.
+const AXIS: f64 = 8.848_076_211_353_316;
+
+/// The report's lean in radians, 24.1 degrees.
+fn reported() -> f64 {
+    fmath::asin(1.0 / 6.0_f64.sqrt())
+}
+
+/// The walls' solid with its edge ended.
+#[derive(Debug, Clone, Copy)]
+pub struct Part {
+    /// How far the walls lean from upright, in radians.
+    pub lean: f64,
+    pub end: End,
+}
+
+/// What ends the walls' edge: an upright bore, or an upright flat square to the edge seen from above.
+#[derive(Debug, Clone, Copy)]
+pub enum End {
+    /// The bore's radius; its axis stands [`AXIS`] from the edge's top end, as in the report.
+    Bore(f64),
+    /// How far short of the edge's top end, along the diagonal seen from above, the flat stands.
+    Flat(f64),
+}
+
+impl Part {
+    /// x and y where the walls' edge meets the top.
+    fn top(self) -> f64 {
+        RISE * fmath::tan(self.lean) / 1.6_f64.sqrt()
+    }
+
+    /// How far the point over `(x, y)` stands clear of what is cut away; negative within it.
+    fn clear(self, x: f64, y: f64) -> f64 {
+        let top = self.top();
+        match self.end {
+            End::Bore(r) => {
+                let o = top - AXIS;
+                fmath::hypot(x - o, y - o) - r
+            }
+            End::Flat(short) => (x + y) / SQRT_2 - (top * SQRT_2 - short),
+        }
+    }
+
+    /// The part: the walls' solid with this end cut.
+    pub fn body(self) -> Brep {
+        let (lean, top) = (self.lean, self.top());
+        let foot = [[0.0, 0.0], [90.0, -30.0], [100.0, 100.0], [-30.0, 90.0]];
+        let whole = drafted(&foot, lean, RISE, 1.0);
+        let tool = match self.end {
+            End::Bore(r) => {
+                let o = top - AXIS;
+                cylinder([o, o, -1.0], [0.0, 0.0, 1.0], r, RISE + 10.0)
+            }
+            End::Flat(short) => {
+                let c = top * SQRT_2 - short;
+                let p = [
+                    [c * SQRT_2 + 80.0, -80.0],
+                    [-80.0, c * SQRT_2 + 80.0],
+                    [-200.0, -200.0],
+                ];
+                crate::sc::extrude_xy(crate::sc::polygon(&p), vec![], -1.0, RISE + 10.0)
+            }
+        };
+        cut(&whole, &tool)
+    }
+}
+
+/// The height of the top and the walls rounded at `big_r`, over a point.
+fn height(part: Part, x: f64, y: f64, big_r: f64) -> f64 {
+    let (lean, top) = (part.lean, part.top());
+    let (p, q) = (x - top, y - top);
+    let u = ((p + 3.0 * q) / PLAN).min((3.0 * p + q) / PLAN);
+    let rail = big_r * fmath::tan((FRAC_PI_2 - lean) / 2.0);
+    if u < rail - big_r * fmath::cos(lean) {
+        RISE + u / fmath::tan(lean)
+    } else if u < rail {
+        RISE - big_r + (big_r * big_r - (u - rail) * (u - rail)).max(0.0).sqrt()
+    } else {
+        RISE
+    }
+}
+
+/// A point of the ball of `r` rolled along the two rounds' mitre, and before it (`f` under the lean)
+/// down the walls: `p` runs over the contact fan from one side's foot, 0, to its middle, 1.
+fn rolled(part: Part, f: f64, p: f64, [big_r, r]: [f64; 2]) -> [f64; 3] {
+    let (lean, top) = (part.lean, part.top());
+    let (q, a) = (big_r - r, f.max(lean));
+    let (ca, sa) = (fmath::cos(a), fmath::sin(a));
+    let down = (lean - f).max(0.0);
+    let u = big_r * fmath::tan((FRAC_PI_2 - lean) / 2.0) - q * ca - down;
+    let z = RISE - big_r + q * sa - down / fmath::tan(lean);
+    let c = top + u * PLAN / 4.0;
+    let n = [-ca / PLAN, -3.0 * ca / PLAN, sa];
+    let m = [n[1], n[0], n[2]];
+    let cos = n[0] * m[0] + n[1] * m[1] + n[2] * m[2];
+    let wide = fmath::acos(cos.clamp(-1.0, 1.0));
+    let e: [f64; 3] = if wide < 1e-9 {
+        n
+    } else {
+        let t = p * wide / 2.0;
+        let (ct, st) = (fmath::cos(t), fmath::sin(t) / fmath::sin(wide));
+        std::array::from_fn(|i| ct * n[i] + st * (m[i] - cos * n[i]))
+    };
+    [c + r * e[0], c + r * e[1], z + r * e[2]]
+}
+
+/// What the smaller round takes off the part with `end` and its top rounded at `big_r`, by an
+/// `n`-point rule: over the plan of the ball's band, clear of the end, the height it takes off.
+pub fn taken_by(part: Part, sizes: [f64; 2], n: u32) -> f64 {
+    let lean = part.lean;
+    let nodes = gauss(n);
+    let mut sum = 0.0;
+    for &(x, w) in &nodes {
+        let p = f64::midpoint(x, 1.0);
+        let clear = |f: f64| {
+            let s = rolled(part, f, p, sizes);
+            part.clear(s[0], s[1])
+        };
+        let (mut a, mut b) = (lean - 8.0, FRAC_PI_2);
+        for _ in 0..80 {
+            let m = f64::midpoint(a, b);
+            if clear(m) < 0.0 { a = m } else { b = m }
+        }
+        for (lo, hi) in [(b, lean), (b.max(lean), FRAC_PI_2)] {
+            if hi - lo < 1e-12 {
+                continue;
+            }
+            for &(y, g) in &nodes {
+                let f = f64::midpoint(lo, hi) + (hi - lo) / 2.0 * y;
+                let h = 1e-5_f64.min((hi - lo) * (1.0 - y.abs()) / 4.0);
+                let k = 1e-5;
+                let by = |a: [f64; 3], b: [f64; 3], h: f64| {
+                    [(b[0] - a[0]) / (2.0 * h), (b[1] - a[1]) / (2.0 * h)]
+                };
+                let d = by(
+                    rolled(part, f - h, p, sizes),
+                    rolled(part, f + h, p, sizes),
+                    h,
+                );
+                let e = by(
+                    rolled(part, f, p - k, sizes),
+                    rolled(part, f, p + k, sizes),
+                    k,
+                );
+                let s = rolled(part, f, p, sizes);
+                sum += w / 2.0 * g * (hi - lo) / 2.0
+                    * (d[0] * e[1] - d[1] * e[0]).abs()
+                    * (height(part, s[0], s[1], sizes[0]) - s[2]);
+            }
+        }
+    }
+    // the other half of the fan is its mirror image in x = y
+    2.0 * sum
+}
+
+pub fn taken(part: Part, sizes: [f64; 2]) -> f64 {
+    let fine = taken_by(part, sizes, 30);
+    let off = (fine - taken_by(part, sizes, 20)).abs();
+    assert!(off < 1e-5, "{part:?}, {sizes:?}: {off}");
+    fine
+}
+
+/// The report's shape with this end.
+fn with(end: End) -> Part {
+    Part {
+        lean: reported(),
+        end,
+    }
+}
+
+/// The top edges over the two walls, and the edge between the walls.
+pub fn picks(part: Part, b: &Brep) -> (Vec<EdgeId>, EdgeId) {
+    let t = part.top();
+    let rim = edges_at(b, &[[t + 45.0, t - 15.0, RISE], [t - 15.0, t + 45.0, RISE]]);
+    let c = t * 29.9 / RISE;
+    (rim, edges_at(b, &[[c, c, 29.9]])[0])
+}
+
+pub fn asked(rim: &[EdgeId], wall: EdgeId, [big_r, r]: [f64; 2]) -> Vec<BlendAsk> {
+    [(rim.to_vec(), big_r), (vec![wall], r)]
+        .into_iter()
+        .map(|(edges, r)| BlendAsk {
+            edges,
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        })
+        .collect()
+}
+
+pub fn blended(b: &Brep, asks: &[BlendAsk], settings: &Settings) -> Result<Brep, InsertError> {
+    let doc = Document::default();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
+    blend_with(b, asks, &BlendOptions::default(), &mut cx).map(|d| d.done.body)
+}
+
+/// The tops alone and both sizes in one blend: the volume the smaller round takes off.
+fn off(part: Part, b: &Brep, at: &str, sizes: [f64; 2], proofs: Proofs) -> f64 {
+    let settings = Settings::new().with_proofs(proofs);
+    let (rim, wall) = picks(part, b);
+    let asks = asked(&rim, wall, sizes);
+    let tops = blended(b, &asks[..1], &settings).unwrap();
+    let one = blended(b, &asks, &settings).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+    sound(at, &one);
+    vol(&tops) - vol(&one)
+}
+
+/// How far a body may be from the integral, mm3: `Sample` fits the round within 1e-5 over at most 10 mm2;
+/// under `Prove` it is the ball's own surface, and the integral's rule is what is left.
+fn allowed(proofs: Proofs) -> f64 {
+    if proofs == Proofs::Prove { 2e-6 } else { 1e-4 }
+}
+
+/// The case lab's two-blend bodies less those without the small round, 0.672140 and 0.599279: the
+/// integral is that round's, clipped by the bore.
+#[test]
+fn the_integral_is_the_round_made_before_the_bore() {
+    for (top, two) in [(8.0, 0.672_140), (10.0, 0.599_279)] {
+        let one = taken(with(End::Bore(10.5)), [top, 3.0]);
+        assert!((one - two).abs() < 1e-5, "top {top}: {one}");
+    }
+}
+
+/// The report's sizes and both sides of every place the shape changes: the edge between the walls is used
+/// up at 6.8045; the round's middle leaves the walls at 8.08 and its feet at 9.2.
+#[test]
+fn the_round_runs_on_along_the_mitre_as_its_edge_is_used_up() {
+    let part = with(End::Bore(10.5));
+    let b = part.body();
+    let mut wrong = Vec::new();
+    for top in [
+        6.0, 6.7, 6.8, 6.804, 6.8045, 6.805, 6.81, 7.0, 7.5, 8.0, 8.05, 8.1, 8.5, 9.0, 9.1, 9.2,
+        9.3, 9.5, 9.7, 9.8, 10.0,
+    ] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let got = off(
+                part,
+                &b,
+                &format!("top {top}, {proofs:?}"),
+                [top, 3.0],
+                proofs,
+            );
+            let want = taken(part, [top, 3.0]);
+            if (got - want).abs() > allowed(proofs) {
+                wrong.push(format!("top {top}, {proofs:?}: {got} for {want}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Other small rounds and bores, and an upright flat in the bore's place.
+#[test]
+fn other_sizes_and_a_flat_end_run_on_too() {
+    let mut wrong = Vec::new();
+    for (end, top, r) in [
+        (End::Bore(10.5), 7.5, 1.0),
+        (End::Bore(10.5), 8.0, 5.0),
+        (End::Bore(10.5), 8.0, 7.0),
+        (End::Bore(11.5), 5.0, 3.0),
+        (End::Bore(11.5), 8.0, 2.0),
+        (End::Bore(9.0), 14.0, 4.0),
+        (End::Flat(2.0), 6.7, 3.0),
+        (End::Flat(2.0), 7.0, 3.0),
+        (End::Flat(2.0), 8.5, 3.0),
+        (End::Flat(1.0), 7.0, 2.0),
+        (End::Flat(2.0), 14.0, 5.0),
+    ] {
+        let part = with(end);
+        let at = format!("{end:?}, {top} and {r}");
+        let b = part.body();
+        let want = taken(part, [top, r]);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let got = off(part, &b, &at, [top, r], proofs);
+            if (got - want).abs() > allowed(proofs) {
+                wrong.push(format!("{at}, {proofs:?}: {got} for {want}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The order of the asks and of the edges in one, and where the part stands, change nothing.
+#[test]
+fn the_order_of_the_picks_and_the_part_s_place_change_nothing() {
+    let part = with(End::Bore(10.5));
+    let b = part.body();
+    let (rim, wall) = picks(part, &b);
+    let settings = Settings::new();
+    let turn = turned();
+    let out = |by: f64| {
+        let map = Map {
+            name: "out",
+            affine: Affine::translation(Vec3::new(by, -by, by)) * turn.affine,
+            scale: 1.0,
+        };
+        moved(&b, &map).unwrap()
+    };
+    for top in [6.0, 6.81, 8.0, 10.0] {
+        let want = taken(part, [top, 3.0]);
+        let asks = asked(&rim, wall, [top, 3.0]);
+        let tops = vol(&blended(&b, &asks[..1], &settings).unwrap());
+        let mut turned_about = asked(&[rim[1], rim[0]], wall, [top, 3.0]);
+        turned_about.reverse();
+        for (what, on, asks) in [
+            ("reversed", b.clone(), &turned_about),
+            ("turned", moved(&b, &turned()).unwrap(), &asks),
+            ("mirrored", moved(&b, &mirrored()).unwrap(), &asks),
+            ("ten metres out", out(1.0e4), &asks),
+            ("a hundred metres out", out(1.0e5), &asks),
+        ] {
+            let one = blended(&on, asks, &settings).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            // a hundred metres out the check calls this round nearly singular where it closes, with the
+            // straight part of its edge there too
+            if !what.starts_with("a hundred") {
+                sound(what, &one);
+            }
+            let got = tops - vol(&one);
+            assert!(
+                (got - want).abs() < 1e-4,
+                "{what}, top {top}: {got}, want {want}"
+            );
+        }
+    }
+}
+
+/// On NURBS copies of the faces: the same round, or refused; never another body.
+#[test]
+fn on_nets_the_round_is_the_same_or_refused() {
+    let part = with(End::Bore(10.5));
+    let b = scx_bodyq::nurbs_twin(&part.body(), &[]).unwrap().body;
+    let (rim, wall) = picks(part, &b);
+    let settings = Settings::new();
+    for top in [6.0, 6.81, 8.0, 10.0] {
+        let asks = asked(&rim, wall, [top, 3.0]);
+        let tops = blended(&b, &asks[..1], &settings).unwrap();
+        match blended(&b, &asks, &settings) {
+            Ok(one) => {
+                let got = vol(&tops) - vol(&one);
+                let want = taken(part, [top, 3.0]);
+                assert!((got - want).abs() < 1e-4, "top {top}: {got}, want {want}");
+            }
+            Err(e) => assert_eq!(e.kind(), ErrorKind::Unsupported, "top {top}: {e:?}"),
+        }
+    }
+}
+
+/// A pocket cut up from below into the part beside the bore: the wedge would cover it, and the blend is refused by name.
+#[test]
+fn another_opening_past_the_edge_s_end_is_refused_by_name() {
+    let part = with(End::Bore(10.5));
+    let t = part.top();
+    let b = cut(
+        &part.body(),
+        &block([t + 0.4, t + 0.4, -1.0], [2.0, 2.0, 28.0]),
+    );
+    let (rim, wall) = picks(part, &b);
+    let refused = blended(&b, &asked(&rim, wall, [8.0, 3.0]), &Settings::new()).unwrap_err();
+    assert!(
+        matches!(refused, InsertError::EdgeUsedUp { edge, cause: CreaseError::PastEnds } if edge == wall),
+        "{refused:?}"
+    );
+}
+
+/// A budget that runs out anywhere on the way is said as that, never as a refusal.
+#[test]
+fn a_short_budget_is_never_a_refusal() {
+    let part = with(End::Bore(10.5));
+    let b = part.body();
+    let (rim, wall) = picks(part, &b);
+    let asks = asked(&rim, wall, [8.0, 3.0]);
+    let doc = Document::default();
+    let settings = Settings::new();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let work = blend_with(&b, &asks, &BlendOptions::default(), &mut cx)
+        .unwrap()
+        .done
+        .report
+        .work;
+    for i in 1..24 {
+        let short = settings.with_budget(work * i / 24);
+        if let Err(e) = blended(&b, &asks, &short) {
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{i} of 24: {e:?}");
+        }
+    }
+}
