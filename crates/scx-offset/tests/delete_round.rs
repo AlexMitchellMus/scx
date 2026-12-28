@@ -2,10 +2,10 @@
 //! A crossed arc rules out only one route across a removed fillet.
 #![allow(clippy::unwrap_used, clippy::panic)]
 use scx_brep::{
-    Brep, Document,
+    Brep, Document, FaceId,
     op::{Cx, PlainCx, Scratch},
 };
-use scx_local::Motion;
+use scx_local::{LocalError, LocalRefusal, Motion, ReplaceRefusal};
 use scx_num::{
     budget::{Budget, Stop},
     frame::Frame,
@@ -102,5 +102,81 @@ fn only_one_pair_of_opposite_faces_has_to_close() {
                     .any(|w| (w.point() - v.point()).length() < 1e-7)
             );
         }
+    }
+}
+
+/// The part of two discs of radius 10, 16 apart, between `y = -1.6` and `y = -1`, whose two ends
+/// lean in on each other and meet over the line `y = at`; the face at `y = -1` with it.
+fn lens(at: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    let points: Vec<Point3> = [-1., 1.]
+        .iter()
+        .flat_map(|side| {
+            [(5., -1.6), (11., -1.6), (11., -1.), (5., -1.)]
+                .map(|(x, y)| Point3::new(x, y, side * (at - y)))
+        })
+        .collect();
+    let loops = [
+        [3, 2, 1, 0],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [1, 2, 6, 5],
+        [2, 3, 7, 6],
+        [3, 0, 4, 7],
+    ]
+    .map(|l| l.to_vec());
+    let mut body = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+    for x in [0., 16.] {
+        let bar = scx_make::cylinder(&frame(x, 0., -20.), mm(10.), mm(40.), cx)
+            .unwrap()
+            .body;
+        body = scx_boolean::boolean(&body, &bar, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+    }
+    let top = body
+        .faces()
+        .find(|f| f.uses().all(|u| (u.start().point().y + 1.).abs() < 1e-9))
+        .unwrap()
+        .id();
+    (body, top)
+}
+
+/// The two walls meet at `y = 6` and `y = -6`. The nearer place, `-6`, lies past the far ends of
+/// the short arcs, which says nothing of the other. Ends that meet below `y = 6` close the body.
+/// Ends that meet above it do so only past the walls' ridge, where each end's boundary has
+/// crossed itself: that is refused, not built.
+#[test]
+fn a_pair_that_closes_past_the_other_ones_ridge_does_not_stand_in_for_it() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for at in [0., 2.5, 5.9] {
+        let (body, top) = lens(at, cx);
+        let back = scx_local::delete_faces(&body, &[top], cx).unwrap().body;
+        // The ends' distance `2 (at - y)` over the discs' common width `2 s - 16`,
+        // `s = sqrt(100 - y^2)`.
+        let part = |y: f64| {
+            let s = (100. - y * y).sqrt();
+            let width = y * s + 100. * scx_num::fmath::asin(y / 10.) - 16. * y;
+            let moment = -2. / 3. * s * s * s - 8. * y * y;
+            2. * (at * width - moment)
+        };
+        let want = part(at) - part(-1.6);
+        let got = valid(&back, cx);
+        assert!((got - want).abs() < 1e-8 * want, "{at}: {got} {want}");
+        assert_eq!(back.faces().len(), 5, "{at}");
+    }
+    for at in [6.1, 8., 26.] {
+        let (body, top) = lens(at, cx);
+        let got = scx_local::delete_faces(&body, &[top], cx).map(|d| d.body.faces().len());
+        assert!(
+            matches!(
+                got,
+                Err(LocalError::Refused(LocalRefusal::Replace(
+                    ReplaceRefusal::EndsPassed { .. }
+                )))
+            ),
+            "{at}: {got:?}"
+        );
     }
 }

@@ -199,6 +199,7 @@ impl scx_brep::Located for DeleteUnsupported {
 
 #[cfg(test)]
 mod tests;
+mod through;
 mod tips;
 mod touched_rim;
 mod underside;
@@ -7392,10 +7393,10 @@ fn collapse_runs(
             Err(e) => return Err(e),
         }
     } else {
-        // Each opposite pair proposes its own ridge. A periodic spoke
-        // running past its far end rules out that ridge, not the other
-        // pair. Never build the crossed arc, or fuse in place of it
-        // when neither pair closes.
+        // Each opposite pair proposes its own ridge. A periodic spoke run past its far end rules
+        // that ridge out, not the other pair's. The other pair's stands only where it is shown
+        // not to run through a place the first pair meets at ([`through::stands`]); else the
+        // crossed spoke's refusal is the answer.
         let mut crossed = None;
         for t in 0..2 {
             if matches!(end, Some(PlanarEnd::Ridge(pick)) if t != pick) {
@@ -7425,15 +7426,18 @@ fn collapse_runs(
                     && carried.is_empty()
                     && slides.is_empty() =>
                 {
-                    crossed.get_or_insert(e);
+                    crossed.get_or_insert((t, e));
                 }
                 Err(e) => return Err(e),
             }
         }
-        if found.is_empty()
-            && let Some(e) = crossed
-        {
-            return Err(e);
+        if let Some((t, e)) = crossed {
+            let [cand] = &found[..] else {
+                return Err(e);
+            };
+            if !through::stands(work, &spokes, t, cand)? {
+                return Err(e);
+            }
         }
     }
     if !slides.is_empty() {
