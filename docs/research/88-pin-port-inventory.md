@@ -176747,3 +176747,4 @@ Open: both pairs close and a spoke is periodic (`Ambiguous`; PF10402). Where the
 - An ellipse of equal axes is a circle: the ring is exact, and may be hollow or a part of a turn.
 - Refused by name: a part of an ellipse and a hollow disc along one (`Kind`), and paths too long or too flat for 512 stations (`Wall`: of 1 m by 0.6 m, or 10 mm by 1 mm).
 - Tests: scx-step `tests/solids/discs.rs`. sampled: none. retries: none (a denser net is tried where the bound of the one before is too wide; nothing else changes). slow-downs: none, these files were refused.
+- **Stops:** scx-step charges and polls before it makes each array of stations and before it bounds the net, not inside those loops: at most 512 stations, and the net of the fixed profile over them. The polls of each station are in `sweep_stations` and the loft. A larger limit would need a poll in the span proof too.
