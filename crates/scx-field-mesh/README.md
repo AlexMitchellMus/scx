@@ -68,7 +68,8 @@ One pass tests the original edges for small turns with roughly
 symmetric endpoint slopes. It projects the midpoint along the normal
 bisector. The measured displacement must exceed a fifth of the sign
 probe distance and agree with the curvature estimate. This is a local
-sampling heuristic. It gives no global tolerance guarantee. The same
+sampling heuristic. It promises neither a tolerance nor an improvement
+on every solid. The same
 shared inserts, local tests and final audits apply as for a fold.
 
 ## A fold across an existing preview

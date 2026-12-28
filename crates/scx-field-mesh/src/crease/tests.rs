@@ -276,6 +276,11 @@ fn a_fold_is_the_same_at_every_size() {
 }
 
 #[test]
+fn a_smooth_chord_is_the_same_at_every_size() {
+    same_at_every_size(super::refine_chords_with_budget, &Tube, &tube(), 0.012);
+}
+
+#[test]
 fn a_direction_is_a_unit_vector_or_none() -> Result<(), MeshError> {
     use super::{Pass, Work, norm};
     struct Plane(Vec3);
