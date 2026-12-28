@@ -12398,19 +12398,17 @@ fn leaves_closed_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
 /// [`InsertError::BreaksThrough`]. The budget's, a pair it cut short among them, and the stop's.
 fn clear_of_walls(
     (body, plan, asks): (&Brep, &Plan, &[BlendAsk]),
-    made: Blended,
+    mut made: Blended,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let stop = cx.stop;
+    let before = budget.used();
     // each chain's walls, of the body given
     let mut asked: Vec<(&crate::plan::Planned, BTreeSet<FaceId>)> = Vec::new();
     let mut left = None;
-    for one in plan.chains() {
+    for one in plan.chains().iter().filter(|c| chord_ask(asks, c.ask())) {
         spend(budget, stop)?;
-        if !chord_ask(asks, one.ask()) {
-            continue;
-        }
         let mut walls = BTreeSet::new();
         for run in one.trace().into_iter().flat_map(crate::Trace::runs) {
             spend(budget, stop)?;
@@ -12431,6 +12429,7 @@ fn clear_of_walls(
         }
     }
     if asked.is_empty() {
+        made.done.report.work += budget.used() - before;
         return Ok(made);
     }
     let out = &made.done.body;
@@ -12448,12 +12447,11 @@ fn clear_of_walls(
         let mut supports: BTreeSet<FaceId> = BTreeSet::new();
         for l in one.chain().links() {
             spend(budget, stop)?;
-            for f in body
-                .edge(l.lead())
-                .into_iter()
-                .flat_map(scx_brep::Edge::fins)
-            {
-                supports.extend(kept.of(f.face));
+            for e in l.pieces().iter().filter_map(|e| body.edge(e)) {
+                spend(budget, stop)?;
+                for f in e.fins() {
+                    supports.extend(kept.of(f.face));
+                }
             }
         }
         for m in made.made.iter().filter(|m| m.ask() == one.ask()) {
@@ -12494,23 +12492,15 @@ fn clear_of_walls(
             crate::room::reached(m.edge(), m.ask(), at)
         }));
     }
-    let mark = cx.scratch.owed_mark();
-    for face in beside.open {
-        cx.scratch.owe(Owed::WallBeside, Some(Entity::Face(face)));
+    if !beside.open.is_empty() {
+        let mark = cx.scratch.owed_mark();
+        for face in beside.open {
+            cx.scratch.owe(Owed::WallBeside, Some(Entity::Face(face)));
+        }
+        made = settled(made, cx, mark);
     }
-    let Blended {
-        done,
-        made,
-        corners,
-        ends,
-    } = settled(made, cx, mark);
-    let report = reported(&done.body, budget.used());
-    Ok(Blended {
-        done: Done::new(done.body, done.changes, report),
-        made,
-        corners,
-        ends,
-    })
+    made.done.report.work += budget.used() - before;
+    Ok(made)
 }
 
 /// Whether `e` is the crease's refusal of an open convex chain whose rails leave a face of every
