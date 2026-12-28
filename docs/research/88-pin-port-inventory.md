@@ -177063,6 +177063,8 @@ the other end or passes it, the prism is clipped by the plane asked for (`clip_e
 - **Sections:** straight sides and arcs, turned in or out, corners in line, holes, and an end that slants already (the way of the walls is the other end's).
 - **Said:** each run of walls used up is one `FaceUsedUp`, by both entries; `scx-offset`'s said nothing before. Nothing left is `NoSolid`, a cut that parts the section `Separates`, one whose parts would meet in a corner alone `Touches`.
 - **The pin** builds up to the exact touch and refuses past it (docs/12 `end-turned-past-the-other-end-refused`).
+- **Exactly the resolution** goes here still, as the Full check does not accept a body that holds it yet. By the ruling of 12-28 it stays: once the check does (PF10945), the comparisons in `corners_on` lose their allowance for rounding and
+  turn strict.
 - Left: a prism that is part of a larger body (a boss on a plate, a pocket's floor), a hollow inside, an end that touches an arc of the section exactly, a turn within 0.06 degrees of square.
 - Tests: `scx-offset/tests/direct/steep.rs`. 279,008 turns and drafts against main (13 sections, 5 directions, 4 hinges, both sides of every corner from 1e-2 down to 1e-15, in place, turned, 1e3 and 1e5 off;
   Sample with promotion on, Prove with it off), each with the Full check and the volume by the clipped polygon: 241,653 right, 16,452 refused, 20,894 with nothing left, 9 unclean and none wrong; main 69,557 right, 109 unclean. No body main has right is lost.
