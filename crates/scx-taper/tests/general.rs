@@ -532,8 +532,8 @@ fn past_the_fold_height_the_taper_is_refused() {
         let TaperError::Refused(TaperRefusal::Folds { at, radius, .. }) = e else {
             panic!("{e}");
         };
-        assert!((1.0..=1.05).contains(&radius.mm()), "{}", radius.mm());
-        assert!((1.0 / t..=1.05 / t).contains(&at.mm()), "{}", at.mm());
+        assert!((radius.mm() - 1.0).abs() < 1e-12, "{}", radius.mm());
+        assert!((at.mm() - 1.0 / t).abs() < 1e-12, "{}", at.mm());
     }
     // Leaning out a convex wall does not fold.
     let _ = built(&r, &plain(), [0.0, 3.0], -1.0);
@@ -1980,37 +1980,99 @@ fn folding_spline() -> Vec<Segment> {
     ]
 }
 
-/// Row `PF2845`: drafted in by 0.05 and 0.087 rad over 12, the cubic's offset passes its
-/// radius of curvature at both ends, where it leaves the lines tangent: its drafted wall
-/// folds. The pin offsets the profile and trims the offsets where they cross
-/// (`create_trimmed_offsets`), so each joint's swallowtail is cut away where the cubic's
-/// moved curve crosses the line's, and rules the cubic's wall from the cubic to what is
-/// left. scx does the same: a closed solid of 4 walls and 2 caps, no `Full` finding, the
-/// cubic's wall ruled and Sampled (`Owed::RuledCorner`), its volume within 1e-10 of the
-/// pin's (22ba5d37ce: 3227.406538401 and 3057.723878379). Under the extension rule the
-/// fold is refused, as the pin's `CurveExtension` refuses a curve that is not a line or arc.
+/// The volume of [`folding_spline`]'s taper at slope `t` over `h`, short of its fold: the offset
+/// integral, its coefficient `tan(θ/2)` over the two corners of lines and half the rest of the
+/// turning.
+fn folding_spline_volume(t: f64, h: f64) -> f64 {
+    let segs = folding_spline();
+    let (area, length) = area_length(&segs);
+    let slant = FRAC_PI_2 + fmath::atan(4.0 / 15.0);
+    let c = fmath::tan(0.5 * slant) + 1.0 + 0.5 * (1.5 * PI - slant);
+    offset_volume(area, length, c, t, h)
+}
+
+/// Row `PF7924`: drafted in, the cubic's wall folds where its offset passes the cubic's least
+/// radius of curvature, 0.3826, at the ends where it leaves the lines tangent. Past that height
+/// the taper is refused under every corner rule, by the height the fold starts at. (Ruled from
+/// the cubic to its moved curve cut at the crossings, as solidcore builds it, the wall stood up
+/// to 0.074 mm inside its draft all the way down: 3227.406538 for 3227.756534 at 0.05 rad.)
 #[test]
-fn a_cubics_wall_folding_at_its_smooth_joints_is_cut_where_the_moved_curves_cross() {
+fn a_cubics_wall_folding_at_its_smooth_joints_is_refused_at_the_height_it_folds() {
     let r = region(folding_spline(), vec![]);
-    for (draft, pin) in [(0.05_f64, 3_227.406_538_401), (0.087, 3_057.723_878_379)] {
+    let radius = least_radius(&folding_spline()[1]);
+    for (draft, h) in [
+        (0.05_f64, 7.7),
+        (0.05, 9.0),
+        (0.05, 12.0),
+        (0.087, 4.6),
+        (0.087, 12.0),
+    ] {
         let t = fmath::tan(draft);
-        let (b, _) = cornered_built(&r, 12.0, t, Corner::Tangent);
-        assert_eq!(b.faces().count(), 6, "{draft}");
-        let v = volume(&b, Point3::ORIGIN);
-        close(v, pin, 1e-10);
-        let doc = doc();
-        let f = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
-        assert!(f.list.is_empty(), "{draft}: {:?}", f.list);
-        let owed = scx_brep::op::sampled_warnings(&b)
-            .into_iter()
-            .filter_map(|w| match w.kind {
-                scx_brep::op::WarningKind::Sampled { owed } => Some(owed),
-                _ => None,
-            })
-            .min();
-        assert_eq!(owed, Some(scx_num::cert::Owed::RuledCorner), "{draft}");
-        let e = cornered_taper(&r, 12.0, t, Corner::Extend).unwrap_err();
-        assert_eq!(e.name(), "Folds", "{draft}: {e}");
+        for corner in [Corner::Extend, Corner::Tangent, Corner::Round] {
+            match cornered_taper(&r, h, t, corner) {
+                Err(TaperError::Refused(TaperRefusal::Folds { segment, at, .. })) => {
+                    assert_eq!(segment.segment, 1);
+                    assert!(
+                        (at.mm() - radius / t).abs() < 1e-5 * at.mm(),
+                        "{draft} {h}: {at:?}"
+                    );
+                    assert!(at.mm() < h, "{draft} {h}: {at:?}");
+                }
+                other => panic!("{draft} {h} {corner:?}: {:?}", other.map(|_| ())),
+            }
+        }
+    }
+}
+
+/// Row `PF8931`: up to the height where it folds the wall is drafted as at any other, also where
+/// its top's offset is within a tenth of the least radius, where the speed of that row falls
+/// under what its fit used to ask (a `Defect` at 6.9 to 7.6 for 0.05 rad, 4 to 4.38 for 0.087).
+/// 4.361 is close under the first height refused `Rim`, 4.3622 (below).
+#[test]
+fn a_cubics_wall_just_short_of_its_fold_builds() {
+    let r = region(folding_spline(), vec![]);
+    for (draft, heights) in [
+        (0.05_f64, [5.0, 6.9, 7.25, 7.6]),
+        (0.087, [4.0, 4.3, 4.36, 4.361]),
+    ] {
+        let t = fmath::tan(draft);
+        for h in heights {
+            for corner in [Corner::Extend, Corner::Tangent, Corner::Round] {
+                let (b, _) = cornered_built(&r, h, t, corner);
+                assert_eq!(b.faces().count(), 6, "{draft} {h}");
+                close(volume(&b, Point3::ORIGIN), folding_spline_volume(t, h), REL);
+                let doc = doc();
+                let f = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+                assert!(f.list.is_empty(), "{draft} {h}: {:?}", f.list);
+                assert!(scx_brep::op::sampled_warnings(&b).is_empty(), "{draft} {h}");
+            }
+        }
+    }
+}
+
+/// Row `PF7924`: in the last stretch below its fold (4.38702 at 0.087 rad) the wall's top rim turns
+/// tighter than the full check lets a curve of its size: at 4.38 the cubic's own offset has a
+/// radius of `0.382637 - 4.38 tan 0.087 = 6.1e-4` mm, where 1.5e-3 is asked. That is refused by a
+/// name of its own under every corner rule, up to the fold, where the refusal is `Folds`.
+#[test]
+fn a_rim_too_tight_for_an_edge_is_refused_by_its_own_name() {
+    let r = region(folding_spline(), vec![]);
+    let t = fmath::tan(0.087);
+    // the fold: the least radius 0.38263697556, by a separate script, over `tan 0.087`: 4.387024
+    for (h, name) in [
+        (4.37, "Rim"),
+        (4.38, "Rim"),
+        (4.387, "Rim"),
+        (4.387_02, "Rim"),
+        (4.387_03, "Folds"),
+    ] {
+        for corner in [Corner::Extend, Corner::Tangent, Corner::Round] {
+            let e = cornered_taper(&r, h, t, corner).unwrap_err();
+            assert_eq!(e.name(), name, "{h} {corner:?}: {e}");
+            if let TaperError::Refused(TaperRefusal::Rim { segment, at }) = e {
+                assert_eq!((segment.segment, at.mm()), (1, h));
+            }
+        }
     }
 }
 

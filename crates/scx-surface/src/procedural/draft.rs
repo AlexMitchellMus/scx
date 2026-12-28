@@ -38,8 +38,9 @@
 //! encloses it over pieces of the generator's range (cut at its breaks), natural and centred
 //! on the piece's middle (the generator read in a dual of a dual of a dual), and bisects: a
 //! piece proved positive at both heights is clear; a piece whose middle is not proved positive
-//! even as a point is refused, [`ProceduralError::SelfIntersecting`] with the least radius of
-//! curvature there; past [`MAX_DRAFT_PIECES`] the wall is kept with [`Fold::Undecided`]. A
+//! even as a point is refused, [`ProceduralError::SelfIntersecting`] with about the least radius
+//! of curvature on that side near it and where that is ([`tightest_near`]: an estimate, another
+//! fold may start sooner); past [`MAX_DRAFT_PIECES`] the wall is kept with [`Fold::Undecided`]. A
 //! generator whose tangent runs along `k` (or vanishes) at a piece's middle has no wall there,
 //! [`ProceduralError::NoNormal`]. Nothing is sampled. A self-intersection that is not local
 //! (two far parts of the wall meeting, as a taper's walls do at an event) is not decided here.
@@ -57,6 +58,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -683,10 +685,13 @@ fn derivs_over(profile: &Profile, u: Ivl, near: f64) -> [Vec3<Ivl>; 3] {
     }
 }
 
-/// The fold check's quantities at the point `u`: `|c|^2` and `k . (G' x G'')`.
-fn shape<T: Trig>(profile: &Profile, up: UnitVec3, u: T, near: f64) -> (T, T) {
-    let [g1, g2, _] = derivs::<T, 3>(profile, u, near);
-    let k = up.as_vec().map(T::lift);
+/// The fold check's quantities at the point `u`: `|c|^2` and `k . (G' x G'')`, the generator read
+/// on `piece` alone, a stretch between two of its breaks, at the ends of it from its own side.
+fn shape(profile: &Profile, up: UnitVec3, u: f64, piece: (f64, f64)) -> (f64, f64) {
+    let g = profile.point_within(Ser::<f64, 3>::variable(u, 1.0, 0, 2), piece);
+    let [g1, g2] =
+        [1, 2].map(|i| Vec3::new(g.x.partial(i, 0), g.y.partial(i, 0), g.z.partial(i, 0)));
+    let k = up.as_vec();
     let c = k.cross(g1);
     (c.dot(c), k.dot(g1.cross(g2)))
 }
@@ -726,6 +731,60 @@ fn phi<T: Trig>((c2, w): (T, T), slope: f64, v: f64) -> T {
 /// `f(m) + f_u (u - u_m)` above zero.
 fn above(f: D1<Ivl>, mid: Ivl, h: Ivl) -> bool {
     f.v.lo > 0.0 || (mid + f.du * h).lo > 0.0
+}
+
+/// The readings [`tightest_near`] takes over its piece before it closes in on the best.
+const TIGHTEST_SAMPLES: u32 = 16;
+
+/// About where a wall folds, from the piece the fold check ended on, moved to the side of `lean`:
+/// the generator's parameter of the tightest turn on that side found in `piece`, and the radius
+/// there. `found` is the piece's middle, where the wall is not proved to keep its side, and what
+/// is returned turns no less tightly. The piece's ends are breaks or middles the check has
+/// cleared, so the fold through `found` lies inside it; another fold of the wall may start
+/// sooner, on this piece or on one the check had still to read. An estimate, therefore
+/// ([`Owed::FoldWall`]), for the refusal to name: the same few readings whatever the generator's
+/// length.
+fn tightest_near(
+    profile: &Profile,
+    up: UnitVec3,
+    piece: [f64; 2],
+    lean: f64,
+    found: f64,
+) -> (f64, f64) {
+    let [a, b] = piece;
+    // read on the piece's own side of its ends, a generator's knot among them
+    let bend = |u: f64| {
+        let (c2, w) = shape(profile, up, u, (a, b));
+        let bend = w * lean.signum() / (c2 * c2.sqrt());
+        if bend.is_finite() { bend } else { f64::MIN }
+    };
+    let mut best = (found, bend(found));
+    let mut take = |u: f64| {
+        let k = bend(u);
+        if k > best.1 {
+            best = (u, k);
+        }
+    };
+    let step = (b - a) / f64::from(TIGHTEST_SAMPLES);
+    for i in 0..=TIGHTEST_SAMPLES {
+        take((a + step * f64::from(i)).min(b));
+    }
+    let (mut lo, mut hi) = ((best.0 - step).max(a), (best.0 + step).min(b));
+    for _ in 0..40 {
+        let third = (hi - lo) / 3.0;
+        if bend(lo + third) < bend(hi - third) {
+            lo += third;
+        } else {
+            hi -= third;
+        }
+    }
+    for u in [lo, hi] {
+        let k = bend(u);
+        if k > best.1 {
+            best = (u, k);
+        }
+    }
+    (best.0, 1.0 / best.1)
 }
 
 /// The fold check over the generator's range and the heights (module docs).
@@ -768,11 +827,11 @@ fn fold(
             });
         }
         if let Some(&v) = ends.iter().find(|&&v| phi(at, slope, v).lo <= 0.0) {
-            let (c2, w) = shape(profile, up, um, um);
+            let (at, radius) = tightest_near(profile, up, [u0, u1], v * slope, um);
             return Err(ProceduralError::SelfIntersecting {
-                at: Point2::new(um, v),
-                radius: c2 * c2.sqrt() / w.abs(),
-                owed: None,
+                at: Point2::new(at, v),
+                radius,
+                owed: Some(Owed::FoldWall),
             });
         }
         let room = um > u0 && um < u1;

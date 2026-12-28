@@ -249,12 +249,13 @@ pub enum ProceduralError {
     SelfIntersecting {
         /// The middle of the piece where the fold was found.
         at: Point2,
-        /// The least radius of curvature on the offset's side: at `at`, or, for an offset's
-        /// fold, the least the pin's wall search reached over the box (the wall a move must
+        /// The least radius of curvature on the offset's side: for a drafted wall's fold about the
+        /// least on the piece it was found on, and for an offset's fold the least the pin's wall
+        /// search reached over the box (the wall a move must
         /// stay under).
         radius: f64,
         /// The proof `radius` owes: `Some` where it is sampled, not a certified minimum
-        /// (an offset's wall search, `FoldWall`).
+        /// (an offset's wall search, a drafted wall's estimate, `FoldWall`).
         owed: Option<scx_num::cert::Owed>,
     },
     /// An offset's base has no normal at `at` (the base's uv), a corner of its box or of a
@@ -303,6 +304,17 @@ pub enum ProceduralError {
     /// ([`scx_curve::OffsetError::Hermite`]), or the aim is under the rows' rounding. Its
     /// kind. Nothing falls back to another fit.
     DraftRow(scx_curve::CurveError),
+    /// A drafted wall's row at a height, close under its fold, for which the speed and the radius of
+    /// curvature the body check asks of an edge of its size (test 14's tolerance,
+    /// [`scx_curve::bounded_radius_tol`], in the box that is largest however the wall is placed) are
+    /// not established. The wall does not fold. Most such rows do turn tighter; the first of them,
+    /// just under the bound, would pass the check as they lie. `Refused`.
+    TightRow {
+        /// The row's height.
+        height: f64,
+        /// The least radius of curvature the row must keep, mm.
+        least: f64,
+    },
     /// A screw wall's meridian section is refused ([`SectionFault`]): `Exhausted` where its
     /// fit stopped past its aim, else `Refused`.
     Section(SectionFault),
@@ -321,6 +333,7 @@ impl ProceduralError {
             | Self::ZeroDirection
             | Self::OnAxis
             | Self::Flat
+            | Self::TightRow { .. }
             | Self::Law
             | Self::ZeroPitch
             | Self::UnstationedBreak { .. }
@@ -370,6 +383,7 @@ impl ProceduralError {
             Self::EndScale { .. } => "procedural_end_scale",
             Self::BlendNet(_) => "procedural_blend_net",
             Self::DraftRow(_) => "procedural_draft_row",
+            Self::TightRow { .. } => "procedural_tight_row",
             Self::Section(f) => f.name(),
         }
     }
@@ -458,6 +472,10 @@ impl fmt::Display for ProceduralError {
             }
             Self::BlendNet(_) => f.write_str("the blend's net could not be built"),
             Self::DraftRow(_) => f.write_str("a drafted wall's offset row has no proved fit"),
+            Self::TightRow { height, least } => write!(
+                f,
+                "a drafted wall's row at height {height} mm, just short of its fold, is not established to turn no tighter than {least} mm and to keep its speed"
+            ),
             Self::Section(cause) => write!(f, "{cause}"),
         }
     }

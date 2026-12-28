@@ -1080,51 +1080,20 @@ fn a_spline_side_tangent_but_not_of_one_speed_at_its_seam_drafts() {
     }
 }
 
-/// Row PF2645: #22809's outline drafted leaning in so far that the wall's top row, at
+/// Row PF7924: #22809's outline drafted leaning in so far that the wall's top row, at
 /// `22.5 tan(theta)` in from the tips' least radius of curvature 11.25 (the wall stands an
-/// eighth of the 20 mm height past each end), is within a tenth of it: the wall does not fold,
-/// but the row's offset speed `1 - d / R` is under the Hermite fit's `MIN_SPEED_RATIO` 0.1, so
-/// the row has no proved fit. That is the wall's refusal, of its own kind (`Refused`, the
-/// cause [`ProceduralError::DraftRow`]): before, it was wrapped as a defect.
+/// eighth of the 20 mm height past each end), is within a tenth of it. The wall does not fold,
+/// so it drafts, to the closed form of the outline's own area and length; before, its row's
+/// offset speed `1 - d / R` was under what the Hermite fit asks, and it was refused (PF2645).
 #[test]
-fn a_wall_row_with_no_proved_fit_is_refused_not_a_defect() {
-    use scx_local::{DraftRefusal, LocalError, LocalRefusal};
-    use scx_num::error::ErrorKind;
-    use scx_num::vector3d::UnitVec3;
-    use scx_surface::ProceduralError;
-    let prism = spline_prism(&spline_spans(), 20.0, true);
-    let sides: Vec<FaceId> = prism
-        .faces()
-        .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
-        .map(scx_brep::Face::id)
-        .collect();
-    // 22.5 t = 10.575: past 0.9 R = 10.125, short of R = 11.25
-    let angle = scx_num::fmath::atan(0.47);
-    let err = with_cx(|cx| {
-        scx_offset::draft_faces(
-            &prism,
-            &sides,
-            &scx_surface::Plane::new(Frame::WORLD),
-            UnitVec3::Z,
-            angle,
-            cx,
-        )
-    })
-    .map(|_| ())
-    .unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::Refused, "{err:?}");
-    assert!(
-        matches!(
-            err,
-            scx_offset::OffsetError::Local(LocalError::Refused(LocalRefusal::Draft(
-                DraftRefusal::WallNet {
-                    face,
-                    cause: ProceduralError::DraftRow(_),
-                }
-            ))) if sides.contains(&face)
-        ),
-        "{err:?}"
-    );
+fn a_spline_side_drafts_up_to_its_fold() {
+    let (h, t) = (20.0, 0.47); // 22.5 t = 10.575: past 0.9 R = 10.125, short of R = 11.25
+    let spans = spline_spans();
+    let (a0, l) = outline_area_and_length(&spans);
+    let d = draft_spline_sides(&spline_prism(&spans, h, true), scx_num::fmath::atan(t));
+    full_clean(&d);
+    let want = a0 * h - l * t * h * h / 2.0 + PI * t * t * h * h * h / 3.0;
+    near("near the fold", vol(&d), want, 1e-7).unwrap();
 }
 
 /// #26774's plate (below) with two R0.24 x 0.48 bosses joined on its top 1e-5 apart, its side
