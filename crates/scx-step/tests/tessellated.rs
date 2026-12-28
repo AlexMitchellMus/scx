@@ -14,6 +14,8 @@
 
 #[path = "tessellated/clouds.rs"]
 mod clouds;
+#[path = "tessellated/cubic.rs"]
+mod cubic;
 #[path = "tessellated/fixture.rs"]
 mod fixture;
 #[path = "tessellated/items.rs"]
