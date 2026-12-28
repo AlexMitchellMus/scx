@@ -63,9 +63,10 @@
 //! of the piece read, compared in full. The kept reading holds its faults,
 //! its least true knee and each question asked with its answer; it is read only where each
 //! question asked again of this use answers as it did, else the trim is read afresh, so a
-//! use whose edge or neighbours changed is read as cold. A hit charges the recorded work,
-//! the same count a recompute charges (the readings, each span's charged before it is taken), so a warm
-//! check spends and stops as a cold one. A trim or surface with no record is read without
+//! use whose edge or neighbours changed is read as cold. A hit whose answers
+//! hold charges the recorded work at once, the total a recompute charges, so a warm check that
+//! ends has spent what a cold one has. It asks its questions before that charge, and polls the
+//! stop only between uses, so where a budget or a stop ends it part-way can differ. A trim or surface with no record is read without
 //! the memo, as is a pcurve offered in place of a use's ([`crate::trim_shape`]).
 
 use core::convert::Infallible;

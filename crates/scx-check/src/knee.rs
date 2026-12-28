@@ -505,4 +505,39 @@ mod tests {
             assert!(budget.used() < full);
         }
     }
+
+    /// Row PF10355: a stop set, or the budget spent, in the curve's own test 14 after both pcurves
+    /// passed ends it there, on a curve with a run to every double knot.
+    #[test]
+    fn a_long_curve_s_own_test_pays_and_stops() {
+        let n = 2000_u32;
+        let knots = (0..=n)
+            .flat_map(|i| {
+                let held = if i == 0 || i == n { 3 } else { 2 };
+                core::iter::repeat_n(f64::from(i), held)
+            })
+            .collect();
+        // an arch over the middle run, its top tighter than the tolerance
+        let pts: Vec<[f64; 2]> = (0..=2 * n)
+            .map(|i| [0.5 * f64::from(i), if i == n + 1 { 1e4 } else { 0.0 }])
+            .collect();
+        let c = quadratic(knots, &pts);
+        let over = [0.0, f64::from(n)];
+        let mut budget = Budget::unlimited();
+        let (all, got) = asked(&c, over, |_, _| true, &mut budget, None);
+        assert_eq!(got, Ok(true));
+        // no reading of a pcurve falls on the arch's top: only the curve's own test finds it
+        assert!(!all.is_empty());
+        let trims = 2 * (10 * u64::from(n) + 3 * (u64::from(2 * n + 1) / 1024));
+        let full = budget.used();
+        assert!(full > trims + u64::from(n), "{full}");
+        for limit in [trims + 10, trims + u64::from(n), full - 1] {
+            let (_, got) = asked(&c, over, |_, _| true, &mut Budget::new(limit), None);
+            assert_eq!(got, Err(CheckError::Exhausted { limit }));
+        }
+        let (stop, mut budget) = (Stop::new(), Budget::unlimited());
+        let (seen, got) = asked(&c, over, |_, _| true, &mut budget, Some((1, &stop)));
+        assert_eq!((seen.len(), got), (1, Err(CheckError::Cancelled)));
+        assert!(trims < budget.used() && budget.used() < full);
+    }
 }

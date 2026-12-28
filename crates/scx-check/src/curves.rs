@@ -359,14 +359,16 @@ pub(crate) fn radius_pass(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, CheckError> {
-    // the piece's copy of the curve, and the tests' own pass over its points
-    pay((curve.points().len() / BLOCK) as u64, budget, stop)?;
     let (lo, hi) = spans_over(curve, interval);
     let piece = match Extent1d::new(lo, hi) {
-        Some(over) if over != curve.domain() => match curve.trimmed(over) {
-            Ok(p) => Arc::new(p),
-            Err(_) => return Ok(false),
-        },
+        Some(over) if over != curve.domain() => {
+            // the piece's copy of the curve; the tests pay for their own walks
+            pay((curve.points().len() / BLOCK) as u64, budget, stop)?;
+            match curve.trimmed(over) {
+                Ok(p) => Arc::new(p),
+                Err(_) => return Ok(false),
+            }
+        }
         _ => Arc::clone(curve),
     };
     let check = ShapeCheck {
