@@ -1474,8 +1474,7 @@ pub(crate) enum SeamPast {
         /// line crosses the other wall, both walls read from their stored axes, as the section is. The stored
         /// line stands off that generator by a rounding of its places, and its own crossings with the other
         /// wall stand off these by more than the reach where that is far out. Each is known to within half the
-        /// reach. `None` for walls of unlike radii whose section is given as branches: a caller reads those off the
-        /// stored line.
+        /// reach. `None` for walls of radii too unlike for the closed form: a caller reads those off the stored line.
         at: Option<[f64; 2]>,
     },
     /// It is proved outside the wall, and the section stays off it.
@@ -1502,18 +1501,19 @@ pub(crate) enum SeamPast {
 ///
 /// **What is stored, what is on the section.** Of the seam only how far across its wall it stands is taken
 /// from the stored line, and that over `span` it keeps to its wall (`stray`, how far it leaves it, is added
-/// to every distance asked). For walls of unlike radii its height is the stored line's too, and where it
-/// crosses is not said: a caller takes the line's own crossings, and only where their two enclosures stand
-/// more than the reach apart (`faceface::proved_cylinder_crossings`), so branches nearer each other than that
-/// stay a touch. For walls of one radius the height is the generator's there, and the crossings said
+/// to every distance asked). For walls of radii too unlike for the closed form (`necks` is `None`) its height is
+/// the stored line's too, and where it crosses is not said: a caller takes the line's own crossings, and only
+/// where their two enclosures stand more than the reach apart (`faceface::proved_cylinder_crossings`), so
+/// branches nearer each other than that stay a touch. For walls of one radius, and those nearly so whose section is given in closed form from the
+/// axes (`necks`), the height is the generator's there, and the crossings said
 /// ([`SeamPast::Cuts`]) are the section's, from the axes' signed distance ([`analytic::axes_apart`]).
 ///
-/// `Clear` lets a caller drop a contact, so both its ends' generators clear the turn, and for unlike radii
-/// the whole stored line is proved outside `other`. For equal ones it is the generator that is outside.
+/// `Clear` lets a caller drop a contact, so both its ends' generators clear the turn, and for walls read off the
+/// stored line all of that is proved outside `other`. For the rest it is the generator that is outside.
 ///
 /// Each number here is known to a rounding of the largest coordinate (`round`). Beside a node that moves
 /// a branch by far more than itself: by the change of `sqrt(2 r h)` where the crest is `h` off. A pair
-/// of unlike radii whose branches it moves by more than the reach is not told from one that
+/// read off the stored line whose branches it moves by more than the reach is not told from one that
 /// touches: `None`. (Equal radii meet in the node itself, which is no matter of a gap.)
 ///
 /// A wall on an axis apart whose crest stands past the other wall by no more than the reach shares
@@ -1561,10 +1561,12 @@ fn generator_past(
     // A section given as the nodes of two ellipses is read as that whatever its radii are: walls that touch
     // at one neck and pass each other at the other are given so too (`analytic::necks`).
     let nodes = necks == Some(Necks::Nodes);
+    // Walls whose section the closed form gives (`necks`), and walls of one radius, are read from their axes; any
+    // others off the stored line.
     #[allow(clippy::float_cmp)]
-    let unlike = r != big && !nodes;
-    // For equal walls the line's place from the axis is a difference of stored places near each other, taken
-    // first: a point worked out far out is rounded there.
+    let unlike = r != big && necks.is_none();
+    // For walls read from their axes the line's place from the axis is a difference of stored places near each
+    // other, taken first: a point worked out far out is rounded there.
     let from = l.origin() - o;
     let ends = [(span.min(), tips[0]), (span.max(), tips[1])].map(|(t, p)| {
         let p = if unlike {
@@ -1596,9 +1598,13 @@ fn generator_past(
     if up[0].min(up[1]) <= 0.0 {
         return None;
     }
-    // How far the crest stands past the other wall. Of equal radii it is the axes' distance itself, which the
-    // sum with a radius would round away.
-    let past = if unlike { r - out } else { side * apart };
+    // How far the crest stands past the other wall: the radii's difference, exact for walls this near, and the
+    // axes' distance, which a sum with a radius would round away.
+    let past = if unlike {
+        r - out
+    } else {
+        (r - big) + side * apart
+    };
     // Of walls on axes apart, one side alone comes to the other wall there.
     if apart.abs() > reach && past > 0.0 && past <= reach + round {
         return None;
@@ -1619,8 +1625,8 @@ fn generator_past(
     if unlike && past.abs() < reach && half(past.abs() + blur) - half(past.abs()) > reach {
         return None;
     }
-    // For equal walls a generator's height follows from how far across it stands: it is `a^2 / (r + h)` under
-    // the crest, and `past` over the turning one there, two small numbers whose difference is kept as one
+    // For walls read from their axes a generator's height follows from how far across it stands: it is
+    // `a^2 / (r + h)` under the crest, and `past` over the turning one there, two small numbers whose difference is kept as one
     // (`deep`, how far under the turning generator each end's stands). They are differences of places near each
     // other, known to a rounding of the walls' own size wherever the pair stands. So the section is read here
     // as it is traced, from the stored axes. Where the operation is given that as the nodes of axes that
@@ -1631,8 +1637,9 @@ fn generator_past(
     let high_at = |a: f64| ((r - a) * (r + a)).max(0.0).sqrt();
     let under = |a: f64| a * a / (r + high_at(a));
     // The axes' distance is an exact sum, rounded, over a length.
-    let over =
-        Ivl::from(past) + Ivl::new(-1.0, 1.0) * Ivl::from(ROUNDINGS * f64::EPSILON * past.abs());
+    let over = Ivl::from(past)
+        + Ivl::new(-1.0, 1.0)
+            * Ivl::from(ROUNDINGS * f64::EPSILON * ((r - big).abs() + apart.abs()));
     // How far under the turning generator any of the generators `across` stands.
     let depth = |across: Ivl| sag(across, r) - over;
     // What the height of the generator `a` across, known to `grain` there, is known to.
@@ -1666,9 +1673,9 @@ fn generator_past(
         Some([t0, t1]) => (t1 - t0) * l.direction().length(),
         None => crate::faceface::proved_chord(l, other),
     };
-    // Of equal walls the section's own answer counts: its branches part where the whole neck is past the
+    // The section's own answer counts: its branches part where the whole neck is past the
     // tolerance, of which half is on this side.
-    let branches = !unlike && necks == Some(Necks::Branches);
+    let branches = necks == Some(Necks::Branches);
     if past <= round {
         // No generator turns back, as far as is known. Where the branches come within the reach of the
         // crest, or go by it on a bend too tight for the tracer, they meet there: a seam by that node is a
@@ -1728,8 +1735,8 @@ fn sag(across: Ivl, r: f64) -> Ivl {
 
 /// Where along the line `l` over `span`, a seam of `own`, the generators as far across that wall as it stands
 /// cross `other` ([`SeamPast::Cuts::at`]). `over` is how far the crest of `own` stands over the turning generator,
-/// for walls of one radius; `None` where the section is given as two ellipses that cross in nodes, which a
-/// generator meets as far across the other wall as it stands across its own.
+/// for walls whose section passes there in branches; `None` where the section is given as two ellipses that cross
+/// in nodes, which a generator meets as far across the other wall as it stands across its own.
 ///
 /// Near that one a rounding of the height moves a crossing by far more than itself, and a line whose origin is far
 /// from its seam has no parameter nearer to a place than a rounding of that distance. So each is enclosed from the
@@ -1767,9 +1774,8 @@ fn section_crossings(
     let across = a0.hull(a1);
     let half = if let Some(over) = over {
         // Half the chord of the other wall that deep under its crest.
-        let r = other.radius().mm();
-        let deep = sag(across, r) - over;
-        (deep * (Ivl::from(2.0 * r) - deep)).sqrt()
+        let deep = sag(across, own.radius().mm()) - over;
+        (deep * (Ivl::from(2.0 * other.radius().mm()) - deep)).sqrt()
     } else {
         Ivl::new(across.mig(), across.mag())
     };
