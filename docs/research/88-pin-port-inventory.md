@@ -176651,3 +176651,11 @@ Open: both pairs close and a spoke is periodic (`Ambiguous`; PF10402). Where the
 - A doubt repeats no control character: a tab or line break is a space (U+2028 and U+2029 too), any other is U+FFFD.
 - Unchanged: a name with one identifier, one without its closing brace, AP203 and AP214 names, and the first known name of a list deciding.
 - Tests: scx-p21 `protocol.rs`, scx-step `tests/tp_kernel.rs`. sampled: none. retries: none. slow-downs: none.
+
+## PF10656 step 1 as built (2026-12-28), PR #2320 (maxwxyz), part of #939: locally refined patches of degree one in a STEP file
+- A face directly on a `LOCALLY_REFINED_SPLINE_SURFACE` or its rational form, open and of degree one both ways, is read as the ordinary spline with the same map: each local function is a hat, so its values at the knots are its coefficients there. The sums are exact fractions of the file's numbers, numerator and denominator together; rounding to stored numbers is bounded, counts against the import's accuracy and goes into the report.
+- `Note::LocalRefinementLost` says that the refinement was given up, with the face, the surface, the grid and the rounding.
+- At most 4,096 grid points and 65,536 products a face, looked at before the net is made and charged to the budget. The costliest inputs we could make took under 2 s a face, about 28 us a unit; the stop is looked at in every row of every term.
+- An edge that also gives its line in the patch's parameters (`PCURVE`) keeps its curve in space: `Associated::Unread` in scx-p21 names what was not read, and writing it is refused by name.
+- Refused by name, with the face, the surface and the form: higher degrees, T-splines, periodic patches, a trim, offset or replica of a local patch, functions that do not add up to one, weights that are not positive, and weights or scale factors that the stored numbers cannot give exactly. The other faces are still read.
+- Tests: scx-step `geom/refined/tests.rs`, scx-p21 `part42_read.rs` and `part42_round_trip.rs`. sampled: none. retries: none. slow-downs: none for a file without such a surface.
