@@ -31,9 +31,9 @@
 //! boxes). [`PointSet::tight_pbox`] is not cached: one pass to project the points, a sort for
 //! their convex hull, a rotating-calipers walk over the hull and one box pass. The walk gives
 //! a lower bound of the area for each edge. One more pass over the hull measures each edge
-//! whose bound is less than the best area: usually one or two edges. If many vertices of a
-//! round hull are there three times or more, one rounding step apart, it can be almost all
-//! edges. Then the cost is quadratic in the vertices of the hull.
+//! whose bound is less than the best area: usually one or two edges. It can be more
+//! when many vertices of the hull lie a few rounding steps apart or tie along an edge. The worst
+//! case is quadratic in the vertices of the hull.
 //! [`PointLoop::area`] is one pass, [`PointLoop::containment`] one pass after the box test.
 //!
 //! Deviations:
@@ -58,7 +58,8 @@
 //!   that was meant to lay a hull edge on the box, so its base was only roughly the least
 //!   (a rectangle turned 53° in its plane got 13.44 for 10). The tight box here lies along
 //!   the edge with the least rectangle (`TV3b`) of the convex hull of the points projected
-//!   along the box's third vector, for every set type. Areas are rounded. A turned basis that
+//!   along the box's third vector, for every set type. Areas are rounded, and nothing is
+//!   promised where a projection, a difference or an area overflows. A turned basis that
 //!   `SetBasis` refuses keeps the start box.
 //! - The plane fit's gap is the largest absolute distance ([`best_fit_plane`]), so a set
 //!   bent to one side of its plane is [`PointSetType::Scattered`], with the frame and box
@@ -292,6 +293,10 @@ impl PointSet {
 /// The counter-clockwise convex hull of `pts` with no three vertices collinear (Andrew's
 /// monotone chain); fewer than three vertices when the points are coincident or collinear.
 fn convex_hull(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    // -0 is made +0: `total_cmp` puts it first, and the chains need the order of the numbers
+    for q in &mut pts {
+        *q = q.map(|c| c + 0.0);
+    }
     pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
     pts.dedup();
     if pts.len() < 3 {

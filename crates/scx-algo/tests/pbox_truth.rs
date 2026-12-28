@@ -848,6 +848,61 @@ fn the_tight_box_of_points_given_twice_is_the_least_one() {
     assert!((got - least).abs() <= 1e-9 * least, "{got}");
 }
 
+/// The sign of a zero does not change the tight box, whatever the order of the points, with a point
+/// given twice, and along each axis: the least rectangle has its side on the line from (2, 9) to
+/// (-6, 0) and the area 90. The box holds every point.
+#[test]
+fn a_negative_zero_does_not_change_the_tight_box() {
+    let next = 6.0_f64.next_up();
+    let axes = [UnitVec3::X, UnitVec3::Y, UnitVec3::Z];
+    let mut rng = Rng::new(0x1361);
+    for signs in 0..8_u32 {
+        let zero = |bit: u32| if signs >> bit & 1 == 1 { -0.0 } else { 0.0 };
+        let mut flat = vec![
+            [-6.0, zero(0)],
+            [4.0, zero(1)],
+            [-4.0, zero(2)],
+            [6.0, 4.0],
+            [2.0, 9.0],
+            [next, 4.0],
+        ];
+        for doubled in [false, true] {
+            if doubled {
+                flat.push([-6.0, -zero(0)]);
+            }
+            for turn in 0..40 {
+                if turn > 0 {
+                    for i in (1..flat.len()).rev() {
+                        flat.swap(i, (rng.next_u64() % (i as u64 + 1)) as usize);
+                    }
+                }
+                for (k, axis) in axes.into_iter().enumerate() {
+                    for normal in [axis, -axis] {
+                        // the points in the plane 1 across the axis
+                        let pts: Vec<Point3> = flat
+                            .iter()
+                            .map(|&[x, y]| match k {
+                                0 => pt(1.0, x, y),
+                                1 => pt(y, 1.0, x),
+                                _ => pt(x, y, 1.0),
+                            })
+                            .collect();
+                        let set = PointSet::with_normal(pts.clone(), 1e-6, normal);
+                        let about = set.tight_pbox_about(normal);
+                        for tight in [set.tight_pbox().unwrap(), about.unwrap()] {
+                            let got = tight.xy_area();
+                            assert!((got - 90.0).abs() <= 1e-12 * 90.0, "{got}: {pts:?}");
+                            for &p in &pts {
+                                assert!(tight.contains_point(p, 1e-13), "{p:?} of {pts:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ----- closed loops -----------------------------------------------------------------------
 
 /// The shoelace sum of an integer polygon in the plane z = 0.
