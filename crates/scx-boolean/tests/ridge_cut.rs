@@ -25,8 +25,8 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
-use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_testkit::bodies::net_lid;
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_testkit::bodies::{net_lid, net_tube};
 
 /// The solid under parabolas along `x`, each `z` of a pair `[v, z]` its middle control point, ruled
 /// from one to the next, the net's lines evenly spaced over the 10 x 10 square of `stand`.
@@ -230,6 +230,54 @@ fn a_cut_along_a_crease_is_measured() {
                 }
                 let [a, b] = [proved[1], sampled[1]];
                 assert!((a - b).abs() < 2e-4, "{name} {n} {op:?}: areas {a} and {b}");
+            }
+        }
+    }
+}
+
+/// A square tube 10 high round `z`, closed round `u`, whose corners bulge from 5 out to 7 half way
+/// up; the corner on the `+x` side is the net's line `u = at`.
+fn ring(at: usize) -> NurbsSurface<3> {
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+    let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut rows = Vec::new();
+    for i in 0..5 {
+        let (x, y) = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][(i + 4 - at) % 4];
+        for (r, z) in [(5.0, 0.0), (9.0, 5.0), (5.0, 10.0)] {
+            rows.push([r * x, r * y, z]);
+        }
+    }
+    let net = NurbsSurface::new(u, v, Net::new(5, 3, rows).unwrap(), None).unwrap();
+    net.with_period(ParamAxis::U).unwrap()
+}
+
+/// PF11373: a closed tube and a box that reaches only the corner on its `+x` side, that corner on
+/// the cut and on the lines 1 and 3 (on the line 2 the cut is refused, PF11375). At the height
+/// `10 t` the tube is the square of half diagonal `r = 5 + 8 t (1 - t)`, and what stands beyond
+/// `x = 6.5` has the area `(r - 6.5)^2`.
+#[test]
+fn a_cut_that_meets_only_the_corner_of_a_closed_wall() {
+    let doc = Document::default();
+    let floor = Frame::new(Point3::ORIGIN, -Vec3::Z, Vec3::X).unwrap();
+    let roof = Frame::new(Point3::new(0.0, 0.0, 10.0), Vec3::Z, Vec3::X).unwrap();
+    let tool = block([6.5, -4.0, 1.0], [9.0, 4.0, 9.0]);
+    let (whole, above, held) = (2428.0 / 3.0, 2.0 / 3.0, 160.0);
+    for at in [0, 1, 3] {
+        let tube = net_tube(&ring(at), [floor, roof], &doc).unwrap();
+        let tube = tube.finish(&doc).unwrap().0;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (settings, stop) = (Settings::new().with_proofs(proofs), Stop::new());
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let reach = scx_bodyq::tight_body_box(&tube, &mut cx).unwrap().max().x;
+            assert!((7.0..7.0 + 3e-5).contains(&reach), "{at}: {reach}");
+            for (op, want) in [
+                (BooleanOp::Subtract, whole - above),
+                (BooleanOp::Union, whole + held - above),
+                (BooleanOp::Intersect, above),
+            ] {
+                let [v, _] = measure(&combined(&tube, &tool, op, proofs));
+                assert!((v - want).abs() < 2e-5, "{at} {op:?}: {v} for {want}");
             }
         }
     }

@@ -203,7 +203,7 @@ pub use cylinder::Cylinder;
 pub use drop_fit::{DropFitError, fit_drop};
 pub use drop_trace::trace_drop;
 pub use edit::UvMap;
-pub use enclose::{Along, AlongForm, AlongKept, AlongPart, KindPart};
+pub use enclose::{Along, AlongForm, AlongKept, AlongPart, KindPart, PastSteps};
 pub use error::{Size, SurfaceError};
 pub use extend::{
     ACROSS_STOP, AcrossOffset, ByDistance, ContinueAs, Continuity, Extended, ExtendedSides, Held,
