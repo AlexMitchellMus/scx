@@ -177057,15 +177057,15 @@ A plane that clips a ring just inside the circle where the ring runs into its ta
 `scx-local/src/motion/cap.rs`, `closing_end`. One flat end of a straight extrusion is turned (`move_faces`) or drafted (`draft_faces`). Where it stays clear of the other end the replacement makes it, as before. Where it reaches a corner of
 the other end or passes it, the prism is clipped by the plane asked for (`clip_end`, which `scx-offset` already used for this).
 
-- **The switch** is read from the plane and the corners before anything is built (`corners_on`), and neither way is tried after the other. A corner is on the plane where less than the resolution is left beside it: of its ruling, of a side the plane
-  cuts there, of the width of the piece between, or of the cut across a corner's tip. What goes that way is a `FeatureRemoved` warning and a record with its bound. A corner farther off than half the resolution is not moved onto the plane, as no edge through it would lie on the plane:
-  that narrow band stays the replacement's.
+- **The switch** is read from the plane and the corners before anything is built (`Level::corner`), and neither way is tried after the other. A corner is on the plane where what is left beside it is proved thinner than the resolution: its ruling, the piece of a side the plane
+  cuts there, the width of the piece between, or the cut across a corner's tip. What goes that way is a `FeatureRemoved` warning and a record with its bound. The distances are intervals over the differences to the plane's own point, so where the body stands along the plane gives no
+  allowance. A corner farther off than half the resolution is not moved onto the plane, as no edge through it would lie on the plane: that narrow band stays the replacement's.
+- **What it is charged:** the reading, the clip and the walk for the report are one budget, polled for a stop at each step. Where the answer is no, the reading comes off the next method's budget and is in its report.
 - **Sections:** straight sides and arcs, turned in or out, corners in line, holes, and an end that slants already (the way of the walls is the other end's).
 - **Said:** each run of walls used up is one `FaceUsedUp`, by both entries; `scx-offset`'s said nothing before. Nothing left is `NoSolid`, a cut that parts the section `Separates`, one whose parts would meet in a corner alone `Touches`.
 - **The pin** builds up to the exact touch and refuses past it (docs/12 `end-turned-past-the-other-end-refused`).
-- **Exactly the resolution** goes here still, as the Full check does not accept a body that holds it yet. By the ruling of 12-28 it stays: once the check does (PF10945), the comparisons in `corners_on` lose their allowance for rounding and
-  turn strict.
-- Left: a prism that is part of a larger body (a boss on a plate, a pocket's floor), a hollow inside, an end that touches an arc of the section exactly, a turn within 0.06 degrees of square.
-- Tests: `scx-offset/tests/direct/steep.rs`. 279,008 turns and drafts against main (13 sections, 5 directions, 4 hinges, both sides of every corner from 1e-2 down to 1e-15, in place, turned, 1e3 and 1e5 off;
-  Sample with promotion on, Prove with it off), each with the Full check and the volume by the clipped polygon: 241,653 right, 16,452 refused, 20,894 with nothing left, 9 unclean and none wrong; main 69,557 right, 109 unclean. No body main has right is lost.
+- **Exactly the resolution** is never left out (Brett, 12-28). The Full check does not accept a body that holds it yet, so such an end is the replacement's, refused by name as before, until the check does (PF10945).
+- Left: a prism that is part of a larger body (a boss on a plate, a pocket's floor), a hollow inside, an end that touches an arc of the section exactly, or a corner beside an arc to more than rounding, a turn within 0.06 degrees of square.
+- Tests: `scx-offset/tests/direct/steep.rs`, `scx-local/src/motion/cap/tests.rs`. 279,008 turns and drafts against main (13 sections, 5 directions, 4 hinges, both sides of every corner from 1e-2 down to 1e-15, in place, turned, 1e3 and 1e5 off;
+  Sample with promotion on, Prove with it off), each with the Full check and the volume by the clipped polygon: 241,181 right, 11 unclean (all of them on main too) and none wrong, the rest refused; main 69,557 right, 109 unclean. No body main has right is lost.
 - Sampled: none. Retries: none. Slow-downs: none.
