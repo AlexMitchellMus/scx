@@ -6,6 +6,28 @@ use super::{
 use scx_field::Metric;
 use std::collections::BTreeMap;
 
+fn usable_normal(a: Vec3, b: Vec3) -> bool {
+    let check = |[x, y, z]: Vec3, [u, v, w]: Vec3| {
+        let n = [y * w - z * v, z * u - x * w, x * v - y * u];
+        n.into_iter().all(f64::is_finite) && n != [0.; 3]
+    };
+    if check(a, b) {
+        return true;
+    }
+    // Products can overflow or underflow even for a well-shaped face.
+    // Scale each edge separately by a power of two to preserve significands.
+    let scaled = |v: Vec3| {
+        let max = v.into_iter().map(f64::abs).fold(0., f64::max);
+        if max == 0. || !max.is_finite() {
+            return None;
+        }
+        let exponent = max.to_bits() & (0x7ff << 52);
+        let scale = f64::from_bits(exponent).max(f64::MIN_POSITIVE);
+        Some(v.map(|x| x / scale))
+    };
+    matches!((scaled(a), scaled(b)), (Some(u), Some(v)) if check(u, v))
+}
+
 impl Mesh {
     pub(super) fn triangle(&self, ids: [u32; 3]) -> Result<[Vec3; 3], MeshError> {
         let [Some(a), Some(b), Some(c)] = ids.map(|i| self.vertices.get(i as usize).copied())
@@ -21,7 +43,9 @@ impl Mesh {
 
     /// Test for a nonempty closed oriented triangle manifold with no reported
     /// unresolved cells. Checks indexed connectivity and rejects faces with
-    /// exactly collinear vertices or a zero or nonfinite rounded normal.
+    /// exactly collinear vertices or a rounded normal that remains zero or
+    /// nonfinite after rescaling the edges. The exact collinearity check
+    /// always uses the original vertices.
     /// Does not rule out self-intersections, missed features, reversed
     /// components or coincident sheets.
     pub fn is_closed_preview(&self) -> bool {
@@ -46,13 +70,7 @@ impl Mesh {
             let Ok([p, q, r]) = self.triangle([a, b, c]) else {
                 return Err(MeshError::Field(Error::Unknown));
             };
-            let [x, y, z] = sub(q, p);
-            let [u, v, w] = sub(r, p);
-            let normal = [y * w - z * v, z * u - x * w, x * v - y * u];
-            if !normal.into_iter().all(f64::is_finite)
-                || normal == [0.; 3]
-                || noncollinear_triangle([p, q, r]).is_none()
-            {
+            if !usable_normal(sub(q, p), sub(r, p)) || noncollinear_triangle([p, q, r]).is_none() {
                 return Err(MeshError::Field(Error::Unknown));
             }
             for (i, j, k) in [(a, b, c), (b, c, a), (c, a, b)] {

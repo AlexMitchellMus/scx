@@ -195,6 +195,21 @@ fn bow_tie_and_damaged_previews_are_rejected() {
 }
 
 #[test]
+fn closure_preserves_mixed_scales_but_rejects_overflowing_edges() {
+    // The shortest and longest edges have a finite cross product, but
+    // dividing both by the longest edge would erase the shortest.
+    let mut m = Mesh {
+        vertices: vec![[0.; 3], [1e200, 0., 0.], [0., 1e-200, 0.], [0., 0., 1.]],
+        triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        ..Mesh::default()
+    };
+    assert!(m.is_closed_preview());
+    m.vertices[0][0] = -f64::MAX;
+    m.vertices[1][0] = f64::MAX;
+    assert!(!m.is_closed_preview());
+}
+
+#[test]
 fn exactly_collinear_faces_with_nonzero_rounded_normals_are_rejected() {
     // All four points lie exactly on y = 3x. Rounding the edge differences
     // and products gives a nonzero cross product on every face.
