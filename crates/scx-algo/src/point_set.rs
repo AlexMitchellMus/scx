@@ -49,6 +49,10 @@
 //!   the closed form is ported, as [`PointLoop`].
 //! - [`PointLoop::area`] of no points is 0 (upstream's `polygon_area` fails and it
 //!   answers -1).
+//! - [`PointLoop::containment`] measures the distance to each segment whose two ends are not
+//!   both past the tolerance to one side of the point along an axis. Upstream measures it only
+//!   for a segment whose ends are in two quadrants about the point, so a segment that cuts the
+//!   corner of one quadrant within the tolerance did not count as the boundary.
 //! - A set with no points has no boxes (`None`; upstream's are empty extents).
 //! - `SetUpTightPseudoBox` tried five rotations about the normal and, for planar sets, one
 //!   that was meant to lay a hull edge on the box, so its base was only roughly the least
@@ -62,7 +66,7 @@
 
 use scx_num::error::Result;
 use scx_num::extent3d::Extent3d;
-use scx_num::vector3d::{Point3, UnitVec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 use crate::geom::fit::{PointSetType, best_fit_plane, best_fit_point};
 use crate::geom::line::segment_point_distance;
@@ -436,25 +440,29 @@ impl PointLoop {
         }
         let normal = self.set.normal();
         let mut this_pt = last;
+        let mut to_this = this_pt - point;
         let mut prev_quad = self.quadrant(point, this_pt);
         let mut accum = 0;
         for &p in points {
-            let prev_pt = this_pt;
+            let (prev_pt, to_prev) = (this_pt, to_this);
             this_pt = p;
-            if this_pt.closer_than(tol, point) {
+            to_this = this_pt - point;
+            // A segment that stays in a quadrant counts too: it can cut the quadrant's corner
+            // and pass the point within the tolerance.
+            if !past_on_an_axis(to_prev, to_this, tol)
+                && (this_pt.closer_than(tol, point)
+                    || segment_point_distance(prev_pt, this_pt, point).0 <= tol)
+            {
                 return PointContainment::OnBoundary;
             }
             let this_quad = self.quadrant(point, this_pt);
             let delta = this_quad - prev_quad;
             if delta != 0 {
-                if segment_point_distance(prev_pt, this_pt, point).0 <= tol {
-                    return PointContainment::OnBoundary;
-                }
                 accum += match delta {
                     1 | -3 => 1,
                     -1 | 3 => -1,
                     // a diagonal step: clockwise or counter-clockwise about the point
-                    _ if (prev_pt - point).cross(this_pt - point).dot(*normal) > 0.0 => 2,
+                    _ if to_prev.cross(to_this).dot(*normal) > 0.0 => 2,
                     _ => -2,
                 };
             }
@@ -466,6 +474,19 @@ impl PointLoop {
             _ => PointContainment::Unknown,
         }
     }
+}
+
+/// Whether `a` and `b` are both above `tol` or both below `-tol`; `false` for a NaN.
+fn past(a: f64, b: f64, tol: f64) -> bool {
+    (a > tol && b > tol) || (a < -tol && b < -tol)
+}
+
+/// Whether the ends `a` and `b` of a segment, as differences from a point, are both past `tol`
+/// to one side of the point along an axis. Each point of the segment is then farther than
+/// `tol` from it. A difference is rounded, but one above `tol` is above it before the rounding
+/// too, as `tol` is a float.
+fn past_on_an_axis(a: Vec3, b: Vec3, tol: f64) -> bool {
+    past(a.x, b.x, tol) || past(a.y, b.y, tol) || past(a.z, b.z, tol)
 }
 
 #[cfg(test)]
