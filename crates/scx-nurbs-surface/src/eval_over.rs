@@ -80,8 +80,9 @@ impl<const D: usize> NurbsSurface<D> {
     /// The pieces of `axis` that `t` meets ([`pieces`]), `t` first taken into the domain by
     /// whole periods where the surface repeats along `axis` (a range across the domain's end
     /// in two parts). A point is read at [`NurbsSurface::home`]. A range that
-    /// [`NurbsSurface::read_in_place`] tells is read as it is, the last knot itself too; any other
-    /// holds the home of each of its points, and the exact copy of each that lies in the domain,
+    /// [`NurbsSurface::read_in_place`] tells is read as it is, the last knot itself too: a point on
+    /// an end of the domain that `side` reads at the other end is held where the range has it. Any
+    /// other holds the home of each of its points, and the exact copy of each that lies in the domain,
     /// but for a rounding at the domain's ends, where `side` picks the end. `None` for a range too
     /// many periods out for its copy to be told ([`NurbsSurface::copies_met`]), or so far from the
     /// domain that a difference, or its turns' product, overflows.
@@ -305,20 +306,41 @@ fn pieces<T: Ranged>(kv: &KnotVector, u: T, side: Approach) -> Option<Vec<(usize
     Some(out)
 }
 
-/// The pieces `more` added to `out`, one that touches a piece on the same span joined to it: a
-/// range read twice, a rounding apart, is evaluated once.
+/// The pieces `more` merged into `out`, both in the order of their spans ([`pieces`]), one that
+/// touches a piece on the same span joined to it: a range read twice, a rounding apart, is
+/// evaluated once. One walk along both, as `more` has a span once and `out` as often as lists were
+/// merged into it: a dense direction has as many pieces as spans.
 fn add<T: Ranged>(out: &mut Vec<(usize, T)>, more: Vec<(usize, T)>) {
-    for (span, u) in more {
-        let (lo, hi) = u.ends();
-        let touching = out.iter_mut().find(|(on, x)| {
-            let (from, to) = x.ends();
-            *on == span && from <= hi && lo <= to
-        });
-        match touching {
-            Some((_, x)) => *x = x.join(u),
-            None => out.push((span, u)),
-        }
+    merge(out, more, || ());
+}
+
+/// [`add`], with a call of `compared` for each comparison of spans.
+fn merge<T: Ranged>(out: &mut Vec<(usize, T)>, more: Vec<(usize, T)>, mut compared: impl FnMut()) {
+    if out.is_empty() {
+        *out = more;
+        return;
     }
+    let room = Vec::with_capacity(out.len() + more.len());
+    let mut had = std::mem::replace(out, room).into_iter().peekable();
+    let mut next = |on: &dyn Fn(usize) -> bool| {
+        compared();
+        had.next_if(|&(span, _)| on(span))
+    };
+    for (span, mut u) in more {
+        while let Some(before) = next(&|on| on < span) {
+            out.push(before);
+        }
+        while let Some((_, x)) = next(&|on| on == span) {
+            let ((from, to), (lo, hi)) = (x.ends(), u.ends());
+            if from <= hi && lo <= to {
+                u = u.join(x);
+            } else {
+                out.push((span, x));
+            }
+        }
+        out.push((span, u));
+    }
+    out.extend(had);
 }
 
 fn join<T: Ranged, const D: usize>(mut a: [T; D], b: [T; D]) -> [T; D] {
@@ -334,7 +356,8 @@ mod tests {
     use scx_num::jet::Jet2;
     use scx_nurbs::{Approach, KnotVector};
 
-    use crate::{Net, NurbsSurface};
+    use super::{merge, pieces};
+    use crate::{Net, NurbsSurface, ParamAxis};
 
     /// A biquadratic-by-cubic patch with an interior knot each way, `eval`'s test patch.
     fn patch(rational: bool) -> NurbsSurface<3> {
@@ -430,8 +453,8 @@ mod tests {
                 q
             });
             let far = NurbsSurface::new(
-                kv(crate::ParamAxis::U),
-                kv(crate::ParamAxis::V),
+                kv(ParamAxis::U),
+                kv(ParamAxis::V),
                 Net::new(4, 5, points.collect()).unwrap(),
                 near.weights().cloned(),
             )
@@ -472,7 +495,7 @@ mod tests {
             .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]))
             .collect();
         let open = NurbsSurface::new(u, v, Net::new(5, 2, points).unwrap(), None).unwrap();
-        let closed = open.clone().with_period(crate::ParamAxis::U).unwrap();
+        let closed = open.clone().with_period(ParamAxis::U).unwrap();
         let at = |s: &NurbsSurface<3>, lo: f64, hi: f64| {
             let t = Jet2::variable(Ivl::new(lo, hi));
             s.point_over([t, Jet2::lift_ivl(Ivl::from(0.5))], SIDES[0])
@@ -524,7 +547,7 @@ mod tests {
             .collect();
         let s = NurbsSurface::new(u, v, Net::new(4, 2, points).unwrap(), None)
             .unwrap()
-            .with_period(crate::ParamAxis::U)
+            .with_period(ParamAxis::U)
             .unwrap();
         let over = |lo: f64, hi: f64| s.point_over([Ivl::new(lo, hi), Ivl::from(0.5)], SIDES[0]);
         let furthest = 3.0 * (1_u64 << 50) as f64;
@@ -563,7 +586,7 @@ mod tests {
                 .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]))
                 .collect();
             let net = NurbsSurface::new(u, v, Net::new(5, 2, points).unwrap(), None).unwrap();
-            net.with_period(crate::ParamAxis::U).unwrap()
+            net.with_period(ParamAxis::U).unwrap()
         };
         let far = [
             -4.681857408788136,
@@ -615,6 +638,54 @@ mod tests {
         }
     }
 
+    /// On a direction of many spans, the pieces of a range out of the domain are put together in
+    /// steps of the order of their number, and each span is read once: a whole period out of place,
+    /// one more than that from below the domain, and a part over the cut. On a period that meets the
+    /// last knot, and on one that rounds past it.
+    #[test]
+    fn a_range_over_many_spans_is_put_together_in_one_walk() {
+        const N: usize = 20_000;
+        for ([a, b], meets) in [
+            ([0.0, 1.0], true),
+            ([-2.0427810260254615, 0.5076369681463155], false),
+        ] {
+            let inner = (1..N).map(|i| a + (b - a) * (i as f64 / N as f64));
+            let knots = [a, a].into_iter().chain(inner).chain([b, b]).collect();
+            let points = (0..=N)
+                .flat_map(|i| {
+                    let x = if i == N { 0.0 } else { (i % 7) as f64 };
+                    [0.0, 1.0].map(|z| [x, 0.0, z])
+                })
+                .collect();
+            let u = KnotVector::new(1, knots).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = NurbsSurface::new(u, v, Net::new(N + 1, 2, points).unwrap(), None).unwrap();
+            let s = net.with_period(ParamAxis::U).unwrap();
+            assert_eq!(s.period_meets_knots(ParamAxis::U), meets);
+            let p = b - a;
+            for (lo, hi, least) in [
+                (a + 2.0 * p, a + 3.0 * p, N),
+                (a - 0.5 * p, b + 0.25 * p, N),
+                (a + 2.5 * p, a + 3.25 * p, 3 * N / 4),
+            ] {
+                let got = s.parts(ParamAxis::U, Ivl::new(lo, hi), Approach::Above);
+                let got = got.unwrap();
+                assert!(got.windows(2).all(|w| w[0].0 < w[1].0), "a span twice");
+                assert!((least..=least + 3).contains(&got.len()), "{}", got.len());
+            }
+            // the lists such ranges put together, as `parts` does
+            let kv = s.knot_vector(ParamAxis::U);
+            let mut out = Vec::new();
+            let mut compared = 0;
+            for (lo, hi) in [(a, b), (a, b), (0.5 * (a + b), b), (a, a + 0.25 * p)] {
+                let more = pieces(kv, Ivl::new(lo, hi), Approach::Above).unwrap();
+                merge(&mut out, more, || compared += 1);
+            }
+            assert_eq!(out.len(), N);
+            assert!(compared <= 9 * N, "{compared} comparisons");
+        }
+    }
+
     /// A range whose turns' product overflows, on a domain near the largest number, is undefined:
     /// moved by such a product it meets no span, and the places of its two ends alone do not hold
     /// the value at `x`.
@@ -632,7 +703,7 @@ mod tests {
             .flat_map(|x| [0.0, 1.0].map(|z| [x, 0.0, z]))
             .collect();
         let net = NurbsSurface::new(u, v, Net::new(3, 2, points).unwrap(), None).unwrap();
-        let s = net.with_period(crate::ParamAxis::U).unwrap();
+        let s = net.with_period(ParamAxis::U).unwrap();
         let (lo, hi) = (-1.116367435597192e308, -1.1163674299527386e308);
         let x = -1.1163674327749654e308;
         for side in SIDES {
