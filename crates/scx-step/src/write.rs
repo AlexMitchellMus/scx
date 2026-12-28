@@ -501,12 +501,21 @@ pub struct Part<'a> {
     /// The part number (`PRODUCT.id`), written as given; empty: none. A part number is also
     /// written as a `part_number` property of the definition, which tells a reader it was
     /// given, not made from the name (the pin's `solidcore_step::write::product`).
+    /// Each part is a `PRODUCT` of its own, also where two have one number; two with one number
+    /// and one revision are written and listed ([`Omitted::SameRevision`]). A part placed several
+    /// times is one part with several [`Child`] entries.
     pub part_number: &'a str,
     /// The revision (`PRODUCT_DEFINITION_FORMATION.id`), written as given; empty: none.
     pub revision: &'a str,
+    /// `PRODUCT_DEFINITION.id`. Only `None` supplies `design`. `Some("")` writes an empty id.
+    pub definition_id: Option<&'a str>,
     /// What describes the part (`PRODUCT.description`; the reader gives it as
     /// [`crate::Part::product_description`]); empty: nothing.
     pub description: &'a str,
+    /// `PRODUCT_DEFINITION_FORMATION.description`. Defaults to the empty string.
+    pub formation_description: Option<&'a str>,
+    /// `PRODUCT_DEFINITION.description`. Defaults to the empty string.
+    pub definition_description: Option<&'a str>,
     /// Its own bodies.
     pub bodies: Vec<Body<'a>>,
     /// Its construction geometry, also when the part has no bodies. Written in one list
@@ -526,6 +535,25 @@ pub struct Part<'a> {
     /// representations. A record that does not write is left out and listed, or refuses the
     /// whole file ([`WriteOptions::unwritable`]); the empty default writes nothing.
     pub pmi: Pmi<On>,
+}
+
+impl<'a> From<&'a crate::Part> for Part<'a> {
+    /// Borrow the product fields of a read part. The writer uses `Part` for an empty or
+    /// whitespace-only name and writes the other product fields as given, including empty
+    /// strings. The caller supplies everything else: the bodies, construction geometry, curves,
+    /// children, attributes and PMI.
+    fn from(part: &'a crate::Part) -> Self {
+        Self {
+            name: &part.name,
+            part_number: &part.part_number,
+            revision: &part.revision,
+            definition_id: Some(&part.id),
+            description: &part.product_description,
+            formation_description: Some(&part.formation_description),
+            definition_description: Some(&part.description),
+            ..Self::default()
+        }
+    }
 }
 
 /// An entity whose accuracy is worse than the document's resolution.
@@ -646,7 +674,8 @@ pub struct Plan {
 }
 
 /// What was left out and which written records depart from schema rules, with the cause. A
-/// caller that counts what is missing leaves [`Omitted::Rule`] out: that record is in the file.
+/// caller that counts what is missing leaves [`Omitted::Rule`] and [`Omitted::SameRevision`] out:
+/// what they name is in the file.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 #[allow(clippy::large_enum_variant)] // one a part or item left out, which is rare
@@ -814,6 +843,13 @@ pub enum Omitted {
         /// What it lacks ([`PmiCause::GeneralPlaces`]).
         cause: PmiCause,
     },
+    /// The part has the part number and the revision (`PRODUCT_DEFINITION_FORMATION.id`) of
+    /// another. Both are in the file as given, each under a `PRODUCT` of its own, also with
+    /// [`OnUnwritable::Refuse`]; a receiver that goes by the two may take one for the other.
+    SameRevision {
+        /// The first part with that number and revision.
+        first: usize,
+    },
     /// A value of a part's meshes ([`Written::mesh_validation`]): rounding may take it further off
     /// than the accuracy asked, or than a reader compares it by. That is the area of triangles so
     /// thin that their sides say nothing of it, and a centre by such areas. The rest is written.
@@ -902,6 +938,25 @@ fn product_name(p: &Part<'_>) -> String {
     } else {
         p.name.to_owned()
     }
+}
+
+/// The parts with the number and the revision of one before them. The file keeps the schema's
+/// rule (`PRODUCT_DEFINITION_FORMATION.UR1`, one id under one product), as each part has a product
+/// of its own. Files give this too, such as one formation with two definitions, each a part when
+/// read, so it refuses nothing.
+fn same_revisions(parts: &[Part<'_>], order: &[usize]) -> Vec<(usize, Omitted)> {
+    let mut seen = BTreeMap::new();
+    let mut out = Vec::new();
+    for &part in order {
+        let Some(p) = parts.get(part).filter(|p| !p.part_number.is_empty()) else {
+            continue;
+        };
+        let first = *seen.entry((p.part_number, p.revision)).or_insert(part);
+        if first != part {
+            out.push((part, Omitted::SameRevision { first }));
+        }
+    }
+    out
 }
 
 /// The parts the root reaches, in index order; `Err` for a bad child or a cycle.
@@ -1359,7 +1414,7 @@ fn instances(
             }
         }
     }
-    let mut omitted = Vec::new();
+    let mut omitted = same_revisions(parts, &order);
     for (part, fault) in attributes::faults(parts, &order) {
         if opts.unwritable == OnUnwritable::Refuse {
             return Err(fault.error(part));
@@ -1642,11 +1697,20 @@ fn instances(
         products.push(prod);
         let pdf = w.add_distinct(Instance::simple(
             "PRODUCT_DEFINITION_FORMATION",
-            vec![s(p.revision), s(""), r(prod)],
+            vec![
+                s(p.revision),
+                s(p.formation_description.unwrap_or("")),
+                r(prod),
+            ],
         ))?;
         let d = w.add_distinct(Instance::simple(
             "PRODUCT_DEFINITION",
-            vec![s("design"), s(""), r(pdf), r(pdctx)],
+            vec![
+                s(p.definition_id.unwrap_or("design")),
+                s(p.definition_description.unwrap_or("")),
+                r(pdf),
+                r(pdctx),
+            ],
         ))?;
         let pds = w.add_distinct(Instance::simple(
             "PRODUCT_DEFINITION_SHAPE",
