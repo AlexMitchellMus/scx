@@ -23,7 +23,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
 
-use super::{Bound, DeleteRefusal, DeleteUnsupported, bound_use, bounds, cycles, pieces};
+use super::{
+    Bound, DeleteRefusal, DeleteUnsupported, Distances, bound_use, bounds, cycles, pieces, planning,
+};
 use crate::error::{LocalCause, LocalError, LocalRefusal};
 
 /// The plane of plane face `f` and its unit normal out of the material; `None` for another
@@ -134,6 +136,8 @@ fn failed(
     body: &Brep,
     gone: &BTreeSet<FaceId>,
     gap: &Gap<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<Vec<Bound>>, LocalError> {
     let of = match gap {
         Gap::By(faces) => {
@@ -152,7 +156,15 @@ fn failed(
         }
         Gap::At(_) => gone.clone(),
     };
-    let mut round = cycles(&bounds(body, &of)?)?;
+    let res = body.resolution();
+    let work = planning(
+        body,
+        (res, res.xsect().mm()),
+        budget,
+        stop,
+        Distances::Automatic,
+    );
+    let mut round = cycles(&bounds(&work, &of)?)?;
     if let Gap::At(v) = gap {
         round.retain(|c| c.iter().any(|b| b.from == *v));
         if round.len() != 1 {
@@ -185,7 +197,7 @@ pub(super) fn named(
         _ => return refused,
     };
     let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
-    let read = failed(body, &gone, &gap).and_then(|round| {
+    let read = failed(body, &gone, &gap, budget, stop).and_then(|round| {
         let mut found = BTreeSet::new();
         for c in &round {
             found.extend(undersides(body, c, budget, stop)?);

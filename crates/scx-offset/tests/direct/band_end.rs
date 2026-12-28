@@ -223,4 +223,26 @@ fn a_round_deleted_is_refused_where_one_band_alone_could_close_it() {
             assert_eq!(refused, named, "{size}");
         }
     });
+    // a grant too short to find that out says so, and never builds the body
+    let ask = |body: &Brep, round: FaceId, limit: u64| {
+        let made = direct::delete_faces(body, &[round], &mut PlainCx::with_budget(limit).cx(&doc));
+        made.map(|_| ()).unwrap_err()
+    };
+    for (size, body, round) in &rounded {
+        let spent = |limit: u64| match ask(body, *round, limit) {
+            scx_offset::OffsetError::Local(e) if e.spent() => true,
+            scx_offset::OffsetError::Local(scx_local::LocalError::Unsupported(_)) => false,
+            e => panic!("{size} on {limit}: {e:?}"),
+        };
+        assert!(spent(0) && spent(1), "{size}");
+        // every grant from none up to the first power of two that is enough
+        let mut enough = 1;
+        while spent(enough) {
+            enough *= 2;
+            assert!(enough < 1 << 20, "{size}");
+        }
+        for limit in 0..enough.min(400) {
+            spent(limit);
+        }
+    }
 }

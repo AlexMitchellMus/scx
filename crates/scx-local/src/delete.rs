@@ -147,6 +147,8 @@ mod flat;
 mod frustum;
 mod held;
 mod lens;
+mod lone;
+pub use lone::one_band_alone;
 mod mouths;
 mod notch;
 mod pierced;
@@ -1660,7 +1662,7 @@ fn plan(
     cx: &mut Cx<'_>,
 ) -> Result<Plan, LocalError> {
     let body = work.body;
-    let bounds = bounds(work.body, gone)?;
+    let bounds = bounds(work, gone)?;
     if bounds.is_empty() {
         return Err(DeleteRefusal::NoNeighbours.into());
     }
@@ -4428,7 +4430,8 @@ fn box_corners(b: &Extent3d) -> Vec<Point3> {
 }
 
 /// The neighbours' uses of gap edges, by neighbour, loop and position.
-fn bounds(body: &Brep, gone: &BTreeSet<FaceId>) -> Result<Vec<Bound>, LocalError> {
+fn bounds(work: &Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Vec<Bound>, LocalError> {
+    let body = work.body;
     let mut neighbours = BTreeSet::new();
     for &g in gone {
         let face = body.face(g).ok_or_else(|| absent(g.into()))?;
@@ -8916,15 +8919,25 @@ fn band(
             };
             let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
             let runs = seamed(body, &gone, runs)?;
-            band_try(work, faces, &runs, Some(cap), plan)?
+            band_try(work, faces, &runs, (Some(cap), false), plan)?
         }
         [c] => {
             let Some(runs) = runs_of(c) else {
                 return Ok(None);
             };
             let n = runs.len();
+            let round: Vec<FaceId> = runs.iter().map(|r| r.face).collect();
+            let plane = |f: FaceId| {
+                body.face(f)
+                    .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+            };
+            let mut step = || metered(work.budget, work.stop, 1);
+            let starts = match lone::orders(&round, plane, &mut step)? {
+                lone::Orders::Every => (0..n).map(|t| (t, false)).collect(),
+                lone::Orders::Only(starts) => starts,
+            };
             let mut hits = Vec::new();
-            for t in 0..n {
+            for (t, back) in starts {
                 let mut rot: Vec<Run> = Vec::with_capacity(n);
                 for i in 0..n {
                     let r = nth(&runs, (t + i) % n)?;
@@ -8934,7 +8947,7 @@ fn band(
                         junction: r.junction,
                     });
                 }
-                if let Some(f) = band_try(work, faces, &rot, None, plan)? {
+                if let Some(f) = band_try(work, faces, &rot, (None, back), plan)? {
                     hits.push(f);
                 }
             }
@@ -9135,69 +9148,26 @@ fn least_moved(
     let Some((least, place)) = best else {
         return Ok(None);
     };
-    let alike = |&(moved, q): &(f64, Point3)| moved - least <= 4.0 * tol && q.distance(place) > tol;
-    Ok((!near.iter().any(alike)).then_some(place))
-}
-
-/// An open band's runs `[cap, end, side_1 .. side_k, end]` read for a face that comes round twice:
-/// `None` where one does, so they are no band as they stand, whatever the geometry. `side_k` alone may
-/// be `side_1` again, a plane a notch cuts: `Some(true)`.
-fn comes_round(body: &Brep, runs: &[Run]) -> Option<bool> {
-    let n = runs.len();
-    let (cap, sides) = (runs.first()?.face, runs.get(2..n.checked_sub(1)?)?);
-    let mut seen = BTreeSet::from([cap]);
-    let mut back = false;
-    for (i, side) in sides.iter().enumerate() {
-        if seen.insert(side.face) {
-            continue;
-        }
-        let plane = matches!(body.face(side.face)?.surface(), Surface::Plane(_));
-        back = i + 1 == sides.len() && side.face == sides.first()?.face && plane;
-        if !back {
-            return None;
+    // the places are paid for: on a long list the stop alone is asked again
+    for some in near.chunks(256) {
+        stop.check().map_err(|_| LocalError::Stopped)?;
+        let alike =
+            |&(moved, q): &(f64, Point3)| moved - least <= 4.0 * tol && q.distance(place) > tol;
+        if some.iter().any(alike) {
+            return Ok(None);
         }
     }
-    let ends = [runs.get(1)?.face, runs.last()?.face];
-    (!ends.iter().any(|f| seen.contains(f))).then_some(back)
-}
-
-/// The gap that `face` leaves with `faces` deleted, where at most one open band ([`band`]) could close
-/// it: every other is out for a face that comes round twice, and none by where the faces meet. So
-/// nothing is there to compare the one with (row `PF11418`). The gap's faces, ascending; `None` where
-/// two or more bands could close it, or none, and where the gap cannot be read, which the deletion
-/// itself tells. A read of the faces' order round the gap: nothing is met or built.
-#[must_use]
-pub fn one_band_alone(body: &Brep, faces: &[FaceId], face: FaceId) -> Option<Vec<FaceId>> {
-    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
-    let piece = pieces(body, &gone).ok()?;
-    let at = piece.get(&face)?;
-    let gap: BTreeSet<FaceId> = piece
-        .iter()
-        .filter_map(|(f, p)| (p == at).then_some(*f))
-        .collect();
-    let round = cycles(&bounds(body, &gap).ok()?).ok()?;
-    let [one] = round.as_slice() else {
-        return None;
-    };
-    let mut runs = runs_of(one)?;
-    if runs.len() < 5 {
-        return None;
-    }
-    let mut bands = 0_usize;
-    for _ in 0..runs.len() {
-        bands += usize::from(comes_round(body, &runs).is_some());
-        runs.rotate_left(1);
-    }
-    (bands == 1).then(|| gap.into_iter().collect())
+    Ok(Some(place))
 }
 
 /// One band closure of `runs` (with `cap` the cap's cycle, closed; else `runs[0]` is the cap
-/// and `runs[1]`, `runs[n - 1]` the ends), or `None` (docs of [`band`]).
+/// and `runs[1]`, `runs[n - 1]` the ends), or `None` (docs of [`band`]). `back` where an open band's
+/// last side is its first again ([`lone::orders`]).
 fn band_try(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     runs: &[Run],
-    cap: Option<&Vec<Bound>>,
+    (cap, back): (Option<&Vec<Bound>>, bool),
     plan: &Plan,
 ) -> Result<Option<BandPlan>, LocalError> {
     let body = work.body;
@@ -9218,17 +9188,10 @@ fn band_try(
     // The cap and the sides: surfaces the sections and hits take; sides distinct, but an open
     // chain may come back to the plane it left (a notch in one of the sides it goes round).
     let mut seen = BTreeSet::from([cap_face]);
-    let mut back = false;
     let mut again = false;
-    if cap.is_none() {
-        let Some(notched) = comes_round(body, runs) else {
-            return Ok(None);
-        };
-        back = notched;
-    }
     for &i in &sides {
         let f = nth(runs, i)?.face;
-        // (an open chain's own have been read above)
+        // (an open chain's own were read before: [`lone::orders`])
         if !seen.insert(f) && cap.is_some() {
             // Two sides may cross on the cap too, which only the region gate of a plane or a flat
             // net reads ([`bounds_region`]).
@@ -9386,6 +9349,11 @@ fn band_try(
             return Ok(None);
         };
         chain.push(first);
+        let mut junctions = BTreeSet::new();
+        for r in runs {
+            metered(work.budget, work.stop, 1)?;
+            junctions.insert(r.junction);
+        }
         for i in 2..n - 2 {
             let Some(mut p) = meet(work, i, &cap_s)? else {
                 return Ok(None);
@@ -9400,7 +9368,7 @@ fn band_try(
                 .ok_or_else(|| absent((*spoke).into()))?
                 .ends();
             let far = ends.into_iter().find(|v| *v != j);
-            let stays = far.filter(|v| !runs.iter().any(|r| r.junction == *v));
+            let stays = far.filter(|v| !junctions.contains(v));
             if let Some(far) = stays.map(&point).transpose()?
                 && p.distance(far) <= tol
             {

@@ -791,7 +791,7 @@ fn closed(
     );
     work.held = Held::of(body, faces);
     let gone: BTreeSet<_> = faces.iter().copied().collect();
-    let mut cycles = super::cycles(&super::bounds(work.body, &gone).unwrap()).unwrap();
+    let mut cycles = super::cycles(&super::bounds(&work, &gone).unwrap()).unwrap();
     let n = cycles.len();
     cycles.rotate_left(turn % n);
     let out = super::close(
@@ -3537,7 +3537,7 @@ fn met_on(
     let mut work = planning(body, of, &mut budget, &stop, Distances::Automatic);
     work.held = Held::of(body, &[cap]);
     let gone = BTreeSet::from([cap]);
-    let cycles = super::cycles(&super::bounds(work.body, &gone).unwrap()).unwrap();
+    let cycles = super::cycles(&super::bounds(&work, &gone).unwrap()).unwrap();
     let runs: Vec<super::Run> = cycles[0]
         .iter()
         .map(|b| super::Run {
@@ -4273,6 +4273,12 @@ fn a_bands_end_is_the_place_that_moves_its_junctions_least() {
     assert_eq!(ask(&three, 3, &go).0.unwrap(), Some(near.1));
     let short = ask(&three, 2, &go).0.unwrap_err();
     assert!(short.spent(), "{short:?}");
+    // the last of a long list ties, and the second look at it is not paid again
+    let mut long = vec![far; 1000];
+    long[0] = near;
+    assert_eq!(ask(&long, 1000, &go).0.unwrap(), Some(near.1));
+    long[999] = alike;
+    assert_eq!(ask(&long, 1000, &go).0.unwrap(), None);
     let set = Stop::new();
     set.set();
     let stopped = ask(&three, u64::MAX, &set).0;
@@ -4335,4 +4341,161 @@ fn a_bands_spokes_pass_an_end_only_together() {
     set.set();
     let stopped = ask([9.; 4], &both, u64::MAX, &set).0;
     assert!(matches!(stopped, Err(LocalError::Stopped)), "{stopped:?}");
+}
+
+/// PF11365. The starts of a gap's open bands are those the repeated faces leave, for every order of up to
+/// eight runs of up to eight faces, against each start read run by run.
+#[test]
+fn a_gaps_bands_start_where_no_face_comes_round_twice() {
+    use super::lone::{Orders, orders};
+    // each order once but for the faces' names: a new face has the least number not used yet, and
+    // either kind
+    fn each(round: &mut Vec<usize>, n: usize, tell: &mut impl FnMut(&[usize])) {
+        if round.len() == n {
+            if round.first() != round.last() {
+                tell(round);
+            }
+            return;
+        }
+        let new = round.iter().map(|f| f / 2 + 1).max().unwrap_or(0);
+        for f in 0..2 * new + 2 {
+            let other = f ^ 1;
+            if round.last() != Some(&f) && !round.contains(&other) {
+                round.push(f);
+                each(round, n, tell);
+                round.pop();
+            }
+        }
+    }
+    // as the closure reads the runs from one start, a face of even number a plane
+    let read = |round: &[usize], t: usize| -> Option<bool> {
+        let n = round.len();
+        let at = |i: usize| round[(t + i) % n];
+        let mut seen = BTreeSet::from([at(0)]);
+        let mut back = false;
+        for i in 2..n - 1 {
+            if !seen.insert(at(i)) {
+                back = i == n - 2 && at(i) == at(2) && at(i).is_multiple_of(2);
+                if !back {
+                    return None;
+                }
+            }
+        }
+        (!seen.contains(&at(1)) && !seen.contains(&at(n - 1))).then_some(back)
+    };
+    let mut count = [0_usize; 3];
+    for n in 2..=8 {
+        each(&mut Vec::new(), n, &mut |round| {
+            let got = orders(round, |f| f.is_multiple_of(2), &mut || Ok(())).unwrap();
+            let want: Vec<(usize, bool)> = if n < 5 {
+                Vec::new()
+            } else {
+                (0..n)
+                    .filter_map(|t| read(round, t).map(|b| (t, b)))
+                    .collect()
+            };
+            let got = match got {
+                Orders::Every => (0..n).map(|t| (t, false)).collect(),
+                Orders::Only(starts) => starts,
+            };
+            assert_eq!(got, want, "{round:?}");
+            count[want.len().min(2)] += 1;
+        });
+    }
+    assert!(count.iter().all(|c| *c > 100), "{count:?}");
+}
+
+/// PF11365. A long gap whose last runs rule every band out costs one step a run, and is short or stopped
+/// at any of them.
+#[test]
+fn a_long_gaps_late_miss_is_paid_and_stopped() {
+    use super::lone::{Orders, orders};
+    let n = 20_000;
+    let mut round: Vec<usize> = (0..n).collect();
+    round[n - 1] = 7;
+    let mut used = 0;
+    let got = orders(&round, |_| true, &mut || {
+        used += 1;
+        Ok(())
+    });
+    assert_eq!(got.unwrap(), Orders::Only(Vec::new()));
+    assert_eq!(used, n);
+    for cut in [0, 1, n / 2, n - 1] {
+        let (mut budget, stop) = (Budget::new(cut as u64), Stop::new());
+        let short = orders(&round, |_| true, &mut || {
+            super::metered(&mut budget, &stop, 1)
+        });
+        assert!(short.unwrap_err().spent(), "{cut}");
+        // the stop set after `cut` runs ends the walk at the next
+        let (mut budget, mut used) = (Budget::unlimited(), 0);
+        let stopped = orders(&round, |_| true, &mut || {
+            if used == cut {
+                stop.set();
+            }
+            used += 1;
+            super::metered(&mut budget, &stop, 1)
+        });
+        assert!(matches!(stopped, Err(LocalError::Stopped)), "{cut}");
+        assert_eq!(used, cut + 1);
+    }
+}
+
+/// PF11365. A gap is read once however often it is asked, on its own edges alone, and a short grant or a
+/// stop at any step of the read is the answer.
+#[test]
+fn a_gap_is_read_once_for_all_that_ask() {
+    use super::lone::alone;
+    use scx_planar::{Region, Segment};
+    let doc = Document::default();
+    let n = 200;
+    let at = |i: usize| {
+        let (s, c) = fmath::sin_cos(core::f64::consts::TAU * (i % n) as f64 / n as f64);
+        Point2::new(50. * c, 50. * s)
+    };
+    let sides = (0..n).map(|i| Segment::line(at(i), at(i + 1))).collect();
+    let body = scx_make::extrude(
+        &Region::new(sides, vec![], doc.resolution()).unwrap(),
+        &upright(),
+        scx_make::Span::new(mm(0.), mm(5.)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let top = body
+        .faces()
+        .find(|f| f.uses().count() == n && f.uses().all(|u| u.edge().start().point().z > 4.))
+        .unwrap()
+        .id();
+    let steps = |of: &[FaceId]| {
+        let mut used = 0_usize;
+        let read = alone(&body, &[top], of, &mut || {
+            used += 1;
+            Ok(())
+        });
+        assert_eq!(read.unwrap(), None);
+        used
+    };
+    let once = steps(&[top]);
+    assert!(once > 3 * n && once < 6 * n, "{once}");
+    assert_eq!(steps(&[top; 1000]), once + 999);
+    assert_eq!(steps(&[]), 0);
+    let go = Stop::new();
+    for cut in 0..once {
+        let mut budget = Budget::new(cut as u64);
+        let short = super::one_band_alone(&body, &[top], &[top], &mut budget, &go);
+        assert!(short.unwrap_err().spent(), "{cut}");
+        let (stop, mut budget, mut used) = (Stop::new(), Budget::unlimited(), 0);
+        let stopped = alone(&body, &[top], &[top], &mut || {
+            if used == cut {
+                stop.set();
+            }
+            used += 1;
+            super::metered(&mut budget, &stop, 1)
+        });
+        assert!(matches!(stopped, Err(LocalError::Stopped)), "{cut}");
+        assert_eq!(used, cut + 1);
+    }
+    let mut budget = Budget::new(once as u64);
+    let whole = super::one_band_alone(&body, &[top], &[top], &mut budget, &go);
+    assert_eq!(whole.unwrap(), None);
 }

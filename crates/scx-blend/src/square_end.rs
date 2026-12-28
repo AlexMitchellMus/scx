@@ -69,7 +69,8 @@ enum Read {
     /// The blend's square end.
     End(SquareEnd),
     /// A support of the blend, that passes for its end but for the smooth way the blend's edges leave
-    /// it ([`leads_off`]). To which side they do is rounding, so on another radius it may not pass.
+    /// it ([`leads_off`]). To which side they do is rounding, so on another radius it may not pass: there
+    /// it is not read at all.
     Support(SquareEnd),
 }
 
@@ -281,9 +282,11 @@ fn whole(
     }))
 }
 
-/// Whether an edge that sets out from a flat of normal `n` along the unit `way` leaves it: by more than
-/// `tol` over all of its length `long`. If not, it leaves the flat smoothly. So the two edges a round
-/// ends in leave the round's own support, which is no end of it, and to which side is rounding alone.
+/// Whether an edge that sets out from a flat of normal `n` along the unit `way` leaves it: whether its
+/// first tangent, followed for `long`, the distance between its two ends, comes away from the flat by
+/// more than `tol`. That is not how far the edge itself gets, which a curved one does later. If not, it
+/// leaves the flat smoothly, as the two edges a round ends in leave the round's own support, which is no
+/// end of it; to which side is rounding alone.
 fn leads_off(way: Vec3, long: f64, n: Vec3, tol: f64) -> bool {
     way.dot(n).abs() * long > tol
 }
