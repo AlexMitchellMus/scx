@@ -874,13 +874,6 @@ fn column_spans(s: &Surface, base: f64, v: Ivl, level: Option<f64>) -> Vec<(End,
     out
 }
 
-/// How far a span cell's box may pass a line, as a part of its place, to be read by one formula
-/// ([`Engine::rim`]): some roundings. Only cost hangs on it, never the bound.
-const RIM: f64 = 256.0 * f64::EPSILON;
-
-/// The place, the bound and the direction that [`Engine::rim`] finds.
-type Rim = (Point2, Ivl, bool);
-
 /// The lines across which `s` may not be smooth, strictly inside `(lo, hi)`: an analytic
 /// kind's arc joins (its uv is the rational quarter arcs', C1 at a join: each arc's formula
 /// continued past its end is the circle at other angles) and a NURBS surface's inner knots.
@@ -1856,71 +1849,6 @@ impl<'a> Engine<'a, '_> {
         if top { h.product_top(&jac) } else { h * jac }
     }
 
-    /// The integral of a span cell over the box `[u] x [v]`, in the ranges of its factors: along a
-    /// crease `u'` is zero and so is the integral, which the series' product of `x_t y_s` and
-    /// `x_s y_t`, each read alone, does not show however far `t` is split.
-    ///
-    /// And where the box passes lines by its rounding alone ([`RIM`]), a place on the one patch
-    /// that holds the rest of it, a bound on what the cell's integral changes when that patch's
-    /// formula reads all of it, and whether most of that is past a line of `u`. `None` where it
-    /// passes them by more, where the rounding is all of the cell, or where a formula has no
-    /// bound.
-    ///
-    /// The integrand is `g(u, v) u' (b - a)`, and the two readings differ only where `u` or `v`
-    /// is in the rim past the patch, by the width of the hull that holds `g` of both. For each
-    /// `s`, `|u'|` over the `t` with `u` in the rim integrates to the rim's width where `u` does
-    /// not turn, and to `|u'| dt` at most; for each `t`, `|b - a|` over the `s` with `v` in it,
-    /// to its width.
-    fn rim(
-        fc: Face<'a>,
-        flux: Flux,
-        (u, v): (Ivl, Ivl),
-        (du, long): (Ivl, Ivl),
-        (dt, ds): (Ivl, Ivl),
-    ) -> Result<(Ivl, Option<Rim>), MassError> {
-        let s = fc.surface();
-        let Some(parts) = patches(s, u, v) else {
-            return Ok((Ivl::whole(), None));
-        };
-        let range = |u, v, near| -> Result<Ivl, MassError> {
-            let phi = eval(fc, &Ser::<SMALL>::var_t(u, 1), &Ser::var_s(v, 1), near)?;
-            Ok(Self::integrand(&phi, flux, false).at(0, 0))
-        };
-        let mut g: Option<Ivl> = None;
-        for q in &parts {
-            let r = range(q.u, q.v, q.near())?;
-            g = Some(g.map_or(r, |x| x.hull(r)));
-        }
-        let Some(g) = g.filter(|g| g.is_finite()) else {
-            return Ok((Ivl::whole(), None));
-        };
-        let all = g * (du * dt) * (long * ds);
-        let holds = |x: Ivl, m: f64| x.lo <= m && m <= x.hi;
-        let own = (parts.iter()).find(|q| holds(q.u, u.mid()) && holds(q.v, v.mid()));
-        let Some(own) = own else {
-            return Ok((all, None));
-        };
-        // How far `x` passes the part `of` it on the patch.
-        let past = |x: Ivl, of: Ivl| {
-            (Ivl::from(x.hi) - Ivl::from(of.hi)) + (Ivl::from(of.lo) - Ivl::from(x.lo))
-        };
-        let (ru, rv) = (past(u, own.u), past(v, own.v));
-        let small = |r: Ivl, x: Ivl| r.hi <= RIM * mag(x).hi.max(1.0);
-        if !(small(ru, u) && small(rv, v)) {
-            return Ok((all, None));
-        }
-        let near = own.near();
-        let both = g.hull(range(u, v, near)?);
-        let run = mag(du) * dt;
-        let turns = du.lo < 0.0 && 0.0 < du.hi;
-        let ru = if turns || run.hi < ru.hi { run } else { ru };
-        let (by_u, by_v) = (ru * mag(long) * ds, rv * run);
-        let (area, whole) = (by_u + by_v, run * mag(long) * ds);
-        let out = (Ivl::from(both.hi) - Ivl::from(both.lo)) * area;
-        let kept = out.is_finite() && area.hi < whole.hi;
-        Ok((all, kept.then_some((near, out, by_u.hi >= by_v.hi))))
-    }
-
     fn span(
         &mut self,
         cell: &mut Cell,
@@ -2019,21 +1947,38 @@ impl<'a> Engine<'a, '_> {
             (va, vb, vr, (on_u, on_v)) = reads(u, vt);
         }
         // A cell that ends on a net's line, or runs along one, passes it by its range's rounding
-        // however far it is split: one formula reads it all, and `rim` holds what that leaves out.
-        // Not where a join may lie inside, at no float (`hidden`): `rim` is proved for a smooth trim.
-        // No test shows it: without it other cells are split, but no range was found to be wrong.
-        let hidden = matches!(trace, Trace::Trim) && self.piece_loose(piece, face, (t0, t1), n);
+        // however far it is split: one formula reads it all, and `rim` bounds what that leaves out.
+        // Nothing is read where the lines cannot all be told: `patches` gives no part there.
         let (mut factors, mut one) = (Ivl::whole(), None);
-        if (on_u || on_v) && cuts.is_empty() && !hidden && patch::net_of(surface).is_some() {
+        // perf: one unit more than without `rim`, and one part in four over a few.
+        let on_net = (on_u || on_v) && patch::net_of(surface).is_some();
+        let mut parts = None;
+        if on_net {
             self.charge(face, 1)?;
-            let c = trace.coeffs(&mut self.memo, &p, Ivl::new(t0, t1), 1);
-            let du = c.get(1).map_or(Ivl::whole(), |x| x[0]);
-            let area = (Ivl::from(t1) - Ivl::from(t0), Ivl::from(s1) - Ivl::from(s0));
-            (factors, one) = Self::rim(fc, flux, (u, vr), (du, vb - va), area)?;
+            parts = patches(surface, u, vr);
         }
-        if let Some((_, rim, _)) = one {
-            sliver = sliver + either_way(rim, w);
-        } else if on_u || on_v {
+        if let Some(parts) = &parts {
+            self.pay(face, parts.len() as u64 / 4 * work(1))?;
+            // perf: few cells come here, and the count walks the trim's knots.
+            let hits = match (trace, p.path) {
+                (Trace::Trim, Path::Curve(c)) => {
+                    self.pay(face, walked(spline_knots(c, t0, t1)))?;
+                    line_hits(c, t0, t1)
+                }
+                _ => 1.0,
+            };
+            let du = trace
+                .coeffs(&mut self.memo, &p, Ivl::new(t0, t1), 1)
+                .get(1)
+                .map_or(Ivl::whole(), |c| c[0]);
+            let run = Run {
+                u: (du, Ivl::from(t1) - Ivl::from(t0)),
+                v: (vb - va, Ivl::from(s1) - Ivl::from(s0)),
+                hits,
+            };
+            (factors, one) = rim(fc, flux, parts, (u, vr), &run)?;
+        }
+        if (on_u || on_v) && one.is_none() {
             // Over a line where the surface may not be smooth: the integrand's range,
             // hulled over each patch the cell meets, times the cell's area.
             // Along `t` when `u` is on the line, or when `v` is and its range over the cell
@@ -2050,7 +1995,10 @@ impl<'a> Engine<'a, '_> {
             cell.split_t = on_u || (on_v && from_t >= from_s) || !cuts.is_empty();
             self.charge(face, 1)?;
             let memo = &mut self.memo;
-            let Some(near) = patches(surface, u, vr) else {
+            if !on_net {
+                parts = patches(surface, u, vr);
+            }
+            let Some(near) = parts else {
                 // Too many patches to read one by one. Where most of them are `v`'s lines
                 // and the cell's `v` span comes more from `s` than from `t`, only splitting
                 // `s` takes it under the cap: a trim running along a `u` line straddles it
@@ -2134,7 +2082,7 @@ impl<'a> Engine<'a, '_> {
             };
             return Ok(());
         }
-        let near = one.map_or_else(|| Patch { u, v: vr }.near(), |x| x.0);
+        let near = (one.as_ref()).map_or_else(|| Patch { u, v: vr }.near(), |r| r.near);
         let sm = s0 + (s1 - s0) / 2.0;
         let (mut taylor, mut rem) = (Ivl::from(0.0), Ivl::from(0.0));
         let (mut wt, mut ws) = (0.0, 0.0);
@@ -2161,7 +2109,14 @@ impl<'a> Engine<'a, '_> {
             ws += part.3;
             from = to;
         }
-        let value = (taylor + rem) * Ivl::from(p.sign * w) + sliver;
+        let mut value = (taylor + rem) * Ivl::from(p.sign * w);
+        if let Some(r) = &one {
+            value = value + either_way(r.past, w);
+            if factors.is_finite() {
+                value = intersect(value, factors * Ivl::from(p.sign * w));
+            }
+        }
+        let value = value + sliver;
         cell.value = if value.is_finite() {
             value
         } else {
@@ -2176,15 +2131,6 @@ impl<'a> Engine<'a, '_> {
         } else {
             cell.depth.is_multiple_of(2)
         };
-        // Where the rim is most of the width, only the direction that takes parts of the cell
-        // clear of the line narrows their sum.
-        if let Some((_, rim, by_u)) = one
-            && 4.0 * rim.hi * w.abs() > value.hi - value.lo
-        {
-            let dv = vb - va;
-            let from_t = s0.abs().max(s1.abs()) * (dv.hi - dv.lo);
-            cell.split_t = by_u || from_t >= (s1 - s0) * dv.mag();
-        }
         Ok(())
     }
 
@@ -2926,12 +2872,12 @@ impl<'a> Engine<'a, '_> {
 
     /// The rigorous sum: every cell and the caps, rounded outward.
     fn total(&self) -> Ivl {
-        self.cells.iter().fold(self.set.caps, |a, c| a + c.value)
+        summed(self.set.caps, self.cells.iter().map(|c| c.value))
     }
 
     /// The rigorous sum without the caps' bound: what refining narrows.
     fn inner(&self) -> Ivl {
-        self.cells.iter().fold(self.set.whole, |a, c| a + c.value)
+        summed(self.set.whole, self.cells.iter().map(|c| c.value))
     }
 
     /// Refines until `done` holds of the enclosure, the cell cap, or the floor.
@@ -3060,6 +3006,27 @@ fn closed_cell(
         Path::Curve(_) => return None,
     };
     value.is_finite().then_some(value)
+}
+
+/// `from` and all of `values`, their roundings added up on their own and only the total rounded
+/// outward: rounded outward one by one, the sum of a body's many cells would be the wider the more
+/// there are.
+fn summed(from: Ivl, values: impl Iterator<Item = Ivl> + Clone) -> Ivl {
+    let zero = Ivl::from(0.0);
+    let (mut lo, mut hi) = ((from.lo, zero), (from.hi, zero));
+    for v in values.clone() {
+        for (sum, x) in [(&mut lo, v.lo), (&mut hi, v.hi)] {
+            let (s, rest) = two_sum(sum.0, x);
+            *sum = (s, sum.1 + Ivl::from(rest));
+        }
+    }
+    let (lo, hi) = (Ivl::from(lo.0) + lo.1, Ivl::from(hi.0) + hi.1);
+    if lo.is_finite() && hi.is_finite() {
+        Ivl::new(lo.lo, hi.hi)
+    } else {
+        // An unbounded value, or a sum that overflows, has no exact rest.
+        values.fold(from, |a, v| a + v)
+    }
 }
 
 /// The intersection of two enclosures of the same value (the second when they miss, which
@@ -3215,6 +3182,111 @@ fn overrun(s: &Surface, (u, v): (Ivl, Ivl), (du, dv): (Ivl, Ivl), slips: [f64; 2
         turn,
         step,
     })
+}
+
+/// How far a span cell runs over its box.
+struct Run {
+    /// `u'` and the length of `t`.
+    u: (Ivl, Ivl),
+    /// `b - a` and the length of `s`.
+    v: (Ivl, Ivl),
+    /// How often its trace crosses one line at most ([`line_hits`]).
+    hits: f64,
+}
+
+/// How a span cell that passes a net's lines by a rounding is read ([`rim`]).
+struct Rim {
+    /// The place whose patch's formula stands for the surface over all of the cell.
+    near: Point2,
+    /// How much of the flux that leaves out at most.
+    past: Ivl,
+}
+
+/// The integral of a span cell over the box `[u] x [v]` and its `parts`, one for each patch
+/// ([`patches`]), in the ranges of its factors: along a crease `u'` is zero and so is the
+/// integral, which the series' product of `x_t y_s` and `x_s y_t`, each read alone, does not show
+/// however far `t` is split. And, where the box passes each of its lines by no more than a
+/// rounding, how one patch's formula reads all of it. No [`Rim`] where a line is passed by more,
+/// or where the rounding is all of the cell.
+///
+/// The integrand is `g(u, v) u' (b - a)`, `g = (z0 - z) (x_u y_v - x_v y_u)`. Over the part of the
+/// box past a line it is wrong by the two formulas' `g` apart, times that part's area as the cell
+/// runs over it: for each `s`, `|u'|` over the `t` with `u` in the part integrates to the part's
+/// width as often as the trace crosses it, and to `|u'| dt` at most; for each `t`, `|b - a|` over
+/// the `s` with `v` in it, to its width.
+///
+/// A join of the trim inside the cell, told or at no float ([`Corners`]), changes none of it: the
+/// trim is continuous, `u'` is the hull over every span that the cell meets, and the crossings are
+/// counted span by span ([`line_hits`]).
+fn rim(
+    face: Face<'_>,
+    flux: Flux,
+    parts: &[Patch],
+    (u, v): (Ivl, Ivl),
+    run: &Run,
+) -> Result<(Ivl, Option<Rim>), MassError> {
+    let s = face.surface();
+    let holds = |x: Ivl, m: f64| x.lo <= m && m <= x.hi;
+    let own = (parts.iter()).find(|q| holds(q.u, u.mid()) && holds(q.v, v.mid()));
+    let g = |q: &Patch, near: Point2| -> Result<Ivl, MassError> {
+        let (x, y) = (Ser::<SMALL>::var_t(q.u, 1), Ser::var_s(q.v, 1));
+        Ok(Engine::integrand(&eval(face, &x, &y, near)?, flux, false).at(0, 0))
+    };
+    let (ran_u, ran_v) = (mag(run.u.0) * run.u.1, mag(run.v.0) * run.v.1);
+    // How far the cell runs over a part `x` past a line, `None` where that is no rounding.
+    let over = |axis, x: Ivl, hits: f64, ran: Ivl| {
+        let long = patch::net_of(s).map_or(1.0, |n| {
+            let (a, b) = n.knot_vector(axis).ends();
+            b - a
+        });
+        let width = Ivl::from(x.hi) - Ivl::from(x.lo);
+        let most = width * Ivl::from(hits);
+        (width.hi <= scx_num::domain::cut_rounding(long, x.lo)).then_some(if most.hi < ran.hi {
+            most
+        } else {
+            ran
+        })
+    };
+    let zero = Ivl::from(0.0);
+    let (mut all, mut past, mut area) = (None::<Ivl>, Some(zero), zero);
+    for q in parts {
+        let there = g(q, q.near())?;
+        all = Some(all.map_or(there, |x| x.hull(there)));
+        let (Some(own), Some(sum)) = (own, past) else {
+            past = None;
+            continue;
+        };
+        let (on_u, on_v) = (q.u != own.u, q.v != own.v);
+        if !(on_u || on_v) {
+            continue;
+        }
+        let past_u = on_u.then(|| over(ParamAxis::U, q.u, run.hits, ran_u));
+        let past_v = on_v.then(|| over(ParamAxis::V, q.v, 1.0, ran_v));
+        past = match (past_u.unwrap_or(Some(ran_u)), past_v.unwrap_or(Some(ran_v))) {
+            (Some(x), Some(y)) => {
+                // Both bound it: past a line of `u`, and past one of `v`.
+                let ran = if !on_v || (on_u && (x * ran_v).hi < (ran_u * y).hi) {
+                    x * ran_v
+                } else {
+                    ran_u * y
+                };
+                area = area + ran;
+                Some(sum + mag(there - g(q, own.near())?) * ran)
+            }
+            _ => None,
+        };
+    }
+    let all = all.unwrap_or(Ivl::whole()) * (run.u.0 * run.u.1) * (run.v.0 * run.v.1);
+    let all = if all.is_finite() { all } else { Ivl::whole() };
+    let whole = (ran_u * ran_v).hi;
+    let rim = own
+        .zip(past)
+        .filter(|(_, past)| past.is_finite() && area.hi < whole);
+    let rim = rim.map(|(own, past)| Rim {
+        near: own.near(),
+        past,
+    });
+    Ok((all, rim))
 }
 
 /// How far a knot line that `x` reaches along `axis` may lie from its place, by rounding, on the
@@ -5054,6 +5126,131 @@ mod tests {
         // More than are read: not told, which leaves the bound open.
         let far = lines_along(&s, Dir::U, (0.0, 32.0 * 1e6), |_| Ok(()));
         assert_eq!(far.unwrap(), None);
+    }
+
+    /// Many values add up to their own widths and a rounding of the sum, not one of each; and one
+    /// without a bound leaves the sum without one.
+    #[test]
+    fn a_sum_of_many_cells_rounds_once() {
+        // Whole numbers of `2^-60`, so that the exact sums are integers.
+        let unit = 1.0 / (1_u64 << 60) as f64;
+        let cells: Vec<(i128, i128)> = (0..50_000_i128)
+            .map(|i| {
+                let at = (i * 7_919 % 1_000_003 - 500_000) * (1 << 30) + i;
+                (at, at + i % 3)
+            })
+            .collect();
+        let value = |&(a, b): &(i128, i128)| Ivl::new(a as f64 * unit, b as f64 * unit);
+        let exact = (cells.iter()).fold((0, 0), |s: (i128, i128), c| (s.0 + c.0, s.1 + c.1));
+        let sum = summed(Ivl::from(0.0), cells.iter().map(value));
+        let told = |x: f64| (x / unit) as i128;
+        assert!(
+            told(sum.lo) <= exact.0 && exact.1 <= told(sum.hi),
+            "{sum:?} {exact:?}"
+        );
+        let wide = (sum.hi - sum.lo) - (exact.1 - exact.0) as f64 * unit;
+        assert!(wide <= 8.0 * f64::EPSILON * sum.mag(), "{wide:e} {sum:?}");
+        let one_by_one = cells.iter().map(value).fold(Ivl::from(0.0), |a, v| a + v);
+        assert!(one_by_one.hi - one_by_one.lo > sum.hi - sum.lo);
+        let open = [Ivl::from(1.0), Ivl::whole(), Ivl::from(2.0)];
+        assert!(!summed(Ivl::from(0.0), open.into_iter()).is_finite());
+        let over = [Ivl::from(f64::MAX), Ivl::from(f64::MAX)];
+        assert_eq!(summed(Ivl::from(0.0), over.into_iter()).hi, f64::INFINITY);
+    }
+
+    /// A cell on a crease holds its integral with joins of its trim inside: told ones, and those of
+    /// a trim on another parameter, at no float. In the middle the trim runs along the line, so its
+    /// derivative there alone would say that the cell is empty.
+    #[test]
+    fn a_cell_on_a_crease_holds_what_its_trim_does_across_its_joins() {
+        use scx_curve::{Chart, ChartKind, OnChart, ParamShift, shifted_nurbs};
+        let (d, short, steep) = (3e-12, 1e-10, 1e6);
+        let s = creased(
+            &[(0.0, 0.0), (1.0, 1.0), (1.0 + short, 1.0 + short * steep)],
+            Dir::U,
+            false,
+        );
+        let (b, top) = topped(s);
+        let face = b.faces().find(|f| f.id() == top).unwrap();
+        let points = [-d, d, d, -d].into_iter().zip(0..);
+        let points: Vec<[f64; 2]> = points
+            .map(|(x, i)| [1.0 + x, 0.1 + 0.8 * f64::from(i) / 3.0])
+            .collect();
+        let plain = polyline(points.clone());
+        // The same path through a plane's chart, on the parameter that `shift` gives.
+        let shift = ParamShift::try_affine(0.1, 1.0 / 3.0).unwrap();
+        let Curve2::Nurbs(n) = &plain else { panic!() };
+        let c = scx_nurbs::NurbsCurve::new(
+            n.knot_vector().clone(),
+            points.iter().map(|&[u, v]| [u, v, 0.0]).collect(),
+            None,
+        );
+        let c = shifted_nurbs(&c.unwrap(), ParamShift::NONE).unwrap();
+        let chart = Chart::new(
+            scx_num::frame::Frame::WORLD,
+            Sense::Forward,
+            ChartKind::Plane,
+        );
+        let ends = [points[0], points[3]].map(|[u, v]| Point2::new(u, v));
+        let over = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+        let on = OnChart::new(Curve::Nurbs(Arc::new(c)), chart.unwrap(), over, ends).unwrap();
+        let moved = Curve2::OnChart(Arc::new(on.reparametrized(shift).unwrap()));
+        // `h x_u u' v`, `h = -4`, `x_u` one before the line and `steep` past it.
+        let area = |a: f64, b: f64| (b - a) * (0.1 + 0.4 * (a + b));
+        let sides = |low: f64, high: f64| low + steep * high;
+        let rise = sides(area(0.0, 1.0 / 6.0), area(1.0 / 6.0, 1.0 / 3.0));
+        let fall = sides(area(5.0 / 6.0, 1.0), area(2.0 / 3.0, 5.0 / 6.0));
+        let exact = -4.0 * 6.0 * d * (rise - fall);
+        assert!(exact > 4e-6);
+        for (c, told) in [(&plain, true), (&moved, false)] {
+            let (lo, hi) = if told {
+                (0.0, 1.0)
+            } else {
+                (shift.apply(0.0), shift.apply(1.0))
+            };
+            let mut set = one_face(face, vec![piece_of(c, (lo, hi))], Vec::new());
+            let joins = if told {
+                sure_joins(c, lo, hi)
+            } else {
+                Vec::new()
+            };
+            let corners = Corners::of(c, lo, hi, ORDER);
+            assert_eq!(joins.len() == 2, told);
+            assert_eq!(corners.within(lo, hi, 1), !told);
+            set.faces[0].piece_joins = vec![joins];
+            set.faces[0].piece_corners = vec![Arc::new(corners)];
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut e = unlaid(set, Meter::new(&mut budget, &stop));
+            for order in [FIRST_ORDER, ORDER] {
+                let mut cell = Cell {
+                    kind: Kind::Span {
+                        face: 0,
+                        piece: 0,
+                        a: End::Const(0.0),
+                        b: End::Curve,
+                        s0: 0.0,
+                        s1: 1.0,
+                        order,
+                    },
+                    t0: lo,
+                    t1: hi,
+                    depth: 0,
+                    value: Ivl::whole(),
+                    rem: 0.0,
+                    split_t: true,
+                    stuck: false,
+                };
+                e.evaluate(&mut cell).unwrap();
+                let v = cell.value;
+                // The trim's floats are `1e-16` off its numbers, which the steep span makes `4e-10`.
+                let near = Ivl::new(v.lo - 2e-9, v.hi + 2e-9);
+                assert!(
+                    near.lo <= exact && exact <= near.hi,
+                    "{told} {order}: {v:?} {exact:e}"
+                );
+                assert!(v.hi - v.lo < 1e-3, "{told} {order}: {v:?}");
+            }
+        }
     }
 
     /// Where the copies cannot be told apart no list says that nothing is crossed: at `2^53` periods

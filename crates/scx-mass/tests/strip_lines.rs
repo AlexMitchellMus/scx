@@ -16,10 +16,11 @@
 use scx_brep::op::Scratch;
 use scx_brep::record::{EdgeShape, UseGeom};
 use scx_brep::{Brep, Document, Draft};
-use scx_curve::Curve2;
+use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart, ParamShift};
 use scx_mass::{Settle, Sign, enclose_volume, volume_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -416,15 +417,82 @@ fn a_huge_first_cell_does_not_hide_a_narrow_enclosure() {
     assert!(v.settle == Settle::Reached && v.cells < 200, "{v:?}");
 }
 
+/// Each spline trim of `d` on another parameter, `shift`'s: the joins of the same path then lie
+/// between floats.
+fn on_another_parameter(d: &mut Draft, b: &Brep, shift: ParamShift) {
+    for f in b.faces() {
+        for l in &mut d.face_mut(f.id()).unwrap().loops {
+            for u in &mut l.uses {
+                let UseGeom::Pcurve { curve, .. } = &mut u.geom else {
+                    continue;
+                };
+                let Curve2::Nurbs(n) = &*curve else { continue };
+                let mut knots: Vec<f64> = n.knots().iter().map(|&t| shift.unapply(t)).collect();
+                // Held a little past either end: the moved ends round.
+                let last = knots.len() - 1;
+                knots[0] -= 1e-6;
+                knots[last] += 1e-6;
+                let over = Extent1d::new(knots[0], knots[last]).unwrap();
+                let knots = [&knots[..1], &knots[..], &knots[last..]].concat();
+                let uv = n.points();
+                let held = [&uv[..1], uv, &uv[uv.len() - 1..]].concat();
+                let ends = [held[0], held[held.len() - 1]].map(|[u, v]| Point2::new(u, v));
+                let points = held.iter().map(|&[u, v]| [u, v, 0.0]).collect();
+                let c = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+                let chart = Chart::new(Frame::WORLD, Sense::Forward, ChartKind::Plane).unwrap();
+                let on = OnChart::new(Curve::Nurbs(Arc::new(c)), chart, over, ends).unwrap();
+                *curve = Curve2::OnChart(Arc::new(on.reparametrized(shift).unwrap()));
+            }
+        }
+    }
+}
+
+/// A trim that turns about a crease, inside cells that one formula reads: at knots, and at joins
+/// that no float tells. It passes the line by less than its place is told to, onto a steep span.
+#[test]
+fn a_trim_that_turns_on_a_crease_holds_its_volume() {
+    let short = 1e-10;
+    for lean in [0.0, 0.25] {
+        for d in [0.0, 1e-15, 3e-12] {
+            // To and fro over the line, by unlike slopes on the two sides of each join.
+            let turns = [0.0, 0.07, 0.31, 0.3125, 0.5, 0.77, 1.0];
+            let trim = (turns.iter().enumerate())
+                .map(|(i, &s)| (s, if i % 2 == 0 { -d } else { d }))
+                .collect();
+            let body = Body {
+                rows: vec![[-4.0, -4.0, 0.0], [0.0, 0.0, 0.0], [short, 1e-4, 0.0]],
+                trim,
+                lean,
+                ..past_a_line([4.0, 5.0, 6.0], 0.0, false)
+            };
+            for (by, stretch) in [(0.0, 1.0), (0.7, 1.0), (0.1, 1.0 / 3.0), (-0.3, 1.9)] {
+                let (mut draft, plain) = (body.draft(), body.build());
+                let shift = ParamShift::try_affine(by, stretch).unwrap();
+                if shift != ParamShift::NONE {
+                    on_another_parameter(&mut draft, &plain, shift);
+                }
+                let b = draft.finish(&Document::default()).unwrap().0;
+                let mut budget = Budget::unlimited();
+                let v = enclose_volume(&b, 1e-7, &mut budget, &Stop::new()).unwrap();
+                let told = v.settle == Settle::Reached && v.cells < 200;
+                assert!(v.holds(120.0) && told, "{lean} {d:e} {by} {stretch}: {v:?}");
+            }
+        }
+    }
+}
+
 /// A body with no line passed keeps its cells, and its range to the bit.
 #[test]
 fn a_body_with_no_line_passed_keeps_its_range() {
     let b = generate(Kind::Cone, 1, 1).unwrap().draft;
     let b = b.finish(&Document::default()).unwrap().0;
     let v = enclose_volume(&b, 1e-4, &mut Budget::unlimited(), &Stop::new()).unwrap();
-    // As the enclosure gave them before a line passed by a rounding was counted.
-    let kept = (0x4023_88a3_2782_4b8f, 0x4023_88b0_2040_fcdc, 116);
+    // The cells as before a line passed by a rounding was counted. The range was then rounded once
+    // a cell, some 90 floats wider at either end; now their sum is rounded once.
+    let once_a_cell = (0x4023_88a3_2782_4b8f, 0x4023_88b0_2040_fcdc);
+    let kept = (0x4023_88a3_2782_4bed, 0x4023_88b0_2040_fc81, 116);
     assert_eq!((v.lo.to_bits(), v.hi.to_bits(), v.cells), kept);
+    assert!(once_a_cell.0 < kept.0 && kept.1 < once_a_cell.1);
 }
 
 /// A cubic piece of a path, in units of the path's size.
