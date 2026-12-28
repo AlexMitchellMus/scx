@@ -1219,6 +1219,36 @@ pub fn asks_capture(
     crossing::Pair::of(ra, rb, tol).is_some_and(|p| p.node(tol).is_none() && p.a_rounding_apart())
 }
 
+/// Whether the section of the cylinders `a` and `b`, nearly equal and their axes not parallel,
+/// crosses the ruling of `a` through `at` on both sides of the neck there, where the walls pass
+/// within the tolerance: a seam of `a` that dips through `b` by less than the tolerance is then cut
+/// at both crossings, and not at one touch. False for any other pair, for one whose branches cross
+/// there, and for axes a rounding apart, which may be read as meeting ([`asks_capture`]).
+#[must_use]
+pub fn seam_crossed(
+    (a, ae): (&Surface, &Extent2d),
+    (b, be): (&Surface, &Extent2d),
+    acc: [Accuracy; 2],
+    res: Resolution,
+    at: Point3,
+) -> bool {
+    let (Surface::Cylinder(wall), Surface::Cylinder(other)) = (a, b) else {
+        return false;
+    };
+    let [acc_a, acc_b] = acc;
+    let tol = coincident(res, acc_a, acc_b).mm();
+    let (Some(ra), Some(rb)) = (
+        coaxial::Revolution::of(a, ae),
+        coaxial::Revolution::of(b, be),
+    ) else {
+        return false;
+    };
+    let first = wall.radius().mm() <= other.radius().mm();
+    crossing::Pair::of(&ra, &rb, tol).is_some_and(|p| {
+        p.node(tol).is_none() && !p.a_rounding_apart() && p.ruling_crossed(at, first, tol)
+    })
+}
+
 /// How [`lens_by`] certifies two NURBS nets one surface over their extents.
 type Certify<'c> = dyn FnMut(&NurbsSurface<3>, &Extent2d, &NurbsSurface<3>, &Extent2d) -> Option<Vec<Overlap>>
     + 'c;
