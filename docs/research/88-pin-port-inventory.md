@@ -177070,6 +177070,8 @@ A plane that clips a ring just inside the circle where the ring runs into its ta
   Still open, as before this row: with a seam elsewhere many of these pairs are refused, by that message or by `the pcurve writer refused a traced loop`.
 - **Walls nearly of one size** whose section comes from their axes have their seams read from the axes too, not off the stored line, as equal ones are (PF10092): 1e5 out a rounding of the coordinates is as large as the gap at the necks.
 - **Exactly the resolution apart**: walls of 5 and 5.00002, axes 1e-5 apart, whose section has a point at the lower neck. A seam there is not said to clear it.
+- **A seam beside the touch**: a bar of 5 less one of 4.9999, axes 1e-4 apart. As stored the walls miss each other by 2.3e-16 there, so the two ends of what is left stand 9.7e-8 apart: one point, and the check says `VertexNotManifold`,
+  as before at every seam but those 5e-5 beside the touch. There two arcs of the section, their ends 5e-5 apart, had been joined at a vertex on the seam, 3.5e-5 from either, and the body passed for clean. That seam no longer takes the touch's place.
 - **What it takes out of PF10947:** `scx_ssi::analytic::seam_crossed`, `Pair::ruling_crossed` and their call in `contact.rs`. `seam_past` reads the seams they read, and those that touch nothing or run on over the neck. PF10947's
   tests of bodies are as they were; its test of rulings asks `generator_past` now. Its closed form and the limit on parts (PF10282) stay.
 - **A corner** (`CORNER` in `touch_end.rs`): a neck whose bend is under `2 FIT / THETA_MAX^2`, 69.4 resolutions, is one node. A step of the march on a bend r is `THETA_MAX r` long and the trace may lie `FIT` of the resolution off

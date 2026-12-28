@@ -493,3 +493,52 @@ fn a_seam_on_the_touch_of_two_bars_is_read_by_the_section_they_are_given() {
         }
     }
 }
+
+/// PF9974: a bar of 5 less one of 4.9999, raised by 1e-4, which it touches at one neck: the ends of what is left are
+/// 1e-7 apart there at most as the walls are stored, one point at the resolution, and the check says so. The seam of
+/// the bar taken away runs through the touch or 5e-5 beside it. Beside it, two arcs of the section were joined at a
+/// vertex on that seam, 3.5e-5 from either's end, and the body passed for clean.
+#[test]
+fn a_seam_beside_the_touch_of_two_bars_joins_no_ends_over_it() {
+    let half = core::f64::consts::PI;
+    let (r, w) = (5.0, 1e-4);
+    let mm = Length::from_mm;
+    let a = bar(r, Vec3::X, Vec3::Y, 0.0, 0.5 * half);
+    let touch = Point3::new(0.0, 0.0, -r);
+    let want = 6.0 * half * r * r * r - crossed(r, r - w, -w);
+    for beside in [0.0, 1e-5, -1e-5] {
+        let (s, c) = fmath::sin_cos(half + beside);
+        let start = Point3::new(0.0, -15.0, -w);
+        let frame = Frame::new(start, Vec3::Y, Vec3::Z * c + Vec3::X * s).unwrap();
+        let b = cylinder(&frame, mm(r - w), mm(30.0), &Document::default());
+        let b = b.unwrap().body;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("{beside:e}, {proofs:?}");
+            let body = with(proofs, |cx| boolean(&a, &b, BooleanOp::Subtract, cx))
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                .body;
+            let found = with(Proofs::Prove, |cx| check(&body, cx, Scope::Full)).unwrap();
+            let [Finding::VertexNotManifold { vertex, pieces: 2 }] = found.list.as_slice() else {
+                panic!("{what}: {found:?}");
+            };
+            let at = body.vertex(*vertex).unwrap().point();
+            assert!((at - touch).length() < 1e-7, "{what}: {at:?}");
+            for e in body.edges() {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    panic!("{what}: an edge with no curve");
+                };
+                for t in [interval.min(), interval.max()] {
+                    let p = curve.point(t);
+                    let off = body.vertices().map(|v| (v.point() - p).length());
+                    let off = off.fold(f64::INFINITY, f64::min);
+                    assert!(off < 1e-6, "{what}: an end {off:e} from any vertex");
+                }
+            }
+            let mut budget = Budget::unlimited();
+            let to = RelAccuracy::new(1e-9).unwrap();
+            let v = volume(&body, to, &mut Scratch::new(), &mut budget, &Stop::new());
+            let v = v.unwrap_or_else(|e| panic!("{what}: {e:?}")).value;
+            assert!((v - want).abs() < 1e-7 * want, "{what}: {v} against {want}");
+        }
+    }
+}
