@@ -22803,7 +22803,7 @@ impl Insert<'_> {
         shaped: &mut [MadeCorner],
     ) -> Result<(), InsertError> {
         // the old edges' ends, before anything is written but the faces rolls consume
-        self.cleared = self.rolls.clear(self.draft)?;
+        self.cleared = self.rolls.clear(self.draft, budget, self.stop)?;
         self.drop_short_seams()?;
         self.lift_own_seams()?;
         self.exits = self.seam_exits(all, budget)?;
@@ -24192,8 +24192,8 @@ impl Insert<'_> {
             }
         }
         self.continued.extend(extended.iter().map(|x| x.vertex));
-        self.rolls.sweep(self.draft, &self.cleared);
-        Ok(())
+        self.rolls
+            .sweep(self.draft, &self.cleared, budget, self.stop)
     }
 
     /// Row `PF6113` (ruling D59, t2 1221zzNF): face `face`, a held chamfer's run on past its
@@ -25161,7 +25161,7 @@ impl Insert<'_> {
                         self.splits
                             .push((r.face(), news.iter().map(|u| u.edge).collect()));
                     }
-                    let (old, against) = self.rolls.replaced(r.face(), e, &self.cleared);
+                    let (old, against) = self.rolls.replaced(r.face(), e, &self.cleared)?;
                     let against = against != f.against;
                     self.replace_use(r.face(), old, &news, against)?;
                     continue;
@@ -25189,7 +25189,7 @@ impl Insert<'_> {
                     && self.uses(r.face(), e)
                     && self.creased_closed().is_none_or(|(e, _)| !f.covers(e))
                 {
-                    let (old, against) = self.rolls.replaced(r.face(), e, &self.cleared);
+                    let (old, against) = self.rolls.replaced(r.face(), e, &self.cleared)?;
                     let against = against != f.against;
                     self.replace_use(r.face(), old, &news, against)?;
                     continue;
@@ -25277,7 +25277,7 @@ impl Insert<'_> {
                         .push((r.face(), news, [first, last], ends[0]));
                     continue;
                 }
-                let (old, against) = self.rolls.replaced(r.face(), e, &self.cleared);
+                let (old, against) = self.rolls.replaced(r.face(), e, &self.cleared)?;
                 let against = against != f.against;
                 // row PF5338 s4d: a piece of a round split at a valley puts its rail in its
                 // support with the other pieces', and the lune's feet between them
@@ -26669,7 +26669,8 @@ impl Insert<'_> {
     /// holding no use of `e` nor rolled onto in its place, and rolls back onto its own face
     /// toward an end ([`Self::end_run_on_own`]).
     fn rolls_back_from(&self, face: FaceId, e: EdgeId) -> bool {
-        if self.uses(face, e) || self.rolls.replaced(face, e, &self.cleared).0 != e {
+        let stays = |x: Result<(EdgeId, bool), _>| x.is_ok_and(|x| x.0 == e);
+        if self.uses(face, e) || !stays(self.rolls.replaced(face, e, &self.cleared)) {
             return false;
         }
         self.draft.edge(e).is_some_and(|x| {
@@ -27401,7 +27402,7 @@ impl Insert<'_> {
             .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))?;
         // the pole rail lies on its support (row PF1702)
         self.draft.derive(id, Origin::Face(r.face()))?;
-        let (old, against) = self.rolls.replaced(r.face(), f.lead(), &self.cleared);
+        let (old, against) = self.rolls.replaced(r.face(), f.lead(), &self.cleared)?;
         let against = against != f.against;
         self.replace_use(r.face(), old, &[], against)?;
         let face = r.face();

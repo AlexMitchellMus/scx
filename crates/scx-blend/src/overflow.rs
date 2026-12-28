@@ -58,6 +58,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use core::fmt;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::{Brep, Draft, EdgeId, EdgeShape, FaceId, VertexId};
@@ -880,8 +881,9 @@ pub(crate) struct OpenCut {
 pub(crate) struct Cleared {
     pub(crate) cuts: Vec<OpenCut>,
     pub(crate) pieces: Vec<(EdgeId, EdgeId)>,
-    /// Each arc of a closed rim in several, and its piece of the far rim ([`RimArc`]).
-    arcs: Vec<(EdgeId, EdgeId)>,
+    /// The piece of the far rim each arc of a closed rim in several takes the place of
+    /// ([`RimArc`]), by the face its side rolled onto and the arc: a rim may roll on both sides.
+    arcs: BTreeMap<(FaceId, EdgeId), EdgeId>,
     /// The vertices that cut those far rims.
     cuts_between: Vec<VertexId>,
 }
@@ -944,6 +946,18 @@ impl Roll {
 pub struct OverflowPlan {
     rolls: Vec<Roll>,
     slivers: Vec<Sliver>,
+    /// The roll of each rounded edge's side, by the face rolled onto and the edge.
+    sides: BTreeMap<(FaceId, EdgeId), RollSide>,
+}
+
+/// One side of a rounded edge that rolls over: its roll in [`OverflowPlan::rolls`], whether the edge
+/// the rail takes the place of runs against it, and whether that is a piece of a far rim cut for
+/// the arcs of a rim in several ([`RimArc`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RollSide {
+    roll: usize,
+    far_reversed: bool,
+    piece: bool,
 }
 
 /// A side rolled over whole off a face that is no strip (row `PF1495`, the pin's #15767
@@ -1039,21 +1053,72 @@ impl OverflowPlan {
             .find(|r| r.chain == chain && r.closed.is_some())
     }
 
-    /// The edge on `face` a rail of `edge` takes the place of, and whether it runs against
-    /// the rail: the far edge on a roll's face across, else `edge` itself.
-    /// A far edge cut at an open end (row `PF1871`) is replaced by its piece `cleared`
-    /// names.
-    pub(crate) fn replaced(&self, face: FaceId, edge: EdgeId, cleared: &Cleared) -> (EdgeId, bool) {
-        for r in self.rolls.iter().filter(|r| r.onto == face) {
-            if let Some(arc) = r.arcs.iter().find(|a| a.edge == edge) {
-                let piece = cleared.arcs.iter().find(|x| x.0 == edge);
-                return (piece.map_or(r.far, |x| x.1), arc.far_reversed);
-            }
-            if r.edge == edge {
-                return (cleared.consumed(r.far), r.far_reversed);
+    /// The plan of `rolls` and `slivers`, each roll's sides told by the face rolled onto and the
+    /// edge. Two rolls of one edge onto one face are the first's, but not where either is a ring's
+    /// arc: which far rim's piece such a rail replaces is not told, so it is refused.
+    fn new(
+        rolls: Vec<Roll>,
+        slivers: Vec<Sliver>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, InsertError> {
+        let mut sides = BTreeMap::new();
+        for (k, r) in rolls.iter().enumerate() {
+            let own = [(r.edge, r.far_reversed)];
+            let arcs = r.arcs.iter().map(|a| (a.edge, a.far_reversed));
+            let whole = r.arcs.is_empty().then_some(own).into_iter().flatten();
+            for (edge, far_reversed) in whole.chain(arcs) {
+                budget.charge(1)?;
+                stop.check()?;
+                let side = RollSide {
+                    roll: k,
+                    far_reversed,
+                    piece: !r.arcs.is_empty(),
+                };
+                let first: &mut RollSide = sides.entry((r.onto, edge)).or_insert(side);
+                if first.roll != k && (first.piece || side.piece) {
+                    return Err(InsertError::Unrolled {
+                        overflow: Box::new(Overflow::Off {
+                            chain: r.chain,
+                            edge,
+                            face: r.off,
+                        }),
+                        why: RollWhy::NotStrip { face: r.off },
+                    });
+                }
             }
         }
-        (edge, false)
+        Ok(Self {
+            rolls,
+            slivers,
+            sides,
+        })
+    }
+
+    /// The edge on `face` a rail of `edge` takes the place of, and whether it runs against
+    /// the rail: the far edge on a roll's face across, else `edge` itself.
+    /// A far edge cut at an open end (row `PF1871`), or for a rim's arcs (row `PF11236`), is
+    /// replaced by its piece `cleared` names.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Loop`] where `cleared` holds no piece for an arc's side.
+    pub(crate) fn replaced(
+        &self,
+        face: FaceId,
+        edge: EdgeId,
+        cleared: &Cleared,
+    ) -> Result<(EdgeId, bool), InsertError> {
+        let Some(side) = self.sides.get(&(face, edge)) else {
+            return Ok((edge, false));
+        };
+        let missing = InsertError::Loop { face };
+        let old = if side.piece {
+            *cleared.arcs.get(&(face, edge)).ok_or(missing)?
+        } else {
+            cleared.consumed(self.rolls.get(side.roll).ok_or(missing)?.far)
+        };
+        Ok((old, side.far_reversed))
     }
 
     /// Whether `edge`'s rail on `face` is a sliver's (row `PF1495`): spliced into the face's
@@ -1162,7 +1227,12 @@ impl OverflowPlan {
     /// `PF1871`) cuts its far edge where it crosses each open end's face and keeps the face
     /// rolled off, which lets go of the rounded edge, the side edges and the far edge's
     /// consumed piece; what it cut is returned.
-    pub(crate) fn clear(&self, draft: &mut Draft) -> Result<Cleared, InsertError> {
+    pub(crate) fn clear(
+        &self,
+        draft: &mut Draft,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Cleared, InsertError> {
         let mut cleared = Cleared::default();
         // a sliver's face rolled off stays, letting go of the rounded edge (row PF1495), and
         // at a strip's end of the side edge, as the end face there does
@@ -1184,7 +1254,7 @@ impl OverflowPlan {
                 draft
                     .remove_face(r.off)
                     .ok_or(InsertError::Loop { face: r.off })?;
-                cut_between(draft, r, &mut cleared)?;
+                cut_between(draft, r, &mut cleared, budget, stop)?;
             } else {
                 let consumed = open_cut(draft, r, &mut cleared)?;
                 let gone: Vec<EdgeId> = [r.edge, consumed]
@@ -1219,15 +1289,20 @@ impl OverflowPlan {
 
     /// Removes what the rolls leave unused: the strips' far and side edges and far vertices
     /// (a sliver's far edge stays).
-    pub(crate) fn sweep(&self, draft: &mut Draft, cleared: &Cleared) {
+    pub(crate) fn sweep(
+        &self,
+        draft: &mut Draft,
+        cleared: &Cleared,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), InsertError> {
         // two strips joined share a side edge and a far vertex, removed once
-        let mut edges = Vec::new();
+        let mut edges = BTreeSet::new();
         let mut vertices = Vec::new();
         for r in &self.rolls {
             let far = cleared.consumed(r.far);
             for x in core::iter::once(far).chain(r.sides.iter().copied()) {
-                if !edges.contains(&x) {
-                    edges.push(x);
+                if edges.insert(x) {
                     draft.remove_edge(x);
                 }
             }
@@ -1244,12 +1319,16 @@ impl OverflowPlan {
                 }
             }
         }
-        for &(_, piece) in &cleared.arcs {
-            if !edges.contains(&piece) {
+        for &piece in cleared.arcs.values() {
+            budget.charge(1)?;
+            stop.check()?;
+            if edges.insert(piece) {
                 draft.remove_edge(piece);
             }
         }
         for &v in &cleared.cuts_between {
+            budget.charge(1)?;
+            stop.check()?;
             draft.remove_vertex(v);
         }
         for end in self.slivers.iter().filter_map(Sliver::strip_end) {
@@ -1258,13 +1337,21 @@ impl OverflowPlan {
                 draft.remove_vertex(end.w);
             }
         }
+        Ok(())
     }
 }
 
 /// Cuts the far rim of a closed rim in several arcs into a piece for each ([`RimArc`]). Where it is
-/// cut says nothing: every piece goes, its arc's rail in its place. The highest cut is made first,
-/// so the rim's own edge keeps its start and stays the first piece.
-fn cut_between(draft: &mut Draft, r: &Roll, cleared: &mut Cleared) -> Result<(), InsertError> {
+/// cut says nothing: every piece goes, its arc's rail in its place. The cuts are made in one pass
+/// over the loops of the face across ([`Draft::split_edge_at`]; the ring itself is gone), paid
+/// for before it runs.
+fn cut_between(
+    draft: &mut Draft,
+    r: &Roll,
+    cleared: &mut Cleared,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
     let n = r.arcs.len();
     if n == 0 {
         return Ok(());
@@ -1274,20 +1361,32 @@ fn cut_between(draft: &mut Draft, r: &Roll, cleared: &mut Cleared) -> Result<(),
         edge: r.far,
         vertex: at,
     };
+    let across = draft.face(r.onto).ok_or_else(cut)?.record();
+    budget.charge((across.loops.len() + n) as u64)?;
+    stop.check()?;
+    let uses: usize = across.loops.iter().map(|l| l.uses.len()).sum();
+    budget.charge(uses as u64)?;
+    stop.check()?;
     let over = match draft.edge(r.far).and_then(scx_brep::Edge::shape) {
         Some(EdgeShape::Curve { interval, .. }) => *interval,
         _ => return Err(cut()),
     };
-    let mut pieces = vec![r.far; n];
-    for (k, piece) in pieces.iter_mut().enumerate().skip(1).rev() {
-        let t = over.min() + over.length() * k as f64 / n as f64;
-        let (v, new) = draft.split_edge(r.far, t).map_err(|_| cut())?;
-        *piece = new;
-        cleared.cuts_between.push(v);
-    }
+    let places: Vec<f64> = (1..n)
+        .map(|k| over.min() + over.length() * k as f64 / n as f64)
+        .collect();
+    let cuts = draft.split_edge_at(r.far, &places).map_err(|_| cut())?;
+    let pieces: Vec<EdgeId> = (core::iter::once(r.far))
+        .chain(cuts.iter().map(|x| x.1))
+        .collect();
+    cleared.cuts_between.extend(cuts.iter().map(|x| x.0));
     for a in &r.arcs {
+        budget.charge(1)?;
+        stop.check()?;
         let piece = *pieces.get(a.piece).ok_or_else(cut)?;
-        cleared.arcs.push((a.edge, piece));
+        // each arc has one piece on each side
+        if cleared.arcs.insert((r.onto, a.edge), piece).is_some() {
+            return Err(cut());
+        }
     }
     Ok(())
 }
@@ -1599,9 +1698,19 @@ pub fn plan_overflow(
     }
     // the sides traced on the face beyond (row PF80): the strip each rolled off goes, its
     // far edge replaced by the rail
-    let mut ringed: Vec<EdgeId> = Vec::new();
+    let mut groups: BTreeMap<RolledSide, RolledGroup> = BTreeMap::new();
     for r in plan.rolled_over() {
-        if ringed.contains(&r.edge) {
+        budget.charge(1)?;
+        stop.check()?;
+        let group = groups.entry((r.off, r.onto, r.far)).or_default();
+        group.rim.insert(r.edge);
+    }
+    for r in plan.rolled_over() {
+        budget.charge(1)?;
+        stop.check()?;
+        let mut group = groups.get_mut(&(r.off, r.onto, r.far));
+        // the side's ring went whole with another of its arcs
+        if group.as_ref().is_some_and(|g| g.ring == Some(true)) {
             continue;
         }
         let Some(chain) = plan
@@ -1635,25 +1744,26 @@ pub fn plan_overflow(
         // form's `rim`. A closed chain of several links that is no such rim is rolled strip by strip
         let links = plan.chains().get(chain).map(crate::Planned::chain);
         let links = links.filter(|c| c.is_closed()).map(|c| c.links().len());
-        let ring = match links {
-            None => None,
-            Some(1) => Some(at.ring(&[r.edge], r.far).map_err(refuse)?),
-            Some(_) => {
-                let rim: Vec<EdgeId> = plan
-                    .rolled_over()
-                    .iter()
-                    .filter(|x| (x.off, x.onto, x.far) == (r.off, r.onto, r.far))
-                    .map(|x| x.edge)
-                    .collect();
-                at.ring(&rim, r.far).ok()
+        let ring = match (links, &mut group) {
+            (Some(1), _) => {
+                let rim = BTreeSet::from([r.edge]);
+                Some(ring(&at, &rim, r.far, budget, stop)?.map_err(refuse)?)
             }
+            // asked once for a side, whichever of its arcs comes first
+            (Some(_), Some(g)) if g.ring.is_none() => {
+                let made = ring(&at, &g.rim, r.far, budget, stop)?.ok();
+                g.ring = Some(made.is_some());
+                made
+            }
+            _ => None,
         };
         if let Some(b) = ring {
-            ringed.extend(b.arcs.iter().map(|a| a.edge));
             // the face across's own edges at the far rim's vertex (a cylinder's seam line)
             // are re-ended at the rail's vertex
             let mut trims = Vec::new();
             for x in at.edges_at(b.w0).map_err(refuse)? {
+                budget.charge(1)?;
+                stop.check()?;
                 if x != r.far && Some(x) != b.seam && at.body.edge_faces(x).contains(&r.onto) {
                     trims.push(x);
                 }
@@ -1746,7 +1856,18 @@ pub fn plan_overflow(
             closed: None,
         });
     }
-    Ok(OverflowPlan { rolls, slivers })
+    OverflowPlan::new(rolls, slivers, budget, stop)
+}
+
+/// One side of a chain that rolls over: the face rolled off, the face rolled onto and the far edge
+/// between them. A rim may roll over on both sides, each its own.
+type RolledSide = (FaceId, FaceId, EdgeId);
+
+/// The edges of one [`RolledSide`], and once asked whether they are a ring's whole rim ([`ring`]).
+#[derive(Default)]
+struct RolledGroup {
+    rim: BTreeSet<EdgeId>,
+    ring: Option<bool>,
 }
 
 /// One off chain being rolled.
@@ -1797,7 +1918,7 @@ struct BandAt {
     cylinder: scx_surface::Cylinder,
 }
 
-/// A traced roll's ring ([`At::ring`]): the rim's vertex `v0`, the far rim's `w0`, the seam
+/// A traced roll's ring ([`ring`]): the rim's vertex `v0`, the far rim's `w0`, the seam
 /// between them if the ring is cut, and whether the far rim runs against the rim.
 struct RingAt {
     v0: VertexId,
@@ -2602,7 +2723,7 @@ impl At<'_> {
             return Ok(Err(RollWhy::Section));
         };
         let rr = r.mm();
-        // the closed form here is a cylinder band's; any other ring ([`At::ring`]) is rolled
+        // the closed form here is a cylinder band's; any other ring ([`ring`]) is rolled
         // over only by the plan's tangent roll ([`crate::tangent_roll`])
         if !matches!(
             body.face(off).map(scx_brep::Face::surface),
@@ -2992,101 +3113,6 @@ impl At<'_> {
         })
     }
 
-    /// The ring the closed rim `rim` (one edge or several) bounds with the closed edge `far`, for a
-    /// traced roll: a face of those edges, and of one seam between them if it is cut. Read from the
-    /// topology alone, so the ring may be of any surface: a wall (row `PF1272`), a flat ring (row
-    /// `PF1919`, the pin's #26154: a shaft's shoulder rounded past the ring an inner round
-    /// leaves), an earlier round (row `PF11236`). What the roll needs of the shapes is decided
-    /// before ([`crate::tangent_roll`]: the ball is off the ring all along) and by the trace on
-    /// the face across.
-    fn ring(&self, rim: &[EdgeId], far: EdgeId) -> Result<RingAt, RollWhy> {
-        let not_ring = RollWhy::NotStrip { face: self.off };
-        let face = self.body.face(self.off).ok_or(not_ring)?;
-        let [w0, w1] = self.ends(far)?;
-        if w0 != w1 {
-            return Err(not_ring);
-        }
-        // the rim's uses as the face runs round them, each with the vertex it starts at, and the
-        // far rim's one use
-        let mut near: Vec<(EdgeId, Sense, [VertexId; 2])> = Vec::with_capacity(rim.len());
-        let mut across = None;
-        let mut seam = None;
-        for l in face.loops() {
-            let uses: Vec<_> = l.uses().collect();
-            // from the first use of the rim after another edge's
-            let of_rim = |k: usize| uses.get(k).is_some_and(|u| rim.contains(&u.edge().id()));
-            let n = uses.len();
-            let first = (0..n).find(|&k| of_rim(k) && !of_rim((k + n - 1) % n));
-            for u in uses.iter().cycle().skip(first.unwrap_or(0)).take(n) {
-                let x = u.edge().id();
-                let [a, b] = self.ends(x)?;
-                if rim.contains(&x) {
-                    let ends = match u.sense() {
-                        Sense::Forward => [a, b],
-                        Sense::Reversed => [b, a],
-                    };
-                    near.push((x, u.sense(), ends));
-                } else if x == far {
-                    if across.replace(u.sense()).is_some() {
-                        return Err(not_ring);
-                    }
-                } else if seam.replace((x, [a, b])).is_some_and(|(y, _)| y != x) {
-                    return Err(not_ring);
-                }
-            }
-        }
-        let across = across.ok_or(not_ring)?;
-        // each of the rim's edges once, end to end and round to the start
-        let next = near.iter().cycle().skip(1);
-        if near.len() != rim.len() || near.iter().zip(next).any(|(p, q)| p.2[1] != q.2[0]) {
-            return Err(not_ring);
-        }
-        // the rim's vertex the far one's goes with: the seam's other end, or the nearest
-        let v0 = match seam {
-            Some((_, [a, b])) if a == w0 => b,
-            Some((_, [a, b])) if b == w0 => a,
-            Some(_) => return Err(not_ring),
-            None => {
-                let w = self.point(w0)?;
-                let mut best = None;
-                for (_, _, [v, _]) in &near {
-                    let d = (self.point(*v)? - w).length();
-                    if best.is_none_or(|(least, _)| d < least) {
-                        best = Some((d, *v));
-                    }
-                }
-                best.ok_or(not_ring)?.1
-            }
-        };
-        let start = near.iter().position(|(_, _, [a, _])| *a == v0);
-        near.rotate_left(start.ok_or(not_ring)?);
-        // the face runs round its two rims opposite ways, so an arc and the far rim run alike
-        // where one is used forward and the other back; the far rim's pieces, counted along it
-        // from `w0`, come in the arcs' order where it is used back
-        let n = near.len();
-        let arcs: Vec<RimArc> = near
-            .iter()
-            .enumerate()
-            .map(|(k, &(edge, sense, _))| RimArc {
-                edge,
-                piece: match across {
-                    Sense::Reversed => k,
-                    Sense::Forward => n - 1 - k,
-                },
-                far_reversed: sense == across,
-            })
-            .collect();
-        let far_reversed = arcs.first().is_some_and(|a| a.far_reversed);
-        Ok(RingAt {
-            v0,
-            w0,
-            seam: seam.map(|x| x.0),
-            far_reversed,
-            // one arc takes the far rim whole
-            arcs: if n > 1 { arcs } else { Vec::new() },
-        })
-    }
-
     fn circle(&self, e: EdgeId) -> Result<(scx_curve::Circle, Extent1d), RollWhy> {
         match self.body.edge(e).map(scx_brep::Edge::shape) {
             Some(EdgeShape::Curve {
@@ -3355,6 +3381,121 @@ fn bounds(points: &[Point2]) -> Option<Extent2d> {
     Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y)
 }
 
+/// The ring the closed rim `rim` (one edge or several) bounds with the closed edge `far`, for a
+/// traced roll: a face of those edges, and of one seam between them if it is cut. Read from the
+/// topology alone, so the ring may be of any surface: a wall (row `PF1272`), a flat ring (row
+/// `PF1919`, the pin's #26154: a shaft's shoulder rounded past the ring an inner round
+/// leaves), an earlier round (row `PF11236`). What the roll needs of the shapes is decided
+/// before ([`crate::tangent_roll`]: the ball is off the ring all along) and by the trace on
+/// the face across.
+///
+/// Each use of the face is paid for and the stop read at it.
+fn ring(
+    at: &At<'_>,
+    rim: &BTreeSet<EdgeId>,
+    far: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<RingAt, RollWhy>, InsertError> {
+    let not_ring = RollWhy::NotStrip { face: at.off };
+    let face = why!(at.body.face(at.off).ok_or(not_ring));
+    let [w0, w1] = why!(at.ends(far));
+    if w0 != w1 {
+        return Ok(Err(not_ring));
+    }
+    // the rim's uses as the face runs round them, each with the vertex it starts at, and the
+    // far rim's one use
+    let mut near: Vec<(EdgeId, Sense, [VertexId; 2])> = Vec::new();
+    let mut across = None;
+    let mut seam = None;
+    for l in face.loops() {
+        // each use, and whether it is of the rim
+        let mut uses = Vec::new();
+        for u in l.uses() {
+            budget.charge(1)?;
+            stop.check()?;
+            let x = u.edge().id();
+            uses.push((x, u.sense(), rim.contains(&x)));
+        }
+        // from the first use of the rim after another edge's
+        let before = uses.iter().cycle().skip(uses.len().saturating_sub(1));
+        let first = (uses.iter().zip(before)).position(|(u, w)| u.2 && !w.2);
+        uses.rotate_left(first.unwrap_or(0));
+        for (x, sense, of_rim) in uses {
+            budget.charge(1)?;
+            stop.check()?;
+            let [a, b] = why!(at.ends(x));
+            if of_rim {
+                let ends = match sense {
+                    Sense::Forward => [a, b],
+                    Sense::Reversed => [b, a],
+                };
+                near.push((x, sense, ends));
+            } else if x == far {
+                if across.replace(sense).is_some() {
+                    return Ok(Err(not_ring));
+                }
+            } else if seam.replace((x, [a, b])).is_some_and(|(y, _)| y != x) {
+                return Ok(Err(not_ring));
+            }
+        }
+    }
+    let across = why!(across.ok_or(not_ring));
+    // each of the rim's edges once, end to end and round to the start
+    let next = near.iter().cycle().skip(1);
+    let once: BTreeSet<EdgeId> = near.iter().map(|x| x.0).collect();
+    if near.len() != rim.len()
+        || once != *rim
+        || near.iter().zip(next).any(|(p, q)| p.2[1] != q.2[0])
+    {
+        return Ok(Err(not_ring));
+    }
+    // the rim's vertex the far one's goes with: the seam's other end, or the nearest
+    let v0 = match seam {
+        Some((_, [a, b])) if a == w0 => b,
+        Some((_, [a, b])) if b == w0 => a,
+        Some(_) => return Ok(Err(not_ring)),
+        None => {
+            let w = why!(at.point(w0));
+            let mut best = None;
+            for (_, _, [v, _]) in &near {
+                let d = (why!(at.point(*v)) - w).length();
+                if best.is_none_or(|(least, _)| d < least) {
+                    best = Some((d, *v));
+                }
+            }
+            why!(best.ok_or(not_ring)).1
+        }
+    };
+    let start = near.iter().position(|(_, _, [a, _])| *a == v0);
+    near.rotate_left(why!(start.ok_or(not_ring)));
+    // the face runs round its two rims opposite ways, so an arc and the far rim run alike
+    // where one is used forward and the other back; the far rim's pieces, counted along it
+    // from `w0`, come in the arcs' order where it is used back
+    let n = near.len();
+    let arcs: Vec<RimArc> = near
+        .iter()
+        .enumerate()
+        .map(|(k, &(edge, sense, _))| RimArc {
+            edge,
+            piece: match across {
+                Sense::Reversed => k,
+                Sense::Forward => n - 1 - k,
+            },
+            far_reversed: sense == across,
+        })
+        .collect();
+    let far_reversed = arcs.first().is_some_and(|a| a.far_reversed);
+    Ok(Ok(RingAt {
+        v0,
+        w0,
+        seam: seam.map(|x| x.0),
+        far_reversed,
+        // one arc takes the far rim whole
+        arcs: if n > 1 { arcs } else { Vec::new() },
+    }))
+}
+
 /// `b` widened by [`PAD`] of each side (and a little where a side has no width).
 fn padded(b: &Extent2d) -> Option<Extent2d> {
     let (x, y) = (b.x_interval(), b.y_interval());
@@ -3478,3 +3619,6 @@ impl scx_brep::Located for WallCause {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
