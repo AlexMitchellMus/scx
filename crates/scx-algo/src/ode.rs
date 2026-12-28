@@ -71,7 +71,7 @@
 //! out-parameters become return values. Like upstream, integration starts at zero
 //! regardless of the initial values (except its early return, which gives zero here).
 //! Scalar integration propagates failures from [`OdeIntegrator::integrate`] (WR-94), where
-//! upstream returns zero with success; intervals shorter than `EFF_ZERO` still return zero
+//! upstream returns zero with success; an interval that is too short still returns zero
 //! without evaluating. A range with one infinite end, a range from minus to plus infinity and
 //! an infinite first step between two ends that differ are refused, where the pin returns
 //! zero with success (`bug:integral-to-infinity-read-as-zero`). Algorithm selection is
@@ -237,8 +237,10 @@ impl<const N: usize> OdeIntegrator<N> {
     /// Integrates `y' = f(x, y)` from `y(x1) = 0` to `x2`.
     ///
     /// Returns zeros without evaluating `f` when `x1` and `x2` are the same, or the initial
-    /// step is `EFF_ZERO` (upstream's early return; it reads no other control). Refuses a
-    /// step budget above [`MAX_STEPS`], a `tiny` that is not finite, more than
+    /// step is `EFF_ZERO`, both by [`are_same`] (upstream's early return; it reads no other
+    /// control). The tolerance grows with the size: at 1e9 a range of 9e-4 is too short.
+    ///
+    /// Refuses a step budget above [`MAX_STEPS`], a `tiny` that is not finite, more than
     /// [`MAX_COMPONENTS`] components, controls that are not finite (a NaN accuracy, a rate
     /// that is not a finite non-negative number), a NaN scale floor and rounding bounds that
     /// are not finite and non-negative. An end that is not finite is refused before the early
@@ -845,8 +847,9 @@ impl Quadrature {
         }
     }
 
-    /// `∫_a^b g(t) dt`. Intervals shorter than `EFF_ZERO` return zero without evaluating
-    /// `g`.
+    /// `∫_a^b g(t) dt`. An interval shorter than about `EFF_ZERO (1 + |a|)` returns zero
+    /// without evaluating `g` (at 1e9, about 1e-3), and so does one with `a < b` that is up to
+    /// 20 `EFF_ZERO` long.
     ///
     /// Any error of [`OdeIntegrator::integrate`] (an integrand error, a non-finite sample,
     /// end or control, unachievable accuracy, step underflow below the minimum step `(b - a)

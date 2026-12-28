@@ -271,8 +271,9 @@ impl Line {
 /// the frame of two in-plane axes, in the caller's frame.
 ///
 /// The axes can have any length and any angle between them. They are refused as parallel when
-/// one of them is a multiple of the other, exactly or with each coordinate rounded to `f64`:
-/// the side it lies on is then only that rounding. Such axes are at most `2^-53` rad apart. All
+/// one of them is a multiple of the other, exactly or with each coordinate rounded to `f64` by
+/// less than half a unit in the last place: the side it lies on is then only that rounding. Such
+/// axes are at most `2^-53` rad apart (both for coordinates that are 0 or normal numbers). All
 /// others give the normal of the axes as given, to 1e-6 rad: at a small angle `x × y` is read
 /// exactly. The rounding of the caller's own coordinates turns it further, by that
 /// rounding over the angle.
@@ -624,8 +625,9 @@ fn turn(a: Point3, b: Point3, c: Point3) -> Option<Vec3> {
 }
 
 /// The direction of `direction × (p - origin)`, `direction` a unit vector that holds the
-/// rounding of [`HELD_UNIT`] and of [`LEAST_OF_UNIT`]. `None` when `p` is on the line but for that rounding and that of
-/// its own coordinates.
+/// rounding of [`HELD_UNIT`] and of [`LEAST_OF_UNIT`]. `None` when `p` is on the line but for that
+/// rounding and that of its own coordinates. A product that is clear of the first
+/// ([`clear_cross`]) stands without a test of the second: `p` then counts as given.
 fn turn_off_line(origin: Point3, direction: Vec3, p: Point3) -> Option<Vec3> {
     if let Some(cross) = clear_cross(
         direction,
@@ -1321,8 +1323,9 @@ pub const PATH_WALL_COS: f64 = 0.5;
 /// none, or one with no length, is left out. The path is read at [`PATH_STEPS`] even steps,
 /// and each step again at its middle; a step that turns a right angle or more on either side
 /// of its middle is halved until neither does (or it is [`PATH_STEP_NARROWEST`] wide, or
-/// [`PATH_READS_MAX`] reads are made), so no step's turn reads the wrong way round. It decides
-/// by the signs of directions' dot products only, so it needs no tolerance, and it calls
+/// [`PATH_READS_MAX`] reads are made). So a step's turn reads the right way round, unless the
+/// halving stops first or the path turns more than 270° between two neighbouring reads. It
+/// decides by the signs of directions' dot products only, so it needs no tolerance, and it calls
 /// `direction_at` and nothing else.
 pub fn path_directions(mut direction_at: impl FnMut(f64) -> Option<Vec3>) -> Vec<UnitVec3> {
     let mut read = |s: f64| {

@@ -375,7 +375,7 @@ impl PseudoBox {
     }
 
     /// The smallest box of `basis` holding `points` (`SetBasis`, `Init`, then `AddPoint3d`
-    /// for each); `None` when an axis has no coordinate that is not NaN.
+    /// for each); `None` when an axis has no coordinate that is not NaN, or one that overflows.
     #[must_use]
     pub fn bounding<I: IntoIterator<Item = Point3>>(basis: BoxBasis, points: I) -> Option<Self> {
         let mut sizer = Sizer::new(basis);
@@ -408,8 +408,8 @@ impl PseudoBox {
         })
     }
 
-    /// The box of `basis` holding both boxes' corners (`Union`); `None` only when no corner
-    /// has finite coordinates.
+    /// The box of `basis` holding both boxes' corners (`Union`); `None` where
+    /// [`PseudoBox::bounding`] of the corners is.
     #[must_use]
     pub fn union(&self, other: &Self, basis: BoxBasis) -> Option<Self> {
         Self::bounding(basis, self.corners().into_iter().chain(other.corners()))
