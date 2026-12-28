@@ -24,6 +24,7 @@
 use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find::{join, root};
 use scx_brep::op::{Cx, Done, Removal, Removed, Report, Warning, WarningKind};
 use scx_brep::{Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_curve::{Curve, CurveError, Line};
@@ -33,7 +34,6 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::predicates::cross_is_zero;
-use scx_num::union_find::{join, root};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
