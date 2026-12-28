@@ -359,3 +359,80 @@ fn both_entries_say_the_wall_that_goes() {
         assert_eq!(said(&done), (vec![1], false));
     });
 }
+
+/// The right end of the block 1 x 1 x 1 turned until `h` is left over its foot at x = 0, on a
+/// slope of `sqrt(15)`, with the whole `y` along the axis of the turn.
+fn leaning(h: f64, y: f64, cx: &mut Cx<'_>) -> Result<Done<Moved>, LocalError> {
+    let b = scx_make::block(&frame(-1., y, 0.), [mm(1.), mm(1.), mm(4.)], cx).unwrap();
+    let by = Motion::Rotate {
+        point: Point3::new(-1., y, 4.),
+        axis: UnitVec3::Y,
+        angle: fmath::atan(4. - h),
+    };
+    move_faces(&b.body, &[b.faces.top], by, cx)
+}
+
+/// The slope brings a ruling of up to twice the resolution within half of it from the plane. What
+/// goes is what is thinner than the resolution, and what is exactly that is never left out.
+#[test]
+fn on_a_slope_only_what_is_thinner_goes() {
+    both(|_, _, cx| {
+        for (h, faces) in [(9.9e-6, 5), (1e-5, 0), (1.01e-5, 6), (1.6e-5, 6)] {
+            let made = leaning(h, 0., cx);
+            if faces == 0 {
+                assert!(made.map_or(true, |d| d.body.removed().is_empty()), "{h}");
+                continue;
+            }
+            let done = made.unwrap();
+            assert_eq!(done.body.faces().len(), faces, "{h}");
+            assert_eq!(done.body.removed().len(), usize::from(faces == 5), "{h}");
+            close(valid(&done.body, cx), 2. + 0.5 * h);
+        }
+    });
+}
+
+/// Far along the axis of the turn the same wall of 1.6e-5 is there: it is made or refused, and
+/// never left out unsaid.
+#[test]
+fn a_far_place_along_the_axis_takes_no_wall() {
+    both(|_, _, cx| {
+        for y in [0., 1e5, fmath::powi(2., 29), fmath::powi(2., 30)] {
+            if let Ok(done) = leaning(1.6e-5, y, cx) {
+                assert_eq!(done.body.faces().len(), 6, "{y}");
+                assert!(done.body.removed().is_empty(), "{y}");
+            } else {
+                assert!(y > 1e5);
+            }
+        }
+    });
+}
+
+/// A long way off, turned, the corner the plane goes through reads a rounding to one side of it or
+/// the other. The cut stays inside the side it is on.
+#[test]
+fn an_exact_touch_far_away_closes() {
+    both(|_, _, cx| {
+        for i in 0..12 {
+            let (sin, cos) = fmath::sin_cos(0.3 + 0.5 * f64::from(i));
+            let z = Vec3::new(sin, 0.3, cos).normalized().unwrap().as_vec();
+            let x = Vec3::new(cos, 0., -sin).normalized().unwrap().as_vec();
+            let y = z.cross(x);
+            let at = Point3::new(1e5, -7e4, 3e4);
+            let b = scx_make::block(&Frame::new(at, z, x).unwrap(), [mm(10.); 3], cx).unwrap();
+            // Down to the edge at x 10, and through the corner (10, 10) of the diagonal.
+            for (axis, tan, faces, volume) in [
+                (y, 1., 5, 500.),
+                (y - x, 0.5_f64.sqrt(), 6, 1000. - 100. * 5.),
+            ] {
+                let by = Motion::Rotate {
+                    point: at + z * 10.,
+                    axis: axis.normalized().unwrap(),
+                    angle: fmath::atan(tan),
+                };
+                let done = move_faces(&b.body, &[b.faces.top], by, cx).unwrap();
+                assert_eq!(done.body.faces().len(), faces, "{i}");
+                assert!((valid(&done.body, cx) - volume).abs() < 1e-6, "{i}");
+            }
+        }
+    });
+}

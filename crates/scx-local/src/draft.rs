@@ -603,9 +603,9 @@ fn draft_made(
     draft: &Pull,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, LocalError> {
-    let (with, moves, leans, fits) = made;
     if angle == 0.0
-        && !moves
+        && !made
+            .1
             .iter()
             .any(|(_, mv)| matches!(mv, Move::Tilted { .. }))
     {
@@ -615,11 +615,38 @@ fn draft_made(
             .map_err(|u| LocalDefect::Finish(u.cause))?;
         return Ok(Done::new(same, changes, Report::empty(0)));
     }
+    let mut budget = cx.budget();
     if angle != 0.0
-        && let Some(done) = crate::motion::closing_end(body, &with, cx)?
+        && let Some(done) = crate::motion::closing_end(body, &made.0, cx, &mut budget)?
     {
         return Ok(done.say_used_up(body, faces).kind());
     }
+    let read = budget.used();
+    if read == 0 {
+        return draft_around(body, faces, made, (neutral, pull, angle), draft, cx);
+    }
+    // What the reading cost comes off the next method's budget and goes into its report.
+    let mut drafted = cx.metered(&mut budget, |cx| {
+        draft_around(body, faces, made, (neutral, pull, angle), draft, cx)
+    });
+    if let Ok(done) = &mut drafted {
+        done.report.work = done.report.work.saturating_add(read);
+    } else {
+        cx.scratch.note_unreported(read);
+    }
+    drafted
+}
+
+/// [`draft_made`] of a draft that ends no prism on its other end.
+fn draft_around(
+    body: &Brep,
+    faces: &[FaceId],
+    made: Made,
+    (neutral, pull, angle): (&Plane, UnitVec3, f64),
+    draft: &Pull,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Drafted>, LocalError> {
+    let (with, moves, leans, fits) = made;
     // A flat on a round bar drafted past the bar's far rim: the bar made whole and cut by the
     // drafted plane (`rim`).
     if let Some(r) = rim::choose(body, &with)? {

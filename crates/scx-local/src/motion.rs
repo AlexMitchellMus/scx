@@ -672,7 +672,6 @@ fn moved_as_given(
     sweep: Sweep,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, LocalError> {
-    let moved: BTreeSet<FaceId> = faces.iter().copied().collect();
     let mut budget = cx.budget();
     let mut with: Vec<(FaceId, Surface)> = Vec::with_capacity(faces.len());
     for &f in faces {
@@ -743,14 +742,43 @@ fn moved_as_given(
     if !torn.is_empty() {
         return Err(MoveRefusal::TouchesBlend { faces: torn }.into());
     }
+    let rest = (faces, with, changed);
     // A turn has no common distance for the passes to read, but an end of a prism that reaches
     // the other end is told from the plane asked for alone.
+    let before = budget.used();
     if sweep == Sweep::Asked
         && matches!(by, Motion::Rotate { .. } | Motion::TurnThenShift { .. })
-        && let Some(done) = closing_end(body, &with, cx)?
+        && let Some(done) = closing_end(body, &rest.1, cx, &mut budget)?
     {
         return Ok(Some(done));
     }
+    let read = budget.used() - before;
+    if read == 0 {
+        return met_around(body, rest, (by, map), sweep, cx);
+    }
+    // What the reading cost comes off the next method's budget and goes into its report.
+    let mut made = cx.metered(&mut budget, |cx| {
+        met_around(body, rest, (by, map), sweep, cx)
+    });
+    if let Ok(Some(done)) = &mut made {
+        done.report.work = done.report.work.saturating_add(read);
+    } else {
+        cx.scratch.note_unreported(read);
+    }
+    made
+}
+
+/// [`moved_as_given`] of the faces `changed` among `faces`, whose new surfaces are `with`: the
+/// space they sweep, or the replacement.
+fn met_around(
+    body: &Brep,
+    (faces, with, changed): (&[FaceId], Vec<(FaceId, Surface)>, BTreeSet<FaceId>),
+    (by, map): (Motion, Option<Affine>),
+    sweep: Sweep,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, LocalError> {
+    let moved: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let rigid = map.is_some();
     // Flat faces that pass other faces on the way (a pocket's floor through the underside, or
     // past a bore) take the space they sweep instead (#36456, [`crate::swept`]).
     let since = cx.scratch.unreported();
