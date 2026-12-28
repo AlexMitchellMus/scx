@@ -144,3 +144,14 @@ fn a_chamfer_through_the_wall_by_less_than_the_resolution_touches_it() {
         }
     }
 }
+
+/// The rail's own vertex in the dip: met on either side of it, one touch.
+#[test]
+fn a_rail_that_dips_past_the_wall_at_its_own_vertex_touches_it_there() {
+    let body = bored(0.0);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for down in [0.3, 1.0, 2.0] {
+            assert_eq!(chamfered(&body, 5e-7, down, proofs), None, "down {down}");
+        }
+    }
+}
