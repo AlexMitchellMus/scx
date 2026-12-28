@@ -30,6 +30,14 @@ impl From<Refusal> for Fault {
     }
 }
 
+/// A complex instance can start with `BOUNDED_SURFACE`. Its local basis
+/// matters to the read report even when the build must refuse it.
+pub(crate) fn is_local(e: &Instance) -> bool {
+    e.records()
+        .iter()
+        .any(|r| matches!(r.name.as_str(), LOCAL | RATIONAL))
+}
+
 /// Read the direct surface of a face. An unsupported local form must never
 /// fall through to a simpler record in the same instance.
 pub(crate) fn on_face(
@@ -39,7 +47,7 @@ pub(crate) fn on_face(
     surface: u64,
     rec: &mut Recognize<'_>,
 ) -> core::result::Result<(Arc<Surface>, Option<Note>), BuildError> {
-    let local = |id| ex.get(id).filter(|e| e.has(LOCAL) || e.has(RATIONAL));
+    let local = |id| ex.get(id).filter(|e| is_local(e));
     let (surface, e, wrapped) = if let Some(e) = local(surface) {
         (surface, e, false)
     } else {
