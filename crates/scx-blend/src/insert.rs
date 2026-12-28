@@ -38058,16 +38058,57 @@ fn seen_within(
 /// A use's image and its recorded bound (`None` within the tolerance).
 type Placed = (UseGeom, Option<Arc<Recorded>>);
 
+/// A circular section shared by an analytic round and a blend on its
+/// revolution net (#798). Near a spindle's pole a small spatial error in
+/// an inverted sample can move its angle far off the meridian. The row
+/// already has an angle map. Take it only on the rib's own row and bound
+/// its lift over the edge's entire interval, in the edge's orientation.
+fn circular_section(
+    face: &BlendFace,
+    rib: &Rib,
+    curve: &Curve,
+    over: Extent1d,
+    res: Resolution,
+    tol: f64,
+) -> Option<Placed> {
+    let (Surface::Procedural(p), Curve::Circle(_), Curve::Nurbs(_)) =
+        (face.surface(), curve, rib.curve())
+    else {
+        return None;
+    };
+    let [Some(u), None] = rib.on_blend().held() else {
+        return None;
+    };
+    let net = Surface::Nurbs(Arc::clone(p.exact_shared_net()?));
+    let pc = pcurve_of(curve, &net, over, res).ok()?;
+    let Curve2::AngleLine(line) = &pc else {
+        return None;
+    };
+    if line.axis() != AngleAxis::V || line.rate() != 0.0 || line.other() != u {
+        return None;
+    }
+    let gap = scx_surface::circle_row_gap(curve, &pc, &net, over, res)?.mm();
+    if !(gap <= tol) {
+        return None;
+    }
+    Some((
+        UseGeom::Pcurve {
+            curve: pc,
+            interval: over,
+        },
+        use_bound(Some(gap)).ok()?,
+    ))
+}
+
 /// A join's rib where the shared edge runs against this face's rib (row `BL31b`): the edge
 /// was made first by the link across the join, whose rails are in the other order (a pole's
 /// run beside a link whose supports swap sides), so the rib's pcurve would run the wrong way
 /// along it. The pcurve is then the edge's own on the round, over the edge's interval. `None`
 /// where the edge runs with the rib, as every join did before.
 ///
-/// A round that is a net (a spindle torus has no exact kind here, row `BL55`) has no closed
-/// form for an edge an exact neighbour made (its circle): the pcurve is then fitted on the
-/// net, whose points the face's are exactly, within `tol`, and its certified bound is
-/// recorded with the use.
+/// A round on a net can take an exact neighbour's circle along its own
+/// [`circular_section`] in either direction. Otherwise the pcurve is fitted
+/// on the net within `tol` and its certified bound is recorded with the use.
 fn against_rib(
     f: &BlendFace,
     rib: &Rib,
@@ -38078,6 +38119,9 @@ fn against_rib(
     stop: &Stop,
 ) -> Option<Result<Placed, InsertError>> {
     let (curve, over) = edge?;
+    if let Some(row) = circular_section(f, rib, curve, over, res, tol) {
+        return Some(Ok(row));
+    }
     let start = curve.point(over.min());
     let span = rib.over();
     let [p0, p1] = [rib.curve().point(span.min()), rib.curve().point(span.max())];
