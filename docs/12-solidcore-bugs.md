@@ -21,6 +21,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **Wrong solids**
 
 - [`wall-at-a-fold-s-corner-moved-loses-a-wedge`](#wall-at-a-fold-s-corner-moved-loses-a-wedge): a wall moved beside an inside corner where the top or the floor folds comes out short of a small wedge at the corner.
+- [`post-a-hair-through-a-small-ball-negative-cut`](#post-a-hair-through-a-small-ball-negative-cut): a post that comes 1e-6 through the wall of a ball of radius 0.1, cut out of it, leaves a negative volume, and the two joined weigh too little.
 - [`twisted-flute-on-the-bar-s-wall-refused-one-way-round`](#twisted-flute-on-the-bar-s-wall-refused-one-way-round): a twisted flute cut from a bar whose wall it touches is refused for one direction of the twist and built for the other.
 - [`blind-hole-closed-by-growing-keeps-its-place-empty`](#blind-hole-closed-by-growing-keeps-its-place-empty): a plate grown on every side by its blind round hole's radius or more comes out as much as 94 mm3 of 9375 short, with no word.
 - [`round-ends-that-pass-each-other-kept`](#round-ends-that-pass-each-other-kept): an inside corner's upright edge rounded so wide that its two ends, on chamfers at the bottom and the top, pass each other gives a body said to be sound, a little too light.
@@ -9977,3 +9978,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (58b1877ee3): refuses all six by the offset and by the move (`Unsound`, a failed check of the body it made, or `EdgeVanishes`), and of the slope and the chamfer it builds a push that stays short of the corner.
 - scx: builds them by `offset_faces` and `move_faces`, and says `EndRunsOn`. A slope that leaves the riser at one corner only is still refused as a pocket, and so is an end that starts exactly at the corner.
 - Row: PF10599. Evidence: crates/scx-offset/tests/ends_run_on.rs.
+
+### `post-a-hair-through-a-small-ball-negative-cut`
+
+**A pin bug: a post cut out of a small ball whose wall it comes a hair through leaves a body of negative volume, and the two joined come out as a quarter of what they are.**
+
+- Input: a ball of radius 0.1 about the origin, its seam towards +x; a post of radius 0.05 and length 0.3 along z about (0.050001, 0), 1e-6 through the ball's wall, its seam at a quarter turn or at 2.5 rad.
+- Truth: 2.983297326e-3 for the cut and 5.339491816e-3 for the join, from the common part by a double exponential rule.
+- solidcore (pin 1551075095, run): -1.039030703e-3 for the cut and 1.317163787e-3 for the join, each named by its own check (Trimming Test #1). With the post's seam at 0 both volumes are right and the check still fails. At a radius of 10, 1e-6 through, the seam at a quarter turn is refused in all three operations; 0 and 2.5 are right.
+- scx: right and clean at every seam run.
+- Evidence: crates/scx-boolean/tests/ball_and_post.rs `a_post_a_hair_through_a_balls_wall_meets_it_alike_at_every_seam`. Row: PF10296.
