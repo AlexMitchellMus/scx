@@ -249,4 +249,5 @@ owed_kinds! {
     SharedCut = 123, "shared_cut", "none", pending;
     RidgeWingNet = 122, "ridge_wing_net", "none", pending;
     RuledStripClear = 120, "ruled_strip_clear", "crates/kernel/src/surface_ruled.rs::crossed_face_loops", pending;
+    RimsApart = 128, "rims_apart", "none", pending;
 }

@@ -10455,3 +10455,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (a892a8b7ea): refuses all six, `LoopGapOpen` on a bar's wall (0.135 at 17 degrees). At 12.7, 15, 15.6 and 20 degrees, and with 83 at 12.7, 15 and 20, it builds the right volume.
 - scx: builds them all by the terms of the bars' sides; with bars of one length the two end pieces in the V are named `ShellSealed`.
 - Row: PF11239 (issue #905). Evidence: `overlapping_bars_shell_inward_across_overlap_angles` in crates/scx-offset/tests/offset_shell.rs.
+
+### `two-rims-rounds-past-each-other`
+
+**Rounds or chamfers of a tube's two rims that need more than the wall holds are built, with the overlap taken off twice, and the check passes the body.**
+
+- Input: a tube 15 outside, 10 high, its hole 15 - 1.7 - 1.7 + 0.001 = 11.601, both top rims rounded 1.7 in one call. The two rounds need 3.4 of a wall of 3.399.
+- Truth: the rails, circles of 13.3 and 13.301, have passed each other, so no flat is left between them and the two rounds have no body of that size.
+- solidcore (pin 97225bb2a3, every fix on, run): a body of 6 faces, the flat among them. Removed: 103.659500 mm3, which is each rim's round by hand, added up. Its check at the level `All` reports no failure. The same with 1.2 and 2.3, with G2 rounds and with chamfers, from 5e-6 to 1e-3 too much.
+- scx: refused by name past 2e-5 (`TooLarge`, `BandsCross`); up to there plain rounds end on one circle.
+- Row: PF11386. Evidence: scx-blend `tests/rim_full_width.rs`, `rounds_that_need_more_than_the_wall_holds_are_refused`.
