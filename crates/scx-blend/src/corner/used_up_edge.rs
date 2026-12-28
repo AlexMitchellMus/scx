@@ -336,14 +336,22 @@ fn step(
     Ok(done)
 }
 
-/// The wedge of `u`, its two edges on the rim's plane rounded as the pair is, and what is left
-/// of its wall edge.
+/// The wedge of a corner, rounded.
+struct Wedge {
+    body: Brep,
+    /// What is left of its wall edge.
+    wall: Vec<EdgeId>,
+    /// The mitre of its rounds.
+    mitre: Vec<EdgeId>,
+}
+
+/// The wedge of `u`, its two edges on the rim's plane rounded as the pair is.
 fn wedge(
     u: &UsedUp,
     corners: &[Point3; 8],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<(Brep, Vec<EdgeId>), InsertError> {
+) -> Result<Wedge, InsertError> {
     let rings = [
         [0, 1, 2, 3],
         [7, 6, 5, 4],
@@ -391,8 +399,20 @@ fn wedge(
     let round = cx.metered(budget, |cx| {
         blend_once(&block, &asks, &BlendOptions::default(), cx)
     })?;
-    let left = round.done.changes.edges.kept(wall);
-    Ok((round.done.body, left))
+    // its corner's vertex goes, and the edge that comes of it is the rounds' mitre
+    let ends = block.edge(wall).map(scx_brep::Edge::ends);
+    let corner = ends.into_iter().flatten().find(|&v| {
+        let mut at = block.vertex(v).into_iter().flat_map(|v| v.edges());
+        at.any(|e| e.id() == x)
+    });
+    let edges = &round.done.changes.edges;
+    let of_corner = |os: &Origins| corner.is_some_and(|v| os.contains(Origin::Vertex(v)));
+    let mitre = edges.created.iter().filter(|(_, os)| of_corner(os));
+    Ok(Wedge {
+        wall: edges.kept(wall),
+        mitre: mitre.map(|(e, _)| *e).collect(),
+        body: round.done.body,
+    })
 }
 
 /// What [`mitre`] looks up in the first pass, read once for all the corners.
@@ -538,20 +558,20 @@ fn joints(
     Ok(out)
 }
 
-/// `changes` with the mitre also said to come from the wall edge it stands for, beside what it came
-/// from: its round is the wall edge's, and the pair's edges are still behind it.
-fn stands_for(changes: &mut Changes, mitre: EdgeId, wall: EdgeId) {
+/// `changes` with the mitre said to come from the wall edge of `u` it stands for and from their vertex,
+/// as a mitre above a wall edge does, beside what it came from.
+fn stands_for(changes: &mut Changes, mitre: EdgeId, u: &UsedUp) {
+    let mut from = vec![Origin::Edge(u.wall), Origin::Vertex(u.vertex)];
     let made = &mut changes.edges.created;
     match made.binary_search_by(|(e, _)| e.cmp(&mitre)) {
         Ok(i) => {
-            if let Some((_, from)) = made.get_mut(i) {
-                let mut all = from.as_slice().to_vec();
-                all.push(Origin::Edge(wall));
-                *from = Origins::new(all);
+            if let Some((_, os)) = made.get_mut(i) {
+                from.extend_from_slice(os.as_slice());
+                *os = Origins::new(from);
             }
         }
         // an edge the pass did not make is its own
-        Err(i) => made.insert(i, (mitre, Origins::new(vec![Origin::Edge(wall)]))),
+        Err(i) => made.insert(i, (mitre, Origins::new(from))),
     }
 }
 
@@ -586,14 +606,18 @@ pub(crate) fn filled(
         let read = FirstPass::read(&changes, &made, budget, cx.stop)?;
         for u in used.iter().filter(|u| u.past == Past::Mitre) {
             let mitre = mitre(u, &body, &read, budget, cx.stop)?;
-            stands_for(&mut changes, mitre, u.wall);
+            stands_for(&mut changes, mitre, u);
         }
     }
     for u in used {
         let Past::Wedge(corners_of) = &u.past else {
             continue;
         };
-        let (block, wall) = wedge(u, corners_of, cx, budget)?;
+        let Wedge {
+            body: block,
+            wall,
+            mitre,
+        } = wedge(u, corners_of, cx, budget)?;
         let void = step(&block, &body, BooleanOp::Subtract, u.wall, cx, budget)?;
         let ends: BTreeSet<FaceId> = kept_faces(&changes, budget, cx.stop)?.of(u.end).collect();
         let mut of_end = BTreeSet::new();
@@ -617,6 +641,8 @@ pub(crate) fn filled(
         let full = step(&body, &block, BooleanOp::Union, u.wall, cx, budget)?;
         let added = operand_origins(full.changes, |e| match e {
             Entity::Edge(e) if wall.contains(&e) => vec![Origin::Edge(u.wall)],
+            // as a mitre at a corner with room comes of the vertex
+            Entity::Edge(e) if mitre.contains(&e) => vec![Origin::Vertex(u.vertex)],
             _ => vec![Origin::Free],
         });
         carry_made(&mut made, &mut corners, &added, &full.body);

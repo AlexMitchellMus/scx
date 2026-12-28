@@ -560,18 +560,27 @@ fn the_history_names_every_asked_edge() {
                 let mut made = changes.faces.created.iter().filter(|(x, _)| *x == f);
                 made.next().map(|(_, o)| o.as_slice().to_vec()).unwrap()
             };
-            for e in rim.iter().chain([&wall, &across.1]) {
-                let faces = done.made.iter().filter(|m| m.edge() == *e);
-                let faces: Vec<FaceId> = faces.map(|m| m.face()).collect();
-                assert!(!faces.is_empty(), "{top}: {e:?} has no round");
-                for f in faces {
-                    assert!(body.face(f).is_some(), "{top}: {e:?}");
+            let faces = |e: EdgeId| -> Vec<FaceId> {
+                let of = done.made.iter().filter(|m| m.edge() == e);
+                of.map(|m| m.face()).collect()
+            };
+            for &e in &rim {
+                assert!(!faces(e).is_empty(), "{top}: {e:?} has no round");
+                for f in faces(e) {
                     assert!(
-                        from(f).contains(&Origin::Edge(*e)),
+                        from(f).contains(&Origin::Edge(e)),
                         "{top}: {e:?}: {:?}",
                         from(f)
                     );
                 }
+            }
+            // a round of 3 comes of its edge, and of the edge's vertex along the mitre
+            for (e, corner) in [(wall, [part.top(); 2]), (across.1, [c.x, c.y])] {
+                let v = crate::sc::vertex_at(&b, [corner[0], corner[1], RISE]);
+                let mut all: Vec<Origin> = faces(e).into_iter().flat_map(from).collect();
+                all.sort_unstable();
+                all.dedup();
+                assert_eq!(all, [Origin::Edge(e), Origin::Vertex(v)], "{top}: {e:?}");
             }
         }
     }

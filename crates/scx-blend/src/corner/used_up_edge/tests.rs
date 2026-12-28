@@ -185,9 +185,11 @@ fn a_mitre_keeps_its_place_and_its_origins_in_the_history() {
         one.unwrap_or_default()
     };
     let before = from(&changes);
-    stands_for(&mut changes, found, used.wall);
+    stands_for(&mut changes, found, &used);
     let after = from(&changes);
-    assert!(after.contains(&Origin::Edge(used.wall)), "{after:?}");
+    for of in [Origin::Edge(used.wall), Origin::Vertex(used.vertex)] {
+        assert!(after.contains(&of), "{after:?}");
+    }
     let kept = |o: &&Origin| **o != Origin::Free;
     assert!(
         before.iter().filter(kept).all(|o| after.contains(o)),
