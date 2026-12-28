@@ -4,7 +4,7 @@
 //! edges are creases that turn nowhere, and are asked for within a stated work.
 #![allow(clippy::unwrap_used)]
 
-use scx_bodyq::{Join, JoinTolerances, crease_turns, join};
+use scx_bodyq::{BodyqError, Join, JoinTolerances, crease_turns, join};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
@@ -56,6 +56,11 @@ fn the_long_edges_of_a_coil_cut_are_creases_that_turn_nowhere() {
         long += 1;
         let turns = crease_turns(&cut, e.id(), within.angle, &mut budget, &stop).unwrap();
         assert!(turns.turns.is_empty(), "{turns:?}");
+        let (set, before) = (Stop::new(), budget.used());
+        set.set();
+        let stopped = crease_turns(&cut, e.id(), within.angle, &mut budget, &set);
+        assert_eq!(stopped.unwrap_err(), BodyqError::Cancelled);
+        assert_eq!(budget.used(), before, "stopped before the first sample");
         let smooth = join(&cut, e.id(), &within, &mut budget, &stop).unwrap();
         assert!(matches!(smooth, Join::Crease { .. }), "{smooth:?}");
     }
