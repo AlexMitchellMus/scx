@@ -175388,11 +175388,12 @@ A bar out of a block's side, or a slot in it, whose top cuts the round over that
 - **The choice comes first.** `carried_cut` reads the distance of the sharp edge from the ball's middle at both ends of the slide. Where it is out of the ball at either end, the cap and its rounds are replaced together (`bare`, with its sweep and contact checks). Everywhere else the route is as before, and a refusal of the chosen one is the answer.
 - **What must hold** for a round to be carried: its other support is a flat along the slide; it ends on flats along the slide or on the recess; and each ruling of its cylinder, the whole circle, cuts the ball twice at both ends of the slide. That distance is convex along a translation, so the ends suffice.
 - **A round the recess does not touch goes along too** (the far edge of the cap), and **`replace_faces` takes the same route** as a move.
-- **A prepared drag** keeps the refused heal only where `may_carry` finds the round carried at no motion, which every motion starts from. Elsewhere `prepare` refuses, so no drag is begun that no distance can build. Stops, spent work and defects are given at once.
+- **A prepared drag** keeps the refused heal only where `may_carry` finds the round carried at no motion. That is enough to ask the motions, and no proof about the drags it turns down: a sharp edge can be out of the ball at a motion's far end alone. Stops, spent work and defects are given at once, before the deferral and before the old refusal.
+- **One balance** runs through the reading and the construction (`paid`): each pick, chamfer, edge and face beside a cap, member of a round and end of it is a unit and a look at the stop as it is read, and a reading that declines leaves its cost with the caller. `prepare` reads on what the refused heal left.
 - **The picks stand in the order of their replacements**, by a debug assertion in `bare`: the searches there read a replacement by its place. In the wrong order they decline; no wrong body was found from it.
 - **Both constructions agree** where both build: 1,154 bodies on both sides of the choice, the same volumes and corners. The change map differs where a recess parts a round: rolled again, each piece is said to become both; carried, each becomes itself.
 - **Left as refused:** within about 1e-5 mm of the round's own contact, and past it where the sharp edge has already left the ball; a slanted wall or end; a cone or a cylinder in place of the ball; the body as nets.
-- Tests: scx-offset `round_at_recess.rs`.
+- Tests: scx-offset `round_at_recess.rs`; `direct::slide::tests` for the work, the limits and the stops.
 - Sampled: none new. Retries: none.
 
 ### PF10533 as built (12-27, PR #872, issue #871): a round that leaves a closed side and comes back

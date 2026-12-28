@@ -170,17 +170,6 @@ fn a_drag_past_the_rounds_contact_is_refused_and_goes_on() {
         let stopped = drag.apply(Motion::Offset(mm(0.05)), cx);
         assert_eq!(stopped.unwrap_err(), OffsetError::Stopped);
     });
-    let doc = Document::default();
-    for work in [1, 10, 100] {
-        let e = direct::prepare(
-            &up.body,
-            &[picked],
-            &mut PlainCx::with_budget(work).cx(&doc),
-        );
-        if let Err(e) = e {
-            assert_eq!(e.kind(), ErrorKind::Exhausted, "{work}");
-        }
-    }
 }
 
 /// A round that ends on a slanted flat is not carried by any motion, so no drag of it is begun.
