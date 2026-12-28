@@ -635,7 +635,7 @@ fn required<'t, 'a>(e: At<'t, 'a>, name: &'static str) -> Result<At<'t, 'a>, Unr
 }
 
 /// The identifiers of the documents this one refers to, by the numbers it gives them.
-fn others(root: At<'_, '_>) -> Result<BTreeMap<u32, Uuid>, Wrong> {
+pub(super) fn others(root: At<'_, '_>) -> Result<BTreeMap<u32, Uuid>, Wrong> {
     let mut out = BTreeMap::new();
     for d in root
         .only("ExternalQIFReferences")?
@@ -646,7 +646,9 @@ fn others(root: At<'_, '_>) -> Result<BTreeMap<u32, Uuid>, Wrong> {
             .only("QPId")?
             .ok_or_else(|| d.wrong(Malformed::Missing("QPId")))?
             .uuid()?;
-        out.insert(d.id()?, uuid);
+        if out.insert(d.id()?, uuid).is_some() {
+            return Err(d.wrong(Malformed::RepeatedId));
+        }
     }
     Ok(out)
 }

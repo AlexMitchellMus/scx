@@ -214,8 +214,9 @@ fn parts(
         Units::read(root, opts.assume_units)?,
         opts.limits.work,
     );
-    let marks =
-        |a: At<'_, '_>| a.name() != "AttributeQPId" || a.given("name") != Some(PERSISTENT_ID);
+    let marks = |a: At<'_, '_>| {
+        a.name() != "AttributeQPId" || a.given("name").map(str::trim) != Some(PERSISTENT_ID)
+    };
     let others = |e: &At<'_, '_>| {
         let own = e.children().filter(|c| c.name() == "Attributes");
         own.flat_map(At::children).any(marks)
@@ -994,7 +995,9 @@ pub(super) fn persistent(e: At<'_, '_>) -> R<Option<Uuid>> {
     let mut all = may(e, "Attributes")?
         .into_iter()
         .flat_map(At::children)
-        .filter(|a| a.name() == "AttributeQPId" && a.given("name") == Some(PERSISTENT_ID));
+        .filter(|a| {
+            a.name() == "AttributeQPId" && a.given("name").map(str::trim) == Some(PERSISTENT_ID)
+        });
     let Some(a) = all.next() else {
         return Ok(None);
     };

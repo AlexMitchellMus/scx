@@ -176779,3 +176779,12 @@ Open: both pairs close and a spoke is periodic (`Ambiguous`; PF10402). Where the
 - A relationship is one step of the read's limit, with all its kinds. Where the limit ends while a ply's angles are read, the ply has none and is said to have too many: those read by then would pass for all there are. (Before, the angle was kept with no basis.) The comparison finds a ply's angle once a table, however often the ply stands in it.
 - Layers of one part need one angle, and its kind is part of that. The writer takes one angle a ply. Editions 1 to 3 hold no laminate table: the table is left out and listed, or refuses the file (decision 4 of #436).
 - Tests: scx-step `tests/composite/write.rs`, `review.rs`. sampled: none. retries: none. slow-downs: none.
+
+## PF10658 step 1 as built (2026-12-28), PR #2319 (maxwxyz), part of #941: which QIF documents have the plan a result names
+- `read::plan_document` keeps a document's identifier and its plan; `PlanReference::resolve` looks for the plan a result set names in the documents the caller hands in. Nothing opens a file or an address.
+- One answer only where every document named was supplied, once, has the plan and agrees on it. Otherwise all that is wrong is listed: a document missing, supplied twice or without the plan, no such plan at all, copies that differ. The order of the documents never decides.
+- Copies are compared element by element; what they refer to in other documents (`xId`, `asmPathXId`) by that document's identifier. What a plan refers to in its own document by number is compared as written, and the answer names those numbers as `unchecked`, since each document gives its own.
+- Two external documents of one number are refused, as in the results.
+- White space round a text is data where the schema has an `xs:string`, and only there: a work instruction, another function's name, a file's description or other format, a user attribute's name and text. Two plans that differ in it disagree.
+- Neither the reader nor the resolver takes a stop. The limits bound the reading of one document; nothing bounds the sum of the documents a caller supplies.
+- Tests: scx-qif `tests/qif/results/plan.rs`. sampled: none. retries: none. slow-downs: none.
