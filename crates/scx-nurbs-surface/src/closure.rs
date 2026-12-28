@@ -1480,16 +1480,6 @@ impl NurbsSurface<3> {
         gap.is_finite().then_some(gap)
     }
 
-    /// Whether the surface may step at the cut of `axis`, where one copy of it meets the next: its
-    /// two ends are not the same to the bit ([`NurbsSurface::cut_gap`]). A period is proved with
-    /// such a step allowed. `false` for a direction without a period.
-    // perf: the two end rows are read once for the surface, as the proof of the period read them
-    #[must_use]
-    pub fn steps_at_cut(&self, axis: ParamAxis) -> bool {
-        let steps = || self.cut_gap(axis) != Some(0.0);
-        self.period(axis).is_some() && *self.cut_step_cell(axis).get_or_init(steps)
-    }
-
     /// How far the image of the surface under `map` is at most from the surface itself, read
     /// straight or backward along each axis, whichever of the four is nearest: at every parameter,
     /// rounded up. Under a reflection, how nearly the plane is a mirror of the whole net, its

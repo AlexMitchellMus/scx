@@ -379,12 +379,25 @@ fn a_ridge_of_a_closed_net_is_boxed() {
 
 /// PF11373: a closed net whose two ends are apart by less than a period's proof allows. The slopes
 /// on both sides of the cut rise, and the surface steps down there, so its largest value is what
-/// it tends to at the cut. Without the step it is on a line further on.
+/// it tends to at the cut. Without the step it is on a line further on. So too where the net's knots
+/// end at 0, and a count of the turns is one off beside the cut.
 #[test]
 fn a_step_at_the_cut_of_a_closed_net_is_boxed() {
     let e = 1.0 / 4096.0;
-    for (step, top) in [(2.0 * e, e), (0.0, e / 4.0)] {
-        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+    let plain = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0];
+    let moved = [-4.0, -4.0, -3.0, -2.0, -1.0, 0.0, 0.0];
+    let step = 2.0 * e;
+    for (knots, (from, to), step, top) in [
+        (plain, (3.5, 4.5), step, e),
+        (plain, (3.5, 4.5), 0.0, e / 4.0),
+        (moved, (-0.5, 0.5), step, e),
+        (moved, (-0.5, 0.5), 0.0, e / 4.0),
+        // (a face that ends on the cut to the bit has its edge on the step's other side)
+        (moved, (-0.5, f64::EPSILON), step, e),
+        // clear of the cut: the line 1 of the net
+        (moved, (-3.5, -0.5), step, e / 2.0),
+    ] {
+        let u = KnotVector::new(1, knots.to_vec()).unwrap();
         let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
         let mut rows = Vec::new();
         let lines = [
@@ -402,14 +415,17 @@ fn a_step_at_the_cut_of_a_closed_net_is_boxed() {
         let net = NurbsSurface::new(u, v, Net::new(5, 3, rows).unwrap(), None).unwrap();
         let net = net.with_period(ParamAxis::U).unwrap();
         assert_eq!(net.steps_at_cut(ParamAxis::U), step > 0.0);
-        let body = part(&net, 3.5, 4.5);
+        let body = part(&net, from, to);
         let face = body.faces().next().unwrap();
-        let whole = Extent2d::from_bounds(3.5, 0.0, 4.5, 1.0).unwrap();
+        let whole = Extent2d::from_bounds(from, 0.0, to, 1.0).unwrap();
         let range = face.surface().along(Vec3::Z, whole).unwrap().range;
-        assert!(range.hi >= top, "{range:?} for {top}");
+        assert!(range.hi >= top, "{from} {to}: {range:?} for {top}");
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let z = boxed(&body, proofs).max().z;
-            assert!((top..top + 3e-5).contains(&z), "{proofs:?}: {z} for {top}");
+            assert!(
+                (top..top + 3e-5).contains(&z),
+                "{proofs:?} {from} {to}: {z} for {top}"
+            );
         }
     }
 }

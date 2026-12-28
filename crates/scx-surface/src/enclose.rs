@@ -374,34 +374,34 @@ impl Surface {
         }
     }
 
-    /// Whether `[lo, hi]` touches a cut of `axis` at which the surface may step. A procedural
+    /// Whether `[lo, hi]` may touch a cut of `axis` at which the surface may step. A procedural
     /// surface that is neither its net nor a closed form is taken to step there.
     fn touches_open_cut(&self, axis: ParamAxis, lo: f64, hi: f64) -> bool {
-        let steps = match self {
+        let of_net = |n: &NurbsSurface<3>| {
+            n.steps_at_cut(axis)
+                && !clear_of_cuts(
+                    n.param_domain(axis),
+                    Some(n.knot_vector(axis).ends()),
+                    lo,
+                    hi,
+                )
+        };
+        match self {
             Self::Plane(_)
             | Self::Cylinder(_)
             | Self::Cone(_)
             | Self::Sphere(_)
             | Self::Torus(_) => false,
-            Self::Nurbs(n) => n.steps_at_cut(axis),
+            Self::Nurbs(n) => of_net(n),
             Self::Procedural(p) => match p.exact_net() {
-                Some(n) => n.steps_at_cut(axis),
-                None => p.closed_form().is_none(),
+                Some(n) => of_net(n),
+                None if p.closed_form().is_some() => false,
+                None => {
+                    let d = self.domain();
+                    let d = if axis == ParamAxis::U { d.u } else { d.v };
+                    matches!(d, ParamDomain::Periodic { .. }) && !clear_of_cuts(d, None, lo, hi)
+                }
             },
-        };
-        if !steps {
-            return false;
-        }
-        let d = self.domain();
-        let d = if axis == ParamAxis::U { d.u } else { d.v };
-        if !matches!(d, ParamDomain::Periodic { .. }) {
-            return false;
-        }
-        // The copies of a place just before the range and of one just after it: where they are two,
-        // or cannot be told, a cut is in the range or at an end of it.
-        match (d.turns(lo.next_down()), d.turns(hi.next_up())) {
-            (Some(a), Some(b)) => a != b,
-            _ => true,
         }
     }
 
@@ -2661,6 +2661,27 @@ fn nurbs(n: &NurbsSurface<3>, uv: Extent2d, cuts: u32) -> Option<Extent3d> {
     }
 }
 
+/// Whether `[lo, hi]` is surely strictly inside one copy of the periodic direction `d`, so holds no
+/// cut and touches none. `ends` are a net's stored first and last knot: the last may stand a rounding
+/// off the base and the period, and the nearer of the two is the cut then.
+///
+/// The turns only propose the copy, for near a cut their count can be one off. The range is moved back
+/// by them, rounded outward, and has to stand clear of both ends by the rounding a place is itself
+/// taken home with ([`NurbsSurface::home`]). In doubt the answer is `false`.
+fn clear_of_cuts(d: ParamDomain, ends: Option<(f64, f64)>, lo: f64, hi: f64) -> bool {
+    let ParamDomain::Periodic { period, base, .. } = d else {
+        return true;
+    };
+    let last = base + period;
+    let (a, b) = ends.unwrap_or((base, last));
+    let Some(turns) = d.turns(0.5 * (lo + hi)) else {
+        return false;
+    };
+    let at = d.turned_back(Ivl::new(lo, hi), turns);
+    let off = 4.0 * f64::EPSILON * (a.abs() + b.abs() + lo.abs() + hi.abs());
+    a.max(base) + off < at.lo && at.hi < b.min(last) - off
+}
+
 /// What [`Surface::past_steps`] gives a search that drops a cell by a slope.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PastSteps {
@@ -2987,6 +3008,62 @@ mod tests {
             assert_eq!(a.told(ParamAxis::U, d).is_finite(), !open);
             assert_eq!(a.told(ParamAxis::V, d), d);
         }
+    }
+
+    /// PF11373: a cut is told where a count of the turns is one off beside it (a net from -4 to 0, and one
+    /// over `2^44`), and where the period rounded, at the last knot and at the period's end, on every
+    /// copy. Well inside a copy none is.
+    #[test]
+    fn a_cut_that_the_turns_miss_is_told() {
+        let stepped = |knots: [f64; 7]| {
+            let u = KnotVector::new(1, knots.to_vec()).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let at = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 2e-5]];
+            let points = at
+                .map(|[x, y]| [0.0, 1.0].map(|z| [x, y, 1e6 + z]))
+                .concat();
+            let points = scx_nurbs_surface::Net::new(5, 2, points).unwrap();
+            let net = NurbsSurface::new(u, v, points, None).unwrap();
+            Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()))
+        };
+        let open = |s: &Surface, lo: f64, hi: f64, end: f64| {
+            let of = |hi| Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap();
+            s.past_steps(of(hi), of(end)).open[0]
+        };
+        let moved = stepped([-4.0, -4.0, -3.0, -2.0, -1.0, 0.0, 0.0]);
+        let hair = f64::EPSILON;
+        for end in [0.0, hair, 0.5] {
+            assert!(open(&moved, -0.5, end, end), "{end:e}");
+        }
+        assert!(open(&moved, -4.0, -3.5, 0.0) && open(&moved, (-4.0_f64).next_down(), -3.5, 0.0));
+        assert!(!open(&moved, -3.5, -0.5, 0.0) && !open(&moved, 0.5, 3.5, 4.0));
+        let far = 1.0 / hair / 256.0;
+        assert_eq!(far, 17_592_186_044_416.0);
+        let wide = stepped([-far, -far, 1.0 - far, -2.0, -1.0, 0.0, 0.0]);
+        for end in [0.0, 1.0 / 409.6, 0.5] {
+            assert!(open(&wide, -0.5, end, end), "{end:e}");
+        }
+        assert!(!open(&wide, -1.5, -0.5, 0.0));
+        // periods that round: the last knot is not the first and the period
+        let mut parted = 0;
+        for k in 1..40_u8 {
+            let a = -0.1 * f64::from(k);
+            let b = 3.3 - a;
+            let s = stepped([a, a, a + 1.0, a + 2.0, a + 3.0, b, b]);
+            let last = a + (b - a);
+            parted += u8::from(last != b);
+            for turn in [-2.0, -1.0, 0.0, 1.0, 2.0] {
+                let by = turn * (b - a);
+                for cut in [a + by, b + by, last + by] {
+                    for cut in [cut.next_down(), cut, cut.next_up()] {
+                        assert!(open(&s, cut - 0.5, cut, cut), "{a} {turn}");
+                        assert!(open(&s, cut, cut + 0.5, cut + 0.5), "{a} {turn}");
+                    }
+                }
+                assert!(!open(&s, a + by + 0.5, b + by - 0.5, b + by), "{a} {turn}");
+            }
+        }
+        assert!(parted > 0);
     }
 
     /// Row PF9223, t2 1312E: the displacement counts the step at a closed net's cut, both ways,

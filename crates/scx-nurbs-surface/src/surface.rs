@@ -137,9 +137,9 @@ pub struct NurbsSurface<const D: usize> {
     /// ([`NurbsSurface::boundary_collapsed`] at reach 0), by [`Boundary::ALL`]'s order, kept
     /// at its first ask; a clone copies them.
     pole_sides: [OnceLock<bool>; 4],
-    /// Whether the surface steps between its two ends along u and along v
-    /// ([`NurbsSurface::steps_at_cut`]), kept at its first ask; a clone copies them.
-    cut_steps: [OnceLock<bool>; 2],
+    /// Whether the surface's two ends along u and along v were found the same to the bit when its
+    /// period there was recorded ([`NurbsSurface::steps_at_cut`]).
+    cut_shut: [bool; 2],
     /// The canal surface the net was proved on ([`NurbsSurface::with_proved_canal`], a net
     /// opened from a pin record's exact round), read only by its offset; every new surface
     /// is built without one, and a clone shares it.
@@ -334,11 +334,11 @@ impl<const D: usize> NurbsSurface<D> {
             points,
             rational,
             period: [None; 2],
+            cut_shut: [false; 2],
             patch_tree: OnceLock::new(),
             hulls: OnceLock::new(),
             middles: OnceLock::new(),
             pole_sides: Default::default(),
-            cut_steps: Default::default(),
             canal: None,
             ruled_from: None,
             piece_of: None,
@@ -404,11 +404,11 @@ impl<const D: usize> NurbsSurface<D> {
             points,
             rational: Some(Rational { weights, weighted }),
             period: [None; 2],
+            cut_shut: [false; 2],
             patch_tree: OnceLock::new(),
             hulls: OnceLock::new(),
             middles: OnceLock::new(),
             pole_sides: Default::default(),
-            cut_steps: Default::default(),
             canal: None,
             ruled_from: None,
             piece_of: None,
@@ -437,11 +437,11 @@ impl<const D: usize> NurbsSurface<D> {
             points,
             rational: rational.map(|(weights, weighted)| Rational { weights, weighted }),
             period: [None; 2],
+            cut_shut: [false; 2],
             patch_tree: OnceLock::new(),
             hulls: OnceLock::new(),
             middles: OnceLock::new(),
             pole_sides: Default::default(),
-            cut_steps: Default::default(),
             canal: None,
             ruled_from: None,
             piece_of: None,
@@ -633,9 +633,31 @@ impl<const D: usize> NurbsSurface<D> {
     /// The surface with the periods `[u, v]` of the one it is an image of: the same parameters,
     /// or the same up to a sign or an exchange. A curve on it may run on past the domain's end
     /// as on that one, so the period goes with the parameters and is not proved again.
-    pub(crate) const fn with_periods_of(mut self, [u, v]: [Option<f64>; 2]) -> Self {
+    pub(crate) fn with_periods_of(mut self, [u, v]: [Option<f64>; 2]) -> Self {
         self.period = [u, v];
+        self.cut_shut = [
+            u.is_some() && self.ends_alike(ParamAxis::U),
+            v.is_some() && self.ends_alike(ParamAxis::V),
+        ];
         self
+    }
+
+    /// Whether the net's first and last rows across `axis` are its ends and the same to the bit:
+    /// points, weights and homogeneous points. Read where a period is recorded, on a net just made or
+    /// just proved closed, whose rows were gone over for that.
+    fn ends_alike(&self, axis: ParamAxis) -> bool {
+        fn rows<P: PartialEq>(net: &Net<P>, axis: ParamAxis) -> bool {
+            match axis {
+                ParamAxis::U => net.row(0) == net.row(net.nrows().saturating_sub(1)),
+                ParamAxis::V => net.rows().all(|r| r.first() == r.last()),
+            }
+        }
+        self.knot_vector(axis).is_clamped()
+            && rows(&self.points, axis)
+            && self
+                .rational
+                .as_ref()
+                .is_none_or(|r| rows(&r.weights, axis) && rows(&r.weighted, axis))
     }
 
     /// The surface without a period in u (`[0]`) or v (`[1]`) where `open` says so: the same
@@ -655,12 +677,16 @@ impl<const D: usize> NurbsSurface<D> {
         self.period
     }
 
-    /// Where [`NurbsSurface::steps_at_cut`] keeps its answer for `axis`.
-    pub(crate) const fn cut_step_cell(&self, axis: ParamAxis) -> &OnceLock<bool> {
-        let [u, v] = &self.cut_steps;
+    /// Whether the surface may step at the cut of `axis`, where one copy of it meets the next: its
+    /// two ends are not the same to the bit. A period is proved with such a step allowed
+    /// ([`NurbsSurface::cut_gap`]). `false` for a direction without a period. Found when the period
+    /// is recorded, so nothing is read here.
+    #[must_use]
+    pub const fn steps_at_cut(&self, axis: ParamAxis) -> bool {
+        let ([pu, pv], [u, v]) = (&self.period, &self.cut_shut);
         match axis {
-            ParamAxis::U => u,
-            ParamAxis::V => v,
+            ParamAxis::U => pu.is_some() && !*u,
+            ParamAxis::V => pv.is_some() && !*v,
         }
     }
 
@@ -670,8 +696,9 @@ impl<const D: usize> NurbsSurface<D> {
             ParamAxis::U => 0,
             ParamAxis::V => 1,
         };
-        if let Some(slot) = self.period.get_mut(k) {
-            *slot = Some(period);
+        let shut = self.ends_alike(axis);
+        if let (Some(slot), Some(kept)) = (self.period.get_mut(k), self.cut_shut.get_mut(k)) {
+            (*slot, *kept) = (Some(period), shut);
         }
     }
 
@@ -1003,7 +1030,8 @@ impl<const D: usize> NurbsSurface<D> {
                 hulls: OnceLock::new(),
                 middles: OnceLock::new(),
                 pole_sides: Default::default(),
-                cut_steps: Default::default(),
+                // (equal rows of points and weights are equal rows of points)
+                cut_shut: self.cut_shut,
                 canal: None,
                 ruled_from: None,
                 piece_of: None,
