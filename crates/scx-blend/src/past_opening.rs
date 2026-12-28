@@ -2070,24 +2070,10 @@ fn splits_merged(
     m: &mut Meter,
     cx: &mut Cx<'_>,
 ) -> Step<(Brep, Changes)> {
-    let (draft, any) = splits_drafted(&body, columns, m, cx)?;
-    if !any {
-        return Ok(Some((body, Changes::default())));
-    }
-    Ok(draft.finish(cx.doc).ok())
-}
-
-/// The draft of [`splits_merged`], and whether anything is merged in it.
-fn splits_drafted(
-    body: &Brep,
-    columns: &[Brep],
-    m: &mut Meter,
-    cx: &mut Cx<'_>,
-) -> Result<(scx_brep::Draft, bool), InsertError> {
     let mut on_column = Vec::new();
     let ids: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
     for e in ids {
-        let Some(mid) = edge_middle(body, e) else {
+        let Some(mid) = edge_middle(&body, e) else {
             continue;
         };
         for col in columns {
@@ -2104,7 +2090,10 @@ fn splits_drafted(
         // an edge a merge before took away, or between faces on two surfaces, stays as it is
         any |= draft.merge_faces_across(e, &none, cx.doc).is_ok();
     }
-    Ok((draft, any))
+    if !any {
+        return Ok(Some((body, Changes::default())));
+    }
+    Ok(draft.finish(cx.doc).ok())
 }
 
 /// `body` with the faces either side of each edge on one of the planes `caps` (a point and the
@@ -2199,20 +2188,11 @@ fn plain_joints(body: &Brep, picked: &[EdgeId]) -> Vec<Point3> {
 /// pin's `join_run_on`): a vertex of two edges between the same two faces, the two edges
 /// joined into one. A vertex that joins anything else, or whose join is refused, stays.
 fn join_run_on(body: Brep, at: &[VertexId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
-    let (draft, any) = run_ons_drafted(&body, at, cx);
-    if !any {
-        return Some((body, Changes::default()));
-    }
-    draft.finish(cx.doc).ok()
-}
-
-/// The draft of [`join_run_on`], and whether anything is joined in it.
-fn run_ons_drafted(body: &Brep, at: &[VertexId], cx: &Cx<'_>) -> (scx_brep::Draft, bool) {
     let mut draft = body.edit();
     let none = std::collections::BTreeSet::new();
     let mut any = false;
     for &v in at {
-        if faces_at(body, v).len() != 2 || body.vertex(v).is_none_or(|x| x.edges().count() != 2) {
+        if faces_at(&body, v).len() != 2 || body.vertex(v).is_none_or(|x| x.edges().count() != 2) {
             continue;
         }
         // a join the two curves refuse leaves the vertex (the pin's rollback)
@@ -2221,7 +2201,10 @@ fn run_ons_drafted(body: &Brep, at: &[VertexId], cx: &Cx<'_>) -> (scx_brep::Draf
             any = true;
         }
     }
-    (draft, any)
+    if !any {
+        return Some((body, Changes::default()));
+    }
+    draft.finish(cx.doc).ok()
 }
 
 /// The edges of `body` through `p`: on each of the edge's faces and within `tol` of the
@@ -4239,7 +4222,7 @@ mod tests {
 
     /// The faces' surfaces and the edges' shapes of `body`, in table order: two runs of one
     /// operation that cut the same body read the same.
-    fn shapes(body: &Brep) -> Vec<String> {
+    pub(super) fn shapes(body: &Brep) -> Vec<String> {
         let faces = body.faces().map(|f| format!("{:?}", f.surface()));
         let edges = body.edges().map(|e| format!("{:?}", e.geometry().shape));
         faces.chain(edges).collect()
