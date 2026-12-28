@@ -5,8 +5,10 @@ use std::sync::Arc;
 
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
+use scx_curve::{Chart, ChartKind, Curve, Curve2, Line, Line2, OnChart};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
 use scx_num::rational::Rational;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -16,6 +18,8 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
 use super::super::frames::Within;
+use super::super::side::{BLOCK, half_angle};
+use super::super::uses::Work;
 use super::{told, way_of};
 use crate::sheet_blend::{
     BlendSide, ChainLine, Leave, SheetBlendError, SheetBlendRefusal, blend_edges, section_frames,
@@ -272,7 +276,7 @@ fn an_edge_at_rest_at_its_end_is_read() {
         doc().resolution(),
     )
     .unwrap();
-    let plane = Surface::Plane(scx_surface::Plane::new(scx_num::frame::Frame::WORLD));
+    let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
     let b = face(&plane, &Bound::Region(r), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
@@ -308,7 +312,7 @@ fn a_reversed_face_is_read_on_its_own_side() {
 /// The face of the sheet whose uv is its `x, y` in mm (knots at 10), inside `outer`: made on the
 /// plane and laid on the sheet, so its curved edges are exact where the sheet is flat.
 fn curved(s: &Surface, outer: Vec<Segment>) -> Brep {
-    let plane = Surface::Plane(scx_surface::Plane::new(scx_num::frame::Frame::WORLD));
+    let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
     let r = Region::new(outer, vec![], doc().resolution()).unwrap();
     let made = face(&plane, &Bound::Region(r), &mut PlainCx::new().cx(&doc())).unwrap();
     let mut d = made.body.edit();
@@ -344,12 +348,7 @@ fn curved_edges_that_touch_the_knot_are_read_on_the_face_s_side() {
             vec![
                 Segment::line(at(0.0, 0.0), at(10.0, 0.0)),
                 Segment::line(at(10.0, 0.0), at(10.0, 5.0)),
-                Segment::arc(
-                    at(5.0, 5.0),
-                    at(10.0, 5.0),
-                    at(5.0, 10.0),
-                    scx_num::frame::Sense::Forward,
-                ),
+                Segment::arc(at(5.0, 5.0), at(10.0, 5.0), at(5.0, 10.0), Sense::Forward),
                 Segment::line(at(5.0, 10.0), at(0.0, 0.0)),
             ],
         );
@@ -476,7 +475,7 @@ fn a_blend_from_a_face_trimmed_at_a_crease_meets_it_level() {
 /// the edge as it arrives, not to the way its curve goes on past it.
 #[test]
 fn an_edge_s_end_is_read_from_inside_it() {
-    let plane = Surface::Plane(scx_surface::Plane::new(scx_num::frame::Frame::WORLD));
+    let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
     let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
     let made = trimmed(&plane, &square, &[]);
     let f = made.faces().next().unwrap().id();
@@ -961,7 +960,7 @@ fn standing_still(body: &Brep, face: FaceId, edge: EdgeId, s: &Surface, at: [f64
             let k = KnotVector::new(1, knots).unwrap();
             let c = NurbsCurve::<2>::new(k, poles, None).unwrap();
             u.geom = UseGeom::Pcurve {
-                curve: scx_curve::Curve2::Nurbs(Arc::new(c)),
+                curve: Curve2::Nurbs(Arc::new(c)),
                 interval: *over,
             };
         }
@@ -1003,7 +1002,7 @@ fn still_sheet(times: usize) -> (Brep, EdgeId) {
 /// A box under the square of side 10 in `z = 0`.
 fn flat_box() -> Brep {
     let size = [10.0; 3].map(scx_num::units::Length::from_mm);
-    let below = scx_num::frame::Frame::new(
+    let below = Frame::new(
         Point3::new(0.0, 0.0, -10.0),
         Vec3::new(0.0, 0.0, 1.0),
         Vec3::new(1.0, 0.0, 0.0),
@@ -1301,19 +1300,156 @@ fn the_patches_under_an_edge_are_charged_with_its_side() {
     let sides = (0..3).map(|i| Segment::line(corners[i], corners[(i + 1) % 3]));
     let b = curved(&s, sides.collect());
     let e = edge(&b, &s, [5.0, 5.0]);
+    // eight pieces, each across five patches each way and at most one more at either end
+    paid(&b, &[e], v(1.0, 1.0, 0.0), 200..600);
+}
+
+/// What the side of `chain` costs lies in `about`; no smaller grant does, and none is overdrawn by
+/// more than a block and its piece: the stop, polled with each charge, is never further off.
+fn paid(b: &Brep, chain: &[EdgeId], toward: Vec3, about: std::ops::Range<u64>) {
     let ask = |budget: &mut Budget| {
-        section_frames_across(&b, &[e], v(1.0, 1.0, 0.0), 5, 0.1, budget, &Stop::new())
+        section_frames_across(b, chain, toward, 5, 0.1, budget, &Stop::new()).map(|_| ())
     };
     let mut spent = Budget::unlimited();
     ask(&mut spent).unwrap();
-    assert!((1600..5000).contains(&spent.used()), "{}", spent.used());
-    let short = ask(&mut Budget::new(1000));
-    assert!(matches!(
-        short,
-        Err(SheetBlendError::Surface(
-            scx_surface::SurfaceError::Exhausted(_)
-        ))
+    let all = spent.used();
+    assert!(about.contains(&all), "{all}");
+    ask(&mut Budget::new(all)).unwrap();
+    for limit in (0..all).step_by(7).chain([all - 1]) {
+        let mut short = Budget::new(limit);
+        assert!(matches!(
+            ask(&mut short),
+            Err(SheetBlendError::Surface(
+                scx_surface::SurfaceError::Exhausted(_)
+            ))
+        ));
+        assert!(short.used() - limit <= BLOCK as u64, "{limit}");
+    }
+}
+
+/// So is each patch of a blend's own net, which its normals are read from: here a chamfer of 200
+/// spans that is the plane `z = 0` with the parameters `x, y`, cut along its diagonal.
+#[test]
+fn the_patches_of_a_blend_under_an_edge_are_charged_with_its_side() {
+    use scx_surface::blend::{Blend, NetFit, Section, Side, Size, Support};
+    use scx_surface::{BlendSurface, Definition, Plane, Procedural};
+    let along = v(1.0, 0.0, 0.0);
+    let support = |y: f64, z: Vec3| {
+        let f = Frame::new(Point3::new(0.0, y, 0.0), z, along).unwrap();
+        let rail = Line2::new(
+            Point2::new(0.0, 0.0),
+            scx_num::vector2d::Vec2::new(1.0, 0.0),
+        );
+        Support::new(
+            Arc::new(Surface::Plane(Plane::new(f))),
+            Side::Front,
+            Curve2::Line(rail.unwrap()),
+        )
+    };
+    let blend = Blend::new(
+        [
+            support(0.0, v(0.0, 1.0, -1.0)),
+            support(1.0, v(0.0, -1.0, -1.0)),
+        ],
+        Curve::Line(Line::new(Point3::new(0.0, 0.5, -0.5), along).unwrap()),
+        Size::ChordWidth(scx_num::units::Length::from_mm(1.0)),
+        Section::Chord,
+    )
+    .unwrap();
+    let stations: Vec<f64> = (1..200).map(f64::from).collect();
+    let net = blend
+        .to_nurbs_sampled(
+            Extent1d::new(0.0, 200.0).unwrap(),
+            &[],
+            &stations,
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    let s = Surface::Procedural(Arc::new(
+        Procedural::new(Definition::Blend(BlendSurface::from(net))).unwrap(),
     ));
+    let at = s.point(Point2::new(50.0, 0.25));
+    assert!(at.distance(Point3::new(50.0, 0.25, 0.0)) < 1e-9, "{at:?}");
+    let corners = [[0.0, 0.0], [200.0, 0.0], [200.0, 1.0]].map(Point2::from_array);
+    let sides = (0..3).map(|i| Segment::line(corners[i], corners[(i + 1) % 3]));
+    let b = curved(&s, sides.collect());
+    let e = edge(&b, &s, [100.0, 0.5]);
+    paid(&b, &[e], v(0.0, 1.0, 0.0), 200..300);
+}
+
+/// A pcurve that is a curve in space seen through its surface's chart is charged for the spans of
+/// that curve; over more than a block of them none is read.
+#[test]
+fn the_spans_of_a_curve_on_a_chart_are_charged() {
+    let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+    for spans in [1, 40, BLOCK, BLOCK + 1] {
+        let at = |i: usize| i as f64;
+        let mut knots: Vec<f64> = (0..=spans).map(at).collect();
+        knots.insert(0, 0.0);
+        knots.push(at(spans));
+        let line = NurbsCurve::<3>::new(
+            KnotVector::new(1, knots).unwrap(),
+            (0..=spans).map(|i| [at(i), 2.0, 0.0]).collect(),
+            None,
+        );
+        let chart = Chart::new(Frame::WORLD, Sense::Forward, ChartKind::Plane).unwrap();
+        let ends = [0.0, at(spans)];
+        let on = OnChart::new(
+            Curve::Nurbs(Arc::new(line.unwrap())),
+            chart,
+            Extent1d::new(ends[0], ends[1]).unwrap(),
+            ends.map(|x| Point2::new(x, 2.0)),
+        );
+        let geom = UseGeom::Pcurve {
+            curve: Curve2::OnChart(Arc::new(on.unwrap())),
+            interval: Extent1d::new(ends[0], ends[1]).unwrap(),
+        };
+        let ask = |limit: u64| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let mut work = Work {
+                budget: &mut budget,
+                stop: &stop,
+            };
+            let got = half_angle(&plane, &geom, ends, &mut work);
+            (got, budget.used())
+        };
+        let (got, used) = ask(u64::MAX);
+        let read = spans <= BLOCK;
+        assert_eq!(got.unwrap().is_some(), read, "{spans}");
+        assert_eq!(used, if read { spans as u64 - 1 } else { 0 }, "{spans}");
+        if used > 0 {
+            assert!(ask(used - 1).0.is_err(), "{spans}");
+        }
+    }
+}
+
+/// An edge's use is found by a look through its face, which is charged use by use, once for all
+/// the edges of a chain.
+#[test]
+fn the_uses_of_a_face_are_looked_through_once_and_charged() {
+    let n = 400_u32;
+    let at = |i: u32| {
+        let a = f64::from(i % n) * std::f64::consts::TAU / f64::from(n);
+        Point2::new(
+            100.0 * scx_num::fmath::cos(a),
+            100.0 * scx_num::fmath::sin(a),
+        )
+    };
+    let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+    let sides = (0..n).map(|i| Segment::line(at(i), at(i + 1)));
+    let b = curved(&plane, sides.collect());
+    let rim: Vec<EdgeId> = (b.faces().next().unwrap().uses())
+        .map(|u| u.record().edge)
+        .collect();
+    let toward = v(1.0, 0.0, 0.0);
+    let n = u64::from(n);
+    // the last edge of the loop alone
+    paid(&b, &rim[rim.len() - 1..], toward, n..n + 10);
+    // the whole rim: the face once, then a few units an edge
+    paid(&b, &rim, toward, 4 * n..5 * n);
 }
 
 /// Where a curve on `[0, 1]` with no inner knots is at `t`, exactly, as its numerators and weight.

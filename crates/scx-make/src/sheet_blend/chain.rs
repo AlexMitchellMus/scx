@@ -30,6 +30,7 @@ use scx_surface::frames::{is_smooth_joint, smooth_within};
 
 use super::error::{SheetBlendError, SheetBlendRefusal, refused};
 use super::frames::{Leave, Station, Walk, Within, across, frame_and_sides, frame_at};
+use super::uses::Uses;
 use crate::blend::{EndOrder, MIN_STATIONS, SectionFrame};
 
 /// A point of a chain: where it lies along it and the point there.
@@ -155,8 +156,8 @@ impl<'b> ChainLine<'b> {
     /// # Errors
     ///
     /// As [`section_frames`](crate::section_frames), with [`SheetBlendRefusal::NotFinite`] for a
-    /// chain of no length and [`SheetBlendError::Surface`] where `budget` runs out or `stop` is
-    /// asked while the side is chosen.
+    /// chain of no length and, for [`Leave::Across`], [`SheetBlendError::Surface`] where `budget`
+    /// runs out or `stop` is asked while the support faces and the side are chosen.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         body: &'b Brep,
@@ -177,22 +178,29 @@ impl<'b> ChainLine<'b> {
             .ok_or(refused(SheetBlendRefusal::NotFinite))?;
         let walk = Walk::new(body, chain)?.holding(order);
         let middle = walk.first_middle();
-        let common = match walk.support(body, &walk.faces, &middle, toward, min_in_plane) {
+        // along a given direction no side is chosen, and nothing is charged
+        let (mut free, never) = (Budget::unlimited(), Stop::new());
+        let (budget, stop) = match leave {
+            Leave::Along => (&mut free, &never),
+            Leave::Across => (budget, stop),
+        };
+        let mut uses = Uses::new(body, &walk, budget, stop);
+        let common = match walk.support(&mut uses, &walk.faces, &middle, toward, min_in_plane) {
             Ok(f) => Some(f),
-            Err(e) if e.is_no_way() => return Err(e),
+            Err(e) if e.ends_the_choice() => return Err(e),
             Err(_) => None,
         };
         let faces = (0..walk.runs.len())
             .map(|run| match common {
                 Some(f) => Ok(f),
-                None => walk.own_support(body, run, toward, min_in_plane),
+                None => walk.own_support(&mut uses, run, toward, min_in_plane),
             })
             .collect::<Result<Vec<_>, _>>()?;
         let out = match leave {
             Leave::Along => true,
             Leave::Across => {
                 let faces: Vec<_> = faces.iter().copied().map(Some).collect();
-                walk.leaves_outward(body, &faces, toward, budget, stop)?
+                walk.leaves_outward(&mut uses, &faces, toward)?
             }
         };
         let mut starts = vec![0.0];

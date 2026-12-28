@@ -30,6 +30,7 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use super::error::{SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, refused};
+use super::uses::Uses;
 use super::within::way;
 use crate::blend::{EndOrder, MIN_STATIONS, SectionFrame};
 
@@ -220,7 +221,7 @@ pub fn section_frames(
     stations: usize,
     min_in_plane: f64,
 ) -> Result<Vec<SectionFrame>, SheetBlendError> {
-    // no side is chosen along a given direction, so nothing is charged
+    // no side is chosen along a given direction, and the caller gives no budget
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let work = (&mut budget, &stop);
     frames_leaving(
@@ -250,8 +251,8 @@ pub fn section_frames(
 ///
 /// As [`section_frames`], with [`SheetBlendRefusal::NoSupport`] also where the chain runs
 /// along the support face's normal (no direction across it) at a station, and
-/// [`SheetBlendError::Surface`] where `budget` runs out or `stop` is asked while the side is
-/// chosen.
+/// [`SheetBlendError::Surface`] where `budget` runs out or `stop` is asked while the support
+/// faces and the side are chosen.
 pub fn section_frames_across(
     body: &Brep,
     chain: &[EdgeId],
@@ -309,38 +310,49 @@ fn frames_leaving(
     // its wall) takes, for each edge, the face of its own that keeps most of `leave` at that
     // edge's middle (the pin's `support_faces`).
     let stations = walk.stations(stations)?;
+    let mut uses = Uses::new(body, &walk, budget, stop);
     let common = if walk.faces.is_empty() {
         None
     } else {
-        Some(walk.support(body, &walk.faces, &walk.first_middle(), leave, min_in_plane)?)
+        let at = walk.first_middle();
+        Some(walk.support(&mut uses, &walk.faces, &at, leave, min_in_plane)?)
     };
-    // a run no station falls on need not have a face that holds enough of `leave`
-    // but where its way is not determined, neither is what it says of the side the chain is left on
-    let faces = (0..walk.runs.len())
-        .map(|run| match common {
-            Some(f) => Ok(Some(f)),
-            None => match walk.own_support(body, run, leave, min_in_plane) {
-                Ok(f) => Ok(Some(f)),
-                Err(e) if stations.iter().any(|s| s.run == run) => Err(e),
-                Err(e) if matches!(how, Leave::Across) && e.is_no_way() => Err(e),
-                Err(_) => Ok(None),
-            },
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut faces = vec![common; walk.runs.len()];
     let out = match how {
+        // each run's face is looked for when a station falls on it
         Leave::Along => true,
-        Leave::Across => walk.leaves_outward(body, &faces, leave, budget, stop)?,
+        Leave::Across => {
+            if common.is_none() {
+                let mut stood = vec![false; faces.len()];
+                for s in &stations {
+                    if let Some(on) = stood.get_mut(s.run) {
+                        *on = true;
+                    }
+                }
+                for (run, (face, stood)) in faces.iter_mut().zip(stood).enumerate() {
+                    // a run no station falls on need not have a face that holds enough of
+                    // `leave`, but where its way is not determined, neither is what it says of
+                    // the side the chain is left on
+                    *face = match walk.own_support(&mut uses, run, leave, min_in_plane) {
+                        Ok(f) => Some(f),
+                        Err(e) if stood || e.ends_the_choice() => return Err(e),
+                        Err(_) => None,
+                    };
+                }
+            }
+            walk.leaves_outward(&mut uses, &faces, leave)?
+        }
     };
     stations
         .iter()
         .map(|s| {
-            let face = faces
-                .get(s.run)
-                .copied()
-                .flatten()
-                .ok_or(SheetBlendError::Defect {
-                    why: "a station's support face",
-                })?;
+            let slot = faces.get_mut(s.run).ok_or(SheetBlendError::Defect {
+                why: "a station's run",
+            })?;
+            let face = match *slot {
+                Some(f) => f,
+                None => *slot.insert(walk.own_support(&mut uses, s.run, leave, min_in_plane)?),
+            };
             let on = walk.on_face(body, face, s)?;
             let w = match how {
                 Leave::Along => leave,
@@ -403,9 +415,14 @@ pub(super) fn frames_outward(
         return Err(refused(SheetBlendRefusal::NoFace));
     }
     let middle = walk.first_middle();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut uses = Uses::new(body, &walk, &mut budget, &stop);
     let mut best: Option<(f64, FaceId)> = None;
     for &f in &walk.faces {
-        let Some(out) = walk.stands(body, f, &middle)?.and_then(|on| on.outward()) else {
+        let Some(out) = walk
+            .stands(&mut uses, f, &middle)?
+            .and_then(|on| on.outward())
+        else {
             continue;
         };
         let along = out.dot(toward);
@@ -632,7 +649,7 @@ impl Walk {
     /// `min_in_plane` of it.
     pub(super) fn support(
         &self,
-        body: &Brep,
+        uses: &mut Uses<'_, '_>,
         from: &[FaceId],
         s: &Station,
         leave: Vec3,
@@ -640,7 +657,7 @@ impl Walk {
     ) -> Result<FaceId, SheetBlendError> {
         let mut best: Option<(f64, FaceId)> = None;
         for &f in from {
-            let keeps = self.stands(body, f, s)?.and_then(|on| {
+            let keeps = self.stands(uses, f, s)?.and_then(|on| {
                 let n = on.normal()?;
                 Some((leave - n * leave.dot(n)).length())
             });
@@ -660,7 +677,7 @@ impl Walk {
     /// [`Walk::support`] of run `run` among its own faces, at its middle.
     pub(super) fn own_support(
         &self,
-        body: &Brep,
+        uses: &mut Uses<'_, '_>,
         run: usize,
         leave: Vec3,
         min_in_plane: f64,
@@ -674,7 +691,7 @@ impl Walk {
             t,
             p: r.curve.point(t),
         };
-        self.support(body, &r.faces, &middle, leave, min_in_plane)
+        self.support(uses, &r.faces, &middle, leave, min_in_plane)
     }
 
     /// The total arc length.
@@ -732,29 +749,23 @@ impl Walk {
     /// # Errors
     ///
     /// [`SheetBlendRefusal::NoWay`]: the choice is then not decided, and the face is not passed
-    /// over for another.
+    /// over for another. [`SheetBlendError::Surface`] where `uses` has no budget left or is
+    /// stopped.
     fn stands<'b>(
         &self,
-        body: &'b Brep,
+        uses: &mut Uses<'b, '_>,
         face: FaceId,
         s: &Station,
     ) -> Result<Option<On<'b>>, SheetBlendError> {
-        match self.on_face(body, face, s) {
+        let run = self.runs.get(s.run).ok_or(SheetBlendError::Defect {
+            why: "a station's run",
+        })?;
+        let on = uses.on(face, run.edge);
+        match on.and_then(|(f, u)| self.on_use(run, f, u, s)) {
             Ok(on) => Ok(Some(on)),
-            Err(e) if e.is_no_way() => Err(e),
+            Err(e) if e.ends_the_choice() => Err(e),
             Err(_) => Ok(None),
         }
-    }
-
-    /// `face`, and its first use of `edge`.
-    pub(super) fn use_of(
-        body: &Brep,
-        face: FaceId,
-        edge: EdgeId,
-    ) -> Result<(Face<'_>, Use<'_>), SheetBlendError> {
-        let f = body.face(face).ok_or(refused(SheetBlendRefusal::NoFace))?;
-        let u = f.uses().find(|u| u.record().edge == edge);
-        Ok((f, u.ok_or(refused(SheetBlendRefusal::NoFace))?))
     }
 
     /// The station `s` on `face`.
@@ -767,7 +778,9 @@ impl Walk {
         let run = self.runs.get(s.run).ok_or(SheetBlendError::Defect {
             why: "a station's run",
         })?;
-        let (f, u) = Self::use_of(body, face, run.edge)?;
+        let f = body.face(face).ok_or(refused(SheetBlendRefusal::NoFace))?;
+        let found = f.uses().find(|u| u.record().edge == run.edge);
+        let u = found.ok_or(refused(SheetBlendRefusal::NoFace))?;
         self.on_use(run, f, u, s)
     }
 

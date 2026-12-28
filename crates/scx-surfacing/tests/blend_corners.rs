@@ -16,7 +16,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
-use scx_make::{EndOrder, SheetBlendError, nurbs_sheet};
+use scx_make::{ChainLine, EndOrder, Leave, SheetBlendError, nurbs_sheet};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent2d::Extent2d;
@@ -29,7 +29,8 @@ use scx_planar::{Region, Segment};
 use scx_stitch::Want;
 use scx_surface::SurfaceError;
 use scx_surfacing::bridge::{
-    Between, BetweenFace, BridgeError, ChainSide, CornerFault, FaceEnd, blend_between, stitch_blend,
+    Between, BetweenFace, BridgeError, ChainSide, CornerFault, FaceEnd, MIN_IN_PLANE,
+    blend_between, stitch_blend,
 };
 use scx_testkit::bodies::made::{Span, block, cylinder, extrude, sphere};
 
@@ -579,6 +580,38 @@ fn a_corner_without_a_partner_stands_on_an_edge() {
         smooth[0].1.distance(p(12.0, 12.0, 40.0)) < 1e-12,
         "{smooth:?}"
     );
+    // Each rim is left out of its own flat face all round. By the way to the other rim's middle,
+    // station by station, the triangle's legs were left back over it.
+    let mut legs = 0;
+    for f in &out.faces {
+        for w in [0.25, 0.5, 0.75] {
+            let (low, high) = (at(f, 0.0, w), at(f, 1.0, w));
+            let away = if low.x + 20.0 < 1e-6 {
+                Vec3::new(-1.0, 0.0, 0.0)
+            } else if low.y + 20.0 < 1e-6 {
+                Vec3::new(0.0, -1.0, 0.0)
+            } else {
+                Vec3::new(1.0, 1.0, 0.0) * 0.5_f64.sqrt()
+            };
+            legs += usize::from(away.x + away.y < 0.0);
+            let leaves = jet(f, 0.0, w)[1];
+            assert!(
+                leaves.dot(away) > 0.5 * leaves.length(),
+                "{low:?} {leaves:?}"
+            );
+            let away = if high.x.abs() > high.y.abs() {
+                Vec3::new(high.x.signum(), 0.0, 0.0)
+            } else {
+                Vec3::new(0.0, high.y.signum(), 0.0)
+            };
+            let leaves = -jet(f, 1.0, w)[1];
+            assert!(
+                leaves.dot(away) > 0.5 * leaves.length(),
+                "{high:?} {leaves:?}"
+            );
+        }
+    }
+    assert_eq!(legs, 6);
 }
 
 const fn line(start: Point2, end: Point2) -> Segment {
@@ -913,8 +946,17 @@ fn a_corner_left_over_beside_a_pair_is_refused_there() {
     }
 }
 
-/// The refusal of a blend from a square rim up to a smaller one, each side aligned or not.
+/// The refusal of [`up_to_a_smaller`].
 fn unmet(aligned: bool, settings: &Settings, stop: &Stop) -> BridgeError {
+    up_to_a_smaller(aligned, settings, stop).unwrap_err()
+}
+
+/// A blend from a square rim up to a smaller one, each side aligned or not.
+fn up_to_a_smaller(
+    aligned: bool,
+    settings: &Settings,
+    stop: &Stop,
+) -> Result<Between, BridgeError> {
     let low = boxed(0.0, 0.0, 0.0, 40.0, 10.0);
     let high = boxed(0.0, 0.0, 30.0, 24.0, 10.0);
     let (rl, rh) = (ring(&low, 10.0), ring(&high, 30.0));
@@ -928,7 +970,7 @@ fn unmet(aligned: bool, settings: &Settings, stop: &Stop) -> BridgeError {
     }
     let (d, mut scratch) = (doc(), Scratch::new());
     let mut cx = Cx::new(&d, settings, &mut scratch, stop, &NoTrace);
-    blend_between(&a, &b, [0.0; 2], 41, &mut cx).unwrap_err()
+    blend_between(&a, &b, [0.0; 2], 41, &mut cx)
 }
 
 /// The pairing of corners stops when asked, and when its budget is spent. The sides are aligned,
@@ -961,6 +1003,43 @@ fn choosing_the_sides_stops_and_keeps_to_its_budget() {
         unmet(false, &Settings::default(), &stop),
         side(SurfaceError::Stopped)
     );
+}
+
+/// The two sides are paid from one budget: what pays for either alone does not for both.
+#[test]
+fn the_two_sides_are_chosen_from_one_budget() {
+    let (low, high) = (
+        boxed(0.0, 0.0, 0.0, 40.0, 10.0),
+        boxed(0.0, 0.0, 30.0, 24.0, 10.0),
+    );
+    let cost = |b: &Brep, z: f64, up: f64| {
+        let mut spent = Budget::unlimited();
+        ChainLine::new(
+            b,
+            &ring(b, z),
+            true,
+            Vec3::new(0.0, 0.0, up),
+            Leave::Across,
+            MIN_IN_PLANE,
+            EndOrder::G0,
+            doc().resolution(),
+            &mut spent,
+            &Stop::new(),
+        )
+        .unwrap();
+        spent.used()
+    };
+    let (a, b) = (cost(&low, 10.0, 1.0), cost(&high, 30.0, -1.0));
+    let got = |limit| {
+        let settings = Settings::default().with_budget(limit);
+        up_to_a_smaller(false, &settings, &Stop::new()).map(|out| out.faces.len())
+    };
+    for limit in [a.max(b), a + b - 1] {
+        let out = SurfaceError::Exhausted(Exhausted { limit });
+        let want = BridgeError::Frames(SheetBlendError::Surface(out));
+        assert_eq!(got(limit), Err(want), "{a} {b}");
+    }
+    assert_eq!(got(a + b), Ok(4), "{a} {b}");
 }
 
 /// The flat sheet between the radii `r[0]` and `r[1]` about z, `half` radians to either side of

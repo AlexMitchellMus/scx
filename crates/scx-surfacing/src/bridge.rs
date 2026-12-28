@@ -1550,7 +1550,9 @@ fn chain_lines<'b>(
         middle(&pa, closed).ok_or(BridgeError::Coincide)?,
         middle(&pb, closed).ok_or(BridgeError::Coincide)?,
     );
-    let line = |s: &ChainSide<'b>, own: Point3, other: Point3| {
+    // one budget for the two sides: they are chosen in one step
+    let mut budget = cx.budget();
+    let mut line = |s: &ChainSide<'b>, own: Point3, other: Point3| {
         // the pin's `Leave::Along` for an aligned side, `Leave::Across` otherwise
         let (to, how, none) = match s.align {
             Some(p) => (p, Leave::Along, BridgeError::AlignSeam),
@@ -1558,7 +1560,6 @@ fn chain_lines<'b>(
         };
         let toward = (to - own).normalized().map(Vec3::from).ok_or(none)?;
         let res = cx.doc.resolution();
-        let (budget, stop) = (&mut cx.budget(), cx.stop);
         ChainLine::new(
             s.body,
             s.chain,
@@ -1568,8 +1569,8 @@ fn chain_lines<'b>(
             MIN_IN_PLANE,
             s.order,
             res,
-            budget,
-            stop,
+            &mut budget,
+            cx.stop,
         )
         .map_err(BridgeError::Frames)
     };

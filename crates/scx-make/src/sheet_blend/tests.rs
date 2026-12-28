@@ -1649,6 +1649,7 @@ fn a_chain_s_side_holds_past_a_half_turn_in_little_parameter() {
 #[test]
 fn a_chain_s_side_holds_over_edges_walked_backwards() {
     use super::frames::Walk;
+    use super::uses::Uses;
     let a = flat(
         p(0.0, 0.0, 0.0),
         v(0.0, 0.0, 1.0),
@@ -1670,7 +1671,8 @@ fn a_chain_s_side_holds_over_edges_walked_backwards() {
             let toward = n0 + n1;
             let out = |toward| {
                 let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-                walk.leaves_outward(&a, &[Some(f); 2], toward, &mut budget, &stop)
+                let mut uses = Uses::new(&a, &walk, &mut budget, &stop);
+                walk.leaves_outward(&mut uses, &[Some(f); 2], toward)
             };
             assert!(out(toward).unwrap());
             assert!(!out(-toward).unwrap());
@@ -1975,9 +1977,10 @@ fn choosing_a_chain_s_side_is_charged_and_stops() {
     };
     let mut spent = Budget::unlimited();
     ask(&mut spent, &Stop::new()).unwrap();
-    // 114 pieces told and the 60 left summed, ten knots; the rest is for the next patch, which a
-    // box that ends on a double knot reads by a rounding
-    assert!((100..400).contains(&spent.used()), "{}", spent.used());
+    // 114 pieces told and the 60 left summed, ten knots, the face's four uses and two questions for
+    // one; the rest is for the patches beside, which a box that ends on a knot, or on the end of
+    // the net as all of this rim's do, reads by a rounding
+    assert!((100..600).contains(&spent.used()), "{}", spent.used());
     for limit in [0, 6, spent.used() - 1] {
         assert!(matches!(
             ask(&mut Budget::new(limit), &Stop::new()),
