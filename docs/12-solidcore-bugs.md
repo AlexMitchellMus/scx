@@ -3383,12 +3383,12 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 
 **A point within the tolerance of a loop's segment is called inside or outside, where both ends of the segment are in one quadrant about the point.**
 
-- Input: a closed point loop, and a point near a segment that cuts the corner of one quadrant about it.
+- Input: a closed point loop, and a point near a segment that cuts the corner of one quadrant about it: the square (-5, -5), (5, -5), (5, 0.02), (0.105, 0.02), (0.02, 0.105), (0.02, 5), (-5, 5) with the tolerance 0.1, and the origin, 0.0884 from the fourth segment.
 - Truth: on the boundary, by the distance from the point to the segment.
-- solidcore (`point_containment`): it measures the distance only to a segment whose ends are in two quadrants. For a point 0.4905 from a segment, with the tolerance 0.5, it answers `Inside`.
+- solidcore (`point_containment`): it measures the distance only to a segment whose ends are in two quadrants. For the square it answers `Inside`; also for a point 0.4905 from a segment, with the tolerance 0.5. The quadrants are those of the set's own axes, so a turned loop can get the right answer.
 - scx: right. `PointLoop::containment` measures the distance to each segment whose ends are not both past the tolerance to one side of the point along an axis.
 - Evidence: `pin_defects::ps_loop` (input 5526 of `ps_loop`); scx-algo `point_set_truth.rs` `a_segment_across_a_quadrants_corner_is_boundary_within_the_tolerance`.
-- Seen: pin 1551075095 (source and recorded answers). The source file and the answers are the same at pin 58b1877ee3.
+- Seen: pin 1551075095 (the square by running it; recorded answers). The source file and the answers are the same at pin 58b1877ee3.
 
 ### `box-sentinels-lose-far-coordinates`
 
