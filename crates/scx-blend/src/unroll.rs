@@ -22,6 +22,7 @@
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::domain::ParamDomain;
+use scx_num::eft::{fma, two_prod, two_sum};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
@@ -161,9 +162,11 @@ impl Homing {
 
 /// The whole lengths `l` that take `x` into `d`, with where they take it; `None` where none does.
 ///
-/// The quotient rounds, and by a joint of the copies it can round over a whole number: on
-/// `[0, 3]` the float after `-3` is `6` below `3` as computed, and two lengths on it is past `3`.
-/// So the number is held to where it takes `x`, one length less where that is past the far end.
+/// Both the quotient and the place moved round, and either can hide which side of an end `x` comes
+/// to: from the float after `-1`, `6` on is past `5` and rounds to it, though only `3` on is in
+/// `[2, 5]`. The whole piece is moved by the number found here, so an end is told by the exact sum
+/// ([`past`]). A place exactly on a joint of the copies comes to the end of `d` across from it: to
+/// the far end from below, to the near one from above.
 fn laps(x: f64, l: f64, d: Extent1d) -> Option<(f64, f64)> {
     if (d.min()..=d.max()).contains(&x) {
         return Some((0.0, x));
@@ -173,12 +176,27 @@ fn laps(x: f64, l: f64, d: Extent1d) -> Option<(f64, f64)> {
     } else {
         (1.0, ((d.max() - x) / l).floor())
     };
-    [most, most - 1.0, most + 1.0]
+    let moves = [most, most - 1.0, most + 1.0]
         .into_iter()
         .filter(|k| k.is_finite() && *k >= 1.0)
-        // moved with one rounding, which leaves a place inside the ends inside them
-        .map(|k| (sign * k, scx_num::eft::fma(sign * k, l, x)))
-        .find(|(_, at)| (d.min()..=d.max()).contains(at))
+        .map(|k| sign * k);
+    // a place inside the ends is still inside them once rounded, so it is moved with one rounding
+    let to = |k: f64| (k, fma(k, l, x));
+    moves
+        .clone()
+        .find(|&k| past(x, k, l, d.min()) >= 0.0 && past(x, k, l, d.max()) <= 0.0)
+        .map(to)
+        // an offset's domain is its period rounded: a place in that rounding, between two copies
+        .or_else(|| moves.map(to).find(|(_, at)| (d.min()..=d.max()).contains(at)))
+}
+
+/// How far `x + k l` is past `end`, its sign exact for `k` of one or two lengths (and any whose
+/// product is), as for `x + k l` far from `end`.
+fn past(x: f64, k: f64, l: f64, end: f64) -> f64 {
+    let (p, lost) = two_prod(k, l);
+    let (at, rest) = two_sum(x, p);
+    // beside `end` the difference is exact, so what the sum lost is all that is left at it
+    (at - end) + (rest + lost)
 }
 
 /// Per axis a surface closes on, u then v, that axis with its length and domain.
@@ -807,6 +825,35 @@ mod tests {
                 assert_eq!(at.to_bits(), x.to_bits());
             }
         }
+    }
+
+    /// Row `PF11229` (t2 1366L): off zero the place moved rounds too, on to an end it is past. Told by
+    /// the rounded place, a rail in the outer copy beside a joint was moved two lengths and not one.
+    #[test]
+    fn a_place_that_rounds_on_to_an_end_goes_to_the_copy_beside() {
+        let over = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        for (d, x, to) in [
+            (over(2.0, 5.0), (-1.0_f64).next_up(), (1.0, 2.0)),
+            (over(-5.0, -2.0), 1.0_f64.next_down(), (-1.0, -2.0)),
+            (over(3.0, 6.0), 1e-16, (1.0, 3.0)),
+            // the joints themselves: to the end across
+            (over(2.0, 5.0), -1.0, (2.0, 5.0)),
+            (over(-5.0, -2.0), 1.0, (-2.0, -5.0)),
+            // and past them, in the copy beyond
+            (over(2.0, 5.0), (-1.0_f64).next_down(), (2.0, 5.0)),
+        ] {
+            assert_eq!(laps(x, 3.0, d), Some(to), "{d:?}: {x:e}");
+        }
+        // the whole piece goes with its middle, which is beside the joint here
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+        let v = [0.0, 1.0 / 6.0, 0.5, 5.0 / 6.0, 1.0];
+        let u = [1e-16, 1e-16, 1e-16, 1e-16, 1.0];
+        let pts = u.into_iter().zip(v).map(|(u, v)| [u, v]).collect();
+        let rail = scx_nurbs::NurbsCurve::new(KnotVector::new(3, knots).unwrap(), pts, None);
+        let rail = Curve2::Nurbs(std::sync::Arc::new(rail.unwrap()));
+        let (m, _) = laps(rail.point(0.5).x, 3.0, over(3.0, 6.0)).unwrap();
+        let on = scx_brep::pcurve::shifted(&rail, [m, 0.0], [Some(3.0), None]).unwrap();
+        assert_eq!([0.0, 0.5, 1.0].map(|t| on.point(t).x), [3.0, 3.0, 4.0]);
     }
 
     /// Row `PF11229` (t2 1365O): a run over both joints of the copies, cut there, is three pieces
