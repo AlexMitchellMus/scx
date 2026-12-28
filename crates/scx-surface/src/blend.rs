@@ -266,6 +266,10 @@ impl Support {
     /// The same support, on the net of the round `face`, read as the spindle torus that round is a
     /// band of ([`SpindleView::of`], row `PF11237`): a support on an earlier round is that round's net,
     /// the same points at the same `uv`, which says no more of what it is.
+    ///
+    /// `face` must be the surface of the very face whose net this support is, its parameters the net's.
+    /// That is not checked: with another surface the support would be read as a torus it does not lie
+    /// on.
     #[must_use]
     pub fn on_spindle_of(mut self, face: &Surface) -> Self {
         self.spindle = SpindleView::of(face).map(Arc::new);

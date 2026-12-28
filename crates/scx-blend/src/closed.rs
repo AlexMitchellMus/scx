@@ -165,8 +165,9 @@ pub(crate) fn most_bound(tol: f64, scale: f64) -> f64 {
 pub(crate) struct Closed {
     pub(crate) bound: f64,
     /// What of `bound` is geometry, not rounding, and not held to [`most_bound`]: a closing
-    /// piece's fit to the rails ([`mitre::close`]), or how far a net read as wide as a still
-    /// ball stands off it ([`still::Turned::fit`]). Naught without either.
+    /// piece's fit to the rails ([`mitre::close`]), how far a net read as wide as a still
+    /// ball stands off it ([`still::Turned::fit`]), or how far an edge stored as a spline and the
+    /// rails, its copies, stray from their circles, enclosed ([`strayed`]). Naught without any.
     pub(crate) fit: f64,
     pub(crate) leaves: Vec<Leave>,
     /// The rail that is one point, where one is (row `BL31b`).
@@ -1288,8 +1289,9 @@ enum Rail3 {
 struct Shape {
     rails: Vec<Rail3>,
     bound: f64,
-    /// What of `bound` is how far the spine, a spline, strays from its circle, at the rails'
-    /// radius ([`strayed`]): geometry, not rounding ([`Closed::fit`]). Naught for any other.
+    /// What of `bound` is how far the spine, a spline, and the rails, its copies, stray from their
+    /// circles, enclosed ([`strayed`]): geometry, not rounding ([`Closed::fit`]). Naught for any
+    /// other.
     strays: f64,
     /// The largest distance of the rails' points from the origin, at least: the bound's
     /// rounding term is read at it ([`rounding`]).
@@ -1983,14 +1985,6 @@ fn chord(
         let Some(rail) = copy else {
             return Ok(None);
         };
-        // on a spindle's band the edge is a spline 5e-8 off its circle, and its copy is that
-        // much off at the rail's radius (row PF11237)
-        if s.spindle().is_some()
-            && let Some((o, z, _)) = axis
-        {
-            budget.charge(u64::from(COAXIAL_CHECKS) + 2)?;
-            strays = strays.max(strayed(&rail, (o, z), [lo, ask.tm, hi]));
-        }
         for t in [lo, ask.tm, hi] {
             let p = rail.point(t);
             let Some(c) = centre.at(spine.point(t)) else {
@@ -2021,6 +2015,24 @@ fn chord(
             scale = scale.max(p.to_vec().length());
         }
         rails3.push(Rail3::Curve(rail));
+    }
+    // beside a spindle's band the edge is a spline 5e-8 off its circle, and each rail, its copy, is
+    // as much off at its own radius (row PF11237). A rail and the foot it stands for, moved with the
+    // edge, are apart by no more than both: twice the most of the three, as `bound` counts it
+    if blend.supports().iter().any(|s| s.spindle().is_some())
+        && let Some((o, z, _)) = axis
+        && let Some(reach) = Extent1d::new(lo, hi)
+    {
+        let rails = rails3.iter().filter_map(|r| match r {
+            Rail3::Curve(c) => Some(c),
+            Rail3::Point => None,
+        });
+        for c in core::iter::once(spine).chain(rails) {
+            let Some(off) = strayed(c, (o, z), (reach, ask.tm), budget, stop)? else {
+                return Ok(None);
+            };
+            strays = strays.max(off);
+        }
     }
     bound = bound.max(strays);
     Ok(Some(Shape {
@@ -2348,26 +2360,81 @@ pub(crate) fn coaxial(
     spine.transformed(&map).ok().map(|(c, _)| c)
 }
 
-/// How far the coaxial copy `rail` ([`coaxial`]) strays, in height or radius about the axis through
-/// `o` along the unit `z`, from its circle through its point at `tm`: the most seen at
-/// [`COAXIAL_CHECKS`] + 1 stations from `lo` to `hi`. Naught for a circle's copy, which is one. It
-/// opens the closed run and proves nothing: each rail is proved on its face when it is written.
-fn strayed(rail: &Curve, (o, z): (Point3, Vec3), [lo, tm, hi]: [f64; 3]) -> f64 {
-    if !matches!(rail, Curve::Nurbs(_)) {
-        return 0.0;
-    }
+/// The most a piece of a curve is halved for [`strayed`].
+const STRAY_HALVINGS: u32 = 6;
+
+/// How many times the departure seen at its pieces' ends [`strayed`]'s bound may be before a piece is
+/// halved: a piece's hull holds more than the piece, by a share that falls with its length.
+const STRAY_SLACK: f64 = 1.5;
+
+/// How far `curve`, a spline on a circle about the axis through `o` along the unit `z` or a coaxial
+/// copy of one ([`coaxial`]), is at most from its circle through its point at `tm` over `over`, height
+/// and radius together: an upper bound, but for the rounding of that one point, which [`rounding`]
+/// is over. Naught for any other curve; `None` where a piece of it is not enclosed.
+///
+/// Each piece between two knots is read by the Bernstein form of its own stored poles
+/// ([`NurbsCurve::axis_sq_range`]), so a copy's rounding is in it, and nothing rests on stations: those
+/// at the pieces' ends only say when a hull is close enough. Each knot and each piece is paid for,
+/// and the stop read at each piece.
+fn strayed(
+    curve: &Curve,
+    (o, z): (Point3, Vec3),
+    (over, tm): (Extent1d, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, TraceError> {
+    let Curve::Nurbs(n) = curve else {
+        return Ok(Some(0.0));
+    };
     let split = |t: f64| {
-        let q = rail.point(t) - o;
+        let q = curve.point(t) - o;
         let h = q.dot(z);
         (h, (q - z * h).length())
     };
     let (h0, r0) = split(tm);
-    (0..=COAXIAL_CHECKS)
-        .map(|i| {
-            let (h, r) = split(lo + (hi - lo) * f64::from(i) / f64::from(COAXIAL_CHECKS));
-            (h - h0).abs().max((r - r0).abs())
-        })
-        .fold(0.0, f64::max)
+    let at = o + z * h0;
+    let seen_at = |t: f64| {
+        let (h, r) = split(t);
+        fmath::hypot(h - h0, r - r0)
+    };
+    budget.charge(n.knot_vector().knots().len() as u64)?;
+    let inside = (n.knot_vector().breakpoints().map(|(k, _)| k))
+        .filter(|&k| k > over.min() && k < over.max());
+    let cuts: Vec<f64> = core::iter::once(over.min())
+        .chain(inside)
+        .chain([over.max()])
+        .collect();
+    let mut seen = cuts.iter().map(|&t| seen_at(t)).fold(0.0, f64::max);
+    let mut pieces: Vec<(f64, f64, u32)> = (cuts.iter().zip(cuts.iter().skip(1)))
+        .map(|(&a, &b)| (a, b, 0))
+        .collect();
+    let price = (n.degree() as u64 + 1).pow(2);
+    let mut most = 0.0_f64;
+    while let Some((a, b, depth)) = pieces.pop() {
+        budget.charge(price)?;
+        stop.check()?;
+        let (Some(radius), Some(height)) = (
+            n.axis_sq_range(a, b, at, z),
+            // the height alone: nothing is read along the second direction
+            n.radial_sq_range(a, b, at, z, Vec3::ZERO),
+        ) else {
+            return Ok(None);
+        };
+        let (near, far) = (radius.lo.max(0.0).sqrt(), radius.hi.sqrt());
+        let off = up(fmath::hypot(height.hi.sqrt(), (far - r0).max(r0 - near)));
+        if !off.is_finite() {
+            return Ok(None);
+        }
+        let mid = 0.5 * (a + b);
+        let close = STRAY_SLACK * seen + rounding(r0 + at.to_vec().length());
+        if off <= close || depth >= STRAY_HALVINGS || !(a < mid && mid < b) {
+            most = most.max(off);
+            continue;
+        }
+        seen = seen.max(seen_at(mid));
+        pieces.extend([(a, mid, depth + 1), (mid, b, depth + 1)]);
+    }
+    Ok(Some(most))
 }
 
 /// The most edges a face may have for its rails to be cut with every one, unboxed: boxing
@@ -2545,9 +2612,9 @@ fn crossings(
                     stop,
                 )?
             {
-                // the face across is tangent there, so the rail is on its surface within the
-                // resolution while still well off the edge (row PF11237: a chamfer that ends
-                // 0.001 short of a round's far rim): it crosses nothing there
+                // an overlap with the surface across, clear of the boundary edge except at accounted
+                // joins (row PF11237: a chamfer that ends 0.001 short of a round's far rim, the
+                // surface across within the resolution there): it crosses nothing there
                 continue;
             }
             if let CurveSurfaceHit::Point {
@@ -3706,6 +3773,94 @@ mod tests {
             .unwrap(),
         ));
         assert!(coaxial(&on_axis, axis, foot, whole).is_none());
+    }
+
+    /// Row PF11237: how far a spline and its coaxial copies stray from their circles is enclosed, not
+    /// read at stations. A rational quarter circle is cut twice between two of 17 stations and the
+    /// pole between the cuts moved out, its ends held: every station reads as before, and the
+    /// bound holds the piece. So it does for the copies at a smaller and a larger radius, each by
+    /// its own, and for a pole moved along the axis.
+    #[test]
+    fn what_a_spline_strays_from_its_circle_between_stations_is_enclosed() {
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let r = 1.5;
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let poles = vec![[r, 0.0, 7.0], [r, r, 7.0], [0.0, r, 7.0]];
+        let whole = NurbsCurve::<3>::new(kv, poles, Some(vec![1.0, s, 1.0])).unwrap();
+        let (a, b) = (5.2 / 16.0, 5.8 / 16.0);
+        let cut = whole.insert_knot(a, 2).unwrap().insert_knot(b, 2).unwrap();
+        assert_eq!(cut.points().len(), 7);
+        let moved = |by: [f64; 3]| {
+            let mut poles = cut.points().to_vec();
+            for (x, d) in poles[3].iter_mut().zip(by) {
+                *x += d;
+            }
+            let weights = cut.weights().map(<[f64]>::to_vec);
+            let n = NurbsCurve::<3>::new(cut.knot_vector().clone(), poles, weights).unwrap();
+            Curve::Nurbs(Arc::new(n))
+        };
+        let axis = (Point3::ORIGIN, Vec3::Z);
+        let (over, tm) = (Extent1d::new(0.0, 1.0).unwrap(), 0.5);
+        let read = |c: &Curve| {
+            let mut budget = Budget::unlimited();
+            let off = strayed(c, axis, (over, tm), &mut budget, &Stop::new());
+            (off.unwrap().unwrap(), budget.used())
+        };
+        // the most of `n + 1` even stations
+        let seen = |c: &Curve, n: u32| {
+            let at = |t: f64| {
+                let p = c.point(t);
+                (p.z, fmath::hypot(p.x, p.y))
+            };
+            let (h0, r0) = at(tm);
+            (0..=n)
+                .map(|i| at(f64::from(i) / f64::from(n)))
+                .map(|(h, r)| fmath::hypot(h - h0, r - r0))
+                .fold(0.0, f64::max)
+        };
+        let still = Curve::Nurbs(Arc::new(cut.clone()));
+        assert!(read(&still).0 < 1e-13, "{}", read(&still).0);
+        let turn = 0.5 * (a + b) * core::f64::consts::FRAC_PI_2;
+        let (sin, cos) = fmath::sin_cos(turn);
+        for (by, out) in [
+            ([4e-7 * cos, 4e-7 * sin, 0.0], true),
+            ([0.0, 0.0, 4e-7], false),
+        ] {
+            let spine = moved(by);
+            let mut offs = Vec::new();
+            for radius in [0.9, r, 4.0] {
+                let mid = spine.point(tm);
+                let k = radius / r;
+                let foot = Point3::new(mid.x * k, mid.y * k, 6.0);
+                let held = coaxial(&spine, axis, foot, (over, 1e-5)).unwrap();
+                let plain = coaxial(&still, axis, foot, (over, 1e-5)).unwrap();
+                for i in 0..=16 {
+                    let t = f64::from(i) / 16.0;
+                    assert_eq!(held.point(t), plain.point(t), "station {i}");
+                }
+                let (off, _) = read(&held);
+                let (few, many) = (seen(&held, 16), seen(&held, 4000));
+                assert!(few < 1e-13 && many > 1e-7, "{few:e}, {many:e}");
+                assert!(off >= many && off <= 2.0 * many, "{off:e}, {many:e}");
+                offs.push(off);
+            }
+            // out by the radius, and along the axis alike
+            assert_eq!(offs[2] > 2.0 * offs[1], out, "{offs:?}");
+            assert_eq!(offs[1] > 1.5 * offs[0], out, "{offs:?}");
+            let (_, spent) = read(&spine);
+            let got = strayed(
+                &spine,
+                axis,
+                (over, tm),
+                &mut Budget::new(spent - 1),
+                &Stop::new(),
+            );
+            assert!(matches!(got, Err(TraceError::Exhausted(_))));
+            let stop = Stop::new();
+            stop.set();
+            let got = strayed(&spine, axis, (over, tm), &mut Budget::unlimited(), &stop);
+            assert!(matches!(got, Err(TraceError::Stopped)));
+        }
     }
 
     /// A foot on the edge out of a join is on the face; one a little more than the edge's
