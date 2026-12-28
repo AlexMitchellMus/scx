@@ -1076,6 +1076,13 @@ pub enum WriteError {
         /// The part with the bad child.
         part: usize,
     },
+    /// Two parts give the same `PRODUCT_DEFINITION_FORMATION.id` for one part number.
+    DuplicateFormation {
+        /// The part repeating the revision.
+        part: usize,
+        /// The first part with that number and revision.
+        first: usize,
+    },
     /// The material of one occurrence has a density that is not a finite number above 0.
     ChildDensity {
         /// The part the occurrence is in.
@@ -1236,6 +1243,7 @@ impl WriteError {
             | Self::ConstructionLimit { .. }
             | Self::OccurrenceStyle { .. }
             | Self::BadReference { .. }
+            | Self::DuplicateFormation { .. }
             | Self::ChildDensity { .. }
             | Self::Recursive
             | Self::DrawnPart { .. }
@@ -1267,6 +1275,7 @@ impl WriteError {
             Self::OccurrenceStyle { .. } => "step_write_occurrence_style",
             Self::BadReference { .. } => "step_write_bad_reference",
             Self::ChildDensity { .. } => "step_write_child_density",
+            Self::DuplicateFormation { .. } => "step_write_duplicate_formation",
             Self::DrawnPart { .. } => "step_write_drawn_part",
             Self::Recursive => "step_write_recursive",
             Self::FileName { .. } => "step_write_file_name",
@@ -1380,6 +1389,10 @@ impl fmt::Display for WriteError {
                 crate::MAX_CONSTRUCTION
             ),
             Self::BadReference { part } => write!(f, "part {part} has a child that is not a part"),
+            Self::DuplicateFormation { part, first } => write!(
+                f,
+                "part {part}: PRODUCT_DEFINITION_FORMATION.id repeats the revision of part {first} for the same product"
+            ),
             Self::ChildDensity { part, child } => write!(
                 f,
                 "the material of child {child} of part {part}: its density is not a number above 0"
@@ -1624,6 +1637,7 @@ impl scx_brep::Located for WriteError {
             | Self::Scan { .. }
             | Self::OccurrenceStyle { .. }
             | Self::BadReference { .. }
+            | Self::DuplicateFormation { .. }
             | Self::ChildDensity { .. }
             | Self::DrawnPart { .. }
             | Self::Recursive

@@ -477,12 +477,20 @@ pub struct Part<'a> {
     /// The part number (`PRODUCT.id`), written as given; empty: none. A part number is also
     /// written as a `part_number` property of the definition, which tells a reader it was
     /// given, not made from the name (the pin's `solidcore_step::write::product`).
+    /// Parts with the same nonempty number must have different revisions. For multiple
+    /// placements of one revision, use several [`Child`] entries for one part.
     pub part_number: &'a str,
     /// The revision (`PRODUCT_DEFINITION_FORMATION.id`), written as given; empty: none.
     pub revision: &'a str,
+    /// `PRODUCT_DEFINITION.id`. Only `None` supplies `design`. `Some("")` writes an empty id.
+    pub definition_id: Option<&'a str>,
     /// What describes the part (`PRODUCT.description`; the reader gives it as
     /// [`crate::Part::product_description`]); empty: nothing.
     pub description: &'a str,
+    /// `PRODUCT_DEFINITION_FORMATION.description`. Defaults to the empty string.
+    pub formation_description: Option<&'a str>,
+    /// `PRODUCT_DEFINITION.description`. Defaults to the empty string.
+    pub definition_description: Option<&'a str>,
     /// Its own bodies.
     pub bodies: Vec<Body<'a>>,
     /// Its construction geometry, also when the part has no bodies. Written in one list
@@ -502,6 +510,24 @@ pub struct Part<'a> {
     /// representations. A record that does not write is left out and listed, or refuses the
     /// whole file ([`WriteOptions::unwritable`]); the empty default writes nothing.
     pub pmi: Pmi<On>,
+}
+
+impl<'a> From<&'a crate::Part> for Part<'a> {
+    /// Borrow the product fields of a read part. The writer uses `Part` for an empty or
+    /// whitespace-only name and writes the other product fields as given, including empty
+    /// strings. The caller supplies the bodies, children, attributes and PMI separately.
+    fn from(part: &'a crate::Part) -> Self {
+        Self {
+            name: &part.name,
+            part_number: &part.part_number,
+            revision: &part.revision,
+            definition_id: Some(&part.id),
+            description: &part.product_description,
+            formation_description: Some(&part.formation_description),
+            definition_description: Some(&part.description),
+            ..Self::default()
+        }
+    }
 }
 
 /// An entity whose accuracy is worse than the document's resolution.
@@ -870,6 +896,22 @@ fn product_name(p: &Part<'_>) -> String {
     }
 }
 
+/// A formation id must be unique within its product (`PRODUCT_DEFINITION_FORMATION.UR1`).
+/// A supplied part number identifies the product in this list. Unnumbered parts are independent.
+/// Count a part once however many times the assembly places it.
+fn check_formations(parts: &[Part<'_>], reach: &[bool]) -> Result<(), WriteError> {
+    let mut seen = BTreeMap::new();
+    for (part, (p, &used)) in parts.iter().zip(reach).enumerate() {
+        if used
+            && !p.part_number.is_empty()
+            && let Some(first) = seen.insert((p.part_number, p.revision), part)
+        {
+            return Err(WriteError::DuplicateFormation { part, first });
+        }
+    }
+    Ok(())
+}
+
 /// The parts the root reaches, in index order; `Err` for a bad child or a cycle.
 fn reached(parts: &[Part<'_>], root: usize) -> Result<Vec<bool>, WriteError> {
     #[derive(Clone, Copy, PartialEq)]
@@ -1091,7 +1133,8 @@ fn first_of_each(written: &[(FaceId, u64)], asked: bool) -> BTreeMap<FaceId, u64
 ///
 /// # Errors
 ///
-/// [`WriteError`]: nothing to write, a bad child or a cycle, a body the file has no form for
+/// [`WriteError`]: nothing to write, a bad child or a cycle, a repeated revision of the same
+/// numbered product ([`WriteError::DuplicateFormation`]), a body the file has no form for
 /// (a procedural surface, a shell of wires), a faulty or over-budget scan, an instance the
 /// exchange structure refuses, only
 /// with [`OnUnwritable::Refuse`] a scan, PMI record or piece of drawn PMI that does not write, or
@@ -1270,6 +1313,7 @@ fn instances(
         reach = placed;
     }
     laid.refused(refuse)?;
+    check_formations(parts, &reach)?;
     let order: Vec<usize> = (0..parts.len())
         .filter(|&i| reach.get(i).copied().unwrap_or(false))
         .collect();
@@ -1591,11 +1635,20 @@ fn instances(
         products.push(prod);
         let pdf = w.add_distinct(Instance::simple(
             "PRODUCT_DEFINITION_FORMATION",
-            vec![s(p.revision), s(""), r(prod)],
+            vec![
+                s(p.revision),
+                s(p.formation_description.unwrap_or("")),
+                r(prod),
+            ],
         ))?;
         let d = w.add_distinct(Instance::simple(
             "PRODUCT_DEFINITION",
-            vec![s("design"), s(""), r(pdf), r(pdctx)],
+            vec![
+                s(p.definition_id.unwrap_or("design")),
+                s(p.definition_description.unwrap_or("")),
+                r(pdf),
+                r(pdctx),
+            ],
         ))?;
         let pds = w.add_distinct(Instance::simple(
             "PRODUCT_DEFINITION_SHAPE",
