@@ -177062,6 +177062,7 @@ A plane that clips a ring just inside the circle where the ring runs into its ta
 
 ## PF11310 as built (2026-12-28), PR #2338 (maxwxyz), closes #2334: the kind of a characteristic item in another document
 - `read::item_document` keeps a document's identifier and the kind of each of its characteristic items by number. `Results::resolve_external_items` gives each measurement that names an item elsewhere one answer: resolved with its kind, another kind (both named), no such item, no such document, or that document supplied twice. The order of the documents never decides, nothing is opened and the results stay as read.
+- `item_document` takes XML's white space alone from round an item's number and the document's `QPId`; a no-break space makes either invalid. The results reader still takes any Unicode white space from the requesting side (PF11474).
 - Not looked at: the item's own nominal, and whether something that is no item has the same number. A measurement that was not read has no answer here; it is in `Results::skipped`.
 - Neither takes a stop. The limits bound the reading of one document.
 - Tests: scx-qif `tests/qif/results/items.rs`. Solidcore has no QIF reader. sampled: none. retries: none. slow-downs: none.

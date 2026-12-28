@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::error::{Malformed, ReadError};
-use super::tree::{At, Tree, Wrong};
+use super::tree::{At, Tree, Wrong, xml_space};
 use super::{ReadOptions, Results};
 use crate::Uuid;
 
@@ -30,6 +30,9 @@ impl ItemDocument {
 /// Only the items are looked at: neither their nominals, nor whether something that is no item
 /// has the number of one, which QIF does not allow.
 ///
+/// White space round an identifier is what XML calls so. A no-break space is part of it, and
+/// makes it invalid.
+///
 /// It takes no stop. [`ReadOptions`]' limits bound this one document, not all that a caller
 /// reads: whoever reads many bounds their sum, and looks at a stop between two.
 ///
@@ -39,12 +42,17 @@ impl ItemDocument {
 /// or item identifier, or a repeated identifier or item list.
 pub fn item_document(bytes: &[u8], options: &ReadOptions) -> Result<ItemDocument, ReadError> {
     let text = super::xml::decode(bytes, options.limits.bytes)?;
-    let tree = Tree::read(&text, &options.limits, |parent, name| match parent {
-        "QIFDocument" => matches!(name, "QPId" | "Characteristics"),
-        "Characteristics" => name == "CharacteristicItems",
-        "CharacteristicItems" => name.ends_with("CharacteristicItem"),
-        _ => false,
-    })?;
+    let tree = Tree::read_with(
+        &text,
+        &options.limits,
+        xml_space,
+        |parent, name| match parent {
+            "QIFDocument" => matches!(name, "QPId" | "Characteristics"),
+            "Characteristics" => name == "CharacteristicItems",
+            "CharacteristicItems" => name.ends_with("CharacteristicItem"),
+            _ => false,
+        },
+    )?;
     items(tree.root()).map_err(|w| tree.place(w))
 }
 

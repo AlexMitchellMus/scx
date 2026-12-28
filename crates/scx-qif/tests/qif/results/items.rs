@@ -249,3 +249,48 @@ fn a_number_of_something_else_is_no_item() {
     assert_eq!(links[0].item, 3);
     assert_eq!(links[0].resolution, ItemResolution::MissingItem);
 }
+
+/// Only XML's white space goes from round a number or an identifier. Any other is part of it.
+fn spaced(from: &str, to: impl Fn(&str) -> String, bad: Malformed) {
+    let report = results(report(101).as_bytes()).unwrap();
+    let plan = plan();
+    assert_eq!(plan.matches(from).count(), 1);
+    let read = |space: &str| {
+        let xml = plan.replace(from, &to(space));
+        item_document(xml.as_bytes(), &ReadOptions::default())
+    };
+    for space in [" ", "\t", "\n"] {
+        let docs = [read(space).unwrap()];
+        let links = report.resolve_external_items(&docs);
+        assert_eq!(links.len(), 6);
+        assert!(
+            links
+                .iter()
+                .all(|l| matches!(l.resolution, ItemResolution::Resolved { .. }))
+        );
+    }
+    for space in ["&#xA0;", "\u{a0}", "&#x2003;", "\u{2003}"] {
+        assert!(
+            matches!(read(space), Err(ReadError::Malformed { what, .. }) if what == bad),
+            "{space:?}"
+        );
+    }
+}
+
+#[test]
+fn a_no_break_space_is_part_of_an_item_number() {
+    spaced(
+        r#"<DiameterCharacteristicItem id="21">"#,
+        |space| format!(r#"<DiameterCharacteristicItem id="{space}21">"#),
+        Malformed::Id,
+    );
+}
+
+#[test]
+fn a_no_break_space_is_part_of_a_document_identifier() {
+    spaced(
+        &format!("<QPId>{PLAN}</QPId>"),
+        |space| format!("<QPId>{space}{PLAN}</QPId>"),
+        Malformed::Uuid,
+    );
+}
