@@ -305,6 +305,8 @@ fn clear(a: &Revolution, b: &Revolution, slack: f64, moved: f64) -> bool {
     let up = Ivl::difference(c.x, o.x).times_point(z.x)
         + Ivl::difference(c.y, o.y).times_point(z.y)
         + Ivl::difference(c.z, o.z).times_point(z.z);
+    // (the axis is stored a unit vector to a rounding, which counts over the length)
+    let up = up / (Ivl::from(z.x).square() + Ivl::from(z.y).square() + Ivl::from(z.z).square());
     let dir = b.axes.z.dot(z).signum();
     let mine = a.heights.map(Ivl::from);
     let [p, q] = b.heights.map(|t| up + Ivl::from(dir * t));
@@ -1392,6 +1394,28 @@ impl OnAxis {
     }
 }
 
+/// Whether the axes of `a` and `b` are proved one line from the numbers as stored: one direction or
+/// its opposite, and origins whose exact difference runs along it. `false` where a difference of the
+/// origins rounds, whatever it rounds away.
+fn one_axis(a: &Revolution, b: &Revolution) -> bool {
+    let (o, c, z, w) = (a.axes.o, b.axes.o, a.axes.z, b.axes.z);
+    if w != z && w != z * -1.0 {
+        return false;
+    }
+    let [(x, ex), (y, ey), (h, eh)] =
+        [(c.x, o.x), (c.y, o.y), (c.z, o.z)].map(|(c, o)| two_sum(c, -o));
+    if [ex, ey, eh] != [0.0; 3] {
+        return false;
+    }
+    // Two products are one number: their rounded values and what those lose are the same (a product
+    // too small for the second to be exact is not taken).
+    let whole = |p: f64, q: f64| p == 0.0 || q == 0.0 || (p * q).abs() > 1e-200;
+    let same = |p: f64, q: f64, r: f64, t: f64| {
+        whole(p, q) && whole(r, t) && two_prod(p, q) == two_prod(r, t)
+    };
+    same(x, z.y, y, z.x) && same(y, z.z, h, z.y) && same(h, z.x, x, z.z)
+}
+
 /// What placing `b` on `a`'s axis and reading both walls there rounds, at most: of the difference
 /// of the origins and the walls' own sizes, never of the origins.
 fn placing(a: &Revolution, b: &Revolution) -> f64 {
@@ -1650,22 +1674,32 @@ pub(super) fn coaxial_lens(
         Meet::Points(points) => points,
     };
     // What the meridians do not tell: nothing where the walls are proved apart, else the general
-    // route's.
+    // route's. How far apart the axes stand is read of rounded differences: that rounding is added
+    // where the places are known to the tolerance, and past that only axes proved one are read.
+    let placing = placing(&ra, &rb);
+    let placed = above(tol, placing);
     let unproved = || {
-        if clear(&ra, &rb, tol + on.delta, on.delta) {
+        let lost = if one_axis(&ra, &rb) {
+            0.0
+        } else if placed {
+            placing
+        } else {
+            return Closed::General;
+        };
+        if clear(&ra, &rb, tol + on.delta + lost, on.delta + lost) {
             Closed::Solved(Intersection::Empty)
         } else {
             Closed::General
         }
     };
-    // Walls whose places on one axis round by more than the tolerance (5.6e9 mm between the origins
-    // and in size, at 1e-5) are not read there. Two cylinders' radii do not depend on it.
-    let placing = placing(&ra, &rb);
+    // Walls whose places on one axis round by more than the tolerance (5.6e9 mm for the distance
+    // between the origins and both walls' sizes together, at 1e-5) are not read there. Two
+    // cylinders are: their radii do not depend on the place along it.
     let cylinders = matches!(
         (ra.form, rb.form),
         (Form::Cylinder { .. }, Form::Cylinder { .. })
     );
-    if !cylinders && !above(tol, placing) {
+    if !cylinders && !placed {
         return unproved();
     }
     let axis = on.axis;
@@ -1693,7 +1727,10 @@ pub(super) fn coaxial_lens(
             let off = offs[0].max(offs[1]) + stored;
             built = built.max(off);
             if let (Meridian::Line { u: u1, .. }, Meridian::Line { u: u2, .. }) = (ma, mb) {
-                unplaced |= !above(tol * cross(u1, u2).abs(), off + placing);
+                // off the crossing by no more than the two distances together over the sine, each
+                // with the stored circle's rounding, and what the snap moved
+                let both = offs[0] + offs[1] + 2.0 * (stored + placing) + on.delta;
+                unplaced |= !above(tol * cross(u1, u2).abs(), both);
             }
         }
         if q.x <= tol {

@@ -874,3 +874,29 @@ fn walls_all_but_parallel_are_apart_only_where_that_is_proved() {
         );
     }
 }
+
+/// PF10961 (PR #1071): a post whose origin is 2^40 down its leaning axis, and a cone all but a
+/// cylinder whose axis stands 2^-14 to the side. The difference of the two origins rounds that
+/// shift away: read on one axis the walls look apart by 2.5e-5 all along, yet their circles cross
+/// twice at every height. The pair is left to the general route. With no shift the axes are proved
+/// one, and the walls apart.
+#[test]
+fn a_sideways_shift_lost_far_out_does_not_make_walls_apart() {
+    let far = f64::from(1_u32 << 20) * f64::from(1_u32 << 20);
+    let shift = f64::from(1_u32 << 14).recip();
+    let (x, z) = (Vec3::new(0.8, -0.6, 0.0), Vec3::new(0.6, 0.8, 0.0));
+    let at = |v: Vec3| Frame::from_axes(Point3::ORIGIN + v, x, z).unwrap();
+    for (s, right) in [(shift, Kind::General), (0.0, Kind::Empty)] {
+        let post = Cylinder::new(at(z * -far), mm(10.0), Sense::Forward).unwrap();
+        let half = fmath::atan(1e-5);
+        let cone = Cone::new(at(x * s), mm(10.0 + 0.5 * shift), half, Sense::Forward).unwrap();
+        let post = (
+            Surface::Cylinder(post),
+            ext([0.0, core::f64::consts::TAU * 10.0], [far - 1.0, far + 1.0]),
+        );
+        let cone = (Surface::Cone(cone), ext([0.0, 1.0], [-0.5, 0.5]));
+        for got in either_first(&post, &cone) {
+            assert_eq!(kind(&got), right, "{s:e}: {got:?}");
+        }
+    }
+}
