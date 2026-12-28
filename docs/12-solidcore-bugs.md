@@ -22,12 +22,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`wall-at-a-fold-s-corner-moved-loses-a-wedge`](#wall-at-a-fold-s-corner-moved-loses-a-wedge): a wall moved beside an inside corner where the top or the floor folds comes out short of a small wedge at the corner.
 - [`twisted-flute-on-the-bar-s-wall-refused-one-way-round`](#twisted-flute-on-the-bar-s-wall-refused-one-way-round): a twisted flute cut from a bar whose wall it touches is refused for one direction of the twist and built for the other.
-
 - [`blind-hole-closed-by-growing-keeps-its-place-empty`](#blind-hole-closed-by-growing-keeps-its-place-empty): a plate grown on every side by its blind round hole's radius or more comes out as much as 94 mm3 of 9375 short, with no word.
-
 - [`round-ends-that-pass-each-other-kept`](#round-ends-that-pass-each-other-kept): an inside corner's upright edge rounded so wide that its two ends, on chamfers at the bottom and the top, pass each other gives a body said to be sound, a little too light.
 - [`boss-upright-chamfer-ends-on-one-foot-only`](#boss-upright-chamfer-ends-on-one-foot-only): a boss's upright edge chamfered after its foot was filled by a chamfer ends on one of the two fillings alone, and takes too little.
-
 - [`ball-dish-film-loses-its-filling`](#ball-dish-film-loses-its-filling): a ball's dish filled again by a ball one resolution smaller loses the filling, and the body is called a solid.
 - [`step-trimmed-curve-sense-ignored`](#step-trimmed-curve-sense-ignored): a STEP edge on a trimmed arc that runs against its circle comes in as the other arc, and the solid as the rest of the circle.
 - [`bar-resized-to-a-flat-s-chord-loses-the-flat`](#bar-resized-to-a-flat-s-chord-loses-the-flat): a round bar whose flat ends short of one end, given a smaller radius, comes out without the flat or too large.
@@ -248,9 +245,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-chamfer-on-nurbs-faces-cuts-short`](#pin-chamfer-on-nurbs-faces-cuts-short): the chamfered rim of a dimple and notch on exact NURBS faces is built valid with up to 12.7 mm³ too little cut away, where the plain faces build it right.
 - [`pin-edge-between-two-rounds-past-its-resolution`](#pin-edge-between-two-rounds-past-its-resolution): the edge where the two rounds of a cut corner meet leaves both by up to 2.4e-5, past the 1e-5 the body is built to.
 - [`wide-round-nicks-a-peg-on-the-step-side`](#wide-round-nicks-a-peg-on-the-step-side): a round wider than a low step leaves a peg on the step's side loose, and cuts a nick out of the peg.
-
 - [`close-plane-crossings-of-a-path-merged`](#close-plane-crossings-of-a-path-merged): a path that crosses a plane twice within the resolution, as a corner a hair past it does, is said to cross once.
-
 - [`tiny-crossing-of-two-strips-lost`](#tiny-crossing-of-two-strips-lost): two flat sheets that cross square to each other in windows smaller than the resolution are answered as sharing nothing by one of the two intersectors.
 
 **Hidden lines**
@@ -356,11 +351,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`flat-boxes-that-cross-far-out-called-disjoint`](#flat-boxes-that-cross-far-out-called-disjoint): two flat boxes that cross far from the origin are said to be apart.
 - [`spans-that-meet-past-the-seam-become-a-point`](#spans-that-meet-past-the-seam-become-a-point): two spans of a circle that together cover it give the point where they meet.
-
 - [`arc-almost-straight-bends-the-wrong-way`](#arc-almost-straight-bends-the-wrong-way): an arc to a point 1e-9 to 1e-7 off straight ahead can get a wrong radius, even a negative one.
 - [`flat-boxes-that-cross-far-out-called-disjoint`](#flat-boxes-that-cross-far-out-called-disjoint): two flat boxes that cross far from the origin are said to be apart.
 - [`spans-that-meet-past-the-seam-become-a-point`](#spans-that-meet-past-the-seam-become-a-point): two spans of a circle that together cover it give the point where they meet.
-
 - [`unit-of-extreme-vector`](#unit-of-extreme-vector): the unit vector of a very long or non-finite vector is zero or NaN, with no error.
 - [`utilities-overflow-silently`](#utilities-overflow-silently): distances, feet and intersections of points, lines and planes overflow silently.
 - [`axis-lengths-leave-the-range`](#axis-lengths-leave-the-range): the length of a very long or very short axis of a transform is infinite or zero.
@@ -429,7 +422,6 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`wall-round-just-past-face-end-carried`](#wall-round-just-past-face-end-carried): a round whose ball would touch a face just past its end: the pin carries the face on (within its 0.5 degree angle tolerance) and cuts the round off at the end, scx rolls the ball on the end.
 - [`pin-round-refuses-past-trace-domain`](#pin-round-refuses-past-trace-domain): a round wider than both its faces is refused in solidcore once the ball's contact leaves the trace's capped domain; scx builds the body it builds below that size.
 - [`thread-end-beside-crease-faces-cross`](#thread-end-beside-crease-faces-cross): a shaft cut by right- and left-hand thread grooves, its end a hair (1.3e-6 to 1.4e-6) above the flanks' crease: solidcore reads the end's section along the crease and builds a body whose faces cross; scx refuses it as thinner than the resolution.
-
 - [`mitre-rails-cross-behind-refused`](#mitre-rails-cross-behind-refused): two rounds of unequal radii mitred at an obtuse corner, whose rails cross behind the vertex along one of them, are refused, though the turn is valid.
 - [`split-ruling-chamfer-one-cone-face`](#split-ruling-chamfer-one-cone-face): an equal chamfer on a cone's ruling split in two leaves two cone faces in solidcore and one in scx, at the same volume.
 - [`g2-turn-refused`](#g2-turn-refused): two curvature-continuous rounds turning at a sharp edge are refused in solidcore, though their mitre is valid; scx builds the mitre.
@@ -438,9 +430,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`inside-round-fill-not-counted-breaks-through`](#inside-round-fill-not-counted-breaks-through): an outer round over a thin wall, with the inside corner rounded in the same blend, is refused for breaking through where the inside round meets another round, ends on an oblique face or runs skew to it, though the inside round fills what the outer one opens.
 - [`crossing-bands-refused-ridge-valid`](#crossing-bands-refused-ridge-valid): rounds or chamfers whose bands cross on a wall thinner than both (R1 both sides of a 1.26 wall, 0.8 chamfers crossing by 0.024 at a ring's corners) are refused, though the blends meeting at a ridge are a valid body.
 - [`region-overlap-past-resolution-read-as-touch`](#region-overlap-past-resolution-read-as-touch): a planar cut whose edge reaches 1.4 resolutions into a panel past its edge leaves a notch that deep in scx; solidcore reads the two edges as touching and leaves the panel whole.
-
 - [`seam-split-blend-face`](#seam-split-blend-face): a blend running on across a closed support's seam is split into two faces there, though its surface runs on smoothly.
-
 - [`form-box-shell-loop-gap`](#form-box-shell-loop-gap): a closed form box of six bicubic patches shelled 0.125 in is refused in solidcore (a loop gap not bridged), though the wall is far under the least radius; scx builds it.
 - [`wall-fold-largest-overstated`](#wall-fold-largest-overstated): the pin's `WallFolds.largest`, documented as the largest wall that works, is only the wall at which the face's offset folds; walls under it are refused too.
 - [`blend-into-a-cavity-refused-for-another-with-material`](#blend-into-a-cavity-refused-for-another-with-material): a blend that would open a cavity is refused where some other cavity holds a loose body.
@@ -471,7 +461,6 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`window-corner-chamfers-past-each-other`](#window-corner-chamfers-past-each-other): a flat wall's window with every edge chamfered by more than a third of the wall comes out crossing itself, called valid.
 - [`pin-corner-of-one-closed-wall-refused`](#pin-corner-of-one-closed-wall-refused): the round of the sharp upright edge where a wall of one closed spline meets itself
 - [`window-chamfer-as-wide-as-its-wall-refused`](#window-chamfer-as-wide-as-its-wall-refused): a chamfer exactly as wide as the wall is refused where the window's inner corners are filled, and built where they are whole.
-
 - [`leaning-floor-past-a-bore-refused`](#leaning-floor-past-a-bore-refused): SolidCraft refuses a pocket's floor moved past a bore, a slot or the underside where its walls are drafted or it turns; scx builds it.
 - [`tube-chamfers-both-off-refused`](#tube-chamfers-both-off-refused): both chamfers of a tube's top picked for Delete Face are refused, though without them the plain tube is left.
 - [`post-past-a-round-wall-not-deleted`](#post-past-a-round-wall-not-deleted): Delete Face refuses a post over the edge of a disc, or half over a hole, because a neighbour is a cylinder; scx heals it.
@@ -510,7 +499,6 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`law-round-low-at-vertex-refused`](#law-round-low-at-vertex-refused): a varying rim round whose law dips halfway round a closed rim and rises back to its vertex is refused at the law's corner.
 - [`law-round-over-a-curvature-jump-refused`](#law-round-over-a-curvature-jump-refused): a ball of changing size along one smooth edge whose curvature jumps is refused where the round before the jump and the round after it cross or stand well apart.
 - [`pin-nurbs-nose-round-end-refused`](#pin-nurbs-nose-round-end-refused): a round that ends on a half-round nose is refused when the faces are exact NURBS, and built on the analytic faces.
-
 - [`parameter-line-knot-meeting-sliver`](#parameter-line-knot-meeting-sliver): the exact restriction of a spline surface to a straight parameter line through a meeting of a knot of each direction is cut twice, a few ulps apart, where the knots carry rounding, leaving a sliver piece whose poles are noise.
 - [`open-arc-round-past-its-wall-status-1001`](#open-arc-round-past-its-wall-status-1001): a round on an open circular arc, bigger than the wall below it, is refused where the round run whole and cut by the arc's end faces is a valid solid.
 - [`lone-sector-thickened-toward-its-axis-refused`](#lone-sector-thickened-toward-its-axis-refused): a lone cylinder sector thickened toward its axis by nearly its radius is refused, though its sector solid is well defined.
@@ -533,7 +521,6 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`offset-refused-where-a-recess-splits-the-face`](#offset-refused-where-a-recess-splits-the-face): a face moved in until a round recess cuts it in two is refused.
 - [`chamfer-on-a-sloping-round-end-cuts-short`](#chamfer-on-a-sloping-round-end-cuts-short): a wide chamfer on the end of an inside round takes too little where the end wall leans by a hair one way.
 - [`moved-wall-refused-at-a-pin-or-hole-it-touches`](#moved-wall-refused-at-a-pin-or-hole-it-touches): a wall moved out is refused where its foot round just touches a pin or a hole, and where the wall itself comes over a pin.
-
 - [`drafted-curve-loses-its-lean-at-a-corner`](#drafted-curve-loses-its-lean-at-a-corner): a drafted wall on a spline that runs into its neighbour at a corner leans less than asked.
 - [`rods-on-nearly-one-axis-refused`](#rods-on-nearly-one-axis-refused): two rods crossing on axes under 1e-4 rad apart are refused, or fail solidcore's own check.
 - [`rings-with-tight-corners-refused`](#rings-with-tight-corners-refused): a tube between two rounded rectangles is refused once their corners are tight.
