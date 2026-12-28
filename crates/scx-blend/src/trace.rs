@@ -16130,6 +16130,7 @@ impl<'a> Tracer<'a> {
             // a rail held on its face in an earlier span and proved off it in this one: the
             // knot the march cut there from and the leg's spans before it
             let mut rewound: [Option<(RailKnot, usize)>; 2] = [None, None];
+            let stood = held;
             for (j, slot) in found.iter_mut().enumerate() {
                 if open.get(j).copied().unwrap_or(false) {
                     *slot = match here.exit_tracked(j, &cur, &knot, &span, dir, budget, stop) {
@@ -16273,6 +16274,34 @@ impl<'a> Tracer<'a> {
             } else {
                 Some(Last::of(&span, asked, false))
             };
+            // an exit found within the tolerance past the edge's end the march stands at is at that
+            // end (row PF9545), which the rail's foot there is one place with: the run past the
+            // end starts at its vertex. Cut at the bracket's outside end the leg had a span as
+            // short as the bracket, and the edge along it a bad first pole. The bracket is as
+            // wide as the one found, back on the face
+            if let Some(before) = last
+                && here.edge_t.contains(&cur.t())
+                && first.is_some_and(|(_, [on, _], _)| on == cur.t())
+                && rewound.iter().all(Option::is_none)
+            {
+                for (j, f) in found.iter().enumerate() {
+                    let Some(([on, off], st)) = f else { continue };
+                    if *on != cur.t() {
+                        continue;
+                    }
+                    let back = (off - on).abs().min((cur.t() - before.t()).abs());
+                    if let (Some(x), Some(o)) = (leg.exits.get_mut(j), open.get_mut(j)) {
+                        *x = Some([cur.t() - dir * back, cur.t()]);
+                        *o = false;
+                    }
+                    if here.ends_off(j) && here.rolls_on_past(j, st, join, budget, stop)? {
+                        open = [false, false];
+                    }
+                }
+                // what the span given up read of the other rail is read again
+                held = stood;
+                continue;
+            }
             if let Some((j, bracket, st)) = first {
                 budget.charge(1)?;
                 // an exit bracketed in an earlier span cuts the leg there
@@ -16666,6 +16695,12 @@ impl<'a> Tracer<'a> {
     /// crept: with row PF1843's knot-line limit, on the middle edge of `end_rail_rollover` at
     /// r 1.9 the second support's seam (u = 2 pi) lies 7.9e-13 inside the edge's start, and
     /// the march crept past the start and stalled.
+    ///
+    /// Where the step runs on past the edge's own end and the line is there, by the same rule, the
+    /// step ends at that end's parameter (row PF9545). The line's station is solved to 1e-10 of
+    /// the arc, so its knot stood some 1e-14 to 1e-11 to one side or the other of an arc's end,
+    /// which side being the rounding's, and what reads the trace against the vertex took the one
+    /// for a rail that stops short of it, the other for one that runs on past it.
     fn up_to_a_break(
         &self,
         cur: &RailKnot,
@@ -16701,12 +16736,47 @@ impl<'a> Tracer<'a> {
                 if self.blend.at_spine_knot(t1) && past.abs() <= LINE_CLEAR * arc {
                     return Ok(t1);
                 }
+                if let Some(end) = self.edge_end_at((i, line, arc), cur, [t, t1], budget)? {
+                    return Ok(end);
+                }
                 return Ok(t);
             }
             let next = t - g * (t - ta) / (g - ga);
             (ta, ga, t) = (t, g, next);
         }
         Ok(t1)
+    }
+
+    /// The edge's own end ahead of `cur`, no farther than `t1`, where the foot of the unknown `i`
+    /// meets the formula's `line` there: its station at `t` is one place with the
+    /// end to the tolerance (no other meeting with that line a step apart), and
+    /// the end's own stands on the line within [`LINE_CLEAR`] of the arc (row PF9545). Read by the
+    /// end's station, not along a rate: toward an end with no speed the foot's rate goes to zero.
+    // perf: one station more on a step to a formula's line that stands at the edge's end
+    fn edge_end_at(
+        &self,
+        (i, line, arc): (usize, f64, f64),
+        cur: &RailKnot,
+        [t, t1]: [f64; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<f64>, TraceError> {
+        let t0 = cur.t();
+        let [start, stop] = self.edge_t;
+        let end = if t1 > t0 { stop } else { start };
+        let spine = self.blend.spine();
+        if end == t0
+            || (end - t0) * (t1 - end) < 0.0
+            || (spine.point(t) - spine.point(end)).length() > self.tol
+        {
+            return Ok(None);
+        }
+        budget.charge(1)?;
+        let Ok(st) = self.blend.station_from(end, cur.ahead(end - t0)) else {
+            return Ok(None);
+        };
+        let [p, q] = st.uv();
+        let at = [p.x, p.y, q.x, q.y].get(i).copied().unwrap_or(f64::NAN);
+        Ok(((at - line).abs() <= LINE_CLEAR * arc).then_some(end))
     }
 
     /// Whether the leg's `limit` is an end of the spine with no speed (row `PF1246`), past which
@@ -22057,6 +22127,40 @@ mod tests {
                 assert_eq!(aimed, 1.0, "{delta}");
             } else {
                 assert!(aimed < 1.0 && aimed > 1.0 - 2.0 * delta, "{delta}: {aimed}");
+            }
+        }
+
+        // row PF9545: so does a step that runs on past the edge's own end, both ways along it, the
+        // edge's end `by` off the wall's quarter line on either side; a line that is only near the
+        // end keeps a knot of its own
+        for (by, at_end) in [
+            (0.0, true),
+            (1e-12, true),
+            (-1e-12, true),
+            (1e-10, true),
+            (-1e-10, true),
+            (1e-8, false),
+            (-1e-8, false),
+            (1e-6, false),
+            (-1e-6, false),
+        ] {
+            let end = quarter + by;
+            for (from, to, edge_t) in [(1.0, 2.0, [0.0, end]), (2.0, 1.0, [end, 3.0])] {
+                let wall = Cylinder::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+                let round = Circle::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+                let mut t = tracer(Surface::Cylinder(wall), Side::Back, Curve::Circle(round));
+                t.edge_t = edge_t;
+                let (s, c) = fmath::sin_cos(from);
+                let seed = [Point2::new(0.9 * c, 0.9 * s), Point2::new(from, 0.1)];
+                let start = knot(&t, from, seed);
+                let limit = from + 10.0 * (to - from);
+                let aimed = t.up_to_a_break(&start, to, limit, &mut budget).unwrap();
+                if at_end {
+                    assert_eq!(aimed, end, "{by} from {from}");
+                } else {
+                    let line = (aimed - quarter).abs();
+                    assert!(line < 1e-9 && aimed != end, "{by} from {from}: {aimed}");
+                }
             }
         }
 
