@@ -177051,3 +177051,19 @@ A plane that clips a ring just inside the circle where the ring runs into its ta
 - **Measured:** 74 rounds on wedges (ribs, open grooves, pockets; slanting ends, unequal walls, tips down to a ball of 8.25e-5) against an integral of the cone, all within 3e-8 mm³; rings of five sizes at 17 seam angles, rib and groove, both orders of the walls: 312 of 340 are built and right, the other 28 are the seams below.
 - **Left:** two seams between one and two resolutions apart on the rail are refused by name (`SeamUndecided`, `TooLarge`). The pin builds a ring 10 to 14 with its seams 1.26e-5 mm apart, and refuses the same ring with the seams 0.0006 to 180 degrees apart, all of which scx builds. Leaning walls that run together, middle faces with an opening and rings in parts are refused by name.
 - Tests: `full_wedge_ring.rs`, `full_round.rs`, `full_faces.rs`. sampled: none new. retries: none.
+
+## PF10840 as built (2026-12-28): one end of a prism turned or drafted down to the other end and past it (PR #982, issue #741)
+
+`scx-local/src/motion/cap.rs`, `closing_end`. One flat end of a straight extrusion is turned (`move_faces`) or drafted (`draft_faces`). Where it stays clear of the other end the replacement makes it, as before. Where it reaches a corner of
+the other end or passes it, the prism is clipped by the plane asked for (`clip_end`, which `scx-offset` already used for this).
+
+- **The switch** is read from the plane and the corners before anything is built (`corners_on`), and neither way is tried after the other. A corner is on the plane where less than the resolution is left beside it: of its ruling, of a side the plane
+  cuts there, of the width of the piece between, or of the cut across a corner's tip. What goes that way is a `FeatureRemoved` warning and a record with its bound. A corner farther off than half the resolution is not moved onto the plane, as no edge through it would lie on the plane:
+  that narrow band stays the replacement's.
+- **Sections:** straight sides and arcs, turned in or out, corners in line, holes, and an end that slants already (the way of the walls is the other end's).
+- **Said:** each run of walls used up is one `FaceUsedUp`, by both entries; `scx-offset`'s said nothing before. Nothing left is `NoSolid`, a cut that parts the section `Separates`, one whose parts would meet in a corner alone `Touches`.
+- **The pin** builds up to the exact touch and refuses past it (docs/12 `end-turned-past-the-other-end-refused`).
+- Left: a prism that is part of a larger body (a boss on a plate, a pocket's floor), a hollow inside, an end that touches an arc of the section exactly, a turn within 0.06 degrees of square.
+- Tests: `scx-offset/tests/direct/steep.rs`. 279,008 turns and drafts against main (13 sections, 5 directions, 4 hinges, both sides of every corner from 1e-2 down to 1e-15, in place, turned, 1e3 and 1e5 off;
+  Sample with promotion on, Prove with it off), each with the Full check and the volume by the clipped polygon: 241,653 right, 16,452 refused, 20,894 with nothing left, 9 unclean and none wrong; main 69,557 right, 109 unclean. No body main has right is lost.
+- Sampled: none. Retries: none. Slow-downs: none.
