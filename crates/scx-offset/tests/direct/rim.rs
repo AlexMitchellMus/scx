@@ -125,11 +125,100 @@ fn moving_one_end_off_a_partial_land_keeps_the_opposite_trim() {
         let want = (before + area * 17.) / 2. - dz.abs() * area;
         assert_eq!(cut.body.faces().len(), 4);
         assert!((valid(&cut.body, cx) - want).abs() < 1e-7);
-        let mut short = PlainCx::with_budget(cut.report.work - 1);
-        assert!(direct::move_faces(&b, &[cap], motion, &mut short.cx(&doc)).is_err());
+        // The pair search takes a share of what is left, so a smaller grant can also do with less work. It is the
+        // same body then, or `Exhausted`.
+        let work = cut.report.work;
+        for grant in [
+            0,
+            1,
+            work / 8,
+            work / 2,
+            work - 1,
+            work,
+            2 * work,
+            16 * work,
+        ] {
+            let mut short = PlainCx::with_budget(grant);
+            match direct::move_faces(&b, &[cap], motion, &mut short.cx(&doc)) {
+                Ok(done) => {
+                    assert!(grant > work / 2 && done.report.work <= work, "{grant}");
+                    assert!(scx_brep::op::deferred(&done.body).is_empty());
+                    assert_eq!(done.report.warnings, cut.report.warnings);
+                    assert_eq!(done.body.faces().len(), 4);
+                    assert!((valid(&done.body, cx) - want).abs() < 1e-7);
+                }
+                Err(e) => {
+                    assert_eq!(
+                        e.kind(),
+                        scx_num::error::ErrorKind::Exhausted,
+                        "{grant}: {e:?}"
+                    );
+                    assert!(grant < 16 * work);
+                }
+            }
+        }
         let again = direct::move_faces(&cut.body, &[other], Motion::Offset(mm(-0.6)), cx).unwrap();
         assert_eq!(again.body.faces().len(), 3);
         assert!((valid(&again.body, cx) - area * (16.4 - dz.abs())).abs() < 1e-7);
+    }
+}
+
+/// The bevel goes with its last piece only where that is thinner than the resolution, measured
+/// along its slope at the widest. The wall's axis stands 0.3 off, so the end takes the last of the
+/// bevel along when it is 0.5 in; `left` of it remains at `0.5 - left / sqrt 2`. A piece as wide as
+/// the resolution may be refused, but never dropped.
+#[test]
+fn the_last_of_a_partial_bevel_goes_only_below_the_resolution() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, ends) = stock(cx);
+    let by = Motion::Translate(Vec3::new(0.18, 0.24, 0.));
+    let off = direct::move_faces(&b, &[wall(&b)], by, cx).unwrap();
+    let area = 100. * core::f64::consts::PI;
+    // The other end's bevel takes away the same as this one did.
+    let half = (valid(&off.body, cx) + area * 17.) / 2.;
+    for cap in ends.map(|id| off.changes.faces.kept(id)[0]) {
+        for (left, faces) in [
+            (2e-5, Some(5)),
+            (1e-5, None),
+            (9e-6, Some(4)),
+            (1e-9, Some(4)),
+        ] {
+            let depth = 0.5 - left / 2_f64.sqrt();
+            let got = direct::move_faces(&off.body, &[cap], Motion::Offset(mm(-depth)), cx);
+            let Some(faces) = faces else {
+                assert!(got.is_err() || got.is_ok_and(|d| d.body.faces().len() == 5));
+                continue;
+            };
+            let got = got.unwrap();
+            assert_eq!(got.body.faces().len(), faces, "{left:e}");
+            assert!((valid(&got.body, cx) - (half - depth * area)).abs() < 1e-7);
+        }
+    }
+}
+
+/// An end pushed in and far along itself in one move comes to the plane it was asked to, and the
+/// bevel it passes is gone, as without the way along.
+#[test]
+fn an_end_pushed_along_itself_too_passes_the_last_of_the_bevel() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, ends) = stock(cx);
+    let by = Motion::Translate(Vec3::new(0.18, 0.24, 1_099_511_627_776.));
+    let off = direct::move_faces(&b, &[wall(&b)], by, cx).unwrap();
+    let area = 100. * core::f64::consts::PI;
+    let half = (valid(&off.body, cx) + area * 17.) / 2.;
+    let cap = off.changes.faces.kept(ends[0])[0];
+    for along in [0., 1_048_576., -1_099_511_627_776.] {
+        let by = Motion::Translate(Vec3::new(along, 0., 0.7));
+        let got = direct::move_faces(&off.body, &[cap], by, cx).unwrap();
+        assert_eq!(got.body.faces().len(), 4, "{along}");
+        let low = got.body.vertices().map(|v| v.point().z);
+        let low = low.fold(f64::INFINITY, f64::min);
+        assert!((low - 0.7).abs() < 1e-9, "{along}: {low}");
+        assert!((valid(&got.body, cx) - (half - 0.7 * area)).abs() < 1e-7);
     }
 }
 
