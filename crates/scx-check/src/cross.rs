@@ -1539,6 +1539,8 @@ struct Bounds<'a> {
     unsorted: bool,
     /// Whether the face fills its window ([`parted::fills`]), kept for its other pairs.
     fills: OnceCell<bool>,
+    /// The largest allowance of the face's uses ([`trims_reach`]), kept likewise.
+    reach: OnceCell<Option<f64>>,
 }
 
 impl<'a> Bounds<'a> {
@@ -1552,6 +1554,7 @@ impl<'a> Bounds<'a> {
             by_x,
             unsorted,
             fills: OnceCell::new(),
+            reach: OnceCell::new(),
         }
     }
 
@@ -1603,6 +1606,34 @@ fn pcurves_on_curves(face: Face<'_>) -> bool {
         matches!(u.geom(), UseGeom::Pcurve { .. })
             && matches!(u.edge().shape(), EdgeShape::Curve { .. })
     })
+}
+
+/// How far a trim of `face` may lie from its edge's curve: the largest of its uses' allowances
+/// ([`crate::gaps::allowance`]); `None` where a use has no curve to lie near ([`pcurves_on_curves`]).
+/// Read once a face and kept in its `bounds`; nothing is kept where the budget or the stop ends it.
+// perf: a unit a use, once a face; every piece a pair asked read them all unpaid before
+fn trims_reach(
+    face: Face<'_>,
+    bounds: &Bounds<'_>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Halt> {
+    if let Some(&r) = bounds.reach.get() {
+        return Ok(r);
+    }
+    let mut most = Some(0.0_f64);
+    for u in face.uses() {
+        spend(budget, stop)?;
+        if !(matches!(u.geom(), UseGeom::Pcurve { .. })
+            && matches!(u.edge().shape(), EdgeShape::Curve { .. }))
+        {
+            most = None;
+            break;
+        }
+        most = most.map(|m| m.max(crate::gaps::allowance(u, zone)));
+    }
+    Ok(*bounds.reach.get_or_init(|| most))
 }
 
 /// The face's boundary edges: every edge with a curve that is not a [`seam`], each once.
@@ -7883,13 +7914,10 @@ impl Pair<'_> {
             // face's accuracy leaves out the uses an edge's record holds, so it is not read.
             // A collapsed edge's use, or a point use, has no curve in `bounds` its image lies
             // near, so such a face gives no bound here.
-            if !pcurves_on_curves(*face) {
-                continue;
-            }
             let zone = self.body.resolution().zone().mm();
-            let acc = face
-                .uses()
-                .fold(0.0f64, |m, u| m.max(crate::gaps::allowance(u, zone)));
+            let Some(acc) = trims_reach(*face, bounds, zone, budget, stop)? else {
+                continue;
+            };
             // The foot is worked out in the face's own frame, which may stand far off.
             let base = match face.surface() {
                 Surface::Plane(s) => s.frame().origin().to_vec().max_dimension(),
@@ -7968,12 +7996,12 @@ impl Pair<'_> {
             else {
                 continue;
             };
-            if bounds.is_empty() || !pcurves_on_curves(*face) {
+            if bounds.is_empty() {
                 continue;
             }
-            let acc = face
-                .uses()
-                .fold(0.0f64, |m, u| m.max(crate::gaps::allowance(u, zone)));
+            let Some(acc) = trims_reach(*face, bounds, zone, budget, stop)? else {
+                continue;
+            };
             let need = (Ivl::from(r) + Ivl::from(acc)).hi;
             // The middle's foot outside the face and farther than `need` from its edges:
             // `-at.lo` bounds that distance above, and `L` is at most it.
@@ -11612,6 +11640,56 @@ mod tests {
                         assert_eq!(ask(&rim, whole), None);
                     }
                 }
+            }
+        }
+    }
+
+    /// #655: how far a face's trims lie from their edges is read once, a unit a use, and can be
+    /// stopped; a grant that ends on the way leaves nothing kept.
+    #[test]
+    fn a_split_rim_s_reach_is_paid_for_once() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let made = scx_testkit::bodies::made::cylinder(&Frame::WORLD, mm(10.), mm(10.), &doc);
+        let mut draft = made.unwrap().body.into_draft();
+        let rims: Vec<_> = draft
+            .edges()
+            .filter_map(|e| match e.shape() {
+                Some(EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    interval,
+                }) => Some((e.id(), *interval)),
+                _ => None,
+            })
+            .collect();
+        for (id, over) in rims {
+            for k in (1..40).rev() {
+                let t = over.min() + over.length() * f64::from(k) / 40.0;
+                draft.split_edge(id, t).unwrap();
+            }
+        }
+        let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let zone = body.resolution().zone().mm();
+        for face in body.faces() {
+            let held = bounds(face).unwrap();
+            let uses = face.uses().count() as u64;
+            assert!(uses >= 40, "{uses}");
+            for grant in [0, 1, uses - 1] {
+                let mut short = Budget::new(grant);
+                let got = trims_reach(face, &held, zone, &mut short, &Stop::new());
+                assert!(matches!(got, Err(Halt::Exhausted)), "{grant}");
+                assert!(held.reach.get().is_none(), "{grant}");
+            }
+            let stop = Stop::new();
+            stop.set();
+            let mut whole = Budget::new(uses);
+            let got = trims_reach(face, &held, zone, &mut whole, &stop);
+            assert!(matches!(got, Err(Halt::Cancelled)));
+            assert_eq!(whole.used(), 0);
+            for _ in 0..2 {
+                let got = trims_reach(face, &held, zone, &mut whole, &Stop::new());
+                assert_eq!(got.ok().flatten(), Some(zone));
+                assert_eq!(whole.used(), uses);
             }
         }
     }
