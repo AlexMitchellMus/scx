@@ -176024,3 +176024,27 @@ What the trials saw, no proof for every set:
 - No body of the table has a contact a period past its outer loop, or one on a folded triangle: unit tests hold those two.
 - Tests: scx-boolean `probe_thin_and_touching_meshes`, scx-tess `curved` and `cap`. sampled: none. retries: none. slow-downs: none measured, on faces with 24 and 200 contacts in one row either (within 0.1% of main in instructions, the probe's own volume check included);
   200,000 contacts in one row are asked for at 400,000 places by a unit test.
+
+## PF10772 as built (12-28): a sampled ray's crossings are looked for over the whole patch
+
+Under Sample a point's side of a body is read by rays, and each ray met a NURBS face from fixed starts: guesses and a 3 x 3 grid a patch (PF3769). A wall that bends back can be crossed three times by a ray inside one patch, the first time close to the patch's end, and that crossing was missed: the point was read on the wrong side.
+
+- **What it did.** A user's lobe (one closed quartic, pulled up 10) with both rims rounded was refused `blend_too_large` at 24 of 74 radii from 0.02 to 0.75, and at 17 of 74 with its concave corner in the ask: the check for a blend that cuts the part (PF1258) read a section's middle outside the part. A small block inside the lobe, near its corner, was read outside it in 49 of 400 Booleans: 23 cuts took nothing away, 26 unions kept the block as a second solid inside the first.
+- **The cure** (`scx_surface::nurbs_ray::across`). The patch is seen along the ray, where it is a net of plane vectors and a crossing is a zero. A part of it whose vectors all lie to one side of the origin holds none. A part where every difference along `u` turns the same way to every difference along `v` holds one at most; Newton looks for it, and it counts only where the surface's own point there stands within the tolerance of the ray in space. Any other part is halved. A search that ends with a part undecided (2048 parts read, 52 halvings) is an undecided ray, never a miss: the point test takes the next ray. So end a ray in the surface, one that touches it without crossing, and one through a pole. Plain `f64`, nothing proved: the arm stays sampled, under the same debts. The guesses stay, for a contact that does not cross.
+- **Not the pin's.** Since #38786 `add_sampled_roots` also starts from the patch's border, where the normal faces the ray the other way there than at every crossing found. That finds the second of two crossings. Of three, the grid finds the far two, one of each side, and the border is not looked at. In scx's form of it 497 of 506 rays that cross the lobe three times still missed one.
+- **Rays that missed a crossing**, 2000 a net, against the certified search (on the walls also the changes of side of the curve, bisected):
+
+| net | grid (main) | with the pin's border starts | with all border starts | as built | work units a ray, main and as built |
+|---|---|---|---|---|---|
+| lobe wall | 156 | 65 | 17 | 0 | 141, 34 |
+| teardrop wall | 49 | 21 | 21 | 0 | 123, 32 |
+| wavy quintic wall | 158 | 91 | 14 | 0 | 186, 38 |
+| 40 bicubic patches | 2 | 1 | 0 | 0 | 171, 36 |
+| 40 rational nets of 3 x 3 patches | 2 | 2 | 2 | 0 | 1082, 262 |
+| ball, seam and poles | 0 | 0 | 0 | 0 | 330, 66 |
+| elliptic tube, seam | 20 | 4 | 4 | 0 | 246, 46 |
+
+- **After it** all 370 blends of the lobe (74 radii, five choices of edges) and the 400 Booleans build at their volumes under Sample, and no blend's volume built before changes.
+- **Left over.** In a longer run, 20,000 rays each on the three walls and the bicubic patches, eight rays differ from the certified search; none of them reads another side away from the boundary. Six (one on the lobe, five on the bicubic patches) start on the surface within the tolerance: the certified search says so at the ray's start, this one gives no hit there, and the point classification answers such a point from its boundary test before any ray. One passes 4.9e-6 beside the patch's edge and is a crossing at the edge here, a touch there. One touches at a slope of 3e-17, typed a crossing here, which the point test reads as unclean. The fixed starts gave the last two the same way. Solidcore itself was not run on these rays.
+- Tests: `nurbs_ray` (the user's ray; 1000 rays on two walls against the curve's changes of side; a crossing beside a near touch, the parameters either way; a ray just beside a large patch; a line in the wall; work and stop running out inside the walk), scx-make `block_in_a_lobe`.
+- Open: rims rounded with the corner left sharp are up to 1.39e-3 a rim under solidcore's straight-wall mitre at r 0.75 (PF10773, under PF4648).

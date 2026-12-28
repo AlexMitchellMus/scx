@@ -747,15 +747,16 @@ pub fn intersect_curve_seeded(
 /// [`Owed::PointClass`](scx_num::cert::Owed::PointClass) (row PF3769; the licence is the
 /// arm's): on a NURBS surface the line's meetings as the pin's ray fire finds them, its tree
 /// walk by the line's box test and a local f64 solve in each patch kept (`nurbs_ray`), not the
-/// certified box search; a crossing Newton does not converge to is not seen. Every other
+/// certified box search. Every other
 /// surface, and a curve that is not a line, is [`intersect_curve`]'s. The hits are the arm's
 /// own reading, which it hands on only through its [`Unproved`] answer: no Prove code can call
 /// this without the licence.
 ///
 /// # Errors
 ///
-/// As [`intersect_curve`]; on a NURBS surface only [`SurfaceError::Exhausted`] and
-/// [`SurfaceError::Stopped`].
+/// As [`intersect_curve`]; on a NURBS surface only [`SurfaceError::Exhausted`],
+/// [`SurfaceError::Stopped`] and [`SurfaceError::Undecided`], where the search could not be
+/// finished: a line that runs in the surface, touches it or goes through a pole of it.
 #[allow(clippy::too_many_arguments)]
 pub fn intersect_line_sampled(
     licence: &Licence<'_>,
