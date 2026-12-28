@@ -2764,17 +2764,18 @@ fn returning_rims(body: &Brep, rounds: &[Round], face: FaceId, zone: f64) -> boo
     let margin = Ivl::from(zone);
     let rail = Ivl::from(outer.radius) - Ivl::from(outer_size);
     // Each foot that starts off the flat must reach past the opposite rim.
-    // The other may stay on the flat throughout. At the wide end the two
+    // The other may stay on the flat throughout. Where neither starts off it
+    // the two rails must cross on it. At the wide end the two
     // insets together must leave some flat. For unequal sizes also check
     // that the outer rail has not shrunk clear of the bore on its near side.
-    let off = match (first.off.contains(&true), second.off.contains(&true)) {
-        (true, true) => r.min(s),
-        (true, false) => r,
-        (false, true) => s,
-        (false, false) => return false,
+    let most = match (first.off.contains(&true), second.off.contains(&true)) {
+        (true, true) => Ivl::from(r.min(s)) + margin,
+        (true, false) => Ivl::from(r) + margin,
+        (false, true) => Ivl::from(s) + margin,
+        (false, false) => Ivl::from(r) + Ivl::from(s) - margin,
     };
     thin.lo > zone
-        && thin.hi < (Ivl::from(off) + margin).lo
+        && thin.hi < most.lo
         && wide.lo > (Ivl::from(r) + Ivl::from(s) + margin).hi
         && rail.lo > zone
         && (r == s || (rail + Ivl::from(hole.radius) - distance).lo > zone)
@@ -2894,7 +2895,7 @@ pub(crate) fn chamfer_rims_meet(
                 Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
                 Err(e) => return Err(InsertError::Plan(e)),
             }
-            let Ok(mut r) = section(
+            let Ok(r) = section(
                 body,
                 rounds.len(),
                 i,
@@ -2909,9 +2910,8 @@ pub(crate) fn chamfer_rims_meet(
             else {
                 return Ok(false);
             };
-            // Test the most demanding start: both rails have to return from
-            // beyond the opposite rim. No trace or starting point is changed.
-            r.off = r.faces.map(|f| f == face);
+            // `off` is not asked of the section: wherever the rails start, two that
+            // cross on the flat or beyond the opposite rim end the overlap in a ridge
             rounds.push(r);
         }
     }

@@ -8513,7 +8513,9 @@ fn carried(
 /// Row `PF3120`: the rails' meetings ([`crate::touch::meetings`]), searched before the insert
 /// writes anything, for a plan the crease trim could take whole: two chains or more, every one
 /// a convex round of constant radius ([`crate::Size::Radius`], a circle section) along lines
-/// and circles ([`crate::crease::crease_shaped`]), every corner built here. Where two of its
+/// and circles ([`crate::crease::crease_shaped`]), every corner built here; or two equal chamfers of
+/// whole rims ([`crate::crease::chamfer_rims_meet`], #649; [`bands_before`] refuses other chamfers
+/// that overlap). Where two of its
 /// rounds' rails cross on a support they share, short of free ends of both edges (the
 /// crossings past free ends of both are noted, as the insert notes them, for the pin's turns,
 /// [`crossing_in_turns`]), the meetings answer [`TouchError::Cross`] and the caller hands the
@@ -8541,14 +8543,20 @@ fn crossing_meetings(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Option<Result<crate::touch::Met, TouchError>> {
-    let round = |a: &BlendAsk| {
-        matches!(a.size, crate::Size::Radius(_)) && a.section == scx_surface::blend::Section::Circle
+    use scx_surface::blend::Section;
+    let round =
+        |a: &BlendAsk| matches!(a.size, crate::Size::Radius(_)) && a.section == Section::Circle;
+    let chamfer = |a: &BlendAsk| {
+        matches!(a.size, crate::Size::Chamfer(crate::Chamfer::Equal(_)))
+            && a.section == Section::Chord
     };
+    let every = |of: &dyn Fn(&BlendAsk) -> bool| {
+        let mut chains = plan.chains().iter();
+        chains.all(|c| c.bend() == Bend::Convex && asks.get(c.ask()).is_some_and(of))
+    };
+    let rims = plan.chains().len() == 2 && plan.chains().iter().all(|c| c.chain().is_closed());
     if plan.chains().len() < 2
-        || !plan
-            .chains()
-            .iter()
-            .all(|c| c.bend() == Bend::Convex && asks.get(c.ask()).is_some_and(round))
+        || !(every(&round) || rims && every(&chamfer))
         || !routes
             .iter()
             .all(|(_, r)| matches!(r, CornerRoute::Built(_)))

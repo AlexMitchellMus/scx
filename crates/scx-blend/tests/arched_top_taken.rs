@@ -1339,3 +1339,33 @@ fn the_two_chamfers_on_an_eccentric_bore_meet_on_the_same_ridge_at_every_seam() 
         same_chamfer_cut(&sample, &proved, &format!("seams {outer:?}/{inner:?}"));
     }
 }
+
+/// The same on a wall between one chamfer and two, where both rails cross on the flat, and on one as
+/// thick as a chamfer. It was refused there while a thinner wall and one past two chamfers built.
+#[test]
+fn two_chamfers_that_cross_on_the_flat_meet_in_a_ridge() {
+    let ask = Blend {
+        size: 0.5,
+        round: false,
+    };
+    for d in [9.05, 9.4, 9.49, 9.5] {
+        let area = |w: f64| {
+            let a = 15. - w;
+            0.5 * TAU * a * a - lens_of([a, 5. + w], d)
+        };
+        let want = volume_of(area, HIGH, ask);
+        for (outer, inner) in RIM_SEAMS {
+            let b = bored_disc(d, outer, inner);
+            let edges = rim(&b, Point3::new(0., 0., HIGH), Vec3::Z);
+            assert_eq!(edges.len(), 2);
+            for proofs in BOTH {
+                let case = format!("offset {d}, seams {outer}/{inner}, {proofs:?}");
+                let out =
+                    made_by(proofs, &b, &edges, ask).unwrap_or_else(|e| panic!("{case}: {e}"));
+                sound(&case, &out);
+                let got = vol(&out);
+                assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
+            }
+        }
+    }
+}
