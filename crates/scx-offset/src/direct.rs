@@ -113,7 +113,8 @@ mod window;
 /// event (`FaceUsedUp`, `EndedShort`, row `PF7500`). A face that a flat one went past and left
 /// where it was is said too (`LeftStanding`, row `PF8520`), and so is one whose end it ran on past
 /// (`EndRunsOn`, row `PF10599`). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
-/// outside the work reported; where it ends early `EndRunsOnUnread` says so.
+/// outside the work reported; where it ends early `EndRunsOnUnread` says so. A point at which the body
+/// now touches itself alone is said last (`Pinched`, row `PF11185`).
 pub fn move_faces(
     body: &Brep,
     faces: &[FaceId],
@@ -129,7 +130,7 @@ pub fn move_faces(
     );
     let done = crate::shells_meet::apart(body, done, cx)?;
     let done = done.say_used_up(body, faces);
-    left_standing(done, body, faces, request, cx)
+    said(done, body, faces, request, cx)
 }
 
 /// Delete the selected faces and heal the opening. A complete corner
@@ -185,13 +186,14 @@ pub fn replace_faces(
     let done =
         crate::shells_meet::apart(body, edit(body, &ids, request, &mut Vec::new(), cx)?, cx)?;
     let done = done.say_used_up(body, &ids);
-    left_standing(done, body, &ids, request, cx)
+    said(done, body, &ids, request, cx)
 }
 
 /// `done`, the edit of `faces` by `request`, with the faces they went past and left standing
-/// said ([`scx_local::say_left_standing`]), and those whose end they ran on past
-/// ([`scx_local::say_runs_on`]).
-fn left_standing(
+/// said ([`scx_local::say_left_standing`]), those whose end they ran on past
+/// ([`scx_local::say_runs_on`]), and each point at which the body touches itself alone and `body`
+/// did not, as an offset and a Boolean say it ([`Done::say_pinched`], row PF11185).
+fn said(
     done: Done<Moved>,
     body: &Brep,
     faces: &[FaceId],
@@ -207,7 +209,8 @@ fn left_standing(
     };
     let asks: Vec<_> = faces.iter().filter_map(|&f| Some((f, goes(f)?))).collect();
     let done = scx_local::say_left_standing(done, body, &asks, cx);
-    scx_local::say_runs_on(done, body, &asks, cx).map_err(OffsetError::of_read)
+    let done = scx_local::say_runs_on(done, body, &asks, cx).map_err(OffsetError::of_read)?;
+    Ok(done.say_pinched(&[body]))
 }
 
 #[derive(Clone, Copy)]
@@ -1294,7 +1297,7 @@ impl Prepared<'_> {
             let picked: Vec<_> = self.faces.iter().chain(&self.corner).copied().collect();
             let done = offset_noted(done, self.body, &self.faces, by);
             let done = done.say_used_up(self.body, &picked);
-            left_standing(done, self.body, &picked, Request::Motion(by), cx)
+            said(done, self.body, &picked, Request::Motion(by), cx)
         })
     }
 

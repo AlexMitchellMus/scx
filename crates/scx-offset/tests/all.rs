@@ -17,6 +17,7 @@ mod between_faces_shelled;
 mod bevel_under_foot;
 mod blend_history;
 mod blunt_end;
+mod cap_meets_ball;
 mod capsule_wall;
 mod cavity_past_zone;
 mod cavity_rim_chamfer;
