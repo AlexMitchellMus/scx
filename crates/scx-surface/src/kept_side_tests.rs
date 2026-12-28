@@ -7,9 +7,10 @@
 
 use std::sync::Arc;
 
-use scx_curve::{Circle2, Curve2, Line2};
+use scx_curve::{Chart, ChartKind, Circle2, Curve, Curve2, Line2, OnChart};
 use scx_num::extent1d::Extent1d;
-use scx_num::frame::{Frame2, Sense};
+use scx_num::fmath;
+use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::rational::Rational;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -560,4 +561,69 @@ fn an_arc_that_touches_the_knot_is_read_where_it_bends_to() {
     let line = Curve2::Line(Line2::new(uv, Vec2::new(0.0, -1.0)).unwrap());
     assert_eq!(read(&line, Sense::Forward, [0.0, 0.5], 0.0), [0.0; 2]);
     assert_eq!(read(&line, Sense::Reversed, [-0.5, 0.0], 0.0), [1.0; 2]);
+}
+
+/// t2's edge (1371G): `u = 1 - s / 2 + s^2 / 4`, `v = 1 - s` leaves the knot onto the floor and turns
+/// only at its other end. Run over a very short parameter its derivatives are long, the second far
+/// longer than the first, and say the same: as a NURBS curve and as one seen through a plane's
+/// chart, stored both ways.
+#[test]
+fn a_short_parameter_does_not_make_a_bend_of_a_slope() {
+    let s = floor_and_wall([0.0, 1.0, 2.0], 0.0, 1.0);
+    let uv = Point2::new(1.0, 1.0);
+    let down = [[1.0, 1.0], [0.75, 0.5], [0.75, 0.0]];
+    let up = [down[2], down[1], down[0]];
+    for h in [1.0, fmath::powi(0.5, 51)] {
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, h, h, h]).unwrap();
+        let over = Extent1d::new(0.0, h).unwrap();
+        for (p, sense, t) in [(down, Sense::Forward, 0.0), (up, Sense::Reversed, h)] {
+            let direct = NurbsCurve::<2>::new(k.clone(), p.to_vec(), None).unwrap();
+            let space = p.map(|[x, y]| [x, y, 0.0]).to_vec();
+            let space = Curve::Nurbs(Arc::new(
+                NurbsCurve::<3>::new(k.clone(), space, None).unwrap(),
+            ));
+            let chart = Chart::new(Frame::WORLD, Sense::Forward, ChartKind::Plane).unwrap();
+            let ends = [p[0], p[2]].map(Point2::from_array);
+            let seen = OnChart::new(space, chart, over, ends).unwrap();
+            for edge in [
+                Curve2::Nurbs(Arc::new(direct)),
+                Curve2::OnChart(Arc::new(seen)),
+            ] {
+                let kept = KeptSide::at(&s, &edge, over, sense, t, 2).unwrap();
+                assert_eq!(
+                    kept.normal(&s, uv).unwrap().z,
+                    1.0,
+                    "{h} {sense:?} {edge:?}"
+                );
+                let across = kept
+                    .sides_across(&s, uv, Vec3::new(-0.5, -1.0, 0.0))
+                    .unwrap();
+                let read = s.normal(uv, across).unwrap();
+                assert_eq!(read.z, 1.0, "{h} {sense:?} {edge:?}, across");
+            }
+        }
+    }
+}
+
+/// t2's arc (1371G) at an angle so far out that the next doubles are an eighth apart: it leaves the
+/// knot onto the wall and turns 0.4 later. That is within a few roundings of the angle, but no
+/// rounding of the arc. Run in either direction, from its start and to its end.
+#[test]
+fn an_arc_far_round_is_read_by_its_slope() {
+    let s = floor_and_wall([0.0, 1.0, 2.0], 0.0, 1.0);
+    let t = fmath::powi(2.0, 49) + 5.625;
+    let frame = Frame2::new(Point2::new(1.0 - fmath::cos(t), 0.5), Vec2::new(1.0, 0.0)).unwrap();
+    for (turn, t) in [(Sense::Forward, t), (Sense::Reversed, -t)] {
+        let arc = Curve2::Circle(Circle2::new(frame, Length::from_mm(1.0), turn).unwrap());
+        let over = match turn {
+            Sense::Forward => Extent1d::new(t, t + 0.25),
+            Sense::Reversed => Extent1d::new(t - 0.25, t),
+        };
+        let uv = arc.point(t);
+        assert_eq!(uv.x, 1.0);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let kept = KeptSide::at(&s, &arc, over.unwrap(), sense, t, 2).unwrap();
+            assert_eq!(kept.normal(&s, uv).unwrap().z, 0.0, "{turn:?} {sense:?}");
+        }
+    }
 }

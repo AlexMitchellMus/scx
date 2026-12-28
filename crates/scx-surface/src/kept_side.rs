@@ -18,7 +18,7 @@
 //! asked by itself: an edge that starts along a knot line and bends away from it, as `u = 1 - t^2`,
 //! runs on the side it bends to, and only a parameter that is constant has the face on the edge's
 //! left. A change within the rounding of the stored numbers is no sign alone; where what else tells
-//! (where the edge is first off it by more, or the edge's left) says the other side and the two pieces differ, no side is told
+//! (the first sampled term beyond rounding, or the edge's left) says the other side and the two pieces differ, no side is told
 //! ([`NoSide`]). Between the ends, whether the edge changes a parameter is measured on the piece on
 //! its left, never on one that may be past the face.
 //!
@@ -52,7 +52,7 @@ const PART: f64 = 1e-9;
 
 /// The most a stored parameter that should not change may change by rounding, itself included, of its
 /// own size or of the width of its span where that is more. Also of a curve's own parameter, or of 1
-/// where that is more: how near a place where a parameter turns counts as there.
+/// where that is more: how near a place a parameter may turn to be looked at ([`Turn`]).
 const ROUNDING: f64 = 4.0 * f64::EPSILON;
 
 /// How often the way of a pcurve's terms is halved to look for where it is first off a knot by more
@@ -132,7 +132,7 @@ impl KeptSide {
     /// # Errors
     ///
     /// [`NoSide`] where the pcurve has no such way, or at an end of the edge leaves the knot by no
-    /// more than rounding and to the other side than where it is first off it by more, or its left, says, or can't be
+    /// more than rounding and to the other side than its first sampled term beyond rounding, or its left, says, or can't be
     /// read, on a knot past which the surface is another in a derivative up to the order `most`.
     pub fn at(
         surface: &Surface,
@@ -153,7 +153,7 @@ impl KeptSide {
         };
         let run = |all| match pcurve {
             Curve2::Nurbs(nurbs) => terms_of(nurbs, t, inside, all),
-            _ => Some(by_derivatives(pcurve, t, inside, hi - lo)),
+            _ => Some(by_derivatives(pcurve, t, inside, hi - lo, all)),
         };
         let terms = run(false);
         let uv = pcurve.point(t);
@@ -164,30 +164,31 @@ impl KeptSide {
             way.map(|d| d * sense),
             (first || last).then_some(onto * sense),
         );
-        if let (Some(e), Some(terms)) = (kept.end, terms) {
+        if let (Some(_), Some(terms)) = (kept.end, terms) {
             kept.into = terms.first();
             kept.wide = widths(surface, uv, kept.start());
-            kept.settle(surface, uv, most, e, terms, || run(true))?;
+            // what is computed is asked in enclosures, however long it is
+            let computed = !matches!(pcurve, Curve2::Nurbs(_));
+            kept.settle(surface, uv, most, terms, computed, || run(true))?;
         } else {
             kept.wide = widths(surface, uv, kept.start());
         }
         Ok(kept)
     }
 
-    /// At an end of the edge (`e` as [`KeptSide::end`]) the parameters that `terms` leave open, one
-    /// that doesn't change in them and one that changes by no more than rounding, asked of `all` the
-    /// terms.
+    /// At an end of the edge the parameters that `terms` leave open, one that doesn't change in them
+    /// and one that changes by no more than rounding, or all of them, asked of `all` the terms.
     fn settle(
         &mut self,
         surface: &Surface,
         uv: Point2,
         most: usize,
-        e: f64,
         mut terms: Terms,
+        every: bool,
         all: impl FnOnce() -> Option<Terms>,
     ) -> Result<(), NoSide> {
         let open = |[u, v]: [f64; 2], [lu, lv]: [f64; 2]| u.abs() <= lu || v.abs() <= lv;
-        if !open(self.into, self.roundings(uv))
+        if !(every || open(self.into, self.roundings(uv)))
             || one_piece(surface)
             || smooth_by_knots(surface, uv, most)
         {
@@ -199,29 +200,44 @@ impl KeptSide {
         }
         self.into = terms.first();
         self.wide = widths(surface, uv, self.start());
+        // one that turns within a rounding of itself runs the way it turns
+        let [lu, lv] = self.roundings(uv);
+        let turned = |d: f64, turn: Option<Turn>, round: f64, at: f64| match turn {
+            Some(turn) if turn.off <= round.max(ROUNDING * at.abs()) => turn.bend,
+            _ => d,
+        };
+        let ([du, dv], [tu, tv]) = (self.into, terms.turns);
+        self.into = [turned(du, tu, lu, uv.x), turned(dv, tv, lv, uv.y)];
+        self.wide = widths(surface, uv, self.start());
         let on = self.start();
         let whole = terms.whole;
-        let check = |on: Approach, d: f64, later: Option<f64>, left: f64, round: f64| {
-            if d.abs() > round {
-                on
-            } else if let Some(later) = later {
-                // the first place more than a rounding off the knot is on that side
-                side(later)
-            } else if !whole {
-                other(on)
-            } else if left != 0.0 {
-                side(left)
-            } else {
-                on
-            }
-        };
+        let check =
+            |on: Approach, untold: bool, d: f64, later: Option<f64>, left: f64, round: f64| {
+                if untold {
+                    other(on)
+                } else if d.abs() > round {
+                    on
+                } else if let Some(later) = later {
+                    // the first sampled term beyond rounding: it may only agree or refuse
+                    side(later)
+                } else if !whole {
+                    other(on)
+                } else if left != 0.0 {
+                    side(left)
+                } else {
+                    on
+                }
+            };
+        let e = self.end.unwrap_or(1.0);
         let [du, dv] = self.into;
         let [lu, lv] = self.roundings(uv);
         let later_u = terms.past(|&[u, _]| u, lu);
         let later_v = terms.past(|&[_, v]| v, lv);
+        let turns = |d: f64, turn: Option<Turn>| turn.is_some_and(|turn| turn.bend == d);
+        let [untold_u, untold_v] = terms.untold;
         let either = [
-            check(on[0], du, later_u, -e * dv, lu),
-            check(on[1], dv, later_v, e * du, lv),
+            check(on[0], untold_u && !turns(du, tu), du, later_u, -e * dv, lu),
+            check(on[1], untold_v && !turns(dv, tv), dv, later_v, e * du, lv),
         ];
         if either != on && !alike(surface, uv, most, on, either) {
             return Err(NoSide);
@@ -575,6 +591,20 @@ struct Terms {
     of: Vec<[f64; 2]>,
     /// Whether they are all: a parameter that is zero in each of them is constant.
     whole: bool,
+    /// Whether the sign of a parameter's first term is not known, the terms being computed.
+    untold: [bool; 2],
+    /// Where a parameter is proved to turn next to the place.
+    turns: [Option<Turn>; 2],
+}
+
+/// A parameter that has its lowest or highest value next to a place, in the first half of the edge
+/// from there or at most as far behind it.
+#[derive(Debug, Clone, Copy)]
+struct Turn {
+    /// The most it changes from the place to there.
+    off: f64,
+    /// The bend there, as a length in the parameter: the way it runs on from there.
+    bend: f64,
 }
 
 impl Terms {
@@ -591,8 +621,11 @@ impl Terms {
         first
     }
 
-    /// How the parameter that `of` picks has changed where that is first more than `round`, looked
-    /// for at the halves, quarters, ... of the way the terms go. `None` where it never is.
+    /// The first sampled change beyond rounding (`round`) of the parameter that `of` picks, at the
+    /// halves, quarters, ... of the way the terms go. `None` where none is.
+    ///
+    /// A check on a sign known otherwise, not a proof of where the edge is: the terms may run on past
+    /// the edge's other end or be mirrored past a span, and with weights they are not lengths.
     ///
     /// A term by itself may be far longer than a rounding and the curve never that far on its side,
     /// as a longer one the other way overtakes it first.
@@ -617,35 +650,58 @@ impl Terms {
 }
 
 /// The terms of a curve that is not a NURBS curve, over `long` of its parameter from `t`: its first
-/// two derivatives, as the terms of the quadratic that has them. In none of the kinds does a parameter that is not constant have both zero, but
-/// for a curve seen through a surface's chart, whose terms are not all of them.
+/// two derivatives, as the terms of the quadratic that has them. In none of the kinds does a
+/// parameter that is not constant have both zero, but for a curve seen through a surface's chart,
+/// whose terms are not all of them.
 ///
-/// They are computed, not stored, so a derivative that is zero within the rounding of `t` is zero.
-fn by_derivatives(curve: &Curve2, t: f64, inside: Approach, long: f64) -> Terms {
+/// They are computed, not stored: where `sure`, their signs are those of enclosures, or untold.
+/// Then a parameter is also asked for a [`Turn`]: next to `t` its second derivative has one sign
+/// and is long enough to bring the first to zero.
+fn by_derivatives(curve: &Curve2, t: f64, inside: Approach, long: f64, sure: bool) -> Terms {
     let [d, dd] = curve.jet::<2>(t, inside).d.map(Vec2::to_array);
     let onto = if inside == Approach::Below {
         -long
     } else {
         long
     };
-    let turns = ROUNDING * t.abs().max(1.0);
-    let first = |d: f64, dd: f64| {
-        if d.abs() <= turns * dd.abs() {
-            0.0
-        } else {
-            d * onto
-        }
+    let terms = |[u, v]: [f64; 2], [uu, vv]: [f64; 2]| {
+        let half = |d: f64| d * onto / 2.0;
+        let bent = |d: f64, dd: f64| d * onto + dd * long * long / 2.0;
+        vec![[half(u), half(v)], [bent(u, uu), bent(v, vv)]]
     };
-    let first = [first(d[0], dd[0]), first(d[1], dd[1])];
-    let bend = dd.map(|dd| dd * long * long / 2.0);
-    Terms {
+    let mut told = Terms {
         way: d.map(|d| d * onto),
-        of: vec![
-            first.map(|d| d / 2.0),
-            [first[0] + bend[0], first[1] + bend[1]],
-        ],
+        of: terms(d, dd),
         whole: !matches!(curve, Curve2::OnChart(_)),
+        untold: [false; 2],
+        turns: [None; 2],
+    };
+    if !sure {
+        return told;
     }
+    let pair = |v: Vec2<Ivl>| [v.x, v.y];
+    let [d, dd] = curve.jet_over::<Ivl, 2>(Ivl::from(t), inside).d.map(pair);
+    // a sign of its own, or zero
+    let known = |x: Ivl| x.lo > 0.0 || x.hi < 0.0 || (x.lo == 0.0 && x.hi == 0.0);
+    let zero = |x: Ivl| x.lo == 0.0 && x.hi == 0.0;
+    let untold = |d: Ivl, dd: Ivl| !known(d) || (zero(d) && !known(dd));
+    let ([du, dv], [ddu, ddv]) = (d, dd);
+    told.untold = [untold(du, ddu), untold(dv, ddv)];
+    told.of = terms(d.map(Ivl::mid), dd.map(Ivl::mid));
+    // as near as the rounding of `t`, and no further than the edge's middle
+    let near = (ROUNDING * t.abs().max(1.0)).min(long / 2.0);
+    let about = Ivl::new((t - near).next_down(), (t + near).next_up());
+    let [_, about] = curve.jet_over::<Ivl, 2>(about, inside).d.map(pair);
+    let turn = |d: Ivl, dd: Ivl| {
+        let (d, least) = (d.mag(), dd.mig());
+        (least > 0.0 && d <= near * least).then(|| Turn {
+            off: d * (d / least),
+            bend: dd.mid() * long * long / 2.0,
+        })
+    };
+    let [au, av] = about;
+    told.turns = [turn(du, au), turn(dv, av)];
+    told
 }
 
 /// The terms of a NURBS curve at `t` to its side `inside`, as far as they go over the span from `t`:
@@ -679,6 +735,8 @@ fn terms_of(curve: &NurbsCurve<2>, t: f64, inside: Approach, all: bool) -> Optio
                 way,
                 of: vec![way],
                 whole: false,
+                untold: [false; 2],
+                turns: [None; 2],
             });
         }
     }
@@ -731,7 +789,13 @@ fn terms_of(curve: &NurbsCurve<2>, t: f64, inside: Approach, all: bool) -> Optio
         }
     }
     let way = way.filter(|d| *d != [0.0; 2])?;
-    Some(Terms { way, of, whole })
+    Some(Terms {
+        way,
+        of,
+        whole,
+        untold: [false; 2],
+        turns: [None; 2],
+    })
 }
 
 /// A homogeneous point: the two weighted coordinates and the weight.
