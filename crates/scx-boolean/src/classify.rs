@@ -118,8 +118,8 @@ pub(crate) struct Classes {
     /// (PF6749): within the operands' coincidence, so past the zone where a face's own accuracy
     /// widens that. What a strip left out moves the result by is stated with it.
     pub(crate) strip_gaps: BTreeMap<[FaceId; 2], f64>,
-    /// The same-side plane strip pairs [`strips`] set apart whose pieces both took their
-    /// witnesses' classes (PF5222), `a`'s then `b`'s, each with its index in
+    /// The same-side plane strip pairs [`strips`] set apart, each piece classified by itself
+    /// (PF5222), `a`'s then `b`'s, each with its index in
     /// [`FaceFace::lying`]: where the selection keeps both, the lump between them, thinner
     /// than the zone, is gone as a one-place strip's is ([`crate::build`]).
     pub(crate) apart: Vec<([FaceId; 2], usize)>,
@@ -419,24 +419,20 @@ fn classify_pieces(
     let mut witnessed = BTreeSet::new();
     let mut apart_pairs = Vec::new();
     for &(pair, i) in &apart {
-        let mut both = true;
         for p in pair {
             let Some(&(side, _)) = owner.get(&p) else {
-                both = false;
                 continue;
             };
             stop.check()?;
-            match plane_strip_class(ops, m, side, p, read, budget, stop)? {
-                Some(c) => {
-                    put(&mut answer, &owner, &mut set, p, c)?;
-                    witnessed.insert(set.root(p));
-                }
-                None => both = false,
+            if let Some(c) = plane_strip_class(ops, m, side, p, read, budget, stop)? {
+                put(&mut answer, &owner, &mut set, p, c)?;
+                witnessed.insert(set.root(p));
             }
         }
-        if both {
-            apart_pairs.push((pair, i));
-        }
+        // Whatever told the classes, two pieces both kept hold a lump thinner than the zone:
+        // a witness in a strip two zones high is no farther than the zone from its rims, and
+        // may be read on them (PF9846).
+        apart_pairs.push((pair, i));
     }
     // Seeds.
     let mut parts: [BTreeMap<FaceId, Parts>; 2] = Default::default();
@@ -2115,7 +2111,7 @@ fn strips(
                         .and_then(|f| strip_gap(walk, &f.uv_enclosure()?, to)),
                     Read::Flat(piece, own, to) => {
                         planes = flat_gap(&m.draft, piece, own, to);
-                        planes.as_ref().map(|p| (p.gap, p.with))
+                        planes.map(|p| (p.gap, p.with))
                     }
                     Read::Ball(pieces, plane, ball) => ball_gap(&m.draft, pieces, plane, ball),
                     Read::Bent(s, piece, to) => m.draft.face(piece).and_then(|f| {
@@ -2127,7 +2123,16 @@ fn strips(
                 let Some((gap, with)) = gap else {
                     continue;
                 };
-                if gap <= reach {
+                let backs = [material_back(ops.a, ga)?, material_back(ops.b, gb)?];
+                let same = with == (backs[0] == backs[1]);
+                // Two planes bounding their bodies on one side are read at the feet of their
+                // corners, and past the reach only beyond rounding: stage 4 found both rims
+                // lying so, and far from the origin the rounding alone passes it (PF9846).
+                let (gap, within) = match planes.filter(|_| same) {
+                    Some(p) => (p.gap.max(p.apart), p.least <= reach),
+                    None => (gap, gap <= reach),
+                };
+                if within {
                     // PF9323: a piece found lying on another face of the other operand is one place
                     // with that face already, and the two faces of that operand bound a slit or a
                     // film of its own: the piece on the slit's far side has a side of its own.
@@ -2142,8 +2147,6 @@ fn strips(
                         continue;
                     }
                     gaps.insert([pa, pb], gap);
-                    let backs = [material_back(ops.a, ga)?, material_back(ops.b, gb)?];
-                    let same = with == (backs[0] == backs[1]);
                     // PF5222: two planes bounding their bodies on one side (outward normals
                     // agreeing) cross with each body running on into the other past the
                     // strip; the wedge between the two strips is one operand's material, so
@@ -2151,16 +2154,11 @@ fn strips(
                     // ([`crate::plane_strip`], the pin's `plane_strip_witness`).
                     // If the planes exchange sides *inside* the strip, no
                     // single witness can classify either whole piece (#640).
-                    // The shared outline and gap prove one place instead.
-                    if let Some(pair) = planes.filter(|_| same) {
-                        let Some(bound) = pair.crossing.filter(|&d| d <= reach) else {
-                            apart.insert(([pa, pb], i));
-                            continue;
-                        };
-                        // Only this same-side crossing uses the projected
-                        // gap. A facing pair keeps its original depth proof
-                        // at the resolution limit, including imported edges.
-                        gaps.insert([pa, pb], gap.max(bound));
+                    // The shared outline and gap prove one place instead. So do planes
+                    // no corner tells apart beyond rounding (PF9846).
+                    if planes.is_some_and(|p| same && p.one_sided()) {
+                        apart.insert(([pa, pb], i));
+                        continue;
                     }
                     out.insert((pa, pb, same));
                     bounding.insert(i);
@@ -2409,12 +2407,32 @@ fn bent_gap(s: &Surface, uv: Extent2d, to: &Plane, reach: f64) -> Option<(f64, b
     Some((gap, facing?))
 }
 
-/// Two plane pieces with the same outline. A crossing at a boundary alone
+/// Two plane pieces with the same outline ([`flat_gap`]). A crossing at a boundary alone
 /// leaves the strip on one side (PF5222).
-struct FlatGap {
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FlatGap {
+    /// The farthest a corner, where the draft keeps it, lies from the other plane.
     gap: f64,
+    /// Whether the planes' normals agree.
     with: bool,
-    crossing: Option<f64>,
+    /// The farthest a corner's foot on either plane lies from the other plane, its rounding
+    /// added, and with the rounding taken off.
+    apart: f64,
+    least: f64,
+    /// Whether a corner puts the one plane before the other beyond rounding, and behind it.
+    sides: [bool; 2],
+}
+
+impl FlatGap {
+    /// Whether the planes cross inside the strip, each before the other on a part of it.
+    pub(crate) fn crosses(&self) -> bool {
+        self.sides == [true; 2]
+    }
+
+    /// Whether one plane stands before the other all along the strip.
+    fn one_sided(&self) -> bool {
+        self.sides[0] != self.sides[1]
+    }
 }
 
 /// The farthest any point of the piece `piece` of the plane `own` lies from the plane `to`.
@@ -2423,14 +2441,14 @@ struct FlatGap {
 /// Bounded by lines, the piece is a polygon of its plane, and the distance from `to` is
 /// affine along it: its largest size is at a corner. Each corner's distance carries its
 /// rounding (the pin's `PlanePos::signed_distance` bound).
-fn flat_gap(draft: &Draft, piece: FaceId, own: &Plane, to: &Plane) -> Option<FlatGap> {
+pub(crate) fn flat_gap(draft: &Draft, piece: FaceId, own: &Plane, to: &Plane) -> Option<FlatGap> {
     let face = draft.face(piece)?;
     let origin = to.frame().origin();
     let normal = to.frame().z().as_vec();
     let c = own.frame().z().dot(normal);
     let base = own.frame().origin();
     let (mut positive, mut negative) = (false, false);
-    let mut projected = 0.0_f64;
+    let (mut apart, mut least) = (0.0_f64, 0.0_f64);
     let mut gap: f64 = 0.0;
     for u in face.uses() {
         let edge = u.edge()?;
@@ -2459,12 +2477,16 @@ fn flat_gap(draft: &Draft, piece: FaceId, own: &Plane, to: &Plane) -> Option<Fla
         let err = gamma(32) * size;
         positive |= u > err && v > err;
         negative |= u < -err && v < -err;
-        projected = projected.max(u.abs().max(v.abs()) + err);
+        let foot = u.abs().max(v.abs());
+        apart = apart.max(foot + err);
+        least = least.max(foot - err);
     }
     Some(FlatGap {
         gap,
         with: c > 0.0,
-        crossing: (positive && negative).then_some(projected),
+        apart,
+        least,
+        sides: [positive, negative],
     })
 }
 

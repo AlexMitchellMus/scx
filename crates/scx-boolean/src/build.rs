@@ -413,15 +413,16 @@ pub(crate) fn build(
 /// keep ([`Classes::apart`]) read as one place, a strip ([`Classes::strips`], each piece
 /// [`Class::On`] the other with the materials on one side); `None` where there is none.
 ///
-/// Each strip takes its witness's class, so the selection keeps both only where one piece
-/// is out of the other operand and the other in it, and the operation keeps the first's
+/// Each strip has a class of its own, its witness's where that is proved, so the selection
+/// keeps both only where one piece is out of the other operand and the other in it, and the
+/// operation keeps the first's
 /// outside and the second's inside (`a - b` where `a`'s strip stands over `b`'s): then the
 /// two bound, between them, a lump of the first operand that their edges close, every point
 /// of it within the zone of both planes (each strip's vertices lie within the intersection
 /// tolerance of the other's plane). Kept, the pieces meet their neighbours four to an edge;
 /// as a strip it is gone with its record ([`crate::removed::strip_copies`]), as any lump
 /// thinner than the zone (12-12). In every other selection one piece or none is kept and
-/// the witnesses' classes stand.
+/// the pieces' own classes stand.
 fn kept_apart(
     ops: Operands<'_>,
     cls: &Classes,
@@ -1882,30 +1883,31 @@ fn selected(
     // either face (a corner's sliver, PF3279) does not stand for the lump.
     let mut lumps: BTreeMap<([FaceId; 2], Removal), Lumps> = BTreeMap::new();
     for copy in &strip_copies {
-        let Some(how) = copy.how else {
-            continue;
-        };
         let [pa, pb] = copy.pieces;
         let (stands, goes) = if copy.b_stands { (pb, pa) } else { (pa, pb) };
         if !kept.contains_key(&stands) || kept.contains_key(&goes) {
             continue;
         }
-        let lump = lumps
-            .entry((copy.faces, how))
-            .or_insert(([0.0; 2], zone, Vec::new()));
-        for (sum, area) in lump.0.iter_mut().zip(copy.areas) {
-            *sum += area;
+        for how in copy.how.into_iter().flatten() {
+            let lump = lumps
+                .entry((copy.faces, how))
+                .or_insert(([0.0; 2], zone, Vec::new()));
+            for (sum, area) in lump.0.iter_mut().zip(copy.areas) {
+                *sum += area;
+            }
+            lump.1 = lump.1.max(copy.gap);
+            lump.2.push(goes);
         }
-        lump.1 = lump.1.max(copy.gap);
-        lump.2.push(goes);
     }
-    for ((faces, how), (areas, depth, goes)) in lumps {
+    // Read before any lump is noted: a pair may lose one lump and have another filled, where
+    // its planes cross inside a strip (PF9846), and each has a record.
+    lumps.retain(|(faces, _), (_, _, goes)| {
         let named = goes
             .iter()
             .any(|p| warnings.iter().any(|w| w.entity == Entity::Face(*p)));
-        if named || recorded.iter().any(|(pair, _)| *pair == faces) {
-            continue;
-        }
+        !named && recorded.iter().all(|(pair, _)| pair != faces)
+    });
+    for ((faces, how), (areas, depth, goes)) in lumps {
         warnings.extend(goes.iter().map(|&p| Warning {
             entity: Entity::Face(p),
             kind: WarningKind::FeatureRemoved { how },

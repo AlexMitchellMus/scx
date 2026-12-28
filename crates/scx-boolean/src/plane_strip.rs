@@ -144,14 +144,18 @@ fn witness(
     else {
         return Ok(None);
     };
-    let Some((_, own)) = outward(ops, side, mine)? else {
+    let Some((base, own)) = outward(ops, side, mine)? else {
         return Ok(None);
     };
     let Some(face) = m.draft.face(f) else {
         return Ok(None);
     };
     // the piece's line edges' ends: every edge a line, so the piece lies within the hull of
-    // its vertices
+    // its vertices. Each is read at its foot on the piece's own plane: the draft keeps a
+    // vertex the operands share where one of them put it, for a rim of the other that is
+    // the strip's thickness off this plane, and would show no thickness, or the wrong side,
+    // there (PF9846; the pin reads the vertex as kept, and refuses such strips).
+    let on_plane = |p: Point3| p - own * (p - base).dot(own);
     let mut lines: Vec<(Point3, Point3)> = Vec::new();
     for u in face.uses() {
         let (Some(e), Some(s), Some(z)) = (u.edge(), u.start(), u.end()) else {
@@ -166,7 +170,7 @@ fn witness(
         ) {
             return Ok(None);
         }
-        lines.push((s.point(), z.point()));
+        lines.push((on_plane(s.point()), on_plane(z.point())));
     }
     if lines.len() < 3 {
         return Ok(None);
@@ -206,7 +210,10 @@ fn witness(
         if gap.is_nan() || gap <= reach {
             continue;
         }
-        let rounding = |p: &Point3| gamma(16) * (p.to_vec().length() + origin.to_vec().length());
+        let rounding = |p: &Point3| {
+            gamma(32)
+                * (2.0 * p.to_vec().length() + origin.to_vec().length() + base.to_vec().length())
+        };
         let offset = |p: &Point3| (*p - origin).dot(normal);
         let within = |p: &Point3, tol: f64| offset(p).abs() <= tol + rounding(p);
         // every vertex within the intersection tolerance of the plane
