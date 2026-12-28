@@ -1741,6 +1741,164 @@ fn a_loose_piece_is_told_by_the_cavity_it_is_in() {
     }
 }
 
+/// The cylinder of radius `r` about (5, 5) from `z[0]` to `z[1]`, its seam at 45 degrees, where
+/// its box is loosest; a closed sheet for `solid` false.
+fn drum(at: &At, r: f64, z: [f64; 2], solid: bool) -> Brep {
+    let f = at.frame([5.0, 5.0, z[0]], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0]);
+    let (r, h) = (Length::from_mm(r), Length::from_mm(z[1] - z[0]));
+    let b = scx_make::cylinder(&f, r, h, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    if solid {
+        return b;
+    }
+    let within = b.regions().find(|r| r.is_solid()).unwrap().id();
+    let mut d = b.edit();
+    d.region_mut(within).unwrap().solid = false;
+    d.finish(&doc()).unwrap().0
+}
+
+/// The diagonal of the box about the faces of `bodies`.
+fn diagonal(bodies: &[&Brep]) -> f64 {
+    let all = bodies
+        .iter()
+        .flat_map(|b| b.faces().map(|f| f.bounding_box().unwrap()))
+        .reduce(scx_num::extent3d::Extent3d::union)
+        .unwrap();
+    all.min().distance(all.max())
+}
+
+/// The faces with a side in `region`, which is no material.
+fn walls(b: &Brep, region: RegionId) -> usize {
+    assert!(!b.region(region).unwrap().is_solid());
+    let on = |s| b.shell(s).unwrap().record().region == region;
+    b.faces()
+        .filter(|f| f.record().sides.into_iter().any(on))
+        .count()
+}
+
+/// The region of the one lone vertex of `b`.
+fn region_of_vertex(b: &Brep) -> RegionId {
+    let own: Vec<RegionId> = b
+        .shells()
+        .map(scx_brep::Shell::record)
+        .filter(|r| !r.lone_vertices.is_empty())
+        .map(|r| r.region)
+        .collect();
+    let [region] = own[..] else { panic!("{own:?}") };
+    region
+}
+
+/// The inmost cavity has the point, not the one with the least box: a cylinder close in a cube of
+/// 10, whose box is the larger one of the two. The point is in the cavity its three faces bound.
+#[test]
+fn a_point_is_in_the_inmost_cavity_whatever_the_boxes() {
+    use core::f64::consts::PI;
+    for (i, at) in At::all().into_iter().enumerate() {
+        let far = at.block([-40.0, 0.0, 0.0], [10.0; 3]);
+        let six = at.six([0.0; 3], [10.0; 3]);
+        let inner = drum(&at, 4.999, [0.001, 9.999], false);
+        if i == 0 {
+            let (cube, cylinder) = (
+                diagonal(&six.iter().collect::<Vec<_>>()),
+                diagonal(&[&inner]),
+            );
+            assert!(cylinder > cube + 1.0, "{cylinder} {cube}");
+        }
+        let solid = with_piece(&at, &far, &[[5.0; 3]]);
+        let mut sheets = refs(&solid, &six);
+        sheets.push(&inner);
+        for _ in 0..2 {
+            sheets.reverse();
+            let b = sewn(&sheets, Want::Closed).unwrap().done.body;
+            let right = 2000.0 - PI * 4.999 * 4.999 * 9.998;
+            assert!((vol(&b) - right).abs() < 1e-7, "{}", vol(&b));
+            assert_eq!(walls(&b, region_of_vertex(&b)), 3);
+        }
+    }
+}
+
+/// The same with cavities of different voids: a cube of 20 with a cavity of 10, a given hollow
+/// cylinder in that, and in its void a cylinder with a cavity, the point in the last. No nesting
+/// is read between the two pairs, for they lie in different regions.
+#[test]
+fn a_point_is_in_the_inmost_cavity_of_units_in_different_voids() {
+    use core::f64::consts::PI;
+    for (i, at) in At::all().into_iter().enumerate() {
+        let far = with_piece(&at, &at.block([-40.0, 0.0, 0.0], [10.0; 3]), &[[5.0; 3]]);
+        let given = cut(
+            &drum(&at, 4.9, [0.1, 9.9], true),
+            &drum(&at, 4.8, [0.2, 9.8], true),
+        );
+        let (shell, last) = (
+            drum(&at, 4.7, [0.3, 9.7], false),
+            drum(&at, 4.6, [0.4, 9.6], false),
+        );
+        let cavity = at.six([0.0; 3], [10.0; 3]);
+        let mut loose = at.six([-5.0; 3], [20.0; 3]);
+        if i == 0 {
+            assert!(diagonal(&[&last]) > diagonal(&cavity.iter().collect::<Vec<_>>()) + 1.0);
+        }
+        loose.extend(cavity);
+        let mut sheets = refs(&far, &loose);
+        sheets.extend([&given, &shell, &last]);
+        for _ in 0..2 {
+            sheets.reverse();
+            let b = sewn(&sheets, Want::Closed).unwrap().done.body;
+            let tin = |r: f64, h: f64| PI * r * r * h;
+            let right = 1000.0 + 8000.0 - 1000.0 + tin(4.9, 9.8) - tin(4.8, 9.6) + tin(4.7, 9.4)
+                - tin(4.6, 9.2);
+            assert!((vol(&b) - right).abs() < 1e-6, "{} {right}", vol(&b));
+            assert_eq!(walls(&b, region_of_vertex(&b)), 3);
+        }
+    }
+}
+
+/// A loose cube in the void of a given hollow cylinder that stands in the void of a given cube:
+/// it lies in the cylinder's void, though the cube's has the smaller box.
+#[test]
+fn loose_faces_lie_in_the_inmost_void_whatever_the_boxes() {
+    use core::f64::consts::PI;
+    for (i, at) in At::all().into_iter().enumerate() {
+        let hole = at.block([0.0; 3], [10.0; 3]);
+        let outer = cut(&at.block([-5.0; 3], [20.0; 3]), &hole);
+        let within = drum(&at, 4.8, [0.2, 9.8], true);
+        let inner = cut(&drum(&at, 4.9, [0.1, 9.9], true), &within);
+        if i == 0 {
+            assert!(diagonal(&[&within]) > diagonal(&[&hole]) + 1.0);
+        }
+        let six = at.six([4.0; 3], [2.0; 3]);
+        let mut sheets = refs(&outer, &six);
+        sheets.push(&inner);
+        for _ in 0..2 {
+            sheets.reverse();
+            let b = sewn(&sheets, Want::Closed).unwrap().done.body;
+            let right = 7000.0 + PI * (4.9 * 4.9 * 9.8 - 4.8 * 4.8 * 9.6) + 8.0;
+            assert!((vol(&b) - right).abs() < 1e-7, "{}", vol(&b));
+            // the solid of six faces of area 4, and the region on their other side
+            let small: Vec<_> = b
+                .faces()
+                .filter(|f| {
+                    let bx = f.surface_box().unwrap();
+                    bx.min().distance(bx.max()) < 4.0
+                })
+                .collect();
+            assert_eq!(small.len(), 6);
+            for f in small {
+                let regions = f
+                    .record()
+                    .sides
+                    .map(|s| b.shell(s).unwrap().record().region);
+                let void = regions
+                    .into_iter()
+                    .find(|&r| !b.region(r).unwrap().is_solid());
+                // the void's own three walls and the cube's six
+                assert_eq!(walls(&b, void.unwrap()), 9);
+            }
+        }
+    }
+}
+
 fn sewn_on(sheets: &[&Brep], want: Want, limit: u64, stop: &Stop) -> Result<Stitched, StitchError> {
     let settings = Settings::new().with_budget(limit);
     let (d, mut scratch) = (doc(), Scratch::new());

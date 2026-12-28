@@ -24,6 +24,11 @@
 //! faces says nothing, so sheets that stand on a solid fill; where no vertex says anything the
 //! answer is [`NestingPending::Touching`]. A solid is read by its own faces, not by the sheets
 //! its body came with. A wire is clear of a unit's faces along all of it, or is not decided.
+//!
+//! Of several cavities about one thing the inmost has it. A box is only an enclosure and says
+//! nothing of that: among units it is read off their nesting, and between voids of given solids,
+//! or units in different voids, by which lies in which, each way; where that is not one inside
+//! the other the answer is [`NestingPending::Unclear`].
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,21 +42,14 @@ use scx_num::units::Resolution;
 
 use super::fill::{connected, is_sheet};
 use super::loose::{Loose, box_floor, place_of};
-use super::{Plan, Unit, finish_defect, label, lost, unit_alone};
+use super::{Plan, Unit, finish_defect, label, lost, pay, pay_face, unit_alone};
 use crate::error::{NestingPending, StitchError, StitchUnsupported, too_large};
 use crate::report::Left;
 use crate::stitch::Build;
 
 /// One step of a walk: the stop asked, a unit paid.
 fn step(budget: &mut Budget, stop: &Stop) -> Result<(), StitchError> {
-    stop.check()?;
-    Ok(budget.charge(1)?)
-}
-
-/// `n` steps of a walk that is not cut short.
-fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), StitchError> {
-    stop.check()?;
-    Ok(budget.charge(u64::try_from(n).unwrap_or(u64::MAX))?)
+    pay(1, budget, stop)
 }
 
 /// Where a set of faces is: read once, asked against everything.
@@ -204,28 +202,18 @@ fn solid_part<'a>(
         .map(scx_brep::Face::id)
         .filter(|f| of.contains(&union_find::root(&mut set, f.index())))
         .collect();
+    for &f in &faces {
+        pay_face(solid.face(f).ok_or_else(lost)?.record(), budget, cx.stop)?;
+    }
     let (part, _) = crate::single::piece(solid, &faces, false, true, cx)?;
     Ok(Cow::Owned(part))
 }
 
-/// The box of the faces of `b` with a side in `region`, of all of them for `None`; `None` where
-/// there is none or one has no box.
-fn box_of(
-    b: &Brep,
-    region: Option<RegionId>,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Extent3d>, StitchError> {
+/// The box of the faces of `b`; `None` where there is none or one has no box.
+fn box_of(b: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Option<Extent3d>, StitchError> {
     let mut bx: Option<Extent3d> = None;
     for f in b.faces() {
-        step(budget, stop)?;
-        let on = |s: ShellId| {
-            b.shell(s)
-                .is_some_and(|s| Some(s.record().region) == region)
-        };
-        if region.is_some() && !f.record().sides.into_iter().any(on) {
-            continue;
-        }
+        pay_face(f.record(), budget, stop)?;
         let Some(own) = f.bounding_box() else {
             return Ok(None);
         };
@@ -234,8 +222,48 @@ fn box_of(
     Ok(bx)
 }
 
-fn size(b: &Extent3d) -> f64 {
-    b.min().distance(b.max())
+/// The vertices of the faces of `b` with a side in `region`, ascending.
+fn walls_of(
+    b: &Brep,
+    region: RegionId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<VertexId>, StitchError> {
+    let mut out = Vec::new();
+    for f in b.faces() {
+        step(budget, stop)?;
+        let on = |s: ShellId| b.shell(s).is_some_and(|s| s.record().region == region);
+        if !f.record().sides.into_iter().any(on) {
+            continue;
+        }
+        pay_face(f.record(), budget, stop)?;
+        for use_ in f.record().loops.iter().flat_map(|l| &l.uses) {
+            out.extend(b.edge(use_.edge).ok_or_else(lost)?.ends());
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+/// The one of `all` that lies in every other, `lies(a, b)` telling whether `a` is in `b`: each
+/// lies in the next, or `None`.
+fn inmost<T: Copy>(
+    all: &[T],
+    mut lies: impl FnMut(T, T) -> Result<bool, StitchError>,
+) -> Result<Option<T>, StitchError> {
+    let Some((&first, rest)) = all.split_first() else {
+        return Ok(None);
+    };
+    let mut best = first;
+    for &x in rest {
+        match (lies(x, best)?, lies(best, x)?) {
+            (true, false) => best = x,
+            (false, true) => {}
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some(best))
 }
 
 impl Build<'_> {
@@ -276,8 +304,9 @@ impl Build<'_> {
         pay(own.len(), budget, stop)?;
         let units = self.units(own.into_iter(), left)?;
         // perf: a trial body is finished to take the signs and the points on (row PF11389)
-        let work = self.draft.faces().count() + self.draft.edges().count();
-        pay(work, budget, stop)?;
+        for f in self.draft.faces() {
+            pay_face(f.record(), budget, stop)?;
+        }
         let mut plan = Plan::trivial(units.len());
         let mut trial = self.draft.clone();
         let made = label(&mut trial, &units, &plan, kept.clone())?;
@@ -368,12 +397,11 @@ impl Build<'_> {
             let mut bx: Option<Extent3d> = None;
             let mut corners = Vec::new();
             for &(f, _) in &u.faces {
-                step(budget, stop)?;
                 let face = body.face(f).ok_or_else(lost)?;
+                pay_face(face.record(), budget, stop)?;
                 let own = face.bounding_box().ok_or_else(|| self.face_query(f))?;
                 bx = Some(bx.map_or(own, |b| b.union(own)));
                 for use_ in face.record().loops.iter().flat_map(|l| &l.uses) {
-                    step(budget, stop)?;
                     corners.extend(body.edge(use_.edge).ok_or_else(lost)?.ends());
                 }
             }
@@ -387,7 +415,7 @@ impl Build<'_> {
         Ok(out)
     }
 
-    /// The draft's region each unit lies in, by the solids as they were given: the smallest void
+    /// The draft's region each unit lies in, by the solids as they were given: the inmost void
     /// of a solid that has it, the outside where none has.
     fn placed(
         &self,
@@ -398,51 +426,84 @@ impl Build<'_> {
         cx: &Cx<'_>,
     ) -> Result<Vec<RegionId>, StitchError> {
         let (res, stop) = (body.resolution(), cx.stop);
-        let mut base = vec![(f64::INFINITY, RegionId::OUTSIDE); units.len()];
+        // The voids each is in, and the solids they are of.
+        let mut voids: Vec<Vec<(usize, RegionId)>> = vec![Vec::new(); units.len()];
+        let mut parts: BTreeMap<usize, Cow<'_, Brep>> = BTreeMap::new();
         for (i, solid) in self.sheets.iter().enumerate() {
             step(budget, stop)?;
             if !has_solid(solid) {
                 continue;
             }
-            let all = box_of(solid, None, budget, stop)?.ok_or_else(lost)?;
-            let mut part: Option<(Cow<'_, Brep>, Extent3d)> = None;
-            let mut sizes: BTreeMap<RegionId, f64> = BTreeMap::new();
-            for (k, (s, base)) in spread.iter().zip(&mut base).enumerate() {
+            let all = box_of(solid, budget, stop)?.ok_or_else(lost)?;
+            let mut read: Option<(Cow<'_, Brep>, Extent3d)> = None;
+            for (k, (s, voids)) in spread.iter().zip(&mut voids).enumerate() {
                 step(budget, stop)?;
                 if all.are_disjoint(&s.bx, 0.0) {
                     continue;
                 }
-                if part.is_none() {
-                    let p = solid_part(solid, budget, cx)?;
-                    let bx = box_of(&p, None, budget, stop)?.ok_or_else(lost)?;
-                    part = Some((p, bx));
+                if read.is_none() {
+                    let part = solid_part(solid, budget, cx)?;
+                    let bx = match &part {
+                        Cow::Borrowed(_) => all,
+                        Cow::Owned(b) => box_of(b, budget, stop)?.ok_or_else(lost)?,
+                    };
+                    read = Some((part, bx));
                 }
-                let (part, outer) = part.as_ref().ok_or_else(lost)?;
+                let (part, outer) = read.as_ref().ok_or_else(lost)?;
                 if s.past(body, outer, res, budget, stop)? {
                     continue;
                 }
                 let r = self.region_about(part, body, (units, k), s, budget, stop)?;
-                if r == RegionId::OUTSIDE {
-                    continue;
-                }
-                let own = if let Some(&own) = sizes.get(&r) {
-                    own
-                } else {
-                    let bx = box_of(part, Some(r), budget, stop)?.ok_or_else(lost)?;
-                    sizes.insert(r, size(&bx));
-                    size(&bx)
-                };
-                if own < base.0 {
-                    let r = if i == 0 {
-                        r
-                    } else {
-                        *self.region_at.get(&(i, r)).ok_or_else(lost)?
-                    };
-                    *base = (own, r);
+                if r != RegionId::OUTSIDE {
+                    voids.push((i, r));
                 }
             }
+            if let Some((part, _)) = read {
+                parts.insert(i, part);
+            }
         }
-        Ok(base.into_iter().map(|b| b.1).collect())
+        // Whether one void lies in another, all that stands about it.
+        let mut known: BTreeMap<[(usize, RegionId); 2], bool> = BTreeMap::new();
+        let mut out = Vec::with_capacity(units.len());
+        for (k, voids) in voids.iter().enumerate() {
+            let (operand, face) = self.first_face(units, k)?;
+            let at = (operand, Entity::Face(face));
+            let own = *spread
+                .get(k)
+                .and_then(|s| s.corners.first())
+                .ok_or_else(lost)?;
+            let best = inmost(voids, |a, b| {
+                step(budget, stop)?;
+                if let Some(&is) = known.get(&[a, b]) {
+                    return Ok(is);
+                }
+                let part = |i: usize| parts.get(&i).map(Cow::as_ref).ok_or_else(lost);
+                let (inner, outer) = (part(a.0)?, part(b.0)?);
+                let mut told = None;
+                for v in walls_of(inner, a.1, budget, stop)? {
+                    step(budget, stop)?;
+                    // a failure is named by the unit whose place is asked
+                    let r = place_of(outer, inner, v, budget, stop)
+                        .map_err(|e| self.nesting_error(e, at, own))?;
+                    if let Some(r) = r {
+                        told = Some(r == b.1);
+                        if r != b.1 {
+                            break;
+                        }
+                    }
+                }
+                let is = told.ok_or_else(|| nesting(at, NestingPending::Touching))?;
+                known.insert([a, b], is);
+                Ok(is)
+            })?;
+            out.push(match best {
+                None if voids.is_empty() => RegionId::OUTSIDE,
+                None => return Err(nesting(at, NestingPending::Unclear)),
+                Some((0, r)) => r,
+                Some(x) => *self.region_at.get(&x).ok_or_else(lost)?,
+            });
+        }
+        Ok(out)
     }
 
     /// The region of `solid` that is no material and has a vertex of unit `k` in it.
@@ -472,7 +533,7 @@ impl Build<'_> {
     }
 
     /// The unit each set of `others`, each lone vertex and each wire is in the cavity of, the
-    /// smallest that has it, if one has. Refuses where one is in the material `plan` gives the
+    /// inmost that has it, if one has. Refuses where one is in the material `plan` gives the
     /// units.
     fn buries_nothing(
         &self,
@@ -500,10 +561,8 @@ impl Build<'_> {
         let mut sets_in: Vec<Vec<usize>> = vec![Vec::new(); others.len()];
         let mut loose_in: Vec<Vec<usize>> = vec![Vec::new(); loose.len()];
         for (k, outer) in spread.iter().enumerate() {
-            let read = |budget: &mut Budget| {
-                pay(units.get(k).ok_or_else(lost)?.faces.len(), budget, stop)?;
-                unit_alone(body, units, k, plan, *cx.doc)
-            };
+            let read =
+                |budget: &mut Budget| unit_alone(body, units, k, plan, *cx.doc, budget, stop);
             let mut alone = None;
             for ((o, own), within) in others.iter().zip(&inner).zip(&mut sets_in) {
                 step(budget, stop)?;
@@ -534,14 +593,6 @@ impl Build<'_> {
                 }
             }
         }
-        // Of the units about one thing each lies in the next, so the least box is the inmost.
-        let inmost = |within: &Vec<usize>| {
-            within
-                .iter()
-                .filter_map(|&k| Some((size(&spread.get(k)?.bx), k)))
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|x| x.1)
-        };
         if let Some(o) = sets_in.iter().position(|w| w.len() % 2 == 1) {
             let (operand, face) = self.first_face(others, o)?;
             return Err(nesting(
@@ -552,14 +603,56 @@ impl Build<'_> {
         if let Some(((x, _), _)) = loose.iter().zip(&loose_in).find(|(_, w)| w.len() % 2 == 1) {
             return Err(self.loose_pending(*x, NestingPending::Buried));
         }
-        Ok(Homes {
-            sets: sets_in.iter().map(inmost).collect(),
-            loose: loose
-                .iter()
-                .zip(&loose_in)
-                .map(|((x, _), w)| (*x, inmost(w)))
-                .collect(),
-        })
+        let mut known: BTreeMap<[usize; 2], bool> = BTreeMap::new();
+        let mut home =
+            |within: &[usize]| -> Result<Result<Option<usize>, NestingPending>, StitchError> {
+                let Some(tops) = deepest(within, plan, budget, stop)? else {
+                    return Ok(Err(NestingPending::Unclear));
+                };
+                // Tops of different voids: which of them the other lies in.
+                let best = inmost(&tops, |a, b| {
+                    step(budget, stop)?;
+                    if let Some(&is) = known.get(&[a, b]) {
+                        return Ok(is);
+                    }
+                    let (alone, region) = unit_alone(body, units, b, plan, *cx.doc, budget, stop)?;
+                    let is = self.held(&alone, region, body, units, a, budget, stop)?;
+                    known.insert([a, b], is);
+                    Ok(is)
+                })?;
+                let Some(k) = best else {
+                    return Ok(if within.is_empty() {
+                        Ok(None)
+                    } else {
+                        Err(NestingPending::Unclear)
+                    });
+                };
+                // A cavity is no material.
+                let depth = *plan.depth.get(k).ok_or_else(lost)?;
+                Ok(if depth % 2 == 1 {
+                    Ok(Some(k))
+                } else {
+                    Err(NestingPending::Buried)
+                })
+            };
+        let mut homes = Homes {
+            sets: Vec::with_capacity(others.len()),
+            loose: Vec::with_capacity(loose.len()),
+        };
+        for (o, within) in sets_in.iter().enumerate() {
+            homes.sets.push(match home(within)? {
+                Ok(k) => k,
+                Err(why) => {
+                    let (operand, face) = self.first_face(others, o)?;
+                    return Err(nesting((operand, Entity::Face(face)), why));
+                }
+            });
+        }
+        for (&(x, _), within) in loose.iter().zip(&loose_in) {
+            let k = home(within)?.map_err(|why| self.loose_pending(x, why))?;
+            homes.loose.push((x, k));
+        }
+        Ok(homes)
     }
 
     /// Whether every vertex of the set that tells a side is in the solid `region` of `alone`.
@@ -594,6 +687,41 @@ impl Build<'_> {
     }
 }
 
+/// Of the units `within`, all that hold one thing, the deepest of each void they lie in, by the
+/// nesting in `plan`; `None` where those of one void are not that one and all that hold it.
+fn deepest(
+    within: &[usize],
+    plan: &Plan,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<usize>>, StitchError> {
+    let mut by_void: BTreeMap<RegionId, BTreeSet<usize>> = BTreeMap::new();
+    for &k in within {
+        step(budget, stop)?;
+        let base = *plan.base.get(k).ok_or_else(lost)?;
+        by_void.entry(base).or_default().insert(k);
+    }
+    let mut out = Vec::with_capacity(by_void.len());
+    for all in by_void.into_values() {
+        let top = all.iter().copied().max_by_key(|&k| plan.depth.get(k));
+        let top = top.ok_or_else(lost)?;
+        let (mut about, mut n) = (Some(top), 0_usize);
+        while let Some(k) = about {
+            step(budget, stop)?;
+            if !all.contains(&k) {
+                return Ok(None);
+            }
+            n += 1;
+            about = *plan.parent.get(k).ok_or_else(lost)?;
+        }
+        if n != all.len() {
+            return Ok(None);
+        }
+        out.push(top);
+    }
+    Ok(Some(out))
+}
+
 fn has_solid(b: &Brep) -> bool {
     b.regions().any(scx_brep::Region::is_solid)
 }
@@ -606,6 +734,11 @@ fn nesting((operand, at): (scx_brep::Operand, Entity), why: NestingPending) -> S
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+    use scx_brep::{EdgeGeom, EdgeId, EdgeUse, FaceRecord, LoopRecord, UseGeom, VertexRecord};
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
+    use scx_surface::{Plane, Surface};
 
     /// Every walk here goes by [`step`] and [`pay`]: each asks the stop, then pays.
     #[test]
@@ -628,5 +761,79 @@ mod tests {
             Err(StitchError::Cancelled)
         ));
         assert_eq!(budget.used(), 0);
+    }
+    /// What had been asked for when `limit` ran out in `f`, the charge it ran out on included.
+    fn out_of(limit: u64, f: impl FnOnce(&mut Budget) -> Result<(), StitchError>) -> u64 {
+        let mut budget = Budget::new(limit);
+        assert!(matches!(f(&mut budget), Err(StitchError::Exhausted { .. })));
+        budget.used()
+    }
+
+    /// A page of one square about `n` edges is asked nothing before its whole outline is paid
+    /// for; and the pages round one spine are paid and the stop asked at each, the table of all
+    /// of them before it is made.
+    #[test]
+    fn a_long_outline_and_a_long_spine_are_paid_for_first() {
+        let plane = || Surface::Plane(Plane::new(Frame::WORLD));
+        let on = |e: EdgeId| EdgeUse::new(e, Sense::Forward, UseGeom::Point(Point2::ORIGIN));
+        let shell = ShellId::from_raw(0);
+        let stop = Stop::new();
+        let long = FaceRecord::new(
+            plane(),
+            [shell; 2],
+            vec![LoopRecord::new(vec![on(EdgeId::from_raw(0)); 5000])],
+        );
+        // the charge that runs out is for the whole outline, asked before any of it is read
+        assert_eq!(out_of(5000, |b| pay_face(&long, b, &stop)), 5002);
+        assert!(pay_face(&long, &mut Budget::new(5002), &stop).is_ok());
+
+        let mut d = Draft::new();
+        let v = d.add_vertex(VertexRecord::new(Point3::ORIGIN)).unwrap();
+        let e = d
+            .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))
+            .unwrap();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let n = 1000_u64;
+        for _ in 0..n {
+            d.add_face(FaceRecord::new(
+                plane(),
+                [shell; 2],
+                vec![LoopRecord::new(vec![on(e)])],
+            ))
+            .unwrap();
+        }
+        // the faces, the table, the edge and its other fins
+        let whole = 3 * n;
+        assert!(connected(&d, &mut Budget::new(whole), &stop).is_ok());
+        // out while faces are counted, before the table, and in the middle of the fins
+        for (limit, used) in [(n - 1, n), (n + 1, 2 * n), (whole - 9, whole - 8)] {
+            let run = |b: &mut Budget| connected(&d, b, &stop).map(drop);
+            assert_eq!(out_of(limit, run), used);
+        }
+        stop.set();
+        let mut budget = Budget::unlimited();
+        assert!(matches!(
+            connected(&d, &mut budget, &stop),
+            Err(StitchError::Cancelled)
+        ));
+        assert!(matches!(
+            pay_face(&long, &mut budget, &stop),
+            Err(StitchError::Cancelled)
+        ));
+        assert_eq!(budget.used(), 0);
+    }
+
+    /// The inmost of a chain in any order; none where two lie in neither, or each in the other.
+    #[test]
+    fn the_inmost_lies_in_every_other() {
+        let chain = |a: u32, b: u32| Ok(a > b);
+        for all in [[1, 2, 3], [3, 1, 2], [2, 3, 1]] {
+            assert_eq!(inmost(&all, chain).unwrap(), Some(3));
+        }
+        assert_eq!(inmost(&[7], chain).unwrap(), Some(7));
+        assert_eq!(inmost(&[], chain).unwrap(), None);
+        for both in [true, false] {
+            assert_eq!(inmost(&[1_u32, 2], |_, _| Ok(both)).unwrap(), None);
+        }
     }
 }

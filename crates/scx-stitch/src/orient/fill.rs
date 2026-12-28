@@ -53,7 +53,7 @@ use scx_num::frame::Sense;
 
 use super::loose::Loose;
 use super::skin::Skins;
-use super::{Plan, Unit, finish_defect, lost, not_solid, past, unit_alone};
+use super::{Plan, Unit, finish_defect, lost, not_solid, past, pay, unit_alone};
 use crate::error::{NestingPending, SolidFault, StitchError, StitchUnsupported, too_large};
 use crate::report::Left;
 use crate::stitch::Build;
@@ -145,15 +145,19 @@ pub(super) fn connected(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<usize>, StitchError> {
-    let slots = d.faces().map(|f| f.id().index() + 1).max().unwrap_or(0);
+    let mut slots = 0;
+    for f in d.faces() {
+        pay(1, budget, stop)?;
+        slots = slots.max(f.id().index() + 1);
+    }
+    pay(slots, budget, stop)?;
     let mut parent: Vec<usize> = (0..slots).collect();
     for e in d.edges() {
-        stop.check()?;
-        budget.charge(1)?;
+        pay(1, budget, stop)?;
         let mut fins = e.fins();
         let Some(first) = fins.next() else { continue };
         for fin in fins {
-            budget.charge(1)?;
+            pay(1, budget, stop)?;
             union_find::join(&mut parent, first.face.index(), fin.face.index());
         }
     }
@@ -463,7 +467,9 @@ impl Build<'_> {
                     continue;
                 }
                 if alone.is_none() {
-                    alone = Some(unit_alone(body, &units, k, &plan, *cx.doc)?);
+                    alone = Some(unit_alone(
+                        body, &units, k, &plan, *cx.doc, budget, cx.stop,
+                    )?);
                 }
                 let (space, region) = alone.as_ref().ok_or_else(lost)?;
                 if self.held(space, *region, body, &units, j, budget, cx.stop)? {
@@ -479,7 +485,9 @@ impl Build<'_> {
                 budget.charge(1)?;
                 cx.stop.check()?;
                 if alone.is_none() {
-                    alone = Some(unit_alone(body, &units, k, &plan, *cx.doc)?);
+                    alone = Some(unit_alone(
+                        body, &units, k, &plan, *cx.doc, budget, cx.stop,
+                    )?);
                 }
                 let (space, region) = alone.as_ref().ok_or_else(lost)?;
                 let x = *loose.get(j).ok_or_else(lost)?;

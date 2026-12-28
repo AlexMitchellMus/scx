@@ -57,9 +57,10 @@ use scx_algo::box_tree::BoxTree;
 use scx_bodyq::{BodyqError, BodyqUnsupported};
 use scx_brep::op::{Cx, Scratch};
 use scx_brep::{
-    Brep, Changes, Document, Draft, Drafting, EdgeId, EdgeShape, Entity, FaceId, Operand, RegionId,
-    ReverseError, ShellId, ShellRecord, TransformError, Use, UseGeom, VertexId,
+    Brep, Changes, Document, Draft, Drafting, EdgeId, EdgeShape, Entity, FaceId, FaceRecord,
+    Operand, RegionId, ReverseError, ShellId, ShellRecord, TransformError, Use, UseGeom, VertexId,
 };
+use scx_curve::Curve2;
 use scx_mass::{MassError, MassUnsupported, Sign, solid_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{DecisionSite, Owed};
@@ -67,6 +68,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::units::Resolution;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
+use scx_surface::Surface;
 
 use crate::error::{
     NestingPending, SignPending, SolidFault, StitchDefect, StitchError, StitchRefusal,
@@ -302,10 +304,9 @@ impl Build<'_> {
         for u in units {
             let mut bx: Option<Extent3d> = None;
             for &(f, _) in &u.faces {
-                let fb = body
-                    .face(f)
-                    .and_then(scx_brep::Face::bounding_box)
-                    .ok_or_else(|| self.face_query(f))?;
+                let face = body.face(f).ok_or_else(lost)?;
+                pay_face(face.record(), budget, stop)?;
+                let fb = face.bounding_box().ok_or_else(|| self.face_query(f))?;
                 bx = Some(bx.map_or(fb, |b| b.union(fb)));
             }
             boxes.push(bx.ok_or_else(lost)?);
@@ -329,7 +330,7 @@ impl Build<'_> {
         let mut within: Vec<Vec<usize>> = vec![Vec::new(); units.len()];
         for (&outer, inner) in &holds {
             stop.check()?;
-            let (alone, region) = unit_alone(body, units, outer, &plan, doc)?;
+            let (alone, region) = unit_alone(body, units, outer, &plan, doc, budget, stop)?;
             for &k in inner {
                 if self.held(&alone, region, body, units, k, budget, stop)? {
                     within.get_mut(k).ok_or_else(lost)?.push(outer);
@@ -655,16 +656,50 @@ impl Build<'_> {
     }
 }
 
+/// `n` units of a walk: the stop asked, then paid.
+fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), StitchError> {
+    stop.check()?;
+    Ok(budget.charge(u64::try_from(n).unwrap_or(u64::MAX))?)
+}
+
+/// What a face costs to read whole (its box, which is grown by every record on its outline; its
+/// vertices) or to copy, paid before it is: its outline, loop by loop, and the nets behind it.
+fn pay_face(rec: &FaceRecord, budget: &mut Budget, stop: &Stop) -> Result<(), StitchError> {
+    let net = match &rec.surface {
+        Surface::Nurbs(n) => n.points().points().len(),
+        _ => 0,
+    };
+    pay(net.saturating_add(1), budget, stop)?;
+    for l in &rec.loops {
+        pay(l.uses.len().saturating_add(1), budget, stop)?;
+        for u in &l.uses {
+            if let UseGeom::Pcurve {
+                curve: Curve2::Nurbs(n),
+                ..
+            } = &u.geom
+            {
+                pay(n.points().len(), budget, stop)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The trial body's unit `k` alone, its material on its outward side: a body for
-/// nesting, and its solid region.
+/// nesting, and its solid region. All it copies is paid for first.
 fn unit_alone(
     body: &Brep,
     units: &[Unit],
     k: usize,
     plan: &Plan,
     doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(Brep, RegionId), StitchError> {
     let u = units.get(k).ok_or_else(lost)?;
+    for &(f, _) in &u.faces {
+        pay_face(body.face(f).ok_or_else(lost)?.record(), budget, stop)?;
+    }
     let flip = plan.flipped.get(k).copied().ok_or_else(lost)?;
     let mut d = Draft::new();
     let region = d.add_region(true).map_err(too_large)?;
