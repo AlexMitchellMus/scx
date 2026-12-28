@@ -15515,6 +15515,8 @@ impl<'a> Tracer<'a> {
         // piece (a valley's change-over behind `cur` cuts it back, row PF5338)
         let mut last: Option<RailKnot> = None;
         let mut h_prev: Option<Last> = None;
+        // the edge's end where a formula's line ended a step (row PF9858)
+        let mut line_end: Option<f64> = None;
         let mut open = [true, true];
         let mut leg = Leg {
             spans: Vec::new(),
@@ -15784,6 +15786,11 @@ impl<'a> Tracer<'a> {
                 here.up_to_a_break(&cur, t1, limit, budget)?
             };
             let cut_short = (t1 - cur.t()).abs() < asked;
+            // a formula's line that is the edge's own end ([`Tracer::edge_end_at`]), not a knot of
+            // the spine, at which a march always stands exactly
+            if cut_short && here.edge_t.contains(&t1) && !here.blend.at_spine_knot(t1) {
+                line_end = Some(t1);
+            }
             // a sampled trace reads its stations in `f64`, across a knot line as anywhere
             // (research 80 `SE1j`): the crossing is not refused, and no joint is proved
             if !here.sampled()
@@ -16274,13 +16281,13 @@ impl<'a> Tracer<'a> {
             } else {
                 Some(Last::of(&span, asked, false))
             };
-            // an exit found within the tolerance past the edge's end the march stands at is at that
+            // an exit found within the tolerance past the edge's end a line ended the march at is at that
             // end (row PF9545), which the rail's foot there is one place with: the run past the
             // end starts at its vertex. Cut at the bracket's outside end the leg had a span as
             // short as the bracket, and the edge along it a bad first pole. The bracket is as
             // wide as the one found, back on the face
             if let Some(before) = last
-                && here.edge_t.contains(&cur.t())
+                && line_end == Some(cur.t())
                 && first.is_some_and(|(_, [on, _], _)| on == cur.t())
                 && rewound.iter().all(Option::is_none)
             {
