@@ -939,6 +939,37 @@ mod tests {
         assert_eq!(cell_lines(&s, Dir::V, -2.0, 3.0), vec![0.0, 1.0]);
     }
 
+    /// The walk with a limit gives the lines the plain one does, on a closed net's copies and
+    /// across its cuts, for every limit that holds them, and none for a smaller one.
+    #[test]
+    fn lines_within_a_limit_are_the_lines() {
+        use crate::breaks::{Dir, Lines, inner_lines_within, net_lines};
+        let s = Surface::Nurbs(Arc::new(round_net()));
+        let walk = |dir, range, most| {
+            inner_lines_within(&s, dir, range, most, || Ok::<(), ()>(())).unwrap()
+        };
+        let ends = [
+            -2.25, -1.0, -0.335, -1e-17, 0.0, 0.1, 0.5, 0.9, 1.0, 1.75, 2.3, 70.0,
+        ];
+        let mut most_lines = 0;
+        for dir in [Dir::U, Dir::V] {
+            for lo in ends {
+                for hi in ends {
+                    let want = net_lines(&s, dir, (lo, hi), Lines::Inner);
+                    let n = want.len();
+                    most_lines = most_lines.max(n);
+                    if n > 0 {
+                        assert_eq!(walk(dir, (lo, hi), n - 1), None, "{dir:?} {lo} {hi}");
+                    }
+                    assert_eq!(walk(dir, (lo, hi), n), Some(want), "{dir:?} {lo} {hi}");
+                }
+            }
+        }
+        assert!(most_lines > 12, "{most_lines}");
+        assert_eq!(walk(Dir::U, (f64::NAN, 1.0), 9), Some(Vec::new()));
+        assert_eq!(walk(Dir::U, (0.0, f64::NAN), 9), Some(Vec::new()));
+    }
+
     /// The last spans of a closed net whose period, `4 h` more than `2^40`, rounds to `2^40`: a
     /// place there is on the net's own knots, and is read there (row PF9314).
     #[test]

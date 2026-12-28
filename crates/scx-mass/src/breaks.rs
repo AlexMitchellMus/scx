@@ -149,6 +149,92 @@ pub(crate) fn net_lines(s: &Surface, dir: Dir, (lo, hi): (f64, f64), which: Line
     out
 }
 
+/// The knots gone over between two calls of a walk's `poll`.
+pub(crate) const POLL: usize = 1 << 12;
+
+/// [`net_lines`]'s [`Lines::Inner`] for a column that may have only so much room: the same
+/// lines, or `None` once there are more than `most` or the memory for them is declined. Only the
+/// knots inside `(lo, hi)` are gone over, with a `poll` before each [`POLL`] of them, whose
+/// error ends the walk.
+pub(crate) fn inner_lines_within<E>(
+    s: &Surface,
+    dir: Dir,
+    (lo, hi): (f64, f64),
+    most: usize,
+    mut poll: impl FnMut() -> Result<(), E>,
+) -> Result<Option<Vec<f64>>, E> {
+    let axis = match dir {
+        Dir::U => ParamAxis::U,
+        Dir::V => ParamAxis::V,
+    };
+    let mut out: Vec<f64> = Vec::new();
+    let knots = s.net().map_or(&[][..], |n| n.knots(axis));
+    let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
+        return Ok(Some(out));
+    };
+    // The copies the range meets, at most [`MAX_PATCHES`](crate::enclose::MAX_PATCHES) and two,
+    // and the cuts between them; the net's own knots alone where it does not close.
+    let mut copies = (0.0, 0.0, 0.0);
+    let mut cuts = Vec::new();
+    if let ParamDomain::Periodic { period, base, .. } = patch::copies(s, axis)
+        && period > 0.0
+        && (hi - lo) / period < crate::enclose::MAX_PATCHES as f64
+    {
+        let (m0, m1) = (
+            ((lo - base) / period).floor() - 1.0,
+            ((hi - base) / period).floor(),
+        );
+        if m0.is_finite() && m1.is_finite() {
+            copies = (m0, m1, period);
+            cuts = cuts_within(period, base, (lo, hi));
+        }
+    }
+    let mut cuts = cuts.into_iter().peekable();
+    let mut keep = |x: f64| {
+        // In order but for a rounding where two copies meet, which the end sorts out.
+        if out.last() == Some(&x) {
+            return true;
+        }
+        if out.len() >= most || out.try_reserve(1).is_err() {
+            return false;
+        }
+        out.push(x);
+        true
+    };
+    let (mut m, m1, period) = copies;
+    let mut walked = 0_usize;
+    while m <= m1 {
+        let at = m * period;
+        let from = knots.partition_point(|&k| !(lo < k + at && first + at < k + at));
+        let to = knots.partition_point(|&k| k + at < hi && k + at < last + at);
+        for &k in knots.get(from..to).unwrap_or(&[]) {
+            if walked.is_multiple_of(POLL) {
+                poll()?;
+            }
+            walked += 1;
+            while let Some(c) = cuts.next_if(|&c| c <= k + at) {
+                if !keep(c) {
+                    return Ok(None);
+                }
+            }
+            if !keep(k + at) {
+                return Ok(None);
+            }
+        }
+        m += 1.0;
+    }
+    for c in cuts {
+        if !keep(c) {
+            return Ok(None);
+        }
+    }
+    if !out.is_sorted() {
+        out.sort_unstable_by(f64::total_cmp);
+        out.dedup();
+    }
+    Ok(Some(out))
+}
+
 /// The cuts `base + m period` of a closed direction that `(lo, hi)` runs past by more than a
 /// rounding on both sides, in order: where a range ends at a cut, its enclosure is grown
 /// past it by a rounding ([`ParamDomain::up_to_cut`]'s scale), and is read on the one copy.
@@ -518,6 +604,51 @@ mod tests {
         assert!(cuts_within(1.0, 0.0, (0.0, 0.5)).is_empty());
         assert!(cuts_within(1.0, 0.0, (-1e-17, 1.0 + 1e-16)).is_empty());
         assert!(cuts_within(1.0, 0.0, (0.2, 0.8)).is_empty());
+    }
+
+    /// A net of 200,000 spans: with room for a few lines the walk ends at once, it goes over the
+    /// knots of its range alone, and a stop during it ends it there.
+    #[test]
+    fn a_dense_net_is_walked_no_further_than_there_is_room() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        const N: u32 = 200_000;
+        let at = |i: u32| f64::from(i) / f64::from(N);
+        let mut knots = vec![0.0];
+        knots.extend((0..=N).map(at));
+        knots.push(1.0);
+        let points = [0.0, 1.0]
+            .into_iter()
+            .flat_map(|x| (0..=N).map(move |i| [x, at(i), 0.0]))
+            .collect();
+        let s = Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                KnotVector::new(1, knots).unwrap(),
+                Net::new(2, N as usize + 1, points).unwrap(),
+                None,
+            )
+            .unwrap(),
+        ));
+        // The looks at the stop flag, which is set at the `stop`th.
+        let walk = |range, most, stop| {
+            let mut looks = 0;
+            let r = inner_lines_within(&s, Dir::V, range, most, || {
+                looks += 1;
+                if looks == stop { Err(()) } else { Ok(()) }
+            });
+            (r, looks)
+        };
+        let all = N as usize - 1;
+        assert_eq!(walk((0.0, 1.0), 2, 0), (Ok(None), 1));
+        assert_eq!(walk((0.0, 1.0), all - 1, 0).0, Ok(None));
+        let (r, looks) = walk((0.0, 1.0), all, 0);
+        assert_eq!(r.unwrap().unwrap().len(), all);
+        assert_eq!(looks, all.div_ceil(POLL));
+        assert_eq!(walk((0.0, 1.0), all, 3), (Err(()), 3));
+        // Ten spans near the far end: no look goes to the knots before them.
+        let (r, looks) = walk((at(N - 20), at(N - 9)), all, 0);
+        assert_eq!((r.unwrap().unwrap().len(), looks), (10, 1));
     }
 
     use super::*;

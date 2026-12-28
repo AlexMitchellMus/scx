@@ -63,7 +63,8 @@ use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::{NetProof, Surface};
 
 use crate::breaks::{
-    Dir, Extent, Lines, base_v, bracket, crossings, curve_joins, net_lines, surface_breaks,
+    Dir, Extent, Lines, POLL, base_v, bracket, crossings, curve_joins, inner_lines_within,
+    net_lines, surface_breaks,
 };
 use crate::closed;
 use crate::error::{MassDefect, MassError, MassRefusal, MassUnsupported};
@@ -94,11 +95,10 @@ pub const CELL_BUDGET: usize = 1 << 17;
 /// cells more than its start.
 const SIGN_GROWTH: usize = 4;
 /// The most cells a sign may add to its start past [`CELL_BUDGET`], whatever its size: at 144
-/// bytes a cell with its heap entry, 302 MB. A thread of 1500 turns, the longest that is made,
+/// bytes a cell with its heap entry, 302 MB of them, beside what a step or a move of an array
+/// takes for a while. A thread of 1500 turns, the longest that is made,
 /// starts with 644,454 cells and may add 1,933,362.
 const SIGN_EXTRA: usize = 1 << 21;
-/// The cells a walk that charges nothing goes over between two looks at the stop flag.
-const POLL: usize = 1 << 12;
 /// The splits a cell may take.
 const MAX_DEPTH: u32 = 60;
 /// The patches a cell over a break line may meet before it is enclosed as the whole line.
@@ -825,25 +825,78 @@ fn eval<const L: usize>(
 /// split clear. A piece held exactly at `level` on a line adds no span from that line to
 /// itself: the span is empty, its integrand zero (the pin's `constant_v_at`).
 fn column_spans(s: &Surface, base: f64, v: Ivl, level: Option<f64>) -> Vec<(End, End)> {
-    let ends: Vec<f64> = if v.lo >= base {
-        rough(s, Dir::V, base, f64::next_up(v.lo))
+    let lines = column_range(base, v).map(|(lo, hi)| rough(s, Dir::V, lo, hi));
+    Spans::new(base, lines.unwrap_or_default(), level).collect()
+}
+
+/// Where the lines of a column from `base` to a piece ranging over `v` lie; none where the
+/// range crosses the base.
+fn column_range(base: f64, v: Ivl) -> Option<(f64, f64)> {
+    if v.lo >= base {
+        Some((base, f64::next_up(v.lo)))
     } else if v.hi <= base {
-        let mut b = rough(s, Dir::V, f64::next_down(v.hi), base);
-        b.reverse();
-        b
+        Some((f64::next_down(v.hi), base))
     } else {
-        Vec::new()
-    };
-    let mut out = Vec::with_capacity(ends.len() + 1);
-    let mut a = End::Const(base);
-    for b in ends.into_iter().map(End::Const).chain([End::Curve]) {
-        let empty = matches!((a, b, level), (End::Const(x), End::Curve, Some(l)) if x == l);
-        if !empty {
-            out.push((a, b));
-        }
-        a = b;
+        None
     }
-    out
+}
+
+/// The spans of [`column_spans`], one after the other, from the lines it has.
+#[derive(Default)]
+struct Spans {
+    /// Where the next span starts; none past the last.
+    from: Option<End>,
+    lines: std::vec::IntoIter<f64>,
+    level: Option<f64>,
+}
+
+impl Spans {
+    /// The spans from `base` over `lines`, given in increasing order, to the piece.
+    fn new(base: f64, mut lines: Vec<f64>, level: Option<f64>) -> Self {
+        if lines.first().is_some_and(|&l| l < base) {
+            lines.reverse();
+        }
+        Self {
+            from: Some(End::Const(base)),
+            lines: lines.into_iter(),
+            level,
+        }
+    }
+
+    /// Whether the piece is held at `end`: no span lies between.
+    fn empty(end: End, level: Option<f64>) -> bool {
+        matches!((end, level), (End::Const(x), Some(l)) if x == l)
+    }
+
+    /// How many are left.
+    fn left(&self) -> usize {
+        let last = self.lines.as_slice().last().map(|&l| End::Const(l));
+        self.from.map_or(0, |from| {
+            let held = Self::empty(last.unwrap_or(from), self.level);
+            self.lines.len() + usize::from(!held)
+        })
+    }
+}
+
+impl Iterator for Spans {
+    type Item = (End, End);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let from = self.from.take()?;
+        if let Some(l) = self.lines.next() {
+            self.from = Some(End::Const(l));
+            return Some((from, End::Const(l)));
+        }
+        (!Self::empty(from, self.level)).then_some((from, End::Curve))
+    }
+}
+
+/// What refining a cell past [`CELL_BUDGET`] lays, found and given room beforehand
+/// ([`Engine::room_for`]): a column's spans, and an empty vector that holds their cells.
+#[derive(Default)]
+struct Room {
+    spans: Spans,
+    cells: Vec<Cell>,
 }
 
 /// The lines across which `s` may not be smooth, strictly inside `(lo, hi)`: an analytic
@@ -1564,40 +1617,51 @@ impl<'a> Engine<'a, '_> {
         t1: f64,
         depth: u32,
     ) -> Result<(), MassError> {
-        for c in self.column_cells((face, piece), (t0, t1), depth, Vec::new())? {
+        for c in self.column_cells((face, piece), (t0, t1), depth)? {
             self.insert(c);
         }
         Ok(())
     }
 
-    /// The spans of a piece's column over `[t0, t1]`: none where it is flat.
-    fn spans_of(&mut self, (face, piece): (usize, usize), (t0, t1): (f64, f64)) -> Vec<(End, End)> {
-        let Some(f) = self.face(face) else {
-            return Vec::new();
-        };
-        let Some(p) = f.pieces.get(piece).copied() else {
-            return Vec::new();
-        };
-        let s = f.face.surface();
-        let base = f.base;
+    /// A piece's column over `[t0, t1]`: its base, its range of `v` and the `v` it is held at.
+    /// None where it is flat.
+    fn column_at(
+        &mut self,
+        (face, piece): (usize, usize),
+        (t0, t1): (f64, f64),
+    ) -> Option<(&'a Surface, f64, Ivl, Option<f64>)> {
+        let f = self.set.faces.get(face)?;
+        let p = f.pieces.get(piece).copied()?;
         let (_, v, flat) = self.memo.ranges(&p, t0, t1);
-        if flat {
-            return Vec::new();
-        }
-        column_spans(s, base, v, p.level(1))
+        (!flat).then(|| (f.face.surface(), f.base, v, p.level(1)))
     }
 
     /// The span cells of a piece's column over `[t0, t1]`, evaluated, in order
-    /// ([`Engine::column`]), in `out`, an empty vector ([`Engine::room_for`]).
+    /// ([`Engine::column`]).
     fn column_cells(
+        &mut self,
+        at: (usize, usize),
+        t: (f64, f64),
+        depth: u32,
+    ) -> Result<Vec<Cell>, MassError> {
+        let spans = self
+            .column_at(at, t)
+            .map_or_else(Vec::new, |(s, base, v, level)| {
+                column_spans(s, base, v, level)
+            });
+        let out = Vec::with_capacity(spans.len());
+        self.lay(at, t, depth, spans, out)
+    }
+
+    /// The cells of `spans` of a piece's column over `[t0, t1]`, evaluated, put into `out`.
+    fn lay(
         &mut self,
         (face, piece): (usize, usize),
         (t0, t1): (f64, f64),
         depth: u32,
+        spans: impl IntoIterator<Item = (End, End)>,
         mut out: Vec<Cell>,
     ) -> Result<Vec<Cell>, MassError> {
-        let spans = self.spans_of((face, piece), (t0, t1));
-        out.reserve(spans.len());
         for (a, b) in spans {
             let mut cell = Cell {
                 kind: Kind::Span {
@@ -2431,8 +2495,8 @@ impl<'a> Engine<'a, '_> {
     }
 
     /// Refines cell `i`: raise its order, or split it; `false` when it can do neither. A
-    /// column's cells are laid out in `room` first ([`Engine::room_for`]).
-    fn refine(&mut self, i: usize, room: Vec<Cell>) -> Result<bool, MassError> {
+    /// column's cells are those of `room` where it is given ([`Engine::room_for`]).
+    fn refine(&mut self, i: usize, room: Option<Room>) -> Result<bool, MassError> {
         let Some(c) = self.cells.get(i).copied() else {
             return Ok(false);
         };
@@ -2441,9 +2505,12 @@ impl<'a> Engine<'a, '_> {
                 return Ok(false);
             }
             // A flat column (no span cells) is spent: zero, never refined again.
-            let mut cells = self
-                .column_cells((face, piece), (c.t0, c.t1), 0, room)?
-                .into_iter();
+            let (at, t) = ((face, piece), (c.t0, c.t1));
+            let mut cells = match room {
+                Some(room) => self.lay(at, t, 0, room.spans, room.cells)?,
+                None => self.column_cells(at, t, 0)?,
+            }
+            .into_iter();
             match cells.next() {
                 Some(first) => self.replace(i, first),
                 None => self.replace(
@@ -2602,22 +2669,36 @@ impl<'a> Engine<'a, '_> {
             && self.heap.try_reserve_exact(entries).is_ok()
     }
 
-    /// Past [`CELL_BUDGET`]: an empty vector with room for the cells that refining cell `i`
-    /// lays, all of them; `None` when they would pass the cap or the memory is declined.
-    fn room_for(&mut self, i: usize) -> Option<Vec<Cell>> {
+    /// Past [`CELL_BUDGET`]: room for the cells that refining cell `i` lays, all of them; `None`
+    /// when they would pass the cap or the memory is declined. A column's lines are walked no
+    /// further than its cells fit.
+    fn room_for(&mut self, i: usize) -> Result<Option<Room>, MassError> {
         // Cell `i` gives its place to the first of them.
-        let free = self.cap.checked_sub(self.cells.len())?.checked_add(1)?;
-        let laid = match self.cells.get(i) {
-            Some(&Cell {
-                kind: Kind::Column { face, piece },
-                t0,
-                t1,
-                ..
-            }) => self.spans_of((face, piece), (t0, t1)).len(),
-            _ => return (free >= 2).then(Vec::new),
+        let free = self.cap.saturating_sub(self.cells.len()).saturating_add(1);
+        let Some(&Cell {
+            kind: Kind::Column { face, piece },
+            t0,
+            t1,
+            ..
+        }) = self.cells.get(i)
+        else {
+            return Ok((free >= 2).then(Room::default));
         };
-        let mut room = Vec::new();
-        (laid <= free && room.try_reserve_exact(laid).is_ok()).then_some(room)
+        let Some((s, base, v, level)) = self.column_at((face, piece), (t0, t1)) else {
+            return Ok(Some(Room::default()));
+        };
+        // Its surface has a net ([`Engine::column_bound`]), and as many lines as spans at most.
+        let lines = match column_range(base, v) {
+            Some(range) => inner_lines_within(s, Dir::V, range, free, || self.poll())?,
+            None => Some(Vec::new()),
+        };
+        let Some(lines) = lines else {
+            return Ok(None);
+        };
+        let spans = Spans::new(base, lines, level);
+        let (laid, mut cells) = (spans.left(), Vec::new());
+        let fits = laid <= free && cells.try_reserve_exact(laid).is_ok();
+        Ok(fits.then_some(Room { spans, cells }))
     }
 
     /// Refines until `done` holds of the enclosure, the cell cap, or the floor.
@@ -2631,7 +2712,7 @@ impl<'a> Engine<'a, '_> {
     ///
     /// The first time it holds [`CELL_BUDGET`] cells, its start's included, it ends with the
     /// enclosure reached if its caller `accepts` that, narrow or not. Else it goes on, up to
-    /// [`Engine::cap`], until the caller does. Where memory for that is declined, or a column's
+    /// [`Engine::cap`], to the first rigorous check the caller accepts. Where memory for that is declined, or a column's
     /// cells don't all fit, it ends with the enclosure reached.
     fn run_unless(
         &mut self,
@@ -2702,13 +2783,13 @@ impl<'a> Engine<'a, '_> {
                 continue;
             }
             let room = if past {
-                let Some(room) = self.room_for(e.cell) else {
+                let Some(room) = self.room_for(e.cell)? else {
                     self.heap.push(e);
                     return Ok((intersect(best, self.total()?), Settle::CellCap));
                 };
-                room
+                Some(room)
             } else {
-                Vec::new()
+                None
             };
             self.refine(e.cell, room)?;
         }
@@ -4583,9 +4664,7 @@ mod tests {
             let Kind::Column { face, piece } = c.kind else {
                 unreachable!()
             };
-            let cells = e
-                .column_cells((face, piece), (c.t0, c.t1), 0, Vec::new())
-                .unwrap();
+            let cells = e.column_cells((face, piece), (c.t0, c.t1), 0).unwrap();
             let sum = cells.iter().fold(Ivl::from(0.0), |a, x| a + x.value);
             assert!(
                 sum.lo <= c.value.hi && c.value.lo <= sum.hi,
@@ -4653,9 +4732,7 @@ mod tests {
             let Kind::Column { face, piece } = c.kind else {
                 unreachable!()
             };
-            let cells = e
-                .column_cells((face, piece), (c.t0, c.t1), 0, Vec::new())
-                .unwrap();
+            let cells = e.column_cells((face, piece), (c.t0, c.t1), 0).unwrap();
             let sum = cells.iter().fold(Ivl::from(0.0), |a, x| a + x.value);
             assert!(
                 sum.lo <= c.value.hi && c.value.lo <= sum.hi,
@@ -5173,7 +5250,8 @@ mod tests {
                 let Kind::Column { face, piece } = c.kind else {
                     unreachable!()
                 };
-                (i, e.spans_of((face, piece), (c.t0, c.t1)).len())
+                let laid = e.column_cells((face, piece), (c.t0, c.t1), 0).unwrap();
+                (i, laid.len())
             })
             .max_by_key(|x| x.1)
             .unwrap();
@@ -5212,6 +5290,59 @@ mod tests {
         assert!(matches!(e.cells[at].kind, Kind::Span { .. }));
         assert!(v.lo <= w.lo && w.hi <= v.hi, "{w:?} {v:?}");
         assert!(w.lo <= want.lo && want.hi <= w.hi, "{w:?} {want:?}");
+    }
+
+    /// A column's lines are found under the stop flag: set by then, it is the error, and the
+    /// column stays as it is.
+    #[test]
+    fn a_stop_is_seen_while_a_column_is_prepared() {
+        let b = bumped_block();
+        let faces = body_weights(&b);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut e = build(
+            prepare(&faces, Nets::Refused, false).unwrap(),
+            Meter::new(&mut budget, &stop),
+            Start::Columns,
+        )
+        .unwrap();
+        e.cap = 2 * CELL_BUDGET;
+        let columns: Vec<usize> = (0..e.cells.len())
+            .filter(|&i| matches!(e.cells[i].kind, Kind::Column { .. }))
+            .collect();
+        let (at, laid) = columns
+            .into_iter()
+            .map(|i| (i, e.room_for(i).unwrap().unwrap().spans.left()))
+            .max_by_key(|x| x.1)
+            .unwrap();
+        assert!(laid > 2, "{laid}");
+        let (cells, used) = (e.cells.len(), e.meter.used());
+        stop.set();
+        let r = e.room_for(at).map(|room| room.is_some());
+        assert!(matches!(r, Err(MassError::Cancelled)), "{r:?}");
+        assert_eq!((e.cells.len(), e.meter.used()), (cells, used));
+        assert!(matches!(e.cells[at].kind, Kind::Column { .. }));
+    }
+
+    /// Room for a column holds the spans it is refined to, from above its base and below it, held
+    /// on a line and between lines.
+    #[test]
+    fn a_columns_spans_are_counted_as_they_come() {
+        for base in [0.0, 2.5, 9.0] {
+            for level in [None, Some(3.0), Some(base)] {
+                let lines: Vec<f64> = match base {
+                    9.0 => vec![3.0, 4.0, 5.0],
+                    0.0 => vec![1.0, 2.0, 3.0],
+                    _ => Vec::new(),
+                };
+                let mut spans = Spans::new(base, lines, level);
+                let mut left = spans.left();
+                while spans.next().is_some() {
+                    left -= 1;
+                    assert_eq!(spans.left(), left, "{base} {level:?}");
+                }
+                assert_eq!(left, 0, "{base} {level:?}");
+            }
+        }
     }
 
     /// Cells that can't be refined charge nothing: a stop set while they are drained is seen
@@ -5292,7 +5423,7 @@ mod tests {
         assert!(v.hi - v.lo < 1e-9, "{v:?}");
         assert!(v.lo <= fine.hi && fine.lo <= v.hi, "{v:?} {fine:?}");
         e.insert(coarse);
-        assert!(e.refine(0, Vec::new()).unwrap());
+        assert!(e.refine(0, None).unwrap());
         assert_eq!((e.cells[0].t0, e.cells[0].t1), (0.0, 0.5));
         assert_eq!((e.cells[1].t0, e.cells[1].t1), (0.5, 1.0));
         // Between two constant ends the coarse cell follows the chord, one run in place of
