@@ -113,7 +113,8 @@ let oy = -0.5 * w * sn - 0.5 * d * c;
 let b = box(frame([ox, oy, bottom], [0.0, 0.0, 1.0], [c, sn, 0.0]), w, d, top - bottom);
 if fillet_top == "on" {
     // exactly half the narrower side leaves an edge along the middle of the top, or a point on a square
-    // box; more has no room
+    // box; more has no room. On the sphere with nurbs on, half is built right and one check of it stays
+    // undecided under Prove (PF10812)
     if 2.0 * top_fillet > (if w < d { w } else { d }) {
         throw `the top fillet ${top_fillet} is more than half the box's narrower side`;
     }

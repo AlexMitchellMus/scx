@@ -9830,7 +9830,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   squares as here, the inner one touching the foot, `CornerUnsupported` at every size from 0.5 to 3.5; with
   squares 13 and 17 wide, clear of the foot, it builds 0.5 to 2.3 and is right, and refuses 3 (`NotSolid`) and
   3.5 (`TooLarge`), the boss straight or leaning.
-- scx (PF9587): builds both, the volume to 1e-9, what is left of the lines kept.
+  At 58b1877ee3, run, bosses of other outlines on the same cube: an oval (3 and 6) at 1 and 3 and a triangle
+  (in the circle of radius 6) at 1, each with a rectangle drawn that touches it, `CornerUnsupported`; a square 12
+  wide with one of 16 drawn builds 0.5 to 1.9 and is right, and refuses 3 (`TooLarge`). True: 8451.634030 and
+  8497.487158, 8350.307177, 9322.603648.
+- scx (PF9587, PF10768, PF10769, PF10770): builds them all, what is left of the lines kept.
 - Evidence: crates/scx-blend/tests/foot_over_drawn_lines.rs.
 
 ### `boss-foot-round-past-a-plates-corner-refused`

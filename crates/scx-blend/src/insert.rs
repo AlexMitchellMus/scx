@@ -3490,7 +3490,84 @@ fn blend_run_whole(
 
 /// [`blend_run_whole`] on a body no sharp edge of which, asked or turned at, has one face on both
 /// its sides ([`crate::one_face`]).
-fn blend_run_parted(
+///
+/// A flat floor in pieces beside an outline asked whole, a line between them within the blend's
+/// reach, is blended with those lines out, and they are put back after (rows `PF9587`, `PF10768`,
+/// [`crate::split_back`]): before every other step too, so that the size a refusal names is read on
+/// the body without them. It is then tried with them ([`named_with_lines`]).
+pub(crate) fn blend_run_parted(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let began = Began::now(cx);
+    let mut left = cx.budget();
+    let floor = crate::split_back::floor_splits(body, asks, opts, &mut left, cx);
+    if let Ok(Some(back)) = floor {
+        let made = crate::split_back::blend_put_back(back, opts, &mut left, cx);
+        drop(left);
+        return made.map_err(|refused| named_with_lines(body, asks, opts, refused, began, cx));
+    }
+    let read = left.used();
+    cx.scratch.note_charged(read);
+    floor?;
+    if read == 0 {
+        return blend_run_out(body, asks, opts, cx);
+    }
+    on_the_rest(left, read, cx, |cx| blend_run_out(body, asks, opts, cx))
+}
+
+/// `refused`, the answer of a blend tried on `body` with a floor's lines out, naming its size only where
+/// the same request at that size is built on `body` itself, lines and all, as the caller would ask for
+/// it: at the smaller size other lines go out, and they have to go back. The build looks for no size
+/// under it, and has what is left of the budget of the operation, which `began` before the lines were
+/// read; a budget it runs out of, or a stop, is the answer. As it is where it names no size, or sizes are
+/// only estimated ([`crate::NamedFit::Estimated`]).
+// perf: PF10768: one blend more, or two for asks of several sizes, on a refusal that names a size
+pub(crate) fn named_with_lines(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    refused: InsertError,
+    began: Began,
+    cx: &mut Cx<'_>,
+) -> InsertError {
+    if opts.named_fit != crate::NamedFit::Built {
+        return refused;
+    }
+    if began.halted(&refused, cx) {
+        return of_operation(refused, cx);
+    }
+    let sizes = match at_named_fit(asks, &refused) {
+        Some(each) => vec![each],
+        None => match of_several_sizes(asks, &refused) {
+            Some(each) => each,
+            None => return refused,
+        },
+    };
+    let opts = BlendOptions {
+        named_fit: crate::NamedFit::Estimated,
+        ..opts.clone()
+    };
+    for each in sizes {
+        let mut left = cx.budget();
+        left.record(worked(cx).saturating_sub(began.work));
+        let built = cx.metered(&mut left, |cx| {
+            step_within(body, &each, &opts, cx).map(drop)
+        });
+        match built {
+            Ok(()) if began.spent(cx) => return of_operation(refused, cx),
+            Ok(()) => return refused,
+            Err(e) if began.halted(&e, cx) => return of_operation(e, cx),
+            Err(_) => {}
+        }
+    }
+    unnamed(refused)
+}
+
+/// [`blend_run_parted`] with no line of a floor to take out.
+pub(crate) fn blend_run_out(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -3585,13 +3662,13 @@ fn sized_refusal(
 /// The work of one operation, read from its context's scratch from where it began: what tells
 /// the operation's budget running out from a step's own limit.
 #[derive(Debug, Clone, Copy)]
-struct Began {
+pub(crate) struct Began {
     work: u64,
     overruns: u64,
 }
 
 impl Began {
-    fn now(cx: &Cx<'_>) -> Self {
+    pub(crate) fn now(cx: &Cx<'_>) -> Self {
         Self {
             work: worked(cx),
             overruns: cx.scratch.overruns(),
@@ -6574,19 +6651,7 @@ fn blend_supported(
     if let Some(back) = crate::split_back::ahead(body, asks, opts, cx) {
         return crate::split_back::blend_put_back(back, opts, &mut budget, cx);
     }
-    // a flat floor in pieces beside a whole circle, the blend's band over a line between them:
-    // blended with the splits it crosses out, then put back (row PF9587)
-    let read = budget.used();
-    let floor = crate::split_back::floor_splits(body, asks, opts, &mut budget, cx);
-    let spent = budget.used().saturating_sub(read);
-    match floor {
-        Ok(Some(back)) => crate::split_back::blend_put_back(back, opts, &mut budget, cx),
-        Ok(None) => after_spending(spent, cx, |cx| blend_crowded(body, asks, opts, earlier, cx)),
-        Err(e) => {
-            cx.scratch.note_unreported(spent);
-            Err(e)
-        }
-    }
+    blend_crowded(body, asks, opts, earlier, cx)
 }
 
 /// [`blend_supported`] with no split to take out: a crowded end's seam turned first, where one is.
