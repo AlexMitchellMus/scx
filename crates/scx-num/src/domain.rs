@@ -313,18 +313,21 @@ impl ParamDomain {
             shift(lo, k, period, f64::next_down),
             shift(hi, k, period, f64::next_up),
         );
-        // The product of the turns can overflow near the largest number: no part is told.
-        if !(a.is_finite() && b.is_finite()) {
+        // What of the range runs over the end, one more period back.
+        let past = if b <= end {
+            b
+        } else {
+            shift(b, 1.0, period, f64::next_up)
+        };
+        // Near the largest number a step can overflow: the parts are not told from the whole.
+        if !(a.is_finite() && b.is_finite() && past.is_finite()) {
             return Some(vec![(base, end)]);
         }
         let a = a.clamp(base, end);
         Some(if b <= end {
             vec![(a, b.max(a))]
         } else {
-            vec![
-                (a, end),
-                (base, shift(b, 1.0, period, f64::next_up).clamp(base, end)),
-            ]
+            vec![(a, end), (base, past.clamp(base, end))]
         })
     }
 
@@ -461,6 +464,10 @@ mod tests {
         let (lo, hi) = (-1.116367435597192e308, -1.1163674327749654e308);
         assert!(hi - lo < period && !(d.turns(lo).unwrap() * period).is_finite());
         assert_eq!(d.wrapped(lo, hi), Some(vec![(base, base + period)]));
+        // Moved once without an overflow, but not the part over the end.
+        let widest = ParamDomain::periodic(f64::MAX, -f64::MAX).unwrap();
+        let hi = 3.0 * crate::fmath::powi(2.0, 970);
+        assert_eq!(widest.wrapped(-1.0, hi), Some(vec![(-f64::MAX, 0.0)]));
     }
 
     /// A parameter moved back lies in the range [`ParamDomain::wrapped`] moves about it, at a
