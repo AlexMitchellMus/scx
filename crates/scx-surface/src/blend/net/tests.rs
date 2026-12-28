@@ -2155,7 +2155,15 @@ fn the_mitre_chart_holds_every_station_of_a_spine_it_takes() {
             let mut memo = SectionMemo::new();
             for t in [0.01, 0.1, 0.3, 0.6, 0.9, 1., 1.05, 1.1, 1.3, 1.5, 1.56] {
                 for t in [-t, t] {
-                    let k = knot_with(&b, layout, t, &mut memo, How::Certified, Some(&frame));
+                    let k = knot_with(
+                        &b,
+                        layout,
+                        t,
+                        &mut memo,
+                        How::Certified,
+                        Some(&frame),
+                        super::Radii::Common,
+                    );
                     assert!(k.unwrap().after.exact.is_some(), "{r} {way:?} {lo} {t}");
                 }
             }
@@ -2203,13 +2211,39 @@ fn a_stored_mitre_keeps_the_bounds_that_paid_for_its_coarsening() {
     let tol = 5e-6;
     let mut memo = SectionMemo::new();
     let mut spans = Vec::new();
-    let mut lo = knot_with(&b, layout, -0.08, &mut memo, How::Certified, None).unwrap();
+    let mut lo = knot_with(
+        &b,
+        layout,
+        -0.08,
+        &mut memo,
+        How::Certified,
+        None,
+        super::Radii::Common,
+    )
+    .unwrap();
     for i in 1..=32 {
         let t = 0.0025 * f64::from(i - 32);
-        let hi = knot_with(&b, layout, t, &mut memo, How::Certified, None).unwrap();
+        let hi = knot_with(
+            &b,
+            layout,
+            t,
+            &mut memo,
+            How::Certified,
+            None,
+            super::Radii::Common,
+        )
+        .unwrap();
         let rows = super::coefs(&lo, &hi);
-        let Cert::Within(bound) = certify_with(&b, layout, [&lo, &hi], &rows, tol, &mut memo, None)
-        else {
+        let Cert::Within(bound) = certify_with(
+            &b,
+            layout,
+            [&lo, &hi],
+            &rows,
+            tol,
+            &mut memo,
+            None,
+            super::Radii::Common,
+        ) else {
             panic!("the stored span needs a four-foot certificate");
         };
         spans.push(Laid::of(&lo, &hi, SpanProof::Certified { bound }));
@@ -6294,4 +6328,240 @@ fn a_cut_beside_a_run_on_leaves_no_rail_standing_still() {
             }
         }
     }
+}
+
+/// On a tilted cap the rim's feet travel much further along the wall
+/// than their radius. The size of a certified net should not grow in
+/// inverse proportion to the radius. Check both support orders.
+#[test]
+fn a_small_round_on_a_sloping_cap_keeps_a_compact_certified_net() {
+    use scx_curve::{Ellipse, Ellipse2};
+    let slope = 0.05;
+    let radius = 0.01;
+
+    let frame = Frame::new(Point3::ORIGIN, Vec3::new(-slope, 0., 1.), Vec3::X).unwrap();
+    let post = Cylinder::new(
+        Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+        mm(10.),
+        Sense::Forward,
+    )
+    .unwrap();
+    let major = mm(10. * fmath::hypot(1., slope));
+    let spine = Ellipse::new(frame, major, mm(10.), Sense::Forward).unwrap();
+    let mut supports = [
+        Support::new(
+            Arc::new(Surface::Cylinder(post)),
+            Side::Back,
+            Curve2::Line(Line2::new(Point2::new(0., 0.), Vec2::new(10., 0.)).unwrap()),
+        ),
+        Support::new(
+            Arc::new(Surface::Plane(Plane::new(frame))),
+            Side::Back,
+            Curve2::Ellipse(Ellipse2::new(Frame2::WORLD, major, mm(10.), Sense::Forward).unwrap()),
+        ),
+    ];
+
+    for _ in 0..2 {
+        let b = Blend::new(
+            supports.clone(),
+            Curve::Ellipse(spine),
+            Size::Constant(mm(radius)),
+            Section::Circle,
+        )
+        .unwrap();
+        let n = net(&b, run(0.0, 1.5), 5e-6);
+        assert!(n.spans().len() < 512, "{} spans", n.spans().len());
+        assert!(n.bound().is_some_and(|v| v <= 5e-6));
+        let mut memo = super::SectionMemo::new();
+        for s in n.spans() {
+            let SpanProof::Certified { bound } = s.proof() else {
+                panic!("unproven {s:?}");
+            };
+            let [lo, hi] = [s.along().min(), s.along().max()]
+                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap());
+            let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo, super::How::Certified);
+            assert!(seen <= bound, "{seen} > {bound}");
+        }
+        supports.reverse();
+    }
+}
+
+/// The round of radius `r` on the rim a lid of slope `slope` cuts on a post of radius 10, on
+/// the `sides` of post and lid.
+fn on_sloping_lid(slope: f64, r: f64, sides: [Side; 2], post_first: bool) -> Blend {
+    use scx_curve::{Ellipse, Ellipse2};
+    let lid = Frame::new(Point3::ORIGIN, Vec3::new(-slope, 0.0, 1.0), Vec3::X).unwrap();
+    let up = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let post = Cylinder::new(up, mm(10.0), Sense::Forward).unwrap();
+    let major = mm(10.0 * fmath::hypot(1.0, slope));
+    let rim = Ellipse2::new(Frame2::WORLD, major, mm(10.0), Sense::Forward).unwrap();
+    let mut supports = [
+        Support::new(
+            Arc::new(Surface::Cylinder(post)),
+            sides[0],
+            Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(10.0, 0.0)).unwrap()),
+        ),
+        Support::new(
+            Arc::new(Surface::Plane(Plane::new(lid))),
+            sides[1],
+            Curve2::Ellipse(rim),
+        ),
+    ];
+    if !post_first {
+        supports.reverse();
+    }
+    Blend::new(
+        supports,
+        Curve::Ellipse(Ellipse::new(lid, major, mm(10.0), Sense::Forward).unwrap()),
+        Size::Constant(mm(r)),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// The net of `spans` equal spans over `along` as its writer laid it with the radii enclosed
+/// apart alone, each span certified by them.
+fn laid_apart(b: &Blend, along: Extent1d, spans: u32, tol: f64) -> BlendNet {
+    use super::{Cert, How, Laid, Radii, SectionMemo, build, certify_with, knot_with};
+    let layout = b.layout();
+    let mut memo = SectionMemo::new();
+    let at = |i: u32| {
+        let t = along.min() + (along.max() - along.min()) * f64::from(i) / f64::from(spans);
+        t.min(along.max())
+    };
+    let knots: Vec<_> = (0..=spans)
+        .map(|i| {
+            let how = How::Certified;
+            knot_with(b, layout, at(i), &mut memo, how, None, Radii::Apart).unwrap()
+        })
+        .collect();
+    let laid: Vec<_> = knots
+        .windows(2)
+        .map(|w| {
+            let [lo, hi] = w else { unreachable!() };
+            let rows = super::coefs(lo, hi);
+            let by = Radii::Apart;
+            let cert = certify_with(b, layout, [lo, hi], &rows, tol, &mut memo, None, by);
+            let Cert::Within(bound) = cert else {
+                panic!("a span the radii apart certify");
+            };
+            Laid::of(lo, hi, SpanProof::Certified { bound })
+        })
+        .collect();
+    let (fit, how) = (NetFit::Exact, How::Certified);
+    build(
+        b,
+        along,
+        tol,
+        fit,
+        layout,
+        &laid,
+        Vec::new(),
+        how,
+        super::FRESH,
+    )
+    .unwrap()
+}
+
+/// A net certified before the normals were read is certified still, with no looser a bound:
+/// where the ball nearly fills the post its radii by the normals alone are the wider form, and
+/// refused such nets.
+#[test]
+fn a_net_certified_by_the_radii_apart_reads_back() {
+    let sides = [Side::Back, Side::Back];
+    for (slope, r) in [(0.001, 9.9), (0.0, 9.9), (0.05, 1.0), (0.25, 4.0)] {
+        for post_first in [true, false] {
+            let b = on_sloping_lid(slope, r, sides, post_first);
+            let old = laid_apart(&b, run(0.0, 0.1), 24, 5e-6);
+            let read = stored(&old).unwrap();
+            assert_eq!(read.net(), old.net());
+            for (now, then) in read.spans().iter().zip(old.spans()) {
+                let (SpanProof::Certified { bound: now }, SpanProof::Certified { bound: then }) =
+                    (now.proof(), then.proof())
+                else {
+                    panic!("not certified");
+                };
+                assert!(now <= then, "slope {slope} r {r}: {now:e} > {then:e}");
+            }
+        }
+    }
+}
+
+/// The slack a net was coarsened with is the one it is read with, though the spans are proved
+/// tighter now: another slack merges other spans, and the face is not the one that was saved.
+#[test]
+fn a_coarse_round_on_a_sloping_lid_reads_back_as_the_same_net() {
+    let mut merged = 0;
+    for (slope, r) in [(0.05, 1.0), (0.25, 4.0), (0.001, 9.9)] {
+        for post_first in [true, false] {
+            let b = on_sloping_lid(slope, r, [Side::Back, Side::Back], post_first);
+            let old = laid_apart(&b, run(0.0, 0.1), 32, 5e-6);
+            for reserve in [0.0, 1e-6] {
+                let written = old.coarsened(reserve);
+                merged += usize::from(written.net() != written.hermite());
+                let read = stored(&written).unwrap();
+                assert_eq!(read.net(), written.net());
+                assert_eq!(read.removed().to_bits(), written.removed().to_bits());
+            }
+        }
+    }
+    assert!(merged > 0, "no net was coarsened");
+}
+
+/// An edit pays for the proof its net is coarsened by, a certificate a span, a span kept from
+/// before too, and asks the stop flag before each. A grant that ends in it is no net kept fine:
+/// that is the geometry's answer alone.
+#[test]
+fn a_coarse_nets_edit_pays_for_every_span_it_proves_again() {
+    use super::Spend;
+    let b = on_sloping_lid(0.05, 1.0, [Side::Back, Side::Back], true);
+    let old = laid_apart(&b, run(0.0, 0.1), 32, 5e-6).coarsened(0.0);
+    assert_ne!(old.net(), old.hermite(), "nothing was merged");
+    // on a span end, so every span left is kept, and the edit itself has nothing to certify
+    let along = run(old.spans()[2].along().max(), 0.1);
+    let (go, set) = (Stop::new(), Stop::new());
+    set.set();
+    let all = &mut Budget::unlimited();
+    let kept = old.edited(along, all, &go).unwrap();
+    assert_eq!(kept.spans(), &old.spans()[3..]);
+    assert_eq!(all.used(), 29);
+    assert_ne!(kept.net(), kept.hermite(), "nothing was merged");
+    assert_eq!(kept, kept.coarsened(0.0));
+    let read = stored(&kept).unwrap();
+    assert_eq!(read.net(), kept.net());
+    assert_eq!(read.removed().to_bits(), kept.removed().to_bits());
+
+    let just = &mut Budget::new(29);
+    assert_eq!(old.edited(along, just, &go).as_ref(), Ok(&kept));
+    for limit in [0, 1, 28] {
+        let short = &mut Budget::new(limit);
+        let ended = old.edited(along, short, &go);
+        assert!(matches!(ended, Err(NetError::Exhausted(e)) if e.limit == limit));
+        // the certificate that was not paid for is not made, nor any after it
+        assert_eq!(short.used(), limit + 1);
+    }
+    // a flag set once the edit's own spans are done: the proof asks it before it pays
+    let fine = old.edited_fine(along, &mut Budget::unlimited(), &go);
+    let paid = &mut Budget::new(29);
+    let ended = fine.and_then(|n| n.coarsened_by(0.0, Some(&mut Spend::new(paid, &set))));
+    assert_eq!((ended, paid.used()), (Err(NetError::Stopped), 0));
+}
+
+/// The geometry's answer and the grant's stay apart: a net whose spans the radii apart do not
+/// certify is kept fine, the certificate that failed paid for.
+#[test]
+fn a_net_the_radii_apart_do_not_prove_is_kept_fine() {
+    use super::Spend;
+    let b = on_sloping_lid(0.25, 0.01, [Side::Back, Side::Back], true);
+    let n = net(&b, run(0.0, 0.5), 5e-6);
+    assert!(n.bound().is_some());
+    let (paid, go) = (&mut Budget::unlimited(), Stop::new());
+    let kept = n
+        .coarsened_by(0.0, Some(&mut Spend::new(paid, &go)))
+        .unwrap();
+    assert_eq!((kept.net(), kept.reserve()), (n.hermite(), Some(0.0)));
+    assert!((1..=n.spans().len() as u64).contains(&paid.used()));
+    let none = &mut Budget::new(0);
+    let ended = n.coarsened_by(0.0, Some(&mut Spend::new(none, &go)));
+    assert!(matches!(ended, Err(NetError::Exhausted(_))));
 }

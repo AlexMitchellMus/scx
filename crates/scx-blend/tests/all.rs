@@ -627,6 +627,7 @@ mod slot_in_revolved_body;
 mod slot_mouth_chamfer;
 mod slot_rim_chamfer;
 mod slotted_hole;
+mod small_round_on_lid;
 mod small_turn;
 mod smooth_end_crease;
 mod smooth_end_twice;
