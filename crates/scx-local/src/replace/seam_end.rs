@@ -1018,6 +1018,14 @@ impl Work<'_, '_> {
             beside.extend(lp.uses.iter().map(|u| u.edge));
         }
         beside.remove(&l.seam);
+        // a closed arc's other corner is at the end that stays too
+        let mut start = BTreeSet::from([other]);
+        for &e in void.iter().filter(|e| beside.contains(*e)) {
+            let ends = body.edge(e).ok_or_else(|| absent(e.into()))?.ends();
+            if ends.contains(&other) {
+                start.extend(ends);
+            }
+        }
         beside.retain(|e| !void.contains(e));
         for e in beside {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
@@ -1049,7 +1057,10 @@ impl Work<'_, '_> {
                 // a seam whose end is not decided yet
                 None
             } else if let Some((curve, ivl)) = run_of(edge, edges) {
-                self.near(&ahead, (e, edge.ends(), other), (&curve, &ivl))?
+                let ends = edge
+                    .ends()
+                    .map(|v| if start.contains(&v) { other } else { v });
+                self.near(&ahead, (e, ends, other), (&curve, &ivl))?
             } else {
                 None
             };

@@ -2266,7 +2266,7 @@ fn a_carried_seam_ends_where_the_outline_is_and_not_where_the_move_took_it() {
         .collect();
     assert_eq!(faces.len(), 3);
     in_both(|cx| {
-        for d in [0.5, 1.] {
+        for d in [0.4, 0.5] {
             let by = scx_local::Motion::Translate(Vec3::Y * d);
             let moved = scx_local::move_faces(&body, &faces, by, cx).unwrap().body;
             solid_and_clean(&moved);
