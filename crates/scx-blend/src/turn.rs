@@ -5541,6 +5541,72 @@ pub(crate) fn march_rounds(
     )
 }
 
+/// [`march_rounds`] of a mixed corner's ridge ([`mixed_apex`]): each analytic face's box is grown
+/// to hold both ends of the ridge, with a quarter of its size past them. A chamfer of size `d` in
+/// a flat wall runs on half its width past its rail, just what [`face_box`] adds, and further
+/// where a support bends (row `PF10809`). A net was run on already, and its box with it.
+fn march_to_apex(
+    f: [&BlendFace; 2],
+    ends: [Point3; 2],
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(crate::rib_march::Marched, Arc<Recorded>), CornerError> {
+    let mut on = Vec::with_capacity(2);
+    for face in f {
+        let (s, d) = queried(face)?;
+        let d = match d {
+            Some(d) if face.exact.is_some() => Some(box_with(&s, d, ends, budget, stop)?),
+            d => d,
+        };
+        on.push((own_net(face, &s, d)?, s, d));
+    }
+    let [(fa, sa, da), (fb, sb, db)] = on.as_slice() else {
+        return Err(CornerError::Faces);
+    };
+    march_on(
+        [(sa, *da), (sb, *db)],
+        [fa, fb],
+        ends,
+        reach,
+        res,
+        budget,
+        stop,
+    )
+}
+
+/// The box `d` of `surface`'s parameters; where `ends`' feet leave it, grown to hold them and a
+/// quarter of its size past them. Each foot is taken on the turn nearest the box's middle.
+fn box_with(
+    surface: &Surface,
+    d: Extent2d,
+    ends: [Point3; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Extent2d, CornerError> {
+    let sides = [d.x_interval(), d.y_interval()];
+    let mid = Point2::new(sides[0].mid(), sides[1].mid());
+    let mut out = sides;
+    for p in ends {
+        let (foot, _, _) = foot_on(&(surface.clone(), None), p, budget, stop)?;
+        let foot = nearest_turn(surface, mid, foot, None);
+        for ((o, side), x) in out.iter_mut().zip(sides).zip([foot.x, foot.y]) {
+            let room = 0.25 * side.length();
+            let (mut lo, mut hi) = (o.min(), o.max());
+            if x < side.min() {
+                lo = lo.min(x - room);
+            }
+            if x > side.max() {
+                hi = hi.max(x + room);
+            }
+            *o = Extent1d::new(lo, hi).ok_or(CornerError::Shape)?;
+        }
+    }
+    let [u, v] = out;
+    Ok(Extent2d::from_intervals(u, v))
+}
+
 /// `on`, face `f`'s surface, a net cut to its own part `d` ([`own_part`]) on the same parameters:
 /// to look for a foot on, and for nothing else (row `PF9453`). A joined round that runs past a whole
 /// turn of its rim lies over itself at the corner, and the nearest point of the whole net was found
@@ -7308,7 +7374,13 @@ pub(crate) fn curved_apex(
         curves.push(if let Some((curve, over)) = closed {
             (curve, over, None)
         } else {
-            let (m, rec) = march_rounds([fa, fb], ends, reach, res, budget, stop)?;
+            // the pair's faces run on past their rails to the apex, further than a face's box
+            // is widened for (row `PF10809`)
+            let (m, rec) = if odd.is_some() {
+                march_to_apex([fa, fb], ends, reach, res, budget, stop)?
+            } else {
+                march_rounds([fa, fb], ends, reach, res, budget, stop)?
+            };
             (m.curve, m.over, Some((m.on, rec)))
         });
     }
