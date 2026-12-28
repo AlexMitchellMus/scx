@@ -11,7 +11,9 @@
 
 use core::f64::consts::{FRAC_PI_2, SQRT_2};
 
-use scx_blend::{BlendAsk, BlendOptions, CreaseError, InsertError, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, CreaseError, InsertError, RollRefusedWhy, Size, blend_with,
+};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::Stop;
@@ -394,6 +396,90 @@ fn another_opening_past_the_edge_s_end_is_refused_by_name() {
         matches!(refused, InsertError::EdgeUsedUp { edge, cause: CreaseError::PastEnds } if edge == wall),
         "{refused:?}"
     );
+}
+
+/// An opening the top rounds reach, across their mitre: the body without it with the opening cut out,
+/// or, where a hole from below leaves the mitre in two pieces, refused at the corner. The small round is
+/// never made on one of the pieces.
+#[test]
+fn an_opening_across_the_mitre_is_cut_out_or_refused_by_name() {
+    let part = with(End::Bore(10.5));
+    let settings = Settings::new();
+    let plain = {
+        let b = part.body();
+        let (rim, wall) = picks(part, &b);
+        blended(&b, &asked(&rim, wall, [10.0, 3.0]), &settings).unwrap()
+    };
+    // the mitre's middle is 0.82 in from the corner on x and y, 1.61 under the top
+    let at = part.top() + 0.72;
+    for (what, hole, whole) in [
+        ("closed", block([at, at, 28.0], [0.2, 0.2, 1.0]), true),
+        ("slot", block([at, at - 3.0, 28.2], [0.2, 6.0, 0.2]), true),
+        ("tunnel", block([at, -60.0, 28.2], [0.2, 180.0, 0.2]), true),
+        ("from below", block([at, at, -1.0], [0.2, 0.2, 30.0]), false),
+        (
+            "drilled",
+            cylinder([at, at, -1.0], [0.0, 0.0, 1.0], 0.1, 29.9),
+            false,
+        ),
+    ] {
+        let b = cut(&part.body(), &hole);
+        let (rim, wall) = picks(part, &b);
+        let asks = asked(&rim, wall, [10.0, 3.0]);
+        let mut turned_about = asked(&[rim[1], rim[0]], wall, [10.0, 3.0]);
+        turned_about.reverse();
+        blended(&b, &asks[..1], &settings).expect("the top rounds alone");
+        for asks in [asks, turned_about] {
+            match blended(&b, &asks, &settings) {
+                Ok(x) => {
+                    let (got, want) = (vol(&x), vol(&cut(&plain, &hole)));
+                    assert!(
+                        whole && (got - want).abs() < 1e-5,
+                        "{what}: {got}, want {want}"
+                    );
+                }
+                Err(e) => assert!(
+                    !whole
+                        && matches!(
+                            e,
+                            InsertError::RollRefused {
+                                why: RollRefusedWhy::NoArc,
+                                ..
+                            }
+                        ),
+                    "{what}: {e:?}"
+                ),
+            }
+        }
+    }
+}
+
+/// Top rounds of two sizes meet in no plane mitre: that corner is not this row's, and is refused as
+/// it was, in either order of the picks.
+#[test]
+fn an_unequal_pair_is_still_refused() {
+    let part = with(End::Bore(10.5));
+    let b = part.body();
+    let (rim, wall) = picks(part, &b);
+    for (one, other) in [(8.0, 9.0), (9.0, 8.0), (10.0, 9.5)] {
+        let mut asks = asked(&rim[..1], wall, [one, 3.0]);
+        asks.extend(asked(&rim[1..], wall, [other, 3.0]).into_iter().take(1));
+        for turn in [false, true] {
+            if turn {
+                asks.reverse();
+            }
+            let refused = blended(&b, &asks, &Settings::new()).unwrap_err();
+            assert_eq!(
+                refused.kind(),
+                ErrorKind::Refused,
+                "{one} and {other}: {refused:?}"
+            );
+            assert!(
+                !matches!(refused, InsertError::EdgeUsedUp { .. }),
+                "{refused:?}"
+            );
+        }
+    }
 }
 
 /// A budget that runs out anywhere on the way is said as that, never as a refusal.

@@ -9984,7 +9984,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 **An answer that differs on purpose: where larger rounds use up the edge a smaller round is asked on, solidcore rounds along the line the edge had and leaves the larger rounds' mitre sharp; scx runs the small round on along that mitre.**
 
 - Input: the case lab's `angled_corner_block`, corner round 15, bore 21 drilled first, the cuts' two top edges rounded 8 or 10 and the edge between the cuts 3, in one blend. The bore leaves 4.501 of that edge and the two rounds use it up from 6.8045 on.
-- Truth: the mitre carries the small round as it does with an edge left (row PF8003), so the shape doesn't change where the straight part ends. What the ball takes off past the bore, integrated without a kernel: 0.672136 at 8, 0.599274 at 10. The bodies: 70785.778329 and 70624.529737.
-- solidcore (pin 1551075095): 70786.255377 and 70625.112491, the round of 3 on the edge's own line, cut by the top rounds. With an edge left it runs the small round along the mitre itself (`top_round_with_cut`), so a sharp mitre comes back all at once.
+- Truth: the mitre carries the small round as it does with an edge left (row PF8003), so the shape doesn't change where the straight part ends. What the ball takes off past the bore, integrated without a kernel: 0.752292 at 6.81, 0.672136 at 8, 0.599274 at 10. The bodies: 70863.615394, 70785.778329 and 70624.529737.
+- solidcore (pin a892a8b7ea): 6.81 is refused, `NoRoom`. 8 and 10 give 70786.255377 and 70625.112491, the round of 3 on the edge's own line, cut by the top rounds. With an edge left it runs the small round along the mitre itself (`top_round_with_cut`), so a sharp mitre comes back all at once.
 - scx: the round along the mitre, or `EdgeUsedUp` by name.
-- Evidence: crates/scx-blend/tests/used_up_edge.rs, the lab's points `top_round_8_with_cut` and `top_round_10_with_cut`. Row: PF10876.
+- Evidence: crates/scx-blend/tests/used_up_edge.rs, the lab's points `top_round_6_81_with_cut` and `top_round_10_with_cut`. Row: PF10876.

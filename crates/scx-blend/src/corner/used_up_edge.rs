@@ -346,7 +346,7 @@ fn wedge(
             let [s, t] = e.ends().map(|v| block.vertex(v).map(scx_brep::Vertex::point));
             matches!((s, t), (Some(s), Some(t)) if near(s, p) && near(t, q) || near(s, q) && near(t, p))
         });
-        found.next().map(|e| e.id())
+        found.next().map(scx_brep::Edge::id)
     };
     let (Some(x), Some(y), Some(wall)) = (from_to(a, b), from_to(a, d), from_to(a, below)) else {
         return Err(refused(u.wall, CreaseError::NoRound));
@@ -387,7 +387,7 @@ fn mitre(
     for x in one
         .iter()
         .filter_map(|&f| body.face(f))
-        .flat_map(|f| f.uses())
+        .flat_map(scx_brep::Face::uses)
     {
         paid(budget, stop)?;
         let e = x.record().edge;
@@ -478,7 +478,12 @@ pub(crate) fn filled(
         // the mitre is one edge again where the end face cut it
         let mut at = BTreeSet::new();
         for m in made.iter().filter(|m| u.pair.contains(&m.edge())) {
-            for x in full.body.face(m.face()).into_iter().flat_map(|f| f.uses()) {
+            for x in full
+                .body
+                .face(m.face())
+                .into_iter()
+                .flat_map(scx_brep::Face::uses)
+            {
                 paid(budget, cx.stop)?;
                 at.extend(
                     full.body
