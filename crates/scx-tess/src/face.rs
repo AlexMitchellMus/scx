@@ -1766,7 +1766,8 @@ fn meet<T>(
         run.pinched = met.pinched;
         // A chord split before that comes back, or one left after its rounds, is refused.
         let old = |side: &[u32; 2]| {
-            let split = |(a, _): &(Again, bool)| a.across.is_none() && a.side == *side;
+            let place = place_of_side(&run.mesh, *side);
+            let split = |(a, _): &(Again, bool)| a.across.is_none() && a.place == place;
             round > CUT_ROUNDS || round > 1 && !lasts(&run.mesh, *side) || asks.iter().any(split)
         };
         if met.along.iter().any(|a| old(&a.side)) || met.doubled.iter().any(old) {
@@ -1779,14 +1780,17 @@ fn meet<T>(
             if !curved(&a.face) {
                 return Err(TessError::Defect(TessDefect::Crack { edge: a.edge }));
             }
-            asks.push((Again::split(a.face, a.side), lasts(&run.mesh, a.side)));
+            asks.push((
+                Again::split(&run.mesh, a.face, a.side),
+                lasts(&run.mesh, a.side),
+            ));
         }
         for &side in &met.doubled {
             // The first curved one held to its edges: a face filled leniently may have the side
             // too, and splitting it there would leave the two that share it.
             let held = |f: &FaceId| ids.binary_search(f).is_ok() && curved(f);
             if let Some(face) = faces_on(&run.mesh, side).find(held) {
-                asks.push((Again::split(face, side), lasts(&run.mesh, side)));
+                asks.push((Again::split(&run.mesh, face, side), lasts(&run.mesh, side)));
             }
         }
         if asks.len() == from {
@@ -1862,19 +1866,33 @@ fn meets(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Vec<PinchedSide>, T
 struct Again {
     face: FaceId,
     side: [u32; 2],
+    /// The side by its ends' places ([`side_key`]): a point inside the face has another index
+    /// once the face is meshed again.
+    place: [[u64; 3]; 2],
     /// The normal of the triangle across the side that the face's own folds back on; `None` to
     /// split the side.
     across: Option<Vec3>,
 }
 
 impl Again {
-    /// `face` meshed again with `side` split.
-    const fn split(face: FaceId, side: [u32; 2]) -> Self {
+    /// `face` meshed again with `side` of `mesh` split.
+    fn split(mesh: &Mesh, face: FaceId, side: [u32; 2]) -> Self {
         Self {
             face,
             side,
+            place: place_of_side(mesh, side),
             across: None,
         }
+    }
+}
+
+/// The places of the ends of `side` of `mesh` ([`side_key`]). The side is a triangle's of it.
+fn place_of_side(mesh: &Mesh, side: [u32; 2]) -> [[u64; 3]; 2] {
+    let [p, q] = side.map(|i| mesh.positions.get(i as usize).copied());
+    match (p, q) {
+        (Some(p), Some(q)) => side_key(p, q),
+        // No triangle has it, so no side is split for it.
+        _ => [[u64::MAX; 3]; 2],
     }
 }
 
@@ -1934,6 +1952,7 @@ fn folded(mesh: &Mesh, points: &Points) -> Vec<Again> {
                         found.push(Again {
                             face: lean.face,
                             side,
+                            place: place_of_side(mesh, side),
                             across: Some(n),
                         });
                     }
@@ -2011,9 +2030,15 @@ fn mend<T>(
         run.points.apart.clear();
         run.points.across.clear();
         let flip = flipped(*face);
-        for &Again { side, across, .. } in group {
+        for &Again {
+            side,
+            place,
+            across,
+            ..
+        } in group
+        {
             match across {
-                None => run.points.apart.push(side),
+                None => run.points.apart.push(place),
                 Some(n) => run.points.across.push((side, if flip { -n } else { n })),
             }
         }
@@ -3458,7 +3483,7 @@ mod tests {
             };
             for _ in 0..2 {
                 let [a, b, _] = run.mesh.triangles[0];
-                let ask = vec![Again::split(id, [a.min(b), a.max(b)])];
+                let ask = vec![Again::split(&run.mesh, id, [a.min(b), a.max(b)])];
                 mend(&body, &spec, ask, &jobs, &mut run, &mut budget, &stop).unwrap();
             }
             // Read off the mesh that stands: a triangle against its surface's normal, at its
@@ -3498,7 +3523,7 @@ mod tests {
                 assert_eq!(round.folds_held.contains(&own), folds, "{id:?} {stale}");
                 assert!(round.folds_held.contains(&other));
                 assert_eq!(round.over_chord, [over(other)], "{id:?} {stale}");
-                let ask = vec![Again::split(id, [0, 1])];
+                let ask = vec![Again::split(&run.mesh, id, [0, 1])];
                 mend(&body, &spec, ask, &jobs, &mut run, &mut budget, &stop).unwrap();
             }
         }
@@ -3603,6 +3628,7 @@ mod tests {
                     vec![Again {
                         face: ids[0],
                         side: [l[0], l[1]],
+                        place: place_of_side(&run.mesh, [l[0], l[1]]),
                         across: None,
                     }]
                 } else {

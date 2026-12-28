@@ -1179,10 +1179,10 @@ fn refinement_error(
         .filter_map(|&t| {
             if shared
                 && !sides(t).into_iter().any(|[a, b]| {
-                    let point = |k: u32| s.mesh.get(k as usize).copied().flatten();
+                    let point = |k: u32| s.at.get(k as usize).copied();
                     point(a)
                         .zip(point(b))
-                        .is_some_and(|(m, n)| s.apart.contains(&[m.min(n), m.max(n)]))
+                        .is_some_and(|(p, q)| s.apart.contains(&side_key(p, q)))
                 })
             {
                 return None;
@@ -2274,9 +2274,11 @@ pub(crate) struct Points {
     /// ring as made ([`crate::shape`] halves one at most [`crate::shape::MOST_RING_SPLITS`]
     /// times).
     pub(crate) ring: Vec<([u32; 2], u8)>,
-    /// Chords to split at their middle, as mesh index pairs, the lower first: sides of this
-    /// face's triangles that another face's are too. Set for one face meshed again.
-    pub(crate) apart: Vec<[u32; 2]>,
+    /// Chords to split at their middle, by their ends' places ([`side_key`]): sides of this
+    /// face's triangles that another face's are too, or this face's own across a thin part of
+    /// it, whose ends may be points inside the face, with no index before it is meshed again
+    /// (PF11286). Set for one face meshed again.
+    pub(crate) apart: Vec<[[u64; 3]; 2]>,
     /// The body's count of vertices, the mesh's first points.
     pub(crate) vertices: usize,
     /// The planar faces with a flat triangle in the last round of the faces, shaped: a later
@@ -4113,11 +4115,22 @@ pub(crate) fn refine(
     let surface = face.surface();
     // A torus bounded apart ([`Rules::is_apart`]).
     let narrow = matches!(surface, Surface::Torus(t) if tighter_round_axis(t));
-    let taper = !rims && cap.is_none() && positive_round(surface);
+    // A spline or procedural face that closes on a point: beside it the rows shrink with the
+    // distance to the point while the wall bends as much along them, so a long triangle folds.
+    // Its centroid makes others as long; its longest side halved ends it (PF11286). Not in a
+    // shaped mesh, whose poles are capped by fans ([`crate::cap`]).
+    let pointed = !rims
+        && cap.is_none()
+        && s.fan.is_none()
+        && s.pole.contains(&true)
+        && matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
+    let taper = pointed || !rims && cap.is_none() && positive_round(surface);
     let mut tris;
     let mut worst: f64;
     let mut round = 0;
     let mut turning = 0;
+    // The folds a pointed face's first turn halved.
+    let mut walking = None;
     // Under a cap the failing triangles' sides are split in place ([`split_sides`]), but on a
     // face with a pole (whose middles, taken off the pole, may fall on an edge through it and
     // leave the first triangulation's slivers there) or one shaped after (which reads a
@@ -4621,8 +4634,11 @@ pub(crate) fn refine(
             if let Some(room) = room {
                 added.truncate(room);
             }
-            // Folds can advance along the rim a cell or two at a time.
-            if (narrow || taper) && only_away && turning < TURNS {
+            // Folds can advance along the rim a cell or two at a time. Beside a pole folds can
+            // also multiply, each halved into more: a walk is never more folds than it began
+            // with, and what grows past that is held to the rounds (PF11286).
+            let walks = !pointed || added.len() <= *walking.get_or_insert(added.len());
+            if (narrow || taper) && walks && only_away && turning < TURNS {
                 turning += 1;
             } else {
                 round += 1;
@@ -5726,9 +5742,8 @@ fn split_apart(s: &mut Points, tris: &[[u32; 3]], surface: &Surface) -> Option<b
     apart.sort_unstable();
     for &[a, b, c] in tris {
         for [p, q] in [[a, b], [b, c], [c, a]] {
-            if let (Some(m), Some(n)) = (*s.mesh.get(p as usize)?, *s.mesh.get(q as usize)?)
-                && apart.binary_search(&[m.min(n), m.max(n)]).is_ok()
-            {
+            let key = side_key(*s.at.get(p as usize)?, *s.at.get(q as usize)?);
+            if apart.binary_search(&key).is_ok() {
                 sides.push([p.min(q), p.max(q)]);
             }
         }
