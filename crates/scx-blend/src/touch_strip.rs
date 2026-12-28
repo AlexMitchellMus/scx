@@ -21,7 +21,7 @@
 //! **What is planned** ([`lines`]), from the topology alone and before any blend: the edges at `P`
 //! are these and no others, the touch line and the edge between `W`'s faces are smooth, the rims
 //! convex, the uprights concave, one of the rims asked, and at `P` itself each rim leaves along its
-//! upright and the same way (within rounding, or 1e-8 where one of them is a fitted curve), the
+//! upright and the same way (within rounding and never past 1e-8, or to 1e-8 where one of them is a fitted curve), the
 //! sides crossing the wall and the rounds there ([`closes`]; the edges' characters are read at their
 //! middles, which says nothing of `P`). No width or size is compared. The line's other end is opened too where it is such a point, and stays
 //! one vertex, a slit's tip, where it is not. Every line the asks end on is planned first; all are
@@ -356,18 +356,20 @@ fn facing(
     })())
 }
 
-/// The most a rim may turn from its upright at a cusp, as a sine, where either is a fitted curve, one
-/// with a recorded accuracy: a tolerance of the recognition's own. It does not prove the two tangent.
-/// What the record allows is no part of it, being of the edge's place alone (a real corner of 0.004
-/// stands on an edge recorded to 9e-6 as well, review 1365A), nor is the rounding they are read with.
+/// The most a rim may turn from its upright at a cusp, as a sine, all told: a tolerance of the
+/// recognition's own. It does not prove the two tangent. Neither what an edge records nor the
+/// rounding it is read with adds to it. A record is of the edge's place alone (a real corner of 0.004
+/// stands on an edge recorded to 9e-6 as well, review 1365A), and the rounding's bound goes with the
+/// size of the coordinates (1.4e-4 for a corner of 1e-4 at 1e8 from the origin, review 1366S).
 ///
 /// Measured on stacked shelves, a corner of a spline column and a round column, their sides upright and
 /// leaning: `2.5e-9` at most near the origin and `4.7e-9` at 1e6 from it, but for the whole spline
 /// column turned, whose far ends reach `3.5e-9` at 5e3 and `1.3e-8` at 1e4, which is no cusp here.
-const FITTED: f64 = 1e-8;
+const DEPARTURE: f64 = 1e-8;
 
-/// Whether edges `a` and `b` leave their vertex `v` the same way and along one line: to [`FITTED`]
-/// where either is fitted, else within [`ROUNDING`] and the rounding of reading them.
+/// Whether edges `a` and `b` leave their vertex `v` the same way and along one line: to
+/// [`DEPARTURE`] where either is a fitted curve, one with a recorded accuracy; else within
+/// [`ROUNDING`] and the rounding of reading them, and never past [`DEPARTURE`] either.
 fn one_way(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> bool {
     let leaving = |e: EdgeId| crate::chain::leaving(body, e, v);
     let (Some((ta, ea)), Some((tb, eb))) = (leaving(a), leaving(b)) else {
@@ -375,9 +377,9 @@ fn one_way(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> bool {
     };
     let fitted = |e: EdgeId| body.edge(e).is_some_and(|e| e.accuracy().is_some());
     let allowed = if fitted(a) || fitted(b) {
-        FITTED
+        DEPARTURE
     } else {
-        ROUNDING + ea + eb
+        DEPARTURE.min(ROUNDING + ea + eb)
     };
     ta.dot(tb) > 0.0 && ta.cross(tb).length() <= allowed
 }

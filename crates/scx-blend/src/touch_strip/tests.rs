@@ -20,8 +20,9 @@ use crate::plan::{BlendAsk, Character, character};
 /// the origin the second rises from the floor by `turn / 2`, and only with `turn` 0 are the three
 /// tangent there. (Polynomial, and linear in `x` to be a ruled face.) All of it `w` times as wide in
 /// `y`: the second roof then rises by `turn / 2w`, and both bend `1 / w^2` as much.
-fn roofs(w: f64, turn: f64) -> Brep {
-    let p = |x: f64, y: f64, z: f64| Point3::new(x, w * y, z);
+/// And all of it moved `aside` along `x`, which turns nothing.
+fn roofs(aside: f64, w: f64, turn: f64) -> Brep {
+    let p = |x: f64, y: f64, z: f64| Point3::new(x + aside, w * y, z);
     let line = |a, b| SewEdge::Line { a, b };
     // the roofs' ends at `x`, out from the line: `z = t^2 + s t` over `y = t` or `-t`
     let rib = |x: f64, y: f64| {
@@ -137,12 +138,12 @@ fn between(b: &Brep, ends: [Point3; 2]) -> EdgeId {
 /// tight a roof may turn over the distance its foot may be off (review 1363L), and is a corner.
 ///
 /// Nor does a recorded accuracy make one of it: it says where the edge is, not how it runs (review
-/// 1365A).
+/// 1365A). Nor how far off it stands: the rounding the edges are read with grows with their
+/// coordinates, here to more than the corners turn (review 1366S).
 #[test]
 fn a_rim_that_leaves_its_upright_at_an_angle_is_no_cusp() {
-    let o = Point3::new(0.0, 0.0, 0.0);
     let doc = Document::default();
-    for (w, turn, wanted) in [
+    let near = [
         (1.0, 0.5, false),
         (1.0, 1e-3, false),
         (1.0, 2e-5, false),
@@ -152,9 +153,17 @@ fn a_rim_that_leaves_its_upright_at_an_angle_is_no_cusp() {
         (0.01, 1.6e-4, false),
         (0.01, 8e-5, false),
         (0.01, 0.0, true),
-    ] {
-        let plain = roofs(w, turn);
-        let second = between(&plain, [o, Point3::new(0.0, -w, 1.0 + 0.5 * turn)]);
+    ]
+    .map(|(w, turn, wanted)| (0.0, w, turn, wanted));
+    let moved = [0.0, 1e5, 1e6, 1e7, 1e8].into_iter().flat_map(|aside| {
+        [(1.0, 2e-6), (0.01, 2e-6), (1.0, 0.0), (0.01, 0.0)]
+            .map(|(w, turn)| (aside, w, turn, turn == 0.0))
+    });
+    for (aside, w, turn, wanted) in near.into_iter().chain(moved) {
+        let at = |x: f64, y: f64, z: f64| Point3::new(x + aside, y, z);
+        let o = at(0.0, 0.0, 0.0);
+        let plain = roofs(aside, w, turn);
+        let second = between(&plain, [o, at(0.0, -w, 1.0 + 0.5 * turn)]);
         for recorded in [None, Some(1e-6), Some(9e-6)] {
             let mut d = plain.edit();
             d.edge_mut(second).unwrap().accuracy = recorded.map(|r| {
@@ -165,13 +174,13 @@ fn a_rim_that_leaves_its_upright_at_an_angle_is_no_cusp() {
             });
             let b = d.finish(&doc).unwrap().0;
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let touch = between(&b, [o, Point3::new(1.0, 0.0, 0.0)]);
+            let touch = between(&b, [o, at(1.0, 0.0, 0.0)]);
             assert_eq!(
                 character(&b, touch, 0.1, &mut budget, &stop),
                 Ok(Character::Smooth),
-                "{w} {turn}: at its middle"
+                "{aside} {w} {turn}: at its middle"
             );
-            for rim in [between(&b, [o, Point3::new(0.0, w, 1.0)]), second] {
+            for rim in [between(&b, [o, at(0.0, w, 1.0)]), second] {
                 let ask = BlendAsk {
                     edges: vec![rim],
                     size: crate::Size::Radius(Length::from_mm(0.1)),
@@ -181,16 +190,16 @@ fn a_rim_that_leaves_its_upright_at_an_angle_is_no_cusp() {
                 assert_eq!(
                     !found.is_empty(),
                     wanted,
-                    "{w} {turn} {recorded:?}: {found:?}"
+                    "{aside} {w} {turn} {recorded:?}: {found:?}"
                 );
             }
         }
     }
 }
 
-/// The asks of one rim of `roofs(1, 0)`, and the body.
+/// The asks of one rim of `roofs(0, 1, 0)`, and the body.
 fn touching() -> (Brep, Vec<BlendAsk>) {
-    let b = roofs(1.0, 0.0);
+    let b = roofs(0.0, 1.0, 0.0);
     let rim = between(&b, [Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 1.0, 1.0)]);
     let ask = BlendAsk {
         edges: vec![rim],

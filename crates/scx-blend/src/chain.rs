@@ -951,7 +951,7 @@ pub(crate) fn touch_read(
 }
 
 /// The unit direction in which edge `e` leaves its end `v`, read on its own side of `v`, and how far
-/// that may turn by the rounding it is read with, as a sine. `None` where it has none, or where both its
+/// that may turn by the rounding it is read with, as a sine. `None` where it has none, or nothing bounds that, or where both its
 /// ends are at `v`. What the edge records of its place says nothing of its direction, and is not read.
 pub(crate) fn leaving(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, f64)> {
     let edge = body.edge(e)?;
@@ -966,9 +966,7 @@ pub(crate) fn leaving(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, f64)
         (b, Approach::Below)
     };
     let tangent = tangent_at(curve, t, side, from_start);
-    tangent
-        .is_read()
-        .then_some((tangent.unit, tangent.rounding))
+    (tangent.is_read() && tangent.rounding.is_finite()).then_some((tangent.unit, tangent.rounding))
 }
 
 /// The edge read at one of its points: the faces in fin order, each one's foot of the

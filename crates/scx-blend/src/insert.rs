@@ -41221,9 +41221,7 @@ impl scx_brep::Located for InsertError {
             Self::WrapKnot { arc, at } => [arc.loci(), at.loci()].concat(),
             Self::NoHeight { vertex, at }
             | Self::RailEnd { vertex, at }
-            | Self::TouchLine { vertex, at } => {
-                [vertex.loci(), at.loci()].concat()
-            }
+            | Self::TouchLine { vertex, at } => [vertex.loci(), at.loci()].concat(),
             Self::WrapOffRound { arc, across, at } => {
                 [arc.loci(), across.loci(), at.loci()].concat()
             }
