@@ -175481,6 +175481,17 @@ A slit with a real gap, and a trim that crosses a line exactly at the common end
 - The pin refuses 9.9 at each of seven seam pairs.
 - Tests: scx-blend `arched_top_taken`. sampled: none. retries: none. slow-downs: none, a read of the two walls' edges where a round is off its face from the start.
 
+## PF11514 as built (12-28, PR #2379 by maxwxyz and our own commits): equal chamfers on both rims of an off-centre hole meet in a ridge
+
+- **The fault.** `bands_before` refused two chamfers from the size at which their bands meet, half the wall, whatever the seams. Two whole rims' chamfers go on past that contact: the two cones meet in a ridge that comes back to the flat.
+- **The author's part.** `chamfer_rims_meet` (`crease.rs`) asks the crease trim's own tests at that decision, `returning_rims` and `walls_past`, with the setback for the radius. Two bores, unequal or mixed sections and a floor above the foot stay refused.
+- **Ours 1.** It let through a wall thinner than one chamfer. Between one and two the rails cross on the flat, and the call was refused while both a thinner and a thicker wall built. `returning_rims` takes two rails that start on the flat and cross on it, and `crossing_meetings` reads the two chamfers as it reads rounds, but only the pair `bands_before` let through: that decision goes with the plan (`RimPair`), with its edges, its size and the first contact of the bands.
+- **Ours 2.** Where the trim refuses that pair after all, `answered` names the size at which the bands first touch, kept from `bands_before`: nothing is searched again. That size builds, but it isn't the largest that does. A stop, a spent budget and any other call's refusal stay as they are. What `bands_before` read is paid from the balance the build goes on with.
+- **Table** (Sample, own closed-form integral, within 2e-5 mm3): 0.5 at 16 seam pairs on walls 0.01, 0.1, 0.3, 0.5 to 0.9999: right at all, refused at all on main. Leaning, 0.5 and 1.5: right at nine of nine. Blind hole, a net disc, a third hole not asked: right, also where a chamfer runs over that third hole. None wrong, none main builds is lost.
+- **Left**: a wall up to the resolution thinner than the chamfer is refused at one or two of 16 pairs, and one up to the resolution thinner than two chamfers at all, by the size that fits. Refused as on main: a third chamfer in the call (another hole, or both rims at the bottom), a net or leaning hole, a disc with an arc for a rim, two holes beside each other, unequal chamfers.
+- solidcore (97225bb2a3) refuses 0.5 at 9.9 and at 9.4 at seven seam pairs (docs/12 `rounds-that-cross-beside-an-off-centre-hole-refused`).
+- Tests: scx-blend `arched_top_taken`, `crease.rs`. sampled: none. retries: none; the size of a refusal is read after the trim's, nothing is built again. slow-downs: two overlapping chamfers of closed edges pay the two sections before their refusal, and the trim's attempt where it refuses.
+
 ## PF11502 as built (12-28, PR #2380 by maxwxyz and our own tests): unequal rounds on both rims of an off-centre hole, taken together wherever one of the two starts off the flat
 
 - **The fault.** With the hole's rim 0.1 from the disc's, a seam decides which round starts off the flat. Where one did and the other did not, `overflow_first` cut the first alone, and that breaks the other's circle: `Corner`, `Interacts` or `TooTight`. Where both did, `returning_rims` asked for one radius.
