@@ -54,8 +54,10 @@
 //!   recorded ([`Recognition`], [`Note::Recognized`]); one that is not stays pending.
 //!
 //! - **Local spline surfaces** on faces (AP242 editions 2–4) are read for open,
-//!   continuous degree-one products in both axes. The build expands explicit
-//!   `LR_B_SPLINE` or `HIERARCHICAL_B_SPLINE` terms on the same parameters,
+//!   continuous patches of degree one in both axes or two in both axes.
+//!   For quadratics, exact knot insertion retains double interior knots.
+//!   The build expands explicit `LR_B_SPLINE` or `HIERARCHICAL_B_SPLINE`
+//!   terms on the same parameters,
 //!   with positive weights and exact unity of the scaled basis. It reports
 //!   [loss of the local basis](Note::LocalRefinementLost) before recognition.
 //!   The grid is limited to 4096 nodes and 65,536 node-term pairs per face.

@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! The first read conversion of ISO 10303-42 locally refined spline surfaces (#939).
+//! Read conversion of ISO 10303-42 locally refined spline surfaces (#939).
 //! A degree-one local B-spline is a hat. In the linear nodal basis of a finer
-//! grid its coefficients are exactly its values at the grid knots. Thus each
+//! grid its coefficients are exactly its values at the grid knots. Quadratic
+//! functions use exact knot insertion instead. In either case each
 //! product expands as an outer product, including products that cross a T.
 //! This is coefficient conversion, with no fitting or plane recognition here.
 
@@ -15,6 +16,8 @@ use scx_p21::{Exchange, Instance, Param};
 
 use super::Recognize;
 use crate::{BuildError, LocalSplineFault as Fault, Note};
+
+mod quadratic;
 
 pub(crate) const LOCAL: &str = "LOCALLY_REFINED_SPLINE_SURFACE";
 pub(crate) const RATIONAL: &str = "RATIONAL_LOCALLY_REFINED_SPLINE_SURFACE";
@@ -79,14 +82,49 @@ pub(crate) fn on_face(
         return Err(fail(Fault::Unsupported));
     }
     let input = Input::read(params, rational).map_err(fail)?;
-    let grid = [input.u.len(), input.v.len()];
-    let work = work(grid, input.controls.len()).map_err(fail)?;
+    // Bound the file's lists before walking the terms. The control grid
+    // can be larger than the distinct knot grid for degree two.
+    let distinct = [input.u.len(), input.v.len()];
+    let terms = input.controls.len();
+    let minimum = work(distinct, terms).map_err(fail)?;
     if rec.stop.is_set() {
         return Err(BuildError::Cancelled);
     }
-    rec.budget.charge(work).map_err(BuildError::Exhausted)?;
+    rec.budget.charge(minimum).map_err(BuildError::Exhausted)?;
+    let first = input.u_terms.first().ok_or_else(|| fail(Fault::Support))?;
+    let degree = local_basis(ex, first)
+        .map_err(fail)?
+        .params()
+        .get(1)
+        .and_then(Param::as_i64);
+    let mut grid = distinct;
+    let mut u_plan;
+    let mut v_plan;
+    let plans = if degree == Some(2) {
+        u_plan = quadratic::Plan::new(input.u.len());
+        v_plan = quadratic::Plan::new(input.v.len());
+        for (u, v) in input.u_terms.iter().zip(input.v_terms) {
+            if rec.stop.is_set() {
+                return Err(BuildError::Cancelled);
+            }
+            u_plan
+                .include(local_basis(ex, u).map_err(fail)?, input.u.len())
+                .map_err(fail)?;
+            v_plan
+                .include(local_basis(ex, v).map_err(fail)?, input.v.len())
+                .map_err(fail)?;
+        }
+        grid = [u_plan.count, v_plan.count];
+        let total = work(grid, terms).map_err(fail)?;
+        rec.budget
+            .charge(total - minimum)
+            .map_err(BuildError::Exhausted)?;
+        Some((&u_plan, &v_plan))
+    } else {
+        None
+    };
     let (b, moved) = input
-        .expand(ex, reader, rec)
+        .expand(ex, reader, rec, plans)
         .map_err(fail)?
         .ok_or(BuildError::Cancelled)?;
     let loss = Note::LocalRefinementLost {
@@ -154,12 +192,26 @@ fn number(p: &Param) -> Result<f64> {
     p.as_f64().ok_or(Fault::Support)
 }
 
+fn local_basis<'a>(ex: &'a Exchange, p: &Param) -> Result<&'a Instance> {
+    let e = p
+        .as_ref_id()
+        .and_then(|id| ex.get(id))
+        .ok_or(Fault::Support)?;
+    if e.is_complex() {
+        return Err(Fault::Unsupported);
+    }
+    if e.name() != "LOCAL_B_SPLINE" {
+        return Err(Fault::Support);
+    }
+    Ok(e)
+}
+
 /// Borrow the lists until their lengths and the product have been checked.
 struct Input<'a> {
     u: &'a [Param],
     v: &'a [Param],
-    u_hats: &'a [Param],
-    v_hats: &'a [Param],
+    u_terms: &'a [Param],
+    v_terms: &'a [Param],
     controls: &'a [Param],
     scales: &'a [Param],
     weights: Option<&'a [Param]>,
@@ -204,11 +256,11 @@ impl<'a> Input<'a> {
         let [du, dv] = list(domain)? else {
             return Err(Fault::Support);
         };
-        let (u_hats, v_hats, controls, scales) =
+        let (u_terms, v_terms, controls, scales) =
             (list(us)?, list(vs)?, list(points)?, list(scales)?);
         let n = controls.len();
         if n < 4
-            || [u_hats.len(), v_hats.len(), scales.len()] != [n; 3]
+            || [u_terms.len(), v_terms.len(), scales.len()] != [n; 3]
             || weights.is_some_and(|w| w.len() != n)
         {
             return Err(Fault::Support);
@@ -216,8 +268,8 @@ impl<'a> Input<'a> {
         Ok(Self {
             u: list(u)?,
             v: list(v)?,
-            u_hats,
-            v_hats,
+            u_terms,
+            v_terms,
             controls,
             scales,
             weights,
@@ -230,19 +282,21 @@ impl<'a> Input<'a> {
         ex: &Exchange,
         reader: &Reader<'_>,
         rec: &Recognize<'_>,
+        plans: Option<(&quadratic::Plan, &quadratic::Plan)>,
     ) -> Result<Option<(BSplineSurface, f64)>> {
         let [du, dv] = self.domain;
         let u = knots(self.u, du)?;
         let v = knots(self.v, dv)?;
-        let mut net = vec![vec![Node::empty(); v.len()]; u.len()];
+        let (rows, cols) = plans.map_or((u.len(), v.len()), |(a, b)| (a.count, b.count));
+        let axes = plans.map(|(a, b)| (a.axis(&u), b.axis(&v)));
+        let mut net = vec![vec![Node::empty(); cols]; rows];
         let at = |p: &Param| p.as_ref_id().ok_or(Fault::Support);
-        let local = |p: &Param| ex.get(at(p)?).ok_or(Fault::Support);
         // A truncated function must be given by its surviving products. Add
         // every term, even if it shares a point or a support with another.
         for (i, (((pu, pv), point), scale)) in self
-            .u_hats
+            .u_terms
             .iter()
-            .zip(self.v_hats)
+            .zip(self.v_terms)
             .zip(self.controls)
             .zip(self.scales)
             .enumerate()
@@ -262,8 +316,11 @@ impl<'a> Input<'a> {
                 return Err(Fault::Weight);
             }
             let point = reader.point(at(point)?).map_err(|_| Fault::Support)?;
-            let us = hat(local(pu)?, &u)?;
-            let vs = hat(local(pv)?, &v)?;
+            let (hu, hv) = (local_basis(ex, pu)?, local_basis(ex, pv)?);
+            let (us, vs) = match &axes {
+                None => (hat(hu, &u)?, hat(hv, &v)?),
+                Some((a, b)) => (a.coefficients(hu, &u)?, b.coefficients(hv, &v)?),
+            };
             let scale = Q::from_f64(scale)?;
             let weight = Q::from_f64(w)?;
             for (row, a) in net.iter_mut().zip(us) {
@@ -282,13 +339,13 @@ impl<'a> Input<'a> {
             }
         }
         let mut moved = 0.0_f64;
-        let mut points = Vec::with_capacity(u.len());
-        let mut weights = self.weights.map(|_| Vec::with_capacity(u.len()));
+        let mut points = Vec::with_capacity(rows);
+        let mut weights = self.weights.map(|_| Vec::with_capacity(rows));
         for row in net {
             if rec.stop.is_set() {
                 return Ok(None);
             }
-            let mut ps = Vec::with_capacity(v.len());
+            let mut ps = Vec::with_capacity(cols);
             let mut ws = Vec::new();
             for node in row {
                 let (p, w) = node.finish(&mut moved)?;
@@ -310,14 +367,18 @@ impl<'a> Input<'a> {
                 .map(|i| if i == 0 || i + 1 == n { 2 } else { 1 })
                 .collect()
         };
+        let (degree, u_mult, v_mult) = match axes {
+            Some((a, b)) => (2, a.mult, b.mult),
+            None => (1, mult(u.len()), mult(v.len())),
+        };
         Ok(Some((
             BSplineSurface {
-                u_degree: 1,
-                v_degree: 1,
+                u_degree: degree,
+                v_degree: degree,
                 points,
                 weights,
-                u_multiplicities: mult(u.len()),
-                v_multiplicities: mult(v.len()),
+                u_multiplicities: u_mult,
+                v_multiplicities: v_mult,
                 u_knots: u,
                 v_knots: v,
                 form: SurfaceForm::Unspecified,
@@ -352,7 +413,7 @@ fn hat(e: &Instance, knots: &[f64]) -> Result<Vec<Q>> {
     let Some([_, degree, ids, mult]) = e.record("LOCAL_B_SPLINE") else {
         return Err(Fault::Support);
     };
-    if e.is_complex() || degree.as_i64() != Some(1) {
+    if degree.as_i64() != Some(1) {
         return Err(Fault::Unsupported);
     }
     let index = |p: &Param| {
@@ -420,8 +481,9 @@ impl Node {
         Ok(())
     }
 
-    /// Exact partition at all nodes proves it on every bilinear cell. Require
-    /// exact output weights, so the positive rational basis is unchanged.
+    /// All coefficients of the scaled sum must be exactly one: the common
+    /// tensor basis then proves unity everywhere. Require exact output
+    /// weights, so the positive rational basis is unchanged.
     /// Then the largest control error bounds the entire map by convexity.
     /// Check both P and the rounded product W*P stored by `NurbsSurface::new`.
     fn finish(self, moved: &mut f64) -> Result<(P3, f64)> {

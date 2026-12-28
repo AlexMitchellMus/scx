@@ -827,3 +827,5 @@ fn a_creased_local_patch_is_treated_as_the_ordinary_net() {
     assert!(crease.contains("Crease"), "{crease}");
     assert_eq!(found, crease);
 }
+
+mod quadratic;
