@@ -640,10 +640,12 @@ fn rim_on_line(
             return Ok(None);
         };
         let starts: Vec<_> = uses.iter().map(|u| u.start().id()).collect();
-        match round_from(&starts, at, line) {
-            Some(part) => part,
-            None => return Ok(None),
-        }
+        let curved = |k: usize| {
+            uses.get(k).is_some_and(|u| {
+                matches!(u.edge().shape(), EdgeShape::Curve { curve, .. } if !matches!(curve, Curve::Line(_)))
+            })
+        };
+        round_from(&starts, at, line).unwrap_or_else(|| run_about(uses.len(), at, curved))
     } else {
         (0..uses.len()).collect()
     };
@@ -688,6 +690,19 @@ fn round_from<V: Ord + Copy>(starts: &[V], at: usize, line: usize) -> Option<Vec
         let on = next.get(starts.get(from)?)?;
         Some((0..back + on).map(|k| (from + k) % n).collect())
     })
+}
+
+/// The uses next to one another about `at` for which `curved` holds, of a loop of `n`: a rim that
+/// touches two sides of the face at vertices, which cut it open, so no part of it closes: the
+/// arc about `at` between two of those sides.
+fn run_about(n: usize, at: usize, curved: impl Fn(usize) -> bool) -> Vec<usize> {
+    let ahead = (1..n).take_while(|k| curved((at + k) % n)).count();
+    let back = (1..n - ahead)
+        .take_while(|k| curved((at + n - k) % n))
+        .count();
+    (0..=ahead + back)
+        .map(|k| (at + n - back + k) % n)
+        .collect()
 }
 
 /// Whether the rim of `edges` stays on one side of the line through `from` square to `axis`,
@@ -1151,6 +1166,17 @@ mod tests {
         assert_eq!(round_from(&starts, 0, 5), Some(vec![6, 7, 0]));
         assert_eq!(round_from(&[0, 1, 2, 3], 1, 3), None);
         assert_eq!(round_from(&starts, 1, 1), None);
+    }
+
+    /// The curved run about a use, over the loop's start and where all of it is curved.
+    #[test]
+    fn the_run_about_a_use_ends_at_straight_sides() {
+        let straight = [2, 3];
+        let run = |at| run_about(6, at, |k| !straight.contains(&k));
+        assert_eq!(run(5), vec![4, 5, 0, 1]);
+        assert_eq!(run(1), vec![4, 5, 0, 1]);
+        assert_eq!(run_about(3, 1, |_| true).len(), 3);
+        assert_eq!(run_about(4, 2, |_| false), vec![2]);
     }
 
     /// A rim of arcs and straight sides, as a rounded slot's: the line its end arcs touch
