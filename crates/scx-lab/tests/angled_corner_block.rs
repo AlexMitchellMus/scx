@@ -105,6 +105,46 @@ fn the_bore_rims_round_runs_over_the_breakout_rounds_in_whole_edges() {
     }
 }
 
+/// PF11516: the bore's rim rounded with nothing else blended after the hole. From about 1.195 the
+/// ball's foot on the cut's round passes onto the wall beside it before the corner's round, a
+/// cylinder that leans to the rim, cuts the round's end; up to 1.39 it does so past the plane
+/// square to the rim at its end. What the round removes is integrated without a kernel, over the
+/// arcs of the balls rolled along the bore under the cut's round and walls, up to the corner's
+/// round (good to 1e-7). The round is three faces from 1.22 on, one up to 1.18.
+#[test]
+fn the_bore_rims_round_rolls_onto_the_wall_before_the_corners_round() {
+    for (size, truth, counts) in [
+        (1.18, 0.623_156, (13, 33, 22)),
+        (1.22, 0.667_804, (15, 37, 24)),
+        (1.25, 0.702_374, (15, 37, 24)),
+        (1.3, 0.762_065, (15, 37, 24)),
+        (1.38, 0.862_984, (15, 37, 24)),
+        (1.4, 0.889_259, (15, 37, 24)),
+    ] {
+        for nurbs in ["off", "on"] {
+            let p: Point = [
+                ("hole", Value::Text("round".to_string())),
+                ("hole_size", Value::Num(size)),
+                ("nurbs", Value::Text(nurbs.to_string())),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+            for mode in [Mode::Sample, Mode::Prove] {
+                let at = format!("rim {size}, nurbs {nurbs}, {mode:?}");
+                let (m, body) = run_mode_body(&load(CASE, &p).unwrap_or_default(), mode);
+                let got = m.volume.map(|(v, _)| BEFORE[0].1 - v);
+                assert!(
+                    got.is_some_and(|r| (r - truth).abs() < 5e-6),
+                    "{at}: {got:?}, not {truth}"
+                );
+                let got = body.map(|b| (b.faces().count(), b.edges().count(), b.vertices().count()));
+                assert_eq!(got, Some(counts), "{at}");
+            }
+        }
+    }
+}
+
 /// Row PF8849: both edges of the corner's chamfer chamfered at its size again, wider together than
 /// it: a ridge, or one plane where that is asked for. The script holds each body to its closed form
 /// and its count of faces before the corner is cut back.
