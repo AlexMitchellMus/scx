@@ -176083,3 +176083,10 @@ scx-local `replace/seam_end.rs`, on PF9303 slice 2.
 - Still refused by name, by both: the pocket of a slope that leaves the riser at one corner only, and an end without a second lean that starts exactly at the corner.
 - Tests: scx-offset `ends_run_on.rs`, scx-local `runs_on/tests.rs`. sampled: none. retries: none. slow-downs: every direct move of flat faces into the stock reads the corners of the faces moved, and every edit reads them once more for the warning.
 - Measured on 13,824 pushes into a notch, against main: 124 refusals are bodies now, and nothing else changes. All 124 have a lip. In 14 of them it is 4.7e-10 mm³, which both volume tests accept (the one for an end that stops flush, and the one for an end that runs on). By volume 740 of the pushes leave a lip, and 716 of them say so.
+
+## PF10619 step 1 as built (2026-12-28), PR #2315 (maxwxyz), part of #933: free planes, axes and points in a STEP file
+- `write::Part::construction` takes named planes, directed axes and points in the part's frame (`write::Construction`), with or without bodies beside them. The writer makes one `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` a part, tied to the part's shape as the PMI writer ties a centre's axis, in every edition of AP242. Read back they are the part's list in `ProductTree::construction`, never bodies: the mirror of decision 5 of #436.
+- In a split export the list is in the part's own file, or in the structure file where the part has no body. A file of construction geometry alone is a file.
+- Refused by name, with the part and the item, in the plan as in the write: a number that is not finite, and the first item past `MAX_CONSTRUCTION` (100,000 a file, what the reader lists). The stop is looked at before each item.
+- Two items alike stay two. PMI does not refer to these items yet, and curves are the next step (PF11258).
+- Tests: scx-step `tests/write/construction.rs`; `tests/write/shared_plate.rs` is PR #2278 (PF11189), the first test of #935. sampled: none. retries: none. slow-downs: none.
