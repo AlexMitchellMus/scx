@@ -1522,10 +1522,10 @@ fn mid_link(
 /// Rows `PF4360` (the pin's #31876, `support_plan`), `PF11516`: whether the smooth crossing `l`
 /// of a rail of `run` lies short of the end faces at `v` where the end faces cut the round there:
 /// the faces at `v` other than the run's own, each a plane or a cylinder with the crossing on its
-/// material side by more than `tol`. An end face slanted to the edge leaves a rail's crossing
-/// behind the End's plane square to the edge ([`ahead_of_cap`]) while the ball still rolls on
-/// over the seam before the end face cuts it. A NURBS face is the plane or cylinder it is proved
-/// to be, held `tol` farther off.
+/// material side by more than `tol`, and the run coming to it from that side. An end face slanted
+/// to the edge leaves a rail's crossing behind the End's plane square to the edge
+/// ([`ahead_of_cap`]) while the ball still rolls on over the seam before the end face cuts it. A
+/// NURBS face is the plane or cylinder it is proved to be, held `tol` farther off.
 #[allow(clippy::too_many_arguments)]
 fn inside_end_faces(
     body: &Brep,
@@ -1536,9 +1536,21 @@ fn inside_end_faces(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, PlanError> {
+    /// The sine under which the edge runs along an end face, on neither side of it: far above
+    /// the rounding of two unit vectors.
+    const ALONG: f64 = 1e-9;
     let Some(cut) = end_faces(body, run, v, l) else {
         return Ok(false);
     };
+    let (Some(at), Some(into)) = (
+        body.vertex(v).map(|x| lifted(x.point())),
+        crate::runout::leaving(body, run.at_vertex(body, v), v).map(|d| d.map(Ivl::from)),
+    ) else {
+        return Ok(false);
+    };
+    // the run comes to an end face from its material side: a wall the run stands on it comes to
+    // from outside, and a crossing behind that wall is past the round's end, not short of it
+    let from_inside = |out: Vec3<Ivl>| out.dot(into).hi < -ALONG;
     for (f, inward) in cut {
         let read = match crate::flat::read_as(body, f, tol, budget, stop) {
             Ok(read) => read,
@@ -1559,7 +1571,9 @@ fn inside_end_faces(
                     origin: end.origin,
                     out: end.normal,
                 };
-                end.is_past(p, stands_within(run, l), clear) && section_clear(run, l, &wall, clear)
+                from_inside(end.normal)
+                    && end.is_past(p, stands_within(run, l), clear)
+                    && section_clear(run, l, &wall, clear)
             }),
             Surface::Cylinder(c) => {
                 let (origin, axis) = (c.frame().origin(), (*c.frame().z()).map(Ivl::from));
@@ -1579,7 +1593,12 @@ fn inside_end_faces(
                     radius,
                     within,
                 };
-                short && section_clear(run, l, &wall, clear)
+                // square to the axis, away from it, of about unit length
+                let away = (at - lifted(origin)).cross(axis);
+                let away = axis.cross(away) / (axis.norm() * away.norm());
+                from_inside(if within { away } else { -away })
+                    && short
+                    && section_clear(run, l, &wall, clear)
             }
             _ => false,
         };
