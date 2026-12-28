@@ -487,7 +487,8 @@ fn offset_ending(
 /// halved where the enclosure does not prove them, down to `2^-10` of the way: past a fold the
 /// offset is no surface to continue onto. An edge that needs more finds the net ends short.
 ///
-/// The work charged is one unit a step.
+/// The work charged is one unit a step, and one for every [`CONTROLS`] of the continued meridian,
+/// whether it is taken or not ([`on_its_side`]).
 ///
 /// # Errors
 ///
@@ -579,25 +580,66 @@ pub fn continued_along_meridian(
         };
         Arc::new(g.restrict(&cut).map_err(RevolvedError::Net)?)
     };
-    // The offset reads the generator's half-plane off its controls ([`Meridian::new`]), which
-    // may pass the axis where the curve itself does not: no continuation there. An end that is a
-    // pole stands off the axis by a rounding, on either side of it, and only that is allowed here
-    // (row PF10695). The offset's bound holds it, on this side as on the other: [`Meridian::new`]
-    // reads such an end as a pole, its offset is put on the axis, and how far the net's own
-    // points there are from the axis is in the bound ([`normals`], `Off::moved`).
-    let clear = as_read(&made).is_some_and(|r| {
-        let off = |p: &[f64; 3]| Point3::from_array(*p) - read.centre;
-        let points = r.profile.points();
-        let far = points.iter().map(|p| off(p).length()).fold(0.0, f64::max);
-        let rounding = gamma(32) * (read.centre.to_vec().length() + far);
-        let last = points.len().saturating_sub(1);
-        points.iter().enumerate().all(|(j, p)| {
-            let least = if j == 0 || j == last { -rounding } else { 0.0 };
-            off(p).dot(read.x) >= least
-        })
-    });
+    let clear = match as_read(&made) {
+        Some(r) => on_its_side(&r, &read, budget, stop)?,
+        None => false,
+    };
     let base = if clear { Surface::Nurbs(made) } else { source };
     Ok(Some((base, turn, owed)))
+}
+
+/// The controls of a meridian [`on_its_side`] reads for one unit of work.
+const CONTROLS: usize = 64;
+
+/// Whether the offset may be made of the continued net `made`: its meridian's controls stand on the
+/// near side of the axis of `source`, the net continued. The offset reads the half-plane off them
+/// ([`Meridian::new`]), and they may pass the axis where the curve itself does not.
+///
+/// An end that is a pole stands off the axis by a rounding, on either side of it (row PF10695), so
+/// an end control alone may pass it, under two conditions. By no more than the rounding of a point
+/// placed from the axis's; and no farther from the axis than half of what [`Meridian::new`] takes
+/// for a pole, about the same axis it reads. The first is the larger far from the origin: 4e-6 mm
+/// for a net of 10 mm at `2^30`, where the pole test takes 1e-8. With the second the offset reads
+/// the end as a pole, or refuses for another reason: it puts that end of the offset on the axis, and how
+/// far the net's own points there are from the axis is in the bound ([`normals`], `Off::moved`).
+///
+/// The work charged is one unit for every [`CONTROLS`] read.
+fn on_its_side(
+    made: &NurbsRevolution,
+    source: &NurbsRevolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halted> {
+    let points = made.profile.points();
+    let last = points.len().saturating_sub(1);
+    // the longest reach from the source's centre and from the net's own, and the ends past the
+    // axis: how far past, and how far from the net's own axis
+    let (mut from_source, mut from_own) = (0.0_f64, 0.0_f64);
+    let (mut low, mut high) = ((0.0_f64, 0.0_f64), (0.0_f64, 0.0_f64));
+    for (block, some) in points.chunks(CONTROLS).enumerate() {
+        stop.check().map_err(|_| Halted::Stopped)?;
+        budget.charge(1).map_err(|_| Halted::Exhausted)?;
+        for (j, p) in (block * CONTROLS..).zip(some) {
+            let p = Point3::from_array(*p);
+            let (off, own) = (p - source.centre, p - made.centre);
+            from_source = from_source.max(off.length());
+            from_own = from_own.max(own.length());
+            let out = off.dot(source.x);
+            if out >= 0.0 {
+                continue;
+            }
+            if j != 0 && j != last {
+                return Ok(false);
+            }
+            let end = if j == 0 { &mut low } else { &mut high };
+            *end = (-out, (own - made.z * own.dot(made.z)).length());
+        }
+    }
+    let rounding = gamma(32) * (source.centre.to_vec().length() + from_source);
+    let pole = 0.5 * PLANE * from_own;
+    Ok([low, high]
+        .iter()
+        .all(|&(out, radius)| out <= rounding && radius <= pole))
 }
 
 /// Why [`reach`] ended before it was done.

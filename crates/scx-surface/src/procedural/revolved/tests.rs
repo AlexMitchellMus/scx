@@ -1149,10 +1149,11 @@ fn a_meridian_is_continued_up_to_its_offsets_fold_whichever_way_the_net_runs() {
 
 /// Row PF10695: a ball's cap, whose pole stands off the axis by a rounding on one side or the
 /// other. Its meridian is continued past the rim either way; with the last control 1e-11 or a
-/// hundredth past the axis it is not.
+/// hundredth past the axis it is not. Nor is it where a rounding far from the origin is more than
+/// the offset takes for a pole: at 2^22 mm the one is 1.5e-8 and the other 7e-9.
 #[test]
 fn a_poles_rounding_does_not_stop_the_continuation() {
-    let grown = |pole: f64| {
+    let grown = |far: f64, pole: f64| {
         let w = FRAC_1_SQRT_2;
         let turn = [
             (1.0, 0.0),
@@ -1171,8 +1172,8 @@ fn a_poles_rounding_does_not_stop_the_continuation() {
         for (i, (c, s)) in turn.into_iter().enumerate() {
             for (r, z, v) in meridian {
                 // a pole is one point in every row
-                let (c, s) = if r.abs() < 1e-9 { (1.0, 0.0) } else { (c, s) };
-                points.push([r * c, r * s, z]);
+                let (c, s) = if r.abs() < 1e-7 { (1.0, 0.0) } else { (c, s) };
+                points.push([far + r * c, r * s, z]);
                 weights.push(if i % 2 == 1 { v * w } else { v });
             }
         }
@@ -1203,8 +1204,59 @@ fn a_poles_rounding_does_not_stop_the_continuation() {
         };
         b.domain().y_min() < 0.0
     };
-    assert!(grown(0.0) && grown(4.0e-15) && grown(-4.0e-15));
-    assert!(!grown(-1.0e-11) && !grown(-0.01));
+    assert!(grown(0.0, 0.0) && grown(0.0, 4.0e-15) && grown(0.0, -4.0e-15));
+    assert!(!grown(0.0, -1.0e-11) && !grown(0.0, -0.01));
+    // 5e-10 and 9.3e-9 past it there
+    let far = f64::from(1 << 22);
+    let least = far - far.next_down();
+    assert!(grown(far, 0.0) && grown(far, -least) && !grown(far, -20.0 * least));
+}
+
+/// Row PF10695: the walk over a continued meridian's controls is paid and can be stopped, whether
+/// the continuation is taken or not.
+#[test]
+fn the_walk_over_a_continued_meridian_is_paid_and_stopped() {
+    let count = 1_000_u32;
+    let top = f64::from(count - 1);
+    // a wall of radius 5, its control numbered `at` moved to the radius `to`
+    let wall = |moved: Option<(u32, f64)>| {
+        let points: Vec<[f64; 3]> = (0..count)
+            .map(|j| {
+                let r = moved.filter(|m| m.0 == j).map_or(5.0, |m| m.1);
+                [r, 0.0, f64::from(j)]
+            })
+            .collect();
+        let knots = [vec![0.0], (0..count).map(f64::from).collect(), vec![top]].concat();
+        let ring = |r: f64| Vec3::new(r, 0.0, 0.0);
+        NurbsRevolution {
+            centre: Point3::new(0.0, 0.0, 0.0),
+            z: Vec3::Z,
+            x: Vec3::X,
+            rows: vec![ring(5.0)],
+            ratios: vec![1.0],
+            radius: 5.0,
+            profile: NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap(),
+            slack: 0.0,
+        }
+    };
+    let source = wall(None);
+    let end = Some((count - 1, -1.0e-14));
+    for (made, taken, blocks) in [
+        (wall(None), true, 16),
+        (wall(end), true, 16),
+        (wall(Some((count - 1, -1.0))), false, 16),
+        (wall(Some((900, -1.0e-14))), false, 15),
+    ] {
+        let mut budget = Budget::unlimited();
+        let got = on_its_side(&made, &source, &mut budget, &Stop::new());
+        assert_eq!((got, budget.used()), (Ok(taken), blocks));
+        let short = on_its_side(&made, &source, &mut Budget::new(blocks - 1), &Stop::new());
+        assert_eq!(short, Err(Halted::Exhausted));
+        let stop = Stop::new();
+        stop.set();
+        let stopped = on_its_side(&made, &source, &mut Budget::unlimited(), &stop);
+        assert_eq!(stopped, Err(Halted::Stopped));
+    }
 }
 
 /// Row PF5101: a torus's image over a turn that starts beside a quarter has a span as short as

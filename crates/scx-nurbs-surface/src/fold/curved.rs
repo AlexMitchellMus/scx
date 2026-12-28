@@ -1293,7 +1293,7 @@ struct Search<'a> {
     creases: [Vec<(usize, f64)>; 2],
     /// Three directions square to one another, the last the one the net is thinnest along.
     frame: [Vec3; 3],
-    /// [`NurbsSurface::ends_at_one_point`].
+    /// [`NurbsSurface::ends_at_one_point`], read as the search starts.
     one_point: [[Option<f64>; 2]; 2],
     made: BTreeMap<Key, Option<Rc<Made>>>,
     sides: BTreeMap<Key, TrimSide>,
@@ -1677,6 +1677,9 @@ impl Search<'_> {
         side: &mut dyn FnMut(Extent2d) -> TrimSide,
         budget: &mut Budget,
     ) -> Result<CurvedFold> {
+        self.one_point = self
+            .surface
+            .ends_at_one_point(self.zone, self.stop, budget)?;
         let [nu, nv] = self.spans;
         // the largest cells first: a wide fold is found in few
         let all = || (0..nu).flat_map(|u| (0..nv).map(move |v| [u, v])).collect();
@@ -1873,24 +1876,28 @@ impl NurbsSurface<3> {
     }
 
     /// For the net's row at the low and the high end of u, and of v, how far it stands off one
-    /// point: 0 where it is one as numbers ([`Self::one_point_exactly`]); where it is one point's
-    /// products by the weights, rounded, what they stand off it ([`Self::rows_rounding`]), if that
-    /// is less than [`ROUNDED`] zones; `None` for any other row.
-    fn ends_at_one_point(&self, zone: f64) -> [[Option<f64>; 2]; 2] {
-        let domain = self.domain();
-        [
-            (ParamAxis::V, [domain.x_min(), domain.x_max()]),
-            (ParamAxis::U, [domain.y_min(), domain.y_max()]),
-        ]
-        .map(|(along, ends)| {
-            ends.map(|at| {
-                if self.one_point_exactly(along, at) {
-                    return Some(0.0);
-                }
-                let by = self.rows_rounding(along, &[at])?.by;
-                (by < ROUNDED * zone).then_some(by)
-            })
-        })
+    /// point ([`Self::end_row_stands`]): 0 where it is one as numbers; where it is one point's
+    /// products by the weights, rounded, what they stand off it, if that is less than [`ROUNDED`]
+    /// zones; `None` for any other row. `budget` is charged a unit a block of controls, about
+    /// what one is elsewhere in the search, and `stop` asked, before each is read.
+    fn ends_at_one_point(
+        &self,
+        zone: f64,
+        stop: &Stop,
+        budget: &mut Budget,
+    ) -> Result<[[Option<f64>; 2]; 2]> {
+        let mut pay = || {
+            stop.check().map_err(NurbsSurfaceError::Stopped)?;
+            charge(budget, 1)
+        };
+        let mut stands = [[None; 2]; 2];
+        // the row at an end of u runs along v, and the other way round
+        for (along, ends) in [ParamAxis::V, ParamAxis::U].into_iter().zip(&mut stands) {
+            for (high, end) in [false, true].into_iter().zip(ends) {
+                *end = self.end_row_stands((along, high), ROUNDED * zone, &mut pay)?;
+            }
+        }
+        Ok(stands)
     }
 
     /// How far the partial along `axis` jumps at most across the knot numbered `at`, the last of
@@ -2011,7 +2018,7 @@ impl NurbsSurface<3> {
             made: BTreeMap::new(),
             sides: BTreeMap::new(),
             frame: self.frame(),
-            one_point: self.ends_at_one_point(zone),
+            one_point: [[None; 2]; 2],
             probed: Vec::new(),
         };
         let spans = first.as_ref().map_or(search.places.len(), Vec::len);
@@ -2320,6 +2327,12 @@ mod tests {
         [s.swapped(), r.swapped(), r, s.clone()]
     }
 
+    /// Where the ends of `s` stand, with all the work asked for.
+    fn stands_at(s: &NurbsSurface<3>) -> [[Option<f64>; 2]; 2] {
+        s.ends_at_one_point(ZONE, &Stop::new(), &mut Budget::unlimited())
+            .unwrap()
+    }
+
     /// A quarter of a ball's cap of radius `r` about the origin, its rim at `v = 0` and its apex
     /// at `v = 1`, a row of one point.
     fn cap(r: f64) -> NurbsSurface<3> {
@@ -2341,7 +2354,7 @@ mod tests {
     fn only_a_row_of_one_point_is_taken_for_one() {
         let first = |s: &NurbsSurface<3>| {
             let mut cell = Cell::new(s.local_patches().unwrap().remove(0));
-            cell.one_point = s.ends_at_one_point(ZONE);
+            cell.one_point = stands_at(s);
             cell
         };
         let flat = quadratic([0.0, 0.5, 1.0].map(|u| {
@@ -2375,7 +2388,7 @@ mod tests {
             let k = |a| flat.knot_vector(a).clone();
             let edge = NurbsSurface::new(k(ParamAxis::U), k(ParamAxis::V), net, None).unwrap();
             for s in four_ways(&edge) {
-                assert_eq!(s.ends_at_one_point(ZONE), [[None; 2]; 2], "{long}");
+                assert_eq!(stands_at(&s), [[None; 2]; 2], "{long}");
                 assert!(at_one_point(&first(&s)).is_none(), "{long}");
             }
         }
@@ -2387,7 +2400,7 @@ mod tests {
     fn a_large_cap_s_pole_is_one() {
         for r in [1.0, 100.0, 1e3, 2e3, 4e3] {
             for s in four_ways(&moved(&cap(r), |p| turned(p, 3.0))) {
-                let stands = s.ends_at_one_point(ZONE);
+                let stands = stands_at(&s);
                 let given: Vec<f64> = stands.iter().flatten().copied().flatten().collect();
                 let mut budget = Budget::unlimited();
                 let got = s.curved_fold(ZONE, &mut |_| TrimSide::Inside, &Stop::new(), &mut budget);
@@ -2402,7 +2415,7 @@ mod tests {
     #[test]
     fn a_row_off_its_point_by_more_than_its_products_rounding_is_none() {
         let near = moved(&cap(1.0), |p| turned(p, 3.0));
-        let stands = |s: &NurbsSurface<3>| s.ends_at_one_point(ZONE)[1][1];
+        let stands = |s: &NurbsSurface<3>| stands_at(s)[1][1];
         assert!(stands(&near).is_some_and(|by| by > 0.0 && by < 1e-14));
         let of = |points, stored| {
             let net = |p| Net::new(3, 3, p).unwrap();
@@ -2432,6 +2445,123 @@ mod tests {
             let by = s.rows_rounding(ParamAxis::U, &[end]).unwrap().by;
             assert!(by > 1e-12, "{by}");
             assert_eq!(stands(&s), None);
+        }
+    }
+
+    /// Row PF10695: the reading of a long row is paid a block at a time and stops where it is told to,
+    /// also where the row misses late; and it finds what the readings with no budget do.
+    #[test]
+    fn a_long_row_s_reading_is_paid_and_stopped() {
+        let long = 5_000_u32;
+        let blocks = |n: u32| u64::from(n.div_ceil(64));
+        let knots = {
+            let inner = (0..long).map(f64::from);
+            let ends = [vec![0.0], vec![f64::from(long - 1)]];
+            KnotVector::new(
+                1,
+                [ends[0].clone(), inner.collect(), ends[1].clone()].concat(),
+            )
+        }
+        .unwrap();
+        let two = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        // the row at the low v the products of one point, the other a line; `late` changes the
+        // last product
+        let q = [0.1, 0.7, -1.3];
+        let sheet = |weight: &dyn Fn(u32) -> f64, late: bool| {
+            let (mut products, mut weights) = (Vec::new(), Vec::new());
+            for i in 0..long {
+                let w = weight(i);
+                let mut row = q.map(|x| x * w);
+                if late && i + 1 == long {
+                    row[2] = row[2].next_up().next_up().next_up();
+                }
+                products.extend([row, [f64::from(i) * w, 5.0 * w, 0.0]]);
+                weights.extend([w, w]);
+            }
+            let net = Net::new(long as usize, 2, products).unwrap();
+            let weights = Net::new(long as usize, 2, weights).unwrap();
+            NurbsSurface::from_homogeneous(knots.clone(), two(), net, weights).unwrap()
+        };
+        let uneven = |i: u32| 1.0 + f64::from(i % 7) / 10.0;
+        for (name, s, one, least) in [
+            ("as numbers", sheet(&|_| 1.0, false), true, blocks(long - 1)),
+            ("rounded", sheet(&uneven, false), true, 4 * blocks(long)),
+            ("a late miss", sheet(&uneven, true), false, 3 * blocks(long)),
+        ] {
+            for (turned, s) in [(false, s.clone()), (true, s.swapped())] {
+                let what = format!("{name}, turned {turned}");
+                let side = (if turned { ParamAxis::V } else { ParamAxis::U }, false);
+                let read = |pay: &mut dyn FnMut() -> Result<()>| s.end_row_stands(side, 1e-12, pay);
+                let mut paid = 0;
+                let got = read(&mut || {
+                    paid += 1;
+                    Ok(())
+                });
+                let got = got.unwrap();
+                assert_eq!(got.is_some(), one, "{what}");
+                assert!(paid >= least && paid <= 16 * blocks(long), "{what}: {paid}");
+                let exactly = s.one_point_exactly(side.0, 0.0);
+                let products = s.rows_rounding(side.0, &[0.0]).map(|r| r.by);
+                assert_eq!(got, if exactly { Some(0.0) } else { products }, "{what}");
+                // stopped at any block, it reads no further
+                for at in [1, 2, paid / 2, paid] {
+                    let mut asked = 0;
+                    let got = read(&mut || {
+                        asked += 1;
+                        if asked == at {
+                            return Err(NurbsSurfaceError::Stopped(scx_num::budget::Stopped));
+                        }
+                        Ok(())
+                    });
+                    assert!(matches!(got, Err(NurbsSurfaceError::Stopped(_))), "{what}");
+                    assert_eq!(asked, at, "{what}");
+                }
+                // a grant that ends in it, and a flag set before it
+                let ends =
+                    |stop: &Stop, budget: &mut Budget| s.ends_at_one_point(ZONE, stop, budget);
+                let mut all = Budget::unlimited();
+                ends(&Stop::new(), &mut all).unwrap();
+                assert!(all.used() >= paid, "{what}");
+                ends(&Stop::new(), &mut Budget::new(all.used())).unwrap();
+                let short = ends(&Stop::new(), &mut Budget::new(paid / 2));
+                assert!(
+                    matches!(short, Err(NurbsSurfaceError::Exhausted(_))),
+                    "{what}"
+                );
+                let stop = Stop::new();
+                stop.set();
+                let stopped = ends(&stop, &mut Budget::unlimited());
+                assert!(
+                    matches!(stopped, Err(NurbsSurfaceError::Stopped(_))),
+                    "{what}"
+                );
+            }
+        }
+    }
+
+    /// Row PF10695: the caller's grant spent on the ends' rows is an error of the caller's, not an
+    /// answer; the same search with enough ends.
+    #[test]
+    fn a_grant_spent_on_the_ends_is_no_answer() {
+        for s in four_ways(&moved(&cap(1e3), |p| turned(p, 3.0))) {
+            let fold = |budget: &mut Budget| {
+                s.curved_fold(ZONE, &mut |_| TrimSide::Inside, &Stop::new(), budget)
+            };
+            let mut all = Budget::unlimited();
+            assert_eq!(fold(&mut all).unwrap(), CurvedFold::NotFound);
+            let mut before = Budget::unlimited();
+            let left = s.unsettled(ZONE, &mut before).unwrap();
+            assert!(left.is_none_or(|l| !l.is_empty()), "settled with no search");
+            let mut ends = Budget::unlimited();
+            s.ends_at_one_point(ZONE, &Stop::new(), &mut ends).unwrap();
+            assert!(ends.used() > 1);
+            for more in [1, ends.used() - 1, ends.used()] {
+                let got = fold(&mut Budget::new(before.used() + more));
+                assert!(
+                    matches!(got, Err(NurbsSurfaceError::Exhausted(_))),
+                    "{got:?}"
+                );
+            }
         }
     }
 
