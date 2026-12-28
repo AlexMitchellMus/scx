@@ -69,7 +69,7 @@ use scx_surface::{
 };
 
 use crate::cells::{self, Labels, Membership, Partner, Pick, Rule, pick};
-use crate::classify::{Class, Classes, Joins, material_back};
+use crate::classify::{Class, Classes, Joins, material_back, step};
 use crate::contact::size_of;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, flat_within, one_run, poles};
@@ -752,13 +752,78 @@ impl Place {
     }
 }
 
-/// Whether a record on the pair `faces` covers what goes with the dropped copy `goes` of a strip of
-/// theirs: one that names that piece, and so is of all it held. A record at one place of the pair (a
-/// weld's, a dip's) or on other pieces of it is of another lump (PF9846).
-pub(crate) fn covered(faces: [FaceId; 2], goes: FaceId, recorded: &[([FaceId; 2], Place)]) -> bool {
-    recorded.iter().any(|(pair, place)| {
-        *pair == faces && matches!(place, Place::Pieces(named) if named.contains(&goes))
-    })
+/// What the records and warnings above a strip's lump say already, each read once (PF9846): the
+/// pieces a record names, with its pair of faces, and the removals said of each entity.
+///
+/// A record covers what goes with the dropped copy of a strip where it is on the strip's pair and
+/// names that piece, and so is of all it held. One at one place of the pair ([`Place::Ball`]: a
+/// weld's, a dip's) or on other pieces of it is of another lump.
+///
+/// Each entry and each question is charged, and the stop asked, before it is read.
+#[derive(Debug, Default)]
+pub(crate) struct Told {
+    pieces: BTreeSet<([FaceId; 2], FaceId)>,
+    removals: BTreeSet<(Entity, Removal)>,
+}
+
+impl Told {
+    pub(crate) fn read(
+        recorded: &[([FaceId; 2], Place)],
+        warnings: &[Warning],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, BooleanError> {
+        let mut told = Self::default();
+        for (pair, place) in recorded {
+            step(budget, stop)?;
+            let Place::Pieces(named) = place else {
+                continue;
+            };
+            for &p in named {
+                step(budget, stop)?;
+                told.pieces.insert((*pair, p));
+            }
+        }
+        for w in warnings {
+            step(budget, stop)?;
+            if let WarningKind::FeatureRemoved { how } = w.kind {
+                told.removals.insert((w.entity, how));
+            }
+        }
+        Ok(told)
+    }
+
+    /// Whether a record on the pair `faces` names the dropped piece `goes`.
+    pub(crate) fn covers(
+        &self,
+        faces: [FaceId; 2],
+        goes: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, BooleanError> {
+        step(budget, stop)?;
+        Ok(self.pieces.contains(&(faces, goes)))
+    }
+
+    /// Says after `warnings` that `piece` went, `how`, unless that is said already.
+    pub(crate) fn say(
+        &mut self,
+        warnings: &mut Vec<Warning>,
+        piece: FaceId,
+        how: Removal,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BooleanError> {
+        step(budget, stop)?;
+        let entity = Entity::Face(piece);
+        if self.removals.insert((entity, how)) {
+            warnings.push(Warning {
+                entity,
+                kind: WarningKind::FeatureRemoved { how },
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Whether a record above already holds the piece `short` removed (PF3679, PF3794): a
@@ -1901,12 +1966,17 @@ fn selected(
     }
     // PF3958 (the 12-12 sub-resolution rule): each strip's lump goes, a solid one left out
     // and a void one filled ([`crate::removed::strip_copies`]). But for a lump a record above
-    // covers ([`covered`]: a film's, a dent's, PF3875), the dropped copies are named and the
+    // covers ([`Told`]: a film's, a dent's, PF3875), the dropped copies are named and the
     // result records the lumps of each pair of faces once, their areas summed, the volume
     // bounded as a film's (PF7598), as thick as the strips' own gap where that is past the zone
     // (PF6749). A removal named on another piece of either face (a corner's sliver, PF3279), or
     // in one place of the pair, does not stand for the lump.
     let mut lumps: BTreeMap<([FaceId; 2], Removal), Lumps> = BTreeMap::new();
+    let mut told = if strip_copies.is_empty() {
+        Told::default()
+    } else {
+        Told::read(&recorded, &warnings, budget, stop)?
+    };
     for copy in &strip_copies {
         let [pa, pb] = copy.pieces;
         let (stands, goes) = if copy.b_stands { (pb, pa) } else { (pa, pb) };
@@ -1915,7 +1985,7 @@ fn selected(
         }
         // Read before any lump is noted: a pair may lose one lump and have another filled, where
         // its planes cross inside a strip (PF9846), and each has a record.
-        if said.contains(&copy.faces) || covered(copy.faces, goes, &recorded) {
+        if said.contains(&copy.faces) || told.covers(copy.faces, goes, budget, stop)? {
             continue;
         }
         for how in copy.how.into_iter().flatten() {
@@ -1931,13 +2001,7 @@ fn selected(
     }
     for ((faces, how), (areas, depth, goes)) in lumps {
         for &p in &goes {
-            let warning = Warning {
-                entity: Entity::Face(p),
-                kind: WarningKind::FeatureRemoved { how },
-            };
-            if !warnings.contains(&warning) {
-                warnings.push(warning);
-            }
+            told.say(&mut warnings, p, how, budget, stop)?;
         }
         recorded.push((faces, Place::Pieces(goes)));
         lump_volume(ops, faces, areas, depth).note(&mut m.draft, how, areas.iter().sum());

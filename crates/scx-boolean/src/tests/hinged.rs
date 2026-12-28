@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, Entity, FaceId, RegionId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -18,13 +18,13 @@ use scx_planar::{Region, Segment};
 use scx_testkit::bodies::made::{Span, extrude};
 
 use super::run;
-use crate::build::{Place, covered, kept_apart};
+use crate::build::{Place, Told, kept_apart};
 use crate::cells::{Labels, Rule};
 use crate::classify::{Class, Classes, Reading, Strips, classify, strips};
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
 use crate::imprint::{Dangling, Imprint, imprint};
-use crate::plane_strip::witness;
+use crate::plane_strip::{BLOCK, witness};
 use crate::{BooleanError, BooleanOp, NoItems, boolean};
 
 /// The section `points` (x, then z), extruded over `y`.
@@ -416,9 +416,149 @@ fn each_wall_s_strip_is_named_with_its_own_record() {
 #[test]
 fn only_a_record_of_the_dropped_piece_covers_its_lump() {
     let [f, g, h, goes, other] = [1, 2, 3, 20, 21].map(FaceId::from_raw);
-    let said = |pair, place| covered([f, g], goes, &[(pair, place)]);
+    let said = |pair, place| {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let told = Told::read(&[(pair, place)], &[], &mut budget, &stop).unwrap();
+        told.covers([f, g], goes, &mut budget, &stop).unwrap()
+    };
     assert!(said([f, g], Place::Pieces(vec![other, goes])));
     assert!(!said([f, g], Place::Pieces(vec![other])));
     assert!(!said([f, g], Place::Ball(Point3::ORIGIN, 1e3)));
     assert!(!said([f, h], Place::Pieces(vec![goes])));
+}
+
+/// Many strips beside many records: every entry and every question is one unit, a miss too, so the
+/// work grows as their number. The warnings come in the order asked, one for a piece and a way it goes.
+#[test]
+fn many_dropped_pieces_are_asked_and_named_in_one_pass() {
+    let pair = [FaceId::from_raw(1), FaceId::from_raw(2)];
+    let n = 500_u64;
+    let piece = |i: u64| FaceId::from_raw(10 + u32::try_from(i).unwrap());
+    let gone = |i: u64, how| Warning {
+        entity: Entity::Face(piece(i)),
+        kind: WarningKind::FeatureRemoved { how },
+    };
+    // Two records of pieces 0 to n - 1, and one at a place. Piece 0 is said to be opened already.
+    let (low, high): (Vec<_>, Vec<_>) = (0..n).map(piece).partition(|&p| p < piece(n / 2));
+    let recorded = [
+        (pair, Place::Pieces(low)),
+        (pair, Place::Ball(Point3::ORIGIN, 1.0)),
+        (pair, Place::Pieces(high)),
+    ];
+    let run = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let mut warnings = vec![gone(0, Removal::Opened)];
+        let mut covered = Vec::new();
+        let end = (|| {
+            let mut told = Told::read(&recorded, &warnings, &mut budget, stop)?;
+            // Every piece is covered, and the one asked last is not.
+            for i in 0..=n {
+                covered.push(told.covers(pair, piece(i), &mut budget, stop)?);
+            }
+            for i in (0..n).rev().chain([7]) {
+                told.say(&mut warnings, piece(i), Removal::Opened, &mut budget, stop)?;
+            }
+            told.say(&mut warnings, piece(7), Removal::Closed, &mut budget, stop)
+        })();
+        (end, budget.used(), covered, warnings)
+    };
+    let (end, work, covered, warnings) = run(u64::MAX, &Stop::new());
+    end.unwrap();
+    assert_eq!(work, (3 + n + 1) + (n + 1) + (n + 2));
+    assert!(covered[..500].iter().all(|c| *c) && !covered[500]);
+    let mut want = vec![gone(0, Removal::Opened)];
+    want.extend((1..n).rev().map(|i| gone(i, Removal::Opened)));
+    want.push(gone(7, Removal::Closed));
+    assert_eq!(warnings, want);
+    for limit in 0..work {
+        let (end, did, _, said) = run(limit, &Stop::new());
+        assert!(
+            matches!(end, Err(BooleanError::Exhausted { .. })),
+            "{limit}"
+        );
+        assert_eq!(did, limit + 1);
+        assert_eq!(said, want[..said.len()], "{limit}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    let (end, did, ..) = run(u64::MAX, &stop);
+    assert!(matches!(end, Err(BooleanError::Cancelled)));
+    assert_eq!(did, 0);
+}
+
+/// A strip of more than 160 corners whose witness is found on the last of many leaning walls: the
+/// cube's end wall and one that meets it at the cube's top edge, 9e-6 inside it 2 mm down, with 40
+/// slots through that edge. The other block's teeth lean the same way and are read first. The passes
+/// over the outline are paid in blocks, so no grant is passed by more than one, but for the last
+/// question, which is paid whole.
+#[test]
+fn a_witness_on_a_long_outline_is_paid_in_blocks() {
+    let mut points = vec![[-5.0, 58.0], [-5.0, 18.0]];
+    points.extend([[10.0 - 9e-6, 18.0], [10.0 + 9e-5, 40.0]]);
+    for i in 0..12 {
+        let z = 40.0 + f64::from(i);
+        points.extend([[12.0, z + 0.2], [12.3, z + 0.7]]);
+    }
+    points.push([12.0, 58.0]);
+    // The wall last, so that the teeth come before it.
+    points.rotate_left(3);
+    let slots = |body: Brep| {
+        (0..40).fold(body, |body, i| {
+            let y = -9.0 + 0.45 * f64::from(i);
+            let tool = prism(
+                &[[5.0, 19.3], [25.0, 19.3], [25.0, 21.0], [5.0, 21.0]],
+                [y, y + 0.2],
+            );
+            done(&body, &tool, BooleanOp::Subtract).body
+        })
+    };
+    let (a, b) = (slots(cube()), slots(prism(&points, [-10.0, 10.0])));
+    let ops = Operands { a: &a, b: &b };
+    let (f, m) = met(ops);
+    let read = Reading::certified(Proofs::Prove);
+    let c = classify(ops, &f, &m, read, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let [pair] = c.apart.as_slice() else {
+        panic!("{:?} {:?}", c.apart, c.crossed);
+    };
+    let piece = pair.pieces[0];
+    let corners = m.draft.face(piece).unwrap().uses().count();
+    assert!(corners > 160, "{corners}");
+    let (side, wall) = c.owner[&piece];
+    // The other wall comes after leaning ones.
+    let across = c.owner[&pair.pieces[1]].1;
+    let before = (b.faces().take_while(|g| g.id() != across))
+        .filter(|g| g.bounding_box().unwrap().min().x > 11.0)
+        .count();
+    assert!(before >= 12, "{before}");
+    let ask = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let got = witness(ops, &m, (side, wall), piece, &mut budget, stop);
+        (got, budget.used())
+    };
+    let (got, work) = ask(u64::MAX, &Stop::new());
+    // Beside the wall, between the cube's top edge and the strip's foot.
+    let at = got.unwrap().unwrap();
+    assert!(
+        (at.x - 10.0).abs() < 3e-3 && at.z > 18.0 && at.z < 20.0,
+        "{at:?}"
+    );
+    let whole = corners as u64;
+    let mut past = Vec::new();
+    for limit in 0..work {
+        let (short, did) = ask(limit, &Stop::new());
+        assert!(
+            matches!(short, Err(BooleanError::Exhausted { .. })),
+            "{limit} of {work}"
+        );
+        past.push(did - limit);
+    }
+    let long = past.iter().filter(|p| **p > BLOCK as u64).count();
+    assert!(past.iter().all(|p| *p <= whole), "{past:?}");
+    assert!(long < corners, "{long}");
+    let stop = Stop::new();
+    stop.set();
+    assert!(matches!(
+        ask(u64::MAX, &stop),
+        (Err(BooleanError::Cancelled), 0)
+    ));
 }

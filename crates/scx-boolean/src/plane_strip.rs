@@ -67,6 +67,16 @@ const PARALLEL: f64 = 1.0e-9;
 /// `WITNESS_STEP`).
 const WITNESS_STEP: f64 = 100.0;
 
+/// The most items of a long pass read on one charge and one look at the stop.
+pub(crate) const BLOCK: usize = 64;
+
+/// Charges the items of a block, and asks the stop, before they are read.
+fn pay<T>(block: &[T], budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
+    stop.check()?;
+    budget.charge(block.len() as u64)?;
+    Ok(())
+}
+
 /// Where the draft face `f`, a piece of the face `mine` of `side`, is a plane strip along a plane
 /// face of the other operand (the module's proof): the class `f` takes, that of the other operand's
 /// material at the witness point; `None` where it is not proved to be one, or the point query does
@@ -229,9 +239,6 @@ pub(crate) fn witness(
         if gap.is_nan() || gap <= reach {
             continue;
         }
-        // the crossing, the side, the feet and the step across each walk the outline once more
-        stop.check()?;
-        budget.charge(4 * lines.len() as u64)?;
         // an edge on the plane: the crossing, the nearest to it past the rounding (the
         // longest, where the piece has more as near). A strip thinner than the contact
         // tolerance has every edge within it of the plane; its longest may be the far side
@@ -243,39 +250,56 @@ pub(crate) fn witness(
                 .max(offset(&z).abs() - rounding(&z))
                 .max(0.0)
         };
-        let Some((crossing, &(start, end))) = lines
-            .iter()
-            .enumerate()
-            .filter(|(_, (s, z))| within(s, contact) && within(z, contact))
-            .min_by(|(_, a), (_, b)| {
-                off_plane(a)
-                    .total_cmp(&off_plane(b))
-                    .then_with(|| b.0.distance(b.1).total_cmp(&a.0.distance(a.1)))
-            })
-        else {
+        let mut nearest: Option<(usize, (Point3, Point3), [f64; 2])> = None;
+        for (k, block) in lines.chunks(BLOCK).enumerate() {
+            pay(block, budget, stop)?;
+            for (i, line) in block.iter().enumerate() {
+                if !(within(&line.0, contact) && within(&line.1, contact)) {
+                    continue;
+                }
+                let [off, long] = [off_plane(line), line.0.distance(line.1)];
+                if nearest.is_none_or(|(_, _, [o, l])| {
+                    off.total_cmp(&o).then_with(|| l.total_cmp(&long)).is_lt()
+                }) {
+                    nearest = Some((k * BLOCK + i, *line, [off, long]));
+                }
+            }
+        }
+        let Some((crossing, (start, end), _)) = nearest else {
             continue;
         };
         // one side: the farthest vertex past the rounding, none on the other side past the
         // contact tolerance
-        let Some(far) = vertices
-            .iter()
-            .max_by(|p, q| offset(p).abs().total_cmp(&offset(q).abs()))
-        else {
+        let mut far: Option<(Point3, f64)> = None;
+        for block in vertices.chunks(BLOCK) {
+            pay(block, budget, stop)?;
+            for p in block {
+                let off = offset(p);
+                if far.is_none_or(|(_, o)| off.abs().total_cmp(&o.abs()).is_ge()) {
+                    far = Some((*p, off));
+                }
+            }
+        }
+        let Some((far, far_offset)) = far else {
             continue;
         };
-        let far_offset = offset(far);
-        if far_offset.abs() <= rounding(far)
-            || vertices
-                .iter()
-                .any(|p| offset(p) * far_offset < 0.0 && !within(p, contact))
-        {
+        if far_offset.abs() <= rounding(&far) {
             continue;
         }
-        // the strip lies along `g`: every vertex's foot within `g`'s box
-        if !vertices
-            .iter()
-            .all(|p| bounds.contains_point(*p - normal * offset(p), reach))
-        {
+        // and the strip lies along `g`: every vertex's foot within `g`'s box
+        let mut along_g = true;
+        for block in vertices.chunks(BLOCK) {
+            pay(block, budget, stop)?;
+            along_g = block.iter().all(|p| {
+                let off = offset(p);
+                (off * far_offset >= 0.0 || within(p, contact))
+                    && bounds.contains_point(*p - normal * off, reach)
+            });
+            if !along_g {
+                break;
+            }
+        }
+        if !along_g {
             continue;
         }
         // the witness: from the crossing's middle, across it in the piece's plane towards
@@ -293,15 +317,18 @@ pub(crate) fn witness(
         let (along, across) = (along / length, across * (sign / width));
         let middle = start + (end - start) * 0.5;
         let mut depth = f64::INFINITY;
-        for (i, &(s, z)) in lines.iter().enumerate() {
-            let (xs, xz) = ((s - middle).dot(along), (z - middle).dot(along));
-            if i == crossing || (xs <= 0.0) == (xz <= 0.0) {
-                continue;
-            }
-            let (ys, yz) = ((s - middle).dot(across), (z - middle).dot(across));
-            let y = ys + (yz - ys) * xs / (xs - xz);
-            if y > 0.0 {
-                depth = depth.min(y);
+        for (k, block) in lines.chunks(BLOCK).enumerate() {
+            pay(block, budget, stop)?;
+            for (i, &(s, z)) in block.iter().enumerate() {
+                let (xs, xz) = ((s - middle).dot(along), (z - middle).dot(along));
+                if k * BLOCK + i == crossing || (xs <= 0.0) == (xz <= 0.0) {
+                    continue;
+                }
+                let (ys, yz) = ((s - middle).dot(across), (z - middle).dot(across));
+                let y = ys + (yz - ys) * xs / (xs - xz);
+                if y > 0.0 {
+                    depth = depth.min(y);
+                }
             }
         }
         if !depth.is_finite() {
@@ -309,7 +336,8 @@ pub(crate) fn witness(
         }
         let inside = middle + across * (0.5 * depth);
         // the point lies in the piece and its foot in `g` (against their loops), or the piece
-        // is classified as before
+        // is classified as before; the loops are walked in one call
+        pay(&lines, budget, stop)?;
         let in_piece = match face.surface() {
             Surface::Plane(plane) => {
                 let d = inside - plane.frame().origin();
