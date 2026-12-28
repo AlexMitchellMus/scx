@@ -251,17 +251,44 @@ pub(crate) fn curve_joins(c: &Curve2, lo: f64, hi: f64) -> Vec<(f64, usize)> {
     }
 }
 
-/// A pcurve of a NURBS curve at a moved parameter: the curve's knots strictly inside its domain,
-/// its degree and the shift. The join of such a knot lies between floats of the pcurve's
-/// parameter ([`scx_curve::OnChart::knots`] rounds it).
-fn moved(c: &Curve2) -> Option<(&[f64], usize, ParamShift)> {
+/// A pcurve of a NURBS curve at a moved parameter over `[lo, hi]`: the curve's knots strictly
+/// inside its domain whose joins may lie there (a few roundings more), its degree and the shift.
+/// The join of such a knot lies between floats of the pcurve's parameter
+/// ([`scx_curve::OnChart::knots`] rounds it).
+fn moved(c: &Curve2, lo: f64, hi: f64) -> Option<(&[f64], usize, ParamShift)> {
     let Curve2::OnChart(o) = c else { return None };
     let Curve::Nurbs(n) = o.curve() else {
         return None;
     };
-    let (k, (low, high)) = (n.knots(), n.knot_vector().ends());
-    let inner = k.partition_point(|&k| k <= low)..k.partition_point(|&k| k < high);
-    (o.shift() != ParamShift::NONE).then_some((k.get(inner)?, n.degree(), o.shift()))
+    let shift = o.shift();
+    if shift == ParamShift::NONE {
+        return None;
+    }
+    let ((low, high), own) = (n.knot_vector().ends(), unmoved(shift, lo, hi));
+    let near = 64.0 * f64::EPSILON * (own.lo.abs().max(own.hi.abs()) + shift.by().abs());
+    let inner = inside(n.knots(), low.max(own.lo - near), high.min(own.hi + near));
+    Some((inner, n.degree(), shift))
+}
+
+/// How many knots the joins of a trim over `[lo, hi]` are read from.
+pub(crate) fn knots_of(c: &Curve2, lo: f64, hi: f64) -> usize {
+    match c {
+        Curve2::Nurbs(n) => inside(n.knots(), lo, hi).len(),
+        Curve2::OnChart(o) => match (moved(c, lo, hi), o.curve()) {
+            (Some((knots, ..)), _) => knots.len(),
+            (None, Curve::Nurbs(n)) => inside(n.knots(), lo, hi).len(),
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+/// [`knots_of`] an edge's curve.
+pub(crate) fn edge_knots(c: &Curve, lo: f64, hi: f64) -> usize {
+    match c {
+        Curve::Nurbs(n) => inside(n.knots(), lo, hi).len(),
+        _ => 0,
+    }
 }
 
 /// The curve's own parameter over `[lo, hi]` of a pcurve moved by `shift`, enclosed as the
@@ -272,9 +299,9 @@ fn unmoved(shift: ParamShift, lo: f64, hi: f64) -> Ivl {
 
 /// [`curve_joins`] with a join between two floats given as two, one on either side of it, far
 /// enough off that a range which ends there does not reach the knot by rounding. What lies
-/// between the two is read as [`loose`] says.
+/// between the two is read as [`Corners`] says.
 pub(crate) fn sure_joins(c: &Curve2, lo: f64, hi: f64) -> Vec<(f64, usize)> {
-    let Some((knots, p, shift)) = moved(c) else {
+    let Some((knots, p, shift)) = moved(c, lo, hi) else {
         return curve_joins(c, lo, hi);
     };
     let mut out = Vec::new();
@@ -300,16 +327,40 @@ pub(crate) fn sure_joins(c: &Curve2, lo: f64, hi: f64) -> Vec<(f64, usize)> {
     out
 }
 
-/// Whether a join rougher than `C^n` of a moved pcurve may lie strictly inside `(lo, hi)`: no
-/// float says where, so only the derivatives' hull over the range holds both sides of it.
-pub(crate) fn loose(c: &Curve2, lo: f64, hi: f64, n: usize) -> bool {
-    moved(c).is_some_and(|(knots, p, shift)| {
-        let at = unmoved(shift, lo, hi);
-        let from = knots.partition_point(|&k| k <= at.lo);
-        let to = knots.partition_point(|&k| k < at.hi).max(from);
-        let inside = knots.get(from..to).unwrap_or(&[]);
-        joins(inside, p, at.lo, at.hi).iter().any(|j| j.1 < n)
-    })
+/// The joins of a moved pcurve over a range, on the curve's own parameter: no float of the
+/// pcurve's says where they are. None for any other trim.
+#[derive(Debug, Default)]
+pub(crate) struct Corners {
+    /// The pcurve's shift, and at `k` the knots across which it is `C^k`, in order.
+    at: Option<(ParamShift, Vec<Vec<f64>>)>,
+}
+
+impl Corners {
+    /// Those of `c` over `[lo, hi]` that are rougher than `C^top`.
+    pub(crate) fn of(c: &Curve2, lo: f64, hi: f64, top: usize) -> Self {
+        let at = moved(c, lo, hi).map(|(knots, p, shift)| {
+            let mut at = vec![Vec::new(); top.min(p)];
+            for (k, smooth) in joins(knots, p, f64::NEG_INFINITY, f64::INFINITY) {
+                if let Some(x) = at.get_mut(smooth) {
+                    x.push(k);
+                }
+            }
+            (shift, at)
+        });
+        Self { at }
+    }
+
+    /// Whether one rougher than `C^n` may lie strictly inside `(lo, hi)`: only the
+    /// derivatives' hull over the range then holds both sides of it. `n` is at most `top`.
+    /// perf: a search a smoothness, however many knots lie inside.
+    pub(crate) fn within(&self, lo: f64, hi: f64, n: usize) -> bool {
+        self.at.as_ref().is_some_and(|(shift, at)| {
+            let own = unmoved(*shift, lo, hi);
+            at.iter()
+                .take(n)
+                .any(|k| !inside(k, own.lo, own.hi).is_empty())
+        })
+    }
 }
 
 /// `joins` sorted, each place once and as rough as its roughest (`-0.0` and `0.0` are one place).
@@ -367,14 +418,18 @@ pub(crate) fn crossing_samples(
     out
 }
 
+/// The part of the sorted `knots` strictly inside `(lo, hi)`.
+fn inside(knots: &[f64], lo: f64, hi: f64) -> &[f64] {
+    let from = knots.partition_point(|&k| k <= lo);
+    let to = knots.partition_point(|&k| k < hi).max(from);
+    knots.get(from..to).unwrap_or(&[])
+}
+
 /// The distinct values of the sorted `knots` of a degree-`p` curve strictly inside
 /// `(lo, hi)`, each with `p` less its multiplicity (at least `0`).
 fn joins(knots: &[f64], p: usize, lo: f64, hi: f64) -> Vec<(f64, usize)> {
     let mut out: Vec<(f64, usize)> = Vec::new();
-    for &k in knots {
-        if !(lo < k && k < hi) {
-            continue;
-        }
+    for &k in inside(knots, lo, hi) {
         match out.last_mut() {
             Some((l, c)) if *l == k => *c = c.saturating_sub(1),
             _ => out.push((k, p.saturating_sub(1))),
@@ -641,8 +696,12 @@ mod tests {
                 panic!("{joins:?}");
             };
             assert!(x < y && y - x < 1e-11, "{joins:?}");
-            assert!(loose(&c, x, y, 1), "{joins:?}");
-            assert!(!loose(&c, a, x, 1) && !loose(&c, y, b, 1), "{joins:?}");
+            let corners = Corners::of(&c, a, b, 1);
+            assert!(corners.within(x, y, 1), "{joins:?}");
+            assert!(
+                !corners.within(a, x, 1) && !corners.within(y, b, 1),
+                "{joins:?}"
+            );
         }
     }
 

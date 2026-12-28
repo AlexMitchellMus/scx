@@ -588,7 +588,8 @@ fn a_wall_over_a_spline_costs_no_more_for_its_corners() {
         let mut budget = Budget::new(1_000_000);
         let v = enclose_volume(&b, 1e-9, &mut budget, &Stop::new()).unwrap();
         assert!(v.settle == Settle::Reached && v.cells <= 164, "{v:?}");
-        assert!(budget.used() <= 5200, "{}", budget.used());
+        // some 5,200 for the cells, and a unit for each piece the start reads
+        assert!(budget.used() <= 5300, "{}", budget.used());
         // the closed form is rounded some ten times
         let miss = (v.lo - under(&ys)).max(under(&ys) - v.hi);
         assert!(miss < 1e-12, "{v:?}, {}", under(&ys));
