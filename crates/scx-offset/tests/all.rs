@@ -14,6 +14,7 @@ mod band_rims;
 mod bar_a_hair_over_a_bottom;
 mod bent_rod_shell;
 mod between_faces_shelled;
+mod bevel_run_past;
 mod bevel_under_foot;
 mod blend_history;
 mod blunt_end;

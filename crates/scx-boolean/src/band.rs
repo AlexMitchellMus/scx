@@ -9,9 +9,11 @@
 //! surface's tolerance, where a point query is sure of no side, or, read exactly, on the side
 //! the band's middle happens to fall (with the ball a hair off the axis, the far side, and the
 //! cone's band was read out of the ball while the ball's was in the cone: the difference was
-//! not a closed solid). So each band takes the class of the material just past it, away from
-//! the other band: a point a hundred intersection tolerances inside the ball off the cone's
-//! band, outside it off the ball's.
+//! not a closed solid). So each band takes the class of the region the other operand has beside
+//! its own band there: inside the ball for the cone's band, on the cone's side away from the
+//! ball's centre for the ball's. No other face of that operand may pass between the two bands'
+//! middles; one that is not proved to stay clear leaves a region whose place is not told, and the
+//! pair is refused.
 //!
 //! **The proof**, as the pin reads it. The ball's centre lies within the intersection
 //! tolerance `t` of the cone's axis. The band's piece is bounded by two circles about the axis
@@ -19,8 +21,11 @@
 //! other operand has a piece bounded by the same two circles, each within half the sagitta of
 //! the other's; every circle lies within half the sagitta of both surfaces. The sagitta of the
 //! ball's arc between the circles is at most `2t`, and the band's middle lies more than half
-//! the ball's radius from its centre. The witness is then off the band by far more than the
-//! band is thick, in the material the band separates from the other band.
+//! the ball's radius from its centre. The cone's band then lies inside the ball and the ball's
+//! outside the chord the cone's band is, each beside the other's face all along it.
+//!
+//! The pin asks for the region of a point a hundred intersection tolerances, 2e-3 mm, past the
+//! band. Where the other operand has another wall nearer than that, the point is past it (PF11324).
 //!
 //! Deviations from the pin, both where scx builds a ball off the axis as the pin reads it
 //! (`scx_ssi`'s coaxial pairs, PF4383) and the pin classifies the bands by its radial sectors
@@ -30,26 +35,23 @@
 //! seam may be split in two by the touch point where the ball's own seam circle meets the
 //! cone at the band's middle.
 
-use scx_bodyq::PointClass;
-use scx_brep::{EdgeShape, FaceId, VertexId};
+use scx_brep::{EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::Surface;
 
-use crate::classify::{Class, Reading, bodyq, class_of};
-use crate::error::BooleanError;
-use crate::geom::{Operands, Side};
+use crate::classify::{Class, class_of};
+use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
+use crate::geom::{Operands, Side, face_foot};
 use crate::imprint::Imprint;
+use crate::plane_strip::clear_between;
 
 /// The length of the cross product of two unit axes within which they are parallel (the
 /// pin's `PARALLEL`).
 const PARALLEL: f64 = 1.0e-9;
-
-/// How far off the band the witness lies, in intersection tolerances (the pin's
-/// `WITNESS_STEP`).
-const WITNESS_STEP: f64 = 100.0;
 
 /// A circle about the cone's axis: its distance from the axis, its height over the ball's
 /// centre, and a point of it.
@@ -61,41 +63,68 @@ struct Ring {
 }
 
 /// Where the draft face `f` of `side` and a piece of the other operand are the two bands (the
-/// module's proof): the class `f` takes, that of the other operand's material at the witness
-/// point; `None` where they are not proved to be, or the point query does not place the
-/// witness in a region.
+/// module's proof): the class `f` takes, by the region the other operand has beside its band;
+/// `None` where they are not proved to be.
 ///
 /// # Errors
 ///
-/// Those of the point query.
+/// [`BooleanRefusal::ThinnerThanResolution`] on the two faces where another face of the other
+/// operand is not proved to stay clear of the space between the bands; those of the feet.
 // perf: a surface-kind check per face of the other operand; the rings read only where a cone
-// meets a ball centred on its axis.
+// meets a ball centred on its axis; for a band, one walk of the other's face boxes about a point.
 pub(crate) fn band_class(
     ops: Operands<'_>,
     m: &Imprint,
     side: Side,
     f: FaceId,
-    read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Class>, BooleanError> {
-    let Some(q) = witness(ops, m, side, f) else {
+    let Some(Beside {
+        faces: [mine, g],
+        middle,
+        away,
+    }) = beside(ops, m, side, f)
+    else {
         return Ok(None);
     };
-    let other = ops.of(side.other());
-    let pc = read
-        .class(other, q, budget, stop)
-        .map_err(|e| bodyq(e, side, f))?;
-    // a witness on the other operand is no reading: the fallback goes on
-    Ok(match pc {
-        PointClass::In(r) => Some(class_of(other, r)),
-        _ => None,
-    })
+    let (other, defect) = (side.other(), || BooleanError::Defect(BooleanDefect::Draft));
+    let across = ops.of(other).face(g).ok_or_else(defect)?;
+    let foot = face_foot(across, other, middle, budget, stop)?;
+    let faces = match side {
+        Side::A => [mine, g],
+        Side::B => [g, mine],
+    };
+    let refused = || BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { faces });
+    if !clear_between(ops, other, g, [foot.point, middle], budget, stop)? {
+        return Err(refused());
+    }
+    let normal = across
+        .surface()
+        .normal(foot.uv, [Approach::Above; 2])
+        .ok_or_else(refused)?;
+    let on = if normal.dot(away) > 0.0 {
+        FaceSide::Front
+    } else {
+        FaceSide::Back
+    };
+    let region = across.shell(on).region().id();
+    Ok(Some(class_of(ops.of(other), region)))
 }
 
-/// The witness point of the module's proof for the draft face `f` of `side`; `None` where
-/// the proof does not hold.
-fn witness(ops: Operands<'_>, m: &Imprint, side: Side, f: FaceId) -> Option<Point3> {
+/// A band by its pair.
+struct Beside {
+    /// The operand's face the band is a piece of, then the other operand's it lies beside.
+    faces: [FaceId; 2],
+    /// The band's middle on its own surface, over a point of its low circle.
+    middle: Point3,
+    /// The direction off the other face the band lies in there.
+    away: Vec3,
+}
+
+/// The pair the module's proof gives the draft face `f` of `side`; `None` where the proof does not
+/// hold.
+fn beside(ops: Operands<'_>, m: &Imprint, side: Side, f: FaceId) -> Option<Beside> {
     // the pin's `xsect_tol_3d` at normal size: twice the zone tolerance
     let reach = 2.0 * ops.a.resolution().zone().mm();
     let &(_, mine) = m
@@ -160,10 +189,14 @@ fn witness(ops: Operands<'_>, m: &Imprint, side: Side, f: FaceId) -> Option<Poin
             continue;
         }
         let from = if towards > 0.0 { radius } else { length };
-        let to = from + towards * (WITNESS_STEP * reach).min(0.5 * radius);
         let out = low.point - centre;
         let out = (out - axis * out.dot(axis)) / low.radius;
-        return Some(centre + out * (to * middle.0 / length) + axis * (to * middle.1 / length));
+        let along = out * (middle.0 / length) + axis * (middle.1 / length);
+        return Some(Beside {
+            faces: [mine, g],
+            middle: centre + along * from,
+            away: along * towards,
+        });
     }
     None
 }

@@ -24,7 +24,7 @@ use crate::classify::{Class, Classes, Reading, Strips, classify, strips};
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
 use crate::imprint::{Dangling, Imprint, imprint};
-use crate::plane_strip::{BLOCK, witness};
+use crate::plane_strip::{clear_between, plane_strip_class};
 use crate::{BooleanError, BooleanOp, NoItems, boolean};
 
 /// The section `points` (x, then z), extruded over `y`.
@@ -82,81 +82,66 @@ fn met(ops: Operands<'_>) -> (FaceFace, Imprint) {
     (f, m)
 }
 
-/// The wide block less the cube keeps both walls of the strip beside x = 10, 1e-6 apart, and one
-/// of the two has no witness. They are one place as they bound a film: the block's piece out of
-/// the cube, the cube's in the block, the block's plane the farther out. With no witness, with
-/// equal classes or with the planes the other way round they stay two, and with both witnesses
-/// they are one whatever else, as before.
+/// The wide block less the cube keeps both walls of the strip beside x = 10, 1e-6 apart: the
+/// block's piece out of the cube, the cube's in the block. They bound a film, and are one place.
 #[test]
-fn two_kept_pieces_one_with_no_witness_are_one_place_only_as_a_film() {
+fn two_kept_pieces_of_a_strip_are_one_place() {
     let (a, b) = (wide(), cube());
     let ops = Operands { a: &a, b: &b };
     let (f, m) = met(ops);
     let read = Reading::certified(Proofs::Prove);
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let c = classify(ops, &f, &m, read, &mut budget, &stop).unwrap();
-    let rule = Rule::of(BooleanOp::Subtract);
-    let one_place = |c: &Classes| -> Vec<[FaceId; 2]> {
-        let settled = kept_apart(ops, c, &rule, Labels::PLAIN).unwrap();
+    let one_place = |op: BooleanOp| -> Vec<[FaceId; 2]> {
+        let settled = kept_apart(ops, &c, &Rule::of(op), Labels::PLAIN).unwrap();
         settled.map_or_else(Vec::new, |s| {
             let new = s.strips.iter().filter(|p| !c.strips.contains(p));
             new.copied().collect()
         })
     };
-    let new = one_place(&c);
-    assert_eq!(new.len(), 1, "{:?}", c.apart);
-    let at = c.apart.iter().position(|p| p.pieces == new[0]).unwrap();
-    let pair = c.apart[at].clone();
-    assert_eq!(
-        pair.witnessed.iter().filter(|w| !**w).count(),
-        1,
-        "{pair:?}"
-    );
-    let [pa, pb] = pair.pieces;
-    assert!(pair.a_out, "{pair:?}");
+    let new = one_place(BooleanOp::Subtract);
+    let [[pa, pb]] = new.as_slice() else {
+        panic!("{new:?} of {:?}", c.apart);
+    };
     assert!(matches!(
-        (c.class[&pa], c.class[&pb]),
+        (c.class[pa], c.class[pb]),
         (Class::Out(_), Class::In(_))
     ));
-
-    let with = |change: &dyn Fn(&mut Classes)| {
-        let mut c = c.clone();
-        change(&mut c);
-        one_place(&c)
-    };
-    let none: Vec<[FaceId; 2]> = Vec::new();
-    assert_eq!(with(&|c| c.apart[at].witnessed = [false; 2]), none);
-    assert_eq!(with(&|c| c.apart[at].a_out = false), none);
-    assert_eq!(with(&|c| c.apart[at].witnessed = [true; 2]), new);
-    // Two of a class: a Boolean keeps both in the union where both are out, in the common part
-    // where both are in.
-    let solid = |body: &Brep| body.regions().find(|r| r.is_solid()).unwrap().id();
-    for (op, on_a, on_b) in [
-        (
-            BooleanOp::Union,
-            Class::Out(RegionId::OUTSIDE),
-            Class::Out(RegionId::OUTSIDE),
-        ),
-        (
-            BooleanOp::Intersect,
-            Class::In(solid(&b)),
-            Class::In(solid(&a)),
-        ),
-    ] {
-        let mut c = c.clone();
-        c.class.insert(pa, on_a);
-        c.class.insert(pb, on_b);
-        let rule = Rule::of(op);
-        let strips = |c: &Classes| {
-            kept_apart(ops, c, &rule, Labels::PLAIN)
-                .unwrap()
-                .map_or(0, |s| s.strips.len() - c.strips.len())
-        };
-        assert_eq!(strips(&c), 0, "{op:?}");
-        // The selection does keep both: with two witnesses they were one place, and are.
-        c.apart[at].witnessed = [true; 2];
-        assert_eq!(strips(&c), 1, "{op:?}");
+    // One of the two alone bounds the union, and the common part.
+    for op in [BooleanOp::Union, BooleanOp::Intersect] {
+        assert_eq!(one_place(op), Vec::<[FaceId; 2]>::new(), "{op:?}");
     }
+}
+
+/// A wall of the body passes between a point and its foot where the two are on its two sides and
+/// it is there, and only then: the class of a strip is not told past it.
+#[test]
+fn a_wall_between_a_point_and_its_foot_is_seen() {
+    let doc = Document::default();
+    let at = Frame::new(Point3::new(0.0, 0.0, 5.0), Vec3::Z, Vec3::X).unwrap();
+    let mm = Length::from_mm;
+    let drum = scx_testkit::bodies::made::cylinder(&at, mm(4.0), mm(30.0), &doc).unwrap();
+    let body = done(&cube(), &drum.body, BooleanOp::Subtract).body;
+    let top = body
+        .faces()
+        .find(|f| f.bounding_box().unwrap().min().z > 19.0)
+        .unwrap()
+        .id();
+    let ops = Operands { a: &body, b: &body };
+    let clear = |a: [f64; 3], b: [f64; 3]| {
+        let ends = [a, b].map(|[x, y, z]| Point3::new(x, y, z));
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        clear_between(ops, Side::A, top, ends, &mut budget, &stop).unwrap()
+    };
+    // Over the top, and beside either wall on one side of it, however near.
+    assert!(clear([7.0, 0.0, 20.0], [7.0, 0.0, 20.0 + 9e-6]));
+    assert!(clear([10.0 - 1e-9, 0.0, 18.0], [10.0 - 9e-6, 0.0, 18.0]));
+    assert!(clear([4.0 + 2e-5, 0.0, 18.0], [4.0 + 2.9e-5, 0.0, 18.0]));
+    // Across the flat wall, and across the drum's.
+    assert!(!clear([10.0 - 4e-6, 0.0, 18.0], [10.0 + 4e-6, 0.0, 18.0]));
+    assert!(!clear([4.0 - 4e-6, 0.0, 18.0], [4.0 + 4e-6, 0.0, 18.0]));
+    // Across the flat wall's plane above the wall.
+    assert!(clear([10.0 - 4e-6, 0.0, 21.0], [10.0 + 4e-6, 0.0, 21.0]));
 }
 
 /// The cube and a block sunk 2 mm into its top, their end walls 4e-6 to either side of each other,
@@ -265,49 +250,6 @@ fn a_rim_in_many_pieces_is_read_once_and_within_its_grant() {
         works.windows(2).all(|w| w[1] as f64 <= 2.2 * w[0] as f64),
         "{works:?}"
     );
-}
-
-/// A wall asked for its witness against a body of many leaning walls, none of them near: no
-/// witness, and each wall is charged before it is read, the stop asked too.
-#[test]
-fn a_witness_no_plane_gives_is_charged_for_every_plane() {
-    let a = cube();
-    for teeth in [10_u32, 40] {
-        let mut points = vec![[90.0, 0.0]];
-        for i in 0..teeth {
-            let z = f64::from(i);
-            points.extend([[100.0, z], [100.3, z + 0.5]]);
-        }
-        points.extend([[100.0, f64::from(teeth)], [90.0, f64::from(teeth)]]);
-        let b = prism(&points, [-10.0, 10.0]);
-        let ops = Operands { a: &a, b: &b };
-        let (_, m) = met(ops);
-        let wall = a
-            .faces()
-            .find(|f| f.bounding_box().unwrap().min().x > 9.0)
-            .unwrap()
-            .id();
-        let piece = m.pieces[&(Side::A, wall)][0];
-        let ask = |limit: u64, stop: &Stop| {
-            let mut budget = Budget::new(limit);
-            let got = witness(ops, &m, (Side::A, wall), piece, &mut budget, stop);
-            (got, budget.used())
-        };
-        let (got, work) = ask(u64::MAX, &Stop::new());
-        assert_eq!(got.unwrap(), None);
-        // The four edges, every face of `b`, and one corner against each leaning wall.
-        assert_eq!(work, u64::from(4 + (2 * teeth + 5) + 2 * teeth));
-        for limit in 0..work {
-            let (short, did) = ask(limit, &Stop::new());
-            assert!(matches!(short, Err(BooleanError::Exhausted { .. })));
-            assert_eq!(did, limit + 1);
-        }
-        let stop = Stop::new();
-        stop.set();
-        let (stopped, did) = ask(u64::MAX, &stop);
-        assert!(matches!(stopped, Err(BooleanError::Cancelled)));
-        assert_eq!(did, 0);
-    }
 }
 
 /// Which wall of its block a piece is of: x = -10 or x = 10.
@@ -486,79 +428,51 @@ fn many_dropped_pieces_are_asked_and_named_in_one_pass() {
     assert_eq!(did, 0);
 }
 
-/// A strip of more than 160 corners whose witness is found on the last of many leaning walls: the
-/// cube's end wall and one that meets it at the cube's top edge, 9e-6 inside it 2 mm down, with 40
-/// slots through that edge. The other block's teeth lean the same way and are read first. The passes
-/// over the outline are paid in blocks, so no grant is passed by more than one, but for the last
-/// question, which is paid whole.
+/// A strip of more than 160 corners is classified within its grant: its outline is charged corner by
+/// corner before its inner point is found, and the stop is asked.
 #[test]
-fn a_witness_on_a_long_outline_is_paid_in_blocks() {
-    let mut points = vec![[-5.0, 58.0], [-5.0, 18.0]];
-    points.extend([[10.0 - 9e-6, 18.0], [10.0 + 9e-5, 40.0]]);
-    for i in 0..12 {
-        let z = 40.0 + f64::from(i);
-        points.extend([[12.0, z + 0.2], [12.3, z + 0.7]]);
-    }
-    points.push([12.0, 58.0]);
-    // The wall last, so that the teeth come before it.
-    points.rotate_left(3);
-    let slots = |body: Brep| {
+fn a_strip_with_a_long_outline_is_classified_within_its_grant() {
+    // The other block's wall meets the cube's at its top edge, 9e-6 inside it 2 mm down.
+    let leaning = [
+        [-5.0, 18.0],
+        [10.0 - 9e-6, 18.0],
+        [10.0 + 9e-5, 40.0],
+        [-5.0, 40.0],
+    ];
+    let [a, b] = [cube(), prism(&leaning, [-10.0, 10.0])].map(|body| {
         (0..40).fold(body, |body, i| {
             let y = -9.0 + 0.45 * f64::from(i);
-            let tool = prism(
-                &[[5.0, 19.3], [25.0, 19.3], [25.0, 21.0], [5.0, 21.0]],
-                [y, y + 0.2],
-            );
-            done(&body, &tool, BooleanOp::Subtract).body
+            slot(&body, [y, y + 0.2])
         })
-    };
-    let (a, b) = (slots(cube()), slots(prism(&points, [-10.0, 10.0])));
+    });
     let ops = Operands { a: &a, b: &b };
     let (f, m) = met(ops);
     let read = Reading::certified(Proofs::Prove);
     let c = classify(ops, &f, &m, read, &mut Budget::unlimited(), &Stop::new()).unwrap();
-    let [pair] = c.apart.as_slice() else {
-        panic!("{:?} {:?}", c.apart, c.crossed);
-    };
-    let piece = pair.pieces[0];
-    let corners = m.draft.face(piece).unwrap().uses().count();
+    let pair = (c.apart.iter())
+        .max_by_key(|p| m.draft.face(p.pieces[0]).unwrap().uses().count())
+        .unwrap();
+    let [pa, pb] = pair.pieces;
+    let corners = m.draft.face(pa).unwrap().uses().count() as u64;
     assert!(corners > 160, "{corners}");
-    let (side, wall) = c.owner[&piece];
-    // The other wall comes after leaning ones.
-    let across = c.owner[&pair.pieces[1]].1;
-    let before = (b.faces().take_while(|g| g.id() != across))
-        .filter(|g| g.bounding_box().unwrap().min().x > 11.0)
-        .count();
-    assert!(before >= 12, "{before}");
+    let faces = [c.owner[&pa].1, c.owner[&pb].1];
+    let farther = matches!(c.class[&pa], Class::Out(_));
     let ask = |limit: u64, stop: &Stop| {
         let mut budget = Budget::new(limit);
-        let got = witness(ops, &m, (side, wall), piece, &mut budget, stop);
+        let got = plane_strip_class(ops, &m, (Side::A, pa), faces, farther, &mut budget, stop);
         (got, budget.used())
     };
     let (got, work) = ask(u64::MAX, &Stop::new());
-    // Beside the wall, between the cube's top edge and the strip's foot.
-    let at = got.unwrap().unwrap();
-    assert!(
-        (at.x - 10.0).abs() < 3e-3 && at.z > 18.0 && at.z < 20.0,
-        "{at:?}"
-    );
-    let whole = corners as u64;
-    let mut past = Vec::new();
+    assert_eq!(got.unwrap(), c.class[&pa]);
+    assert!(work > corners, "{work}");
     for limit in 0..work {
         let (short, did) = ask(limit, &Stop::new());
-        assert!(
-            matches!(short, Err(BooleanError::Exhausted { .. })),
-            "{limit} of {work}"
-        );
-        past.push(did - limit);
+        assert!(matches!(short, Err(BooleanError::Exhausted { .. })));
+        assert_eq!(did, limit + 1);
     }
-    let long = past.iter().filter(|p| **p > BLOCK as u64).count();
-    assert!(past.iter().all(|p| *p <= whole), "{past:?}");
-    assert!(long < corners, "{long}");
     let stop = Stop::new();
     stop.set();
-    assert!(matches!(
-        ask(u64::MAX, &stop),
-        (Err(BooleanError::Cancelled), 0)
-    ));
+    let (stopped, did) = ask(u64::MAX, &stop);
+    assert!(matches!(stopped, Err(BooleanError::Cancelled)));
+    assert_eq!(did, 0);
 }

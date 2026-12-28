@@ -136,13 +136,6 @@ pub(crate) struct Apart {
     pub(crate) pieces: [FaceId; 2],
     /// Every index in [`FaceFace::lying`] that bounds the strip.
     pub(crate) lying: BTreeSet<usize>,
-    /// Whether `a`'s plane stands farther out of the materials than `b`'s at the corners that
-    /// tell the two apart. No corner showed the other order beyond rounding, which does not
-    /// prove there is none.
-    pub(crate) a_out: bool,
-    /// Whether each piece took its witness's class ([`crate::plane_strip`]); else a seed's or
-    /// a point's.
-    pub(crate) witnessed: [bool; 2],
 }
 
 /// The face of the other operand a piece was placed on by a point.
@@ -445,39 +438,22 @@ fn classify_pieces(
     for &(root, c) in &welded {
         put(&mut answer, &owner, &mut set, root, c)?;
     }
-    // PF5222: each plane strip of a same-side pair `strips` set apart takes the class of the
-    // material just past it (the pin's `plane_strip_witness`, read at a common edge before
-    // the radial sector): the sections' sides beside it read past the strip, within the
-    // tolerance of both planes. A piece whose witness is not proved is seeded as any other.
-    let mut witnessed = BTreeSet::new();
-    // Each piece's witness, read once, one not proved too.
-    let mut told: BTreeMap<FaceId, bool> = BTreeMap::new();
+    // PF5222: each piece of a same-side plane pair `strips` set apart is in the region the other
+    // operand has on its side of the other piece's face ([`crate::plane_strip`]). The sections'
+    // sides beside it read past the strip, within the tolerance of both planes, and seed nothing.
+    let mut proved = BTreeSet::new();
     let mut apart_pairs = Vec::new();
     for (pieces, (a_out, lying)) in apart {
-        let mut by_witness = [false; 2];
-        for (p, by) in pieces.into_iter().zip(&mut by_witness) {
-            step(budget, stop)?;
-            if let Some(&t) = told.get(&p) {
-                *by = t;
-                continue;
-            }
-            let Some(&owned) = owner.get(&p) else {
-                continue;
-            };
-            let class = plane_strip_class(ops, m, owned, p, read, budget, stop)?;
-            if let Some(c) = class {
-                put(&mut answer, &owner, &mut set, p, c)?;
-                witnessed.insert(set.root(p));
-            }
-            *by = class.is_some();
-            told.insert(p, *by);
+        let [Some(&(_, ga)), Some(&(_, gb))] = pieces.map(|p| owner.get(&p)) else {
+            return Err(BooleanError::Defect(BooleanDefect::Draft));
+        };
+        for (side, p) in Side::BOTH.into_iter().zip(pieces) {
+            let farther = a_out == (side == Side::A);
+            let c = plane_strip_class(ops, m, (side, p), [ga, gb], farther, budget, stop)?;
+            put(&mut answer, &owner, &mut set, p, c)?;
+            proved.insert(set.root(p));
         }
-        apart_pairs.push(Apart {
-            pieces,
-            lying,
-            a_out,
-            witnessed: by_witness,
-        });
+        apart_pairs.push(Apart { pieces, lying });
     }
     // Seeds.
     let mut parts: [BTreeMap<FaceId, Parts>; 2] = Default::default();
@@ -504,7 +480,7 @@ fn classify_pieces(
                 .filter(|f| {
                     side_of(f.face) == Some(side)
                         && !on.contains_key(&f.face)
-                        && !witnessed.contains(&set.root(f.face))
+                        && !proved.contains(&set.root(f.face))
                 })
                 .collect();
             if mine_fins.is_empty() {
@@ -588,9 +564,9 @@ fn classify_pieces(
         if welded.iter().any(|&(w, _)| set.root(w) == set.root(root)) {
             continue;
         }
-        // A strip's witness is its proof: the strip lies within the tolerance of the other
+        // A strip's class is proved by the pair: the strip lies within the tolerance of the other
         // operand's plane, where a point on its edges is sure of no side (PF5222).
-        if witnessed.contains(&set.root(root)) {
+        if proved.contains(&set.root(root)) {
             continue;
         }
         if matches!(seed, Class::On { .. }) {
@@ -616,7 +592,7 @@ fn classify_pieces(
         // `band_witness`, which `classify_remaining` reads before any point).
         let mut banded = None;
         for &f in faces {
-            banded = band_class(ops, m, side, f, read, budget, stop)?;
+            banded = band_class(ops, m, side, f, budget, stop)?;
             if banded.is_some() {
                 break;
             }
@@ -2060,7 +2036,7 @@ pub(crate) fn class_of(other: &Brep, r: RegionId) -> Class {
 /// within coincidence of the other's surface ([`strip_gap`]); and the indices in
 /// [`FaceFace::lying`] of the lying pieces that bound one; and the plane pieces of pairs
 /// whose bodies run on into each other past them (outward normals agreeing), which are two
-/// places, each classified by its witness ([`crate::plane_strip`], PF5222); and how far each
+/// places, each classified by its side of the other ([`crate::plane_strip`], PF5222); and how far each
 /// pair of either sort stands apart at most.
 ///
 /// Two walls crossing at a small angle stay within coincidence of each other for a while on
@@ -2295,10 +2271,10 @@ fn read_pair(
     // PF5222: two planes bounding their bodies on one side (outward normals
     // agreeing) cross with each body running on into the other past the
     // strip; the wedge between the two strips is one operand's material, so
-    // they are not one place: each takes its witness's class
+    // they are not one place: each takes the class of its side of the other
     // ([`crate::plane_strip`], the pin's `plane_strip_witness`).
     // If the planes exchange sides *inside* the strip, no
-    // single witness can classify either whole piece (#640).
+    // one class holds for either whole piece (#640).
     // The shared outline and gap prove one place instead. So do planes
     // no corner tells apart beyond rounding (PF9846).
     if let Some(p) = planes.filter(|p| same && p.one_sided()) {
@@ -2322,7 +2298,9 @@ pub(crate) struct Strips {
     pub(crate) pairs: BTreeSet<(FaceId, FaceId, bool)>,
     /// The lying pieces that bound one ([`Classes::strip_edges`]).
     pub(crate) bounding: BTreeSet<usize>,
-    /// Same-side plane strip pairs that are two places, each with [`Apart::a_out`] and
+    /// Same-side plane strip pairs that are two places, each with whether `a`'s plane stands
+    /// farther out of the materials than `b`'s at the corners that tell the two apart (no corner
+    /// showed the other order beyond rounding, which does not prove there is none), and
     /// [`Apart::lying`].
     pub(crate) apart: BTreeMap<[FaceId; 2], (bool, BTreeSet<usize>)>,
     /// How far each pair of either sort stands apart at most ([`Classes::strip_gaps`]).

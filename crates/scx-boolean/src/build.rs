@@ -68,7 +68,7 @@ use scx_surface::{
     Aim, Closed, GapError, Growth, Short, Surface, SurfaceError, curve_surface_gap, extend,
 };
 
-use crate::cells::{self, Labels, Membership, Partner, Pick, Rule, pick};
+use crate::cells::{self, Labels, Membership, Partner, Rule, pick};
 use crate::classify::{Class, Classes, Joins, material_back, step};
 use crate::contact::size_of;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
@@ -413,19 +413,13 @@ pub(crate) fn build(
 /// keep ([`Classes::apart`]) read as one place, a strip ([`Classes::strips`], each piece
 /// [`Class::On`] the other with the materials on one side); `None` where there is none.
 ///
-/// Where both strips have their witness's class, a Boolean keeps both only where one piece
-/// is out of the other operand and the other in it, and the operation keeps the first's
-/// outside and the second's inside (`a - b` where `a`'s strip stands over `b`'s): then the
-/// two bound, between them, a lump of the first operand that their edges close, as thick as
-/// [`Classes::strip_gaps`] says at most. That is the coincidence the strip was read in, past
-/// the zone where a face's own accuracy widens it. Kept, the pieces meet their neighbours four
-/// to an edge; as a strip it is gone with its record ([`crate::removed::strip_copies`]).
-///
-/// Where one witness is not proved, that piece's class is a seed's or a point's, read within
-/// the tolerance of the other plane, and the two need not agree. The pair is one place only
-/// where they show such a lump themselves ([`film_between`], PF9846: a witness in a strip two
-/// zones high is no farther than the zone from its rims, and may be read on them). With no
-/// witness, and in every other selection, the pieces' own classes stand.
+/// Each strip has the class of its side of the other ([`crate::plane_strip`]), so a Boolean keeps
+/// both only where one piece is out of the other operand and the other in it, and the operation
+/// keeps the first's outside and the second's inside (`a - b` where `a`'s strip stands over
+/// `b`'s): then the two bound, between them, a lump of the first operand that their edges close,
+/// as thick as [`Classes::strip_gaps`] says at most. That is the coincidence the strip was read
+/// in, past the zone where a face's own accuracy widens it. Kept, the pieces meet their neighbours
+/// four to an edge; as a strip it is gone with its record ([`crate::removed::strip_copies`]).
 pub(crate) fn kept_apart(
     ops: Operands<'_>,
     cls: &Classes,
@@ -436,10 +430,7 @@ pub(crate) fn kept_apart(
     let mut out: Option<Classes> = None;
     for apart in &cls.apart {
         let [pa, pb] = apart.pieces;
-        if apart.witnessed == [false; 2] {
-            continue;
-        }
-        let mut read = Vec::with_capacity(2);
+        let mut read = 0;
         for p in [pa, pb] {
             let &(side, of) = cls.owner.get(&p).ok_or_else(defect)?;
             let c = cls.class.get(&p).copied().ok_or_else(defect)?;
@@ -447,12 +438,9 @@ pub(crate) fn kept_apart(
             let picked = labels
                 .sides(ops, side, of, c, back)?
                 .and_then(|sides| pick(rule, sides, back));
-            read.extend(picked.map(|k| (c, k, back)));
+            read += usize::from(picked.is_some());
         }
-        let &[on_a, on_b] = read.as_slice() else {
-            continue;
-        };
-        if apart.witnessed != [true; 2] && !film_between(apart.a_out, on_a, on_b) {
+        if read < 2 {
             continue;
         }
         let settled = out.get_or_insert_with(|| cls.clone());
@@ -467,22 +455,6 @@ pub(crate) fn kept_apart(
         }
     }
     Ok(out)
-}
-
-/// Whether two kept pieces of planes bounding their operands' materials on one side bound a film
-/// between them, `a`'s farther out of the materials where `a_out`: each its class, how it is
-/// kept and whether its operand's material is behind it.
-///
-/// The one farther out is out of the other operand and the other in it, as the planes stand; and
-/// each is a boundary of the result, solid on both sides of the film or on neither.
-fn film_between(a_out: bool, a: (Class, Pick, bool), b: (Class, Pick, bool)) -> bool {
-    let (outer, inner) = if a_out { (a, b) } else { (b, a) };
-    // Whether the result's material is on the operands' material side of the piece.
-    let inward = |(_, kept, back): (Class, Pick, bool)| kept.back == back;
-    matches!((outer.0, inner.0), (Class::Out(_), Class::In(_)))
-        && outer.1.both.is_none()
-        && inner.1.both.is_none()
-        && inward(outer) != inward(inner)
 }
 
 /// The partner of `side`'s lone piece `f` (a piece of its face `of`) found on the other
@@ -1121,6 +1093,35 @@ fn selected(
     }
     let order = cls.owner.iter().filter(|(f, _)| !lone(f));
     let lone_last = cls.owner.iter().filter(|(f, _)| lone(f));
+    // PF11324: each flat strip's film, for either of its pieces with the face across: both lie on
+    // the film's two sides, so where either is within a bound of the other's plane the whole film
+    // is between two planes that far apart. A wedge 1e-5 across at its open end stands so far off
+    // the wall and less off its own leaning side, and is thinner than the resolution.
+    // perf: two corner reads per strip of two planes.
+    let mut flat_films: BTreeMap<FaceId, (FaceId, f64)> = BTreeMap::new();
+    for &[pa, pb] in &cls.strips {
+        let [Some(&(_, ga)), Some(&(_, gb))] = [pa, pb].map(|p| cls.owner.get(&p)) else {
+            return Err(defect());
+        };
+        let (Some(sa), Some(sb)) = (ops.a.face(ga), ops.b.face(gb)) else {
+            return Err(defect());
+        };
+        let zone = ops.a.resolution().zone().mm();
+        let bound = [(pa, sb.surface()), (pb, sa.surface())]
+            .into_iter()
+            .filter_map(|(p, to)| {
+                let piece = m.draft.face(p)?;
+                matches!(piece.surface(), Surface::Plane(_))
+                    .then(|| crate::guard::piece_within_plane(to, piece, zone))?
+            })
+            .reduce(f64::min);
+        if let (Some(bound), Surface::Plane(_), Surface::Plane(_)) =
+            (bound, sa.surface(), sb.surface())
+        {
+            flat_films.insert(pa, (gb, bound));
+            flat_films.insert(pb, (ga, bound));
+        }
+    }
     // PF2784: each piece on a face of the other side (a coincident pair's) the selection
     // drops, read before it goes.
     let mut dropped: Vec<crate::guard::Dropped> = Vec::new();
@@ -1345,6 +1346,10 @@ fn selected(
                         if let Some(bound) =
                             crate::guard::piece_within_plane(face.surface(), piece, zone)
                         {
+                            off.insert(g, bound);
+                            continue;
+                        }
+                        if let Some(&(_, bound)) = (flat_films.get(&f)).filter(|b| b.0 == g) {
                             off.insert(g, bound);
                             continue;
                         }
