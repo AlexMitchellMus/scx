@@ -12,6 +12,8 @@
 //!   verdict and the requirement it answers.
 //! - [`read::plan_document`]: supply documents to [`read::PlanReference::resolve`] to check
 //!   which ones carry the plan a result set names.
+//! - [`read::plan_file`]: read the rule roles, methods and resource choices of a plan.
+//!   Change a method's fixture and write the document or select the plan's dependencies.
 //! - [`Uuid`]: the persistent identifiers (`QPId`) of the document, the part and its entities.
 //!   The kernel makes none: the caller hands them in ([`Identified`]).
 //!

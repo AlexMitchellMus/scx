@@ -29,7 +29,11 @@ use scx_p21::units::Units;
 pub use document::{NotRead, Unread};
 pub use error::{Malformed, Position, ReadError, XmlFault, XmlLimit};
 pub use model::{Model, ModelBody, model};
-pub use plan::{PlanDocument, PlanFinding, PlanResolution, plan_document};
+pub use plan::{
+    ActionMethod, PlanAction, PlanChoices, PlanDocument, PlanFile, PlanFinding, PlanResolution,
+    PlanScope, PlanWriteError, RuleFinding, RuleReference, UnreadPlanForm, plan_document,
+    plan_file,
+};
 pub use results::{
     Characteristic, Component, Measurement, PlanReference, Quantity, Reference, Requirement,
     ResultSet, Results, Skipped, Status, Unreadable, results,

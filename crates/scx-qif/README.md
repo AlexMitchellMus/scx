@@ -17,6 +17,9 @@ joins a model, what is required of it and what was measured, and reads each of t
   document identifiers. The reader never fetches a plan.
 - Resolving a result set's plan reference against QIF documents supplied by the caller.
   A missing document and conflicting copies of the plan are reported separately.
+- The rules used to make a plan and those intended for refinement. A specified measurement
+  keeps its preferred method, alternatives and preferred resources. Each method keeps the
+  resources it names. The application decides which rules and resources to use.
 - The part of a document of any system: its bodies, built and checked by
   [scx-step](../scx-step/README.md), their persistent identifiers and its requirements. What is not
   read, or what the document leaves open, is named.
@@ -33,10 +36,29 @@ It writes no measured results.
   for the instance in all supplied documents. With a list it requires every named copy.
   Copies that agree may still mean different things by one local number: the answer names
   those numbers (`unchecked`).
+- `read::plan_file`: borrow a UTF-8 document for inspection or a fixture edit.
+  `original()` gives the resolver its input as read. On each rule reference, call
+  `check` with this file and the other files supplied by the caller. A local copy
+  must agree with the named copies. `unread()` names opaque rule bodies, other
+  measurement methods and resources, and unhandled steps.
 - `read::model`: its part, with its bodies and requirements.
 - `Header`, `Part`, `Body`, `LengthUnit`: what to write.
 - `Uuid`, `Identified`, `EntityId`: the persistent identifiers.
 - `QifError`, `LeftOut`, `LostIdentifier`: the typed refusals and notes.
+
+## Changing a fixture
+
+For a `MeasureEvaluateSpecified` action, inspect `file.choices()` and call
+`file.set_fixture(method_id, index, fixture_id)` to change one local choice.
+The index starts at zero. `file.write(PlanScope::WholeDocument)` keeps even an
+unused fixture. `PlanScope::Dependencies` follows the action's characteristic
+items, preferences and alternatives, then the chosen resources of those methods.
+An unused method cannot keep a fixture in this selection.
+
+Selection covers a single plan with local characteristic items, manual and gage
+methods and fixtures. It refuses unsupported dependencies, including external
+numeric links and rules for choosing measurement equipment. Rule references
+still name the supplied documents. No rule is evaluated and no document is fetched.
 
 ## How it fits
 
