@@ -27088,8 +27088,9 @@ impl Insert<'_> {
 
     /// The face the round's rails cross off and back onto ([`Self::creased_ring`]): `edge`'s
     /// use leaves it (its loop with it), and its uses left and the rails' `pieces` are
-    /// chained end to end into loops ([`chained::chained`]). Every loop outer: the first stays
-    /// `face`, each other a new face on its surface, a piece of it.
+    /// chained end to end into loops ([`chained::chained`]). Each outer loop is a face with the
+    /// openings inside it ([`chained::parted`]): the first stays `face`, each other is a new face
+    /// on its surface, a piece of it.
     ///
     /// Two pieces of a closed face that meet at its old seam are one face: the round went
     /// across the whole side, so what is left goes round no more and has no seam. They are
@@ -27142,17 +27143,15 @@ impl Insert<'_> {
             .map(|lp| in_one_window(lp, &rec.surface).map(LoopRecord::new))
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| bad.clone())?;
-        if loops.iter().any(|l| l.is_outer(&rec.surface) != Some(true)) {
-            return Err(bad);
-        }
-        let mut loops = loops.into_iter();
-        let kept = loops.next().ok_or_else(|| bad.clone())?;
+        let parts = chained::parted(loops, &rec, budget, self.stop)?.ok_or_else(|| bad.clone())?;
+        let mut parts = parts.into_iter();
+        let kept = parts.next().ok_or_else(|| bad.clone())?;
         self.draft
-            .edit_face(face, |r| r.loops = vec![kept])
+            .edit_face(face, |r| r.loops = kept)
             .ok_or_else(|| bad.clone())?;
-        for lp in loops {
+        for loops in parts {
             let mut r = rec.clone();
-            r.loops = vec![lp];
+            r.loops = loops;
             let id = self.draft.add_face(r)?;
             self.draft.derive(id, Origin::Face(face))?;
         }

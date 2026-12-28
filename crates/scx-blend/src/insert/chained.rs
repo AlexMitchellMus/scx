@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::{EdgeUse, VertexId};
+use scx_brep::{EdgeUse, FaceRecord, LoopRecord, UvSide, VertexId};
 use scx_num::budget::{Budget, Stop};
 
 use super::{FacePiece, InsertError, spend, turned_uses};
@@ -155,6 +155,64 @@ pub(super) fn chained(
     loops.sort_by_key(|lp| lp.first().map(|u| u.0));
     let bare = |lp: Vec<(usize, EdgeUse)>| lp.into_iter().map(|u| u.1).collect();
     Ok(Some(loops.into_iter().map(bare).collect()))
+}
+
+/// The faces the `loops` bound on `rec`'s surface: each outer loop, in the order given, with the
+/// openings that lie inside it after it. `None` where a loop's turn does not show, or where an
+/// opening is not proved inside exactly one outer loop and outside every other (one the round took
+/// with the strip under it is inside none).
+///
+/// An opening is placed by the start of its first curve. That its other points lie on the same side
+/// is the caller's premise: a rail that crosses an opening's edge is cut there when it is traced.
+///
+/// The work is one unit for each use of a loop read, once for its turn, and again for each outer
+/// loop an opening is asked of.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+pub(super) fn parted(
+    loops: Vec<LoopRecord>,
+    rec: &FaceRecord,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Vec<LoopRecord>>>, InsertError> {
+    let mut outer: Vec<(FaceRecord, Vec<LoopRecord>)> = Vec::new();
+    let mut openings: Vec<LoopRecord> = Vec::new();
+    for lp in loops {
+        for _ in &lp.uses {
+            spend(budget, stop)?;
+        }
+        match lp.is_outer(&rec.surface) {
+            Some(true) => {
+                let alone = FaceRecord::new(rec.surface.clone(), rec.sides, vec![lp.clone()]);
+                outer.push((alone, vec![lp]));
+            }
+            Some(false) => openings.push(lp),
+            None => return Ok(None),
+        }
+    }
+    for lp in openings {
+        let Some([at, _]) = lp.uses.iter().find_map(super::uv_ends) else {
+            return Ok(None);
+        };
+        let mut inside: Option<usize> = None;
+        for (k, (alone, _)) in outer.iter().enumerate() {
+            for _ in alone.loops.iter().flat_map(|l| &l.uses) {
+                spend(budget, stop)?;
+            }
+            match alone.contains_uv(at) {
+                Some(UvSide::Inside) if inside.is_none() => inside = Some(k),
+                Some(UvSide::Outside) => {}
+                Some(UvSide::Inside | UvSide::Near) | None => return Ok(None),
+            }
+        }
+        let Some((_, held)) = inside.and_then(|k| outer.get_mut(k)) else {
+            return Ok(None);
+        };
+        held.push(lp);
+    }
+    Ok(Some(outer.into_iter().map(|(_, held)| held).collect()))
 }
 
 #[cfg(test)]
