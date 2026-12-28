@@ -177074,3 +177074,13 @@ A plane that clips a ring just inside the circle where the ring runs into its ta
 - Not taken over: the pin's check of the whole body after (`stays_valid`), as operations here don't check their own results.
 - A fold that is sampled (`Owed::CoonsFold`) is kept on the body as a whole and named in `FaceConverted::basis`, never recorded on an edge: a record on an edge changes how later operations read it. An edit of the face records it on an edge, as before.
 - Tests: `scx-local` `net_convert.rs`. sampled: `Owed::CoonsFold`, where a plane's net does not decide its fold. retries: none. slow-downs: none.
+
+## PF11389 as built (2026-12-28)
+
+`Want::Closed` left loose faces that close on their own empty when a solid was among the operands: nothing was refused, warned of or left in the report. The stage that fills closed sheets ran with no solid given only, and the stage for sheets on a solid passes over sets of faces no solid is joined to.
+
+- **The pin**: `StitchFaces` sets every region's void flag by nesting, a solid among the bodies or not, and whatever is left open. Its table (`solidcore_ops::stitch::sew`, a892a8b7ea) agrees with scx's on every row but a box in the solid's material (docs/12, `loose-faces-in-a-solids-material-count-it-twice`).
+- **Built** (scx-stitch `orient/beside.rs`): each connected set of sheet faces with two fins on every curve edge, none of them come with a solid, goes through the units, signs and nesting of `Build::solid`. New is where a set lies against the rest: in a void of a solid it is material there; in a solid's material, or with a solid, an open sheet, a wire or a lone vertex in its own, it is `NestingPending::Buried`. Every vertex is asked, so one outside says the two only cross, which stays the check's to find, as for two solids. A set that stands on a solid fills. For `Want::Solid` and `Want::Closed` alike; `Want::Solid` refused a face of such a set before.
+- Not changed: with no solid given, one open sheet still leaves every closed one unfilled (`Want::Closed` as `Want::Sheets`). The pin fills it.
+- Tests: scx-make `stitch_onto_solid.rs`, the table round the case in both orders, both proof modes, both wants and three placings.
+- sampled: `Owed::VolumeSign` under Sample, as for sheets alone. retries: none. slow-downs: a second trial body where such a set is there; nothing else pays.

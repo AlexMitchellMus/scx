@@ -127,6 +127,13 @@ impl At {
     fn cube(&self) -> Brep {
         self.block([0.0; 3], [10.0; 3])
     }
+
+    /// The six faces of the box from `lo` of `size`, a sheet each.
+    fn six(&self, lo: [f64; 3], size: [f64; 3]) -> Vec<Brep> {
+        let mut six = self.hood(lo, size);
+        six.push(self.rect(lo, ([1.0, 0.0, 0.0], size[0]), ([0.0, 1.0, 0.0], size[1])));
+        six
+    }
 }
 
 fn cut(a: &Brep, b: &Brep) -> Brep {
@@ -574,49 +581,36 @@ fn a_cylinder_sheet_whose_box_reaches_past_the_cube_is_a_cavity() {
     }
 }
 
-/// Six sheets that close on their own beside the cube and its cap have no open edge, and no
-/// material on either side: no part of a solid, so refused by a face of theirs. Otherwise the
-/// cap's space fills and they are left the sheet they are. In the space, they are buried.
+/// Six sheets that close on their own beside the cube and its cap are a solid of their own, as
+/// they are with no solid beside them (row PF11389), and the cap's space fills too: 1500 and 1.
+/// In the cap's space they are buried: refused for a solid; else the cap is left unfilled and
+/// they are a solid all the same.
 #[test]
-fn a_closed_sheet_joined_to_no_solid_is_no_solid() {
+fn a_closed_sheet_joined_to_no_solid_is_a_solid_of_its_own() {
     let at = At::all()[0];
     let (cube, cap) = (at.cube(), at.cap(10.0));
-    let shell = |x: f64| {
-        let mut six = at.hood([x, 4.0, 13.0], [1.0; 3]);
-        six.push(at.rect(
-            [x, 4.0, 13.0],
-            ([1.0, 0.0, 0.0], 1.0),
-            ([0.0, 1.0, 0.0], 1.0),
-        ));
-        six
-    };
-    let six = shell(20.0);
-    let mut sheets = refs(&cube, &cap);
-    sheets.extend(&six);
-    for _ in 0..2 {
-        sheets.reverse();
-        let got = sewn(&sheets, Want::Solid);
-        assert!(
-            matches!(
-                got,
-                Err(StitchError::Refused(StitchRefusal::NotSolid {
-                    at: Entity::Face(_),
-                    why: SolidFault::Sheet,
-                    ..
-                }))
-            ),
-            "{got:?}"
-        );
-        let s = sewn(&sheets, Want::Closed).unwrap();
-        assert_eq!(s.report.inside.len(), 1);
-        assert_eq!(s.done.body.faces().len(), 16);
-        assert_eq!(solids(&s.done.body), 1);
-        assert!((vol(&s.done.body) - 1500.0).abs() < 1e-7);
+    for (x, inside) in [(20.0, false), (4.0, true)] {
+        let six = at.six([x, 4.0, 13.0], [1.0; 3]);
+        let mut sheets = refs(&cube, &cap);
+        sheets.extend(&six);
+        for _ in 0..2 {
+            sheets.reverse();
+            if inside {
+                refused_buried(&sewn(&sheets, Want::Solid));
+                let s = sewn(&sheets, Want::Closed).unwrap();
+                assert!(s.report.inside.is_empty());
+                assert_eq!(solids(&s.done.body), 2);
+                assert!((vol(&s.done.body) - 1001.0).abs() < 1e-7);
+                continue;
+            }
+            for want in [Want::Solid, Want::Closed] {
+                let s = sewn(&sheets, want).unwrap();
+                assert_eq!(s.report.inside.len(), 1);
+                is_solid(&s.done.body, 1501.0, [16, 32, 20]);
+                assert_eq!(solids(&s.done.body), 2);
+            }
+        }
     }
-    let six = shell(4.0);
-    let mut sheets = refs(&cube, &cap);
-    sheets.extend(&six);
-    refused_buried(&sewn(&sheets, Want::Solid));
 }
 
 /// A flange on the cap's rim: two sheets' edges lie on one edge of the cube, so neither is
@@ -1391,4 +1385,156 @@ fn a_hoods_well_through_edges_printed_on_the_cube_is_not_filled() {
         standing.pop();
         fills_round_the_well(&cube, &standing, 10.0, 1);
     }
+}
+
+/// The solid `solid` stitched with `loose`, in both orders, both proofs and for both wants: checked
+/// clean, of volume `want` in `n` solids, nothing left out.
+#[track_caller]
+fn fills_beside(solid: &[&Brep], loose: &[Brep], (want, n): (f64, usize)) {
+    let mut sheets: Vec<&Brep> = solid.iter().copied().chain(loose).collect();
+    let faces: usize = sheets.iter().map(|s| s.faces().len()).sum();
+    for _ in 0..2 {
+        sheets.reverse();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for how in [Want::Solid, Want::Closed] {
+                let s = sewn_under(&sheets, how, proofs).unwrap();
+                let b = &s.done.body;
+                let found =
+                    scx_check::check(b, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+                assert!(found.is_clean() && found.class == Class::Solid, "{found:?}");
+                let v = vol(b);
+                assert!((v - want).abs() < 1e-9 * want, "{v} vs {want}");
+                assert_eq!((b.faces().len(), solids(b)), (faces, n));
+                assert!(s.report.inside.is_empty());
+            }
+        }
+    }
+}
+
+/// Six loose faces that close beside a block are a solid as they are without it (row PF11389):
+/// beside it, standing on it, in its void, two of them at once, one in the other (a cavity).
+#[test]
+fn loose_faces_that_close_beside_a_solid_are_filled() {
+    for at in At::all() {
+        let block = at.block([0.0; 3], [24.0, 18.0, 9.0]);
+        let hollow = cut(
+            &at.block([0.0; 3], [24.0, 18.0, 16.0]),
+            &at.block([2.0; 3], [20.0, 14.0, 12.0]),
+        );
+        let cube = |x: f64, y: f64, z: f64, s: f64| at.six([x, y, z], [s; 3]);
+        fills_beside(&[&block], &cube(31.0, 5.0, 5.0, 3.0), (3888.0 + 27.0, 2));
+        fills_beside(&[&block], &cube(9.0, 5.0, 9.0, 3.0), (3888.0 + 27.0, 2));
+        let walls = 6912.0 - 3360.0;
+        fills_beside(&[&hollow], &cube(9.0, 5.0, 5.0, 3.0), (walls + 27.0, 2));
+        fills_beside(&[&hollow], &cube(9.0, 5.0, 2.0, 3.0), (walls + 27.0, 2));
+        let mut two = cube(9.0, 5.0, 5.0, 3.0);
+        two.extend(cube(31.0, 5.0, 5.0, 4.0));
+        fills_beside(&[&hollow], &two, (walls + 27.0 + 64.0, 3));
+        let mut nested = cube(31.0, 0.0, 0.0, 8.0);
+        nested.extend(cube(33.0, 2.0, 2.0, 3.0));
+        fills_beside(&[&block], &nested, (3888.0 + 512.0 - 27.0, 2));
+    }
+}
+
+/// A cube in the block's void is material in that void: its outer side is the void's.
+#[test]
+fn loose_faces_in_a_void_lie_in_that_void() {
+    let at = At::all()[1];
+    let hollow = cut(&at.cube(), &at.block([1.0; 3], [8.0; 3]));
+    let six = at.six([3.0; 3], [2.0; 3]);
+    let mut sheets = refs(&hollow, &six);
+    for _ in 0..2 {
+        sheets.reverse();
+        let b = sewn(&sheets, Want::Closed).unwrap().done.body;
+        let voids: Vec<_> = b
+            .regions()
+            .filter(|r| !r.is_solid() && !r.is_outside())
+            .collect();
+        assert_eq!(voids.len(), 1);
+        assert_eq!(voids[0].shells().count(), 2);
+    }
+}
+
+/// A loose rod set a hair or more into the block's top overlaps it. The stitch keeps both, as it
+/// does two solids, and leaves the overlap to the check.
+#[test]
+fn a_loose_rod_set_into_a_solid_is_kept_whole() {
+    let at = At::all()[0];
+    let block = at.block([0.0; 3], [24.0, 18.0, 9.0]);
+    for deep in [1e-4, 0.5] {
+        let f = at.frame([12.0, 9.0, 9.0 - deep], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let mm = Length::from_mm;
+        let rod = scx_make::cylinder(&f, mm(3.0), mm(12.0), &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body;
+        // the rod with no material in it: a closed sheet
+        let mut d = rod.edit();
+        let within = rod.regions().find(|r| r.is_solid()).unwrap().id();
+        d.region_mut(within).unwrap().solid = false;
+        let sheet = d.finish(&doc()).unwrap().0;
+        for sheets in [[&block, &sheet], [&sheet, &block]] {
+            for want in [Want::Solid, Want::Closed] {
+                let b = sewn(&sheets, want).unwrap().done.body;
+                assert_eq!(solids(&b), 2);
+                let right = 3888.0 + 108.0 * core::f64::consts::PI;
+                assert!((vol(&b) - right).abs() < 1e-7);
+            }
+        }
+    }
+}
+
+/// Loose faces that close in the block's material, about the block, or about an open sheet: filled,
+/// one would lie in the other's material. Refused by name for both wants. Two boxes about the
+/// block, one in the other, are a wall with the block in its cavity.
+#[test]
+fn loose_faces_that_would_bury_or_be_buried_are_refused() {
+    let at = At::all()[0];
+    let block = at.block([0.0; 3], [24.0, 18.0, 9.0]);
+    let round = |by: f64| at.six([-by; 3], [24.0 + 2.0 * by, 18.0 + 2.0 * by, 9.0 + 2.0 * by]);
+    let mut flap = at.six([31.0, 0.0, 0.0], [6.0; 3]);
+    flap.push(at.rect(
+        [32.0, 1.0, 3.0],
+        ([1.0, 0.0, 0.0], 2.0),
+        ([0.0, 1.0, 0.0], 2.0),
+    ));
+    for loose in [at.six([8.0, 5.0, 2.0], [4.0; 3]), round(2.0), flap] {
+        let mut sheets = refs(&block, &loose);
+        for _ in 0..2 {
+            sheets.reverse();
+            refused_buried(&sewn(&sheets, Want::Closed));
+            assert!(sewn(&sheets, Want::Solid).is_err());
+        }
+    }
+    let mut wall = round(2.0);
+    wall.extend(round(3.0));
+    let right = 3888.0 + 30.0 * 24.0 * 15.0 - 28.0 * 22.0 * 13.0;
+    fills_beside(&[&block], &wall, (right, 2));
+}
+
+/// What does not close stays the sheets it is, whatever else is filled: five faces of a cube, and
+/// an open sheet beside a cube that closes. [`Want::Sheets`] fills nothing.
+#[test]
+fn loose_faces_that_do_not_close_beside_a_solid_stay_sheets() {
+    let at = At::all()[0];
+    let block = at.block([0.0; 3], [24.0, 18.0, 9.0]);
+    let six = at.six([31.0, 5.0, 5.0], [3.0; 3]);
+    let right = |sheets: &[Brep], want: Want, volume: f64, n: usize| {
+        let mut all = refs(&block, sheets);
+        for _ in 0..2 {
+            all.reverse();
+            let b = sewn(&all, want).unwrap().done.body;
+            assert_eq!((solids(&b), b.faces().len()), (n, 6 + sheets.len()));
+            assert!((vol(&b) - volume).abs() < 1e-7);
+        }
+    };
+    right(&six[..5], Want::Closed, 3888.0, 1);
+    right(&six, Want::Sheets, 3888.0, 1);
+    let mut more = six;
+    more.push(at.rect(
+        [40.0, 5.0, 5.0],
+        ([1.0, 0.0, 0.0], 2.0),
+        ([0.0, 1.0, 0.0], 2.0),
+    ));
+    right(&more, Want::Closed, 3915.0, 2);
+    refused_open(&sewn(&refs(&block, &more), Want::Solid));
 }

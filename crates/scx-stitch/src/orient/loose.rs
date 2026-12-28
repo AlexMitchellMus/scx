@@ -80,6 +80,17 @@ pub(super) fn side_of(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<bool>, BodyqError> {
+    Ok(place_of(alone, body, v, budget, stop)?.map(|r| r == region))
+}
+
+/// The region of `alone` the vertex `v` of `body` is in; `None` as for [`side_of`].
+pub(super) fn place_of(
+    alone: &Brep,
+    body: &Brep,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<RegionId>, BodyqError> {
     let Some(v) = body.vertex(v) else {
         return Ok(None);
     };
@@ -99,7 +110,7 @@ pub(super) fn side_of(
             return Ok(None);
         }
     }
-    Ok(Some(r == region))
+    Ok(Some(r))
 }
 
 /// What holds a part of a wire, or a lone vertex.

@@ -140,7 +140,7 @@ fn sectors(d: &Draft) -> Vec<usize> {
 }
 
 /// Each face's connected set: faces that share an edge are one set.
-fn connected(d: &Draft) -> Vec<usize> {
+pub(super) fn connected(d: &Draft) -> Vec<usize> {
     let slots = d.faces().map(|f| f.id().index() + 1).max().unwrap_or(0);
     let mut parent: Vec<usize> = (0..slots).collect();
     for e in d.edges() {

@@ -79,6 +79,12 @@ const UNIT: u64 = 1;
 /// [`SolidFault::Open`](crate::SolidFault::Open), or the solid
 /// [`StitchUnsupported::SolidOperand`]) and left joined beside the solid otherwise.
 ///
+/// **A closed set of sheets beside a solid** (row `PF11389`), joined to none, for the same two:
+/// it is made a solid, nested ones cavities, as with no solid among the sheets. In a solid's void
+/// it is material in that void. In a solid's material, or with a solid or another sheet in its
+/// own, it is refused ([`NestingPending::Buried`](crate::NestingPending::Buried)); one that only
+/// crosses a solid is kept whole beside it, as two solids are, for the check to find.
+///
 /// # Errors
 ///
 /// - [`StitchRefusal::OtherDocument`](crate::StitchRefusal::OtherDocument) for a sheet
@@ -206,7 +212,10 @@ fn stitched_on(
     // read below as the sheet it is.
     let mut sheets_only = true;
     let mut shut: Vec<bool> = vec![false; sheets.len()];
-    // The first operand that is a solid: a sheet must close a space with it (row PF6547).
+    // Whether a sheet is among them, or a solid with an open edge.
+    let mut a_sheet = false;
+    // The first operand that is a solid: a sheet closes a space with it (row PF6547), or by
+    // itself beside it (row PF11389).
     let mut given: Option<Operand> = None;
     if want != Want::Sheets {
         for ((i, s), shut) in (0..n).zip(sheets).zip(&mut shut) {
@@ -225,14 +234,17 @@ fn stitched_on(
                 given.get_or_insert_with(|| Operand::from_raw(i));
             }
             sheets_only &= !solid;
+            a_sheet |= if solid {
+                !crate::single::open_edges(s).is_empty()
+            } else {
+                s.faces().next().is_some()
+            };
         }
     }
-    // No sheet with an edge to join: nothing closes a space with the solid.
+    // No sheet, closed or with an edge to join: nothing is made solid beside the solid.
     if want == Want::Solid
+        && !a_sheet
         && let Some(operand) = given
-        && sheets
-            .iter()
-            .all(|s| crate::single::open_edges(s).is_empty())
     {
         return Err(StitchError::Unsupported(StitchUnsupported::SolidOperand {
             operand,
@@ -451,7 +463,7 @@ fn stitched_on(
         if want == Want::Solid {
             b.nothing_loose()?;
         }
-        match b.fill(cx, budget)? {
+        let filled = match b.fill(cx, budget)? {
             Fill::Made(draft, gone) => {
                 b.draft = *draft;
                 inside.extend(gone.into_iter().map(|f| b.name_face(f)));
@@ -476,23 +488,20 @@ fn stitched_on(
                 joined = kept;
                 // a dropped edge's decisions are owed on the body
                 b.marks.extend(dropped.into_iter().flat_map(|j| j.marks));
-                if want == Want::Solid {
-                    b.solids_only(&left)?;
-                }
+                true
             }
-            Fill::Nothing(why) if want == Want::Solid => {
-                return Err(match why {
-                    Some(e) => e,
-                    // an edge a sheet was left with, or a sheet that closes on its own
-                    None => b
-                        .solids_only(&left)
-                        .err()
-                        .unwrap_or(StitchError::Unsupported(StitchUnsupported::SolidOperand {
-                            operand,
-                        })),
-                });
+            Fill::Nothing(Some(why)) if want == Want::Solid => return Err(why),
+            Fill::Nothing(_) => false,
+        };
+        // The sheets that close on their own beside the solid (row PF11389).
+        let filled = b.fill_beside(&left, cx, budget)? || filled;
+        if want == Want::Solid {
+            b.solids_only(&left)?;
+            if !filled {
+                return Err(StitchError::Unsupported(StitchUnsupported::SolidOperand {
+                    operand,
+                }));
             }
-            Fill::Nothing(_) => {}
         }
     }
     // A joined pair's sampled test and gap (`Owed::JoinMatch`, `Owed::JoinedGap`) are owed
@@ -703,6 +712,8 @@ pub(crate) struct Build<'a> {
     pub(crate) edge_name: BTreeMap<EdgeId, (Operand, EdgeId)>,
     /// Each copied face's sheet face; sheet 0's faces keep their ids and are not listed.
     pub(crate) face_name: BTreeMap<FaceId, (Operand, FaceId)>,
+    /// Each copied sheet's regions' draft regions; sheet 0's keep their ids and are not listed.
+    pub(crate) region_at: BTreeMap<(usize, RegionId), RegionId>,
     /// The gap a sew within a gap widens open edges and their vertices to (mm).
     pub(crate) gap: Option<f64>,
     /// The seams alone to be joined, tested ([`stitch_along`]); `None` where any edges of two
@@ -742,6 +753,7 @@ impl<'a> Build<'a> {
             edge_at: vec![BTreeMap::new(); sheets.len()],
             edge_name: BTreeMap::new(),
             face_name: BTreeMap::new(),
+            region_at: BTreeMap::new(),
             gap: None,
             seams: None,
             own: false,
@@ -1080,6 +1092,7 @@ impl Build<'_> {
             for r in s.regions().filter(|r| !r.is_outside()) {
                 let x = self.draft.add_region(r.is_solid()).map_err(too_large)?;
                 regions.insert(r.id(), x);
+                self.region_at.insert((i, r.id()), x);
             }
             let vertex = |v: VertexId| -> Result<VertexId, StitchError> {
                 self.ix

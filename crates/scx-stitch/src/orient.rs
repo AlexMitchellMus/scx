@@ -36,12 +36,16 @@
 //! The trial body is the answer when no sign is negative and nothing nests, so the common
 //! case finishes once; otherwise the stitched draft is labelled again and finished.
 //!
+//! Closed sheets beside a solid, joined to none, are oriented by the same four steps, and placed
+//! against the solids besides ([`beside`], row PF11389).
+//!
 //! A result left as sheets is oriented too, without regions ([`Build::face_one_way`], row
 //! `PF3566`): each connected set of sheet faces labelled by the same parity, and the smaller
 //! set facing differently turned over, as the pin's stitch unifies a sheet's normals. Sets that
 //! run on smoothly into each other across an edge of three or more sheets then face as the
 //! first given (`runs_on.rs`, row `PF7242`).
 
+mod beside;
 mod crossed;
 mod fill;
 mod loose;
@@ -89,6 +93,9 @@ struct Plan {
     flipped: Vec<bool>,
     parent: Vec<Option<usize>>,
     depth: Vec<usize>,
+    /// The region each unit lies in where no other holds it: the outside, or a void of a solid
+    /// it was stitched beside ([`beside`]).
+    base: Vec<RegionId>,
 }
 
 impl Plan {
@@ -97,6 +104,7 @@ impl Plan {
             flipped: vec![false; n],
             parent: vec![None; n],
             depth: vec![0; n],
+            base: vec![RegionId::OUTSIDE; n],
         }
     }
 
@@ -125,33 +133,38 @@ impl Build<'_> {
         budget: &mut Budget,
     ) -> Result<(Brep, Changes), StitchError> {
         let doc = *cx.doc;
-        let units = self.units(left)?;
+        self.nothing_loose()?;
+        let units = self.units(self.draft.faces().map(|f| f.id()), left)?;
         let mut trial = self.draft.clone();
-        let made = label(&mut trial, &units, &Plan::trivial(units.len()))?;
+        let plan = Plan::trivial(units.len());
+        let made = label(&mut trial, &units, &plan, BTreeSet::new())?;
         let (body, changes) = trial.finish_unoriented(&doc).map_err(finish_defect)?;
-        let plan = self.plan(&body, &units, &made, cx, budget)?;
+        let plan = self.plan(&body, &units, (&made, plan), cx, budget)?;
         if plan.is_trivial() {
             return Ok((body, changes));
         }
         let mut draft = std::mem::replace(&mut self.draft, Draft::new());
-        label(&mut draft, &units, &plan)?;
+        label(&mut draft, &units, &plan, BTreeSet::new())?;
         draft.finish(&doc).map_err(finish_defect)
     }
 
-    /// The units: each sheet shell's connected face sets, checked closed and labelled by
-    /// parity.
-    fn units(&self, left: &[Left]) -> Result<Vec<Unit>, StitchError> {
+    /// The units of `among`, sheet faces with every face they share an edge with: each sheet
+    /// shell's connected face sets, checked closed and labelled by parity.
+    fn units(
+        &self,
+        among: impl Iterator<Item = FaceId>,
+        left: &[Left],
+    ) -> Result<Vec<Unit>, StitchError> {
         let d = &self.draft;
         let mut by_shell: BTreeMap<ShellId, Vec<FaceId>> = BTreeMap::new();
-        for f in d.faces() {
-            let [front, back] = f.record().sides;
+        for f in among {
+            let [front, back] = d.face(f).ok_or_else(lost)?.record().sides;
             if front != back {
-                // The solid operands are refused before the stitch starts.
+                // A solid's face is in no unit.
                 return Err(lost());
             }
-            by_shell.entry(front).or_default().push(f.id());
+            by_shell.entry(front).or_default().push(f);
         }
-        self.nothing_loose()?;
         let mut units = Vec::new();
         for (shell, faces) in by_shell {
             let mut label: BTreeMap<FaceId, bool> = BTreeMap::new();
@@ -235,17 +248,18 @@ impl Build<'_> {
         not_solid(operand, Entity::Edge(edge), SolidFault::NotOrientable)
     }
 
-    /// The labelling the trial body's signs and nesting give.
+    /// The labelling the trial body's signs and nesting give, from the trivial one `plan` with
+    /// each unit's own region; `made` is the trial's label of the units. Only units of one
+    /// region nest: one in a void of a solid is not in what lies about that solid.
     fn plan(
         &self,
         body: &Brep,
         units: &[Unit],
-        made: &[(RegionId, ShellId)],
+        (made, mut plan): (&[(RegionId, ShellId)], Plan),
         cx: &mut Cx<'_>,
         budget: &mut Budget,
     ) -> Result<Plan, StitchError> {
         let (doc, stop) = (*cx.doc, cx.stop);
-        let mut plan = Plan::trivial(units.len());
         // A closed sheet thinner than the zone throughout is no solid (PF2313).
         let zone = doc.resolution().zone().mm();
         for ((u, &(region, shell)), flipped) in units.iter().zip(made).zip(&mut plan.flipped) {
@@ -298,6 +312,9 @@ impl Build<'_> {
         let mut holds: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (i, j) in BoxTree::new(&boxes).self_pairs(0.0) {
             budget.charge(1)?;
+            if plan.base.get(i) != plan.base.get(j) {
+                continue;
+            }
             let (Some(bi), Some(bj)) = (boxes.get(i), boxes.get(j)) else {
                 return Err(lost());
             };
@@ -837,16 +854,16 @@ fn folds(d: &Draft, e: EdgeId, k: usize, turned: [bool; 2], limit: f64) -> bool 
 /// Labels `d`'s units by `plan`: for each unit in order, a new region (solid at even depth,
 /// a void at odd) and a new shell of it on the material side; the other side keeps the
 /// sheet shell for the unit holding its least face and a new shell otherwise, in the
-/// region of the parent's inside (the outside at depth 0). Gives each unit's region and
-/// inside shell.
+/// region of the parent's inside (the unit's own [`Plan::base`] at depth 0). A shell of `kept`
+/// is some other face's too, and is no unit's. Gives each unit's region and inside shell.
 fn label(
     d: &mut Draft,
     units: &[Unit],
     plan: &Plan,
+    mut kept: BTreeSet<ShellId>,
 ) -> Result<Vec<(RegionId, ShellId)>, StitchError> {
     let mut made: Vec<(RegionId, ShellId)> = Vec::with_capacity(units.len());
     let mut outside: Vec<ShellId> = Vec::with_capacity(units.len());
-    let mut kept: BTreeSet<ShellId> = BTreeSet::new();
     for (k, u) in units.iter().enumerate() {
         let depth = plan.depth.get(k).copied().ok_or_else(lost)?;
         let region = d.add_region(depth % 2 == 0).map_err(too_large)?;
@@ -866,7 +883,7 @@ fn label(
         let outer = outside.get(k).copied().ok_or_else(lost)?;
         let around = match plan.parent.get(k).copied().ok_or_else(lost)? {
             Some(p) => made.get(p).ok_or_else(lost)?.0,
-            None => RegionId::OUTSIDE,
+            None => plan.base.get(k).copied().ok_or_else(lost)?,
         };
         d.shell_mut(outer).ok_or_else(lost)?.region = around;
         for &(f, front) in &u.faces {
