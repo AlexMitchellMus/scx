@@ -60,3 +60,23 @@ point b_design
   param nurbs off
   pin {"area":null,"kind":"pin","name":"TooLarge","node":6,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
+
+point feet_touch_sides
+  note Both feet at the size whose ring just touches the plate's sides, 2 and 4.5 (PF11009): the plate's top in three faces that meet at the four touches, the closed form.
+  mode sample
+  param foot_a 2.0
+  param foot_b 4.5
+  param lean 0.0
+  param nurbs off
+  pin {"area":6485.58777616328,"edges":42,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":24367.64572282629}
+  expect match
+
+point a_touches_b_over_sides
+  note The first foot touches the sides, the second, 7.8, runs over them (PF11009); solidcore refuses the second.
+  mode sample
+  param foot_a 2.0
+  param foot_b 7.8
+  param lean 0.0
+  param nurbs off
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead

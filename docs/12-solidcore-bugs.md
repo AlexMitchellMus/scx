@@ -9977,3 +9977,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (58b1877ee3): refuses all six by the offset and by the move (`Unsound`, a failed check of the body it made, or `EdgeVanishes`), and of the slope and the chamfer it builds a push that stays short of the corner.
 - scx: builds them by `offset_faces` and `move_faces`, and says `EndRunsOn`. A slope that leaves the riser at one corner only is still refused as a pocket, and so is an end that starts exactly at the corner.
 - Row: PF10599. Evidence: crates/scx-offset/tests/ends_run_on.rs.
+
+### `foot-round-a-hair-past-a-plates-side-runs-for-minutes`
+
+**A boss's foot round whose ring passes the plate's side by 2e-5 mm does not come back.**
+
+- Input: a plate 63 x 24 x 10, its uprights rounded 10, a straight boss of radius 10 and 20 high on its middle line and one of radius 7.5 beside it; the first foot rounded 2.00002. The ring touches the sides at 2.
+- Truth: it builds; the ring is cut by 2e-5 at its widest. The volume is that of the touch, 24135.414505, and 0.001 more.
+- solidcore (1551075095, every fix on, run): no answer in 200 s. At 2 it takes a second and is right.
+- scx: 24135.415656 in under a second. Row: none (scx right).
+- Evidence: crates/scx-lab/cases/two_bosses_on_plate.rhai with foot_a 2.00002, foot_b 0, lean 0.
