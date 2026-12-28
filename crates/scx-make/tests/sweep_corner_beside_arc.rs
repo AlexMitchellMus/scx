@@ -13,7 +13,7 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_brep::Document;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_check::Scope;
 use scx_make::{MakeError, Path, PathFrame, Piece, sweep};
 use scx_num::budget::Stop;
@@ -24,6 +24,56 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Region, Segment};
+
+/// `warnings`, a sweep's along `path`, name as cut on its plane (`CornerCutFlat`) every corner
+/// beside an arc that bends out of the corner's plane, but one kept whole (`CornerNotMitred`),
+/// and no other corner.
+#[track_caller]
+pub(crate) fn assert_cut_flat(path: &Path, warnings: &[Warning]) {
+    let joints: Vec<_> = path.joints().map(|(p, _, c)| (*p, c.copied())).collect();
+    let mut corners: Vec<_> = (1..joints.len())
+        .filter_map(|i| {
+            let c = joints[i].1?;
+            Some((c.from, c.to, joints[i - 1].0, joints[i].0))
+        })
+        .collect();
+    let (first, last) = (joints[0].0, joints[joints.len() - 1].0);
+    if path.is_closed(Resolution::DEFAULT) {
+        let (from, to) = (last.tangents().unwrap().1, first.tangents().unwrap().0);
+        if (from.as_vec() - to.as_vec()).length() > 1e-6 {
+            corners.push((from, to, last, first));
+        }
+    }
+    let tilted = corners.iter().map(|(from, to, before, after)| {
+        let normal = from.as_vec().cross(to.as_vec()).normalized().unwrap();
+        [before, after].iter().any(|p| match **p {
+            Piece::Arc {
+                centre,
+                axis,
+                start,
+                ..
+            } => axis.as_vec().cross(normal.as_vec()).length() * (start - centre).length() > 1e-5,
+            _ => false,
+        })
+    });
+    let mut tilted: Vec<usize> = tilted
+        .enumerate()
+        .filter_map(|(k, t)| t.then_some(k))
+        .collect();
+    let (mut flat, mut kept) = (Vec::new(), Vec::new());
+    for w in warnings {
+        match w.kind {
+            WarningKind::CornerCutFlat { corner } => flat.push(corner),
+            WarningKind::CornerNotMitred { corner } => kept.push(corner),
+            _ => {}
+        }
+    }
+    tilted.retain(|c| !kept.contains(c));
+    assert_eq!(
+        flat, tilted,
+        "corners cut on their plane, {kept:?} kept whole"
+    );
+}
 
 /// A path drawn in the plane from the origin along `+x`; angles are positive to the left.
 #[derive(Clone, Copy, Debug)]
@@ -271,6 +321,8 @@ enum Shape {
     Bar(f64, f64, f64),
     /// Centre, outer and inner radius (0 for a rod).
     Tube(f64, f64, f64),
+    /// A polygon and its holes.
+    Poly(&'static [[f64; 2]], &'static [&'static [[f64; 2]]]),
 }
 
 impl Shape {
@@ -283,6 +335,17 @@ impl Shape {
                     .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
                     .collect();
                 Region::new(segs, vec![], res).unwrap()
+            }
+            Self::Poly(outer, holes) => {
+                let ring = |c: &[[f64; 2]]| {
+                    (0..c.len())
+                        .map(|i| {
+                            let (a, b) = (c[i], c[(i + 1) % c.len()]);
+                            Segment::line(q(a[0], a[1]), q(b[0], b[1]))
+                        })
+                        .collect::<Vec<_>>()
+                };
+                Region::new(ring(outer), holes.iter().map(|h| ring(h)).collect(), res).unwrap()
             }
             Self::Tube(c, outer, inner) => {
                 let ring = |r: f64| {
@@ -308,6 +371,41 @@ impl Shape {
                 // the path itself is a kink
                 let at = 0.0f64.clamp(a, b);
                 h * (integral(length, a, at) + integral(length, at, b))
+            }
+            Self::Poly(outer, holes) => {
+                // between two vertices the width is straight in the level
+                let ring = |c: &[[f64; 2]]| {
+                    let mut stops: Vec<f64> = c.iter().map(|p| p[0]).chain([0.0]).collect();
+                    stops.sort_by(f64::total_cmp);
+                    let (lo, hi) = c
+                        .iter()
+                        .fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p[0]), h.max(p[0])));
+                    stops
+                        .windows(2)
+                        .filter(|w| w[1] - w[0] > 1e-12 && w[0] >= lo && w[1] <= hi)
+                        .map(|w| {
+                            let wide = |d: f64| {
+                                (0..c.len())
+                                    .map(|i| {
+                                        let (a, b) = (c[i], c[(i + 1) % c.len()]);
+                                        if (a[0] < d) == (b[0] < d) {
+                                            return 0.0;
+                                        }
+                                        let y = a[1] + (b[1] - a[1]) * (d - a[0]) / (b[0] - a[0]);
+                                        if a[0] < b[0] { -y } else { y }
+                                    })
+                                    .sum::<f64>()
+                                    .abs()
+                            };
+                            let (p, q) = (w[0], w[1]);
+                            let (l, r) = (0.75 * p + 0.25 * q, 0.25 * p + 0.75 * q);
+                            let (wl, wr) = (wide(l), wide(r));
+                            let at = |d: f64| wl + (wr - wl) * (d - l) / (r - l);
+                            integral(&|d| at(d) * length(d), p, q)
+                        })
+                        .sum::<f64>()
+                };
+                ring(outer) - holes.iter().map(|h| ring(h)).sum::<f64>()
             }
             Self::Tube(c, outer, inner) => {
                 let disc = |r: f64| {
@@ -407,6 +505,25 @@ fn half_disc(r: f64) -> Vec<Go> {
 
 const MODES: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
 
+/// A sheet 1e-4 high with a tongue on it 0.001 wide and 1 high, from 0.499 inside the path on.
+const TONGUE: Shape = Shape::Poly(
+    &[
+        [0.0, 0.0],
+        [0.5, 0.0],
+        [0.5, 1.0],
+        [0.499, 1.0],
+        [0.499, 1e-4],
+        [0.0, 1e-4],
+    ],
+    &[],
+);
+
+/// A bar from -7 to 0 with a bore along it.
+const HOLLOW: Shape = Shape::Poly(
+    &[[-7.0, 0.0], [0.0, 0.0], [0.0, 3.0], [-7.0, 3.0]],
+    &[&[[-6.0, 0.5], [-6.0, 2.5], [-1.0, 2.5], [-1.0, 0.5]]],
+);
+
 /// The profile reaches inside a corner beside an arc: a sweep cut on the plane there was short
 /// (a half disc of radius 30 under a bar 14 wide by 2 % of its volume) without a word. It is
 /// refused by the corner's name, whatever the profile and the way the arc bends.
@@ -428,6 +545,19 @@ fn a_corner_whose_walls_meet_on_a_curve_is_refused_by_name() {
                 vec![Go::Arc(33.0, 1.1), c, Go::Arc(47.0, 0.9)],
                 false,
                 Shape::Tube(0.0, 6.0, 5.0),
+                Some(0),
+            ),
+            // the little there is of the profile at the level that loses the most: 7.3e-5 of 2.1
+            (
+                vec![Go::Line(2000.0), c, Go::Arc(2.0, FRAC_PI_2)],
+                false,
+                TONGUE,
+                Some(0),
+            ),
+            (
+                vec![Go::Arc(2.0, FRAC_PI_2), c, Go::Line(2000.0)],
+                false,
+                TONGUE,
                 Some(0),
             ),
             // a side shorter than its mitre, then the other way
@@ -504,6 +634,12 @@ fn a_corner_whose_walls_meet_on_the_plane_is_built() {
         for (path, closed, shape) in [
             (half_disc(30.0), true, outside),
             (vec![Go::Line(24.0), c, Go::Arc(33.0, 1.1)], false, outside),
+            (vec![Go::Line(24.0), c, Go::Arc(33.0, 1.1)], false, HOLLOW),
+            (
+                vec![Go::Arc(33.0, 1.1), c, Go::Arc(33.0, 1.1)],
+                false,
+                Shape::Tube(0.0, 6.0, 5.0),
+            ),
             (vec![Go::Line(24.0), c, Go::Arc(33.0, -1.4)], false, outside),
             (
                 vec![Go::Arc(33.0, 1.1), c, Go::Arc(33.0, 1.1)],

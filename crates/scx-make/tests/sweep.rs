@@ -1091,6 +1091,7 @@ fn a_corner_on_an_arc_bending_along_the_corner_axis_is_mitred() {
     };
     let want = 32.0 + 1.6 + 8.0 * PI - (behind(10.1) - behind(9.9));
     assert_volume(&m.body, want, "arc bending along the corner's axis");
+    crate::sweep_corner_beside_arc::assert_cut_flat(&path(&pieces), &m.faces.warnings);
     // SolidCraft's own check: within 1e-3 of the area times the length
     let solidcraft = 1.6 * (20.0 + 5.0 * PI);
     assert!((want - solidcraft).abs() <= 1e-3 * solidcraft);
@@ -4860,7 +4861,8 @@ fn an_unmirrored_section_past_a_bend_round_a_path_turning_one_way_is_mitred() {
 /// section is cut by the mitre at its cut corners the route is taken (PF4361): the 40 x 20
 /// rectangle with one corner rounded 2 under the bar `[0.75, 2.5]`, once here, is now
 /// [`an_unmirrored_section_past_a_bend_round_a_path_turning_one_way_is_mitred`]'s; these
-/// keep a corner unmitred, refused as before.
+/// keep a corner unmitred, refused as before, the L and the D now by the name of a corner whose
+/// walls meet on a curve (PF10913), which is asked first.
 #[test]
 fn an_asymmetric_or_holed_section_past_a_bend_round_a_closed_path_is_refused() {
     let bar = |a0: f64, a1: f64| polygon(&[[a0, 0.0], [a1, 0.0], [a1, 1.0], [a0, 1.0]]);
@@ -4880,24 +4882,24 @@ fn an_asymmetric_or_holed_section_past_a_bend_round_a_closed_path_is_refused() {
         &[0.0, 2.0, 0.0, 1.0, 0.0, 0.0],
     );
     let tri = filleted(&[[0.0, 0.0], [5.0, 8.66], [10.0, 0.0]], &[0.0, 2.0, 0.0]);
-    for (what, loops, pieces) in [
-        ("L, bar [1.35, 4.5]", vec![bar(1.35, 4.5)], l),
+    for (what, loops, pieces, curved) in [
+        ("L, bar [1.35, 4.5]", vec![bar(1.35, 4.5)], l, Some(0)),
         (
             "D legs 1 reversed, holed",
             holed.clone(),
             reversed(&d_with_legs(1.0, &[])),
+            Some(1),
         ),
-        ("rounded tip reversed, holed", holed, reversed(&tri)),
+        ("rounded tip reversed, holed", holed, reversed(&tri), None),
     ] {
         let e = refusal(&loops, &at_start(&pieces), &pieces);
-        assert!(
-            matches!(
-                e,
-                MakeError::Refused(Refusal::TightArc { .. } | Refusal::MitresMeet { .. })
-                    | MakeError::Unsupported(Unsupported::CornerWallLost { .. })
-            ),
-            "{what}: {e:?}"
-        );
+        let as_named = match e {
+            MakeError::Unsupported(Unsupported::CornerCurved { corner }) => curved == Some(corner),
+            MakeError::Refused(Refusal::TightArc { .. } | Refusal::MitresMeet { .. })
+            | MakeError::Unsupported(Unsupported::CornerWallLost { .. }) => curved.is_none(),
+            _ => false,
+        };
+        assert!(as_named, "{what}: {e:?}");
     }
 }
 
@@ -5733,6 +5735,13 @@ fn a_half_turn_then_a_sharp_corner_warns_what_it_removed() {
         let made = touching_then_made_in(&far, [big, r], e, PI, Some(Vec3::new(l, -l, 0.0)))
             .unwrap_or_else(|x| panic!("{what}: {x:?}"));
         assert_full(&made.body, &what);
+        assert!(
+            made.faces
+                .warnings
+                .iter()
+                .any(|w| w.kind == WarningKind::CornerCutFlat { corner: 0 }),
+            "{what}"
+        );
         assert_removed_as_warned(&made, &what);
     }
 }
@@ -7412,7 +7421,7 @@ fn a_bar_round_a_sector_past_295_degrees_whose_bands_reach_the_other_radius_is_u
                     &PLAIN,
                     &mut PlainCx::new().cx(&doc()),
                 )
-                .unwrap();
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
                 let got = measure_to(&m.body, 1e-9).unwrap().volume;
                 assert!((got - want).abs() <= 1e-5, "{what}: volume {got} vs {want}");
                 assert_full(&m.body, &what);
@@ -7540,7 +7549,7 @@ fn a_bar_round_a_sector_past_295_degrees_builds_the_same_body_from_any_start() {
                     &PLAIN,
                     &mut PlainCx::new().cx(&doc()),
                 )
-                .unwrap();
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
                 let got = measure_to(&m.body, 1e-9).unwrap().volume;
                 assert!((got - want).abs() <= 1e-5, "{what}: volume {got} vs {want}");
                 assert_full(&m.body, &what);

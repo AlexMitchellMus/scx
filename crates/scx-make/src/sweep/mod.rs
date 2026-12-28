@@ -83,6 +83,7 @@ pub use placed::{
 };
 pub use sized::shown_clear;
 mod ends;
+mod flat_loss;
 mod locus;
 pub(crate) mod rail;
 pub mod skin;

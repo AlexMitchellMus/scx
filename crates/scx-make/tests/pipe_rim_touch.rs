@@ -83,7 +83,10 @@ fn wrong(d: f64, pieces: &[Piece], seam: Vec3, want: f64) -> Option<String> {
     let framing = PathFrame::Shaped(Shape::PLAIN);
     let mut cx = PlainCx::new();
     let body = match sweep(&disc, &plane, &path, &framing, &mut cx.cx(&doc)) {
-        Ok(made) => made.body,
+        Ok(made) => {
+            crate::sweep_corner_beside_arc::assert_cut_flat(&path, &made.faces.warnings);
+            made.body
+        }
         Err(e) => return Some(format!("d = {d}, seam {seam:?}: {e:?}")),
     };
     let volume = mass(

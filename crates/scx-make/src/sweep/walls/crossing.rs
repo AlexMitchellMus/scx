@@ -128,7 +128,11 @@ impl<'b> Asks<'b> {
 }
 
 /// Charges `asks` for `work` and polls `stop`.
-fn charge(asks: &mut Asks<'_>, work: u64, stop: &Stop) -> Result<(), MakeError> {
+pub(in crate::sweep) fn charge(
+    asks: &mut Asks<'_>,
+    work: u64,
+    stop: &Stop,
+) -> Result<(), MakeError> {
     stop.check()?;
     asks.budget
         .charge(work)

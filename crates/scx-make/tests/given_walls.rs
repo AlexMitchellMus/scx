@@ -398,6 +398,7 @@ fn swept(
     let frame = PathFrame::Shaped(Shape::PLAIN);
     let cx = &mut PlainCx::new();
     let made = sweep_joined(&region, joins, &across(), path, &frame, &mut cx.cx(&doc)).unwrap();
+    crate::sweep_corner_beside_arc::assert_cut_flat(path, &made.faces.warnings);
     (region, made.body, made.faces)
 }
 

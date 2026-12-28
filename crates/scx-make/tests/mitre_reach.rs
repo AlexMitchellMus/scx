@@ -189,6 +189,7 @@ fn pipe(d: f64, pieces: &[Piece], seam: Seam, scope: Scope) -> Result<Pipe, Stri
     .unwrap();
     let made = run(|cx| sweep(&disc, &plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx))
         .map_err(|e| format!("{e:?}"))?;
+    crate::sweep_corner_beside_arc::assert_cut_flat(&path, &made.faces.warnings);
     let b = &made.body;
     let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
     let volume = mass(
@@ -688,6 +689,7 @@ fn bar_round(s: usize) -> Result<(f64, Vec<usize>, bool, String), String> {
     let path = Path::new(&pieces, res).unwrap();
     let made = run(|cx| sweep(&bar, &plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx))
         .map_err(|e| format!("{e:?}"))?;
+    crate::sweep_corner_beside_arc::assert_cut_flat(&path, &made.faces.warnings);
     let b = &made.body;
     let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -726,8 +728,11 @@ fn a_mitre_is_asked_of_a_profile_off_its_path() {
             doc.resolution(),
         )
         .unwrap();
-        let got = run(|cx| sweep(&disc, &plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx))
-            .map(|m| named(&m.faces.warnings));
+        let got =
+            run(|cx| sweep(&disc, &plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx)).map(|m| {
+                crate::sweep_corner_beside_arc::assert_cut_flat(&path, &m.faces.warnings);
+                named(&m.faces.warnings)
+            });
         if !matches!(&got, Ok(v) if v == unmitred) {
             wrong.push(format!("{off}: {got:?}"));
         }

@@ -111,11 +111,14 @@ fn halves(
         // round a closed path (no corner, no hole: [`super::bent::takes`]) the parts are the
         // swept point set, so its stretches' walls may be buried; on an open path the unions
         // are strict
-        let made = super::bent::plain(profile, joins, plane, path, closed, cx)?;
         let axes = (plane.x().as_vec(), plane.y().as_vec());
-        if let Some(corner) = super::cornered::cut_flat_wrong(path, profile, axes, &[], res)? {
-            return Err(MakeError::Unsupported(Unsupported::CornerCurved { corner }));
-        }
+        let mut budget = cx.budget();
+        let mut asks = Asks::new(&mut budget);
+        let right = super::cornered::flat_cuts_right(path, profile, axes, &[], &mut asks, cx);
+        cx.scratch.note_charged(budget.used().min(budget.limit()));
+        let flat = right?;
+        let mut made = super::bent::plain(profile, joins, plane, path, closed, cx)?;
+        super::cornered::cut_flat(&made.body, flat, &mut made.faces.warnings);
         return Ok(made);
     }
     let cut = super::cornered::takes_region(profile, plane, path, res)?;

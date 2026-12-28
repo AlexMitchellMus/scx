@@ -307,7 +307,10 @@ fn loft_and_sweep() {
 
 fn swept(profile: &Region, plane: &Frame, pieces: &[Piece]) -> Result<Brep, scx_make::MakeError> {
     let path = Path::new(pieces, Document::default().resolution()).unwrap();
-    run(|cx| sweep(profile, plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx)).map(|m| m.body)
+    run(|cx| sweep(profile, plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx)).map(|m| {
+        crate::sweep_corner_beside_arc::assert_cut_flat(&path, &m.faces.warnings);
+        m.body
+    })
 }
 
 /// A counter-clockwise arc about `c` from `a` to `b`.

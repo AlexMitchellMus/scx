@@ -114,9 +114,10 @@ fn pipe(d: f64, path: &[&[[f64; 3]]], seam: Vec3, place: Place) -> Result<(f64, 
     let circle = Segment::circle(Point2::new(0.0, 0.0), d / 2.0, Sense::Forward);
     let disc = Region::new(vec![circle], vec![], doc.resolution()).unwrap();
     let framing = PathFrame::Shaped(Shape::PLAIN);
-    let body = sweep(&disc, &plane, &path, &framing, &mut PlainCx::new().cx(&doc))
-        .map_err(|e| format!("{e:?}"))?
-        .body;
+    let made = sweep(&disc, &plane, &path, &framing, &mut PlainCx::new().cx(&doc))
+        .map_err(|e| format!("{e:?}"))?;
+    crate::sweep_corner_beside_arc::assert_cut_flat(&path, &made.faces.warnings);
+    let body = made.body;
     let volume = mass(
         &body,
         &MassSpec::new(RelAccuracy::new(1e-9).unwrap()),

@@ -331,6 +331,12 @@ impl Restart {
                     },
                     ..w
                 },
+                WarningKind::CornerCutFlat { corner } => Warning {
+                    kind: WarningKind::CornerCutFlat {
+                        corner: self.corner(corner),
+                    },
+                    ..w
+                },
                 _ => w,
             })
             .collect();

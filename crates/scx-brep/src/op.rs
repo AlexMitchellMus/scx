@@ -1564,6 +1564,15 @@ pub enum WarningKind {
         /// The corner's number along the path.
         corner: usize,
     },
+    /// A sweep's path corner, numbered `corner` along the path, beside an arc that bends out of
+    /// the plane of the two ways there: the walls are cut on the plane halving the corner, the
+    /// mitre plane, though the runs meet as far from the one as from the other on a curved
+    /// surface, so a little of the sweep near the inside of the corner may be missing (row
+    /// `PF11451`). On the body's solid region.
+    CornerCutFlat {
+        /// The corner's number along the path.
+        corner: usize,
+    },
     /// The entity, a planar face asked drafted at a zero angle, already leaned off the pull
     /// by `tilt` (a draft angle: positive where its outward normal leans toward the pull). A
     /// zero draft sets it parallel to the pull about its trace on the neutral plane, so the

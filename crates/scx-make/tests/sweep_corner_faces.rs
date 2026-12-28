@@ -120,6 +120,7 @@ fn a_square_round_a_corner_into_an_arc_names_its_corner_faces() {
         )
         .unwrap();
         assert_eq!(every_face_named(&m.body, &m.faces), corners, "out {out}");
+        crate::sweep_corner_beside_arc::assert_cut_flat(&path(out), &m.faces.warnings);
         if !out {
             let (mid, r) = (1000.0_f64, 998.0_f64);
             let y = 0.5 * (mid - (2.0 * r * r - mid * mid).sqrt());
@@ -160,6 +161,7 @@ fn a_circle_round_a_corner_into_an_arc_names_its_corner_faces() {
     )
     .unwrap();
     assert_eq!(every_face_named(&m.body, &m.faces), 3);
+    crate::sweep_corner_beside_arc::assert_cut_flat(&path(true), &m.faces.warnings);
     let c = &m.faces.corners[0];
     assert_eq!(c.leads.iter().flatten().flatten().count(), 1);
     assert_eq!(c.mitre.len(), 2);
@@ -203,6 +205,7 @@ fn circle_corner_checks_clean(out: bool) {
         &mut PlainCx::new().cx(&doc()),
     )
     .unwrap_or_else(|e| panic!("out {out}: {e}"));
+    crate::sweep_corner_beside_arc::assert_cut_flat(&path(out), &m.faces.warnings);
     let found = scx_check::check(
         &m.body,
         &mut PlainCx::new().cx(&doc()),
