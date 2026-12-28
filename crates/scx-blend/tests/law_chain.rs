@@ -282,6 +282,25 @@ fn a_straight_law_wider_than_the_top_is_cut_by_the_back_wall() {
     );
 }
 
+/// Two peaks past the top, 5.3 at 0.3 of the chain and the higher 5.7 at 0.7, with 3 between them:
+/// the round is cut by the back wall at both, and the top is in three pieces.
+#[test]
+fn a_law_with_two_unequal_peaks_wider_than_the_top_is_cut_at_both() {
+    let knots = [0.0, 0.0, 0.3, 0.5, 0.7, 1.0, 1.0];
+    let radii = [2.0, 5.3, 3.0, 5.7, 2.0];
+    let out = built(&plate(), 1, &knots, &radii, [0.0, 5.0]).unwrap();
+    let (v, n) = measured(&out).unwrap();
+    assert!((v - 1_740.230_55).abs() < 2e-5, "{v}, {n}");
+    let (got, want) = (
+        crossings(&out),
+        [9.611_827, 12.050_789, 26.771_55, 31.735_828],
+    );
+    assert!(
+        got.len() == 4 && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5),
+        "want {want:?}, got {got:?}"
+    );
+}
+
 /// A millionth past the top is past it: the top is in two pieces, and the volume the integral's.
 #[test]
 fn a_straight_law_a_hair_wider_than_the_top_is_cut_too() {

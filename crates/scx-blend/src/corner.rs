@@ -698,6 +698,10 @@ pub struct BlendOptions {
     /// not for callers.
     #[doc(hidden)]
     pub small_turns: SmallTurns,
+    /// Whether the part is one the blend filled past a flat face itself. The blend sets it; not for
+    /// callers.
+    #[doc(hidden)]
+    pub past_side: PastSide,
     /// The choice of single edges (row `PF9455`): a round of a listed edge ends as listed, any other
     /// as [`BlendOptions::surface_extension`]. For a blend that makes rounds of earlier operations
     /// again with a new one: each keeps the choice it was made with. Refused before anything is
@@ -726,6 +730,19 @@ pub enum SmallTurns {
     /// Its face ends there, in an edge: a closing groove's two chamfers on a host
     /// ([`scx_surface::blend::Blend::keeping_creases`]).
     Crease,
+}
+
+/// Whether a law's round may be carried on past a flat face's far edge ([`BlendOptions`], row
+/// `PF10879`). The blend sets it; not for callers.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PastSide {
+    /// A column is filled there.
+    #[default]
+    Fills,
+    /// The part is filled already: a rail that still passes an edge is refused.
+    Filled,
 }
 
 /// The [`SurfaceExtension`] of one asked edge ([`BlendOptions::edge_extensions`], row `PF9455`). A

@@ -2583,6 +2583,8 @@ pub enum OverOpeningWhy {
     Bodyq(scx_bodyq::BodyqError),
     /// The read of an asked edge's character.
     Plan(PlanError),
+    /// The faces and curves a column parted made one again.
+    Merge(FinishCause),
 }
 
 impl OverOpeningWhy {
@@ -2594,6 +2596,7 @@ impl OverOpeningWhy {
             Self::Make(cause) => cause.kind(),
             Self::Bodyq(cause) => cause.kind(),
             Self::Plan(cause) => cause.kind(),
+            Self::Merge(cause) => cause.kind(),
         }
     }
 }
@@ -2605,6 +2608,7 @@ impl fmt::Display for OverOpeningWhy {
             Self::Make(cause) => write!(f, "a solid was not made: {cause}"),
             Self::Bodyq(cause) => write!(f, "a read of the part failed: {cause}"),
             Self::Plan(cause) => write!(f, "an asked edge was not read: {cause}"),
+            Self::Merge(cause) => write!(f, "the filled part's faces were not merged: {cause}"),
         }
     }
 }

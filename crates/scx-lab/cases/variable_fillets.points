@@ -912,7 +912,7 @@ point chain_past_smooth
 
 point chain_past_smooth_nurbs
   note NURBS twin of chain_past_smooth. A measured failure: scx refuses by name what can be built, 1725.013381 mm3 as on the analytic plate. The top and the back wall are nets here, and the pass is only built on planes.
-  row PF10879
+  row PF11247
   mode sample
   param angle 90.0
   param chain_end cut
@@ -935,7 +935,7 @@ point chain_past_smooth_nurbs
   pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":4,"outcome":"NotSolidBecause","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":4,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF10879 verdict right=analytic
+  twin scx PF11247 verdict right=analytic
   equivalence required the images are the same faces, so the round is one solid: scx builds it from the analytic faces and does not carry a net on past its edge; the pin refuses both ways
 
 point chain_past_linear
@@ -964,7 +964,7 @@ point chain_past_linear
 
 point chain_past_linear_nurbs
   note NURBS twin of chain_past_linear. A measured failure: scx refuses by name what can be built, 1748.906365 mm3 as on the analytic plate. The top and the back wall are nets here, and the pass is only built on planes.
-  row PF10879
+  row PF11247
   mode sample
   param angle 90.0
   param chain_end cut
@@ -987,7 +987,7 @@ point chain_past_linear_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":4,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF10879 verdict right=analytic
+  twin scx PF11247 verdict right=analytic
   equivalence required the images are the same faces, so the round is one solid: scx builds it from the analytic faces and does not carry a net on past its edge; the pin refuses both ways
 
 point loop_out_linear
