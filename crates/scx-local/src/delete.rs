@@ -8870,6 +8870,8 @@ struct BandPlan {
     merges: BTreeMap<VertexId, VertexId>,
     places: BTreeMap<VertexId, Point3>,
     spokes: Extended,
+    /// Each run's junction and the spoke there.
+    at: Vec<(VertexId, EdgeId)>,
 }
 
 /// Plans a band's closure (LO14): a strip of deleted faces between one cap face and a chain
@@ -8888,8 +8890,9 @@ struct BandPlan {
 ///   `side_1` again, a plane a notch cuts (PF735), where the two new edges keep apart on their
 ///   line ([`follows`]).
 ///
-/// `None` when the gap is not such a band or a meet is missing; every rotation of an open
-/// cycle is tried and exactly one must close ([`DeleteUnsupported::Ambiguous`] otherwise).
+/// `None` when the gap is not such a band or a meet is missing. Every rotation of an open cycle
+/// is tried. Of several that close, the one whose places the spokes of every other run on past is
+/// the closure ([`band_met_first`]); without one it is [`DeleteUnsupported::Ambiguous`].
 fn band(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
@@ -8937,12 +8940,16 @@ fn band(
                 }
             }
             if hits.len() > 1 {
-                return Err(DeleteUnsupported::Ambiguous {
-                    faces: faces.to_vec(),
-                }
-                .into());
+                let Some(first) = band_met_first(work, &hits)? else {
+                    return Err(DeleteUnsupported::Ambiguous {
+                        faces: faces.to_vec(),
+                    }
+                    .into());
+                };
+                Some(hits.swap_remove(first))
+            } else {
+                hits.pop()
             }
-            hits.pop()
         }
         _ => None,
     };
@@ -9048,6 +9055,37 @@ fn band(
             .push((Ins::New(idx), Sense::Reversed));
     }
     Ok(Some((parts, drawn)))
+}
+
+/// Of an open band's rotations that close, the one the spokes meet first (row PF11365): every
+/// other has two spokes that run on past one of its places, where the two end already
+/// ([`passes_junction`]), and it has none past a place of theirs. `None` where there is no such
+/// one, or a passing is not decided.
+fn band_met_first(
+    work: &mut Work<'_, '_>,
+    found: &[BandPlan],
+) -> Result<Option<usize>, LocalError> {
+    let mut first = None;
+    for (i, a) in found.iter().enumerate() {
+        let mut met = true;
+        for (_, b) in found.iter().enumerate().filter(|(j, _)| *j != i) {
+            let ends = |v: VertexId| *a.merges.get(&v).unwrap_or(&v);
+            let past = passes_places(work, &b.at, &b.spokes, (&ends, &a.places))?;
+            let ends = |v: VertexId| *b.merges.get(&v).unwrap_or(&v);
+            met = matches!(past, Proved::Yes)
+                && matches!(
+                    passes_places(work, &a.at, &a.spokes, (&ends, &b.places))?,
+                    Proved::No
+                );
+            if !met {
+                break;
+            }
+        }
+        if met && first.replace(i).is_some() {
+            return Ok(None);
+        }
+    }
+    Ok(first)
 }
 
 /// One band closure of `runs` (with `cap` the cap's cycle, closed; else `runs[0]` is the cap
@@ -9207,7 +9245,10 @@ fn band_try(
         }
     } else {
         // An end: junctions `a` (cap | end) and `b` (end | side) merge where spoke `a` meets
-        // the side `x` (also on spoke `b`).
+        // the side `x` (also on spoke `b`). Of several such places it is the one that moves the
+        // two junctions least together: `a` alone may stand as far from the wrong one as from
+        // the right one (the tip of a rim round's flat end lies in the plane through the
+        // cylinder's axis, as in [`meet_edge`]). Two that move them alike tell nothing.
         let mut end = |work: &mut Work<'_, '_>,
                        a: usize,
                        b: usize,
@@ -9217,10 +9258,24 @@ fn band_try(
             let Some(p) = meet(work, a, &sx)? else {
                 return Ok(None);
             };
-            if work.foot_on(&nth(&spokes, b)?.1, p)?.foot().distance > tol {
-                return Ok(None);
-            }
             let (ja, jb) = (nth(runs, a)?.junction, nth(runs, b)?.junction);
+            let (oa, ob) = (point(ja)?, point(jb)?);
+            // perf: the spoke's crossings are found once more, for those past the nearest
+            let mut near: Vec<(f64, Point3)> = Vec::new();
+            let all = work.hits(&nth(&spokes, a)?.1, &sx, oa, &corners)?;
+            for q in if all.len() > 1 { all } else { vec![p] } {
+                if work.foot_on(&nth(&spokes, b)?.1, q)?.foot().distance <= tol {
+                    near.push((q.distance(oa) + q.distance(ob), q));
+                }
+            }
+            near.sort_by(|x, y| x.0.total_cmp(&y.0));
+            let p = match near[..] {
+                [] => return Ok(None),
+                [(m, q), (n, r), ..] if n - m <= 4.0 * tol && q.distance(r) > tol => {
+                    return Ok(None);
+                }
+                [(_, q), ..] => q,
+            };
             let keep = ja.min(jb);
             for j in [ja, jb] {
                 moved.insert(j, p);
@@ -9338,6 +9393,11 @@ fn band_try(
         merges,
         places,
         spokes: extended,
+        at: runs
+            .iter()
+            .zip(&spokes)
+            .map(|(r, (e, _))| (r.junction, *e))
+            .collect(),
     }))
 }
 
@@ -11802,14 +11862,31 @@ fn passes_junction(
     candidate: &Candidate,
     other: &Candidate,
 ) -> Result<Proved, LocalError> {
+    let at: Vec<(VertexId, EdgeId)> = runs
+        .iter()
+        .zip(spokes)
+        .map(|(r, (e, _))| (r.junction, *e))
+        .collect();
+    let ends = |v: VertexId| *other.survivor.get(&v).unwrap_or(&v);
+    passes_places(work, &at, &candidate.spokes, (&ends, &other.places))
+}
+
+/// [`passes_junction`] of one closure's `trims`, `at` each junction with its spoke, past the
+/// `places` of another, `ends` telling at which of them it lets a junction end.
+fn passes_places(
+    work: &mut Work<'_, '_>,
+    at: &[(VertexId, EdgeId)],
+    trims: &Extended,
+    (ends, places): (&dyn Fn(VertexId) -> VertexId, &BTreeMap<VertexId, Point3>),
+) -> Result<Proved, LocalError> {
     let mut open = false;
-    for (&vertex, &point) in &other.places {
+    for (&vertex, &point) in places {
         let (mut inside, mut maybe) = (0, 0);
-        for (r, (edge, _)) in runs.iter().zip(spokes) {
-            if other.survivor.get(&r.junction) != Some(&vertex) {
+        for (junction, edge) in at {
+            if ends(*junction) != vertex {
                 continue;
             }
-            let (curve, span) = candidate.spokes.get(edge).ok_or(LocalDefect::Boundary)?;
+            let (curve, span) = trims.get(edge).ok_or(LocalDefect::Boundary)?;
             match inside_trim(work, curve, *span, point)? {
                 Proved::Yes => inside += 1,
                 Proved::Open => maybe += 1,
