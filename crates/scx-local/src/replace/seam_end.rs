@@ -11,7 +11,9 @@
 //! on the rim once the notch has shrunk past it.
 //!
 //! So too where the seam ended at a corner, the notch's side standing on it: the moved corner
-//! leaves the seam, which ends on the notch's floor or on the rim.
+//! leaves the seam, which ends on the notch's floor or on the rim. The seams of two faces may end
+//! at one corner (two round bars joined at their ends); each is a cut of its own face and goes on
+//! by itself.
 //!
 //! Where both its ends stood at corners that left it, neither says where the seam is in the face.
 //! Each is looked for from between the two, a place that is not known to be on the face. So the
@@ -676,7 +678,9 @@ impl Work<'_, '_> {
                             sides += usize::from(f == face || g == face);
                             beyond.extend([f, g]);
                         }
-                        // another seam, or an edge of a sheet, ends there too
+                        // the seam of another face bounds nothing here: it is a cut of its own face
+                        (Some(f), Some(g), None) if f == g && f != face => {}
+                        // another seam of this face, or an edge of a sheet, ends there too
                         _ => sides = usize::MAX / 2,
                     }
                 }
