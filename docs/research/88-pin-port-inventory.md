@@ -177632,3 +177632,10 @@ the other end or passes it, the prism is clipped by the plane asked for (`clip_e
 - Both degrees now also pay for the length of the exact sums, before each term (`Rational::bits`): the costliest inputs we made took 14 s, 187 us a unit as charged before, 4 to 12 us a unit now. Knots such as quarters and halves cost what they did.
 - Refused by name: mixed and higher degrees, periodic patches, complex instances, scale factors or weights that stored numbers cannot give exactly. No file written by a CAD system was tried.
 - Tests: scx-step `geom/refined/tests.rs` and `tests/quadratic.rs`. sampled: none. retries: none. slow-downs: none for a file without such a surface.
+
+## PF11369 as built (2026-12-28), PR #2355 (maxwxyz), part of #2346: the exact links of an imported mesh kept through an edit
+- `Mesh::of_import_with_links` takes the caller's `MeshLinks`, from the file's exact entities to the bodies and faces of one part, and returns the mesh with every link it could not carry (the tessellated item and what it named): the outer one first, then the faces in mesh order. An entity mapped to two successors stays unresolved. A link the file did not have is no entry. `Mesh::of_import` is unchanged. Nothing is guessed from the triangles.
+- A standalone face, a set and an unlinked shell keep the links of their faces where these share one body; the outer link stays unset.
+- A solid whose triangles are open is written as a shell, so its own link is unresolved. One that closes and bounds no volume (inside out, or crossing itself) is found by the writer: `Omitted::MeshLink`, in the plan too, and `MeshCause::OuterLink` where the caller asked for refusal. A mesh that carried no link of a file is written as before and not listed.
+- Not listed: the link of a solid or shell within a set, which `ImportedMesh` does not have, and those of polylines and points, which are not written. Edges and a change of edition are open in #2346.
+- Tests: scx-step `tests/write/mesh.rs`, each written, read and written again. sampled: none. retries: none. slow-downs: none (one look-up for each linked face).

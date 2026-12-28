@@ -168,7 +168,8 @@ pub enum OnUnwritable {
     LeaveOut,
     /// Refuse the whole file with the first such record, mesh, scan, piece of drawn PMI, identifier, net or
     /// attribute, also a record that writes but does not keep a rule of the schema
-    /// ([`Omitted::Rule`]), and a record's check that the edition named does not hold though the
+    /// ([`Omitted::Rule`]), a mesh whose carried link cannot be kept ([`Omitted::MeshLink`]), and
+    /// a record's check that the edition named does not hold though the
     /// record itself does ([`WriteError::Pmi`], [`WriteError::Mesh`], [`WriteError::Scan`], [`WriteError::Drawn`],
     /// [`WriteError::Id`], [`WriteError::Net`], [`WriteError::Attribute`]); and also with a dimensioning standard that
     /// has no text of its own ([`WriteError::Standard`]).
@@ -634,7 +635,8 @@ pub struct Written {
     /// all parts come the occurrence styles, the layers of composite parts ([`Omitted::Composite`]),
     /// then the persistent identifiers in input order ([`Omitted::Id`]), then the nets in theirs
     /// ([`Omitted::Net`]), and the records of those written that lost what named them
-    /// ([`Omitted::Unnamed`]).
+    /// ([`Omitted::Unnamed`]). The links that meshes lost ([`Omitted::MeshLink`]) follow the
+    /// part's meshes left out.
     pub omitted: Vec<(usize, Omitted)>,
     /// The nets of [`WriteOptions::nets`] that are in the file.
     pub nets: WrittenNets,
@@ -785,6 +787,13 @@ pub enum Omitted {
         mesh: usize,
         /// Why.
         cause: MeshCause,
+    },
+    /// The mesh is in the file, but the link of its solid that
+    /// [`Mesh::of_import_with_links`] carried is not ([`MeshCause::OuterLink`]). The links of its
+    /// faces are.
+    MeshLink {
+        /// The mesh, by its index in [`WriteOptions::meshes`].
+        mesh: usize,
     },
     /// The mass integrals failed: the part's volume, areas and centroids are not written.
     Mass(MassError),
@@ -2005,6 +2014,13 @@ fn instances(
             let (mesh, cause) = (*mesh, cause.clone());
             (pi, Omitted::Mesh { mesh, cause })
         }));
+        if let (OnUnwritable::Refuse, Some(&mesh)) = (opts.unwritable, meshes.unlinked.first()) {
+            let cause = MeshCause::OuterLink;
+            return Err(WriteError::Mesh { mesh, cause });
+        }
+        let unlinked = meshes.unlinked.iter();
+        out.omitted
+            .extend(unlinked.map(|&mesh| (pi, Omitted::MeshLink { mesh })));
         styled.extend(meshes.styled);
         for (layer, item) in meshes.layers {
             on_layer(&mut layers, layer, &[item]);
