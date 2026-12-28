@@ -29,9 +29,11 @@ use scx_surface::{Aim, GapError, Short, Surface, pcurve_edge_gap, pcurve_of};
 use super::SeamError;
 use super::read::{
     Bound, Contacts, EndOn, Found, Met, OnWall, SeamEdge, SeamUse, Stand, Turn, Undecided, Unread,
+    closed_wall, is_slit,
 };
 use crate::draft::Draft;
 use crate::id::{EdgeId, FaceId, VertexId};
+use crate::paying::Free;
 use crate::record::{EdgeShape, EdgeUse, LoopRecord, UseGeom};
 
 /// Halvings of an edge's interval before a crossing count is given up.
@@ -334,6 +336,7 @@ pub(super) fn turned_edges(
     shapes: &[(EdgeId, EdgeShape)],
     res: Resolution,
 ) -> Option<Vec<SeamEdge>> {
+    let wall = closed_wall(was);
     shapes
         .iter()
         .map(|(e, shape)| {
@@ -347,7 +350,10 @@ pub(super) fn turned_edges(
                 pcurve: &pcurve,
                 gap: Bound::Proved(zone),
             };
-            SeamEdge::new(draft, (face, was), (*e, shape, [one; 2]), zone)
+            {
+                let slit = is_slit(was, &draft.face(face)?.record().loops, *e);
+                SeamEdge::new(draft, (&wall, slit), (*e, shape, [one; 2]), zone, &mut Free)
+            }
         })
         .collect()
 }
