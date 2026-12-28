@@ -128,7 +128,7 @@ pub(crate) fn closes_at(
 
 /// Whether `a` and `b` leave `v` along one tangent in the same sense: parallel to the
 /// curves' rounding ([`crate::chain::touch`]) and pointing the same way.
-fn cusp(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> bool {
+pub(crate) fn cusp(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> bool {
     if !crate::chain::touch(body, a, b, v).unwrap_or(false) {
         return false;
     }

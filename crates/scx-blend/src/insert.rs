@@ -1291,6 +1291,15 @@ pub enum InsertError {
         /// The vertex.
         vertex: VertexId,
     },
+    /// An asked edge ends at `vertex`, where two rounds touch along a line and the wall between
+    /// them has no width (row `PF10807`, [`crate::touch_strip`]), and the blend is not built
+    /// there. Where the rounds stay apart a strip of the wall is left for the blend to end on.
+    TouchLine {
+        /// The vertex the touch line ends at.
+        vertex: VertexId,
+        /// Its point.
+        at: Point3,
+    },
     /// Rounds whose chain passes a vertex at which its side wall has no height, built in turns
     /// in neither order, neither side refused as too large or for room alone (row `PF4911`,
     /// the pin's `pinched_wall_in_turns` and its `CornerUnsupported` there,
@@ -2033,6 +2042,7 @@ impl InsertError {
             | Self::EndFaceStops { .. }
             | Self::Corner { .. }
             | Self::NoHeight { .. }
+            | Self::TouchLine { .. }
             | Self::CliffTouch { .. }
             | Self::RailsCross { .. }
             | Self::MixedRounds { .. }
@@ -2196,6 +2206,7 @@ impl InsertError {
             Self::RailsCross { .. } => "blend_rails_cross",
             Self::FaceClosesToPoint { .. } => "blend_face_closes_to_point",
             Self::NoHeight { .. } => "blend_no_height",
+            Self::TouchLine { .. } => "blend_touch_line",
             Self::BandsCross { .. } => "blend_bands_cross",
             Self::MixedRounds { .. } => "blend_mixed_rounds",
             Self::MixedOfFourEdges { .. } => "blend_mixed_of_four_edges",
@@ -2401,6 +2412,13 @@ impl fmt::Display for InsertError {
                 f,
                 "a face beside the blend's edge narrows to a point at the vertex, where the edge \
                  touches another edge of that face tangentially, so no blend of any size fits there"
+            ),
+            Self::TouchLine { at, .. } => write!(
+                f,
+                "two rounds touch along a line that ends at ({:.3}, {:.3}, {:.3}), on the blended \
+                 edge: the wall between them has no width there for the blend to end on, and it is \
+                 not built; slightly smaller first rounds stay apart and leave some of that wall",
+                at.x, at.y, at.z
             ),
             Self::NoHeight { .. } => write!(
                 f,
@@ -6619,6 +6637,20 @@ fn blend_supported(
     earlier: Earlier<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // an asked edge's end where two rounds touch and the wall between them has no width: blended
+    // with the line they touch along opened to a strip of it, then sewn up (row PF10807)
+    let mut budget = cx.budget();
+    if let Some(line) = crate::touch_strip::line(body, asks, &mut budget, cx.stop)? {
+        let opened = crate::touch_strip::open(body, &line, &mut budget, cx)?;
+        // another such line is opened in turn on the opened body
+        let mut built = cx
+            .metered(&mut budget, |cx| {
+                blend_supported(&opened.body, asks, opts, earlier, cx)
+            })
+            .map_err(|e| opened.named(e))?;
+        built.done.report.work = budget.used();
+        return opened.sew(built, cx);
+    }
     // a contact past its support's split, read before the blend: blended with the split out
     // (rows `PF899`, `PF996`)
     let mut budget = cx.budget();
@@ -31098,6 +31130,7 @@ impl Insert<'_> {
             .iter()
             .filter(|n| n.at != at && n.at != across && Some(n.id) != apart)
             .filter(|n| !self.exit_verts.contains(&n.id))
+            .filter(|n| !self.held_apart(n.at, at))
             .map(|n| ((n.point - p).length(), n))
             .filter(|(d, n)| within(n, *d))
             .map(|(d, n)| (d, n.id, n.point))
@@ -31127,6 +31160,14 @@ impl Insert<'_> {
             local,
         });
         Ok(id)
+    }
+
+    /// Whether the body holds `a` and `b` at one point as two vertices: the ends of a line opened
+    /// to a strip ([`crate::touch_strip`]), whose new vertices stay two as they did, or the
+    /// wall's loops on either side of the strip would meet in one.
+    fn held_apart(&self, a: VertexId, b: VertexId) -> bool {
+        let at = |v: VertexId| self.body.vertex(v).map(scx_brep::Vertex::point);
+        a != b && at(a).is_some() && at(a) == at(b)
     }
 
     /// The vertex where a rail on `face` is cut at `p`, for old vertex `at`: its `own`, or one
@@ -40955,7 +40996,9 @@ impl scx_brep::Located for InsertError {
             | Self::RollRefused { vertex, .. }
             | Self::CornerPick { vertex, .. } => vertex.loci(),
             Self::WrapKnot { arc, at } => [arc.loci(), at.loci()].concat(),
-            Self::NoHeight { vertex, at } | Self::RailEnd { vertex, at } => {
+            Self::NoHeight { vertex, at }
+            | Self::RailEnd { vertex, at }
+            | Self::TouchLine { vertex, at } => {
                 [vertex.loci(), at.loci()].concat()
             }
             Self::WrapOffRound { arc, across, at } => {
@@ -41180,6 +41223,7 @@ impl InsertError {
             | Self::NearStraight { vertex, .. }
             | Self::CornerPick { vertex, .. }
             | Self::NoHeight { vertex, .. }
+            | Self::TouchLine { vertex, .. }
             | Self::RollRefused { vertex, .. }
             | Self::RailEnd { vertex, .. }
             | Self::MixedSetback { vertex, .. } => vertex.loci(),

@@ -248,6 +248,7 @@ mod tangent_split;
 mod tight;
 mod too_small;
 mod touch;
+mod touch_strip;
 mod touching_faces;
 mod trace;
 mod turn;
