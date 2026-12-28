@@ -177060,3 +177060,12 @@ A plane that clips a ring just inside the circle where the ring runs into its ta
 - **Measured:** 74 rounds on wedges (ribs, open grooves, pockets; slanting ends, unequal walls, tips down to a ball of 8.25e-5) against an integral of the cone, all within 3e-8 mm³; rings of five sizes at 17 seam angles, rib and groove, both orders of the walls: 312 of 340 are built and right, the other 28 are the seams below.
 - **Left:** two seams between one and two resolutions apart on the rail are refused by name (`SeamUndecided`, `TooLarge`). The pin builds a ring 10 to 14 with its seams 1.26e-5 mm apart, and refuses the same ring with the seams 0.0006 to 180 degrees apart, all of which scx builds. Leaning walls that run together, middle faces with an opening and rings in parts are refused by name.
 - Tests: `full_wedge_ring.rs`, `full_round.rs`, `full_faces.rs`. sampled: none new. retries: none.
+
+## PF11496 as built (2026-12-28, PR #2388 by maxwxyz for #2386): straight sides exactly the tolerance apart
+- `stitch_within` at a gap equal to the tolerance merged the ends, compared by a plain distance, and left the sides between them open: their proved bracket straddles the limit by a rounding. Two vertices then held two sheets by a point each.
+- Where the bracket of two straight pieces straddles the limit, their ends can prove them within: with each end matched to one of the other's, no point of either is farther off than the farther end. The squares are compared exactly (`scx_num::expansion`), on the line records as stored, so exactly the limit is within. Where the ends do not prove it nothing is said of the pair, and it stays undecided.
+- `match_ends_at_limit` lets two doubtful ends join only where the side between them does. Turned out of the axes, rounding puts the two ends on opposite sides of the limit; they then stay apart together.
+- A side that fits keeps both its ends, its far end doubtful or plainly within, whatever the next side along says of the one they share. A side that is not proved to fit speaks against its ends only where both are doubtful.
+- The walk charges and polls every pair, every edge it reads and every two sides it compares.
+- **Left:** a vertex against the inside of a longer side (one sheet's side in two parts) is another question, asked by `cuts`: undecided at the limit, and not asked at all where the gap is more than about twice the resolution. A side with one end within and the other beyond still leaves one shared vertex.
+- sampled: none. retries: none.
