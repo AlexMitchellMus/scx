@@ -1210,16 +1210,26 @@ impl OneSpan {
     /// the half of the speed left over is for what it changes on the way.
     ///
     /// The least speed is the least of the hodograph's control points along the chord (`W <= 1`),
-    /// so a span whose speed falls to nothing, or that turns by a quarter turn off its chord, is
-    /// not taken. What is read here from rounded points is given the same `8 e` and `41 e`.
+    /// so a span whose speed falls to nothing, that turns by a quarter turn off its chord, or that
+    /// comes back to its start and has none, is not taken. What is read here from rounded points is given the same `8 e` and `41 e`.
     fn turns_within(&self, turn: f64, reach: f64) -> bool {
         let q = self.hodograph();
         let (Some(first), Some(last)) = (self.points.first(), self.points.last()) else {
             return false;
         };
         let chord = *last - *first;
-        let along = chord * (1.0 / chord.length());
-        let least = q.iter().map(|q| q.dot(along)).fold(f64::INFINITY, f64::min);
+        let long = chord.length();
+        // a span that comes back to its start has no chord to go along, and `f64::min` passes over
+        // a number that is none
+        if !(long.is_finite() && long > 0.0) {
+            return false;
+        }
+        let along = chord * (1.0 / long);
+        let ways: Vec<f64> = q.iter().map(|q| q.dot(along)).collect();
+        if !ways.iter().all(|w| w.is_finite()) {
+            return false;
+        }
+        let least = ways.into_iter().fold(f64::INFINITY, f64::min);
         let most = q.iter().map(|q| q.length()).fold(0.0, f64::max);
         let step = (q.iter().zip(q.iter().skip(1)))
             .map(|(a, b)| (*b - *a).length())
@@ -2515,6 +2525,46 @@ mod tests {
                 assert!(0.9 * bend <= 0.5, "{after}: {bend}");
                 let end = s.jet::<1>(p.t(to), side);
                 assert!(turn(end.d[0], next.jet::<1>(to, side).d[0]) * 0.9 <= WITHIN);
+            }
+        }
+    }
+
+    /// A cubic that comes back to its start has no chord to read a least speed along: it was taken,
+    /// and stood still half way along (`h` its first control point's height). It is left to the
+    /// caller, before the spine and after it; the same first leg in a cubic that goes on is taken,
+    /// and moves all the way.
+    #[test]
+    fn a_fold_is_not_taken_in_over_a_span_that_comes_back() {
+        for (after, h) in [true, false]
+            .into_iter()
+            .flat_map(|after| [1e-8, 1e-5, 1.0].map(|h: f64| (after, h)))
+        {
+            let way = if after { 1.0 } else { -1.0 };
+            let unfolded = |h: f64, on: [f64; 2]| {
+                let points = [
+                    [0.0, 0.0],
+                    [(1.0 - h * h).sqrt(), h],
+                    [on[0], 0.0],
+                    [on[1], 0.0],
+                ]
+                .map(|[x, y]| [way * x, way * y, 0.0]);
+                let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+                let knots = scx_nurbs::KnotVector::new(3, knots).unwrap();
+                let next = scx_nurbs::NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+                let line = Line::new(Point3::ORIGIN, Vec3::X).unwrap();
+                Spine::from(Curve::Line(line))
+                    .joined(after, 0.0, Curve::Nurbs(Arc::new(next)), 0.0, true, 1e-12)
+                    .unwrap()
+                    .unfolded_at_last_joint(after, 1.0, 0.9, 1e-5 / 1024.0)
+            };
+            assert!(unfolded(h, [1.0, 0.0]).is_none(), "{after} {h}");
+            if h < 1.0 {
+                let s = unfolded(h, [2.0, 3.0]).unwrap();
+                let p = if after { s.after() } else { s.before() }.last().unwrap();
+                for k in 0..=8 {
+                    let d = p.curve.jet::<1>(f64::from(k) / 8.0, Approach::Above).d[0];
+                    assert!((d.x * way - 3.0).abs() < 1e-4, "{after} {h} {k}: {d:?}");
+                }
             }
         }
     }
