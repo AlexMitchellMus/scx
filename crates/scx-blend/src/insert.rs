@@ -5906,27 +5906,19 @@ fn blend_read(
     // a boss or cut standing in a round's band, kept (row `PT202`, the pin's
     // `keep_features_in_bands`): the blend of the body without it, then the Booleans
     // one budget for this read, the next one and what is blended after them, whatever they answer
-    let mut budget = cx.budget();
-    let kept = match crate::keep_features::ahead(body, asks, opts.wall_foot, &mut budget, cx) {
-        Ok(kept) => kept,
-        Err(e) => {
-            cx.scratch.note_unreported(budget.used());
-            return Err(e);
-        }
-    };
+    let mut left = cx.budget();
+    let kept = crate::keep_features::ahead(body, asks, opts.wall_foot, &mut left, cx);
+    let still = kept.and_then(|kept| {
+        let still = crate::outline::still(body, asks, opts, &mut left, cx.stop)?;
+        Ok((kept, still))
+    });
+    let read = left.used();
+    cx.scratch.note_charged(read);
+    let (kept, still) = still?;
     if kept.retried.is_some() {
         // a contact read took a refusal as none, as the pin takes it (RD11)
         cx.scratch.owe(Owed::PinRetry, None);
     }
-    let still = crate::outline::still(body, asks, opts, &mut budget, cx.stop);
-    let spent = budget.used();
-    let still = match still {
-        Ok(still) => still,
-        Err(e) => {
-            cx.scratch.note_unreported(spent);
-            return Err(e);
-        }
-    };
     // the foot of a boss on the bar's axis that a blend as wide as the bar ends at (row `PF9277`):
     // that boss stays, what else stands in the band is taken off first
     let kept = match &still {
@@ -5934,14 +5926,14 @@ fn blend_read(
         None => kept.value,
     };
     if let Some(kept) = kept {
-        return after_spending(spent, cx, |cx| {
+        return on_the_rest(left, read, cx, |cx| {
             crate::keep_features::blend_kept(body, asks, &kept, opts, cx)
         });
     }
     if let Some(still) = still {
-        return after_spending(spent, cx, |cx| stands_still(body, &still, cx));
+        return on_the_rest(left, read, cx, |cx| stands_still(body, &still, cx));
     }
-    after_spending(spent, cx, |cx| {
+    on_the_rest(left, read, cx, |cx| {
         blend_unsplit(body, asks, clean, opts, earlier, cx)
     })
 }
@@ -6088,7 +6080,7 @@ pub(crate) fn after_spending(
         }
         Err(e) => {
             cx.scratch.note_unreported(spent);
-            Err(of_the_whole(e, spent))
+            Err(e)
         }
     }
 }

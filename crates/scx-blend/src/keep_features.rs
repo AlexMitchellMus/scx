@@ -6321,7 +6321,6 @@ impl Kit {
                     Origin::Face(x) => ours(Entity::Face(*x)),
                     Origin::Edge(x) => ours(Entity::Edge(*x)),
                     Origin::Vertex(x) => ours(Entity::Vertex(*x)),
-                    Origin::Operand(TAKEN_OFF, e) => ours(*e),
                     _ => Origin::Free,
                 })
                 .collect(),

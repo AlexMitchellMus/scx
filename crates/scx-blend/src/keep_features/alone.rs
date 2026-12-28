@@ -16,7 +16,7 @@ use scx_brep::{
     RegionId, ShellId, ShellRecord, VertexId,
 };
 
-use super::{TAKEN_OFF, Walk};
+use super::{TAKEN_OFF, Walk, operand_origins};
 use crate::InsertError;
 use crate::pole_fault::unfinished;
 
@@ -164,7 +164,7 @@ pub(super) fn without(
 }
 
 /// The `boss` on `support` of `body` as a solid, made of its own records and the cap alone, so that its cost is
-/// the boss's and not the body's. Each entity but the cap comes from the body's, marked [`TAKEN_OFF`]. What
+/// the boss's and not the body's. Each entity but the cap is named as the body's it is a copy of. What
 /// the body notes stays with the body without the boss. `None` where a record is not copied.
 ///
 /// # Errors
@@ -179,13 +179,17 @@ pub(super) fn solid(
 ) -> Result<Option<(Brep, Changes)>, InsertError> {
     match copied(body, support, boss, walk)? {
         Some(draft) => (draft.finish(cx.doc))
-            .map(Some)
+            .map(|(made, changes)| {
+                // a draft names only entities of its own as they are: the body's come in as an operand's
+                let own = |e| vec![Origin::of(e).unwrap_or(Origin::Free)];
+                Some((made, operand_origins(changes, own)))
+            })
             .map_err(unfinished(cx.doc.resolution())),
         None => Ok(None),
     }
 }
 
-/// The records of [`solid`].
+/// The records of [`solid`], each marked [`TAKEN_OFF`] with the body's it is a copy of.
 fn copied(
     body: &Brep,
     support: FaceId,
@@ -379,9 +383,8 @@ pub(super) mod tests {
                 // each but the cap is the body's own
                 let named = made.faces().filter(|f| {
                     let from = changes.faces.origins(f.id()).unwrap();
-                    from.iter().any(|o| {
-                        matches!(o, Origin::Operand(TAKEN_OFF, Entity::Face(w)) if boss.faces.contains(w))
-                    })
+                    from.iter()
+                        .any(|o| matches!(o, Origin::Face(w) if boss.faces.contains(w)))
                 });
                 assert_eq!(named.count(), 5);
                 each.push(budget.used());
