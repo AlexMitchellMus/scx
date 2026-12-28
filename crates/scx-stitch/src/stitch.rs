@@ -217,7 +217,11 @@ fn stitched_on(
     // The first operand that is a solid: a sheet closes a space with it (row PF6547), or by
     // itself beside it (row PF11389).
     let mut given: Option<Operand> = None;
+    let mut given_rims = Vec::new();
     if want != Want::Sheets {
+        for s in sheets {
+            given_rims.push(crate::orient::rims(s, budget, cx.stop)?);
+        }
         for ((i, s), shut) in (0..n).zip(sheets).zip(&mut shut) {
             let apart = s.regions().any(|r| !r.is_outside())
                 || s.faces().any(|f| {
@@ -428,6 +432,7 @@ fn stitched_on(
     ix.group_of = group_of(items.len(), &groups);
     let mut b = Build::new(sheets, &ix, &groups, first, cx.settings.proofs);
     (b.gap, b.seams) = (gap, met.as_deref());
+    b.given_rims = given_rims;
     b.vertices()?;
     let (mut warnings, mut raised, identified) = b.accuracy(zone, budget, cx.stop)?;
     b.copy(budget, cx.stop)?;
@@ -714,6 +719,9 @@ pub(crate) struct Build<'a> {
     pub(crate) face_name: BTreeMap<FaceId, (Operand, FaceId)>,
     /// Each copied sheet's regions' draft regions; sheet 0's keep their ids and are not listed.
     pub(crate) region_at: BTreeMap<(usize, RegionId), RegionId>,
+    /// By sheet, the faces with an open edge as it was given, for one with material
+    /// ([`crate::orient::rims`]).
+    pub(crate) given_rims: Vec<Option<BTreeSet<FaceId>>>,
     /// The gap a sew within a gap widens open edges and their vertices to (mm).
     pub(crate) gap: Option<f64>,
     /// The seams alone to be joined, tested ([`stitch_along`]); `None` where any edges of two
@@ -754,6 +762,7 @@ impl<'a> Build<'a> {
             edge_name: BTreeMap::new(),
             face_name: BTreeMap::new(),
             region_at: BTreeMap::new(),
+            given_rims: Vec::new(),
             gap: None,
             seams: None,
             own: false,

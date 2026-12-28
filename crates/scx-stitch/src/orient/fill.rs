@@ -47,7 +47,7 @@ use scx_brep::{
     ShellRecord, Voids,
 };
 use scx_mass::{Sign, solid_sign};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 
@@ -140,17 +140,24 @@ fn sectors(d: &Draft) -> Vec<usize> {
 }
 
 /// Each face's connected set: faces that share an edge are one set.
-pub(super) fn connected(d: &Draft) -> Vec<usize> {
+pub(super) fn connected(
+    d: &Draft,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<usize>, StitchError> {
     let slots = d.faces().map(|f| f.id().index() + 1).max().unwrap_or(0);
     let mut parent: Vec<usize> = (0..slots).collect();
     for e in d.edges() {
+        stop.check()?;
+        budget.charge(1)?;
         let mut fins = e.fins();
         let Some(first) = fins.next() else { continue };
         for fin in fins {
+            budget.charge(1)?;
             union_find::join(&mut parent, first.face.index(), fin.face.index());
         }
     }
-    parent
+    Ok(parent)
 }
 
 fn region_of(d: &Draft, (f, side): Side) -> Result<RegionId, StitchError> {
@@ -197,7 +204,7 @@ impl Build<'_> {
     /// [`StitchError::Exhausted`], [`StitchError::Cancelled`] and [`StitchError::Defect`]. A
     /// space that is closed but cannot be made material is [`Fill::Nothing`] with its reason.
     pub(crate) fn fill(&self, cx: &mut Cx<'_>, budget: &mut Budget) -> Result<Fill, StitchError> {
-        let parted = self.parted()?;
+        let parted = self.parted(budget, cx.stop)?;
         if parted.is_empty() {
             return Ok(Fill::Nothing(None));
         }
@@ -225,9 +232,9 @@ impl Build<'_> {
 
     /// The connected sets of faces with a sheet joined to a solid whose sides in the outside
     /// are in two or more classes.
-    fn parted(&self) -> Result<Vec<Parted>, StitchError> {
+    fn parted(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<Parted>, StitchError> {
         let d = &self.draft;
-        let mut set = connected(d);
+        let mut set = connected(d, budget, stop)?;
         let mut sets: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
         for f in d.faces() {
             sets.entry(union_find::root(&mut set, f.id().index()))
@@ -383,7 +390,7 @@ impl Build<'_> {
         let d = &self.draft;
         // Each connected set of faces, whatever regions it parts: one of another void may be in
         // the space as well as one of the outside.
-        let mut set = connected(d);
+        let mut set = connected(d, budget, cx.stop)?;
         let mut sets: BTreeMap<usize, Unit> = BTreeMap::new();
         for f in d.faces() {
             let f = f.id();

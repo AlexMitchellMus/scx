@@ -1559,3 +1559,267 @@ fn loose_faces_that_do_not_close_beside_a_solid_stay_sheets() {
     right(&more, Want::Closed, 3915.0, 2);
     refused_open(&sewn(&refs(&block, &more), Want::Solid));
 }
+
+/// Bodies in one operand.
+fn one_body(bodies: &[&Brep]) -> Brep {
+    scx_stitch::gather(bodies, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// The case of [`loose_faces_that_close_beside_a_solid_are_filled`] with one of the six faces, or
+/// all of them, in one body with the block: what closes is read by itself, not by its operand. In
+/// the block's material it is buried all the same, by the block and not by its own sheet beside it.
+#[test]
+fn a_loose_face_that_came_with_the_solid_closes_too() {
+    for at in At::all() {
+        let block = at.block([0.0; 3], [30.0, 20.0, 10.0]);
+        let hollow = cut(
+            &at.block([0.0; 3], [30.0, 20.0, 20.0]),
+            &at.block([2.0; 3], [26.0, 16.0, 16.0]),
+        );
+        for (solid, lo, right) in [
+            (&block, [40.0, 5.0, 5.0], 6064.0),
+            (&hollow, [12.0, 5.0, 5.0], 5408.0),
+        ] {
+            let six = at.six(lo, [4.0; 3]);
+            for with in [1, 3] {
+                let mut mixed = vec![solid];
+                mixed.extend(&six[..with]);
+                fills_beside(&[&one_body(&mixed)], &six[with..], (right, 2));
+            }
+        }
+        let six = at.six([10.0, 5.0, 2.0], [4.0; 3]);
+        let mixed = one_body(&[&block, &six[0]]);
+        let mut sheets = refs(&mixed, &six[1..]);
+        for _ in 0..2 {
+            sheets.reverse();
+            for want in [Want::Solid, Want::Closed] {
+                refused_buried(&sewn(&sheets, want));
+            }
+        }
+    }
+}
+
+/// A sheet that was closed as it came, in one body with material, was given so: it stays the sheet
+/// it is while loose faces beside it are filled. Given as an operand of its own it is filled.
+#[test]
+fn a_sheet_given_closed_with_material_stays_one() {
+    let at = At::all()[0];
+    let block = at.block([0.0; 3], [30.0, 20.0, 10.0]);
+    let shut = {
+        let six = at.six([40.0, 5.0, 5.0], [4.0; 3]);
+        sewn(&six.iter().collect::<Vec<_>>(), Want::Sheets)
+            .unwrap()
+            .done
+            .body
+    };
+    let loose = at.six([50.0, 5.0, 5.0], [3.0; 3]);
+    let mixed = one_body(&[&block, &shut]);
+    let mut sheets = refs(&mixed, &loose);
+    for _ in 0..2 {
+        sheets.reverse();
+        let b = sewn(&sheets, Want::Closed).unwrap().done.body;
+        assert_eq!((solids(&b), b.faces().len()), (2, 18));
+        assert!((vol(&b) - 6027.0).abs() < 1e-7);
+    }
+    fills_beside(&[&block, &shut], &loose, (6091.0, 3));
+}
+
+/// `solid` with a lone vertex, or a straight wire for two points.
+fn with_piece(at: &At, solid: &Brep, p: &[[f64; 3]]) -> Brep {
+    with_loose(solid, |d, shell| {
+        let ends: Vec<Point3> = p.iter().map(|&p| at.point(p)).collect();
+        let v: Vec<VertexId> = ends
+            .iter()
+            .map(|&p| d.add_vertex(VertexRecord::new(p)).unwrap())
+            .collect();
+        let &[a, b] = v.as_slice() else {
+            shell.lone_vertices.extend(v);
+            return;
+        };
+        let curve = Curve::Line(Line::through(ends[0], ends[1]).unwrap());
+        let interval = Extent1d::new(0.0, 1.0).unwrap();
+        let shape = EdgeShape::Curve { curve, interval };
+        shell
+            .wires
+            .push(d.add_edge(EdgeGeom::new(shape, [a, b])).unwrap());
+    })
+}
+
+/// A lone vertex or a short wire beside a cube of 10 with a cube of 4 in its middle, all given as
+/// loose faces: in the cavity it stands in the cavity's region, outside it stays in the outside;
+/// in the wall it is buried; on a face of either cube, or through one, it is not decided.
+#[test]
+fn a_loose_piece_is_told_by_the_cavity_it_is_in() {
+    let why = |got: Result<Stitched, StitchError>| match got {
+        Err(StitchError::Unsupported(StitchUnsupported::Nesting { why, at, .. })) => {
+            assert!(matches!(at, Entity::Vertex(_) | Entity::Edge(_)), "{at:?}");
+            why
+        }
+        other => panic!("{other:?}"),
+    };
+    for at in At::all() {
+        let far = at.block([-40.0, 0.0, 0.0], [10.0; 3]);
+        let mut loose = at.six([0.0; 3], [10.0; 3]);
+        loose.extend(at.six([3.0; 3], [4.0; 3]));
+        // (the piece, whether in the cavity, why refused)
+        let cases: [(&[[f64; 3]], bool, Option<NestingPending>); 9] = [
+            (&[[5.0, 5.0, 5.0]], true, None),
+            (&[[4.0, 5.0, 5.0], [6.0, 5.5, 5.0]], true, None),
+            (&[[20.0, 5.0, 5.0]], false, None),
+            (&[[20.0, 5.0, 5.0], [22.0, 5.0, 5.0]], false, None),
+            (&[[1.5, 5.0, 5.0]], false, Some(NestingPending::Buried)),
+            (
+                &[[1.0, 5.0, 5.0], [2.0, 5.0, 5.0]],
+                false,
+                Some(NestingPending::Buried),
+            ),
+            (&[[3.0, 5.0, 5.0]], false, Some(NestingPending::Touching)),
+            (
+                &[[5.0, 5.0, 5.0], [1.5, 5.0, 5.0]],
+                false,
+                Some(NestingPending::Touching),
+            ),
+            // both ends in the wall, through the cavity
+            (
+                &[[1.5, 5.0, 5.0], [8.5, 5.0, 5.0]],
+                false,
+                Some(NestingPending::Touching),
+            ),
+        ];
+        for (p, inside, refused) in cases {
+            let solid = with_piece(&at, &far, p);
+            let mut sheets = refs(&solid, &loose);
+            for _ in 0..2 {
+                sheets.reverse();
+                let got = sewn(&sheets, Want::Closed);
+                if let Some(right) = refused {
+                    assert_eq!(why(got), right, "{p:?}");
+                    continue;
+                }
+                let b = got.unwrap().done.body;
+                assert!((vol(&b) - 1936.0).abs() < 1e-7, "{p:?}: {}", vol(&b));
+                let own: Vec<RegionId> = b
+                    .shells()
+                    .map(scx_brep::Shell::record)
+                    .filter(|r| !r.lone_vertices.is_empty() || !r.wires.is_empty())
+                    .map(|r| r.region)
+                    .collect();
+                let [region] = own[..] else { panic!("{own:?}") };
+                assert!(!b.region(region).unwrap().is_solid());
+                assert_eq!(region != RegionId::OUTSIDE, inside, "{p:?}");
+                // the cavity's: six faces have it on a side
+                let walls = b.faces().filter(|f| {
+                    let on = |s| b.shell(s).unwrap().record().region == region;
+                    f.record().sides.into_iter().any(on)
+                });
+                assert_eq!(walls.count() == 6, inside);
+                let found =
+                    scx_check::check(&b, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+                let misplaced =
+                    |f: &scx_check::Finding| matches!(f, scx_check::Finding::ShellMisplaced { .. });
+                assert!(!found.list.iter().any(misplaced), "{found:?}");
+            }
+        }
+        // two in one shell, one in the cavity and one outside: they part
+        let solid = with_piece(
+            &at,
+            &far,
+            &[[5.0, 5.0, 5.0], [20.0, 5.0, 5.0], [5.5, 5.0, 5.0]],
+        );
+        let b = sewn(&refs(&solid, &loose), Want::Closed).unwrap().done.body;
+        let mut own: Vec<(bool, usize)> = b
+            .shells()
+            .map(scx_brep::Shell::record)
+            .filter(|r| !r.lone_vertices.is_empty())
+            .map(|r| (r.region == RegionId::OUTSIDE, r.lone_vertices.len()))
+            .collect();
+        own.sort_unstable();
+        assert_eq!(own, [(false, 2), (true, 1)]);
+    }
+}
+
+fn sewn_on(sheets: &[&Brep], want: Want, limit: u64, stop: &Stop) -> Result<Stitched, StitchError> {
+    let settings = Settings::new().with_budget(limit);
+    let (d, mut scratch) = (doc(), Scratch::new());
+    stitch(
+        sheets,
+        want,
+        &mut Cx::new(&d, &settings, &mut scratch, stop, &NoTrace),
+    )
+}
+
+/// The search for sets that close is paid for where nothing closes: beside a block, a strip of 60
+/// faces costs more under [`Want::Closed`] by its faces, edges and fins, and the more the longer.
+/// Every short grant is out of budget, a set stop is a stop.
+#[test]
+fn the_search_for_closed_sets_is_paid_for() {
+    let at = At::all()[0];
+    let block = at.block([0.0; 3], [10.0; 3]);
+    let strip = |n: u32| -> Vec<Brep> {
+        (0..n)
+            .map(|i| {
+                at.rect(
+                    [20.0 + f64::from(i), 0.0, 0.0],
+                    ([1.0, 0.0, 0.0], 1.0),
+                    ([0.0, 1.0, 0.0], 1.0),
+                )
+            })
+            .collect()
+    };
+    let work = |n: u32, want: Want| {
+        let s = strip(n);
+        let got = sewn_on(&refs(&block, &s), want, u64::MAX, &Stop::new()).unwrap();
+        assert_eq!(solids(&got.done.body), 1);
+        got.done.report.work
+    };
+    let extra = [15, 60].map(|n| work(n, Want::Closed) - work(n, Want::Sheets));
+    assert!(
+        extra[0] >= 15 * 8 && extra[1] >= extra[0] + 45 * 8,
+        "{extra:?}"
+    );
+    let s = strip(60);
+    let sheets = refs(&block, &s);
+    let mut limit = work(60, Want::Closed);
+    assert!(sewn_on(&sheets, Want::Closed, limit, &Stop::new()).is_ok());
+    while limit > 0 {
+        limit = (limit - 1) * 9 / 10;
+        let got = sewn_on(&sheets, Want::Closed, limit, &Stop::new());
+        assert!(matches!(got, Err(StitchError::Exhausted { .. })), "{limit}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    let got = sewn_on(&sheets, Want::Closed, u64::MAX, &stop);
+    assert!(matches!(got, Err(StitchError::Cancelled)));
+}
+
+/// Twelve hollow blocks, the loose cube in the void of the last one asked: it is found, and every
+/// grant short of what that took is out of budget.
+#[test]
+fn a_late_place_is_found_and_paid_for() {
+    let at = At::all()[0];
+    let hollows: Vec<Brep> = (0..12)
+        .map(|i| {
+            let x = 40.0 * f64::from(i);
+            cut(
+                &at.block([x, 0.0, 0.0], [20.0; 3]),
+                &at.block([x + 2.0, 2.0, 2.0], [16.0; 3]),
+            )
+        })
+        .collect();
+    let six = at.six([448.0, 8.0, 8.0], [4.0; 3]);
+    let sheets: Vec<&Brep> = hollows.iter().chain(&six).collect();
+    let got = sewn_on(&sheets, Want::Closed, u64::MAX, &Stop::new()).unwrap();
+    let b = &got.done.body;
+    assert_eq!(solids(b), 13);
+    let right = 12.0 * (8000.0 - 4096.0) + 64.0;
+    assert!((vol(b) - right).abs() < 1e-6, "{}", vol(b));
+    let mut limit = got.done.report.work;
+    assert!(sewn_on(&sheets, Want::Closed, limit, &Stop::new()).is_ok());
+    while limit > 0 {
+        limit = (limit - 1) * 9 / 10;
+        let got = sewn_on(&sheets, Want::Closed, limit, &Stop::new());
+        assert!(matches!(got, Err(StitchError::Exhausted { .. })), "{limit}");
+    }
+}

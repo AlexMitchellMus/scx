@@ -76,6 +76,7 @@ use crate::report::Left;
 use crate::runs_on::FaceSet;
 use crate::stitch::Build;
 
+pub(crate) use beside::rims;
 pub(crate) use fill::Fill;
 use fill::is_sheet;
 
