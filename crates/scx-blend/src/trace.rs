@@ -17987,30 +17987,50 @@ impl<'a> Tracer<'a> {
         if cands.is_none() {
             *cands = Some(crate::leave::candidates_of(self.body, None, face).unwrap_or_default());
         }
+        let mut held = false;
         for c in cands.iter().flatten() {
-            if self.near_edge(c, foot, budget, stop)? {
-                return Ok(true);
+            let Some(at) = self.near_edge(c, foot, budget, stop)? else {
+                continue;
+            };
+            // row PF11295: a chamfer that goes through the wall past that edge is off the face
+            if !self.edge.covers(c.edge)
+                && let Some(&other) = end.feet().get(1 - j)
+                && crate::graze::breaks_wall(
+                    self.body,
+                    &self.blend,
+                    c,
+                    [foot, other],
+                    at,
+                    self.tol + c.accuracy,
+                    budget,
+                    stop,
+                )?
+            {
+                return Ok(false);
             }
+            held = true;
         }
-        Ok(false)
+        Ok(held)
     }
 
-    /// Whether `foot` lies within the tolerance (and the edge's accuracy) of candidate `c`'s
-    /// edge, over the edge's span.
+    /// The point of candidate `c`'s edge nearest `foot`, over the edge's span, where that is
+    /// within the tolerance (and the edge's accuracy).
     fn near_edge(
         &self,
         c: &crate::leave::Candidate<'_>,
         foot: Point3,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<bool, TraceError> {
+    ) -> Result<Option<Point3>, TraceError> {
         budget.charge(1)?;
         let domain = Extent1d::new(c.interval[0], c.interval[1]);
         match c.curve.invert_within(foot, domain.as_ref(), budget, stop) {
-            Ok(Inversion::Inside(f)) => Ok(f.distance <= self.tol + c.accuracy),
+            Ok(Inversion::Inside(f)) => {
+                Ok((f.distance <= self.tol + c.accuracy).then_some(f.point))
+            }
             Err(CurveError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
             Err(CurveError::Stopped) => Err(TraceError::Stopped),
-            Ok(Inversion::Outside(_)) | Err(_) => Ok(false),
+            Ok(Inversion::Outside(_)) | Err(_) => Ok(None),
         }
     }
 

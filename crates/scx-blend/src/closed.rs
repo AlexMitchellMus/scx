@@ -103,6 +103,7 @@ use scx_surface::{
     SurfaceError, curve_curve_gap, intersect_curve, pcurve_edge_gap, pcurve_of, pcurve_through,
 };
 
+use crate::graze::breaks_wall;
 use crate::leave::{self, Candidate};
 use crate::link_edge::LinkEdge;
 use crate::meridian::point_zero;
@@ -952,7 +953,15 @@ pub(crate) fn run(
             own.iter().collect()
         };
         let Some(hits) = crossings(
-            ask, face, rail, &reach, &cands, bound, &ridden, budget, stop,
+            ask,
+            face,
+            (rail, (&rails3, j)),
+            &reach,
+            &cands,
+            bound,
+            &ridden,
+            budget,
+            stop,
         )?
         else {
             return Ok(None);
@@ -1008,8 +1017,17 @@ pub(crate) fn run(
             let lim = ask.lims.get(end).copied().unwrap_or(ask.tm);
             let (t_end, how) = match first {
                 Some(h) => {
-                    if !left_past_tolerance(ask, rail, &hits, h, dir, &cands, bound, budget, stop)?
-                    {
+                    if !left_past_tolerance(
+                        ask,
+                        (&rails3, j),
+                        &hits,
+                        h,
+                        dir,
+                        &cands,
+                        bound,
+                        budget,
+                        stop,
+                    )? {
                         // a dip within the tolerance may be a touch (the grazing rule, row
                         // `PF2434`): the general trace decides it, holding its feet there
                         return Ok(None);
@@ -2374,7 +2392,7 @@ fn start_leaves(
 fn crossings(
     ask: &Ask<'_, '_>,
     face: FaceId,
-    rail: &Curve,
+    (rail, rails): (&Curve, (&[Rail3], usize)),
     reach: &Extent1d,
     cands: &[&Candidate<'_>],
     bound: f64,
@@ -2408,6 +2426,17 @@ fn crossings(
             Ok(h) => h,
             Err(e) => return surface_err(e).map_or(Ok(None), Err),
         };
+        let hits = told_apart(
+            ask,
+            rails,
+            (rail, reach),
+            (across.surface(), &se),
+            c,
+            hits,
+            bound,
+            budget,
+            stop,
+        )?;
         for h in every_lap(rail, reach, hits) {
             let h = inside_limit(ask, rail, reach, across.surface(), &se, h, budget, stop)?;
             if at_join(ask, rail, &h) {
@@ -2508,11 +2537,12 @@ fn crossings(
 /// along `dir` brings the rail back, the rail's point halfway between is read against every
 /// candidate edge `cands`: within the tolerance, the run's `bound` and the edge's accuracy of
 /// one of them (the foot of its curve, inside its interval or not), the dip is not certified
-/// past it. A rail with no later hit leaves for good.
+/// past it, unless the chamfer goes through the wall past that edge there ([`breaks_wall`], row
+/// PF11295). A rail with no later hit leaves for good. `rails` are both rails, `j` the one read.
 #[allow(clippy::too_many_arguments)]
 fn left_past_tolerance(
     ask: &Ask<'_, '_>,
-    rail: &Curve,
+    (rails, j): (&[Rail3], usize),
     hits: &[Crossing],
     h: &Crossing,
     dir: f64,
@@ -2528,18 +2558,122 @@ fn left_past_tolerance(
     let Some(back) = back else {
         return Ok(true);
     };
-    let p = rail.point(0.5 * (h.t + back.t));
+    let t = 0.5 * (h.t + back.t);
+    let mut past = true;
     for c in cands {
-        budget.charge(1)?;
-        let Some(domain) = Extent1d::new(c.interval[0], c.interval[1]) else {
-            return Ok(false);
-        };
-        let inv = crate::foot::on_curve(c.curve.invert_within(p, Some(&domain), budget, stop))?;
-        if !(inv.foot().distance > ask.tol + bound + c.accuracy) {
-            return Ok(false);
+        match stands_past(ask, (rails, j), t, c, bound, budget, stop)? {
+            Stands::Broken(_) => return Ok(true),
+            Stands::Within => past = false,
+            Stands::Past(_) => {}
         }
     }
-    Ok(true)
+    Ok(past)
+}
+
+/// How the point of a rail stands to an edge of its face.
+enum Stands {
+    /// Within the tolerance of it: the grazing rule's reach.
+    Within,
+    /// Farther than that: its distance.
+    Past(f64),
+    /// Within the tolerance, but the chamfer goes through the wall past the edge there
+    /// ([`breaks_wall`], row PF11295): its distance.
+    Broken(f64),
+}
+
+/// How rail `j` of `rails` at `t` stands to the edge of `c`: the tolerance, the run's `bound` and
+/// the edge's accuracy of its nearest point (inside its interval or not).
+fn stands_past(
+    ask: &Ask<'_, '_>,
+    (rails, j): (&[Rail3], usize),
+    t: f64,
+    c: &Candidate<'_>,
+    bound: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Stands, TraceError> {
+    let foot = |k: usize| match rails.get(k) {
+        Some(Rail3::Curve(c)) => Some(c.point(t)),
+        Some(Rail3::Point) | None => None,
+    };
+    let (Some(p), Some(domain)) = (foot(j), Extent1d::new(c.interval[0], c.interval[1])) else {
+        return Ok(Stands::Within);
+    };
+    budget.charge(1)?;
+    let inv = crate::foot::on_curve(c.curve.invert_within(p, Some(&domain), budget, stop))?;
+    let (at, d) = (inv.foot().point, inv.foot().distance);
+    let within = ask.tol + bound + c.accuracy;
+    if d > within {
+        return Ok(Stands::Past(d));
+    }
+    let broken = !ask.edge.covers(c.edge)
+        && match foot(1 - j) {
+            Some(q) => breaks_wall(ask.body, ask.blend, c, [p, q], at, within, budget, stop)?,
+            None => false,
+        };
+    Ok(if broken {
+        Stands::Broken(d)
+    } else {
+        Stands::Within
+    })
+}
+
+/// `hits` of rail `j` with the surface across `c`'s edge, read again at a finer resolution where
+/// one of them stands for a dip that is none (row PF11295): two crossings nearer than the
+/// resolution allows read as one touch between them, and a crossing that close to the run's end
+/// reads as at the end. Where the rail there is past the edge as [`left_past_tolerance`] tells
+/// it, the crossings are told apart at a quarter of that distance. Where that reads no crossing the
+/// rail stands off the edge inside its face, and `hits` stand.
+///
+/// perf: an inversion for each touch and each hit at an end; a second closed-form intersection
+/// only where one is past the edge.
+#[allow(clippy::too_many_arguments)]
+fn told_apart(
+    ask: &Ask<'_, '_>,
+    rails: (&[Rail3], usize),
+    (rail, reach): (&Curve, &Extent1d),
+    (across, se): (&Surface, &Extent2d),
+    c: &Candidate<'_>,
+    hits: Vec<CurveSurfaceHit>,
+    bound: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<CurveSurfaceHit>, TraceError> {
+    let mut least: Option<f64> = None;
+    for h in &hits {
+        let CurveSurfaceHit::Point { t, contact, .. } = *h else {
+            return Ok(hits);
+        };
+        if contact == Contact::Crossing && t != reach.min() && t != reach.max() {
+            continue;
+        }
+        if let Stands::Past(d) | Stands::Broken(d) =
+            stands_past(ask, rails, t, c, bound, budget, stop)?
+        {
+            least = Some(least.map_or(d, |l| l.min(d)));
+        }
+    }
+    let Some(fine) = least.and_then(|d| Resolution::new(Length::from_mm(0.25 * d))) else {
+        return Ok(hits);
+    };
+    budget.charge(1)?;
+    match intersect_curve(rail, reach, across, se, fine, budget, stop) {
+        Ok(told)
+            if told.iter().any(|h| {
+                matches!(
+                    h,
+                    CurveSurfaceHit::Point {
+                        contact: Contact::Crossing,
+                        ..
+                    }
+                )
+            }) =>
+        {
+            Ok(told)
+        }
+        Ok(_) => Ok(hits),
+        Err(e) => surface_err(e).map_or(Ok(hits), Err),
+    }
 }
 
 /// The crossing a hit at an open limit of `reach` stands for, where that lies inside it.

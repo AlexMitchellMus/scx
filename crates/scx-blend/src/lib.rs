@@ -147,6 +147,7 @@ mod free_cap;
 mod full;
 mod gap_under;
 mod geom;
+mod graze;
 mod groove_net;
 mod groove_rim;
 mod groove_ring;
