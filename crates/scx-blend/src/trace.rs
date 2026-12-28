@@ -8579,10 +8579,21 @@ fn run<R: Reach>(
         } else {
             tracer
         };
+        // row PF11284: the first feet are measured from where the run starts. From the edge's
+        // middle, a run started at an end ([`end_on_faces`]) was off its faces on every edge
+        // longer than twice the reach. A chamfer held from the edge keeps the middle: it has no
+        // ball to start at an end with, and where that start is dropped it is led from the edge
+        // over its own face onto the next ([`neighbour::on_neighbour`]), which builds a rim's
+        // chamfer beside a round where the end's run is refused
+        let start = if from == tm || asked.held_law(section) {
+            reading.p
+        } else {
+            tracer.blend.spine().point(from)
+        };
         let got = march_run::<R>(
             tracer,
             &reading,
-            from,
+            (from, start),
             first,
             seeds,
             [lims, [reach, along], caps],
@@ -10729,20 +10740,20 @@ fn first_solved<S>(
 }
 
 /// The first face of `reading` whose foot at `first` is off it: farther than `reach` from
-/// the edge's point, or outside the face (at an end of the edge, `at_end`, outside by more
-/// than the tolerance: [`on_boundary`]). `None` where both feet are on their faces.
+/// `from`, the spine's point at that station, or outside the face (at an end of the edge,
+/// `at_end`, outside by more than the tolerance: [`on_boundary`]). `None` where both feet are on their faces.
 /// A rail along its face's far edge is on it ([`along_far_edge`], decided before).
 fn feet_off(
     tracer: &Tracer<'_>,
     reading: &crate::chain::Reading,
     first: &Station,
-    reach: f64,
+    (from, reach): (Point3, f64),
     at_end: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<FaceId>, TraceError> {
     for (k, (foot, face)) in first.feet().iter().zip(reading.faces).enumerate() {
-        if !((*foot - reading.p).length() <= reach) {
+        if !((*foot - from).length() <= reach) {
             return Ok(Some(face));
         }
         let uv = first.uv().get(k).copied().unwrap_or(Point2::ORIGIN);
@@ -11062,7 +11073,16 @@ fn rolls_across(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
-    let Some(face) = feet_off(tracer, reading, first, reach, false, budget, stop)? else {
+    let Some(face) = feet_off(
+        tracer,
+        reading,
+        first,
+        (reading.p, reach),
+        false,
+        budget,
+        stop,
+    )?
+    else {
         return Ok(false);
     };
     let k = usize::from(reading.faces.first() != Some(&face));
@@ -11203,7 +11223,7 @@ fn end_on_faces(
         let Ok(station) = tracer.blend.station_from(t, here.uv) else {
             continue;
         };
-        if feet_off(tracer, &here, &station, reach, true, budget, stop)?.is_none() {
+        if feet_off(tracer, &here, &station, (here.p, reach), true, budget, stop)?.is_none() {
             return Ok(Some((t, station.uv())));
         }
     }
@@ -11266,14 +11286,14 @@ fn first_reads(
     Ok(())
 }
 
-/// The march of `tracer`'s blend both ways from its first station at `tm` to `lims` (or the
-/// joins), its first feet within `reach` of the edge, and the run it traces from the first
-/// station `first` ([`first_station`]); `seeds` stand for a rail with no traced curve.
+/// The march of `tracer`'s blend both ways from its first station at `tm`, the spine's point
+/// `start`, to `lims` (or the joins), its first feet within `reach` of that point, and the run
+/// it traces from the first station `first` ([`first_station`]); `seeds` stand for a rail with no traced curve.
 #[allow(clippy::too_many_arguments)]
 fn march_run<R: Reach>(
     tracer: &Tracer<'_>,
     reading: &crate::chain::Reading,
-    tm: f64,
+    (tm, start): (f64, Point3),
     first: Station,
     seeds: [Point2; 2],
     [lims, [reach, along_reach], caps]: [[f64; 2]; 3],
@@ -11293,7 +11313,15 @@ fn march_run<R: Reach>(
     }
     // a station at an end of the edge (row PF2222): a foot on the boundary there is on
     let at_end = tracer.edge_t.contains(&tm);
-    if let Some(face) = feet_off(tracer, reading, &first, reach, at_end, budget, stop)? {
+    if let Some(face) = feet_off(
+        tracer,
+        reading,
+        &first,
+        (start, reach),
+        at_end,
+        budget,
+        stop,
+    )? {
         return Err(TraceError::StartsOutside { edge: e, face });
     }
     // the first station is on both faces: a trace that asks no more ends here (row `PF987`)
