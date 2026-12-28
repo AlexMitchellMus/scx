@@ -14,7 +14,7 @@ use super::*;
 
 /// The flank from the radius `inner` to 3, `rise` a millimetre of radius going inwards, `up` or
 /// down from the middle, swept by three turns of pitch 1; and the way it grows.
-fn flank(up: f64, inner: f64, rise: f64) -> (ScrewLine, f64) {
+fn flank(up: f64, inner: f64, rise: f64) -> (FlankLine, f64) {
     let screw = Screw::stationed(
         Point3::ORIGIN,
         Vec3::Z.normalized().unwrap(),
@@ -36,7 +36,7 @@ fn flank(up: f64, inner: f64, rise: f64) -> (ScrewLine, f64) {
     )
     .unwrap();
     let made = Procedural::new(Definition::Sweep(sweep)).unwrap();
-    let line = screw_line(&Surface::Procedural(Arc::new(made))).unwrap();
+    let line = FlankLine::of(&Surface::Procedural(Arc::new(made))).unwrap();
     let along = Vec3::Z * (1.0 / TAU) + Vec3::Z.cross(from - Point3::ORIGIN);
     let grows = (along.cross(to - from).z * up).signum();
     (line, grows)
@@ -47,7 +47,7 @@ fn flank(up: f64, inner: f64, rise: f64) -> (ScrewLine, f64) {
 fn thread(rise: f64, wall: f64, inner: [f64; 2], net: [f64; 2], exchanged: bool) -> Thread {
     let (low, high) = (flank(-1.0, inner[0], rise), flank(1.0, inner[1], rise));
     let radii = [2.4585 + wall, 3.0 + wall];
-    let slack = |line: &ScrewLine, net: f64| allowed(line, Gaps { input: net, net }, radii[1], 0.0);
+    let slack = |line: &FlankLine, net: f64| allowed(line, Gaps { input: net, net }, radii[1], 0.0);
     let mut of = [
         ((&low.0, low.1), slack(&low.0, net[0])),
         ((&high.0, high.1), slack(&high.0, net[1])),

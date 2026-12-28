@@ -1541,7 +1541,7 @@ pub(crate) fn hollow_on(
         // A slot whose moved floor lands on the moved face below it, or passes it, is split off
         // the cavity's source, decided up front from the faces' supports (row `PF5723`,
         // `crate::landing`).
-        if let Some(other) = crate::landing::cavity(body, &opened, thickness, choose, cx)
+        if let Some(other) = crate::landing::cavity(body, &opened, thickness, choose, look, cx)
             .map_err(|e| wall(e, thickness, body))?
         {
             return by_boolean(outer, &other, t, Report::empty(0), cx);
@@ -1551,13 +1551,15 @@ pub(crate) fn hollow_on(
     // route, and handles their common material (row `PF7690`, `crate::features`). A body with
     // a pin has a concave foot and is not read here: the pin comes off first, below.
     if t < 0.0 && join == Join::Extend && crate::features::bores_meet(body, &opened, t, cx)? {
-        return crate::features::shell_by_features(body, &opened, outer, thickness, join, cx)?
-            .ok_or(OffsetError::Unsupported(
-                OffsetUnsupported::TopologyChanges {
-                    faces: Vec::new(),
-                    cause: None,
-                },
-            ));
+        return crate::features::shell_by_features(
+            body, &opened, outer, thickness, join, look, cx,
+        )?
+        .ok_or(OffsetError::Unsupported(
+            OffsetUnsupported::TopologyChanges {
+                faces: Vec::new(),
+                cause: None,
+            },
+        ));
     }
     // So it is for a pocket with a thread whose turns run into each other (row `PF10713`).
     // A thin pin beside it holds no cavity and is taken off first, as after an offset's refusal
@@ -1640,7 +1642,7 @@ pub(crate) fn hollow_on(
             };
             let made = match route {
                 Some(done) => Ok(done),
-                None => by_features(body, &opened, outer, thickness, join, e, cx),
+                None => by_features(body, &opened, outer, thickness, join, e, look, cx),
             };
             return fell_back(made, cx);
         }
@@ -1676,9 +1678,9 @@ pub(crate) fn hollow_on(
                                     Some(done) => Ok(done),
                                     // A pocket whose grown walls break through the body's own
                                     // offset (`crate::features`, PF1277).
-                                    None => {
-                                        by_features(body, &opened, outer, thickness, join, e, cx)
-                                    }
+                                    None => by_features(
+                                        body, &opened, outer, thickness, join, e, look, cx,
+                                    ),
                                 },
                             }
                         }
@@ -2450,6 +2452,7 @@ fn by_features(
     thickness: Length,
     join: Join,
     e: OffsetError,
+    look: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     if !matches!(
@@ -2458,7 +2461,7 @@ fn by_features(
     ) {
         return Err(wall(e, thickness, body));
     }
-    crate::features::shell_by_features(body, opened, outer, thickness, join, cx)?
+    crate::features::shell_by_features(body, opened, outer, thickness, join, look, cx)?
         .ok_or_else(|| wall(e, thickness, body))
 }
 

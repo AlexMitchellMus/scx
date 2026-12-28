@@ -707,7 +707,7 @@ pub(crate) fn shell_without_pins(
     let other = if let Some(other) = banded {
         other
     } else if crate::features::bores_meet(&base.body, opened, thickness.mm(), cx)? {
-        match crate::features::cavity(&base.body, opened, thickness, Join::Extend, cx) {
+        match crate::features::cavity(&base.body, opened, thickness, Join::Extend, look, cx) {
             Ok(Some(o)) => o,
             Ok(None) => return Ok(None),
             Err(e) => return kept(e),

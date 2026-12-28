@@ -44,6 +44,7 @@ use std::collections::BTreeSet;
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, Edge, EdgeShape, Entity, Face, FaceId, Origin, Use};
 use scx_curve::Curve;
+use scx_num::budget::Budget;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -459,6 +460,7 @@ pub(crate) fn cavity(
     opened: &BTreeSet<FaceId>,
     thickness: Length,
     choose: Choose,
+    look: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
     let found = choose(body, opened, -thickness.mm(), cx);
@@ -468,7 +470,7 @@ pub(crate) fn cavity(
     if found.is_empty() {
         return Ok(None);
     }
-    features::cavity_less(body, opened, thickness, &found, cx).map(Some)
+    features::cavity_less(body, opened, thickness, &found, look, cx).map(Some)
 }
 
 #[cfg(test)]

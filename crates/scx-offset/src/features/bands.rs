@@ -165,3 +165,94 @@ fn a_chosen_thread_that_is_lost_is_refused_by_its_name() {
     let made = pocket.cavity(&body, &opened, wall, &mut Budget::unlimited(), cx);
     assert!(lost(made.err()));
 }
+
+/// The block 20 x 20 x 14 with two blind bores of radius 2.5, one down from the top and one in from
+/// a side, whose floor stands 1.5 off the first: grown by a wall of 1 they overlap.
+fn two_bores(cx: &mut Cx<'_>) -> Brep {
+    let corner = Frame::new(Point3::new(-10.0, -10.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let block = scx_make::block(&corner, [20.0, 20.0, 14.0].map(mm), cx).unwrap();
+    let down = Frame::new(Point3::new(-3.0, 0.0, 5.0), Vec3::Z, Vec3::X).unwrap();
+    let across = Frame::new(Point3::new(1.0, 0.0, 8.0), Vec3::X, Vec3::Y).unwrap();
+    [down, across].iter().fold(block.body, |body, at| {
+        let bore = scx_make::cylinder(at, mm(2.5), mm(20.0), cx).unwrap();
+        boolean(&body, &bore.body, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// The ball of radius 12 cut flat at z 7.2, with a blind bore whose side runs just inside the rim
+/// and six about its middle (row `PF1277`'s, a hundredth). Grown by a wall of 1.2 the first breaks
+/// through the moved flat; the body has more concave edges than are read as terms.
+fn by_the_rim(cx: &mut Cx<'_>) -> Brep {
+    let from = |x, y, z| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+    let ball = scx_make::sphere(&from(0.0, 0.0, 0.0), mm(12.0), cx).unwrap();
+    let above = scx_make::block(&from(-13.0, -13.0, 7.2), [26.0, 26.0, 12.0].map(mm), cx);
+    let mut body = boolean(&ball.body, &above.unwrap().body, BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let (c, s) = (1.425, 2.85 * 0.75_f64.sqrt());
+    let middle = [
+        (2.85, 0.0),
+        (c, s),
+        (-c, s),
+        (-2.85, 0.0),
+        (-c, -s),
+        (c, -s),
+    ];
+    let six = middle.map(|(x, y)| (x, y, -0.5, 0.95));
+    for (x, y, z, r) in [(8.449_999, 0.0, -2.4, 1.15)].into_iter().chain(six) {
+        let bore = scx_make::cylinder(&from(x, y, z), mm(r), mm(7.2 - z), cx).unwrap();
+        body = boolean(&body, &bore.body, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+    }
+    body
+}
+
+/// A body read for a thread in vain and then split by its pockets, whose lumps are read again, spends
+/// one balance: enough for either reading alone is not enough for both (t2 1362U). A bore whose
+/// grown wall breaks through a moved flat, split on the offset's refusal; and two bores that meet, split
+/// up front once a pin beside them is off.
+#[test]
+fn a_miss_and_the_split_after_it_spend_one_balance() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let (opened, join) = (BTreeSet::new(), Join::Extend);
+    let rim = by_the_rim(cx);
+    let meeting = two_bores(cx);
+    let meeting_pinned = pinned(&meeting, cx);
+    for (body, left, wall, pins) in [
+        (&rim, &rim, mm(-1.2), false),
+        (&meeting_pinned, &meeting, mm(-1.0), true),
+    ] {
+        let shelled = |look: &mut Budget, cx: &mut Cx<'_>| {
+            let outer = Outer::own(body, &opened);
+            if pins {
+                shell_without_pins(body, &opened, outer, wall, None, look, cx).map(|d| d.is_some())
+            } else {
+                hollow_on(body, &[], wall, join, landed, None, look, cx).map(|_| true)
+            }
+        };
+        let mut both = Budget::unlimited();
+        assert!(shelled(&mut both, cx).unwrap());
+        let mut miss = Budget::unlimited();
+        assert!(
+            cavity_in_bands(left, &opened, wall, &mut miss, cx)
+                .unwrap()
+                .is_none()
+        );
+        let mut split = Budget::unlimited();
+        assert!(
+            cavity(left, &opened, wall, join, &mut split, cx)
+                .unwrap()
+                .is_some()
+        );
+        assert!(miss.used() > 0 && split.used() > 0);
+        assert_eq!(both.used(), miss.used() + split.used(), "{pins}");
+        assert!(shelled(&mut Budget::new(both.used()), cx).unwrap());
+        let short = shelled(&mut Budget::new(both.used() - 1), cx);
+        assert!(matches!(short, Err(OffsetError::Exhausted)), "{short:?}");
+    }
+}

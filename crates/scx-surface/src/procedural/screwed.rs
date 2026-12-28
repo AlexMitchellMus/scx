@@ -72,7 +72,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{cos, sin, sin_cos};
 use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within_under};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -454,7 +454,8 @@ pub fn as_screw(surface: &Surface) -> Option<(Surface, Option<f64>)> {
         .flatten()
 }
 
-/// [`as_screw`] on a budget: a net's reading is [`net_screw_within`]'s, any other is free.
+/// [`as_screw`] on a budget: a unit for a net or a procedural surface, before it is looked at, and a
+/// net's reading as [`net_screw_within`] says.
 ///
 /// # Errors
 ///
@@ -464,6 +465,9 @@ pub fn as_screw_within(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Surface, Option<f64>)>, one_to_one::Halted> {
+    if matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_)) {
+        pay(1, budget, stop)?;
+    }
     Ok(match surface {
         Surface::Procedural(p) => match p.definition() {
             Definition::Sweep(s)
@@ -750,14 +754,14 @@ fn line_section(sweep: &Sweep, screw: &Screw, d: f64) -> Option<LineSection> {
 /// A sweep's generator as a line: its two points and the parameters they stand at (a
 /// [`Generator::Line`] on `[0, 1]`, or a two-point degree-1 NURBS curve with unit weights on
 /// its knot span); `None` for any other generator.
-fn line_of(sweep: &Sweep) -> Option<((Point3, Point3), (f64, f64))> {
+fn line_of(sweep: &Sweep) -> Option<LineEnds> {
     match sweep.generator() {
         Generator::Line { origin, direction } => Some(((origin, origin + direction), (0.0, 1.0))),
         Generator::Nurbs(n) => {
-            let unit = n.weights().is_none_or(|w| w.iter().all(|&w| w == 1.0));
             let (&[p, q], &[k0, k1, k2, k3]) = (n.points(), n.knots()) else {
                 return None;
             };
+            let unit = n.weights().is_none_or(|w| w.iter().all(|&w| w == 1.0));
             if n.degree() != 1 || !unit || k0 != k1 || k2 != k3 {
                 return None;
             }
@@ -784,21 +788,63 @@ pub struct ScrewLine {
 #[must_use]
 pub fn screw_line(surface: &Surface) -> Option<ScrewLine> {
     let (base, _) = as_screw(surface)?;
-    let Surface::Procedural(p) = &base else {
-        return None;
-    };
-    let Definition::Sweep(sweep) = p.definition() else {
-        return None;
-    };
-    let Motion::Screw(screw) = sweep.motion() else {
-        return None;
-    };
-    let ((a, b), parameters) = line_of(sweep)?;
+    let (((a, b), parameters), screw) = swept_line(&base)?;
     Some(ScrewLine {
         points: [a, b],
         parameters,
         screw: screw.clone(),
     })
+}
+
+/// A line's two points, and its parameters there.
+type LineEnds = ((Point3, Point3), (f64, f64));
+
+/// The line a procedural `surface` sweeps by a screw with no radial law, with that
+/// screw; `None` for any other. As long to tell for every one.
+fn swept_line(surface: &Surface) -> Option<(LineEnds, &Screw)> {
+    let Surface::Procedural(p) = surface else {
+        return None;
+    };
+    let Definition::Sweep(sweep) = p.definition() else {
+        return None;
+    };
+    let screw = sweep.screw()?;
+    if !screw.law().is_none_or(super::RadialLaw::is_nought) {
+        return None;
+    }
+    Some((line_of(sweep)?, screw))
+}
+
+/// A line and the rigid motion that sweeps it: a [`ScrewLine`] without the stations its net is cut
+/// at, which may be many.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlankLine {
+    /// The line's two points.
+    pub points: [Point3; 2],
+    /// A point of the screw's axis.
+    pub origin: Point3,
+    /// The axis's direction.
+    pub axis: UnitVec3,
+    /// The rise of a whole turn.
+    pub pitch: f64,
+    /// The angles the line is swept over.
+    pub turn: Extent1d,
+}
+
+impl FlankLine {
+    /// The line that `surface`, a procedural screw sweep with no radial law, sweeps; `None` for any
+    /// other surface, a net among them ([`as_screw`] first).
+    #[must_use]
+    pub fn of(surface: &Surface) -> Option<Self> {
+        let (((a, b), _), screw) = swept_line(surface)?;
+        Some(Self {
+            points: [a, b],
+            origin: screw.origin(),
+            axis: screw.axis(),
+            pitch: screw.pitch(),
+            turn: screw.turn(),
+        })
+    }
 }
 
 /// The offset generator `C = G + d V / |V|` of a screw sweep (module docs), as the fit's source.

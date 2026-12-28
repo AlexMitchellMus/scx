@@ -59,7 +59,7 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_surface::one_to_one::Halted;
-use scx_surface::{OverRadii, ScrewLine, Surface, ThreadGroove, as_screw_within, screw_line};
+use scx_surface::{FlankLine, OverRadii, Surface, ThreadGroove, as_screw_within};
 
 use crate::error::OffsetError;
 
@@ -149,7 +149,7 @@ fn solid_in_front(face: Face<'_>) -> Option<bool> {
 /// far its nets may stand from the sweeps they are of.
 struct Flank {
     face: FaceId,
-    line: ScrewLine,
+    line: FlankLine,
     grows: f64,
     gaps: Gaps,
 }
@@ -164,13 +164,9 @@ struct Gaps {
 }
 
 impl Flank {
-    /// The flank `face` is, or `None`: a net pays for its knots and points as they are read
-    /// ([`scx_surface::net_screw_within`]).
+    /// The flank `face` is, or `None`: a unit for a net or a procedural wall, however long its turn or its
+    /// law, and a net pays for its knots and points as they are read ([`as_screw_within`]).
     fn of(face: Face<'_>, groove: Groove, work: &mut Work<'_>) -> Result<Option<Self>, Halted> {
-        if !matches!(face.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
-            return Ok(None);
-        }
-        work.pay(1)?;
         let read = as_screw_within(face.surface(), work.budget, work.stop)?;
         Ok(read.and_then(|(sweep, input)| Self::swept(face, groove, &sweep, input)))
     }
@@ -178,7 +174,7 @@ impl Flank {
     /// The flank `face` is, read as the sweep `read` its net stands `input` from.
     fn swept(face: Face<'_>, groove: Groove, read: &Surface, input: Option<f64>) -> Option<Self> {
         // `read` is the sweep, so the net is not built again here
-        let line = screw_line(read)?;
+        let line = FlankLine::of(read)?;
         let Surface::Procedural(sweep) = read else {
             return None;
         };
@@ -204,8 +200,8 @@ impl Flank {
 }
 
 /// [`Flank::allowed`].
-fn allowed(line: &ScrewLine, gaps: Gaps, far: f64, fit: f64) -> f64 {
-    let (origin, axis) = (line.screw.origin(), line.screw.axis().as_vec());
+fn allowed(line: &FlankLine, gaps: Gaps, far: f64, fit: f64) -> f64 {
+    let (origin, axis) = (line.origin, line.axis.as_vec());
     let least = line
         .points
         .iter()
@@ -223,17 +219,17 @@ fn allowed(line: &ScrewLine, gaps: Gaps, far: f64, fit: f64) -> f64 {
 fn beside(
     body: &Brep,
     face: Face<'_>,
-    line: &ScrewLine,
+    line: &FlankLine,
     moved: &impl Fn(FaceId) -> f64,
     zone: f64,
     work: &mut Work<'_>,
 ) -> Result<(Vec<f64>, f64), Halted> {
-    let (origin, axis) = (line.screw.origin(), line.screw.axis().as_vec());
+    let (origin, axis) = (line.origin, line.axis.as_vec());
     let mut seen = BTreeSet::new();
     let mut radii = Vec::new();
     let mut off = 0.0_f64;
-    let turn = line.screw.turn();
-    let rise = line.screw.pitch().abs() * (turn.min().abs().max(turn.max().abs()) / TAU + 1.0);
+    let turn = line.turn;
+    let rise = line.pitch.abs() * (turn.min().abs().max(turn.max().abs()) / TAU + 1.0);
     for x in face.uses().flat_map(|u| u.edge().fins()) {
         work.pay(1)?;
         if x.face == face.id() || !seen.insert(x.face) {
@@ -343,7 +339,7 @@ fn read(
         },
     };
     // Less than a turn, its ends moved out too, has nothing over it to run into.
-    let round = |x: &Flank| x.line.screw.turn().max() - x.line.screw.turn().min();
+    let round = |x: &Flank| x.line.turn.max() - x.line.turn.min();
     let round = round(&a).max(round(&b));
     let ends = 2.0 * fmath::asin((thread.wall / radii[0]).min(1.0));
     if round + ends < TAU * (1.0 - 1.0e-9) {

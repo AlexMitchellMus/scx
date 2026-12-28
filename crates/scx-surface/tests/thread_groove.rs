@@ -12,8 +12,8 @@ use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::one_to_one::Halted;
 use scx_surface::{
-    Generator, Motion, OverRadii, Procedural, Screw, ScrewLine, Surface, Sweep, ThreadGroove,
-    net_screw, net_screw_within, screw_line,
+    FlankLine, Generator, Motion, OverRadii, Procedural, RadialLaw, Screw, Surface, Sweep,
+    ThreadGroove, as_screw_within, net_screw, net_screw_within,
 };
 
 /// The M6x1 groove: its floor's radius, half its floor's width.
@@ -22,7 +22,7 @@ const HALF: f64 = 0.0625;
 
 /// The flank from the groove's floor in to radius 2.3, `up` or down from the middle, `at` along
 /// the axis, swept by a turn and a half of a screw of `pitch`.
-fn flank(up: f64, at: f64, pitch: f64) -> ScrewLine {
+fn flank(up: f64, at: f64, pitch: f64) -> FlankLine {
     let half = |r: f64| HALF + (FLOOR - r) * fmath::tan(FRAC_PI_6);
     let screw = Screw::stationed(
         Point3::ORIGIN,
@@ -44,7 +44,7 @@ fn flank(up: f64, at: f64, pitch: f64) -> ScrewLine {
         Motion::Screw(screw),
     )
     .unwrap();
-    screw_line(&Surface::Procedural(std::sync::Arc::new(
+    FlankLine::of(&Surface::Procedural(std::sync::Arc::new(
         Procedural::new(scx_surface::Definition::Sweep(sweep)).unwrap(),
     )))
     .unwrap()
@@ -52,9 +52,9 @@ fn flank(up: f64, at: f64, pitch: f64) -> ScrewLine {
 
 /// Which way along the flank's natural normal is `up` along the axis: the velocity of the screw
 /// crossed with the line.
-fn grows(line: &ScrewLine, up: f64) -> f64 {
+fn grows(line: &FlankLine, up: f64) -> f64 {
     let [a, b] = line.points;
-    let along = Vec3::Z * (line.screw.pitch() / TAU) + Vec3::Z.cross(a - Point3::ORIGIN);
+    let along = Vec3::Z * (line.pitch / TAU) + Vec3::Z.cross(a - Point3::ORIGIN);
     (along.cross(b - a).z * up).signum()
 }
 
@@ -177,7 +177,7 @@ fn two_flanks_of_other_screws_or_of_one_side_are_no_groove() {
 
 /// A square flank at height `at` from radius 3 in to 2.3, by `turns` turns of a screw of `pitch`
 /// about the z axis; and the way it grows.
-fn square(at: f64, pitch: f64, turns: i32, up: f64) -> (ScrewLine, f64) {
+fn square(at: f64, pitch: f64, turns: i32, up: f64) -> (FlankLine, f64) {
     let screw = Screw::stationed(
         Point3::ORIGIN,
         Vec3::Z.normalized().unwrap(),
@@ -195,14 +195,14 @@ fn square(at: f64, pitch: f64, turns: i32, up: f64) -> (ScrewLine, f64) {
     let range = Extent1d::new(0.0, 1.0).unwrap();
     let sweep = Sweep::from_generator(&line, range, Motion::Screw(screw)).unwrap();
     let made = Procedural::new(scx_surface::Definition::Sweep(sweep)).unwrap();
-    let line = screw_line(&Surface::Procedural(std::sync::Arc::new(made))).unwrap();
+    let line = FlankLine::of(&Surface::Procedural(std::sync::Arc::new(made))).unwrap();
     let grows = grows(&line, up);
     (line, grows)
 }
 
 /// Whether the turns between two square flanks are proved apart, in both orders; `None` for no
 /// groove.
-fn both_orders(low: &(ScrewLine, f64), high: &(ScrewLine, f64), by: f64) -> [Option<OverRadii>; 2] {
+fn both_orders(low: &(FlankLine, f64), high: &(FlankLine, f64), by: f64) -> [Option<OverRadii>; 2] {
     let (low, high) = ((&low.0, low.1), (&high.0, high.1));
     [[low, high], [high, low]].map(|flanks| {
         let g = ThreadGroove::new(flanks)?;
@@ -274,19 +274,13 @@ fn two_pitches(start: f64, turns: i32, gap: f64) -> [Option<OverRadii>; 2] {
         0.8_f64.next_up().next_up(),
         0.8_f64.next_up().next_up().next_up(),
     );
-    let line = |z: f64, pitch: f64| ScrewLine {
+    let turn = Extent1d::new(start, start + TAU * f64::from(turns)).unwrap();
+    let line = |z: f64, pitch: f64| FlankLine {
         points: [Point3::new(3.0, 0.0, z), Point3::new(2.3, 0.0, z)],
-        parameters: (0.0, 1.0),
-        screw: Screw::stationed(
-            Point3::ORIGIN,
-            Vec3::Z.normalized().unwrap(),
-            pitch,
-            None,
-            (0..=10 * turns)
-                .map(|i| start + TAU * f64::from(i) / 10.0)
-                .collect(),
-        )
-        .unwrap(),
+        origin: Point3::ORIGIN,
+        axis: Vec3::Z.normalized().unwrap(),
+        pitch,
+        turn,
     };
     both_orders(&(line(0.0, p), -1.0), &(line(p - gap, q), 1.0), 0.0)
 }
@@ -362,4 +356,50 @@ fn a_net_that_is_no_screw_s_costs_no_reading() {
     let other = net.swapped();
     assert_eq!(ask(&other, 0), (Ok(false), 0));
     assert!(net_screw(&other).is_none());
+}
+
+/// A procedural wall is read for one unit however long its law or its turn: a law of 100,000 angles
+/// past the turn, nought but for the last, and a line swept over 2000 turns (t2 1362U).
+#[test]
+fn a_long_law_and_a_long_turn_cost_a_look() {
+    let wall = |law: Option<RadialLaw>, turns: i32| {
+        let stations = (0..=10 * turns).map(|i| TAU * f64::from(i) / 10.0);
+        let axis = Vec3::Z.normalized().unwrap();
+        let screw = Screw::stationed(Point3::ORIGIN, axis, 1.0, law, stations.collect()).unwrap();
+        let line = Generator::Line {
+            origin: Point3::new(3.0, 0.0, 0.0),
+            direction: Vec3::new(-0.7, 0.0, 0.0),
+        };
+        let range = Extent1d::new(0.0, 1.0).unwrap();
+        let sweep = Sweep::from_generator(&line, range, Motion::Screw(screw)).unwrap();
+        let made = Procedural::new(scx_surface::Definition::Sweep(sweep)).unwrap();
+        Surface::Procedural(std::sync::Arc::new(made))
+    };
+    let law = |last: f64| {
+        let angles = (0..100_000).map(|i| 100.0 + f64::from(i)).collect();
+        let mut offsets = vec![0.0; 99_999];
+        offsets.push(last);
+        RadialLaw::new(Vec3::X, angles, offsets).unwrap()
+    };
+    assert!(law(0.0).is_nought() && !law(0.1).is_nought());
+    for (wall, found) in [
+        (wall(Some(law(0.1)), 1), false),
+        (wall(Some(law(0.0)), 1), true),
+        (wall(None, 2000), true),
+    ] {
+        let ask = |limit, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let got = as_screw_within(&wall, &mut budget, stop);
+            (got.map(|x| x.is_some()), budget.used())
+        };
+        let clear = Stop::new();
+        assert_eq!(ask(1, &clear), (Ok(found), 1));
+        assert!(matches!(ask(0, &clear), (Err(Halted::Exhausted(_)), 1)));
+        let set = Stop::new();
+        set.set();
+        assert_eq!(ask(1, &set), (Err(Halted::Stopped), 0));
+        assert_eq!(FlankLine::of(&wall).is_some(), found);
+    }
+    let long = FlankLine::of(&wall(None, 2000)).unwrap();
+    assert_eq!((long.pitch, long.turn.max()), (1.0, TAU * 20_000.0 / 10.0));
 }

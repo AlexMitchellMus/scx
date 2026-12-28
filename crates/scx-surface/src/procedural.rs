@@ -134,7 +134,7 @@ pub use revolved::{
 pub use same_revolution::same_revolution;
 pub use screw::{RadialLaw, Screw};
 pub use screwed::{
-    MeridianError, NetScrew, OverRadii, RECOGNISED as SCREW_RECOGNISED, Rail, ScrewLine,
+    FlankLine, MeridianError, NetScrew, OverRadii, RECOGNISED as SCREW_RECOGNISED, Rail, ScrewLine,
     ScrewedError, ScrewedOffset, Separator, ThreadGroove, as_screw, as_screw_within,
     continued_along_profile, controls_in_meridian, meridian_rail, net_screw, net_screw_within,
     offset_screwed, screw_line,

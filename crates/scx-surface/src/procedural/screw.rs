@@ -214,6 +214,8 @@ pub struct RadialLaw {
     direction: UnitVec3,
     angles: Vec<f64>,
     offsets: Vec<f64>,
+    /// Every offset is nought ([`RadialLaw::is_nought`]), told once: a law may be long.
+    nought: bool,
 }
 
 /// Where a turn lies in a law: on a held stretch, or on the segment from `angles[i]`.
@@ -268,6 +270,7 @@ impl RadialLaw {
         Ok(Self {
             direction,
             angles,
+            nought: offsets.iter().all(|&o| o == 0.0),
             offsets,
         })
     }
@@ -369,8 +372,8 @@ impl RadialLaw {
 
     /// Every offset nought: the law moves nothing.
     #[must_use]
-    pub fn is_nought(&self) -> bool {
-        self.offsets.iter().all(|&o| o == 0.0)
+    pub const fn is_nought(&self) -> bool {
+        self.nought
     }
 
     /// The law of the turn run the other way, `delta'(-a) = delta(a)`, exactly.
@@ -379,6 +382,7 @@ impl RadialLaw {
             direction: self.direction,
             angles: self.angles.iter().rev().map(|&a| -a).collect(),
             offsets: self.offsets.iter().rev().copied().collect(),
+            nought: self.nought,
         }
     }
 }

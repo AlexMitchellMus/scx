@@ -33,11 +33,10 @@ use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 
-use super::ScrewLine;
+use super::FlankLine;
 use super::order::{Affine, Flank, SPENT, STOPPED};
 use super::section::LineSection;
 use crate::one_to_one::Halted;
-use crate::procedural::Screw;
 
 /// The most cells the radii are cut into, and the most times one is halved (the pin's caps).
 const CELLS: usize = 4096;
@@ -78,9 +77,9 @@ struct Side {
 /// `t` may be thousands of turns, so nothing is rounded before it is multiplied by: the difference
 /// of the rises is `(p - q) k + q (k - j)`, each difference of two stored numbers enclosed to its
 /// last bit and nought where the two are one.
-fn apart(screw: &Screw, other: &Screw, at: Point3, size: f64) -> f64 {
-    let (k, j) = (screw.axis().as_vec(), other.axis().as_vec());
-    let (p, q) = (screw.pitch(), other.pitch());
+fn apart(screw: &FlankLine, other: &FlankLine, at: Point3, size: f64) -> f64 {
+    let (k, j) = (screw.axis.as_vec(), other.axis.as_vec());
+    let (p, q) = (screw.pitch, other.pitch);
     let less = |x: Vec3, y: Vec3| {
         let of = Ivl::difference;
         Vec3::new(of(x.x, y.x), of(x.y, y.y), of(x.z, y.z))
@@ -88,9 +87,9 @@ fn apart(screw: &Screw, other: &Screw, at: Point3, size: f64) -> f64 {
     let (kk, jj) = (k.map(Ivl::from), j.map(Ivl::from));
     let bend = less(k, j);
     let rise = kk * Ivl::difference(p, q) + bend * Ivl::from(q);
-    let to = less(other.origin().to_vec(), at.to_vec());
+    let to = less(other.origin.to_vec(), at.to_vec());
     let across = to - jj * to.dot(jj);
-    let turn = other.turn();
+    let turn = other.turn;
     let round = Ivl::new(TAU, TAU.next_up());
     let most = Ivl::from(turn.min().abs().max(turn.max().abs())) + round;
     let bend = Ivl::from(5.0) * bend.norm() * Ivl::from(size);
@@ -176,10 +175,9 @@ impl ThreadGroove {
     /// through its axis, where one of them runs along the axis, or where they do not bound the
     /// groove from below and from above.
     #[must_use]
-    pub fn new(flanks: [(&ScrewLine, f64); 2]) -> Option<Self> {
+    pub fn new(flanks: [(&FlankLine, f64); 2]) -> Option<Self> {
         let [(first, _), (second, _)] = flanks;
-        let (screw, other) = (&first.screw, &second.screw);
-        let (origin, axis, pitch) = (screw.origin(), screw.axis().as_vec(), screw.pitch());
+        let (origin, axis, pitch) = (first.origin, first.axis.as_vec(), first.pitch);
         // The axis beside the first line: where a screw's own origin stands along it is no matter.
         let at = origin + axis * (first.points[0] - origin).dot(axis);
         let lines = || first.points.iter().chain(&second.points);
@@ -190,18 +188,19 @@ impl ThreadGroove {
         let rounding = 32.0
             * f64::EPSILON
             * lines().map(|p| p.to_vec().length()).fold(
-                origin.to_vec().length() + other.origin().to_vec().length(),
+                origin.to_vec().length() + second.origin.to_vec().length(),
                 f64::max,
             );
         let near = ONE_SCREW * size;
         let out = |v: Vec3| v - axis * v.dot(axis);
-        let one = (other.axis().as_vec() - axis).length() <= ONE_SCREW
-            && (other.pitch() - pitch).abs() <= near
-            && out(other.origin() - at).length() <= near + rounding;
-        let off = if other == screw {
+        let one = (second.axis.as_vec() - axis).length() <= ONE_SCREW
+            && (second.pitch - pitch).abs() <= near
+            && out(second.origin - at).length() <= near + rounding;
+        // one motion to the last bit, whatever turn each flank is swept over
+        let off = if (second.origin, second.axis, second.pitch) == (origin, first.axis, pitch) {
             [0.0; 2]
         } else {
-            [0.0, apart(screw, other, at, size)]
+            [0.0, apart(first, second, at, size)]
         };
         let radial = out(first.points[0] - origin);
         let far = radial.length();
@@ -209,7 +208,7 @@ impl ThreadGroove {
             return None;
         }
         let radial = radial * (1.0 / far);
-        let side = |(line, grows): (&ScrewLine, f64), off: f64| {
+        let side = |(line, grows): (&FlankLine, f64), off: f64| {
             let [a, b] = line.points;
             // Both ends on the half-plane, so the radius runs evenly along the line.
             let on = |p| {

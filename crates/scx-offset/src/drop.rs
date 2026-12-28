@@ -887,7 +887,7 @@ pub(crate) fn hollow_dropped(
     }
     // A slot whose floor, moved in, lands on the source's bottom moved in, or passes it, is
     // split off up front (row `PF5723`, `crate::landing`), as in [`crate::shell::hollow`].
-    let landed = crate::landing::cavity(&source.body, &open, thickness, choose, cx)
+    let landed = crate::landing::cavity(&source.body, &open, thickness, choose, look, cx)
         .map_err(|e| wall(e, thickness, body))?;
     let (deleted, mut other) = match landed {
         Some(other) => after(source, other),
@@ -897,7 +897,8 @@ pub(crate) fn hollow_dropped(
         None if crate::features::bores_meet(&source.body, &open, thickness.mm(), cx)?
             || crate::features::breaks_out(&source.body, &open, thickness.mm(), cx)? =>
         {
-            let made = crate::features::cavity(&source.body, &open, thickness, Join::Extend, cx)?;
+            let made =
+                crate::features::cavity(&source.body, &open, thickness, Join::Extend, look, cx)?;
             let other = made.ok_or(OffsetError::Unsupported(
                 OffsetUnsupported::TopologyChanges {
                     faces: Vec::new(),
