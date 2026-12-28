@@ -54,7 +54,8 @@
 //!   surface there, and the way over the gap is taken off the reach that the climb may use. So a common
 //!   point is within the reach of a place that was found. The face's other edges are farther from the
 //!   plane, and cut nothing there.
-//!   At a mitre where the lap uses the full reach, two tori can instead use [`tube_ends`]. Both
+//!   Two tori at a mitre whose rims stand too far off the plane for that, by the full reach or so far that
+//!   part of a rim is past the end of the other face, can instead use [`tube_ends`]. Both
 //!   circles must still lie along the opposite surfaces throughout. Their spans on the faces
 //!   need only cover the arcs reachable from a common point, as [`covers_cap`] checks.
 //! - *One cut* ([`RimsShow::ByCut`]). The caller made both rims by one cut, and names the two faces it left.
@@ -326,22 +327,19 @@ fn parted(
     // The least climb that can do, by what is told of the rims so far: a wall without it is not
     // proved, however near its images are to the edges, and those are dear to tell.
     let least = (low_a.top + low_b.top) / 2.0 / (reach - low_a.image.max(low_b.image));
+    // Two tori that one cut left: their exposed arcs can show what the whole rims do not.
+    let ends = known.filter(|(known, _)| {
+        !known.cuts.is_empty()
+            && matches!(
+                (a.surface(), b.surface()),
+                (Surface::Torus(_), Surface::Torus(_))
+            )
+    });
     if least > SQUARE
-        && matches!(
-            (a.surface(), b.surface()),
-            (Surface::Torus(_), Surface::Torus(_))
-        )
-        && let Some((known, span)) = known
-        && !known.cuts.is_empty()
+        && let Some((known, span)) = ends
     {
-        return tube_ends(
-            [(a, low_a, up_a), (b, low_b, up_b)],
-            o,
-            reach,
-            (known.cuts, span),
-            budget,
-            stop,
-        );
+        let sides = [(a, low_a, up_a), (b, low_b, up_b)];
+        return tube_ends(sides, o, reach, (known.cuts, span), budget, stop);
     }
     if least.is_nan()
         || least < 0.0
@@ -357,7 +355,12 @@ fn parted(
         Some((known, _)) => {
             let hope = hoped([&low_a, &low_b], reach, known, budget, stop)?;
             if hope.gap.is_none() && !hope.cut {
-                return Ok(None);
+                // the rims lie on the other wall only as far as they reach over it
+                let Some((known, span)) = ends else {
+                    return Ok(None);
+                };
+                let sides = [(a, low_a, up_a), (b, low_b, up_b)];
+                return tube_ends(sides, o, reach, (known.cuts, span), budget, stop);
             }
             Some(hope)
         }
@@ -515,6 +518,10 @@ fn covers_cap(
         || image > reach / 8.0
     {
         return Ok(false);
+    }
+    // the whole edge, vertex and all: no arc is missing
+    if lo <= interval.min() && hi >= interval.max() {
+        return Ok(true);
     }
     // Read the gap in one turn from the span's end, even when the span crosses the seam.
     // The upper end encloses the next copy of lo. Keep that copy inside the last short piece.
@@ -1131,6 +1138,10 @@ mod tests {
         assert!(covers(Vec3::Y, [0.0, PI]));
         assert!(!covers(Vec3::Y, [PI, TAU]));
         assert!(!covers(Vec3::Y, [0.0, PI - 1e-3]));
+        // a span of the whole edge has no arc missing, whichever half is exposed
+        for direction in [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y] {
+            assert!(covers(direction, [0.0, TAU]));
+        }
         assert!(covers(Vec3::X, [TAU - FRAC_PI_2, TAU + FRAC_PI_2]));
         assert!(!covers(-Vec3::X, [TAU - FRAC_PI_2, TAU + FRAC_PI_2]));
     }
