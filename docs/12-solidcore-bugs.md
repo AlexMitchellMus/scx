@@ -3344,7 +3344,7 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - solidcore (`geom::footprint::path_runs_inside`): it tests all regions together. The run goes on over the shared edge, so its middle is on the outline and the answer is `false`. For each region alone the answer is `true`.
 - scx: right. `path_runs_inside` also tests alone each region that the path reaches. Where solidcore answers `true`, scx does too.
 - Evidence: scx-algo `geom/footprint.rs` `a_region_that_touches_or_overlaps_another_does_not_hide_a_path_through_both`. This test fails if scx tests only all regions together, as solidcore does.
-- Seen: pins 08ddd4cd09 and 1551075095, by reading the source. solidcore was not run.
+- Seen: pin 1551075095, by running it on this input; pin 08ddd4cd09 by reading.
 
 ### `distance-to-skew-box-assumes-square`
 
