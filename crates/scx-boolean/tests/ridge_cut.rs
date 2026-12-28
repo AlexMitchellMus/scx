@@ -234,3 +234,40 @@ fn a_cut_along_a_crease_is_measured() {
         }
     }
 }
+
+/// The tent's own check names its crease, and so does the check of what a cut leaves of it. The
+/// check of the cut as an edit of the tent does not name it again (PF11304): the tent had it.
+/// Against a body without that surface it is named.
+#[test]
+fn a_cut_is_not_refused_for_the_crease_its_operand_had() {
+    let creases = |found: &scx_check::Findings| {
+        let crease = |f: &scx_check::Finding| {
+            let flaw = scx_surface::Flaw::Crease {
+                axis: scx_nurbs_surface::ParamAxis::V,
+                knot: 0.3,
+            };
+            matches!(f, scx_check::Finding::SurfaceFlaw { flaw: g, .. } if *g == flaw)
+        };
+        found.list.iter().filter(|f| crease(f)).count()
+    };
+    let (doc, settings) = (
+        Document::default(),
+        Settings::new().with_proofs(Proofs::Sample),
+    );
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = tent(0.3);
+    let tool = block([4.0, 4.0, -1.0], [6.0, 6.0, 2.0]);
+    let feature = scx_check::Scope::Feature;
+    let alone = scx_check::check(&body, &mut cx, feature).unwrap();
+    assert_eq!((creases(&alone), alone.list.len()), (1, 1));
+    for op in [BooleanOp::Subtract, BooleanOp::Union, BooleanOp::Intersect] {
+        let made = combined(&body, &tool, op, Proofs::Sample);
+        let whole = scx_check::check(&made, &mut cx, feature).unwrap();
+        assert_eq!((creases(&whole), whole.list.len()), (1, 1), "{op:?}");
+        let edit = scx_check::check_edit(&made, &body, &mut cx, feature).unwrap();
+        assert_eq!(edit.list, vec![], "{op:?}");
+        let other = scx_check::check_edit(&made, &tool, &mut cx, feature).unwrap();
+        assert_eq!(creases(&other), 1, "{op:?}");
+    }
+}

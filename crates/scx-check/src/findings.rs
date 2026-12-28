@@ -2052,6 +2052,10 @@ pub fn check_proved(
 /// owing [`Owed::BlendFaceFold`] unasked, as the body keeps no record of what `base`'s check left
 /// open. [`check_feature`] and [`Scope::Full`] ask every face.
 ///
+/// A crease ([`Flaw::Crease`](scx_surface::Flaw::Crease)) of a surface `base` has a face on is
+/// not listed again, whether or not the edit trimmed the face (row PF11304): it is the surface's
+/// alone. A crease on a surface the edit made is, and so is a kink of an edge the edit made.
+///
 /// A `base` of another resolution scopes nothing. [`check_edit`] is the same check without
 /// the face pairs: [`check`]'s questions, the gaps and the folds scoped.
 ///
@@ -2090,7 +2094,8 @@ pub fn check_since(
 /// which also asks the pairs the edit could have changed. Under every other scope it is [`check`]. Reads only.
 ///
 /// The findings are [`check`]'s under `scope`, less the gaps and the folds `base` already had on
-/// edges and faces the edit left as they were (the caller checked `base` at its own feature).
+/// edges and faces the edit left as they were (the caller checked `base` at its own feature),
+/// and less the creases of the surfaces `base` has a face on, as [`check_since`] leaves them out.
 /// Nothing is carried between calls: what is reused is found by comparing `body` with `base` record by record
 /// ([`Brep::changed_since`]), so the caller holds only `base`. A `base` of another resolution
 /// scopes nothing, and the result is [`check`]'s.
@@ -2374,7 +2379,12 @@ fn checked(
         );
         unchecked.sort();
         unchecked.dedup();
-        let flaws = health::run(body, cx.scratch, cx.settings.proofs, budget, cx.stop)?;
+        let mut flaws = health::run(body, cx.scratch, cx.settings.proofs, budget, cx.stop)?;
+        if let (Some(e), Some((base, _))) = (edit, &since)
+            && !e.every_fold
+        {
+            flaws = health::less_creases_of(flaws, body, base);
+        }
         let unnested = nest_loops::run(body, budget, cx.stop)?;
         list.extend(found.list);
         list.extend(clear.list);

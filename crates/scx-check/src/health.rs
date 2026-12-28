@@ -31,6 +31,8 @@
 //! blend's, an offset's), so every value the tests read is in the key. A surface with no
 //! record (a kind the format does not write, a value not finite) is tested without the memo.
 
+use std::collections::BTreeSet;
+
 use scx_brep::op::{Memo, Proofs, Scratch, Weigh, bits_key};
 use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, Use, UseGeom, VertexId};
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -117,6 +119,33 @@ pub(crate) fn run(
         }));
     }
     Ok(out)
+}
+
+/// `flaws` of `body`, less the creases of the surfaces `base` already has a face on: a crease is
+/// the surface's alone, however the edit trimmed the face, and a control-point edit may make one
+/// (the pin's `KINKS`). A crease on a surface the edit made stays, and so does every other flaw.
+pub(crate) fn less_creases_of(flaws: Vec<Finding>, body: &Brep, base: &Brep) -> Vec<Finding> {
+    let creased = |f: &Finding| match f {
+        Finding::SurfaceFlaw {
+            face,
+            flaw: Flaw::Crease { .. },
+            ..
+        } => body.face(*face).and_then(|f| bits(f.surface())),
+        _ => None,
+    };
+    if !flaws.iter().any(|f| creased(f).is_some()) {
+        return flaws;
+    }
+    // perf: only for a body with a crease: the bits of each net the base has a face on
+    let had: BTreeSet<Vec<u8>> = base
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)))
+        .filter_map(|f| bits(f.surface()))
+        .collect();
+    flaws
+        .into_iter()
+        .filter(|f| creased(f).is_none_or(|b| !had.contains(&b)))
+        .collect()
 }
 
 /// Whether `flaw`, of a face on an offset surface, is what a seam edge of the face states (row
