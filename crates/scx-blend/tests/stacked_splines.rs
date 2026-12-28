@@ -804,12 +804,6 @@ mod rims {
             .flat_map(|v| edges.iter().map(move |&e| on(e) + v))
             .map(|p| nearest(&two, p))
             .collect();
-        let (apart, plain) = round_column(0.0, 0.05);
-        let (_, [charged, _]) = costed(&apart, &plain, u64::MAX);
-        println!(
-            "DBG apart {charged}: {:?}",
-            costed(&apart, &plain, charged - 1).0.map(|m| m.1)
-        );
         for (b, edges, lines) in [(&one, &edges, 1.0), (&two, &both, 2.0)] {
             let (made, [charged, _]) = costed(b, edges, u64::MAX);
             let (out, work) = made.unwrap();
@@ -820,10 +814,6 @@ mod rims {
             clean(&out, Proofs::Sample);
             // a step of the blend may do without what it cannot pay for: never past the grant
             let (made, _) = costed(b, edges, work - 1);
-            println!(
-                "DBG {lines} lines, {work}: {:?}",
-                made.as_ref().map(|m| m.1)
-            );
             assert!(match made {
                 Ok((_, spent)) => spent < work,
                 Err(e) => matches!(e, InsertError::Exhausted(_)),
@@ -836,6 +826,52 @@ mod rims {
                     made.map(|m| m.1)
                 );
             }
+        }
+    }
+
+    /// Two shelves' rims of all but one size: where the line between the two rounds' ends is thinner
+    /// than the resolution it goes, and the body is that of one size; past it an edge stays there.
+    /// Either way the rims take what they take, and no edge is thinner than the resolution.
+    #[test]
+    fn shelves_of_nearly_one_size_are_rounded() {
+        let b = body(5.0, true);
+        let (low, high) = (rim(&b, 5.0, true), rim(&b, 5.0, false));
+        // a round's end moves 0.425 along the line for each mm of its size: 0.98 and 1.02 of the
+        // resolution at 2.3e-5 and 2.4e-5 more
+        let mut one = None;
+        for (more, stays) in [
+            ([0.0, 0.0], false),
+            ([1e-7, 0.0], false),
+            ([0.0, 2.3e-5], false),
+            ([0.0, 2.4e-5], true),
+            ([2.4e-5, 0.0], true),
+            ([0.0, 1e-3], true),
+        ] {
+            let asks = [(&low[..], 2.0 + more[0]), (&high[..], 2.0 + more[1])];
+            let (out, _) =
+                blended(&b, &asks, Proofs::Sample).unwrap_or_else(|e| panic!("{more:?}: {e:?}"));
+            let got = vol(&b) - vol(&out);
+            // a mm more takes about 25 more
+            let room = 2.0 * ONE + 40.0 * (more[0] + more[1]);
+            assert!((got - 2.0 * TWO[0]).abs() < room, "{more:?}: {got}");
+            clean(&out, Proofs::Sample);
+            let thin = out
+                .edges()
+                .filter_map(|e| match e.shape() {
+                    EdgeShape::Curve { curve, interval } => {
+                        Some(curve.length_bracket(*interval, 1e-8).unwrap().upper)
+                    }
+                    EdgeShape::Collapsed => None,
+                })
+                .fold(f64::INFINITY, f64::min);
+            assert!(thin >= 1e-5, "{more:?}: an edge {thin} long");
+            let one = *one.get_or_insert(counts(&out));
+            let step = usize::from(stays);
+            assert_eq!(
+                counts(&out),
+                [one[0], one[1] + step, one[2] + step],
+                "{more:?}"
+            );
         }
     }
 }

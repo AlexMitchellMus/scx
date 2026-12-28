@@ -40828,12 +40828,22 @@ fn homed(pc: &Curve2, piece: Extent1d, strip: (Point2, Point2)) -> Option<Curve2
 /// of an edge there ([`vertex_curve_gap`]), where that is past `zone` and past what it
 /// records.
 pub(crate) fn cover_ends(draft: &mut Draft, zone: f64, v: VertexId) {
+    let on: Vec<EdgeId> = (draft.vertex(v).into_iter())
+        .flat_map(scx_brep::Vertex::edges)
+        .map(scx_brep::Edge::id)
+        .collect();
+    cover_ends_of(draft, zone, v, &on);
+}
+
+/// [`cover_ends`] where the caller knows the edges at `v`, `on`: a draft finds them by its whole
+/// edge table.
+pub(crate) fn cover_ends_of(draft: &mut Draft, zone: f64, v: VertexId, on: &[EdgeId]) {
     let Some(vx) = draft.vertex(v) else {
         return;
     };
     let p = vx.point();
     let mut worst: Option<(f64, Which)> = None;
-    for e in vx.edges() {
+    for e in on.iter().filter_map(|&e| draft.edge(e)) {
         let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
             continue;
         };

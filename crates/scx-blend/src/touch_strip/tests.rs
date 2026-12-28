@@ -3,6 +3,7 @@
 
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, EdgeId};
+use scx_curve::Curve;
 use scx_make::{SewEdge, SewFace, SewSurface, sew};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
@@ -282,4 +283,47 @@ fn a_dense_miss_is_paid_for() {
         run(u64::MAX, &stop).0,
         Err(crate::InsertError::Stopped)
     ));
+}
+
+/// Two ends are one by the line between them, not by how near they are: a circle all but closed has
+/// its ends at one point and all of itself between them. Exactly the resolution stays.
+#[test]
+fn ends_are_one_only_with_nothing_between_them() {
+    let (b, _) = touching();
+    let stop = Stop::new();
+    let one = |curve: Curve, s: f64, t: f64| {
+        let strip = super::Strip {
+            curve,
+            layers: Vec::new(),
+            split: Vec::new(),
+            pairs: Vec::new(),
+            refused: crate::InsertError::Full,
+        };
+        let mut budget = Budget::unlimited();
+        let mut on = super::Sewing {
+            body: &b,
+            d: b.edit(),
+            meets: std::collections::BTreeMap::new(),
+            budget: &mut budget,
+            stop: &stop,
+        };
+        strip.one(&mut on, s, t).ok()
+    };
+    let frame = scx_num::frame::Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let round = Curve::Circle(
+        scx_curve::Circle::new(frame, Length::from_mm(5.0), scx_num::frame::Sense::Forward)
+            .unwrap(),
+    );
+    let turn = std::f64::consts::TAU;
+    assert_eq!(one(round.clone(), 0.0, turn - 1e-7), Some(false));
+    assert_eq!(one(round.clone(), 0.0, 1e-7), Some(true));
+    // 5 across: 2e-6 of an angle is the resolution
+    assert_eq!(one(round.clone(), 0.0, 1.9e-6), Some(true));
+    assert_eq!(one(round.clone(), 0.0, 2.1e-6), Some(false));
+    assert_eq!(one(round, 1.0, 1.0), Some(true));
 }

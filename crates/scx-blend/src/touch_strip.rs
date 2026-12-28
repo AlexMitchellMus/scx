@@ -38,8 +38,9 @@
 //! and the body would not finish.
 //!
 //! **Sewing** ([`sew`]). What the blend leaves of the edges are parts of the one curve. Between
-//! any two of the ends, the edges still there are zipped, two neighbours to one, which takes
-//! the strip between them; where a chain has taken its round's edge, what is left lies between
+//! any two of the ends, the edges still there are zipped, two neighbours to one over the
+//! stretch both have, which takes the strip between them; ends are one where the line between them is
+//! proved thinner than the resolution, and the vertex kept records how far off it those moved to it end; where a chain has taken its round's edge, what is left lies between
 //! `W` and what stands on the other side. The opened body never leaves this module's callers:
 //! a refusal that would name a part of the strip, or a strip that cannot be opened or sewn, is
 //! [`InsertError::TouchLine`] with `P` as the caller has it.
@@ -958,6 +959,10 @@ impl Sewing<'_> {
         }
         self.at(keep).extend(on);
         self.meets.remove(&drop);
+        let had = self.d.vertex(drop).and_then(|v| v.accuracy().copied());
+        if let Some(v) = self.d.vertex_mut(keep) {
+            v.accuracy = wider(v.accuracy.as_deref(), had.as_ref());
+        }
         self.d.merge_vertex(drop, keep).ok_or(Unsewn::Refused)?;
         Ok(())
     }
@@ -1020,6 +1025,7 @@ impl Strip {
             }
         }
         // the ends at one place are one vertex, the caller's own where one is there
+        let mut kept: Vec<VertexId> = Vec::new();
         for k in 0..places.len() {
             let mut at: Vec<VertexId> = Vec::new();
             let before = k.checked_sub(1).and_then(|j| pieces.get(j));
@@ -1035,26 +1041,92 @@ impl Strip {
             for &v in drop {
                 on.merge(v, keep)?;
             }
+            if !drop.is_empty() {
+                kept.push(keep);
+            }
         }
         for row in &pieces {
-            let Some((&(keep, _), drops)) = row.split_first() else {
+            let Some((&(keep, first), drops)) = row.split_first() else {
                 continue;
             };
+            if drops.is_empty() {
+                continue;
+            }
+            // the pieces made one run over what all of them do: no use is asked past the
+            // stretch its image was made over, and what is left out at an end is thinner than
+            // the resolution
+            let (from, to) = drops
+                .iter()
+                .fold((first.min(), first.max()), |(a, b), (_, x)| {
+                    (a.max(x.min()), b.min(x.max()))
+                });
+            let over = Extent1d::new(from, to).ok_or(Unsewn::Refused)?;
+            if self.one(on, from, to)? {
+                return Err(Unsewn::Refused);
+            }
+            on.pay_faces(keep)?;
+            narrowed(&mut on.d, keep, over).ok_or(Unsewn::Refused)?;
             for &(drop, _) in drops {
                 on.pay_faces(keep)?;
                 on.pay_faces(drop)?;
                 zip(&mut on.d, keep, drop).ok_or(Unsewn::Refused)?;
             }
         }
+        // what was moved to a vertex ends farther off it than it did: its record says how far
+        let zone = on.body.resolution().zone().mm();
+        for v in kept {
+            let at = on.at(v).clone();
+            on.pay(at.len())?;
+            crate::insert::cover_ends_of(&mut on.d, zone, v, &at);
+        }
         Ok(())
     }
 
-    /// Whether the line's points at `s <= t` are one end.
+    /// Whether the line's points at `s <= t` are one end: the stretch of the line between them, which
+    /// the sewing leaves out, proved thinner than the resolution (one of exactly the resolution
+    /// stays). Two points near each other with more of the line between them are two; a stretch
+    /// neither proved is refused.
     fn one(&self, on: &mut Sewing<'_>, s: f64, t: f64) -> Result<bool, Unsewn> {
+        const PIECES: usize = 64;
         on.pay(1)?;
-        let within = on.body.resolution().approx().mm();
-        Ok((self.curve.point(s) - self.curve.point(t)).length() <= within)
+        let Some(over) = Extent1d::new(s, t).filter(|x| x.length() > 0.0) else {
+            return Ok(true);
+        };
+        let thin = on.body.resolution().zone().mm().next_down();
+        match self.curve.length_at_most(over, thin, PIECES) {
+            Ok(Some(one)) => Ok(one),
+            Ok(None) | Err(_) => Err(Unsewn::Refused),
+        }
     }
+}
+
+/// The record that holds what both of two do, of two edges or two vertices made one.
+fn wider(a: Option<&Recorded>, b: Option<&Recorded>) -> Option<Arc<Recorded>> {
+    let both = match (a, b) {
+        (Some(a), Some(b)) => Recorded {
+            acc: if a.acc.length().mm() < b.acc.length().mm() {
+                b.acc
+            } else {
+                a.acc
+            },
+            basis: a.basis.join(b.basis),
+        },
+        (one, other) => *one.or(other)?,
+    };
+    Some(Arc::new(both))
+}
+
+/// `edge` and its uses over `over`, a part of its interval.
+fn narrowed(d: &mut Draft, edge: EdgeId, over: Extent1d) -> Option<()> {
+    let on: BTreeSet<FaceId> = d.edge(edge)?.fins().map(|f| f.face).collect();
+    match &mut d.edge_mut(edge)?.shape {
+        EdgeShape::Curve { interval, .. } => *interval = over,
+        EdgeShape::Collapsed => return None,
+    }
+    for f in on {
+        rename(d, f, edge, edge)?;
+    }
+    Some(())
 }
 
 /// `drop` sewn onto `keep`, the same piece of one curve, the strip between them gone.
@@ -1075,6 +1147,9 @@ fn zip(d: &mut Draft, keep: EdgeId, drop: EdgeId) -> Option<()> {
         Some(())
     })??;
     rename(d, past, drop, keep)?;
+    let had = d.edge(drop)?.accuracy().copied();
+    let kept = d.edge_mut(keep)?;
+    kept.accuracy = wider(kept.accuracy.as_deref(), had.as_ref());
     d.merge_edge(drop, keep)?;
     Some(())
 }
