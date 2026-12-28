@@ -176845,7 +176845,10 @@ Not a port: scx's own grazing rule (row PF2434) held to what the chamfer does be
   measured (the feet's bound over the sine to the wall, the edge's accuracy past the resolution, the cut's tolerance) is kept
   apart from the limit and from rounding: it leaves a place across the limit not told, and only rounding counts as exactly the
   resolution. A place met so near a foot that the foot's bound may take it off the chord is not told, nor is a chord whose foot may stand
-  on the wall; the side of the wall's face is told for all the places the one met may be at.
+  on the wall; the side of the wall's face is told for all the places the one met may be at. On a wall that
+  bends the sine is the least over every place the one met may come to while the feet move, proved from the partials over that
+  cell; where the cell is not proved to hold it the place is not told, as a chord nearly along the wall may meet it well to one
+  side and then miss it (review 1376N). A miss of a bent wall is no proof: held, and left to the finished body.
 - **Who asks.** The closed form (`closed::stands_past`): one place between two crossings may witness a break and clears
   nothing; the general trace decides. The general trace (`Tracer::held_by`): through is off the face; clear and not told are held, and the run
   records the wall (`Run::held`), as the feet between the places it reads are told by nothing.

@@ -17,9 +17,10 @@ use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, Section};
 use scx_surface::{Contact, CurveSurfaceHit, Surface, intersect_curve};
@@ -40,9 +41,10 @@ const EXACT: f64 = 1.0 / 1024.0;
 pub(crate) enum Wall {
     /// It goes through the wall the resolution or more from the edge.
     Broken,
-    /// It is proved not to.
+    /// It was met nowhere that far from it. No proof on a wall that is no plane: a chord that misses
+    /// it by less than its feet are known to may still meet it.
     Clear,
-    /// Neither is proved.
+    /// It may, by what was met.
     NotTold,
 }
 
@@ -58,7 +60,14 @@ pub(crate) enum Wall {
 /// - The chord ends at its feet. A place met so near one of them, or past it, that the foot's own
 ///   uncertainty may take it off the chord is not told to be met; nor is it told that a foot that
 ///   may stand on the wall meets it nowhere.
+/// - What the chord meets moves with the feet by their bound over the sine of its angle to the wall.
+///   On a wall that bends, that sine is the least over every place it may come to so ([`moved`]), not
+///   the one where it is met: a chord nearly along the wall may meet it well to one side and, its feet
+///   a little off, not at all.
 /// - The side of the wall's own face is told for all the places the one met may be at.
+///
+/// A foot is held on [`Wall::Clear`] as on [`Wall::NotTold`]: the wall is kept and the finished body
+/// is asked, so nothing rests on a miss.
 ///
 /// A plane is cut in closed form. Any other wall is cut as it is, not by its tangent plane: at a
 /// small radius the two part by more than the answer turns on.
@@ -111,8 +120,8 @@ fn chord_at(
         .fold(1.0_f64, |m, x| m.max(x.abs()));
     let slop = 64.0 * f64::EPSILON * size;
     let long = (q - p).length();
-    // the places met, and those a foot may stand on the wall at
-    let mut met: Vec<(Point3, Point2)> = Vec::new();
+    // the places met, and those a foot may stand on the wall at, with how far each is off the wall
+    let mut met: Vec<(Point3, Point2, f64)> = Vec::new();
     let (mut told, mut read) = (Wall::Clear, false);
     let cut = match wall.surface() {
         Surface::Plane(plane) => {
@@ -127,7 +136,7 @@ fn chord_at(
             if !point.is_finite() {
                 return Ok(Wall::NotTold);
             }
-            met.push((point, plane.invert(point, None).foot().at));
+            met.push((point, plane.invert(point, None).foot().at, 0.0));
             0.0
         }
         s => {
@@ -151,7 +160,7 @@ fn chord_at(
                                 uv,
                                 contact: Contact::Crossing,
                                 ..
-                            } => met.push((point, uv)),
+                            } => met.push((point, uv, 0.0)),
                             // a touch, or a chord that lies in the wall: through nowhere told
                             _ => told = Wall::NotTold,
                         }
@@ -163,26 +172,23 @@ fn chord_at(
                 let near = crate::foot::on_surface(s.invert(x, None, None, budget, stop))?;
                 match near.map(|n| *n.foot()) {
                     Some(f) if f.distance > bound + cut + slop => {}
-                    Some(f) => met.push((x, f.at)),
+                    Some(f) => met.push((x, f.at, f.distance)),
                     None => told = Wall::NotTold,
                 }
             }
             cut
         }
     };
-    for (point, uv) in met {
+    for (point, uv, off) in met {
         budget.charge(1)?;
         let near = crate::foot::on_curve(c.curve.invert_within(point, Some(&over), budget, stop))?;
         let d = near.foot().distance;
-        // the chord moves by no more than its feet do; what it meets, by that over the sine of
-        // its angle to the wall
-        let sine = wall
-            .surface()
-            .normal(uv, [Approach::Above; 2])
-            .map_or(0.0, |n| ((q - p).dot(n.as_vec()) / long).abs());
-        let (known, round) = ((bound + cut) / sine, slop / sine + slop);
+        let off = [bound + cut + off, slop];
+        let Some((known, round, cell)) = moved(wall.surface(), uv, q - p, off, budget)? else {
+            told = Wall::NotTold;
+            continue;
+        };
         let measured = known + (c.accuracy - limit).max(0.0);
-        // no angle at all (or NaN) passes none of these, and is not told
         if d + measured + round < limit {
             continue;
         }
@@ -190,8 +196,7 @@ fn chord_at(
             region(wall, budget, stop)?;
             read = true;
         }
-        let side = about(wall.surface(), uv, known + round)
-            .map_or(UvSide::Near, |cell| crate::trace::cell_on(wall, cell));
+        let side = crate::trace::cell_on(wall, cell);
         if side == UvSide::Outside {
             continue;
         }
@@ -214,8 +219,51 @@ fn region(wall: scx_brep::Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<
     )?)
 }
 
+/// How far the place at `uv` where a chord along `way` meets `s` may be from where it does once each
+/// place of the chord is moved by up to `off`: by what is measured, by rounding, and a uv cell that
+/// holds it all the while. `None` where that is not told.
+///
+/// While the chord moves, the place met moves by at most `off` over the sine of the chord's angle to
+/// the wall there. The least of that sine over the cell, and the most a way on the wall covers in uv
+/// there, are proved from the surface's partials over it. Where such a way is too short to leave the
+/// cell, the place stays inside, so the chord goes on meeting the wall there.
+///
+/// perf: one reading of the partials over a small cell, paid by what it reads.
+fn moved(
+    s: &Surface,
+    uv: Point2,
+    way: Vec3,
+    [measured, slop]: [f64; 2],
+    budget: &mut Budget,
+) -> Result<Option<(f64, f64, Extent2d)>, TraceError> {
+    let (long, off) = (way.length(), measured + slop);
+    let sine = |n: UnitVec3| (way.dot(n.as_vec()) / long).abs();
+    let Some(cell) =
+        (s.normal(uv, [Approach::Above; 2])).and_then(|n| about(s, uv, off / sine(n) + slop))
+    else {
+        return Ok(None);
+    };
+    budget.charge(1 + s.box_work(cell) as u64)?;
+    let Some((su, sv)) = s.partials_over(cell) else {
+        return Ok(None);
+    };
+    let n = su.cross(sv);
+    // both a few roundings to the safe side
+    let up = |v: Vec3<Ivl>| Vec3::new(v.x.mag(), v.y.mag(), v.z.mag()).length() * (1.0 + 1e-12);
+    let area = Vec3::new(n.x.mig(), n.y.mig(), n.z.mig()).length() * (1.0 - 1e-12);
+    let along = n.dot(Vec3::new(way.x.into(), way.y.into(), way.z.into()));
+    // the feet turn the chord too
+    let least = along.mig() / (up(n) * long) * (1.0 - 1e-12) - 2.0 * off / long;
+    let (known, round) = (measured / least, slop / least + slop);
+    let far = known + round;
+    let room = |at: f64, lo: f64, hi: f64| (at - lo).min(hi - at);
+    let within = far * up(sv) / area <= room(uv.x, cell.min().x, cell.max().x)
+        && far * up(su) / area <= room(uv.y, cell.min().y, cell.max().y);
+    Ok((least > 0.0 && within).then_some((known, round, cell)))
+}
+
 /// The uv cell about `uv` that holds the feet of every place on `s` within `off` of the one there:
-/// twice what the tangent plane gives, as `off` is small against the surface's bends. `None` where
+/// twice what the tangent plane gives there, which [`moved`] proves enough or refuses. `None` where
 /// that is no size (a pole, an `off` that is not known).
 fn about(s: &Surface, uv: Point2, off: f64) -> Option<Extent2d> {
     let jet = s.jet::<1>(uv, [Approach::Above; 2]);
@@ -235,7 +283,6 @@ mod tests {
     use scx_brep::Document;
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
     use scx_num::frame::Frame;
-    use scx_num::vector3d::Vec3;
 
     use super::*;
 
@@ -363,6 +410,29 @@ mod tests {
             assert_eq!(told(bend, 0.5, bound), Wall::Clear, "{bend}");
             assert_eq!(told(bend, 1.5, bound), Wall::Broken, "{bend}");
         }
+    }
+
+    /// A chord nearly along a wall that falls away meets it twice, 2 and 6 resolutions down, and
+    /// with both feet moved out by their bound not at all (review 1376N): the sine where it is met
+    /// says the second place moves by 1.2 resolutions, and it vanishes. Known exactly, the chord goes
+    /// through.
+    #[test]
+    fn a_chord_that_may_miss_a_bent_wall_altogether_is_not_told() {
+        let bound = 0.024 * T;
+        let feet = |out: f64| {
+            [
+                Point3::new(0.06 * T + out, 0.0, 0.0),
+                Point3::new(-0.26 * T + out, 0.0, -8.0 * T),
+            ]
+        };
+        let told = |out: f64, bound: f64| {
+            of_chord(1, feet(out), bound, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        assert_eq!(told(0.0, 0.0), Wall::Broken);
+        assert_eq!(told(bound, 0.0), Wall::Clear);
+        assert_eq!(told(0.0, bound), Wall::NotTold);
+        // twenty times nearer known, the second place is told again
+        assert_eq!(told(0.0, 0.05 * bound), Wall::Broken);
     }
 
     /// What counts as exactly the resolution is a place known but for rounding: feet known to
