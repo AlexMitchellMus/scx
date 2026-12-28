@@ -50,7 +50,9 @@
 //! (research 77 §6.3), a procedural face read through its net within the zone. Where the ray
 //! does not cross such a face, its dips are found by the same search run at the reach as its
 //! tolerance, which reports every run of the ray within the reach of the net, each placed at
-//! the least foot distance near it ([`free_form_dips`]). A box the search cannot prove is
+//! the least foot distance near it ([`free_form_dips`]). The search reports turning points, which
+//! the ray's start is not: a ray that starts beside the face and leaves it is measured from there
+//! as beside any other face, against the boundary's approaches. A box the search cannot prove is
 //! [`BodyqUnsupported::RayUndecided`] naming the face or edge, never a sample; a procedural
 //! face with no net within the zone, near the ray, is [`BodyqUnsupported::Nurbs`].
 //!
@@ -94,7 +96,7 @@ use scx_surface::{
 };
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
-use crate::geom::{coincidence, face_foot, recorded, segment_distance, slab, uv_rank};
+use crate::geom::{FaceFoot, coincidence, face_foot, recorded, segment_distance, slab, uv_rank};
 use crate::pick_at::faceless;
 use crate::reach::{finite_point, unit3};
 
@@ -492,11 +494,12 @@ fn face_hits(
     let convex = matches!(face.surface(), Surface::Sphere(_) | Surface::Cylinder(_));
     let zone = body.resolution().zone().mm();
     let dips = if convex && crossed {
-        Vec::new()
+        Some(Vec::new())
     } else {
         dip_toward_surface(body, face, ray, (reach, false), budget, stop)?
     };
-    if !dips.is_empty() {
+    let unmet = dips.is_none();
+    if let Some(dips) = dips.filter(|d| !d.is_empty()) {
         out.extend(dips.into_iter().map(|(depth, distance, at)| RayPicked {
             entity,
             depth,
@@ -505,7 +508,7 @@ fn face_hits(
         }));
         return Ok(());
     }
-    let mut near = ends_by_face(face, ray, (reach, zone), budget, stop)?;
+    let mut near = ends_by_face(body, face, ray, reach, budget, stop)?;
     let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
     for u in face.uses() {
         let edge = u.edge();
@@ -525,10 +528,13 @@ fn face_hits(
         }
     }
     // The ray may have come within the reach of the surface off the face, or have started there,
-    // and dip toward it over the face: then its start or an edge is within the reach too.
+    // and dip toward it over the face: then its start or an edge is within the reach too. Where
+    // the surface has no offset, nothing has told yet whether the ray dips toward it.
     let least = near.iter().map(|a| a.place.distance).min_by(f64::total_cmp);
+    let least = least.or_else(|| unmet.then_some(f64::INFINITY));
     if let Some(least) = least.filter(|_| !(convex && crossed)) {
         let dips = dip_toward_surface(body, face, ray, (reach, true), budget, stop)?;
+        let dips = dips.unwrap_or_default();
         let nearer = dips.into_iter().filter(|d| d.1 < least - zone);
         if let Some((depth, distance, at)) = nearer.min_by(|a, b| a.1.total_cmp(&b.1)) {
             out.push(RayPicked {
@@ -828,27 +834,30 @@ fn gap_at(surface: &Surface, ray: &Ray, t: f64) -> Option<Ivl> {
 }
 
 /// The ray's ends within `reach` of `face`, their feet not off its region: a ray that starts
-/// beside the face and leaves it comes nearest there. None for a NURBS or procedural face, whose
-/// dips ([`free_form_dips`]) have them.
+/// beside the face and leaves it comes nearest there. A NURBS or procedural face's certified
+/// search ([`free_form_dips`]) reports turning points of the distance, and an end is none.
 fn ends_by_face(
+    body: &Brep,
     face: Face<'_>,
     ray: &Ray,
-    (reach, zone): (f64, f64),
+    reach: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Approach>, BodyqError> {
+    let zone = body.resolution().zone().mm();
     let mut out = Vec::new();
     // perf: most rays start clear of the face, which its box tells without a foot.
     let bx = face.bounding_box();
     let clear = |p: Point3| bx.is_some_and(|b| b.min_distance_to_point(p) > reach);
     for t in [0.0, ray.len] {
-        let Some(gap) = gap_at(face.surface(), ray, t) else {
-            break;
-        };
-        if gap.lo > reach || clear(ray.at(t)) {
+        let gap = gap_at(face.surface(), ray, t);
+        if gap.is_some_and(|g| g.lo > reach) || clear(ray.at(t)) {
             continue;
         }
-        let foot = face_foot(face, ray.at(t), budget, stop)?;
+        let (foot, gap) = match gap {
+            Some(gap) => (face_foot(face, ray.at(t), budget, stop)?, gap),
+            None => free_form_foot(body, face, ray.at(t), budget, stop)?,
+        };
         if foot.side != Some(UvSide::Outside) && foot.distance <= reach {
             let place = Place {
                 depth: t,
@@ -861,12 +870,53 @@ fn ends_by_face(
     Ok(out)
 }
 
+/// The foot of `p` on a NURBS or procedural face, and where the distance to its surface lies: the
+/// foot's on the net the ray is met with ([`through_net`]), less what the net's certified search
+/// leaves open, and the net's own bound either way.
+fn free_form_foot(
+    body: &Brep,
+    face: Face<'_>,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(FaceFoot, Ivl), BodyqError> {
+    let se = face
+        .uv_box()
+        .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
+    let (target, bound) = through_net(body, face, &se, budget, stop)?;
+    let (foot, open) = target
+        .invert_gapped(p, None, Some(&se), budget, stop)
+        .map_err(|e| face_error(e, face))?
+        .ok_or_else(|| {
+            BodyqError::Unsupported(BodyqUnsupported::Nurbs {
+                at: Entity::Face(face.id()),
+            })
+        })?;
+    let foot = foot.into_foot();
+    let within = Ivl::new(
+        (foot.distance - open - bound).max(0.0),
+        foot.distance + bound,
+    );
+    let foot = FaceFoot {
+        uv: foot.at,
+        point: foot.point,
+        distance: foot.distance,
+        side: face.contains_uv(foot.at),
+    };
+    Ok((foot, within))
+}
+
+/// A dip of a face's distance along the ray: the depth, the distance and the face's point.
+type Dip = (f64, f64, Point3);
+
 /// The ray's nearest approaches to a sphere, cylinder, cone or torus face's own surface, where
 /// the ray does not cross it, inside the face: each dip of the foot's distance where the ray
 /// meets the surface offset by `reach`. None for a plane (a ray not crossing a trimmed plane
 /// comes nearest on its boundary) or where a dip's foot is outside the face. A NURBS or
 /// procedural face is [`free_form_dips`]'. With `anywhere` a ray that does not meet the offset
-/// surface over the face is searched whole.
+/// surface over the face is searched whole. `None`, without `anywhere`, where the offset is no
+/// surface (a torus whose tube grows past its ring): it tells nothing of the ray, whose one search
+/// then has to be compared with the edges.
 fn dip_toward_surface(
     body: &Brep,
     face: Face<'_>,
@@ -874,7 +924,7 @@ fn dip_toward_surface(
     (reach, anywhere): (f64, bool),
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<(f64, f64, Point3)>, BodyqError> {
+) -> Result<Option<Vec<Dip>>, BodyqError> {
     let offset = match face.surface() {
         Surface::Sphere(s) => Sphere::new(
             *s.frame(),
@@ -902,12 +952,14 @@ fn dip_toward_surface(
             s.sense(),
         )
         .map(Surface::Torus),
-        Surface::Plane(_) => return Ok(Vec::new()),
+        Surface::Plane(_) => return Ok(Some(Vec::new())),
         // A NURBS or procedural face has no offset surface of its kind to meet: its dips are
         // found by the certified search at the reach (PT400).
-        Surface::Nurbs(_) | Surface::Procedural(_) if anywhere => return Ok(Vec::new()),
+        Surface::Nurbs(_) | Surface::Procedural(_) if anywhere => {
+            return Ok(Some(Vec::new()));
+        }
         Surface::Nurbs(_) | Surface::Procedural(_) => {
-            return free_form_dips(body, face, ray, reach, budget, stop);
+            return free_form_dips(body, face, ray, reach, budget, stop).map(Some);
         }
         _ => {
             return Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
@@ -917,14 +969,13 @@ fn dip_toward_surface(
     };
     let mut ts: Vec<f64> = match offset {
         Ok(offset) => meets_offset(body, face, ray, &offset, budget, stop)?,
-        // An offset that is no surface (a torus whose tube grows past its ring) is met nowhere:
-        // the ray is searched whole.
-        Err(_) => vec![0.0],
+        Err(_) if !anywhere => return Ok(None),
+        Err(_) => Vec::new(),
     };
     if ts.is_empty() && anywhere {
         ts.push(0.0);
     }
-    let mut out: Vec<(f64, f64, Point3)> = Vec::new();
+    let mut out: Vec<Dip> = Vec::new();
     for (a, b, inner) in brackets(&ts, 0.0, ray.len) {
         let (t, _) = minimize(
             a,
@@ -940,7 +991,7 @@ fn dip_toward_surface(
     }
     merge_equal(&mut out, |h| h.2);
     one_per_dip(body, face, ray, &mut out, budget, stop)?;
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// Where the ray meets `offset`, `face`'s surface moved out, over the face's box, in the order
@@ -1021,7 +1072,7 @@ fn free_form_dips(
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<(f64, f64, Point3)>, BodyqError> {
+) -> Result<Vec<Dip>, BodyqError> {
     let se = face
         .uv_box()
         .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
@@ -1066,7 +1117,7 @@ fn free_form_dips(
         .and_then(|b| b.expanded(reach))
         .and_then(|b| slab(&b, ray.p, ray.d, ray.len))
         .unwrap_or((0.0, ray.len));
-    let mut out: Vec<(f64, f64, Point3)> = Vec::new();
+    let mut out: Vec<Dip> = Vec::new();
     for (&t0, (a, b, inner)) in ts.iter().zip(brackets(&ts, lo, hi)) {
         stop.check()?;
         let t0 = t0.clamp(lo, hi);
@@ -1286,7 +1337,7 @@ fn one_per_dip(
     body: &Brep,
     face: Face<'_>,
     ray: &Ray,
-    out: &mut Vec<(f64, f64, Point3)>,
+    out: &mut Vec<Dip>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BodyqError> {
@@ -1295,7 +1346,7 @@ fn one_per_dip(
     }
     out.sort_by(|a, b| a.0.total_cmp(&b.0));
     let zone = body.resolution().zone().mm();
-    let mut kept: Vec<(f64, f64, Point3)> = Vec::with_capacity(out.len());
+    let mut kept: Vec<Dip> = Vec::with_capacity(out.len());
     for h in out.drain(..) {
         if let Some(last) = kept.last_mut() {
             let mid = face_foot(face, ray.at(0.5 * (last.0 + h.0)), budget, stop)?.distance;

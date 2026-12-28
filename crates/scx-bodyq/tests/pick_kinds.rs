@@ -585,7 +585,7 @@ fn a_wire_beside_the_start_is_picked_by_its_distance_and_not_by_the_tube() {
 }
 
 /// A ray that starts over the middle of a flat face and leaves it: the start is its nearest
-/// place, 0.25 off, and the edges are 4 away. Turned round it crosses the face.
+/// place, 0.25 off, and the edges are farther than 0.7. Turned round it crosses the face.
 #[test]
 fn a_ray_that_leaves_a_face_it_starts_beside_picks_it_at_its_start() {
     let (_, block, _) = common::primitives()
