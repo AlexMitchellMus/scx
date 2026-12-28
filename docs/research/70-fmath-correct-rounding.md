@@ -154,11 +154,11 @@ The results have the same bits as before.
   `2^996` does not overflow in the split. A product from `2^-966` up has factors whose last places multiply to
   `2^-1071` or more, so no partial product loses a digit. Up to `3 2^1020`, none overflows. Then Dekker's theorem
   gives the exact error. Of 760,000 products in that range, 500,000 of them near its ends, all were exact against
-  fractions. Each function of `fmath` was also run with the split forced on x86-64: 100 million arguments of each gave
-  the bits of the FMA. In 1.4 million arguments of each, of every size, the split left the range only in two
-  functions. `exp2` reached the case below it, for `|x|` below `2^-965`. `powi` left it where the power is outside
-  `2^-900` to `2^900`, and there it does not use the pair. This is a check of the callers in `fmath`. All other code
-  calls `two_prod`, which tests the range itself.
+  fractions. Each function of `fmath` was also run with the split forced on x86-64: 100 million arguments of each
+  (`ln_gamma` 10 million) gave the bits of the FMA. In 20 million arguments of each, of every size, the split left the
+  range only in two functions. `exp2` reached the case below it, for `|x|` below `2^-965`. `powi` left it where the
+  power is outside `2^-900` to `2^900`, and there it does not use the pair. This is a check of the callers in `fmath`.
+  All other code calls `two_prod`, which tests the range itself.
 - **What changed.** Each closure of `ziv` is a function with a name, so that a promise can speak about it. The
   reduction by the bits of `2/pi` (`reduce`) uses whole words. The division, the root and the multiplication of `Big`
   have fewer steps. No constant of the last phases changed: `C`, the ladder and the series are those of before.
