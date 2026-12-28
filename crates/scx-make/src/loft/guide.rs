@@ -815,8 +815,16 @@ pub(super) fn guided(
         };
         start.push(Start { curve, place, v });
     }
+    let zone = cx.doc.resolution().zone().mm();
     let skin =
-        |wires: &CompatibleCurves<3>, v: &[f64], corners: &[usize]| plan.skin(wires, v, corners);
+        |wires: &CompatibleCurves<3>, v: &[f64], corners: &[usize], places: &[(usize, f64)]| {
+            if let Some(held) = &plan.held
+                && let Some(skin) = held.skin(wires, v, corners, places, zone)?
+            {
+                return Ok(skin);
+            }
+            plan.skin(wires, v, corners)
+        };
     let done = rounds(
         start,
         plan.walls() as f64,
@@ -894,9 +902,10 @@ pub(super) enum Around {
     Closed { creases: bool },
 }
 
-/// How a round skins its wires at their parameters, with a corner at each of the wires given last.
-pub(super) type SkinOf<'a> =
-    dyn Fn(&CompatibleCurves<3>, &[f64], &[usize]) -> Result<Skinned<3>, LoftError> + 'a;
+/// How a round skins its wires at their parameters, with a corner at each of the wires given next; the
+/// last are the wires' spans and shares of them.
+pub(super) type SkinOf<'a> = dyn Fn(&CompatibleCurves<3>, &[f64], &[usize], &[(usize, f64)]) -> Result<Skinned<3>, LoftError>
+    + 'a;
 
 /// The [module](self)'s loop from the wires `start` (on `u` in `[0, n]`), each round's skin
 /// made by `skin`, on sections that run `around`.
@@ -959,7 +968,8 @@ pub(super) fn rounds(
                 })
             })
             .collect();
-        let skinned = skin(&compatible, &v, &corners)?;
+        let places: Vec<(usize, f64)> = wires.iter().map(|w| w.place).collect();
+        let skinned = skin(&compatible, &v, &corners, &places)?;
         let spans = certify(
             &skinned.surface,
             rails,

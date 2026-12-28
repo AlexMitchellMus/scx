@@ -18,8 +18,9 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_planar::Segment;
+use scx_surface::Surface;
 
 /// The line through `points`.
 fn chords(points: &[[f64; 3]]) -> NurbsCurve<3> {
@@ -58,10 +59,14 @@ fn arc(centre: [f64; 2], r: f64, from: f64, to: f64, n: u32) -> Vec<[f64; 3]> {
 }
 
 fn lofted(sections: &[Section], rail: &NurbsCurve<3>, tol: f64) -> Made<LoftFaces> {
+    along(sections, core::slice::from_ref(rail), tol)
+}
+
+fn along(sections: &[Section], rails: &[NurbsCurve<3>], tol: f64) -> Made<LoftFaces> {
     loft_rails(
         sections,
         &Loft::new(),
-        core::slice::from_ref(rail),
+        rails,
         RailFit::Scale,
         Accuracy::new(Length::from_mm(tol)).unwrap(),
         &mut PlainCx::new().cx(&Document::with_resolution(
@@ -266,5 +271,195 @@ fn a_bar_round_a_true_corner_keeps_its_size() {
                 "{degrees} {d}, bend: {v} for {right}"
             );
         }
+    }
+}
+
+/// `segments` in the plane z = `z` about the point `(x, 0, z)`.
+fn level(x: f64, z: f64, segments: Vec<Segment>) -> Section {
+    let at = Point3::new(x, 0.0, z);
+    let frame = Frame::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    Section::new(frame, segments)
+}
+
+/// The square of half width `h`.
+fn square(h: f64) -> Vec<Segment> {
+    let p = [[-h, -h], [h, -h], [h, h], [-h, h]].map(|[x, y]| Point2::new(x, y));
+    (0..4)
+        .map(|i| Segment::line(p[i], p[(i + 1) % 4]))
+        .collect()
+}
+
+/// Two equal sections 30 apart, squares 10 wide or circles of radius 5, then one of 0.6 the size 12
+/// further on and 9 aside (PF10908), along rails that run straight up the equal span and bend over to the
+/// small section, smooth, or turning a corner at the middle section.
+///
+/// Between the equal sections the loft is their prism, whatever comes after: 30 times their area. Beyond,
+/// in the slab of 12, a section is sized by the rail's distance from the loft's middle, 7.3 at most here:
+/// the middle goes `9 (3 t^2 - t^3) / 2` aside, `t` of the way.
+/// With one curve through all three sections the equal span swelled to more than twice its size.
+#[test]
+fn a_span_between_equal_sections_keeps_its_size_before_a_taper() {
+    let circle = |r: f64| vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)];
+    // Up the side at `d` of the middle, and over to the small section's.
+    let rail = |d: f64, smooth: bool| {
+        let to = 9.0 + 0.6 * d;
+        let leave = if smooth { [d, 34.0] } else { [d + 3.0, 34.0] };
+        let p = [
+            [d, 0.0],
+            [d, 10.0],
+            [d, 20.0],
+            [d, 30.0],
+            leave,
+            [to, 38.0],
+            [to, 42.0],
+        ];
+        let half = 5.0 / 7.0;
+        let knots = [vec![0.0; 4], vec![half; 3], vec![1.0; 4]].concat();
+        let points = p.iter().map(|&[x, z]| [x, 0.0, z]).collect();
+        NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap()
+    };
+    for round in [false, true] {
+        let of = |h: f64| if round { circle(h) } else { square(h) };
+        let area = |h: f64| if round { PI * h * h } else { 4.0 * h * h };
+        let sections = [
+            level(0.0, 0.0, of(5.0)),
+            level(0.0, 30.0, of(5.0)),
+            level(9.0, 42.0, of(3.0)),
+        ];
+        for smooth in [true, false] {
+            for rails in [
+                vec![rail(5.0, smooth)],
+                vec![rail(-5.0, smooth)],
+                vec![rail(5.0, smooth), rail(-5.0, smooth)],
+            ] {
+                let what = format!("round {round}, smooth {smooth}, {} rails", rails.len());
+                let made = along(&sections, &rails, 4e-3);
+                let mut seen = 0;
+                for &wall in &made.faces.walls {
+                    // (a flat wall is its plane; the volume below holds it)
+                    let Surface::Nurbs(net) = made.body.face(wall).unwrap().surface() else {
+                        continue;
+                    };
+                    let d = net.domain();
+                    for i in 0..=16 {
+                        for j in 0..=64 {
+                            let u = d.x_min() + (d.x_max() - d.x_min()) * f64::from(i) / 16.0;
+                            let v = d.y_min() + (d.y_max() - d.y_min()) * f64::from(j) / 64.0;
+                            let p = Point3::from_array(
+                                net.point([u, v], [Approach::Above; 2]).unwrap(),
+                            );
+                            if p.z > 30.0 {
+                                continue;
+                            }
+                            let from = if round {
+                                (p.x * p.x + p.y * p.y).sqrt()
+                            } else {
+                                p.x.abs().max(p.y.abs())
+                            };
+                            assert!((from - 5.0).abs() < 4e-3, "{what}: {p:?}");
+                            seen += 1;
+                        }
+                    }
+                }
+                assert!(seen > 0, "{what}");
+                let past = volume(&made) - 30.0 * area(5.0);
+                assert!(
+                    past > 0.0 && past < 12.0 * area(7.5),
+                    "{what}: {past} past the span"
+                );
+            }
+        }
+    }
+}
+
+/// Two equal squares 10 wide, 30 apart, then a rectangle 10 by 6, 12 further on and 9 aside, along one
+/// smooth rail up the squares' side: the whole volume, against a reference of its own (PF10908).
+///
+/// All four corners go equally far from the second section to the third, `a = sqrt(9^2 + 2^2 + 12^2)`,
+/// so the loft's parameter runs `30 : a` over its spans. Past the equal span, at the share `s` of the
+/// second, a cubic that starts along the prism and ends without curvature has gone the part
+/// `h = (3 s^2 - s^3) / 2` aside, and stands `a s + (12 - a) h` up.
+/// - A rail on that loft's own wall changes nothing. The sections are `10 (10 - 4 h)` and stay level, so
+///   the piece is `20 [a (5 - 3/4) + (12 - a) (5 - 1)] = 960 + 5 a`: 4035.6637 with the prism's 3000.
+/// - A rail that bows out by `g = 4 s^2 (1 - s)` more sizes the section about its middle by
+///   `k = 1 + g / 5`, across the way `d` the middle goes there, and the middle is `g d_x d` further on.
+///   The swept volume is the integral of the section's area vector along the middle's way, taken here in
+///   4000 steps.
+#[test]
+fn a_taper_after_an_equal_span_has_the_volume_of_its_swept_section() {
+    let a = 229.0_f64.sqrt();
+    let deep = [[-5.0, -3.0], [5.0, -3.0], [5.0, 3.0], [-5.0, 3.0]].map(|[x, y]| Point2::new(x, y));
+    let last = (0..4)
+        .map(|i| Segment::line(deep[i], deep[(i + 1) % 4]))
+        .collect();
+    let sections = [
+        level(0.0, 0.0, square(5.0)),
+        level(0.0, 30.0, square(5.0)),
+        level(9.0, 42.0, last),
+    ];
+    for bow in [0.0, 4.0] {
+        // the middle, half the depth, the size and the way at `s`
+        let at = |s: f64| {
+            let h = (3.0 * s * s - s * s * s) / 2.0;
+            let dh = (6.0 * s - 3.0 * s * s) / 2.0;
+            let (x, z) = (9.0 * dh, a + (12.0 - a) * dh);
+            let long = (x * x + z * z).sqrt();
+            let d = [x / long, z / long];
+            let g = bow * s * s * (1.0 - s);
+            let middle = [
+                9.0 * h + g * d[0] * d[0],
+                a * s + (12.0 - a) * h + g * d[0] * d[1],
+            ];
+            (middle, 5.0 - 2.0 * h, 1.0 + g / 5.0, d)
+        };
+        let n = 4000;
+        let mut past = 0.0;
+        for i in 0..n {
+            let s = |j: f64| (f64::from(i) + j) / f64::from(n);
+            let (_, half, k, d) = at(s(0.5));
+            let (from, to) = (at(s(0.0)).0, at(s(1.0)).0);
+            let (dx, dz) = (to[0] - from[0], to[1] - from[1]);
+            // the section's side along x, sized across `d` only
+            let side = [k - (k - 1.0) * d[0] * d[0], -(k - 1.0) * d[0] * d[1]];
+            past += 20.0 * half * k * (side[0] * dz - side[1] * dx);
+        }
+        if bow == 0.0 {
+            assert!((past - (960.0 + 5.0 * a)).abs() < 1e-4, "{past}");
+        }
+        let right = 3000.0 + past;
+        let points = [
+            [5.0, 0.0],
+            [5.0, 10.0],
+            [5.0, 20.0],
+            [5.0, 30.0],
+            [5.0, 30.0 + a / 3.0],
+            [5.0 + (13.5 + bow) / 3.0, 36.0 + a / 6.0],
+            [14.0, 42.0],
+        ];
+        let half = 30.0 / (30.0 + a);
+        let knots = [vec![0.0; 4], vec![half; 3], vec![1.0; 4]].concat();
+        let points = points.iter().map(|&[x, z]| [x, 0.0, z]).collect();
+        let rail = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+        let v = volume(&along(&sections, &[rail], 1e-4));
+        assert!(
+            (v - right).abs() < 2e-5 * right,
+            "bow {bow}: {v} for {right}"
+        );
+    }
+}
+
+/// The same squares along a rail straight from section to section: a prism and a ruled piece, `12 (100 +
+/// 36 + 60) / 3 = 784`. Past the corner nothing of the equal span is held on.
+#[test]
+fn past_a_corner_after_an_equal_span_the_loft_is_ruled() {
+    let sections = [
+        level(0.0, 0.0, square(5.0)),
+        level(0.0, 30.0, square(5.0)),
+        level(9.0, 42.0, square(3.0)),
+    ];
+    for [d, to] in [[5.0, 12.0], [-5.0, 6.0]] {
+        let rail = chords(&[[d, 0.0, 0.0], [d, 0.0, 30.0], [to, 0.0, 42.0]]);
+        let v = volume(&lofted(&sections, &rail, 4e-3));
+        assert!((v - 3784.0).abs() < 1e-6, "{d}: {v}");
     }
 }

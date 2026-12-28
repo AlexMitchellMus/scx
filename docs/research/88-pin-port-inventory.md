@@ -176093,3 +176093,11 @@ scx-local `replace/seam_end.rs`, on PF9303 slice 2.
 - `turned_sections` gives with each corner the rail's share of its turn from section to section, and the plain loft turns by that share (`skin_turned`, scx-nurbs-surface). Rails straight from section to section have share 1 and the skin PF10626 gave them, to the bit.
 - What stays: the middle of a one-rail loft through few sections is a curve through them, so the size is out by about twice its distance off the bend over the section's radius (-1.1 % with four sections, +8 % with three). That is PF11321.
 - Tests: scx-make `loft_one_rail.rs`; `guide.rs`, what a corner is beside chords. sampled: none new. retries: none. slow-downs: up to three skins for one plain loft where a rail turns only part of its way at a section, and `degree + 1` control points of two of them for each control row on either side of each such corner, charged and polled.
+
+## PF10908 as built (2026-12-28): a span between two equal sections keeps its size
+
+- solidcore's #30579 (`HeldSections`), for lofts along rails: where some neighbouring sections are one shape only shifted, and not all are, each control point goes from section to section on a cubic whose slope at a section comes from its two neighbours alone, and beside an equal span is that span's. Equal squares 10 wide 30 apart, then one 6 wide 12 on and 9 aside, along one smooth rail, had 127 % too much.
+- pin-shape: the slopes, their shares and the weights' monotone slope are the pin's (loft/held.rs). It evaluates each control point; scx makes one surface of the cubics (`skin_hermite`, scx-nurbs-surface), whose rows the stations are.
+- The skin through the stations keeps the span too. A rail that never leaves the plain loft asks for no station, and one cubic skin through all the wires would swell between the equal sections. So the skin runs straight over an equal span whose wires lie on the straight prism within the resolution, and the skins beside it leave it by its tangent (`skin_joined`).
+- A rail's corner keeps its share of the turn there (PF11294).
+- sampled: none new. retries: none. slow-downs: none measured; the skin beside an equal span is made in pieces.

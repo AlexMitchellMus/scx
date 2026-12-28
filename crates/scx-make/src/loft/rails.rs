@@ -82,6 +82,7 @@ use super::guide::{
     Guides, MAX_WIRES, RailNode, Wire, WireAt, check_tolerance, guided, turned_sections,
     turned_skin,
 };
+use super::held::HeldSections;
 use super::section::{Holds, Piece, Placed, Section};
 use super::space::nearest;
 use super::warp::{WARP_SPANS, point_at, points_of, refine, warp_station, with_points};
@@ -278,7 +279,13 @@ fn ready(
     if rails.len() >= 3 {
         plan.curves = refine(&plan.curves, WARP_SPANS.max(rails.len()))?;
     }
-    if !shares.is_empty() {
+    // Equal neighbours keep their shape between them, corners or not ([`held`](super::held)).
+    if plan.ends.iter().all(LoftEnd::is_free) {
+        plan.held = HeldSections::of(&plan.curves, &plan.v, &shares)?;
+    }
+    if let Some(held) = &plan.held {
+        plan.plain = held.plain(&plan.curves, &plan.v)?;
+    } else if !shares.is_empty() {
         plan.plain = turned_skin(&plan.curves, &plan.v, &shares, budget, stop)?;
     } else if rails.len() >= 3 {
         plan.plain = plan.skin(&plan.curves, &plan.v, &[])?;

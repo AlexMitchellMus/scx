@@ -123,7 +123,8 @@ fn sweep_two_rails_within(
     };
     let skin_of = |wires: &CompatibleCurves<3>,
                    v: &[f64],
-                   _corners: &[usize]|
+                   _corners: &[usize],
+                   _places: &[(usize, f64)]|
      -> Result<Skinned<3>, LoftError> {
         let degree = wires.count().saturating_sub(1).min(3);
         let open = Skin::Open {

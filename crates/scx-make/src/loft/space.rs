@@ -87,6 +87,7 @@ use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
 use super::guide::{
     Around, Rounds, Start, WireAt, check_tolerance, rounds, turned_sections, turned_skin,
 };
+use super::held::HeldSections;
 use super::rails::{
     Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, direction_at, in_slab, loft_side,
     met_on, one_way, owe_choices, section_normals, slab_between,
@@ -556,13 +557,19 @@ fn held(
         }
     }
     // A tube turns a corner where a rail does, and so do its plain rows ([`guide`](super::guide)).
+    let mut shares = Vec::new();
     if closed {
         let met = |rail: usize, k: usize| anchors.get(rail)?.get(k).map(|a: &Anchor| a.t);
         let tol = tolerance.length().mm();
-        let shares = turned_sections(rails, v.len(), met, tol, budget, stop)?;
+        shares = turned_sections(rails, v.len(), met, tol, budget, stop)?;
         if !shares.is_empty() {
             plain = turned_skin(&compatible, &v, &shares, budget, stop)?.surface;
         }
+    }
+    // Equal neighbours keep their shape between them ([`held`](super::held)).
+    let keeps = HeldSections::of(&compatible, &v, &shares)?;
+    if let Some(keeps) = &keeps {
+        plain = keeps.plain(&compatible, &v)?.surface;
     }
     let guides = Railed::of(
         Parts {
@@ -604,9 +611,16 @@ fn held(
     } else {
         Around::Open
     };
-    let mut done = rounds(
-        start, 1.0, &guides, tolerance, &skin_of, around, budget, stop,
-    )?;
+    let skin =
+        |wires: &CompatibleCurves<3>, v: &[f64], corners: &[usize], places: &[(usize, f64)]| {
+            if let Some(keeps) = &keeps
+                && let Some(skin) = keeps.skin(wires, v, corners, places, res)?
+            {
+                return Ok(skin);
+            }
+            skin_of(wires, v, corners)
+        };
+    let mut done = rounds(start, 1.0, &guides, tolerance, &skin, around, budget, stop)?;
     if moved > 0.0 {
         done.skinned.through = (done.skinned.through + moved).next_up();
     }

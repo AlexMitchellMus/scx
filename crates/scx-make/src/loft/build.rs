@@ -93,6 +93,7 @@ use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{
     Cap, Cells, Flat, Grid, Points, Tip, cap_face, finish_solid, mean, met_columns, snapped_met,
 };
+use super::held::HeldSections;
 use super::leave::{self, Drift, Leave, LeaveRule, Leaves, Left, LimitedSwell, Swell};
 use super::lies_back::lies_back;
 use super::nurbs;
@@ -1137,6 +1138,9 @@ pub(super) struct Plan {
     pub(super) warnings: Vec<Warning>,
     /// The sections the walls turn a corner at ([`Loft::with_corners`]).
     pub(super) corners: Vec<usize>,
+    /// The plain loft along rails across sections some of whose neighbours are equal
+    /// ([`held`](super::held)).
+    pub(super) held: Option<HeldSections>,
     /// Where across the sections the whole wall comes down to one point, in order, once
     /// [`crossing`] has read the skin: the loft is a lobe on either side of each, and the two
     /// share a vertex there and nothing else (PF7206). They stay one lump of one shell, as
@@ -1410,6 +1414,7 @@ impl Plan {
             owed,
             warnings,
             corners: to.corners.to_vec(),
+            held: None,
             necks: Vec::new(),
             uncapped: to.uncapped,
             across,
