@@ -146,7 +146,7 @@ pub(crate) fn net_lines(
     Some(out)
 }
 
-fn axis_of(dir: Dir) -> ParamAxis {
+pub(crate) fn axis_of(dir: Dir) -> ParamAxis {
     match dir {
         Dir::U => ParamAxis::U,
         Dir::V => ParamAxis::V,
@@ -293,6 +293,31 @@ fn cuts_within(period: f64, ends: [f64; 2], (lo, hi): (f64, f64)) -> Option<Vec<
             .filter(|&c| lo < c && c < hi)
             .collect(),
     )
+}
+
+/// Whether the lines of a closed net across `dir` in `(lo, hi)` cannot all be told
+/// ([`copies_over`]): no reading of the range by one patch is one of the surface.
+pub(crate) fn untold(s: &Surface, dir: Dir, range: (f64, f64)) -> bool {
+    closed_ends(s, dir).is_some_and(|(period, ends)| copies_over(period, ends, range).is_none())
+}
+
+/// How many cuts of `s` across `dir` lie strictly inside `(lo, hi)`: none where it does not close,
+/// and no count (infinite) where they cannot be told ([`untold`]).
+pub(crate) fn cuts(s: &Surface, dir: Dir, range: (f64, f64)) -> f64 {
+    closed_ends(s, dir).map_or(0.0, |(period, ends)| {
+        cuts_within(period, ends, range).map_or(f64::INFINITY, |c| c.len() as f64)
+    })
+}
+
+/// The period of a net closed along `dir`, and its own copy's ends as [`patch::copy_start`] takes
+/// them.
+fn closed_ends(s: &Surface, dir: Dir) -> Option<(f64, [f64; 2])> {
+    let axis = axis_of(dir);
+    let last = s.net()?.knot_vector(axis).ends().1;
+    match patch::copies(s, axis) {
+        ParamDomain::Periodic { period, base, .. } => Some((period, [base, last])),
+        _ => None,
+    }
 }
 
 /// A span of `v` this small a part of its face's `v` range is short: far below any feature,

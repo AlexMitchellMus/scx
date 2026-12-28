@@ -15,6 +15,7 @@ mod faceted;
 mod far;
 mod knot_spans;
 mod length_tp;
+mod long_turns;
 mod memo;
 mod moved;
 mod pin_railed_shell;
