@@ -57,9 +57,11 @@
 //! stands beside it (a boss's column). And a pad's side cut by a slot's round end would pass the
 //! tangent edge from the end onto the flat wall. A closed flat cap that no wall leans past stays
 //! ([`resting`]). A cap may be one face with walls of the pocket in its plane
-//! (row `PF11361`, [`came_of`]). Where it stays, each of those has its thickness taken off as a
-//! closed piece of a side has ([`Piece::wall`]), and nothing is taken over the rest of the cap; where
-//! no such prism is made for one, the whole face moves. No wall comes out thinner for it: let a point of `A`'s inset outside the grown
+//! (row `PF11361`, [`records`]). Where it stays, each of those has its thickness taken off as a
+//! closed piece of a side has ([`Piece::wall`]), and nothing is taken over the rest of the cap. Where
+//! no such prism is made for one, as beside a wall that leans, the lump is grown once more with the
+//! whole face, and of what that takes besides, the pieces over that wall are taken off and those
+//! clear of it stay ([`behind`]): it is refused by name where a piece may be of both. No wall comes out thinner for it: let a point of `A`'s inset outside the grown
 //! lump be nearer than the wall `t` to `B`. Its nearest point is on no closed cap, such a cap
 //! being `A`'s boundary, which the inset is `t` from; so it is on a pocket's wall, on an open
 //! cap, or on a join of these, and the way to it crosses the plane of a cap that stayed, so that
@@ -152,14 +154,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems};
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems, boolean};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Origin, PartError, RegionId,
     UvSide,
 };
 use scx_local::{LocalDefect, LocalError};
-use scx_make::{MakeError, Span, extrude};
+use scx_make::{ExtrudeFaces, Made, MakeError, Span, extrude};
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
@@ -175,7 +177,9 @@ use scx_surface::{Surface, same_surface};
 use crate::caps::{Walls, Work as CapWork};
 use crate::consumed::extent_from;
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported, ShellWhy};
-use crate::join::{Join, Offset, offset_body_by, offset_faces_opened, plane_loops_reading};
+use crate::join::{
+    Join, Offset, counted, offset_body_by, offset_faces_opened, plane_loops_reading,
+};
 use crate::landing::Landed;
 use crate::shell::{Outer, Shelled, solid_boolean};
 use crate::thin::outward_plane;
@@ -812,44 +816,41 @@ fn split(
     let mut in_bands = false;
     for &lump in &lumps {
         let (b, _) = material.body.part(&[lump], cx.doc).map_err(parted)?;
-        let mut stay = resting(&b, &material.changes, opened, out, cx)?;
+        let work = &mut CapWork {
+            budget: &mut *look,
+            stop,
+        };
+        let came = records(&b, &material.changes, opened, work)?;
+        let mut stay = resting(&b, &came, opened.len() > 1, out, work)?;
+        if join == Join::Round {
+            // The rounded growth of the pocket's material is all within the wall of the pocket, and so
+            // of the skin: behind a wall in a cap it takes nothing but thickness, over the cap too.
+            stay.retain(|f| came.get(f).is_none_or(|c| c.walls.is_empty()));
+        }
         // A cap that stays and is one face with walls of the pocket: those get their own thickness.
-        // perf: for each such wall the reading of its edges, a prism, an offset and a Boolean.
+        // perf: for each such wall the reading of its edges, a prism, an offset and a Boolean, all
+        // out of `look`.
         let mut backs = Vec::new();
-        for f in stay.clone() {
-            let of: Vec<FaceId> = came_of(&material.changes, f)
-                .filter_map(|o| match o {
-                    Origin::Operand(_, Entity::Face(x)) => Some(x),
-                    _ => None,
-                })
-                .collect();
-            if of.is_empty() {
-                continue;
-            }
-            let work = &mut CapWork {
-                budget: &mut *look,
-                stop,
-            };
+        let mut unbacked = Vec::new();
+        for (&f, of) in came.iter().filter(|(f, _)| stay.contains(f)) {
+            pay(work, 1)?;
+            let mut own = Vec::new();
             let from = (&filled_body, &sides);
-            let read = if join == Join::Extend {
-                (of.iter())
-                    .map(|&x| {
-                        let piece =
-                            Piece::read(body, x, asked, &BTreeSet::new(), from, wall, work)?;
-                        piece.wall(from, wall, work, cx)
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-            } else {
-                Err(Unsplit::NoFeature)
-            };
-            match read {
-                Ok(prisms) => backs.extend(prisms),
-                // Not one a prism is made for: the whole face moves, as any other cap does.
-                Err(Unsplit::Named(_) | Unsplit::NoFeature) => {
-                    stay.remove(&f);
+            for &x in &of.walls {
+                pay(work, 1)?;
+                let read = Piece::read(body, x, asked, &BTreeSet::new(), from, wall, work)
+                    .and_then(|piece| piece.wall(from, wall, work, cx));
+                match read {
+                    Ok(prism) => own.push(prism),
+                    Err(Unsplit::Step(e)) => {
+                        kept::<()>(e)?;
+                        unbacked.push((f, x));
+                    }
+                    Err(Unsplit::Named(_) | Unsplit::NoFeature) => unbacked.push((f, x)),
+                    Err(e @ Unsplit::Empty) => return Err(e),
                 }
-                Err(e) => return Err(e),
             }
+            backs.extend(own);
         }
         let b_asks: Vec<(FaceId, Length)> = b
             .faces()
@@ -880,7 +881,7 @@ fn split(
             let grown = crate::apex::capped(&b, asks, join, grown, cx)?;
             let work = &mut CapWork { budget, stop };
             let lump = (&b, asks, &grown.body);
-            if let Some(face) = under_opening(&mouths, &material.changes, lump, work)? {
+            if let Some(face) = under_opening(&mouths, &came, lump, work)? {
                 return Err(Unsplit::Named(ShellWhy::OpeningLost { face }));
             }
             let less = solid_boolean(&made.body, &grown.body, BooleanOp::Subtract, cx)
@@ -891,15 +892,32 @@ fn split(
         };
         for back in backs {
             made.report.extend(back.report);
-            let less = solid_boolean(&made.body, &back.body, BooleanOp::Subtract, cx)
-                .map_err(OffsetError::Boolean)?;
-            made = made.then(less.kind());
+            made = less_on(made, &back.body, look, cx)?;
         }
         let Some(Turns::Meet { flanks, bands }) = read else {
             made = take_off(made, &b_asks, look, cx)?;
+            if !unbacked.is_empty() {
+                let mut asks = b_asks;
+                let whole: BTreeSet<FaceId> = unbacked.iter().map(|&(f, _)| f).collect();
+                asks.extend(whole.into_iter().map(|f| (f, out)));
+                let lump = (&b, asks.as_slice(), &came);
+                made = behind(
+                    made,
+                    (body, asked),
+                    &unbacked,
+                    lump,
+                    &mouths,
+                    (join, wall),
+                    look,
+                    cx,
+                )?;
+            }
             continue;
         };
         in_bands |= chosen_thread(flanks);
+        if let Some(&(_, face)) = unbacked.first() {
+            return Err(Unsplit::Named(ShellWhy::WallInCap { face }));
+        }
         // One band's moves at a time.
         for by in bands.moves() {
             let work = &mut Work {
@@ -928,6 +946,253 @@ fn split(
         return Err(Unsplit::Empty);
     }
     Ok(made)
+}
+
+/// The report of a step whose work is on the shell's own balance, for the caller to report: all the
+/// step says, and no work a second time.
+fn on_balance<T>(report: Report<T>) -> Report<T> {
+    Report { work: 0, ..report }
+}
+
+/// `made` less `tool`, on `budget`.
+fn less_on(
+    made: Done<Offset>,
+    tool: &Brep,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, Unsplit> {
+    let less = counted(
+        budget,
+        cx,
+        |cx| solid_boolean(&made.body, tool, BooleanOp::Subtract, cx),
+        |d| Some(&d.report),
+    )?;
+    let mut less = less.map_err(OffsetError::Boolean)?;
+    less.report = on_balance(less.report);
+    Ok(made.then(less.kind()))
+}
+
+/// The cavity `made` with the walls `unbacked` given their thickness, each the face of the lump that
+/// it is one with and stays, and the body's own: no prism is made for these. The lump `b`, by its
+/// records `came`, is grown once more with those faces moving too, `asks`. What that would take out
+/// besides comes in pieces. One that is outside every such wall ([`walled`]) is over the cap: it is
+/// cavity, and stays. One all inside is the wall's own thickness. Any other may be both, and the
+/// shell is refused by name. All of it is on `budget`.
+///
+/// # Errors
+///
+/// [`ShellWhy::WallInCap`]; the steps' own.
+fn behind(
+    made: Done<Offset>,
+    (body, opened): (&Brep, &BTreeSet<FaceId>),
+    unbacked: &[(FaceId, FaceId)],
+    (b, asks, came): (&Brep, &[(FaceId, Length)], &BTreeMap<FaceId, Came>),
+    mouths: &[Mouth],
+    (join, wall): (Join, f64),
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, Unsplit> {
+    let stop = cx.stop;
+    let grown = counted(
+        budget,
+        cx,
+        |cx| {
+            let grown = offset_body_by(b, asks, join, cx)?;
+            crate::apex::capped(b, asks, join, grown, cx)
+        },
+        |d| Some(&d.report),
+    )??;
+    let work = &mut CapWork { budget, stop };
+    if let Some(face) = under_opening(mouths, came, (b, asks, &grown.body), work)? {
+        return Err(Unsplit::Named(ShellWhy::OpeningLost { face }));
+    }
+    let more = counted(
+        budget,
+        cx,
+        |cx| boolean(&made.body, &grown.body, BooleanOp::Intersect, cx),
+        |d| Some(&d.report),
+    )?
+    .map_err(OffsetError::Boolean)?;
+    let zone = body.resolution().zone().mm();
+    let lumps: Vec<RegionId> = more.body.lumps().collect();
+    let mut backed = Vec::new();
+    for &(_, face) in unbacked.iter().filter(|_| !lumps.is_empty()) {
+        let work = &mut CapWork { budget, stop };
+        let named = || Unsplit::Named(ShellWhy::WallInCap { face });
+        let x = body.face(face).ok_or_else(named)?;
+        let plane = outward_plane(x).ok_or_else(named)?;
+        let bounds = bounds(body, x, plane.1, opened, wall, work)?;
+        backed.push((face, plane, bounds.ok_or_else(named)?));
+    }
+    let mut takes = Vec::new();
+    for lump in lumps {
+        let work = &mut CapWork { budget, stop };
+        pay(work, 1)?;
+        let (part, _) = more.body.part(&[lump], cx.doc).map_err(parted)?;
+        let (mut take, mut open) = (false, None);
+        for (face, plane, bounds) in &backed {
+            match walled(&part, *plane, bounds, (wall, zone), budget, cx)? {
+                Some(true) => {
+                    take = true;
+                    break;
+                }
+                Some(false) => {}
+                None => open = Some(*face),
+            }
+        }
+        match open {
+            _ if take => takes.push(part),
+            Some(face) => return Err(Unsplit::Named(ShellWhy::WallInCap { face })),
+            None => {}
+        }
+    }
+    let mut made = made;
+    if !takes.is_empty() {
+        made.report.extend(on_balance(grown.report));
+    }
+    for part in takes {
+        made = less_on(made, &part, budget, cx)?;
+    }
+    Ok(made)
+}
+
+/// Whether the solid `part` is in the wall `t` behind the flat face `x` (a point `at` and the normal
+/// `n`) within `bounds`: `Some(true)` where all of it is, `Some(false)` where none is, to `zone`, and
+/// `None` where it is both or is not told.
+fn walled(
+    part: &Brep,
+    (at, n): (Point3, Vec3),
+    bounds: &[Bound],
+    (t, zone): (f64, f64),
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<bool>, Unsplit> {
+    let along = |from: Point3, u: Vec3, budget: &mut Budget| {
+        let work = &mut CapWork {
+            budget,
+            stop: cx.stop,
+        };
+        let mut all = [f64::INFINITY, f64::NEG_INFINITY];
+        for f in part.faces() {
+            let Some([lo, hi]) = span_of(f, from, u, work)? else {
+                return Ok(None);
+            };
+            all = [all[0].min(lo), all[1].max(hi)];
+        }
+        Ok::<_, OffsetError>(Some(all))
+    };
+    let Some([low, high]) = along(at, n, budget)? else {
+        return Ok(None);
+    };
+    if high <= zone - t || low >= -zone {
+        return Ok(Some(false));
+    }
+    let mut within = low >= -t - zone && high <= zone;
+    let mut round = Vec::new();
+    for bound in bounds {
+        match *bound {
+            Bound::Flat { at, out, most } => {
+                let Some([lo, hi]) = along(at, out, budget)? else {
+                    return Ok(None);
+                };
+                if lo >= most - zone {
+                    return Ok(Some(false));
+                }
+                within &= hi <= most + zone;
+            }
+            Bound::Round { at: o, z, r } => {
+                let Some([lo, hi]) = along(o, z, budget)? else {
+                    return Ok(None);
+                };
+                round.push((o, z, r, lo, hi));
+            }
+        }
+    }
+    // perf: a cylinder and at most two Booleans, once for each piece beside a round neighbour.
+    for (o, z, r, lo, hi) in round {
+        let Some(frame) = crate::terms::frame_along(o + z * (lo - t), z) else {
+            return Ok(None);
+        };
+        let mm = Length::from_mm;
+        let tool = counted(
+            budget,
+            cx,
+            |cx| scx_make::cylinder(&frame, mm(r), mm(hi - lo + 2.0 * t), cx),
+            |_| None::<&Report<Offset>>,
+        )?
+        .map_err(made_of)?;
+        let mut has = |op: BooleanOp| {
+            let made = counted(
+                budget,
+                cx,
+                |cx| boolean(part, &tool.body, op, cx),
+                |d| Some(&d.report),
+            );
+            let made = made?.map_err(OffsetError::Boolean)?;
+            Ok::<_, OffsetError>(made.body.regions().any(scx_brep::Region::is_solid))
+        };
+        if has(BooleanOp::Subtract)? {
+            if !has(BooleanOp::Intersect)? {
+                return Ok(Some(false));
+            }
+            within = false;
+        }
+    }
+    Ok(within.then_some(true))
+}
+
+/// A primitive's or a prism's failure that is no refusal of its shape.
+fn made_of(e: MakeError) -> OffsetError {
+    match (e.kind(), e) {
+        (ErrorKind::Cancelled, _) => OffsetError::Stopped,
+        (_, MakeError::Full(e)) => OffsetError::Defect(OffsetDefect::Table(e)),
+        (ErrorKind::Exhausted, _) => OffsetError::Exhausted,
+        (_, e) => OffsetError::Local(LocalError::from(LocalDefect::Make(e))),
+    }
+}
+
+/// The straight prism `t` high over the flat face `x`, on the side its normal `n` points away from.
+/// `None` where its outline makes none.
+fn over_face(
+    x: Face<'_>,
+    n: Vec3,
+    res: Resolution,
+    t: f64,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Made<ExtrudeFaces>>, Unsplit> {
+    let Surface::Plane(plane) = x.surface() else {
+        return Ok(None);
+    };
+    let frame = plane.frame();
+    let (u, v) = (frame.x().as_vec(), frame.y().as_vec());
+    let Some(mut loops) = plane_loops_reading(x, frame.origin(), u, v, Some(res.zone().mm()))
+    else {
+        return Ok(None);
+    };
+    if loops.is_empty() {
+        return Ok(None);
+    }
+    let outer = loops.remove(0);
+    let Ok(region) = Region::new(outer, loops, res) else {
+        return Ok(None);
+    };
+    let mm = Length::from_mm;
+    let span = if frame.z().as_vec().dot(n) > 0.0 {
+        Span::new(mm(-t), mm(0.0))
+    } else {
+        Span::new(mm(0.0), mm(t))
+    };
+    let made = counted(
+        budget,
+        cx,
+        |cx| extrude(&region, frame, span, cx),
+        |_| None::<&Report<Offset>>,
+    )?;
+    made.map(Some).or_else(|e| match e.kind() {
+        ErrorKind::Refused | ErrorKind::Unsupported => Ok(None),
+        _ => Err(made_of(e).into()),
+    })
 }
 
 /// The open faces of the filled body, told by the body's faces that went into each (module docs,
@@ -1196,37 +1461,12 @@ impl<'a> Piece<'a> {
                 face: self.face.id(),
             })
         };
-        let Surface::Plane(plane) = self.face.surface() else {
-            return Err(named());
-        };
-        let (frame, res) = (plane.frame(), self.res);
-        let (x, y) = (frame.x().as_vec(), frame.y().as_vec());
-        let zone = Some(res.zone().mm());
-        let mut loops =
-            plane_loops_reading(self.face, frame.origin(), x, y, zone).ok_or_else(named)?;
-        if loops.is_empty()
-            || loops
-                .iter()
-                .map(Vec::len)
-                .ne(self.feet.iter().map(Vec::len))
-        {
+        let (res, mm) = (self.res, Length::from_mm);
+        let made = over_face(self.face, self.normal, res, t, work.budget, cx)?;
+        let prism = made.ok_or_else(named)?;
+        if (prism.faces.walls.iter().map(Vec::len)).ne(self.feet.iter().map(Vec::len)) {
             return Err(named());
         }
-        let outer = loops.remove(0);
-        let region = Region::new(outer, loops, res).map_err(|_| named())?;
-        let mm = Length::from_mm;
-        let span = if frame.z().as_vec().dot(self.normal) > 0.0 {
-            Span::new(mm(-t), mm(0.0))
-        } else {
-            Span::new(mm(0.0), mm(t))
-        };
-        let prism = extrude(&region, frame, span, cx).map_err(|e| match (e.kind(), e) {
-            (ErrorKind::Refused | ErrorKind::Unsupported, _) => named(),
-            (ErrorKind::Cancelled, _) => OffsetError::Stopped.into(),
-            (_, MakeError::Full(e)) => OffsetError::Defect(OffsetDefect::Table(e)).into(),
-            (ErrorKind::Exhausted, _) => OffsetError::Exhausted.into(),
-            (_, e) => OffsetError::Local(LocalError::from(LocalDefect::Make(e))).into(),
-        })?;
         let feet: Vec<(FaceId, Foot)> = (prism.faces.walls.iter().flatten())
             .zip(self.feet.iter().flatten())
             .filter_map(|(&wall, foot)| foot.map(|foot| (wall, foot)))
@@ -1237,7 +1477,13 @@ impl<'a> Piece<'a> {
             let changes = Changes::made(&prism.body);
             return Ok(Done::new(prism.body, changes, Report::empty(0)));
         }
-        let made = offset_body_by(&prism.body, &asks, Join::Extend, cx)?;
+        let mut made = counted(
+            work.budget,
+            cx,
+            |cx| offset_body_by(&prism.body, &asks, Join::Extend, cx),
+            |d| Some(&d.report),
+        )??;
+        made.report = on_balance(made.report);
         for (wall, foot) in feet {
             let moved = made.changes.faces.kept(wall);
             let part = self.added(&made.body, &moved, foot, work)?;
@@ -1317,45 +1563,196 @@ fn came_of(made: &Changes, f: FaceId) -> impl Iterator<Item = Origin> {
     kept.into_iter().chain(of).chain(taken)
 }
 
-/// The caps of the lump `b` that stay where they are while its other faces move out by the wall
-/// (module docs, **Caps**): each flat face that `made`, the changes of the filled body less the
-/// body, took from the filled body and that no pocket wall leans past. The cap of an open face
-/// stays only where it is a step, the lump running on past its plane, and no other face is open.
-fn resting(
+/// [`came_of`] of a face of a lump, told apart.
+#[derive(Debug, Default)]
+struct Came {
+    /// The walls of the body in it, by the body's faces.
+    walls: BTreeSet<FaceId>,
+    /// The caps in it, by the filled body's faces.
+    caps: BTreeSet<FaceId>,
+    /// Whether one of those is open.
+    open: bool,
+}
+
+/// What each face of the lump `b` came of, read once, each record paid for before it is read.
+///
+/// # Errors
+///
+/// A stop or an exhausted budget.
+fn records(
     b: &Brep,
     made: &Changes,
     opened: &BTreeSet<FaceId>,
+    work: &mut CapWork<'_>,
+) -> Result<BTreeMap<FaceId, Came>, OffsetError> {
+    let mut all = BTreeMap::new();
+    for f in b.faces().map(Face::id) {
+        let mut came = Came::default();
+        let mut of = came_of(made, f);
+        loop {
+            pay(work, 1)?;
+            match of.next() {
+                Some(Origin::Operand(_, Entity::Face(x))) => {
+                    came.walls.insert(x);
+                }
+                Some(Origin::Face(x)) => {
+                    came.caps.insert(x);
+                    came.open |= opened.contains(&x);
+                }
+                Some(_) => {}
+                None => break,
+            }
+        }
+        all.insert(f, came);
+    }
+    Ok(all)
+}
+
+/// The caps of the lump `b` that stay where they are while its other faces move out by the wall
+/// (module docs, **Caps**): each flat face that came of the filled body, by the lump's records `came`,
+/// and that no pocket wall leans past. The cap of an open face stays only where it is a step, the
+/// lump running on past its plane, and no other face is open: `several` says whether one is.
+///
+/// # Errors
+///
+/// A stop or an exhausted budget.
+fn resting(
+    b: &Brep,
+    came: &BTreeMap<FaceId, Came>,
+    several: bool,
     out: Length,
-    cx: &Cx<'_>,
+    work: &mut CapWork<'_>,
 ) -> Result<BTreeSet<FaceId>, OffsetError> {
     let zone = b.resolution().zone().mm();
-    let own = |f: FaceId| came_of(made, f).any(|o| matches!(o, Origin::Operand(..)));
-    let open =
-        |f: FaceId| came_of(made, f).any(|o| matches!(o, Origin::Face(x) if opened.contains(&x)));
+    let own = |f: FaceId| came.get(&f).is_some_and(|c| !c.walls.is_empty());
+    let open = |f: FaceId| came.get(&f).is_some_and(|c| c.open);
     let mut walls = Walls::new(b, own, open);
-    let mut work = CapWork {
-        budget: &mut cx.budget(),
-        stop: cx.stop,
-    };
     let mut stay = BTreeSet::new();
-    let cap = |f: FaceId| came_of(made, f).any(|o| matches!(o, Origin::Face(_)));
-    for cap in b.faces().filter(|f| cap(f.id())) {
-        let Some(plane) = outward_plane(cap) else {
+    for (&f, _) in came.iter().filter(|(_, c)| !c.caps.is_empty()) {
+        pay(work, 1)?;
+        let Some((cap, plane)) = b.face(f).and_then(|c| Some((c, outward_plane(c)?))) else {
             continue;
         };
         // An open face's cap: only a step's, the one open face there is.
-        let past =
-            |w: &Face<'_>| extent_from(*w, plane.0, plane.1).is_some_and(|(_, most)| most > zone);
-        if open(cap.id())
-            && (opened.len() > 1 || !b.faces().filter(|f| own(f.id())).any(|w| past(&w)))
-        {
-            continue;
+        if open(cap.id()) {
+            let mut past = false;
+            for w in b.faces().filter(|f| !several && own(f.id())) {
+                past = past || span_of(w, plane.0, plane.1, work)?.is_some_and(|[_, m]| m > zone);
+            }
+            if !past {
+                continue;
+            }
         }
-        if walls.let_stay(plane, out.mm(), &mut work)? {
+        if walls.let_stay(plane, out.mm(), work)? {
             stay.insert(cap.id());
         }
     }
     Ok(stay)
+}
+
+/// What bounds the space behind a flat face that its wall may take, sideways.
+enum Bound {
+    /// No further than `most` along `out` from `at`.
+    Flat { at: Point3, out: Vec3, most: f64 },
+    /// Within `r` of the axis through `at` along `z`.
+    Round { at: Point3, z: Vec3, r: f64 },
+}
+
+/// The [`Bound`]s of the wall `t` behind the closed flat face `x` of `body`, one for each edge: the
+/// face beside it, moved by the wall into the body where the edge is concave and the face closed, for
+/// the two walls run on to each other there. So a point behind `x` and within all of them is in the
+/// sharp wall. `None` where that is not read: `x` has a hole, is not convex, or has a neighbour that
+/// is no plane and no cylinder about it square to it, or two such.
+///
+/// # Errors
+///
+/// A stop, an exhausted budget or a defect of the reading.
+fn bounds(
+    body: &Brep,
+    x: Face<'_>,
+    n: Vec3,
+    opened: &BTreeSet<FaceId>,
+    t: f64,
+    work: &mut CapWork<'_>,
+) -> Result<Option<Vec<Bound>>, OffsetError> {
+    let zone = body.resolution().zone().mm();
+    let mut loops = x.loops();
+    let (Some(outline), None) = (loops.next(), loops.next()) else {
+        return Ok(None);
+    };
+    let mut found = Vec::new();
+    let mut about: Option<(Point3, f64)> = None;
+    for edge in outline.uses().map(scx_brep::Use::edge) {
+        pay(work, 1)?;
+        let mut others = edge.fins().map(|f| f.face).filter(|&f| f != x.id());
+        let (Some(other), None) = (others.next(), others.next()) else {
+            return Ok(None);
+        };
+        let Some(beside) = body.face(other) else {
+            return Ok(None);
+        };
+        let turn = match convex_along(body, edge.id(), EFF_ZERO_RAD, work.budget, work.stop) {
+            Ok(turn) => turn,
+            Err(BodyqError::Refused(_) | BodyqError::Unsupported(_)) => return Ok(None),
+            Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
+            Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
+            Err(e) => {
+                return Err(OffsetError::Local(LocalError::Defect(LocalDefect::Query(
+                    e,
+                ))));
+            }
+        };
+        // away from `x`: with the neighbour's normal over an edge of the body, against it in a corner
+        let (away, most) = match turn {
+            ConvexAlong::Convex => (1.0, 0.0),
+            ConvexAlong::Concave if opened.contains(&other) => (-1.0, 0.0),
+            ConvexAlong::Concave => (-1.0, t),
+            _ => return Ok(None),
+        };
+        let at = edge.start().point();
+        if let Some((_, m)) = outward_plane(beside) {
+            let out = m * away;
+            let within = span_of(x, at, out, work)?.is_some_and(|[_, most]| most <= zone);
+            if !within {
+                return Ok(None);
+            }
+            found.push(Bound::Flat { at, out, most });
+        } else if let Surface::Cylinder(c) = beside.surface() {
+            let (o, z, r) = (c.frame().origin(), c.frame().z().as_vec(), c.radius().mm());
+            let off = |p: Point3| {
+                let d = p - o;
+                (d - z * d.dot(z)).length()
+            };
+            let square = z.cross(n).length() <= EFF_ZERO_RAD;
+            let one = about.is_none_or(|(q, s)| off(q) <= zone && (s - r).abs() <= zone);
+            let mut inside = true;
+            for u in outline.uses() {
+                pay(work, 1)?;
+                inside &= off(u.edge().start().point()) <= r + zone;
+                inside &= off(u.edge().end().point()) <= r + zone;
+            }
+            // which side of the arc `x` is on: a wall of the body beside it has it inside, and a
+            // pocket's wall too, so the neighbour's normal is from the axis in the one case only
+            let from = turned_out(beside, o, z);
+            if !square || !one || !inside || from != Some(away > 0.0) {
+                return Ok(None);
+            }
+            about = Some((o, r));
+            let r = r + most;
+            found.push(Bound::Round { at: o, z, r });
+        } else {
+            return Ok(None);
+        }
+    }
+    Ok(Some(found))
+}
+
+/// Whether the normal of the cylindrical `face` about the axis through `o` along `z`, out of the
+/// material, points away from the axis.
+fn turned_out(face: Face<'_>, o: Point3, z: Vec3) -> Option<bool> {
+    let (p, m) = crate::regions::outward(face)?;
+    let d = p - o;
+    Some((d - z * d.dot(z)).dot(m) > 0.0)
 }
 
 /// An open face of the filled body with the edges a cap may grow past, under it.
@@ -1408,15 +1805,14 @@ fn mouths(a: &Brep, sides: &Sides, work: &mut CapWork<'_>) -> Result<Vec<Mouth>,
 /// The body's opening that a moved cap of a lump may grow under (module docs, **Caps**): that of
 /// one of the `mouths` with an edge whose far side the cap is of and whose box meets that of the
 /// lump grown, where a wall of the lump's own lies on the open face's surface. The lump is given
-/// with its faces that move and its grown body; `made` are the changes of the pockets' material,
-/// whose first operand is the filled body.
+/// with its faces that move and its grown body; `came` are its records.
 ///
 /// # Errors
 ///
-/// A stop or an exhausted budget: every origin, edge and wall looked at is paid for.
+/// A stop or an exhausted budget: every cap, edge and wall looked at is paid for.
 fn under_opening(
     mouths: &[Mouth],
-    made: &Changes,
+    came: &BTreeMap<FaceId, Came>,
     (b, asks, grown): (&Brep, &[(FaceId, Length)], &Brep),
     work: &mut CapWork<'_>,
 ) -> Result<Option<FaceId>, OffsetError> {
@@ -1426,13 +1822,9 @@ fn under_opening(
     // The filled body's faces that the moved caps are of.
     let mut moved = BTreeSet::new();
     for &(f, _) in asks {
-        pay(work, 1)?;
-        for o in came_of(made, f) {
-            pay(work, 1)?;
-            if let Origin::Face(x) = o {
-                moved.insert(x);
-            }
-        }
+        let of = came.get(&f).map(|c| &c.caps);
+        pay(work, 1 + of.map_or(0, |c| c.len() as u64))?;
+        moved.extend(of.into_iter().flatten().copied());
     }
     let zone = grown.resolution().zone().mm();
     let reach = grown.bounding_box();
@@ -1453,11 +1845,7 @@ fn under_opening(
     let mut walls = Vec::new();
     for f in b.faces() {
         pay(work, 1)?;
-        let mut own = false;
-        for o in came_of(made, f.id()) {
-            pay(work, 1)?;
-            own |= matches!(o, Origin::Operand(..));
-        }
+        let own = came.get(&f.id()).is_some_and(|c| !c.walls.is_empty());
         if own && let Some(over) = f.bounding_box() {
             walls.push((f.surface(), over));
         }
@@ -2068,7 +2456,7 @@ mod tests {
     use std::f64::consts::PI;
     use std::slice;
 
-    use scx_boolean::{BooleanError, boolean};
+    use scx_boolean::BooleanError;
     use scx_brep::Document;
     use scx_brep::op::{NoTrace, PlainCx, Proofs, Scratch, Settings};
     use scx_mass::{RelAccuracy, volume};
@@ -2076,6 +2464,7 @@ mod tests {
     use scx_num::fmath;
     use scx_num::frame::Frame;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_planar::Segment;
     use scx_surface::Plane;
 
     use super::*;
@@ -2212,6 +2601,21 @@ mod tests {
         cap(r, x) + cap(s, c - x)
     }
 
+    /// [`resting`] for a wall of 1, with all the work it asks.
+    fn staying(
+        b: &Brep,
+        made: &Changes,
+        opened: &BTreeSet<FaceId>,
+        cx: &Cx<'_>,
+    ) -> BTreeSet<FaceId> {
+        let work = &mut CapWork {
+            budget: &mut Budget::unlimited(),
+            stop: cx.stop,
+        };
+        let came = records(b, made, opened, work).unwrap();
+        resting(b, &came, opened.len() > 1, mm(1.0), work).unwrap()
+    }
+
     /// Row PF11361: a pocket that runs in under a bar on the block's top. In its material the bar's
     /// underside and the top beside it are one face, a wall and a cap, by either record the Boolean
     /// gives it: the top's own face where the pocket takes all of it, with the underside in the
@@ -2248,7 +2652,7 @@ mod tests {
             assert_eq!(walls.count(), 1, "{low}: {of:?}");
             assert!(of.iter().any(|o| matches!(o, Origin::Face(_))), "{of:?}");
             let shut = BTreeSet::new();
-            let stay = resting(&lump.body, &lump.changes, &shut, mm(1.0), cx).unwrap();
+            let stay = staying(&lump.body, &lump.changes, &shut, cx);
             assert!(stay.contains(&top), "{low}");
             // an opening in the plane of the underside is named by either record too, where the
             // face moves
@@ -2269,7 +2673,8 @@ mod tests {
             };
             let asks = [(top, mm(1.0))];
             let grown = (&lump.body, asks.as_slice(), &lump.body);
-            let named = under_opening(&[mouth], &lump.changes, grown, work).unwrap();
+            let came = records(&lump.body, &lump.changes, &shut, work).unwrap();
+            let named = under_opening(&[mouth], &came, grown, work).unwrap();
             assert_eq!(named, Some(across), "{low}");
         }
     }
@@ -2510,7 +2915,7 @@ mod tests {
             } else {
                 [top, side].into()
             };
-            let stay = resting(&lump.body, &lump.changes, &opened, mm(1.0), cx).unwrap();
+            let stay = staying(&lump.body, &lump.changes, &opened, cx);
             let got = (lump.body.faces()).any(|f| on(f, 0.0, 1.0) && stay.contains(&f.id()));
             assert_eq!(got, want, "acute {acute}, only the top open {only}");
         }
@@ -2669,6 +3074,157 @@ mod tests {
         assert!(matches!(stopped, Err(Unsplit::Step(OffsetError::Stopped))));
     }
 
+    /// A block with a pocket that runs in under a bar on its top by a wall that leans, beside which no
+    /// prism is made, and with `across` by the wall over there too, which is square to the top.
+    fn under_bar(across: bool, cx: &mut Cx<'_>) -> Brep {
+        let made = |at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>| {
+            let at = Frame::new(at.into(), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&at, size.map(mm), cx).unwrap().body
+        };
+        let corners = [[18.0, 12.0], [18.0, 50.0], [6.25, 50.0], [11.0, 12.0]];
+        let corners = corners.map(|[x, z]| Point2::new(x, z));
+        let sides = (0..4).map(|i| Segment::line(corners[i], corners[(i + 1) % 4]));
+        let region = Region::new(sides.collect(), Vec::new(), Resolution::DEFAULT).unwrap();
+        // x along the section's x and z along its y
+        let at = Frame::new(Point3::new(0.0, 26.0, 0.0), -Vec3::Y, Vec3::X).unwrap();
+        let tool = extrude(&region, &at, Span::new(mm(0.0), mm(12.0)), cx)
+            .unwrap()
+            .body;
+        let blk = made([0.0; 3], [30.0, 40.0, 20.0], cx);
+        let body = boolean(&blk, &tool, BooleanOp::Subtract, cx).unwrap().body;
+        let long = if across { 14.0 } else { 4.0 };
+        let bar = made([7.0, 18.0, 20.0], [long, 4.0, 3.0], cx);
+        boolean(&body, &bar, BooleanOp::Union, cx).unwrap().body
+    }
+
+    /// Row PF11361: the records of a lump's faces, the walls behind a pocket's walls in a cap and the
+    /// second growth are on the shell's one balance: a grant that lasts for the one wall and not for
+    /// the other ends as spent, with what it did kept, and so does a wall no prism is made for.
+    #[test]
+    fn the_walls_in_a_cap_are_on_one_balance() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let shut = BTreeSet::new();
+        let mut used = Vec::new();
+        for across in [false, true] {
+            let body = under_bar(across, cx);
+            let mut ask = |limit: u64| {
+                let look = &mut Budget::new(limit);
+                let made = cavity(&body, &shut, mm(-1.0), Join::Extend, look, cx);
+                (made.map(|m| m.is_some()), look.used())
+            };
+            let (made, all) = ask(u64::MAX);
+            assert!(matches!(made, Ok(true)), "{made:?}");
+            assert_eq!(ask(all).1, all);
+            for limit in [0, 1, all / 4, all / 2, all - all / 8, all - 1] {
+                let (short, spent) = ask(limit);
+                assert!(
+                    matches!(&short, Err(e) if e.kind() == ErrorKind::Exhausted),
+                    "{limit} of {all}: {short:?}"
+                );
+                assert!(spent > limit, "{limit} of {all}: {spent}");
+            }
+            used.push(all);
+        }
+        assert!(used[1] > used[0], "{used:?}");
+    }
+
+    /// Row PF11361: what is told of a piece beside a wall in a cap: in the wall, clear of it, or not
+    /// told, where it is both, and where the wall's own bounds are not read.
+    #[test]
+    fn a_piece_is_told_from_the_wall_it_stands_by() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let flat = |out: Vec3, at: [f64; 3], most: f64| Bound::Flat {
+            at: at.into(),
+            out,
+            most,
+        };
+        // behind the top z 0 of a square 4 across, its side at x 4 a corner's
+        let square = [
+            flat(-Vec3::X, [0.0; 3], 0.0),
+            flat(Vec3::X, [4.0, 0.0, 0.0], 1.0),
+            flat(-Vec3::Y, [0.0; 3], 0.0),
+            flat(Vec3::Y, [0.0, 4.0, 0.0], 0.0),
+        ];
+        // and behind a disc of radius 2 about (2, 2)
+        let disc = [Bound::Round {
+            at: Point3::new(2.0, 2.0, 0.0),
+            z: Vec3::Z,
+            r: 2.0,
+        }];
+        let mut ask = |bounds: &[Bound], at: [f64; 3], size: [f64; 3]| {
+            let at = Frame::new(at.into(), Vec3::Z, Vec3::X).unwrap();
+            let part = scx_make::block(&at, size.map(mm), cx).unwrap().body;
+            let top = (Point3::new(0.0, 0.0, 0.0), -Vec3::Z);
+            walled(
+                &part,
+                top,
+                bounds,
+                (1.0, 1e-5),
+                &mut Budget::unlimited(),
+                cx,
+            )
+            .ok()
+        };
+        // in the wall, in the corner's part of it, past the wall's height, past a side, over one
+        for (at, size, told) in [
+            ([1.0, 1.0, 0.0], [2.0, 2.0, 1.0], Some(true)),
+            ([3.0, 1.0, 0.0], [2.0, 2.0, 1.0], Some(true)),
+            ([1.0, 1.0, 1.0], [2.0, 2.0, 1.0], Some(false)),
+            ([1.0, 1.0, 0.5], [2.0, 2.0, 1.0], None),
+            ([5.0, 1.0, 0.0], [2.0, 2.0, 1.0], Some(false)),
+            ([-1.0, 1.0, 0.0], [2.0, 2.0, 1.0], None),
+        ] {
+            assert_eq!(ask(&square, at, size), Some(told), "{at:?}");
+        }
+        for (at, size, told) in [
+            ([1.0, 1.0, 0.0], [2.0, 2.0, 1.0], Some(true)),
+            ([4.5, 1.0, 0.0], [1.0, 2.0, 1.0], Some(false)),
+            ([0.0, 0.0, 0.0], [2.0, 2.0, 1.0], None),
+        ] {
+            assert_eq!(ask(&disc, at, size), Some(told), "{at:?}");
+        }
+    }
+
+    /// Each record of a lump's faces is paid for before it is read, with a look at the stop.
+    #[test]
+    fn the_records_of_a_lump_are_paid_for() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let body = under_bar(true, cx);
+        let gone: Vec<FaceId> = (pockets(&body, cx).unwrap().into_iter())
+            .filter(|f| scx_local::delete_picks_alone(&body, &f.faces, cx).is_ok())
+            .flat_map(|f| f.faces)
+            .collect();
+        let whole = scx_local::delete_picks_alone(&body, &gone, cx)
+            .unwrap()
+            .body;
+        let lump = solid_boolean(&whole, &body, BooleanOp::Subtract, cx).unwrap();
+        let shut = BTreeSet::new();
+        let ask = |limit: u64, stop: &Stop| {
+            let budget = &mut Budget::new(limit);
+            let work = &mut CapWork { budget, stop };
+            let made = records(&lump.body, &lump.changes, &shut, work);
+            (made.map(|m| m.len()), work.budget.used())
+        };
+        let go = Stop::new();
+        let (made, all) = ask(u64::MAX, &go);
+        assert_eq!(made.unwrap(), lump.body.faces().count());
+        for limit in 0..all {
+            let (short, spent) = ask(limit, &go);
+            assert!(matches!(short, Err(OffsetError::Exhausted)), "{limit}");
+            assert_eq!(spent, limit + 1);
+        }
+        go.set();
+        let (stopped, spent) = ask(u64::MAX, &go);
+        assert!(matches!(stopped, Err(OffsetError::Stopped)));
+        assert_eq!(spent, 0);
+    }
+
     /// A block of 40 x 40 x 20 with a slot 4 wide and 6 deep along y across its top.
     fn slotted(cx: &mut Cx<'_>) -> Brep {
         let mut block = |at: [f64; 3], size: [f64; 3]| {
@@ -2757,11 +3313,15 @@ mod tests {
                 on,
                 past: past.clone(),
             };
+            let all = &mut CapWork {
+                budget: &mut Budget::unlimited(),
+                stop: &Stop::new(),
+            };
+            let came = records(b, &made.changes, &BTreeSet::new(), all).unwrap();
             let look = |limit: u64, stop: &Stop| {
                 let budget = &mut Budget::new(limit);
                 let work = &mut CapWork { budget, stop };
-                let got =
-                    under_opening(slice::from_ref(&mouth), &made.changes, (b, &asks, b), work);
+                let got = under_opening(slice::from_ref(&mouth), &came, (b, &asks, b), work);
                 (got, work.budget.used())
             };
             let go = Stop::new();
