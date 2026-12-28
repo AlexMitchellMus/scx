@@ -448,3 +448,37 @@ fn an_exact_touch_far_away_closes() {
         assert!(left_out > 0);
     });
 }
+
+/// The neutral plane x + y = 1 cuts the top along its hinge, and its point is slid along it, by
+/// numbers that hold it to the last digit. At a slope of 1 in 4 along x and y the top stays clear
+/// of the foot; at 5 it leaves the pyramid z = 15 - 5 (x + y) over the foot's corner.
+#[test]
+fn a_draft_turns_about_the_neutral_plane_wherever_its_point_is() {
+    let far = f64::from(1 << 20) * f64::from(1 << 20);
+    both(|b, lid, cx| {
+        let across = Vec3::new(1., 1., 0.);
+        for w in [0., far, -far] {
+            let neutral =
+                Plane::new(Frame::new(Point3::new(1. + w, -w, 10.), across, Vec3::Z).unwrap());
+            let pull = across.normalized().unwrap();
+            for (slope, faces, want) in [(0.25, 6, 775.), (5., 4, 22.5)] {
+                let angle = fmath::atan(slope * 2_f64.sqrt());
+                let done = draft_faces(b, &[lid], &neutral, pull, angle, cx).unwrap();
+                solid(&done.body, faces, want, cx);
+                let top = done.body.faces().filter_map(|f| match f.surface() {
+                    Surface::Plane(p) if p.frame().z().z.abs() < 0.999 => Some(*p.frame()),
+                    _ => None,
+                });
+                let tops: Vec<_> = top.filter(|f| f.z().z.abs() > 1e-9).collect();
+                assert_eq!(tops.len(), 1);
+                for f in tops {
+                    let o = f.origin();
+                    close(o.x + o.y, 1.);
+                    close(o.z, 10.);
+                    close(f.z().x / f.z().z, slope);
+                    close(f.z().y / f.z().z, slope);
+                }
+            }
+        }
+    });
+}

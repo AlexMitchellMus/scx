@@ -102,6 +102,7 @@ use scx_brep::op::{Cx, Done, NotHonoured, Rad, Report, Undrafted, Warning, Warni
 use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide, RegionId, UvSide, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
+use scx_num::expansion::{Expansion, difference3, dot3, vec3};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -1154,6 +1155,16 @@ struct Pull {
     tol: f64,
 }
 
+impl Pull {
+    /// How far `p` is above the neutral plane, along its normal: the exact sum of the exact
+    /// products of the stored numbers, rounded once. Where the plane's own point lies along the
+    /// plane is no part of it: subtracted and multiplied in doubles, a point 2^40 mm along would
+    /// put a hinge 4.7e-5 mm off the plane (row `PF10840`).
+    fn above(&self, p: Point3) -> f64 {
+        dot3(&difference3(p, self.origin), &vec3(self.normal)).quotient(&Expansion::of(1.0))
+    }
+}
+
 /// A cylinder (half-angle 0) or cone.
 struct Axial {
     frame: Frame,
@@ -1254,7 +1265,7 @@ fn plane_draft(
     let axis = n.cross(big_n).normalized().ok_or(parallel)?.as_vec() * lean;
     let mf = big_n - n * n.dot(big_n);
     let o = plane.frame().origin();
-    let hinge = o + mf * ((d.origin - o).dot(big_n) / mf.dot(big_n));
+    let hinge = o - mf * (d.above(o) / mf.dot(big_n));
     if !hinge.is_finite() {
         return Err(parallel);
     }
@@ -1315,7 +1326,7 @@ fn cone_draft(
         return Err(DraftRefusal::AxisInNeutralPlane { face });
     }
     let o = c.frame.origin();
-    let v0 = (d.origin - o).dot(d.normal) / zn;
+    let v0 = -d.above(o) / zn;
     let k = if c.half == 0.0 {
         0.0
     } else {
