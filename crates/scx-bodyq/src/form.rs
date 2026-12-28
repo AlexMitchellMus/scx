@@ -11,6 +11,8 @@
 //! bound says nothing of its normals or bends. The definition is exact, and two walls drawn
 //! from one curve at one lean agree on it to rounding wherever they meet.
 
+use std::borrow::Cow;
+
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::vector2d::Point2;
@@ -72,14 +74,15 @@ impl<'a> Form<'a> {
     }
 
     /// The lines across `axis` where the formula changes strictly between `from` and `to`,
-    /// increasing, each once: a net's strictly inside its domain, on every copy the range meets
+    /// increasing, a definition's as often as it is stored: a net's strictly inside its domain, on every copy the range meets
     /// and with the cuts between them where it repeats, a definition's wherever it has one.
     /// None of them where a net's copies cannot be told.
-    pub(crate) fn lines(&self, axis: ParamAxis, from: f64, to: f64) -> Vec<f64> {
+    pub(crate) fn lines(&self, axis: ParamAxis, from: f64, to: f64) -> Cow<'_, [f64]> {
         let inside = |&k: &f64| k > from && k < to;
         match self {
             Self::Net(net) if net.period(axis).is_some() => (net.knot_lines(axis, from, to))
-                .map_or_else(Vec::new, |lines| lines.map(|l| l.at).collect()),
+                .map_or_else(Vec::new, |lines| lines.map(|l| l.at).collect())
+                .into(),
             Self::Net(net) => {
                 let kv = net.knot_vector(axis);
                 let d = kv.domain();
@@ -90,24 +93,18 @@ impl<'a> Form<'a> {
                     .filter(|x| *x > d.min() && *x < d.max() && inside(x))
                     .collect();
                 lines.dedup();
-                lines
+                lines.into()
             }
-            Self::Defined { ends, .. } => {
-                let mut lines = along(ends, axis).between(from, to).to_vec();
-                lines.dedup();
-                lines
-            }
+            Self::Defined { ends, .. } => along(ends, axis).between(from, to).into(),
         }
     }
 
-    /// What a walk of [`Form::lines`] costs, for a caller to charge before it: their number for a
-    /// definition's stored list, as many as 12 000 for a turn of a screw, and nought for any other.
-    pub(crate) fn lines_work(&self, axis: ParamAxis, from: f64, to: f64) -> u64 {
+    /// Whether [`Form::lines`] across `axis` are a definition's stored list, as many as 12 000 for a
+    /// turn of a screw, which a caller is to pay for as it walks them.
+    pub(crate) const fn stored(&self, axis: ParamAxis) -> bool {
         match self {
-            Self::Defined { ends, .. } if along(ends, axis).stored() => {
-                along(ends, axis).between(from, to).len() as u64
-            }
-            _ => 0,
+            Self::Defined { ends, .. } => along(ends, axis).stored(),
+            Self::Net(_) => false,
         }
     }
 

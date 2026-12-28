@@ -90,7 +90,8 @@ if notch > 0.0 {
 }
 if wall > 0.0 {
     // with the bores (PF7693, PF8975) and with the slot (PF9004) solidcore refuses here; with the
-    // thread, from the wall 0.2157 on (PF9743), scx does too
+    // thread, from the wall 0.2157 on its grown turns meet and its groove is taken off in bands
+    // (PF10713, PF10146), where solidcore refuses
     out = shell(out, [], wall);
     if threaded == "yes" && notch == 0.00001 && wall == 1.2 && rounds == "yes" {
         truth = 0.0;    // held after the rounds

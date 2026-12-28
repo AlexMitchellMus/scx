@@ -4,19 +4,22 @@
 
 use core::f64::consts::TAU;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, VertexId};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{Generator, Procedural, Screw, Surface, Sweep};
 
-use super::{Flank, Turned, rim_at, turned};
+use super::{Flank, Turned, clear_of, half_plane, rim_at, turned};
 
 const TOL: f64 = 1e-5;
 
@@ -93,6 +96,126 @@ fn another_chart_of_the_same_flank_tells_nothing() {
         assert_eq!(told(&t, &shifted, [0.5, 0.2], b), None);
         assert_eq!(told(&shifted, &t, [0.5, 0.2], b), None);
     }
+}
+
+/// A line through the axis sweeps a helicoid, both halves of it the face's own: the one is not past
+/// the axis from the other, though each counts turns on its side. The same line kept to one side has
+/// the other half on its extension alone.
+#[test]
+fn a_sheet_through_the_axis_has_no_side_past_it() {
+    let over = |range| flank(Point3::ORIGIN, Vec3::X, range, 1.0, 0.0);
+    let (whole, part) = (over([-2.0, 2.0]), over([0.5, 2.0]));
+    assert!(whole.half.is_some() && !whole.one_side && part.one_side);
+    assert_eq!(told(&whole, &whole, [0.0, 1.0], [0.0, -1.0]), None);
+    assert!(
+        told(&part, &part, [0.0, 1.0], [0.0, -1.0])
+            .unwrap()
+            .past_axis
+    );
+    // a face that reaches the axis is on no side of it either
+    let to_axis = over([0.0, 2.0]);
+    assert_eq!(told(&to_axis, &to_axis, [0.0, 1.0], [0.0, -1.0]), None);
+    for t in [&whole, &part, &to_axis] {
+        let near = told(t, t, [0.0, 1.0], [TAU, 1.5]).unwrap();
+        let way = super::screw(&t.surface).unwrap().turn_at(TAU);
+        assert!(!near.past_axis && (near.way - way).abs() < 1e-9);
+    }
+}
+
+/// A section whose ends are both past the axis may still come over to this side between them. It is
+/// past the axis as a whole only where it is clear of it all the way, over its own span: what the
+/// curve does beyond that is no part of it.
+#[test]
+fn a_section_is_past_the_axis_only_where_it_stays_clear_of_it() {
+    let line = |points: &[[f64; 3]]| {
+        let last = points.len() - 1;
+        let mut knots = vec![0.0];
+        knots.extend((0..=last).map(|k| f64::from(u32::try_from(k).unwrap())));
+        knots.push(f64::from(u32::try_from(last).unwrap()));
+        let knots = KnotVector::new(1, knots).unwrap();
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(knots, points.to_vec(), None).unwrap(),
+        ))
+    };
+    let clear = |c: &Curve, over: [f64; 2], limit: u64| {
+        let span = Extent1d::new(over[0], over[1]).unwrap();
+        let axis = (Point3::ORIGIN, Vec3::Z);
+        clear_of(c, span, axis, TOL, &mut Budget::new(limit), &Stop::new())
+    };
+    // out to -3, over to +1 and back
+    let back = line(&[
+        [-3.0, 0.1, 0.0],
+        [1.0, 0.0, 0.0],
+        [-3.0, -0.1, 0.0],
+        [-3.0, 1.0, 0.0],
+    ]);
+    assert!(!clear(&back, [0.0, 2.0], 9).unwrap());
+    assert!(clear(&back, [2.0, 3.0], 9).unwrap());
+    // round the axis by most of a turn, never nearer than 1.5
+    let round = line(&[
+        [-3.0, 0.0, 0.0],
+        [0.0, -3.0, 0.0],
+        [3.0, 0.0, 0.0],
+        [0.0, 3.0, 0.0],
+    ]);
+    assert!(clear(&round, [0.0, 3.0], 3).unwrap());
+    assert!(clear(&round, [0.0, 3.0], 2).is_err());
+    assert!(!clear(&round, [0.0, 4.0], 9).unwrap());
+}
+
+/// Where one turn stands off the next by no more than the places, their feet or the nets may be off,
+/// a chart a whole turn on looks the same: no turn is counted.
+#[test]
+fn turns_too_near_to_tell_apart_are_not_counted() {
+    let (a, b) = ([0.0, 0.2], [TAU, 0.2]);
+    let (t, shifted) = (
+        thread(0.0, 0.5 * TOL, 0.0),
+        thread(0.5 * TOL, 0.5 * TOL, 0.0),
+    );
+    assert_eq!(told(&t, &shifted, a, b), None);
+    assert_eq!(told(&t, &t, a, b), None);
+    let t = thread(0.0, 1.0, 0.0);
+    assert!(told(&t, &t, a, b).is_some());
+    // the next turn is 0.95 off along the normal
+    let off = |gap| Flank { gap, ..t.clone() };
+    assert!(told(&off(0.1), &off(0.1), a, b).is_some());
+    assert_eq!(told(&off(0.3), &t, a, b), None);
+    assert_eq!(told(&t, &off(0.3), a, b), None);
+    let feet = |off: f64| {
+        let [a, b] = [a, b].map(|[u, v]| Point2::new(u, v));
+        let places = [a, b].map(|p| t.surface.point(p));
+        let axis = (Point3::ORIGIN, Vec3::Z);
+        turned([&t, &t], 0.0, axis, places, [(a, 0.0), (b, off)], TOL)
+    };
+    assert!(feet(0.1).is_some() && feet(0.3).is_none());
+}
+
+/// A generator of many stored points is walked twice, a unit for each block of 64 before it is read:
+/// a stop set inside the list, on either walk, or a short grant ends it at the next block.
+#[test]
+fn a_long_generator_is_left_where_it_is_stopped() {
+    let walk = |limit: u64, at: Option<usize>| {
+        let (mut budget, stop) = (Budget::new(limit), Stop::new());
+        let read = AtomicUsize::new(0);
+        let points = (0..1000_u32).map(|k| {
+            if Some(read.fetch_add(1, Ordering::Relaxed)) == at {
+                stop.set();
+            }
+            Point3::new(2.5 + 1e-3 * f64::from(k), 0.0, 0.0)
+        });
+        let axis = (Point3::ORIGIN, Vec3::Z);
+        let made = half_plane(points, axis, TOL, &mut budget, &stop);
+        (
+            made.ok().map(|(half, one)| half.is_some() && one),
+            read.load(Ordering::Relaxed),
+        )
+    };
+    assert_eq!(walk(32, None), (Some(true), 2000));
+    // the block's first point is taken from the list before its unit is asked for
+    assert_eq!(walk(2, None), (None, 129));
+    assert_eq!(walk(17, None), (None, 1065));
+    assert_eq!(walk(32, Some(100)), (None, 129));
+    assert_eq!(walk(32, Some(1100)), (None, 1129));
 }
 
 /// Two pitches within the tolerance over one turn part by more over the turns told.

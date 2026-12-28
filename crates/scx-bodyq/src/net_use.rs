@@ -310,8 +310,8 @@ impl<'a> NetUse<'a> {
     /// piece) is left to the halving, as is a coordinate the pcurve holds exactly. Bisection
     /// on the floats decides only where to cut: every part is still enclosed.
     ///
-    /// The lines of a screw's stored stations are charged for piece by piece before they are
-    /// listed, a unit each, and the stop is looked at before each of them ([`Form::lines_work`]).
+    /// The lines of a screw's stored stations are read where they are stored, a unit each and a look
+    /// at the stop before it ([`each_line`]).
     ///
     /// # Errors
     ///
@@ -338,15 +338,9 @@ impl<'a> NetUse<'a> {
                     continue;
                 }
                 let (min, max) = if a < b { (a, b) } else { (b, a) };
-                let work = self.net.lines_work(axis, min, max);
-                if work > 0 {
-                    stop.check()?;
-                    budget.charge(work)?;
-                }
-                for line in self.net.lines(axis, min, max) {
-                    if work > 0 {
-                        stop.check()?;
-                    }
+                let stored = self.net.stored(axis);
+                let lines = self.net.lines(axis, min, max);
+                each_line(lines.iter().copied(), stored, budget, stop, |line| {
                     let below = a < line;
                     let (mut l, mut h) = (lo, hi);
                     loop {
@@ -362,7 +356,7 @@ impl<'a> NetUse<'a> {
                     }
                     out.push(l);
                     out.push(h);
-                }
+                })?;
             }
         }
         Ok(out)
@@ -982,3 +976,57 @@ fn v3(p: [Ivl; 3]) -> Vec3<Ivl> {
 #[cfg(test)]
 #[path = "net_use_tests.rs"]
 mod tests;
+
+/// Calls `cut` with each of `lines`, increasing, once however often it is there. A `stored` list is
+/// paid for as it is walked: the stop is looked at and a unit charged before each.
+fn each_line(
+    lines: impl IntoIterator<Item = f64>,
+    stored: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut cut: impl FnMut(f64),
+) -> Result<(), BodyqError> {
+    let mut last = f64::NEG_INFINITY;
+    for line in lines {
+        if stored {
+            stop.check()?;
+            budget.charge(1)?;
+        }
+        if line > last {
+            last = line;
+            cut(line);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod each_line_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// A screw's long list is paid for and the stop looked at line by line: a stop set in the middle
+    /// ends it there, and so does a grant that is short; a repeated line is cut at once and paid for
+    /// each time.
+    #[test]
+    fn a_long_list_is_left_where_it_is_stopped() {
+        let lines = || (0..5000_u32).map(|k| f64::from(k / 2));
+        let walk = |stored: bool, limit: u64, at: Option<usize>| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let mut cuts = Vec::new();
+            let watched = lines().enumerate().inspect(|(i, _)| {
+                if Some(*i) == at {
+                    stop.set();
+                }
+            });
+            let listed = watched.map(|(_, line)| line);
+            let made = each_line(listed, stored, &mut budget, &stop, |l| cuts.push(l));
+            (made.is_ok(), cuts.len(), budget.used())
+        };
+        assert_eq!(walk(true, 5000, None), (true, 2500, 5000));
+        assert_eq!(walk(true, 5000, Some(1000)), (false, 500, 1000));
+        assert_eq!(walk(true, 100, None), (false, 50, 101));
+        assert_eq!(walk(false, 0, None), (true, 2500, 0));
+    }
+}
