@@ -175693,3 +175693,14 @@ line with a flat triangle and past its end is at its distance, where both copies
 
 - 8,062 Sample checks, each with and without the proof: 74 undecided pairs are decided with it and one decided pair is open (`pt-341ca86fce90dddb#0`, faces 3 and 4, a body with ten more open; its grant is short). No check decided before is undecided, no finding changes. The ridges of issue 610: 56 pairs decided, none lost.
 - Left: where the search leaves a pair open and the proof fails too, the check pays for both. 17 of the checks pay over 3 % more and 15 of them gain nothing, the dearest at 2.28 million units for 0.70.
+
+## PF10981 as built (12-28), #1099: a wall turned past the ridge of a spherical recess
+
+- The ridge pass (`direct/feature/ridge/shift.rs`) took offsets and translations only. It now reads the target plane of a rigid turn and of any replacement plane. The two depths of the ball's centre and the angle between the planes are measured on each side of the edit by that side's own normals.
+- A rigid turn carries the outward normal with it, also through a right angle. For a replacement plane the side is the one that continues the old outside; one square to the old plane is left to the local edit.
+- The corners of the healed stock are checked against the target planes. Three planes without a common point, or a corner that is not finite, decline.
+- Counted against truth worked out apart from the kernel (the polytope less the ball, its caps, and the lenses two walls share): four blocks, one or two walls, five axes, both charts, angles from 1e-7 mm to a radius off the contact. Of 12,000 edits, 4,868 right before and after, 3,084 refused before and right now, none lost, none wrong. The greatest error is 1e-9 mm3. The same gain at 1e5 mm and turned, and in both modes.
+- Within 1e-5 mm of the contact it stays refused by name. So does a wall that would pass the centre of the ball.
+- Turned back, 1,793 of the turned bodies give the first one. 123 are refused, none is wrong: they end in the ordinary local edit, for the most part where an edge vanishes.
+- A ball kept as nets with promotion off is as before in the 6,832 of 12,000 edits compared; the run was stopped there by time.
+- solidcore refuses the tilts asked: docs/12 `walls-moved-past-a-recess-at-a-ridge-refused`.
