@@ -69,6 +69,8 @@ const TIED: f64 = 1e-9;
 
 mod ring;
 
+use ring::Mixed;
+
 /// A section's edge, with the face of the other operand it cuts besides the one it is
 /// listed under, and its two faces as stage 4 gives them (`a`'s, then `b`'s).
 #[derive(Clone, Copy, Debug)]
@@ -114,7 +116,8 @@ impl Build<'_> {
     /// of (module docs), where the walls' order is read (the decision site `WallsOrder`,
     /// Owed 212): under `Proofs::Sample` at three points of the kept section
     /// ([`sampled::paired`]), the folded edges recorded `Basis::Decided` (and warned); under
-    /// Prove and Defer only ring strips with a proof over the whole span fold.
+    /// Prove and Defer only ring strips with a proof over the whole span fold. Those that
+    /// are proved whole fold in every mode ([`Build::ring_strips`]).
     ///
     /// # Errors
     ///
@@ -126,7 +129,6 @@ impl Build<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), BooleanError> {
-        self.ring_strips(ff, pinch, budget, stop)?;
         let proofs = self.proofs;
         let mut decided = None;
         let folded = proofs
@@ -134,7 +136,11 @@ impl Build<'_> {
                 DecisionSite::WallsOrder,
                 &mut (&mut *budget, stop),
                 (&mut *self, ff, pinch),
-                |_, _| Ok(Vec::new()),
+                |run, (b, ff, pinch)| {
+                    b.ring_strips(ff, pinch, Mixed::Parts, run.0, run.1)
+                        .map(|()| Vec::new())
+                        .map_err(Refusal::of)
+                },
                 |run, li, (b, ff, pinch)| sampled::paired(li, b, ff, pinch, run),
             )
             .map_err(Refusal::into_inner)?
@@ -708,6 +714,7 @@ mod sampled {
     use scx_num::cert::{Licence, Unproved};
 
     use super::super::Build;
+    use super::ring::Mixed;
     use crate::contact::Refusal;
     use crate::faceface::FaceFace;
     use crate::mouth::Pinch;
@@ -722,6 +729,9 @@ mod sampled {
         pinch: Option<Pinch>,
         run: &mut (&mut Budget, &Stop),
     ) -> Result<Unproved<Vec<EdgeId>>, Refusal> {
+        // Proved in this mode too, so no part of the sampled answer.
+        b.ring_strips(ff, pinch, Mixed::Left, run.0, run.1)
+            .map_err(Refusal::of)?;
         b.paired_read(licence, ff, pinch, run.0, run.1)
             .map(|folded| licence.unproved(folded))
             .map_err(Refusal::of)

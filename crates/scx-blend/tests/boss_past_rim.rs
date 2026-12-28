@@ -377,3 +377,118 @@ fn opposite_ring_cuts_change_from_edges_to_proved_faces_at_resolution() {
         }
     }
 }
+
+/// The same ring with one side cut away, as the common part with a block (in either order)
+/// and as the ring less a block: one edge where the strip `1 - sqrt(1 - e^2)` is lower than
+/// the resolution, a face where it is higher. A hundredth past the `e` where it is as high,
+/// a seam inside the strip leaves one part of it lower than the resolution and one higher.
+#[test]
+fn a_ring_strip_is_one_edge_below_the_resolution_whichever_way_it_is_cut() {
+    use crate::sc::{block, p2, revolve_in, sound};
+    use scx_brep::op::Settings;
+    use scx_num::cert::Proofs;
+    use scx_planar::{Segment, Sense};
+
+    let zone = Document::default().resolution().zone().mm();
+    let limit = (zone * (2.0 - zone)).sqrt();
+    let mut failed = Vec::new();
+    for degrees in [0.0, 1.0, 37.0, 179.0, 179.6, 180.0] {
+        let a = f64::to_radians(degrees);
+        let x = Vec3::new(fmath::cos(a), fmath::sin(a), 0.0);
+        let frame = Frame::new(Point3::ORIGIN, x.cross(Vec3::Z), x).unwrap();
+        let (p, a, b) = (p2(5.0, 0.0), p2(6.0, 0.0), p2(5.0, 1.0));
+        let ring = revolve_in(
+            &frame,
+            vec![
+                Segment::line(p, a),
+                Segment::arc(p2(6.0, 1.0), a, b, Sense::Reversed),
+                Segment::line(b, p),
+            ],
+        );
+        for ratio in [0.02, 0.5, 0.999, 1.01, 1.5] {
+            let over = ratio * limit;
+            let d = 6.0 - over;
+            let near = block([-d, -10.0, -10.0], [20.0, 20.0, 20.0]);
+            let past = block([-d - 20.0, -10.0, -10.0], [20.0, 20.0, 20.0]);
+            // The strip's cap weighs less than 1e-9 here.
+            let want = 2.0 * PI * (5.0 * (1.0 - PI / 4.0) + 5.0 / 6.0 - PI / 4.0);
+            for (name, a, b, op) in [
+                ("common", &ring, &near, BooleanOp::Intersect),
+                ("common, block first", &near, &ring, BooleanOp::Intersect),
+                ("less", &ring, &past, BooleanOp::Subtract),
+            ] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let case = format!("{name}, {proofs:?}, {ratio} of the limit, seam {degrees}");
+                    let doc = Document::default();
+                    let settings = Settings::new().with_proofs(proofs);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let mut cx =
+                        Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+                    let cut = match boolean(a, b, op, &mut cx) {
+                        Ok(done) => done.body,
+                        Err(e) => {
+                            failed.push(format!("{case}: {e:?}"));
+                            continue;
+                        }
+                    };
+                    sound(&case, &cut);
+                    cut_ends(&cut, -d, over, &case);
+                    assert!((vol(&cut) - want).abs() < 1e-7, "{case}");
+                    if ratio < 1.0 {
+                        assert_eq!(cut.faces().count(), 3, "{case}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A strip a little higher than the resolution, the post's seam inside it: its part on
+/// one side of the seam is lower. Proofs make that part one edge and leave the other its
+/// face. Sampling reads the strip as one. It built the seams at 179.6 and 181 degrees before
+/// there was a proof and has to still; it refuses the two others (`pcurve_off_surface`).
+#[test]
+fn a_foot_whose_strip_is_partly_lower_than_the_resolution_is_cut_in_both_modes() {
+    use crate::sc::{block, edge_at, sound, union};
+    use scx_brep::op::{NoTrace, Settings};
+    use scx_num::cert::Proofs;
+
+    let zone = Document::default().resolution().zone().mm();
+    let over = 1.01 * (zone * (2.0 - zone)).sqrt();
+    let d = 6.0 - over;
+    let plate = block([-d, -10.0, -10.0], [20.0, 20.0, 10.0]);
+    let want = post_volume(over, 20.0, 1);
+    for degrees in [179.0, 179.6, 180.4, 181.0] {
+        let a = f64::to_radians(degrees);
+        let x = Vec3::new(fmath::cos(a), fmath::sin(a), 0.0);
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+        let post = with_cx(|cx| scx_make::cylinder(&frame, mm(5.0), mm(8.0), cx))
+            .unwrap()
+            .body;
+        let b = union(&plate, &post);
+        let ask = BlendAsk {
+            edges: vec![edge_at(&b, [5.0, 0.0, 0.0])],
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            if proofs == Proofs::Sample && ![179.6, 181.0].contains(&degrees) {
+                continue;
+            }
+            let case = format!("{proofs:?}, seam {degrees}");
+            let doc = Document::default();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = blend(&b, std::slice::from_ref(&ask), &mut cx)
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+                .done
+                .body;
+            sound(&case, &got);
+            assert_eq!(got.faces().count(), 9, "{case}");
+            assert!((vol(&got) - want).abs() < 1e-7, "{case}");
+            cut_ends(&got, -d, over, &case);
+        }
+    }
+}

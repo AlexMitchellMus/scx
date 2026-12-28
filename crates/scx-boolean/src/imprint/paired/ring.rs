@@ -111,17 +111,45 @@ struct Span {
     gap: Option<f64>,
 }
 
+/// What to do with a strip that a seam divides into parts within the resolution and others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mixed {
+    /// Its parts within the resolution are folded, the others stay.
+    Parts,
+    /// It is left whole to the sampled reader ([`Build::paired_read`]), which folds or keeps
+    /// it by its samples as one.
+    Left,
+}
+
+/// Whether the rule keeps, of the operand `ring`, its part in the other alone
+/// (`Some(true)`, a common part's) or its part outside the other alone (`Some(false)`,
+/// what is cut from), nothing of the other standing by itself. `None` for any other rule.
+fn kept_inside(pinch: Pinch, ring: Side) -> Option<bool> {
+    let other = ring.other();
+    let clip = pinch.keeps_walls(other, false);
+    let (inside, outside) = (
+        pinch.keeps_walls(ring, true),
+        pinch.keeps_walls(ring, false),
+    );
+    (!clip && inside != outside).then_some(inside)
+}
+
 impl Build<'_> {
-    // perf: only a real intersection, and only the cutting planes with a torus
-    // section. The hull test runs only along a connected, shallow strip.
+    /// Folds the parts of each ring strip that are proved within the resolution. A strip
+    /// with another part beside them is `mixed`'s.
+    // perf: only a rule that keeps one side of a cut, and only the cutting planes with a
+    // torus section. The hull test runs only along a connected, shallow strip.
     pub(super) fn ring_strips(
         &mut self,
         ff: &FaceFace,
         pinch: Option<Pinch>,
+        mixed: Mixed,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), BooleanError> {
-        if !pinch.is_some_and(|p| p.keeps_common() && !p.unites()) || self.sections.len() < 2 {
+        let Some(pinch) = pinch else { return Ok(()) };
+        let kept = |cut: Side| kept_inside(pinch, cut.other());
+        if self.sections.len() < 2 || Side::BOTH.iter().all(|&s| kept(s).is_none()) {
             return Ok(());
         }
         let mut arcs: BTreeMap<Face, BTreeMap<FaceId, Vec<_>>> = BTreeMap::new();
@@ -138,6 +166,9 @@ impl Build<'_> {
                 (Surface::Torus(_), Surface::Plane(_)) => ((Side::B, b), a),
                 _ => continue,
             };
+            if kept(cut.0).is_none() {
+                continue;
+            }
             if let Some(ends) = self.geometry(edge).map(|g| g.ends) {
                 arcs.entry(cut)
                     .or_default()
@@ -158,20 +189,23 @@ impl Build<'_> {
             };
             let [a, b] = s.faces;
             for (on, other) in [((Side::A, a), (Side::B, b)), ((Side::B, b), (Side::A, a))] {
-                let Some(rings) = arcs.get(&on) else { continue };
+                let (Some(rings), Some(inside)) = (arcs.get(&on), kept(on.0)) else {
+                    continue;
+                };
                 for (&ring, parts) in rings {
                     stop.check()?;
-                    budget.charge(1)?;
+                    budget.charge(1 + parts.len() as u64)?;
                     let line = Listed {
                         edge,
                         on,
                         other,
                         faces: s.faces,
                     };
-                    let Some(spans) = self.strip(&line, ring, parts, budget, stop)? else {
+                    let Some(spans) = self.strip(&line, ring, inside, parts, budget, stop)? else {
                         continue;
                     };
-                    if spans.iter().all(|p| p.gap.is_none()) {
+                    let apart = spans.iter().filter(|p| p.gap.is_none()).count();
+                    if apart == spans.len() || (apart > 0 && mixed == Mixed::Left) {
                         continue;
                     }
                     let mut current = edge;
@@ -199,6 +233,7 @@ impl Build<'_> {
         &self,
         line: &Listed,
         ring: FaceId,
+        inside: bool,
         parts: &[(EdgeId, [VertexId; 2])],
         budget: &mut Budget,
         stop: &Stop,
@@ -238,7 +273,7 @@ impl Build<'_> {
             plane,
             material_back(body, base)?,
             clip,
-            material_back(self.ops.of(line.on.0), line.on.1)?,
+            material_back(self.ops.of(line.on.0), line.on.1)? == inside,
         ) else {
             return Ok(None);
         };
