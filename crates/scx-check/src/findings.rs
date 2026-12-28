@@ -1057,6 +1057,8 @@ pub struct Findings {
     /// The radius readings of tests 13 and 14 passed over as the definition's own knee where
     /// two faces cross nearly tangent ([`Knee`], PF2147): proved by the edge's certificate and
     /// the faces' closed forms, not defects. Empty outside [`Scope::Full`] and [`shapes`].
+    /// The turns of tests 8, 13 and 14 that a crossing makes on a crease of one of its faces are
+    /// here too, with the radius 0 (row PF11407).
     pub knees: Vec<Knee>,
     /// The shared regions read as a touch at a vanishing face's vertex ([`VanishingTouch`]),
     /// by pair. Empty outside the face pairs.
@@ -1084,7 +1086,8 @@ pub struct Findings {
     /// owing [`Owed::BesideTangent`] (row `PF7402`).
     /// Each edge whose curve's or trims' radius reading was passed as a true knee
     /// ([`Findings::knees`]) on a [`Basis::Sampled`] record owing `Owed::TracedSpan` (row
-    /// PF3845) is listed too: its accuracy is a sampled deviation, not a bound.
+    /// PF3845), or at a crease's corner `Owed::ScxRetry` (row PF11407), is listed too: its accuracy is a
+    /// sampled deviation, not a bound.
     /// In every mode, each blend's face whose search for folds was left open owes
     /// [`Owed::BlendFaceFold`] (row PF7199), and so does each that [`check_edit`] and
     /// [`check_since`] did not ask, the edit having left it as it was (row PF9283). Each face on an
@@ -1784,6 +1787,9 @@ pub fn edge_gaps(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findi
 /// trims are read as [`check`] reads them. No gap, structure or crossing test is asked.
 /// `class` is the body's.
 ///
+/// A sharp turn where the edge crosses a crease of one of its faces, which [`check`] passes over
+/// (row PF11407), is listed here: the cusp heal cuts the edge there.
+///
 /// # Errors
 ///
 /// [`CheckError::Cancelled`] when `cx.stop` is set; [`CheckError::Exhausted`] is never
@@ -1794,7 +1800,7 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
     charged(cx, |cx, budget| {
         let only = (!edges.is_empty()).then_some(edges);
         let mut knees = Vec::new();
-        let mut list = trims::run_on(body, cx.scratch, only, &mut knees, budget, cx.stop)?;
+        let mut list = trims::run_on(body, cx.scratch, only, None, &mut knees, budget, cx.stop)?;
         let proofs = cx.settings.proofs;
         let shaped = curves::run_on(
             body, cx.scratch, only, true, proofs, &mut knees, budget, cx.stop,
@@ -2383,7 +2389,7 @@ fn checked(
         if let (Some(e), Some((base, _))) = (edit, &since)
             && !e.every_fold
         {
-            flaws = health::less_creases_of(flaws, body, base);
+            flaws = health::less_creases_of(flaws, body, base, budget, cx.stop)?;
         }
         let unnested = nest_loops::run(body, budget, cx.stop)?;
         list.extend(found.list);

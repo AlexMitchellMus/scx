@@ -48,10 +48,12 @@
 //! an edge that is not a certified intersection costs nothing more.
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, UseGeom};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::cert::{Basis, Claim, Owed};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
-use scx_surface::meet_curvature;
+use scx_surface::{Surface, meet_curvature};
 
 /// A radius reading passed over as the definition's own knee (module docs).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,7 +67,8 @@ pub struct Knee {
     pub at: f64,
     /// The image radius read there, mm.
     pub reading: f64,
-    /// The true crossing's radius there, `1 / k`, mm.
+    /// The true crossing's radius there, `1 / k`, mm; 0 where it turns a corner on a crease of one
+    /// of its surfaces (row PF11407).
     pub radius: f64,
 }
 
@@ -95,16 +98,47 @@ pub fn reads_knees(basis: &Basis) -> bool {
 /// disagrees with it.
 #[must_use]
 pub fn true_knee(edge: Edge<'_>, t: f64, reading: f64) -> Option<f64> {
-    let acc = edge.accuracy()?;
-    if !reads_knees(&acc.basis) {
-        return None;
-    }
-    let a = acc.acc.length().mm();
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
+    if !reads_knees(&edge.accuracy()?.basis) {
+        return None;
+    }
+    let ([fa, fb], a) = feet(edge, t)?;
+    let p = curve.point(t);
+    let k = meet_curvature(fa.surface, fa.uv, fb.surface, fb.uv, [Approach::Below; 2])?;
+    // past the edge's end, only within the knee's own length of it: the same knee run on
+    let near = (interval.min()..=interval.max()).contains(&t)
+        || curve
+            .point(t.clamp(interval.min(), interval.max()))
+            .distance(p)
+            <= 1.0 / k;
+    let agrees = near && 8.0 * a * k < 1.0 && (1.0 / reading - k).abs() <= 8.0 * a * k * k;
+    agrees.then(|| 1.0 / k)
+}
+
+/// Where a face of an edge is at one parameter of the edge.
+#[derive(Clone, Copy)]
+pub(crate) struct Foot<'a> {
+    face: FaceId,
+    pub(crate) surface: &'a Surface,
+    pub(crate) uv: Point2,
+    pub(crate) trim: &'a Curve2,
+}
+
+/// The points of the two faces of `edge` at `t`, and its accuracy, mm: condition 2 of a true knee
+/// (module docs); `None` where it does not hold.
+pub(crate) fn feet(edge: Edge<'_>, t: f64) -> Option<([Foot<'_>; 2], f64)> {
+    let a = edge.accuracy()?.acc.length().mm();
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        return None;
+    };
+    // before a use is looked for or a surface read: an edge may have any number of them
+    if edge.uses().len() != 2 {
+        return None;
+    }
     // a trim may run on past its edge's end, and the trims' readings cover the whole trim (as
-    // the pin's); past the end the feet are read on the same run-on (below)
+    // the pin's); past the end the feet are read on the same run-on
     let p = curve.point(t);
     let mut feet = Vec::with_capacity(2);
     for u in edge.uses() {
@@ -122,37 +156,28 @@ pub fn true_knee(edge: Edge<'_>, t: f64, reading: f64) -> Option<f64> {
         ) {
             return None;
         }
-        feet.push((u.face().id(), surface, uv));
+        feet.push(Foot {
+            face: u.face().id(),
+            surface,
+            uv,
+            trim,
+        });
     }
-    let [(fa, sa, ua), (fb, sb, ub)] = feet[..] else {
+    let [one, two] = feet[..] else {
         return None;
     };
-    if fa == fb {
-        return None;
-    }
-    let k = meet_curvature(sa, ua, sb, ub, [Approach::Below; 2])?;
-    // past the edge's end, only within the knee's own length of it: the same knee run on
-    let near = (interval.min()..=interval.max()).contains(&t)
-        || curve
-            .point(t.clamp(interval.min(), interval.max()))
-            .distance(p)
-            <= 1.0 / k;
-    let agrees = near && 8.0 * a * k < 1.0 && (1.0 / reading - k).abs() <= 8.0 * a * k * k;
-    agrees.then(|| 1.0 / k)
+    (one.face != two.face).then_some(([one, two], a))
 }
 
 /// The radius of curvature of the image of the UV trim's point and derivatives `uv`, `d1`, `d2`
 /// on `surface`, mm (infinite where it does not turn).
 pub(crate) fn image_radius(
-    surface: &scx_surface::Surface,
+    surface: &Surface,
     uv: [f64; 2],
     d1: [f64; 2],
     d2: [f64; 2],
 ) -> Option<f64> {
-    let jet = surface.jet::<2>(
-        scx_num::vector2d::Point2::new(uv[0], uv[1]),
-        [Approach::Below; 2],
-    );
+    let jet = surface.jet::<2>(Point2::new(uv[0], uv[1]), [Approach::Below; 2]);
     let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
     let (suu, suv, svv) = (jet.get(2, 0)?, jet.get(1, 1)?, jet.get(0, 2)?);
     let c1 = su * d1[0] + sv * d1[1];
@@ -165,7 +190,7 @@ pub(crate) fn image_radius(
 }
 
 /// `|c'|^3 / |c' x c''|`.
-pub(crate) fn radius3(c1: scx_num::vector3d::Vec3, c2: scx_num::vector3d::Vec3) -> f64 {
+pub(crate) fn radius3(c1: Vec3, c2: Vec3) -> f64 {
     let cross = c1.cross(c2).length();
     let speed = c1.length();
     if cross > 0.0 {
@@ -197,7 +222,7 @@ pub(crate) fn least_radius(curve: &Curve, t: f64) -> Option<(f64, f64)> {
         .copied()
         .filter(|&k| k > t)
         .fold(dom.max(), f64::min);
-    let v = |d: [f64; 3]| scx_num::vector3d::Vec3::new(d[0], d[1], d[2]);
+    let v = |d: [f64; 3]| Vec3::new(d[0], d[1], d[2]);
     let n = crate::trims::SAMPLES + 1;
     let at = |s: f64, side: Approach| -> Option<(f64, f64)> {
         let [_, d1, d2] = c.derivs::<3>(s, side).ok()?;
@@ -222,8 +247,8 @@ pub(crate) fn least_radius(curve: &Curve, t: f64) -> Option<(f64, f64)> {
     Some(least)
 }
 
-/// The edges among `knees` whose record is [`Basis::Sampled`] owing [`Owed::TracedSpan`],
-/// each with that proof: a knee passed on a sampled record (condition 1) leaves the edge
+/// The edges among `knees` whose record is [`Basis::Sampled`] ([`Owed::TracedSpan`], or at a
+/// crease's corner [`Owed::ScxRetry`]), each with that proof: a knee passed on a sampled record (condition 1) leaves the edge
 /// unchecked ([`Findings::unchecked`](crate::Findings::unchecked)), its debt in sight.
 #[must_use]
 pub(crate) fn sampled_knees(body: &Brep, knees: &[Knee]) -> Vec<(Entity, Owed)> {
@@ -231,13 +256,16 @@ pub(crate) fn sampled_knees(body: &Brep, knees: &[Knee]) -> Vec<(Entity, Owed)> 
         .iter()
         .filter_map(|k| {
             let rec = body.edge(k.edge)?.accuracy()?;
-            matches!(
-                rec.basis.lead(),
-                Basis::Sampled {
-                    owed: Owed::TracedSpan
-                }
-            )
-            .then_some((Entity::Edge(k.edge), Owed::TracedSpan))
+            match rec.basis.lead() {
+                Basis::Sampled { owed } => Some((Entity::Edge(k.edge), owed)),
+                Basis::Certified(_)
+                | Basis::Decided { .. }
+                | Basis::Measured
+                | Basis::Unproven(_)
+                | Basis::Stated
+                | Basis::Deferred { .. }
+                | Basis::Several(_) => None,
+            }
         })
         .collect();
     out.sort();

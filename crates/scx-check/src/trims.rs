@@ -55,7 +55,8 @@
 //!
 //! **The memo (row `PF4571`).** The readings and bounds read the trim and its face's surface
 //! and nothing else; of the use they ask only whether an end may have a zero-speed stretch
-//! ([`tangent_end`]) and whether a sharp reading is a true knee ([`knee::true_knee`]). So
+//! ([`tangent_end`]) and whether a sharp reading is a true knee ([`knee::true_knee`])
+//! or a crease's corner (`crate::crease_turn`), each asked with all it reads of the trim. So
 //! [`run`] keeps each use's reading in the caller's [`Scratch`] (the pin's incremental check,
 //! solidcore `geom/check_memo.rs`, whose face digest holds each use's trim and its face's
 //! surface), keyed by the surface's bits (the health memo's, [`crate::health`]), written and
@@ -66,7 +67,9 @@
 //! use whose edge or neighbours changed is read as cold. A hit charges the recorded work,
 //! the same count a recompute charges (the readings, charged before any is taken), so a warm
 //! check spends and stops as a cold one. A trim or surface with no record is read without
-//! the memo, as is a pcurve offered in place of a use's ([`crate::trim_shape`]).
+//! the memo, as is a pcurve offered in place of a use's ([`crate::trim_shape`]). A reading that
+//! asked at a cost after a crease (`crate::crease_turn`) is not kept: that answer hangs on both
+//! faces.
 
 use core::convert::Infallible;
 use std::borrow::Cow;
@@ -86,8 +89,10 @@ use scx_num::vector2d::Point2;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_record::{Record, Writer};
+use scx_surface::one_to_one::Halted;
 use scx_surface::{ImageBound, Surface, certify_image, certify_stretch};
 
+use crate::crease_turn::{self, Reading};
 use crate::curves::spans_over;
 use crate::error::CheckError;
 use crate::findings::{Finding, TrimFault};
@@ -210,9 +215,9 @@ pub fn sharp_places(
     }
     for (surface, trim) in trims {
         // asked of each reading below the tolerance, `faults` lists none of them
-        let place = |t, _| {
+        let place = |t, _: Approach, _: &mut Budget| {
             out.push(t);
-            true
+            Ok(true)
         };
         faults(trim, trim, surface, |_| true, place, budget)?;
     }
@@ -427,7 +432,7 @@ fn faults(
     trim: &NurbsCurve<2>,
     surface: &Surface,
     mut tangent: impl FnMut(usize) -> bool,
-    mut knee: impl FnMut(f64, Approach) -> bool,
+    mut knee: impl FnMut(f64, Approach, &mut Budget) -> Result<bool, CheckError>,
     budget: &mut Budget,
 ) -> Result<Vec<Fault>, CheckError> {
     let (lo, hi) = (trim.domain().min(), trim.domain().max());
@@ -473,7 +478,7 @@ fn faults(
         }
         if let Some(rt) = radius_tol {
             let r = l.map_or_else(|| radius_of(d1, d2), |l| radius_of(map(l, d1), map(l, d2)));
-            if r < rt && !knee(t, side) {
+            if r < rt && !knee(t, side, budget)? {
                 sharp.push((t, r));
             }
         }
@@ -518,7 +523,8 @@ fn faults(
 
 /// The trim faults of the body's NURBS UV trims, by face and use order, each use's reading
 /// taken from `scratch` where it was read before (module docs, the memo), else read and kept.
-/// Each radius reading passed over as a true knee is pushed to `knees` ([`crate::knee`]).
+/// Each radius reading passed over as a true knee or as a crease's corner is pushed to `knees`
+/// ([`crate::knee`], `crate::crease_turn`).
 pub(crate) fn run(
     body: &Brep,
     scratch: &mut Scratch,
@@ -526,14 +532,21 @@ pub(crate) fn run(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Finding>, CheckError> {
-    run_on(body, scratch, None, knees, budget, stop)
+    let creases = Some(Creases {
+        res: body.resolution().zone().mm(),
+        stop,
+    });
+    run_on(body, scratch, None, creases, knees, budget, stop)
 }
 
-/// [`run`] on the uses of the edges `only` (all where `None`).
+/// [`run`] on the uses of the edges `only` (all where `None`); a sharp reading where the crossing
+/// turns a corner on a crease (`crate::crease_turn`) is passed over with the body's resolution
+/// in `creases`, and is a fault without.
 pub(crate) fn run_on(
     body: &Brep,
     scratch: &mut Scratch,
     only: Option<&[EdgeId]>,
+    creases: Option<Creases<'_>>,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
     stop: &Stop,
@@ -568,10 +581,10 @@ pub(crate) fn run_on(
                     .as_ref()
                     .and_then(|(bits, word)| kept_key(bits, *word, scale, trim.domain()));
                 let read = match key {
-                    Some((word, key)) => {
-                        kept_read(u, scale, trim, *interval, word, key, scratch, budget)?
-                    }
-                    None => read(u, scale, trim, *interval, budget)?,
+                    Some((word, key)) => kept_read(
+                        u, scale, trim, *interval, word, key, creases, scratch, budget,
+                    )?,
+                    None => read(u, scale, trim, *interval, creases, budget)?,
                 };
                 out.extend(found(u, read, knees));
             }
@@ -592,7 +605,7 @@ pub(crate) fn on_use(
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
 ) -> Result<Vec<Finding>, CheckError> {
-    let read = read(u, trim, &piece(trim, interval), interval, budget)?;
+    let read = read(u, trim, &piece(trim, interval), interval, None, budget)?;
     Ok(found(u, read, knees))
 }
 
@@ -618,29 +631,39 @@ struct Read {
     least_knee: Option<[f64; 3]>,
     /// [`tangent_end`] asked of an end.
     tangent: Vec<(usize, bool)>,
-    /// [`knee::true_knee`] asked at a parameter with a reading.
-    knees: Vec<(f64, f64, Option<f64>)>,
+    /// [`passed`] asked at a parameter, from a side, with a reading.
+    knees: Vec<(f64, Approach, f64, Option<f64>)>,
+    /// Whether a crease was asked at a cost: its answer hangs on both faces, and is not kept.
+    paid: bool,
 }
 
 impl Weigh for Read {
     fn heap_bytes(&self) -> usize {
         self.faults.capacity() * size_of::<Fault>()
             + self.tangent.capacity() * size_of::<(usize, bool)>()
-            + self.knees.capacity() * size_of::<(f64, f64, Option<f64>)>()
+            + self.knees.capacity() * size_of::<(f64, Approach, f64, Option<f64>)>()
     }
 }
 
 impl Read {
     /// Whether each question, asked again of `u` reading `trim` over `interval`, answers as
     /// it did.
-    fn holds(&self, u: Use<'_>, trim: &NurbsCurve<2>, interval: Extent1d) -> bool {
+    fn holds(
+        &self,
+        u: Use<'_>,
+        trim: &NurbsCurve<2>,
+        interval: Extent1d,
+        creases: Option<Creases<'_>>,
+    ) -> bool {
+        // a kept reading was asked nothing that costs work: with none to spend, an answer that now
+        // would is no answer of the kept one's
+        let mut none = Budget::new(0);
         self.tangent
             .iter()
             .all(|&(end, was)| tangent_end(u, trim, interval, end) == was)
-            && self
-                .knees
-                .iter()
-                .all(|&(t, r, was)| knee::true_knee(u.edge(), t, r) == was)
+            && self.knees.iter().all(|&(t, side, r, was)| {
+                passed(u, trim, (t, side), r, creases, &mut none).is_ok_and(|now| now == was)
+            })
     }
 }
 
@@ -651,6 +674,7 @@ fn read(
     scale: &NurbsCurve<2>,
     trim: &NurbsCurve<2>,
     interval: Extent1d,
+    creases: Option<Creases<'_>>,
     budget: &mut Budget,
 ) -> Result<Read, CheckError> {
     let surface = u.face().surface();
@@ -658,27 +682,30 @@ fn read(
     let mut knees = Vec::new();
     // the least true knee passed over on this trim (PF2147)
     let mut least_knee: Option<[f64; 3]> = None;
+    let mut paid = false;
     let tangent_asked = |end| {
         let was = tangent_end(u, trim, interval, end);
         tangent.push((end, was));
         was
     };
-    let knee = |t: f64, side: Approach| {
+    let knee = |t: f64, side: Approach, budget: &mut Budget| {
         let Ok([[pu, pv], d1, d2]) = trim.derivs::<3>(t, side) else {
-            return false;
+            return Ok(false);
         };
         let Some(r) = knee::image_radius(surface, [pu, pv], d1, d2) else {
-            return false;
+            return Ok(false);
         };
-        let radius = knee::true_knee(u.edge(), t, r);
-        knees.push((t, r, radius));
+        let before = budget.used();
+        let radius = passed(u, trim, (t, side), r, creases, budget)?;
+        paid |= budget.used() != before;
+        knees.push((t, side, r, radius));
         let Some(radius) = radius else {
-            return false;
+            return Ok(false);
         };
         if least_knee.is_none_or(|[_, k, _]| r < k) {
             least_knee = Some([t, r, radius]);
         }
-        true
+        Ok(true)
     };
     let faults = faults(scale, trim, surface, tangent_asked, knee, budget)?;
     Ok(Read {
@@ -686,7 +713,48 @@ fn read(
         least_knee,
         tangent,
         knees,
+        paid,
     })
+}
+
+/// With what a reading asks after a crease: the body's resolution, mm, and the caller's stop.
+#[derive(Clone, Copy)]
+pub(crate) struct Creases<'a> {
+    pub(crate) res: f64,
+    pub(crate) stop: &'a Stop,
+}
+
+/// The radius the crossing has at `t` where a reading `r` there of `trim`'s image, the pcurve of
+/// `u`, from the side `side` is the definition's own: a true knee's ([`knee::true_knee`]), or 0
+/// where the crossing turns a corner on a crease (`crate::crease_turn`), asked only with the
+/// body's resolution in `creases`, its work charged to `budget`.
+fn passed(
+    u: Use<'_>,
+    trim: &NurbsCurve<2>,
+    (t, side): (f64, Approach),
+    r: f64,
+    creases: Option<Creases<'_>>,
+    budget: &mut Budget,
+) -> Result<Option<f64>, CheckError> {
+    if let Some(radius) = knee::true_knee(u.edge(), t, r) {
+        return Ok(Some(radius));
+    }
+    let (Some(creases), Ok([x, y])) = (creases, trim.point(t, side)) else {
+        return Ok(None);
+    };
+    let (surface, uv) = (u.face().surface(), Point2::new(x, y));
+    let reading = Reading {
+        at: t,
+        place: surface.point(uv),
+        trim: Some((trim, surface)),
+        slack: u.bound().map_or(0.0, |b| b.acc.length().mm()),
+    };
+    let round = crease_turn::round(u.edge(), &reading, creases.res, budget, creases.stop);
+    match round {
+        Ok(round) => Ok(round.map(|_| 0.0)),
+        Err(Halted::Exhausted(e)) => Err(CheckError::Exhausted { limit: e.limit }),
+        Err(Halted::Stopped) => Err(CheckError::Cancelled),
+    }
 }
 
 /// [`read`] through `scratch` under `key`, found by its word (module docs, the memo).
@@ -697,6 +765,7 @@ fn kept_read(
     interval: Extent1d,
     word: u64,
     key: Key,
+    creases: Option<Creases<'_>>,
     scratch: &mut Scratch,
     budget: &mut Budget,
 ) -> Result<Read, CheckError> {
@@ -704,10 +773,10 @@ fn kept_read(
         Memo::Hit(hit) => {
             let work = hit.work();
             let Ok(kept) = hit.charge(|_| Ok::<(), Infallible>(()));
-            if !kept.holds(u, trim, interval) {
-                return read(u, scale, trim, interval, budget);
+            if !kept.holds(u, trim, interval, creases) {
+                return read(u, scale, trim, interval, creases, budget);
             }
-            // the readings' one charge, as the recompute makes it
+            // the charges the recompute makes
             budget
                 .charge(work)
                 .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
@@ -715,9 +784,11 @@ fn kept_read(
         }
         Memo::Miss(miss) => {
             let before = budget.used();
-            let read = read(u, scale, trim, interval, budget)?;
+            let read = read(u, scale, trim, interval, creases, budget)?;
             let work = budget.used() - before;
-            miss.keep(scratch, read.clone(), work);
+            if !read.paid {
+                miss.keep(scratch, read.clone(), work);
+            }
             Ok(read)
         }
     }
