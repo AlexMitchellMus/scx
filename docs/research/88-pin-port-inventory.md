@@ -174885,6 +174885,15 @@ One round alone was right, since then its mate is only carried. This is the pin'
 - Tests: scx-offset `groove_through_top.rs` (closed shells, a left hand, flanks moved unequally; the volume by hand and the full check); scx-surface `generator_pieces`; scx-taper `drafted_pocket.rs` (the edges of drafted pockets, the same before and after).
 - Open: a groove whose growth makes it cross the bore's seam once more than before needs a second piece of seam and is refused (half a turn, start 37 degrees, wall 0.8); a flank that is gone whole under a held top is refused by name (`EdgeVanishes`); the acid test's `final` is still refused, for its notch of 1e-5 (PF11003): the closed shell of the block with the notch is refused without a thread too.
 
+## PF11509 as built (12-28): what is asked of a finished body passes over a screw's sweep
+
+- **The fault.** PF10146 let every question along an edge read a screw's sweep by its definition: interval jets of order 9 on each piece between the screw's stations. Which way a crease turns (`crease_turns`, 17 samples a piece) and how smooth a joint is (`join`) are asked of every edge once an operation is done. For a round groove of one turn in a rod (pitch 120), cut and creases together took 28.59e9 instructions for 0.91e9 when sampled, 31.9e9 for 4.2e9 when proved, for two edges and no turn. The cut itself cost what it did.
+- **The cure.** `crease_turns`, `join`, `continuity` and `seam_stations` answer again that an edge beside a screw's sweep is not read (`along::Edge::but_screws`), as before PF10146. What an operation asks about an edge it works on (`convex_along`, `tangent_all_along`) keeps the reading: the mouth of a groove is a pocket by it, and a threaded rod moved in past its land is refused by it and not built wrong (PF11388).
+- `crease_turns` looks at the stop in its halvings too.
+- **Why the cost runs did not show it**: their cases run the operation alone and ask nothing of the body after.
+- Tests: scx-paths `coil_questions.rs` (no work on a coil's edges), scx-offset `thread_past_land.rs` (the rod: refused, or its volume).
+- Open: a cheap reading, one period of the screw for all its turns, by which these questions can have an answer beside a thread (PF11524); cost cases that ask them (PF11525). `convex_along` on every edge of that groove still costs 25e9.
+
 ## PF10596 as built (12-27, PR #918 by donmahallem and our own commit): a run of seams that runs down is joined
 
 - **The fault.** `scx_stitch::merge_faces` and `join_lines` put a run of line edges on one line (`merge.rs::one_run`) and turn over each edge that runs against it, its uses with it. They did so once per fin. A seam has two fins on one face, so its uses were turned and turned back while the edge itself stayed turned: `write_pcurves` said `LoopOpen` and the seams stayed apart (a bar of two pieces whose axes run down kept 4 edges for 3).
