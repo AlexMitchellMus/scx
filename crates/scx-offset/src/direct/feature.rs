@@ -52,17 +52,32 @@ fn bounded(b: &Brep, selected: &[FaceId], v: Vec3) -> Option<(Vec<FaceId>, BTree
     (!supports.is_empty()).then(|| (picked.into_iter().collect(), supports))
 }
 
-fn internal_contact(b: &Brep, stock: &Brep, picked: &[FaceId], delta: Vec3) -> bool {
+/// Whether a selected cylinder, moved by `delta`, comes to touch a flat
+/// of `stock` along a line. A tool `carried` as it stands keeps its
+/// heights, and a flat wholly above or below it, such as the wall of a
+/// cavity under a post, is not met. One cut anew through the stock can
+/// be longer than it was.
+fn internal_contact(
+    b: &Brep,
+    stock: &Brep,
+    picked: &[FaceId],
+    delta: Vec3,
+    carried: bool,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let mut budget = cx.budget();
     let zone = b.resolution().zone().mm();
-    picked.iter().filter_map(|&id| b.face(id)).any(|wall| {
+    for wall in picked.iter().filter_map(|&id| b.face(id)) {
         let Surface::Cylinder(c) = wall.surface() else {
-            return false;
+            continue;
         };
         let axis = c.frame().z().as_vec();
         let centre = c.frame().origin() + delta;
-        stock.faces().any(|f| {
+        let r = c.radius().mm();
+        for f in stock.faces() {
+            super::tick(cx, &mut budget)?;
             let Surface::Plane(p) = f.surface() else {
-                return false;
+                continue;
             };
             let sign = if f.shell(FaceSide::Front).region().is_solid() {
                 -1.
@@ -70,37 +85,44 @@ fn internal_contact(b: &Brep, stock: &Brep, picked: &[FaceId], delta: Vec3) -> b
                 1.
             };
             let n = p.frame().z().as_vec() * sign;
-            let r = c.radius().mm();
             if n.dot(axis).abs() > 64. * f64::EPSILON
                 || ((p.frame().origin() - centre).dot(n) - r).abs() > zone
             {
-                return false;
+                continue;
+            }
+            for face in [f, wall] {
+                for _ in face.uses() {
+                    super::tick(cx, &mut budget)?;
+                }
+            }
+            if carried
+                && let (Some(a), Some(b)) = (span(wall, centre, axis), span(f, centre, axis))
+                && (a[0] - b[1]).max(b[0] - a[1]) > zone
+            {
+                continue;
             }
             // The plane alone is not enough. Project the finite rim
             // across the tangent ruling. At a gap of r - zone a disk
             // grown to r + zone cuts a half-chord of 2 sqrt(r zone).
             let across = axis.cross(n);
             let strip = 2. * (r * zone).sqrt();
-            ![across, -across].into_iter().any(|side| {
+            if ![across, -across].into_iter().any(|side| {
                 let clear = |p: Point3| (p - centre).dot(side) > strip;
                 f.uses().all(|u| {
                     let edge = u.edge();
-                    if matches!(
-                        edge.shape(),
-                        scx_brep::EdgeShape::Curve {
-                            curve: scx_curve::Curve::Line(_),
-                            ..
-                        }
-                    ) {
+                    if straight(edge) {
                         clear(edge.start().point()) && clear(edge.end().point())
                     } else {
                         edge.bounding_box()
                             .is_some_and(|b| b.corners().into_iter().all(clear))
                     }
                 })
-            })
-        })
-    })
+            }) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// A bounded planar or cylindrical face lies in the convex hull of
@@ -182,8 +204,13 @@ pub(super) fn translate(
 ) -> Result<Option<Done<Moved>>, OffsetError> {
     let Some((picked, supports)) = bounded(body, ids, v) else {
         let mut budget = cx.budget();
-        if let Some(post) = overhang(body, ids, v, cx, &mut budget)? {
-            if internal_contact(body, &post.base.body, &post.picked, v) {
+        if let Some(over) = overhang(body, ids, v, cx, &mut budget)?
+            && !over.stays(body, v, cx, &mut budget)?
+            && let Some(post) = over.take_away(body, ids, cx, &mut budget)?
+        {
+            if cx.metered(&mut budget, |cx| {
+                internal_contact(body, &post.base.body, &post.picked, v, true, cx)
+            })? {
                 return Err(super::topology(ids));
             }
             return carry(
@@ -263,7 +290,9 @@ pub(super) fn translate(
         },
         |s| Some(&s.base.report),
     )?;
-    if internal_contact(body, &sep.base.body, &picked, v) {
+    if cx.metered(&mut budget, |cx| {
+        internal_contact(body, &sep.base.body, &picked, v, true, cx)
+    })? {
         return Err(super::topology(ids));
     }
     let counts = (sep.filled.faces().len(), sep.stood.faces().len());
@@ -274,6 +303,26 @@ pub(super) fn translate(
         _ => return Err(super::topology(ids)),
     };
     carry(body, &picked, sep.base, (piece, op), v, cx, &mut budget)
+}
+
+/// In resolutions, how little of a post still stood on the stock, or is
+/// to hang over it, for the move to be left to the local edit. At 2 the
+/// Boolean ends in a defect on some of them (`Build`, `LooseSpan`). At
+/// 10 it builds each.
+const BARELY: f64 = 4.;
+
+/// A round post across the rim of the stock face it stands on.
+struct Overhang {
+    wall: FaceId,
+    cylinder: scx_surface::Cylinder,
+    cap: FaceId,
+    bottom: FaceId,
+    /// The stock face, if more of it than a point is left beside the post.
+    landing: Option<FaceId>,
+    top: Point3,
+    foot: Point3,
+    /// Away from the stock, along the axis.
+    out: Vec3,
 }
 
 struct Post {
@@ -292,7 +341,7 @@ fn overhang(
     v: Vec3,
     cx: &mut Cx<'_>,
     budget: &mut scx_num::budget::Budget,
-) -> Result<Option<Post>, OffsetError> {
+) -> Result<Option<Overhang>, OffsetError> {
     use crate::thin::outward_plane;
 
     let [id] = ids else { return Ok(None) };
@@ -382,54 +431,351 @@ fn overhang(
             return Ok(None);
         }
     }
-    let mut picked = [*id, cap, bottom.id()];
-    picked.sort_unstable();
-    // Both rims are planes normal to the axis. Recover their exact
-    // span, keeping the wall's chart, including the seam direction.
-    let origin = c.frame().origin();
-    let t = (top - origin).dot(axis);
-    let b = (foot - origin).dot(axis);
-    let frame = Frame::new(origin + axis * t.min(b), axis, c.frame().x().as_vec())
-        .ok_or_else(|| super::topology(ids))?;
-    let post = cx
-        .metered(budget, |cx| {
-            scx_make::cylinder(&frame, c.radius(), Length::from_mm((t - b).abs()), cx)
-                .map_err(|e| construction(&e))
-        })?
-        .body;
-    let prior = budget.used();
-    let mut stock = super::stage(
-        cx,
-        budget,
-        |cx| {
-            crate::shell::solid_boolean(body, &post, BooleanOp::Subtract, cx)
-                .map_err(OffsetError::Boolean)
-        },
-        |d| Some(&d.report),
-    )?;
-    // A blind void or another detail inside the post is not part
-    // of this selection. The stock must lose just the three faces.
-    if stock.body.lumps().count() != body.lumps().count()
-        || landing.is_some_and(|face| stock.changes.faces.kept(face).len() != 1)
-        || stock
-            .changes
-            .faces
-            .removed
-            .iter()
-            .any(|id| !picked.contains(id))
-        || picked
-            .iter()
-            .any(|&id| !stock.changes.faces.kept(id).is_empty())
-    {
-        return Err(super::topology(ids));
-    }
-    stock.report = stock.report.plus_work(prior);
-    stock.changes = crate::shell::one_operand(stock.changes);
-    Ok(Some(Post {
-        picked,
-        base: stock.kind(),
-        piece: post,
+    Ok(Some(Overhang {
+        wall: *id,
+        cylinder: *c,
+        cap,
+        bottom: bottom.id(),
+        landing,
+        top,
+        foot,
+        out,
     }))
+}
+
+impl Overhang {
+    fn picked(&self) -> [FaceId; 3] {
+        let mut picked = [self.wall, self.cap, self.bottom];
+        picked.sort_unstable();
+        picked
+    }
+
+    /// Whether the moved post crosses the same edge of the stock as
+    /// before, the same way, and comes to no other face. No face comes
+    /// or goes then, and the local move does it. The rim is read where
+    /// it is one straight edge, or one whole circle, before the post.
+    /// Everything else is `false`. The local move can lose the turn of
+    /// an end of the rim that goes far round the post, and on a circle
+    /// it does not find every place. There it takes only what the
+    /// Boolean can't read ([`BARELY`]).
+    fn stays(
+        &self,
+        body: &Brep,
+        v: Vec3,
+        cx: &mut Cx<'_>,
+        budget: &mut scx_num::budget::Budget,
+    ) -> Result<bool, OffsetError> {
+        use scx_brep::EdgeShape;
+        use scx_curve::Curve;
+        let Some(landing) = self.landing.and_then(|id| body.face(id)) else {
+            return Ok(false);
+        };
+        let Some(bottom) = body.face(self.bottom) else {
+            return Ok(false);
+        };
+        let r = self.cylinder.radius().mm();
+        let axis = self.out;
+        let zone = body.resolution().zone().mm();
+        let origin = self.cylinder.frame().origin();
+        let centre = origin + axis * (self.foot - origin).dot(axis) + v;
+        let gap = zone + 64. * f64::EPSILON * (centre.max_dimension() + v.length() + r);
+        let on_wall = |e: scx_brep::Edge<'_>| e.fins().any(|f| f.face == self.wall);
+        // The rim under the post, and its two ends.
+        let mut chord = Vec::new();
+        let mut tips = BTreeSet::new();
+        let mut inner = Vec::new();
+        for u in bottom.uses() {
+            super::tick(cx, budget)?;
+            let e = u.edge();
+            if on_wall(e) {
+                continue;
+            }
+            chord.push(e);
+            for p in [e.start(), e.end()] {
+                if !tips.insert(p.id()) {
+                    tips.remove(&p.id());
+                    inner.push(p.point());
+                }
+            }
+        }
+        if tips.len() != 2 || inner.iter().any(|p| (*p - centre).length() >= r - gap) {
+            return Ok(false);
+        }
+        // What goes on from the tips, and the ends it has away from them.
+        let mut on = Vec::new();
+        let mut sides = BTreeSet::new();
+        sides.extend(chord.iter().flat_map(|e| e.fins().map(|f| f.face)));
+        for u in landing.uses() {
+            super::tick(cx, budget)?;
+            let e = u.edge();
+            if on_wall(e) {
+                continue;
+            }
+            if [e.start().id(), e.end().id()]
+                .iter()
+                .any(|t| tips.contains(t))
+            {
+                on.push(e);
+                sides.extend(e.fins().map(|f| f.face));
+            } else if !beyond(e, centre, r + gap) {
+                return Ok(false);
+            }
+        }
+        let ends: Vec<_> = on
+            .iter()
+            .flat_map(|e| [e.start(), e.end()])
+            .filter(|p| !tips.contains(&p.id()))
+            .collect();
+        // What still stood on the stock, and what is to hang over it.
+        let barely = |stood: f64, hangs: f64| stood.min(hangs) <= BARELY * zone;
+        let Some(first) = chord.first() else {
+            return Ok(false);
+        };
+        let crosses = match first.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            } => {
+                // The ends are far apart, the tips can be close.
+                let [p, q] = ends.as_slice() else {
+                    return Ok(false);
+                };
+                let (a, z) = (p.point(), q.point());
+                let Some(d) = (z - a).normalized() else {
+                    return Ok(false);
+                };
+                let d = d.as_vec();
+                let off = |p: Point3| (p - a).cross(d).length();
+                on.len() == 2
+                    && on.iter().all(|e| straight(*e))
+                    && chord.iter().all(|e| {
+                        straight(*e) && off(e.start().point()).max(off(e.end().point())) <= zone
+                    })
+                    && off(centre) < r - gap
+                    && {
+                        // How far the axis stands past the rim. The
+                        // middle of an exposed arc is past it.
+                        let Some(m) = bottom
+                            .uses()
+                            .map(scx_brep::Use::edge)
+                            .find(|e| on_wall(*e))
+                            .and_then(scx_brep::Edge::middle)
+                        else {
+                            return Ok(false);
+                        };
+                        let m = (m - a) - d * (m - a).dot(d);
+                        let past = |p: Point3| (p - a).dot(m) / m.length();
+                        let (old, new) = (past(centre - v), past(centre));
+                        let at = |x: f64| scx_num::fmath::acos((x / r).clamp(-1., 1.));
+                        (at(new) - at(old)).abs() < 0.5 * std::f64::consts::PI
+                            || barely(r - old, r + new)
+                    }
+                    && [a, z].iter().all(|p| (*p - centre).length() > r + gap)
+                    && (a - centre).dot(d) * (z - centre).dot(d) < 0.
+            }
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } => {
+                let (q, big) = (c.frame().origin(), c.radius().mm());
+                let d = (centre - q).length();
+                let same = |e: &scx_brep::Edge<'_>| {
+                    matches!(e.shape(), EdgeShape::Curve { curve: Curve::Circle(o), .. }
+                        if (o.frame().origin() - q).length() <= zone
+                            && (o.radius().mm() - big).abs() <= zone)
+                };
+                let whole = match ends.as_slice() {
+                    [] => on.len() == 1,
+                    [a, b] => on.len() == 2 && a.id() == b.id(),
+                    _ => false,
+                };
+                whole
+                    && on.iter().chain(&chord).all(same)
+                    && ends.iter().all(|p| (p.point() - centre).length() > r + gap)
+                    && d > (big - r).abs() + gap
+                    && d < big + r - gap
+                    && barely(big + r - (centre - v - q).length(), d - (big - r).abs())
+            }
+            _ => false,
+        };
+        if !crosses {
+            return Ok(false);
+        }
+        let picked = self.picked();
+        for f in body.faces() {
+            super::tick(cx, budget)?;
+            if picked.contains(&f.id()) || Some(f.id()) == self.landing {
+                continue;
+            }
+            // A side of the rim ends at the foot, on the rim read above.
+            // Another face that ends there is met only at an edge that
+            // comes up to it, and one that goes on above it by its box.
+            let (Some(b), Some([_, high])) = (f.bounding_box(), span(f, self.foot, axis)) else {
+                return Ok(false);
+            };
+            if high < -gap || (high <= gap && sides.contains(&f.id())) {
+                continue;
+            }
+            if high <= gap {
+                for u in f.uses() {
+                    super::tick(cx, budget)?;
+                    if !beyond(u.edge(), centre, r + gap) {
+                        return Ok(false);
+                    }
+                }
+                continue;
+            }
+            let half = b.size() * 0.5;
+            let mid = b.min() + half - centre;
+            if (mid - axis * mid.dot(axis)).length() - half.length() <= r + gap {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The stock without the post, and the post. `None` where the post
+    /// is not solid all through, as with a hole from below that ends
+    /// in it: its material alone would then not be the post.
+    fn take_away(
+        &self,
+        body: &Brep,
+        ids: &[FaceId],
+        cx: &mut Cx<'_>,
+        budget: &mut scx_num::budget::Budget,
+    ) -> Result<Option<Post>, OffsetError> {
+        let picked = self.picked();
+        let c = &self.cylinder;
+        let axis = c.frame().z().as_vec();
+        // Both rims are planes normal to the axis. Recover their exact
+        // span, keeping the wall's chart, including the seam direction.
+        let origin = c.frame().origin();
+        let t = (self.top - origin).dot(axis);
+        let b = (self.foot - origin).dot(axis);
+        let frame = Frame::new(origin + axis * t.min(b), axis, c.frame().x().as_vec())
+            .ok_or_else(|| super::topology(ids))?;
+        let post = cx
+            .metered(budget, |cx| {
+                scx_make::cylinder(&frame, c.radius(), Length::from_mm((t - b).abs()), cx)
+                    .map_err(|e| construction(&e))
+            })?
+            .body;
+        let prior = budget.used();
+        // perf: a post with a hollow in it pays for this Boolean and
+        // then for the local move.
+        let mut stock = super::stage(
+            cx,
+            budget,
+            |cx| {
+                crate::shell::solid_boolean(body, &post, BooleanOp::Subtract, cx)
+                    .map_err(OffsetError::Boolean)
+            },
+            |d| Some(&d.report),
+        )?;
+        let faces = &stock.changes.faces;
+        if stock.body.lumps().count() != body.lumps().count()
+            || self.landing.is_some_and(|f| faces.kept(f).len() != 1)
+            || picked.iter().any(|&id| !faces.kept(id).is_empty())
+        {
+            return Err(super::topology(ids));
+        }
+        // A hollow wholly in the post takes its faces with it. One that
+        // goes on below the foot is opened there, a hole in the face
+        // the post stood on.
+        if faces.removed.iter().any(|id| !picked.contains(id))
+            || self.holes(&stock.body, cx, budget)? > self.holes(body, cx, budget)?
+        {
+            return Ok(None);
+        }
+        stock.report = stock.report.plus_work(prior);
+        stock.changes = crate::shell::one_operand(stock.changes);
+        Ok(Some(Post {
+            picked,
+            base: stock.kind(),
+            piece: post,
+        }))
+    }
+
+    /// The holes in the faces at the foot that look the way the stock
+    /// face does.
+    fn holes(
+        &self,
+        body: &Brep,
+        cx: &mut Cx<'_>,
+        budget: &mut scx_num::budget::Budget,
+    ) -> Result<usize, OffsetError> {
+        let zone = body.resolution().zone().mm();
+        let mut holes = 0;
+        for f in body.faces() {
+            super::tick(cx, budget)?;
+            if let Some((p, n)) = crate::thin::outward_plane(f)
+                && n.dot(self.out) > 0.
+                && n.cross(self.out).length() <= 64. * f64::EPSILON
+                && (p - self.foot).dot(self.out).abs() <= zone
+            {
+                holes += f.loops().count().saturating_sub(1);
+            }
+        }
+        Ok(holes)
+    }
+}
+
+/// The least and the greatest height of `f` over `o` along `axis`. A
+/// plane face, and a cylinder's between its rims, lie between their
+/// edges. Any other is read by its box.
+fn span(f: scx_brep::Face<'_>, o: Point3, axis: Vec3) -> Option<[f64; 2]> {
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
+    if !matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)) {
+        return Some(f.bounding_box()?.span_along(o, axis));
+    }
+    f.uses()
+        .try_fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], u| {
+            let e = u.edge();
+            let at = |p: Point3| (p - o).dot(axis);
+            let [a, b] = match e.shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                } => {
+                    let (a, b) = (at(e.start().point()), at(e.end().point()));
+                    [a.min(b), a.max(b)]
+                }
+                EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                } => {
+                    let h = at(c.frame().origin());
+                    let r = c.radius().mm() * c.frame().z().as_vec().cross(axis).length();
+                    [h - r, h + r]
+                }
+                _ => e.bounding_box()?.span_along(o, axis),
+            };
+            Some([lo.min(a), hi.max(b)])
+        })
+}
+
+fn straight(e: scx_brep::Edge<'_>) -> bool {
+    matches!(
+        e.shape(),
+        scx_brep::EdgeShape::Curve {
+            curve: scx_curve::Curve::Line(_),
+            ..
+        }
+    )
+}
+
+/// Whether every point of `e` is farther than `reach` from `p`: a line
+/// by its nearest point, any other by its box.
+fn beyond(e: scx_brep::Edge<'_>, p: Point3, reach: f64) -> bool {
+    if straight(e) {
+        let (a, b) = (e.start().point(), e.end().point());
+        let ab = b - a;
+        let t = ((p - a).dot(ab) / ab.dot(ab)).clamp(0., 1.);
+        return (a + ab * t - p).length() > reach;
+    }
+    e.bounding_box()
+        .is_some_and(|b| b.min_distance_to_point(p) > reach)
 }
 
 fn carry(
@@ -521,7 +867,7 @@ fn through(
                 // become tangent on the way back. Test the healed side.
                 let base =
                     scx_local::delete_picks_alone(body, ids, cx).map_err(OffsetError::Local)?;
-                if internal_contact(body, &base.body, ids, v) {
+                if internal_contact(body, &base.body, ids, v, false, cx)? {
                     return Err(super::topology(ids));
                 }
                 return Ok(Some(base.kind()));
@@ -538,7 +884,7 @@ fn through(
                 let dz = c.frame().z().as_vec().dot(v);
                 depth = (plug.floor.map(|h| h - dz), plug.roof.map(|h| h - dz));
                 let base = plug.fill(body, cx)?;
-                if internal_contact(body, &base.body, ids, v) {
+                if internal_contact(body, &base.body, ids, v, false, cx)? {
                     return Err(super::topology(ids));
                 }
                 return Ok(Some(base));
