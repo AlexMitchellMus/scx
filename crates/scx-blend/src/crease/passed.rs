@@ -15,6 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::expansion::{cross3, difference3, dot3, vec3};
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
 
@@ -238,33 +240,48 @@ impl Reached {
         })
     }
 
-    /// Whether the plane `q` is the support's own over all that is reached of it: every point the
-    /// round reaches on the support is within `tol` of `q`. A plane is farthest from another at a
-    /// corner, so the corners of the reached rectangle are asked, or of a square round the reached
-    /// disc of a turned round. (Asked from the rounded edge on, not only past the edge between the
-    /// two planes: stricter than the region needs, for a fold far from the rounded edge.)
-    fn stays_on(&self, q: &Plane, tol: f64) -> bool {
-        let (o, z) = (q.frame().origin(), Vec3::from(q.frame().z()));
-        let corners = match self.turned {
+    /// Whether the plane `q` is the support's own, the plane `own`, over all that is reached of it:
+    /// the same plane, or one proved within `tol` of every point the round reaches on the support. A
+    /// plane is farthest from another at a corner, so the corners of the reached rectangle are asked,
+    /// or of a square round the reached disc of a turned round.
+    ///
+    /// A corner's height over `q` is that of the edge's start, or the turn's centre, and that of the
+    /// way from there. The first is an exact sum, rounded once, so an origin of `q` far off along it
+    /// adds nothing; the second is enclosed. Both are along the exact product of the axes `q` is
+    /// evaluated with: its stored normal is square to them only to rounding, which a far origin makes
+    /// a distance. In doubt it is not the support's own. (Asked from the rounded edge on, not only
+    /// past the edge between the two planes: stricter than the region needs, for a fold far from the
+    /// rounded edge.)
+    fn stays_on(&self, own: &Plane, q: &Plane, tol: f64) -> bool {
+        if own == q {
+            return true;
+        }
+        let of = |v: Vec3| v.map(Ivl::from);
+        let (from, corners) = match self.turned {
             None => {
-                let along = self.dir * self.length;
-                let far = self.start + self.foot;
-                [self.start, self.start + along, far, far + along]
+                let (along, foot) = (of(self.dir) * Ivl::from(self.length), of(self.foot));
+                (self.start, [of(Vec3::ZERO), along, foot, along + foot])
             }
             Some((centre, axis, _)) => {
-                let out = self.start - centre;
-                let u = out * (1.0 + self.foot.length() / out.length());
-                let v = axis.cross(u);
-                [
-                    centre + u + v,
-                    centre + u - v,
-                    centre - u + v,
-                    centre - u - v,
-                ]
+                let foot = of(self.foot);
+                let out = of(self.start.to_vec()) - of(centre.to_vec());
+                // out to the start's circle and on by the foot's length
+                let u = out * (Ivl::from(1.0) + (foot.dot(foot) / out.dot(out)).sqrt());
+                let v = of(axis).cross(u);
+                (centre, [u + v, u - v, v - u, -u - v])
             }
         };
-        // (one that is no number is not within)
-        corners.iter().all(|p| (*p - o).dot(z).abs() <= tol)
+        let f = q.frame();
+        let normal = cross3(&vec3(f.x().as_vec()), &vec3(f.y().as_vec()));
+        let base = dot3(&difference3(from, f.origin()), &normal).enclosure();
+        let [x, y, z] = normal.map(|c| c.enclosure());
+        let normal = Vec3::new(x, y, z);
+        let size = normal.dot(normal).sqrt();
+        corners.into_iter().all(|d| {
+            let height = (base + d.dot(normal)) / size;
+            // (one that is no number is not within)
+            height.is_finite() && height.mag() <= tol
+        })
     }
 
     /// Whether the foot passes the edge `x`: some of `x` lies between the rounded edge and the
@@ -334,7 +351,7 @@ fn passed(
         Some(Surface::Plane(p)) => Some(p),
         _ => None,
     };
-    let own = flat(face).is_some();
+    let own = flat(face);
     let mut seen = BTreeSet::from([face]);
     let mut asked = BTreeSet::new();
     let mut on = vec![face];
@@ -356,9 +373,10 @@ fn passed(
                 .and_then(|p| p.into_iter().find(|g| *g != f));
             match beyond {
                 Some(g)
-                    if own
-                        && join == Join::Smooth
-                        && flat(g).is_some_and(|q| reached.stays_on(q, tol)) =>
+                    if join == Join::Smooth
+                        && own
+                            .zip(flat(g))
+                            .is_some_and(|(own, q)| reached.stays_on(own, q, tol)) =>
                 {
                     if seen.insert(g) {
                         on.push(g);

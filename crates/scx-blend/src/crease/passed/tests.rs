@@ -6,6 +6,7 @@
 
 use scx_brep::Document;
 use scx_num::budget::Exhausted;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -227,8 +228,8 @@ fn only_the_supports_own_plane_is_walked_over() {
     assert!((hit + 20.0).abs() < 1e-9, "{hit}");
 }
 
-/// A turned round reaches a disc of its support: a plane tilted about the centre is off it at the
-/// rim, on every side.
+/// A plane tilted about the centre of a turned round is off its support at the rim of the disc it
+/// reaches, on every side; its own plane is not, written from another origin.
 #[test]
 fn a_turned_rounds_support_is_held_over_its_whole_disc() {
     let turned = Reached {
@@ -238,15 +239,56 @@ fn a_turned_rounds_support_is_held_over_its_whole_disc() {
         length: 0.0,
         turned: Some((Point3::new(0.0, 0.0, 3.0), Vec3::Z, true)),
     };
-    let plane = |x: f64, y: f64| {
-        let frame = Frame::new(Point3::new(0.0, 0.0, 3.0), Vec3::new(x, y, 1.0), Vec3::X);
-        Plane::new(frame.unwrap())
+    let plane = |x: f64, y: f64, at: f64| {
+        let o = Point3::new(at, at, 3.0);
+        Plane::new(Frame::new(o, Vec3::new(x, y, 1.0), Vec3::X).unwrap())
     };
-    assert!(turned.stays_on(&plane(0.0, 0.0), TOL));
-    assert!(turned.stays_on(&plane(1e-8, 0.0), TOL));
-    for (x, y) in [(1e-7, 0.0), (-1e-7, 0.0), (0.0, 1e-7), (0.0, -1e-7)] {
-        assert!(!turned.stays_on(&plane(x, y), TOL), "{x} {y}");
+    let own = plane(0.0, 0.0, 0.0);
+    let far = fmath::powi(2.0, 39);
+    for at in [7.0, far] {
+        assert!(turned.stays_on(&own, &plane(0.0, 0.0, at), TOL), "{at}");
     }
+    assert!(turned.stays_on(&own, &plane(1e-8, 0.0, 0.0), TOL));
+    for (x, y) in [(1e-7, 0.0), (-1e-7, 0.0), (0.0, 1e-7), (0.0, -1e-7)] {
+        assert!(!turned.stays_on(&own, &plane(x, y, 0.0), TOL), "{x} {y}");
+    }
+    // through the centre too, from an origin far off along the plane
+    for (x, y) in [(1e-7, -1e-7), (-1e-7, 1e-7)] {
+        assert!(!turned.stays_on(&own, &plane(x, y, far), TOL), "{x} {y}");
+    }
+}
+
+/// A fold of 2.4e-7 whose plane `y = x` stands 1.08e-5 off the support at the foot, over the whole
+/// resolution (t2 1372H). With the plane's origin at `(2^39, 2^39, 0)` both ends less the origin
+/// round to equal coordinates and the plain heights are 0; it is declined from either origin. The
+/// support's own plane is taken wherever its origin is, and so is another way of writing it.
+#[test]
+fn a_fold_is_seen_from_any_origin_of_its_plane() {
+    let d = fmath::powi(0.5, 21);
+    let reached = Reached {
+        start: Point3::new(-1.0, -1.0 + d, 0.0),
+        dir: Vec3::Z,
+        foot: Vec3::new(33.0, 33.0 * (1.0 - d), 0.0),
+        length: 10.0,
+        turned: None,
+    };
+    let plane = |slope: f64, at: [f64; 2]| {
+        let o = Point3::new(at[0], at[1], 0.0);
+        Plane::new(Frame::new(o, Vec3::new(slope, -1.0, 0.0), Vec3::Z).unwrap())
+    };
+    let far = fmath::powi(2.0, 39);
+    let own = plane(1.0 - d, [0.0; 2]);
+    for at in [0.0, far] {
+        assert!(!reached.stays_on(&own, &plane(1.0, [at; 2]), TOL), "{at}");
+    }
+    let (o, z) = (Point3::new(far, far, 0.0), Vec3::new(1.0, -1.0, 0.0));
+    let plain = [reached.start, reached.start + reached.foot].map(|p| (p - o).dot(z));
+    assert_eq!(plain, [0.0; 2]);
+
+    let near = plane(1.0 - d, [8.0, 8.0 * (1.0 - d)]);
+    assert!(reached.stays_on(&own, &near, TOL));
+    let own = plane(1.0 - d, [far, far * (1.0 - d)]);
+    assert!(reached.stays_on(&own, &own, TOL));
 }
 
 /// The whole question on a plan, its corners and rounds paid for: the top 1.5 wide to a sharp
