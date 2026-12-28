@@ -521,11 +521,11 @@ fn rounds_wider_than_their_walls_keep_the_far_edges() {
     const R: f64 = 10.0;
     let l = 1.04_f64.sqrt();
     // the ball's centre from each wall: 10 from the bottom plane and 10 from the wall's far edge
-    let ay = (R * R - (R - END / l).powi(2)).sqrt();
+    let ay = (R * R - fmath::powi(R - END / l, 2)).sqrt();
     let (mut lo, mut hi) = (0.0, R);
     for _ in 0..100 {
         let x = 0.5 * (lo + hi);
-        let short = x * x + (0.2 * x + R * l - END).powi(2) < R * R;
+        let short = x * x + fmath::powi(0.2 * x + R * l - END, 2) < R * R;
         *(if short { &mut lo } else { &mut hi }) = x;
     }
     let (ax, az) = (lo, 0.2 * lo + R * l);
@@ -536,8 +536,8 @@ fn rounds_wider_than_their_walls_keep_the_far_edges() {
     let mut off = (60.0 - foot) * taken(ay);
     for (t, w) in gauss(60) {
         let x = 0.5 * foot * (1.0 + t);
-        let deep = az - (R * R - (x - ax).powi(2)).sqrt() - 0.2 * x;
-        let level = ay - (R * R - (R - deep / l).powi(2)).sqrt();
+        let deep = az - (R * R - fmath::powi(x - ax, 2)).sqrt() - 0.2 * x;
+        let level = ay - (R * R - fmath::powi(R - deep / l, 2)).sqrt();
         off += 0.5 * foot * w * (taken(level) + (60.0 - level) * deep);
     }
     let want = 60.0 * 60.0 * END - off;
