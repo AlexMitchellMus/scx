@@ -49,8 +49,8 @@ pub(crate) struct Given<'e, T> {
 }
 
 /// What the PMI validation properties of `ex` state: `read` adds what it has of each
-/// representation they give, in the order of the `PROPERTY_DEFINITION_REPRESENTATION`s, and says
-/// whether that is all of it. `on` tells what entity `#id` that a property is of is to the reader
+/// representation they give, in the order of the ids of the `PROPERTY_DEFINITION_REPRESENTATION`s
+/// across the `DATA` sections, and says whether that is all of it. `on` tells what entity `#id` that a property is of is to the reader
 /// (`None`: nothing of its).
 ///
 /// Many of those may name one property, whose texts can be as long as the file, so each property

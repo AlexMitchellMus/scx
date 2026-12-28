@@ -2849,7 +2849,7 @@ fn a_composite_tolerance_is_frames_related_by_composite_relationships() {
         assert_eq!(s.value, n, "{count:?}");
     }
     assert_eq!(counts::check(ex, &got).mismatches, []);
-    let references: Vec<String> = elements::stated(ex)
+    let references: Vec<_> = elements::stated(ex)
         .stated
         .iter()
         .filter_map(|e| e.datum_references.clone())
@@ -2857,7 +2857,7 @@ fn a_composite_tolerance_is_frames_related_by_composite_relationships() {
     assert_eq!(references.len(), 4);
     for want in ["A,B,C", "A,B", "A", "none"] {
         assert!(
-            references.iter().any(|r| r == want),
+            references.iter().any(|r| &**r == want),
             "{want} {references:?}"
         );
     }

@@ -188,8 +188,9 @@ pub struct Stated {
     pub value: u64,
 }
 
-/// Every count the file's PMI validation properties state, in file order of the properties and,
-/// within one, of its items. A count a property gives twice is read twice; an item that is not
+/// Every count the file's PMI validation properties state, in the order of the ids of the links
+/// that give the properties their values, whatever `DATA` section each is in, and within one of its
+/// items. A count a property gives twice is read twice; an item that is not
 /// one of Table 22's, or not a whole non-negative number, is not read. A property is one by its
 /// name or its description. The properties of a file may list a million items together, or as
 /// many as it has entities: one that would pass that is in [`Checks::left_out`].

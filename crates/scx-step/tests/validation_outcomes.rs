@@ -1069,7 +1069,7 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
             (
                 s.area.unwrap_or(0.0),
                 s.length.unwrap_or(0.0),
-                s.datum_references,
+                s.datum_references.map(|d| d.to_string()),
             )
         })
         .collect();
@@ -1338,10 +1338,10 @@ fn a_volume_in_cubic_inches_called_cubic_millimetres_differs() {
 }
 
 /// The 331 values NIST `stc_09` states, each described as a check. The solid's centre and box match.
-/// Its volume and area differ, and are the file's mistake: they are the right numbers of cubic and
-/// square inches, in units the file calls `CUBIC MILLIMETRE` and `SQUARE MILLIMETRE`. The other 327
-/// are of the curves of its drawing, which are no edges, and are said not to be checked. Read from
-/// `SCX_CORPUS_CACHE`, as [`no_nist_value_that_matched_differs`] does.
+/// Its volume and area differ: they are consistent with inch values labelled as millimetres (the file
+/// calls the units `CUBIC MILLIMETRE` and `SQUARE MILLIMETRE`). The other 327 are of the curves of its
+/// drawing, which are no edges, and are said not to be checked. Read from `SCX_CORPUS_CACHE`, as
+/// [`no_nist_value_that_matched_differs`] does.
 #[test]
 fn what_nist_stc_09_describes_as_checks_is_compared() {
     let file = std::env::var_os("SCX_CORPUS_CACHE").map(|cache| {

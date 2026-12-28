@@ -180,10 +180,10 @@ fn a_part_s_property_is_the_counts_and_an_element_s_the_figures() {
     }
 }
 
-/// An element's properties are merged, the first figure of a name kept, in file order of the
-/// elements' first properties, whatever other elements' properties stand between.
+/// An element's properties are merged, the first figure of a name kept, in the order of the ids
+/// of the links that give the elements' first properties, whatever other elements' properties stand between.
 #[test]
-fn an_element_s_properties_are_merged_in_file_order() {
+fn an_element_s_properties_are_merged_in_link_order() {
     let mut s = String::from("#41=DATUM('','',#13,.F.,'B');\n");
     let area =
         |v: f64| format!("MEASURE_REPRESENTATION_ITEM('affected area',AREA_MEASURE({v:?}),#3)");
@@ -223,7 +223,7 @@ fn an_element_s_properties_are_merged_in_file_order() {
             entity: 41,
             area: Some(5.0),
             length: None,
-            datum_references: Some("A,B".to_owned()),
+            datum_references: Some("A,B".into()),
         },
         elements::Stated {
             entity: 40,
