@@ -1023,7 +1023,13 @@ fn replace_chain(
     // come off with those it is mitred with. Where the cut reaches the mitre they would be put back
     // past it. None of them comes off then, and each is replaced as any other face (row PF9819).
     let mut run = Vec::new();
-    let given: BTreeMap<_, _> = with.iter().map(|(f, to)| (*f, Some(to))).collect();
+    let given = if chained.is_empty() && unread.is_empty() {
+        BTreeMap::new()
+    } else {
+        crate::blends::charged(cx, &mut budget, |budget, stop| {
+            picked(&[], Request::Supports(with), budget, stop)
+        })?
+    };
     for (&face, on) in &chained {
         let mut on = on.iter().copied();
         let (Some(a), Some(b), None) = (on.next(), on.next(), on.next()) else {
@@ -2385,6 +2391,43 @@ fn a_disc_stays_only_with_all_of_its_rim() {
         assert!(!stands(20.0, Vec3::new(0.0, -2e-6, 1.0)));
         assert!(stands(20.0, Vec3::new(0.0, 1e-8, 1.0)));
         assert!(stands(20.0 + 1e-6, Vec3::Z) && !stands(20.0 + 2e-5, Vec3::Z));
+    }
+}
+
+/// A long list of replacements is read for a unit each, a face named twice goes on the first surface
+/// it is given, and an end comes anywhere in the list, before a last one that counts.
+#[cfg(test)]
+#[test]
+fn replacements_are_read_for_a_unit_each_and_the_first_stands() {
+    use scx_brep::Document;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::{frame::Frame, units::Length};
+    let doc = Document::default();
+    let size = [10.0; 3].map(Length::from_mm);
+    let mut plain = scx_brep::op::PlainCx::new();
+    let body = scx_make::block(&Frame::WORLD, size, &mut plain.cx(&doc))
+        .unwrap()
+        .body;
+    let ids: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+    let on = |z: f64| {
+        let at = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        Surface::Plane(scx_surface::Plane::new(at))
+    };
+    let mut with = vec![(ids[0], on(1.0)); 300];
+    with[299].1 = on(2.0);
+    with.push((ids[1], on(3.0)));
+    let read = |grant: u64| {
+        let mut budget = Budget::new(grant);
+        let told = picked(&[], Request::Supports(&with), &mut budget, &Stop::new());
+        (told, budget.used())
+    };
+    let (told, whole) = read(301);
+    let told = told.unwrap();
+    assert_eq!((whole, told.len()), (301, 2));
+    assert_eq!(told[&ids[0]], Some(&with[0].1));
+    assert_eq!(told[&ids[1]], Some(&with[300].1));
+    for grant in [0, 1, 150, 299, 300] {
+        assert_eq!(read(grant), (Err(OffsetError::Exhausted), grant + 1));
     }
 }
 

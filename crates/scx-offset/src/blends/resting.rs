@@ -22,7 +22,7 @@ use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, SurfaceExtension, Voids, b
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId, KeptIndex, Use};
-use scx_curve::AxialRange;
+use scx_curve::{AxialRange, Curve};
 use scx_local::{Offsetting, Replaced, TANGENT_ANGLE};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -130,7 +130,8 @@ impl<'a> Went<'a> {
         })
     }
 
-    /// The faces that `from` went to: a unit each.
+    /// The faces that `from` went to: a unit for each asked after, gone or not, and for each past the
+    /// first that one went to.
     fn to(
         &self,
         from: impl IntoIterator<Item = FaceId>,
@@ -138,14 +139,18 @@ impl<'a> Went<'a> {
         stop: &Stop,
     ) -> Result<BTreeSet<FaceId>, OffsetError> {
         let mut out = BTreeSet::new();
-        let mut take = |g: FaceId| {
-            pay((&mut *budget, stop))?;
-            if self.body.face(g).is_some() {
-                out.insert(g);
-            }
-            Ok::<_, OffsetError>(())
-        };
         for f in from {
+            pay((&mut *budget, stop))?;
+            let mut first = true;
+            let mut take = |g: FaceId| {
+                if !core::mem::take(&mut first) {
+                    pay((&mut *budget, stop))?;
+                }
+                if self.body.face(g).is_some() {
+                    out.insert(g);
+                }
+                Ok::<_, OffsetError>(())
+            };
             if self.body.face(f).is_none() {
                 self.kept.of(f).try_for_each(&mut take)?;
             } else if let Some(cut) = self.changes.faces.split_of(f) {
@@ -177,9 +182,11 @@ fn each_side(
 
 /// Whether `edges` lie in the plane through `origin` square to `normal`: all of each curve over its
 /// trim, a circle's highest and lowest points with its ends, and the vertices stored at its ends,
-/// within the resolution's zone. An edge that cannot be read lies in none.
+/// within the resolution's zone. An edge that cannot be read lies in none, nor does one on a curve
+/// other than a line, a circle or an ellipse: a round rests on no such edge, and to read one takes all
+/// of its spans.
 ///
-/// **Cost.** A unit an edge, and one a halving of a curve that is no line, circle or ellipse.
+/// **Cost.** A unit an edge.
 ///
 /// # Errors
 ///
@@ -203,7 +210,11 @@ pub(crate) fn lie_on(
             return Ok(false);
         };
         let curve = match e.shape() {
-            EdgeShape::Curve { curve, interval } => heights.add(curve, *interval),
+            EdgeShape::Curve {
+                curve: curve @ (Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)),
+                interval,
+            } => heights.add(curve, *interval),
+            EdgeShape::Curve { .. } => None,
             EdgeShape::Collapsed => Some(()),
         };
         let read = curve
@@ -625,14 +636,19 @@ impl Resting {
         )
         .map_err(|e| first.map_or_else(|| e.clone(), |f| named_after(f, e.clone())))?;
         let mut new: Vec<(FaceId, Vec<FaceId>)> = Vec::new();
-        for m in &made.made {
-            new.push((m.face(), whose.get(m.ask()).copied().into_iter().collect()));
-        }
+        let mut blends: BTreeSet<FaceId> = BTreeSet::new();
+        charged(cx, &mut budget, |budget, stop| {
+            for m in &made.made {
+                pay((&mut *budget, stop))?;
+                new.push((m.face(), whose.get(m.ask()).copied().into_iter().collect()));
+                blends.insert(m.face());
+            }
+            Ok(())
+        })?;
         let mut last = made.done;
         cx.metered(&mut budget, |cx| gate_as(&mut last.body, offsetting, cx))?;
         let mut out = self.laid.clone().kind().then(done).then(last.kind());
         let carried: Vec<Carried> = charged(cx, &mut budget, |budget, stop| {
-            let blends: BTreeSet<FaceId> = new.iter().map(|n| n.0).collect();
             let went = Went::read(&out.body, &out.changes, budget, stop)?;
             let mut carried = Vec::new();
             for r in &self.rests {
@@ -675,6 +691,7 @@ mod tests {
     use scx_brep::op::PlainCx;
     use scx_num::frame::Frame;
     use scx_num::vector2d::Point2;
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_planar::{Region, Segment, Sense};
     use scx_surface::Torus;
 
@@ -730,6 +747,77 @@ mod tests {
                 let got = lie_on(&body, edges, (Point3::ORIGIN, n), budget, &Stop::new());
                 assert_eq!(got, Err(OffsetError::Exhausted));
             }
+        }
+    }
+
+    /// An edge stated as a spline of many spans, straight and in the plane all along: it lies in none,
+    /// for the one unit, and its spans are not read.
+    #[test]
+    fn an_edge_on_a_spline_is_turned_down_unread() {
+        const SPANS: u32 = 5000;
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        let ring = [p(0.0, 0.0), p(10.0, 0.0), p(10.0, 10.0), p(0.0, 10.0)];
+        let sides = (0..4).map(|i| Segment::line(ring[i], ring[(i + 1) % 4]));
+        let body = post(sides.collect());
+        let high = |e: &Edge<'_>| {
+            e.middle()
+                .is_some_and(|p| p.z.abs() < 1e-9 && p.y.abs() < 1e-9)
+        };
+        let rim = body.edges().find(high).unwrap().id();
+        let mut draft = body.edit();
+        let EdgeShape::Curve { curve, interval } = &mut draft.edge_mut(rim).unwrap().shape else {
+            panic!("a rim has a curve");
+        };
+        let (lo, hi) = (interval.min(), interval.max());
+        let along: Vec<f64> = (0..=SPANS)
+            .map(|i| lo + (hi - lo) * f64::from(i) / f64::from(SPANS))
+            .collect();
+        let points = along.iter().map(|&t| curve.point(t).to_array()).collect();
+        let knots = [&[lo][..], &along, &[hi]].concat();
+        let spline = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+        *curve = Curve::from(spline);
+        let dense = draft.finish(&Document::default()).unwrap().0;
+        let look = |body: &Brep, grant: u64, stopped: bool| {
+            let (mut budget, stop) = (Budget::new(grant), Stop::new());
+            if stopped {
+                stop.set();
+            }
+            let level = (Point3::ORIGIN, UnitVec3::Z);
+            let told = lie_on(body, [rim], level, &mut budget, &stop);
+            (told, budget.used())
+        };
+        assert_eq!(look(&body, 1, false), (Ok(true), 1));
+        assert_eq!(look(&dense, 1, false), (Ok(false), 1));
+        assert_eq!(look(&dense, 0, false), (Err(OffsetError::Exhausted), 1));
+        assert_eq!(look(&dense, 1, true), (Err(OffsetError::Stopped), 0));
+    }
+
+    /// Faces of which nothing is left cost a unit each to ask after, and an end comes at any of them.
+    #[test]
+    fn a_face_that_is_gone_is_paid_for() {
+        let doc = Document::default();
+        let whole = &rims(7.0)[1].0;
+        let ids: Vec<FaceId> = whole.faces().map(scx_brep::Face::id).collect();
+        let nothing = scx_brep::Draft::new().finish(&doc).unwrap().0;
+        let changes = Changes::default();
+        let ask = |grant: u64, stopped: Option<usize>| {
+            let (mut budget, stop) = (Budget::new(grant), Stop::new());
+            let went = Went::read(&nothing, &changes, &mut budget, &stop).unwrap();
+            let many = ids.iter().cycle().take(300).enumerate().map(|(i, &f)| {
+                if Some(i) == stopped {
+                    stop.set();
+                }
+                f
+            });
+            let told = went.to(many, &mut budget, &stop);
+            (told, budget.used())
+        };
+        assert_eq!(ask(300, None), (Ok(BTreeSet::new()), 300));
+        for grant in [0, 1, 150, 299] {
+            assert_eq!(ask(grant, None), (Err(OffsetError::Exhausted), grant + 1));
+        }
+        for i in [0, 1, 299] {
+            assert_eq!(ask(300, Some(i)), (Err(OffsetError::Stopped), i as u64));
         }
     }
 

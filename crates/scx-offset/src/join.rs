@@ -768,8 +768,8 @@ fn joined_whole(
 
 /// [`crate::blends::extended`]. A move that refuses with a plain hole opening on a moved plane is made
 /// again with the holes filled first and drilled again after; that failing too, the first refusal
-/// stands (the pin's #24675 retry, `crate::holes`, `Owed::PinRetry`). Both are on one balance, the second
-/// on what the first left, and a refusal notes what both spent.
+/// stands (the pin's #24675 retry, `crate::holes`, `Owed::PinRetry`). The retry is handed what the first
+/// left; each of its own drills and cuts still has all of that. A refusal notes what both spent.
 fn extended_or_without_holes(
     body: &Brep,
     own: &OwnSurfaces,

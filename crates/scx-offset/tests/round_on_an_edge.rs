@@ -639,11 +639,16 @@ fn the_look_for_a_round_is_paid_for_once() {
             let most = if grant <= uses { grant + 1 } else { whole };
             assert!(spent <= most, "{what}: {grant}: {spent} of {whole}");
         }
-        // (the check at the end shares what is left between pairs of faces)
-        let least = (0..12).map(|k| whole << k).find(|&g| run(g).0.is_ok());
-        let least = least.unwrap_or_else(|| panic!("{what}: {whole}"));
-        let (made, spent) = run(least);
-        assert_eq!((made.unwrap().report.work, spent), (whole, whole), "{what}");
+        // and what it says it takes is enough, but for the round made again on an edge: `blend_step`
+        // says 303 units for that and builds from a grant of 1929 on (row PF11395)
+        let enough = if what == "a round on an edge" {
+            whole + 1929
+        } else {
+            whole
+        };
+        let (made, spent) = run(enough);
+        let made = made.unwrap_or_else(|e| panic!("{what}: {enough}: {e:?}"));
+        assert_eq!((made.report.work, spent), (whole, whole), "{what}");
     }
 }
 

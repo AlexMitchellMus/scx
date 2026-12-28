@@ -280,6 +280,7 @@ fn a_boss_on_the_side_is_in_the_end_s_way_and_a_hole_is_not() {
 /// pairs of faces, so the least budget may be a few units more.
 ///
 /// A move and a replacement also pay 15 units for reading whether the face slides (`PF10845`).
+/// An offset pays 5 for the look for rounds that rest on an edge: the pick and its 4 uses (`PF11200`).
 #[test]
 fn an_end_used_up_costs_what_it_reports() {
     let end = End {
@@ -304,7 +305,7 @@ fn an_end_used_up_costs_what_it_reports() {
     });
     assert_eq!(
         costs,
-        [("move", 909, 6), ("replace", 909, 6), ("offset", 992, 6)]
+        [("move", 909, 6), ("replace", 909, 6), ("offset", 997, 6)]
     );
 }
 

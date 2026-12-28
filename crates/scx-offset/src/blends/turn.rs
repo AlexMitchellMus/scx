@@ -134,9 +134,13 @@ pub(crate) fn left_behind(
             cut_at_mitre(body, faces, &run, &mut relied, cx)
         })?,
         relied,
-        on_edges: on_edges.into_iter().map(|r| (r.round, r.past)).collect(),
+        on_edges,
     })
 }
+
+/// A round that rests on an edge, and the faces past that edge, each with the edge's pieces which
+/// bound it.
+pub(crate) type OnEdge = (FaceId, BTreeMap<FaceId, Vec<scx_brep::EdgeId>>);
 
 /// What an edit of some faces may leave behind; which of it does is told by the edit.
 #[derive(Debug, Clone, Default)]
@@ -146,7 +150,7 @@ pub(crate) struct LeftBehind {
     pub(crate) mitred: Vec<Mitred>,
     /// A round that rests on an edge of a named face, once, and the faces past that edge, each with
     /// the edge's pieces which bound it.
-    pub(crate) on_edges: Vec<(FaceId, BTreeMap<FaceId, Vec<scx_brep::EdgeId>>)>,
+    pub(crate) on_edges: Vec<OnEdge>,
     /// What the walls the edit builds are to be held to ([`Relied::hold`]).
     pub(crate) relied: Vec<Relied>,
 }
@@ -158,7 +162,7 @@ pub(super) fn uncarried(
     body: &Brep,
     faces: &[FaceId],
     carried: &[Carried],
-    (relied, on_edges): (&mut Vec<Relied>, &mut Vec<Rest>),
+    (relied, on_edges): (&mut Vec<Relied>, &mut Vec<OnEdge>),
     cx: &mut Cx<'_>,
 ) -> Result<Vec<(FaceId, FaceId)>, OffsetError> {
     let mut budget = cx.budget();
@@ -206,8 +210,16 @@ pub(super) fn uncarried(
             }
         }
     }
-    let asked = rests.into_iter().filter(|(round, _)| under.contains(round));
-    on_edges.extend(asked.filter_map(|(_, rest)| rest));
+    // (each was read above, for more than this)
+    charged(cx, &mut budget, |budget, stop| {
+        for round in under {
+            super::feet::pay((&mut *budget, stop))?;
+            if let Some(rest) = rests.remove(&round).flatten() {
+                on_edges.push((round, rest.past));
+            }
+        }
+        Ok(())
+    })?;
     Ok(left)
 }
 
