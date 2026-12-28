@@ -1267,7 +1267,10 @@ fn summed<K>(
     let mut stands = Stands::default();
     for (i, s) in order.into_iter().filter_map(|i| Some((i, spaces.get(i)?))) {
         let from = made.as_ref().map_or(body, |d| &d.body);
-        let step = joined(from, &s.body, s.add, cx)?;
+        // Where a later one fails, no report carries the work of those before it.
+        let before = made.as_ref().map_or(0, |d| d.report.work);
+        let step =
+            joined(from, &s.body, s.add, cx).inspect_err(|_| cx.scratch.note_unreported(before))?;
         let mut changes = step.changes;
         for held in [&mut stands.gaps, &mut stands.fills] {
             *held = held.iter().flat_map(|&f| changes.faces.kept(f)).collect();
@@ -1321,12 +1324,26 @@ fn summed<K>(
 
 /// `made`, `body` with the faces of `with` moved by their `spaces`, where it is one body that
 /// does not meet itself, with the webs on its record. `past` where [`summed`] found the end of a
-/// hole passed.
+/// hole passed. What `made` cost is noted in the scratch where it is not the answer, as no report
+/// carries it.
 ///
 /// # Errors
 ///
 /// As [`moved_through`]'s refusals.
 fn sound<K>(
+    body: &Brep,
+    made: Done<K>,
+    past: bool,
+    with: &[(FaceId, Surface)],
+    spaces: &[Space],
+    cx: &mut Cx<'_>,
+) -> Result<Done<K>, LocalError> {
+    let work = made.report.work;
+    held(body, made, past, with, spaces, cx).inspect_err(|_| cx.scratch.note_unreported(work))
+}
+
+/// [`sound`], what `made` cost left out of the scratch.
+fn held<K>(
     body: &Brep,
     made: Done<K>,
     past: bool,
