@@ -55,6 +55,7 @@ mod draft_standing;
 mod ec1_probe;
 mod ec3_matrix;
 mod edges_meet;
+mod ends_run_on;
 mod error_kinds;
 mod far_crown_shell;
 mod far_unlike_rounds;
