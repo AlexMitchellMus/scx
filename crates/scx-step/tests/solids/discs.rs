@@ -1388,3 +1388,170 @@ fn a_segment_that_is_lost() {
     near(m.volume, 90.0 * PI, 90.0 * PI, "from 5 to 35");
     near(m.centroid().unwrap().x, 20.0, 30.0, "from 5 to 35");
 }
+
+fn ellipse_file(place: Place, radius: f64, seam: f64, reversed: bool) -> String {
+    let mut d = Drawing::new(place);
+    let y = if reversed { [0.0, -1.0, 0.0] } else { Y };
+    let frame = d.frame([0.0; 3], X, y);
+    let path = d.add(&format!("ELLIPSE('',#{frame},10.,6.)"));
+    let records = place.records() + &d.disc(40, path, (radius, None), [seam, seam + TAU]);
+    part(Unit::Mm, "#40", &records)
+}
+
+#[test]
+fn ellipse_tube() {
+    // Composite Simpson integration of the speed, independent of the sweep.
+    let n = 4096;
+    let h = TAU / f64::from(n);
+    let speed = |t: f64| {
+        let (s, c) = (10. * sin(t), 6. * cos(t));
+        (s * s + c * c).sqrt()
+    };
+    let length = (0..n)
+        .map(|i| {
+            let t = f64::from(i) * h;
+            h * (speed(t) + 4. * speed(t + 0.5 * h) + speed(t + h)) / 6.
+        })
+        .sum::<f64>();
+    for r in [1., 2.] {
+        for (place, seam, rev) in [
+            (PLAIN, 0., false),
+            (PLAIN, 0., true),
+            (PLAIN, FRAC_PI_2, false),
+            (TURNED, 0.38, true),
+        ] {
+            let got = read(&ellipse_file(place, r, seam, rev));
+            assert!(got.unbuilt.is_empty(), "{:?}", got.unbuilt);
+            let [b] = got.built.as_slice() else {
+                panic!("one body")
+            };
+            assert_eq!(b.body.lumps().count(), 1);
+            assert_eq!(b.body.faces().len(), 1, "one wall, no caps");
+            assert_eq!(b.findings.class, scx_check::Class::Solid);
+            assert!(
+                b.findings.list.is_empty() && b.findings.undecided.is_empty(),
+                "{:?}",
+                b.findings
+            );
+            let [Note::DirectrixMoved { solid: 40, by }] = b.notes[..] else {
+                panic!("{:?}", b.notes)
+            };
+            assert!(
+                by > 0. && by <= Document::default().resolution().zone().mm(),
+                "{by}"
+            );
+            let t = if rev { -seam } else { seam };
+            let centre = Point3::from(place.point([10. * cos(t), 6. * sin(t), 0.]));
+            check_ellipse_wall(&b.body, place, r, by, centre);
+            let m = measure(&b.body);
+            let volume = PI * r * r * length;
+            let area = TAU * r * length;
+            assert!(
+                (m.volume - volume).abs() < 1e-7 * volume,
+                "{} vs {volume}",
+                m.volume
+            );
+            assert!((m.area - area).abs() < 1e-7 * area, "{} vs {area}", m.area);
+        }
+    }
+}
+
+/// Check the seams, normal orientation and distance to the true ellipse independently
+/// of the control-net bound. Newton's equation is (C-p) dot C' = 0.
+fn check_ellipse_wall(body: &Brep, place: Place, r: f64, by: f64, seam: Point3) {
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::Approach;
+    use scx_nurbs_surface::ParamAxis;
+    use scx_surface::Surface;
+    let face = body.faces().next().unwrap();
+    let wall = face.surface();
+    let Surface::Nurbs(n) = wall else {
+        panic!("expected a free-form wall")
+    };
+    let side = if face.shell(scx_brep::FaceSide::Front).region().id() == body.outside().id() {
+        1.
+    } else {
+        -1.
+    };
+    let [x, y] = [X, Y].map(|d| Vec3::from(place.direction(d)));
+    let origin = Point3::from(place.at);
+    let point = |u, v| wall.point(Point2::new(u, v));
+    let pole = point(0., 0.);
+    assert!((pole + (point(0.5, 0.) - pole) * 0.5).distance(seam) < 1e-10);
+    for i in 0..=16 {
+        let t = f64::from(i) / 16.;
+        assert!(point(t, 0.).distance(point(t, 1.)) < 1e-10);
+        assert!(point(0., t).distance(point(1., t)) < 1e-10);
+    }
+    for k in n.knots(ParamAxis::V).windows(2).filter(|k| k[0] < k[1]) {
+        let v = (k[0] + k[1]) * 0.5;
+        for i in 0..8 {
+            let u = f64::from(i) / 8.;
+            let p = point(u, v);
+            let (a, b) = ((p - origin).dot(x), (p - origin).dot(y));
+            let mut t = atan2(b / 6., a / 10.);
+            for _ in 0..8 {
+                let (s, c) = (sin(t), cos(t));
+                let f = 10. * a * s - 6. * b * c - 64. * s * c;
+                t -= f / (10. * a * c + 6. * b * s - 64. * (c * c - s * s));
+            }
+            let radial = p - (origin + x * (10. * cos(t)) + y * (6. * sin(t)));
+            assert!(
+                (radial.length() - r).abs() <= by,
+                "{u} {v}: {} vs {r} ± {by}",
+                radial.length()
+            );
+            let normal = wall
+                .normal(Point2::new(u, v), [Approach::Above; 2])
+                .unwrap();
+            assert!(
+                normal.as_vec().dot(radial) * side > 0.999 * r,
+                "inward at {u} {v}"
+            );
+        }
+    }
+}
+
+fn ellipse_refusal(radius: f64, budget: u64) -> BuildError {
+    let ex = exchange(&ellipse_file(PLAIN, radius, 0., false));
+    let read = scx_step::read(&ex, &ReadOptions::default()).unwrap();
+    let (doc, settings) = (Document::default(), Settings::new().with_budget(budget));
+    let (mut scratch, stop) = (Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_step::build(&ex, &read.bodies[0], &mut cx).unwrap_err()
+}
+
+#[test]
+fn ellipse_first_pinch() {
+    let why = ellipse_refusal(3.6, u64::MAX);
+    assert!(
+        matches!(
+            why,
+            BuildError::Directrix {
+                cause: DirectrixFault::Tight(3.6),
+                ..
+            }
+        ),
+        "{why:?}"
+    );
+}
+
+#[test]
+fn ellipse_beyond_the_first_pinch() {
+    let why = ellipse_refusal(4., u64::MAX);
+    assert!(
+        matches!(
+            why,
+            BuildError::Directrix {
+                cause: DirectrixFault::Tight(3.6),
+                ..
+            }
+        ),
+        "{why:?}"
+    );
+}
+
+#[test]
+fn ellipse_work_limit() {
+    assert!(matches!(ellipse_refusal(1., 100), BuildError::Exhausted(_)));
+}
