@@ -220,3 +220,145 @@ fn a_chain_can_use_the_last_hop_but_no_more() {
         Problem::TooDeep
     );
 }
+
+#[test]
+fn a_tag_after_an_anchors_item_does_not_change_what_it_names() {
+    let caller = exchange("REFERENCE;#91=<part#tip>;ENDSEC;DATA;ENDSEC;");
+    for (item, id) in [
+        ("#42{unit:'mm'}", Some(42)),
+        (
+            "#42 {a:'}; <x>=#1;'} /* } */ {b:(#1,<c#d>)} {c:\"0F\"}",
+            Some(42),
+        ),
+        // Not a whole tag, or something beside one.
+        ("#42 {a:#1", None),
+        ("#42 }", None),
+        ("#42 {a:#1} #1", None),
+        ("#42 #1 {a:#1}", None),
+        ("#42 {a:{b:#1}}", None),
+        ("{a:#1} #42", None),
+        ("(#42) {a:#42}", None),
+        ("$ {a:#42}", None),
+    ] {
+        let part = exchange(&format!(
+            "ANCHOR;<tip>={item};<next>=#1;ENDSEC;DATA;#1=A();#42=B();ENDSEC;"
+        ));
+        let read: Vec<_> = anchors(&part).map(|a| (a.name, a.id)).collect();
+        assert_eq!(read, [("tip", id), ("next", Some(1))], "{item}");
+        let resolver = Resolver::new(BTreeMap::from([("root", &caller), ("part", &part)]));
+        assert_eq!(
+            resolver.resolve("root", 91).map(|t| t.id).ok(),
+            id,
+            "{item}"
+        );
+    }
+}
+
+#[test]
+fn a_chain_of_64_references_binds_and_one_of_65_does_not() {
+    for (hops, last) in [
+        (63, Ok(64)),
+        (64, Ok(65)),
+        (65, Err(Problem::TooDeep)),
+        (20_000, Err(Problem::TooDeep)),
+    ] {
+        let names: Vec<_> = (1..=hops).map(|i| format!("<a{i}>=#{};", i + 1)).collect();
+        let links: Vec<_> = (1..=hops).map(|i| format!("#{i}=<#a{i}>;")).collect();
+        let ex = exchange(&format!(
+            "ANCHOR;{}ENDSEC;REFERENCE;{}ENDSEC;DATA;#{}=A();ENDSEC;",
+            names.concat(),
+            links.concat(),
+            hops + 1
+        ));
+        let resolver = Resolver::new(BTreeMap::from([("file", &ex)]));
+        let got = resolver.resolve("file", 1);
+        assert_eq!(got.map(|t| t.id).map_err(|f| f.problem), last, "{hops}");
+    }
+}
+
+#[test]
+fn a_cycle_of_one_two_or_three_references_ends_where_it_began() {
+    // In one file.
+    let ex = exchange(
+        "ANCHOR;<one>=#1;<two>=#2;<three>=#3;ENDSEC;\
+         REFERENCE;#1=<#one>;#2=<#three>;#3=<file#two>;#4=<#one>;ENDSEC;DATA;ENDSEC;",
+    );
+    let resolver = Resolver::new(BTreeMap::from([("file", &ex)]));
+    // #4 leads into the cycle of #1 without being part of it.
+    for (source, id) in [(1, 1), (2, 2), (3, 3), (4, 1)] {
+        assert_eq!(
+            resolver.resolve("file", source).unwrap_err(),
+            Finding {
+                source,
+                document: "file",
+                id,
+                problem: Problem::Cycle,
+            }
+        );
+    }
+    // Over three files, with one id in all of them.
+    let [a, b, c] = ["b", "c", "a"].map(|next| {
+        exchange(&format!(
+            "ANCHOR;<x>=#7;ENDSEC;REFERENCE;#7=<{next}#x>;ENDSEC;DATA;ENDSEC;"
+        ))
+    });
+    let resolver = Resolver::new(BTreeMap::from([("a", &a), ("b", &b), ("c", &c)]));
+    for document in ["a", "b", "c"] {
+        let bad = resolver.resolve(document, 7).unwrap_err();
+        assert_eq!((bad.document, bad.id), (document, 7));
+        assert_eq!(bad.problem, Problem::Cycle);
+    }
+}
+
+#[test]
+fn names_that_differ_in_case_or_spelling_are_different_names() {
+    let part = exchange(
+        "ANCHOR;<a b>=#1;<a%20b>=#2;<A%20B>=#3;<a%2520b>=#4;<\\X\\61 b>=#5;<>=#6;ENDSEC;\
+         DATA;#1=A();#2=A();#3=A();#4=A();#5=A();#6=A();ENDSEC;",
+    );
+    let caller = exchange(
+        "REFERENCE;#1=<p#a b>;#2=<p#a%20b>;#3=<p#A%20B>;#4=<p#a%2520b>;#5=<p#\\X\\61 b>;\
+         #6=<p#>;#7=<p>;#8=<P#a b>;#9=<./p#a b>;#10=<>;ENDSEC;DATA;ENDSEC;",
+    );
+    let resolver = Resolver::new(BTreeMap::from([("root", &caller), ("p", &part)]));
+    for id in 1..=5 {
+        assert_eq!(resolver.resolve("root", id).unwrap().id, id);
+    }
+    for (id, problem) in [
+        (6, Problem::MissingFragment),
+        (7, Problem::MissingFragment),
+        (8, Problem::MissingDocument("P")),
+        (9, Problem::MissingDocument("./p")),
+        (10, Problem::MissingFragment),
+    ] {
+        assert_eq!(resolver.resolve("root", id).unwrap_err().problem, problem);
+    }
+}
+
+#[test]
+fn an_id_two_data_sections_define_is_the_instance_the_exchange_gives() {
+    let ex = exchange(
+        "ANCHOR;<x>=#5;ENDSEC;REFERENCE;#1=<#x>;ENDSEC;\
+         DATA;#5=FIRST();ENDSEC;DATA;#5=SECOND();ENDSEC;",
+    );
+    let resolver = Resolver::new(BTreeMap::from([("file", &ex)]));
+    let hit = resolver.resolve("file", 1).unwrap();
+    assert!(std::ptr::eq(hit.instance, ex.get(5).unwrap()));
+    assert_eq!(hit.instance.name(), "FIRST");
+}
+
+#[test]
+fn the_sections_are_written_back_byte_for_byte() {
+    let anchor = "\r\n /* <no>=#9; */ <tip> = #42 {a:'it''s; '} ;\t<Tip>=(#42,$);;\n";
+    let reference = "\n#91\n=<p.stp#tip>;@7=<p.stp#v>;#0092=<>;\n";
+    let ex = exchange(&format!(
+        "ANCHOR;{anchor}ENDSEC;REFERENCE;{reference}ENDSEC;DATA;#42=A();ENDSEC;"
+    ));
+    assert_eq!(anchors(&ex).count(), 2);
+    assert_eq!(references(&ex).map(|r| r.id).collect::<Vec<_>>(), [91, 92]);
+    assert_eq!(ex.anchor.as_deref(), Some(anchor));
+    assert_eq!(ex.reference.as_deref(), Some(reference));
+    let text = write(&ex).unwrap();
+    assert!(text.contains(anchor) && text.contains(reference));
+    reopen(&ex);
+}

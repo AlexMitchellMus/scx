@@ -176083,3 +176083,11 @@ scx-local `replace/seam_end.rs`, on PF9303 slice 2.
 - Still refused by name, by both: the pocket of a slope that leaves the riser at one corner only, and an end without a second lean that starts exactly at the corner.
 - Tests: scx-offset `ends_run_on.rs`, scx-local `runs_on/tests.rs`. sampled: none. retries: none. slow-downs: every direct move of flat faces into the stock reads the corners of the faces moved, and every edit reads them once more for the warning.
 - Measured on 13,824 pushes into a notch, against main: 124 refusals are bodies now, and nothing else changes. All 124 have a lip. In 14 of them it is 4.7e-10 mm³, which both volume tests accept (the one for an end that stops flush, and the one for an end that runs on). By volume 740 of the pushes leave a lip, and 716 of them say so.
+
+## PF10617, first step, as built (2026-12-28), PR #2329 (maxwxyz), part of #931: entity links across Part 21 exchanges
+- scx-p21 `links`: `anchors` and `references` list the entries of the two sections, and `Resolver` follows a reference (`#91=<part.stp#tip>;`) through the exchanges the caller hands in, by an index of each. Nothing is opened or fetched. Document keys and fragments match exactly: no path handling, no URI decoding.
+- Each lookup ends with an instance or one finding: missing document, fragment, anchor or instance, a repeated anchor or id, an anchor that is no single entity, a cycle, or more than 64 references. The sections are still written back byte for byte.
+- Tags after an anchor's item (`<tip>=#42{unit:'mm'};`) don't change what it names; they are not listed.
+- Of an id that two DATA sections define, the instance is the first, as everywhere in the crate.
+- Not here: `scx-step`, value names, signatures. solidcore keeps neither section.
+- Tests: scx-p21 `tests/links.rs`. sampled: none. retries: none. slow-downs: none.

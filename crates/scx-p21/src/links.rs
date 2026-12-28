@@ -8,7 +8,8 @@
 //!
 //! The original sections stay on the exchange for writing. This view concerns entity
 //! names (`#n`). It leaves value names (`@n`) and signatures alone. Only an anchor
-//! whose entire item is a single `#n` can supply an entity.
+//! whose entire item is a single `#n` can supply an entity. Tags after the item
+//! (`<tip>=#42{unit:'mm'};`) don't change what it names, and are not listed here.
 //!
 //! ```
 //! use std::collections::BTreeMap;
@@ -86,9 +87,11 @@ pub enum Problem<'a> {
     NotEntity(&'a str),
     /// No such local name.
     MissingInstance,
-    /// A REFERENCE id is defined twice or also names a DATA instance.
+    /// A REFERENCE id is defined twice or also names a DATA instance. (Of an id that two
+    /// DATA sections define, the instance is the first, as [`Exchange::get`] finds it.)
     RepeatedId,
-    /// A reference in this exchange has already been followed in this search.
+    /// This reference has already been followed in this search. A cycle of more than
+    /// [`MAX_HOPS`] references is [`Self::TooDeep`].
     Cycle,
     /// Following another reference would exceed [`MAX_HOPS`].
     TooDeep,
@@ -240,17 +243,23 @@ enum Token<'a> {
     Resource(&'a str),
     Id(u64),
     Equals,
+    /// `{`, which begins a tag.
+    Open,
+    /// `}`, which ends it.
+    Close,
     End,
     Other,
 }
 
 /// Read whole assignments only. A compound value must never bind to its first #id.
+/// Tags (`{name:value}`, §9) may follow the value; they hold no tag themselves.
 fn entries(mut text: &str) -> impl Iterator<Item = (Token<'_>, Token<'_>)> {
     core::iter::from_fn(move || {
         loop {
             let mut fields = [Token::Other; 3];
             let mut slots = fields.iter_mut();
             let mut extra = false;
+            let mut in_tag = false;
             loop {
                 let t = token(&mut text)?;
                 if matches!(t, Token::End) {
@@ -258,12 +267,18 @@ fn entries(mut text: &str) -> impl Iterator<Item = (Token<'_>, Token<'_>)> {
                 }
                 if let Some(slot) = slots.next() {
                     *slot = t;
-                } else {
-                    extra = true;
+                    continue;
+                }
+                match (in_tag, t) {
+                    (false, Token::Open) => in_tag = true,
+                    (true, Token::Close) => in_tag = false,
+                    (true, Token::Open) | (false, _) => extra = true,
+                    (true, _) => {}
                 }
             }
             if let [key, Token::Equals, value] = fields {
-                return Some((key, if extra { Token::Other } else { value }));
+                let whole = !extra && !in_tag;
+                return Some((key, if whole { value } else { Token::Other }));
             }
         }
     })
@@ -285,6 +300,8 @@ fn token<'a>(text: &mut &'a str) -> Option<Token<'a>> {
     *text = text.get(c.len_utf8()..)?;
     Some(match c {
         '=' => Token::Equals,
+        '{' => Token::Open,
+        '}' => Token::Close,
         ';' => Token::End,
         '<' => {
             let (name, rest) = text.split_once('>')?;
