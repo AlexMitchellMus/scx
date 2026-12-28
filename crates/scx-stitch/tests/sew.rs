@@ -32,8 +32,8 @@ use scx_num::frame::Sense;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_stitch::{
-    SolidFault, StitchError, StitchRefusal, StitchUnsupported, Want, gather, merge_faces,
-    open_edges, sew, stitch,
+    StitchError, StitchRefusal, StitchUnsupported, Want, gather, merge_faces, open_edges, sew,
+    stitch,
 };
 use scx_surface::Plane;
 use scx_surface::Surface;
