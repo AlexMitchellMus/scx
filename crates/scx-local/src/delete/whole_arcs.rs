@@ -10,7 +10,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::vector3d::{Point3, Vec3};
 
-use super::{Run, Work, absent, bound_use};
+use super::{Bound, Run, Work, absent, bound_use};
 use crate::LocalError;
 
 /// One edge of a run, as the run goes over it.
@@ -26,8 +26,8 @@ struct Piece<'a> {
 /// first run goes; the second goes the other way. `None` where a run is no such arc
 /// ([`middle`]).
 ///
-/// One unit for each edge of a run and one for each piece of its arc gone over for the middle,
-/// each after a look at the stop.
+/// One unit for each edge of a run before it is read, and one for each piece of its arc gone over
+/// for the middle, each after a look at the stop.
 pub(super) fn replaced(
     work: &mut Work<'_, '_>,
     [r, o]: [&Run; 2],
@@ -57,7 +57,7 @@ fn of_run(
     let place = |v: VertexId| -> Result<Point3, LocalError> {
         Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
     };
-    let pieces = r.bounds.iter().map(|b| {
+    let mut read = |b: &Bound| {
         let used = bound_use(body, b)?;
         let edge = body
             .edge(used.edge)
@@ -71,9 +71,44 @@ fn of_run(
             sense: used.sense,
             ends: [place(b.from)?, place(b.to)?],
         }))
-    });
+    };
     let mut pay = || crate::room::pay(1, work.budget, work.stop);
-    middle(c, tol, ends, pieces, &mut pay)
+    middle(c, tol, ends, &r.bounds, &mut read, &mut pay)
+}
+
+/// How far apart the circles of a run are: the box of their centres and the range of their radii.
+/// It is the same whichever circle comes first.
+#[derive(Clone, Copy)]
+struct Spread {
+    centres: [Point3; 2],
+    radii: [f64; 2],
+}
+
+impl Spread {
+    fn of(k: &Circle) -> Self {
+        Self {
+            centres: [k.frame().origin(); 2],
+            radii: [k.radius().mm(); 2],
+        }
+    }
+
+    fn with(self, k: &Circle) -> Self {
+        let ([lo, hi], p) = (self.centres, k.frame().origin());
+        let ([least, most], r) = (self.radii, k.radius().mm());
+        Self {
+            centres: [
+                Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z)),
+                Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z)),
+            ],
+            radii: [least.min(r), most.max(r)],
+        }
+    }
+
+    /// Whether any two of the circles have one centre and one radius within `tol`.
+    fn within(&self, tol: f64) -> bool {
+        let ([lo, hi], [least, most]) = (self.centres, self.radii);
+        lo.distance(hi) <= tol && most - least <= tol
+    }
 }
 
 /// From the axis of `c` to `p`, square to the axis.
@@ -89,28 +124,30 @@ fn out_from(c: &Circle, p: Point3) -> Vec3 {
 /// end of the new edge it leads to, so the arc and the new edge turn about the axis the same way,
 /// with middles less than a quarter turn apart.
 ///
-/// `None` where the run is anything else.
-fn middle<'a>(
+/// `None` where the run is anything else. Each of `run` is paid for before `read` looks it up.
+fn middle<'a, B>(
     c: &Circle,
     tol: f64,
     [first, last]: [Point3; 2],
-    run: impl Iterator<Item = Result<Option<Piece<'a>>, LocalError>>,
+    run: &[B],
+    read: &mut dyn FnMut(&B) -> Result<Option<Piece<'a>>, LocalError>,
     pay: &mut dyn FnMut() -> Result<(), LocalError>,
 ) -> Result<Option<Point3>, LocalError> {
     let beside = |p: Point3, end: Point3| out_from(c, p).dot(out_from(c, end)) > 0.0;
     let z = c.frame().z().as_vec();
-    let mut on: Option<(&Circle, bool)> = None;
+    let mut on: Option<(Spread, bool)> = None;
     let mut arc: Vec<(&Circle, Extent1d, Sense)> = Vec::new();
+    let mut whole = 0.0;
     let mut past = false;
     let mut end = None;
-    for piece in run {
+    for b in run {
         pay()?;
         let Some(Piece {
             curve,
             interval,
             sense,
             ends: [from, to],
-        }) = piece?
+        }) = read(b)?
         else {
             return Ok(None);
         };
@@ -133,13 +170,13 @@ fn middle<'a>(
                     return Ok(None);
                 }
                 let left = (up.dot(z) > 0.0) == (k.sense() == sense);
-                let (one, way) = *on.get_or_insert((k, left));
-                if way != left
-                    || one.frame().origin().distance(at) > tol
-                    || (one.radius().mm() - k.radius().mm()).abs() > tol
-                {
+                let (spread, way) =
+                    on.map_or_else(|| (Spread::of(k), left), |(s, way)| (s.with(k), way));
+                if way != left || !spread.within(tol) {
                     return Ok(None);
                 }
+                on = Some((spread, way));
+                whole += interval.length();
                 arc.push((k, interval, sense));
             }
             _ => return Ok(None),
@@ -152,7 +189,6 @@ fn middle<'a>(
         return Ok(Some(k.point(i.mid())));
     }
     // All of one radius, so the middle by angle is the middle by length.
-    let whole = arc.iter().map(|(_, i, _)| i.length()).sum::<f64>();
     if whole >= TAU {
         return Ok(None);
     }
@@ -177,8 +213,11 @@ mod tests {
     use super::*;
     use scx_num::budget::{Budget, Stop};
     use scx_num::error::ErrorKind;
+    use scx_num::fmath::acos;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
+
+    const TOL: f64 = 1e-8;
 
     /// An edge that a run goes over: a circle, its angles in degrees as the run meets them, and
     /// whether the edge itself runs that way.
@@ -189,29 +228,39 @@ mod tests {
         Circle::new(frame, Length::from_mm(1.0), sense).unwrap()
     }
 
+    /// [`middle`] of `bows`, and how many of them were read.
     fn read(
         ends: [Point3; 2],
         bows: &[Bow],
         pay: &mut dyn FnMut() -> Result<(), LocalError>,
-    ) -> Result<Option<Point3>, LocalError> {
+    ) -> (Result<Option<Point3>, LocalError>, u64) {
         let new = circle(Vec3::Z, Vec3::X, Sense::Forward);
         let curves: Vec<_> = bows.iter().map(|(k, ..)| Curve::Circle(*k)).collect();
-        let run = bows.iter().zip(&curves).map(|((k, on, sense), curve)| {
-            let [a, b] = on.map(f64::to_radians);
-            let interval = Extent1d::new(a.min(b), a.max(b)).unwrap();
-            assert_eq!(a < b, *sense == Sense::Forward);
-            Ok(Some(Piece {
-                curve,
-                interval,
-                sense: *sense,
-                ends: [k.point(a), k.point(b)],
-            }))
-        });
-        middle(&new, 1e-8, ends, run, pay)
+        let run: Vec<_> = bows.iter().zip(&curves).collect();
+        let mut reads = 0;
+        let got = middle(
+            &new,
+            TOL,
+            ends,
+            &run,
+            &mut |((k, on, sense), curve)| {
+                reads += 1;
+                let [a, b] = on.map(f64::to_radians);
+                assert_eq!(a < b, *sense == Sense::Forward);
+                Ok(Some(Piece {
+                    curve,
+                    interval: Extent1d::new(a.min(b), a.max(b)).unwrap(),
+                    sense: *sense,
+                    ends: [k.point(a), k.point(b)],
+                }))
+            },
+            pay,
+        );
+        (got, reads)
     }
 
     fn free(ends: [Point3; 2], bows: &[Bow]) -> Option<Point3> {
-        read(ends, bows, &mut || Ok(())).unwrap()
+        read(ends, bows, &mut || Ok(())).0.unwrap()
     }
 
     fn at(deg: f64) -> Point3 {
@@ -242,6 +291,47 @@ mod tests {
         // Each alone, for the ends it has.
         assert!(near(free([at(-60.0), at(0.0)], &there[..1]), at(-30.0)));
         assert_eq!(free([at(0.0), at(0.0)], &there[1..]), None);
+    }
+
+    /// Three circles, the first in the middle: the other two are farther from each other than from
+    /// it, so what counts is the farthest two, and the run says the same both ways.
+    #[test]
+    fn the_first_circle_does_not_decide() {
+        let unit = |x: f64, r: f64| {
+            let frame = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap()
+        };
+        let turn = |k: Circle, a: f64, b: f64| -> Bow {
+            (k, [a.to_degrees(), b.to_degrees()], Sense::Forward)
+        };
+        for (part, one) in [(0.75, false), (0.4, true)] {
+            let d = part * TOL;
+            // Each piece ends where the next circle crosses its own.
+            let apart = [
+                turn(unit(0.0, 1.0), 0.0, acos(0.5 * d)),
+                turn(unit(d, 1.0), acos(-0.5 * d), TAU - acos(-d)),
+                turn(unit(-d, 1.0), TAU - acos(d), 330_f64.to_radians()),
+            ];
+            let sized = [
+                turn(unit(0.0, 1.0), 0.0, 1.5),
+                turn(unit(0.0, 1.0 + d), 1.5, 4.5),
+                turn(unit(0.0, 1.0 - d), 4.5, 330_f64.to_radians()),
+            ];
+            for there in [apart, sized] {
+                let back: Vec<Bow> = there
+                    .iter()
+                    .rev()
+                    .map(|&(k, [a, b], _)| (k, [b, a], Sense::Reversed))
+                    .collect();
+                for got in [
+                    free([at(0.0), at(330.0)], &there),
+                    free([at(330.0), at(0.0)], &back),
+                ] {
+                    assert_eq!(got.is_some(), one, "{part}");
+                    assert!(got.is_none_or(|p| p.distance(at(165.0)) < 2.0 * TOL));
+                }
+            }
+        }
     }
 
     /// The middle is the arc's, whatever the pieces, the way each edge runs, the side its circle's
@@ -286,7 +376,7 @@ mod tests {
         }
     }
 
-    /// Every piece is paid for as it is read, and again on the way to the middle: a short grant or
+    /// Every piece is paid for before it is read, and again on the way to the middle: a short grant or
     /// a stop ends the reading there, also where the last piece turns the arc down.
     #[test]
     fn a_long_division_is_paid_for_piece_by_piece() {
@@ -306,14 +396,14 @@ mod tests {
         let paid = |bows: &[Bow], grant: u64, stop_at: Option<u64>| {
             let (mut budget, stop) = (Budget::new(grant), Stop::new());
             let mut asked = 0;
-            let got = read(ends, bows, &mut || {
+            let (got, reads) = read(ends, bows, &mut || {
                 asked += 1;
                 if Some(asked) == stop_at {
                     stop.set();
                 }
                 crate::room::pay(1, &mut budget, &stop)
             });
-            (got.map_err(|e| e.kind()), asked)
+            (got.map_err(|e| e.kind()), asked, reads)
         };
         let all = u64::from(PIECES);
         for (bows, least, most) in [
@@ -321,14 +411,16 @@ mod tests {
             (&arc, all + all / 2, all + all / 2 + 1),
             (&turned, all + 1, all + 1),
         ] {
-            let (got, asked) = paid(bows, u64::MAX, None);
+            let (got, asked, reads) = paid(bows, u64::MAX, None);
+            assert_eq!(reads, bows.len() as u64);
             assert_eq!(got.unwrap().is_some(), bows.len() == arc.len());
             assert!((least..=most).contains(&asked), "{asked}");
             assert!(paid(bows, asked, None).0.is_ok());
             for short in [0, 1, all / 2, all, asked - 1] {
-                let end = (Err(ErrorKind::Exhausted), short + 1);
+                let reads = short.min(bows.len() as u64);
+                let end = (Err(ErrorKind::Exhausted), short + 1, reads);
                 assert_eq!(paid(bows, short, None), end);
-                let end = (Err(ErrorKind::Cancelled), short + 1);
+                let end = (Err(ErrorKind::Cancelled), short + 1, reads);
                 assert_eq!(paid(bows, u64::MAX, Some(short + 1)), end);
             }
         }
