@@ -2287,13 +2287,13 @@ mod closing_arcs {
         }
     }
 
-    /// Two arcs about axes `gap` apart that share their ends close at one tip only where the axes
-    /// are one, wherever the part stands along the pull, along the gap or square to both, and
-    /// whichever wall comes first. Two axes are refused before anything is written.
+    /// Two arcs about axes `gap` apart that share their ends close at one tip only where the body
+    /// stores one centre for both, wherever the part stands along the pull, along the gap or
+    /// square to both, and whichever wall comes first. Where it stores two, a step of a
+    /// coordinate apart or more, they are refused before anything is written.
     #[test]
     fn a_lens_is_no_cone() {
         let p = Point2::new;
-        let far = f64::from(1_u32 << 29);
         let lens = |gap: f64, at: Point3, turned: bool| {
             let (a, b) = (p(0.0, -5.0), p(0.0, 5.0));
             let mut outline = vec![
@@ -2310,16 +2310,26 @@ mod closing_arcs {
                 .unwrap()
                 .body
         };
-        let (y22, y24) = (f64::from(1_u32 << 22), f64::from(1_u32 << 24));
+        let centres = |b: &Brep| -> Vec<(f64, f64)> {
+            let round = b.faces().filter_map(|f| match f.surface() {
+                Surface::Cylinder(c) => Some(c.frame().origin()),
+                _ => None,
+            });
+            round.map(|o| (o.x, o.y)).collect()
+        };
+        let [y22, y24, y29, y30] = [22, 24, 29, 30].map(|n| f64::from(1_u32 << n));
+        let mut lost = 0;
         for at in [
             [0.0; 3],
             [0.0, 1e5, 0.0],
             [0.0, y22, 0.0],
             [0.0, y24, 0.0],
-            [0.0, far, 0.0],
-            [0.0, 0.0, far],
-            [far, 0.0, 0.0],
-            [far, -far, far],
+            [0.0, y29, 0.0],
+            [0.0, 0.0, y29],
+            [y24, 0.0, 0.0],
+            [y29, 0.0, 0.0],
+            [y30, 0.0, 0.0],
+            [y29, -y29, y29],
         ] {
             let at = Point3::new(at[0], at[1], at[2]);
             for (turned, proofs) in [
@@ -2328,25 +2338,41 @@ mod closing_arcs {
                 (false, Proofs::Sample),
                 (true, Proofs::Sample),
             ] {
-                let one = run(&lens(0.0, at, turned), at.z, 0.5, proofs).unwrap();
-                let top = one.body.vertices().map(scx_brep::Vertex::point);
-                let top: Vec<_> = top.filter(|p| p.z > at.z + 5.0).collect();
-                assert_eq!((one.body.faces().len(), top.len()), (3, 1), "{at:?}");
-                assert!((top[0] - at - Vec3::Z * 10.0).length() < 1e-6, "{top:?}");
-                // as far across as this a gap of 1e-7 is not in the stored centres
-                let least = if at.x == 0.0 { 0.0 } else { 9e-7 };
-                for gap in [1e-7, 4e-7, 5e-7, 1e-6, 7e-6, 1.1e-5, 1.5e-5, 2.1e-5, 6.0] {
-                    if gap < least {
+                for gap in [
+                    0.0, 1e-7, 4e-7, 5e-7, 1e-6, 7e-6, 1.1e-5, 1.5e-5, 2.1e-5, 6.0,
+                ] {
+                    let body = lens(gap, at, turned);
+                    let stored = centres(&body);
+                    assert_eq!(stored.len(), 2);
+                    let got = run(&body, at.z, 0.5, proofs);
+                    let tag = format!("{at:?} {turned} {gap}: {stored:?}");
+                    if stored[0] != stored[1] {
+                        assert!(
+                            matches!(got, Err(ref e) if !matches!(e, LocalError::Defect(_))),
+                            "{tag}: {got:?}"
+                        );
                         continue;
                     }
-                    let got = run(&lens(gap, at, turned), at.z, 0.5, proofs);
-                    assert!(
-                        matches!(got, Err(ref e) if !matches!(e, LocalError::Defect(_))),
-                        "{at:?} {turned} {gap}: {got:?}"
-                    );
+                    // the gap is in no number of the body
+                    lost += usize::from(gap != 0.0);
+                    assert!(gap == 0.0 || at.x != 0.0, "{tag}");
+                    let one = got.unwrap();
+                    let top = one.body.vertices().map(scx_brep::Vertex::point);
+                    let top: Vec<_> = top.filter(|p| p.z > at.z + 5.0).collect();
+                    let poles = one.body.faces().filter_map(|f| match f.surface() {
+                        Surface::Cone(c) => Some(c.pole().point),
+                        _ => None,
+                    });
+                    let poles: Vec<_> = poles.collect();
+                    assert_eq!((one.body.faces().len(), top.len()), (3, 1), "{tag}");
+                    assert_eq!(poles, [top[0]; 2], "{tag}");
+                    assert_eq!((top[0].x, top[0].y), stored[0], "{tag}");
+                    assert!((top[0].z - at.z - 10.0).abs() < 1e-6, "{tag}: {top:?}");
+                    assert_eq!(collapsed(&one), 0, "{tag}");
                 }
             }
         }
+        assert!(lost > 0);
     }
 
     /// A boss closes on its plate and a post round a void its cone clears; the walls of a hole

@@ -15,7 +15,7 @@
 //! All of it is read from the body's own fixed rim. Where on the neutral plane its origin lies
 //! says nothing of the draft, a coordinate square to the pull nothing of a height, and one along
 //! it nothing of where an axis stands: the poles that become one tip are held to each apart.
-//! And only walls about one stored axis get one tip, whatever the coordinates' size leaves open.
+//! And only walls whose stored axes are one line get one tip, however large the coordinates.
 
 use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
@@ -314,42 +314,28 @@ struct Axis {
 type Closed = ([VertexId; 2], Point3, Axis);
 
 impl Axis {
-    /// Whether the two may be one line stored twice. Their difference is taken from the stored
-    /// numbers, rounded outward, and what is left of it square to the axis is held to each
-    /// coordinate's own rounding: that of placing a centre and of one move, and nothing of
-    /// another coordinate but what the axis's lean mixes in. Walls along `z` are told apart by
-    /// their `x` alone however large their `y`. `size` is that of the lengths added in the
-    /// placing.
-    fn is_one_with(&self, other: &Self, size: f64) -> bool {
-        const PLACED: f64 = f64::EPSILON;
-        const TURNED: f64 = 8.0 * f64::EPSILON;
-        let sign = self.z.dot(other.z).signum();
-        let turn = self.z - other.z * sign;
-        if [turn.x, turn.y, turn.z].iter().any(|c| c.abs() > TURNED) {
+    /// Whether the two are one line by their stored numbers: one direction, either way round,
+    /// and no separation square to it that the numbers show. Two that are merely as close as
+    /// roundings of one centre could have left them are two: nothing in the body says that they
+    /// were one. Along `z` this is `x` and `y` equal, wherever on the axis each centre stands.
+    ///
+    /// On a leaning axis a centre far along it blurs the separation. No blur over a thousandth
+    /// of `zone` is taken for none.
+    fn is_one_with(&self, other: &Self, zone: f64) -> bool {
+        if other.z != self.z && other.z != -self.z {
             return false;
         }
-        let pair = |a: f64, b: f64| {
-            let slack = PLACED * (a.abs() + b.abs() + 2.0 * size);
-            (Ivl::difference(b, a), slack)
-        };
         let (a, b) = (self.o, other.o);
-        let n = [self.z.x, self.z.y, self.z.z].map(Ivl::from);
-        let off = [pair(a.x, b.x), pair(a.y, b.y), pair(a.z, b.z)];
-        let nil = Ivl::from(0.0);
-        let (up, square) = n
+        let w = Vec3::new(
+            Ivl::difference(b.x, a.x),
+            Ivl::difference(b.y, a.y),
+            Ivl::difference(b.z, a.z),
+        );
+        // as long as the separation, the direction being unit
+        let aside = w.cross(self.z.map(Ivl::from));
+        [aside.x, aside.y, aside.z]
             .iter()
-            .zip(off)
-            .fold((nil, nil), |(up, sq), (&n, (w, _))| {
-                (up + w * n, sq + n * n)
-            });
-        let up = up / square;
-        n.iter().zip(off).enumerate().all(|(i, (&ni, (w, _)))| {
-            let shares = n.iter().zip(off).enumerate().map(|(j, (&nj, (_, slack)))| {
-                let own = Ivl::from(if i == j { 1.0 } else { 0.0 });
-                (own - ni * nj).mag() * slack
-            });
-            (w - ni * up).mig() <= shares.sum::<f64>() + TURNED * up.mag()
-        })
+            .all(|c| c.mig() == 0.0 && c.mag() <= NIL * zone)
     }
 }
 
@@ -471,7 +457,7 @@ fn walls(
             &closed,
             d.dir,
             [along, across].map(|w| w.min(ONE * zone)),
-            rims.radius.max(rims.height),
+            zone,
             read,
         )?,
         lines,
@@ -482,12 +468,12 @@ fn walls(
 /// The one tip of each run of arcs that share an end, whichever walls they are on: the end first
 /// met, at its arc's pole. `None` where a pole of the run is further than `within` from that very
 /// one, along the pull `dir` or across it, or where its wall's stored axis is not that one's
-/// ([`Axis::is_one_with`], of walls of `size`): the arcs are about two axes.
+/// ([`Axis::is_one_with`]): the arcs are about two axes.
 fn tips(
     arcs: &[Closed],
     dir: Vec3,
     within: [f64; 2],
-    size: f64,
+    zone: f64,
     read: &Reading<'_>,
 ) -> Option<BTreeMap<VertexId, (VertexId, Point3)>> {
     let mut at = BTreeMap::new();
@@ -518,7 +504,7 @@ fn tips(
         let up = off.dot(dir);
         if up.abs() > within[0]
             || (off - dir * up).length() > within[1]
-            || !axes.get(&ends[0])?.is_one_with(axis, size)
+            || !axes.get(&ends[0])?.is_one_with(axis, zone)
         {
             return None;
         }
@@ -828,6 +814,62 @@ mod tests {
                 .len()
         };
         (got.map(|c| c.map(tips)), budget.used())
+    }
+
+    /// Two stored axes are one line only where their numbers say so: a separation of one step of
+    /// a coordinate is one, and where along an axis its centre stands says nothing (t2 1359D).
+    #[test]
+    fn axes_a_step_apart_are_two() {
+        let zone = Document::default().resolution().zone().mm();
+        let axis = |x: f64, y: f64, h: f64, z: Vec3| Axis {
+            o: Point3::new(x, y, h),
+            z,
+        };
+        let one = |a: Axis, b: Axis| {
+            let got = a.is_one_with(&b, zone);
+            assert_eq!(b.is_one_with(&a, zone), got);
+            got
+        };
+        let (n22, n24, n29) = (4_194_304.0, 16_777_216.0, 536_870_912.0);
+        for far in [0.0, n22, n24, n29, 2.0 * n29] {
+            for gap in [0.0, 1e-7, 4e-7, 5e-7, 1e-6_f64] {
+                let [x, y] = [far - gap / 2.0, far + gap / 2.0];
+                for h in [0.0, 10.0, n29] {
+                    for z in [Vec3::Z, -Vec3::Z] {
+                        let got = one(axis(x, 0.0, 0.0, Vec3::Z), axis(y, 0.0, h, z));
+                        assert_eq!(got, x == y, "{far} {gap} {h}");
+                        let [p, q] = [-gap / 2.0, gap / 2.0];
+                        let got = one(axis(p, far, 0.0, Vec3::Z), axis(q, far, h, z));
+                        assert_eq!(got, gap == 0.0, "{far} {gap} {h}");
+                    }
+                }
+            }
+        }
+        // a leaning axis: itself, a step beside itself, and a centre too far along to tell
+        let lean = Vec3::new(0.6, 0.0, 0.8);
+        let at = |k: f64| Point3::new(1.0 + 0.6 * k, 2.0, 3.0 + 0.8 * k);
+        let own = Axis {
+            o: at(0.0),
+            z: lean,
+        };
+        assert!(one(own, own) && one(own, Axis { o: own.o, z: -lean }));
+        let beside = Point3::new(own.o.x, own.o.y.next_up(), own.o.z);
+        assert!(!one(own, Axis { o: beside, z: lean }));
+        assert!(!one(
+            own,
+            Axis {
+                o: at(n29),
+                z: lean
+            }
+        ));
+        let turned = Vec3::new(0.6_f64.next_up(), 0.0, 0.8);
+        assert!(!one(
+            own,
+            Axis {
+                o: own.o,
+                z: turned
+            }
+        ));
     }
 
     /// A rim in many pieces closes at one tip, for work that grows as the pieces do, charged
