@@ -584,7 +584,7 @@ pub(crate) fn meets(
             }
             // Its steps may go to and fro over a joint and miss the one there is: with none found
             // the pair holds none only where that is proved, and is halved else (row PF8924)
-            if none_in([a, b], [sa, sb], [ja, jb], det) {
+            if none_in([a, b], [sa, sb], [ja, jb], det, budget, stop)? {
                 continue;
             }
         }
@@ -848,6 +848,9 @@ fn shared_end(
     let [(s, sa), (u, sb)] = end;
     budget.charge(1)?;
     stop.check()?;
+    if !paid([(c[0], [s, s]), (c[1], [u, u])], budget, stop)? {
+        return Ok(None);
+    }
     // the first curve's direction into its range at the end
     let j = c[0].enclose_jet_over(s, s).d[0];
     let (dx, dy) = (sa * j.x.mid(), sa * j.y.mid());
@@ -870,7 +873,8 @@ fn shared_end(
 
 /// The range of `curve` next to its end `at`, halved until the curve is proved to move steadily
 /// along `way` over it from the end; `None` where it is not in [`DEPTH`] halvings. Each one is
-/// charged before it is read, with the knots its box goes over.
+/// charged before it is read, with the spans its box goes over ([`paid`]), and one of too many is
+/// halved unread.
 fn moves_off(
     curve: &Curve2,
     span: Extent1d,
@@ -887,12 +891,13 @@ fn moves_off(
             [(at - w).max(span.min()), at]
         };
         // (the first box itself is in the caller's charge)
-        budget.charge(u64::from(halved > 0) + knots_read(curve, r))?;
-        stop.check()?;
-        let j = curve.enclose_jet_over(r[0], r[1]).d[0];
-        let along = j.x.times_point(sign * dx) + j.y.times_point(sign * dy);
-        if along.lo > 0.0 {
-            return Ok(Some(r));
+        budget.charge(u64::from(halved > 0))?;
+        if paid([(curve, r)], budget, stop)? {
+            let j = curve.enclose_jet_over(r[0], r[1]).d[0];
+            let along = j.x.times_point(sign * dx) + j.y.times_point(sign * dy);
+            if along.lo > 0.0 {
+                return Ok(Some(r));
+            }
         }
         w *= 0.5;
     }
@@ -1216,19 +1221,38 @@ fn knots_in(c: &Curve2, r: [f64; 2]) -> &[f64] {
     knots.get(from..to).unwrap_or_default()
 }
 
-/// How many knots a box of `c` over `r` reads past: those strictly inside, of a curve on a chart its
-/// 3-D curve's.
-fn knots_read(c: &Curve2, r: [f64; 2]) -> u64 {
-    if let Curve2::OnChart(o) = c {
-        let Curve::Nurbs(n) = o.curve() else {
-            return 0;
-        };
-        // the shift keeps their order
-        let at = |k: f64| o.shift().apply(k);
-        let from = n.knots().partition_point(|k| at(*k) <= r[0]);
-        return (n.knots().partition_point(|k| at(*k) < r[1])).saturating_sub(from) as u64;
+/// The most spans of a curve read in one go, between two looks at the budget and the stop
+/// ([`paid`]).
+const SPANS: usize = 1 << 14;
+
+/// How many spans an enclosure of `c` over `r` goes over, the point `r[0] == r[1]` too. A curve on a
+/// chart tells its own ([`OnChart::spans_over`](scx_curve::OnChart::spans_over)): it reads its 3-D
+/// curve over the range its parameter's shift is taken back to, rounded outward, which far along the
+/// parameter holds thousands of knots that are one number with an end of `r`, or with a point.
+fn spans_read(c: &Curve2, r: [f64; 2]) -> usize {
+    match c {
+        Curve2::OnChart(o) => o.spans_over(r[0], r[1]),
+        _ => 1 + knots_in(c, r).len(),
     }
-    knots_in(c, r).len() as u64
+}
+
+/// Charges the enclosures `reads` before they are made and looks at the stop: each span but the
+/// first of each, which is in the caller's own charge. `false`, and nothing charged, where they go
+/// over more than [`SPANS`] together: they are not to be made then.
+fn paid<const N: usize>(
+    reads: [(&Curve2, [f64; 2]); N],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    stop.check()?;
+    let spans = reads
+        .iter()
+        .fold(0_usize, |n, (c, r)| n.saturating_add(spans_read(c, *r)));
+    if spans > SPANS {
+        return Ok(false);
+    }
+    budget.charge(spans.saturating_sub(N) as u64)?;
+    Ok(true)
 }
 
 /// `curve` over the cells of `r` from its end `at` on, cut at its knots, each a graph over `along`
@@ -1467,7 +1491,8 @@ fn pieces_along(n: &NurbsSurface<3>, axis: ParamAxis, x: Ivl) -> usize {
         let from = knots.partition_point(|k| *k < x.lo);
         return knots.partition_point(|k| *k <= x.hi) - from + 1;
     }
-    let turns = ((x.hi - x.lo) / (hi - lo)).ceil() + 1.0;
+    let turn = n.period(axis).map_or(hi - lo, |p| p.min(hi - lo));
+    let turns = ((x.hi - x.lo) / turn).ceil() + 1.0;
     // (one past every whole number is none too many, and one not told is)
     if turns.is_finite() {
         knots.len().saturating_mul(turns as usize)
@@ -1916,11 +1941,23 @@ fn nearest(c: &Curve2, r: [f64; 2], whole: Extent1d, surface: &Surface, pole: Po
 /// Whether the curves are proved to meet nowhere over the ranges `r`, from their middles `m`: with
 /// the derivatives over the ranges in `d`, whose determinant `det` is clear of 0, a meet lies at
 /// `m - J^-1 (a(m) - b(m))` for some `J` in `[a', -b']` (the mean value theorem for each coordinate,
-/// joints and all), and all of that lies outside a range of one of the two. An empty pair is all
-/// this tells: where a crossing is, how many there are, and pairs whose determinant is not clear
-/// of 0 are the search's own.
-fn none_in([a, b]: [&Curve2; 2], r: [[f64; 2]; 2], [da, db]: [Vec2<Ivl>; 2], det: Ivl) -> bool {
+/// joints and all), and all of that lies outside a range of one of the two. It is asked of a pair
+/// whose determinant is clear of 0 where Newton's method found no meet, and that such a pair is empty
+/// is all it tells: where a crossing is, how many there are, and the pairs whose determinant is not
+/// clear of 0 are the search's own. The points in the middle are charged before they are read, and
+/// where they go over too many spans ([`paid`]) nothing is told.
+fn none_in(
+    [a, b]: [&Curve2; 2],
+    r: [[f64; 2]; 2],
+    [da, db]: [Vec2<Ivl>; 2],
+    det: Ivl,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
     let [s, u] = r.map(|r| 0.5 * (r[0] + r[1]));
+    if !paid([(a, [s, s]), (b, [u, u])], budget, stop)? {
+        return Ok(false);
+    }
     let (p, q) = (a.enclose_over(s, s), b.enclose_over(u, u));
     let (x, y) = (p.x - q.x, p.y - q.y);
     let past = |at: f64, step: Ivl, r: [f64; 2]| {
@@ -1928,7 +1965,7 @@ fn none_in([a, b]: [&Curve2; 2], r: [[f64; 2]; 2], [da, db]: [Vec2<Ivl>; 2], det
         to.hi < r[0] || r[1] < to.lo
     };
     // [da, -db] (ds, du) = -(x, y), and `det` is da x db
-    past(s, (db.x * y - db.y * x) / det, r[0]) || past(u, (da.x * y - da.y * x) / det, r[1])
+    Ok(past(s, (db.x * y - db.y * x) / det, r[0]) || past(u, (da.x * y - da.y * x) / det, r[1]))
 }
 
 /// Whether two boxes stand more than `slack` apart in either coordinate.
@@ -2945,6 +2982,126 @@ mod tests {
             assert!(matches!(found, Err(BooleanError::Exhausted { .. })));
             let (found, _) = read(a, &many, 1 << 20, &stop);
             assert!(matches!(found, Err(BooleanError::Cancelled)));
+        }
+    }
+
+    /// The unit wall's generator at angle 0 through its chart, `v` from 0 to 1, a polyline of `n` spans
+    /// whose inner knots stand `gap` apart from 0 on, on a parameter that starts at `by`.
+    fn generator(n: u32, gap: f64, by: f64) -> Curve2 {
+        let mut knots = vec![0.0];
+        knots.extend((0..n).map(|i| gap * f64::from(i)));
+        knots.extend([1.0; 2]);
+        let points = (knots[1..=n as usize + 1].iter())
+            .map(|t| [1.0, 0.0, *t])
+            .collect();
+        let n = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+        let radius = Length::from_mm(1.0);
+        let chart = scx_curve::ChartKind::Cylinder { radius };
+        let chart = scx_curve::Chart::new(Frame::WORLD, Sense::Forward, chart).unwrap();
+        let ends = [Point2::new(0.0, 0.0), Point2::new(0.0, 1.0)];
+        let curve = Curve::Nurbs(Arc::new(n));
+        let c = scx_curve::OnChart::new(curve, chart, span(0.0, 1.0), ends).unwrap();
+        let shift = scx_curve::ParamShift::try_affine(by, 1.0).unwrap();
+        Curve2::OnChart(Arc::new(c)).reparametrized(shift).unwrap()
+    }
+
+    /// Row `PF8924` (t2 1363H): the spans of a curve through a chart are counted where it is read. Far
+    /// along its parameter thousands of its knots are one number with the end of a range, or with a
+    /// point, and the read, rounded outward, goes over them all: paid for as on the parameter it was
+    /// made on, or, over [`SPANS`], not made.
+    #[test]
+    fn a_shifted_curve_through_a_chart_pays_for_the_spans_it_is_read_over() {
+        let two = |e: i32| scx_num::fmath::powi(2.0, e);
+        let (go, set) = (Stop::new(), Stop::new());
+        set.set();
+        let (wall, coin) = (wall(), 1e-5);
+        let down = line([0.0, 0.0], [0.0, -1.0]);
+        let across = line([-0.5, 5.0], [1.0, 0.0]);
+        let spans = |c: &Curve2, r: [f64; 2]| {
+            let Curve2::OnChart(o) = c else {
+                panic!("a curve through a chart");
+            };
+            o.spans_over(r[0], r[1]) as u64
+        };
+        // the clusters: at the range's end (2^52), and at a point too (2^30)
+        for (n, e, by) in [
+            (1024, 2, 0.0),
+            (1024, 2, two(52)),
+            (1024, 25, 0.0),
+            (1024, 25, two(30)),
+            (16_384, 2, 0.0),
+            (16_384, 2, two(52)),
+            (16_384, 25, two(30)),
+        ] {
+            let c = generator(n, 1.0 / (two(e) * f64::from(n)), by);
+            let r = [by, by + 1.0];
+            let (at, all) = (spans(&c, [by, by]), spans(&c, r));
+            assert!(all >= u64::from(n), "{n} {e} {by}: {all}");
+            assert_eq!(at > 1, by > 0.0, "{n} {e} {by}: {at}");
+            let near = |limit: u64, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                budget.charge(1).unwrap();
+                let way = [0.0, 1.0];
+                let found = moves_off(&c, span(r[0], r[1]), (by, 1.0), way, &mut budget, stop);
+                (found, budget.used())
+            };
+            assert!(matches!(
+                near(1, &go).0,
+                Err(BooleanError::Exhausted { .. })
+            ));
+            assert_eq!(near(1 << 20, &set).0, Err(BooleanError::Cancelled));
+            let (found, spent) = near(1 << 20, &go);
+            let found = found.unwrap();
+            if all <= SPANS as u64 {
+                assert_eq!((found, spent), (Some(r), all), "{n} {e} {by}");
+            } else {
+                // (every halving still holds the cluster)
+                assert_eq!((found, spent), (None, 1 + u64::from(DEPTH)), "{n} {e} {by}");
+            }
+            // the points at a shared end, before any range
+            let shared = |limit: u64, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                let (t, end) = ([span(r[0], r[1]), span(0.0, 1.0)], [(by, 1.0), (0.0, 1.0)]);
+                let found = shared_end([&c, &down], t, end, &wall, coin, &mut budget, stop);
+                (found, budget.used())
+            };
+            assert!(matches!(
+                shared(1, &go).0,
+                Err(BooleanError::Exhausted { .. }) | Ok(None)
+            ));
+            assert!(matches!(
+                shared(1 << 20, &set).0,
+                Err(BooleanError::Cancelled)
+            ));
+            let (found, spent) = shared(1 << 20, &go);
+            let found = found.unwrap();
+            if at + 1 > SPANS as u64 {
+                assert!(found.is_none() && spent == 1, "{n} {e} {by}: {spent}");
+            } else if all <= SPANS as u64 {
+                assert_eq!(found.unwrap().near, [r, [0.0, 1.0]]);
+                assert_eq!(spent, 1 + (at - 1) + (all - 1), "{n} {e} {by}");
+            }
+            // the points in the middle of a pair, of a range about the cluster
+            let about = [by, by];
+            let none = |limit: u64, stop: &Stop| {
+                let d = [
+                    c.enclose_jet_over(r[0], r[1]).d[0],
+                    across.enclose_jet_over(0.0, 1.0).d[0],
+                ];
+                let det = d[0].x * d[1].y - d[0].y * d[1].x;
+                let mut budget = Budget::new(limit);
+                let r = [about, [0.0, 1.0]];
+                let none = none_in([&c, &across], r, d, det, &mut budget, stop);
+                (none, budget.used())
+            };
+            assert_eq!(none(1 << 20, &set).0, Err(BooleanError::Cancelled));
+            if at + 1 > SPANS as u64 {
+                assert_eq!(none(1 << 20, &go), (Ok(false), 0));
+            } else {
+                assert_eq!(none(1 << 20, &go), (Ok(true), at - 1), "{n} {e} {by}");
+                let short = none(0, &go).0;
+                assert_eq!(short.is_err(), at > 1, "{short:?}");
+            }
         }
     }
 
