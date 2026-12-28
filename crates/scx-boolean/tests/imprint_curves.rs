@@ -1305,6 +1305,52 @@ fn two_arcs_of_a_tiny_circle_share_at_most_the_resolution() {
         assert_eq!(both(0.9).unwrap().regions.len(), 2);
         assert_eq!(both(1.1).err(), Some(refused(CutRefusal::Overlap([0, 1]))));
     }
+    // drawn the other way round, both or one: the circle seen from below, and the reversed one
+    let (at, u) = (Point3::new(0.5, 0.5, 1.0), Vec3::new(1.0, 0.0, 0.0));
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    for size in [2.0, 10.0, 100.0] {
+        let r = size * zone;
+        let arc = |z: Vec3, sense: Sense, r: f64, a: f64, b: f64| {
+            let c = Circle::new(Frame::new(at, z, u).unwrap(), Length::from_mm(r), sense).unwrap();
+            Cut::over(Curve::Circle(c), Extent1d::new(a, b).unwrap())
+        };
+        for (k, builds) in [(-0.9, true), (0.9, true), (1.1, false), (1.8, false)] {
+            let half = 0.5 * k * zone / r;
+            let (first, rest) = ([0.0, 0.5 * PI + half], [0.5 * PI - half, TAU]);
+            for (what, cuts) in [
+                (
+                    "from below",
+                    [first, rest].map(|[a, b]| arc(-up, Sense::Forward, r, a, b)),
+                ),
+                (
+                    "reversed",
+                    [first, rest].map(|[a, b]| arc(up, Sense::Reversed, r, a, b)),
+                ),
+                (
+                    "one from below",
+                    [
+                        arc(up, Sense::Forward, r, first[0], first[1]),
+                        arc(-up, Sense::Forward, r, 0.0, 1.5 * PI + half),
+                    ],
+                ),
+            ] {
+                let made = run(&body, top, &cuts);
+                if builds {
+                    assert_eq!(made.unwrap().regions.len(), 2, "{what} {size} {k}");
+                } else {
+                    let want = Some(refused(CutRefusal::Overlap([0, 1])));
+                    assert_eq!(made.err(), want, "{what} {size} {k}");
+                }
+            }
+        }
+        // radii 0.6 of the resolution apart: where one ends and the other starts is not told so closely
+        let near = [
+            arc(up, Sense::Forward, r, 0.0, PI),
+            arc(up, Sense::Forward, r + 0.6 * zone, PI, TAU),
+        ];
+        let want = Some(refused(CutRefusal::Overlap([0, 1])));
+        assert_eq!(run(&body, top, &near).err(), want, "{size}");
+    }
     // a line over the face in two, the first piece short
     for turn in [0.0, 0.3, 1.1] {
         let u = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
