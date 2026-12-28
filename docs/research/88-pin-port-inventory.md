@@ -177051,3 +177051,11 @@ A plane that clips a ring just inside the circle where the ring runs into its ta
 - **Measured:** 74 rounds on wedges (ribs, open grooves, pockets; slanting ends, unequal walls, tips down to a ball of 8.25e-5) against an integral of the cone, all within 3e-8 mm³; rings of five sizes at 17 seam angles, rib and groove, both orders of the walls: 312 of 340 are built and right, the other 28 are the seams below.
 - **Left:** two seams between one and two resolutions apart on the rail are refused by name (`SeamUndecided`, `TooLarge`). The pin builds a ring 10 to 14 with its seams 1.26e-5 mm apart, and refuses the same ring with the seams 0.0006 to 180 degrees apart, all of which scx builds. Leaning walls that run together, middle faces with an opening and rings in parts are refused by name.
 - Tests: `full_wedge_ring.rs`, `full_round.rs`, `full_faces.rs`. sampled: none new. retries: none.
+
+## PF11466, PF11467, PF11468, PF11497 as built (2026-12-28, PR #2382 by maxwxyz for #2374, #2375, #2376, #2387): what a history accepts
+- `History::check_head` compares the live face, edge and vertex ids and nothing else; its description, the readers' and the crate's README say so, with a test: two unrelated blocks and a move left out pass, a hole does not.
+- A start table may end in a deleted slot: the table's length is the next free id, so a history folded right after its highest id was deleted reads back, and the id stays used up. No format version: only records that were refused became readable.
+- `History::push` checks a split's pieces against the body the step makes: a missing piece is `Conflict::NotAlive`; fewer than two, a repeated one, or a source that kept its id and is not listed is the new `Conflict::InvalidSplit`. The marks are a bit an id, so a split into thousands of pieces is read once.
+- A coincidence's target must be alive after the step, held or made by it. The intersection of two overlapping blocks was refused before; a target the step removes was accepted.
+- A fold follows a target into the survivor that absorbed it and drops one that is gone. `Changes::then` also drops a coincidence onto an entity the folded steps made, as before.
+- Not in solidcore: it keeps no such record. sampled: none. retries: none.
