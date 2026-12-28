@@ -222,6 +222,7 @@ mod round_at_recess;
 mod round_corner_pinch;
 mod round_hole_pinch;
 mod round_loses_its_wall;
+mod round_on_an_edge;
 mod round_on_split_top;
 mod round_on_unmoved_boss;
 mod ruled_extension;

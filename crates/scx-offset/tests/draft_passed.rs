@@ -166,8 +166,9 @@ fn a_notch_passed_whole_under_a_tilted_top_comes_off_and_the_rest_drafts() {
 
 /// The public draft spends one balance (t2 1221zzOK): the notch's side drafted 3 degrees in
 /// under the tilted top, through [`scx_offset::draft_faces`] with a budget of `limit` units.
-/// With room it is made, 3 faces, charging 9 (the scan's proofs 3, the round wall's 4 edges
-/// read for a tip at its cap 4, the rest 2). It takes a grant of 13, as it took 9 when it
+/// With room it is made, 3 faces, charging 17 (the scan's proofs 3, the round wall's 4 edges
+/// read for a tip at its cap 4, the rest 2, and 8 to tell that the round notch beside the side rests
+/// on no edge, row PF11200). It takes a grant of 21, as it took 9 when it
 /// charged 5: some stage asks for 4 units more than it reports (row PF10953). With any less it
 /// stops [`OffsetError::Exhausted`] at the first stage past the limit, never reported as a
 /// refusal nor carried on into another route: before, the redraft ran on a spent budget, its
@@ -189,14 +190,14 @@ fn a_draft_stops_exhausted_at_its_budget() {
         .map(|d| d.body.faces().len());
         (made, own.charged())
     };
-    for limit in [13, 134_217_728] {
+    for limit in [21, 134_217_728] {
         let (made, charged) = run(limit);
         assert!(
-            matches!(made, Ok(3)) && charged == 9,
+            matches!(made, Ok(3)) && charged == 17,
             "{limit}: {made:?}, {charged}"
         );
     }
-    for limit in 3..13 {
+    for limit in 3..21 {
         let (made, charged) = run(limit);
         assert!(
             matches!(made, Err(OffsetError::Exhausted)) && charged <= limit + 1,
