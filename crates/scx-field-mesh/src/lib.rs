@@ -453,12 +453,19 @@ impl Builder<'_, '_> {
         for (center, hits) in centers.iter_mut().zip(groups) {
             *center = centroid(hits)?;
         }
-        let split = groups.len() > 1;
-        for (i, (hits, &center)) in groups.iter().zip(centers.iter()).enumerate() {
-            let mut point = fit(self.field, b, hits, center, self.work)?;
-            if split {
-                point = separate_fit(point, center, centers, i);
-            }
+        let mut fits = [[0.; 3]; 4];
+        let fits = fits
+            .get_mut(..groups.len())
+            .ok_or(MeshError::InvalidInput)?;
+        for ((point, hits), &center) in fits.iter_mut().zip(groups).zip(centers.iter()) {
+            *point = fit(self.field, b, hits, center, self.work)?;
+        }
+        for (i, (&point, &center)) in fits.iter().zip(centers.iter()).enumerate() {
+            let point = if reversed(fits, centers, i) {
+                separate_fit(point, center, centers, i)
+            } else {
+                point
+            };
             if let Some(reverse) = &mut self.reverse {
                 if !point
                     .into_iter()
@@ -496,9 +503,24 @@ fn disconnected(s: [bool; 8], sign: bool) -> bool {
     seen != mask
 }
 
-// Two tangent-plane fits can reverse the order of separate sheets.
+// Whether a fit's order against some other cycle's fit is reversed or tied
+// in projection on the line between their crossing centroids. Fits that
+// keep their order stay where the tangent planes put them, even if another
+// centroid is closer.
+fn reversed(fits: &[Vec3], centers: &[Vec3], i: usize) -> bool {
+    let (Some(&p), Some(&c)) = (fits.get(i), centers.get(i)) else {
+        return false;
+    };
+    fits.iter().zip(centers).enumerate().any(|(j, (&q, &d))| {
+        let [x, y, z] = sub(p, q);
+        let [u, v, w] = sub(c, d);
+        i != j && x * u + y * v + z * w <= 0.0
+    })
+}
+
 // If another crossing centroid is as close or closer, try steps of
 // 1/2, 1/4 and 1/8 toward our own. Stop before crossing a bisector.
+// This neighbour need not be the one whose order is reversed.
 // Use a bounded search and keep the unresolved flag in all cases.
 fn separate_fit(point: Vec3, center: Vec3, centers: &[Vec3], i: usize) -> Vec3 {
     let outside = |p| {
