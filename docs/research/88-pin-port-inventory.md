@@ -176101,6 +176101,7 @@ Not a port: scx's own grazing rule (row PF2434) held to what the chamfer does be
   quarter of its distance, which gives the two crossings; the chamfer is then trimmed by the wall as for a larger size.
 - **At the rail's own vertex** (`insert::to_the_vertex`): a closed rail whose vertex lies in a dip thinner than that was met
   on both sides of the vertex and refused `LeavesFace`. It is one touch there, and the edge is joined to that vertex.
-- **`insert::cut_where_it_leaves`**: a trimmed body with no corner where a rail leaves its face is refused `RunsOff`.
+- **`insert::through_a_wall_left_onto`**: a trimmed body whose chamfer is still proved to go through a wall its rail leaves
+  onto is refused `RunsOff`, naming the face and the place. One capped crossing test a trimmed chamfer.
 - **Open:** the split of the sheet by the walls ends in a defect where the notch is within about a fifth of the resolution of
   it, or where the chamfer's seam runs through a notch less than two resolutions deep.

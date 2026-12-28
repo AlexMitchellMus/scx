@@ -720,6 +720,34 @@ pub(crate) fn room(
     breaks(out, changes, made, corners, budget, cx)
 }
 
+/// Whether a pair of `pairs`, a made face and a face beside it, is proved to cross, at most
+/// [`NEIGHBOUR_WORK`] a pair on average; what that does not decide is no crossing.
+///
+/// # Errors
+///
+/// [`InsertError::Stopped`], and the check's failure on the body.
+pub(crate) fn cross_beside(
+    out: &Brep,
+    pairs: &[(FaceId, FaceId)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    if pairs.is_empty() {
+        return Ok(false);
+    }
+    let cap = NEIGHBOUR_WORK
+        .saturating_mul(pairs.len() as u64)
+        .min(budget.remaining());
+    let mut share = Budget::new(cap);
+    let (found, _undecided) =
+        scx_check::faces_cross_pairs(out, pairs, &mut share, stop).map_err(lift)?;
+    // the share is at most what was left, so this charge fits
+    budget.record(share.used());
+    Ok(found
+        .iter()
+        .any(|f| matches!(f, Finding::FacesCross { .. })))
+}
+
 /// The crossing half of [`room`]: whether a new face of `out` breaks through a wall. Asked
 /// alone of a trim that is not the result (`insert`'s `no_room`), where a loop left outside
 /// its face is what the crease trim is for.

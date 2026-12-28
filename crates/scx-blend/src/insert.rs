@@ -11878,19 +11878,36 @@ fn leaves_closed_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
         })
 }
 
-/// Whether the trimmed body `out` has a corner where each rail of `plan` leaves its face (row
-/// PF11295): where a notch is about as deep as the resolution, the sheet's split may weld one of
-/// its creases to the rail beside it, and the chamfer would stand through the wall there.
+/// Whether a face `made` by the trim is proved to go through a wall of `out` that a rail of `plan`
+/// leaves its face onto (row PF11295). Where a notch is about as deep as the resolution at the
+/// chamfer's seam, the sheet's split may weld a crease to the rail beside it and leave the wall
+/// uncut there. An undecided pair is no answer, and the body stands.
 ///
-/// perf: one distance per leave and vertex of a body trimmed past a face.
-fn cut_where_it_leaves(out: &Brep, plan: &Plan) -> bool {
-    let reach = 2.0 * out.resolution().zone().mm();
-    plan.overflows().iter().all(|o| match o {
-        Overflow::Leaves { leave, .. } => out
-            .vertices()
-            .any(|v| v.point().distance(leave.on_edge) <= reach + leave.bound),
-        _ => true,
-    })
+/// perf: one capped crossing test for each made face and wall left onto, on a body trimmed past
+/// a face.
+fn through_a_wall_left_onto(
+    (out, changes, made): (&Brep, &Changes, &[MadeFace]),
+    plan: &Plan,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let mut walls: Vec<FaceId> = plan
+        .overflows()
+        .iter()
+        .filter_map(|o| match o {
+            Overflow::Leaves { leave, .. } => Some(leave.onto),
+            _ => None,
+        })
+        .flat_map(|f| changes.faces.kept(f))
+        .collect();
+    walls.sort_unstable();
+    walls.dedup();
+    let pairs: Vec<(FaceId, FaceId)> = made
+        .iter()
+        .flat_map(|m| walls.iter().map(|&w| (m.face().min(w), m.face().max(w))))
+        .filter(|(a, b)| a != b)
+        .collect();
+    crate::room::cross_beside(out, &pairs, budget, stop)
 }
 
 /// Whether `e` is the crease's refusal of an open convex chain whose rails leave a face of every
@@ -16219,11 +16236,18 @@ fn passes(
                     opts.reads(cx.settings.proofs),
                     budget,
                     cx,
-                )?
-                .filter(|made| cut_where_it_leaves(&made.0, plan))
-                {
-                    Some(made) => made,
-                    None => {
+                )? {
+                    Some(made)
+                        if !through_a_wall_left_onto(
+                            (&made.0, &made.1, &made.2),
+                            plan,
+                            budget,
+                            cx.stop,
+                        )? =>
+                    {
+                        made
+                    }
+                    _ => {
                         return Err(match (left_face(body, plan), e) {
                             (Some((face, at, onto)), InsertError::Unrolled { overflow, .. }) => {
                                 InsertError::Unrolled {
