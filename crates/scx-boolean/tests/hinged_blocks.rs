@@ -333,3 +333,37 @@ fn a_strip_with_a_notch_in_it() {
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// The upper block 20.000001 wide, turned 1e-6 into the cube: less the cube it keeps both walls of
+/// the strip beside x = 10, one of which no witness tells (PF9846). All six results are right,
+/// whichever block comes first.
+#[test]
+fn a_block_wider_by_a_tenth_of_the_resolution() {
+    let (angle, w) = (1e-6_f64, 20.000_001);
+    let (s, c) = angle.sin_cos();
+    let q = |u: f64, v: f64| [-10.0 + u * c + v * s, 20.0 - u * s + v * c];
+    let a = cube(Vec3::ZERO);
+    let b = prism(
+        &[q(0.0, 0.0), q(w, 0.0), q(w, 20.0), q(0.0, 20.0)],
+        [-10.0, 10.0],
+        Vec3::ZERO,
+    );
+    // The foot reaches past x = 10, so the common section is the cube's top over the slope: a
+    // triangle 20 wide and 20 tan(angle) deep.
+    let common = 20.0 * 0.5 * 20.0 * 20.0 * angle.tan();
+    let v = [8000.0, 20.0 * w * 20.0, common];
+    let failures = named(&a, &b, v, 1e-8, "wide");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    // Right to the rounding, not only within what is recorded.
+    for (x, y, op, want) in [
+        (&a, &b, BooleanOp::Union, v[0] + v[1] - common),
+        (&b, &a, BooleanOp::Union, v[0] + v[1] - common),
+        (&a, &b, BooleanOp::Subtract, v[0] - common),
+        (&b, &a, BooleanOp::Subtract, v[1] - common),
+        (&a, &b, BooleanOp::Intersect, common),
+        (&b, &a, BooleanOp::Intersect, common),
+    ] {
+        let got = read(x, y, op, Proofs::Prove).unwrap();
+        assert!((got - want).abs() <= 1e-8, "{op:?} {got} vs {want}");
+    }
+}

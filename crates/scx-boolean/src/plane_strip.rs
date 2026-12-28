@@ -54,7 +54,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use crate::classify::{Class, Reading, bodyq, class_of, material_back};
+use crate::classify::{Class, Reading, bodyq, class_of, material_back, step};
 use crate::error::BooleanError;
 use crate::geom::{Operands, Side, face_foot};
 use crate::imprint::Imprint;
@@ -67,26 +67,27 @@ const PARALLEL: f64 = 1.0e-9;
 /// `WITNESS_STEP`).
 const WITNESS_STEP: f64 = 100.0;
 
-/// Where the draft face `f` of `side` is a plane strip along a plane face of the other
-/// operand (the module's proof): the class `f` takes, that of the other operand's material at
-/// the witness point; `None` where it is not proved to be one, or the point query does not
-/// place the witness in a region.
+/// Where the draft face `f`, a piece of the face `mine` of `side`, is a plane strip along a plane
+/// face of the other operand (the module's proof): the class `f` takes, that of the other operand's
+/// material at the witness point; `None` where it is not proved to be one, or the point query does
+/// not place the witness in a region.
 ///
 /// # Errors
 ///
 /// Those of the feet and the point query.
 // perf: a surface-kind check per face of the other operand for each plane piece read; the
-// vertices' offsets only against the planes that cross the piece's at an angle.
+// vertices' offsets only against the planes that cross the piece's at an angle, up to the first
+// one out of reach; a face's box only where all are in it. Each is charged before it is read.
 pub(crate) fn plane_strip_class(
     ops: Operands<'_>,
     m: &Imprint,
-    side: Side,
+    (side, mine): (Side, FaceId),
     f: FaceId,
     read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Class>, BooleanError> {
-    let Some(q) = witness(ops, m, side, f, budget, stop)? else {
+    let Some(q) = witness(ops, m, (side, mine), f, budget, stop)? else {
         return Ok(None);
     };
     let other = ops.of(side.other());
@@ -126,24 +127,17 @@ fn outward(
     )))
 }
 
-/// The witness point of the module's proof for the draft face `f` of `side`; `None` where
-/// the proof does not hold.
-#[allow(clippy::too_many_lines)] // the pin's one proof, read in its order
-fn witness(
+/// The witness point of the module's proof for the draft face `f`, a piece of the face `mine`
+/// of `side`; `None` where the proof does not hold.
+#[allow(clippy::too_many_lines)] // the pin's one proof, but for the order of its refusals
+pub(crate) fn witness(
     ops: Operands<'_>,
     m: &Imprint,
-    side: Side,
+    (side, mine): (Side, FaceId),
     f: FaceId,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Point3>, BooleanError> {
-    let Some(&(_, mine)) = m
-        .pieces
-        .iter()
-        .find_map(|(k, ps)| (k.0 == side && ps.contains(&f)).then_some(k))
-    else {
-        return Ok(None);
-    };
     let Some((base, own)) = outward(ops, side, mine)? else {
         return Ok(None);
     };
@@ -158,6 +152,7 @@ fn witness(
     let on_plane = |p: Point3| p - own * (p - base).dot(own);
     let mut lines: Vec<(Point3, Point3)> = Vec::new();
     for u in face.uses() {
+        step(budget, stop)?;
         let (Some(e), Some(s), Some(z)) = (u.edge(), u.start(), u.end()) else {
             return Ok(None);
         };
@@ -188,6 +183,7 @@ fn witness(
     };
     let other = side.other();
     for g in ops.of(other).faces() {
+        step(budget, stop)?;
         let g = g.id();
         let Some((origin, normal)) = outward(ops, other, g)? else {
             continue;
@@ -198,9 +194,32 @@ fn witness(
         if own.cross(normal).length() <= PARALLEL || own.dot(normal) <= 0.0 {
             continue;
         }
+        let rounding = |p: &Point3| {
+            gamma(32)
+                * (2.0 * p.to_vec().length() + origin.to_vec().length() + base.to_vec().length())
+        };
+        let offset = |p: &Point3| (*p - origin).dot(normal);
+        let within = |p: &Point3, tol: f64| offset(p).abs() <= tol + rounding(p);
+        // every vertex within the intersection tolerance of the plane: most planes end here,
+        // at the first
+        let mut near = true;
+        for p in &vertices {
+            step(budget, stop)?;
+            if !within(p, reach) {
+                near = false;
+                break;
+            }
+        }
+        if !near {
+            continue;
+        }
         let Some(gb) = ops.of(other).face(g) else {
             continue;
         };
+        // the face's box walks its rim
+        for _ in gb.uses() {
+            step(budget, stop)?;
+        }
         let Some(bounds) = gb.bounding_box() else {
             continue;
         };
@@ -210,16 +229,9 @@ fn witness(
         if gap.is_nan() || gap <= reach {
             continue;
         }
-        let rounding = |p: &Point3| {
-            gamma(32)
-                * (2.0 * p.to_vec().length() + origin.to_vec().length() + base.to_vec().length())
-        };
-        let offset = |p: &Point3| (*p - origin).dot(normal);
-        let within = |p: &Point3, tol: f64| offset(p).abs() <= tol + rounding(p);
-        // every vertex within the intersection tolerance of the plane
-        if !vertices.iter().all(|p| within(p, reach)) {
-            continue;
-        }
+        // the crossing, the side, the feet and the step across each walk the outline once more
+        stop.check()?;
+        budget.charge(4 * lines.len() as u64)?;
         // an edge on the plane: the crossing, the nearest to it past the rounding (the
         // longest, where the piece has more as near). A strip thinner than the contact
         // tolerance has every edge within it of the plane; its longest may be the far side
@@ -309,7 +321,6 @@ fn witness(
         if !in_piece {
             continue;
         }
-        stop.check()?;
         let foot = face_foot(gb, other, inside - normal * offset(&inside), budget, stop)?;
         if foot.side != Some(UvSide::Inside) {
             continue;

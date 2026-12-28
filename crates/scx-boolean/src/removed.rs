@@ -28,7 +28,7 @@ use scx_ssi::general::SharedRegion;
 use scx_surface::Surface;
 
 use crate::cells::{Labels, Membership, Rule, pick};
-use crate::classify::{Class, material_back};
+use crate::classify::{Class, Classes, material_back};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::faceface::{Coincidence, FaceFace, Section};
 use crate::footprint::{Amount, Shared, film_volume};
@@ -553,7 +553,7 @@ pub(crate) struct StripCopy {
 /// Read at one point inside `a`'s piece (its draft face's inner point): the strip lies on one
 /// side of the crossing that bounds it, so `b`'s surface stands on one side of `a`'s across
 /// the piece. Two planes may cross inside the strip instead (two blocks hinged at an edge,
-/// #640): their corners tell ([`crate::classify::flat_gap`]), and both sides are read. An
+/// #640): their corners told ([`Classes::crossed`]), and both sides are read. An
 /// offset there within the feet's rounding, where they do not, is one place: `a`'s copy stands
 /// and nothing is left out.
 ///
@@ -567,12 +567,14 @@ pub(crate) struct StripCopy {
 pub(crate) fn strip_copies(
     ops: Operands<'_>,
     draft: &scx_brep::Draft,
-    (strips, gaps): (
-        &[[FaceId; 2]],
-        &std::collections::BTreeMap<[FaceId; 2], f64>,
-    ),
-    owner: &std::collections::BTreeMap<FaceId, (Side, FaceId)>,
-    class: &std::collections::BTreeMap<FaceId, Class>,
+    Classes {
+        strips,
+        strip_gaps: gaps,
+        crossed,
+        owner,
+        class,
+        ..
+    }: &Classes,
     pieces: &std::collections::BTreeMap<(Side, FaceId), Vec<FaceId>>,
     rule: &Rule<'_>,
     labels: Labels<'_>,
@@ -601,12 +603,7 @@ pub(crate) fn strip_copies(
         let Some((s, toward)) = offset(face_a, face_b, Some(uv), p, budget, stop)? else {
             continue;
         };
-        let crosses = match (face_a.surface(), face_b.surface()) {
-            (Surface::Plane(own), Surface::Plane(to)) => {
-                crate::classify::flat_gap(draft, pa, own, to).is_some_and(|g| g.crosses())
-            }
-            _ => false,
-        };
+        let crosses = crossed.contains(&[pa, pb]);
         if !crosses && s.abs() <= feet_rounding([face_a, face_b], p) {
             continue;
         }
