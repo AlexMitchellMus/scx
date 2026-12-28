@@ -28,7 +28,7 @@ use scx_ssi::general::SharedRegion;
 use scx_surface::Surface;
 
 use crate::cells::{Labels, Membership, Rule, pick};
-use crate::classify::{Class, Classes, material_back};
+use crate::classify::{Class, material_back};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::faceface::{Coincidence, FaceFace, Section};
 use crate::footprint::{Amount, Shared, film_volume};
@@ -522,9 +522,7 @@ pub(crate) struct StripCopy {
     /// How the lump between the two pieces goes: left out where solid ([`Removal::Opened`]),
     /// filled where void ([`Removal::Closed`]); `None` where the standing copy bounds it as
     /// it is, so nothing goes.
-    /// Two planes crossing inside the strip have a lump on either side of the crossing, one of
-    /// `b` over `a` and one of `a` over `b`, each with its own answer (PF9846).
-    pub(crate) how: [Option<Removal>; 2],
+    pub(crate) how: Option<Removal>,
     /// An upper bound on the lump's area, in mm², on `a`'s face or on `b`'s, the other 0 (the
     /// smaller piece's over its uv box, [`area_over`]).
     pub(crate) areas: [f64; 2],
@@ -552,10 +550,8 @@ pub(crate) struct StripCopy {
 ///
 /// Read at one point inside `a`'s piece (its draft face's inner point): the strip lies on one
 /// side of the crossing that bounds it, so `b`'s surface stands on one side of `a`'s across
-/// the piece. Two planes may cross inside the strip instead (two blocks hinged at an edge,
-/// #640): their corners told ([`Classes::crossed`]), and both sides are read. An
-/// offset there within the feet's rounding, where they do not, is one place: `a`'s copy stands
-/// and nothing is left out.
+/// the piece. An offset there within the feet's rounding is one place: `a`'s copy stands and
+/// nothing is left out.
 ///
 /// Its work is nothing where no strip bounds a solid; else one foot on `b`'s face per strip
 /// and a reading of the cells of the two faces' other pieces.
@@ -567,14 +563,12 @@ pub(crate) struct StripCopy {
 pub(crate) fn strip_copies(
     ops: Operands<'_>,
     draft: &scx_brep::Draft,
-    Classes {
-        strips,
-        strip_gaps: gaps,
-        crossed,
-        owner,
-        class,
-        ..
-    }: &Classes,
+    (strips, gaps): (
+        &[[FaceId; 2]],
+        &std::collections::BTreeMap<[FaceId; 2], f64>,
+    ),
+    owner: &std::collections::BTreeMap<FaceId, (Side, FaceId)>,
+    class: &std::collections::BTreeMap<FaceId, Class>,
     pieces: &std::collections::BTreeMap<(Side, FaceId), Vec<FaceId>>,
     rule: &Rule<'_>,
     labels: Labels<'_>,
@@ -603,16 +597,12 @@ pub(crate) fn strip_copies(
         let Some((s, toward)) = offset(face_a, face_b, Some(uv), p, budget, stop)? else {
             continue;
         };
-        let crosses = crossed.contains(&[pa, pb]);
-        if !crosses && s.abs() <= feet_rounding([face_a, face_b], p) {
+        if s.abs() <= feet_rounding([face_a, face_b], p) {
             continue;
         }
-        let gap = *gaps.get(&[pa, pb]).ok_or_else(defect)?;
-        // The point may lie on the crossing itself: either side of it is as good.
-        let s = if crosses { gap } else { s };
         let cells = labels.face_cells(ops.a, fa)?;
         let b_back = material_back(ops.b, fb)?;
-        let [below, _, above] = slab(labels, cells, b_back, s, toward);
+        let [below, between, above] = slab(labels, cells, b_back, s, toward);
         let solid = |m| (rule.solid)(m);
         if solid(below) == solid(above) {
             continue;
@@ -646,19 +636,11 @@ pub(crate) fn strip_copies(
         // beside the standing copy, away from the lump, is of the lump's kind where the
         // standing copy is not the lump's true bound: the lump goes, left out where solid,
         // filled where void.
-        let lump = |s: f64| {
-            let [below, between, above] = slab(labels, cells, b_back, s, toward);
-            let beside = if a_stands == (s > 0.0) { below } else { above };
-            match (solid(beside) == solid(between), solid(between)) {
-                (false, _) => None,
-                (true, true) => Some(Removal::Opened),
-                (true, false) => Some(Removal::Closed),
-            }
-        };
-        let how = if crosses {
-            [lump(s), lump(-s)]
-        } else {
-            [lump(s), None]
+        let beside = if a_stands == (s > 0.0) { below } else { above };
+        let how = match (solid(beside) == solid(between), solid(between)) {
+            (false, _) => None,
+            (true, true) => Some(Removal::Opened),
+            (true, false) => Some(Removal::Closed),
         };
         let areas = crate::footprint::smaller([piece_a, piece_b].map(|f| {
             f.uv_cover()
@@ -671,7 +653,7 @@ pub(crate) fn strip_copies(
             with: toward,
             how,
             areas,
-            gap,
+            gap: *gaps.get(&[pa, pb]).ok_or_else(defect)?,
         });
     }
     Ok(out)
