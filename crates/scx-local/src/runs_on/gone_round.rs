@@ -1,0 +1,610 @@
+// Written for solidcorex. Apache-2.0.
+//! The old edges that a moved flat face has gone round (rows PF11338, PF11339, Brett's D188).
+//!
+//! A lip over a face covers the edge that it came round. That edge lay on the surface of the old body. In the
+//! finished one it lies strictly inside the solid, or, where the end went into the stock, strictly in the open. An
+//! edge that is only met, that lies flush, or that a section stands on as it comes out of its mouth stays on the
+//! boundary.
+//!
+//! - Read only where nothing is left ahead of the end of a wall that it drew back along.
+//! - The edges are found from the end: the edges of the walls of its notch first, then those of the faces come to by a covered
+//!   one, and of the end's other neighbours. An edge counts where it bends away from the end's way. So a post
+//!   that the end takes in on its way is not come to: its foot does not bend away.
+//! - A face across a covered edge of a wall is one that the end runs on past. A covered edge between such a face, or
+//!   a neighbour that is no wall, and one more face is a second one gone round.
+//! - An end answers for what its own moved face lies over: the foot on it, along the way of the end, of a point of the
+//!   edge lies inside it. It answers too for a point that no other face moved has passed. With several faces
+//!   moved, what another one covered may lead on to an edge, but it is not said of this end, nor is it refused for
+//!   it. An end used up on its way lies over nothing.
+//! - Not read: an end that the back cuts short of the open side of a step and that spreads over that side level with
+//!   the step's wall. No old edge is covered there.
+//! - Faces on one surface that share an edge are one face here, in how many pieces it may be.
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+use scx_bodyq::{BodyqError, PointClass};
+use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, FaceId, Region, Use};
+use scx_curve::{Curve, CurveError};
+use scx_num::Proofs;
+use scx_num::budget::Exhausted;
+use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::same_surface;
+
+use super::{End, Meter, Went, flat, star, straight};
+use crate::error::LocalError;
+
+/// How often a stretch that holds one crossing is halved: past a double's precision.
+const HALVINGS: usize = 60;
+
+/// What the covered edges say of an end.
+#[derive(Debug, Default)]
+pub(super) struct Round {
+    /// The faces that it runs on past, one for each surface.
+    pub(super) first: BTreeSet<FaceId>,
+    /// A face gone past and the next one, gone past round the edge between them.
+    pub(super) second: Option<[FaceId; 2]>,
+    /// Whether some edge could not be told.
+    pub(super) unread: bool,
+}
+
+/// Whether an edge is covered, and by which face.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Covered {
+    No,
+    /// By the end: its moved face lies over part of what is covered, or no other face moved has passed that part.
+    Own,
+    /// Not by the end, but by another face moved.
+    Other,
+    Unread,
+}
+
+/// The way of a moved face.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Sweep {
+    /// Of a flat one: a point on it, the unit normal along its way, and how far it goes.
+    Flat(Point3, Vec3, f64),
+    /// Of any other, which may pass any point.
+    Any,
+}
+
+impl Sweep {
+    /// Whether the face may have passed `p`.
+    fn passed(&self, p: Point3) -> bool {
+        match *self {
+            Self::Flat(at, ahead, far) => (0. ..=far).contains(&(p - at).dot(ahead)),
+            Self::Any => true,
+        }
+    }
+}
+
+/// The finished body, as the edges are asked against it.
+struct Finished<'m> {
+    body: &'m Brep,
+    proofs: Proofs,
+    /// The planes that bound what the end put in or took out: its own, moved, and those beside it.
+    planes: Vec<(Point3, Vec3)>,
+    /// The way of the other faces moved.
+    others: &'m [Sweep],
+    /// Whether every face beside what the end became is flat.
+    flat: bool,
+    /// What the end became.
+    ends: Vec<FaceId>,
+    /// The planes along the way of the end through the straight edges of what it became. Between them an edge lies
+    /// under the end or beside it.
+    rims: Vec<(Point3, Vec3)>,
+    /// What each edge was told to be, so that it is asked once.
+    known: BTreeMap<scx_brep::EdgeId, Covered>,
+}
+
+impl<'a> End<'a> {
+    /// The edges that the end has gone round in the finished body `made` (module docs).
+    pub(super) fn gone_round(
+        &mut self,
+        picks: &BTreeSet<FaceId>,
+        made: &Brep,
+        went: &Went<'_>,
+        others: &[Sweep],
+        proofs: Proofs,
+        meter: &mut Meter<'_>,
+    ) -> Result<Round, LocalError> {
+        let mut out = Round::default();
+        let (mut walls, mut bounds) = (BTreeSet::new(), BTreeSet::new());
+        for u in self.face.uses() {
+            let e = u.edge();
+            meter.spend(1 + e.fins().len())?;
+            let away = self.bends_away(e, meter)?;
+            for f in e.fins().map(|x| x.face) {
+                if f != self.face.id() && !picks.contains(&f) {
+                    match away {
+                        Some(false) => _ = walls.insert(f),
+                        Some(true) => _ = bounds.insert(f),
+                        None => {}
+                    }
+                }
+            }
+        }
+        let mut spent = false;
+        let mut held = BTreeSet::new();
+        for w in walls {
+            if held.contains(&w) {
+                continue;
+            }
+            let whole = self.pieces(w, meter)?;
+            let mut left = false;
+            for &f in &whole {
+                left = left || self.left_but(f, None, meter)?;
+            }
+            spent |= !left;
+            held.extend(whole);
+        }
+        if !spent {
+            return Ok(out);
+        }
+        let walls = self.notch(held, &bounds, picks, meter)?;
+        let mut finished = Finished {
+            body: made,
+            proofs,
+            planes: vec![(self.at + self.ahead * self.travel, self.ahead)],
+            others,
+            flat: true,
+            ends: Vec::new(),
+            rims: Vec::new(),
+            known: BTreeMap::new(),
+        };
+        finished.beside(self.face.id(), self.ahead, went, meter)?;
+
+        let mut said = BTreeSet::new();
+        let mut from = bounds;
+        for &w in walls.keys() {
+            for (f, e) in self.across_edges(w, picks, meter)? {
+                if walls.contains_key(&f) || self.bends_away(e, meter)? != Some(true) {
+                    continue;
+                }
+                match self.covered(e, &mut finished, meter)? {
+                    told @ (Covered::Own | Covered::Other) => {
+                        // Past a wall that the end stood along the face is beside it. Past one further round the
+                        // notch it may be what stood in the way, taken in whole.
+                        let beside =
+                            walls.get(&w) == Some(&true) || went.pieces(f).next().is_some();
+                        if told == Covered::Own && beside {
+                            said.insert(f);
+                        }
+                        out.first.insert(f);
+                    }
+                    Covered::Unread => out.unread = true,
+                    Covered::No => {}
+                }
+            }
+        }
+        // The first faces before the neighbours, so that a refusal names one that was come to first.
+        let firsts: Vec<_> = out.first.iter().copied().collect();
+        from.retain(|f| !out.first.contains(f));
+        let mut read = BTreeSet::new();
+        for a in firsts.into_iter().chain(from) {
+            if walls.contains_key(&a) || read.contains(&a) {
+                continue;
+            }
+            let whole = self.pieces(a, meter)?;
+            read.extend(whole.iter().copied());
+            for &f in &whole {
+                if f != a {
+                    out.first.remove(&f);
+                }
+                for (b, e) in self.across_edges(f, picks, meter)? {
+                    if whole.contains(&b)
+                        || walls.contains_key(&b)
+                        || self.bends_away(e, meter)? != Some(true)
+                    {
+                        continue;
+                    }
+                    match self.covered(e, &mut finished, meter)? {
+                        Covered::Own => {
+                            out.second = Some([a, b]);
+                            return Ok(out);
+                        }
+                        Covered::Unread => out.unread = true,
+                        Covered::No | Covered::Other => {}
+                    }
+                }
+            }
+        }
+        out.first.retain(|f| said.contains(f));
+        Ok(out)
+    }
+
+    /// The walls of the notch that the end is one side of: those of `held`, `true`, and those that it stood short of.
+    /// There one of `bounds`, as the block's side, cuts the end, and the wall comes next after it along
+    /// the outline of a wall known, round an edge that does not bend away, or smoothly. What the end's walls lead to
+    /// without such a face between, as the far end of a post, is no wall of its notch.
+    fn notch(
+        &mut self,
+        held: BTreeSet<FaceId>,
+        bounds: &BTreeSet<FaceId>,
+        picks: &BTreeSet<FaceId>,
+        meter: &mut Meter<'_>,
+    ) -> Result<BTreeMap<FaceId, bool>, LocalError> {
+        let end = self.face.id();
+        let mut next: Vec<(FaceId, FaceId)> = held.iter().map(|&w| (w, end)).collect();
+        let mut out: BTreeMap<FaceId, bool> = held.into_iter().map(|w| (w, true)).collect();
+        while let Some((w, came)) = next.pop() {
+            for l in self.body.face(w).into_iter().flat_map(Face::loops) {
+                let mut sides: Vec<(FaceId, Edge<'a>, Use<'a>)> = Vec::new();
+                for u in l.uses() {
+                    let e = u.edge();
+                    meter.spend(1 + e.fins().len())?;
+                    let far = e.fins().map(|x| x.face).find(|&f| f != w);
+                    sides.extend(far.map(|f| (f, e, u)));
+                }
+                let n = sides.len();
+                for k in (0..n).filter(|&k| sides.get(k).is_some_and(|x| x.0 == came)) {
+                    // On from there, and back.
+                    for step in [1, n - 1] {
+                        // The face between may stand there with its corner alone.
+                        let Some(&(_, _, u)) = sides.get(k) else {
+                            break;
+                        };
+                        let corner = if step == 1 { u.end() } else { u.start() };
+                        let mut cut = false;
+                        for e in star(corner, meter)? {
+                            meter.spend(e.fins().len())?;
+                            cut |= e.fins().any(|x| bounds.contains(&x.face));
+                        }
+                        for i in 1..n {
+                            let Some(&(f, e, _)) = sides.get((k + i * step) % n) else {
+                                break;
+                            };
+                            meter.spend(1)?;
+                            if bounds.contains(&f) {
+                                cut = true;
+                                continue;
+                            }
+                            if cut
+                                && f != end
+                                && !picks.contains(&f)
+                                && !out.contains_key(&f)
+                                && self.bends_away(e, meter)? != Some(true)
+                            {
+                                for g in self.pieces(f, meter)? {
+                                    if let Entry::Vacant(new) = out.entry(g) {
+                                        new.insert(false);
+                                        next.push((g, w));
+                                    }
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The other faces across the edges of `f`, but the end and those picked.
+    fn across_edges(
+        &self,
+        f: FaceId,
+        picks: &BTreeSet<FaceId>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Vec<(FaceId, Edge<'a>)>, LocalError> {
+        let mut out = Vec::new();
+        for u in self.body.face(f).into_iter().flat_map(Face::uses) {
+            let e = u.edge();
+            meter.spend(1 + e.fins().len())?;
+            let other = |g: &FaceId| *g != f && *g != self.face.id() && !picks.contains(g);
+            out.extend(e.fins().map(|x| x.face).filter(other).map(|g| (g, e)));
+        }
+        Ok(out)
+    }
+
+    /// `f` and the faces that go on from it on its surface.
+    pub(super) fn pieces(
+        &mut self,
+        f: FaceId,
+        meter: &mut Meter<'_>,
+    ) -> Result<BTreeSet<FaceId>, LocalError> {
+        let (body, none) = (self.body, BTreeSet::new());
+        let mut out = BTreeSet::from([f]);
+        let mut next = vec![f];
+        while let Some(g) = next.pop() {
+            for (h, _) in self.across_edges(g, &none, meter)? {
+                if out.contains(&h) {
+                    continue;
+                }
+                meter.spend(1)?;
+                let one = body.face(f).zip(body.face(h)).is_some_and(|(a, b)| {
+                    body.bounding_box().is_some_and(|over| {
+                        same_surface(a.surface(), b.surface(), &over, body.resolution())
+                    })
+                });
+                if one || self.level(f, h, meter)? {
+                    out.insert(h);
+                    next.push(h);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether part of the old edge `e` is covered. It is cut where corners of the finished body lie on it and where
+    /// it crosses a plane that bounds what the end put in. Where all of that is flat and every crossing is known,
+    /// each piece lies in one place, and its middle tells it. Otherwise the pieces are asked at the quarters too: what
+    /// is found covered there is, but a miss is no proof, and leaves the edge unread. On the boundary is not covered. A
+    /// point that cannot be told leaves the edge unread as well, unless another one is covered.
+    fn covered(
+        &self,
+        e: Edge<'a>,
+        finished: &mut Finished<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Covered, LocalError> {
+        if let Some(&told) = finished.known.get(&e.id()) {
+            return Ok(told);
+        }
+        let told = self.ask(e, finished, meter)?;
+        finished.known.insert(e.id(), told);
+        Ok(told)
+    }
+
+    fn ask(
+        &self,
+        e: Edge<'a>,
+        finished: &Finished<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Covered, LocalError> {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return Ok(Covered::No);
+        };
+        let made = finished.body;
+        let ends = |e: Edge<'_>| [e.start().point(), e.end().point()];
+        // An edge that is still there whole is on the boundary.
+        if made.edge(e.id()).is_some_and(|x| ends(x) == ends(e)) {
+            return Ok(Covered::No);
+        }
+        let (lo, hi) = (interval.min(), interval.max());
+        let mut cuts = vec![lo, hi];
+        for v in made.vertices() {
+            meter.spend(1)?;
+            let foot = meter
+                .walk(|budget, stop| curve.invert_within(v.point(), Some(interval), budget, stop));
+            match foot {
+                Ok(x) if x.foot().distance <= self.zone => cuts.push(x.foot().at),
+                Ok(_) => {}
+                Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => {
+                    return Err(e);
+                }
+                Err(_) => return Ok(Covered::Unread),
+            }
+        }
+        let line = straight(e);
+        let mut sure = finished.flat;
+        for &(at, n) in &finished.planes {
+            meter.spend(1)?;
+            match crossings(curve, *interval, line, at, n) {
+                Some(ts) => cuts.extend(ts),
+                None => sure = false,
+            }
+        }
+        cuts.retain(|t| (lo..=hi).contains(t));
+        cuts.sort_by(f64::total_cmp);
+        let shares: &[f64] = if sure { &[0.5] } else { &[0.25, 0.5, 0.75] };
+        let mut rims = None;
+        let mut told = Covered::No;
+        for w in cuts.windows(2) {
+            let &[a, b] = w else { continue };
+            // What is shorter than the resolution is no lip.
+            if curve.point(a).distance(curve.point(0.5 * (a + b))) <= self.zone {
+                continue;
+            }
+            for s in shares {
+                let at = a + s * (b - a);
+                let p = curve.point(at);
+                if self.before(p) >= self.travel - self.zone {
+                    continue;
+                }
+                match finished.solid_at(p, meter)? {
+                    Some(At::In(solid)) if solid == (self.way > 0.) => {}
+                    // Where the edge is still one there is a corner between it and what is covered.
+                    Some(At::Edge) => continue,
+                    Some(_) if sure => continue,
+                    _ => {
+                        told = Covered::Unread;
+                        continue;
+                    }
+                }
+                // It is under the end or beside it from one rim to the next.
+                let rims = if let Some(r) = &rims {
+                    r
+                } else {
+                    let mut all = Vec::new();
+                    for &(at, n) in &finished.rims {
+                        meter.spend(1)?;
+                        all.extend(
+                            crossings(curve, *interval, line, at, n)
+                                .into_iter()
+                                .flatten(),
+                        );
+                    }
+                    &*rims.insert(all)
+                };
+                // Where the piece may not be covered whole, what is known is the point.
+                let mut asked = vec![at];
+                if sure {
+                    let mut stops = vec![a, b];
+                    stops.extend(rims.iter().filter(|&&t| a < t && t < b));
+                    stops.sort_by(f64::total_cmp);
+                    asked = stops
+                        .windows(2)
+                        .map(|w| w.iter().sum::<f64>() * 0.5)
+                        .collect();
+                }
+                for t in asked {
+                    let p = curve.point(t);
+                    let foot = p + self.ahead * (self.travel - self.before(p));
+                    match finished.answers(p, foot, meter)? {
+                        Some(true) => return Ok(Covered::Own),
+                        Some(false) if told == Covered::No => told = Covered::Other,
+                        Some(false) => {}
+                        None => told = Covered::Unread,
+                    }
+                }
+            }
+        }
+        Ok(told)
+    }
+}
+
+/// Where `curve` over `over`, a line as `line` says, crosses the plane through `at` square to `n`. `None` where
+/// that is not known.
+fn crossings(curve: &Curve, over: Extent1d, line: bool, at: Point3, n: Vec3) -> Option<Vec<f64>> {
+    let (lo, hi) = (over.min(), over.max());
+    let off = |t: f64| (curve.point(t) - at).dot(n);
+    if line {
+        let (a, b) = (off(lo), off(hi));
+        return Some(if a * b < 0. {
+            vec![lo + (hi - lo) * (a / (a - b))]
+        } else {
+            Vec::new()
+        });
+    }
+    if matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)) {
+        // The height over the plane is k + a cos t + b sin t.
+        let (p, q) = (off(0.), off(PI));
+        let (k, a) = (0.5 * (p + q), 0.5 * (p - q));
+        let b = off(FRAC_PI_2) - k;
+        let far = fmath::hypot(a, b);
+        if k.abs() >= far {
+            return Some(Vec::new());
+        }
+        let (mid, half) = (fmath::atan2(b, a), fmath::acos(-k / far));
+        let turned = |t: f64| t + ((lo - t) / TAU).ceil() * TAU;
+        let mut out = vec![turned(mid - half), turned(mid + half)];
+        out.retain(|t| *t <= hi);
+        return Some(out);
+    }
+    match curve.plane_crossings(over, at, n)? {
+        0 => Some(Vec::new()),
+        1 => {
+            // It runs one way there: halved to where the sign turns.
+            let (mut a, mut b) = (lo, hi);
+            let rises = off(b) > 0.;
+            if (off(a) > 0.) == rises {
+                return Some(Vec::new());
+            }
+            for _ in 0..HALVINGS {
+                let t = 0.5 * (a + b);
+                if (off(t) > 0.) == rises {
+                    b = t;
+                } else {
+                    a = t;
+                }
+            }
+            Some(vec![0.5 * (a + b)])
+        }
+        _ => None,
+    }
+}
+
+/// Where a point lies against the finished body.
+enum At {
+    /// In a region, of material or not.
+    In(bool),
+    /// On an edge or a corner.
+    Edge,
+    Face,
+}
+
+impl Finished<'_> {
+    /// Takes in what the end became, its rims along `ahead`, and the planes of the faces beside it.
+    fn beside(
+        &mut self,
+        end: FaceId,
+        ahead: Vec3,
+        went: &Went<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), LocalError> {
+        let mut known = BTreeMap::new();
+        let mut read = BTreeSet::new();
+        for piece in went.pieces(end).filter_map(|f| self.body.face(f)) {
+            self.ends.push(piece.id());
+            for u in piece.uses() {
+                meter.spend(1 + u.edge().fins().len())?;
+                if straight(u.edge()) {
+                    let [p, q] = [u.start().point(), u.end().point()];
+                    self.rims.push((p, ahead.cross(q - p)));
+                }
+                for f in u.edge().fins().map(|x| x.face) {
+                    if read.insert(f) {
+                        let plane = flat(self.body, f, &mut known, meter)?;
+                        self.flat &= plane.is_some();
+                        self.planes.extend(plane);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the end answers for the covered point `p`, whose foot on it is `foot`; `None` where that is not told.
+    fn answers(
+        &self,
+        p: Point3,
+        foot: Point3,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<bool>, LocalError> {
+        let mut passed = false;
+        for x in self.others {
+            meter.spend(1)?;
+            passed |= x.passed(p);
+        }
+        if !passed {
+            return Ok(Some(true));
+        }
+        self.ends_at(foot, meter)
+    }
+
+    /// Whether `p` lies inside what the end became, off its edges, `None` where that is not told.
+    fn ends_at(&self, p: Point3, meter: &mut Meter<'_>) -> Result<Option<bool>, LocalError> {
+        let mut told = Some(false);
+        for &f in &self.ends {
+            meter.spend(1)?;
+            match scx_bodyq::face_interior(self.body, f, p, meter.budget, meter.stop) {
+                Ok(true) => return Ok(Some(true)),
+                Ok(false) => {}
+                Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+                Err(BodyqError::Exhausted { limit }) => {
+                    return Err(CurveError::Exhausted(Exhausted { limit }).into());
+                }
+                Err(_) => told = None,
+            }
+        }
+        Ok(told)
+    }
+
+    fn solid_at(&self, p: Point3, meter: &mut Meter<'_>) -> Result<Option<At>, LocalError> {
+        solid_at(self.body, p, self.proofs, meter)
+    }
+}
+
+/// Where `p` lies against `body`, `None` where that is not told. A halt is an error.
+fn solid_at(
+    body: &Brep,
+    p: Point3,
+    proofs: Proofs,
+    meter: &mut Meter<'_>,
+) -> Result<Option<At>, LocalError> {
+    meter.spend(1)?;
+    match scx_bodyq::classify_witness_under(body, p, proofs, meter.budget, meter.stop) {
+        Ok(PointClass::In(r)) => Ok(body.region(r).map(|r: Region<'_>| At::In(r.is_solid()))),
+        Ok(PointClass::On(Entity::Face(_))) => Ok(Some(At::Face)),
+        Ok(PointClass::On(_)) => Ok(Some(At::Edge)),
+        Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
+        Err(BodyqError::Exhausted { limit }) => {
+            Err(CurveError::Exhausted(Exhausted { limit }).into())
+        }
+        Ok(_) | Err(_) => Ok(None),
+    }
+}

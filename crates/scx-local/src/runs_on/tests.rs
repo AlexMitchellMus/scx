@@ -250,13 +250,19 @@ fn a_second_stop_is_refused_on_the_operations_budget() {
         ] {
             let asks = order.map(|i: usize| (goes[i].0, Goes::By(goes[i].1)));
             let read = |budget: &mut Budget, stop: &Stop| {
-                refuse_spent(&made, &body, &asks, &mut Meter::new(budget, stop))
+                refuse_spent(
+                    &made,
+                    &body,
+                    &asks,
+                    Proofs::Prove,
+                    &mut Meter::new(budget, stop),
+                )
             };
             let refused = |e: LocalError| match e {
                 LocalError::Refused(crate::LocalRefusal::Move(MoveRefusal::PassesEnd {
                     faces,
                 })) => {
-                    assert_eq!(faces, [bad], "{order:?}");
+                    assert_eq!(faces.first(), Some(&bad), "{order:?}");
                 }
                 e => panic!("{order:?}: {e:?}"),
             };
@@ -306,7 +312,14 @@ fn a_second_stop_is_refused_on_the_operations_budget() {
         // Without the bad end the lip is said, and the refusal's reading is in the work reported.
         let asks = [(slope, Goes::By(goes[0].1))];
         let mut all = Budget::unlimited();
-        refuse_spent(&made, &body, &asks, &mut Meter::new(&mut all, &stop)).unwrap();
+        refuse_spent(
+            &made,
+            &body,
+            &asks,
+            Proofs::Prove,
+            &mut Meter::new(&mut all, &stop),
+        )
+        .unwrap();
         let done = say_runs_on(made.clone(), &body, &asks, cx).unwrap();
         assert_eq!(done.report.work, made.report.work + all.used());
         let lip = |w: &Warning| matches!(w.kind, WarningKind::EndRunsOn { .. });
@@ -403,7 +416,13 @@ fn a_dense_rim_of_a_flat_net_is_paid_for_as_it_is_read() {
         let asks = [(side, Goes::By(by))];
         let stop = Stop::new();
         let read = |budget: &mut Budget, stop: &Stop| {
-            refuse_spent(&made, &body, &asks, &mut Meter::new(budget, stop))
+            refuse_spent(
+                &made,
+                &body,
+                &asks,
+                Proofs::Prove,
+                &mut Meter::new(budget, stop),
+            )
         };
         let mut all = Budget::unlimited();
         read(&mut all, &stop).unwrap();
@@ -419,5 +438,38 @@ fn a_dense_rim_of_a_flat_net_is_paid_for_as_it_is_read() {
         assert!(matches!(stopped, Err(LocalError::Stopped)));
         let done = say_runs_on(made.clone(), &body, &asks, cx).unwrap();
         assert_eq!(done.report.work, made.report.work + work);
+    });
+}
+
+/// The wall of a rod cut in two along its length is one face to the reading of what an end has gone round, from either
+/// half. The top is another.
+#[test]
+fn a_cylinder_in_two_pieces_is_one_face() {
+    with_cx(|cx| {
+        let at = |z: Vec3| Frame::new(Point3::new(0., 0., 0.), z, Vec3::X).unwrap();
+        let [r, h] = [5., 10.].map(Length::from_mm);
+        let rod = scx_make::cylinder(&at(Vec3::Z), r, h, cx).unwrap().body;
+        let round = |b: &Brep| -> Vec<FaceId> {
+            let on = |f: &Face<'_>| matches!(f.surface(), scx_surface::Surface::Cylinder(_));
+            b.faces().filter(on).map(Face::id).collect()
+        };
+        let cut: scx_surface::Surface = scx_surface::Plane::new(at(Vec3::Y)).into();
+        let tools = [scx_boolean::Tool::Surface(&cut)];
+        let body = scx_boolean::split_faces(&rod, &round(&rod), &tools, cx);
+        let body = body.unwrap().body;
+        let walls: BTreeSet<FaceId> = round(&body).into_iter().collect();
+        assert_eq!(walls.len(), 2);
+
+        let top = facing(&body, Vec3::Z, 10.);
+        let stop = Stop::new();
+        let mut budget = Budget::unlimited();
+        let meter = &mut Meter::new(&mut budget, &stop);
+        let goes = Goes::By(Vec3::Z);
+        let mut end = End::of(&body, top, &goes, meter).unwrap().unwrap();
+        for &wall in &walls {
+            assert_eq!(end.pieces(wall, meter).unwrap(), walls);
+        }
+        let bottom = facing(&body, Vec3::ZERO - Vec3::Z, 0.);
+        assert_eq!(end.pieces(bottom, meter).unwrap(), BTreeSet::from([bottom]));
     });
 }

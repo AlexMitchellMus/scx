@@ -314,6 +314,7 @@ mod shell_turned_cup_open_top;
 mod shell_turning_crease;
 mod shell_under_g2_corner;
 mod shell_walls_cross;
+mod sides_of_a_section;
 mod slab_under_pole;
 mod slant_cut_round;
 mod slope_beside_level;
