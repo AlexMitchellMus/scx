@@ -142,13 +142,15 @@ pub enum Operation {
         normal: UnitVec3,
     },
     /// Intersect the objects rotated about an axis into a plane
-    /// (`SM_SO_ROTATED_PROJECTED_INTERSECT`).
+    /// (`SM_SO_ROTATED_PROJECTED_INTERSECT`): two points meet when they are as far along the
+    /// axis and as far from it, on whichever sides of it.
     RotatedProjectedIntersect {
         /// A point of the axis (`opt_vectors[0]`).
         point: Point3,
         /// The axis (`opt_vectors[1]`).
         axis: UnitVec3,
-        /// The plane's x axis (`opt_vectors[2]`).
+        /// The plane's x axis (`opt_vectors[2]`), which only places the picture: no test here
+        /// reads it.
         x_axis: UnitVec3,
     },
     /// Intersect the objects' perspective projections (`SM_SO_PERSPECTIVE_INTERSECT`).
@@ -1143,9 +1145,12 @@ fn may_contain_two(
         Operation::ProjectedMinimize { normal } | Operation::ProjectedMaximize { normal } => {
             projected_extreme(op.maximizes(), normal, b0, b1, tol, best_sq)
         }
-        Operation::ProjectedIntersect { .. }
-        | Operation::RotatedProjectedIntersect { .. }
-        | Operation::PerspectiveIntersect { .. } => projected_intersect(op, b0, b1, tol),
+        Operation::ProjectedIntersect { .. } | Operation::PerspectiveIntersect { .. } => {
+            projected_intersect(op, b0, b1, tol)
+        }
+        Operation::RotatedProjectedIntersect { point, axis, .. } => {
+            turned_intersect(point, *axis, b0, b1, tol)
+        }
         Operation::DirectedMinimize { normal, direction }
         | Operation::SignedDirectedMinimize { normal, direction }
         | Operation::DirectedMaximize { normal, direction } => {
@@ -1251,8 +1256,22 @@ fn projected_extreme(
     !excluded
 }
 
-/// The projected, rotated and perspective intersection tests: the spheres projected to a
-/// common plane do not meet.
+/// The rotated intersection test: the spheres are apart along the axis. A turn about it keeps
+/// each point's height along it. The distances from the axis are not compared: a pair that
+/// differs in them alone is kept.
+fn turned_intersect(point: Point3, axis: Vec3, b0: &Extent3d, b1: &Extent3d, tol: f64) -> bool {
+    let s1 = enclosing_sphere(b0);
+    let s2 = enclosing_sphere(b1);
+    let size = pair_size(b0, b1).max(point.max_dimension());
+    if !(size < LARGEST_SIZE) {
+        return true;
+    }
+    let apart = (s2.center - s1.center).dot(axis).abs();
+    !(apart - s1.radius - s2.radius > tol + AXIS_PAD * size)
+}
+
+/// The projected and perspective intersection tests: the spheres projected to a common plane
+/// do not meet.
 ///
 /// The perspective test can refuse boxes that hold an answer: it bounds a sphere's image by
 /// four offsets from its centre, and those can all lie along the sight line. Seen from the
@@ -1265,23 +1284,6 @@ fn projected_intersect(op: &Operation, b0: &Extent3d, b1: &Extent3d, tol: f64) -
     let mut r1 = s1.radius + tol;
     let mut r2 = s2.radius;
     let (p1, p2) = match *op {
-        Operation::RotatedProjectedIntersect {
-            point,
-            axis,
-            x_axis,
-        } => {
-            let size = pair_size(b0, b1).max(point.max_dimension());
-            if !(size < LARGEST_SIZE) {
-                return true;
-            }
-            r1 += AXIS_PAD * size;
-            (
-                s1.center
-                    .rotate_project_point_to_plane(point, *axis, *x_axis),
-                s2.center
-                    .rotate_project_point_to_plane(point, *axis, *x_axis),
-            )
-        }
         Operation::PerspectiveIntersect {
             plane_point,
             normal,

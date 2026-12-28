@@ -831,8 +831,9 @@ fn sphere_tests_keep_cubes_that_share_a_corner_at_any_distance() {
                 (
                     Operation::RotatedProjectedIntersect {
                         point: away,
-                        axis: across,
-                        x_axis: diagonal,
+                        // the rotated test compares heights along the axis only
+                        axis: diagonal,
+                        x_axis: across,
                     },
                     near,
                 ),
@@ -923,8 +924,62 @@ fn sphere_tests_keep_boxes_that_share_a_point_at_any_size() {
         }
     }
     let apart = [line(-1.0, 0.0), line(1.0, 2.0)];
-    for op in &operations[..2] {
-        assert!(!may_contain(op, &apart, 0.0, f64::INFINITY), "{op:?}");
+    let seen = Operation::ProjectedIntersect { normal: z };
+    assert!(!may_contain(&seen, &apart, 0.0, f64::INFINITY));
+}
+
+/// A turn about the axis brings together two points that are as far along it and as far from it.
+/// So the boxes from -1 to 0 and from 1 to 2 across the axis meet after half a turn, whichever
+/// way the picture's x axis points, also where that is not square to the axis. Boxes apart along
+/// the axis never meet.
+#[test]
+fn rotated_test_keeps_boxes_that_a_turn_brings_together() {
+    let line = |a: f64, b: f64| boxed([a, 0.0, 0.0], [b, 0.0, 0.0]);
+    let at = |x: f64, y: f64| boxed([x, y, 0.0], [x, y, 0.0]);
+    let unit = |x: f64, y: f64, z: f64| Vec3::new(x, y, z).normalized().unwrap();
+    let may = |axis, x_axis, a: Extent3d, b: Extent3d| {
+        let op = Operation::RotatedProjectedIntersect {
+            point: Point3::ORIGIN,
+            axis,
+            x_axis,
+        };
+        let [one, other] = [[a, b], [b, a]].map(|p| may_contain(&op, &p, 0.0, f64::INFINITY));
+        assert_eq!(one, other, "{op:?} {a:?} {b:?}");
+        one
+    };
+    let pictures = [
+        UnitVec3::X,
+        UnitVec3::Y,
+        unit(-1.0, 0.0, 0.0),
+        unit(3.0, 4.0, 0.0),
+        unit(-5.0, 12.0, 0.0),
+        unit(1.0, -1.0, 0.0),
+    ];
+    for x_axis in pictures {
+        let z = UnitVec3::Z;
+        assert!(may(z, x_axis, line(-1.0, 0.0), line(1.0, 2.0)));
+        assert!(may(z, x_axis, at(-1.0, 0.0), at(1.0, 0.0)));
+        // a quarter turn, and another
+        assert!(may(z, x_axis, at(1.0, 0.0), at(0.0, -1.0)));
+        assert!(may(z, x_axis, at(5.0, 0.0), at(-3.0, 4.0)));
+        // apart along the axis
+        let low = boxed([-1.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
+        let high = boxed([-1.0, 0.0, 1.5], [0.0, 0.0, 1.5]);
+        assert!(!may(z, x_axis, low, high));
+    }
+    // a picture axis that is not square to the axis: the two hold the origin
+    for x_axis in [unit(0.6, 0.8, 0.0), unit(1e-6, 1.0, 0.0), UnitVec3::Y] {
+        assert!(may(UnitVec3::X, x_axis, line(-1.0, 0.0), line(0.0, 1.0)));
+    }
+    // seen along a line, with no turn, the boxes from -1 to 0 and from 2 to 3 are apart
+    let seen = Operation::ProjectedIntersect {
+        normal: UnitVec3::Z,
+    };
+    for pair in [
+        [line(-1.0, 0.0), line(2.0, 3.0)],
+        [line(2.0, 3.0), line(-1.0, 0.0)],
+    ] {
+        assert!(!may_contain(&seen, &pair, 0.0, f64::INFINITY));
     }
 }
 
