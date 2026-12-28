@@ -1253,6 +1253,45 @@ pub fn seam_crossed(
     })
 }
 
+/// How the closed form reads two cylinders on axes that cross, or pass each other within the tolerance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Necks {
+    /// Walls of one radius on axes that meet: the section's two curves cross in two nodes.
+    Nodes,
+    /// The section is where the stored walls cross: two curves that pass each other at both necks.
+    Branches,
+}
+
+/// How the closed form reads the section of two cylinders that all but meet in two nodes: its own decision,
+/// for a caller that reads a seam against the section before it asks for that. `capture` is the caller's in
+/// [`Places::Rounded`], `None` for a pair it asks for as stored. `None` for any other pair, and
+/// for one that meets in a node at one neck alone.
+#[must_use]
+pub fn necks(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    [acc_a, acc_b]: [Accuracy; 2],
+    res: Resolution,
+    capture: Option<Length>,
+) -> Option<Necks> {
+    let tol = coincident(res, acc_a, acc_b).mm();
+    let on = [
+        coaxial::Revolution::of(a, ae)?,
+        coaxial::Revolution::of(b, be)?,
+    ];
+    let walls = on.each_ref();
+    let pair = crossing::Pair::of(walls[0], walls[1], tol)?;
+    if pair.node(tol).is_some() || capture.is_some_and(|c| pair.stored(walls, tol, c.mm())) {
+        Some(Necks::Nodes)
+    } else if pair.touches(tol) {
+        None
+    } else {
+        Some(Necks::Branches)
+    }
+}
+
 /// How [`lens_by`] certifies two NURBS nets one surface over their extents.
 type Certify<'c> = dyn FnMut(&NurbsSurface<3>, &Extent2d, &NurbsSurface<3>, &Extent2d) -> Option<Vec<Overlap>>
     + 'c;

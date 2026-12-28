@@ -82,10 +82,10 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::tol::rounding_of_copies;
-use scx_num::units::Accuracy;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_ssi::analytic::{Contact, Intersection, Rims};
+use scx_ssi::analytic::{self, Contact, Intersection, Necks, Rims};
 use scx_surface::{
     Closed, Contact as HitContact, CurveSurfaceHit, Cylinder, Surface, SurfaceError,
 };
@@ -122,6 +122,9 @@ pub(crate) struct OwnCrossings {
     pierced: BTreeMap<(Side, EdgeId), Vec<Crossings>>,
     /// A rim of such a wall that stands out of the other wall, with the pairs of `asked`.
     crossing_rims: BTreeMap<(Side, EdgeId), Vec<usize>>,
+    /// The faces of `a` and `b` on walls that all but meet in two nodes, with whether this operation is
+    /// given their section as the nodes or as the branches of the stored walls (row PF9974).
+    necks: BTreeMap<(FaceId, FaceId), Necks>,
 }
 
 /// Where an edge of a chamfer past a wall's rim crosses the other wall, which runs on past that rim.
@@ -363,6 +366,7 @@ impl OwnCrossings {
     ) -> Result<Self, BooleanError> {
         let mut out = Self::default();
         let mut widest: Option<f64> = None;
+        let mut capture: Option<f64> = None;
         for &(fa, fb) in pairs {
             stop.check()?;
             let (Some(a), Some(b)) = (ops.a.face(fa), ops.b.face(fb)) else {
@@ -371,6 +375,24 @@ impl OwnCrossings {
             let (Surface::Cylinder(ca), Surface::Cylinder(cb)) = (a.surface(), b.surface()) else {
                 continue;
             };
+            if let (Some(ae), Some(be)) = (a.uv_box(), b.uv_box()) {
+                let acc =
+                    Accuracy::new(Length::from_mm(ops.coincidence(a.accuracy(), b.accuracy())));
+                let (sa, sb, res) = (a.surface(), b.surface(), ops.a.resolution());
+                if let Some(acc) = acc {
+                    // A cut asks for the walls as stored ([`analytic::Places`]).
+                    let placed = common && analytic::asks_capture(sa, &ae, sb, &be, [acc; 2], res);
+                    let c = match capture {
+                        _ if !placed => None,
+                        Some(c) => Some(c),
+                        None => Some(*capture.insert(ops.paid_capture(budget, stop)?)),
+                    };
+                    let c = c.map(Length::from_mm);
+                    if let Some(k) = analytic::necks(sa, &ae, sb, &be, [acc; 2], res, c) {
+                        out.necks.insert((fa, fb), k);
+                    }
+                }
+            }
             if out.asked.find(fa, fb).is_some() {
                 continue;
             }
@@ -462,6 +484,18 @@ impl OwnCrossings {
             }
         }
         Ok(out)
+    }
+
+    /// How the section of a wall `ed` bounds, of `side`, with the other side's face `f` is given, where the
+    /// two all but meet in two nodes. A seam between two faces of its wall is read by the first.
+    pub(crate) fn necks(&self, side: Side, ed: Edge<'_>, f: FaceId) -> Option<Necks> {
+        ed.fins().find_map(|x| {
+            let pair = match side {
+                Side::A => (x.face, f),
+                Side::B => (f, x.face),
+            };
+            self.necks.get(&pair).copied()
+        })
     }
 
     /// Whether no walls were decided to cross in two lines.
@@ -1413,13 +1447,18 @@ const ROUNDINGS: f64 = 16.0;
 
 /// How a cylinder's seam within the reach of another wall stands to the section of the two walls,
 /// as [`seam_past`] reads it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SeamPast {
     /// It dips through the wall, and the section stands off it between its two crossings.
     Cuts {
         /// Whether the section's two branches part at the neck beside it, farther than the reach. Where
         /// they do not they meet in a node there, which the seam passes by.
         parted: bool,
+        /// Where along the line it crosses each, for walls of one radius: told from how far across its wall
+        /// the seam stands and from the axes' distance, which are known to a rounding of the walls' own
+        /// size. The line's crossings with the other wall are known only to a rounding of its places,
+        /// and far out that moves them by more than the reach. `None` for walls of unlike radii.
+        at: Option<[f64; 2]>,
     },
     /// It is proved outside the wall, and the section stays off it.
     Clear,
@@ -1465,20 +1504,20 @@ pub(crate) fn seam_past(
     body: &Brep,
     ed: Edge<'_>,
     (l, span): (&Line, Extent1d),
-    other: &Cylinder,
+    (other, necks): (&Cylinder, Option<Necks>),
     reach: f64,
 ) -> Option<SeamPast> {
     let Some(Surface::Cylinder(own)) = crate::ball_ring::seam_surface(body, ed) else {
         return None;
     };
-    generator_past(own, (l, span), other, reach)
+    generator_past(own, (l, span), (other, necks), reach)
 }
 
 /// [`seam_past`] for the line `l` over `span`, given as a generator of the wall `own`.
 fn generator_past(
     own: &Cylinder,
     (l, span): (&Line, Extent1d),
-    other: &Cylinder,
+    (other, necks): (&Cylinder, Option<Necks>),
     reach: f64,
 ) -> Option<SeamPast> {
     let [z, w] = [own, other].map(|c| c.frame().z().as_vec());
@@ -1514,8 +1553,7 @@ fn generator_past(
     let apart = (o - q).dot(n);
     let side = if h0 + apart < 0.0 { -1.0 } else { 1.0 };
     let (up, out) = ([side * h0, side * h1], big - side * apart);
-    let (low, high) = (up[0].min(up[1]), up[0].max(up[1]));
-    if low <= 0.0 {
+    if up[0].min(up[1]) <= 0.0 {
         return None;
     }
     let past = r - out;
@@ -1541,15 +1579,42 @@ fn generator_past(
     if unlike && past.abs() < reach && half(past.abs() + blur) - half(past.abs()) > reach {
         return None;
     }
-    // Equal walls whose heights differ by less than is known are read as walls on axes that meet: then
-    // where a seam's crossings are follows from how far across it stands alone, and that is known far
-    // better than a height is.
-    let (past, round) = if !unlike && past.abs() <= round {
-        (0.0, 0.0)
+    // For equal walls the heights follow from how far across a generator stands and from the axes'
+    // distance, both differences of places near each other: known to a rounding of the walls' own size,
+    // wherever the pair stands. So the section is read here as it is traced, from the stored axes.
+    // Where the operation is given that as the nodes of axes that meet (`necks`), so is the seam.
+    let (up, past, round) = if unlike {
+        (up, past, round)
     } else {
-        (past, round)
+        let size =
+            (o - q).length() + r + tips.iter().map(|p| (*p - q).length()).fold(0.0, f64::max);
+        let under = ends.map(|[_, a]| r - a * a / (r + ((r - a) * (r + a)).max(0.0).sqrt()));
+        if necks == Some(Necks::Nodes) {
+            (under, 0.0, 0.0)
+        } else {
+            (under, past, ROUNDINGS * f64::EPSILON * size)
+        }
+    };
+    let (low, high) = (up[0].min(up[1]), up[0].max(up[1]));
+    // Where the generator crosses the other wall: as far across that wall's axis either way.
+    let at = if unlike {
+        None
+    } else {
+        let a = f64::midpoint(a0, a1);
+        let h = ((r - a) * (r + a)).max(0.0).sqrt();
+        let half = ((a * a / (r + h) - past) * (out + h + 2.0 * side * apart))
+            .max(0.0)
+            .sqrt();
+        let over = n.cross(w);
+        let [from, rate] = [(l.origin() - q).dot(over), l.direction().dot(over)];
+        let ts = [-half, half].map(|k| (k - from) / rate);
+        Some([ts[0].min(ts[1]), ts[0].max(ts[1])])
     };
     let bar = reach + stray + moved;
+    let chord = || match at {
+        Some([t0, t1]) => (t1 - t0) * l.direction().length(),
+        None => crate::faceface::proved_chord(l, other),
+    };
     if past <= round {
         // No generator turns back, as far as is known. Where the branches come within the reach of the
         // crest, or go by it on a bend too tight for the tracer, they meet there: a seam by that node is a
@@ -1564,7 +1629,10 @@ fn generator_past(
         let form = [c * c / big - 1.0 / r, c * sine / big, sine * sine / big];
         let corner =
             || scx_ssi::general::neck_is_corner((past + blur).min(-f64::MIN_POSITIVE), form, reach);
-        let meets = neck <= reach || apart.abs() > reach && past < 0.0 && corner();
+        // Of equal walls the section's own answer counts: its branches part where the whole neck is past the
+        // tolerance, of which `neck` is half.
+        let branches = !unlike && necks == Some(Necks::Branches);
+        let meets = !branches && neck <= reach || apart.abs() > reach && past < 0.0 && corner();
         // The node is on a seam whose line passes within the reach of it, though the crossings beside it
         // are up to `sqrt 2` times as far off.
         let by_it = |(h, [_, a]): (f64, [f64; 2])| {
@@ -1573,10 +1641,9 @@ fn generator_past(
         // The other wall's seam may pass at the middle of the dip, where this one is nearest its axis: each
         // crossing has to be proved farther than the reach from there too, its own enclosure counted, or
         // stage 3 takes one of them for that place.
-        let node = meets
-            && (up.into_iter().zip(ends).any(by_it)
-                || high < out && crate::faceface::proved_chord(l, other) <= 2.0 * bar);
-        return (high < out && !node).then_some(SeamPast::Cuts { parted: !meets });
+        let node =
+            meets && (up.into_iter().zip(ends).any(by_it) || high < out && chord() <= 2.0 * bar);
+        return (high < out && !node).then_some(SeamPast::Cuts { parted: !meets, at });
     }
     // Where the turning generators are, across from the crest, to the rounding of the height; how far an
     // end's own generator stands off them is asked by its height too, which tells more low on the wall.
@@ -1590,9 +1657,10 @@ fn generator_past(
     }
     if high < out {
         let parted = turn(past) > reach;
-        Some(SeamPast::Cuts { parted })
+        Some(SeamPast::Cuts { parted, at })
     } else {
-        (low > out && crate::faceface::line_outside_cylinder(l, other)).then_some(SeamPast::Clear)
+        (low > out && (!unlike || crate::faceface::line_outside_cylinder(l, other)))
+            .then_some(SeamPast::Clear)
     }
 }
 
@@ -2155,7 +2223,6 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use scx_num::frame::{Frame, Sense};
-    use scx_num::units::Length;
     use scx_surface::Torus;
 
     use super::*;
@@ -2180,7 +2247,7 @@ mod tests {
                 Vec3::new(lean, 0.0, 1.0),
             );
             let span = Extent1d::new(-10.0 - from, 10.0 - from).unwrap();
-            generator_past(&own, (&l.unwrap(), span), &other, 1e-5)
+            generator_past(&own, (&l.unwrap(), span), (&other, None), 1e-5)
         };
         for from in [-10.0, 0.0, 10.0] {
             assert_eq!(ask(24.999_998, 4e-7, from, y(11.99)), None, "{from}");
@@ -2190,7 +2257,70 @@ mod tests {
             let under = 24.999_f64;
             assert_eq!(
                 ask(under, 0.0, from, y(under - 13.01)),
-                Some(SeamPast::Cuts { parted: true })
+                Some(SeamPast::Cuts {
+                    parted: true,
+                    at: None
+                })
+            );
+        }
+    }
+
+    /// Row `PF9974`: two bars of 5 crossing square, turned in space 1e5 out, are stored with their axes 6.27e-12
+    /// apart, a rounding of their places: the section's branches pass each other 1.58e-5 apart at each neck. A
+    /// seam `y` beside the neck crosses each `sqrt(y^2 + 2 r d)` along itself, or `sqrt(y^2 - 2 r d)` on the bar that
+    /// reaches past the other. Its line as stored says so only to 1e-5. Where the operation is given the two
+    /// nodes instead, the seam crosses at `y` either way, and one through the node touches it.
+    #[test]
+    fn a_seam_far_out_is_read_from_the_axes_as_the_section_is() {
+        let far = 1e5;
+        let o = Point3::new(far, -0.7 * far, 0.3 * far);
+        let x = Vec3::new(0.8, 0.6 * 12.0 / 13.0, 0.6 * 5.0 / 13.0);
+        let z = Vec3::new(0.0, -5.0 / 13.0, 12.0 / 13.0);
+        let y = z.cross(x);
+        let bar = |axis: Vec3| {
+            let frame = Frame::new(o - axis * 10.0, axis, y).unwrap();
+            Cylinder::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap()
+        };
+        let (a, b) = (bar(z), bar(x));
+        let ask = |own: &Cylinder, other: &Cylinder, off: f64, necks: Necks| {
+            let (f, a) = (own.frame(), off / 5.0);
+            let out = f.x().as_vec() * fmath::cos(a) + f.y().as_vec() * fmath::sin(a);
+            let l = Line::new(f.origin() + out * 5.0, f.z().as_vec()).unwrap();
+            let span = Extent1d::new(0.0, 20.0).unwrap();
+            generator_past(own, (&l, span), (other, Some(necks)), 1e-5)
+        };
+        let opened = 2.0 * 5.0 * 6.269_337e-12_f64;
+        for (own, other, sign) in [(&a, &b, -1.0), (&b, &a, 1.0)] {
+            for off in [0.0, 1.5e-5, 2e-5, 1e-4] {
+                let past = off * off + sign * opened;
+                let got = ask(own, other, off, Necks::Branches);
+                if off < 1.7e-5 && sign < 0.0 {
+                    // Within the reach of the generator where a branch turns back.
+                    assert_eq!(got, None);
+                    continue;
+                }
+                let Some(SeamPast::Cuts {
+                    parted: _,
+                    at: Some(at),
+                }) = got
+                else {
+                    panic!("{off} {sign}: {got:?}");
+                };
+                for (t, s) in at.into_iter().zip([-1.0, 1.0]) {
+                    assert!(
+                        (t - 10.0 - s * past.sqrt()).abs() < 2e-7,
+                        "{off} {sign}: {at:?}"
+                    );
+                }
+            }
+            assert_eq!(ask(own, other, 0.0, Necks::Nodes), None);
+            let got = ask(own, other, 1e-4, Necks::Nodes);
+            let Some(SeamPast::Cuts { at: Some(at), .. }) = got else {
+                panic!("{got:?}");
+            };
+            assert!(
+                at.iter().all(|t| ((t - 10.0).abs() - 1e-4).abs() < 2e-7),
+                "{at:?}"
             );
         }
     }

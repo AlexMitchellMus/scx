@@ -8608,8 +8608,9 @@ fn rim_crossings(
             return false;
         };
         let reach = ops.coincidence(recorded(ed.accuracy()), face.accuracy());
-        crate::own_crossing::seam_past(ops.of(on), ed, (l, *interval), k, reach)
-            == Some(SeamPast::Cuts { parted: true })
+        let necks = ix.crossings.necks(on, ed, face.id());
+        crate::own_crossing::seam_past(ops.of(on), ed, (l, *interval), (k, necks), reach)
+            .is_some_and(|p| matches!(p, SeamPast::Cuts { parted: true, .. }))
     };
     let [fa, fb] = faces;
     let mut out = Vec::new();
@@ -12688,7 +12689,7 @@ fn stretch(
     if let Some(w) = t
         && !weld
         && (inside_and_closed(ops, (side, ed), line, w, *other, reach, budget, stop)?
-            || seam_inside(ops, (side, ed), line, w, other.face.surface(), reach)
+            || seam_inside(ops, &ix.crossings, (side, ed), line, w, other.face, reach)
             || net_inside_between_crossings(*other, line, *interval, w, reach, budget, stop)?)
     {
         return Ok(None);
@@ -12931,7 +12932,15 @@ fn crossing_runs(
                     // A window between two crossings the edge is proved to make with the
                     // surface is inside it, not on it (PF2234).
                     if inside_and_closed(ops, (side, ed), curve, over, other, reach, budget, stop)?
-                        || seam_inside(ops, (side, ed), curve, over, other.face.surface(), reach)
+                        || seam_inside(
+                            ops,
+                            &ix.crossings,
+                            (side, ed),
+                            curve,
+                            over,
+                            other.face,
+                            reach,
+                        )
                         || net_inside_between_crossings(
                             other, curve, *interval, over, reach, budget, stop,
                         )?
@@ -14080,26 +14089,34 @@ fn off_the_seam(faces: [Face<'_>; 2], ops: Operands<'_>, p: Point3, reach: f64) 
 // for a ball's or a ring's near a plane. A few products and a root pair for a cylinder's seam.
 fn seam_inside(
     ops: Operands<'_>,
+    crossings: &OwnCrossings,
     (side, ed): (Side, Edge<'_>),
     e: &Curve,
     t: Extent1d,
-    s: &Surface,
+    face: Face<'_>,
     reach: f64,
 ) -> bool {
+    let s = face.surface();
     // Between its two crossings a cylinder's seam (#698) is inside the other wall, and one that
     // clears the section is outside, though the whole stretch stays within the reach of it.
     if let (Curve::Line(l), Surface::Cylinder(k)) = (e, s) {
         let EdgeShape::Curve { interval, .. } = ed.shape() else {
             return false;
         };
-        return match crate::own_crossing::seam_past(ops.of(side), ed, (l, *interval), k, reach) {
+        let necks = crossings.necks(side, ed, face.id());
+        let past =
+            crate::own_crossing::seam_past(ops.of(side), ed, (l, *interval), (k, necks), reach);
+        return match past {
             Some(SeamPast::Clear) => true,
-            Some(SeamPast::Cuts { .. }) => {
-                proved_cylinder_crossings(l, *interval, k, t.mid(), reach).is_some_and(|[a, b]| {
+            Some(SeamPast::Cuts { at, .. }) => at
+                .map_or_else(
+                    || proved_cylinder_crossings(l, *interval, k, t.mid(), reach),
+                    |at| told_crossings(l, *interval, at, t.mid(), reach),
+                )
+                .is_some_and(|[a, b]| {
                     let slack = reach / l.direction().length();
                     a - slack <= t.min() && t.max() <= b + slack
-                })
-            }
+                }),
             None => false,
         };
     }
@@ -14504,6 +14521,26 @@ pub(crate) fn proved_cylinder_crossings(
     let inside =
         lo.hi < at && at < hi.lo && ts.iter().all(|&t| interval.min() < t && t < interval.max());
     (apart && inside).then_some(ts)
+}
+
+/// [`proved_cylinder_crossings`] for a seam whose crossings `at` are told already
+/// ([`crate::own_crossing::SeamPast::Cuts`]). The place asked about is read off the line as it is stored, so it
+/// need only be within the reach of the stretch between them.
+pub(crate) fn told_crossings(
+    l: &scx_curve::Line,
+    interval: Extent1d,
+    at: [f64; 2],
+    t: f64,
+    reach: f64,
+) -> Option<[f64; 2]> {
+    let (speed, [a, b]) = (l.direction().length(), at);
+    let slack = reach / speed;
+    ((b - a) * speed > reach
+        && a - slack < t
+        && t < b + slack
+        && interval.min() < a
+        && b < interval.max())
+    .then_some(at)
 }
 
 /// The two roots of a line `o + t d` crossing the sphere of centre `c` and radius `r`, each

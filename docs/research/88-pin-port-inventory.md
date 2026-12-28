@@ -177069,7 +177069,7 @@ A plane that clips a ring just inside the circle where the ring runs into its ta
   whose heights differ by less than their rounding are read as meeting, and a seam's crossings follow from how far across it stands, which far out is known far better than a height.
 - **Tables**, main against this. Seven operations a row, Prove in both orders and one sampled union, volumes against an integral: radii apart by 1e-9 to 1e-2, seams round the wall, slanted to 3 degrees, axes apart, turned,
   1e5 out, as nets. In 1,026 rows and 168 chosen after the rule was set, 1,046 cells main refuses are right, 261 it flags are right, 5,270 right ones stay right, no volume is wrong and none
-  is lost to a refusal or a finding. 298 rows of necks of bend 1e-5 to 1.2e-3: none lost. 1,056 rows of equal bars with seams 5e-6 to 1e-2 beside the node: 2,330 cells gained; four rows @@BARS@@
+  is lost to a refusal or a finding. 298 rows of necks of bend 1e-5 to 1.2e-3: none lost. 1,056 rows of equal bars with seams 5e-6 to 1e-2 beside the node: next section.
 - **A lost proof** (PF10298): in three bodies the Full check leaves one pair of faces undecided that main proves: the unions of 20 in 25 at axes 5.000011 and 5.00002 apart, and 25 less 12 at 12.99999995.
   Their volumes are right, not only main's: each is within 1e-9 mm3 of the two cylinders' volumes and the integral of their common part.
 - Necks under the corner bound answer as on main, refused for the most part: 20 in 25 at 4.99999999, 24.9 at 0.099999995, 24.99 at 0.009999995, 24.9999999995 on one centre at 1e5; and necks of unlike walls whose place is about a metre out, where a height's
@@ -177078,3 +177078,30 @@ A plane that clips a ring just inside the circle where the ring runs into its ta
 - Tests: scx-boolean `crossed_cylinders.rs`, the author's and six of ours. sampled: none new (`Owed::NodeNotCrossing` has the case written in). retries: none. splits: none.
   slow-downs: a few products and a root pair for each tangent hit or stretch of a cylinder's seam, and again for each of its crossings; not measured.
 - Left, as before: cylinders held as nets are mostly refused. Differences of equal cylinders whose halves meet in two points are built with two `Pinched` warnings, and the check says `VertexNotManifold` at both.
+
+## PF10092 as built (2026-12-28): the seams of equal bars are read as their section is
+
+- **Before:** bars designed to meet, turned and moved 1e5 out, are stored with their axes 1e-12 to 9e-12 apart, so the stored walls' branches pass each other up to 6e-5 apart. The section is computed from
+  the axes' distance, by exact products. A seam was cut where its stored line crosses the other wall, and that line is rounded by 1.5e-11 there: the cut stood up to 1.4e-5 off the branch, past the resolution.
+  And the seam's reading took the two bars for ones that meet, whatever the section was given as.
+- **Now**, for walls of one radius (`own_crossing::generator_past`): a seam's height follows from how far across its wall it stands, and its crossings from that and the axes' distance, all differences of
+  places near each other (`SeamPast::Cuts::at`). Walls of unlike radii are read as before.
+- **One reading of the necks.** `analytic::necks` says how the closed form gives the section: two nodes, or the stored walls' branches. A common part and a join are given nodes where `Pair::stored` allows it, a cut the
+  branches (PF9839). `OwnCrossings` asks once a pair and operation, before anything is traced, and every reader of a seam takes that.
+- **The capture distance** no longer keeps a pair from the nodes where a seam passes beside them: only a seam on the node asks for it. That was there because a Boolean refused such pairs.
+- **Table**, 1,056 pairs of equal bars crossing square (r 0.5, 5, 50; at the origin and 1e5 out; turned or not; 22 distances of a seam from the node, 4 pairs of seams), Prove and Sample, volumes against `16 r^3 / 3`; clean cells of 2,112:
+
+| operation | main | now | lost |
+|---|---:|---:|---:|
+| common | 1,150 | 2,080 | 0 |
+| common, swapped | 1,149 | 2,080 | 0 |
+| join | 1,374 | 2,078 | 0 |
+| cut | 16 | 154 | 0 |
+
+  Refused: 3,458 cells on main, 4 now. No volume is wrong on either. Of the cuts, 1,760 report `VertexNotManifold` alone, where the two halves meet in a point.
+- **Findings on bodies main refuses:** 24 cells of bars of 50 (seams 7e-6 and 7.2e-6 beside the node) and of 5 (5e-6 and 1.5e-5) have a `CurveShape` finding: the branches do bend on 8e-6 (bars of 5) and 3e-5 mm (of 50) at such a neck.
+  Their volumes are right.
+- **Tees** that touch from inside (r 0.6 of the other's, 576 pairs, same places): 414 cells gained. Six cuts of 1.1e-5 beside the touch were clean on main and now report the pinch at the touch, as main and this do at the seams on either side.
+  Tees of 30 in 50 and turned ones are still mostly refused with a seam 1.1e-5 to 1e-2 beside the touch, as on main: left in the row.
+- Tests: `a_seam_far_out_is_read_from_the_axes_as_the_section_is`, `a_seam_by_the_node_of_bars_stored_a_rounding_apart_is_cut_where_the_section_runs`. sampled: none new. retries: none. splits: none; walls of one radius are read by a better conditioned form of the same reading.
+  slow-downs: one closed form's pair test a pair of cylinder faces, and the capture sweep where it can decide; not measured.

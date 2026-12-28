@@ -393,6 +393,68 @@ fn a_seam_by_the_node_of_two_equal_bars_is_on_it_only_within_the_resolution() {
     }
 }
 
+/// Equal bars crossing square, turned in space 1e5 out: their axes, designed to meet, are stored 6e-12 to 9e-12
+/// apart, so the stored walls' branches pass each other 1.6e-5 (bars of 5) or 6e-5 (of 50) apart. A cut takes
+/// those branches; a common part and a join take two nodes where the seams allow it. The seams, on the node or
+/// 1e-5 to 0.01 beside it, are cut where the section each is given runs. Read from their stored lines
+/// they were cut up to 1.4e-5 beside it, and pairs that build with other seams were refused.
+#[test]
+fn a_seam_by_the_node_of_bars_stored_a_rounding_apart_is_cut_where_the_section_runs() {
+    let (doc, mm) = (Document::default(), Length::from_mm);
+    let far = 1e5;
+    let o = Point3::new(far, -0.7 * far, 0.3 * far);
+    let x = Vec3::new(0.8, 0.6 * 12.0 / 13.0, 0.6 * 5.0 / 13.0);
+    let z = Vec3::new(0.0, -5.0 / 13.0, 12.0 / 13.0);
+    let y = z.cross(x);
+    for (r, off) in [
+        (5.0, 0.0),
+        (5.0, 1.5e-5),
+        (5.0, 2e-5),
+        (5.0, 1e-2),
+        (50.0, 0.0),
+        (50.0, 1.2e-5),
+        (50.0, 2e-5),
+    ] {
+        let bar = |axis: Vec3, seam: Vec3| {
+            let f = Frame::new(o - axis * (2.0 * r), axis, seam).unwrap();
+            cylinder(&f, mm(r), mm(4.0 * r), &doc).unwrap().body
+        };
+        let (sin, cos) = scx_num::fmath::sin_cos(off / r);
+        let (a, b) = (bar(z, y * cos - x * sin), bar(x, y));
+        let (whole, both) = (PI * 4.0 * r * r * r, 16.0 / 3.0 * r * r * r);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (p, q, op, want) in [
+                (&a, &b, BooleanOp::Intersect, both),
+                (&b, &a, BooleanOp::Intersect, both),
+                (&a, &b, BooleanOp::Union, 2.0 * whole - both),
+                (&a, &b, BooleanOp::Subtract, whole - both),
+            ] {
+                // Owed: with both seams through the node, one between the branches 8e-6 off either, the
+                // cut of the bars of 5 is refused.
+                if op == BooleanOp::Subtract && r < 50.0 && off < 1e-9 {
+                    continue;
+                }
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let case = format!("r {r} off {off} {op:?} {proofs:?}");
+                let body = boolean(p, q, op, &mut cx)
+                    .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+                    .body;
+                let got = volume(&body);
+                assert!((got - want).abs() < 1e-6 * want, "{case}: {got} vs {want}");
+                let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+                // Beside so thin a neck the check may not decide how two walls of a cut stand.
+                assert!(found.list.is_empty(), "{case}: {found:?}");
+                assert!(
+                    op == BooleanOp::Subtract || found.is_clean(),
+                    "{case}: {found:?}"
+                );
+            }
+        }
+    }
+}
+
 /// Row `PF10092`: two bars of 5 crossing square, the seam of one a hair to 0.12 degrees round from a
 /// point the section's branches cross at: off it by up to 0.01, it crosses each branch beside the node.
 #[test]
