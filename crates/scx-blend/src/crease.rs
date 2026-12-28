@@ -3831,7 +3831,11 @@ fn taken(
                         touched_walls(body, r, zone, budget, cx.stop)?
                     };
                     let more = if touch.contains(&face) {
-                        changed_past(body, step, (&ok, &touch), &cut, budget, cx.stop)?
+                        changed_past(body, step, (&ok, &touch), &cut, |n| {
+                            cx.stop.check()?;
+                            budget.charge(n as u64)?;
+                            Ok::<(), InsertError>(())
+                        })?
                     } else {
                         Some(face)
                     };
@@ -8986,12 +8990,15 @@ fn openings(body: &Brep, plan: &Plan, r: &Round) -> Vec<FaceId> {
 /// wall at the touch alone, and the Boolean joins the two there. [`openings`] names the walls a rail
 /// runs over; this one runs over none.
 ///
-/// A wall counts where all of it is shown:
-/// - its rim is an arc of a circle, and it is that circle's own cylinder, square to the flat: below
-///   the rim it goes straight down, and the round only draws back from it;
-/// - the circle and the rail are tangent to within `zone`, the lean of either counted, the whole
-///   enclosed error inside it;
-/// - the point they touch at lies on this arc, or within `zone` of an end of it (a joint of two).
+/// A wall counts where all of it is shown, each within `zone` and what rounding adds to a gap of
+/// exactly that:
+/// - its rim is an arc of a circle tangent to the rail, the lean of either counted, the whole
+///   enclosed error inside;
+/// - the arc itself comes to the point they touch at ([`arc_comes_to`]), inside it or at an end (a
+///   joint of two);
+/// - it is a cylinder square to the flat that stands at the rail's point of the touch: its axis,
+///   its radius and the lean of both share the one allowance. Below the rim it goes straight down,
+///   and the round only draws back from it.
 ///
 /// # Errors
 ///
@@ -9007,8 +9014,7 @@ fn touched_walls(
     let Some(t) = r.turned.filter(|t| t.whole) else {
         return Ok(out);
     };
-    // the resolution, and what rounding adds to a gap of exactly that
-    let band = zone * (1.0 + 1e-4);
+    let size = |p: Point3| p.to_vec().length();
     for (f, foot) in r.faces.iter().zip(r.feet) {
         let Some(flat) = body.face(*f) else {
             continue;
@@ -9039,6 +9045,10 @@ fn touched_walls(
             let (centre, axis) = (c.frame().origin(), Vec3::from(c.frame().z()));
             let radius = Ivl::from(c.radius().mm());
             let d = between(centre, t.centre).norm_squared().sqrt();
+            // the resolution, and what the few roundings of these centres and radii add to a gap
+            // of exactly that
+            let read = size(centre) + size(t.centre) + radius.hi + rail.hi;
+            let band = zone + 32.0 * f64::EPSILON * read;
             // round one centre the rail misses the rim or runs along it
             if d.lo <= band {
                 continue;
@@ -9058,23 +9068,24 @@ fn touched_walls(
                 continue;
             };
             let at = centre + way * (c.radius().mm() / way.length());
-            let near = |q: Point3| (q - at).length() <= band;
-            let on_arc = matches!(c.invert(at, Some(interval)), Inversion::Inside(_))
-                || near(edge.start().point())
-                || near(edge.end().point());
-            if !on_arc {
+            if !arc_comes_to(c, interval, at, band) {
                 continue;
             }
+            // the rail's own point of the touch, from its centre
+            let Some(out_to) = between(at, t.centre).unit() else {
+                continue;
+            };
+            let touch = times(out_to, rail);
             for g in edge.fins() {
                 stop.check()?;
                 budget.charge(1)?;
                 let own = match body.face(g.face).map(scx_brep::Face::surface) {
                     Some(Surface::Cylinder(w)) => {
                         let axis = Vec3::from(w.frame().z());
-                        let from = between(centre, w.frame().origin());
+                        let from = between(t.centre, w.frame().origin()) + touch;
                         let aside = from.cross(held(axis)).norm_squared().sqrt();
-                        let wide = (Ivl::from(w.radius().mm()) - radius).mag();
-                        lean(axis, radius).hi <= band && aside.hi <= band && wide <= band
+                        let off = Ivl::from((aside - Ivl::from(w.radius().mm())).mag());
+                        (off + lean(axis, radius) + lean(t.axis, rail)).hi <= band
                     }
                     _ => false,
                 };
@@ -9087,42 +9098,63 @@ fn touched_walls(
     Ok(out)
 }
 
-/// [`changed_off`] against `ok` and `also` together, each face of `body` and each face the step
-/// changed read once: a unit a face, and one for every sixteen entries of the edit so far a face of
-/// `body` is looked for in.
+/// Whether the arc `over` of `c` comes within `near` of `at`: shown by a parameter of the arc whose
+/// point is read again. A parameter far out is rounded to its last digit, which may be a good part
+/// of the arc, so that an angle just past an end can fall on it.
+fn arc_comes_to(c: &Circle, over: &Extent1d, at: Point3, near: f64) -> bool {
+    let foot = match c.invert(at, Some(over)) {
+        Inversion::Inside(f) | Inversion::Outside(f) => f.at,
+    };
+    [foot, over.min(), over.max()]
+        .into_iter()
+        .filter(|t| over.min() <= *t && *t <= over.max())
+        .any(|t| (c.point(t) - at).length() <= near)
+}
+
+/// [`changed_off`] against `ok` and `also` together, in one reading of the edits: `pay` is asked for
+/// a unit before each face allowed, each entry of the edit so far, each face of `body`, each face
+/// one of those went to and each face the step changed, so that the caller's budget and stop end
+/// it between any two.
 ///
 /// # Errors
 ///
-/// A spent budget or a stop.
-fn changed_past(
+/// The first `pay` gives.
+fn changed_past<E>(
     body: &Brep,
-    step: (&Brep, Option<&Changes>),
+    (at, so_far): (&Brep, Option<&Changes>),
     (ok, also): (&[FaceId], &BTreeSet<FaceId>),
     changes: &Changes,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<FaceId>, InsertError> {
-    budget.charge(1 + (ok.len() / 16) as u64)?;
-    let ok: BTreeSet<FaceId> = ok.iter().chain(also).copied().collect();
-    let look = 1 + step.1.map_or(0, |c| {
-        let f = &c.faces;
-        (f.created.len() + f.merged.len() + f.removed.len() + f.split.len()) / 16
-    });
-    // the faces of `body` outside `ok` each face of the step's input came from, the first of each
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Option<FaceId>, E> {
+    let mut allowed: BTreeSet<FaceId> = BTreeSet::new();
+    for f in ok.iter().chain(also) {
+        pay(1)?;
+        allowed.insert(*f);
+    }
+    let index = match so_far {
+        Some(c) => Some(c.faces.kept_index(&mut pay)?),
+        None => None,
+    };
+    // a face of `body` outside those that each face of the step's input came from, the first
     let mut from: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     for f in body.faces().map(scx_brep::Face::id) {
-        stop.check()?;
-        budget.charge(look as u64)?;
-        if ok.contains(&f) {
+        pay(1)?;
+        if allowed.contains(&f) {
             continue;
         }
-        for n in now_in(step, f) {
-            from.entry(n).or_insert(f);
+        let Some(index) = &index else {
+            from.insert(f, f);
+            continue;
+        };
+        for n in index.of(f) {
+            pay(1)?;
+            if at.face(n).is_some() {
+                from.entry(n).or_insert(f);
+            }
         }
     }
     for g in touched(changes) {
-        stop.check()?;
-        budget.charge(1)?;
+        pay(1)?;
         if let Some(f) = from.get(&g) {
             return Ok(Some(*f));
         }
@@ -13689,7 +13721,11 @@ mod tests {
         let notch = |x: f64| minus(&body, &cuboid([x - 0.2, -0.5, 2.0], [0.4, 1.0, 1.0])).1;
         let (fore, aft) = (notch(14.5), notch(4.5));
         let past = |step: &Changes, budget: &mut Budget, stop: &Stop| {
-            changed_past(&body, (&body, None), (&r.faces, &touch), step, budget, stop)
+            changed_past(&body, (&body, None), (&r.faces, &touch), step, |n| {
+                stop.check()?;
+                budget.charge(n as u64)?;
+                Ok::<(), InsertError>(())
+            })
         };
         assert_eq!(
             changed_off(&body, (&body, None), &r.faces, &fore),
@@ -13715,11 +13751,105 @@ mod tests {
         let r = round(&body, &mut cx);
         assert_eq!(read(&body, &r), BTreeSet::from(sides));
         // the band, to either side
-        for (gap, touches) in [(1.0, true), (-1.0, true), (1.1, false), (-1.1, false)] {
+        let gaps = [(1.0, true), (1.000_05, false), (1.1, false)];
+        for (gap, touches) in gaps.into_iter().flat_map(|(g, t)| [(g, t), (-g, t)]) {
             let body = bored(9.5 + gap * zone, [0.0, 1.0]);
             let r = round(&body, &mut cx);
             assert_eq!(read(&body, &r).len(), usize::from(touches), "{gap}");
         }
+    }
+
+    /// The arc of the rim of radius 5 round `(9.5, 0)` that starts at a parameter of `2^47` and
+    /// ends short of the point `(14.5, 0)`, where a unit in the last place is a 32nd: that point's
+    /// angle rounds onto its end, and it is not there. An arc through the point comes to it, also
+    /// one that starts a million turns out.
+    #[test]
+    fn an_arc_comes_to_a_point_only_where_it_runs() {
+        let f = Frame::new(Point3::new(9.5, 0.0, 5.0), Vec3::Z, Vec3::X).unwrap();
+        let rim = Circle::new(f, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let at = Point3::new(14.5, 0.0, 5.0);
+        let comes = |from: f64, sweep: f64| {
+            let over = Extent1d::new(from, from + sweep).unwrap();
+            arc_comes_to(&rim, &over, at, 1e-5)
+        };
+        let far = f64::from(1 << 24) * f64::from(1 << 23);
+        let over = Extent1d::new(far, far + 3.0625).unwrap();
+        assert!(matches!(rim.invert(at, Some(&over)), Inversion::Inside(_)));
+        assert!((rim.point(far + 3.0625) - at).length() > 0.07);
+        assert!(!comes(far, 3.0625));
+        assert!(comes(-1.0, 2.0) && comes(5.5, 1.5) && comes(6e6, 6.0));
+        // an end of it, and one just short
+        assert!(comes(0.0, 3.0) && comes(1e-6, 3.0) && !comes(3e-6, 3.0));
+    }
+
+    /// A step's input whose edit so far left one face in thousands of pieces, most of them gone
+    /// since, and made another of all the walls: every entry and piece is paid for and polls the
+    /// stop, and the wall not allowed among that face's origins, the last of them, is named.
+    #[test]
+    fn a_long_edit_so_far_is_read_once_and_paid_by_the_entry() {
+        let body = cuboid([0.0; 3], [1.0; 3]);
+        let f: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        let [split, made, .., last] = f[..] else {
+            unreachable!()
+        };
+        let mut so_far = Changes::default();
+        let pieces = (0..5000).map(|k| FaceId::from_raw(100 + k)).chain([split]);
+        so_far.faces.split = vec![scx_brep::Split {
+            from: split,
+            pieces: pieces.collect(),
+        }];
+        let origins = f.iter().map(|g| Origin::Face(*g)).collect();
+        so_far.faces.created = vec![(made, Origins::new(origins))];
+        let mut step = Changes::default();
+        step.faces.removed = vec![made];
+        let read = |ok: &[FaceId], also: &BTreeSet<FaceId>, limit: usize, halt: usize| {
+            let (mut used, stop) = (0, Stop::new());
+            let got = changed_past(&body, (&body, Some(&so_far)), (ok, also), &step, |n| {
+                stop.check()?;
+                used += n;
+                if used == halt {
+                    stop.set();
+                }
+                if used > limit {
+                    return Err(InsertError::Exhausted(
+                        Budget::new(0).charge(1).unwrap_err(),
+                    ));
+                }
+                Ok::<(), InsertError>(())
+            });
+            (got, used)
+        };
+        let (all, but_last) = (BTreeSet::from([last]), BTreeSet::new());
+        let ok = &f[..f.len() - 1];
+        for (also, named) in [(&all, None), (&but_last, Some(last))] {
+            let (got, used) = read(ok, also, usize::MAX, 0);
+            assert_eq!(got, Ok(named));
+            // the faces allowed, the split and its pieces, the origins, the body's faces, and the
+            // face changed; of the wall left out, itself and the face made of it
+            let left_out = if named.is_some() { 2 } else { 0 };
+            assert_eq!(
+                used,
+                ok.len() + also.len() + 1 + 5001 + 2 * f.len() + left_out + 1
+            );
+            assert_eq!(read(ok, also, used, 0).0, Ok(named));
+            let short = read(ok, also, used - 1, 0).0;
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+            // a stop in the walk ends it at the next entry
+            for halt in [1, 2500, 5010, used - 1] {
+                let (got, at) = read(ok, also, usize::MAX, halt);
+                assert_eq!((got, at), (Err(InsertError::Stopped), halt));
+            }
+        }
+        // the split face not allowed: each piece is walked, and only the live one is named
+        step.faces.removed = vec![split];
+        let step_named = changed_past(
+            &body,
+            (&body, Some(&so_far)),
+            (&f[1..], &but_last),
+            &step,
+            |_| Ok::<(), InsertError>(()),
+        );
+        assert_eq!(step_named, Ok(Some(split)));
     }
 
     /// Every use of both walls is paid for and polls the stop, the rims and seams passed over among

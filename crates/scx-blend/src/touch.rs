@@ -1486,6 +1486,11 @@ fn misses_line(l: [Point3; 2], s: [Point3; 2], reach: f64) -> bool {
     (p + e * t).length() > reach
 }
 
+/// How much less than `TAU` the interval of a whole turn may measure: the last digits of its two
+/// ends, for ends within a few turns of zero. A turn that starts farther out and rounds down by
+/// more goes to the ordinary search.
+const TURN_ROUNDING: f64 = 16.0 * f64::EPSILON * core::f64::consts::TAU;
+
 /// One crossing of two complete circular rails on a plane (#649). The neighbours of
 /// the nearest pair of samples need not bracket either crossing. The seams decide
 /// where the samples fall and the nearest pair can lie between the crossings.
@@ -1507,12 +1512,13 @@ fn whole_crossing(
     let (Curve::Circle(c), Curve::Circle(e)) = (a.curve, b.curve) else {
         return None;
     };
-    // a turn from a start past zero may round to a hair less than one: what the trim leaves
-    // out is bounded along the circle, however far out its parameters lie
+    // a turn from a start past zero may round to a hair less than one, by its two ends' last
+    // digits and no more: a rail trimmed on purpose, by however little, may leave out the very
+    // crossing found. What is left out stays below the join along the circle too
     let whole = |rail: &Sampled<'_>, k: &Circle| {
         let turn = Ivl::from(rail.over.max()) - Ivl::from(rail.over.min());
         let left = Ivl::from(core::f64::consts::TAU) - turn;
-        (Ivl::from(k.radius().mm()) * left).hi <= reach
+        left.hi <= TURN_ROUNDING && (Ivl::from(k.radius().mm()) * left).hi <= reach
     };
     if !(whole(a, c) && whole(b, e)) {
         return None;
@@ -2282,9 +2288,9 @@ mod tests {
         };
         assert!(found(from, from + TAU, 0.0));
         assert!(found(from, from + TAU, 1e-16));
-        // what is left out counts along the circle
-        assert!(found(from, from + TAU - 0.5 * REACH / 14.5, 0.0));
-        assert!(!found(from, from + TAU - 2.0 * REACH / 14.5, 0.0));
+        // a trim is no rounding, however far below the reach
+        assert!(!found(from, from + TAU - 1e-6 * REACH, 0.0));
+        assert!(!found(from, from + TAU - 0.5 * REACH / 14.5, 0.0));
         assert!(!found(from, from + TAU, 0.1));
     }
 
@@ -2306,6 +2312,29 @@ mod tests {
         assert!(s.points.iter().all(|q| q.x < 0.98));
         assert!(whole_crossing(&s, &t, &plane, 1e-5).is_none());
         assert!(whole_crossing(&t, &s, &plane, 1e-5).is_none());
+    }
+
+    /// Two unit circles, each trimmed by `8e-6` round a crossing of its own: what is left has no
+    /// crossing, though each leaves out less than the reach. Whole, they cross.
+    #[test]
+    fn rails_trimmed_at_their_crossings_are_no_whole_circles() {
+        use core::f64::consts::{PI, TAU};
+
+        let circle = |x: f64| {
+            let f = Frame::new(p(x, 0.0), Vec3::Z, Vec3::X).unwrap();
+            Curve::Circle(Circle::new(f, Length::from_mm(1.0), Sense::Forward).unwrap())
+        };
+        let from = scx_num::fmath::acos(0.99);
+        let plane = Plane::new(Frame::WORLD);
+        for (h, crosses) in [(4e-6, false), (0.0, true)] {
+            let a = rail(circle(0.0), from + h, from + TAU - h);
+            let b = rail(circle(1.98), PI + from + h, PI + from + TAU - h);
+            let (s, t) = (Sampled::of([0; 3], &a), Sampled::of([1, 0, 0], &b));
+            for (s, t) in [(&s, &t), (&t, &s)] {
+                let found = whole_crossing(s, t, &plane, 1e-5);
+                assert_eq!(found.is_some(), crosses, "{h}");
+            }
+        }
     }
 
     /// Row `PF7677`: a rail bulging `d` past a straight one crosses it at `y = +-sqrt(R^2 -
