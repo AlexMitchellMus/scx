@@ -38,6 +38,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
@@ -90,9 +91,14 @@ impl Core {
             return false;
         };
         let z = c.frame().z().as_vec();
-        (z == self.axis || z == -self.axis)
-            && (c.frame().origin() - self.origin).cross(z).length() + c.radius().mm()
-                < self.radius - tol
+        (z == self.axis || z == -self.axis) && self.inside(c.frame().origin(), c.radius().mm(), tol)
+    }
+
+    /// Whether a disc of `radius` about `p`, square to the axis, is shown to lie in the core by
+    /// more than `tol`, whatever the numbers of `p` and the axis round to.
+    fn inside(&self, p: Point3, radius: f64, tol: f64) -> bool {
+        let far = Ivl::from(lines_apart(p, self.origin, self.axis).hi) + Ivl::from(radius);
+        far.hi < (Ivl::from(self.radius) - Ivl::from(tol)).lo
     }
 
     pub(super) fn about(axis: &Frame, radius: f64, hull: Hull) -> Self {
@@ -150,11 +156,16 @@ impl Core {
     /// Whether the box whose world corners are `corners` lies in the core by more than `tol`
     /// (the core is convex, so its corners say it).
     fn holds(&self, corners: &[Point3], tol: f64) -> bool {
-        corners.iter().all(|p| {
-            let d = *p - self.origin;
-            (d - self.axis * d.dot(self.axis)).length() < self.radius - tol
-        })
+        corners.iter().all(|p| self.inside(*p, 0.0, tol))
     }
+}
+
+/// How far apart the lines through `a` and `b` along `z` are, enclosed: the differences of the
+/// points and the products are, and the length of `z`, a unit vector to rounding only.
+pub(super) fn lines_apart(a: Point3, b: Point3, z: Vec3) -> Ivl {
+    let [a, b] = [a, b].map(|p| p.to_vec().map(Ivl::from));
+    let z = z.map(Ivl::from);
+    (a - b).cross(z).norm() / z.norm()
 }
 
 /// A hole across the gap, from one cycle.

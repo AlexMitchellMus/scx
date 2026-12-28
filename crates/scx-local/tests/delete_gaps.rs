@@ -11,7 +11,7 @@ use crate::common;
 use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
-use common::{and_mirrored, class, doc, mm, with_cx};
+use common::{and_mirrored, class, doc, mm, total_area, with_cx};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Done;
 use scx_brep::{Brep, FaceId};
@@ -1415,4 +1415,169 @@ fn a_chain_twice_round_the_rim_is_not_taken_for_the_rim() {
     let square = [[17., 8.], [23., 8.], [23., 12.], [17., 12.]];
     let (b, gone) = divided(&stock, &square, 20., Some([0.5, 2.9]), &[0.5 - 1e-5 / 20.]);
     healed(&b, &gone, vol(&stock));
+}
+
+/// The deleted faces of a sheet with the recess of radius 17 and floor 8 in its rim, read by what
+/// they lie on: a stitch names its faces anew.
+fn recess(b: &Brep) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| match f.surface() {
+            Surface::Cylinder(c) => c.radius().mm() == 17.0,
+            Surface::Plane(p) => {
+                let (z, o) = (p.frame().z().as_vec(), p.frame().origin());
+                z.z.abs() < 0.5 || o.z == 8.0
+            }
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// A sheet whose wall has a panel left out under the standing part of its rim, and in its place one
+/// face of the wall's own cylinder that goes up from there, over the cap and round. Where it comes
+/// down through the missing arc it is in the fill's way: its foot would stand in the new wall,
+/// though it crosses no edge of the gap. Where it stops before that arc it is not, nor is the
+/// panel it stands for.
+#[test]
+fn a_patch_that_comes_down_through_the_missing_arc_is_in_the_way() {
+    let stock = cylinder_at([0.; 3], 20., 10.);
+    let square = [[17., 8.], [23., 8.], [23., 12.], [17., 12.]];
+    let (b, gone) = divided(&stock, &square, 20., Some([0.4, 2.7]), &[1.5, 3., 4.]);
+    let floor = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().origin().z == 0.0))
+        .unwrap()
+        .id();
+    let off = |b: &Brep, f: &[FaceId]| {
+        with_cx(|cx| scx_local::remove_faces(b, f, cx))
+            .unwrap()
+            .done
+            .body
+    };
+    let sheet = off(&b, &[floor]);
+    let whole = total_area(&off(
+        &stock,
+        &[stock
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().origin().z == 0.0))
+            .unwrap()
+            .id()],
+    ));
+    let done = delete(&sheet, &gone).unwrap();
+    assert_eq!(done.body.faces().len() + gone.len(), sheet.faces().len());
+    close(total_area(&done.body), whole);
+
+    // the panel under the rim from 3 to 4
+    let panel = sheet
+        .faces()
+        .find(|f| {
+            let c = f.bounding_box().unwrap().mid();
+            matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() == 20.0)
+                && (fmath::atan2(c.y, c.x).rem_euclid(2.0 * PI) - 3.5).abs() < 0.3
+        })
+        .unwrap()
+        .id();
+    let open = off(&sheet, &[panel]);
+    let panel_area = total_area(&sheet) - total_area(&open);
+    let turn = |from: f64, to: f64| scx_make::Turn::Partial { from, to };
+    let ring = |z: [f64; 2], from: f64, to: f64| {
+        turned_by(
+            polygon(&[[15., z[0]], [25., z[0]], [25., z[1]], [15., z[1]]]),
+            turn(from, to),
+        )
+    };
+    // over (angle, height): [3, 4] x [10, 12], [from, 3] x [11, 12] and, where it comes down,
+    // [from, from + 0.2] x [9, 11]
+    let tab = |from: f64, down: bool| {
+        // cut from a cylinder as the wall is, so that the two are one surface
+        let block = cylinder_at([0., 0., 9.], 20., 3.);
+        let block = minus(&block, &ring([8., 13.], 4., from + 2.0 * PI));
+        let block = minus(&block, &ring([8., 10.], 3., 4.1));
+        let block = minus(
+            &block,
+            &ring([8., 11.], if down { from + 0.2 } else { from - 0.1 }, 3.05),
+        );
+        let rest: Vec<_> = block
+            .faces()
+            .filter(|f| !matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() == 20.0))
+            .map(scx_brep::Face::id)
+            .collect();
+        let tab = off(&block, &rest);
+        assert_eq!(tab.faces().len(), 1);
+        tab
+    };
+    for (from, down) in [(1., true), (2.75, false)] {
+        let tab = tab(from, down);
+        let both =
+            with_cx(|cx| scx_stitch::stitch(&[&open, &tab], scx_stitch::Want::Sheets, cx).unwrap())
+                .done
+                .body;
+        // The stitch turned the tab over, as it goes up from an edge the wall came up to. A sheet's
+        // face may face either way, and turned back it lies on the wall's own surface.
+        let id = both
+            .faces()
+            .find(|f| f.bounding_box().unwrap().z_max() > 11.5)
+            .unwrap()
+            .id();
+        let mut draft = both.edit();
+        draft.turn_over(&doc(), &[id]).unwrap();
+        let both = draft.finish_checking_all(&doc()).unwrap().0;
+        assert_eq!(both.faces().len(), sheet.faces().len());
+        assert_eq!(both.edges().filter(|e| e.fins().len() == 2).count(), {
+            let own = |b: &Brep| b.edges().filter(|e| e.fins().len() == 2).count();
+            own(&open) + 1
+        });
+        let gone = recess(&both);
+        assert_eq!(gone.len(), 4);
+        let done = delete(&both, &gone);
+        if down {
+            let named = match &done {
+                Err(LocalError::Unsupported(scx_local::LocalCause::Delete(
+                    scx_local::DeleteUnsupported::MeetsOtherFaces { faces },
+                ))) => faces == &[id],
+                Err(LocalError::Refused(LocalRefusal::Delete(
+                    DeleteRefusal::PatchIntersectsFace { face },
+                ))) => *face == id,
+                _ => false,
+            };
+            assert!(named, "{id:?}: {done:?}");
+        } else {
+            let done = done.unwrap();
+            close(
+                total_area(&done.body),
+                whole - panel_area + total_area(&tab),
+            );
+            assert_eq!(done.body.faces().len() + 4, both.faces().len());
+        }
+    }
+}
+
+/// Any grant short of what a deletion takes is a spent budget, never a refusal or a body: on a wall
+/// in four patches, a part-way cut and a chamfer all round.
+#[test]
+fn a_rim_closed_on_a_short_grant_is_exhausted() {
+    let stock = cylinder_at([0.; 3], 20., 10.);
+    let square = [[17., 8.], [23., 8.], [23., 12.], [17., 12.]];
+    let bevel = [[17., 10.], [23., 6.], [23., 12.], [17., 12.]];
+    for (profile, turn) in [(&square, Some([0.4, 0.7])), (&bevel, None)] {
+        let (b, gone) = divided(&stock, profile, 20., turn, &[0., PI / 2.]);
+        let run = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let out = with_cx(|cx| cx.metered(&mut budget, |cx| delete_faces(&b, &gone, cx)));
+            (out.map(|_| ()), budget.used())
+        };
+        let (out, total) = run(u64::MAX);
+        out.unwrap();
+        for limit in 0..total {
+            let (out, used) = run(limit);
+            let e = out.unwrap_err();
+            assert_eq!(
+                e.kind(),
+                scx_num::error::ErrorKind::Exhausted,
+                "{limit} of {total}: {e}"
+            );
+            assert!(used > limit, "{limit}: {used}");
+        }
+        assert!(run(total).0.is_ok());
+    }
 }

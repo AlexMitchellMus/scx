@@ -1522,8 +1522,8 @@ struct Plan {
     kept: BTreeSet<EdgeId>,
     /// Existing dividers continued to the rim, not requested fusions.
     dividers: BTreeSet<EdgeId>,
-    /// The wall patches along the part of an interrupted rim that stands: they bound the present
-    /// piece's fill at most ([`interrupted`]).
+    /// The wall patches along the part of an interrupted rim that stands which lie wholly outside
+    /// the present piece's fill, seen from the axis ([`interrupted`]).
     beside: BTreeSet<FaceId>,
     /// A sheet's neighbours whose loops run against the cap's ([`interrupted::orient`]).
     sheet_turn: BTreeSet<FaceId>,
@@ -1668,27 +1668,16 @@ fn plan(
     cx: &mut Cx<'_>,
 ) -> Result<Plan, LocalError> {
     let body = work.body;
-    let mut bounds = bounds(work, gone)?;
-    let sheet_turn = if rebuild == Rebuild::Extend && loops.is_empty() {
-        if let Some(b) = bounds.first()
-            && body
-                .face(b.face)
-                .is_some_and(|f| f.record().sides[0] == f.record().sides[1])
-            && bounds.iter().any(|b| interrupted::on_wall(body, b.face))
-        {
-            for id in gone
-                .iter()
-                .copied()
-                .chain(bounds.iter().map(|b| b.face))
-                .collect::<BTreeSet<_>>()
-            {
-                let f = body.face(id).ok_or_else(|| absent(id.into()))?;
-                interrupted::charge(work, f.uses().count())?;
-            }
-            interrupted::orient(body, gone, &mut bounds).unwrap_or_default()
-        } else {
-            BTreeSet::new()
-        }
+    let (mut bounds, round) = bounds(work, gone)?;
+    let sheet_turn = if rebuild == Rebuild::Extend
+        && loops.is_empty()
+        && round
+        && bounds
+            .first()
+            .and_then(|b| body.face(b.face))
+            .is_some_and(|f| f.record().sides[0] == f.record().sides[1])
+    {
+        interrupted::orient(work, gone, &mut bounds)?.unwrap_or_default()
     } else {
         BTreeSet::new()
     };
@@ -1811,7 +1800,9 @@ fn plan(
             _ => added,
         };
         let cap = plan.caps.len() > caps;
+        // Between flat faces alone no such rim is missing, and nothing is paid for it.
         if !cap
+            && round
             && to_cap.is_empty()
             && to_own.is_empty()
             && !faces.iter().any(|f| plan.opened.contains(f))
@@ -4471,7 +4462,7 @@ fn box_corners(b: &Extent3d) -> Vec<Point3> {
 }
 
 /// The neighbours' uses of gap edges, by neighbour, loop and position.
-fn bounds(work: &Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Vec<Bound>, LocalError> {
+fn bounds(work: &Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<(Vec<Bound>, bool), LocalError> {
     let body = work.body;
     let mut neighbours = BTreeSet::new();
     for &g in gone {
@@ -4492,8 +4483,10 @@ fn bounds(work: &Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Vec<Bound>, Lo
         }
     }
     let mut out = Vec::new();
+    let mut round = false;
     for &n in &neighbours {
         let face = body.face(n).ok_or_else(|| absent(n.into()))?;
+        round |= matches!(face.surface(), Surface::Cylinder(_) | Surface::Cone(_));
         let flip = out_reversed(body, n)?;
         for (lp, l) in face.record().loops.iter().enumerate() {
             for (pos, u) in l.uses.iter().enumerate() {
@@ -4513,7 +4506,7 @@ fn bounds(work: &Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Vec<Bound>, Lo
             }
         }
     }
-    Ok(out)
+    Ok((out, round))
 }
 
 /// At first contact the circular rim of a taper and its wall trim
