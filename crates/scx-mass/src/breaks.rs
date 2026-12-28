@@ -144,15 +144,13 @@ pub(crate) fn net_lines(
             Lines::Breaks | Lines::Cells if m > 0.0 => first + at < x && x <= last + at,
             Lines::Breaks | Lines::Cells => first + at <= x && x < last + at,
         };
-        let mut before = None;
-        for x in between(knots, at, (lo, hi)).iter().map(|&k| k + at) {
-            if before != Some(x) && on_copy(x) && which.holds((lo, hi), x) {
+        for x in places(between(knots, at, (lo, hi)), |&k| k + at) {
+            if on_copy(x) && which.holds((lo, hi), x) {
                 out.push(x);
                 if out.len() > most {
                     break;
                 }
             }
-            before = Some(x);
         }
     }
     if which == Lines::Inner {
@@ -190,6 +188,28 @@ pub(crate) fn between(knots: &[f64], at: f64, (lo, hi): (f64, f64)) -> &[f64] {
     knots.get(from..to).unwrap_or_default()
 }
 
+/// The distinct floats `at` of the `sorted`, in order. On a far copy a hundred thousand knots can be one
+/// float: such a run is passed by a search and not walked, so that a walk's work is the lines it gives.
+pub(crate) fn places<T>(sorted: &[T], at: impl Fn(&T) -> f64) -> impl Iterator<Item = f64> {
+    let mut rest = sorted;
+    std::iter::from_fn(move || {
+        let x = at(rest.first()?);
+        let (mut n, mut looks) = (1, 1);
+        while rest.get(n).is_some_and(|t| at(t) <= x) {
+            n *= 2;
+            looks += 1;
+        }
+        let run = rest.get(..n).unwrap_or(rest).partition_point(|t| {
+            looks += 1;
+            at(t) <= x
+        });
+        // A place that is no number is not even at most itself.
+        rest = rest.get(run.max(1)..).unwrap_or_default();
+        looked(Of::Lines, looks);
+        Some(x)
+    })
+}
+
 /// [`net_lines`] on the net's own knots alone.
 fn own_lines(s: &Surface, dir: Dir, over: (f64, f64), which: Lines) -> Vec<f64> {
     lines_up_to(s, dir, over, which, usize::MAX)
@@ -219,8 +239,8 @@ pub(crate) const POLL: usize = 1 << 12;
 
 /// [`net_lines`]'s [`Lines::Inner`] for a column that may have only so much room: the same
 /// lines, or `None` once there are more than `most` or the memory for them is declined. Only the
-/// knots inside `(lo, hi)` are gone over, with a `poll` before each [`POLL`] of them, whose
-/// error ends the walk. Where the copies cannot all be told ([`copies_over`]) it gives no line,
+/// knots inside `(lo, hi)` are gone over, those on one float at once ([`places`]), with a `poll`
+/// before each [`POLL`] of the floats, whose error ends the walk. Where the copies cannot all be told ([`copies_over`]) it gives no line,
 /// which says nothing of the range: the column then has the one span, found to cross them.
 pub(crate) fn inner_lines_within<E>(
     s: &Surface,
@@ -270,17 +290,17 @@ pub(crate) fn inner_lines_within<E>(
         let end = (last + at).max(patch::copy_start(period, ends, m as f64 + 1.0));
         let from = knots.partition_point(|&k| !(lo < k + at && start < k + at));
         let to = knots.partition_point(|&k| k + at < hi && k + at < end);
-        for &k in knots.get(from..to).unwrap_or(&[]) {
+        for x in places(knots.get(from..to).unwrap_or(&[]), |&k| k + at) {
             if walked.is_multiple_of(POLL) {
                 poll()?;
             }
             walked += 1;
-            while let Some(c) = cuts.next_if(|&c| c <= k + at) {
+            while let Some(c) = cuts.next_if(|&c| c <= x) {
                 if !keep(c) {
                     return Ok(None);
                 }
             }
-            if !keep(k + at) {
+            if !keep(x) {
                 return Ok(None);
             }
         }
@@ -540,10 +560,24 @@ pub(crate) fn spline_knots(c: &Curve2, lo: f64, hi: f64) -> usize {
 /// Counts the numbers of a spline trim that were walked, for the tests that pin them.
 #[inline]
 pub(crate) fn looked_at(n: usize) {
+    looked(Of::Trims, n);
+}
+
+/// What the tests' counts are of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Of {
+    /// Spline trims ([`looked_at`]).
+    Trims,
+    /// The knots of a net's lines ([`places`]).
+    Lines,
+}
+
+#[inline]
+fn looked(of: Of, n: usize) {
     #[cfg(test)]
-    seen::add(n);
+    seen::add(of, n);
     #[cfg(not(test))]
-    let _ = n;
+    let _ = (of, n);
 }
 
 #[cfg(test)]
@@ -551,12 +585,14 @@ mod seen {
     use std::sync::{Mutex, PoisonError};
     use std::thread::{ThreadId, current};
 
-    /// Each test's own count: a test runs in one thread.
-    static LOOKED: Mutex<Vec<(ThreadId, usize)>> = Mutex::new(Vec::new());
+    use super::Of;
 
-    pub(crate) fn add(n: usize) {
+    /// Each test's own count: a test runs in one thread.
+    static LOOKED: Mutex<Vec<((ThreadId, Of), usize)>> = Mutex::new(Vec::new());
+
+    pub(crate) fn add(of: Of, n: usize) {
         let mut all = LOOKED.lock().unwrap_or_else(PoisonError::into_inner);
-        let me = current().id();
+        let me = (current().id(), of);
         match all.iter_mut().find(|x| x.0 == me) {
             Some(x) => x.1 += n,
             None => all.push((me, n)),
@@ -564,9 +600,9 @@ mod seen {
     }
 
     /// All that this thread's walks have counted so far.
-    pub(crate) fn count() -> usize {
+    pub(crate) fn count(of: Of) -> usize {
         let all = LOOKED.lock().unwrap_or_else(PoisonError::into_inner);
-        let me = current().id();
+        let me = (current().id(), of);
         all.iter().find(|x| x.0 == me).map_or(0, |x| x.1)
     }
 }
@@ -1091,6 +1127,21 @@ mod tests {
         // Ten spans near the far end: no look goes to the knots before them.
         let (r, looks) = walk((at(N - 20), at(N - 9)), all, 0);
         assert_eq!((r.unwrap().unwrap().len(), looks), (10, 1));
+    }
+
+    /// Runs of every length pass as one place each, in some looks a run and not in one a number.
+    #[test]
+    fn a_run_of_one_float_is_passed_by_a_search() {
+        for lengths in [vec![1; 9], vec![1, 2, 3, 4, 5, 8, 9], vec![7, 1, 1, 64, 2]] {
+            let runs = || lengths.iter().enumerate();
+            let all: Vec<f64> = runs().flat_map(|(i, &n)| vec![i as f64; n]).collect();
+            let want: Vec<f64> = runs().map(|(i, _)| i as f64).collect();
+            assert_eq!(places(&all, |&x| x).collect::<Vec<_>>(), want);
+        }
+        assert_eq!(places(&[f64::NAN; 3], |&x| x).count(), 3);
+        let before = looked_so_far(Of::Lines);
+        assert_eq!(places(&vec![0.5; 100_000], |&x| x).count(), 1);
+        assert!(looked_so_far(Of::Lines) - before < 50);
     }
 
     use super::*;
