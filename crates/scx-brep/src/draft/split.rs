@@ -255,7 +255,8 @@ impl Draft {
                 .collect();
             for (shell, pos) in shells {
                 if let Some(rec) = self.shell_mut(shell) {
-                    rec.wires.splice(pos + 1..pos + 1, news.iter().map(|x| x.1));
+                    let at = pos + 1;
+                    rec.wires.splice(at..at, news.iter().map(|x| x.1));
                 }
             }
         } else {
