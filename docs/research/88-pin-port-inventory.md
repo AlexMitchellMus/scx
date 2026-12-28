@@ -175132,6 +175132,20 @@ Screw strips with a tent that ends in a wall over a span of 1 to 1e10 floats, at
 - The sign is lost for 24 bodies, all with a wall 0.5 high, and all among those whose volume the base missed.
 - On the net's own copy such a body still goes to the cell cap, as on the base (4.5 s, paid by the cell).
 
+## PF11244 as built (2026-12-28): a volume over a net with a wall between neighbouring knots states the wall in its error (issue #2217, second part)
+
+`scx-mass/src/face.rs` `passed_by`, `breaks.rs` `short_spans`, `enclose.rs` `span_area`. `volume` and the other measures integrate by samples. Between two knots a float apart no sample reads the surface, and the rules' difference does not show it: a box with a tent of 0.5 that ends in a wall there has 0.61125, and was given as 0.580231 with an error of 1.5e-8.
+
+For each span of a net up to 1e-6 of its face's range, or up to 512 floats of the greatest parameter that the face reaches or the net has (far from zero one float is no small part of the range, and a face near zero can read a copy of a net that lies far out, at the net's own floats), on every copy that the face reaches, the stated error grows by the wall's area (a bound over the span), for the part of the span that the roundings of the places can hide, times the face's size as often as a component has it. Where the copies cannot be told apart, or the area cannot be read, the face is refused (`StepControl`). A net with no such span costs a walk over its knots; a surface that does not move over the span adds a rounding.
+
+The range is the loops' whole one, past an open end of the net too (`uv_reach_by`), and a face whose range is not known is refused where its net has such spans. How often a trim crosses a span along `u` is read at 17 places of it, and from an enclosure between each two: where that meets the span and the samples stay on one side, it counts as there and back. The knots, the copies looked at, the uses, their numbers and samples and each span's look at the trims are counted and paid in blocks: a payment, where a stop is heard too, with each 1,024 counted (4,096 for the knots and copies in `short_spans`), so that up to a block is read before its payment, and the rest at the end of each walk, where it ends in a refusal too; the trims are read as paths alone, so no point of an edge's 3-D curve is read for them; more than 2^20 short spans, or lines across one, are a refusal.
+
+The value itself is not mended: at one float the error is 2.06 for a volume of 0.61. The addition is an estimate, as the integral's own error is: no claim that every such miss is in it.
+
+104 volumes of that box, the knots 1 to 2^34 floats apart, along `u` and `v`, on four copies: 101 are given, each within its error, and three are refused. The same box with its parameters moved by 2^33 either way, the wall over 1, 2 and 4 floats, along both: each volume given is within its error. So with the trims left near zero, where the wall has many floats on their copy and none on the net's own: over one float the whole wall is in the error.
+
+Not shared with PF11234: `lost_spans` has the spans with no float on a copy, for the enclosure; here a span with many floats counts too, and the net's own copy.
+
 ## PF11011 as built (2026-12-28): the slit of a closed net is in its volume's enclosure (PR #1365, on PR #1040, issue #953; with PR #1068, PF10924)
 
 `scx-mass/src/enclose.rs`, `breaks.rs`. The two end rows of a closed net may stand a little apart (up to the tolerance of its closing). The volume behind that slit was in no range: a tube whose net is open by 1e-9 stated a range that misses its volume.
