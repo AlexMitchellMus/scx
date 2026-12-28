@@ -116,7 +116,7 @@ pub use error::{
 };
 pub use files::{FileNames, Files, FilesPlan, PartFile, PartPlan, plan_files, write_files};
 pub use ids::{Identifier, Ids, PRACTICE, Target};
-pub use mesh::{Mesh, MeshCause, MeshFace};
+pub use mesh::{Mesh, MeshCause, MeshFace, MeshLinks, UnresolvedMeshLink};
 pub use nets::{KeptNets, NetPlace, NewItem, Unnamed, WrittenNet, WrittenNets};
 pub use primitive::PrimitiveCause;
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
