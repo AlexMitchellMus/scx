@@ -1268,7 +1268,7 @@ pub fn e1_intersect_periodic() -> PinDefect<([f64; 2], [f64; 2], f64, bool), Per
                 && ordered(b)
                 && (!p.is_finite() || (*p == 0.0 && apart(a, b)) || far)
         }),
-        check: |(a, b, p, _), r| match r {
+        check: |(a, b, p, split), r| match r {
             Some(Err(scx_num::NumError::InvalidInput {
                 operation: "geom::extent1d::Extent1d::intersect_periodic",
                 ..
@@ -1281,6 +1281,14 @@ pub fn e1_intersect_periodic() -> PinDefect<([f64; 2], [f64; 2], f64, bool), Per
                 && apart(a, b)
                 && x.map(f64::to_bits) == a.map(f64::to_bits)
                 && y.map(f64::to_bits) == b.map(f64::to_bits) =>
+            {
+                Ok(())
+            }
+            // `b` whole, as it was given, where `a` is the circle and may be crossed at its seam
+            Some(Ok(pieces))
+                if !split
+                    && scx_num::tol::are_same(a[1] - a[0], *p)
+                    && matches!(&pieces[..], [e] if [e.min(), e.max()] == *b) =>
             {
                 Ok(())
             }
@@ -6766,6 +6774,19 @@ fn common_pieces(
             return Err(format!("{e:?} is in no copy of {b:?}"));
         }
         got = got + (y - x);
+    }
+    let mut ends = pieces
+        .iter()
+        .map(|e| Ok((exact(e.min())?, exact(e.max())?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    ends.sort();
+    if ends.windows(2).any(|w| w[0].1 > &w[1].0 + &slack) {
+        return Err(format!("{pieces:?} hold a part twice"));
+    }
+    // a `b` of more turns is taken for the arc between the places of its ends, which can be none
+    let one_turn = (&whole + &length - &turn).abs() <= slack;
+    if one_turn && period > 0.0 && pieces.is_empty() {
+        return Err(format!("{b:?} is the whole circle, and meets {a:?}"));
     }
     if circle {
         return Ok(());
