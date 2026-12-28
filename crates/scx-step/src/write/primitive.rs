@@ -4,16 +4,18 @@
 use super::{Body, Cx, Exchange, Header, Instance, P21Error, Param, Solid, WriteError, Writer};
 use super::{p42, r, s};
 
-/// Why the writer kept the ordinary body in place of its construction.
+/// Why a primitive that was asked for is not in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum ConstructionCause {
+pub enum PrimitiveCause {
+    /// There is no such part, or the part has no such body.
+    NotABody,
     /// A sweep or a tree would need more than a single primitive.
     NotPrimitive,
     /// The proposed records could not be written or rebuilt as a primitive.
     Unverified,
     /// The rebuilt primitive differs in placement, geometry, topology or stored accuracy.
-    /// This includes a construction kept across an edit.
+    /// This includes one kept across an edit.
     Mismatch,
     /// The write also asks for records that may refer to the body's boundary.
     BoundaryNeeded,
@@ -116,8 +118,8 @@ pub(super) fn checked(
     solid: &Solid,
     needs_boundary: bool,
     cx: &mut Cx<'_>,
-) -> Result<Result<u64, ConstructionCause>, WriteError> {
-    use ConstructionCause::{BoundaryNeeded, Mismatch, NotPrimitive, Unverified};
+) -> Result<Result<u64, PrimitiveCause>, WriteError> {
+    use PrimitiveCause::{BoundaryNeeded, Mismatch, NotPrimitive, Unverified};
 
     if needs_boundary {
         return Ok(Err(BoundaryNeeded));

@@ -360,7 +360,7 @@ struct Split<'a, 'b> {
     names: &'b FileNames,
     /// The options common to the structure and part files, with the lists below held separately.
     opts: WriteOptions,
-    /// Each part's constructions belong only in its own file.
+    /// The primitives of all files: a part's go in its own, the others in the structure file.
     primitives: &'b BTreeMap<(usize, usize), super::Solid>,
     /// Only the structure file has paths. Borrow them until writing that file.
     occurrence_styles: &'b [super::OccurrenceStyle],
@@ -560,6 +560,12 @@ impl<'a, 'b> Split<'a, 'b> {
         let mut own = self.options(&self.names.structure, &self.held(None));
         own.occurrence_styles
             .extend_from_slice(self.occurrence_styles);
+        own.primitives = self
+            .primitives
+            .iter()
+            .filter(|((part, _), _)| !self.external.contains_key(part))
+            .map(|(&at, &solid)| (at, solid))
+            .collect();
         own.face_names.clear();
         // An assembly's is in the structure file, as the views of the whole are.
         own.drawn.retain(|d| !self.external.contains_key(&d.part));

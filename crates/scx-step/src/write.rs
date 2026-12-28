@@ -113,7 +113,7 @@ pub use files::{FileNames, Files, FilesPlan, PartFile, PartPlan, plan_files, wri
 pub use ids::{Identifier, Ids, PRACTICE, Target};
 pub use mesh::{Mesh, MeshCause, MeshFace};
 pub use nets::{KeptNets, NetPlace, NewItem, Unnamed, WrittenNet, WrittenNets};
-pub use primitive::ConstructionCause;
+pub use primitive::PrimitiveCause;
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
 pub use style::{BadColour, Colour, OccurrenceStyle, StyleFault, style};
 pub use topology::{Layout, Piece, layout, sheet};
@@ -194,8 +194,9 @@ pub struct WriteOptions {
     /// The names the `ADVANCED_FACE`s are written with; a face given none, or an empty one,
     /// is unnamed. Where a face is named twice the last name stands.
     pub face_names: Vec<FaceName>,
-    /// Constructions to try, by part and body index. Empty by default. Only bodies reached
-    /// by the write are considered. See [`Self::with_primitive`].
+    /// Primitives to try in place of a body's faces, by part and body index. Empty by
+    /// default. One for a part the root does not reach is passed over, as that part is. See
+    /// [`Self::with_primitive`].
     pub primitives: BTreeMap<(usize, usize), Solid>,
     /// Surface looks on individual paths from the root, in addition to the parts' own
     /// colours. An invalid or conflicting assignment follows [`Self::unwritable`].
@@ -265,8 +266,11 @@ impl WriteOptions {
     /// gives exactly this body. Give it in the part's frame, in mm and radians, as in
     /// [`crate::SourceSolid::solid`]. The last request for this pair of indices stands.
     ///
+    /// Ask only where the reader is known to take a `CSG_SOLID`. Another program can leave the
+    /// body out without a word, as Open CASCADE 7.8.1 and 8.0.1 do, and still show the others.
+    ///
     /// On any doubt, or where the boundary is needed for other records, the ordinary body
-    /// is written and [`Omitted::Construction`] says why, even under [`OnUnwritable::Refuse`].
+    /// is written and [`Omitted::Primitive`] says why, even under [`OnUnwritable::Refuse`].
     #[must_use]
     pub fn with_primitive(mut self, part: usize, body: usize, solid: Solid) -> Self {
         self.primitives.insert((part, body), solid);
@@ -533,7 +537,8 @@ pub struct Written {
     pub needing: Vec<Need>,
     /// The distance uncertainty the context states, mm.
     pub uncertainty: f64,
-    /// Each face written and its `ADVANCED_FACE`, by part and body in the input's order.
+    /// Each face written and its `ADVANCED_FACE`, by part and body in the input's order. A body
+    /// written as a primitive ([`WriteOptions::with_primitive`]) has none.
     pub faces: Vec<Vec<Vec<(FaceId, u64)>>>,
     /// Each edge written and its `EDGE_CURVE`, by part and body.
     /// A sphere's seam from pole to pole may be left out, whole or in pieces between the holes that
@@ -556,8 +561,9 @@ pub struct Written {
     /// Those of its meshes, one per part with a mesh.
     pub mesh_validation: Vec<MeshValidation>,
     /// What was left out and which written records depart from schema rules, each with the
-    /// index of its part and why. The user attributes of all parts come first. Then, for a part,
-    /// its constructions ([`Omitted::Construction`]), its meshes ([`Omitted::Mesh`]),
+    /// index of its part and why. The user attributes of all parts come first, then the
+    /// primitives asked for no body there is. Then, for a part,
+    /// its other primitives ([`Omitted::Primitive`]), its meshes ([`Omitted::Mesh`]),
     /// then that none of its PMI is ([`Omitted::WholePmi`]), then each
     /// record in the order the writer comes to them (datums, dimensions, datum targets,
     /// tolerances), the sets of datum targets that got smaller, the records in the file that do
@@ -614,12 +620,13 @@ pub struct Plan {
 #[non_exhaustive]
 #[allow(clippy::large_enum_variant)] // one a part or item left out, which is rare
 pub enum Omitted {
-    /// The ordinary body was written instead of its proposed construction.
-    Construction {
+    /// A primitive that is not in the file ([`WriteOptions::with_primitive`]): the body is
+    /// written by its faces.
+    Primitive {
         /// Index in the part's bodies.
         body: usize,
-        /// Why the construction could not replace it.
-        cause: ConstructionCause,
+        /// Why the primitive could not replace the faces.
+        cause: PrimitiveCause,
     },
     /// An occurrence style left out of the assembly, reported against the root part.
     OccurrenceStyle {
@@ -1310,6 +1317,14 @@ fn instances(
         }
         omitted.push((part, fault.omitted()));
     }
+    for &(part, body) in opts.primitives.keys() {
+        let used = part >= parts.len() || reach.get(part) == Some(&true);
+        let bodies = parts.get(part).map_or(0, |p| p.bodies.len());
+        if used && body >= bodies {
+            let cause = PrimitiveCause::NotABody;
+            omitted.push((part, Omitted::Primitive { body, cause }));
+        }
+    }
     // The records and the edition before the first instance: the second states the protocol's
     // year. A record that does not write is out first, so that it asks for no edition.
     let refused = |part: usize, held: &pmi::Held<'_>| {
@@ -1476,6 +1491,12 @@ fn instances(
         .iter()
         .map(|n| ((n.part, n.body, n.face), n.name.as_str()))
         .collect();
+    // The bodies whose faces a name or a mesh stands on, gathered once for all the primitives.
+    let mut by_faces: BTreeSet<(usize, usize)> = BTreeSet::new();
+    if !opts.primitives.is_empty() {
+        by_faces.extend(opts.face_names.iter().map(|n| (n.part, n.body)));
+        by_faces.extend(opts.meshes.iter().filter_map(|m| Some((m.part, m.body?))));
+    }
     let mut w = Writer::new();
     let app = w.add_distinct(Instance::simple(
         "APPLICATION_CONTEXT",
@@ -1629,18 +1650,14 @@ fn instances(
                 drawn.name(&mut named, bi);
             }
             nets.name_items(pi, bi, &mut named);
-            let constructed = if let Some(solid) = opts.primitives.get(&(pi, bi)) {
+            let as_primitive = if let Some(solid) = opts.primitives.get(&(pi, bi)) {
                 let needs_boundary = by_item
                     || !given.is_empty()
                     || !p.pmi.is_empty()
                     || pmi_drawn.is_some()
                     || !b.faces.is_empty()
                     || !b.face_attributes.is_empty()
-                    || opts.face_names.iter().any(|n| (n.part, n.body) == (pi, bi))
-                    || opts
-                        .meshes
-                        .iter()
-                        .any(|m| m.part == pi && m.body == Some(bi))
+                    || by_faces.contains(&(pi, bi))
                     || (opts.validation.is_some()
                         && (opts.item_validation.bodies
                             || opts.item_validation.faces
@@ -1649,14 +1666,14 @@ fn instances(
                     Ok(id) => Some(id),
                     Err(cause) => {
                         out.omitted
-                            .push((pi, Omitted::Construction { body: bi, cause }));
+                            .push((pi, Omitted::Primitive { body: bi, cause }));
                         None
                     }
                 }
             } else {
                 None
             };
-            let written = if let Some(id) = constructed {
+            let written = if let Some(id) = as_primitive {
                 csg.push(id);
                 topology::Out {
                     solids: vec![id],
@@ -1726,7 +1743,7 @@ fn instances(
                 sheets: written.sheets.into_iter().chain(written.closed).collect(),
                 sheets_from: written.sheets_from,
             });
-            if constructed.is_none() {
+            if as_primitive.is_none() {
                 solids.extend(written.solids.iter().copied());
             }
             sheets.extend(written.sheets.into_iter().chain(written.closed));

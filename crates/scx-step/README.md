@@ -28,7 +28,8 @@ them.
   compares the whole body with `Brep::same_content`. An edit, even a move, can make the
   construction stale. Different numbering or seams can also fail the check. If the check
   fails or other records need the boundary, the writer keeps the faces and reports
-  `Omitted::Construction`.
+  `Omitted::Primitive`. Ask for it only where the reader is known to take such solids: another
+  program can leave the body out and not say so, as Open CASCADE 7.8.1 and 8.0.1 do.
 - Assemblies: each part is built once, and the product tree places it. Parts in external files are
   joined from text the caller has read.
 - Tessellated shapes, kept as meshes beside the bodies.
