@@ -339,7 +339,7 @@ mod tests {
     /// may not round towards the end.
     #[test]
     fn a_near_crossing_is_seen_wherever_the_trim_starts() {
-        let far = 2_f64.powi(35);
+        let far = 34_359_738_368.; // 2^35
         for from_end in [false, true] {
             for a in [0., far, -far] {
                 assert!(read(1., [a, a + 1.], from_end, 9e-6), "{from_end} {a}");
