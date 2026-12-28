@@ -139,7 +139,8 @@
 //! the allowance once it is within [`NEAR`]` allowed` plus the claims of the two pieces its
 //! ends were read on (the top piece's, and the best lower bound's), the width their
 //! certificates leave, unless its top piece reaches into a shared corner's ball ("Shared
-//! corners" below) or leaves a rim ([`Pair::leaves_rim`]), where cutting still decides.
+//! corners" below), leaves a rim ([`Pair::leaves_rim`]) or can settle off a face
+//! beyond a recorded node ("Node runs" below), where cutting still decides.
 //! The one cut of a piece leaving a rim keeps that width for what is left of the search.
 //! A piece of a tight branch is not held at
 //! the width another, looser branch of the pair leaves (row `PF2379`: halfcyl3's torus and
@@ -232,11 +233,19 @@
 //! crossing's spans touching the node are bounded only by their reach from it, while the rest
 //! are proved tightly; the certificate then carries that tighter bound outside balls about
 //! its nodes (`general::Away`). A piece whose box is clear of the balls claims three times
-//! the tighter bound, for the same reason as the whole bound's three (above); others claim
-//! the whole bound. A crossing piece whose box, grown by its curve's own bound, lies within a
+//! the tighter bound, for the same reason as the whole bound's three (above). Where the
+//! balls meeting the box, grown by the curve bound, lie inside shared vertices' records, only
+//! points outside them can score a crossing. The tighter bound then suffices for the upper
+//! end even on a piece straddling a ball. A witness still needs the point's own bound.
+//! A crossing piece whose box, grown by its curve's own bound, lies within a
 //! shared vertex's recorded accuracy of its point is the vertex's, as a touch within a
 //! vertex's reach is: the op that made the vertex records the node run in its accuracy. Only
 //! a recorded accuracy counts, never the zone's floor, which would take the whole allowance.
+//! A record holding only part of the box can still warrant a cut at the certificate's
+//! width, even where the tighter bound already applies. The two halves may settle by
+//! different bounds. A record never settles the part beyond it. On a branch leaving
+//! such a node, a negative signed distance can pay even a wide claim. Keep cutting
+//! where the middle already clears the allowance with slack and claim included.
 //!
 //! **Corners decided first** (G-25 P3, ruled 12-06). Where two faces share vertices and no
 //! edge (a corner patch touching a wall at one point), the general intersector asked about
@@ -2682,10 +2691,20 @@ fn records_near_in(
                 // A vertex where the faces only touch: its record is held there,
                 // in its own ball (`kept`, and a crossing piece within it, "Shared corners"),
                 // not over the whole pair (PF3522, PF3367).
+                // Where two closed cuts of a cylinder wall meet, the vertex holds the
+                // run of their crossing there (#652). Keep that record local too: using
+                // it as the coincidence of the walls also grows the node error of the
+                // very crossing being checked, and loosens the check away from the node.
                 if !vertices.insert(id)
                     || touching
                         .get_or_init(|| TouchCorners::of([ra, rb]))
                         .contains(id)
+                    || (ra.has(id)
+                        && rb.has(id)
+                        && faces
+                            .iter()
+                            .all(|(f, _)| matches!(f.surface(), Surface::Cylinder(_)))
+                        && (ra.pinched(id) || rb.pinched(id)))
                     || !vertex_near(id, point, faces, record.acc, zone)
                 {
                     continue;
@@ -2801,6 +2820,17 @@ impl Rim {
     /// Whether `v` ends an edge of the rim.
     fn has(&self, v: VertexId) -> bool {
         self.at.contains_key(&v)
+    }
+
+    /// Two distinct closed edges return to this vertex.
+    fn pinched(&self, v: VertexId) -> bool {
+        self.at.get(&v).is_some_and(|edges| {
+            edges
+                .iter()
+                .filter(|e| self.edges.get(e) == Some(&[v, v]))
+                .nth(1)
+                .is_some()
+        })
     }
 }
 
@@ -7010,6 +7040,9 @@ struct Piece {
     /// each face ([`Pair::beside`]), where both were read: no point of the piece lies further
     /// than this from either face's boundary ([`Pair::futile`]).
     edges: Option<f64>,
+    /// A branch leaving a recorded node whose signed bound clears the allowance
+    /// at the middle with room to spare, but may need a shorter piece (#652).
+    split_off_face: bool,
     /// Whether the middle scores as a crossing but is no point of both faces (module doc, "A
     /// witness on both faces"): never cut, it holds the pair open.
     unproved: bool,
@@ -8170,9 +8203,9 @@ impl Pair<'_> {
         })
     }
 
-    /// A piece the search would settle at the allowance that cutting still decides: part
-    /// of its true points lie in a ball where the faces meet only near the corner
-    /// (`corner`), and that part scores the inner bound, not the certificate's width.
+    /// A piece the search would settle at the allowance that cutting may still decide.
+    /// A part within a shared vertex's record is the vertex's. One within a ball where
+    /// the faces meet only near the corner (`corner`) scores the inner bound.
     fn reaches_ball(&self, items: &[Item<'_>], pc: &Piece) -> bool {
         let Some(it) = items.get(pc.item) else {
             return false;
@@ -8180,6 +8213,19 @@ impl Pair<'_> {
         let q = it.curve.enclose_over(pc.s0, pc.s1);
         let bx = [q.x, q.y, q.z];
         let c = pc.claim / 3.0;
+        // The record may extend past the node ball (#652). Even a piece already
+        // claiming Away::within can have a child wholly inside the record. This
+        // only chooses work: both children must pass the bounds in piece().
+        if self.offset == 0.0
+            && matches!(it.target, Target::Both)
+            && it.away.is_some()
+            && self
+                .corners
+                .iter()
+                .any(|k| k.recorded.is_some_and(|r| box_lower(k.at, &bx) + c < r))
+        {
+            return true;
+        }
         self.locals.get().is_some_and(|ls| {
             ls.iter()
                 .any(|l| matches!(*l, Local::Ball { at, r, .. } if box_lower(at, &bx) + c < r))
@@ -8211,12 +8257,10 @@ impl Pair<'_> {
     /// zero), and its upper end lies within the width its two ends, both read on it, leave,
     /// `NEAR allowed + 2 claim`.
     ///
-    /// No cut of such a piece scores at or under the allowance unless it reaches a shared
-    /// corner's ball (asked by the caller): with neither face a plane, every bound
-    /// [`Self::piece`] takes is the claim added to a distance, the corner's `c = claim / 3`
-    /// added to one, or the ball's (a plane face's [`Self::outside_trim`] takes a distance off
-    /// the claim, so a pair with one is left to the global rule); so cutting it never makes
-    /// the pair clean, and its own bracket is no narrower for it. The
+    /// Distances to edges or corners plus `claim / 3` cannot settle such a piece.
+    /// The caller checks for a shared corner's ball and for a branch off a face
+    /// where the signed distance can still settle a shorter piece (#652). A plane's
+    /// [`Self::outside_trim`] takes a distance off the claim too. The
     /// global rule holds it instead to the width the best lower end's piece leaves, which for
     /// a tight piece elsewhere (claim `2e-8` against this piece's `4.3e-3`, shell/26766's
     /// cylinder against the round's offset beside their tangent edge) the piece never meets:
@@ -8309,6 +8353,32 @@ impl Pair<'_> {
             })
     }
 
+    /// The claim needed for an upper bound on a crossing (#652). A true point
+    /// whose fitted point lies in a node ball is at most the radius plus the
+    /// branch's whole bound from its centre. Only the balls intersecting this
+    /// piece's box need to be held. A ball about the other end cannot prevent
+    /// the use of `Away` on a piece proved clear of it.
+    fn crossing_claim(&self, it: &Item<'_>, whole: f64, bx: &[Ivl; 3]) -> f64 {
+        let Some(away) = it.away else { return whole };
+        let tight = claim_of(away.within);
+        if self.offset == 0.0
+            && matches!(it.target, Target::Both)
+            && tight < whole
+            && away.balls.iter().flatten().all(|&(at, radius)| {
+                box_lower(at, bx) > radius.mm()
+                    || self.corners.iter().any(|k| {
+                        k.recorded.is_some_and(|r| {
+                            round_up_by(k.at.distance(at) + radius.mm() + it.claim / 3.0) <= r
+                        })
+                    })
+            })
+        {
+            tight
+        } else {
+            whole
+        }
+    }
+
     /// The piece `[s0, s1]` of item `i`: its lower bound and witness, and its upper bound.
     fn piece(
         &self,
@@ -8349,8 +8419,9 @@ impl Pair<'_> {
         // A traced branch's claim widens both bounds (module doc); zero on exact curves. A
         // piece clear of the balls about a crossing's nodes claims the branch's bound away
         // from them (row PF2491).
-        let claim = it.claim_over(&bx);
-        let mut lower = v.lo - claim;
+        let witness_claim = it.claim_over(&bx);
+        let mut lower = v.lo - witness_claim;
+        let claim = self.crossing_claim(it, witness_claim, &bx);
         let far = box_far(p, &bx);
         let mut upper = v.hi + far + slack;
         let mut unproved = false;
@@ -8394,7 +8465,9 @@ impl Pair<'_> {
                     .corners
                     .iter()
                     .filter_map(|k| Some((k.at, k.recorded?)))
-                    .any(|(at, r)| ((p - at).length() + c) * (1.0 + 4.0 * f64::EPSILON) <= r)
+                    .any(|(at, r)| {
+                        ((p - at).length() + witness_claim / 3.0) * (1.0 + 4.0 * f64::EPSILON) <= r
+                    })
             {
                 lower = f64::NEG_INFINITY;
             }
@@ -8519,10 +8592,26 @@ impl Pair<'_> {
         {
             upper = upper.min((Ivl::from(off) + Ivl::from(claim)).hi);
         }
+        // Past a recorded node a branch can leave one face. Even where c is
+        // too wide to settle by an edge, the signed bound above can settle by
+        // shrinking far. Require at least the search width to gain, so this
+        // cannot keep cutting a middle at the allowance. Only a choice of work.
+        let split_off_face = upper > self.allowed
+            && self.offset == 0.0
+            && matches!(it.target, Target::Both)
+            && v.hi + slack + claim + NEAR * self.allowed < self.allowed
+            && it.away.is_some_and(|a| {
+                a.balls.iter().flatten().any(|&(at, _)| {
+                    self.corners
+                        .iter()
+                        .any(|k| k.recorded.is_some_and(|r| k.at.distance(at) <= r))
+                })
+            });
         Ok((
             lower,
             p,
             Piece {
+                split_off_face,
                 upper,
                 claim,
                 lower,
@@ -8968,7 +9057,7 @@ impl Pair<'_> {
             let head_top = head.map_or(f64::NEG_INFINITY, |p| p.upper);
             let near = NEAR * allowed + head.map_or(0.0, claim) + best_claim.max(cut_claim);
             if (head_top - lo.max(0.0) <= near || head.is_some_and(|pc| self.held(pc, claim(pc))))
-                && !head.is_some_and(|pc| self.reaches_ball(items, pc))
+                && !head.is_some_and(|pc| pc.split_off_face || self.reaches_ball(items, pc))
             {
                 let Some(whole) = head.filter(|pc| self.leaves_rim(items, pc)) else {
                     return Ok(Outcome::Open {
@@ -11015,6 +11104,47 @@ mod tests {
         // One short of it does not.
         let short = piece(&pair(Some(need * (1.0 - 1e-6))), 1.0 - 1e-4, 1.0);
         assert!(short.upper > allowed, "{:e}", short.upper);
+        // A piece straddling the ball is never wholly held, however often it is cut.
+        // Only a record covering the ball *and* the true point's displacement lets
+        // the search use the tighter upper bound. Its witness still pays the whole.
+        let across = |r| piece(&pair(Some(r)), 1.0 - 2e-3, 1.0);
+        assert_eq!(across(ball).claim, item.claim);
+        let covered = across((ball + c) * (1.0 + 1e-9));
+        assert_eq!(covered.claim, claim_of(Length::from_mm(tight)));
+        assert!(covered.lower <= across(ball).lower);
+
+        // A short record can justify another cut, never a clean verdict.
+        let partial = pair(Some(c + 0.5 * ball));
+        let pcs = std::slice::from_ref(&item);
+        let straddling = across(c + 0.5 * ball);
+        assert!(straddling.upper > allowed);
+        assert!(partial.reaches_ball(pcs, &straddling));
+        assert!(!bare.reaches_ball(pcs, &straddling));
+        assert!(!pair(Some(c)).reaches_ball(pcs, &straddling));
+        assert!(!partial.reaches_ball(pcs, &far));
+
+        // The distant end has no record. Only a box clear of that end can
+        // still use the tight upper bound at the covered end.
+        let both = Item {
+            away: Some(Away {
+                within: Length::from_mm(tight),
+                balls: [v, from].map(|p| Some((p, Length::from_mm(ball)))),
+            }),
+            ..item
+        };
+        let held = pair(Some((ball + c) * (1.0 + 1e-9)));
+        let at_vertex = [v.x, v.y, v.z].map(Ivl::from);
+        let at_other = [from.x, from.y, from.z].map(Ivl::from);
+        assert_eq!(
+            held.crossing_claim(&both, item.claim, &at_vertex),
+            covered.claim
+        );
+        assert_eq!(
+            held.crossing_claim(&both, item.claim, &at_other),
+            item.claim
+        );
+        let whole = boxed(curve.enclose_over(0.0, 1.0));
+        assert_eq!(held.crossing_claim(&both, item.claim, &whole), item.claim);
     }
 
     /// The first rim of a cylinder and its circle's points by the share of a turn from the
@@ -12979,7 +13109,10 @@ mod tests {
         }
     }
 
-    fn on_cylinder_rim(multiple: f64, check: impl FnOnce(&Pair<'_>, scx_curve::Circle, f64, Vec3)) {
+    fn on_cylinder_rim(
+        multiple: f64,
+        check: impl FnOnce(&mut Pair<'_>, scx_curve::Circle, f64, Vec3),
+    ) {
         let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
         let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
         let Some((body, _)) = done else {
@@ -13010,7 +13143,7 @@ mod tests {
         };
         let a = 1e-5;
         let claim = multiple * a;
-        let pair = Pair {
+        let mut pair = Pair {
             body: &body,
             faces: [side, side],
             bounds: [ba.clone(), ba],
@@ -13028,7 +13161,132 @@ mod tests {
             flat: [None, None],
         };
         let tp = over.min() + 0.625 * (over.max() - over.min());
-        check(&pair, rim, tp, inward.as_vec());
+        check(&mut pair, rim, tp, inward.as_vec());
+    }
+
+    // Give the synthetic crossing one record and no other corner proof.
+    fn record_at(pair: &mut Pair<'_>, at: Point3, reach: f64, gap: f64) {
+        let Some(v) = pair.body.vertices().next() else {
+            panic!("a vertex")
+        };
+        pair.corners.push(Corner {
+            vertex: v.id(),
+            at,
+            reach,
+            gap,
+            recorded: Some(reach),
+        });
+        pair.locals = OnceCell::from(Vec::new());
+    }
+
+    /// #652. In allowances, the node record covers 1.3, the node ball 0.1
+    /// and the whole curve bound 0.5. The tighter claim 1.2 therefore applies
+    /// to the upper end already. From 1.1 inside to 0.5 outside, the whole
+    /// scores at most 1.1 + 1.2, within the stopping width 2.4. The record
+    /// holds the first half. The second lies within 0.5 + 0.4 of the edge.
+    #[test]
+    fn a_partial_vertex_record_can_decide_a_piece_already_using_the_tight_claim() {
+        on_cylinder_rim(1.5, |pair, rim, t, inward| {
+            let a = pair.allowed;
+            let start = Curve::Circle(rim).point(t) + inward * (1.1 * a);
+            record_at(pair, start, 1.3 * a, 1.1 * a);
+            let tight = Length::from_mm(0.4 * a);
+            let (mut budget, stop) = (Budget::new(1 << 20), Stop::new());
+            for reach in [-1.6, 6.0] {
+                let line = Curve::Line(scx_curve::Line::new(start, inward * (reach * a)).unwrap());
+                let items = [Item {
+                    claim: pair.claim,
+                    away: Some(Away {
+                        within: tight,
+                        balls: [Some((start, Length::from_mm(0.1 * a))), None],
+                    }),
+                    ..Item::on(&line, 0.0, 1.0)
+                }];
+                if reach < 0.0 {
+                    let piece = |s0, s1| {
+                        let mut b = Budget::unlimited();
+                        let Ok((_, _, pc)) = pair.piece(&items, 0, s0, s1, &mut b, &stop) else {
+                            panic!("a scored piece")
+                        };
+                        pc
+                    };
+                    let whole = piece(0.0, 1.0);
+                    assert_eq!(whole.claim, claim_of(tight));
+                    assert!(whole.lower <= 0.0 && whole.upper > a);
+                    assert!(whole.upper <= 2.0 * whole.claim);
+                    assert!(pair.reaches_ball(&items, &whole));
+                    assert!(!whole.split_off_face && !pair.leaves_rim(&items, &whole));
+                    assert_eq!(piece(0.0, 0.5).upper, f64::NEG_INFINITY);
+                    let rest = piece(0.5, 1.0);
+                    assert!(rest.upper.is_finite() && rest.upper <= a);
+                }
+                let got = pair.search(&items, a, &mut budget, &stop);
+                if reach < 0.0 {
+                    assert!(matches!(got, Ok(Outcome::Clean)), "{got:?}");
+                } else {
+                    assert!(
+                        matches!(got, Ok(Outcome::Over { depth, .. }) if depth.lower() > a),
+                        "{got:?}"
+                    );
+                }
+            }
+        });
+    }
+
+    /// #652. Clear of the record, a piece claiming 5.1 allowances can
+    /// settle 5 outside by splitting its reach of 1 in half. At 3.8 outside
+    /// even the midpoint cannot settle. Neither piece can use the edge bound.
+    #[test]
+    fn beyond_the_node_the_signed_distance_must_pay_the_claim() {
+        on_cylinder_rim(6.0, |pair, rim, t, inward| {
+            let a = pair.allowed;
+            let at = Curve::Circle(rim).point(t);
+            record_at(pair, at, 3.0 * a, 0.0);
+            let f = rim.frame();
+            let end = t + 2.0 * a / rim.radius().mm();
+            for (off, clean) in [(5.0, true), (3.8, false)] {
+                let frame = Frame::new(
+                    f.origin() - inward * (off * a),
+                    f.z().as_vec(),
+                    f.x().as_vec(),
+                );
+                let Some(arc) =
+                    frame.and_then(|g| scx_curve::Circle::new(g, rim.radius(), rim.sense()).ok())
+                else {
+                    panic!("an arc outside the rim")
+                };
+                let curve = Curve::Circle(arc);
+                let items = [Item {
+                    claim: pair.claim,
+                    away: Some(Away {
+                        within: Length::from_mm(1.7 * a),
+                        balls: [Some((at, Length::from_mm(0.5 * a))), None],
+                    }),
+                    ..Item::on(&curve, t, end)
+                }];
+                let (mut budget, stop) = (Budget::new(1 << 20), Stop::new());
+                let Ok((_, _, whole)) = pair.piece(&items, 0, t, end, &mut budget, &stop) else {
+                    panic!("a scored piece")
+                };
+                assert!(whole.upper > a && pair.held(&whole, whole.claim));
+                assert!(!pair.reaches_ball(&items, &whole));
+                let got = pair.search(&items, a, &mut budget, &stop);
+                if clean {
+                    assert!(matches!(got, Ok(Outcome::Clean)), "{got:?}");
+                } else {
+                    assert!(
+                        matches!(
+                            got,
+                            Ok(Outcome::Open {
+                                why: Why::AtAllowance,
+                                ..
+                            })
+                        ),
+                        "{got:?}"
+                    );
+                }
+            }
+        });
     }
 
     /// A short crossing leaving the rim. In units of the allowance the edge bound

@@ -598,6 +598,7 @@ pub(crate) fn imprint(
     }
     b.none_lost()?;
     b.past_rims(ff, stop)?;
+    b.record_node_runs(ff)?;
     let mut pairs: Vec<(Owed, Vec<EdgeId>)> = ff
         .sampled
         .iter()
@@ -1828,6 +1829,45 @@ impl Build<'_> {
             EdgeShape::Curve { curve, .. } => Some(curve.point(t)),
             EdgeShape::Collapsed => None,
         }
+    }
+
+    /// State the reach of a tangent crossing at the common end of its sections (#652).
+    /// Do this after building the loops so that the reach cannot join separate cuts.
+    /// If there is no usable bound under the accuracy limit, leave the original record
+    /// in place. A later check then has to prove the crossing without this run.
+    fn record_node_runs(&mut self, ff: &FaceFace) -> Result<(), BooleanError> {
+        if ff.node_runs.is_empty() {
+            return Ok(());
+        }
+        let limit = self.doc.resolution().zone().mm() * scx_num::consts::MAX_ACCURACY_RATIO;
+        for s in &ff.sections {
+            let (Contact::Transversal, Some(ends), Some(runs)) =
+                (s.contact, s.ends, ff.node_runs.get(&s.faces))
+            else {
+                continue;
+            };
+            for i in ends {
+                let Some(v) = self.at.get(i).and_then(|&id| self.draft.vertex_mut(id)) else {
+                    continue;
+                };
+                let held = v.accuracy.as_ref().map_or(0.0, |r| r.acc.length().mm());
+                let reach = runs
+                    .iter()
+                    .filter_map(|r| r.reach(v.point))
+                    .fold(held, f64::max);
+                if reach > held && reach <= limit {
+                    scx_brep::op::rewrite(
+                        &mut v.accuracy,
+                        Some(
+                            Recorded::measured(Length::from_mm(reach))
+                                .map(Arc::new)
+                                .ok_or_else(unbounded)?,
+                        ),
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The sections as new edges, from both faces; and, before them, the operand edges'

@@ -352,6 +352,9 @@ pub(crate) struct Touch {
 pub(crate) struct FaceFace {
     /// The kept curve pieces.
     pub(crate) sections: Vec<Section>,
+    /// The proved runs beside a crossing of cylinder walls, before a refit replaces the
+    /// branch. Only a section end of that pair can take the run (PF2491).
+    pub(crate) node_runs: BTreeMap<[FaceId; 2], Vec<NodeRun>>,
     /// The pairs left untraced as one cut made the rims of both ([`crate::Fact::OneCut`]).
     pub(crate) by_cut: Vec<[FaceId; 2]>,
     /// The operand edges lying on faces of the other, by side, edge, face, start.
@@ -494,7 +497,49 @@ pub(crate) struct FaceFace {
     pub(crate) near: Vec<crate::near_touch::NearTouch>,
 }
 
+/// The part of a crossing that the node holds. The ball contains the traced spans,
+/// and the certificate places their true points within `bound` of those spans.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct NodeRun {
+    at: Point3,
+    radius: f64,
+    bound: f64,
+}
+
+impl NodeRun {
+    /// As in scx-local's replace: the farthest a true point can stand from the
+    /// vertex at `p`. A vertex outside the node ball cannot claim the run.
+    pub(crate) fn reach(self, p: Point3) -> Option<f64> {
+        let d = p.distance(self.at);
+        (d <= self.radius).then_some((d + self.radius + self.bound) * (1.0 + 16.0 * f64::EPSILON))
+    }
+}
+
 impl FaceFace {
+    /// Keep only bounds of the intersection itself at an actual crossing node.
+    /// A sampled span's reading and a bound to the two walls alone cannot place it.
+    fn keep_node_runs(&mut self, faces: [FaceId; 2], t: &Traced) {
+        for b in &t.branches {
+            let c = &b.certificate;
+            let (CurveBound::ToIntersection(bound), Some(away), None) = (c.curve, c.away, c.read)
+            else {
+                continue;
+            };
+            for (at, r) in away.balls.into_iter().flatten() {
+                if t.nodes
+                    .iter()
+                    .any(|n| n.point == at && n.kind == NodeKind::Crossing)
+                {
+                    self.node_runs.entry(faces).or_default().push(NodeRun {
+                        at,
+                        radius: r.mm(),
+                        bound: bound.mm(),
+                    });
+                }
+            }
+        }
+    }
+
     /// `e` from a later stage, refused as [`BooleanUnsupported::Nurbs`] at the first of
     /// [`FaceFace::feet`] where it is a defect: imprint and the build do not yet read every
     /// point placed on a curved NURBS edge, so a failure after one is that edge's, as
@@ -9606,6 +9651,26 @@ fn pairs<'o>(
                 if read {
                     out.nets.insert([fa, fb], gaps);
                     out.net_reads.insert([fa, fb], [na.clone(), nb.clone()]);
+                }
+                // A tangent cross bore (#652). The sampled march places the section as
+                // before. Its samples cannot say how far the crossing runs beside the
+                // node, so ask the proved march for that measurement alone. A missing
+                // certificate leaves the vertex at its measured gap as before.
+                // perf: one additional trace only for sampled cylinders with a crossing node.
+                if matches!((sa, sb), (Surface::Cylinder(_), Surface::Cylinder(_)))
+                    && traced.nodes.iter().any(|n| n.kind == NodeKind::Crossing)
+                {
+                    if traced.branches.iter().any(|b| b.certificate.read.is_some()) {
+                        match general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop) {
+                            Ok(proved) => out.keep_node_runs([fa, fb], &proved),
+                            Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => {
+                                return Err(BooleanError::of_ssi(e, fa, fb, kinds));
+                            }
+                            Err(_) => {}
+                        }
+                    } else {
+                        out.keep_node_runs([fa, fb], &traced);
+                    }
                 }
                 Found::traced(
                     traced,

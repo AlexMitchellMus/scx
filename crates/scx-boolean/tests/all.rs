@@ -241,6 +241,7 @@ mod strip_plane_cylinder;
 mod sunk_chamfers;
 mod tangent_block;
 mod tangent_node;
+mod tangent_placement;
 mod tangent_tee;
 mod tangent_under;
 mod tapped_wall;
