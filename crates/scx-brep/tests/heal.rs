@@ -756,6 +756,66 @@ fn a_split_edge_is_two_edges_and_joins_back() {
     checked(&d);
 }
 
+/// Several cuts in one pass (`Draft::split_edge_at`, row PF11236) are the cuts made one after the
+/// other, in the loops that run along the edge and against it; out of order they change nothing.
+#[test]
+fn an_edge_cut_at_several_places_is_the_same_as_cut_at_each() {
+    let l = lattice([1.0; 3], [1, 1, 1]);
+    let a = l.edges[&(0, [0, 0, 0])];
+    let mut all = l.draft;
+    let mut each = all.clone();
+    let before = (counts(&all), totals(&all));
+    let EdgeShape::Curve { interval, .. } = all.edge(a).unwrap().shape().unwrap().clone() else {
+        panic!("a curve");
+    };
+    let at = [0.2, 0.5, 0.7].map(|k| interval.min() + k * interval.length());
+    for bad in [[at[1], at[0]], [at[0], at[0]], [at[0], interval.max()]] {
+        let err = all.split_edge_at(a, &bad).unwrap_err();
+        assert_eq!(err.name(), "split_edge_not_inside");
+    }
+    assert!(all.split_edge_at(a, &[]).unwrap().is_empty());
+    assert_eq!(counts(&all), before.0);
+
+    let cuts = all.split_edge_at(a, &at).unwrap();
+    // one after the other, from the start: each cuts the piece the last one made
+    let mut last = a;
+    let mut one = Vec::new();
+    for t in at {
+        let (v, new) = each.split_edge(last, t).unwrap();
+        one.push((v, new));
+        last = new;
+    }
+    let (f, e, n) = before.0;
+    assert_eq!(counts(&all), (f, e + 3, n + 3));
+    near(totals(&all).area, before.1.area);
+    near(totals(&all).volume, before.1.volume);
+    checked(&all);
+    let place = |d: &Draft, pieces: &[(VertexId, EdgeId)]| -> Vec<_> {
+        core::iter::once(a)
+            .chain(pieces.iter().map(|x| x.1))
+            .map(|x| {
+                let ends = d.edge(x).unwrap().ends();
+                ends.map(|v| d.vertex(v).unwrap().point())
+            })
+            .collect()
+    };
+    assert_eq!(place(&all, &cuts), place(&each, &one));
+    let runs = |d: &Draft, pieces: &[(VertexId, EdgeId)]| -> Vec<Vec<Option<usize>>> {
+        let known: Vec<EdgeId> = core::iter::once(a)
+            .chain(pieces.iter().map(|x| x.1))
+            .collect();
+        d.faces()
+            .flat_map(|f| f.record().loops.clone())
+            .map(|l| {
+                (l.uses.iter())
+                    .map(|u| known.iter().position(|x| *x == u.edge))
+                    .collect()
+            })
+            .collect()
+    };
+    assert_eq!(runs(&all, &cuts), runs(&each, &one));
+}
+
 #[test]
 fn faces_on_other_shells_are_left_and_listed() {
     // Two faces on one surface whose sides are not the same shells are not one face.

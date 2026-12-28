@@ -3204,6 +3204,12 @@ impl Plan {
         &self.rolled_over
     }
 
+    /// [`Self::rolled_over`], for a test to list in another order.
+    #[cfg(test)]
+    pub(crate) fn rolled_over_mut(&mut self) -> &mut [crate::tangent_roll::RolledOver] {
+        &mut self.rolled_over
+    }
+
     /// Row `PF80`: the face beyond a smooth far edge of `off` that does not carry the ball of
     /// asked edge `edge` (its offset by the ball folds), where the ball is off `off` there.
     pub(crate) fn folded_onto(&self, edge: EdgeId, off: FaceId) -> Option<FaceId> {
