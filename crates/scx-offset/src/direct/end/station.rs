@@ -85,20 +85,20 @@ fn interior(
                 if along == 0. {
                     return None;
                 }
-                let least = if (h < 0.) == behind {
+                let (least, far) = if (h < 0.) == behind {
                     // The corner stays, and the short chord with it. Where
                     // the two planes meet runs from its other end, and has
-                    // to pass the corner clear of the arc there.
+                    // to pass the corner, and the arc there, out of contact.
                     let end = sides.iter().find(|m| m.dot(a).abs() > 0.5)?;
-                    1. / n.cross(*end).length()
+                    (1. / n.cross(*end).length(), contact)
                 } else {
                     // The cut takes the corner away and leaves the short
                     // chord on the target itself, up to the ruling. Both
                     // its ends move as the target is put back, and that
                     // joins them within the intersection tolerance.
-                    (*l / rate - a / along).length()
+                    ((*l / rate - a / along).length(), band)
                 };
-                if (h.abs() - acc) * least <= band {
+                if (h.abs() - acc) * least <= far {
                     return None;
                 }
             }
