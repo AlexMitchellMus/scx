@@ -421,7 +421,9 @@ impl<B: Bounds> BoxTree<B> {
         self.boxes.is_empty()
     }
 
-    /// The union of the placed boxes (those without a NaN bound), if there are any.
+    /// The union of the boxes in the tree, if there are any. An item whose box had a NaN bound
+    /// when the tree was built is not in the tree, so its box is not in the union: not after a
+    /// [`refit`](Self::refit) either.
     #[must_use]
     pub fn bounds(&self) -> Option<B> {
         self.nodes.first().map(|n| n.bounds)
@@ -432,6 +434,9 @@ impl<B: Bounds> BoxTree<B> {
     /// exact; only the work to find it depends on how far boxes moved from where the tree
     /// was built). It stops at the first ancestor whose box does not change, as no box above
     /// it can: at most O(depth) a refit, after one O(n) pass on the first.
+    ///
+    /// An item whose box had a NaN bound when the tree was built stays out of the tree: each
+    /// query tests its new box on its own, and [`bounds`](Self::bounds) does not hold it.
     ///
     /// Returns `false`, changing nothing, when `item` is not an item or `b` has a NaN bound
     /// (which no extent holds; a union cannot hold it).
