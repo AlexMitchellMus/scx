@@ -171,6 +171,7 @@ mod passes_with_ball;
 mod past_a_hole_floor;
 mod past_a_hollow;
 mod past_a_mouth;
+mod past_a_neighbour;
 mod past_an_end;
 mod pf87_shells;
 mod pf88_named;
