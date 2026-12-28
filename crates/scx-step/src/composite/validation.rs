@@ -459,7 +459,7 @@ impl<'a> Places<'a> {
 
     fn entry(&self, t: &LaminateTable, ply: usize) -> Option<Entry> {
         let p = self.c.plies.get(ply)?;
-        let o = self.c.orientation(t, p);
+        let o = super::measured(t, p);
         Some(Entry {
             ply,
             kind: p.kind,

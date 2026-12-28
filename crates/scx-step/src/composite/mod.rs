@@ -40,6 +40,7 @@ pub(crate) mod tally;
 mod unit;
 pub mod validation;
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use scx_num::error::ErrorKind;
@@ -439,17 +440,17 @@ impl Composites {
     }
 
     /// The angle and basis of `ply` in `table`: its only one, or of several the only one whose
-    /// basis is the table's. `None` where the file states none, or does not say which.
+    /// basis is the table's. `None` where the file states none, or does not say which, also where
+    /// it states that one as two [kinds](OrientationKind). [`fibre`](Self::fibre) does not ask
+    /// for the kind.
     #[must_use]
     pub fn orientation<'a>(&self, table: &LaminateTable, ply: &'a Ply) -> Option<&'a Orientation> {
-        if let [only] = ply.orientations.as_slice() {
-            return Some(only);
-        }
-        let mut of_table = ply.orientations.iter().filter(|o| {
-            o.rosette
-                .is_some_and(|r| table.rosettes.binary_search(&r).is_ok())
-        });
-        of_table.next().filter(|_| of_table.next().is_none())
+        let one = measured(table, ply)?;
+        let mut kinds = ply
+            .orientations
+            .iter()
+            .filter(|o| (o.entity, o.rosette) == (one.entity, one.rosette));
+        kinds.next().filter(|_| kinds.next().is_none())
     }
 
     /// The direction the fibres of `ply` run in `table`, in the part's coordinates (a unit
@@ -458,7 +459,36 @@ impl Composites {
     /// [`transformed`](Rosette::transformed) is not in the part's coordinates: this is `None`.
     #[must_use]
     pub fn fibre(&self, table: &LaminateTable, ply: &Ply) -> Option<Vec3> {
-        let o = self.orientation(table, ply)?;
+        let o = measured(table, ply)?;
         self.rosettes.get(o.rosette?)?.fibre(o.angle)
     }
+}
+
+/// As [`Composites::orientation`], whatever kinds it is stated as: the first of them.
+/// An angle that has a basis in one relationship and none in another is the one with a basis.
+fn measured<'a>(table: &LaminateTable, ply: &'a Ply) -> Option<&'a Orientation> {
+    if let [only] = ply.orientations.as_slice() {
+        return Some(only);
+    }
+    let based: BTreeSet<u64> = ply
+        .orientations
+        .iter()
+        .filter(|o| o.rosette.is_some())
+        .map(|o| o.entity)
+        .collect();
+    let mut met = BTreeSet::new();
+    let ones: Vec<&Orientation> = ply
+        .orientations
+        .iter()
+        .filter(|o| o.rosette.is_some() || !based.contains(&o.entity))
+        .filter(|o| met.insert((o.entity, o.rosette)))
+        .collect();
+    if let [only] = ones[..] {
+        return Some(only);
+    }
+    let mut of_table = ones.into_iter().filter(|o| {
+        o.rosette
+            .is_some_and(|r| table.rosettes.binary_search(&r).is_ok())
+    });
+    of_table.next().filter(|_| of_table.next().is_none())
 }

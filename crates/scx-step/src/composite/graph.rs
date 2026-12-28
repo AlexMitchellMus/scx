@@ -43,12 +43,21 @@ const DEFINITIONS: [&str; 2] = [
     "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS",
 ];
 
-/// Look for the subtypes first: a complex instance can also name their supertype.
-const ORIENTED: [OrientationKind; 3] = [
-    OrientationKind::Laid,
-    OrientationKind::Draped,
-    OrientationKind::Unspecified,
-];
+/// The kinds of angle the relationship `e` to a basis states, with its parameters: the subtypes
+/// it is, both for a complex instance of both, else the general one.
+fn oriented(e: &Instance) -> Option<([Option<OrientationKind>; 2], &[Param])> {
+    let of = |kind: OrientationKind| record(e, kind.entity(), "REPRESENTATION_RELATIONSHIP");
+    let (laid, draped) = (of(OrientationKind::Laid), of(OrientationKind::Draped));
+    let kinds = [
+        laid.map(|_| OrientationKind::Laid),
+        draped.map(|_| OrientationKind::Draped),
+    ];
+    if let Some(p) = laid.or(draped) {
+        return Some((kinds, p));
+    }
+    let general = OrientationKind::Unspecified;
+    Some(([Some(general), None], of(general)?))
+}
 
 /// The kinds of occurrence of a component, as the product structure reads them: what a
 /// `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` gives one is its place.
@@ -443,15 +452,14 @@ impl<'a> Graph<'a> {
                     of.add(name, &plain);
                 }
             }
-        } else if let Some((kind, p)) = ORIENTED.iter().find_map(|&kind| {
-            record(e, kind.entity(), "REPRESENTATION_RELATIONSHIP").map(|p| (kind, p))
-        }) {
+        } else if let Some((kinds, p)) = oriented(e) {
             if let Some(angle) = reference(p, 3) {
-                self.bases.entry(angle).or_default().push(AngleLink {
+                let links = kinds.into_iter().flatten().map(|kind| AngleLink {
                     entity: id,
                     kind,
                     basis: reference(p, 2),
                 });
+                self.bases.entry(angle).or_default().extend(links);
             }
         } else if let Some(p) = aspect(ex, e) {
             if let Some(shape) = reference(p, 2) {

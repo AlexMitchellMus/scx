@@ -176083,3 +176083,9 @@ scx-local `replace/seam_end.rs`, on PF9303 slice 2.
 - Still refused by name, by both: the pocket of a slope that leaves the riser at one corner only, and an end without a second lean that starts exactly at the corner.
 - Tests: scx-offset `ends_run_on.rs`, scx-local `runs_on/tests.rs`. sampled: none. retries: none. slow-downs: every direct move of flat faces into the stock reads the corners of the faces moved, and every edit reads them once more for the warning.
 - Measured on 13,824 pushes into a notch, against main: 124 refusals are bodies now, and nothing else changes. All 124 have a lip. In 14 of them it is 4.7e-10 mm³, which both volume tests accept (the one for an end that stops flush, and the one for an end that runs on). By volume 740 of the pushes leave a lip, and 716 of them say so.
+
+## PF10841 as built (2026-12-28), PR #2330 (maxwxyz), closes #1023: whether a ply's angle is as laid or as draped
+- `composite::Orientation` and `write::composite::Angle` have a `kind`: `Laid` (`LAID_ORIENTATION_ANGLE`), `Draped` (`DRAPED_ORIENTATION_ANGLE`) or `Unspecified` (`PLY_ORIENTATION_ANGLE`, the default). It is the relationship the file has, never told from the ply's shape, and it changes neither the angle nor the basis.
+- One angle on one basis as two kinds is two entries of `Ply::orientations`; an instance that is both subtypes gives both. An angle whose basis cannot be found keeps its kind and has no basis. `Composites::orientation` names no kind where there are two, so it is `None` there. `Composites::fibre` and the comparison with the file's validation values do not ask for the kind and answer as before.
+- Layers of one part need one angle, and its kind is part of that. The writer takes one angle a ply. Editions 1 to 3 hold no laminate table: the table is left out and listed, or refuses the file (decision 4 of #436).
+- Tests: scx-step `tests/composite/write.rs`, `review.rs`. sampled: none. retries: none. slow-downs: none.
