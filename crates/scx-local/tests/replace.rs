@@ -2139,7 +2139,7 @@ fn cones_cut_on_the_seam(body: &Brep) -> Brep {
     let cones: Vec<FaceId> = body
         .faces()
         .filter(|f| matches!(f.surface(), Surface::Cone(_)))
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect();
     let plane = Surface::Plane(Plane::new(
         Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap(),
@@ -2223,12 +2223,19 @@ fn a_seam_leaves_the_dividers_of_the_bevels_at_both_its_ends() {
                 assert_eq!(pieces.iter().filter(|p| p.len() == 2).count(), 2);
                 let named: std::collections::BTreeSet<_> = pieces.into_iter().flatten().collect();
                 assert!(moved.body.edges().all(|e| named.contains(&e.id())));
+                // and back: both arcs beside the seam's ends close again
+                let own = wall(&cut, Vec3::ZERO);
+                let back = replace_faces(&moved.body, &[own], cx).unwrap().body;
+                solid_and_clean(&back);
+                close(vol(&back), vol(&cut));
+                assert_eq!(back.edges().len(), cut.edges().len());
+                assert_eq!(back.vertices().len(), cut.vertices().len());
             }
         }
     });
 }
 
-/// A post with a notch in its rim, 2 degrees from the wall's seam: the wall and both caps move
+/// A post with a notch in its rim, 9 degrees from the wall's seam: the wall and both caps move
 /// over the notch as one, so that every face round the seam's old end goes with it, and still
 /// the seam ends on the notch's floor. The volume is the post's less the notch's lens.
 #[test]
@@ -2255,7 +2262,7 @@ fn a_carried_seam_ends_where_the_outline_is_and_not_where_the_move_took_it() {
             Surface::Cylinder(c) => c.radius().mm() > 5.,
             _ => (f.uses().next().unwrap().start().point().z - 10.).abs() > 1.,
         })
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect();
     assert_eq!(faces.len(), 3);
     in_both(|cx| {

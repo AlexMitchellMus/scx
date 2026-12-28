@@ -773,6 +773,12 @@ impl Work<'_, '_> {
                 twice.insert(l.seam);
             }
         }
+        // the arcs whose two ends came to one place: nothing is left of them to be in a seam's way
+        let void: BTreeSet<EdgeId> = loose
+            .iter()
+            .filter_map(|l| l.rim.map(|r| r.gone))
+            .filter(|e| met.contains(e))
+            .collect();
         // where each seam's ends are now, both of one seam together
         let mut now: BTreeMap<EdgeId, BTreeMap<VertexId, Point3>> = BTreeMap::new();
         let mut out: Vec<SeamEnd> = Vec::new();
@@ -783,7 +789,7 @@ impl Work<'_, '_> {
                     if out.iter().any(|o| matches!(o.onto, Onto::Edge(x, _) if x == *e)))
             };
             let both = twice.contains(&l.seam);
-            let met = self.seam_meets((&l, both), curves, corners, vertices, edges)?;
+            let met = self.seam_meets((&l, both), &void, curves, corners, vertices, edges)?;
             let Some(onto) = met.filter(free) else {
                 let Some(cause) = l.gap else {
                     // a seam a corner passed keeps its end, and its loop is judged as it is
@@ -847,12 +853,13 @@ impl Work<'_, '_> {
     /// edge that did not move or, for all that is known, another boundary of the face, or meets
     /// first a corner and then the outline anywhere else; and for an end no corner left and no rim
     /// lost, where the outline is not met before that end. With `both` its ends left by corners it
-    /// is looked for from the seam's middle.
+    /// is looked for from the seam's middle. The arcs `void` have no length left.
     // perf: per end, the seam's line met with the surface beyond each edge of its outline, and
     // the enclosures of each edge of the face ([`stretches`]).
     fn seam_meets(
         &mut self,
         (l, both): (&Loose, bool),
+        void: &BTreeSet<EdgeId>,
         curves: &BTreeMap<EdgeId, NewCurve>,
         corners: Option<&[Point3; 8]>,
         vertices: &BTreeMap<VertexId, Point3>,
@@ -1011,6 +1018,7 @@ impl Work<'_, '_> {
             beside.extend(lp.uses.iter().map(|u| u.edge));
         }
         beside.remove(&l.seam);
+        beside.retain(|e| !void.contains(e));
         for e in beside {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
             let seam = edge.fins().all(|f| f.face == l.face);
