@@ -188,6 +188,27 @@ fn a_foot_round_over_one_rim_of_a_closed_side() {
     same_round_with_the_seam(21.5, 2.0);
 }
 
+/// Over both rims, with a hole in the side across from the foot: the side falls apart at the foot
+/// and keeps the hole, and the round adds what it does without it.
+#[test]
+fn a_foot_round_over_both_rims_beside_a_hole_in_the_side() {
+    let whole = disc();
+    let (_, want) = piped(&whole, 20.0, 3.0);
+    let out = Vec3::new(-1.0, 0.0, 0.0);
+    let at = Frame::new(Point3::new(-20.0, 0.0, 20.0), out, Vec3::Z).unwrap();
+    let hole = with_cx(|cx| scx_make::cylinder(&at, mm(4.0), mm(60.0), cx))
+        .unwrap()
+        .body;
+    let holed = with_cx(|cx| boolean(&whole, &hole, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let (body, added) = piped(&holed, 20.0, 3.0);
+    let sound = with_cx(|cx| scx_check::check(&body, cx, Scope::Full).unwrap());
+    assert_eq!(sound.class, Class::Solid);
+    assert!(sound.is_clean(), "{sound:?}");
+    assert!((added - want).abs() < 1e-4, "added {added}, not {want}");
+}
+
 /// The disc with its side's seam `turn` degrees round from X, and the pipe at `z`, its foot blended.
 fn turned_disc_piped(turn: f64, z: f64, size: Size, section: Section) -> Brep {
     let (y, x) = fmath::sin_cos(turn.to_radians());

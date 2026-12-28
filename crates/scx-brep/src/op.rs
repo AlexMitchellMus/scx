@@ -2298,7 +2298,9 @@ pub fn sampled_warnings(body: &Brep) -> Vec<Warning> {
 /// Each edge or vertex of `body` with each proof its records owe as skipped
 /// ([`Basis::Deferred`]: an edge's own, or a bound of one of its uses; [`Marks`]), in entity
 /// order: what a caller that ran under [`Proofs::Defer`] may prove later (research 99 §5).
-/// Empty for a body built under [`Proofs::Prove`]. One whose records
+/// A body built under [`Proofs::Prove`] owes one where an operation left a proof open and marked
+/// what it is of, as a blend whose check of the finished body cannot tell a wall it grew from what lies
+/// beside it, for want of budget or otherwise ([`Owed::CrossPairs`]). One whose records
 /// owe other debts too is listed here and by [`sampled_warnings`] or [`decided`].
 #[must_use]
 pub fn deferred(body: &Brep) -> Vec<(Entity, Owed)> {
