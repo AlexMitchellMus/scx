@@ -176086,6 +176086,6 @@ scx-local `replace/seam_end.rs`, on PF9303 slice 2.
 
 ## PF10616 as built (2026-12-28), PR #2279 (maxwxyz), closes #929: text after an AP242 identifier
 - A `FILE_SCHEMA` name with anything but whitespace after the identifier's closing brace is AP242 without an edition, with `Doubt::TextAfterIdentifier` (at most 80 characters of the text). Before, the rest was dropped and the first identifier's edition was taken as certain; the pin still does that. The bodies are read as before.
-- A doubt repeats no control character: a tab or line break is a space, any other is U+FFFD.
+- A doubt repeats no control character: a tab or line break is a space (U+2028 and U+2029 too), any other is U+FFFD.
 - Unchanged: a name with one identifier, one without its closing brace, AP203 and AP214 names, and the first known name of a list deciding.
 - Tests: scx-p21 `protocol.rs`, scx-step `tests/tp_kernel.rs`. sampled: none. retries: none. slow-downs: none.

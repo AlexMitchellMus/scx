@@ -243,6 +243,7 @@ fn edition(identifier: &str) -> Option<Ap242Edition> {
 /// start a line of its own in a log or steer a terminal.
 fn shown(text: &str) -> String {
     let mut chars = text.chars().map(|c| match c {
+        '\u{2028}' | '\u{2029}' => ' ',
         c if !c.is_control() => c,
         c if c.is_whitespace() => ' ',
         _ => char::REPLACEMENT_CHARACTER,
@@ -376,6 +377,19 @@ mod tests {
             of_exchange(&ex).doubt,
             Some(Doubt::TextAfterIdentifier("X \u{fffd}[2J".into()))
         );
+        // The line and paragraph separators, which are no control characters.
+        for separator in ["2028", "2029"] {
+            let schema = format!("{} A\\X2\\{separator}\\X0\\B", ap242("1 0 10303 442 7 1 4"));
+            let t =
+                format!("ISO-10303-21;HEADER;FILE_SCHEMA(('{schema}'));ENDSEC;END-ISO-10303-21;");
+            let ex = crate::parse(&t).unwrap().exchange;
+            assert!(!ex.header.schemas()[0].contains("A B"), "{separator}");
+            assert_eq!(
+                of_exchange(&ex).doubt,
+                Some(Doubt::TextAfterIdentifier("A B".into())),
+                "{separator}"
+            );
+        }
         assert_eq!(
             of(&["A\r\nB\u{85}\0"]).doubt,
             Some(Doubt::UnknownSchema("A  B \u{fffd}".into()))
