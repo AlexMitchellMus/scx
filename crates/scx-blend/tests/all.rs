@@ -608,6 +608,7 @@ mod setback_insert;
 mod setback_overlap;
 mod setback_saddle;
 mod shallow_ellipse_boss;
+mod sharp_foot_past_sides;
 mod sharp_lip_chamfer;
 mod sharp_spiral_chamfer;
 mod sheet_l_fit;

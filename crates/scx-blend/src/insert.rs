@@ -20076,7 +20076,32 @@ fn once(
             // its own route sizes: kept on the rim it needs no ball between the two faces (row
             // PF7062)
             let groove = crate::groove_rim::takes(body, plan, cx.doc.resolution().approx().mm());
+            // nor of concave bands on a plate, meeting on mitres or running on into each other: the
+            // trim cuts them at the plate's sides, which the pin does not build where they meet past
+            // them (row PF10771)
+            let plate = match overflow {
+                Overflow::Off { face, .. } => {
+                    routes.iter().all(|(_, r)| {
+                        matches!(
+                            r,
+                            CornerRoute::Built(
+                                CornerEvent::Turn(TurnKind::Mitre)
+                                    | CornerEvent::Join(JoinKind::Plain)
+                            )
+                        )
+                    }) && crate::crease::plate(
+                        body,
+                        plan,
+                        face,
+                        cx.doc.resolution().approx().mm(),
+                        budget,
+                        cx.stop,
+                    )?
+                }
+                _ => false,
+            };
             if !groove
+                && !plate
                 && let Some(refused) = off_no_room(body, plan, asks, (&overflow, true), budget, cx)?
             {
                 return Err(refused);
@@ -20101,7 +20126,9 @@ fn once(
             // where the crease trim refuses, the pin's retry with the concave-overflow trim
             // off ([`off_no_room`], row PF4500): refused by class where the trim had let a
             // rail fill its face
-            let made = match crate::crease::crease(body, plan, asks, overflow, budget, cx) {
+            let made = match crate::crease::crease_routed(
+                body, plan, asks, overflow, routes, budget, cx,
+            ) {
                 // no later route: carried on past its ends, the fill follows one wing's end face
                 // and hangs past the other's ([`carries_on`])
                 Err(refused @ (InsertError::Unrolled { .. } | InsertError::Crease { .. }))
@@ -20202,7 +20229,7 @@ fn once(
             if hollow && let Some(e) = no_room(body, plan, asks, routes, opts, budget, cx)? {
                 return Err(e);
             }
-            match crate::crease::crease(body, plan, asks, o, budget, cx) {
+            match crate::crease::crease_routed(body, plan, asks, o, routes, budget, cx) {
                 Err(e @ (InsertError::Unrolled { .. } | InsertError::Crease { .. })) if !hollow => {
                     Err(no_room(body, plan, asks, routes, opts, budget, cx)?.unwrap_or(e))
                 }

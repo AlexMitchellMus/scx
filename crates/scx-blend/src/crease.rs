@@ -212,12 +212,13 @@ use crate::set_aside::Way;
 use crate::swath::{Rim, Swath, Trace};
 use crate::trace::in_cusp;
 use crate::{
-    Bend, BlendAsk, CornerKind, EndKind, InsertError, MadeCorner, MadeFace, Overflow, Plan,
-    PlanError, RollWhy, Size, WallCause, law_at_wedge,
+    Bend, BlendAsk, CornerEvent, CornerKind, CornerRoute, EndKind, InsertError, MadeCorner,
+    MadeFace, Overflow, Plan, PlanError, RollWhy, Size, TurnKind, WallCause, law_at_wedge,
 };
 
 mod nets;
 mod own_seam;
+mod past_rims;
 pub(crate) use lone::{Lone, Under};
 pub(crate) use nets::Nets;
 mod rings;
@@ -226,6 +227,7 @@ pub(crate) use rings::{rims_touch, rings, rings_meet};
 mod square_rim;
 mod tied_end;
 pub(crate) use end_piece::past_its_piece;
+pub(crate) use past_rims::plate;
 use square_rim::{SquareRim, square_rim};
 pub(crate) use tip::Tip;
 
@@ -717,6 +719,30 @@ pub(crate) fn crease(
     crease_stopped(body, plan, asks, overflow, (&[], &[]), budget, cx)
 }
 
+/// [`crease`] of a plan whose corners are routed (`routes`): two concave rounds whose turn is the
+/// mitre on the face may meet on that mitre past the face's rim too (row PF10771).
+///
+/// # Errors
+///
+/// [`crease`]'s.
+pub(crate) fn crease_routed(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    overflow: Overflow,
+    routes: &[(VertexId, CornerRoute)],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Creased, InsertError> {
+    let mitre = CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre));
+    let mitred = routes.iter().filter(|(_, r)| *r == mitre);
+    let given = Given {
+        mitred: mitred.map(|(v, _)| *v).collect(),
+        ..Given::default()
+    };
+    crease_given(body, plan, asks, overflow, &given, budget, cx)
+}
+
 /// [`crease`] with each round's region kept on the open side of the walls `stops` gives it
 /// ([`PastSide::stop`], row PF4948), a chamfer's section cut at its `floors` ([`Floor`]).
 ///
@@ -732,11 +758,40 @@ pub(crate) fn crease_stopped(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Creased, InsertError> {
+    let given = Given {
+        stops,
+        floors,
+        mitred: BTreeSet::new(),
+    };
+    crease_given(body, plan, asks, overflow, &given, budget, cx)
+}
+
+/// What the insert has decided of a plan before the crease trim takes it.
+#[derive(Default)]
+struct Given<'a> {
+    /// The walls over a round's end it stops on ([`crease_stopped`]).
+    stops: &'a [(EdgeId, StopWall)],
+    /// The floors a chamfer's section is cut at.
+    floors: &'a [Floor],
+    /// The turns whose two rounds meet on their mitre ([`crease_routed`]).
+    mitred: BTreeSet<VertexId>,
+}
+
+/// [`crease`] of what is `given`.
+fn crease_given(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    overflow: Overflow,
+    given: &Given<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Creased, InsertError> {
     // a ring of rounds on one net, whose rails leave it across its rim (row PF7501): no closed
     // form reads a turned section off a net, so the pin's own route takes it, its sheet traced
     // past the rim with its corners in it ([`crate::crease_sheet::ring_trim`]). Chosen from the
     // plan and the face's kind before anything is built
-    if stops.is_empty()
+    if given.stops.is_empty()
         && let Some(face) = crate::crease_sheet::net_ring(body, plan, asks)
     {
         let why = RollWhy::NetRing { face };
@@ -748,15 +803,7 @@ pub(crate) fn crease_stopped(
         });
     }
     let entry = Entry::Overflow;
-    let ready = match prepare(
-        body,
-        plan,
-        asks,
-        overflow,
-        (entry, stops, floors),
-        budget,
-        cx,
-    ) {
+    let ready = match prepare(body, plan, asks, overflow, (entry, given), budget, cx) {
         Ok(r) => r,
         // a round on a plane and a cone wall, decided from the geometry in closed form before
         // any march, with no cause to refuse or with its centres folding back past an end of
@@ -908,7 +955,7 @@ pub(crate) fn meet(
         plan,
         asks,
         overflow,
-        (Entry::Meet, &[], &[]),
+        (Entry::Meet, &Given::default()),
         budget,
         cx,
     )?;
@@ -1223,7 +1270,7 @@ pub(crate) fn walled_fill(
         plan,
         asks,
         overflow,
-        (Entry::Overflow, &[], &[]),
+        (Entry::Overflow, &Given::default()),
         budget,
         cx,
     )?;
@@ -3045,7 +3092,7 @@ fn prepare(
     plan: &Plan,
     asks: &[BlendAsk],
     overflow: Overflow,
-    (entry, stops, floors): (Entry, &[(EdgeId, StopWall)], &[Floor]),
+    (entry, given): (Entry, &Given<'_>),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Ready, InsertError> {
@@ -3058,7 +3105,7 @@ fn prepare(
         rounds,
         ends_of,
         net_ends,
-        walls_of,
+        mut walls_of,
         flats,
         fill,
         near,
@@ -3068,7 +3115,7 @@ fn prepare(
         plan,
         asks,
         overflow,
-        (entry, stops, floors),
+        (entry, given.stops, given.floors),
         budget,
         cx,
     )?;
@@ -3083,9 +3130,15 @@ fn prepare(
     {
         return Err(refuse(RollWhy::Interacts { chain }));
     }
+    if fill {
+        for ((r, cuts), walls) in rounds.iter().zip(&ends_of).zip(&mut walls_of) {
+            let more = past_rims::past_rims(body, r, cuts, walls, tol, budget, cx.stop)?;
+            walls.extend(more);
+        }
+    }
     // where one round runs on into the next, the section the two share
     let ends = rounds.iter().map(|r| (r.chain, r.ends));
-    let pairs = sides::pairs(&joins, ends, budget, cx.stop)?;
+    let pairs = sides::pairs((&joins, &given.mitred), ends, budget, cx.stop)?;
     let mut sections = Vec::with_capacity(rounds.len());
     // each round's region, cut at both ends
     let mut regions = Vec::with_capacity(rounds.len());
@@ -11003,7 +11056,8 @@ fn region(
     if let Some(p) = foot {
         w = less_foot(w, p, cx)?;
     }
-    // each wall a concave line round is kept behind ([`line_fill_walls`], row PF4458)
+    // each wall a concave line round is kept behind ([`line_fill_walls`], row PF4458,
+    // [`past_rims`])
     for wall in walls {
         w = match wall.wall {
             Continued::Plane { at, normal } => {
@@ -11022,7 +11076,15 @@ fn region(
                         .fold(0.0, f64::max)
                     + 1.0;
                 let n = -normal;
-                let Some(e1) = unit(r.dir.cross(n)) else {
+                // a direction in the wall: across the edge, but where the wall stands square to it
+                // (row PF10771) that is nothing but rounding, and across the foot it is not
+                let (edge, foot) = (r.dir.cross(n), ua.cross(n));
+                let far = if edge.dot(edge) < foot.dot(foot) {
+                    foot
+                } else {
+                    edge
+                };
+                let Some(e1) = unit(far) else {
                     return Ok(Err(RollWhy::Concave));
                 };
                 let c = r.start + mid;
