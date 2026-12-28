@@ -594,6 +594,27 @@ fn seen_from(
     })
 }
 
+/// Where the end of `pick` at `foot` on the plane face `face` is, with the unit directions in from the
+/// edge and past the end wall's plane ([`Seen`]).
+pub(crate) fn seen_at(
+    body: &Brep,
+    (face, plane): (FaceId, &Plane),
+    [foot, pick]: [EdgeId; 2],
+) -> Option<(Point3, Vec3, Vec3)> {
+    let (uses, at) = ring_of(body, face, pick)?;
+    let n = uses.len();
+    [true, false].into_iter().find_map(|ahead| {
+        let step = |i: usize| {
+            let j = if ahead { at + i } else { at + n - i };
+            let &(e, [a, b]) = uses.get(j % n)?;
+            Some((e, if ahead { [a, b] } else { [b, a] }))
+        };
+        step(1).filter(|&(e, _)| n > 1 && e == foot)?;
+        let seen = seen_from(body, plane, [step(0), step(1)], ahead)?;
+        Some((seen.from, seen.into, seen.away))
+    })
+}
+
 /// The unit direction the edge `e` runs out of its far end in, as the walk runs it (`run`).
 fn heading(body: &Brep, e: EdgeId, run: Option<Use>) -> Option<Vec3> {
     let (_, [_, end]) = run?;

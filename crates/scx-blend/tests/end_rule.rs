@@ -1,0 +1,281 @@
+// Written for solidcorex. Apache-2.0.
+//! What the end style decides where an opening widens behind the wall its picked edge ends on (row
+//! PF11166, Brett D193): [`EndStyle::Square`] stops on that wall's plane at every size and says that the
+//! ceiling behind stays, [`EndStyle::AsBefore`] keeps the rule before.
+//!
+//! A wall x 0 to 3 has an opening z 15 to 45. Its top edge at x = 0 ends on a front skin 1 thick; behind
+//! it the opening widens. Two shapes: a recess with a far wall, and sides that fold back. What a
+//! stopped blend takes off is `int_0^3 h(x) w(x) dx`, `h` its height at `x` and `w` the distance between
+//! the two front planes there, carried on to the wall's far side.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, EndAt, EndStyle, Size, WallFoot, blend_with};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
+use scx_brep::{Brep, Document, Entity};
+use scx_num::budget::Stop;
+use scx_surface::blend::Section;
+
+use crate::sc::{block, cut, edge_at, extrude_xy, mm, polygon, sound, vol};
+
+/// The slope of the fold's front: tan 22.5 degrees.
+const K: f64 = core::f64::consts::SQRT_2 - 1.0;
+const TOP: [f64; 3] = [0.0, 0.0, 45.0];
+const FEET: [WallFoot; 2] = [WallFoot::Stop, WallFoot::CutUnder];
+
+/// The opening behind the skin goes out to a wall `w` farther at y > 0.
+fn recess(w: f64) -> Brep {
+    let wall = block([0.0, -30.0, 0.0], [3.0, 100.0, 60.0]);
+    let a = cut(&wall, &block([-1.0, -15.0, 15.0], [5.0, 30.0, 30.0]));
+    cut(&a, &block([1.0, 14.0, 15.0], [3.0, 1.0 + w, 30.0]))
+}
+
+/// The sides close in to x = 1 at the slope `K` and go out at 45 degrees past it.
+fn fold() -> Brep {
+    let (a, m) = (15.0 + K, 15.0 - K);
+    let half = [[-1.0, a], [1.0, m], [4.0, m + 3.0]];
+    let other = half.map(|[x, y]| [x, -y]);
+    let sides: Vec<[f64; 2]> = other.into_iter().chain(half.into_iter().rev()).collect();
+    let wall = block([0.0, -30.0, 0.0], [3.0, 60.0, 60.0]);
+    cut(&wall, &extrude_xy(polygon(&sides), vec![], 15.0, 45.0))
+}
+
+/// The height of the blend at `x`: a chamfer's, or a round's, one larger than the wall is thick keeping
+/// the ceiling's far edge.
+fn height(round: bool, d: f64, x: f64) -> f64 {
+    if !round {
+        return (d - x).max(0.0);
+    }
+    let over = |x: f64| {
+        let left = (d - x).max(0.0);
+        (d * d - left * left).sqrt()
+    };
+    let top = if d > 3.0 { over(3.0) } else { d };
+    top - over(x)
+}
+
+/// What a stopped blend takes off, `w` the distance between the front planes at x = 0, closing in by `k`
+/// a unit on each side.
+fn stopped(round: bool, d: f64, (w, k): (f64, f64)) -> f64 {
+    let (n, deep) = (4000_u32, d.min(3.0));
+    // steps that close up at the edge, where a round stands upright, with Simpson's weights
+    let at = |i: u32| {
+        let t = f64::from(i) / f64::from(n);
+        let x = deep * t * t;
+        height(round, d, x) * (w - 2.0 * k * x) * 2.0 * deep * t
+    };
+    let inner: f64 = (1..n)
+        .map(|i| if i % 2 == 1 { 4.0 } else { 2.0 } * at(i))
+        .sum();
+    (at(0) + inner + at(n)) / f64::from(3 * n)
+}
+
+type Made = (f64, Vec<Warning>);
+
+fn go(
+    b: &Brep,
+    p: [f64; 3],
+    (round, d): (bool, f64),
+    opts: &BlendOptions,
+    proofs: Proofs,
+) -> Result<(Brep, Made), String> {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: vec![edge_at(b, p)],
+        size: if round {
+            Size::Radius(mm(d))
+        } else {
+            Size::Chamfer(Chamfer::Equal(mm(d)))
+        },
+        section: if round {
+            Section::Circle
+        } else {
+            Section::Chord
+        },
+    };
+    let made = blend_with(b, &[ask], opts, &mut cx).map_err(|e| e.to_string())?;
+    let body = made.done.body;
+    sound(&format!("{d} {opts:?}"), &body);
+    let off = vol(b) - vol(&body);
+    Ok((body, (off, made.done.report.warnings)))
+}
+
+fn styled(ends: EndStyle, wall_foot: WallFoot) -> BlendOptions {
+    BlendOptions {
+        ends,
+        wall_foot,
+        ..BlendOptions::default()
+    }
+}
+
+/// The ends named as stopped at: their y, and how far the ceiling goes on there.
+fn stops(b: &Brep, p: [f64; 3], said: &[Warning]) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for w in said {
+        if let WarningKind::BlendStoppedAtEnd { end, face, by } = w.kind {
+            assert_eq!(w.entity, Entity::Edge(edge_at(b, p)));
+            let ceiling = b.face(face).unwrap();
+            let level = |u: scx_brep::Use<'_>| (u.end().point().z - 45.0).abs() < 1e-9;
+            assert!(
+                ceiling.uses().all(level),
+                "the face that stays is the ceiling"
+            );
+            let by = by.expect("read on straight feet").mm();
+            out.push((b.vertex(end).unwrap().point().y, by));
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
+/// Both shapes, chamfers and rounds that fit on the wall and that are deeper than it is thick, both
+/// wall-foot settings and both proof modes.
+#[test]
+fn a_blend_that_stops_ends_on_the_front_plane_at_every_size() {
+    let out = |x: f64| (1.0 + K) * (x - 1.0) / (1.0 + K * K).sqrt();
+    let mut wrong = Vec::new();
+    for round in [false, true] {
+        for d in [0.5_f64, 1.5, 2.8, 3.0, 3.1, 4.0] {
+            let far = |w: f64| if d > 1.0 { vec![(15.0, w)] } else { vec![] };
+            let both = if d > 1.0 {
+                [-15.0, 15.0].map(|y| (y, out(d.min(3.0)))).to_vec()
+            } else {
+                vec![]
+            };
+            let shapes = [
+                ("recess 5", recess(5.0), (30.0, 0.0), far(5.0)),
+                ("recess 40", recess(40.0), (30.0, 0.0), far(40.0)),
+                ("fold", fold(), (30.0, K), both),
+            ];
+            for (name, b, span, ends) in shapes {
+                let want = stopped(round, d, span);
+                for foot in FEET {
+                    for proofs in [Proofs::Sample, Proofs::Prove] {
+                        let opts = styled(EndStyle::Square, foot);
+                        let tag = format!("{name} round {round} {d} {foot:?} {proofs:?}");
+                        match go(&b, TOP, (round, d), &opts, proofs) {
+                            Ok((_, (off, said))) => {
+                                let at = stops(&b, TOP, &said);
+                                let same = at.len() == ends.len()
+                                    && at.iter().zip(&ends).all(|(a, b)| {
+                                        (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 2e-5
+                                    });
+                                if (off - want).abs() > 1e-6 || !same {
+                                    wrong.push(format!("{tag}: {off} {want} {at:?} {ends:?}"));
+                                }
+                            }
+                            Err(e) => wrong.push(format!("{tag}: {want}: {e}")),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The rule before stays what saved features are rebuilt with: a blend that fits stops and says nothing, one
+/// deeper than the wall is thick runs on and says that. The volumes run on main before the setting did.
+#[test]
+fn the_rule_before_is_as_it_was() {
+    for (name, b, d, want, ran) in [
+        ("fold", fold(), 2.8, 114.569_061, 0),
+        ("fold", fold(), 3.1, 144.236_207, 2),
+        ("recess 5", recess(5.0), 2.5, 93.75, 0),
+        ("recess 5", recess(5.0), 3.1, 155.0, 1),
+        ("recess 40", recess(40.0), 3.1, 232.0, 1),
+    ] {
+        let at = edge_at(&b, TOP);
+        let single = |v| EndAt {
+            edge: at,
+            vertex: v,
+            style: EndStyle::AsBefore,
+        };
+        for foot in FEET {
+            let [u, v] = b.edge(at).unwrap().ends();
+            let alone = BlendOptions {
+                end_at: vec![single(u), single(v)],
+                ..styled(EndStyle::Square, foot)
+            };
+            for opts in [styled(EndStyle::AsBefore, foot), alone] {
+                let (_, (off, said)) = go(&b, TOP, (false, d), &opts, Proofs::Sample).unwrap();
+                assert!((off - want).abs() < 1e-6, "{name} {d} {foot:?}: {off}");
+                assert!(stops(&b, TOP, &said).is_empty(), "{name} {d}: {said:?}");
+                let on = |w: &&Warning| matches!(w.kind, WarningKind::BlendRanPastEnd { .. });
+                assert_eq!(said.iter().filter(on).count(), ran, "{name} {d}: {said:?}");
+            }
+        }
+    }
+}
+
+/// One request, one end by each rule: the ceiling's end at y = 15 follows as before, the other stops.
+#[test]
+fn an_end_can_keep_the_rule_before_beside_one_that_stops() {
+    let b = fold();
+    let edge = edge_at(&b, TOP);
+    let ends = b.edge(edge).unwrap().ends();
+    for v in ends {
+        let opts = BlendOptions {
+            end_at: vec![EndAt {
+                edge,
+                vertex: v,
+                style: EndStyle::AsBefore,
+            }],
+            ..styled(EndStyle::Square, WallFoot::Stop)
+        };
+        let (_, (off, said)) = go(&b, TOP, (false, 3.1), &opts, Proofs::Sample).unwrap();
+        // half of each: the body is the same both sides of y = 0
+        let want = 0.5 * (stopped(false, 3.1, (30.0, K)) + 144.236_207);
+        assert!((off - want).abs() < 1e-6, "{off} {want}");
+        let at = stops(&b, TOP, &said);
+        let y = b.vertex(v).unwrap().point().y;
+        assert!(at.len() == 1 && (at[0].0 + y).abs() < 1e-9, "{at:?}");
+    }
+}
+
+/// The order of blends tells in a result that stops: the sides' own chamfers first make the fold the top
+/// edge's chamfer then stops on, and that is said; made last there is nothing to say.
+#[test]
+fn the_order_of_blends_is_said_where_a_blend_stops() {
+    let r2 = core::f64::consts::SQRT_2;
+    let m = 16.0 - r2;
+    let sides = [
+        [-1.0, 2.0 - m],
+        [4.0, -m - 3.0],
+        [4.0, m + 3.0],
+        [-1.0, m - 2.0],
+    ];
+    let wall = block([0.0, -30.0, 0.0], [3.0, 60.0, 60.0]);
+    let plain = cut(&wall, &extrude_xy(polygon(&sides), vec![], 15.0, 45.0));
+    let ups = [[0.0, 15.0 - r2, 30.0], [0.0, r2 - 15.0, 30.0]];
+    let opts = styled(EndStyle::Square, WallFoot::Stop);
+    let run = |order: &[([f64; 3], f64)]| {
+        let (mut b, mut said) = (plain.clone(), 0);
+        for &(p, d) in order {
+            let (next, (_, notes)) = go(&b, p, (false, d), &opts, Proofs::Sample).unwrap();
+            said += stops(&b, p, &notes).len();
+            b = next;
+        }
+        (vol(&b), said)
+    };
+    let [one, other] = ups.map(|p| (p, r2));
+    let (sides_only, _) = run(&[one, other]);
+    // what the top edge's chamfer takes off beside what the sides' take
+    for (order, want, says) in [
+        ([one, other, (TOP, 2.8)], 114.569_061, 2),
+        ([(TOP, 2.8), one, other], 117.318_292, 0),
+    ] {
+        let (left, said) = run(&order);
+        let off = sides_only - left;
+        assert!((off - want).abs() < 1e-5, "{order:?}: {off}");
+        assert_eq!(said, says, "{order:?}");
+    }
+}

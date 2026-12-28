@@ -723,6 +723,15 @@ pub struct BlendOptions {
     pub end_at: Vec<crate::EndAt>,
 }
 
+impl BlendOptions {
+    /// The style asked for the end of `edge` at `vertex`: its own ([`Self::end_at`]), else the one
+    /// for every end ([`Self::ends`]).
+    pub(crate) fn style_at(&self, edge: EdgeId, vertex: VertexId) -> crate::EndStyle {
+        let own = |x: &&crate::EndAt| (x.edge, x.vertex) == (edge, vertex);
+        self.end_at.iter().find(own).map_or(self.ends, |x| x.style)
+    }
+}
+
 /// What a chamfer held from its edge does at a small turn of that edge ([`BlendOptions`], row
 /// `PF7141`). The blend sets it; not for callers.
 #[doc(hidden)]
@@ -1139,6 +1148,7 @@ impl BlendOptions {
             ends: self.ends,
             opened: self.opened.as_slice(),
             wall_foot: self.wall_foot,
+            end_at: self.end_at.as_slice(),
         }
     }
 

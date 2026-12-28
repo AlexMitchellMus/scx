@@ -23,7 +23,7 @@
 //! round is then the first form at every size, 15 high at most.
 //!
 //! A blend that fits on the ceiling, up to 3 deep, ends on the side's plane where the corner draws
-//! back past it (Brett, D132).
+//! back past it (row PF7818; the rule of a blend that names no end style, D193).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -78,7 +78,7 @@ impl Window {
 
     /// Whether a blend `d` deep fits on the ceiling beside a side of slope `m` whose corner draws
     /// back: its contact is on the ceiling along the whole edge and up to the side's plane. It then
-    /// ends on that plane, a recess behind it or not (Brett, D132).
+    /// ends on that plane, a recess behind it or not (row PF7818).
     fn fits(self, m: f64, d: f64) -> bool {
         let corner = self.half(m, d, true);
         self.at < d && d <= WALL && m + self.k < 0.0 && corner >= 15.0 && corner >= 15.0 + m * d

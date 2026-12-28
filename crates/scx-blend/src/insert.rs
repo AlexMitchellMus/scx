@@ -3371,13 +3371,27 @@ fn step_read(
     let as_before = first
         .as_ref()
         .is_some_and(|ends| crate::ends::all_as_before(opts, ends));
+    // where the opening widens behind an end no style stands for another: such an end keeps its own
+    let widening = |ends: &[(crate::BlendEnd, crate::EndStyle)],
+                    b: &mut Budget,
+                    cx: &mut Cx<'_>| { widening(body, asks, ends, b, cx) };
+    let wide = match &first {
+        Some(ends) if !as_before => reading(since, cx, |b, cx| widening(ends, b, cx))?,
+        _ => Vec::new(),
+    };
     let own = BlendOptions {
         ends: if as_before {
             crate::EndStyle::AsBefore
         } else {
             crate::EndStyle::Square
         },
-        end_at: Vec::new(),
+        end_at: (wide.iter().filter(|w| w.style != crate::EndStyle::Square))
+            .map(|w| crate::EndAt {
+                edge: w.edge,
+                vertex: w.vertex,
+                style: w.style,
+            })
+            .collect(),
         ..opts.clone()
     };
     if own.ends.stops() && !cx.promotes() {
@@ -3410,6 +3424,11 @@ fn step_read(
         Some(ends) => ends,
         None => of_ends(cx, &asked)?,
     };
+    let wide = if opts.end_at.is_empty() && opts.ends == crate::EndStyle::Square {
+        reading(since, cx, |b, cx| widening(&ends, b, cx))?
+    } else {
+        wide
+    };
     // the checks of the finished blend have what is left too; some state work that they don't note
     let stated = done.done.report.work;
     let place = |cx: &mut Cx<'_>| {
@@ -3420,12 +3439,125 @@ fn step_read(
     let mut done = noted(since, cx, place, own_work)?;
     within_budget(since, cx)?;
     done.done.report.work = cx.scratch.charged().saturating_sub(since);
+    if !wide.is_empty() {
+        let stopped = wide.iter().filter_map(Widening::said);
+        done.done.report.warnings.extend(stopped);
+        done.done.report.warnings.sort();
+    }
     if !as_before && let Some(idle) = crate::ends::unchanged(asks, opts, &ends) {
         done.done.report.warnings.push(idle);
         done.done.report.warnings.sort();
     }
     done.ends = crate::ends::records(ends, &done.made);
     Ok(done)
+}
+
+/// An end of a picked edge behind whose front wall the opening widens ([`crate::behind_front::Behind::Widens`]).
+struct Widening {
+    edge: EdgeId,
+    vertex: VertexId,
+    /// The style asked there.
+    style: crate::EndStyle,
+    /// The face the blend lies on that goes on past the end, and by how much: where both do, the one that
+    /// goes farther, and no distance where that of one is not established.
+    face: FaceId,
+    past: Option<f64>,
+}
+
+impl Widening {
+    /// That a blend that stops there does so.
+    fn said(&self) -> Option<Warning> {
+        (self.style == crate::EndStyle::Square).then(|| Warning {
+            entity: Entity::Edge(self.edge),
+            kind: WarningKind::BlendStoppedAtEnd {
+                end: self.vertex,
+                face: self.face,
+                by: self.past.map(scx_brep::op::Mm::new),
+            },
+        })
+    }
+}
+
+/// Those of `ends` behind whose front wall the opening widens as deep as the blend of `asks` is there, a
+/// front that has a plane of its own. A face or a bend that is not read says nothing: the blend itself refuses
+/// what it needs.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: PF11166: under a style asked by name, at each end of a convex pick: the feet beside it on its two
+// faces, and where one is hollow the run of them as deep as the blend
+fn widening(
+    body: &Brep,
+    asks: &[BlendAsk],
+    ends: &[(crate::BlendEnd, crate::EndStyle)],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Widening>, InsertError> {
+    use crate::behind_front::{Behind, behind, end_of};
+    let tol = cx.doc.resolution().approx().mm();
+    let mut flats = crate::flat::Flats::default();
+    let mut out: Vec<Widening> = Vec::new();
+    for (end, style) in ends {
+        let Some(ask) = asks.iter().find(|a| a.edges.contains(&end.edge)) else {
+            continue;
+        };
+        let size = ask.size.scale().mm();
+        let mut found: Option<Widening> = None;
+        for face in end.faces {
+            let beside = crate::opening::beside(body, face, end.edge);
+            let at_end = |&g: &EdgeId| end_of(body, [g, end.edge]) == Some(end.vertex);
+            let Some(foot) = beside.into_iter().flatten().find(at_end) else {
+                continue;
+            };
+            let read = (|| {
+                if !concave_foot(body, foot, size, budget, cx)? {
+                    return Ok(None);
+                }
+                let band = WallBand::of(body, end.edge, face, ask, size, &mut flats, budget, cx)?;
+                let (Some(band), Some(plane)) =
+                    (band.value, flats.plane(body, face, 0, budget, cx)?)
+                else {
+                    return Ok(None);
+                };
+                let Some(back) = band.back_at(body, end.vertex) else {
+                    return Ok(None);
+                };
+                let is_wall = |g| concave_foot(body, g, size, budget, cx);
+                let at = [foot, end.edge];
+                behind(body, (face, &plane), at, (back, tol), None, is_wall).map(Some)
+            })();
+            let past = match read {
+                Ok(Some(Behind::Widens {
+                    past,
+                    smooth: false,
+                    ..
+                })) => past,
+                Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => {
+                    return Err(e);
+                }
+                Ok(_) | Err(_) => continue,
+            };
+            let (face, past) = match &found {
+                Some(was) => match (was.past, past) {
+                    (Some(a), Some(b)) if b <= a => (was.face, Some(a)),
+                    (Some(_), Some(b)) => (face, Some(b)),
+                    (None, _) => (was.face, None),
+                    (_, None) => (face, None),
+                },
+                None => (face, past),
+            };
+            found = Some(Widening {
+                edge: end.edge,
+                vertex: end.vertex,
+                style: *style,
+                face,
+                past,
+            });
+        }
+        out.extend(found);
+    }
+    Ok(out)
 }
 
 /// The checks of a whole blend `done` of `asks` on `body`, `before` what the scratch had charged when it
@@ -18710,7 +18842,7 @@ enum WallBand {
 /// # Errors
 ///
 /// A spent budget or a stop.
-fn not_on(read: Result<bool, scx_bodyq::BodyqError>) -> Result<bool, InsertError> {
+pub(crate) fn not_on(read: Result<bool, scx_bodyq::BodyqError>) -> Result<bool, InsertError> {
     match read {
         Ok(on) => Ok(!on),
         Err(scx_bodyq::BodyqError::Cancelled) => Err(InsertError::Stopped),
@@ -19004,7 +19136,8 @@ impl WallBand {
     /// Whether the blend of the asked edge runs on, at the end the foot `end` of `face` leaves, to the
     /// walls that stand there and not to that end's own plane: where the run of feet from there
     /// bounds the opening as deep as the band is ([`crate::opening::Bound::Across`]), whatever the
-    /// edge's other end does (Brett, D132; row PF6593). `Some(false)` where no wall stands at `end`,
+    /// edge's other end does (Brett, D132, the rule before D193; row PF6593). A blend that stops square goes the
+    /// same way and is ended on the plane by the route into the walls. `Some(false)` where no wall stands at `end`,
     /// or its run is gone round or goes off over a step: a column beside a step keeps its shelf
     /// (accepted, rows PF6353 and PF7133). A chamfer between two walls (`chord`) is always built
     /// by the route into them, which asks the same of each end. Between two walls `None` where that
@@ -19085,31 +19218,7 @@ impl WallBand {
         else {
             return Ok(false);
         };
-        let (Some(e), Some(g)) = (body.edge(edge), body.edge(end)) else {
-            return Ok(false);
-        };
-        let Some(v) = e.ends().into_iter().find(|v| g.ends().contains(v)) else {
-            return Ok(false);
-        };
-        let (Some(from), Some(far)) = (
-            body.vertex(v).map(scx_brep::Vertex::point),
-            g.ends()
-                .into_iter()
-                .find(|x| *x != v)
-                .and_then(|x| body.vertex(x))
-                .map(scx_brep::Vertex::point),
-        ) else {
-            return Ok(false);
-        };
-        let run = far - from;
-        let depth = run.dot(into);
-        if depth <= cx.doc.resolution().approx().mm() || self.off_at(body, face, v, budget, cx)? {
-            return Ok(false);
-        }
-        let at = from + run * (back / depth);
-        Ok(!not_on(scx_bodyq::face_contains(
-            body, face, at, budget, cx.stop,
-        ))?)
+        crate::behind_front::contact_reaches_foot(body, (edge, face), end, (into, back), budget, cx)
     }
 
     /// Whether a wall stands at both ends of the asked edge.
@@ -19286,6 +19395,27 @@ impl WallBand {
         Ok(None)
     }
 
+    /// The depth of the contact at the asked edge's end `v`; `None` for a rim.
+    fn back_at(&self, body: &Brep, v: VertexId) -> Option<f64> {
+        let Self::Strip {
+            length,
+            back,
+            ref law,
+            ..
+        } = *self
+        else {
+            return None;
+        };
+        let p = body.vertex(v).map(scx_brep::Vertex::point)?;
+        Some(match law {
+            Some((width, from, dir)) => {
+                let s = (p - *from).dot(*dir).clamp(0.0, length);
+                width.greatest([s, s]).unwrap_or(back)
+            }
+            None => back,
+        })
+    }
+
     /// Whether the contact beside the asked edge's end `v` is off the face `face`, or not known to
     /// be on it ([`not_on`]); `false` for a rim, or a vertex not read.
     ///
@@ -19300,25 +19430,11 @@ impl WallBand {
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<bool, InsertError> {
-        let Self::Strip {
-            into,
-            length,
-            back,
-            ref law,
-            ..
-        } = *self
-        else {
+        let (&Self::Strip { into, .. }, Some(back)) = (self, self.back_at(body, v)) else {
             return Ok(false);
         };
         let Some(p) = body.vertex(v).map(scx_brep::Vertex::point) else {
             return Ok(false);
-        };
-        let back = match law {
-            Some((width, from, dir)) => {
-                let s = (p - *from).dot(*dir).clamp(0.0, length);
-                width.greatest([s, s]).unwrap_or(back)
-            }
-            None => back,
         };
         not_on(scx_bodyq::face_contains(
             body,
@@ -19623,7 +19739,7 @@ enum PastEnd {
 /// How the crease trim ends the blend at `past`.
 ///
 /// A contact that is on the ceiling as far as the edge and that plane go there fits, whatever its section or the wall-foot setting: it
-/// ends with its edge on the plane, a recess behind the wall or not (Brett, D132; rows PF6593 and
+/// ends with its edge on the plane, a recess behind the wall or not (rows PF6593 and
 /// PF7818; the pin's too). Else a chamfer cut under the walls between two of them goes on where the
 /// foot of the wall past the corner draws back from that plane ([`WallBand::draws_back`]): the
 /// ceiling goes on over no wall there, and the round into the walls ends it on the wall that

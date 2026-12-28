@@ -98,6 +98,7 @@ mod ball_ends;
 mod ball_filled;
 mod ball_seam;
 pub(crate) mod band_cut;
+mod behind_front;
 mod between;
 mod blended_fans;
 mod capped_foot;

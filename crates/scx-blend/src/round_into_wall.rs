@@ -90,16 +90,17 @@ use scx_planar::{Region, RegionBooleanError, RegionOp, Segment, nurbs_segments};
 use scx_surface::{Plane, Surface};
 
 use crate::balance::noted;
+use crate::behind_front::{Behind, behind, end_of};
 use crate::carry_on::{Wedge, concave_edge, failed, own, stopped, stops, wedge};
 use crate::edge_reach::{Found, Framed, Over, PIECES, lowest_over};
 use crate::fill_past_rim::{Ruling, SQUARE, frame_square_to, seen};
 use crate::insert::{Blended, InsertError, MadeFace, RunOutWhy};
-use crate::opening::{self, Bound, bound, other_foot};
+use crate::opening::{self, Bound};
 use crate::past_opening::{
     edge_middle, edge_middle_along, edges_through, faces_at, faces_of, op, prism, then,
 };
 use crate::short_box::{Stretch, clear_of, short_of, spread, stretches};
-use crate::{BlendAsk, BlendOptions, CornerAt, EdgeOverflow, SetBack, Size, WallFoot};
+use crate::{BlendAsk, BlendOptions, CornerAt, EdgeOverflow, EndStyle, SetBack, Size, WallFoot};
 
 /// How far past a picked edge, in blend sizes, a wall's foot can be for the blend to run into
 /// it (the pin's `REACH`): the contact line on the face lies the size times the cotangent of
@@ -1320,9 +1321,11 @@ enum Deep {
 }
 
 /// What the feet `run` do past the end of the edge `pick` that the foot `foot` leaves on the plane
-/// `face`, for its blend `deep` deep there ([`bound`]). An edge that stands on the wall's top is
-/// left with a shelf ([`other_foot`]), and so is one whose other end is open where the run is not
+/// `face`, for its blend `deep` deep there ([`behind`]). An edge that stands on the wall's top is
+/// left with a shelf ([`opening::other_foot`]), and so is one whose other end is open where the run is not
 /// read: that it is followed is then not known (`insert`'s `WallBand::follows` asks the same).
+/// Where the opening widens behind that end the style asked there decides ([`BlendOptions::style_at`],
+/// Brett D193): a blend that stops ends on the end wall's plane, however deep it is.
 /// `None` between two walls, where neither is known.
 ///
 /// # Errors
@@ -1333,7 +1336,7 @@ fn ends_on(
     ((face, plane), [foot, pick]): ((FaceId, &Plane), [EdgeId; 2]),
     run: &[EdgeId],
     (deep, size): (Deep, f64),
-    tol: f64,
+    (opts, tol): (&BlendOptions, f64),
     cx: &mut Cx<'_>,
 ) -> Result<Option<Bound>, InsertError> {
     let mut budget = cx.budget();
@@ -1341,25 +1344,50 @@ fn ends_on(
         Some(g) => Ok(concave_edge(body, g, size, &mut budget, cx)? == Some(true)),
         None => Ok::<_, InsertError>(false),
     };
-    let read = concave(other_foot(body, face, [foot, pick])).and_then(|shelf| {
-        if shelf {
-            return Ok(Some(Bound::Around));
-        }
-        let own = |e| Ok::<_, InsertError>(run.contains(&e));
-        let (Deep::Setback(reach) | Deep::Within(reach)) = deep;
-        if let Some(mut read) = bound(body, (face, plane), [foot, pick], reach, tol, own)? {
-            if let (Deep::Within(_), Bound::Across { past, .. }) = (deep, &mut read) {
+    let (Deep::Setback(reach) | Deep::Within(reach)) = deep;
+    let feet = [foot, pick];
+    let is_wall = |g| concave(Some(g));
+    let read = behind(body, (face, plane), feet, (reach, tol), Some(run), is_wall);
+    let read = read.and_then(|read| {
+        let square =
+            || end_of(body, feet).map(|v| opts.style_at(pick, v)) == Some(EndStyle::Square);
+        Ok(Some(match read {
+            Behind::Shelf => Bound::Around,
+            // (a front with no plane of its own is no place to stop: that blend follows)
+            Behind::Widens { smooth: false, .. } if square() => Bound::Around,
+            Behind::Widens {
+                feet,
+                whole,
+                until,
+                past,
+                ..
+            } => Bound::Across {
+                feet,
+                whole,
+                until,
                 // (how far past at a depth that is no setback: none is none at a less depth too)
-                *past = past.filter(|&past| past <= tol);
+                past: past.filter(|_| matches!(deep, Deep::Setback(_))),
+            },
+            Behind::Plain {
+                feet,
+                whole,
+                until,
+                past,
+            } => Bound::Across {
+                feet,
+                whole,
+                until,
+                past: Some(past),
+            },
+            Behind::Unread => {
+                let [a, b] = match opening::beside(body, face, pick) {
+                    Some(feet) => feet.map(Some),
+                    None => [None; 2],
+                };
+                let between = concave(a)? && concave(b)?;
+                return Ok((!between).then_some(Bound::Around));
             }
-            return Ok(Some(read));
-        }
-        let [a, b] = match opening::beside(body, face, pick) {
-            Some(feet) => feet.map(Some),
-            None => [None; 2],
-        };
-        let between = concave(a)? && concave(b)?;
-        Ok((!between).then_some(Bound::Around))
+        }))
     });
     cx.scratch.note_charged(budget.used());
     read
@@ -1774,7 +1802,7 @@ fn clear_of_end_walls(
 fn plan(
     body: &Brep,
     picked: &[EdgeId],
-    (size, carry, stand): (f64, bool, bool),
+    (opts, size, carry, stand): (&BlendOptions, f64, bool, bool),
     judged: &[Reached],
     reach: impl Fn(EdgeId, FaceId, &mut Cx<'_>) -> Result<Deep, InsertError>,
     cx: &mut Cx<'_>,
@@ -2079,7 +2107,14 @@ fn plan(
                             if walls.convex {
                                 let deep = reach(q, f, cx)?;
                                 let at = ((f, natural), [g, q]);
-                                match ends_on(body, at, &feet, (deep, size), resolution, cx)? {
+                                match ends_on(
+                                    body,
+                                    at,
+                                    &feet,
+                                    (deep, size),
+                                    (opts, resolution),
+                                    cx,
+                                )? {
                                     // (flat walls: their feet are straight, and none leads back)
                                     Some(Bound::Across { until: Some(_), .. }) => {
                                         return Ok(Vec::new());
@@ -2361,40 +2396,42 @@ fn plan(
                         let at = ((f, natural), [end, pick]);
                         let mut ran = Some(0.0);
                         let mut on_plane = false;
-                        let stands = match ends_on(body, at, &run, (deep, size), resolution, cx)? {
-                            Some(Bound::Across {
-                                feet: by,
-                                whole,
-                                until,
-                                past,
-                            }) => {
-                                ran = past;
-                                // the last foot no farther than it bounds the opening
-                                let cut = until.zip(by.last().copied());
-                                let part = |g: EdgeId, reversed: bool, foot: &[Segment]| {
-                                    let Some((over, _)) = cut.filter(|&(_, last)| last == g) else {
-                                        return Some(foot.to_vec());
+                        let stands =
+                            match ends_on(body, at, &run, (deep, size), (opts, resolution), cx)? {
+                                Some(Bound::Across {
+                                    feet: by,
+                                    whole,
+                                    until,
+                                    past,
+                                }) => {
+                                    ran = past;
+                                    // the last foot no farther than it bounds the opening
+                                    let cut = until.zip(by.last().copied());
+                                    let part = |g: EdgeId, reversed: bool, foot: &[Segment]| {
+                                        let Some((over, _)) = cut.filter(|&(_, last)| last == g)
+                                        else {
+                                            return Some(foot.to_vec());
+                                        };
+                                        let at = feet.iter().position(|&(x, _)| x == g)?;
+                                        piece(body, (g, over), reversed, *walls.get(at)?, &frame)
                                     };
-                                    let at = feet.iter().position(|&(x, _)| x == g)?;
-                                    piece(body, (g, over), reversed, *walls.get(at)?, &frame)
-                                };
-                                let by: Option<Vec<Vec<Segment>>> = chain
-                                    .iter()
-                                    .zip(&each_foot)
-                                    .filter(|((g, _), _)| by.contains(g))
-                                    .map(|(&(g, reversed), foot)| part(g, reversed, foot))
-                                    .collect();
-                                by.and_then(|by| {
-                                    beyond_open_run(&by.concat(), &far_box, resolution)
-                                })
-                                .map(|region| Some((region, whole)))
-                            }
-                            Some(Bound::Around) => {
-                                on_plane = true;
-                                Some(None)
-                            }
-                            None => None,
-                        };
+                                    let by: Option<Vec<Vec<Segment>>> = chain
+                                        .iter()
+                                        .zip(&each_foot)
+                                        .filter(|((g, _), _)| by.contains(g))
+                                        .map(|(&(g, reversed), foot)| part(g, reversed, foot))
+                                        .collect();
+                                    by.and_then(|by| {
+                                        beyond_open_run(&by.concat(), &far_box, resolution)
+                                    })
+                                    .map(|region| Some((region, whole)))
+                                }
+                                Some(Bound::Around) => {
+                                    on_plane = true;
+                                    Some(None)
+                                }
+                                None => None,
+                            };
                         // where the blend ends is not known, or not made: no route, not one that
                         // gives all of it back
                         let Some(run) = stands else {
@@ -3976,7 +4013,7 @@ fn all_into_walls(
         let within = || Deep::Within(cut_reach(p, section.as_ref()));
         Ok(there.map_or_else(within, Deep::Setback))
     };
-    let mut columns = plan(body, &picked, (size, carry, stand), judged, deep, cx)?;
+    let mut columns = plan(body, &picked, (opts, size, carry, stand), judged, deep, cx)?;
     let meets_end = |c: &WallColumn, v: VertexId| {
         let ends_there = |e: &EdgeId| ends(body, *e).is_some_and(|vs| vs.contains(&v));
         c.leaning.is_some()
