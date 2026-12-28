@@ -83,7 +83,7 @@ impl Sections {
     /// Walk one unbroken, unconstrained ring. Keep all its points,
     /// including a trimmed end section, in their original order.
     /// The end must run strictly across the two rails and stay wholly
-    /// beyond the last interior row. Otherwise use the general fill.
+    /// beyond the last interior row. Any other face is filled, or refused, as before.
     pub(super) fn of(s: &Points, intervals: [usize; 3]) -> Option<Self> {
         let n = s.uv.len();
         if intervals.contains(&0)
@@ -183,6 +183,30 @@ impl Sections {
             pole,
             reverse,
         })
+    }
+
+    /// Whether each of `creases` (its `v`, and how near a point is on it) runs through a sample
+    /// of the end arc between its ends, so a side of the strip lies along it from the first
+    /// section on and no triangle crosses it: a fan triangle's foot is at the middle of its own
+    /// arc segment. Those samples are put on the crease, as [`crate::grid::Grid::constrain`]
+    /// puts them.
+    pub(crate) fn hold(&self, s: &mut Points, creases: &[(f64, f64)]) -> bool {
+        let inner = self.arc.get(1..self.arc.len() - 1).unwrap_or(&[]);
+        let mut on = Vec::with_capacity(creases.len());
+        for &(v, tol) in creases {
+            let near = |&&i: &&u32| s.uv.get(i as usize).is_some_and(|p| (p.y - v).abs() <= tol);
+            let mut hits = inner.iter().filter(near);
+            let (Some(&i), None) = (hits.next(), hits.next()) else {
+                return false;
+            };
+            on.push((i, v));
+        }
+        for (i, v) in on {
+            if let Some(p) = s.uv.get_mut(i as usize) {
+                p.y = v;
+            }
+        }
+        true
     }
 
     /// One rail can have an extra sample from the face on its other

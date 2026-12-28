@@ -9,6 +9,7 @@
 use core::f64::consts::FRAC_PI_4;
 
 use scx_blend::{BlendAsk, EdgeLaw, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::Contacts;
@@ -18,6 +19,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{LawRound, Measure, Section};
 use scx_tess::{Mesh, TessSpec, tessellate};
 use scx_testkit::mesh as oracle;
@@ -330,4 +332,71 @@ fn a_round_from_a_thousandth_meshes_from_either_end() {
 fn a_round_to_ten_times_the_resolution_meshes_from_either_end() {
     meshes(0.0001, 20.0, Some(0.05));
     meshes(20.0, 0.0001, Some(0.05));
+}
+
+/// On a corner of 60 degrees the round turns 120, more than one arc span: its two spans meet
+/// along a line from the tip down the round. The sections keep that line as their own side.
+/// Meshed another way, points went in toward the tip without end.
+#[test]
+fn a_round_of_two_arcs_meshes_to_a_point_under_a_turn_limit() {
+    let mm = Length::from_mm;
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let cube = block(&Frame::WORLD, [mm(100.0); 3], cx).unwrap().body;
+    // The wall z = 0 stays, the other leans over it by 60 degrees: a block of side 600 on it,
+    // its corner 300 back along x and down the wall, takes off all that is above.
+    let (sin, cos) = (0.75_f64.sqrt(), 0.5);
+    let wall = Frame::from_axes(
+        Point3::new(-300.0, -300.0 * cos, -300.0 * sin),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, -sin, cos),
+    )
+    .unwrap();
+    let tool = block(&wall, [mm(600.0); 3], cx).unwrap().body;
+    let wedge = boolean(&cube, &tool, BooleanOp::Subtract, cx).unwrap().body;
+    let edge = wedge
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()]
+                .iter()
+                .all(|v| v.point().y.abs() + v.point().z.abs() < 1e-9)
+        })
+        .unwrap();
+    for (r, turn) in [(1.0, 0.2), (10.0, 0.2), (10.0, 0.05)] {
+        for from in [edge.start().id(), edge.end().id()] {
+            let radii = [r, r, 0.0, 0.0].map(mm);
+            let law = EdgeLaw::new(Measure::Radius, LawRound::CrossSection, &radii, from).unwrap();
+            let ask = BlendAsk {
+                edges: vec![edge.id()],
+                size: Size::law(law),
+                section: Section::Circle,
+            };
+            let body = blend(&wedge, &[ask], cx).unwrap().done.body;
+            let spec = TessSpec::new(mm(0.02), body.resolution())
+                .unwrap()
+                .with_angle(turn)
+                .unwrap();
+            let m = tessellate(&body, &spec, &mut Budget::new(1 << 20), &Stop::new()).unwrap();
+            let mesh = oracle::Mesh {
+                vertices: m.positions.iter().map(|p| [p.x, p.y, p.z]).collect(),
+                triangles: m.triangles.clone(),
+            };
+            let bad = oracle::violations(&mesh, oracle::Limits::default());
+            assert!(bad.is_empty(), "{r}, {turn}: {:?}", bad.first());
+            // A section takes r^2 (cot 30 - pi / 3) off the corner; the square of the radius law
+            // integrates to 13 r^2 / 35 of the length.
+            let root = 3_f64.sqrt();
+            let taken = (root - 4.0 * FRAC_PI_4 / 3.0) * 100.0 * 13.0 * r * r / 35.0;
+            let volume = 1e6 - 5e5 / root - taken;
+            let gap = oracle::volume_gap(&mesh, volume, oracle::chord_bound(0.02, mesh.area()));
+            assert!(gap.holds(), "{r}, {turn}: {gap:?}");
+            let least = fmath::cos(turn);
+            for [a, b, c] in &m.normals {
+                for cos in [a.dot(*b), b.dot(*c), c.dot(*a)] {
+                    assert!(cos >= least, "{r}, {turn}: turn cosine {cos}");
+                }
+            }
+        }
+    }
 }

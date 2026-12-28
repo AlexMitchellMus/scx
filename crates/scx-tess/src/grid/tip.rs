@@ -22,63 +22,6 @@ use super::{About, Ivl, NurbsSurface, ParamAxis, Point2, cross, hypot, norm, sqr
 
 type Vector = [Ivl; 3];
 
-/// The fallback for a constrained face. Keep the two corners of the
-/// collapsed edge but never copy its virtual samples down the round.
-pub(super) fn rim_sections(s: &super::Points, lo: Point2, hi: Point2) -> Option<[Vec<f64>; 2]> {
-    let rim: Vec<_> =
-        s.uv.iter()
-            .zip(&s.pole)
-            .filter_map(|(&p, &pole)| (!pole || p.y == lo.y || p.y == hi.y).then_some(p))
-            .collect();
-    sections(&rim, lo, hi)
-}
-
-/// A circular round whose width opens as t² needs whole sections (#700).
-/// With staggered samples, the two corners opposite a pole can be at
-/// different distances t. Their widths then differ to first order in the
-/// step relative to the width itself. A triangle can face back across the
-/// rail, and adding its centroid leaves the offending side in place.
-///
-/// On a full rectangular patch carry the more finely divided rail across
-/// the face and the more finely divided end down it. Each set of stations
-/// comes from just one side: taking their union would place two copies
-/// of a station a rounding apart. The actual boundary is never changed.
-/// Only the interior seeds differ. All triangles still take the grid's
-/// chord, turn and orientation tests. A trimmed patch keeps its lattice.
-fn sections(uv: &[Point2], lo: Point2, hi: Point2) -> Option<[Vec<f64>; 2]> {
-    let (mut bottom, mut top, mut left, mut right) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for p in uv {
-        if p.y == lo.y {
-            bottom.push(p.x);
-        } else if p.y == hi.y {
-            top.push(p.x);
-        } else if p.x != lo.x && p.x != hi.x {
-            return None;
-        }
-        if p.x == lo.x {
-            left.push(p.y);
-        } else if p.x == hi.x {
-            right.push(p.y);
-        }
-    }
-    let lines = |mut a: Vec<f64>, mut b: Vec<f64>, low, high| {
-        for side in [&mut a, &mut b] {
-            side.sort_unstable_by(f64::total_cmp);
-            side.dedup();
-            if side.first() != Some(&low) || side.last() != Some(&high) {
-                return None;
-            }
-        }
-        let finer = if a.len() >= b.len() { a } else { b };
-        (finer.len() > 2).then_some(finer)
-    };
-    Some([
-        lines(bottom, top, lo.x, hi.x)?,
-        lines(left, right, lo.y, hi.y)?,
-    ])
-}
-
 fn sum<const N: usize>(terms: [(f64, Vector); N]) -> Vector {
     let mut total = [Ivl::from(0.0); 3];
     for (k, v) in terms {
@@ -221,39 +164,6 @@ mod tests {
     use super::*;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
-
-    #[test]
-    fn a_section_keeps_one_station_across_the_round() {
-        let lo = Point2::new(0.0, 0.0);
-        let hi = Point2::new(1.0, 1.0);
-        // The rails disagree by one ulp at the first station. The second
-        // rail also has an extra station. The pole has more cuts than the arc.
-        let mut rim = vec![
-            lo,
-            Point2::new(0.25_f64.next_up(), 0.0),
-            Point2::new(1.0, 0.0),
-            Point2::new(1.0, 0.5),
-            hi,
-            Point2::new(0.75, 1.0),
-            Point2::new(0.25, 1.0),
-            Point2::new(0.0, 1.0),
-            Point2::new(0.0, 0.8),
-            Point2::new(0.0, 0.4),
-        ];
-        let lines = sections(&rim, lo, hi).unwrap();
-        assert_eq!(lines[0], [0.0, 0.25, 0.75, 1.0]);
-        assert_eq!(lines[1], [0.0, 0.4, 0.8, 1.0]);
-        rim.reverse();
-        assert_eq!(sections(&rim, lo, hi), Some(lines));
-        let mut s = super::super::Points::default();
-        s.uv.clone_from(&rim);
-        s.pole = rim.iter().map(|p| p.x == 0.).collect();
-        let fallback = rim_sections(&s, lo, hi).unwrap();
-        assert_eq!(fallback[0], [0.0, 0.25, 0.75, 1.0]);
-        assert_eq!(fallback[1], [0.0, 0.5, 1.0]);
-        rim.push(Point2::new(0.2, 0.1));
-        assert!(sections(&rim, lo, hi).is_none());
-    }
 
     /// One product of 100 and a circular weight divides back to 100 minus one
     /// ulp. A real width below the snap zone in either row must still fail.

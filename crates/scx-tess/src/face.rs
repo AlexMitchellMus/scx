@@ -75,7 +75,8 @@ pub fn tessellate(
 ///
 /// On top of the wireframe, triangulation charges one unit of `budget` per point
 /// inserted and per flip, including each new triangulation during refinement.
-/// A cylinder strip or a round meshed in whole sections instead charges one unit per initial triangle. Refining
+/// A cylinder strip, or a round to a point joined in whole sections, instead charges one
+/// unit per initial triangle. Refining
 /// an uncapped strip in place also charges one unit per
 /// triangle indexed, per queue entry taken, per neighbour examined while
 /// propagating a split and per triangle in the final scan. These scans cost
@@ -2598,11 +2599,14 @@ fn grid_face(
     // `grid::strip`), where the lattice is refined all over a narrow bump (PF7808).
     let chart = grid.chart(surface);
     let bare = guides.is_none() && grid.creases.is_empty();
-    if bare
+    let mut whole = false;
+    if guides.is_none()
         && !grid.is_sampled()
         && s.pole.contains(&true)
         && crate::curved::flat_tip(surface)
+        && let Some(creases) = grid.creases_down()
         && let Some((r, cuts)) = crate::curved::Sections::on_wire(face, mesh, lines, s, grid.zone)
+        && r.hold(s, &creases)
     {
         if cuts.is_empty() {
             let needed = r.needed();
@@ -2610,20 +2614,30 @@ fn grid_face(
                 return Err(crate::grid::too_many(face_index(id), needed, budget));
             }
             s.sections = Some(Box::new(r));
+            s.sided = !creases.is_empty();
+            whole = true;
         } else if s.cut_folds {
             s.stations.extend(cuts);
             s.awaiting.push(id);
             return Ok(());
         }
     }
-    if s.sections.is_none() && !(bare && is_strip(s, surface, &chart, &|c| bound(c).ok())) {
+    // Under a flat tip's turn bound only whole sections come to an end: the general fill adds
+    // points toward the tip until the budget is gone. So the face is refused here by name.
+    if !whole && grid.has_flat_tip() {
+        return Err(TessError::Unsupported(TessUnsupported::FaceKind {
+            face: face_index(id),
+            kind: SurfaceKind::of(surface),
+        }));
+    }
+    if !(whole || bare && is_strip(s, surface, &chart, &|c| bound(c).ok())) {
         grid.lattice(surface, s, budget)
             .map_err(|needed| crate::grid::too_many(face_index(id), needed, budget))?;
     }
     // A crease not kept as edges leaves both bounds unproved across it: the chord's Taylor
     // form needs the surface C1 along a triangle, the angle its normal continuous. After the
     // lattice, so the lattice's points on a crease become its stops.
-    if grid.constrain(surface, s).is_err() {
+    if !whole && grid.constrain(surface, s).is_err() {
         return Err(TessError::Unsupported(TessUnsupported::FaceKind {
             face: face_index(id),
             kind: SurfaceKind::of(surface),

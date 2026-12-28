@@ -3325,6 +3325,21 @@ impl Grid {
         Some(out)
     }
 
+    /// Whether a turn bound of the grid's is a flat tip's ([`tip::Tip::turn`]).
+    pub(crate) fn has_flat_tip(&self) -> bool {
+        self.poles.iter().any(|p| p.flat_tip.is_some())
+    }
+
+    /// The places across of the creases, each with how near a point is on it, where every one
+    /// runs along `u`; `None` where one runs along `v`.
+    pub(crate) fn creases_down(&self) -> Option<Vec<(f64, f64)>> {
+        let tol = SNAP * (self.hi.y - self.lo.y);
+        self.creases
+            .iter()
+            .map(|c| (c.axis == ParamAxis::V).then_some((c.at, tol)))
+            .collect()
+    }
+
     /// Keeps each crease as edges of the triangulation, so no triangle crosses one and each
     /// triangle's box holds one side's partials: the boundary points within [`SNAP`] of the
     /// box's span across a crease, or whose foot on it is their place in space to the
@@ -3726,15 +3741,6 @@ impl Grid {
         if let Some(laid) = self.lines.as_deref() {
             return Self::crossings(&laid.lines, surface, s, budget);
         }
-        // A fractional step from the pole is not a common section: the
-        // step changes between bands. Keep the sections of a flat-ended
-        // round together across the whole face, including beside its rails.
-        if s.pole.contains(&true)
-            && crate::curved::flat_tip(surface)
-            && let Some(lines) = tip::rim_sections(s, self.lo, self.hi)
-        {
-            return Self::crossings(&lines, surface, s, budget);
-        }
         let most = (budget.remaining() as f64).min(MAX_POINTS);
         let (su, sv) = self.mesh;
         let mut count = 0.0;
@@ -3824,7 +3830,7 @@ impl Grid {
         Ok(())
     }
 
-    /// A lattice on given lines ([`Grid::lattice`]): the inner crossings of its lines
+    /// A sampled grid's lattice ([`Grid::lattice`]): the inner crossings of its lines
     /// inside the face, each clear of the boundary by [`CLEAR`] of the
     /// lines' least gap beside it each way (the pin's grid of `mesher::uv::divide`'s lines).
     /// A direction with no inner line (a strip narrower than a side across) lays none: the

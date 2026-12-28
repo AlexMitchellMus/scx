@@ -4129,9 +4129,7 @@ pub(crate) fn refine(
     let surface = face.surface();
     // A torus bounded apart ([`Rules::is_apart`]).
     let narrow = matches!(surface, Surface::Torus(t) if tighter_round_axis(t));
-    let taper = !rims
-        && cap.is_none()
-        && (positive_round(surface) || (flat_tip(surface) && s.pole.contains(&true)));
+    let taper = !rims && cap.is_none() && positive_round(surface);
     let mut tris;
     let mut worst: f64;
     let mut round = 0;
@@ -4461,8 +4459,6 @@ pub(crate) fn refine(
                             // At the small end of a varying round a fold can walk along the
                             // rim one cell per centroid. Bisect its long inner side too, only
                             // on a fold at the middle where the grid checks it (#701).
-                            // The same fold can run beside a flat tip (#700). Keep the
-                            // pole fan itself intact: longest_inner excludes its triangles.
                             let away = (taper && faces_away(&c, surface))
                                 || (narrow && {
                                     let [p, q, r] = c.at;
@@ -9339,6 +9335,29 @@ mod tests {
         );
         s.uv[3] = Point2::new(0.9, 0.9);
         assert!(Sections::of(&s, [2, 1, 3]).is_none());
+    }
+
+    /// A crease down the round is a side of the sections where the end arc has a sample on it,
+    /// put there from a rounding away; one past every sample, or on a rail, is not held.
+    #[test]
+    fn sections_hold_a_crease_through_a_sample_of_the_arc() {
+        let mut s = gathered(&[vec![
+            [0., 0.],
+            [1., 0.],
+            [1., 0.5_f64.next_down()],
+            [1., 1.],
+            [0., 1.],
+        ]]);
+        s.pole[0] = true;
+        s.pole[4] = true;
+        s.mesh[4] = s.mesh[0];
+        let r = Sections::of(&s, [1, 2, 1]).unwrap();
+        for v in [0.25, 0., 1.] {
+            assert!(!r.hold(&mut s, &[(0.5, 1e-9), (v, 1e-9)]), "{v}");
+            assert_eq!(s.uv[2].y, 0.5_f64.next_down());
+        }
+        assert!(r.hold(&mut s, &[]) && r.hold(&mut s, &[(0.5, 1e-9)]));
+        assert_eq!(s.uv[2], Point2::new(1., 0.5));
     }
 
     /// The wire takes no second point within a zone of one it has, so a station that near on
