@@ -11878,35 +11878,51 @@ fn leaves_closed_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
         })
 }
 
-/// Whether a face `made` by the trim is proved to go through a wall of `out` that a rail of `plan`
-/// leaves its face onto (row PF11295). Where a notch is about as deep as the resolution at the
+/// Whether a face `made` by the trim is proved to go through a wall of `out` beside `left`, the face
+/// a rail of `chain` runs off (row PF11295): the wall it leaves onto, or another its own vertex
+/// stands past. Where a notch is about as deep as the resolution at the
 /// chamfer's seam, the sheet's split may weld a crease to the rail beside it and leave the wall
 /// uncut there. An undecided pair is no answer, and the body stands.
 ///
-/// perf: one capped crossing test for each made face and wall left onto, on a body trimmed past
-/// a face.
-fn through_a_wall_left_onto(
+/// perf: one capped crossing test for each made face and such a wall whose boxes meet, on a body
+/// trimmed past a face.
+fn through_a_wall_beside(
     (out, changes, made): (&Brep, &Changes, &[MadeFace]),
-    plan: &Plan,
+    (body, chain, left): (&Brep, &crate::Chain, FaceId),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
-    let mut walls: Vec<FaceId> = plan
-        .overflows()
+    let supports: BTreeSet<FaceId> = chain
+        .links()
         .iter()
-        .filter_map(|o| match o {
-            Overflow::Leaves { leave, .. } => Some(leave.onto),
-            _ => None,
-        })
+        .filter_map(|l| body.edge(l.lead()))
+        .flat_map(|x| x.fins().map(|f| f.face))
         .flat_map(|f| changes.faces.kept(f))
         .collect();
-    walls.sort_unstable();
-    walls.dedup();
-    let pairs: Vec<(FaceId, FaceId)> = made
-        .iter()
-        .flat_map(|m| walls.iter().map(|&w| (m.face().min(w), m.face().max(w))))
-        .filter(|(a, b)| a != b)
+    // the made faces are left out: their crossings of each other are the room check's
+    let mine: Vec<FaceId> = made.iter().map(MadeFace::face).collect();
+    let walls: BTreeSet<FaceId> = body
+        .face(left)
+        .into_iter()
+        .flat_map(scx_brep::Face::uses)
+        .flat_map(|u| u.edge().fins())
+        .map(|f| f.face)
+        .filter(|&f| f != left)
+        .flat_map(|f| changes.faces.kept(f))
+        .filter(|f| !mine.contains(f))
         .collect();
+    let mut pairs: Vec<(FaceId, FaceId)> = Vec::new();
+    for &m in &mine {
+        let Some(bx) = out.face(m).and_then(scx_brep::Face::bounding_box) else {
+            continue;
+        };
+        for w in out.faces_meeting(bx).map(scx_brep::Face::id) {
+            // the chamfer's own support on the other side meets it along its rail
+            if walls.contains(&w) && !supports.contains(&w) {
+                pairs.push((m.min(w), m.max(w)));
+            }
+        }
+    }
     crate::room::cross_beside(out, &pairs, budget, stop)
 }
 
@@ -16306,7 +16322,12 @@ fn passes(
             && chord_ask(asks, one.ask())
             && let Some((face, at, onto)) = left_face(body, plan)
             && let Some(first) = plan.overflows().first()
-            && through_a_wall_left_onto((&out, &changes, &made), plan, budget, cx.stop)?
+            && through_a_wall_beside(
+                (&out, &changes, &made),
+                (body, one.chain(), face),
+                budget,
+                cx.stop,
+            )?
         {
             return Err(InsertError::Unrolled {
                 overflow: Box::new(*first),
