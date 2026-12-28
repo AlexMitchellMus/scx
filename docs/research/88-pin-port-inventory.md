@@ -177063,9 +177063,10 @@ A plane that clips a ring just inside the circle where the ring runs into its ta
   counts as off it only where its enclosure is, measured from the middle of the dip too, where the other wall's seam may pass. `Cuts` says as well whether the neck is open (wider than the reach, and no corner). Only then is the
   tracer told that the branches part there (`RimCrossing::Through::parted`), and it does not ask again how they bend (`TouchEnd::is_between`). At a closed neck the node stays an end.
 - **Bars that touch at one neck and pass each other at the other** (radii `w` and axes `d` apart, `w = d`): which section they are given goes by their size and place, so the seam is read as `analytic::necks` says the pair is
-  answered, by each closed form's own test and in their order. *The tee* (`nodal::tee_of`), two lobes that cross in one node, where the touch is good to a sixteenth of `w`; *two ellipses that cross at both necks*
-  (`quadric::one_inscribed`), where one sphere is inscribed in both walls to the resolution; else *traced*. At r 5 the eight pairs at `w` 1e-6 are the second: read against the walls, a seam on the open neck cleared the section and the
-  corner there was lost, `a section of f0 and f0 ends at no merged point`. At `w` 4e-6, and at r 0.05 with `w` 1e-6, it is the tee.
+  answered, by each closed form's own test and in their order; `the_necks_of_two_bars_are_as_their_section_is_given` holds a size of each against the answer itself.
+  *The tee* (`nodal::tee_of`), two lobes that cross in one node, where the rounding of the touch is small beside `w`: r 0.05 at `w` 1e-6, r 5 at 4e-6. *Two ellipses that cross at both necks* (`quadric::one_inscribed`), where
+  it is not and one sphere is inscribed in both walls to the resolution: r 5 at 1e-6. *Traced*, where neither holds: r 5 at 8e-6 with the touch 1e-12 off. The eight pairs main builds at r 5, `w` 1e-6 are the second: read
+  against the walls, a seam on the open neck cleared the section and the corner there was lost, `a section of f0 and f0 ends at no merged point`.
   Still open, as before this row: with a seam elsewhere many of these pairs are refused, by that message or by `the pcurve writer refused a traced loop`.
 - **Walls nearly of one size** whose section comes from their axes have their seams read from the axes too, not off the stored line, as equal ones are (PF10092): 1e5 out a rounding of the coordinates is as large as the gap at the necks.
 - **Exactly the resolution apart**: walls of 5 and 5.00002, axes 1e-5 apart, whose section has a point at the lower neck. A seam there is not said to clear it.
