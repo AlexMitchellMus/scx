@@ -9,7 +9,8 @@
 // that of the pin, from `Doubt`'s `Display` (`Doubt::fmt`, new); `Declared::doubt` in place of
 // `Declared::warning`; `known` and `warned` folded into `declared`; `Ap242Edition::number` is
 // `const`; `of_exchange` is new (the schemas of a parsed exchange). `ap242_edition` checks
-// for extra text after the identifier (#929); `edition` and `shown` are as in the pin.
+// for extra text after the identifier (#929); `shown` replaces control characters; `edition`
+// is as in the pin.
 // Tests: `ap242_without_identifier_is_read_with_a_warning`,
 // `unknown_identifier_is_read_with_a_warning` and `unknown_or_missing_schema_is_read_with_a_warning`
 // are merged into `doubts_are_typed_and_read_as_the_pin_words_them` (the doubts typed, their
@@ -237,9 +238,15 @@ fn edition(identifier: &str) -> Option<Ap242Edition> {
     }
 }
 
-/// `text` as a doubt repeats it: at most [`MAX_SHOWN`] characters, then `…`.
+/// `text` as a doubt repeats it: at most [`MAX_SHOWN`] characters, then `…`. A tab or a line
+/// break is a space and any other control character is `U+FFFD`, so that a file's text cannot
+/// start a line of its own in a log or steer a terminal.
 fn shown(text: &str) -> String {
-    let mut chars = text.chars();
+    let mut chars = text.chars().map(|c| match c {
+        c if !c.is_control() => c,
+        c if c.is_whitespace() => ' ',
+        _ => char::REPLACEMENT_CHARACTER,
+    });
     let mut out: String = chars.by_ref().take(MAX_SHOWN).collect();
     if chars.next().is_some() {
         out.push('…');
@@ -325,6 +332,53 @@ mod tests {
         assert_eq!(
             d.doubt,
             Some(Doubt::TextAfterIdentifier(format!("{}…", "é".repeat(80))))
+        );
+    }
+
+    #[test]
+    fn a_name_that_ends_early_or_holds_two_is_never_certain() {
+        let id = "1 0 10303 442 7 1 4";
+        for (schema, doubt) in [
+            // No closing brace: all of the rest is the identifier.
+            (
+                format!("{AP242} {{ {id} {{ {id}"),
+                Doubt::UnknownEdition(format!("{id} {{ {id}")),
+            ),
+            // A second opening brace inside the first pair.
+            (
+                format!("{AP242} {{ {{ {id} }}"),
+                Doubt::UnknownEdition(format!("{{ {id}")),
+            ),
+            (
+                format!("{AP242} {{ {id} }} }}"),
+                Doubt::TextAfterIdentifier("}".into()),
+            ),
+            // Two whole names in one string, the same edition twice.
+            (
+                format!("{0}, {0}", ap242(id)),
+                Doubt::TextAfterIdentifier(format!(", {}", ap242(id))),
+            ),
+        ] {
+            let d = of(&[&schema]);
+            assert_eq!(d.protocol, Protocol::Ap242(None), "{schema}");
+            assert_eq!(d.doubt, Some(doubt), "{schema}");
+        }
+    }
+
+    /// `\X\` in a Part 21 string can name any byte, a line break or an escape among them.
+    #[test]
+    fn a_doubt_repeats_no_control_character() {
+        let schema = format!("{} X\\X\\0A\\X\\1B[2J", ap242("1 0 10303 442 7 1 4"));
+        let t = format!("ISO-10303-21;HEADER;FILE_SCHEMA(('{schema}'));ENDSEC;END-ISO-10303-21;");
+        let ex = crate::parse(&t).unwrap().exchange;
+        assert!(ex.header.schemas()[0].contains("X\n\u{1b}[2J"));
+        assert_eq!(
+            of_exchange(&ex).doubt,
+            Some(Doubt::TextAfterIdentifier("X \u{fffd}[2J".into()))
+        );
+        assert_eq!(
+            of(&["A\r\nB\u{85}\0"]).doubt,
+            Some(Doubt::UnknownSchema("A  B \u{fffd}".into()))
         );
     }
 
