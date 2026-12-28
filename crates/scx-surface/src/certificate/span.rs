@@ -14,7 +14,10 @@
 //! the two is a correspondence like any other, so its bound holds for it whatever the seam's
 //! gap; the closure test only steers.
 
+use std::sync::Arc;
+
 use scx_algo::bernstein::{Bernstein2, Bounded};
+use scx_curve::{Curve, CurveError};
 use scx_num::binomial::binomial;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
@@ -103,6 +106,40 @@ pub fn span_bound(
     stop: &Stop,
 ) -> Result<SpanBound, SurfaceError> {
     SpanCertificate::new(surface, rail).bound(a, b, tol, budget, stop)
+}
+
+/// The proved bound of the distance between the surface's line at one `u` and the rail between
+/// the nodes `a` and `b`, both at that `u`: [`span_bound`] with every new node found on the line,
+/// not anywhere on the surface.
+///
+/// A rail along an edge between two walls lies on both. Measured against the surface it may be
+/// found inside one of them, a flat wall reaching past the rail, while the edge and the wall on
+/// its other side are far off (PF10626). Measured against the line it is held by the edge.
+///
+/// # Errors
+///
+/// [`span_bound`]'s, and [`SurfaceError::Defect`] for nodes at two `u`.
+pub fn line_bound(
+    surface: &NurbsSurface<3>,
+    rail: &NurbsCurve<3>,
+    a: Node,
+    b: Node,
+    tol: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SpanBound, SurfaceError> {
+    if a.uv.x != b.uv.x {
+        return Err(SurfaceError::Defect {
+            reason: "a line's nodes at two parameters across it",
+        });
+    }
+    let line = surface
+        .iso(ParamAxis::U, a.uv.x)
+        .map_err(|_| SurfaceError::Defect {
+            reason: "a surface's line inside its domain could not be read",
+        })?;
+    let line = Curve::Nurbs(Arc::new(line));
+    SpanCertificate::new(surface, rail).bound_along(a, b, tol, Some(&line), budget, stop)
 }
 
 /// [`span_bound`] for many spans of one surface and one rail: the surface's Bezier patches,
@@ -207,6 +244,20 @@ impl<'a> SpanCertificate<'a> {
         a: Node,
         b: Node,
         tol: Accuracy,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<SpanBound, SurfaceError> {
+        self.bound_along(a, b, tol, None, budget, stop)
+    }
+
+    /// [`SpanCertificate::bound`] with every new node on `line`, the surface's own at the `u`
+    /// both nodes are at, where one is given ([`line_bound`]).
+    fn bound_along(
+        &mut self,
+        a: Node,
+        b: Node,
+        tol: Accuracy,
+        line: Option<&Curve>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<SpanBound, SurfaceError> {
@@ -329,12 +380,21 @@ impl<'a> SpanCertificate<'a> {
                 // prove the rail's point farther than `tol` from the whole surface, so no
                 // correspondence brings this piece within it; only where it cannot does the
                 // global search decide.
-                let foot = match local_foot(surface, q, uv_mid, budget, stop)? {
-                    Some((at, distance)) if distance <= tol => Some(at),
-                    _ if farther_than(patches, q, tol, budget, stop)? == Some(true) => None,
-                    _ => {
-                        let f = invert(surface, q, Some(uv_mid), None, budget, stop)?.into_foot();
-                        (f.distance <= tol).then_some(f.at)
+                let foot = if let Some(line) = line {
+                    let f = line
+                        .invert_within(q, None, budget, stop)
+                        .map_err(on_line)?
+                        .into_foot();
+                    (f.distance <= tol).then_some(Point2::new(uv_mid.x, f.at))
+                } else {
+                    match local_foot(surface, q, uv_mid, budget, stop)? {
+                        Some((at, distance)) if distance <= tol => Some(at),
+                        _ if farther_than(patches, q, tol, budget, stop)? == Some(true) => None,
+                        _ => {
+                            let f =
+                                invert(surface, q, Some(uv_mid), None, budget, stop)?.into_foot();
+                            (f.distance <= tol).then_some(f.at)
+                        }
                     }
                 };
                 let Some(foot) = foot else {
@@ -376,6 +436,17 @@ impl<'a> SpanCertificate<'a> {
             }
         }
         Ok(SpanBound::Bounded(Length::from_mm(worst)))
+    }
+}
+
+/// A failed search for a rail's point on a surface's line.
+fn on_line(e: CurveError) -> SurfaceError {
+    match e {
+        CurveError::Exhausted(e) => SurfaceError::Exhausted(e),
+        CurveError::Stopped => SurfaceError::Stopped,
+        _ => SurfaceError::Defect {
+            reason: "a rail's point could not be found on the surface's line",
+        },
     }
 }
 

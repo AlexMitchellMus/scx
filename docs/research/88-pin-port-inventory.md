@@ -175701,3 +175701,50 @@ line with a flat triangle and past its end is at its distance, where both copies
 - Counted, 38 rows (rim -1e-4 to 1e-2 past the rail, at 0, 2e4, 1e5 and 2e6, turned, eight seams, both modes, no promotion): 16 refused before, now built with 8 faces; the others as before. All Full clean, to 3e-10 of the volume by hand or closer. Four more leaning across the rail by 1e-6 to 1e-3 build so too.
 - solidcore refuses the rim 2e-5 past the rail (its `trim_leaks`), at the origin too, and builds the rest.
 - Tests: scx-blend `hole_rim_on_round`; scx-boolean `rim_run_tests`, with a cone in both charts, turned and mirrored, a steep crossing, near-parallel normals and a rim that is no ruling. sampled: none. retries: none. slow-downs: one normal a point for a pair of cylinders or cones.
+
+## PF10626 as built (12-27): a loft on rails holds the edge a rail runs along, and turns where the rail does
+
+- **Fault.** The span certificate finds each new node anywhere on the skin. A rail along the edge between a flat wall and another lies in the flat one, so it was proved on the skin with no station while the edge and the other wall ran as a parabola through the sections: 133.3333 for 120 and 338.3333 for 295. As old as the guided loft.
+- **Edges.** `scx_surface::certificate::line_bound` measures a rail against the skin's line at one `u`. The guided loop uses it for a rail that meets both sections it runs between within the tolerance of one edge: where two walls meet, where a wall turns a corner inside, and at the side of an open sheet. A corner inside a wall, and at the seam of a wall that closes on itself, is read from the sections' control points as a rail's is, so a section that stands still there, or has the vertex twice, has its edge too (PF10882; two 2 by 2 sections, each one curve standing still at its corners, on four rails that turn halfway gave 133.3333 for 120). Both walls run through the edge. **Which edges is asked once, of the sections**, and holds for every station put between them, whatever nodes the guide gives there; a loft whose edge will not come to its rail is refused by that rail (`RailPastStationCap`). With more than one edge that near, the one the guide's nodes are on, or all of them where that names none or two. A closed skin's two end lines are one edge. `RailSpan::nodes` are the nodes the bound was proved from. Open sheets, square and drafted ends go the same way. The pin (#41707) measures each wall instead.
+- **Corners.** Where a rail turns a corner at a section, so do the skin and the plain loft its stations are read from (`skin_cornered`, each piece between corners on its own, through as few as two sections), and the walls are cut into faces there. It is asked of the sections before any skin is measured. The pin keeps one smooth face a wall, within the tolerance.
+- **Chords, a modelling choice.** A smooth rail drawn as a dense polyline (SolidCraft draws every curved rail so) turns at each vertex. A rail's turn by `a` at a section creases the walls only where `a l / 8` is over the loft's tolerance, `l` the shorter of the legs beside it: about how far a circle through the ends of equal chords stands off them. It bounds no smooth curve in general and does not tell whether a polyline was sampled from one: coarse samples crease, and a true corner of slight turn or beside a short leg stays rounded. The rail is held within the tolerance either way. A leg runs on to where the rail next turns, so a point put in on a straight leg, the rail given the other way or stored at a higher degree change nothing. A leg's length is exact on straight pieces and an estimate on a curved one. A full knot is where a rail can turn, not where it must: the turn is between the first control points either side that are not the knot's own, so a rail that comes to a stand at its corner turns there too. That holds for drawings that keep the directions the rail leaves its corner in: no speed is taken for standing, so a control point a rounding away from the corner gives the direction it was stored in, which can add a crease or take one away (the rail is held either way).
+- **Sources.** `LoftFaces::sources` has an entry for each face of a wall cut at corners, from the bands written.
+- **Smooth as before:** a corner between two sections (stations hold it), an open sheet (one face), and a loft with an end that is not free.
+- `LoftRefusal::RailPastStationCap` names the rail.
+- **Table**, tolerance 2.05e-3, every line run in both modes, alike, and clean at Full but where it says so; "off" is the largest distance from a rail to the nearest edge:
+
+| loft | by hand | before: volume, off | after: volume, off |
+|---|---|---|---|
+| y 2, 4, 2, four rails (also x for y, turned 0.4 rad, or 4, 6, 4 sides) | 120 | 133.333, 0.25 | 120.000000, 4e-15 |
+| y 2, 6, 3 | 295 | 338.333, 0.57 | 295.000000, 3e-15 |
+| both ways 2, 4, 2 | 186.666667 | 186.667523, 2.9e-4 | 186.666667, 4e-15 |
+| y 2, 2.02, 2 | 80.4 | 80.533, 2.5e-3 | 80.400000, 2e-15 |
+| five sections, y 2, 4, 2, 6, 2 | 280 | 280.038, 3.2e-4 | 280.000000, 1e-15 |
+| two rails turn, two are parabolas | 126.666667 | 133.333, 0.25 | 126.666707, 4.7e-4 |
+| one, two or three of the rails | 120 | 133.333, 0.25 | 120.000000, 4e-15 |
+| rails 0.001 and 0.01 off the corners | 120 | 133.333, 0.25 | 120.000000, as drawn |
+| two sections, the rails turn at z 10 | 120 | 133.333, 0.25 | 120.000228, 2.0e-4 |
+| two sections, the rails turn at z 7 | 120 | 119.999655, 7.3e-4 | 119.999881, 7.3e-4 |
+| parabola rails, two or three sections | 133.333333 | 133.333333, 2e-15 | the same |
+| flat sides, round ends | 182.83 | 195.947, 0.25 | 182.778, 4e-15 |
+| the same section at both ends only, parabola rails | 238.053088 | 238.053088, 2e-15 | the same |
+| an arch on flat sides | 91.42 | 88.442, 0.04 | 91.389, 4e-15 |
+| 2, 4 to a point, four or three rails | 86.666667 | 86.671176, 1.9e-4 | 86.666667, 9e-16 |
+| the same, two rails | 86.666667 | 92.525542, 1.9e-4 | 86.666667, 9e-16 |
+| the same, one rail | 86.666667 | 84.221833, 1.9e-4 | 86.666667, 9e-16 |
+| square ends, the rails turn at a section | 120 | 120.024133, 7.3e-3 | 119.999998, 2.1e-4 |
+| square ends, between two sections | 120 | 120.024235, 7.4e-3 | 119.999999, 2.0e-4 |
+| ends drafted 0.05 rad, at a section | 120 | 120.025610, 7.3e-3 | 120.000220, 8.0e-4 |
+| ends drafted 0.05 rad, between | 120 | 120.025703, 7.4e-3 | 120.000221, 7.9e-4 |
+| one NURBS curve a section, two or four rails | 120 | 133.333, 0.25 | 120.000000, 2e-15 |
+| the same as a tube | no volume | 0.25 | 2e-15 |
+| one curve a section, two sections, four rails | 120 | 133.333, 0.25 | 120.000228, 2.0e-4 |
+| the same, two rails (they shear the box) | 80 | 80.000000, 0.25 | 80.000000, 2.0e-4 |
+| an open strip, rails up its sides, at a section or between | no volume | 0.25 | 2.0e-4 |
+| an open U of three sides, rails up its ends, or its corners too | no volume | 0.25 | 2.0e-4, not clean |
+
+  The open U is one face that creases at its corners, which Full names, before as after.
+  The round ends are 3e-4 under the drawn figure with no rail too: the plain loft's walls run on smooth where a flat one meets a round one.
+  Between two sections alone the stations stretch the round ends with the rails, into ellipses: (4 + pi) 100 / 3. Were they to stay circles it would be 196.165186; the rails say nothing of that.
+- **Not held, and not asked:** a rail inside a flat wall, farther than the tolerance from its edges, holds that wall and says nothing of the edges.
+- Tests: scx-make `loft_rails`: `rails_that_turn_at_a_section_crease_the_walls_there`, `rails_that_turn_between_sections_hold_the_edges_within_the_tolerance`, `rails_that_turn_where_flat_and_round_walls_meet_hold_both`, `a_smooth_rail_drawn_as_chords_creases_no_wall`, `a_rails_corner_is_the_same_however_its_legs_are_drawn`, `a_rail_that_stands_still_at_its_corner_still_turns_there`, `a_smooth_rails_chords_cut_in_two_crease_no_wall`, `stations_inside_a_wall_do_not_free_the_edge_a_rail_runs_along`, `a_joint_nearer_a_rail_than_the_corner_does_not_hide_it`, `every_face_of_a_wall_cut_at_a_corner_names_its_segment`; `loft_rails_space`: `a_section_that_stands_at_its_corners_is_held_by_its_edges`; `sc_b14::rails`, `a_dish_too_shallow_to_crease_at_a_rim_runs_smooth_there`. Case lab `dish_loft_rails`: 14 faces for 6, its volume the three frustums exactly; fewer at a low rise, counted from the rule. That answers PF8180. sampled: none. retries: none. slow-downs: one point of a section per edge, a rail; lofts whose rails turn at sections take fewer wires (3 for 29).

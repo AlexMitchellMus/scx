@@ -227,6 +227,8 @@ scx disc_rim_overflow round_a_hair_past_the_wall
 scx disc_rim_overflow sliver_between_bites
 scx disc_rim_overflow sliver_between_bites_small
 scx disc_rim_overflow sliver_passed_over
+scx dish_loft_rails design
+scx dish_loft_rails design_nurbs
 scx dish_loft_rails top_knife
 scx dish_loft_rails top_knife_nurbs
 scx drafted_tray rim_chamfer
@@ -667,8 +669,6 @@ scx wedge_dimple_notch wide_chamfer_2
 undecided box_sphere_cap ball_14_chamfer_0_1_nurbs
 undecided concave_square_loft rims
 undecided concave_square_loft rims_nurbs
-undecided dish_loft_rails design
-undecided dish_loft_rails design_nurbs
 undecided drafted_tray rim_round_1
 undecided drafted_tray rim_round_1_nurbs
 undecided flat_disc_corner round_2_set_back_4
