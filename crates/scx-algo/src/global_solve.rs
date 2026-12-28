@@ -23,7 +23,8 @@
 // `SolverOperation::{SurfaceProjectedIntersect}`'s curve-on-surface test stay out: the first
 // is unused, the second reads curves (the curve crate's hook). The directed tests use the
 // tolerance, and a margin that grows with the size (the pin: 1e-6 on a square, no tolerance);
-// the spheres are sure to hold their boxes.
+// the spheres are sure to hold their boxes, and the perspective test bounds the whole image of a
+// sphere (the pin: four offsets from its centre).
 //! A global solver: a depth-first search over the branches of up to [`MAX_OBJECTS`]
 //! [`SplitTree`]s (one node of each), which culls a branch by its boxes, solves it locally
 //! once every node is a leaf, and otherwise splits its largest node and visits the two
@@ -1283,11 +1284,6 @@ fn turned_intersect(point: Point3, axis: Vec3, b0: &Extent3d, b1: &Extent3d, tol
 
 /// The projected and perspective intersection tests: the spheres projected to a common plane
 /// do not meet.
-///
-/// The perspective test can refuse boxes that hold an answer: it bounds a sphere's image by
-/// four offsets from its centre, and those can all lie along the sight line. Seen from the
-/// origin on the plane z = 1, the cube `[-1, 1]^2 x [2, 4]` holds a point behind
-/// (0.5, 0.5, 1), and the two are refused.
 fn projected_intersect(op: &Operation, b0: &Extent3d, b1: &Extent3d, tol: f64) -> bool {
     let s1 = enclosing_sphere(b0);
     let s2 = enclosing_sphere(b1);

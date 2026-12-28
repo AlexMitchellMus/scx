@@ -1105,6 +1105,33 @@ fn rotated_test_keeps_boxes_that_a_turn_brings_together() {
     }
 }
 
+/// The same for the perspective test, also where only the eye or the plane's point is that far.
+#[test]
+fn perspective_test_keeps_a_common_corner_at_any_size() {
+    for s in [1e130, 1e137, 1e139, 2_f64.powi(512), 1e300] {
+        for (pair, plane, eye) in [
+            (s, [0.0, 0.0, 1.0], [0.0; 3]),
+            (1.0, [s, 0.0, 1.0], [0.0; 3]),
+            (1.0, [0.0, 0.0, 1.0], [s, 0.0, 0.0]),
+            (1.0, [0.0, 0.0, 1.0], [0.0, 0.0, -s]),
+        ] {
+            let op = Operation::PerspectiveIntersect {
+                plane_point: Point3::new(plane[0], plane[1], plane[2]),
+                normal: UnitVec3::Z,
+                eye: Point3::new(eye[0], eye[1], eye[2]),
+            };
+            let boxes = [
+                boxed([-pair, 0.0, 1.0], [0.0, 0.0, 2.0]),
+                boxed([0.0, 0.0, 1.0], [pair, 0.0, 2.0]),
+            ];
+            assert!(
+                may_contain(&op, &boxes, 0.0, f64::INFINITY),
+                "{op:?} {pair:e}"
+            );
+        }
+    }
+}
+
 /// Two points one apart along the direction are kept, however short or long the direction is:
 /// one with no usable length gives no foot, which is not a foot at the start. Across the
 /// direction they are refused at an ordinary length.
