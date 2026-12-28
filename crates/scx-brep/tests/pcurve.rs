@@ -27,7 +27,7 @@ use scx_brep::{
 };
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Circle2, Curve, Curve2, Line, Line2, OnChart};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Owed, Reads, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -42,8 +42,9 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Intersection, section_by_plane};
 use scx_surface::{
-    Aim, Closed, Cone, Cylinder, Definition, Extrusion, GapRoute, Offset, Plane, Procedural,
-    Sphere, Surface, Torus, pcurve_gap_route, pcurve_of,
+    Aim, Closed, Cone, Cylinder, Definition, Extrusion, GapRoute, Offset, PcurveError, Plane,
+    Procedural, Sphere, Surface, Torus, curve_surface_gap, pcurve_gap_route, pcurve_of,
+    pcurve_standing, standing_rounding,
 };
 use scx_testkit::bodies::{Kind, generate};
 use scx_testkit::topology::{dog_leg, jumps, passes_pole};
@@ -3153,6 +3154,243 @@ fn measured(r: f64) -> Option<Arc<Recorded>> {
     })
 }
 
+/// A rim whose gap from its plane is within the reach by less than a coordinate rounds 10 m up
+/// (row PF10536): the writer reads it at rounded points, some of them past the reach. With no
+/// record on the edge it is near where its gap is proved within, and off where the samples read it
+/// past and no proof says otherwise. With a record it is near up to the record and no further.
+#[test]
+fn a_rim_proved_within_the_reach_is_near_though_its_samples_read_past_it() {
+    const LEAN: f64 = 1.4e-6;
+    const RADIUS: f64 = 5.0;
+    let res = doc().resolution();
+    let zone = res.zone().mm();
+    let leaning =
+        |o: Point3, s: f64| Frame::new(o, Vec3::new(s, 0.0, 1.0), Vec3::new(1.0, 0.0, -s)).unwrap();
+    for o in [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(0.0, 0.0, 1e4),
+        Point3::new(3e3, -2e3, 1e4),
+    ] {
+        for record in [None, measured(1.5 * zone)] {
+            let re = record.as_ref().map_or(zone, |r| r.acc.length().mm());
+            // Rims proved within the reach that a sample reads past it.
+            let mut past = 0;
+            for k in -40..=40 {
+                let gap = re + f64::from(k) * 5e-14;
+                let rim = Circle::new(leaning(o, LEAN), mm(RADIUS), FWD).unwrap();
+                let rim = Curve::Circle(rim);
+                let cap = Surface::Plane(Plane::new(leaning(o, LEAN - gap / RADIUS)));
+                let turn = span(0.0, TAU);
+                let what = format!("{o:?} reach {re:e} step {k}");
+                let miss = match pcurve_standing(&rim, &cap, turn, res) {
+                    Err(PcurveError::NotOnSurface { miss, .. }) => miss,
+                    got => panic!("{what}: {got:?}"),
+                };
+                let (mut work, stop) = (Budget::new(10_000), Stop::new());
+                let within =
+                    curve_surface_gap(&rim, &turn, &cap, Aim::Against(re), &mut work, &stop)
+                        .is_ok_and(|b| b.exceeds(re) == Some(false));
+                past += usize::from(within && miss > re);
+                let near = miss <= re || (record.is_none() && within);
+
+                let (mut d, _) = solid();
+                let v = vertex(&mut d, rim.point(0.0));
+                let e = edge(&mut d, rim, turn, [v, v]);
+                d.edge_mut(e).unwrap().accuracy = record.clone();
+                let got = d.exact_loops(&cap, &[vec![(e, FWD)]], &doc()).unwrap_err();
+                let want = if near {
+                    matches!(got, PcurveWriteError::NeedsFit { edge } if edge == e)
+                } else {
+                    matches!(got, PcurveWriteError::OffSurface { edge, miss: m, .. }
+                        if edge == e && m == miss)
+                };
+                assert!(want, "{what}: within {within}, miss {miss:e}: {got:?}");
+                let off = d.off_surface_miss(e, &cap, res);
+                assert_eq!(off, (!near).then_some(miss), "{what}");
+            }
+            assert!(o.z == 0.0 || past > 0, "{o:?} reach {re:e}: none read past");
+        }
+    }
+}
+
+/// The fitting writer asks the gap of a rim read a rounding past its reach once, of its caller's
+/// budget and stop (row PF10536, t2 1349C): stopped or out of work it says so before it says the
+/// rim is off, given enough it refuses the rim for that one search's work or writes it, and never
+/// for more than it was given.
+#[test]
+fn a_rim_read_past_its_reach_is_asked_once_on_the_callers_budget() {
+    use scx_brep::op::Proofs;
+    // The most the question may take of a caller's budget.
+    const CEILING: u64 = 4096;
+    let res = doc().resolution();
+    let re = res.zone().mm();
+    let leaning = |s: f64| {
+        let o = Point3::new(0.0, 0.0, 1e4);
+        Frame::new(o, Vec3::new(s, 0.0, 1.0), Vec3::new(1.0, 0.0, -s)).unwrap()
+    };
+    let turn = span(0.0, TAU);
+    // A rim leaning off a plane 10 m up, by gaps round the reach.
+    let leant = (-40..=40).map(|k| {
+        let gap = re + f64::from(k) * 5e-14;
+        let rim = Curve::Circle(Circle::new(leaning(1.4e-6), mm(5.0), FWD).unwrap());
+        let cap = Surface::Plane(Plane::new(leaning(1.4e-6 - gap / 5.0)));
+        (k, rim, cap)
+    });
+    // A rim beside its own cylinder by the reach itself, which no search tells from it.
+    let beside = (0..32).map(|k| {
+        let radius = mm(1.0 + f64::from(k) / 16.0);
+        let at = Frame::new(Point3::new(re, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let rim = Curve::Circle(Circle::new(at, radius, FWD).unwrap());
+        let wall = Cylinder::new(Frame::WORLD, radius, FWD).unwrap();
+        (100 + k, rim, Surface::Cylinder(wall))
+    });
+    // Rims past the reach, not told from it, and within it.
+    let mut seen = [0; 3];
+    for (k, rim, cap) in leant.chain(beside) {
+        let miss = match pcurve_standing(&rim, &cap, turn, res) {
+            Err(PcurveError::NotOnSurface { miss, .. }) => miss,
+            got => panic!("step {k}: {got:?}"),
+        };
+        // The sample reads this within the reach, or so far past it that nothing is asked.
+        if miss <= re || miss > re + standing_rounding(&rim, &cap, turn) {
+            continue;
+        }
+        let mut one = Budget::new(CEILING);
+        let answer = curve_surface_gap(&rim, &turn, &cap, Aim::Against(re), &mut one, &Stop::new())
+            .ok()
+            .and_then(|b| b.exceeds(re));
+        let one = one.used().min(CEILING);
+        let what = format!("step {k}, {answer:?} for {one}");
+        assert!(one > 0, "{what}");
+
+        let (mut d, _) = solid();
+        let v = vertex(&mut d, rim.point(0.0));
+        let e = edge(&mut d, rim, turn, [v, v]);
+        let write = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let uses = [vec![(e, FWD)]];
+            let got = d.fitted_loops(&cap, &uses, &[], &doc(), Proofs::Prove, &mut budget, stop);
+            (got.map(|_| ()), budget.used())
+        };
+        let ended = |cause: FitCause| Err(PcurveWriteError::Fit { edge: e, cause });
+
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(
+            write(1_000_000, &stop),
+            (ended(FitCause::Stopped), 0),
+            "{what}"
+        );
+
+        let (got, need) = write(1_000_000, &Stop::new());
+        if answer == Some(false) {
+            assert_eq!(got, Ok(()), "{what}");
+            assert!(one <= need && need <= 1_000_000, "{what}: {need}");
+            // Exactly what it takes is enough.
+            assert_eq!(write(need, &Stop::new()), (Ok(()), need), "{what}");
+        } else {
+            assert!(
+                matches!(got, Err(PcurveWriteError::OffSurface { edge, miss: m, .. })
+                    if edge == e && m == miss),
+                "{what}: {got:?}"
+            );
+            assert_eq!(need, one, "{what}");
+        }
+        for limit in [0, 1, one / 2, one - 1] {
+            let (got, used) = write(limit, &Stop::new());
+            let cause = FitCause::Exhausted(Exhausted { limit });
+            assert_eq!(got, ended(cause), "{what}, given {limit}");
+            assert!(
+                used >= limit && used <= one,
+                "{what}, given {limit}: {used}"
+            );
+        }
+        let at = match answer {
+            Some(true) => 0,
+            None => 1,
+            Some(false) => 2,
+        };
+        seen[at] += 1;
+    }
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
+/// An edge is fitted once on a face, however many uses it has and however many other edges were
+/// fitted between them (row PF10536, t2 1350L): a later use takes the first fit and no work, and the
+/// fits are told in the order of their first uses.
+#[test]
+fn an_edge_fitted_once_is_taken_again_after_a_thousand_others() {
+    use scx_brep::op::Proofs;
+    const RIMS: u32 = 1024;
+    let zone = doc().resolution().zone().mm();
+    let leaning =
+        |o: Point3, s: f64| Frame::new(o, Vec3::new(s, 0.0, 1.0), Vec3::new(1.0, 0.0, -s)).unwrap();
+    let write = |d: &Draft, s: &Surface, loops: &[Vec<(EdgeId, Sense)>]| {
+        let mut budget = Budget::new(1_000_000);
+        let (loops, fits) = d
+            .fitted_loops_alone(
+                s,
+                loops,
+                &[],
+                &doc(),
+                Proofs::Prove,
+                &mut budget,
+                &Stop::new(),
+            )
+            .unwrap();
+        let fits: Vec<EdgeId> = fits.iter().map(|f| f.edge).collect();
+        let uses: Vec<_> = loops.iter().flat_map(|l| l.record().uses.clone()).collect();
+        (uses, fits, budget.used())
+    };
+    let turn = span(0.0, TAU);
+
+    // Both ways along one rim, read past the reach by its samples' rounding and proved within it.
+    let up = Point3::new(0.0, 0.0, 1e4);
+    let close = zone - 11.0 * 5e-14;
+    let rim = Curve::Circle(Circle::new(leaning(up, 1.4e-6), mm(5.0), FWD).unwrap());
+    let cap = Surface::Plane(Plane::new(leaning(up, 1.4e-6 - close / 5.0)));
+    let miss = pcurve_standing(&rim, &cap, turn, doc().resolution());
+    assert!(matches!(miss, Err(PcurveError::NotOnSurface { miss, .. }) if miss > zone));
+    let (mut d, _) = solid();
+    let v = vertex(&mut d, rim.point(0.0));
+    let e = edge(&mut d, rim, turn, [v, v]);
+    let (once, _, one) = write(&d, &cap, &[vec![(e, FWD)]]);
+    let (uses, fits, both) = write(&d, &cap, &[vec![(e, FWD), (e, REV)]]);
+    assert_eq!((fits, both), (vec![e], one));
+    for u in &uses {
+        assert_eq!((&u.geom, &u.bound), (&once[0].geom, &once[0].bound));
+    }
+
+    // Many rims on one plane, each leaning off it by 0.7 zone, then the first and the last again.
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let (mut d, _) = solid();
+    let rims: Vec<EdgeId> = (0..RIMS)
+        .map(|i| {
+            let o = Point3::new(12.0 * f64::from(i % 32), 12.0 * f64::from(i / 32), 0.0);
+            let rim = Circle::new(leaning(o, 0.7 * zone / 5.0), mm(5.0), FWD).unwrap();
+            let rim = Curve::Circle(rim);
+            let v = vertex(&mut d, rim.point(0.0));
+            edge(&mut d, rim, turn, [v, v])
+        })
+        .collect();
+    // The edges are not used in the order of their ids.
+    let order: Vec<EdgeId> = rims.iter().rev().copied().collect();
+    let mut loops: Vec<_> = order.iter().map(|e| vec![(*e, FWD)]).collect();
+    let (first, fits, work) = write(&d, &plane, &loops);
+    assert_eq!(fits, order);
+    assert!(work >= u64::from(RIMS), "{work}");
+    let (a, z) = (order[0], order[order.len() - 1]);
+    loops.extend([vec![(a, REV)], vec![(z, REV)]]);
+    let (uses, fits, again) = write(&d, &plane, &loops);
+    assert_eq!((fits, again), (order, work));
+    let (before, late) = uses.split_at(first.len());
+    assert_eq!(before, first);
+    assert_eq!(late.len(), 2);
+    for (u, v) in late.iter().zip([&first[0], &first[first.len() - 1]]) {
+        assert_eq!((u.edge, &u.geom, &u.bound), (v.edge, &v.geom, &v.bound));
+    }
+}
+
 /// A rim that starts `h` past the seam of a net closed with no period, as a marched edge ends
 /// near a seam and not on it (row `PF7262`): the square tube of side 1, `u` once round it, the
 /// loop up the seam and back down. Within the zone the rim's pcurve starts on the seam and
@@ -3842,8 +4080,7 @@ fn a_parallel_inside_a_thick_ring_covers_what_its_radius_rounds_off() {
             let v = 0.5 - f64::from(k) * fmath::powi(2.0, -30);
             let p = s.point(Point2::new(0.0, v));
             let c = ring(p.x, p.z);
-            let (pc, standing) =
-                scx_surface::pcurve_standing(&c, &s, over, doc().resolution()).ok()?;
+            let (pc, standing) = pcurve_standing(&c, &s, over, doc().resolution()).ok()?;
             if standing != scx_surface::Standing::Exact {
                 return None;
             }

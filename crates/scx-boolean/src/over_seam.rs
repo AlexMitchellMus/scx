@@ -1291,6 +1291,7 @@ mod tests {
                     doc.resolution(),
                     Rims::default(),
                     ThinLens::Touch,
+                    scx_ssi::analytic::Places::AsStored,
                     over.beyond(),
                 );
                 let Some(Intersection::Pieces { curves, .. }) = got.as_solved() else {
@@ -1497,6 +1498,7 @@ mod tests {
                         body.resolution(),
                         scx_ssi::analytic::Rims::default(),
                         scx_ssi::analytic::ThinLens::Touch,
+                        scx_ssi::analytic::Places::AsStored,
                         over.beyond(),
                     );
                     let Some(scx_ssi::analytic::Intersection::Pieces { curves, .. }) =
@@ -1588,6 +1590,7 @@ mod tests {
                             body.resolution(),
                             scx_ssi::analytic::Rims::default(),
                             scx_ssi::analytic::ThinLens::Touch,
+                            scx_ssi::analytic::Places::AsStored,
                             over.beyond(),
                         );
                         let crossed = match got.as_solved() {

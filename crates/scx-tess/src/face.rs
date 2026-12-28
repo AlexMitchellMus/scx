@@ -29,7 +29,7 @@ use crate::cdt::{CdtError, Lenient, Refine};
 use crate::chart::Chart;
 pub(crate) use crate::curved::Written;
 use crate::curved::{
-    Capping, CornerPole, Corners, Held, Lines, Points, Rules, SLACK, Split, TriCorners,
+    Capping, CornerPole, Corners, Held, Lines, Miss, Points, Rules, SLACK, Split, TriCorners,
     curved_face, folds, gather, is_strip, refine, side_folds, side_key,
 };
 use crate::edge::{place_of, station_slack};
@@ -2570,21 +2570,21 @@ fn grid_face(
     })?;
     let first = s.uv.len();
     let on = grid.on_face(surface);
-    let plain = |c: &Corners| on.bound(c);
+    let plain = |c: &Corners| on.check(c);
     let sized = |c: &Corners| {
-        if grid.ask().long_corners(c.at, SLACK) {
-            None
+        if let Some(over) = grid.ask().long_corners(c.at, SLACK) {
+            Err(Miss::field(over))
         } else {
-            on.bound(c)
+            on.check(c)
         }
     };
-    let bound: &dyn Fn(&Corners) -> Option<Held> =
+    let bound: &dyn Fn(&Corners) -> Result<Held, Miss> =
         if grid.ask().is_set() { &sized } else { &plain };
     // perf: a wall swept along a line is its two rims joined, with no point inside (the pin's
     // `grid::strip`), where the lattice is refined all over a narrow bump (PF7808).
     let chart = grid.chart(surface);
     let bare = guides.is_none() && grid.creases.is_empty();
-    if !(bare && is_strip(s, surface, &chart, bound)) {
+    if !(bare && is_strip(s, surface, &chart, &|c| bound(c).ok())) {
         grid.lattice(surface, s, budget)
             .map_err(|needed| crate::grid::too_many(face_index(id), needed, budget))?;
     }
@@ -2777,15 +2777,15 @@ fn shaped_plane_face(
         &s.segments,
         loops.iter().map(Vec::as_slice),
     );
-    let plain = |_: &Corners| Some(Held::FLAT);
+    let plain = |_: &Corners| Ok(Held::FLAT);
     let sized = |t: &Corners| {
-        if ask.long_corners(t.at, SLACK) {
-            None
+        if let Some(over) = ask.long_corners(t.at, SLACK) {
+            Err(Miss::field(over))
         } else {
-            Some(Held::FLAT)
+            Ok(Held::FLAT)
         }
     };
-    let bound: &dyn Fn(&Corners) -> Option<Held> = if ask.is_set() { &sized } else { &plain };
+    let bound: &dyn Fn(&Corners) -> Result<Held, Miss> = if ask.is_set() { &sized } else { &plain };
     refine(
         mesh,
         face,
@@ -3347,7 +3347,14 @@ mod tests {
         pick(&mut mesh.normals, &keep);
         pick(&mut mesh.face_of, &keep);
         mesh.chord_bound.retain(|c| c.0 != gone);
-        let reason = TessError::Defect(TessDefect::Refinement { face: gone });
+        let reason = TessError::Defect(TessDefect::Refinement {
+            face: gone,
+            cell: crate::RefinementCell {
+                uv: [[0., 0.], [1., 0.], [0., 1.]],
+                check: crate::RefinementCheck::Fold,
+                reading: None,
+            },
+        });
         let mut run = Run {
             mesh,
             params: Vec::new(),
@@ -3536,6 +3543,11 @@ mod tests {
                 Does::Stuck if l.len() == 2 => {
                     return Err(TessError::Defect(TessDefect::Refinement {
                         face: face_index(id),
+                        cell: crate::RefinementCell {
+                            uv: [[0., 0.], [1., 0.], [0., 1.]],
+                            check: crate::RefinementCheck::Fold,
+                            reading: None,
+                        },
                     }));
                 }
                 Does::Asks | Does::Stuck => {}

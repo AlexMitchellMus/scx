@@ -1,0 +1,32 @@
+name: Slow
+description: 'The result is right but takes much too long'
+labels: ['type: slow', 'state: needs triage']
+body:
+  - type: textarea
+    id: shape
+    attributes:
+      label: 'Smallest shape that shows it'
+      description: 'Plain sizes, positions and angles, or a short program. Please don''t attach a design you can''t make public.'
+    validations:
+      required: true
+  - type: textarea
+    id: time
+    attributes:
+      label: 'Time'
+      description: 'How long it takes, on what machine, in a release build or not. If you can compare, what it takes elsewhere or at a slightly different size.'
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: 'Commit'
+      description: 'The scx commit or version you tested.'
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: 'Anything else'
+      description: 'Other sizes that work or fail, related issues, what you already tried.'
+    validations:
+      required: false

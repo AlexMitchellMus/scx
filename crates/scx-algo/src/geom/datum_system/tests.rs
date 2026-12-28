@@ -418,7 +418,7 @@ fn turning_the_list_does_not_change_a_decision() {
     let least = tol().linear.mm() / (fmath::hypot(50.0, 100.0) + MODEL_SIZE_ESTIMATE);
     for degrees in [0.0_f64, 10.0, 26.6, 45.0, 63.4, 90.0] {
         for about in [Z, v(1.0, 1.0, 0.0), v(1.0, -2.0, 3.0)] {
-            let about = *unit_or_no_direction(about).expect("a direction");
+            let about = unit_or_no_direction(about).expect("a direction");
             let turn = |a: Vec3| a.rotate_vec_about_axis(about, degrees.to_radians());
             let turned = |at: Vec3, normal: Vec3| plane(turn(at).to_point(), turn(normal));
             let list = |lean: f64| {

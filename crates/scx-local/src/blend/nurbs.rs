@@ -306,7 +306,8 @@ impl Reading<'_, '_> {
             return Ok(None);
         }
         let mut constant = first.radius != 0.0 && (first.radius - last.radius).abs() <= self.zone;
-        for t in interior(kv) {
+        let knots: Vec<f64> = kv.interior_breakpoints().map(|(t, _)| t).collect();
+        for t in knots {
             let Some(rib) = self.section(&self.iso(rail, t)?)? else {
                 return Ok(None);
             };
@@ -418,18 +419,6 @@ fn fraction(i: usize) -> f64 {
         f64::from(u32::try_from(i).unwrap_or(0))
             / f64::from(u32::try_from(SAMPLES - 1).unwrap_or(1))
     }
-}
-
-/// The distinct interior knots of `kv`.
-fn interior(kv: &KnotVector) -> Vec<f64> {
-    let (lo, hi) = kv.ends();
-    let mut out: Vec<f64> = Vec::new();
-    for &k in kv.knots() {
-        if k > lo && k < hi && out.last() != Some(&k) {
-            out.push(k);
-        }
-    }
-    out
 }
 
 /// Whether `n` is one point: every control point within the pin's zero, scaled to the

@@ -983,6 +983,17 @@ impl Flats {
         }
     }
 
+    /// `nets`, each with a point and the normal of its tangent plane, on which its caller has shown it
+    /// to lie: for a question asked of the faces ([`Self::facing_read`]), promoted or not. No face is
+    /// put on its plane from this value.
+    pub(crate) fn seen(nets: &[(FaceId, Point3, Vec3)]) -> Self {
+        let given = Self::given(nets).given;
+        Self {
+            read: given.into_iter().map(|(f, p)| (f, (0, Some(p)))).collect(),
+            ..Self::default()
+        }
+    }
+
     /// The plane `face`'s surface is, for `chain`: a plane as it is, or a NURBS surface
     /// proved within the approximation tolerance of one, on the net's own side, over the
     /// whole face ([`cover`]: also what runs past the cut of a closed net): the face may be put

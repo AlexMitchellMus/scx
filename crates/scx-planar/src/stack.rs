@@ -68,9 +68,18 @@ struct Strand {
     /// The copies it is on the boundary of, as it is placed at step 0, each with whether
     /// the copy's own boundary runs the same way (its area is on the left).
     on: Vec<(StackSource, bool)>,
-    /// For copies `-span..=span`, the running counts of those with area on its left and on
-    /// its right, and of those undecided: entry `i` counts the first `i` copies.
+    /// Running counts of the copies with area on the left, on the right, and undecided.
+    /// Entry `i` counts the first `i` copies in [`Stack::counted`].
     counts: Vec<[u32; 3]>,
+}
+
+impl Strand {
+    /// The extremes of the sorted source copies, which always include copy zero.
+    fn sources(&self) -> (i64, i64) {
+        let first = self.on.first().map_or(0, |(o, _)| o.copy);
+        let last = self.on.last().map_or(0, |(o, _)| o.copy);
+        (first, last)
+    }
 }
 
 /// A region's boundary arranged against its copies moved along y by whole steps (module
@@ -78,7 +87,8 @@ struct Strand {
 #[derive(Debug, Clone)]
 pub struct Stack {
     step: f64,
-    span: i64,
+    reach: i64,
+    met: i64,
     points: Vec<Point2>,
     strands: Vec<Strand>,
 }
@@ -116,6 +126,39 @@ struct Piece {
     geo: Geo,
     from: StackCorner,
     to: StackCorner,
+}
+
+/// The budget and the stop flag of a walk whose steps are paid one by one, those that find
+/// nothing too.
+struct Paid<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    /// Sets the flag once so much is used, for a stop within a walk.
+    #[cfg(test)]
+    halt: Option<u64>,
+}
+
+impl<'a> Paid<'a> {
+    const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
+        Self {
+            budget,
+            stop,
+            #[cfg(test)]
+            halt: None,
+        }
+    }
+
+    /// Asks the flag, then takes `units` before their work is done.
+    fn pay(&mut self, units: u64) -> Result<(), RegionBooleanError> {
+        #[cfg(test)]
+        if self.halt.is_some_and(|at| self.budget.used() >= at) {
+            self.stop.set();
+        }
+        self.stop.check().map_err(|_| RegionBooleanError::Stopped)?;
+        self.budget
+            .charge(units)
+            .map_err(RegionBooleanError::Exhausted)
+    }
 }
 
 fn moved(p: Point2, dy: f64) -> Point2 {
@@ -217,8 +260,8 @@ fn meets(
 /// whole steps up to `reach` (those beyond are apart), until no new point is carried.
 ///
 /// A strand is asked about the copies within `met` of a copy it lies on ([`Stack::sides`]),
-/// and is cut by those ([`meets`]). A strand on two copies, `0` and `k`, is asked also about
-/// the copies within `met` of `k`, up to `2 met` from `0`: a copy `m` there crosses the
+/// and is cut by those ([`meets`]). A strand also on copy `k` is asked about the copies
+/// within `met` of `k`, however far `k` is from `0`: a copy `m` there crosses the
 /// piece of segment `s` at `p` only where it crosses the piece of segment `u` it shares the
 /// stretch with, at `p - k step`, and `|m - k| <= met`, so `u` is cut there already, and the
 /// cut carried along the stretch cuts `s`. The same holds for an end of either segment
@@ -229,6 +272,10 @@ fn meets(
 ///
 /// A point carried that is not on a shared stretch is a meet of the segment with that copy,
 /// which only cuts a piece more.
+///
+/// perf: a side `n` steps high takes `n` cuts, each asked at `2 n` steps, so whether a point is
+/// known is looked up ([`Vertices`]), not read through the side's cuts. Every step is paid by
+/// the boxes it reads, met or not, and a lookup by the points it may read.
 fn carried(
     segments: &[(usize, usize, Segment)],
     atoms: &[Atom],
@@ -236,7 +283,7 @@ fn carried(
     step: f64,
     reach: i64,
     zone: f64,
-    budget: &mut Budget,
+    paid: &mut Paid<'_>,
 ) -> Result<(), RegionBooleanError> {
     let ends = |i: usize| -> Vec<Point2> {
         match segments.get(i) {
@@ -247,25 +294,31 @@ fn carried(
         }
     };
     let mut work: Vec<Point2> = Vec::new();
+    let mut known: Vec<Vertices> = Vec::with_capacity(cuts.len());
     for (i, list) in cuts.iter().enumerate() {
-        work.extend(ends(i).into_iter().chain(list.iter().copied()));
+        let mut on = Vertices::new(zone);
+        for p in ends(i).into_iter().chain(list.iter().copied()) {
+            paid.pay(1)?;
+            on.add(p);
+            work.push(p);
+        }
+        known.push(on);
     }
     while let Some(q) = work.pop() {
         for k in (-reach..=reach).filter(|&k| k != 0) {
+            paid.pay(atoms.len() as u64)?;
             let p = moved(q, k as f64 * step);
             for atom in atoms.iter().filter(|a| !a.bbox().misses(p, zone)) {
-                budget.charge(1).map_err(RegionBooleanError::Exhausted)?;
                 let s = atom.index();
                 if !lies_on(atom, p, zone) {
                     continue;
                 }
-                let mut known = ends(s)
-                    .into_iter()
-                    .chain(cuts.get(s).into_iter().flatten().copied());
-                if known.any(|c| dist(c, p) <= zone) {
+                let (Some(list), Some(on)) = (cuts.get_mut(s), known.get_mut(s)) else {
                     continue;
-                }
-                if let Some(list) = cuts.get_mut(s) {
+                };
+                paid.pay(on.reads(p))?;
+                if on.find(p).is_none() {
+                    on.add(p);
                     list.push(p);
                     work.push(p);
                 }
@@ -392,14 +445,19 @@ impl Stack {
         if met < 1 {
             return Ok(None);
         }
-        // A strand on two copies is placed by one of them, so the copies it is asked about
-        // lie up to twice as far from it.
-        let span = reach.min(2 * met);
         // Each segment is cut by the copies met; where it shares a stretch with another
         // copy's boundary, also where that copy's segment is cut (`carried`), so the two
         // pieces there end alike and are one strand (PF969, SD19).
         let mut cuts = meets(&segments, &atoms, step, met, res, budget, stop)?;
-        carried(&segments, &atoms, &mut cuts, step, reach, zone, budget)?;
+        carried(
+            &segments,
+            &atoms,
+            &mut cuts,
+            step,
+            reach,
+            zone,
+            &mut Paid::new(budget, stop),
+        )?;
         let mut points = Points {
             step,
             folded: Vertices::new(zone),
@@ -424,12 +482,14 @@ impl Stack {
         }
         let mut stack = Self {
             step,
-            span,
+            reach,
+            met,
             points: points.places,
             strands: Vec::new(),
         };
         stack.group(&segments, &pieces, zone);
-        stack.count(region, &bbox, segments.len() as u64, budget, stop)?;
+        let paid = &mut Paid::new(budget, stop);
+        stack.count(region, &bbox, segments.len() as u64, paid)?;
         Ok(Some(stack))
     }
 
@@ -487,33 +547,46 @@ impl Stack {
         }
     }
 
+    /// A strand can be placed by any of its sources. Each can be asked about neighbours
+    /// up to `met` steps away. The sources themselves can be farther apart: the bottom
+    /// and top of a rectangle three steps high share a strand even when only one step
+    /// is met. Beyond `reach` even the bounding boxes are apart.
+    fn counted(&self, strand: &Strand) -> RangeInclusive<i64> {
+        let (first, last) = strand.sources();
+        first.saturating_sub(self.met).max(-self.reach)
+            ..=last.saturating_add(self.met).min(self.reach)
+    }
+
     /// Counts, for each strand, the copies holding the area beside it.
     fn count(
         &mut self,
         region: &Region,
         bbox: &Bbox,
         segments: u64,
-        budget: &mut Budget,
-        stop: &Stop,
+        paid: &mut Paid<'_>,
     ) -> Result<(), RegionBooleanError> {
         let zone = region.resolution().zone().mm();
         let mut all = Vec::with_capacity(self.strands.len());
         for strand in &self.strands {
-            stop.check().map_err(|_| RegionBooleanError::Stopped)?;
             let m = middle(strand.geo, self.at(strand.from), self.at(strand.to));
             let mut sum = [0_u32; 3];
             let mut counts = vec![sum];
-            for copy in -self.span..=self.span {
-                let own = strand.on.iter().find(|(s, _)| s.copy == copy);
+            // Walk the sorted sources once, even when every step shares this strand.
+            let mut sources = strand.on.iter().peekable();
+            for copy in self.counted(strand) {
+                // An entry is written for each, the strand's own and those out of reach too.
+                paid.pay(1)?;
+                while sources.peek().is_some_and(|(s, _)| s.copy < copy) {
+                    sources.next();
+                }
+                let own = sources.peek().copied().filter(|(s, _)| s.copy == copy);
                 let p = moved(m, -(copy as f64) * self.step);
                 let beside = if let Some(&(_, same)) = own {
                     [same, !same, false]
                 } else if bbox.misses(p, zone) {
                     [false; 3]
                 } else {
-                    budget
-                        .charge(segments)
-                        .map_err(RegionBooleanError::Exhausted)?;
+                    paid.pay(segments)?;
                     match region.classify(p) {
                         Ok(Place::Inside) => [true, true, false],
                         Ok(Place::Outside) => [false; 3],
@@ -554,8 +627,7 @@ impl Stack {
     pub fn strands(&self, copies: RangeInclusive<i64>) -> impl Iterator<Item = Directed> + '_ {
         let (lo, hi) = (*copies.start(), *copies.end());
         self.strands.iter().enumerate().flat_map(move |(i, s)| {
-            let first = s.on.first().map_or(0, |(o, _)| o.copy);
-            let last = s.on.last().map_or(0, |(o, _)| o.copy);
+            let (first, last) = s.sources();
             (lo - last..=hi - first)
                 .filter(move |q| s.on.iter().any(|(o, _)| (lo..=hi).contains(&(o.copy + q))))
                 .map(move |step| Directed {
@@ -582,13 +654,14 @@ impl Stack {
             .strands
             .get(d.strand)
             .ok_or(RegionBooleanError::Defect)?;
-        let lo = (copies.start() - d.step).max(-self.span);
-        let hi = (copies.end() - d.step).min(self.span);
+        let counted = self.counted(strand);
+        let lo = (copies.start() - d.step).max(*counted.start());
+        let hi = (copies.end() - d.step).min(*counted.end());
         if lo > hi {
             return Ok([false; 2]);
         }
         let upto = |shift: i64| {
-            usize::try_from(shift + self.span)
+            usize::try_from(shift - counted.start())
                 .ok()
                 .and_then(|i| strand.counts.get(i))
                 .ok_or(RegionBooleanError::Defect)
@@ -834,6 +907,153 @@ mod tests {
         assert!((a - b).abs() <= 1e-9 * (1.0 + b.abs()), "{a} is not {b}");
     }
 
+    /// The lines round `at` in order, their atoms, and a cut list for each.
+    type Outline = (Vec<(usize, usize, Segment)>, Vec<Atom>, Vec<Vec<Point2>>);
+
+    fn outline(at: &[(f64, f64)]) -> Outline {
+        let p = |i: usize| Point2::new(at[i % at.len()].0, at[i % at.len()].1);
+        let segments: Vec<_> = (0..at.len())
+            .map(|i| (0, i, Segment::line(p(i), p(i + 1))))
+            .collect();
+        let atoms = atoms_of(&segments, 0.0, Which::A);
+        let cuts = vec![Vec::new(); at.len()];
+        (segments, atoms, cuts)
+    }
+
+    /// `carried` as it read every point through all the known ones, nothing paid.
+    fn carried_by_scan(
+        segments: &[(usize, usize, Segment)],
+        atoms: &[Atom],
+        cuts: &mut [Vec<Point2>],
+        step: f64,
+        reach: i64,
+        zone: f64,
+    ) {
+        let ends = |i: usize| [segments[i].2.start(), segments[i].2.end()];
+        let mut work = Vec::new();
+        for (i, list) in cuts.iter().enumerate() {
+            work.extend(ends(i).into_iter().chain(list.iter().copied()));
+        }
+        while let Some(q) = work.pop() {
+            for k in (-reach..=reach).filter(|&k| k != 0) {
+                let p = moved(q, k as f64 * step);
+                for a in atoms.iter().filter(|a| !a.bbox().misses(p, zone)) {
+                    let s = a.index();
+                    let mut known = ends(s).into_iter().chain(cuts[s].iter().copied());
+                    if lies_on(a, p, zone) && !known.any(|c| dist(c, p) <= zone) {
+                        cuts[s].push(p);
+                        work.push(p);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Past `GRID_REACH` cells of the zone a lookup reads every point (`x` = 2^35).
+    const NEAR_AND_FAR: [f64; 2] = [20.0, 34_359_738_368.0];
+
+    /// The lookup finds the cuts the scan finds, in its order, near and far; more of them than
+    /// the lookup scans, and two given closer than the zone, of which both stay known.
+    #[test]
+    fn carried_cuts_keep_the_order_of_a_scan() {
+        let zone = res().zone().mm();
+        for x in NEAR_AND_FAR {
+            for at in [
+                vec![(x, 0.0), (x + 1.0, 0.0), (x + 1.0, 90.0), (x, 90.0)],
+                vec![(x, 0.0), (x + 1.0, 0.25), (x + 1.0, 89.5), (x, 90.0)],
+                vec![(x, 0.0), (x + 2.0, 0.0), (x, 90.0)],
+            ] {
+                for step in [1.0, -1.0] {
+                    let (segments, atoms, mut cuts) = outline(&at);
+                    let last = cuts.len() - 1;
+                    cuts[last].extend([10.5, 10.5 + 0.75 * zone].map(|y| Point2::new(x, y)));
+                    let mut scanned = cuts.clone();
+                    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                    let paid = &mut Paid::new(&mut budget, &stop);
+                    carried(&segments, &atoms, &mut cuts, step, 90, zone, paid).unwrap();
+                    carried_by_scan(&segments, &atoms, &mut scanned, step, 90, zone);
+                    assert!(cuts[last].len() > 90);
+                    let bits = |c: &[Vec<Point2>]| -> Vec<Vec<[u64; 2]>> {
+                        let of = |p: &Point2| [p.x.to_bits(), p.y.to_bits()];
+                        c.iter().map(|l| l.iter().map(of).collect()).collect()
+                    };
+                    assert_eq!(bits(&cuts), bits(&scanned), "x {x}, step {step}");
+                }
+            }
+        }
+    }
+
+    /// A side 100,000 steps high: the first point asks 100,000 steps down that meet nothing.
+    /// A short grant ends in the first fill, in those, or among the lookups, and a stop ends
+    /// there too, with no more than one step's work past it; near and far.
+    #[test]
+    fn a_long_walk_is_paid_and_stopped_where_nothing_is_met() {
+        const HIGH: i64 = 100_000;
+        let zone = res().zone().mm();
+        for x in NEAR_AND_FAR {
+            let (segments, atoms, cuts) = outline(&[(x, 0.0), (x + 2.0, 0.0), (x, HIGH as f64)]);
+            // six ends, then three boxes for each step down
+            let misses = 6 + 3 * HIGH as u64;
+            // one step: its boxes, and a lookup on each of three sides
+            let step = 1000;
+            for at in [0, 3, 6, 100, misses - 1, misses + 10_000] {
+                let mut budget = Budget::new(at);
+                let stop = Stop::new();
+                let mut kept = cuts.clone();
+                let paid = &mut Paid::new(&mut budget, &stop);
+                let got = carried(&segments, &atoms, &mut kept, 1.0, HIGH, zone, paid);
+                assert!(
+                    matches!(got, Err(RegionBooleanError::Exhausted(_))),
+                    "{got:?}"
+                );
+                assert!(budget.used() <= at + step, "{at}: {}", budget.used());
+                assert_eq!(kept.iter().all(Vec::is_empty), at < misses, "{at}");
+
+                let (mut budget, mut kept) = (Budget::unlimited(), cuts.clone());
+                let paid = &mut Paid::new(&mut budget, &stop);
+                paid.halt = Some(at);
+                let got = carried(&segments, &atoms, &mut kept, 1.0, HIGH, zone, paid);
+                assert_eq!(got, Err(RegionBooleanError::Stopped));
+                assert!(budget.used() <= at + step, "{at}: {}", budget.used());
+            }
+        }
+    }
+
+    /// Each copy a strand is counted over is paid, its own and those its middle misses too.
+    #[test]
+    fn counted_copies_are_paid_and_stopped() {
+        let r = polygon(&[(0.0, 20.0), (0.0, 21.0), (40.0, 21.0), (40.0, 20.0)]);
+        let made = arrange(&r, 1.0, 1).unwrap().unwrap();
+        let atoms = atoms_of(&[(0, 0, r.outer().segments()[0])], 0.0, Which::A);
+        let bbox = r
+            .outer()
+            .segments()
+            .iter()
+            .flat_map(|s| Atom::split(*s, Which::A, 0))
+            .map(|a| a.bbox())
+            .fold(atoms[0].bbox(), |a, b| a.join(&b));
+        let count = |limit: Option<u64>, halt: Option<u64>| {
+            let mut budget = limit.map_or_else(Budget::unlimited, Budget::new);
+            let stop = Stop::new();
+            let mut paid = Paid::new(&mut budget, &stop);
+            paid.halt = halt;
+            let got = made.clone().count(&r, &bbox, 4, &mut paid);
+            (got, budget.used())
+        };
+        let entries: usize = made.strands.iter().map(|s| s.counts.len() - 1).sum();
+        let (got, all) = count(None, None);
+        assert_eq!(got, Ok(()));
+        assert!(all >= entries as u64);
+        for at in [0, 1, 20, all / 2, all - 1] {
+            let (got, used) = count(Some(at), None);
+            assert!(matches!(got, Err(RegionBooleanError::Exhausted(_))));
+            assert!(used <= at + 4);
+            let (got, used) = count(None, Some(at));
+            assert_eq!(got, Err(RegionBooleanError::Stopped));
+            assert!(used <= at + 4);
+        }
+    }
+
     /// The pin's `the_issues_trapezoid_is_arranged_against_its_neighbours`.
     #[test]
     fn a_trapezoid_wider_than_the_step_is_cut_by_its_neighbours() {
@@ -857,6 +1077,33 @@ mod tests {
             let (pieces, a) = area(&s, 0..=n - 1);
             assert_eq!(pieces, 1);
             assert_near(a, n as f64 * one - (n - 1) as f64 * overlap);
+        }
+    }
+
+    /// The top and bottom share a strand in opposite directions, even when neither
+    /// reaches the other in the stack being built. Both must still bound a single copy.
+    #[test]
+    fn a_tall_rectangle_keeps_both_ends_of_each_copy() {
+        let r = polygon(&[(0.0, 20.0), (0.0, 21.0), (3.0, 21.0), (3.0, 20.0)]);
+        for step in [1.0, -1.0] {
+            let s = arrange(&r, step, 1).unwrap().unwrap();
+            for copy in [-1, 0, 1] {
+                let one = copy..=copy;
+                let edges = boundary(&s, one.clone());
+                assert_eq!(edges.len(), 8);
+                for d in edges {
+                    let [a, b] = s.ends(d).unwrap().map(|c| s.at(c));
+                    if a.y == b.y {
+                        // Only the edge at the far end of this copy lies inside the next.
+                        let next = copy + 1;
+                        let y = a.y - next as f64 * step;
+                        let inside = y > 0.0 && y < 3.0;
+                        assert_eq!(s.sides(d, next..=next).unwrap(), [inside; 2]);
+                    }
+                }
+                assert_eq!(area(&s, one), (1, 3.0));
+                assert_eq!(area(&s, copy..=copy + 1), (1, 4.0));
+            }
         }
     }
 

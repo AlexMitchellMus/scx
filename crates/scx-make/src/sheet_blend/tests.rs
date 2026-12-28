@@ -1250,3 +1250,234 @@ fn malformed_position_queries_are_refused() {
         ))
     ));
 }
+
+/// A bicubic sheet over `u, v in [0, 2]` with an inner knot at 1 in each, joined there in
+/// tangent only: `x = 10 u - 5 v`, `y = 10 v`, flat for `u <= 1` and `v >= 1` and bent past
+/// either. The face kept is the flat quarter `u in [0, 1], v in [1, 2]`.
+fn flat_quarter_of_a_bent_sheet() -> Brep {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]).unwrap();
+    // the control values of the parameter itself, and of a bend past the knot
+    let at = [0.0, 1.0 / 3.0, 2.0 / 3.0, 4.0 / 3.0, 5.0 / 3.0, 2.0];
+    let bent = [0.0, 0.0, 0.0, 0.0, 5.0, 5.0];
+    let mut points = Vec::new();
+    for (u, zu) in at.iter().zip(bent) {
+        for (v, zv) in at.iter().zip(bent.iter().rev()) {
+            points.push([10.0 * u - 5.0 * v, 10.0 * v, zu + zv]);
+        }
+    }
+    let s = NurbsSurface::new(k(), k(), Net::new(6, 6, points).unwrap(), None).unwrap();
+    face(
+        &Surface::Nurbs(std::sync::Arc::new(s)),
+        &bx([0.0, 1.0], [1.0, 2.0]),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+/// A face trimmed at a knot its surface bends past is left as the face is, flat, and not as the
+/// part cut away: also at the edge's end on the other knot, where straight back into the face
+/// across a slanting edge is past that knot.
+#[test]
+fn frames_out_of_a_trimmed_face_read_the_face_s_own_side() {
+    let a = flat_quarter_of_a_bent_sheet();
+    let edge = edge_at(&a, p(2.5, 15.0, 0.0));
+    let out = v(2.0, 1.0, 0.0);
+    for f in [
+        section_frames_outward(&a, &[edge], out, 5).unwrap(),
+        section_frames(&a, &[edge], out, 5, 0.5).unwrap(),
+    ] {
+        assert_eq!(f.len(), 5);
+        for s in &f {
+            assert!(s.leave.dot(out) > 0.0);
+            close(s.bend.length(), 0.0, 1e-12);
+            close(s.bend_change.length(), 0.0, 1e-12);
+        }
+    }
+}
+
+/// Left over the face instead of out of it, the span the frame runs into is the face's own.
+#[test]
+fn frames_over_a_trimmed_face_read_the_face_too() {
+    let a = flat_quarter_of_a_bent_sheet();
+    let edge = edge_at(&a, p(2.5, 15.0, 0.0));
+    let f = section_frames(&a, &[edge], v(-1.0, 0.0, 0.0), 5, 0.5).unwrap();
+    for s in &f {
+        close(s.bend.length(), 0.0, 1e-12);
+    }
+}
+
+/// The curvature-continuous blend from the flat face to a flat face level with it is flat.
+#[test]
+fn a_g2_blend_from_a_trimmed_face_continues_the_face() {
+    let a = flat_quarter_of_a_bent_sheet();
+    let ea = edge_at(&a, p(2.5, 15.0, 0.0));
+    // the same slanted edge 20 further along x
+    let along = v(-5.0, 10.0, 0.0);
+    let b = flat(
+        p(25.0, 10.0, 0.0),
+        v(0.0, 0.0, 1.0),
+        along,
+        [0.0, along.length()],
+        [-10.0, 0.0],
+    );
+    let eb = edge_at(&b, p(22.5, 15.0, 0.0));
+    let side = |body, edge| BlendSide {
+        body,
+        edge,
+        order: EndOrder::G2,
+    };
+    let made = blend_edges(
+        side(&a, ea),
+        side(&b, eb),
+        5,
+        [0.0, 0.0],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let body = &made.made.body;
+    let s = body.faces().next().unwrap().surface();
+    for i in 0..=8 {
+        for k in 0..=8 {
+            let uv = Point2::new(f64::from(i) / 8.0, f64::from(k) / 8.0);
+            close(s.point(uv).z, 0.0, 1e-9);
+        }
+    }
+}
+
+/// The side an edge's own way picks does not hang on the scale of a parameter: with `v` stretched
+/// ten thousand million times, a face that lies ahead in `u` from the edge's end is still read
+/// there, flat, and not on the bent side behind.
+#[test]
+fn the_face_s_side_is_found_on_a_stretched_parameter() {
+    use super::frames::{Within, frame_at};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let k = |s: f64| {
+        let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+        KnotVector::new(3, knots.iter().map(|t| t * s).collect()).unwrap()
+    };
+    let at = [0.0, 1.0 / 3.0, 2.0 / 3.0, 4.0 / 3.0, 5.0 / 3.0, 2.0];
+    let bent = [5.0, 5.0, 0.0, 0.0, 0.0, 0.0];
+    let mut points = Vec::new();
+    for (u, z) in at.iter().zip(bent) {
+        for w in at {
+            points.push([10.0 * u, 10.0 * w, z]);
+        }
+    }
+    let net = || Net::new(6, 6, points.clone()).unwrap();
+    for stretch in [1.0, 1e10] {
+        let s = NurbsSurface::new(k(1.0), k(stretch), net(), None).unwrap();
+        let s = Surface::Nurbs(std::sync::Arc::new(s));
+        // the start of an edge along (1, 1, 0), the face to its left
+        let within = Within {
+            along: [0.1, 0.1 * stretch],
+            end: Some(1.0),
+        };
+        let uv = Point2::new(1.0, 0.5 * stretch);
+        let f = frame_at(&s, uv, s.point(uv), v(1.0, -1.0, 0.0), &within).unwrap();
+        close(f.bend.length(), 0.0, 1e-12);
+    }
+}
+
+/// Where a slanting edge crosses a knot, its face lies on both sides of it: a frame reads the
+/// one it runs through, over the face or back over it from outside.
+#[test]
+fn a_frame_from_a_slanting_edge_reads_the_side_it_runs_through() {
+    use super::frames::{Within, frame_at};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]).unwrap();
+    let at = [0.0, 1.0 / 3.0, 2.0 / 3.0, 4.0 / 3.0, 5.0 / 3.0, 2.0];
+    // flat for u <= 1, bent past it
+    let bent = [0.0, 0.0, 0.0, 0.0, 5.0, 5.0];
+    let points = at
+        .iter()
+        .zip(bent)
+        .flat_map(|(u, z)| at.map(|w| [10.0 * u, 10.0 * w, z]))
+        .collect();
+    let s = NurbsSurface::new(k(), k(), Net::new(6, 6, points).unwrap(), None).unwrap();
+    let s = Surface::Nurbs(std::sync::Arc::new(s));
+    // an edge along (1, 1, 0), the face to its left
+    let within = Within {
+        along: [0.1, 0.1],
+        end: None,
+    };
+    let uv = Point2::new(1.0, 0.5);
+    for (leave, bends) in [
+        (v(1.0, 2.0, 0.0), true),
+        (v(-1.0, 1.0, 0.0), false),
+        (v(1.0, -1.0, 0.0), false),
+        (v(-1.0, -2.0, 0.0), true),
+    ] {
+        let f = frame_at(&s, uv, s.point(uv), leave, &within).unwrap();
+        assert_eq!(f.bend.length() > 1e-3, bends, "{leave:?}: {:?}", f.bend);
+    }
+}
+
+/// A face trimmed along a sharp fold of its surface is left as the face is, whichever way the
+/// other side of the fold goes: here it doubles back, so that a direction into the face on one
+/// side of the fold is one out of it on the other.
+#[test]
+fn frames_at_a_fold_are_the_kept_side_s() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let w = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let rows = [[1.0, -1.0], [0.0, 0.0], [1.0, 0.0]];
+    let points = rows
+        .iter()
+        .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    let s = NurbsSurface::new(u, w, Net::new(3, 2, points).unwrap(), None).unwrap();
+    let a = face(
+        &Surface::Nurbs(std::sync::Arc::new(s)),
+        &bx([0.0, 1.0], [0.0, 1.0]),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let edge = edge_at(&a, p(0.0, 0.5, 0.0));
+    let into = v(1.0, 0.0, -1.0) * (1.0 / SQRT_2);
+    let x = v(1.0, 0.0, 0.0);
+    for (frames, want) in [
+        (section_frames(&a, &[edge], x, 5, 0.5), into),
+        (section_frames_across(&a, &[edge], x, 5, 0.5), into),
+        (section_frames_outward(&a, &[edge], x, 5), -into),
+    ] {
+        for f in frames.unwrap() {
+            close(f.leave.dot(want), 1.0, 1e-12);
+            close(f.bend.length(), 0.0, 1e-12);
+        }
+    }
+}
+
+/// Also where the part cut away stands square to the way out of the face.
+#[test]
+fn frames_at_a_square_fold_leave_the_kept_side() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let w = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let rows = [[-1.0, 0.0], [0.0, 0.0], [0.0, 1.0]];
+    let points = rows
+        .iter()
+        .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    let s = NurbsSurface::new(u, w, Net::new(3, 2, points).unwrap(), None).unwrap();
+    let a = face(
+        &Surface::Nurbs(std::sync::Arc::new(s)),
+        &bx([0.0, 1.0], [0.0, 1.0]),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let edge = edge_at(&a, p(0.0, 0.5, 0.0));
+    let x = v(1.0, 0.0, 0.0);
+    for f in section_frames_outward(&a, &[edge], x, 5).unwrap() {
+        close(f.leave.dot(x), 1.0, 1e-12);
+        close(f.bend.length(), 0.0, 1e-12);
+    }
+}

@@ -341,6 +341,27 @@ fn a_round_still_follows_a_side_that_opens_a_hole() {
     assert_eq!(moved(&part, [40.0, 5.0, 5.0], -2.5, want, None), None);
 }
 
+/// A bar over the rail of a link's small end, part of its height: the end stays as it does without
+/// the bar (row PF9819). Moving the other side, the bar adds what it adds to the link at rest.
+#[test]
+fn a_bar_over_a_link_s_small_end_does_not_stop_its_side() {
+    let mut bad = Vec::new();
+    for (a, b, l) in [(10.01, 2.83, 49.5), (12.0, 5.0, 30.0)] {
+        let [p, q] = link_side(a, b, l);
+        let whole = link(a, b, l);
+        let bar = block([q[0] - 0.3, q[1] - 0.5, 3.0], [0.6, 1.5, 2.0]);
+        let part = union(&whole, &bar);
+        let on = [(p[0] + q[0]) / 2.0, -(p[1] + q[1]) / 2.0, 4.0];
+        for d in [-0.3, 0.3] {
+            let want = vol(&offset_at(&whole, &[(on, d)]).unwrap()) + vol(&part) - vol(&whole);
+            if let Some(e) = moved(&part, on, d, want, None) {
+                bad.push(format!("{a} {b} by {d}: {e}"));
+            }
+        }
+    }
+    none(&bad);
+}
+
 /// A link's small round end stays when a side moves, and stays too when a hole through the edge
 /// between that side and the large end parts the two: drilled and moved, or moved and drilled,
 /// it is one body.

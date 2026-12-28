@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{sin, tan};
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
@@ -3060,6 +3061,55 @@ fn a_point_that_reads_as_on_the_plane_is_no_crossing_located() {
     }
 }
 
+/// Row `PF9581`: a section that runs beside a line of its surface, on neither it nor across it. A
+/// turned ball's net has a line at each quarter turn, a meridian, and a plane through its axis `10^-k`
+/// rad from one cuts a meridian beside it. The box of parameters a stretch is held in grows apart from
+/// the line by the square of its length where the partials are enclosed before they are multiplied
+/// by the plane's normal, and one reading took up to 4145 units of a station's 65536, which some
+/// sixteen readings then spent. With the products enclosed it took 1073, a longer stretch tried in vain
+/// after each that held, and a rim's chamfer whose Newton read its section 36 times still ran out. It
+/// takes 932 now; a sixty-fourth part is asked.
+#[test]
+fn a_section_beside_a_line_of_a_ball_is_read_within_a_stations_work() {
+    use core::f64::consts::PI;
+    use scx_num::budget::{Budget, Stop};
+    let (r, lat) = (5.0, 0.4);
+    let turned = [
+        (Vec3::new(0.3, -0.4, 0.86), Vec3::new(1.0, 0.2, 0.0)),
+        (Vec3::new(-0.5, 0.2, 0.7), Vec3::new(0.3, 1.0, 0.1)),
+        (Vec3::new(0.87, -0.31, -0.42), Vec3::new(0.11, 0.93, 0.35)),
+    ];
+    for (z, x) in turned {
+        let f = Frame::new(Point3::new(0.7, -1.3, 2.9), z, x).unwrap();
+        let ball =
+            Surface::Sphere(crate::Sphere::new(f, Length::from_mm(r), Sense::Forward).unwrap());
+        let over = Extent2d::from_bounds(0.0, 0.1, 1.0, 0.9).unwrap();
+        let net = Surface::Nurbs(Arc::new(ball.to_nurbs(&over).unwrap()));
+        let [ax, ay, az] = [f.x(), f.y(), f.z()].map(Vec3::from);
+        for quarter in 1..4 {
+            for k in 1..=12 {
+                for side in [-1.0, 1.0] {
+                    let at = 0.5 * PI * f64::from(quarter) + side * scx_num::fmath::powi(10.0, -k);
+                    let (sn, cs) = scx_num::fmath::sin_cos(at);
+                    let (out, d) = (ax * cs + ay * sn, ay * cs - ax * sn);
+                    let start = f.origin() - Point3::ORIGIN + out * r;
+                    let (up, across) = scx_num::fmath::sin_cos(lat);
+                    let foot = f.origin() + (out * across - az * up) * r;
+                    let what = format!("z {z:?}, quarter {quarter}, {side} 1e-{k}");
+                    let uv = super::alone(|w| w.foot(&net, foot)).unwrap();
+                    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                    let work = &mut super::Work::new(&mut budget, &stop);
+                    let len = super::section_arc(&net, start, d, start, uv, work)
+                        .unwrap_or_else(|| panic!("{what}: not read"));
+                    let used = budget.used();
+                    assert!(used <= super::STATION_WORK / 64, "{what}: work {used}");
+                    assert!((len - r * lat).abs() < 1e-8, "{what}: {len}");
+                }
+            }
+        }
+    }
+}
+
 /// The line the section runs along may be a crease: a roof `z = x (1 - x) + slope |y|`, its slopes
 /// apart, cut along its ridge and leaned off it by a rounding and more, either way. The section's
 /// points are the ridge's, one curve read from either side, so its length is that of the parabola
@@ -3333,7 +3383,7 @@ fn a_section_that_starts_at_its_foot_has_a_length_whichever_way_it_rounds() {
         let f = Frame::new(Point3::ORIGIN + at, z, x).unwrap();
         let cyl = crate::Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap();
         let exact = Surface::Cylinder(cyl);
-        let over = scx_num::extent2d::Extent2d::from_bounds(-r, -r, r, r).unwrap();
+        let over = Extent2d::from_bounds(-r, -r, r, r).unwrap();
         let net = exact.to_nurbs(&over).unwrap();
         let uv = cyl.invert(Point3::ORIGIN + at + x * r, None).foot().at;
         // two readings of one point: no more apart than two evaluations round

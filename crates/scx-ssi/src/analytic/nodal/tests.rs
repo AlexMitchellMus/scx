@@ -374,20 +374,82 @@ fn the_tee_is_decided_before_asking() {
     }
 }
 
-/// Off the class by one rounding step: not this closed form (the general path traces it),
-/// but for cylinders near the tee ([`cylinders_near_the_tee_state_how_far`]).
+/// A ball and a post off the class by a rounding are answered by the class's curve, which states how
+/// far the section may stand: the opening `sqrt(2 R gap)` of the two branches at the node (row
+/// PF9843; before, the general path was asked, and refused a crossing it could not tell from two
+/// branches). Truth: where the walls meet at the angle `psi` about the post, `y = r sin psi` and
+/// `z^2 = R^2 - y^2 - (d + r cos psi)^2`, `d` the axis's distance. Every point of it stands within
+/// what is stated of a sample of the curves, but for the samples' spacing. A gap past
+/// the rounding of the ball's radius, or an opening past half the tolerance, is not this closed form's.
 #[test]
-fn off_by_a_rounding_is_not_the_class() {
-    let a = 5.0;
-    let s = sphere([0.0; 3], 2.0 * a);
-    let c = cylinder(
-        [a + 1e-15 * a, 0.0, 0.0],
-        [0.0, 0.0, 1.0],
-        [1.0, 0.0, 0.0],
-        a,
-        [-3.0 * a, 3.0 * a],
-    );
-    assert!(matches!(solve(&s, &c), Closed::General));
+fn a_ball_and_a_post_near_the_class_state_how_far() {
+    let r = 5.0;
+    let big = 2.0 * r;
+    let s = sphere([0.0; 3], big);
+    for (gap, taken) in [
+        (1e-15 * r, true),
+        (1e-14, true),
+        (-1e-14, true),
+        // Within the radius' rounding, but opening by more than half the tolerance of 1e-6 here.
+        (3e-14, false),
+        (1e-12, false),
+        (-1e-12, false),
+        (1e-9, false),
+    ] {
+        let d = r + gap;
+        let c = cylinder(
+            [d, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            r,
+            [-3.0 * r, 3.0 * r],
+        );
+        let got = solve(&s, &c);
+        if !taken {
+            assert!(matches!(got, Closed::General), "{gap}: {got:?}");
+            continue;
+        }
+        let (curves, points) = pieces(&got);
+        assert_eq!((curves.len(), points.len()), (2, 1), "{gap}");
+        let n = 100_000;
+        let mut line = Vec::new();
+        for k in curves {
+            let near = k.near.mm();
+            let opening = (2.0 * big * (d - r).abs()).sqrt();
+            assert!(
+                opening <= near && near <= 1e-6,
+                "{gap}: {near} for {opening}"
+            );
+            let (t0, t1) = (k.span.min(), k.span.max());
+            line.extend(
+                (0..=n).map(|i| k.curve.point(t0 + (t1 - t0) * f64::from(i) / f64::from(n))),
+            );
+        }
+        let near = curves[0].near.mm();
+        // Beside the node, where the branches open, and a few places round the post.
+        for psi in [1e-8, 1e-7, 1e-6, 1e-5, 1e-3, 0.3, 1.0, 2.0, 3.0] {
+            let (sin, cos) = fmath::sin_cos(psi);
+            let x = d + r * cos;
+            let z2 = big * big - r * r * sin * sin - x * x;
+            if z2 < 0.0 {
+                continue;
+            }
+            let p = Point3::new(x, r * sin, z2.sqrt());
+            let off = line
+                .windows(2)
+                .map(|w| to_chord(p, w[0], w[1]))
+                .fold(f64::INFINITY, f64::min);
+            // The chords are under 2e-3 long, on a radius of 5 at least: they sag by 1e-7 at most.
+            assert!(off <= near + 1e-7, "{gap}: {off} past {near} at {psi}");
+        }
+    }
+}
+
+/// How far `p` stands from the chord from `a` to `b`.
+fn to_chord(p: Point3, a: Point3, b: Point3) -> f64 {
+    let ab = b - a;
+    let t = ((p - a).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0);
+    p.distance(a + ab * if t.is_finite() { t } else { 0.0 })
 }
 
 /// Cylinders near the tee (row `PF1542`): the radius-5 axis off `R - r` by a gap whose

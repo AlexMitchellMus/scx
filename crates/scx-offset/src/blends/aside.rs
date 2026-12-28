@@ -26,7 +26,7 @@ use scx_surface::{Definition, Surface};
 use crate::read_nets::OwnSurfaces;
 
 use super::{
-    AskSize, BlendWhy, Carried, OffsetError, Route, flat_end, identified, rebuild, stored,
+    AskSize, BlendWhy, Carried, OffsetError, Relied, Route, flat_end, identified, rebuild, stored,
 };
 
 /// The blends taken off before an edit, and the body without them.
@@ -80,6 +80,18 @@ impl Aside {
     /// The faces taken off, each blend with its supports.
     pub(super) fn carried(&self) -> &[Carried] {
         &self.carried
+    }
+
+    /// [`Relied::hold_whole`] of `done`, the finished edit of [`Aside::back`], for what was relied on
+    /// in the body without them.
+    pub(crate) fn hold<K>(
+        &self,
+        relied: Vec<Relied>,
+        noted: &mut Vec<Relied>,
+        done: Done<K>,
+        cx: &mut Cx<'_>,
+    ) -> Result<Done<K>, OffsetError> {
+        Relied::hold_whole(relied, &self.sharp.changes.faces, noted, done, cx)
     }
 
     /// `edit` of the body without them, and the blends made again on it.

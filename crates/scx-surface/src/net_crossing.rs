@@ -250,7 +250,11 @@ fn evaluation_gap(curve: &Curve, t: f64, point: Point3) -> f64 {
 }
 
 /// A crossing of `curve` (over `interval`) with `net` near the start `(t, uv)`: the start
-/// itself where it is on the net, else [`net_root`]'s where that is not past the interval.
+/// itself where it is on the net, else [`net_root`]'s where that is not past the interval. One proved
+/// past an end is at that end where the end is proved within `reach` of the net, the distance at which
+/// the caller takes a point and the net to touch: the answer's bound is that distance (row `PF10049`:
+/// two blocks side by side on nets 7e5 mm out, an edge of one starting 1.2e-10 mm past the
+/// other's wall, by a coordinate's rounding). With a `reach` of zero the interval is kept to.
 ///
 /// A start whose curve point lies on the net at `uv` within the gap a certified foot is
 /// known to (`GAP_REL` of the control net's diagonal, as `Surface::invert` proves it) is the
@@ -265,6 +269,7 @@ pub fn net_crossing(
     net: &NurbsSurface<3>,
     t: f64,
     uv: Point2,
+    reach: f64,
 ) -> Option<NetCrossing> {
     let start = curve.point(t);
     let o = [start.x, start.y, start.z];
@@ -287,7 +292,24 @@ pub fn net_crossing(
             bound,
         });
     }
-    net_root(curve, net, t, uv)?.over(curve, interval)
+    let root = net_root(curve, net, t, uv)?;
+    root.over(curve, interval)
+        .or_else(|| at_end(root.crossing, curve, interval, reach))
+}
+
+/// The crossing `x` of `curve`, proved past an end of `interval`, at that end: `None` where the end is
+/// not proved within `reach` of it, both points' own distances from the curve counted.
+fn at_end(x: NetCrossing, curve: &Curve, interval: Extent1d, reach: f64) -> Option<NetCrossing> {
+    let t = x.t.clamp(interval.min(), interval.max());
+    let point = curve.point(t);
+    let way = (point - x.point).length() * (1.0 + 8.0 * f64::EPSILON);
+    let bound = (x.bound + way + evaluation_gap(curve, t, point)) * (1.0 + 4.0 * f64::EPSILON);
+    (bound <= reach).then_some(NetCrossing {
+        t,
+        point,
+        bound,
+        ..x
+    })
 }
 
 /// The crossing of `curve` with `net` that Newton reaches from the start `(t, uv)`, proved by

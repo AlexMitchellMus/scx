@@ -3849,8 +3849,8 @@ fn flat_through(b: &Brep, [x, z]: [f64; 2], [u, w]: [f64; 2]) -> FaceId {
 }
 
 /// Turned, and far out too, in both proof modes: the bevel is lost and said, the floor goes on and
-/// keeps its name, and any smaller allowance is refused, whichever step it runs out in. The floor
-/// and the back meet, and are not moved apart from the bevel: that is refused once it closes.
+/// keeps its name, and any smaller allowance is refused, whichever step it runs out in. With the
+/// back moved along too, which meets the floor, the bevel goes the same way.
 #[test]
 fn a_bevel_closes_beside_a_floor_wherever_the_part_stands() {
     let doc = Document::default();
@@ -3899,8 +3899,23 @@ fn a_bevel_closes_beside_a_floor_wherever_the_part_stands() {
                         run(&settings.with_budget(few)).unwrap_err();
                     }
                 }
-                let meet = direct::move_faces(&body, &[floor, bevel, back], by, cx);
-                assert_eq!(meet.is_err(), d >= limit, "{d}");
+                let meet = direct::move_faces(&body, &[floor, bevel, back], by, cx).unwrap();
+                let leg = (2. - d * limit).max(0.);
+                let want = 20. * ((20. + d) * (20. + d) - 0.5 * leg * leg);
+                assert!((valid(&meet.body, cx) - want).abs() < near, "{d}");
+                assert_eq!(
+                    meet.changes.faces.kept(bevel).len(),
+                    usize::from(d < limit),
+                    "{d}"
+                );
+                // Used up at its closing, and past it a move that ended short there.
+                let of_bevel = |w: &Warning| match w.kind {
+                    WarningKind::EndedShort { lost, .. } => lost == Some(bevel),
+                    _ => w.entity == Entity::Face(bevel),
+                };
+                let said = &meet.report.warnings;
+                assert_eq!(said.len(), usize::from(d >= limit), "{d} {said:?}");
+                assert!(said.iter().all(of_bevel), "{d} {said:?}");
             }
         }
     }
