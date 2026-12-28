@@ -200,6 +200,7 @@ mod repin_c29;
 mod repin_c32_shells;
 mod repin_c34;
 mod repin_c38;
+mod repin_c39;
 mod repin_c6_offset;
 mod repin_shells;
 mod rib_in_a_hole;
