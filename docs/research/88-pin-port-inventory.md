@@ -175693,3 +175693,11 @@ line with a flat triangle and past its end is at its distance, where both copies
 
 - 8,062 Sample checks, each with and without the proof: 74 undecided pairs are decided with it and one decided pair is open (`pt-341ca86fce90dddb#0`, faces 3 and 4, a body with ten more open; its grant is short). No check decided before is undecided, no finding changes. The ridges of issue 610: 56 pairs decided, none lost.
 - Left: where the search leaves a pair open and the proof fails too, the check pays for both. 17 of the checks pay over 3 % more and 15 of them gain nothing, the dearest at 2.28 million units for 0.70.
+
+## PF10923 as built (2026-12-28): an end beside the tip of a side chord
+
+The square end of a bar and a leaning one share the chord of an upright side. Moved a hair past the tip where the chord passes from one to the other, the end was refused, because the boolean's split also makes the discarded side, where its intersections overlap. The pin (58b1877ee3) refuses every such move past a tip (`offset_faces`: a vertex moves onto or past the edge's other end), and from 4e-7 mm before the nearer one.
+
+- **The route** (PR #1063, `direct/end/station.rs`): the split is made at another plane of the same interval of parallel planes, half way to the next change, and `scx_local::replace_faces` puts the plane asked for back. The interval's bounds are the heights of the vertices and the extremes of the circles and ellipses over their trims, enclosed (`conic_range`), less each entity's accuracy. Only planes and cylinders whose rulings the plane crosses.
+- **Chosen from the lengths left**, before anything is cut. The split keeps the plane asked for on exact contact, where a chord or an arc would be within the contact distance, where a short chord on the plane itself would be within the intersection tolerance (the replacement joins two moved ends there), and where the line of the two ends passes a kept corner within it.
+- **What is left refused**: some moves that leave an edge of one to two resolutions, where the split fails and the replacement would lose the corner. The edge itself is resolved, so a body exists.
