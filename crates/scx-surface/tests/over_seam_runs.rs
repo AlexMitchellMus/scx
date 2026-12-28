@@ -187,3 +187,20 @@ fn a_bow_least_at_the_seam_is_one_touch_there() {
         }
     }
 }
+
+/// A flat S within the tolerance of a flat strip over the seam, through its level 3 tolerances before
+/// it and out of the tolerance 7 past it: one stretch, which the part before the seam told as a touch
+/// where the S crosses the strip's level and the next one as a run from the seam on.
+#[test]
+fn a_flat_s_over_the_seam_is_not_a_touch_and_a_run() {
+    let s = [-3.0, 1.0, -1.0, 3.0];
+    let points = about_the_top([-3.0, 0.05, 0.4], [1.0, 0.0, 0.0], 2e-5, s);
+    let found = hits(points, &tube(2.0, 2.0, Some([30.0, -0.002])), -0.25);
+    assert!(
+        match &found {
+            Ok(v) => matches!(v[..], [CurveSurfaceHit::Overlap { .. }]),
+            Err(e) => matches!(e, SurfaceError::Undecided { .. }),
+        },
+        "{found:?}"
+    );
+}

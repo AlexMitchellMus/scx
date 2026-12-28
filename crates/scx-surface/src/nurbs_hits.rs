@@ -547,7 +547,8 @@ struct Kept {
 /// A touch on the cut that its part does not show ([`Kept::shown`]) is the contact the next part
 /// tells there, or a touch where both are nearest the curve at the cut; alone it says only that the
 /// part ends, and the call is undecided (row `PF9162`: a curve that crosses a wall once, 16
-/// tolerances past the seam, was a touch at the seam and a crossing).
+/// tolerances past the seam, was a touch at the seam and a crossing). So is a touch of one part and a
+/// run of the next that the curve does not leave the face between: one stretch, told as two.
 ///
 /// # Errors
 ///
@@ -649,6 +650,32 @@ fn across_parts(
     }
     if let Some(k) = kept.iter().find(|k| !k.shown) {
         return Err(SurfaceError::Undecided { t: k.place.t });
+    }
+    // perf: the way from a touch to the next run on each side, where another part tells that run.
+    for k in &kept {
+        let CurveSurfaceHit::Point { t, contact, .. } = k.hit else {
+            continue;
+        };
+        if contact != Contact::Tangent {
+            continue;
+        }
+        let next = runs.partition_point(|(_, r)| r.max() < t);
+        let before = next.checked_sub(1).and_then(|i| runs.get(i));
+        let ways = [
+            before.map(|&(j, r)| (j, [r.max(), t])),
+            runs.get(next).map(|&(j, r)| (j, [t, r.min()])),
+        ];
+        for (j, way) in ways.into_iter().flatten() {
+            if j == k.part || way[0] >= way[1] {
+                continue;
+            }
+            let clips = [j, k.part]
+                .into_iter()
+                .filter_map(|p| parts.get(p)?.intersect(domain));
+            if one_contact(c, ce, (s, n), clips, tol, way, &[k.uv], budget, stop)? {
+                return Err(SurfaceError::Undecided { t });
+            }
+        }
     }
     let mut out: Vec<CurveSurfaceHit> = kept.into_iter().map(|k| k.hit).collect();
     out.extend(
