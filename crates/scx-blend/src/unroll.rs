@@ -20,7 +20,7 @@
 //! unrolled, and the trace's seam refusal stands.
 
 use scx_curve::Curve2;
-use scx_num::budget::{Budget, Exhausted};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
@@ -30,7 +30,9 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::Definition;
 use scx_surface::Surface;
 
+use crate::flat::Halt;
 pub(crate) use scx_nurbs_surface::closure::closed_exactly;
+
 /// The axis along which a NURBS surface closes exactly across its domain's ends, with that
 /// domain's length ([`scx_nurbs_surface::closure::closed_exactly_axis`], the one test the
 /// check reads too).
@@ -56,39 +58,136 @@ pub(crate) fn one_plane_at_cut(n: &NurbsSurface<3>, axis: ParamAxis) -> bool {
 /// `periods`).
 pub(crate) type Moves = ([f64; 2], [Option<f64>; 2]);
 
-/// `uv` on `s` moved by whole lengths into `s`'s domain along the axis `s` closes on
-/// ([`closed_on`]), with the moves `m` and lengths that take it there (for
-/// [`scx_brep::pcurve::shifted`]); `uv` itself and `None` where it is inside or `s` does
-/// not close.
-pub(crate) fn home(s: &Surface, uv: Point2) -> (Point2, Option<Moves>) {
-    let (mut at, mut m, mut lengths) = ([uv.x, uv.y], [0.0; 2], [None; 2]);
-    for (i, closing) in closings(s).into_iter().enumerate() {
-        let (Some((_, l, d)), Some(x)) = (closing, at.get_mut(i)) else {
-            continue;
-        };
-        let k = if *x > d.max() {
-            -((*x - d.min()) / l).floor()
-        } else if *x < d.min() {
-            ((d.max() - *x) / l).floor()
-        } else {
-            0.0
-        };
-        if k == 0.0 || !k.is_finite() {
-            continue;
+/// How a surface closes on itself, read once for all the places and pieces of a rail taken home on
+/// it (row `PF11229`): the reads are walks of its net's end rows, and the allowance of a move
+/// one of the whole net.
+#[derive(Debug, Clone)]
+pub(crate) struct Homing {
+    closings: Closings,
+    gap: Allowance,
+}
+
+/// [`home_gap`] of a support: not asked yet, or what it was.
+#[derive(Debug, Clone, Copy)]
+enum Allowance {
+    Unread,
+    Read(Option<f64>),
+}
+
+/// Control rows and knots a unit of work pays for: they are compared or added up, not evaluated.
+const WALKED: usize = 16;
+
+/// The work that pays for a walk of `n` control points or knots.
+fn walk(n: usize) -> u64 {
+    1 + (n / WALKED) as u64
+}
+
+impl Homing {
+    /// `s` read, its walk paid first. The caller has polled its stop.
+    pub(crate) fn of(s: &Surface, budget: &mut Budget) -> Result<Self, Exhausted> {
+        if let Some(n) = s.exact_net() {
+            budget.charge(walk(2 * (n.points().nrows() + n.points().ncols())))?;
         }
-        *x += k * l;
-        if let (Some(m), Some(length)) = (m.get_mut(i), lengths.get_mut(i)) {
-            (*m, *length) = (k, Some(l));
+        Ok(Self::read(s))
+    }
+
+    /// [`Self::of`] where no budget is at hand.
+    pub(crate) fn read(s: &Surface) -> Self {
+        Self {
+            closings: closings(s),
+            gap: Allowance::Unread,
         }
     }
-    let moved = lengths.iter().any(Option::is_some);
-    (Point2::new(at[0], at[1]), moved.then_some((m, lengths)))
+
+    /// `uv` moved by whole lengths into the domain along each axis the surface closes on, with the
+    /// moves `m` and lengths that take it there (for [`scx_brep::pcurve::shifted`]), `None` for them
+    /// where it is inside or the surface does not close; `None` for all where no whole number of
+    /// lengths brings it inside: a rail there has no place on the face and is not written.
+    pub(crate) fn home(&self, uv: Point2) -> Option<(Point2, Option<Moves>)> {
+        let (mut at, mut m, mut lengths) = ([uv.x, uv.y], [0.0; 2], [None; 2]);
+        for (closing, (x, (m, length))) in self
+            .closings
+            .iter()
+            .zip(at.iter_mut().zip(m.iter_mut().zip(&mut lengths)))
+        {
+            let Some((_, l, d)) = closing else { continue };
+            let (k, inside) = laps(*x, *l, *d)?;
+            *x = inside;
+            if k != 0.0 {
+                (*m, *length) = (k, Some(*l));
+            }
+        }
+        let moved = lengths.iter().any(Option::is_some);
+        Some((Point2::new(at[0], at[1]), moved.then_some((m, lengths))))
+    }
+
+    /// `uv` taken home to be read there; where it stands if it has no place in the domain.
+    pub(crate) fn place(&self, uv: Point2) -> Point2 {
+        self.home(uv).map_or(uv, |x| x.0)
+    }
+
+    /// [`home_gap`] of `s`, which this was read of: walked once, paid and polled before.
+    pub(crate) fn gap(
+        &mut self,
+        s: &Surface,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, Halt> {
+        if let Allowance::Read(gap) = self.gap {
+            return Ok(gap);
+        }
+        stop.check().map_err(|_| Halt::Stopped)?;
+        if let Some(n) = s.exact_net() {
+            // at most, for each axis: its knots twice, and the net's points four times over
+            let axes = self.closings.iter().flatten();
+            let work = axes.map(|&(axis, _, _)| {
+                walk(2 * n.knot_vector(axis).knots().len() + 4 * n.points().points().len())
+            });
+            budget.charge(work.sum()).map_err(Halt::Exhausted)?;
+        }
+        let gap = home_gap(s, &self.closings);
+        self.gap = Allowance::Read(gap);
+        Ok(gap)
+    }
+
+    /// The one axis the surface closes on; `None` where it closes on neither, or both.
+    fn one(&self) -> Option<(ParamAxis, f64, Extent1d)> {
+        match self.closings {
+            [Some(c), None] | [None, Some(c)] => Some(c),
+            _ => None,
+        }
+    }
 }
+
+/// The whole lengths `l` that take `x` into `d`, with where they take it; `None` where none does.
+///
+/// The quotient rounds, and by a joint of the copies it can round over a whole number: on
+/// `[0, 3]` the float after `-3` is `6` below `3` as computed, and two lengths on it is past `3`.
+/// So the number is held to where it takes `x`, one length less where that is past the far end.
+fn laps(x: f64, l: f64, d: Extent1d) -> Option<(f64, f64)> {
+    if (d.min()..=d.max()).contains(&x) {
+        return Some((0.0, x));
+    }
+    let (sign, most) = if x > d.max() {
+        (-1.0, ((x - d.min()) / l).floor())
+    } else {
+        (1.0, ((d.max() - x) / l).floor())
+    };
+    [most, most - 1.0, most + 1.0]
+        .into_iter()
+        .filter(|k| k.is_finite() && *k >= 1.0)
+        // moved with one rounding, which leaves a place inside the ends inside them
+        .map(|k| (sign * k, scx_num::eft::fma(sign * k, l, x)))
+        .find(|(_, at)| (d.min()..=d.max()).contains(at))
+}
+
+/// Per axis a surface closes on, u then v, that axis with its length and domain.
+type Closings = [Option<(ParamAxis, f64, Extent1d)>; 2];
 
 /// Each axis `s` closes on, u then v: a net closed both ways (a torus's) has two
 /// ([`closed_on`] names the axis of one closed one way only).
-fn closings(s: &Surface) -> [Option<(ParamAxis, f64, Extent1d)>; 2] {
-    if let Some(n) = net_of(s) {
+fn closings(s: &Surface) -> Closings {
+    if let Some(n) = s.exact_net() {
         return [ParamAxis::U, ParamAxis::V].map(|axis| {
             let l = closed_exactly(n, axis)?;
             Some((axis, l, n.knot_vector(axis).domain()))
@@ -106,10 +205,10 @@ fn closings(s: &Surface) -> [Option<(ParamAxis, f64, Extent1d)>; 2] {
 /// This picks the nearest copy for a seed, no more: a closed net that records no period need not
 /// read the same a little past the cut and a little inside its other end, so what is solved from the
 /// seed is still held to its place.
-pub(crate) fn beside(s: &Surface, uv: Point2, line: (usize, f64)) -> Point2 {
+pub(crate) fn beside(s: &Homing, uv: Point2, line: (usize, f64)) -> Point2 {
     let (axis, value) = line;
     let mut at = [uv.x, uv.y];
-    let length = closings(s).get(axis).copied().flatten().map(|c| c.1);
+    let length = s.closings.get(axis).copied().flatten().map(|c| c.1);
     if let (Some(l), Some(x)) = (length, at.get_mut(axis)) {
         *x += ((value - *x) / l).round() * l;
     }
@@ -118,10 +217,11 @@ pub(crate) fn beside(s: &Surface, uv: Point2, line: (usize, f64)) -> Point2 {
 
 /// The whole lengths that take `uv` to the copy of `s` that `near` is on, each axis `s` closes on
 /// ([`closings`]) by itself; `None` where it is there already.
-pub(crate) fn to_copy_of(s: &Surface, uv: Point2, near: Point2) -> Option<Moves> {
+pub(crate) fn to_copy_of(s: &Homing, uv: Point2, near: Point2) -> Option<Moves> {
     let off = [near.x - uv.x, near.y - uv.y];
     let (mut m, mut lengths) = ([0.0; 2], [None; 2]);
-    for ((closing, off), (m, length)) in closings(s)
+    for ((closing, off), (m, length)) in s
+        .closings
         .into_iter()
         .zip(off)
         .zip(m.iter_mut().zip(&mut lengths))
@@ -140,8 +240,8 @@ pub(crate) fn to_copy_of(s: &Surface, uv: Point2, near: Point2) -> Option<Moves>
 /// itself where `s` does not close, `None` where it does and `c` does not cross the line
 /// nearest its point at `t`. A rail split where it crosses a seam in space is a rounding of
 /// that crossing off the line, and its piece would run past the domain's end by it.
-pub(crate) fn at_cut(s: &Surface, c: &Curve2, over: Extent1d, t: f64) -> Option<f64> {
-    let Some((axis, l, d)) = closed_on(s) else {
+pub(crate) fn at_cut(s: &Homing, c: &Curve2, over: Extent1d, t: f64) -> Option<f64> {
+    let Some((axis, l, d)) = s.one() else {
         return Some(t);
     };
     let x = |t: f64| {
@@ -184,24 +284,14 @@ pub(crate) fn at_cut(s: &Surface, c: &Curve2, over: Extent1d, t: f64) -> Option<
     })
 }
 
-/// The net `s` is, in its own `uv`: a NURBS face's, or that of a round kept as its blend
-/// ([`scx_surface::Procedural::exact_net`]). The band of a round rolled once about a circle
-/// closes on that net as a NURBS face does, and has no period to say so (row `PF11229`: the
-/// rail past its cut, traced on the unrolled net, stayed a turn outside the face).
-fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
-    match s {
-        Surface::Nurbs(n) => Some(n),
-        Surface::Procedural(p) => p.exact_net(),
-        _ => None,
-    }
-}
-
 /// The axis `s` closes on, its length and its domain along it: that of a NURBS face or a round's
-/// band whose net ([`net_of`]) closes exactly ([`closed_axis`]), or an offset's whose
+/// band whose net ([`Surface::exact_net`]) closes exactly ([`closed_axis`]), or an offset's whose
 /// definition has a period along one axis (its base closing smoothly, research 88 `PF960`),
-/// where a closed chamfer's support was a net of it unrolled ([`crate::trace`]).
+/// where a closed chamfer's support was a net of it unrolled ([`crate::trace`]). A round rolled once
+/// about a circle keeps that net and states no period (row `PF11229`: the rail past its cut, traced
+/// on the unrolled net, stayed a turn outside the face).
 fn closed_on(s: &Surface) -> Option<(ParamAxis, f64, Extent1d)> {
-    if let Some(n) = net_of(s) {
+    if let Some(n) = s.exact_net() {
         let (axis, l) = closed_axis(n)?;
         return Some((axis, l, n.knot_vector(axis).domain()));
     }
@@ -330,9 +420,9 @@ fn norm(v: &[f64]) -> f64 {
 /// [`copy_gap`] of the face surface `s` across the axis it closes on ([`closed_axis`]), `0`
 /// for an offset closed by its definition ([`closed_on`]); `None` where `s` does not close or
 /// the gap is not bounded.
-pub(crate) fn home_gap(s: &Surface) -> Option<f64> {
-    if let Some(n) = net_of(s) {
-        let gaps = closings(s).into_iter().flatten();
+fn home_gap(s: &Surface, closings: &Closings) -> Option<f64> {
+    if let Some(n) = s.exact_net() {
+        let gaps = closings.iter().copied().flatten();
         let mut all = None;
         for (axis, l, _) in gaps {
             all = Some(all.unwrap_or(0.0) + copy_gap(n, axis, l)?);
@@ -343,7 +433,7 @@ pub(crate) fn home_gap(s: &Surface) -> Option<f64> {
         // the face is read by its definition, whose period is exact: the copy the rail was
         // traced on is its support's, whose gap the rail's bound carries already
         // (`crate::trace`, research 88 `PF960`)
-        Surface::Procedural(_) => closed_on(s).map(|_| 0.0),
+        Surface::Procedural(_) => closings.iter().flatten().next().map(|_| 0.0),
         _ => None,
     }
 }
@@ -387,10 +477,14 @@ pub(crate) fn past_copies(
         return Ok(Some(0.0));
     };
     // the one axis the support is the face's copies along
-    let copied = closings(face).into_iter().flatten().find(|(axis, _, own)| {
-        let all = n.knot_vector(*axis).domain();
-        all.min() < own.min() && own.max() < all.max()
-    });
+    let copied = Homing::of(face, budget)?
+        .closings
+        .into_iter()
+        .flatten()
+        .find(|(axis, _, own)| {
+            let all = n.knot_vector(*axis).domain();
+            all.min() < own.min() && own.max() < all.max()
+        });
     let Some((axis, _, own)) = copied else {
         return Ok(Some(0.0));
     };
@@ -519,8 +613,10 @@ pub(crate) fn unrolled(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<N
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::interval::round_up;
+    use scx_num::vector2d::Vec2;
     use scx_nurbs::Approach;
 
     /// A bicubic tube: a closed u ring of control rows (the last the first), two v rows.
@@ -667,6 +763,131 @@ mod tests {
             None,
         )
         .unwrap()
+    }
+
+    /// Row `PF11229` (t2 1365O): every place on the copies is taken into the face's own domain, by a
+    /// joint of the copies too. On `[0, 3]` the float after `-3` was taken two lengths on, to
+    /// `3.0000000000000004`: the quotient rounds to 2.
+    #[test]
+    fn a_place_beside_a_joint_of_the_copies_comes_home_inside() {
+        for l in [3.0, core::f64::consts::TAU, 0.1] {
+            let s = Surface::Nurbs(std::sync::Arc::new(thirds(l)));
+            let homing = Homing::read(&s);
+            let home = |x: f64| homing.home(Point2::new(x, 0.5)).unwrap();
+            let lengths = |x: f64| home(x).1.map_or(0.0, |(m, _)| m[0]);
+            // what is inside, its ends too, stays
+            for x in [0.0, 0.25 * l, l] {
+                assert_eq!(home(x), (Point2::new(x, 0.5), None), "{l}: {x}");
+            }
+            // each joint, the floats beside it, and the middles of the outer copies
+            for (x, m) in [
+                (-l, 2.0),
+                ((-l).next_up(), 1.0),
+                (-0.5 * l, 1.0),
+                (0.0_f64.next_down(), 1.0),
+                (l.next_up(), -1.0),
+                (1.5 * l, -1.0),
+                ((2.0 * l).next_down(), -1.0),
+                (2.0 * l, -2.0),
+            ] {
+                assert_eq!(lengths(x), m, "{l}: {x:e}");
+                let (at, moved) = home(x);
+                assert!((0.0..=l).contains(&at.x), "{l}: {x:e} to {:e}", at.x);
+                assert_eq!(at.y, 0.5);
+                // the curve is moved by the same lengths
+                let (m, periods) = moved.unwrap();
+                let row = scx_curve::Line2::new(Point2::new(x, 0.0), Vec2::new(0.0, 1.0)).unwrap();
+                let row = scx_brep::pcurve::shifted(&Curve2::Line(row), m, periods).unwrap();
+                assert!((row.point(0.5).x - at.x).abs() <= 2.0 * f64::EPSILON * l);
+            }
+            // no number of lengths takes these inside: a write refuses them
+            for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX] {
+                assert_eq!(homing.home(Point2::new(x, 0.5)), None, "{l}: {x}");
+                let at = homing.place(Point2::new(x, 0.5)).x;
+                assert_eq!(at.to_bits(), x.to_bits());
+            }
+        }
+    }
+
+    /// Row `PF11229` (t2 1365O): a run over both joints of the copies, cut there, is three pieces
+    /// each of which lies on the face where it is taken home, the one that ends on the cut by its
+    /// middle and not its end. A run on by a whole length more is refused by the guard.
+    #[test]
+    fn a_run_over_both_joints_comes_home_piece_by_piece() {
+        let l = core::f64::consts::TAU;
+        let own = thirds(l);
+        let net = unrolled(&own, ParamAxis::U, l).unwrap();
+        let (face, support) = (
+            Surface::Nurbs(std::sync::Arc::new(own)),
+            Surface::Nurbs(std::sync::Arc::new(net)),
+        );
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut homing = Homing::of(&face, &mut budget).unwrap();
+        let gap = homing.gap(&face, &mut budget, &stop).unwrap().unwrap();
+        let rail = Curve2::Line(
+            scx_curve::Line2::new(Point2::new(0.0, 0.5), Vec2::new(1.0, 0.0)).unwrap(),
+        );
+        for ([a, b], m) in [
+            ([-0.75 * l, 0.0], 1.0),
+            ([0.0, l], 0.0),
+            ([l, 1.75 * l], -1.0),
+        ] {
+            let moved = homing.home(rail.point(0.5 * (a + b))).unwrap().1;
+            assert_eq!(moved.map_or(0.0, |x| x.0[0]), m);
+            let on = moved.map_or(Some(rail.clone()), |(m, periods)| {
+                scx_brep::pcurve::shifted(&rail, m, periods)
+            });
+            let on = on.unwrap();
+            for i in 0..=16 {
+                let t = a + (b - a) * f64::from(i) / 16.0;
+                let off = (face.point(on.point(t)) - support.point(rail.point(t))).length();
+                assert!(off <= gap + 1e-13, "{t}: {off:e} past {gap:e}");
+            }
+        }
+        let mut past = |a: f64, b: f64| {
+            let over = Extent1d::new(a, b).unwrap();
+            past_copies(&face, &support, &rail, over, &mut budget).unwrap()
+        };
+        assert_eq!(past(-0.75 * l, 1.75 * l), Some(0.0));
+        assert_eq!(past(0.0, 3.0 * l), None);
+    }
+
+    /// Row `PF11229` (t2 1365O): the walks of a long band are paid and polled before they are
+    /// made, and made once however many pieces are taken home.
+    #[test]
+    fn a_long_bands_walks_are_paid_for_once() {
+        let rows = 4001_usize;
+        let l = core::f64::consts::TAU;
+        let mut pts = Vec::with_capacity(2 * rows);
+        for i in 0..rows {
+            let t = l * (i % (rows - 1)) as f64 / (rows - 1) as f64;
+            let (s, c) = fmath::sin_cos(t);
+            pts.extend([[c, s, 0.0], [c, s, 1.0]]);
+        }
+        let inner = (0..rows).map(|i| l * i as f64 / (rows - 1) as f64);
+        let u = [0.0].into_iter().chain(inner).chain([l]).collect();
+        let u = KnotVector::new(1, u).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(u, v, Net::new(rows, 2, pts).unwrap(), None).unwrap();
+        let s = Surface::Nurbs(std::sync::Arc::new(net));
+        let stop = Stop::new();
+
+        assert!(Homing::of(&s, &mut Budget::new(100)).is_err());
+        let mut budget = Budget::new(1_000);
+        let mut homing = Homing::of(&s, &mut budget).unwrap();
+        assert!(matches!(
+            homing.gap(&s, &mut budget, &stop),
+            Err(Halt::Exhausted(_))
+        ));
+        let mut budget = Budget::unlimited();
+        let stopped = Stop::new();
+        stopped.set();
+        assert_eq!(homing.gap(&s, &mut budget, &stopped), Err(Halt::Stopped));
+        // refused is not remembered as an answer; an answer is, and costs nothing more
+        let gap = homing.gap(&s, &mut budget, &stop).unwrap().unwrap();
+        assert!(gap > 0.0 && gap < 1e-9, "{gap:e}");
+        let again = homing.gap(&s, &mut Budget::new(0), &stopped).unwrap();
+        assert_eq!(again, Some(gap));
     }
 
     #[test]
@@ -816,7 +1037,10 @@ mod tests {
                 let gap = copy_gap(&n, axis, 1.0).unwrap();
                 assert_eq!(gap, one, "{w:?} {axis:?}");
                 assert_eq!(
-                    home_gap(&Surface::Nurbs(std::sync::Arc::new(n.clone()))),
+                    {
+                        let s = Surface::Nurbs(std::sync::Arc::new(n.clone()));
+                        home_gap(&s, &closings(&s))
+                    },
                     Some(gap)
                 );
                 let long = unrolled(&n, axis, 1.0).unwrap();
