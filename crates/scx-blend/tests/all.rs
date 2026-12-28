@@ -349,6 +349,7 @@ mod notch_ball_zone;
 mod notch_boss_seam;
 mod notch_cap_outline;
 mod notch_equal_rounds;
+mod notch_that_narrows;
 mod notch_wall_rim;
 mod nurbs_ball_mitre;
 mod nurbs_rim_chamfer;

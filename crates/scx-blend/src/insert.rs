@@ -9602,7 +9602,14 @@ pub(crate) fn faces_refused(plan: &Plan, chain: usize, cause: GeomError) -> Inse
 /// `cause` naming `fits` in place of its own fit (an End's refusal of [`radius_fit`]).
 fn with_fit(cause: GeomError, fits: f64) -> GeomError {
     match cause {
-        GeomError::PastSideEdge { edge, face, .. } => GeomError::PastSideEdge { edge, face, fits },
+        GeomError::PastSideEdge {
+            edge, face, end, ..
+        } => GeomError::PastSideEdge {
+            edge,
+            face,
+            fits,
+            end,
+        },
         GeomError::OverflowsSideEdge { edge, face, .. } => {
             GeomError::OverflowsSideEdge { edge, face, fits }
         }
@@ -16206,7 +16213,8 @@ fn passes(
                 // NURBS, or whose cut by it is not traced, is blended with the walls at its
                 // edge's ends on their planes
                 if let InsertError::Geom {
-                    cause: GeomError::RunOut { edge, face } | GeomError::RibTrace { edge, face, .. },
+                    cause:
+                        GeomError::RunOut { edge, face, .. } | GeomError::RibTrace { edge, face, .. },
                     ..
                 } = &e
                     && let Some(on_planes) =
@@ -19424,6 +19432,20 @@ fn once(
             }
         }
     })
+    .or_else(|e| {
+        // a rail past the far end of its side edge on a curved wall (row PF11201); an edge the
+        // trim is not for, no line between two planes, keeps the size named
+        if !built {
+            return Err(e);
+        }
+        let Some(o) = crate::end_fits::past_side_edge(body, plan, &e, budget, cx.stop)? else {
+            return Err(e);
+        };
+        match crate::crease::crease(body, plan, asks, o, budget, cx) {
+            Err(InsertError::Unrolled { .. }) => Err(e),
+            made => made,
+        }
+    })
     .map_err(|e| match (two, plane) {
         (Some(vertex), _) if e.kind() == ErrorKind::Unsupported => InsertError::EndFaces {
             vertex,
@@ -22410,6 +22432,7 @@ fn nothing_between(
                 cause: GeomError::RunOut {
                     edge: x.edge,
                     face: x.face,
+                    end: Some(x.vertex),
                 },
             });
         }
@@ -43824,6 +43847,7 @@ mod fit_named {
                         edge,
                         face,
                         fits: 0.99,
+                        end: vertex,
                     },
                 },
                 r,
@@ -44462,6 +44486,7 @@ mod fit_named {
     #[test]
     fn a_fit_in_another_size_is_not_read() {
         let (edge, face) = (EdgeId::from_raw(3), FaceId::from_raw(2));
+        let vertex = VertexId::from_raw(0);
         let collapses = trace(TraceError::OffsetCollapses {
             edge,
             face,
@@ -44475,6 +44500,7 @@ mod fit_named {
                 edge,
                 face,
                 fits: 0.99,
+                end: vertex,
             },
         };
         assert_eq!(named_fit(&past, FitIn::ChordWidth, 1.0), None);

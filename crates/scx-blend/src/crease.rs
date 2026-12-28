@@ -1131,7 +1131,10 @@ pub(crate) fn narrow_ends(
 /// The cap of the straight blend `r` run on across its end face `g` at `v`
 /// ([`crate::narrow_end::run_out`]); `None` for a turned round, or an end that meets another
 /// chamfer of the same request, which is cut on the end face's plane, the corner of both (row
-/// PF7628): a cap past it would stand proud of the other chamfer.
+/// PF7628): a cap past it would stand proud of the other chamfer. `None` too on a curved wall that the
+/// edge runs into the hollow of (row PF11201: a notch that narrows down, less deep than the
+/// chamfer): the body stands all round that hollow, and a cap past the wall's foot would leave a step
+/// in it. The blend ends on the wall carried on, as a round does.
 ///
 /// # Errors
 ///
@@ -1157,7 +1160,13 @@ fn narrow_cap(
         edge: r.edge,
         round: circle.is_some(),
     };
-    crate::narrow_end::run_out(body, &sec, g, flats, tol)
+    let narrow = crate::narrow_end::run_out(body, &sec, g, flats, tol)?;
+    let hollow = |cap: &crate::narrow_end::RunOut| {
+        cap.on.is_none()
+            && end_wall(body, r, v, at, g, None)
+                .is_some_and(|c| c.end_wall.is_some_and(|w| !w.inside))
+    };
+    Ok(narrow.filter(|cap| !hollow(cap)))
 }
 
 /// Concave turned rounds whose rail runs off a plane square to the axis across a convex rim
