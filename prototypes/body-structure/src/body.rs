@@ -15,7 +15,9 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::model::{geo, Edge, Face, FaceCells, Geo, Loop, Source, Use, Vertex, CURVE_LEN, SURFACE_LEN, TRIM_LEN};
+use crate::model::{
+    geo, Edge, Face, FaceCells, Geo, Loop, Source, Use, Vertex, CURVE_LEN, SURFACE_LEN, TRIM_LEN,
+};
 use crate::table::{Chunked, Plain, Table, Trie, WholeCow};
 
 /// A kind of table, so a body layout can be built over any of them.
@@ -53,7 +55,9 @@ impl Family for TrieF {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FaceFate {
     /// Same id; `geometry` true when its surface changed, false when only its boundary did.
-    Modified { geometry: bool },
+    Modified {
+        geometry: bool,
+    },
     /// Replaced by these faces (the first keeps the input's id).
     SplitInto(Vec<u32>),
     /// Absorbed into this face.
@@ -106,11 +110,17 @@ pub trait Body: Clone + Send + Sync + Sized + 'static {
 
     /// A draft sharing everything with this body.
     fn edit(&self) -> Draft<Self> {
-        Draft { body: self.clone(), touched: BTreeMap::new() }
+        Draft {
+            body: self.clone(),
+            touched: BTreeMap::new(),
+        }
     }
     /// A draft that takes the body: unshared parts are written in place.
     fn into_draft(self) -> Draft<Self> {
-        Draft { body: self, touched: BTreeMap::new() }
+        Draft {
+            body: self,
+            touched: BTreeMap::new(),
+        }
     }
     /// Cell read: the face's box (filled on first read).
     fn bbox(&self, f: u32) -> [f64; 6] {
@@ -183,7 +193,8 @@ impl<B: Body> Draft<B> {
         }
         let mut faces = BTreeSet::new();
         for &e in &edges {
-            self.body.set_curve(e, geo(CURVE_LEN, salt + e as f64), 2e-7);
+            self.body
+                .set_curve(e, geo(CURVE_LEN, salt + e as f64), 2e-7);
             faces.extend(self.body.edge(e).faces);
         }
         for &f in &faces {
@@ -208,7 +219,12 @@ pub struct TableBody<F: Family> {
 
 impl<F: Family> Clone for TableBody<F> {
     fn clone(&self) -> Self {
-        Self { faces: self.faces.clone(), loops: self.loops.clone(), edges: self.edges.clone(), verts: self.verts.clone() }
+        Self {
+            faces: self.faces.clone(),
+            loops: self.loops.clone(),
+            edges: self.edges.clone(),
+            verts: self.verts.clone(),
+        }
     }
 }
 
@@ -238,7 +254,12 @@ impl<F: Family> Body for TableBody<F> {
     }
     fn face_edges(&self, f: u32, out: &mut Vec<u32>) {
         for &l in &must!(self.faces.get(f as usize)).loops {
-            out.extend(must!(self.loops.get(l as usize)).uses.iter().map(|u| u.edge));
+            out.extend(
+                must!(self.loops.get(l as usize))
+                    .uses
+                    .iter()
+                    .map(|u| u.edge),
+            );
         }
     }
     #[inline]
@@ -263,7 +284,12 @@ impl<F: Family> Body for TableBody<F> {
     fn trims(&self, f: u32) -> Vec<&[f64]> {
         let mut t = Vec::new();
         for &l in &must!(self.faces.get(f as usize)).loops {
-            t.extend(must!(self.loops.get(l as usize)).uses.iter().map(|u| &*u.trim));
+            t.extend(
+                must!(self.loops.get(l as usize))
+                    .uses
+                    .iter()
+                    .map(|u| &*u.trim),
+            );
         }
         t
     }
@@ -290,7 +316,11 @@ impl<F: Family> Body for TableBody<F> {
             let face = must!(self.faces.get(f as usize));
             let lp = must!(self.loops.get(face.loops[0] as usize));
             let e = self.edge(lp.uses[k % lp.uses.len()].edge);
-            f = if e.faces[0] == f { e.faces[1] } else { e.faces[0] };
+            f = if e.faces[0] == f {
+                e.faces[1]
+            } else {
+                e.faces[0]
+            };
         }
         f
     }
@@ -348,7 +378,11 @@ pub struct FaceBody<F: Family> {
 
 impl<F: Family> Clone for FaceBody<F> {
     fn clone(&self) -> Self {
-        Self { faces: self.faces.clone(), edges: self.edges.clone(), verts: self.verts.clone() }
+        Self {
+            faces: self.faces.clone(),
+            edges: self.edges.clone(),
+            verts: self.verts.clone(),
+        }
     }
 }
 
@@ -377,11 +411,24 @@ impl<F: Family> Body for FaceBody<F> {
             .faces
             .into_iter()
             .map(|f| {
-                let ls = f.loops.iter().map(|&l| must!(loops[l as usize].take()).uses).collect();
-                Arc::new(FaceRecord { loops: ls, surface: f.surface, tol: f.tol, cells: FaceCells::default() })
+                let ls = f
+                    .loops
+                    .iter()
+                    .map(|&l| must!(loops[l as usize].take()).uses)
+                    .collect();
+                Arc::new(FaceRecord {
+                    loops: ls,
+                    surface: f.surface,
+                    tol: f.tol,
+                    cells: FaceCells::default(),
+                })
             })
             .collect();
-        Self { faces: Table::from_vec(faces), edges: Table::from_vec(s.edges), verts: Table::from_vec(s.verts) }
+        Self {
+            faces: Table::from_vec(faces),
+            edges: Table::from_vec(s.edges),
+            verts: Table::from_vec(s.verts),
+        }
     }
     fn n_faces(&self) -> usize {
         self.faces.len()
@@ -411,7 +458,11 @@ impl<F: Family> Body for FaceBody<F> {
         &self.rec(f).cells
     }
     fn trims(&self, f: u32) -> Vec<&[f64]> {
-        self.rec(f).loops.iter().flat_map(|l| l.iter().map(|u| &*u.trim)).collect()
+        self.rec(f)
+            .loops
+            .iter()
+            .flat_map(|l| l.iter().map(|u| &*u.trim))
+            .collect()
     }
     fn traverse(&self) -> f64 {
         let mut s = 0.0;
@@ -435,7 +486,11 @@ impl<F: Family> Body for FaceBody<F> {
         for k in 0..steps {
             let l = &self.rec(f).loops[0];
             let e = self.edge(l[k % l.len()].edge);
-            f = if e.faces[0] == f { e.faces[1] } else { e.faces[0] };
+            f = if e.faces[0] == f {
+                e.faces[1]
+            } else {
+                e.faces[0]
+            };
         }
         f
     }
