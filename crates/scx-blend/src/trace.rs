@@ -7071,8 +7071,8 @@ fn run<R: Reach>(
                 Support::new(Arc::new(surface), side, placeholder(seed)?).on_spindle()
             }
             // so is an earlier round about a hole narrower than twice its ball, whose support is
-            // its net (row PF11237)
-            None if of_round && rims.promotes() => {
+            // its net, for a chamfer (row PF11237)
+            None if of_round && section == Section::Chord && rims.promotes() => {
                 Support::new(Arc::new(surface), side, placeholder(seed)?).on_spindle_of(s)
             }
             _ => Support::new(Arc::new(surface), side, placeholder(seed)?),

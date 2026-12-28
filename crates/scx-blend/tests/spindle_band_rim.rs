@@ -86,12 +86,17 @@ fn edge_through(b: &Brep, p: Point3) -> EdgeId {
 
 /// The drum with its ceiling's edge rounded.
 fn drum(place: &Frame) -> Brep {
+    drum_of(place, F)
+}
+
+/// [`drum`] with the ceiling's edge rounded `f`.
+fn drum_of(place: &Frame, f: f64) -> Brep {
     let doc = Document::default();
     let solid = cylinder(&at(place, 2.0, 0.0), mm(10.0), mm(20.0), &doc);
     let pocket = cone(&at(place, 0.0, 0.0), [mm(10.0), mm(2.5)], mm(15.0), &doc);
     let b = cut(&solid.unwrap().body, &pocket.unwrap().body);
     let e = edge_through(&b, place.to_world(Point3::new(0.0, 2.5, 15.0)));
-    rounded(&b, vec![e], F, Proofs::Prove)
+    rounded(&b, vec![e], f, Proofs::Prove)
 }
 
 /// `b` with the hole, its seam `turn` degrees round.
@@ -103,8 +108,13 @@ fn holed(b: &Brep, place: &Frame, turn: f64) -> Brep {
 
 /// `b` with a post of the hole's radius hanging from the ceiling to `z = 10`.
 fn posted(b: &Brep, place: &Frame) -> Brep {
+    posted_of(b, place, HOLE, 0.0)
+}
+
+/// [`posted`] with a post of `radius`, its seam `turn` degrees round.
+fn posted_of(b: &Brep, place: &Frame, radius: f64, turn: f64) -> Brep {
     let doc = Document::default();
-    let post = cylinder(&at(place, 10.0, 0.0), mm(HOLE), mm(10.0), &doc);
+    let post = cylinder(&at(place, 10.0, turn), mm(radius), mm(10.0), &doc);
     join(b, &post.unwrap().body, BooleanOp::Union)
 }
 
@@ -322,4 +332,46 @@ fn a_chamfer_on_the_band_is_its_closed_form_turned_and_far_out() {
     each_chamfer(&turned, &[0.5, 2.9], 2e-6);
     let far = Frame::new(Point3::new(2e3, -3e3, 1e3), z, Vec3::X).unwrap();
     each_chamfer(&far, &[1.0], 2e-4);
+}
+
+/// The first round's ball passes its axis at 1.5451: the round of 1.545 is a ring torus, the next a
+/// spindle's band. A chamfer at the foot of a post of radius 2 is the same on both but for what the
+/// two rounds differ by. The figures are the reporter's.
+#[test]
+fn a_chamfer_is_the_same_on_a_ring_and_on_a_spindles_band() {
+    const POST: f64 = 2.0;
+    for (f, want) in [(1.545, 4_856.433_522), (1.5451, 4_856.433_752)] {
+        let b = posted_of(&drum_of(&Frame::WORLD, f), &Frame::WORLD, POST, 0.0);
+        let m = 2.5 - 0.5 * f * (5.0_f64.sqrt() - 1.0);
+        let z = 15.0 - f + (f * f - (POST - m) * (POST - m)).sqrt();
+        let foot = edge_through(&b, Point3::new(-POST, 0.0, z));
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let got = chamfered(&b, foot, 0.6, proofs);
+            holds(&got, want, 2e-6, &format!("{f}, {proofs:?}"));
+        }
+    }
+}
+
+/// The foot in two arcs, the post's seam away from the band's: one chamfer all round. The edge is
+/// stored as a spline 5e-8 off its circle, and the cone is read off it at an arc's middle, so the
+/// volume may be off by that over the cone's 90 or so square millimetres.
+#[test]
+fn a_chamfer_of_a_foot_in_two_arcs_is_its_closed_form() {
+    let (_, z) = rim();
+    for turn in [35.13_f64, 180.0, 270.0] {
+        let b = posted_of(&drum(&Frame::WORLD), &Frame::WORLD, HOLE, turn);
+        let (s, c) = fmath::sin_cos((0.5 * turn).to_radians());
+        let foot = edge_through(&b, Point3::new(HOLE * c, HOLE * s, z));
+        for d in [0.01, 1.0, 2.9, 2.92] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let got = chamfered(&b, foot, d, proofs);
+                holds(
+                    &got,
+                    chamfer_volume(d),
+                    5e-6,
+                    &format!("{turn}, {d}, {proofs:?}"),
+                );
+            }
+        }
+    }
 }

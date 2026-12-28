@@ -99,8 +99,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::blend::{Blend, ExactRound, Section, Size as DefSize, StationCache, Support};
 use scx_surface::{
-    Aim, Closest, Contact, CurveSurfaceHit, GapError, Short, Sphere, StandIn, Surface,
-    SurfaceError, curve_curve_gap, intersect_curve, pcurve_edge_gap, pcurve_of, pcurve_through,
+    Aim, Closest, Contact, CurveSurfaceHit, GapError, PcurveAim, PcurveFitError, Short, Sphere,
+    StandIn, Surface, SurfaceError, curve_curve_gap, intersect_curve, pcurve_edge_gap, pcurve_of,
+    pcurve_through, spline_pcurve,
 };
 
 use crate::leave::{self, Candidate};
@@ -545,20 +546,33 @@ impl<'a> Rim<'a> {
     /// Whether an edge of `face` other than `own` has a NURBS or a procedural face across;
     /// `None` where the face's edges other than `own` fail to list (a missing face across).
     /// A face whose every edge failed to list is listed without `own`, as it may be the
-    /// one that failed.
-    fn nurbs_of(&self, body: &Brep, own: &LinkEdge<'_>, face: FaceId) -> Option<bool> {
+    /// one that failed. The edges `beside` are passed over ([`Ask::passed_over`]).
+    fn nurbs_of(
+        &self,
+        body: &Brep,
+        own: &LinkEdge<'_>,
+        beside: [Option<EdgeId>; 2],
+        face: FaceId,
+    ) -> Option<bool> {
+        let other = |e: EdgeId| !own.covers(e) && !beside.contains(&Some(e));
         match &self.cands {
-            Some(_) => Some(self.nurbs.iter().any(|e| !own.covers(*e))),
+            Some(_) => Some(self.nurbs.iter().any(|e| other(*e))),
             None => leave::candidates_beside(body, own, face)
                 .ok()
-                .map(|cs| cs.iter().any(|c| !c.across.is_analytic())),
+                .map(|cs| (cs.iter()).any(|c| other(c.edge) && !c.across.is_analytic())),
         }
     }
 
     /// Whether the closed-form run gives way on `face` for a NURBS or procedural face across
     /// another edge (row `BL7n`): `true` too where the edges fail to list, as the run then does.
-    fn nurbs(&self, body: &Brep, own: &LinkEdge<'_>, face: FaceId) -> bool {
-        self.nurbs_of(body, own, face) != Some(false)
+    fn nurbs(
+        &self,
+        body: &Brep,
+        own: &LinkEdge<'_>,
+        beside: [Option<EdgeId>; 2],
+        face: FaceId,
+    ) -> bool {
+        self.nurbs_of(body, own, beside, face) != Some(false)
     }
 
     /// The face's edges other than `own` a rail boxed `rail` may cut (module docs), in the
@@ -648,6 +662,19 @@ pub(crate) struct Ask<'a, 'r> {
     pub(crate) seeds: [Point2; 2],
     pub(crate) blend: &'a Blend,
     pub(crate) tol: f64,
+}
+
+impl Ask<'_, '_> {
+    /// The links' edges across the joins, where a support is a spindle's band (row `PF11237`):
+    /// each arc of a rim in several has the band across its neighbour's edge too. That alone does
+    /// not turn the closed run away; [`crossings`] still proves the rail clear of those edges.
+    fn passed_over(&self) -> [Option<EdgeId>; 2] {
+        if self.blend.supports().iter().any(|s| s.spindle().is_some()) {
+            self.beside
+        } else {
+            [None; 2]
+        }
+    }
 }
 
 /// A closed-form run, ready for [`crate::Run`].
@@ -849,6 +876,7 @@ pub(crate) fn run(
     let Some(Shape {
         rails: rails3,
         bound,
+        strays,
         scale,
         round,
         pole,
@@ -869,6 +897,7 @@ pub(crate) fn run(
     }
     // a net read as wide as the ball stands off it by its own fit, which the bound counts: under
     // Prove a side's round is a net to 6e-8 of the canal it stands for (row PF7913)
+    fit += strays;
     let held = fit == 0.0 || bound <= NET_SHARE * ask.tol;
     if !(held && bound - fit <= most_bound(ask.tol, scale)) {
         return Ok(None);
@@ -936,7 +965,7 @@ pub(crate) fn run(
         // A hit with a NURBS or procedural face needs the general trace's
         // certified system (row `BL7n`). With a pole there may be no march.
         // Let `crossings` prove the remaining rail clear of such edges.
-        if pole.is_none() && rim.nurbs(ask.body, &ask.edge, face) {
+        if pole.is_none() && rim.nurbs(ask.body, &ask.edge, ask.passed_over(), face) {
             return Ok(None);
         }
         let own;
@@ -1079,6 +1108,15 @@ pub(crate) fn run(
                 budget.charge(1)?;
                 match pcurve_of(rail, s.surface(), over, res) {
                     Ok(pc) => pc,
+                    // a coaxial circle on a round's net that is a spindle's band: its rows are
+                    // rational arcs, whose parameter runs unevenly along the circle
+                    Err(_) if s.spindle().is_some() => {
+                        let Some(pc) = fitted_on(rail, s.surface(), over, res, budget, stop)?
+                        else {
+                            return Ok(None);
+                        };
+                        pc
+                    }
                     // a still ball's circle inside a NURBS round's domain
                     Err(_) if matches!(s.surface(), Surface::Nurbs(_)) => {
                         let mid = rail.point(over.mid());
@@ -1219,6 +1257,26 @@ fn traced_on(
     }
 }
 
+/// The pcurve of the coaxial circle `rail` on a spindle's band (row `PF11237`), fitted within the
+/// tolerance with a certified bound ([`spline_pcurve`]), as the rail writer fits it on such a net.
+/// `None` where no fit is certified: the run then is not closed form.
+fn fitted_on(
+    rail: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Curve2>, TraceError> {
+    let aim = PcurveAim::within(res.approx().mm());
+    match spline_pcurve(rail, surface, over, aim, res, budget, stop) {
+        Ok(fit) => Ok(Some(fit.curve())),
+        Err(PcurveFitError::Exhausted(e)) => Err(TraceError::Exhausted(e)),
+        Err(PcurveFitError::Stopped) => Err(TraceError::Stopped),
+        Err(_) => Ok(None),
+    }
+}
+
 /// One rail of a closed-form run: the spine's rigid copy through its foot, or the one point
 /// its foot stays at (a pole of the round).
 enum Rail3 {
@@ -1230,6 +1288,9 @@ enum Rail3 {
 struct Shape {
     rails: Vec<Rail3>,
     bound: f64,
+    /// What of `bound` is how far the spine, a spline, strays from its circle, at the rails'
+    /// radius ([`strayed`]): geometry, not rounding ([`Closed::fit`]). Naught for any other.
+    strays: f64,
     /// The largest distance of the rails' points from the origin, at least: the bound's
     /// rounding term is read at it ([`rounding`]).
     scale: f64,
@@ -1313,6 +1374,7 @@ fn ball(
     Ok(Some(Shape {
         rails: rails3,
         bound: up(2.0 * bound + rounding(scale)),
+        strays: 0.0,
         scale,
         round: None,
         pole: None,
@@ -1602,6 +1664,7 @@ fn dome(
     Ok(Some(Shape {
         rails: rails3,
         bound,
+        strays: 0.0,
         scale,
         round: Some(round),
         pole: Some(Pole {
@@ -1696,6 +1759,7 @@ fn apex(
     Ok(Some(Shape {
         rails: rails3,
         bound,
+        strays: 0.0,
         scale,
         round: Some(ExactRound::Cone(cone)),
         pole: Some(Pole {
@@ -1820,7 +1884,10 @@ fn chord(
     };
     // a NURBS face across a support turns the run back to the general trace (below), so
     // that is known before any work is spent on the shape
-    let nurbs = |face: FaceId| ask.rims.rim(face).nurbs_of(ask.body, &ask.edge, face) == Some(true);
+    let nurbs = |face: FaceId| {
+        let rim = ask.rims.rim(face);
+        rim.nurbs_of(ask.body, &ask.edge, ask.passed_over(), face) == Some(true)
+    };
     if ask.faces.iter().any(|&face| nurbs(face)) {
         return Ok(None);
     }
@@ -1874,6 +1941,7 @@ fn chord(
         (None, None) => return Ok(None),
     };
     let [lo, hi] = ask.lims;
+    let mut strays = 0.0_f64;
     let mut rails3 = Vec::with_capacity(2);
     let mut scale = offsets[0]
         .abs()
@@ -1915,6 +1983,14 @@ fn chord(
         let Some(rail) = copy else {
             return Ok(None);
         };
+        // on a spindle's band the edge is a spline 5e-8 off its circle, and its copy is that
+        // much off at the rail's radius (row PF11237)
+        if s.spindle().is_some()
+            && let Some((o, z, _)) = axis
+        {
+            budget.charge(1)?;
+            strays = strays.max(strayed(&rail, (o, z), [lo, ask.tm, hi]));
+        }
         for t in [lo, ask.tm, hi] {
             let p = rail.point(t);
             let Some(c) = centre.at(spine.point(t)) else {
@@ -1946,9 +2022,11 @@ fn chord(
         }
         rails3.push(Rail3::Curve(rail));
     }
+    bound = bound.max(strays);
     Ok(Some(Shape {
         rails: rails3,
         bound: up(2.0 * bound + rounding(scale)),
+        strays: 2.0 * strays,
         scale,
         round: None,
         pole: None,
@@ -2270,6 +2348,28 @@ pub(crate) fn coaxial(
     spine.transformed(&map).ok().map(|(c, _)| c)
 }
 
+/// How far the coaxial copy `rail` ([`coaxial`]) strays, in height or radius about the axis through
+/// `o` along the unit `z`, from its circle through its point at `tm`: the most seen at
+/// [`COAXIAL_CHECKS`] + 1 stations from `lo` to `hi`. Naught for a circle's copy, which is one. It
+/// opens the closed run and proves nothing: each rail is proved on its face when it is written.
+fn strayed(rail: &Curve, (o, z): (Point3, Vec3), [lo, tm, hi]: [f64; 3]) -> f64 {
+    if !matches!(rail, Curve::Nurbs(_)) {
+        return 0.0;
+    }
+    let split = |t: f64| {
+        let q = rail.point(t) - o;
+        let h = q.dot(z);
+        (h, (q - z * h).length())
+    };
+    let (h0, r0) = split(tm);
+    (0..=COAXIAL_CHECKS)
+        .map(|i| {
+            let (h, r) = split(lo + (hi - lo) * f64::from(i) / f64::from(COAXIAL_CHECKS));
+            (h - h0).abs().max((r - r0).abs())
+        })
+        .fold(0.0, f64::max)
+}
+
 /// The most edges a face may have for its rails to be cut with every one, unboxed: boxing
 /// a surface costs about what cutting it does, so the tree pays only on a face of many.
 const FEW_EDGES: usize = 16;
@@ -2431,6 +2531,23 @@ fn crossings(
                 // face between it and those edges is a ring of no width (row `BL57`). Its
                 // overlap with the face across those edges is theirs, read with any other
                 // edge of the face onto that one
+                continue;
+            }
+            if matches!(h, CurveSurfaceHit::Overlap { .. })
+                && clear_but_at_joins(
+                    rail,
+                    reach,
+                    accounts_for(ask.body, ask.joins, ask.beside, c),
+                    c,
+                    ask.tol,
+                    bound,
+                    budget,
+                    stop,
+                )?
+            {
+                // the face across is tangent there, so the rail is on its surface within the
+                // resolution while still well off the edge (row PF11237: a chamfer that ends
+                // 0.001 short of a round's far rim): it crosses nothing there
                 continue;
             }
             if let CurveSurfaceHit::Point {
