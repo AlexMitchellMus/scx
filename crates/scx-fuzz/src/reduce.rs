@@ -2,7 +2,8 @@
 //! Making a finding's input smaller while it stays the same finding.
 
 use std::fs;
-use std::path::Path;
+use std::io::{ErrorKind, Seek, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use scx_fuzz::mutate::{records, tokens};
@@ -16,15 +17,26 @@ fn finding(target: Target, file: &Path) -> Result<Option<String>, String> {
         .arg(file)
         .output()
         .map_err(|e| e.to_string())?;
-    let said = String::from_utf8_lossy(&out.stdout);
-    Ok(match out.status.code() {
-        Some(0) => None,
-        Some(1) => said
+    match out.status.code() {
+        Some(0) => Ok(None),
+        Some(1) => String::from_utf8_lossy(&out.stdout)
             .lines()
-            .find_map(|l| l.strip_prefix("FOUND ")?.split(':').next())
-            .map(str::to_owned),
-        _ => Some(out.status.to_string()),
-    })
+            .find_map(|line| line.strip_prefix("FOUND ")?.split_once(": "))
+            .filter(|(name, _)| !name.is_empty())
+            .map(|(name, _)| Some(name.to_owned()))
+            .ok_or_else(|| "replay exited 1 without naming a finding".to_owned()),
+        // Only a signal has no exit code. In particular, 2 means replay itself failed.
+        None => Ok(Some(out.status.to_string())),
+        Some(code) => {
+            let detail = String::from_utf8_lossy(&out.stderr);
+            let mut error = format!("replay exited {code}");
+            if !detail.trim().is_empty() {
+                error.push_str(": ");
+                error.push_str(detail.trim());
+            }
+            Err(error)
+        }
+    }
 }
 
 /// Leaves out runs of `pieces`, shorter and shorter, while `same` holds of the rest.
@@ -49,19 +61,45 @@ fn without(
     Ok(pieces)
 }
 
-/// Writes to `out` a smaller input than `file` with the same finding: records left out, then
-/// tokens.
-pub fn reduce(target: Target, file: &Path, out: &Path) -> Result<ExitCode, String> {
-    let bytes = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let mut text = String::from_utf8_lossy(&bytes).into_owned();
-    let write = |t: &str| fs::write(out, t).map_err(|e| format!("{}: {e}", out.display()));
-    write(&text)?;
-    let want = finding(target, out)?.ok_or("no finding in this file")?;
-    println!("{want}: {} bytes", text.len());
-    let mut same = |t: &str| {
-        write(t)?;
-        Ok(finding(target, out)?.as_ref() == Some(&want))
+/// Keep the scratch file on the same filesystem as the output for the final rename.
+fn scratch(out: &Path) -> Result<(PathBuf, fs::File), String> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    for n in 0..100 {
+        let mut name = out.as_os_str().to_owned();
+        name.push(format!(".reduce-{}-{n}", std::process::id()));
+        let path = PathBuf::from(name);
+        match options.open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+    Err(format!("no free scratch file for {}", out.display()))
+}
+
+/// Leave out records, then tokens. Only the scratch file sees the rejected candidates.
+fn smaller(
+    target: Target,
+    mut text: String,
+    path: &Path,
+    mut file: fs::File,
+) -> Result<(String, usize), String> {
+    let mut replay = |t: &str| {
+        file.rewind()
+            .and_then(|()| file.set_len(0))
+            .and_then(|()| file.write_all(t.as_bytes()))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        finding(target, path)
     };
+    let want = replay(&text)?.ok_or("no finding in this file")?;
+    println!("{want}: {} bytes", text.len());
+    let mut same = |t: &str| Ok(replay(t)?.as_ref() == Some(&want));
     let cut = |t: &str, ends: Vec<usize>| {
         let mut from = 0;
         let mut v = Vec::new();
@@ -79,7 +117,25 @@ pub fn reduce(target: Target, file: &Path, out: &Path) -> Result<ExitCode, Strin
     text = without(cut(&text, ends), &mut same)?.concat();
     let ends = tokens(text.as_bytes()).iter().map(|(_, r)| r.end).collect();
     text = without(cut(&text, ends), &mut same)?.concat();
-    write(&text)?;
-    println!("{want}: {} bytes in {}", text.len(), out.display());
-    Ok(ExitCode::SUCCESS)
+    // The last attempt may have failed. Check the exact bytes about to be kept.
+    if !same(&text)? {
+        return Err(format!("the reduced input no longer reproduces {want}"));
+    }
+    Ok((want, text.len()))
+}
+
+/// Replace `out` only once the reduced input has reproduced the original finding.
+pub fn reduce(target: Target, file: &Path, out: &Path) -> Result<ExitCode, String> {
+    let bytes = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let (path, scratch) = scratch(out)?;
+    let result = smaller(target, text, &path, scratch).and_then(|(want, len)| {
+        fs::rename(&path, out).map_err(|e| format!("{}: {e}", out.display()))?;
+        println!("{want}: {len} bytes in {}", out.display());
+        Ok(ExitCode::SUCCESS)
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(&path);
+    }
+    result
 }

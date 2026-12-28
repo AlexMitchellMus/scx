@@ -236,7 +236,81 @@ fn a_reduced_input_keeps_its_finding() {
     );
     std::fs::write(&file, long).unwrap();
     let (file, small) = (file.to_str().unwrap(), small.to_str().unwrap());
+    for old in [false, true] {
+        if old {
+            std::fs::write(small, "old case").unwrap();
+        }
+        let out = scx_fuzz(&["reduce", "trap", file, small]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert_eq!(std::fs::read_to_string(small).unwrap(), "RULE");
+        let replay = scx_fuzz(&["replay", "trap", small]);
+        assert_eq!(replay.status.code(), Some(1), "{replay:?}");
+        assert!(replay.stdout.starts_with(b"FOUND trap: "));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    }
+}
+
+/// Removing the first record leaves a different finding. It must not be accepted.
+#[test]
+fn another_finding_does_not_count() {
+    let dir = dir("reduce-name");
+    let (file, small) = (dir.join("input.step"), dir.join("small.step"));
+    std::fs::write(&file, "PANIC;RULE").unwrap();
+    let (file, small) = (file.to_str().unwrap(), small.to_str().unwrap());
     let out = scx_fuzz(&["reduce", "trap", file, small]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
-    assert_eq!(std::fs::read_to_string(small).unwrap(), "RULE");
+    assert_eq!(std::fs::read_to_string(small).unwrap(), "PANIC");
+}
+
+#[test]
+fn a_failed_reduction_leaves_the_destination_alone() {
+    for (text, error) in [
+        ("", "no finding in this file"),
+        ("EXIT2", "replay exited 2"),
+        // The original gives a finding. Removing the first record makes replay fail.
+        ("RULE;EXIT2", "replay exited 2"),
+    ] {
+        for old in [false, true] {
+            let dir = dir("failed-reduction");
+            let (file, small) = (dir.join("input.step"), dir.join("small.step"));
+            std::fs::write(&file, text).unwrap();
+            if old {
+                std::fs::write(&small, "RULE").unwrap();
+            }
+            let out = scx_fuzz(&[
+                "reduce",
+                "trap",
+                file.to_str().unwrap(),
+                small.to_str().unwrap(),
+            ]);
+            assert_eq!(out.status.code(), Some(2), "{text}: {out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains(error),
+                "{text}: {out:?}"
+            );
+            if old {
+                assert_eq!(std::fs::read(&small).unwrap(), b"RULE");
+            } else {
+                assert!(!small.try_exists().unwrap());
+            }
+            assert_eq!(
+                std::fs::read_dir(&dir).unwrap().count(),
+                1 + usize::from(old)
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_signal_is_still_a_finding() {
+    let dir = dir("reduce-signal");
+    let (file, small) = (dir.join("input.step"), dir.join("small.step"));
+    std::fs::write(&file, "STACK").unwrap();
+    let (file, small) = (file.to_str().unwrap(), small.to_str().unwrap());
+    let signal = scx_fuzz(&["replay", "trap", file]).status;
+    assert_eq!(signal.code(), None);
+    let out = scx_fuzz(&["reduce", "trap", file, small]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(scx_fuzz(&["replay", "trap", small]).status, signal);
 }
