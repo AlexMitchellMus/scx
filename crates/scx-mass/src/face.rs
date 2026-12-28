@@ -60,7 +60,7 @@ use std::sync::Arc;
 use crate::bands::Bands;
 use crate::breaks::{
     Dir, Extent, SHORT, base_v, cell_lines, crossing_samples, crossings, curve_breaks, excursions,
-    surface_breaks,
+    strip_lines, surface_breaks,
 };
 use crate::closure::{self, EdgeRail, FaceRail, Strip};
 use crate::error::{MassDefect, MassError, MassUnsupported};
@@ -1594,6 +1594,19 @@ impl Cell {
         let u = match (lines.first(), lines.last()) {
             (Some(&first), _) if u < first && sliver(first, start) => first,
             (_, Some(&last)) if u >= last && last < end && sliver(last, end) => last.next_down(),
+            _ => u,
+        };
+        Self::of(lines, u)
+    }
+
+    /// The cell as [`Self::within`], for a window of a strip beside a trim whose `lines` are taken
+    /// `du` past the face's extent: a line within `du` of an end of the extent is that end,
+    /// whichever side of it the end rounds to or if it is the line itself, and the window is in the
+    /// face's own cell. So a strip along the crease a face ends on is never read past it.
+    fn beside(lines: &[f64], u: f64, (start, end): (f64, f64), du: f64) -> Self {
+        let u = match (lines.first(), lines.last()) {
+            (Some(&first), _) if u < first && (first - start).abs() <= du => first,
+            (_, Some(&last)) if u >= last && (last - end).abs() <= du => last.next_down(),
             _ => u,
         };
         Self::of(lines, u)
@@ -3204,6 +3217,27 @@ fn attempt(
         .iter()
         .any(|p| p.strip.is_some())
         .then(|| near.rail(surface, shift));
+    // On a net a strip is read from its window's own side of a knot line, as the trims' integrals
+    // are ([`Cell`]): a wall that cuts a face along its crease leaves a trim that rounds to either
+    // side of the line (PF11304). The lines are the face's, found once for all its strips.
+    let past = point_rounding(
+        Point2::new(
+            larger(u_lo.abs(), u_hi.abs()),
+            larger(v_lo.abs(), v_hi.abs()),
+        ),
+        0.0,
+    );
+    let across = if rail.is_some() {
+        let mut lines = |dir, (lo, hi): (f64, f64)| {
+            strip_lines(surface, dir, (lo - past, hi + past), |work| {
+                meter.charge_aside(work)
+            })
+            .map_err(|f| fail(at, f))
+        };
+        (lines(Dir::U, (u_lo, u_hi))?, lines(Dir::V, (v_lo, v_hi))?)
+    } else {
+        (Vec::new(), Vec::new())
+    };
     for (p, (_, len)) in pieces.iter().zip(&sampled) {
         let mut ends = vec![p.lo, p.hi];
         ends.extend(p.breaks());
@@ -3454,6 +3488,11 @@ fn attempt(
             let mut stands = 0.0_f64;
             for w in ends.windows(2) {
                 let [a, b] = *w else { continue };
+                let mid = p.point(0.5 * (a + b));
+                let cells = (
+                    Cell::beside(&across.0, mid.x, (u_lo, u_hi), past),
+                    Cell::beside(&across.1, mid.y, (v_lo, v_hi), past),
+                );
                 let share = len / total * (b - a) / width;
                 let mut floor = [0.0; MAX_COMPONENTS];
                 for (f, s) in floor.iter_mut().zip(&scale) {
@@ -3477,7 +3516,10 @@ fn attempt(
                     meter,
                     |t, out, _| {
                         let rounding = out.rounds.then_some(out.rounding);
-                        let at = p.at(t);
+                        let (q, d) = p.at(t);
+                        let dq = point_rounding(q, build);
+                        let ((u, from), (v, up)) = (cells.0.read(q.x, dq), cells.1.read(q.y, dq));
+                        let at = (Point2::new(u, v), [from, up], d);
                         let (w, off) = closure::strip_at(
                             set,
                             (rail, &edge),
@@ -3792,6 +3834,113 @@ mod tests {
         // the face's own slope, not the span past the crease
         assert_eq!(su(side), 0.0);
         assert_eq!(su(Approach::Above), 1.0);
+    }
+
+    /// PF11304: a strip beside a trim that runs along the crease its face ends on is read from the
+    /// face's side, the end on the line to the bit or a rounding to either side of it, at the upper
+    /// end and at the lower, along `u` and along `v`.
+    #[test]
+    fn a_strip_on_the_crease_its_face_ends_on_is_read_from_the_face() {
+        let bent = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+        let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        // the height falls at 1 up to the crease at 1 and is level past it
+        let height = [1.0, 0.0, 0.0];
+        for dir in [Dir::U, Dir::V] {
+            let along_u = matches!(dir, Dir::U);
+            let mut points = Vec::new();
+            let (rows, cols) = if along_u { (3_u8, 2_u8) } else { (2, 3) };
+            for i in 0..rows {
+                for j in 0..cols {
+                    let k = usize::from(if along_u { i } else { j });
+                    points.push([f64::from(i), f64::from(j), height[k]]);
+                }
+            }
+            let net = Net::new(usize::from(rows), usize::from(cols), points).unwrap();
+            let (ku, kv) = if along_u {
+                (&bent, &line)
+            } else {
+                (&line, &bent)
+            };
+            let net = NurbsSurface::new(ku.clone(), kv.clone(), net, None).unwrap();
+            let surface = Surface::Nurbs(Arc::new(net));
+            let slope = |(t, side): (f64, Approach)| {
+                let (at, sides) = if along_u {
+                    (Point2::new(t, 0.5), [side, Approach::Above])
+                } else {
+                    (Point2::new(0.5, t), [Approach::Above, side])
+                };
+                let jet = surface.jet::<1>(at, sides);
+                let d = if along_u {
+                    jet.get(1, 0)
+                } else {
+                    jet.get(0, 1)
+                };
+                d.unwrap().z
+            };
+            let du = point_rounding(Point2::new(2.0, 1.0), 0.0);
+            let knot = 1.0_f64;
+            for end in [knot.next_down(), knot, knot.next_up()] {
+                for (extent, own) in [((0.0, end), -1.0), ((end, 2.0), 0.0)] {
+                    let over = (extent.0 - du, extent.1 + du);
+                    let lines = strip_lines(&surface, dir, over, |_| Ok::<(), ()>(())).unwrap();
+                    let cell = Cell::beside(&lines, end, extent, du);
+                    for t in [end.next_down(), end, end.next_up()] {
+                        assert_eq!(slope(cell.read(t, du)), own, "{end:?} {extent:?} {t:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// PF11304: a strip has no lines along a direction with a period, whose two ends may be a gap
+    /// apart, and keeps the creases of the other. A dense net's knots are paid for block by block,
+    /// those in the range alone, and a refusal ends the walk.
+    #[test]
+    fn a_strips_lines_are_of_open_directions_and_paid() {
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+        let ring = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 2e-5]];
+        let points = ring.map(|[x, y]| [0.0, 1.0, 3.0].map(|z| [x, y, 1e6 + z]));
+        let net = Net::new(5, 3, points.concat()).unwrap();
+        let net = NurbsSurface::new(u, v, net, None).unwrap();
+        let net = net.with_period(ParamAxis::U).unwrap();
+        assert!(net.cut_gap(ParamAxis::U).unwrap() > 0.0);
+        let closed = Surface::Nurbs(Arc::new(net));
+        let free = |_| Ok::<(), ()>(());
+        let lines = |dir, over| strip_lines(&closed, dir, over, free).unwrap();
+        assert_eq!(lines(Dir::U, (0.5, 4.5)), Vec::<f64>::new());
+        assert_eq!(lines(Dir::V, (0.0, 1.0)), vec![0.0, 0.5, 1.0]);
+
+        let many = 20_000_u32;
+        let mut knots = vec![0.0];
+        knots.extend((0..many).map(f64::from));
+        knots.push(f64::from(many - 1));
+        let points = (0..many).flat_map(|i| [0.0, 1.0].map(|y| [f64::from(i), y, 0.0]));
+        let net = Net::new(many as usize, 2, points.collect()).unwrap();
+        let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let dense = NurbsSurface::new(KnotVector::new(1, knots).unwrap(), line, net, None);
+        let dense = Surface::Nurbs(Arc::new(dense.unwrap()));
+        let paid = |over, grant: u64| {
+            let (mut spent, mut calls) = (0, 0);
+            let found = strip_lines(&dense, Dir::U, over, |work| {
+                (spent, calls) = (spent + work, calls + 1);
+                if spent > grant { Err(()) } else { Ok(()) }
+            });
+            (found.map(|l| l.len()), spent, calls)
+        };
+        assert_eq!(paid((-1.0, 3e4), 1000), (Ok(20_000), 16 * 4 + 14, 5));
+        assert_eq!(paid((-1.0, 3e4), 20), (Err(()), 32, 2));
+        assert_eq!(paid((9_000.5, 9_010.5), 0), (Ok(10), 0, 1));
+        // the meter it is paid from: a grant too short, and a stop
+        let stop = scx_num::budget::Stop::new();
+        let mut budget = Budget::new(20);
+        let mut meter = Meter::new(&mut budget, &stop);
+        let walk = |m: &mut Meter<'_>| {
+            strip_lines(&dense, Dir::U, (-1.0, 3e4), |work| m.charge_aside(work))
+        };
+        assert!(matches!(walk(&mut meter), Err(Fail::Exhausted(_))));
+        stop.set();
+        assert!(matches!(walk(&mut meter), Err(Fail::Cancelled)));
     }
 
     /// PF2692: a face that starts on a crease knot (a thread groove's flank, on the radial

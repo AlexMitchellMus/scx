@@ -1017,12 +1017,12 @@ pub(crate) fn strip_at(
     set: Set,
     (face, edge): (&FaceRail<'_>, &EdgeRail<'_>),
     sign: f64,
-    (uv, duv): (Point2, Vec2),
+    (uv, sides, duv): (Point2, [Approach; 2], Vec2),
     t: f64,
     out: &mut [f64],
     rounding: Option<&mut [f64]>,
 ) -> Result<(f64, f64), Fail> {
-    let j = face.surface.jet::<1>(uv, [Approach::Above; 2]);
+    let j = face.surface.jet::<1>(uv, sides);
     let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
         return Err(Fail::NotFinite);
     };

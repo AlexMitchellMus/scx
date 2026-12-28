@@ -179,6 +179,42 @@ fn own_lines(s: &Surface, dir: Dir, over: (f64, f64), which: Lines) -> Vec<f64> 
     out
 }
 
+/// The distinct knots of the surface's net from `lo` to `hi`, both included, that a strip beside a
+/// trim is read by ([`crate::closure::strip_at`]). None for a surface with no net, nor along a
+/// direction with a period: at its cut a point read from the other side can be another point, as
+/// the net's two ends may be a gap apart (PF11373).
+///
+/// Only the knots in the range are gone over, with `pay` before each [`POLL`] of them, given the
+/// units they cost: one for every 256, so none for a net of a few.
+///
+/// # Errors
+///
+/// `pay`'s, which ends the walk.
+pub(crate) fn strip_lines<E>(
+    s: &Surface,
+    dir: Dir,
+    (lo, hi): (f64, f64),
+    mut pay: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Vec<f64>, E> {
+    let axis = axis_of(dir);
+    let mut out: Vec<f64> = Vec::new();
+    if matches!(patch::copies(s, axis), ParamDomain::Periodic { .. }) {
+        return Ok(out);
+    }
+    let knots = s.net().map_or(&[][..], |n| n.knots(axis));
+    let from = knots.partition_point(|&k| k < lo);
+    let to = knots.partition_point(|&k| k <= hi);
+    for block in knots.get(from..to).unwrap_or_default().chunks(POLL) {
+        pay(block.len() as u64 / 256)?;
+        for &k in block {
+            if out.last().is_none_or(|&l| l < k) {
+                out.push(k);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The knots gone over between two calls of a walk's `poll`.
 pub(crate) const POLL: usize = 1 << 12;
 

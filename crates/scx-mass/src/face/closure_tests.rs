@@ -847,7 +847,8 @@ fn a_strip_past_its_nets_end_states_the_grown_rail() {
         let read = Surface::from(beside_a_pole(r, off));
         let rail = FaceRail::of(&own, zero, Some((&read, zero, Vec3::new(off, off, off))));
         let (mut value, mut rounding) = ([0.0; 2], [0.0; 2]);
-        let at = (q, Vec2::new(0.0, 0.0));
+        let above = [Approach::Above; 2];
+        let at = (q, above, Vec2::new(0.0, 0.0));
         let of = (&rail, &edge);
         let r = Some(&mut rounding[..]);
         closure::strip_at(Set::Volume, of, 1.0, at, t, &mut value, r).unwrap();
