@@ -1136,15 +1136,15 @@ impl Vec3 {
         Some([x_axis, y_axis, z_axis])
     }
 
-    /// The vector rotated by `ang_rad` about `axis` (right-handed; `axis` need not be
-    /// unit length) (`RotateVecAboutAxis`).
+    /// The vector rotated by `ang_rad` about `axis`, right-handed (`RotateVecAboutAxis`).
+    /// A vector whose part square to `axis` is shorter than [`EFF_ZERO`] comes back unchanged.
     #[must_use]
-    pub fn rotate_vec_about_axis(self, axis: Self, ang_rad: f64) -> Self {
+    pub fn rotate_vec_about_axis(self, axis: UnitVec3, ang_rad: f64) -> Self {
         let cos = crate::fmath::cos(ang_rad);
         let sin = crate::fmath::sin(ang_rad);
 
-        // avoid errors - unitize the input (status ignored)
-        let z = axis.unit_or_z();
+        // a stored unit vector may be some roundings off unit length
+        let z = axis.unitize_nonzero(axis.length_squared());
 
         // Get the component perp to the rotation axis
         let dot = self.dot(z);
@@ -1781,7 +1781,7 @@ mod tests {
         let half_pi = core::f64::consts::FRAC_PI_2;
         tmp1 = Vec3::new(0.0, 0.0, 1.0);
         assert!(close3(
-            tmp0.rotate_vec_about_axis(tmp1, half_pi),
+            tmp0.rotate_vec_about_axis(UnitVec3::Z, half_pi),
             -1.0,
             0.0,
             0.0
@@ -1964,7 +1964,7 @@ mod tests {
                 .is_err()
         );
         // Rotation about the vector itself is the identity.
-        assert_eq!(Vec3::Z.rotate_vec_about_axis(Vec3::Z, 1.0), Vec3::Z);
+        assert_eq!(Vec3::Z.rotate_vec_about_axis(UnitVec3::Z, 1.0), Vec3::Z);
         assert!(Vec3::X.is_colinear_with(
             Vec3::Y,
             Point3::new(1.0, 0.0, 0.0),

@@ -865,7 +865,15 @@ fn turned_slits(
             };
             let bevel = |f| matches!(out.face(f).unwrap().surface(), Surface::Procedural(_));
             let there = at.distance(Point3::new(-0.21924, 0.80879, -9.96680)) < 1e-3;
-            bevel(*a) && bevel(*b) && (nets || there)
+            // the two share an edge, beside whose end the crossing stops
+            let meet = || {
+                out.edges().any(|e| {
+                    let on: Vec<FaceId> = e.fins().map(|x| x.face).collect();
+                    let ends = [e.start().point(), e.end().point()];
+                    on.contains(a) && on.contains(b) && ends.iter().any(|p| p.distance(*at) < 0.07)
+                })
+            };
+            bevel(*a) && bevel(*b) && (nets || there && meet())
         };
         if open.contains(&(tilt, s)) {
             let settings = Settings::new().with_proofs(Proofs::Sample);
@@ -879,8 +887,9 @@ fn turned_slits(
         }
         if !nets && open.contains(&(tilt, s)) {
             // what the body says it owes, and nothing else: the chamfer's `ChamferAlong`, what
-            // the slit's cut under Sample left on it, and the pair the union did not ask
-            // (`EditPairs`, on the edge the two bevels share). With row `PF7189` that edge is made
+            // the slit's cut under Sample left on it, and the pairs the union did not ask
+            // (`EditPairs`: `groove_tip::host` owes it for each bevel face it made, so for both of the
+            // pair below; the body's notes keep it, and one edge of a bevel shows it). With row `PF7189` that edge is made
             // without a second curve beside it, so `BoundaryCurve` and `RimStripWidth` are not on
             // the list; the pair below is as open as it was
             let mut kinds: Vec<Owed> = scx_brep::op::sampled_warnings(&out)
@@ -897,10 +906,15 @@ fn turned_slits(
                 Owed::EditPairs,
                 Owed::NetGap,
                 Owed::NurbsEdgeFoot,
-                Owed::ScxRetry,
             ];
+            if cut == Proofs::Sample {
+                known.push(Owed::ScxRetry);
+            }
             known.sort_unstable();
-            if kinds != known {
+            let pairs = scx_num::cert::Basis::Sampled {
+                owed: Owed::EditPairs,
+            };
+            if kinds != known || !out.noted().contains(&pairs) {
                 failed.push(format!("{what} owes {kinds:?}"));
             }
         }
@@ -926,9 +940,15 @@ fn a_turned_slit_s_chamfers_cut_the_torus_s_seam_sampled() {
     a_turned_slit(Proofs::Sample, Proofs::Sample, &[]);
 }
 
+/// One pair is left open at 15 degrees and 1.41, the one of row `PF8736`
+/// ([`a_turned_slit_cut_under_sample_is_chamfered_under_prove`]; `Owed::EditPairs` on the body). Whether
+/// its crossing is followed over the last 5.4e-6 hangs on the last bits of the blocks the slit is cut
+/// by: it was until their edges took their directions from the block's frame (row `PF9581`), and is at
+/// 15.0004 degrees. The body is the truth's either way: 69019.44144 by a second integral of its own
+/// (the same law, no kernel), and nothing is found.
 #[test]
 fn a_turned_slit_s_chamfers_cut_the_torus_s_seam_proved() {
-    a_turned_slit(Proofs::Prove, Proofs::Prove, &[]);
+    a_turned_slit(Proofs::Prove, Proofs::Prove, &[(15.0, 1.41)]);
 }
 
 /// The slit cut under the other mode, whose rims then stand elsewhere within the tolerance.

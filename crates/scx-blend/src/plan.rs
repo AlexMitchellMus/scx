@@ -5137,6 +5137,14 @@ fn plan_body(
             }
             Err(cause) => return Err(PlanError::trace(ask, cause)),
         };
+        // row PF10674: the ball of each piece kept is judged along it, on the faces it rolls on
+        for piece in &rolled {
+            let folds = crate::trace::piece_folds(piece, tolerance.mm(), budget, stop)
+                .map_err(|cause| PlanError::trace(ask, cause))?;
+            if let Some(cause) = folds {
+                return Err(PlanError::trace(ask, cause));
+            }
+        }
         // a piece to a free end (row PF953) left its faces where the end's cut takes it
         let mut rolled_leaves = Vec::with_capacity(rolled.len());
         for (i, piece) in rolled.iter().enumerate() {

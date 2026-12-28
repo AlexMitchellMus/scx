@@ -231,7 +231,13 @@ impl<const D: usize> NurbsSurface<D> {
                     ParamAxis::U => keep[0],
                     ParamAxis::V => keep[1],
                 };
-                for k in interior_knots(cells.current.knot_vector(axis)) {
+                let knots: Vec<f64> = cells
+                    .current
+                    .knot_vector(axis)
+                    .interior_breakpoints()
+                    .map(|(k, _)| k)
+                    .collect();
+                for k in knots {
                     if kept.contains(&k) {
                         continue;
                     }
@@ -530,18 +536,6 @@ fn check_tolerance(tolerance: f64) -> Result<()> {
     } else {
         Err(NurbsSurfaceError::Tolerance { value: tolerance })
     }
-}
-
-/// The distinct interior knots of `kv`, in order.
-fn interior_knots(kv: &KnotVector) -> Vec<f64> {
-    let (lo, hi) = kv.ends();
-    let mut out: Vec<f64> = Vec::new();
-    for &k in kv.knots() {
-        if k > lo && k < hi && out.last() != Some(&k) {
-            out.push(k);
-        }
-    }
-    out
 }
 
 /// One removal tried: the surface after it, the knot's direction, the range of that

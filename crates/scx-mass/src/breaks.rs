@@ -49,7 +49,7 @@ pub(crate) fn surface_breaks(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64
 /// ([`crate::face`]'s `Cell::read`), not from the net's span past it, whose derivatives
 /// jump where the knot is a crease.
 pub(crate) fn cell_lines(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
-    if patch::net_of(s).is_none() {
+    if s.net().is_none() {
         return surface_breaks(s, dir, lo, hi);
     }
     net_lines(s, dir, (lo, hi), Lines::Cells)
@@ -83,7 +83,7 @@ pub(crate) enum Lines {
 /// A range over [`MAX_PATCHES`](crate::enclose::MAX_PATCHES) periods long is cut on the net's
 /// own knots only, as the enclosure bounds the patches a cell meets.
 pub(crate) fn net_lines(s: &Surface, dir: Dir, (lo, hi): (f64, f64), which: Lines) -> Vec<f64> {
-    let Some(n) = patch::net_of(s) else {
+    let Some(n) = s.net() else {
         return Vec::new();
     };
     let axis = match dir {

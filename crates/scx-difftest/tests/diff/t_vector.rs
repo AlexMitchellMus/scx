@@ -651,9 +651,15 @@ diff!(
     pin_defect = crate::pin_defects::v3_make_unit_ortho_vectors,
     |a: V, b: Option<V>| m::v3(a).make_unit_ortho_vectors(b.map(m::v3))
 );
-diff!(v3_rotate_vec_about_axis, recorded, |a: V, b: V, t: f64| {
-    m::v3(a).rotate_vec_about_axis(m::v3(b), t)
-});
+// scx's axis is a unit vector, thus the pin gets one too: Z where the axis is too short.
+diff!(
+    v3_rotate_vec_about_axis,
+    recorded,
+    pin_defect = crate::pin_defects::v3_rotate_vec_about_axis,
+    |a: V, b: V, t: f64| m::v3(a)
+        .rotate_vec_about_axis(m::v3(b).normalized().unwrap_or(m::vector3d::UnitVec3::Z), t),
+    m::v3(a).rotate_vec_about_axis(m::v3(b).unitize_or_z(), t)
+);
 diff!(v3_unitized_derivative, recorded, |a: V, b: V| m::v3(a)
     .unitized_derivative(m::v3(b)));
 diff!(v3_unitized_derivative2, recorded, |a: V, b: V, c: V| m::v3(

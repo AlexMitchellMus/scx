@@ -80,14 +80,6 @@ pub(super) struct Net<'a> {
     degrees: [usize; 2],
 }
 
-/// The first knot of each span of positive length of `knots` for `count` points of degree
-/// `p` (the patch tree's rule).
-fn spans(knots: &[f64], p: usize, count: usize) -> Vec<usize> {
-    (p..count)
-        .filter(|&s| matches!((knots.get(s), knots.get(s + 1)), (Some(a), Some(b)) if a < b))
-        .collect()
-}
-
 fn p3(a: [f64; 3]) -> Point3 {
     Point3::new(a[0], a[1], a[2])
 }
@@ -141,8 +133,8 @@ impl<'a> Net<'a> {
             rows,
             cols,
             spans: [
-                spans(n.knots(ParamAxis::U), degrees[0], rows),
-                spans(n.knots(ParamAxis::V), degrees[1], cols),
+                n.knot_vector(ParamAxis::U).span_indices().collect(),
+                n.knot_vector(ParamAxis::V).span_indices().collect(),
             ],
             degrees,
         }

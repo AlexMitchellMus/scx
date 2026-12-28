@@ -13,7 +13,7 @@
 //! Every function is correctly rounded (round to nearest, ties to even; for `erfc` and
 //! `ln_gamma` at every input known, by a search and not by a proof, see Accuracy), by Ziv's
 //! strategy: the double-double result carries a proven error bound, and a rounding test
-//! (`dd::round_or` and its scaled forms) keeps it only when every value within the bound
+//! (`dd::round_if` and its scaled form) keeps it only when every value within the bound
 //! rounds to the same double. Otherwise a slower path decides: for `sin`, `cos`, `tan` and
 //! the inverse trigonometric functions first a tighter double-double, then
 //! multi-precision evaluation (`accurate`, on `big`'s fixed-point numbers, again with a

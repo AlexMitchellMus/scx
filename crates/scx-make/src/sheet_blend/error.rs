@@ -32,6 +32,10 @@ pub enum SheetBlendRefusal {
     NoFace,
     /// No face round the chain has a tangent plane keeping any of the leave direction.
     NoSupport,
+    /// On a knot of a face's surface past which that is another, the way an edge of the chain runs
+    /// in the surface's parameters is not determined, and with it which side the face lies on:
+    /// the edge's curve there stands still, or its numbers are past exact arithmetic.
+    NoWay,
     /// Fewer than two stations, or fewer than two points of a polyline.
     Stations {
         /// How many were asked for or given.
@@ -144,6 +148,12 @@ pub enum SheetBlendError {
 }
 
 impl SheetBlendError {
+    /// Whether this is [`SheetBlendRefusal::NoWay`], which says nothing against the face it was
+    /// met on: a choice between faces that meets it is not decided.
+    pub(super) const fn is_no_way(&self) -> bool {
+        matches!(self, Self::Refused(SheetBlendRefusal::NoWay))
+    }
+
     /// The kind.
     #[must_use]
     pub fn kind(&self) -> ErrorKind {
@@ -172,6 +182,7 @@ impl SheetBlendError {
                 SheetBlendRefusal::NotChained { .. } => "sheet_blend_not_chained",
                 SheetBlendRefusal::NoFace => "sheet_blend_no_face",
                 SheetBlendRefusal::NoSupport => "sheet_blend_no_support",
+                SheetBlendRefusal::NoWay => "sheet_blend_no_way",
                 SheetBlendRefusal::Stations { .. } => "sheet_blend_stations",
                 SheetBlendRefusal::NotFinite => "sheet_blend_not_finite",
                 SheetBlendRefusal::NotSheet { .. } => "sheet_blend_not_sheet",
@@ -218,6 +229,9 @@ impl fmt::Display for SheetBlendRefusal {
             Self::NoSupport => {
                 f.write_str("no face round the chain keeps any of the leave direction")
             }
+            Self::NoWay => f.write_str(
+                "the way an edge of the chain runs is not determined on a knot of its face's surface",
+            ),
             Self::Stations { count } => write!(f, "{count} stations or points; at least 2"),
             Self::NotFinite => f.write_str("a point or direction is not finite, or has no length"),
             Self::NotSheet { operand } => write!(f, "operand {operand} is not a sheet"),
@@ -356,6 +370,7 @@ impl scx_brep::Located for SheetBlendRefusal {
             | Self::NotChained { .. }
             | Self::NoFace
             | Self::NoSupport
+            | Self::NoWay
             | Self::Stations { .. }
             | Self::NotFinite
             | Self::NotSheet { .. }

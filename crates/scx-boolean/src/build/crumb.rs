@@ -32,19 +32,22 @@
 //! ([`Imprint::record_reached`](crate::imprint::Imprint::record_reached)).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::op::{Raise, Removal, Warning, WarningKind};
 use scx_brep::{Document, Draft, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Recorded;
 use scx_num::frame::Sense;
 use scx_num::interval::round_up;
+use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
 use super::defect;
 use crate::enclosed;
 use crate::error::BooleanError;
-use crate::imprint::{ball_removed, measured};
+use crate::imprint::ball_removed;
 
 /// The fewest edges a loop beside a crumb keeps.
 const LEAST: usize = 3;
@@ -221,32 +224,16 @@ fn patches(
         for v in ends_of(draft, one.uses.iter().map(|u| u.edge)) {
             budget.charge(1)?;
             let first = *at.entry(v).or_insert(k);
-            let (a, b) = (first_of(&mut joined, first), first_of(&mut joined, k));
-            if let Some(slot) = joined.get_mut(a.max(b)) {
-                *slot = a.min(b);
-            }
+            scx_num::union_find::join(&mut joined, first, k);
         }
     }
     let mut out: BTreeMap<usize, BTreeSet<FaceId>> = BTreeMap::new();
     for (k, f) in crumbs.into_iter().enumerate() {
-        out.entry(first_of(&mut joined, k)).or_default().insert(f);
+        out.entry(scx_num::union_find::root(&mut joined, k))
+            .or_default()
+            .insert(f);
     }
     Ok(out.into_values().collect())
-}
-
-/// The first of the crumbs `k` is joined with, the way to it halved.
-fn first_of(joined: &mut [usize], mut k: usize) -> usize {
-    while let Some(&up) = joined.get(k) {
-        if up == k {
-            break;
-        }
-        let over = joined.get(up).copied().unwrap_or(up);
-        if let Some(slot) = joined.get_mut(k) {
-            *slot = over;
-        }
-        k = over;
-    }
-    k
 }
 
 /// The draft's edges by vertex and its vertices by place, read once for all the patches.
@@ -488,7 +475,11 @@ impl Patch {
         rec.point = self.at;
         scx_brep::op::rewrite(
             &mut rec.accuracy,
-            Some(measured(self.gap).ok_or_else(defect)?),
+            Some(
+                Recorded::measured(Length::from_mm(self.gap))
+                    .map(Arc::new)
+                    .ok_or_else(defect)?,
+            ),
         );
         for &v in self.corners.iter().skip(1) {
             draft.merge_vertex(v, kept).ok_or_else(defect)?;

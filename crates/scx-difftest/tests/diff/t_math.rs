@@ -254,6 +254,7 @@ diff!(
 diff!(
     tr_inverse,
     recorded,
+    pin_defect = crate::pin_defects::tr_inverse,
     |t: M| m::mt(t).inverse(),
     m::mt(t).inverse().ok()
 );

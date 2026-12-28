@@ -405,9 +405,10 @@ impl Draft {
         let EdgeShape::Curve { curve, interval } = view.shape()? else {
             return None;
         };
-        let re = reach(off_surfaces(view.accuracy()), res.zone().mm());
+        let own = off_surfaces(view.accuracy());
+        let re = reach(own, res.zone().mm());
         let cause = pcurve_standing(curve, surface, *interval, res).err()?;
-        match refusal(edge, cause, re) {
+        match refusal_alone(edge, cause, (curve, surface, *interval), (own, re)) {
             PcurveWriteError::OffSurface { miss, .. } => Some(miss),
             _ => None,
         }
@@ -1195,7 +1196,8 @@ impl Draft {
             entity: edge.into(),
         })?;
         let shape = view.shape().ok_or(PcurveWriteError::Pending { edge })?;
-        let re = reach(off_surfaces(view.accuracy()), zone);
+        let own = off_surfaces(view.accuracy());
+        let re = reach(own, zone);
         let start = match sense {
             Sense::Forward => view.start(),
             Sense::Reversed => view.end(),
@@ -1388,13 +1390,31 @@ impl Draft {
                         ) => {
                             let within = Length::from_mm(*within);
                             let pc = pcurve_of_projection(curve, surface, interval, res, within)
-                                .map_err(|cause| refusal(edge, cause, re))?;
+                                .map_err(|cause| {
+                                    refusal_alone(
+                                        edge,
+                                        cause,
+                                        (curve, surface, interval),
+                                        (own, re),
+                                    )
+                                })?;
                             (pc, true, None, None)
                         }
                         (Err(cause), Mode::Fit(fitter)) => {
                             // Only what the exact writer would call `NeedsFit` is fitted.
-                            let PcurveWriteError::NeedsFit { .. } = refusal(edge, cause, re) else {
-                                return Err(refusal(edge, cause, re));
+                            // An edge fitted here before was near then.
+                            let near = fitter.done.contains_key(&edge)
+                                || is_near(
+                                    &cause,
+                                    (curve, surface, interval),
+                                    (own, re),
+                                    fitter.budget,
+                                    fitter.stop,
+                                )
+                                .map_err(|cause| PcurveWriteError::Fit { edge, cause })?;
+                            let refused = refusal(edge, cause, near);
+                            let PcurveWriteError::NeedsFit { .. } = refused else {
+                                return Err(refused);
                             };
                             if let Some(g) = given {
                                 let bound = given_bound(
@@ -1483,7 +1503,14 @@ impl Draft {
                                 (f.pc, false, f.recorded, f.proof)
                             }
                         }
-                        (Err(cause), _) => return Err(refusal(edge, cause, re)),
+                        (Err(cause), _) => {
+                            return Err(refusal_alone(
+                                edge,
+                                cause,
+                                (curve, surface, interval),
+                                (own, re),
+                            ));
+                        }
                     }
                 };
                 let bound = afresh(had.as_deref(), bound, of_pcurve_gap);
@@ -2632,17 +2659,97 @@ enum Kind {
     },
 }
 
-/// The writer's refusal for a pcurve cause on `edge`, whose reach is `re`: a curve near
-/// the surface (within `re`) with no exact pcurve needs a fitted one; one farther leaves it.
-fn refusal(edge: EdgeId, cause: PcurveError, re: f64) -> PcurveWriteError {
+/// The writer's refusal for a pcurve cause on `edge`: a curve near the surface ([`is_near`]) with
+/// no exact pcurve needs a fitted one; one farther leaves it.
+fn refusal(edge: EdgeId, cause: PcurveError, near: bool) -> PcurveWriteError {
     match cause {
         PcurveError::NoClosedForm { .. } | PcurveError::Inexact { .. } => {
             PcurveWriteError::NeedsFit { edge }
         }
-        PcurveError::NotOnSurface { miss, .. } if miss <= re => PcurveWriteError::NeedsFit { edge },
+        PcurveError::NotOnSurface { .. } if near => PcurveWriteError::NeedsFit { edge },
         PcurveError::NotOnSurface { at, miss } => PcurveWriteError::OffSurface { edge, at, miss },
         PcurveError::CrossesPole { at } => PcurveWriteError::CrossesPole { edge, at },
         cause => PcurveWriteError::Pcurve { edge, cause },
+    }
+}
+
+/// [`refusal`] where the caller gives no budget: a gap not proved within [`NEAR_WORK`] is not near.
+fn refusal_alone(
+    edge: EdgeId,
+    cause: PcurveError,
+    of: (&Curve, &Surface, Extent1d),
+    reach: (Option<&Recorded>, f64),
+) -> PcurveWriteError {
+    let mut budget = Budget::new(NEAR_WORK);
+    let near = is_near(&cause, of, reach, &mut budget, &Stop::new());
+    refusal(edge, cause, near.unwrap_or(false))
+}
+
+/// The most points [`is_near`]'s search evaluates; a conic's series on an analytic surface takes a
+/// few dozen.
+const NEAR_WORK: u64 = 4096;
+
+/// Whether `cause` is a curve off `surface` by no more than its edge's reach `re`.
+///
+/// The miss is a rounded sample's. A circle or an ellipse whose edge has no record of its own
+/// (`own`) and whose gap is within the reach by less than a coordinate rounds may read past it, by
+/// no more than [`standing_rounding`]: it is near where its gap is proved within `re` all along
+/// `over` (row PF10536). A record states what its edge is allowed, and no rounding is added to it.
+///
+/// The search is charged to `budget`, at most [`NEAR_WORK`] of it; ended by that ceiling alone, the
+/// miss stands.
+///
+/// perf: one gap search, only for a miss that close to the reach.
+///
+/// # Errors
+///
+/// [`FitCause::Stopped`] and [`FitCause::Exhausted`] where `stop` or `budget` ended the search.
+fn is_near(
+    cause: &PcurveError,
+    (curve, surface, over): (&Curve, &Surface, Extent1d),
+    (own, re): (Option<&Recorded>, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, FitCause> {
+    let PcurveError::NotOnSurface { miss, .. } = *cause else {
+        return Ok(false);
+    };
+    if miss <= re {
+        return Ok(true);
+    }
+    let asked = own.is_none()
+        && matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
+        && miss <= re + standing_rounding(curve, surface, over);
+    if !asked {
+        return Ok(false);
+    }
+    stop.check().map_err(|_| FitCause::Stopped)?;
+    let left = budget.remaining();
+    let mut work = Budget::new(left.min(NEAR_WORK));
+    let gap = curve_surface_gap(curve, &over, surface, Aim::Against(re), &mut work, stop);
+    let spent = work.remaining() == 0;
+    match gap {
+        Err(GapError::Undecided {
+            why: Short::Exhausted(_),
+            ..
+        }) if spent && left <= NEAR_WORK => {
+            budget.record(work.used());
+            Err(FitCause::Exhausted(Exhausted {
+                limit: budget.limit(),
+            }))
+        }
+        gap => {
+            // The charge the ceiling refused was not worked off.
+            budget.record(work.used().min(work.limit()));
+            match gap {
+                Ok(gap) => Ok(gap.exceeds(re) == Some(false)),
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                }) => Err(FitCause::Stopped),
+                Err(_) => Ok(false),
+            }
+        }
     }
 }
 
@@ -5385,7 +5492,8 @@ struct Fitter<'a> {
     face: Option<Length>,
     /// As [`Mode::Exact`]'s, for the uses with an exact form.
     near: &'a [OnSurface],
-    done: Vec<(EdgeId, Fit)>,
+    /// The first fit made of each edge on this surface, which its other uses take.
+    done: BTreeMap<EdgeId, Fit>,
     out: Vec<FittedUse>,
 }
 
@@ -5426,7 +5534,7 @@ impl Fitter<'_> {
         t: Target,
         project: Project,
     ) -> Option<Fit> {
-        if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
+        if let Some(done) = self.done.get(&edge) {
             return Some(done.clone());
         }
         // Exact forms only: a line or conic on an analytic surface. A spline curve, or a spline
@@ -5469,7 +5577,7 @@ impl Fitter<'_> {
         t: Target,
         held: &[Held; 2],
     ) -> Option<Fit> {
-        if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
+        if let Some(done) = self.done.get(&edge) {
             return Some(done.clone());
         }
         let pc = scx_surface::near_form(curve, surface, interval, Length::from_mm(t.re + t.zone))?;
@@ -5494,7 +5602,7 @@ impl Fitter<'_> {
         t: Target,
         held: [Option<(Point3, f64)>; 2],
     ) -> Option<Fit> {
-        if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
+        if let Some(done) = self.done.get(&edge) {
             return Some(done.clone());
         }
         let beside = Curve::Circle(circle_to_pole(curve, surface, interval, t.zone, held)?);
@@ -5557,7 +5665,7 @@ impl Fitter<'_> {
             recorded,
             proof: Some(Length::from_mm(bound)),
         };
-        self.done.push((edge, fit.clone()));
+        self.done.entry(edge).or_insert_with(|| fit.clone());
         Some(fit)
     }
 
@@ -5613,7 +5721,7 @@ impl Fitter<'_> {
         res: Resolution,
         t: Target,
     ) -> Result<Fit, PcurveWriteError> {
-        if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
+        if let Some(done) = self.done.get(&edge) {
             return Ok(done.clone());
         }
         let fail = |cause| PcurveWriteError::Fit { edge, cause };
@@ -5700,7 +5808,7 @@ impl Fitter<'_> {
             recorded,
             proof,
         };
-        self.done.push((edge, fit.clone()));
+        self.done.entry(edge).or_insert_with(|| fit.clone());
         Ok(fit)
     }
 }
@@ -6155,7 +6263,7 @@ impl Draft {
             given,
             face,
             near,
-            done: Vec::new(),
+            done: BTreeMap::new(),
             out: Vec::new(),
         });
         let mut alone = Vec::with_capacity(loops.len());

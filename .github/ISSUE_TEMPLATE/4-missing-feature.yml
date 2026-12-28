@@ -1,0 +1,25 @@
+name: Missing feature
+description: 'SCX can''t do this yet'
+labels: ['type: missing feature', 'state: needs triage']
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: 'What you want to do'
+      description: 'The task itself, not only the function you have in mind.'
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: 'Example with sizes'
+      description: 'A simple input and the result you expect.'
+    validations:
+      required: true
+  - type: textarea
+    id: unclear
+    attributes:
+      label: 'Open questions'
+      description: 'Where more than one behaviour would be reasonable, and which you would choose.'
+    validations:
+      required: false

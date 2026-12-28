@@ -7,7 +7,7 @@
 booleans booleans/20780-clipped-sphere-bore-opens-at-the-rim#0 held
 booleans booleans/3011-revolved-dome-1e-8-off-joined-flush-to-a-cylinder#8 held
 booleans booleans/3011-revolved-dome-1e-8-off-joined-to-its-mirror#11 held
-booleans pt/pin_tests/pt-0ca973c55888185d#0 invalid 1 undecided PF8250
+booleans pt/pin_tests/pt-0ca973c55888185d#0 held
 booleans pt/pin_tests/pt-0df8b680195a5867#0 held
 booleans pt/pin_tests/pt-11bf502eaf8280d7#0 held
 booleans pt/pin_tests/pt-1a88f30e9c8edac8#0 held

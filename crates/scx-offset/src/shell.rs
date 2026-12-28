@@ -4220,12 +4220,17 @@ mod tests {
     }
 
     /// A 30 x 20 x 10 box rounded 1.3 on its upright edges, then 1.29 round its top, its bottom
-    /// and its cavity 0.5 in: four corner rounds moved in place with their supports.
-    fn rounded_box_s_cavity(cx: &mut Cx<'_>) -> (Brep, BTreeSet<FaceId>, crate::join::Gated) {
+    /// and its cavity 0.5 in: four corner rounds moved in place with their supports. The top's
+    /// round is asked by its radius, or by the width between its feet (`by_width`): the same
+    /// round, whose corners then have no exact net and are fitted (row `PF10176`).
+    fn rounded_box_s_cavity(
+        by_width: bool,
+        cx: &mut Cx<'_>,
+    ) -> (Brep, BTreeSet<FaceId>, crate::join::Gated) {
         let block = scx_make::block(&Frame::WORLD, [30.0, 20.0, 10.0].map(Length::from_mm), cx)
             .unwrap()
             .body;
-        let round = |b: &Brep, r: f64, cx: &mut Cx<'_>, takes: &dyn Fn(f64, f64) -> bool| {
+        let round = |b: &Brep, size, cx: &mut Cx<'_>, takes: &dyn Fn(f64, f64) -> bool| {
             let edges = b
                 .edges()
                 .filter(|e| {
@@ -4236,13 +4241,19 @@ mod tests {
                 .collect();
             let ask = scx_blend::BlendAsk {
                 edges,
-                size: scx_blend::Size::Radius(Length::from_mm(r)),
+                size,
                 section: scx_surface::blend::Section::Circle,
             };
             scx_blend::blend(b, &[ask], cx).unwrap().done.body
         };
-        let body = round(&block, 1.3, cx, &|lo, hi| hi - lo > 9.0);
-        let body = round(&body, 1.29, cx, &|lo, _| lo > 9.999);
+        let radius = |r| scx_blend::Size::Radius(Length::from_mm(r));
+        let top = if by_width {
+            scx_blend::Size::ChordWidth(Length::from_mm(1.29 * core::f64::consts::SQRT_2))
+        } else {
+            radius(1.29)
+        };
+        let body = round(&block, radius(1.3), cx, &|lo, hi| hi - lo > 9.0);
+        let body = round(&body, top, cx, &|lo, _| lo > 9.999);
         let bottom = body
             .faces()
             .find(|f| f.bounding_box().unwrap().max().z < 0.1)
@@ -4270,7 +4281,7 @@ mod tests {
         let settings = Settings::new().with_proofs(Proofs::Sample);
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let (body, opened, gated) = rounded_box_s_cavity(cx);
+        let (body, opened, gated) = rounded_box_s_cavity(true, cx);
         assert!(matches!(gated.passed, Some(Passed::Result)));
         let other = gated.done;
         let clear = crate::moved_round::beside_moved(&other.body, |_, _| true);
@@ -4307,14 +4318,25 @@ mod tests {
     /// wall and out through it, it crosses the wall: the look does not pass the pair, and the
     /// gate, which then asks it in full, refuses the body. Bent up as a whole, it crosses no
     /// plane but stands past the top's, where its edges do not: that is a wrong body too, and the
-    /// look does not pass it either.
+    /// look does not pass it either. A corner on its exact net is held to the same: the proof that
+    /// leaves the wall out (row `PF10176`) reads the bent net and does not give it. That proof
+    /// never gives the top.
     #[test]
     fn a_moved_corner_that_cuts_its_neighbour_is_asked_in_full() {
+        cuts_its_neighbour(true, |b| crate::moved_round::beside_moved(b, |_, _| true));
+        cuts_its_neighbour(false, |b| {
+            let mut clear = BTreeSet::new();
+            crate::abuts::past_ends(b, &mut clear, &mut |_| Ok(())).unwrap();
+            clear
+        });
+    }
+
+    fn cuts_its_neighbour(by_width: bool, clear: impl Fn(&Brep) -> BTreeSet<(FaceId, FaceId)>) {
         let doc = Document::default();
         let settings = Settings::new().with_proofs(Proofs::Sample);
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let (_, _, gated) = rounded_box_s_cavity(cx);
+        let (_, _, gated) = rounded_box_s_cavity(by_width, cx);
         let cavity = gated.done.body;
         let across = |f: scx_brep::Face<'_>, is: &dyn Fn(&Surface) -> bool| {
             f.uses()
@@ -4364,9 +4386,8 @@ mod tests {
             draft.finish(&doc).unwrap().0
         };
         let named = |a: FaceId, b: FaceId| (a.min(b), a.max(b));
-        let clear = |b: &Brep| crate::moved_round::beside_moved(b, |_, _| true);
         assert!(clear(&cavity).contains(&named(corner, wall)));
-        assert!(clear(&cavity).contains(&named(corner, top)));
+        assert_eq!(clear(&cavity).contains(&named(corner, top)), by_width);
 
         // a smooth dent, nothing at the edges and full in the middle: down 4, out 0.4
         let cut = bent(&|p| {

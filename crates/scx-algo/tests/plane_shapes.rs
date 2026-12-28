@@ -121,9 +121,9 @@ fn a_tilted_target_turns_the_face_onto_it() {
             panic!("a turn for {n:?}");
         };
         assert!((angle - FRAC_PI_4).abs() < 1e-12, "{angle}");
-        assert!(Vec3::Z.rotate_vec_about_axis(*axis, angle).z > 0.0);
+        assert!(Vec3::Z.rotate_vec_about_axis(axis, angle).z > 0.0);
         for q in [at, p(0.0, 0.0, 15.0), p(10.0, 10.0, 15.0)] {
-            let landed = origin + (q - origin).rotate_vec_about_axis(*axis, angle) + translate;
+            let landed = origin + (q - origin).rotate_vec_about_axis(axis, angle) + translate;
             assert!(
                 t.to_local(landed).z.abs() < 1e-9,
                 "{q:?} lands at {landed:?}"

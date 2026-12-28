@@ -1055,7 +1055,7 @@ const EVEN_SHARE: f64 = 0.1;
 /// Sample has a quarter as many and stays as it is, as the pin's do; so does a side no such fit reaches (a kink inside it) and a rational one.
 fn evened(side: Side, tol: f64, budget: &mut Budget, stop: &Stop) -> Result<Side, PatchError> {
     let c = &side.work;
-    let knots = interior_knots(c.knot_vector()).len();
+    let knots = c.knot_vector().interior_breakpoints().count();
     if knots < 2 || c.points().iter().any(|h| h[3] != 1.0) {
         return Ok(side);
     }
@@ -1075,7 +1075,7 @@ fn evened(side: Side, tol: f64, budget: &mut Budget, stop: &Stop) -> Result<Side
         Err(FitError::Stopped(_)) => return Err(PatchError::Stopped),
         _ => return Ok(side),
     };
-    if 2 * interior_knots(fitted.knot_vector()).len() > knots {
+    if 2 * fitted.knot_vector().interior_breakpoints().count() > knots {
         return Ok(side);
     }
     let points = fitted
@@ -2230,18 +2230,6 @@ fn breaks(kv: &KnotVector) -> Vec<f64> {
     out
 }
 
-/// The distinct interior knots and how often each is repeated.
-fn interior_knots(kv: &KnotVector) -> Vec<(f64, usize)> {
-    let mut out: Vec<(f64, usize)> = Vec::new();
-    for &k in kv.knots().iter().filter(|k| **k > 0.0 && **k < 1.0) {
-        match out.last_mut() {
-            Some((x, m)) if *x == k => *m += 1,
-            _ => out.push((k, 1)),
-        }
-    }
-    out
-}
-
 /// Stations along a side in `kv` (the pin's `station_count`).
 fn station_count(kv: &KnotVector) -> usize {
     (breaks(kv).len().saturating_sub(1) * STATIONS_PER_SPAN)
@@ -2801,7 +2789,7 @@ fn knot_line_rows(quilt: &Quilt, angle_tol: f64) -> Result<Vec<Row>, PatchError>
                 (&patch.kv, &patch.ku)
             };
             let count = station_count(other);
-            for (x, m) in interior_knots(space) {
+            for (x, m) in space.interior_breakpoints() {
                 if m < space.degree() {
                     continue;
                 }

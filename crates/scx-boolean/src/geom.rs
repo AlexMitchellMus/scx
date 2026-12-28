@@ -1,6 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The operands as sides, coincidence, and the two feet every test uses.
 
+use core::convert::Infallible;
+
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, Face, Operand, UvSide};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
@@ -106,27 +108,38 @@ impl<'a> Operands<'a> {
     /// perf: a sort and sweep of both operands' vertices; read once per stage-4 pass, and
     /// only where a place off a point's reach is asked about.
     pub(crate) fn capture(self) -> f64 {
+        match self.capture_by(&mut |_| Ok::<(), Infallible>(())) {
+            Ok(c) => c,
+            Err(never) => match never {},
+        }
+    }
+
+    /// [`Self::capture`], paid for: a unit a vertex and what its sort takes before each is done, and one
+    /// a pair compared, `stop` asked each time. Vertices of one x are all compared with each other.
+    pub(crate) fn paid_capture(
+        self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, BooleanError> {
+        self.capture_by(&mut |units| pay(units, budget, stop))
+    }
+
+    /// The capture distance, `pay` told of the work before it is done.
+    fn capture_by<E>(self, pay: &mut impl FnMut(u64) -> Result<(), E>) -> Result<f64, E> {
         let res = self.a.resolution();
         let approx = res.approx().mm();
         let mut nearest = f64::INFINITY;
         for b in [self.a, self.b] {
-            let mut points: Vec<Point3> = b.vertices().map(scx_brep::Vertex::point).collect();
-            points.sort_by(|p, q| p.x.total_cmp(&q.x));
-            for (i, p) in points.iter().enumerate() {
-                for q in points.iter().skip(i + 1) {
-                    if q.x - p.x >= nearest {
-                        break;
-                    }
-                    nearest = nearest.min(p.distance(*q));
-                }
-            }
+            pay(b.vertices().len() as u64)?;
+            let points = b.vertices().map(scx_brep::Vertex::point).collect();
+            nearest = nearest.min(nearest_two(points, nearest, pay)?);
         }
         let capture = res.capture().mm();
-        if nearest.is_finite() {
+        Ok(if nearest.is_finite() {
             capture.min((0.5 * nearest).max(approx))
         } else {
             capture
-        }
+        })
     }
 
     /// The largest coordinate either operand reaches: the size [`Self::coincidence`]'s
@@ -220,12 +233,14 @@ impl<'a> Operands<'a> {
             self.a.resolution(),
             rims,
             lens,
+            analytic::Places::AsStored,
             beyond,
         ))
     }
 
     /// [`Self::closed_form_lens`] under `proofs`: two NURBS nets are certified one surface at
-    /// the decision site `CoincideBudget` ([`analytic::intersect_lens_under`], PF4645).
+    /// the decision site `CoincideBudget` ([`analytic::intersect_lens_under`], PF4645), and walls a
+    /// rounding off touching are read as `places` says ([`analytic::Places`]).
     ///
     /// # Errors
     ///
@@ -242,7 +257,7 @@ impl<'a> Operands<'a> {
         p: Option<Accuracy>,
         q: Option<Accuracy>,
         rims: analytic::Rims,
-        lens: analytic::ThinLens,
+        (lens, places): (analytic::ThinLens, analytic::Places),
         beyond: analytic::Beyond<'_>,
     ) -> Result<scx_num::cert::Decision<Closed<Intersection>>, BooleanError> {
         let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)))
@@ -257,6 +272,7 @@ impl<'a> Operands<'a> {
             self.a.resolution(),
             rims,
             lens,
+            places,
             beyond,
         ))
     }
@@ -653,10 +669,40 @@ pub(crate) fn edge_foot(
     }))
 }
 
+/// Charges `units`, `stop` asked first.
+fn pay(units: u64, budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
+    stop.check()?;
+    budget.charge(units)?;
+    Ok(())
+}
+
+/// The smallest distance between two of `points` under `nearest`, else that: swept along x, a pair
+/// compared only while its x gap is below the best so far. `pay` is told of the work before it is done.
+fn nearest_two<E>(
+    mut points: Vec<Point3>,
+    mut nearest: f64,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<f64, E> {
+    let n = points.len() as u64;
+    pay(n * u64::from(n.checked_ilog2().unwrap_or(0)))?;
+    points.sort_by(|p, q| p.x.total_cmp(&q.x));
+    for (i, p) in points.iter().enumerate() {
+        for q in points.iter().skip(i + 1) {
+            if q.x - p.x >= nearest {
+                break;
+            }
+            pay(1)?;
+            nearest = nearest.min(p.distance(*q));
+        }
+    }
+    Ok(nearest)
+}
+
 /// Whether the curve over `interval` passes within `reach` of `p`, its ends included: the
 /// foot of `p` on that piece ([`Curve::invert_within`], [`Curve::foot_within`]), a NURBS
 /// curve's skipped without a search when its control hull lies farther ([`hull_beyond`]).
-/// Unlike [`edge_foot`], a foot at an end counts.
+/// Unlike [`edge_foot`], a foot at an end counts. One unit, and one a span of the hull test, which
+/// asks `stop` at each: a curve may have any number of knots.
 ///
 /// # Errors
 ///
@@ -672,9 +718,20 @@ pub(crate) fn passes_within(
 ) -> Result<bool, BooleanError> {
     budget.charge(1)?;
     if let Curve::Nurbs(n) = curve
-        && hull_beyond(n, interval, p, reach)
+        && inside_domain(n, interval)
     {
-        return Ok(false);
+        let mut beyond = true;
+        for j in n.degree()..n.points().len() {
+            stop.check()?;
+            budget.charge(1)?;
+            if !span_beyond(n, j, interval, p, reach) {
+                beyond = false;
+                break;
+            }
+        }
+        if beyond {
+            return Ok(false);
+        }
     }
     let inv = curve
         .invert_within(p, Some(&interval), budget, stop)
@@ -691,31 +748,36 @@ pub(crate) fn passes_within(
 /// hull, and the box holds the curve as it is stored too). `false` when `interval` runs past the knots' domain, where the end
 /// pieces continue beyond the hull.
 fn hull_beyond(n: &NurbsCurve<3>, interval: Extent1d, p: Point3, reach: f64) -> bool {
+    inside_domain(n, interval)
+        && (n.degree()..n.points().len()).all(|j| span_beyond(n, j, interval, p, reach))
+}
+
+/// Whether `interval` stays within the knots' domain of `n`.
+fn inside_domain(n: &NurbsCurve<3>, interval: Extent1d) -> bool {
     let domain = n.domain();
-    if interval.min() < domain.min() || interval.max() > domain.max() {
+    interval.min() >= domain.min() && interval.max() <= domain.max()
+}
+
+/// [`hull_beyond`] of the span from knot `j` alone: true where it holds nothing of `interval`.
+fn span_beyond(n: &NurbsCurve<3>, j: usize, interval: Extent1d, p: Point3, reach: f64) -> bool {
+    let knots = n.knots();
+    let (Some(&k0), Some(&k1)) = (knots.get(j), knots.get(j + 1)) else {
         return false;
+    };
+    if k1 <= k0 || k1 < interval.min() || k0 > interval.max() {
+        return true;
     }
-    let (deg, knots) = (n.degree(), n.knots());
-    let q = [p.x, p.y, p.z];
-    (deg..n.points().len()).all(|j| {
-        let (Some(&k0), Some(&k1)) = (knots.get(j), knots.get(j + 1)) else {
-            return false;
-        };
-        if k1 <= k0 || k1 < interval.min() || k0 > interval.max() {
-            return true;
-        }
-        // the span as stored as well as its control points (row PF8573)
-        let SpanBox { lo, hi } = span_box(n, j);
-        let gap2: f64 = q
-            .iter()
-            .zip(lo.iter().zip(&hi))
-            .map(|(&x, (&l, &h))| {
-                let g = (l - x).max(x - h).max(0.0);
-                g * g
-            })
-            .sum();
-        gap2 > reach * reach
-    })
+    // the span as stored as well as its control points (row PF8573)
+    let SpanBox { lo, hi } = span_box(n, j);
+    let gap2: f64 = [p.x, p.y, p.z]
+        .iter()
+        .zip(lo.iter().zip(&hi))
+        .map(|(&x, (&l, &h))| {
+            let g = (l - x).max(x - h).max(0.0);
+            g * g
+        })
+        .sum();
+    gap2 > reach * reach
 }
 
 #[cfg(test)]
@@ -726,7 +788,10 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
     use scx_testkit::bodies::made::block;
 
-    use super::{Operands, hull_beyond};
+    use scx_num::budget::{Budget, Stop};
+
+    use super::{Operands, hull_beyond, nearest_two, passes_within, pay};
+    use crate::error::BooleanError;
 
     /// A curve whose control points stand `2^-16` off the origin and whose stored numerators
     /// are zero there, at a weight of `2^-1060`: it passes through the origin, and no span of
@@ -741,6 +806,75 @@ mod tests {
         assert_eq!(c.point(0.5, Approach::Above).unwrap(), [0.0; 3]);
         assert!(!hull_beyond(&c, c.domain(), Point3::ORIGIN, y / 4.0));
         assert!(hull_beyond(&c, c.domain(), Point3::new(0.0, 1.0, 0.0), 0.5));
+    }
+
+    /// A line of 1,000 spans: whether it passes near a point far from all of them is charged a
+    /// unit each, and stops when told to.
+    #[test]
+    fn a_long_curve_is_charged_and_stops() {
+        use scx_curve::Curve;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let n = 1000_u32;
+        let mut knots = vec![0.0];
+        knots.extend((0..=n).map(f64::from));
+        knots.push(f64::from(n));
+        let points = (0..=n).map(|i| [f64::from(i), 0.0, 0.0]).collect();
+        let line = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+        let (domain, curve) = (line.domain(), Curve::Nurbs(std::sync::Arc::new(line)));
+        let far = Point3::new(0.0, 5.0, 0.0);
+        let ask = |units: u64, stop: &Stop| {
+            passes_within(&curve, domain, far, 1.0, &mut Budget::new(units), stop)
+        };
+        assert!(!ask(1001, &Stop::new()).unwrap());
+        let short = ask(1000, &Stop::new());
+        assert!(
+            matches!(short, Err(BooleanError::Exhausted { .. })),
+            "{short:?}"
+        );
+        let stop = Stop::new();
+        stop.set();
+        let cancelled = ask(1001, &stop);
+        assert!(
+            matches!(cancelled, Err(BooleanError::Cancelled)),
+            "{cancelled:?}"
+        );
+    }
+
+    /// 4,096 points of one x, which the sweep compares all with each other, 8,386,560 pairs: a short
+    /// grant ends it, and so does a stop set while it runs.
+    #[test]
+    fn a_sweep_of_points_of_one_x_is_paid_for_and_stops() {
+        let points: Vec<Point3> = (0..4096)
+            .map(|i| Point3::new(0.0, f64::from(i), 1.0))
+            .collect();
+        let all = 4096 * 12 + 4096 * 4095 / 2;
+        let run = |units: u64, stop_at: u64| {
+            let (mut budget, stop, mut asked) = (Budget::new(units), Stop::new(), 0);
+            let got = nearest_two(points.clone(), f64::INFINITY, &mut |n| {
+                asked += 1;
+                if asked == stop_at {
+                    stop.set();
+                }
+                pay(n, &mut budget, &stop)
+            });
+            (got, asked)
+        };
+        let (got, _) = run(all, u64::MAX);
+        assert_eq!(got.unwrap(), 1.0);
+        let (got, _) = run(all - 1, u64::MAX);
+        assert!(
+            matches!(got, Err(BooleanError::Exhausted { .. })),
+            "{got:?}"
+        );
+        let (got, asked) = run(60_000, u64::MAX);
+        assert!(
+            matches!(got, Err(BooleanError::Exhausted { .. })),
+            "{got:?}"
+        );
+        assert!(asked < 60_000, "{asked}");
+        let (got, asked) = run(all, 5_000);
+        assert!(matches!(got, Err(BooleanError::Cancelled)), "{got:?}");
+        assert_eq!(asked, 5_000);
     }
 
     /// An axis block of side `s` with its low corner at `(x, 0, 0)`.
@@ -763,5 +897,18 @@ mod tests {
         assert!((got - 0.002).abs() < 1e-15, "{got}");
         let got = Operands { a: &small, b: &big }.capture();
         assert!((got - 0.002).abs() < 1e-15, "{got}");
+        // Paid for it is the same, in either order, and a grant of a few units does not do.
+        for ops in [
+            Operands { a: &big, b: &small },
+            Operands { a: &small, b: &big },
+        ] {
+            let paid = |units| ops.paid_capture(&mut Budget::new(units), &Stop::new());
+            assert_eq!(paid(1000).unwrap(), ops.capture());
+            let short = paid(10);
+            assert!(
+                matches!(short, Err(BooleanError::Exhausted { .. })),
+                "{short:?}"
+            );
+        }
     }
 }

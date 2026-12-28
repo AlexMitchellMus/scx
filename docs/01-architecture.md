@@ -48,7 +48,9 @@ These come from the owner's rules and from the faults in section 11. Every later
 5. **Tolerances are data.** There is one resolution per document. Accuracies are recorded on the
    entities that need them. No tolerance is raised silently.
 6. **The same answer every time.** The answer does not depend on thread count, call order, cache
-   state, a save and load or, in the end, platform.
+   state, a save and load or, in the end, platform. Nor does it depend on where a surface's seam
+   lies: an operation handles a seam it meets and never turns it out of the way
+   ([conventions §3](07-conventions.md#3-parameter-domains), rule 5).
 7. **Typed errors.** Each crate has its own error type, and each failure has a cause an app can match
    on.
 8. **Knowledge, not structure.** Algorithms come from solidcore. Layout, caching and interfaces are
@@ -77,7 +79,7 @@ column says; "—" means the crate takes no kernel code. The figures move as cra
 
 | Layer | Crate | Holds | Depends on | Kernel lines |
 |---:|---|---|---|---:|
-| 0 | `scx-num` | vectors, points, frames, rigid and affine transforms, extents (finite by construction) and parameter domains, intervals and Taylor models (with the certified section's intervals and series), pseudo-boxes, placements, units and tolerance newtypes, `Cert` and `Basis`, constants, platform-independent transcendentals (`fmath`), error-free transforms, the fixed hash and `Rng`, disjoint sets of indices (`union_find`) | std | 16,992 |
+| 0 | `scx-num` | vectors, points, frames, rigid and affine transforms, extents (finite by construction) and parameter domains, intervals and Taylor models (with the certified section's intervals and series), pseudo-boxes, placements, units and tolerance newtypes, `Cert` and `Basis`, constants, platform-independent transcendentals (`fmath`), error-free transforms, the fixed hash and `Rng`, disjoint sets of indices (`union_find`), binomial coefficients as doubles (`binomial`) | std | 16,992 |
 | 1 | `scx-algo` | polynomials and root isolation (with `bernstein_roots`), 1-D and n-D local solvers, Krawczyk, the global solver, the ODE core of the mass integrator, deterministic sorting and grouping, a box tree over `Extent`, point sets, the `Executor` trait | num | 17,515 |
 | 1 | `scx-nurbs` | knots, basis, Bézier, NURBS curves as plain data: evaluation, splitting, degree change, curve fitting and approximation, curve enclosures and deviations, IGES entity 126 | num | 28,669 |
 | 1 | `scx-p21` | STEP Part 21 read and write, Part 42 entities as data, units, product structure | num | — (part of `solidcore-step`) |
