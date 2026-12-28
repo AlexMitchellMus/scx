@@ -44,6 +44,7 @@ mod breaks;
 pub(crate) mod circle;
 pub(crate) mod round_cone;
 mod swept;
+pub(crate) use swept::FURTHEST_ANGLE;
 pub(crate) mod trims;
 pub(crate) use swept::Halves;
 #[cfg(test)]

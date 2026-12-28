@@ -1041,6 +1041,17 @@ pub enum WriteError {
         /// Why the assignment could not be written.
         cause: super::StyleFault,
     },
+    /// A set of free curves or one of its members cannot be written.
+    Curve {
+        /// The part.
+        part: usize,
+        /// The set in the part.
+        set: usize,
+        /// The member in the set, or `None` for the whole set.
+        curve: Option<usize>,
+        /// Why.
+        cause: super::CurveCause,
+    },
     /// An instance of a construction item could not be written.
     Construction {
         /// The part.
@@ -1226,6 +1237,7 @@ impl WriteError {
             | Self::Standard { .. }
             | Self::Pmi { .. } => ErrorKind::Refused,
             Self::Drawn { cause, .. } => cause.kind(),
+            Self::Curve { cause, .. } => cause.kind(),
             Self::Body { cause, .. } => cause.kind(),
             Self::Id { cause, .. } => cause.kind(),
             Self::Net { cause, .. } => cause.kind(),
@@ -1250,6 +1262,7 @@ impl WriteError {
             Self::Recursive => "step_write_recursive",
             Self::FileName { .. } => "step_write_file_name",
             Self::Standard { .. } => "step_write_standard",
+            Self::Curve { cause, .. } => cause.name(),
             Self::Body { cause, .. } => cause.name(),
             Self::Exchange(e) => e.name(),
             Self::Mesh { cause, .. } => cause.name(),
@@ -1336,6 +1349,18 @@ impl fmt::Display for WriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Nothing => f.write_str("nothing to write"),
+            Self::Curve {
+                part,
+                set,
+                curve,
+                cause,
+            } => {
+                write!(f, "part {part}, curve set {set}")?;
+                if let Some(i) = curve {
+                    write!(f, ", curve {i}")?;
+                }
+                write!(f, ": {cause}")
+            }
             Self::Construction { part, item, error } => {
                 write!(f, "part {part}, construction item {item}: {error}")
             }
@@ -1415,6 +1440,7 @@ impl std::error::Error for WriteError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Exchange(e) | Self::Construction { error: e, .. } => Some(e.as_ref()),
+            Self::Curve { cause, .. } => Some(cause),
             Self::Body { cause, .. } => Some(cause),
             Self::Attribute { cause, .. } => Some(cause),
             Self::Pmi { cause, .. } => Some(cause),
@@ -1590,6 +1616,7 @@ impl scx_brep::Located for WriteError {
             | Self::Recursive
             | Self::FileName { .. }
             | Self::Standard { .. }
+            | Self::Curve { .. }
             | Self::Construction { .. }
             | Self::Exchange(..)
             | Self::Unnamed(_)

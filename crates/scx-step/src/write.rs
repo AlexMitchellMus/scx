@@ -65,6 +65,7 @@
 mod attributes;
 pub mod composite;
 mod construction;
+mod curves;
 pub mod drawn;
 mod edition;
 mod error;
@@ -100,6 +101,7 @@ pub use attributes::{Attribute, AttributeCounts, AttributePlace};
 
 pub use composite::Composite;
 pub use construction::Construction;
+pub use curves::{CurveCause, CurveSet, CurveUse};
 pub use drawn::Drawn;
 pub use edition::{EditionChoice, Element, Need};
 pub use error::{
@@ -465,6 +467,10 @@ pub struct Part<'a> {
     /// An invalid item or more than [`crate::MAX_CONSTRUCTION`] items in a file,
     /// including those written for PMI, refuses the export.
     pub construction: Vec<Construction<'a>>,
+    /// Named sets of bounded curves in the part's own frame. Written as wireframe geometry,
+    /// with or without bodies. An empty set or a curve with no exact form refuses the file
+    /// in both [`plan`] and [`write()`]. See [`crate::ProductTree::curves_of`] on read.
+    pub curves: Vec<CurveSet<'a>>,
     /// Its placed children.
     pub children: Vec<Child<'a>>,
     /// Its user attributes, which [`crate::attributes`] reads back.
@@ -1242,8 +1248,7 @@ fn instances(
         && !order
             .iter()
             .filter_map(|&i| parts.get(i))
-            .flat_map(|p| &p.bodies)
-            .any(|b| b.body.faces().len() > 0)
+            .any(|p| !p.curves.is_empty() || p.bodies.iter().any(|b| b.body.faces().len() > 0))
         && external.is_empty()
         && drawn.kept.is_empty()
     {
@@ -1513,6 +1518,7 @@ fn instances(
     let (mut pd, mut shape_rep, mut pds_of) = (vec![0u64; n], vec![0u64; n], vec![0u64; n]);
     let (mut product_of, mut formation_of) = (vec![0u64; n], vec![0u64; n]);
     let mut products = Vec::new();
+    let mut curves = curves::Counts::default();
     let mut styled: Vec<u64> = Vec::new();
     let mut layers: Vec<(&str, Vec<u64>)> = Vec::new();
     // The names of the parts' global draughting models: a model's name is no other's (UR1).
@@ -1719,10 +1725,12 @@ fn instances(
                 v.push(written.vertices.iter().map(|&(e, id, _)| (e, id)).collect());
             }
         }
-        let mut reps = [None; 2];
+        let sets = curves.write(&mut w, pi, &p.curves, cx.stop)?;
+        let mut reps = [None; 3];
         for (slot, (kind, list)) in reps.iter_mut().zip([
             ("ADVANCED_BREP_SHAPE_REPRESENTATION", solids),
             ("MANIFOLD_SURFACE_SHAPE_REPRESENTATION", sheets),
+            ("GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION", sets),
         ]) {
             if list.is_empty() {
                 continue;
@@ -1736,6 +1744,9 @@ fn instances(
             ))?;
             *slot = Some(rep);
         }
+        // Only body representations can be named by the body's items and their PMI.
+        let [solid, sheet, _] = reps;
+        let reps = [solid, sheet];
         let meshes = mesh::write(
             &mut w,
             &opts.meshes,

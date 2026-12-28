@@ -226,8 +226,8 @@ pub struct PartPlan {
 /// assembly's own shape, whose components stand there by their placements alone: read by itself,
 /// that file shows of such a view only what it has geometry of, the meshes of parts without a file.
 ///
-/// Construction geometry goes in the same file as the part's bodies. For a part
-/// without bodies it stays in the structure file.
+/// Construction geometry and free curves go in the same file as the part's bodies.
+/// For a part without bodies they stay in the structure file.
 ///
 /// A placement style ([`WriteOptions::occurrence_styles`]) needs its path and its body or face
 /// in one file. Here the path is in the structure file and the target in a part file. The
@@ -414,7 +414,7 @@ impl<'a, 'b> Split<'a, 'b> {
         let supplemental = parts
             .iter()
             .zip(&reach)
-            .any(|(p, &used)| used && !p.construction.is_empty());
+            .any(|(p, &used)| used && (!p.construction.is_empty() || !p.curves.is_empty()));
         if external.is_empty() && !supplemental {
             return Err(WriteError::Nothing);
         }
@@ -540,6 +540,7 @@ impl<'a, 'b> Split<'a, 'b> {
                 Part {
                     bodies: Vec::new(),
                     construction: Vec::new(),
+                    curves: Vec::new(),
                     pmi: Pmi::default(),
                     attributes: Vec::new(),
                     ..p.clone()
@@ -644,6 +645,14 @@ impl Held<'_> {
             WriteError::Drawn { piece, cause, .. } => WriteError::Drawn {
                 part: pi,
                 piece,
+                cause,
+            },
+            WriteError::Curve {
+                set, curve, cause, ..
+            } => WriteError::Curve {
+                part: pi,
+                set,
+                curve,
                 cause,
             },
             WriteError::Construction { item, error, .. } => WriteError::Construction {

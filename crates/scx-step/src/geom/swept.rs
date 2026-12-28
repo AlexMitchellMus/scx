@@ -84,7 +84,7 @@ fn trim_at(basis: &geom::Curve, g: &Curve, trims: &[Trim], pref: TrimPreference)
 /// The furthest from zero a trim of a circle or an ellipse is read, in radians. The range is a
 /// choice, far past any real angle and short of where a turn is lost in the rounding (the next
 /// `f64` is 2^-12 on). It holds for every pair of trims, also for one already in order.
-const FURTHEST_ANGLE: f64 = (1_u64 << 40) as f64;
+pub(crate) const FURTHEST_ANGLE: f64 = (1_u64 << 40) as f64;
 
 /// Where a piece of a circle or an ellipse from `t1` ends that is written to end at `t2`: `t2`
 /// itself where it lies on from `t1` the way the piece runs (up with `sense`, else down), or
