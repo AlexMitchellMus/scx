@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! The rim of a hole in the face of a round that is a spindle band (row `PF11229`, issue #2121).
+//! The rim of a hole in the face of a round that is a spindle band (row `PF11229`, issue #2121), and
+//! a post's foot on it, chamfered (row `PF11237`, issue #2188).
 //!
 //! A drum (radius 10, `z` 2 to 22) with a conical pocket from below, its ceiling a disc of radius
 //! 2.5 at `z = 15`, has the ceiling's edge rounded 4: the ball circles the axis at
@@ -14,7 +15,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -25,6 +26,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{cone, cylinder};
 
@@ -55,10 +57,12 @@ fn at(place: &Frame, z: f64, turn: f64) -> Frame {
     .unwrap()
 }
 
+fn join(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    with_cx(Proofs::Prove, |cx| boolean(a, b, op, cx).unwrap().body)
+}
+
 fn cut(a: &Brep, b: &Brep) -> Brep {
-    with_cx(Proofs::Prove, |cx| {
-        boolean(a, b, BooleanOp::Subtract, cx).unwrap().body
-    })
+    join(a, b, BooleanOp::Subtract)
 }
 
 /// The edge that passes `p`.
@@ -97,6 +101,13 @@ fn holed(b: &Brep, place: &Frame, turn: f64) -> Brep {
     cut(b, &hole.unwrap().body)
 }
 
+/// `b` with a post of the hole's radius hanging from the ceiling to `z = 10`.
+fn posted(b: &Brep, place: &Frame) -> Brep {
+    let doc = Document::default();
+    let post = cylinder(&at(place, 10.0, 0.0), mm(HOLE), mm(10.0), &doc);
+    join(b, &post.unwrap().body, BooleanOp::Union)
+}
+
 /// The rounds `r` on `edges`: one sound solid.
 fn rounded(b: &Brep, edges: Vec<EdgeId>, r: f64, proofs: Proofs) -> Brep {
     let ask = BlendAsk {
@@ -104,14 +115,28 @@ fn rounded(b: &Brep, edges: Vec<EdgeId>, r: f64, proofs: Proofs) -> Brep {
         size: Size::Radius(mm(r)),
         section: Section::Circle,
     };
+    blended(b, ask, &format!("r {r} {proofs:?}"), proofs)
+}
+
+/// The chamfer `d` on `edge`: one sound solid.
+fn chamfered(b: &Brep, edge: EdgeId, d: f64, proofs: Proofs) -> Brep {
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    };
+    blended(b, ask, &format!("chamfer {d} {proofs:?}"), proofs)
+}
+
+fn blended(b: &Brep, ask: BlendAsk, what: &str, proofs: Proofs) -> Brep {
     let got = with_cx(proofs, |cx| blend(b, &[ask], cx))
-        .unwrap_or_else(|e| panic!("r {r} {proofs:?}: {e:?}"))
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"))
         .done
         .body;
     let class = with_cx(Proofs::Prove, |cx| {
         scx_check::check(&got, cx, Scope::Import).unwrap().class
     });
-    assert_eq!(class, Class::Solid, "r {r} {proofs:?}");
+    assert_eq!(class, Class::Solid, "{what}");
     got
 }
 
@@ -237,4 +262,64 @@ fn either_arc_is_the_whole_rim_turned_and_far_out() {
     each_pick(&turned, 35.13, &[1.0], 2e-5);
     let far = Frame::new(Point3::new(2e3, -3e3, 1e3), z, Vec3::X).unwrap();
     each_pick(&far, 270.0, &[1.0], 2e-4);
+}
+
+/// The drum with its post, less the pocket, and with the foot chamfered `d`: each foot of the chamfer
+/// is `d` along its own face from the edge, along the band's arc and down the post.
+fn chamfer_volume(d: f64) -> f64 {
+    let (m, (t, z)) = (m(), rim());
+    let far = t + d / F;
+    let (s, c) = fmath::sin_cos(far);
+    let added = arc(m, F, FRAC_PI_2 - far, FRAC_PI_2 - t)
+        + line([HOLE, z], [HOLE, z - d])
+        + line([HOLE, z - d], [m + F * s, UP + F * c]);
+    // the hole is 20 deep: its volume above the rim put back, and the post under it
+    before() + PI * HOLE * HOLE * (20.0 - 10.0) + added.abs()
+}
+
+/// The reporter's figures, each by an integral of theirs and of ours.
+#[test]
+fn the_chamfers_closed_forms_are_the_known_volumes() {
+    for (d, want) in [
+        (0.5, 4_839.003_693),
+        (1.0, 4_842.977_573),
+        (2.0, 4_860.701_106),
+        (2.9, 4_887.933_633),
+    ] {
+        let got = chamfer_volume(d);
+        assert!((got - want).abs() < 1e-6, "{d}: {got}");
+    }
+}
+
+/// The chamfer at the post's foot is a cone in closed form, up to the size its foot runs out on the
+/// band (2.921): marched, a size of 2 cost seconds.
+fn each_chamfer(place: &Frame, sizes: &[f64], by: f64) {
+    let b = posted(&drum(place), place);
+    let (_, z) = rim();
+    let foot = edge_through(&b, place.to_world(Point3::new(-HOLE, 0.0, z)));
+    for &d in sizes {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let got = chamfered(&b, foot, d, proofs);
+            holds(&got, chamfer_volume(d), by, &format!("{d}, {proofs:?}"));
+            let cones = got
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Cone(_)))
+                .count();
+            assert_eq!(cones, 2, "{d}, {proofs:?}: the pocket's and the chamfer's");
+        }
+    }
+}
+
+#[test]
+fn a_chamfer_at_a_posts_foot_on_the_band_is_its_closed_form() {
+    each_chamfer(&Frame::WORLD, &[0.01, 0.5, 1.0, 2.0, 2.9, 2.92], 2e-6);
+}
+
+#[test]
+fn a_chamfer_on_the_band_is_its_closed_form_turned_and_far_out() {
+    let z = Vec3::new(1.0, 2.0, 2.0) * (1.0 / 3.0);
+    let turned = Frame::new(Point3::new(3.0, -7.0, 5.0), z, Vec3::X).unwrap();
+    each_chamfer(&turned, &[0.5, 2.9], 2e-6);
+    let far = Frame::new(Point3::new(2e3, -3e3, 1e3), z, Vec3::X).unwrap();
+    each_chamfer(&far, &[1.0], 2e-4);
 }

@@ -99,6 +99,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`slot-loft-shell-tangent-corner-ends-refused`](#slot-loft-shell-tangent-corner-ends-refused): a slot lofted to a circle and shelled open at its bottom is built by solidcore with the right corners; scx refuses it by name, where it used to build the cavity's corners off the truth.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
 - [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback): where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead (scx carries it, row `PF3040`).
+- [`chamfer-on-a-spindle-round-by-straight-offsets`](#chamfer-on-a-spindle-round-by-straight-offsets): an equal chamfer at the foot of a post on a round that is a spindle band is set back further than asked, and is refused from a size that fits.
 - [`chamfer-across-g1-seam-creased`](#chamfer-across-g1-seam-creased): an equal chamfer round a hole rim that crosses G1 seams of its wall where the curvature jumps is built as pieces that crease, though the rim is smooth.
 - [`chain-radius-law-moves-with-parametrisation`](#chain-radius-law-moves-with-parametrisation): one changing radius along a chain of edges puts its breaks where the curves are parametrised, not where the length puts them (differs on purpose)
 - [`chamfer-section-chord-setback`](#chamfer-section-chord-setback): an equal chamfer between faces whose sections are circles stands its feet the straight distance from the edge, not the distance along each face (differs on purpose, ruling D59).
@@ -1265,6 +1266,18 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: `crates/scx-lab/tests/angled_corner_block.rs`; the case's points `rim_chamfer_*`.
 - Seen: pin 54472e42f5.
 - Pin 0b976da3bc (case lab, 12-25): `angled_corner_block` `rim_chamfer_1`, refused before, is built at 71366.208557, valid: 27.070 removed for 6.388563. On the NURBS images it is still refused (`TooLarge`).
+
+### `chamfer-on-a-spindle-round-by-straight-offsets`
+
+**An equal chamfer at the foot of a post that stands on a spindle round is set back further than asked on both faces, and is refused from a size that fits.**
+
+- Input (row `PF11237`, issue #2188): a drum of radius 10, z 2 to 22, less the cone about its axis from radius 10 at z 0 to 2.5 at z 15. The pocket's ceiling edge is rounded 4, so the ball circles the axis at 4.5 - 2 sqrt 5 = 0.0279, less than its radius. A post of radius 1.5, z 10 to 20, is joined on, and its foot on that round chamfered with equal distances.
+- Truth: each foot the size along its own face (ruling D59), by Pappus: 4837.803320, 4839.003693, 4842.977573, 4860.701106 and 4887.933633 at 0.01, 0.5, 1, 2 and 2.9. The foot on the round runs out at 2.921.
+- solidcore: 4837.803322, 4837.849237, 4839.280441 and 4846.261438 at 0.01, 0.1, 0.5 and 1; `TooLarge` at 2, naming 1.620574.
+- Why: those are, to 4e-9, the volumes of the cone through the feet of the point that stands one offset, `d tan(w / 2)`, from both faces, `w` the angle between the faces at the edge. It is the offset that gives `d` on two flat faces. At 0.5 the feet stand 0.564 and 0.539 from the edge, at 1 they stand 1.313 and 1.191. That the solver took this way (as in `chamfer-section-straight-fallback`) is read from the volumes, not traced.
+- scx: the truth at every one of those sizes.
+- Evidence: `crates/scx-blend/tests/spindle_band_rim.rs`.
+- Seen: pin a892a8b7ea.
 
 ### `chamfer-single-edge-one-offset`
 
