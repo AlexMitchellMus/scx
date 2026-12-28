@@ -580,7 +580,31 @@ fn times(x: f64, held: f64) -> f64 {
 /// m (K - 1))`: `K` for equal weights. `None` where that has no bound, the weights being too far
 /// apart for it, and where the weights are not all positive. Rounded up.
 fn shares_held(knots: &KnotVector, w: Option<&[f64]>, over: (f64, f64)) -> Option<f64> {
-    held_by(bases_held(knots, over)?, w)
+    let k = bases_held(knots, over)?;
+    if is_one(k) {
+        return Some(1.0);
+    }
+    let ends = match w {
+        None => None,
+        Some(w) => Some(
+            w.iter()
+                .try_fold(NO_WEIGHT, |ends, &x| with_weight(ends, x))?,
+        ),
+    };
+    held_by(k, ends)
+}
+
+fn is_one(k: Ivl) -> bool {
+    (k.lo, k.hi) == (1.0, 1.0)
+}
+
+/// The least and the greatest of no weights ([`with_weight`]).
+const NO_WEIGHT: (f64, f64) = (f64::INFINITY, 0.0);
+
+/// The least and the greatest weight with `x` among them; `None` where `x` is not positive or not
+/// finite.
+fn with_weight((least, most): (f64, f64), x: f64) -> Option<(f64, f64)> {
+    (x > 0.0 && x.is_finite()).then(|| (least.min(x), most.max(x)))
 }
 
 /// `K` of [`shares_held`], the most `sum |N_i|` is over the parameters `(lo, hi)`; exactly 1 inside
@@ -607,25 +631,15 @@ fn bases_held(knots: &KnotVector, (lo, hi): (f64, f64)) -> Option<Ivl> {
     Some((0..knots.degree()).fold(one, |k, _| k * step))
 }
 
-/// [`shares_held`] of functions whose `sum |N_i|` is at most `k`, with the weights `w`: of a net too,
-/// whose functions are the products of its two directions' and `k` the product of theirs.
-fn held_by(k: Ivl, w: Option<&[f64]>) -> Option<f64> {
+/// [`shares_held`] of functions whose `sum |N_i|` is at most `k`, with weights from the least to the
+/// greatest of `w`: of a net too, whose functions are the products of its two directions' and `k` the
+/// product of theirs.
+fn held_by(k: Ivl, w: Option<(f64, f64)>) -> Option<f64> {
     let one = Ivl::from(1.0);
-    if (k.lo, k.hi) == (1.0, 1.0) && w.is_none_or(|w| w.iter().all(|&x| x > 0.0 && x.is_finite())) {
+    if is_one(k) {
         return Some(1.0);
     }
-    let m = match w {
-        None => one,
-        Some(w) => {
-            let ends = w
-                .iter()
-                .fold((f64::INFINITY, 0.0_f64), |(a, b), &x| (a.min(x), b.max(x)));
-            if ends.0.is_nan() || ends.0 <= 0.0 || w.iter().any(|x| !x.is_finite()) {
-                return None;
-            }
-            Ivl::from(ends.1) / Ivl::from(ends.0)
-        }
-    };
+    let m = w.map_or(one, |(least, most)| Ivl::from(most) / Ivl::from(least));
     let (more, less) = (k - one, k + one);
     let least = less - m * more;
     if least.lo.is_nan() || least.lo <= 0.0 {
@@ -780,6 +794,15 @@ fn largest(s: &NurbsSurface<3>) -> f64 {
         .points()
         .iter()
         .fold(0.0_f64, |m, p| m.max(max_abs(Vec3::from_array(*p))))
+}
+
+/// The box of all the poles of a net, and the least and the greatest of its weights
+/// ([`NurbsSurface::pole_box`]).
+#[derive(Clone, Copy, Debug)]
+pub struct PoleBox {
+    lo: [f64; 3],
+    hi: [f64; 3],
+    weights: Option<(f64, f64)>,
 }
 
 impl NurbsSurface<3> {
@@ -1556,47 +1579,77 @@ impl NurbsSurface<3> {
         self.cut_gap_over(axis, (lo, hi))
     }
 
-    /// The corners of a box that holds the net over `u` and `v`, past an open end too, from all its
-    /// poles at once: however many spans that is, for one look at each pole. The point there is the
-    /// poles' sum with shares that add up to 1, the negative ones at most `(held - 1) / 2` of it
-    /// ([`shares_held`]), so it is at most that part of the poles' box past the box. A direction that
-    /// repeats is read on its copies. The rounding of a stored point of a rational net is in it.
-    /// `None` where the weights leave no bound so far out, and where it is not finite.
+    /// The box of all the net's poles and the range of its weights, which
+    /// [`NurbsSurface::box_past`] widens for any range of the net: read once for all of them. The
+    /// rounding of a stored point of a rational net is in it. `pay` is asked before each 1,024 poles
+    /// with how many numbers and points those are, the weights and the quotients counted; its error
+    /// ends the walk. `None` where the net has no such box: a weight is not positive.
+    ///
+    /// # Errors
+    ///
+    /// `pay`'s.
+    pub fn pole_box<E>(
+        &self,
+        mut pay: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Option<PoleBox>, E> {
+        const BLOCK: usize = 1 << 10;
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        let mut hold = |p: [Ivl; 3]| {
+            for ((lo, hi), x) in lo.iter_mut().zip(&mut hi).zip(p) {
+                *lo = lo.min(x.lo);
+                *hi = hi.max(x.hi);
+            }
+        };
+        let mut rational = (self.weights().zip(self.weighted_points()))
+            .map(|(w, of)| (w.points().chunks(BLOCK), of.points().chunks(BLOCK)));
+        let mut weights = rational.is_some().then_some(NO_WEIGHT);
+        for block in self.points().points().chunks(BLOCK) {
+            pay(block.len() * if rational.is_some() { 3 } else { 1 })?;
+            for p in block {
+                hold(p.map(Ivl::from));
+            }
+            let Some((w, of)) = &mut rational else {
+                continue;
+            };
+            for (&w, p) in w
+                .next()
+                .into_iter()
+                .flatten()
+                .zip(of.next().into_iter().flatten())
+            {
+                let Some(ends) = weights.and_then(|ends| with_weight(ends, w)) else {
+                    return Ok(None);
+                };
+                weights = Some(ends);
+                hold(p.map(|x| Ivl::from(x) / Ivl::from(w)));
+            }
+        }
+        Ok(Some(PoleBox { lo, hi, weights }))
+    }
+
+    /// The corners of a box that holds the net over `u` and `v`, past an open end too, from the box
+    /// of all its `poles` ([`NurbsSurface::pole_box`]), however many spans that is. The point there
+    /// is the poles' sum with shares that add up to 1, the negative ones at most `(held - 1) / 2` of
+    /// it ([`shares_held`]), so it is at most that part of the poles' box past the box. A direction
+    /// that repeats is read on its copies. `None` where the weights leave no bound so far out, and
+    /// where it is not finite.
     #[must_use]
-    pub fn box_of_poles_over(&self, u: (f64, f64), v: (f64, f64)) -> Option<[Point3; 2]> {
+    pub fn box_past(&self, poles: &PoleBox, u: (f64, f64), v: (f64, f64)) -> Option<[Point3; 2]> {
         let of = |axis, over| match self.period(axis) {
             Some(_) => Some(Ivl::from(1.0)),
             None => bases_held(self.knot_vector(axis), over),
         };
         let k = of(ParamAxis::U, u)? * of(ParamAxis::V, v)?;
-        let weights = self.weights().map(Net::points);
-        let past = (Ivl::from(held_by(k, weights)?) - Ivl::from(1.0)) * Ivl::from(0.5);
-        let mut b = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
-        let mut hold = |k: usize, x: Ivl| {
-            if let [Some(lo), Some(hi)] = b.each_mut().map(|c| c.get_mut(k)) {
-                *lo = lo.min(x.lo);
-                *hi = hi.max(x.hi);
-            }
-        };
-        for p in self.points().points() {
-            (p.iter().enumerate()).for_each(|(k, &x)| hold(k, Ivl::from(x)));
-        }
-        if let Some((w, of)) = weights.zip(self.weighted_points()) {
-            for (p, &w) in of.points().iter().zip(w) {
-                (p.iter().enumerate()).for_each(|(k, &x)| hold(k, Ivl::from(x) / Ivl::from(w)));
-            }
-        }
-        let [lo, hi] = b;
-        let mut out = [lo, hi];
-        for k in 0..3 {
-            let (a, b) = (Ivl::from(*lo.get(k)?), Ivl::from(*hi.get(k)?));
+        let past = (Ivl::from(held_by(k, poles.weights)?) - Ivl::from(1.0)) * Ivl::from(0.5);
+        let mut out = [poles.lo, poles.hi];
+        let [lo, hi] = &mut out;
+        for (lo, hi) in lo.iter_mut().zip(hi) {
+            let (a, b) = (Ivl::from(*lo), Ivl::from(*hi));
             let by = Ivl::from((past * (b - a)).hi.max(0.0));
-            let (a, b) = ((a - by).lo, (b + by).hi);
-            if !(a.is_finite() && b.is_finite()) {
+            (*lo, *hi) = ((a - by).lo, (b + by).hi);
+            if !(lo.is_finite() && hi.is_finite()) {
                 return None;
             }
-            let [x, y] = &mut out;
-            (*x.get_mut(k)?, *y.get_mut(k)?) = (a, b);
         }
         Some(out.map(|[x, y, z]| Point3::new(x, y, z)))
     }

@@ -1800,13 +1800,21 @@ fn the_box_of_the_poles_holds_a_net_past_its_open_ends() {
     let v = || kv(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
     for w in [None, Some(&w[..])] {
         let s = surface(u(), v(), &rows, w);
-        let [lo, hi] = s.box_of_poles_over((0.0, 1.0), (0.0, 1.0)).unwrap();
+        let mut paid = 0;
+        let poles = s.pole_box(|n| {
+            paid += n;
+            Ok::<_, ()>(())
+        });
+        let poles = poles.unwrap().unwrap();
+        assert_eq!(paid, if w.is_some() { 45 } else { 15 });
+        assert!(s.pole_box(|_| Err(())).is_err());
+        let [lo, hi] = s.box_past(&poles, (0.0, 1.0), (0.0, 1.0)).unwrap();
         for (x, y) in [(lo, [0.0; 3]), (hi, [4.0, 2.0, 2.0])] {
             let x = [x.x, x.y, x.z];
             assert!((0..3).all(|k| (x[k] - y[k]).abs() < 1e-14), "{x:?}");
         }
         let (ru, rv) = ((-0.05, 1.05), (-0.1, 1.1));
-        let [lo, hi] = (s.box_of_poles_over(ru, rv).unwrap()).map(|p| [p.x, p.y, p.z]);
+        let [lo, hi] = (s.box_past(&poles, ru, rv).unwrap()).map(|p| [p.x, p.y, p.z]);
         for i in 0..=40 {
             for j in 0..=40 {
                 let at = |(a, b): (f64, f64), i: i32| a + (b - a) * f64::from(i) / 40.0;
@@ -1820,7 +1828,7 @@ fn the_box_of_the_poles_holds_a_net_past_its_open_ends() {
         let far = s.point([1.05, 1.1], [Approach::Above; 2]).unwrap();
         assert!(far[0] > 4.0 && far[1] > 2.0, "{far:?}");
         assert_eq!(
-            s.box_of_poles_over((0.0, 50.0), (0.0, 1.0)).is_some(),
+            s.box_past(&poles, (0.0, 50.0), (0.0, 1.0)).is_some(),
             w.is_none()
         );
     }

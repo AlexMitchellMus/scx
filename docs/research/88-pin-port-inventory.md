@@ -175040,7 +175040,7 @@ Ours besides:
 - The walks over a net's lines end with the lines asked for (`most`): `crosses` asks for one, `patches` for 64. The count for a split's direction is paid.
 - PF10924 needs no code of its own here: since PF10833 `sure_breaks` gives no list where the copies of a net, or the arcs of a cylinder, cone, sphere or torus, cannot be told one by one, and `crosses` and `patches` take that as a line crossed. Its tests are here.
 
-Against the base (PF10863) in one table each, base and now:
+Counted before the change was laid on main: the base is PF10863 at 9208a0c23e, "now" is the code of ebfb0be487 (joined at ffc9974bf9), without the open ends below. One table each, base and now:
 
 | table | runs | misses the volume, base | now | reached, base | now |
 |---|---|---|---|---|---|
@@ -175056,7 +175056,7 @@ A trim that crosses a moved line exactly at the common end of two cells has its 
 Past an open end (review 1367K). A net that closes along one direction can be open along the other, and it runs on past that end by its end span's formula. No check refuses a trim there while it is within a tolerance of its edge, or between two samples. So:
 - `Slits::of` reads the loops' whole range (`Face::uv_reach_by`), not one cut to the domain. A trim past the end is read where it is.
 - `NurbsSurface::cut_gap_over` (scx-nurbs-surface, `closure.rs`) bounds the two ends' distance over a range of the other parameter. At `r` times the end span's length past an open end the basis functions add up to at most `(1 + 2 r)^p` in size, and the bound grows by that; weights enter by their ratio, and where they would allow a pole there is no bound. `cut_gap` is the same over the domain, unchanged.
-- The heights of a strip and of a slit count the net past the end too (`with_past_ends`), from the formula there. Where that is on more than 64 patches, as along the side of a lid of 4,400 spans, a strip takes the box of all the net's poles instead (`NurbsSurface::box_of_poles_over`): the shares of the poles add up to 1 there too, and the negative ones are bounded.
+- The heights of a strip and of a slit count the net past the end too (`with_past_ends`), from the formula there. Where that is on more than 64 patches, as along the side of a lid of 4,400 spans, a strip takes the box of all the net's poles instead, widened for its range (`NurbsSurface::box_past`): the shares of the poles add up to 1 there too, and the negative ones are bounded. The poles and the weights are read once for a face (`NurbsSurface::pole_box`), when a strip first asks, and paid before each 1,024 of them; a stop there is no missing box.
 
 The walks: `Slits::of` pays for the uses and for their numbers in blocks of 1,024 before and while it reads them (`Toll`), straight, rational and chart ones too. `Passed::over` lists at most as many lines as a bound is made of (2^20), asks for a stop every 4,096 knots, and gives no bound past that; `slip` finds the knots of each copy by bisection.
 

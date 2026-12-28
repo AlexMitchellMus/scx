@@ -62,6 +62,7 @@ use scx_num::ring::Ring;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::KnotVector;
+use scx_nurbs_surface::closure::PoleBox;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::{NetProof, Surface};
 
@@ -785,38 +786,54 @@ const SPLIT_BUDGET: u32 = 63;
 /// enclosure, or the hull of its halves' where that is not finite (a pcurve seen through a
 /// chart's inverse, near the chart's pole, encloses only in pieces), to `depth` halvings. A
 /// thread's edge takes the [`whole_turn`] at its heights and is not halved.
-fn strip_box(surface: &Surface, curve: &Curve2, lo: f64, hi: f64, depth: u32) -> Option<Extent3d> {
-    let mut left = SPLIT_BUDGET;
-    strip_box_within(surface, curve, lo, hi, depth, &mut left)
-}
-
-/// [`strip_box`], at most `left` halvings in all.
-fn strip_box_within(
+///
+/// `poles` are those of the surface, kept for the next strip of the face, and `pay` is asked at each
+/// piece and before the poles are read: its error ends the search and is no missing box.
+fn strip_box<P: FnMut(u64) -> Result<(), MassError>>(
     surface: &Surface,
     curve: &Curve2,
-    lo: f64,
-    hi: f64,
+    over: (f64, f64),
     depth: u32,
-    left: &mut u32,
-) -> Option<Extent3d> {
+    poles: &mut Poles,
+    mut pay: P,
+) -> Result<Option<Extent3d>, MassError> {
+    let mut left = SPLIT_BUDGET;
+    strip_box_within(surface, curve, over, (depth, &mut left), poles, &mut pay)
+}
+
+/// [`strip_box`], to `depth` halvings and at most `left` in all.
+fn strip_box_within<P: FnMut(u64) -> Result<(), MassError>>(
+    surface: &Surface,
+    curve: &Curve2,
+    (lo, hi): (f64, f64),
+    (depth, left): (u32, &mut u32),
+    poles: &mut Poles,
+    pay: &mut P,
+) -> Result<Option<Extent3d>, MassError> {
+    pay(0)?;
     let trim = curve.enclose_over(lo, hi);
-    let whole = Extent2d::from_bounds(trim.x.lo, trim.y.lo, trim.x.hi, trim.y.hi)
-        .or_else(|| whole_turn(surface, curve, (lo, hi), trim.y))
-        .and_then(|uv| {
-            let on = surface.box_over(within_ends(surface, uv))?;
-            with_past_ends(surface, uv, on)
-        });
-    if whole.is_some() {
-        return whole;
+    let uv = Extent2d::from_bounds(trim.x.lo, trim.y.lo, trim.x.hi, trim.y.hi)
+        .or_else(|| whole_turn(surface, curve, (lo, hi), trim.y));
+    if let Some(uv) = uv
+        && let Some(on) = surface.box_over(within_ends(surface, uv))
+        && let Some(whole) = with_past_ends(surface, uv, on, poles, pay)?
+    {
+        return Ok(Some(whole));
     }
     let mid = 0.5 * (lo + hi);
     if depth == 0 || *left == 0 || !(lo < mid && mid < hi) {
-        return None;
+        return Ok(None);
     }
     *left -= 1;
-    let a = strip_box_within(surface, curve, lo, mid, depth - 1, left)?;
-    let b = strip_box_within(surface, curve, mid, hi, depth - 1, left)?;
-    Some(a.union(b))
+    let mut out = None::<Extent3d>;
+    for half in [(lo, mid), (mid, hi)] {
+        let b = strip_box_within(surface, curve, half, (depth - 1, &mut *left), poles, pay)?;
+        let Some(b) = b else {
+            return Ok(None);
+        };
+        out = Some(out.map_or(b, |a| a.union(b)));
+    }
+    Ok(out)
 }
 
 /// One turn of a cylinder or cone at the heights `v`, for a pcurve on its chart that winds round it
@@ -871,9 +888,18 @@ pub(crate) fn within_ends(surface: &Surface, uv: Extent2d) -> Extent2d {
 /// ends, which that cuts off: a trim may pass an end, by a tolerance or between two samples of it, and the net runs on there by
 /// its end span's formula, however steep. For another surface `on` as it is. `None` where such a part
 /// cannot be enclosed.
-fn with_past_ends(s: &Surface, uv: Extent2d, on: Extent3d) -> Option<Extent3d> {
+///
+/// The box of a part on more patches than [`formula_box`] reads, as along a side of a net of
+/// thousands of spans, is that of all the net's `poles`; `pay`'s error is that of reading them.
+fn with_past_ends(
+    s: &Surface,
+    uv: Extent2d,
+    on: Extent3d,
+    poles: &mut Poles,
+    pay: &mut impl FnMut(u64) -> Result<(), MassError>,
+) -> Result<Option<Extent3d>, MassError> {
     if s.net().is_none() {
-        return Some(on);
+        return Ok(Some(on));
     }
     let d = s.domain();
     let (u, v) = (
@@ -891,18 +917,53 @@ fn with_past_ends(s: &Surface, uv: Extent2d, on: Extent3d) -> Option<Extent3d> {
         if lo < hi {
             let x = Ivl::new(lo, hi);
             let [u, v] = if along_u { [x, v] } else { [u, x] };
-            let there = formula_box(s, [u, v]).or_else(|| poles_box(s, [u, v]))?;
+            let there = match formula_box(s, [u, v]) {
+                None => poles.over(s, [u, v], pay)?,
+                there => there,
+            };
+            let Some(there) = there else {
+                return Ok(None);
+            };
             out = out.union(there);
         }
     }
-    Some(out)
+    Ok(Some(out))
 }
 
-/// A box holding a net over `[u] x [v]`, past an open end too, by all its poles: where that is on
-/// more patches than [`formula_box`] reads, as along a side of a net of thousands of spans.
-fn poles_box(s: &Surface, [u, v]: [Ivl; 2]) -> Option<Extent3d> {
-    let [a, b] = s.net()?.box_of_poles_over((u.lo, u.hi), (v.lo, v.hi))?;
-    Extent3d::from_corners(a, b)
+/// The box of all the poles of a face's net ([`NurbsSurface::pole_box`]): read when the first strip
+/// asks for it, and once, whatever comes of it. Widening it for a range reads no pole again.
+#[derive(Default)]
+enum Poles {
+    #[default]
+    Unread,
+    /// `None` where the net has no such box.
+    Read(Option<PoleBox>),
+}
+
+impl Poles {
+    /// A box holding the net `s` over `[u] x [v]`, past an open end too. `pay` is asked before each
+    /// block of the poles is read. `None` where the weights leave no bound.
+    fn over(
+        &mut self,
+        s: &Surface,
+        [u, v]: [Ivl; 2],
+        pay: &mut impl FnMut(u64) -> Result<(), MassError>,
+    ) -> Result<Option<Extent3d>, MassError> {
+        let Some(n) = s.net() else {
+            return Ok(None);
+        };
+        let poles = match *self {
+            Self::Read(poles) => poles,
+            Self::Unread => {
+                let poles = n.pole_box(|numbers| pay(walked(numbers)))?;
+                *self = Self::Read(poles);
+                poles
+            }
+        };
+        Ok(poles
+            .and_then(|poles| n.box_past(&poles, (u.lo, u.hi), (v.lo, v.hi)))
+            .and_then(|[a, b]| Extent3d::from_corners(a, b)))
+    }
 }
 
 /// A box holding a net over `[u] x [v]`, by the formula of each patch it meets, continued past an
@@ -1418,12 +1479,12 @@ fn check_net_winding(face: Face<'_>, net_u: f64) -> Result<(), MassError> {
 /// walk sums its loops' in one run); its `u` winding.
 ///
 /// A use's control points and the surface's knots, which its ends are found among, are paid
-/// before they are read.
+/// before they are read. `poles` are the face's, for all its loops.
 fn walk_loop<'a>(
     face: Face<'a>,
     lp: Loop<'a>,
     flux: Flux,
-    slits: &Slits,
+    (slits, poles): (&Slits, &mut Poles),
     mut caps: Ivl,
     meter: &mut Meter<'_>,
 ) -> Result<Walked<'a>, MassError> {
@@ -1459,7 +1520,8 @@ fn walk_loop<'a>(
         let Path::Curve(curve) = a.0.path else {
             continue;
         };
-        let sbox = strip_box(surface, curve, a.0.lo, a.0.hi, SPLITS)
+        let over = (a.0.lo, a.0.hi);
+        let sbox = strip_box(surface, curve, over, SPLITS, poles, lines_paid(face, meter))?
             .ok_or_else(|| no_box(Entity::from(id)))?;
         let mut reach = reach(&sbox.union(ebox), flux);
         if slits.beside != 0.0 {
@@ -1517,8 +1579,9 @@ fn walk<'a>(
     let mut strips = Vec::new();
     let mut caps = Ivl::from(0.0);
     let mut net_u = 0.0;
+    let mut poles = Poles::default();
     for lp in face.loops() {
-        let w = walk_loop(face, lp, flux, slits, caps, meter)?;
+        let w = walk_loop(face, lp, flux, (slits, &mut poles), caps, meter)?;
         pieces.extend(w.pieces);
         strips.extend(w.strips);
         caps = w.caps;
@@ -4205,9 +4268,18 @@ fn seams(
             _ => (f64::NEG_INFINITY, f64::INFINITY),
         };
         let mut ends = vec![lo];
-        ends.extend(along.lines.iter().filter(|&&x| lo < x && x < hi));
+        for (i, block) in along.lines.chunks(POLL).enumerate() {
+            if i > 0 {
+                pay(1)?;
+            }
+            ends.extend(block.iter().filter(|&&x| lo < x && x < hi));
+        }
         ends.push(hi);
-        for &c in &across.lines {
+        for (i, &c) in across.lines.iter().enumerate() {
+            // Lines with no gap pay for no part.
+            if i > 0 && i.is_multiple_of(POLL) {
+                pay(1)?;
+            }
             let open = slits.at(s, dir, c);
             if pad == 0.0 && open == 0.0 {
                 continue;
@@ -4927,8 +4999,9 @@ fn change_set<'a>(
     for p in &parts {
         let (mut pieces, mut strips, mut caps) = (Vec::new(), Vec::new(), Ivl::from(0.0));
         let slits = Slits::of(p.face, lines_paid(p.face, meter))?;
+        let mut poles = Poles::default();
         for &lp in &p.loops {
-            let w = walk_loop(p.face, lp, flux, &slits, caps, meter)?;
+            let w = walk_loop(p.face, lp, flux, (&slits, &mut poles), caps, meter)?;
             pieces.extend(w.pieces);
             strips.extend(w.strips);
             caps = w.caps;
@@ -5908,13 +5981,13 @@ mod tests {
             let trim = pc.enclose_over(0.0, end);
             assert!(!trim.x.is_finite() && trim.y.is_finite());
             let curve = Curve2::from(pc);
-            let b = strip_box(&s, &curve, 0.0, end, 0).unwrap();
+            let b = trim_box(&s, &curve, (0.0, end), 0).unwrap();
             for i in 0..4 {
                 assert!(b.contains_point(circle.point(f64::from(i) * TAU / 4.0), 0.0));
             }
             // An unbounded u on a plane cannot be replaced by a turn.
             let plane = Surface::Plane(Plane::new(frame));
-            assert!(strip_box(&plane, &curve, 0.0, end, 0).is_none());
+            assert!(trim_box(&plane, &curve, (0.0, end), 0).is_none());
         }
     }
 
@@ -5966,7 +6039,7 @@ mod tests {
                     assert!(!trim.x.is_finite());
                     assert!(trim.y.lo < tip && tip < trim.y.hi, "{trim:?} {tip}");
                     let curve = Curve2::from(pc);
-                    let b = strip_box(&s, &curve, 0.0, end, 0).unwrap();
+                    let b = trim_box(&s, &curve, (0.0, end), 0).unwrap();
                     for i in 0..5000 {
                         let p = s.point(curve.point(end * f64::from(i) / 5000.0));
                         assert!(b.contains_point(p, 1e-10), "{s:?} {i}: {p:?} {b:?}");
@@ -6007,7 +6080,7 @@ mod tests {
                 whole,
                 "{turns}"
             );
-            let b = strip_box(&s, &curve, 0.0, over.max(), SPLITS).unwrap();
+            let b = trim_box(&s, &curve, (0.0, over.max()), SPLITS).unwrap();
             assert!((b.min().y - low).abs() < 0.3, "{turns}: {b:?}");
         }
     }
@@ -6487,7 +6560,7 @@ mod tests {
         assert_eq!(read, 32);
     }
 
-    /// A trim along the side of a net of 4,400 spans that passes its open end by a rounding, as the
+    /// A trim along the side of a net of 4,400 spans that leans over its open end by a rounding, as the
     /// side of an imported lid does: more patches than a box's formulas take, however it is halved
     /// ([`SPLIT_BUDGET`]), have a box all the same, no farther off than the net's own.
     #[test]
@@ -6510,10 +6583,14 @@ mod tests {
         let net = NurbsSurface::new(knots(n).unwrap(), knots(1).unwrap(), net, None).unwrap();
         let s = Surface::Nurbs(Arc::new(net));
         let (past, long) = (-f64::EPSILON, n as f64);
-        let ends = vec![[0.0, past], [long, past]];
+        let ends = vec![[0.0, -past], [long, past]];
         let k = KnotVector::new(1, vec![0.0, 0.0, long, long]).unwrap();
         let trim = Curve2::Nurbs(Arc::new(scx_nurbs::NurbsCurve::new(k, ends, None).unwrap()));
-        let b = strip_box(&s, &trim, 0.0, long, SPLITS).unwrap();
+        let mut poles = Poles::default();
+        let b = strip_box(&s, &trim, (0.0, long), SPLITS, &mut poles, |_| Ok(())).unwrap();
+        // The formulas alone have none.
+        assert!(matches!(poles, Poles::Read(Some(_))));
+        let b = b.unwrap();
         assert!(b.y_min() <= past && b.y_min() > -1e-9, "{b:?}");
         assert!(
             b.x_min() <= 0.0 && long <= b.x_max() && b.x_max() < long + 1e-6,
@@ -6558,6 +6635,131 @@ mod tests {
         let most = usize::MAX;
         let Ok(passed) = Passed::over(s, dir, over, slip, most, || Ok::<_, Infallible>(()));
         passed
+    }
+
+    /// [`strip_box`], never stopped.
+    fn trim_box(s: &Surface, c: &Curve2, over: (f64, f64), depth: u32) -> Option<Extent3d> {
+        strip_box(s, c, over, depth, &mut Poles::default(), |_| Ok(())).unwrap()
+    }
+
+    /// A net of degree 1 and `n` by `n` poles over `[from, to]` both ways, `z = 1` but for a ripple, the
+    /// weights `1` and `w` by turns.
+    fn dense(n: usize, [from, to]: [f64; 2], w: Option<f64>) -> Surface {
+        use scx_nurbs_surface::Net;
+        let at = |i: usize| from + (to - from) * (i as f64 / (n - 1) as f64);
+        let knots = || {
+            let all = (0..n + 2).map(|i| at(i.saturating_sub(1).min(n - 1)));
+            KnotVector::new(1, all.collect()).unwrap()
+        };
+        let odd = |i: usize| (i / n + i % n) % 2 == 1;
+        let points = (0..n * n).map(|i| {
+            let z = if odd(i) { 1.0 + 1e-9 } else { 1.0 };
+            [at(i / n), at(i % n), z]
+        });
+        let points = Net::new(n, n, points.collect()).unwrap();
+        let w = w.map(|w| {
+            let all = (0..n * n).map(|i| if odd(i) { w } else { 1.0 });
+            Net::new(n, n, all.collect()).unwrap()
+        });
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(knots(), knots(), points, w).unwrap(),
+        ))
+    }
+
+    /// The box of all the poles of a net, a million here, is paid before each block of them and read
+    /// once for the strips of a face, also where the weights leave no bound and every piece of the
+    /// trim asks again. A stop or a short grant in the walk is that and no missing box.
+    #[test]
+    fn the_poles_of_a_dense_net_are_paid_and_read_once() {
+        let n = 1024;
+        let trim = straight([0.0, 1.0 - 1e-15], [1.0, 1.0 + 1e-15]);
+        let at = Entity::from(block().faces().next().unwrap().id());
+        for (w, has, numbers) in [
+            (None, true, 1),
+            (Some(2.0), true, 3),
+            (Some(1e20), false, 3),
+        ] {
+            let s = dense(n, [0.0, 1.0], w);
+            let run = |poles: &mut Poles, last: usize| {
+                let mut paid = Vec::new();
+                let b = strip_box(&s, &trim, (0.0, 1.0), SPLITS, poles, |work| {
+                    paid.push(work);
+                    if paid.len() == last {
+                        return Err(MassError::Cancelled);
+                    }
+                    Ok(())
+                });
+                (b, paid)
+            };
+            let mut poles = Poles::default();
+            let (b, paid) = run(&mut poles, usize::MAX);
+            assert_eq!(b.unwrap().is_some(), has, "{w:?}");
+            let block = numbers * n as u64 / 16;
+            assert_eq!(paid.iter().filter(|&&x| x > 0).count(), n);
+            assert!(paid.iter().all(|&x| x == 0 || x == block), "{w:?}");
+            // The next strip of the face.
+            let (b, again) = run(&mut poles, usize::MAX);
+            assert_eq!(b.unwrap().is_some(), has);
+            assert!(again.iter().all(|&x| x == 0));
+            for last in [1, 2, n / 2, n + 1] {
+                let (b, paid) = run(&mut Poles::default(), last);
+                assert!(matches!(b, Err(MassError::Cancelled)), "{w:?} {last}");
+                assert_eq!(paid.len(), last);
+            }
+            let used = block * n as u64;
+            for limit in [0, block, used / 2, used - 1, used] {
+                let (mut budget, stop) = (Budget::new(limit), Stop::new());
+                let mut meter = Meter::new(&mut budget, &stop);
+                let b = strip_box(&s, &trim, (0.0, 1.0), SPLITS, &mut Poles::default(), |x| {
+                    meter.charge(x).map_err(|f| fail(at, f))
+                });
+                assert_eq!(matches!(b, Err(MassError::Exhausted { .. })), limit < used);
+                assert_eq!(b.is_ok_and(|b| b.is_some()), has && limit == used);
+            }
+        }
+    }
+
+    /// Two sides of a face lean over the open ends of its net along all of its spans: one reading of its
+    /// poles serves both.
+    #[test]
+    fn the_sides_of_a_face_read_its_poles_once() {
+        let n = 200;
+        // The other two sides, at 0, are inside the net: on its end their roundings would pass it.
+        let used = |end: f64| {
+            let (b, top) = topped(dense(n, [-0.5, end], None));
+            let mut d = b.edit();
+            let mut leaning = 0;
+            for u in d
+                .face_mut(top)
+                .unwrap()
+                .loops
+                .iter_mut()
+                .flat_map(|l| &mut l.uses)
+            {
+                let UseGeom::Pcurve { curve, interval } = &mut u.geom else {
+                    panic!("a side has a trim")
+                };
+                let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+                let mut ends = ends.map(|p| [p.x, p.y]);
+                for k in 0..2 {
+                    if ends[0][k] == 1.0 && ends[1][k] == 1.0 {
+                        leaning += 1;
+                        (ends[0][k], ends[1][k]) = (1.0 - 1e-9, 1.0 + 1e-9);
+                    }
+                }
+                *curve = straight(ends[0], ends[1]);
+                *interval = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+            }
+            assert_eq!(leaning, 2);
+            let b = (d.finish(&scx_brep::Document::default())).map_err(|u| u.cause);
+            let b = b.unwrap().0;
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut meter = Meter::new(&mut budget, &stop);
+            let face = b.face(top).unwrap();
+            walk(face, Flux::z(0.0), &Slits::NONE, &mut meter).unwrap();
+            budget.used()
+        };
+        assert_eq!(used(1.0) - used(1.5), (n * n / 16) as u64);
     }
 
     /// [`slip`], never stopped.
