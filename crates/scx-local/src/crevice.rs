@@ -45,9 +45,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
-use scx_brep::record::{EdgeShape, FaceRecord, Fin, LoopRecord};
-use scx_brep::{Brep, Changes, Draft, EdgeId, FaceId, Origin, PcurveWriteError, VertexId};
-use scx_curve::{Curve, Line};
+use scx_brep::record::{EdgeShape, FaceRecord, Fin, LoopRecord, UseGeom};
+use scx_brep::{Brep, Changes, Draft, EdgeId, FaceId, Origin, PcurveWriteError, UvSide, VertexId};
+use scx_curve::{Curve, Curve2, Line};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{Basis, Cert, Claim, Method, Proofs, Reads, Recorded};
 use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::extent1d::Extent1d;
@@ -66,7 +67,8 @@ pub(crate) fn reopen(
     with: &[(FaceId, Surface)],
     replaced: &BTreeSet<FaceId>,
     cx: &Cx<'_>,
-) -> Option<(Brep, Changes)> {
+    budget: &mut Budget,
+) -> Result<Option<(Brep, Changes)>, Halted> {
     let new: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
     let res = body.resolution();
     let mut out: Option<(Brep, Changes)> = None;
@@ -79,12 +81,15 @@ pub(crate) fn reopen(
             .iter()
             .find_map(|&f| crevice_on(now, f, &new, res, &closed))
         else {
-            return out;
+            return Ok(out);
         };
         let mut draft = now.edit();
-        let finished = c
-            .open(now, &mut draft, cx)
-            .and_then(|()| draft.finish(cx.doc).ok());
+        // a face that does not part keeps the crevice closed; a halt ends the whole reading
+        let parted = match c.open(now, &mut draft, cx) {
+            Some(faces) => c.part(&mut draft, &faces, budget, cx.stop)?,
+            None => None,
+        };
+        let finished = parted.and_then(|()| draft.finish(cx.doc).ok());
         let Some((made, changes)) = finished else {
             closed.insert(c.keep);
             continue;
@@ -332,7 +337,7 @@ fn parts(
 impl Crevice {
     /// Writes the opened touch into `draft` (module docs). `None` where the crevice's ends are
     /// not the shape read here; the draft is then dropped.
-    fn open(&self, body: &Brep, draft: &mut Draft, cx: &Cx<'_>) -> Option<()> {
+    fn open(&self, body: &Brep, draft: &mut Draft, cx: &Cx<'_>) -> Option<BTreeSet<FaceId>> {
         let d = self.touch.direction();
         let o = self.touch.origin();
         let dd = d.dot(d);
@@ -468,14 +473,27 @@ impl Crevice {
                 Err(_) => return None,
             }
         }
-        for f in faces {
-            if !self.faces.contains(&f) {
-                for &(k, _) in &self.ends {
-                    split_lobes(draft, f, k)?;
+        faces.retain(|f| !self.faces.contains(f));
+        Some(faces)
+    }
+
+    /// The `faces` round the opened crevice parted at its ends ([`split_lobes`]). `None` where the
+    /// draft does not take a split.
+    fn part(
+        &self,
+        draft: &mut Draft,
+        faces: &BTreeSet<FaceId>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<()>, Halted> {
+        for &f in faces {
+            for &(k, _) in &self.ends {
+                if split_lobes(draft, f, k, budget, stop)?.is_none() {
+                    return Ok(None);
                 }
             }
         }
-        Some(())
+        Ok(Some(()))
     }
 
     /// Where the touch line meets the plane of the arcs at one end of the crevice (`ends`: the
@@ -609,51 +627,210 @@ impl Crevice {
 /// twice, in two lobes, each read as bounding a region from outside or as a hole (proved,
 /// [`LoopRecord::is_outer`]), the lobes that bound regions of their own become faces, as the
 /// two touching faces were before the union joined them across the crevice:
-/// - the face's one loop, both lobes outer (two cylinders' caps on one plane): the face is
-///   two, one for each lobe;
-/// - the face's inner loop beside its one outer loop, one lobe outer and one a hole (a rod's
-///   end in the mouth of the bore it stands in): the outer lobe is a face of its own, and the
-///   hole stays in the face.
+/// - both lobes outer (two cylinders' caps on one plane; a plate's top whose two sides a round
+///   boss's foot touches): the face is two, one for each lobe;
+/// - one lobe outer and one a hole, beside the face's own outer loop (a rod's end in the mouth of
+///   the bore it stands in): the outer lobe is a face of its own, and the hole stays in the face.
 ///
-/// Any other face stays as it is: a lobe that is a hole beside a hole (a plate's outline round
-/// touching pins) stays in the one loop, as it was. `None` where the draft does not take the
-/// split; it may then hold half of it, and is not to be finished.
+/// The face's other loops go with the lobe each lies in ([`lies_in`], row `PF11009`). Any other
+/// face stays as it is: a lobe that is a hole beside a hole (a plate's outline round touching
+/// pins) stays in the one loop, as it was, and so does a face where a loop's place is not proved.
+/// Gives the face made, `Some(None)` where there is none. `None` where the draft does not take
+/// the split; it may then hold half of it, and is not to be finished.
 ///
-/// A blend asks it too, where two rounds' rails end on one point of the face they roll on (row
-/// `PF7932`).
-pub fn split_lobes(draft: &mut Draft, face: FaceId, v: VertexId) -> Option<()> {
-    let rec = draft.face(face)?.record().clone();
+/// A blend asks it too, where a round's rail touches an edge of the face it rolls on (rows
+/// `PF3143`, `PF11009`) or two rounds' rails end on one point of it (row `PF7932`).
+///
+/// **Cost.** A unit for each use walked, copied or enclosed (a NURBS pcurve's, one for each control
+/// point), and the region's own again for each point asked against it, whether or not its
+/// boundary was read before.
+///
+/// # Errors
+///
+/// [`Halted`] where `budget` runs out or `stop` is set, with the draft as it was.
+#[allow(clippy::option_option)] // refused, or taken with or without a face made
+pub fn split_lobes(
+    draft: &mut Draft,
+    face: FaceId,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Option<FaceId>>, Halted> {
+    let Some(rec) = draft.face(face).map(scx_brep::Face::record) else {
+        return Ok(None);
+    };
+    let mut twice = None;
     for (at, lp) in rec.loops.iter().enumerate() {
         let mut passes = Vec::new();
         for (i, u) in lp.uses.iter().enumerate() {
-            if draft.edge(u.edge)?.geometry().start(u.sense) == v {
+            stop.check()?;
+            budget.charge(1)?;
+            let Some(e) = draft.edge(u.edge) else {
+                return Ok(None);
+            };
+            if e.geometry().start(u.sense) == v {
                 passes.push(i);
             }
         }
-        let [i0, i1] = passes[..] else {
-            continue;
-        };
-        let one = LoopRecord::new(lp.uses.get(i0..i1)?.to_vec());
-        let mut rest = lp.uses.get(i1..)?.to_vec();
-        rest.extend(lp.uses.get(..i0)?.iter().cloned());
-        let other = LoopRecord::new(rest);
-        let outer = |l: &LoopRecord| l.is_outer(&rec.surface);
-        let (keep, apart) = match (&rec.loops[..], outer(&one), outer(&other)) {
-            ([_], Some(true), Some(true)) => (vec![one], other),
-            ([_, _], x, y) if outer(rec.loops.get(1 - at)?) == Some(true) => match (x, y) {
-                (Some(true), Some(false)) => (vec![rec.loops.get(1 - at)?.clone(), other], one),
-                (Some(false), Some(true)) => (vec![rec.loops.get(1 - at)?.clone(), one], other),
-                _ => return Some(()),
-            },
-            _ => return Some(()),
-        };
-        draft.edit_face(face, |r| r.loops = keep)?;
-        let made = draft
-            .add_face(FaceRecord::new(rec.surface.clone(), rec.sides, vec![apart]))
-            .ok()?;
-        return draft.derive(made, Origin::Face(face)).ok();
+        if let [i0, i1] = passes[..] {
+            twice = Some((at, lp, i0, i1));
+            break;
+        }
     }
-    Some(())
+    let Some((at, lp, i0, i1)) = twice else {
+        return Ok(Some(None));
+    };
+    pay(lp, budget, stop)?;
+    let (Some(first), Some(tail), Some(head)) =
+        (lp.uses.get(i0..i1), lp.uses.get(i1..), lp.uses.get(..i0))
+    else {
+        return Ok(None);
+    };
+    let one = LoopRecord::new(first.to_vec());
+    let other = LoopRecord::new(tail.iter().chain(head).cloned().collect());
+    let mut outer = |l: &LoopRecord| -> Result<Option<bool>, Halted> {
+        pay(l, budget, stop)?;
+        Ok(l.is_outer(&rec.surface))
+    };
+    let turns = [outer(&one)?, outer(&other)?];
+    // a lobe that is a hole stays in the face only beside the face's own outer loop
+    let mut beside = matches!(turns, [Some(true), Some(true)]);
+    if matches!(turns, [Some(a), Some(b)] if a != b) {
+        for (_, l) in rec.loops.iter().enumerate().filter(|&(k, _)| k != at) {
+            beside = outer(l)? == Some(true);
+            if beside {
+                break;
+            }
+        }
+    }
+    let lobes = match turns {
+        _ if !beside => return Ok(Some(None)),
+        [_, Some(true)] => [one, other],
+        _ => [other, one],
+    };
+    let Some([kept, moved]) = part_loops(rec, at, lobes, budget, stop)? else {
+        return Ok(Some(None));
+    };
+    let apart = FaceRecord::new(rec.surface.clone(), rec.sides, moved);
+    if draft.edit_face(face, |r| r.loops = kept).is_none() {
+        return Ok(None);
+    }
+    let Ok(made) = draft.add_face(apart) else {
+        return Ok(None);
+    };
+    Ok(draft
+        .derive(made, Origin::Face(face))
+        .is_ok()
+        .then_some(Some(made)))
+}
+
+/// The loops of the two faces that `rec` falls into where its loop `at` is the two loops `parts`:
+/// the first's with `rec`'s other loops outside the second, the second's with those in it
+/// ([`lies_in`]). `None` where a loop's place is not proved. The cost is [`split_lobes`]'s.
+///
+/// # Errors
+///
+/// [`Halted`] where `budget` runs out or `stop` is set.
+pub fn part_loops(
+    rec: &FaceRecord,
+    at: usize,
+    [stays, apart]: [LoopRecord; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Vec<LoopRecord>; 2]>, Halted> {
+    pay(&apart, budget, stop)?;
+    let region = FaceRecord::new(rec.surface.clone(), rec.sides, vec![apart.clone()]);
+    let (mut kept, mut moved) = (Vec::new(), vec![apart]);
+    for (k, l) in rec.loops.iter().enumerate() {
+        if k == at {
+            kept.push(stays.clone());
+            continue;
+        }
+        pay(l, budget, stop)?;
+        match lies_in(l, &region, budget, stop)? {
+            Some(true) => moved.push(l.clone()),
+            Some(false) => kept.push(l.clone()),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some([kept, moved]))
+}
+
+/// Whether loop `l` of a face lies in `region`, the part of the face within one of its other loops.
+/// The loops of a face do not cross, so any point of `l` off the region's boundary tells: its uses'
+/// starts and middles are asked in turn. `None` where every one is too near the boundary to tell.
+fn lies_in(
+    l: &LoopRecord,
+    region: &FaceRecord,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, Halted> {
+    for u in &l.uses {
+        let points = match &u.geom {
+            UseGeom::Pcurve { curve, interval } => {
+                let middle = 0.5 * (interval.min() + interval.max());
+                [Some(interval.min()), Some(middle)].map(|t| t.map(|t| curve.point(t)))
+            }
+            UseGeom::Point(p) => [Some(*p), None],
+        };
+        for p in points.into_iter().flatten() {
+            for bound in &region.loops {
+                pay(bound, budget, stop)?;
+            }
+            match region.contains_uv(p) {
+                Some(UvSide::Inside) => return Ok(Some(true)),
+                Some(UvSide::Outside) => return Ok(Some(false)),
+                Some(UvSide::Near) | None => {}
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Why a face's loops were not read to the end: not that they could not be told, which is an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Halted {
+    /// The budget ran out.
+    Exhausted(Exhausted),
+    /// The stop was set.
+    Stopped,
+}
+
+impl From<Exhausted> for Halted {
+    fn from(e: Exhausted) -> Self {
+        Self::Exhausted(e)
+    }
+}
+
+impl From<Stopped> for Halted {
+    fn from(_: Stopped) -> Self {
+        Self::Stopped
+    }
+}
+
+impl From<Halted> for crate::LocalError {
+    fn from(h: Halted) -> Self {
+        match h {
+            Halted::Exhausted(e) => scx_curve::CurveError::Exhausted(e).into(),
+            Halted::Stopped => Self::Stopped,
+        }
+    }
+}
+
+/// Charges one walk over the uses of `l`, before it: a unit each, a NURBS pcurve's for each of its
+/// control points.
+fn pay(l: &LoopRecord, budget: &mut Budget, stop: &Stop) -> Result<(), Halted> {
+    for u in &l.uses {
+        stop.check()?;
+        budget.charge(match &u.geom {
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(n),
+                ..
+            } => n.points().len() as u64,
+            _ => 1,
+        })?;
+    }
+    Ok(())
 }
 
 /// The parameter of `q` on the circle or ellipse `c` (the angle of its projection on `c`'s
@@ -745,4 +922,100 @@ fn run_on_record(
 /// The sum of a point's coordinates' magnitudes.
 fn mag(p: Point3) -> f64 {
     p.x.abs() + p.y.abs() + p.z.abs()
+}
+
+/// Row `PF11009`: a face's other loops shared out between its two parts.
+#[cfg(test)]
+mod part_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use scx_brep::EdgeUse;
+    use scx_brep::ShellId;
+    use scx_curve::Line2;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_surface::Plane;
+
+    /// A square of half width `w` about `(x, y)`, a hole where `hole`.
+    fn square([x, y]: [f64; 2], w: f64, hole: bool) -> LoopRecord {
+        let mut corners = [[-w, -w], [w, -w], [w, w], [-w, w]].map(|[u, v]| [x + u, y + v]);
+        if hole {
+            corners.reverse();
+        }
+        let uses = (0..4_usize).map(|k| {
+            let [a, b] = [k, (k + 1) % 4].map(|k| corners.get(k).copied().unwrap());
+            let along = Vec2::new(b[0] - a[0], b[1] - a[1]);
+            let geom = UseGeom::Pcurve {
+                curve: Curve2::Line(Line2::new(Point2::new(a[0], a[1]), along).unwrap()),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            EdgeUse::new(EdgeId::from_raw(0), Sense::Forward, geom)
+        });
+        LoopRecord::new(uses.collect())
+    }
+
+    /// Two parts 100 wide side by side, given as the first loop, and `n` holes of which every
+    /// other one is in the second part, with `last` after them.
+    fn face(n: u32, last: Option<LoopRecord>) -> (FaceRecord, [LoopRecord; 2]) {
+        let parts = [[-60.0, 0.0], [60.0, 0.0]].map(|at| square(at, 50.0, false));
+        let holes = (0..n).map(|k| {
+            let x = if k % 2 == 0 { -60.0 } else { 60.0 };
+            square([x, -45.0 + 90.0 * f64::from(k) / f64::from(n)], 0.01, true)
+        });
+        let whole = LoopRecord::new(parts.iter().flat_map(|l| l.uses.clone()).collect());
+        let loops = core::iter::once(whole).chain(holes).chain(last).collect();
+        let plane = Surface::Plane(Plane::new(scx_num::frame::Frame::WORLD));
+        let sides = [ShellId::from_raw(0); 2];
+        (FaceRecord::new(plane, sides, loops), parts)
+    }
+
+    type Parted = Result<Option<[Vec<LoopRecord>; 2]>, Halted>;
+
+    fn part(n: u32, last: Option<LoopRecord>, budget: &mut Budget, stop: &Stop) -> Parted {
+        let (rec, parts) = face(n, last);
+        part_loops(&rec, 0, parts, budget, stop)
+    }
+
+    /// Each hole goes with its part, and the work grows with the holes; a last loop whose place is
+    /// not told is paid for with all those before it, and is an answer, not a halt.
+    #[test]
+    fn many_holes_go_with_their_parts() {
+        let stop = Stop::new();
+        for late in [false, true] {
+            // the second part's own outline again: every point of it is on the boundary
+            let last = || late.then(|| square([60.0, 0.0], 50.0, true));
+            let mut used = Vec::new();
+            for n in [50, 100, 200] {
+                let mut budget = Budget::unlimited();
+                let got = part(n, last(), &mut budget, &stop).unwrap();
+                let shared = got.map(|parts| parts.map(|l| l.len()));
+                let want = 1 + n as usize / 2;
+                assert_eq!(shared, (!late).then_some([want; 2]), "{n}");
+                used.push(budget.used());
+            }
+            let [a, b, c] = used[..] else { unreachable!() };
+            assert_eq!(c - b, 2 * (b - a), "{late}: {used:?}");
+        }
+    }
+
+    /// Every short grant gives the budget's answer, never "not told"; so does a stop.
+    #[test]
+    fn a_short_grant_or_a_stop_is_not_an_unread_place() {
+        let stop = Stop::new();
+        for late in [false, true] {
+            let last = || late.then(|| square([60.0, 0.0], 50.0, true));
+            let mut budget = Budget::unlimited();
+            let whole = part(6, last(), &mut budget, &stop);
+            for grant in 0..budget.used() {
+                let got = part(6, last(), &mut Budget::new(grant), &stop);
+                assert!(matches!(got, Err(Halted::Exhausted(_))), "{late} {grant}");
+            }
+            assert_eq!(
+                part(6, last(), &mut Budget::new(budget.used()), &stop),
+                whole
+            );
+        }
+        stop.set();
+        let got = part(6, None, &mut Budget::unlimited(), &stop);
+        assert_eq!(got, Err(Halted::Stopped));
+    }
 }

@@ -568,6 +568,7 @@ scx twisted_star_sweeps design_nurbs
 scx twisted_star_sweeps helix_fitted
 scx twisted_star_sweeps helix_fitted_nurbs
 scx two_bosses_on_plate a_design
+scx two_bosses_on_plate a_touches_b_over_sides
 scx two_bosses_on_plate b_design
 scx two_cylinders lean60_chamfer
 scx two_cylinders lean60_chamfer_nurbs
