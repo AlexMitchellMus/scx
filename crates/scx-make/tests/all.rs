@@ -8,6 +8,7 @@ mod bead_on_bead;
 mod bend_drill;
 mod blended_revolve;
 mod block;
+mod block_in_a_lobe;
 mod boolean_a_hair_apart;
 mod cam_slot;
 mod circle_hull;
