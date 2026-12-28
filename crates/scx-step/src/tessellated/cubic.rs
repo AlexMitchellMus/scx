@@ -56,8 +56,8 @@ pub struct CubicMesh {
 ///
 /// An unknown edition or unsupported item gives [`TessellatedError::Unsupported`].
 /// Malformed control data, a grid over budget or a failed distance guarantee
-/// returns an error without a partial mesh. So does a patch with two grid vertices at one
-/// point, as one with an edge drawn together has. The budget counts each patch's grid by
+/// returns an error without a partial mesh. So does a patch where two corners of one
+/// grid triangle coincide, as one with an edge drawn together has. The budget counts each patch's grid by
 /// itself, before any of it is made. An `mm` that is not finite and positive is
 /// [`Malformed::Coordinate`], as no coordinate reads with it.
 pub fn cubic_mesh(
@@ -90,8 +90,12 @@ pub fn cubic_mesh(
             MeshRefusal::DeviationBelowResolution,
         )));
     }
-    // As for the other faces, neither the name nor the geometric link takes part.
+    // As for the other faces, neither the name nor the geometric link takes part. A field too
+    // many could be a list that says something else of the triangles.
     let p = e.params();
+    if p.len() != 6 {
+        return Err(bad(Malformed::List));
+    }
     let list_at = |i: usize| {
         p.get(i)
             .and_then(Param::as_list)

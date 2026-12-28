@@ -298,6 +298,21 @@ fn malformed_or_unsupported_faces_do_not_fall_back_to_the_corners() {
         read(&unnamed, 3, perimeter(), 1., 0.01).unwrap(),
         read(&data, 3, perimeter(), 1., 0.01).unwrap()
     );
+    // A list too many or too few is not passed over.
+    for other in [
+        data.replace(&format!("({ROW}));"), &format!("(),({ROW}));")),
+        data.replace(&format!("({ROW}));"), &format!("({ROW}),(1,2));")),
+        data.replace("(),$,", "$,"),
+    ] {
+        assert_ne!(other, data);
+        assert!(matches!(
+            read(&other, 3, perimeter(), 1., 0.01),
+            Err(Bad {
+                entity: 51,
+                what: Malformed::List
+            })
+        ));
+    }
     let normals = data.replace("(),$", "((0.,0.,1.)),$");
     assert!(matches!(
         read(&normals, 3, perimeter(), 1., 0.01),
