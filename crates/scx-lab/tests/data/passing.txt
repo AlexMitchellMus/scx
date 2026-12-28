@@ -216,6 +216,9 @@ scx cylinder_out_of_nowhere top_used_t10_h30
 scx cylinder_out_of_nowhere top_used_t10_h30_nurbs
 scx cylinder_out_of_nowhere union_f2_9
 scx cylinder_out_of_nowhere union_f2_9_nurbs
+scx cylinders_end_on end_on_both_ways
+scx cylinders_end_on end_on_both_ways_nurbs
+scx cylinders_end_on end_on_both_ways_prove
 scx disc_rim_overflow keep_edges
 scx disc_rim_overflow keep_edges_30
 scx disc_rim_overflow keep_edges_horn
@@ -343,7 +346,6 @@ scx hole_tangent_wall three_walls_round_2
 scx pad_corner_rounds corner_5_kept
 scx pad_corner_rounds corner_5_rolled
 scx pad_corner_rounds tops_5_kept
-scx post_cross_cut_seam bore_seam_split_nurbs
 scx post_cross_cut_seam chamfer_1
 scx post_cross_cut_seam chamfer_1_nurbs
 scx post_cross_cut_seam chamfer_1_seam_180
@@ -381,8 +383,6 @@ scx post_cross_cut_seam seam_260_nurbs
 scx post_cross_cut_seam seam_280
 scx post_cross_cut_seam seam_280_nurbs
 scx post_cross_cut_seam seam_90_nurbs
-scx post_cross_cut_seam slot_mouth_chamfer
-scx post_cross_cut_seam slot_mouth_chamfer_nurbs
 scx post_pushed_back beside_13_offset
 scx post_pushed_back beside_13_push
 scx post_pushed_back beside_21_push
@@ -394,6 +394,9 @@ scx post_pushed_back under_13_offset
 scx post_pushed_back under_13_push
 scx post_pushed_back under_13_two_offset
 scx post_pushed_back under_27_offset
+scx post_side_bores bore_seam_split_nurbs
+scx post_slot_mouth slot_mouth_chamfer
+scx post_slot_mouth slot_mouth_chamfer_nurbs
 scx ramp_foot_edges both_2
 scx ramp_foot_edges design
 scx ramped_groove_disc corner_straight
@@ -418,7 +421,6 @@ scx slanted_cut flat_left_chamfer_2
 scx slanted_cut flat_left_chamfer_4_5
 scx slanted_cut flat_left_chamfer_4_5_seam_181
 scx slanted_cut flat_left_chamfer_6
-scx slanted_cut flat_left_cylinder_round_2_27
 scx slanted_cut flat_left_low_round_1
 scx slanted_cut flat_left_low_round_2
 scx slanted_cut flat_left_rim_round_4_5
@@ -428,6 +430,7 @@ scx slanted_cut flat_left_round_8
 scx slanted_cut past_base_rim_chamfer_2
 scx slanted_cut past_base_rim_chamfer_2_nurbs
 scx slanted_cut past_base_rim_round_1
+scx slanted_cylinder flat_left_cylinder_round_2_27
 scx slit_in_block blind_end_knife
 scx slit_in_block blind_run_off
 scx slit_in_block blind_run_off_prove
@@ -565,9 +568,6 @@ scx twisted_star_sweeps helix_fitted
 scx twisted_star_sweeps helix_fitted_nurbs
 scx two_bosses_on_plate a_design
 scx two_bosses_on_plate b_design
-scx two_cylinders end_on_both_ways
-scx two_cylinders end_on_both_ways_nurbs
-scx two_cylinders end_on_both_ways_prove
 scx two_cylinders lean60_chamfer
 scx two_cylinders lean60_chamfer_nurbs
 scx two_cylinders round_17_pin_refuses
