@@ -46,7 +46,8 @@
 use std::collections::BTreeSet;
 
 use scx_bodyq::BodyqError;
-use scx_brep::{Brep, FaceId, VertexId};
+use scx_brep::{Brep, EdgeShape, FaceId, VertexId};
+use scx_curve::Inversion;
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -322,6 +323,55 @@ fn stops_at(
         found = true;
     }
     Ok(found)
+}
+
+/// Whether a support of the blend folds back along `end`: whether, from the tip, a side of the end and
+/// another edge of the support it stands on run one on the other, within the resolution. The blend then
+/// took the end's side off the support and left the edge it lies on whole, so the support's outline
+/// goes out and back along it, and bounds nothing there.
+#[must_use]
+pub fn folds_back(body: &Brep, end: &SquareEnd) -> bool {
+    let tol = body.resolution().approx().mm();
+    let Some(tip) = body.vertex(end.tip) else {
+        return false;
+    };
+    let on = |e: scx_brep::Edge<'_>, f: FaceId| e.fins().any(|n| n.face == f);
+    let long = |e: scx_brep::Edge<'_>| e.start().point().distance(e.end().point());
+    // the middle and the far end of `short`, on `other`
+    let lies = |short: scx_brep::Edge<'_>, other: scx_brep::Edge<'_>| {
+        let (
+            EdgeShape::Curve { curve, interval },
+            EdgeShape::Curve {
+                curve: c,
+                interval: i,
+            },
+        ) = (short.shape(), other.shape())
+        else {
+            return false;
+        };
+        let far = if short.start().id() == end.tip {
+            interval.max()
+        } else {
+            interval.min()
+        };
+        [interval.mid(), far].into_iter().all(|t| {
+            matches!(
+                c.invert(curve.point(t), Some(i)),
+                Ok(Inversion::Inside(foot)) if foot.distance <= tol
+            )
+        })
+    };
+    tip.edges().filter(|&e| on(e, end.face)).any(|side| {
+        tip.edges()
+            .filter(|&e| !on(e, end.face) && end.supports.iter().any(|&f| on(side, f) && on(e, f)))
+            .any(|e| {
+                if long(side) <= long(e) {
+                    lies(side, e)
+                } else {
+                    lies(e, side)
+                }
+            })
+    })
 }
 
 /// The square ends of whichever blends are among `faces`, that stand on none of `faces` themselves:

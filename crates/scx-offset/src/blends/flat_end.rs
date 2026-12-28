@@ -526,6 +526,10 @@ fn around(body: &Brep, end: &SquareEnd) -> BTreeSet<FaceId> {
 /// Names each square end of `out`, and its edges, for the one it was on `body`: that of the same
 /// blend made again, facing the same way, and where two do, the one at the same stop, or with the most
 /// of its faces around it. Gives the square ends of the blends made again, which are no blends themselves.
+///
+/// # Errors
+///
+/// [`BlendWhy::FoldsBack`] for a blend made again whose new end leaves a face folded back on itself.
 pub(super) fn name_square<K>(
     body: &Brep,
     carried: &[Carried],
@@ -542,6 +546,9 @@ pub(super) fn name_square<K>(
             new.iter()
                 .any(|(f, of)| *f == end.blend && of.contains(&c.face))
         };
+        if (now.iter().filter(ours)).any(|end| scx_blend::folds_back(&out.body, end)) {
+            return Err(unsupported(c.face, BlendWhy::FoldsBack));
+        }
         for old in was {
             let mut on: Vec<&SquareEnd> = now
                 .iter()

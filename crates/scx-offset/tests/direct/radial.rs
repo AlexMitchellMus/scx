@@ -278,3 +278,51 @@ fn a_wide_rounds_two_flats_keep_their_names_through_a_turn() {
     }
     assert_ne!(last[0], last[1]);
 }
+
+/// A thin round on an arc that ends beside an upright stop, its wall turned by a hair. Made again it
+/// ends on a flat that lies along the wall's own edge, and the wall would fold back on itself there: a
+/// blend of the turned stock does. The turn is refused by name; the other way it is built.
+#[test]
+fn a_turn_that_would_fold_the_wall_back_is_refused() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = blank(-0.03, cx);
+    let arc = stock
+        .edges()
+        .find(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_) | Curve::Ellipse(_),
+                    ..
+                }
+            ) && [e.start(), e.end()]
+                .iter()
+                .all(|v| v.point().z < -6. && v.point().x < 0. && v.point().y > 0.)
+        })
+        .unwrap();
+    let wall = arc
+        .fins()
+        .map(|f| f.face)
+        .find(|f| matches!(stock.face(*f).unwrap().surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let ask = BlendAsk {
+        edges: vec![arc.id()],
+        size: Size::Radius(mm(0.25)),
+        section: Section::Circle,
+    };
+    let b = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
+    let turn = |angle: f64, cx: &mut Cx<'_>| {
+        let by = Motion::Rotate {
+            point: Point3::ORIGIN,
+            axis: Vec3::new(0.2, 0.1, 1.).normalized().unwrap(),
+            angle,
+        };
+        direct::move_faces(&b, &[wall], by, cx).map(|d| d.body)
+    };
+    let error = turn(-1e-4, cx).map(|_| ()).unwrap_err();
+    assert!(format!("{error:?}").contains("FoldsBack"), "{error:?}");
+    let built = turn(1e-4, cx).unwrap();
+    valid(&built, cx);
+}
