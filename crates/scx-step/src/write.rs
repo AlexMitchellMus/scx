@@ -64,6 +64,7 @@
 //! for is a typed [`WriteError`].
 mod attributes;
 pub mod composite;
+mod construction;
 pub mod drawn;
 mod edition;
 mod error;
@@ -98,6 +99,7 @@ use attributes::{Attributes, Bearer};
 pub use attributes::{Attribute, AttributeCounts, AttributePlace};
 
 pub use composite::Composite;
+pub use construction::Construction;
 pub use drawn::Drawn;
 pub use edition::{EditionChoice, Element, Need};
 pub use error::{
@@ -458,6 +460,11 @@ pub struct Part<'a> {
     pub description: &'a str,
     /// Its own bodies.
     pub bodies: Vec<Body<'a>>,
+    /// Its construction geometry, also when the part has no bodies. Written in one list
+    /// beside the part's shape, read back in [`crate::ProductTree::construction`].
+    /// An invalid item or more than [`crate::MAX_CONSTRUCTION`] items in a file,
+    /// including those written for PMI, refuses the export.
+    pub construction: Vec<Construction<'a>>,
     /// Its placed children.
     pub children: Vec<Child<'a>>,
     /// Its user attributes, which [`crate::attributes`] reads back.
@@ -1227,11 +1234,16 @@ fn instances(
         .filter(|&i| reach.get(i).copied().unwrap_or(false))
         .collect();
     let drawn = mesh::check(&opts.meshes, parts, &reach, opts.unwritable)?;
-    if !order
+    let has_construction = order
         .iter()
         .filter_map(|&i| parts.get(i))
-        .flat_map(|p| &p.bodies)
-        .any(|b| b.body.faces().len() > 0)
+        .any(|p| !p.construction.is_empty());
+    if !has_construction
+        && !order
+            .iter()
+            .filter_map(|&i| parts.get(i))
+            .flat_map(|p| &p.bodies)
+            .any(|b| b.body.faces().len() > 0)
         && external.is_empty()
         && drawn.kept.is_empty()
     {
@@ -1507,6 +1519,8 @@ fn instances(
     let mut models: BTreeSet<String> = BTreeSet::new();
     // The density unit, written with the first material.
     let mut density_unit: Option<u64> = None;
+    // The reader lists the part's own items and those written for PMI together.
+    let mut construction_left = crate::MAX_CONSTRUCTION;
     let mut attributes = Attributes::new(opts.validation.is_some(), ctx, unit_ids[0], unit_ids[1]);
     for &pi in &order {
         let (Some(p), Some(held)) = (parts.get(pi), held.get(&pi)) else {
@@ -1548,6 +1562,13 @@ fn instances(
         if let Some(file) = external.get(&pi) {
             files::reference(&mut w, file, d, srep, ctx)?;
         }
+        construction_left = construction_left.checked_sub(p.construction.len()).ok_or(
+            WriteError::ConstructionLimit {
+                part: pi,
+                item: construction_left,
+            },
+        )?;
+        construction::write(&mut w, pi, &p.construction, srep, ctx, cx.stop)?;
         identified.part(pi, d, pds);
         for slot in [
             (&mut pd, d),
@@ -1851,6 +1872,18 @@ fn instances(
                 pmi::Written::default()
             } else {
                 pmi::write(&mut w, &anchors, records, validation)?
+            };
+            construction_left = match construction_left.checked_sub(done.supplemental) {
+                Some(left) => left,
+                // The PMI names its items itself, so a file without a list of its own loses
+                // nothing where the reader's list ends.
+                None if !has_construction => 0,
+                None => {
+                    return Err(WriteError::ConstructionLimit {
+                        part: pi,
+                        item: p.construction.len() + construction_left,
+                    });
+                }
             };
             identified.records(pi, done.entities);
             anchored.records(pi, done.others);

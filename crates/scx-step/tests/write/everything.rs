@@ -121,6 +121,7 @@ fn write_with(parts: &[OwnPart], ids: Ids) -> String {
                 })
                 .collect(),
             pmi: p.pmi.clone(),
+            construction: Vec::new(),
             attributes: p.attributes.iter().map(OwnAttribute::given).collect(),
         })
         .collect();

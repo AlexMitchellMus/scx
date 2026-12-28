@@ -83,7 +83,7 @@ pub(crate) mod along;
 pub(crate) mod blend_end;
 mod eccentric;
 mod end;
-mod feature;
+pub(crate) mod feature;
 mod lip;
 pub(crate) mod pull;
 mod return_bevel;
@@ -113,7 +113,8 @@ mod window;
 /// event (`FaceUsedUp`, `EndedShort`, row `PF7500`). A face that a flat one went past and left
 /// where it was is said too (`LeftStanding`, row `PF8520`), and so is one whose end it ran on past
 /// (`EndRunsOn`, row `PF10599`). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
-/// outside the work reported; where it ends early `EndRunsOnUnread` says so.
+/// outside the work reported; where it ends early `EndRunsOnUnread` says so. A point at which the body
+/// now touches itself alone is said last (`Pinched`, row `PF11185`).
 pub fn move_faces(
     body: &Brep,
     faces: &[FaceId],
@@ -129,7 +130,7 @@ pub fn move_faces(
     );
     let done = crate::shells_meet::apart(body, done, cx)?;
     let done = done.say_used_up(body, faces);
-    left_standing(done, body, faces, request, cx)
+    said(done, body, faces, request, cx)
 }
 
 /// Delete the selected faces and heal the opening. A complete corner
@@ -185,13 +186,14 @@ pub fn replace_faces(
     let done =
         crate::shells_meet::apart(body, edit(body, &ids, request, &mut Vec::new(), cx)?, cx)?;
     let done = done.say_used_up(body, &ids);
-    left_standing(done, body, &ids, request, cx)
+    said(done, body, &ids, request, cx)
 }
 
 /// `done`, the edit of `faces` by `request`, with the faces they went past and left standing
-/// said ([`scx_local::say_left_standing`]), and those whose end they ran on past
-/// ([`scx_local::say_runs_on`]).
-fn left_standing(
+/// said ([`scx_local::say_left_standing`]), those whose end they ran on past
+/// ([`scx_local::say_runs_on`]), and each point at which the body touches itself alone and `body`
+/// did not, as an offset and a Boolean say it ([`Done::say_pinched`], row PF11185).
+fn said(
     done: Done<Moved>,
     body: &Brep,
     faces: &[FaceId],
@@ -207,7 +209,8 @@ fn left_standing(
     };
     let asks: Vec<_> = faces.iter().filter_map(|&f| Some((f, goes(f)?))).collect();
     let done = scx_local::say_left_standing(done, body, &asks, cx);
-    scx_local::say_runs_on(done, body, &asks, cx).map_err(OffsetError::of_read)
+    let done = scx_local::say_runs_on(done, body, &asks, cx).map_err(OffsetError::of_read)?;
+    Ok(done.say_pinched(&[body]))
 }
 
 #[derive(Clone, Copy)]
@@ -1294,7 +1297,7 @@ impl Prepared<'_> {
             let picked: Vec<_> = self.faces.iter().chain(&self.corner).copied().collect();
             let done = offset_noted(done, self.body, &self.faces, by);
             let done = done.say_used_up(self.body, &picked);
-            left_standing(done, self.body, &picked, Request::Motion(by), cx)
+            said(done, self.body, &picked, Request::Motion(by), cx)
         })
     }
 
@@ -1625,6 +1628,26 @@ fn without_corners(
         .kind();
         return Ok(include(followed(made), prior));
     }
+    // The end of a notch or a rib that closes on its way goes through its own space, as the face
+    // offset has it (row `PF10599`).
+    if let Some(asks) = levels(body, faces, request)
+        && let Some(mut made) =
+            cx.metered(remaining, |cx| crate::tip::end::closed(body, &asks, cx))?
+    {
+        cx.metered(remaining, |cx| crate::join::gate_moved(&mut made.body, cx))?;
+        let mut made: Done<Moved> = made.kind();
+        let parted = cx.metered(remaining, |cx| pull::parted(body, &asks, &made, cx))?;
+        if !parted.is_empty() {
+            return Err(OffsetError::Local(
+                LocalRefusal::Move(MoveRefusal::Separates { faces: parted }).into(),
+            ));
+        }
+        made.report = scx_brep::op::Report {
+            work: remaining.used(),
+            ..made.report
+        };
+        return Ok(made);
+    }
     // A planar end pulled back past a face it becomes flush with. No
     // bevel ends here: its walls are square to it. One that passes the floor of a hole in it, or the
     // top of a boss on it, takes that along first.
@@ -1723,7 +1746,7 @@ fn without_corners(
             return Ok(include(own(made), prior));
         }
     }
-    // A pair with a face moved out; the next takes only pairs moved in.
+    // A side and an end moving together, before disjoint strokes.
     if let [a, b] = faces {
         let prior = remaining.used();
         if let Some(made) = cx.metered(remaining, |cx| end::paired(body, [*a, *b], request, cx))? {
@@ -1731,7 +1754,7 @@ fn without_corners(
         }
     }
     if faces.len() == 2 {
-        // perf: read for every pair of planes moved in. On a plain block
+        // perf: read for inward planes and opposite ends. On a plain block
         // 0.6% of the edit, where a recess stays clear 0.2%.
         let prior = remaining.used();
         if let Some(made) = cx.metered(remaining, |cx| separated::pair(body, faces, request, cx))? {
@@ -2157,6 +2180,9 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     // And the one for a face beside it whose end it runs on past: it goes out of the stock.
     let asks = levels(&cut, &[id], request).unwrap();
     assert!(!pull::runs_past(&cut, &asks, &mut scan.cx(&doc)).unwrap());
+    // And for its closing on the way, which its neighbours do not make it do.
+    let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));
+    assert!(closed.unwrap().is_none());
     let prior = scan.charged();
     assert!(prior > vanishing);
     let mut edit = PlainCx::new();
@@ -2248,6 +2274,9 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     // And for a face beside it whose end it runs on past.
     let asks = levels(&cut, &[id], request).unwrap();
     assert!(!pull::runs_past(&cut, &asks, &mut scan.cx(&doc)).unwrap());
+    // And for its closing on the way, which its neighbours do not make it do.
+    let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));
+    assert!(closed.unwrap().is_none());
     let mut edit = PlainCx::new();
     let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
     let discovery = window_work(&cut, local.body.face(id).unwrap());

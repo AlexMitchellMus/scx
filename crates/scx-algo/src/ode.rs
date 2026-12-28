@@ -71,10 +71,13 @@
 //! out-parameters become return values. Like upstream, integration starts at zero
 //! regardless of the initial values (except its early return, which gives zero here).
 //! Scalar integration propagates failures from [`OdeIntegrator::integrate`] (WR-94), where
-//! upstream returns zero with success; intervals shorter than `EFF_ZERO` still return zero
-//! without evaluating. Algorithm selection is ignored upstream. Disabled Romberg/Simpson
-//! and Bulirsch–Stoer paths are not exposed. No recursion; dimensions are bounded at 4096,
-//! steps at 1,000,000, and rejected step retries at 1024 to bound malformed caller input.
+//! upstream returns zero with success; an interval that is too short still returns zero
+//! without evaluating. A range with one infinite end and a range from minus to plus infinity
+//! are refused, and an infinite first step is refused when the finite endpoints differ under
+//! `are_same`, where the pin returns zero with success
+//! (`bug:integral-to-infinity-read-as-zero`). Algorithm selection is ignored upstream. Disabled Romberg/Simpson and Bulirsch–Stoer paths are not exposed. No
+//! recursion; dimensions are bounded at 4096, steps at 1,000,000, and rejected step retries
+//! at 1024 to bound malformed caller input.
 //! Infinite error scales/accuracy retain their upstream behaviour. Not upstream:
 //! [`OdeIntegrator::rate`] holds each step to its share of the whole range, not to the
 //! integral so far, so the steps' errors together stay within the accuracy (the curve
@@ -234,11 +237,15 @@ impl<const N: usize> OdeIntegrator<N> {
     /// Integrates `y' = f(x, y)` from `y(x1) = 0` to `x2`.
     ///
     /// Returns zeros without evaluating `f` when `x1` and `x2` are the same, or the initial
-    /// step is `EFF_ZERO` (upstream's early return; it reads no other control). Refuses a
-    /// step budget above [`MAX_STEPS`], a `tiny` that is not finite, more than
+    /// step is `EFF_ZERO`, both by [`are_same`] (upstream's early return). The tolerance grows
+    /// with the size: at 1e9 a range of 9e-4 is too short. A first step of 0 counts as
+    /// `EFF_ZERO`. The step budget, `tiny` and the number of components are tested first.
+    ///
+    /// Refuses a step budget above [`MAX_STEPS`], a `tiny` that is not finite, more than
     /// [`MAX_COMPONENTS`] components, controls that are not finite (a NaN accuracy, a rate
     /// that is not a finite non-negative number), a NaN scale floor and rounding bounds that
-    /// are not finite and non-negative.
+    /// are not finite and non-negative. An end that is not finite is refused before the early
+    /// return; an infinite first step is refused too, unless `x1` and `x2` are the same.
     pub fn integrate<E, F>(
         &self,
         x1: f64,
@@ -255,14 +262,19 @@ impl<const N: usize> OdeIntegrator<N> {
         if N > MAX_COMPONENTS {
             return Err(invalid("too many components"));
         }
+        // before `are_same`, whose scaled zero is infinite where an end is
+        if !(x1.is_finite() && x2.is_finite()) {
+            return Err(invalid("non-finite integration control"));
+        }
         let mut counts = StepCounts::default();
-        if are_same(x1, x2) || are_same(self.initial_step, EFF_ZERO) {
+        let step = self.initial_step;
+        if are_same(x1, x2) || (step.is_finite() && are_same(step, EFF_ZERO)) {
             return Ok(OdeSolution {
                 values: [0.0; N],
                 counts,
             });
         }
-        if ![x1, x2, self.initial_step, self.minimum_step]
+        if ![self.initial_step, self.minimum_step]
             .iter()
             .all(|v| v.is_finite())
             || self.accuracy.is_nan()
@@ -377,9 +389,10 @@ impl<const N: usize> OdeIntegrator<N> {
 /// and their derivatives `dydx`, retried smaller until its embedded error estimate,
 /// relative to `scale` (each component floored at `EFF_ZERO`), is within `accuracy`.
 ///
-/// Refuses values, derivatives or a scale that are not finite (an integrand failure for
-/// the first two, as upstream), a NaN accuracy or controls that are not finite, and an
-/// accuracy below the rounding of the estimate (`InvalidInput`, "unachievable accuracy").
+/// Refuses values or derivatives that are not finite (an integrand failure, as upstream), a
+/// scale with a NaN (an infinite scale is accepted), a NaN accuracy or controls that are not
+/// finite, and an accuracy below the rounding of the estimate (`InvalidInput`, "unachievable
+/// accuracy").
 /// The integrand's errors are returned unchanged.
 pub fn step<const N: usize, E, F>(
     y: &[f64; N],
@@ -780,7 +793,7 @@ pub const DIVIDED_DIFFERENCE_5: [f64; 6] = [
     -4_096_000.0 / 47817.0,
 ];
 /// The error of the fifth-order Cash–Karp weights on `s^5` over `[0, 1]`:
-/// `37/378 (3/10)^5 + 250/621 (3/5)^5 + 125/594 + 512/1771 (7/8)^5 - 1/6`.
+/// `250/621 (3/10)^5 + 125/594 (3/5)^5 + 512/1771 (7/8)^5 - 1/6`.
 pub const FIFTH_ORDER_ERROR_ON_S5: f64 = -1.0 / 960.0;
 
 /// Not upstream: the error of a quadrature step's fifth-order value from its samples
@@ -836,11 +849,12 @@ impl Quadrature {
         }
     }
 
-    /// `∫_a^b g(t) dt`. Intervals shorter than `EFF_ZERO` return zero without evaluating
-    /// `g`.
+    /// `∫_a^b g(t) dt`. An interval shorter than about `EFF_ZERO (1 + |a|)` returns zero
+    /// without evaluating `g` (at 1e9, about 1e-3), and so does one with `a < b` that is up to
+    /// 20 `EFF_ZERO` long.
     ///
-    /// Any error of [`OdeIntegrator::integrate`] (an integrand error, a non-finite sample
-    /// or control, unachievable accuracy, step underflow below the minimum step `(b - a)
+    /// Any error of [`OdeIntegrator::integrate`] (an integrand error, a non-finite sample,
+    /// end or control, unachievable accuracy, step underflow below the minimum step `(b - a)
     /// 1e-8`, or exceeding the step budget) is returned (WR-94): upstream returns `0.0`
     /// with success instead.
     ///
@@ -959,6 +973,48 @@ mod tests {
                 "{r:?}"
             );
         }
+    }
+
+    /// An end that is not finite is refused before the integrand is evaluated: the scaled zero
+    /// of [`are_same`] is infinite there, so the range read as one of no length, and the
+    /// integral of `e^-t` from 0 to infinity as 0, not 1
+    /// (`bug:integral-to-infinity-read-as-zero`).
+    #[test]
+    fn an_end_that_is_not_finite_is_refused() {
+        let refused = Err(SolveError::InvalidInput {
+            operation: OP,
+            reason: "non-finite integration control",
+        });
+        let quadrature = Quadrature::new(1e-6);
+        for bad in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            for (a, b) in [(0.0, bad), (bad, 0.0), (bad, bad), (-bad, bad)] {
+                // `are_same` takes the last two for `EFF_ZERO`
+                for step in [0.1, 0.0, f64::INFINITY] {
+                    let r =
+                        OdeIntegrator::<1>::new(1e-6, step, 0.0).integrate(a, b, |_, _| Err(Stop));
+                    assert_eq!(
+                        r.map(|s| s.values),
+                        refused.clone().map(|v: f64| [v]),
+                        "{a}..{b}, first step {step}"
+                    );
+                }
+                let r = quadrature.integrate(a, b, |_| Err(Stop));
+                assert_eq!(r, refused, "quadrature {a}..{b}");
+            }
+        }
+    }
+
+    /// An infinite first step is refused where the ends differ: `Quadrature` makes one of a
+    /// range whose length overflows.
+    #[test]
+    fn an_infinite_first_step_is_refused() {
+        let ode = OdeIntegrator::<1>::new(1e-6, f64::INFINITY, 0.0);
+        let r = ode.integrate(0.0, 1.0, |_, _| Err(Stop));
+        assert!(matches!(r, Err(SolveError::InvalidInput { .. })), "{r:?}");
+        let r = Quadrature::new(1e-6).integrate(-1e308, 1.7e308, |_| Err(Stop));
+        assert!(matches!(r, Err(SolveError::InvalidInput { .. })), "{r:?}");
+        let r = ode.integrate(2.0, 2.0, |_, _| Err(Stop));
+        assert_eq!(r.map(|s| s.values), Ok([0.0]));
     }
 
     /// A rate that is not a finite number at least zero is refused before the integrand is

@@ -89,6 +89,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{Region, RegionBooleanError, RegionOp, Segment, nurbs_segments};
 use scx_surface::{Plane, Surface};
 
+use crate::balance::noted;
 use crate::carry_on::{Wedge, concave_edge, failed, own, stopped, stops, wedge};
 use crate::edge_reach::{Found, Framed, Over, PIECES, lowest_over};
 use crate::fill_past_rim::{Ruling, SQUARE, frame_square_to, seen};
@@ -4451,8 +4452,34 @@ fn all_into_walls(
     // stretch up to the exit; where one runs past the part, a Boolean before the blend and one
     // after (rolling past leaves the face at that edge along its own circle, the same round, so
     // it is not read)
+    // of a request of several picks, only where a round comes past an outer far edge of the part without
+    // the walls (row PF7336): any other rolls as before, and a reading left undecided would cost it this
+    // route
     let mut filled = Vec::new();
-    if opts.edge_overflow == EdgeOverflow::KeepEdges {
+    // the rounds that come past a wall's foot, which the part without the walls may show as an outer edge;
+    // read, looked up and carried over on one budget
+    let mut feet = cx.budget();
+    let on_feet = match opts.edge_overflow {
+        EdgeOverflow::KeepEdges | EdgeOverflow::RollPast | EdgeOverflow::NoFarEdge => {
+            BTreeSet::new()
+        }
+        EdgeOverflow::KeepGrooveRim | EdgeOverflow::FeetDecided => {
+            noted(&mut feet, cx, |b, cx| {
+                crate::kept_first::past_feet(body, asks, b, cx.stop)
+            })?
+        }
+    };
+    let reads = match opts.edge_overflow {
+        EdgeOverflow::KeepEdges => true,
+        EdgeOverflow::RollPast | EdgeOverflow::NoFarEdge => false,
+        EdgeOverflow::KeepGrooveRim | EdgeOverflow::FeetDecided => {
+            let picks = each.iter().filter_map(|p| Some((asks.get(p.ask)?, p.edge)));
+            noted(&mut feet, cx, |b, cx| {
+                crate::kept_first::any_past_outer(&without, picks, &on_feet, b, cx.stop)
+            })?
+        }
+    };
+    if reads {
         // every column read on the part before any is filled: a filled column stands past an end
         // of the edge, and the next read on it would answer by the columns' order (row PF6593)
         // a side whose readings leave a fill undecided is the route not taken, never an unfilled one
@@ -4489,13 +4516,23 @@ fn all_into_walls(
     ) else {
         return Ok(None);
     };
-    let blended = crate::insert::blend_seams(
-        &without,
-        &moved,
-        &moved_opts,
-        crate::plan::Earlier::default(),
-        cx,
-    );
+    // the rounds of several picks that keep an outer far edge once the walls are gone (row PF7336)
+    let now = (picked.iter().zip(&found)).map(|(&e, now)| (e, now.as_slice()));
+    let on_feet = noted(&mut feet, cx, |b, cx| {
+        crate::kept_first::feet_now(now, &on_feet, b, cx.stop)
+    })?;
+    let blended =
+        match crate::kept_first::without_walls(&without, &moved, &on_feet, &moved_opts, cx) {
+            Ok(None) => crate::insert::blend_seams(
+                &without,
+                &moved,
+                &moved_opts,
+                crate::plan::Earlier::default(),
+                cx,
+            ),
+            Ok(Some(done)) => Ok(done),
+            Err(e) => Err(e),
+        };
     #[cfg(test)]
     let blended = tests::injected(blended, cx.stop);
     let blended = match blended {

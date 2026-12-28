@@ -248,7 +248,16 @@ fn both_rounds_of_a_step_in_one_blend_keep_the_top_s_in_place() {
         let b = s.body();
         let top = along_x(&b, s.y, s.z0 + s.h);
         let foot = along_x(&b, s.y, s.z0);
-        let want = s.truth(t, f, true);
+        let rolled = s.truth(t, f, true);
+        // a round wider than the tread and not than the riser keeps the tread's far edge (PF7336): the
+        // rolled one of a step so much higher
+        let tread = s.wide - s.y;
+        let kept = if tread < t && s.h >= t {
+            let up = t - (t * t - (t - tread) * (t - tread)).sqrt();
+            Step { h: s.h + up, ..s }.truth(t, f, true)
+        } else {
+            rolled
+        };
         for proofs in MODES {
             for (picks, over) in [
                 ([(top, t), (foot, f)], EdgeOverflow::KeepEdges),
@@ -262,6 +271,11 @@ fn both_rounds_of_a_step_in_one_blend_keep_the_top_s_in_place() {
                     s.wide - s.y,
                     s.y
                 );
+                let want = if over == EdgeOverflow::RollPast {
+                    rolled
+                } else {
+                    kept
+                };
                 let r = round(&b, &picks, over, proofs);
                 bad.extend(wrong(&what, &r, want, 1e-3));
             }

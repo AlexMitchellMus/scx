@@ -1565,9 +1565,11 @@ pub struct Roots {
     /// The roots, each once, in increasing order from `lo` toward `hi`. Where `isolated` is
     /// false, the ends of each piece left undecided stand for the roots it holds.
     pub places: Vec<f64>,
-    /// Whether every root was isolated: false when the limits ran out on a piece whose
-    /// coefficients change sign more than once (a root of even multiplicity, or roots
-    /// closer than the depth resolves).
+    /// False where the limits ran out on a piece and left it in [`Self::undecided`]: it can
+    /// hold a root of even multiplicity, or roots closer than the depth resolves. True does
+    /// not prove that [`Self::places`] is right: rounding can hide two very close roots, and
+    /// coefficients that are not finite, or whose sums overflow, can give wrong places. Where
+    /// every coefficient is zero, the two ends are the only places.
     pub isolated: bool,
     /// The pieces left undecided, in increasing order: the two ends of each are in
     /// [`Self::places`], and stand for one group of roots together.

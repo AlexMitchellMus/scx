@@ -1187,16 +1187,22 @@ fn a_groove_pick_leaves_another_chains_edge_to_its_own_rule() {
     let got = both(1.0).unwrap();
     full_clean(&got);
     let v = volume(&got) - base;
-    assert!((v - 9.465_827 + past).abs() < 2e-5, "adds {v}");
-    // past the groove's rim beside another kind of chain: refused, never crossed
-    let e = both(1.1).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            InsertError::Unrolled { .. } | InsertError::TooLarge { .. }
-        ),
-        "{e:?}"
+    assert!((v - 9.465_827 + keeps).abs() < 2e-5, "adds {v}");
+    // past the groove's rim too each keeps its own edge, as made alone (PF7336, Brett D123; before,
+    // the groove's round was refused beside another kind of chain)
+    let r = 1.1;
+    let got = both(r).unwrap();
+    full_clean(&got);
+    let groove = round_with(
+        &b,
+        upper(&b, true),
+        r,
+        EdgeOverflow::KeepEdges,
+        Proofs::Sample,
     );
+    let want = volume(&groove.unwrap()) - base - keeps;
+    let v = volume(&got) - base;
+    assert!((v - want).abs() < 2e-5, "adds {v}, not {want}");
 }
 
 /// The body with only one of the cube's four upper flat sides a NURBS face, on its plane; the

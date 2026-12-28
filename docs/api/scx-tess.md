@@ -5,14 +5,28 @@
 
 **Purpose:** Tessellation of a body (research 72 §6): a mesh whose shared edges are sampled once, as a pure function of the edge, so a closed body gives a closed mesh, with a proved chord bound rather than a target.
 
-**Layer:** 5 · **Path:** `scx_tess` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 28 (28 with a doc comment)
+**Layer:** 5 · **Path:** `scx_tess` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-interchange`](scx-interchange.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md), [`scx-tess-model`](scx-tess-model.md) · **Public items:** 48 (48 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_tess::cdt::triangulate` | `fn triangulate(points: &[Point2], segments: &[[u32; 2]], budget: &mut Budget) -> Result<Vec<[u32; 3]>, CdtError>` | [cdt.rs](../../crates/scx-tess/src/cdt.rs) | The triangles of the region `segments` bound, each counter-clockwise by index into `points`, with no point added: the constrained Delaunay triangulation of `points` with `segments` kept as edges, and of it the triangles inside an odd number of times (a segment given twice is a slit and bounds nothing). |
+| `scx_tess::display_mesh` | `fn display_mesh(body: &Brep, spec: &TessSpec, budget: &mut Budget, stop: &Stop) -> Result<(DisplayMesh, PlanStats), TessError>` | [sampled.rs](../../crates/scx-tess/src/sampled.rs) | The sampled display mesh of `body` under `spec` (`DisplayMesh`) and how each face was meshed or why not: `crate::plan`, with every NURBS or procedural face held to the chord by the sag measured at its triangles' middles and sides' middles, and its lattice spaced by its bends read at sample points, so no enclosure is read for it. |
+| `scx_tess::display_mesh_cached` | `fn display_mesh_cached(body: &Brep, spec: &TessSpec, cache: &mut crate::DisplayCache, budget: &mut Budget, stop: &Stop) -> Result<(DisplayMesh, PlanStats), TessError>` | [sampled.rs](../../crates/scx-tess/src/sampled.rs) | As `display_mesh`, with an optional previous display in `cache`. |
+| `scx_tess::display_plan` | `fn display_plan(body: &Brep, spec: &TessSpec, proofs: Proofs, budget: &mut Budget, stop: &Stop) -> Result<(TessPlan, PlanStats), TessError>` | [plan.rs](../../crates/scx-tess/src/plan.rs) | The display plan of `body` under `spec`: `crate::plan`'s mesh, bit for bit, and each face's nodes and form, with `crate::plan`'s stats and the forms' (`unformed`, `approximated`, `sampled_forms`). |
+| `scx_tess::edge_id` | `const fn edge_id(index: EdgeIndex) -> EdgeId` | [ids.rs](../../crates/scx-tess/src/ids.rs) | The body's edge id at `index` (the body may have no live edge there). |
+| `scx_tess::edge_index` | `const fn edge_index(id: EdgeId) -> EdgeIndex` | [ids.rs](../../crates/scx-tess/src/ids.rs) | `id` as a plan's or mesh's edge index. |
+| `scx_tess::extent` | `fn extent(body: &Brep) -> f64` | [tolerance.rs](../../crates/scx-tess/src/tolerance.rs) | A body's size (mm): twice the largest distance of a point from the points' centroid, over its vertices and each edge's points at a quarter, a half and three quarters of its interval. |
+| `scx_tess::face_id` | `const fn face_id(index: FaceIndex) -> FaceId` | [ids.rs](../../crates/scx-tess/src/ids.rs) | The body's face id at `index` (the body may have no live face there). |
+| `scx_tess::face_index` | `const fn face_index(id: FaceId) -> FaceIndex` | [ids.rs](../../crates/scx-tess/src/ids.rs) | `id` as a plan's or mesh's face index. |
+| `scx_tess::form_of` | `fn form_of(surface: &Surface, over: &Extent2d, chord: f64) -> Result<(Form, FormUv), NoForm>` | [form.rs](../../crates/scx-tess/src/form.rs) | The form of a face on `surface` whose nodes' `uv` lie in `over` (the exact box of them, unpadded, so a collapsed side's `uv` is the net's end knot), for a plan whose spec's chord is `chord` (mm), and how the face's `uv` map onto it. |
+| `scx_tess::isoparms` | `fn isoparms(body: &Brep, spec: &TessSpec, u_count: usize, v_count: usize, budget: &mut Budget, stop: &Stop) -> Result<Vec<IsoLine>, TessError>` | [iso.rs](../../crates/scx-tess/src/iso.rs) | The interior isoparms of every face of `body` that `crate::plan` meshes under `spec`: on each face, `u_count` lines of constant `u` at `u0 + i (u1 - u0) / (u_count + 1)`, `i` from 1 to `u_count`, over its parameter box `[u0, u1] x [v0, v1]`, then `v_count` lines of constant `v` likewise. |
+| `scx_tess::mesh_with_guides` | `fn mesh_with_guides(body: &Brep, spec: &TessSpec, guides: &[DisplayGuide], budget: &mut Budget, stop: &Stop) -> Result<GuidedMesh, TessError>` | [guided.rs](../../crates/scx-tess/src/guided.rs) | The display mesh of `body` under `spec` with each of `guides` held as triangle sides (the pin's `mesh_with_guides`): every face meshed as `crate::plan` meshes it, each guide's edge stations made samples of their edges, and each face's paths constraints of its triangulation, refined to the grid's proved bound as any other triangles are. |
+| `scx_tess::plan` | `fn plan(body: &Brep, spec: &TessSpec, budget: &mut Budget, stop: &Stop) -> Result<(Mesh, PlanStats), TessError>` | [face.rs](../../crates/scx-tess/src/face.rs) | A display plan of `body` under `spec`: the mesh of every face that can be meshed, and `PlanStats` naming how each was meshed and what was left out. |
+| `scx_tess::sample_curve` | `fn sample_curve(curve: &Curve, interval: Extent1d, spec: &TessSpec, proofs: Proofs, budget: &mut Budget, stop: &Stop) -> Result<EdgeSamples, CurveSampleError>` | [edge.rs](../../crates/scx-tess/src/edge.rs) | The samples of a free curve, one that bounds no face and is no edge of a body (a wire, a sketch line, a curve being modelled): `curve` over `interval`, by `sample_edge_curve`'s rules with no face and no vertex (the pin's `curve_points`, `solidcore-tess` `curve.rs`). |
 | `scx_tess::sample_edge` | `fn sample_edge(edge: Edge<'_>, spec: &TessSpec, budget: &mut Budget, stop: &Stop) -> Result<EdgeSamples, TessError>` | [edge.rs](../../crates/scx-tess/src/edge.rs) | The samples of `edge` that hold `spec`, a function of the edge and the surfaces of its faces alone. |
+| `scx_tess::sample_edge_curve` | `fn sample_edge_curve(edge: Edge<'_>, spec: &TessSpec, proofs: Proofs, budget: &mut Budget, stop: &Stop) -> Result<EdgeSamples, TessError>` | [edge.rs](../../crates/scx-tess/src/edge.rs) | The samples of `edge`'s curve alone that hold `spec`: the chord, the angle and the edge length on the curve, as `sample_edge` takes them, but no adjacent face's need (its size, its NURBS lattice's steps, its creases), so no face is read. |
+| `scx_tess::spec_for` | `fn spec_for(tolerance: &MeshTolerance, body: &Brep) -> Result<TessSpec, TessError>` | [tolerance.rs](../../crates/scx-tess/src/tolerance.rs) | The spec for `body` under `tolerance`: `MeshTolerance::spec` at its `extent` and resolution. |
 | `scx_tess::tessellate` | `fn tessellate(body: &Brep, spec: &TessSpec, budget: &mut Budget, stop: &Stop) -> Result<Mesh, TessError>` | [face.rs](../../crates/scx-tess/src/face.rs) | The mesh of every face of `body` under `spec`: `wireframe`'s points and polylines, then each face's triangles in face id order. |
 | `scx_tess::tessellate_faces` | `fn tessellate_faces(body: &Brep, spec: &TessSpec, faces: &[FaceId], budget: &mut Budget, stop: &Stop) -> Result<Mesh, TessError>` | [face.rs](../../crates/scx-tess/src/face.rs) | The mesh of the listed faces of `body`: the whole `wireframe`, then the triangles of each listed face in face id order, whatever the list's order or repeats. |
 | `scx_tess::wireframe` | `fn wireframe(body: &Brep, spec: &TessSpec, budget: &mut Budget, stop: &Stop) -> Result<Mesh, TessError>` | [wire.rs](../../crates/scx-tess/src/wire.rs) | The vertices and edge polylines of `body` under `spec`, with no triangles: the points a face's triangulation must use on its boundary. |
@@ -21,40 +35,41 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_tess::EdgePolyline` | `struct EdgePolyline` | [mesh.rs](../../crates/scx-tess/src/mesh.rs) | An edge's polyline in a `Mesh`. |
+| `scx_tess::DisplayCache` | `struct DisplayCache` | [display.rs](../../crates/scx-tess/src/parts/display.rs) | Optional cache for `crate::display_mesh_cached`. |
+| `DisplayCache::reused_edges` | `const fn reused_edges(&self) -> usize` | [display.rs](../../crates/scx-tess/src/parts/display.rs) | Edges whose interior points were read from the previous wire. |
+| `DisplayCache::reused_edge_points` | `const fn reused_edge_points(&self) -> usize` | [display.rs](../../crates/scx-tess/src/parts/display.rs) | Interior wire points read at identical curve parameters, including individual samples on edges whose spacing changed. |
+| `DisplayCache::reused_grids` | `const fn reused_grids(&self) -> usize` | [display.rs](../../crates/scx-tess/src/parts/display.rs) | Sampled spline grids whose lattice and chart were retained. Their final triangles may still require refinement. |
+| `DisplayCache::reused_faces` | `const fn reused_faces(&self) -> usize` | [display.rs](../../crates/scx-tess/src/parts/display.rs) | Number of faces put back in the last call's first round, before checking how they meet. An edge cut may require another round. |
+| `DisplayCache::reused_insertions` | `const fn reused_insertions(&self) -> usize` | [display.rs](../../crates/scx-tess/src/parts/display.rs) | Initial point insertions retained inside planar faces which needed meshing, excluding whole faces counted by `Self::reused_faces`. |
+| `DisplayCache::reused_triangle_checks` | `const fn reused_triangle_checks(&self) -> usize` | [display.rs](../../crates/scx-tess/src/parts/display.rs) | Interior triangles whose surface bounds were reused while remeshing curved faces, excluding whole faces counted above. |
+| `DisplayCache::reused_lattice_points` | `const fn reused_lattice_points(&self) -> usize` | [display.rs](../../crates/scx-tess/src/parts/display.rs) | Previously evaluated interior positions used when remeshing sampled grids, excluding reuse of entire faces. |
+| `scx_tess::DisplayMesh` | `struct DisplayMesh` | [sampled.rs](../../crates/scx-tess/src/sampled.rs) | A display mesh of a body: `crate::plan`'s, but its NURBS and procedural faces held to the chord by the sag measured at sample points, not proved (`Owed::SampledDisplayMesh`). |
+| `DisplayMesh::OWED` | `const OWED: Owed` | [sampled.rs](../../crates/scx-tess/src/sampled.rs) | What its sampled faces owe: their chord error is measured, not proved. |
+| `DisplayMesh::positions` | `fn positions(&self) -> &[Point3]` | [sampled.rs](../../crates/scx-tess/src/sampled.rs) | The points, as `Mesh::positions`. |
+| `DisplayMesh::triangles` | `fn triangles(&self) -> &[[u32; 3]]` | [sampled.rs](../../crates/scx-tess/src/sampled.rs) | The triangles, as `Mesh::triangles`. |
+| `DisplayMesh::normals` | `fn normals(&self) -> &[[Vec3; 3]]` | [sampled.rs](../../crates/scx-tess/src/sampled.rs) | Each triangle's corner normals, as `Mesh::normals`. |
+| `DisplayMesh::face_of` | `fn face_of(&self) -> &[FaceIndex]` | [sampled.rs](../../crates/scx-tess/src/sampled.rs) | Each triangle's face, as `Mesh::face_of`. |
+| `DisplayMesh::edges` | `fn edges(&self) -> &[EdgePolyline]` | [sampled.rs](../../crates/scx-tess/src/sampled.rs) | Each edge's polyline, as `Mesh::edges`: these are proved, as a mesh's. |
+| `DisplayMesh::sag` | `fn sag(&self) -> &[(FaceIndex, Length)]` | [sampled.rs](../../crates/scx-tess/src/sampled.rs) | Each meshed face's largest distance from its surface: proved for a plane and an analytic face, the largest measured at its triangles' sample points for a NURBS or procedural one. |
+| `scx_tess::EdgeSampler` | `struct EdgeSampler<'b>` | [edge.rs](../../crates/scx-tess/src/edge.rs) | `sample_edge` for many edges of one body under one spec: each NURBS face's grid (`crate::grid`) is built when an edge of it first asks and read by its other edges, where `sample_edge` builds it again for every edge. |
+| `EdgeSampler::new` | `fn new(body: &'b Brep, spec: &TessSpec) -> Result<Self, TessError>` | [edge.rs](../../crates/scx-tess/src/edge.rs) | A sampler of `body`'s edges under `spec`. |
+| `EdgeSampler::sample` | `fn sample(&self, edge: EdgeId, budget: &mut Budget, stop: &Stop) -> Result<EdgeSamples, TessError>` | [edge.rs](../../crates/scx-tess/src/edge.rs) | `sample_edge` of the body's edge `edge`, charged as there. |
 | `scx_tess::EdgeSamples` | `struct EdgeSamples` | [edge.rs](../../crates/scx-tess/src/edge.rs) | An edge's samples: the parameters strictly between its ends, ascending, and the curve's points at them. |
 | `EdgeSamples::params` | `fn params(&self) -> &[f64]` | [edge.rs](../../crates/scx-tess/src/edge.rs) | The parameters, the edge's own (each face's pcurve is evaluated at these). |
 | `EdgeSamples::points` | `fn points(&self) -> &[Point3]` | [edge.rs](../../crates/scx-tess/src/edge.rs) | The curve's points at `EdgeSamples::params`. |
 | `EdgeSamples::chord` | `const fn chord(&self) -> Length` | [edge.rs](../../crates/scx-tess/src/edge.rs) | The proved bound on the distance between the polyline and the curve, each way. |
+| `EdgeSamples::owed` | `fn owed(&self) -> Option<Owed>` | [edge.rs](../../crates/scx-tess/src/edge.rs) | The proof `EdgeSamples::chord` still owes: `Owed::SampledEdgeChord` where the samples were taken by the sag measured at points of the curve (under `Proofs::Defer` and `Proofs::Sample`), so the chord is measured, not proved; `None` where it is a proved bound. |
+| `EdgeSamples::basis` | `const fn basis(&self) -> Option<Basis>` | [edge.rs](../../crates/scx-tess/src/edge.rs) | The basis `EdgeSamples::chord` has where it is not a proved bound: the edge chord's bound site's mark (`Basis::Deferred` of `Owed::SampledEdgeChord`). |
+| `EdgeSamples::is_short` | `const fn is_short(&self) -> bool` | [edge.rs](../../crates/scx-tess/src/edge.rs) | Whether an open edge is one segment, where it has two at the least, because the bounded search for a point of its curve apart from both its vertices by the resolution's zone found none. |
 | `EdgeSamples::segments` | `fn segments(&self) -> usize` | [edge.rs](../../crates/scx-tess/src/edge.rs) | The number of segments: one more than the samples. |
-| `scx_tess::Mesh` | `struct Mesh` | [mesh.rs](../../crates/scx-tess/src/mesh.rs) | A body's mesh. |
-| `scx_tess::TessDefect` | `enum TessDefect` | [error.rs](../../crates/scx-tess/src/error.rs) | The mesher's own failure on a valid body. |
-| `scx_tess::TessRefusal` | `enum TessRefusal` | [error.rs](../../crates/scx-tess/src/error.rs) | Why a request was refused. |
-| `scx_tess::TessSpec` | `struct TessSpec` | [spec.rs](../../crates/scx-tess/src/spec.rs) | What a tessellation holds: a chord bound, and optionally a turning bound and a longest segment. |
-| `TessSpec::new` | `fn new(chord: Length, resolution: Resolution) -> Result<Self, TessError>` | [spec.rs](../../crates/scx-tess/src/spec.rs) | A spec holding `chord`, for bodies of resolution `resolution`. |
-| `TessSpec::with_angle` | `fn with_angle(self, radians: f64) -> Result<Self, TessError>` | [spec.rs](../../crates/scx-tess/src/spec.rs) | The same, holding the turning bound `radians` too. |
-| `TessSpec::with_edge_length` | `fn with_edge_length(self, length: Length) -> Result<Self, TessError>` | [spec.rs](../../crates/scx-tess/src/spec.rs) | The same, with no segment longer than `length`. |
-| `TessSpec::chord` | `const fn chord(&self) -> Length` | [spec.rs](../../crates/scx-tess/src/spec.rs) | The chord bound. |
-| `TessSpec::resolution` | `const fn resolution(&self) -> Resolution` | [spec.rs](../../crates/scx-tess/src/spec.rs) | The resolution the spec was checked against. |
-| `TessSpec::angle` | `const fn angle(&self) -> Option<f64>` | [spec.rs](../../crates/scx-tess/src/spec.rs) | The turning bound, in radians. |
-| `TessSpec::edge_length` | `const fn edge_length(&self) -> Option<Length>` | [spec.rs](../../crates/scx-tess/src/spec.rs) | The longest segment. |
-| `scx_tess::TessUnsupported` | `enum TessUnsupported` | [error.rs](../../crates/scx-tess/src/error.rs) | What this mesher does not bound yet. |
-
-### Errors
-
-| Item | Signature | Source | Description |
-|---|---|---|---|
-| `scx_tess::TessError` | `enum TessError` | [error.rs](../../crates/scx-tess/src/error.rs) | Why a tessellation did not finish. |
-| `TessError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-tess/src/error.rs) | The kind. |
-| `TessError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-tess/src/error.rs) | A stable name. |
-| `scx_tess::cdt::CdtError` | `enum CdtError` | [cdt.rs](../../crates/scx-tess/src/cdt.rs) | Why a triangulation did not finish. |
-| `CdtError::kind` | `const fn kind(&self) -> ErrorKind` | [cdt.rs](../../crates/scx-tess/src/cdt.rs) | The kind: the input's faults are refusals, `Lost` and `Parity` defects. |
+| `scx_tess::form::FormUv` | `enum FormUv` | [form.rs](../../crates/scx-tess/src/form.rs) | How a face's `uv` map onto its form's parameters (the pin's `Params`): the same, or, on a `PlanSurface::Revolved`, `u` read as its angle in radians from the profile's and `v` mapped linearly onto the profile's `[-1, 1]`. |
+| `FormUv::apply` | `fn apply(self, uv: Point2) -> Point2` | [form.rs](../../crates/scx-tess/src/form.rs) | The form's parameters at the face's `uv`. |
 
 ### Public modules
 
 | Module | Source | Description |
 |---|---|---|
-| `scx_tess::cdt` | [cdt.rs](../../crates/scx-tess/src/cdt.rs) | A constrained Delaunay triangulation in the plane (research 72 D4): points and constraint segments in, the triangles of the region the constraints bound out, with no point added. |
+| `scx_tess::form` | [form.rs](../../crates/scx-tess/src/form.rs) | The forms a display plan draws its faces on (research 94 §5-§6, the pin's `EvalSurface` and `eval_surface`): a face's surface as the GPU evaluates it, in the face's own `uv`. |
 
 ### Re-exports
 
@@ -62,15 +77,86 @@ Names a `pub use` makes public at a path other than where they are defined.
 
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
-| `scx_tess::EdgePolyline` | `EdgePolyline` | [mesh.rs](../../crates/scx-tess/src/mesh.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::AveragedPole` | [`scx-tess-model`](scx-tess-model.md) `AveragedPole` | [stats.rs](../../crates/scx-tess-model/src/stats.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::ChartFault` | [`scx-tess-model`](scx-tess-model.md) `ChartFault` | [error.rs](../../crates/scx-tess-model/src/error.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::CurveSampleError` | [`scx-tess-model`](scx-tess-model.md) `CurveSampleError` | [error.rs](../../crates/scx-tess-model/src/error.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::CurvedFaces` | [`scx-tess-model`](scx-tess-model.md) `CurvedFaces` | [spec.rs](../../crates/scx-tess-model/src/spec.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::DISPLAY_ANGLE` | [`scx-tess-model`](scx-tess-model.md) `DISPLAY_ANGLE` | [tolerance.rs](../../crates/scx-tess-model/src/tolerance.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::DISPLAY_ANGLE_FLOOR` | [`scx-tess-model`](scx-tess-model.md) `DISPLAY_ANGLE_FLOOR` | [tolerance.rs](../../crates/scx-tess-model/src/tolerance.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::DisplayCache` | `DisplayCache` | [display.rs](../../crates/scx-tess/src/parts/display.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::DisplayGuide` | [`scx-tess-model`](scx-tess-model.md) `DisplayGuide` | [guided.rs](../../crates/scx-tess-model/src/guided.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::DisplayGuidePoint` | [`scx-tess-model`](scx-tess-model.md) `DisplayGuidePoint` | [guided.rs](../../crates/scx-tess-model/src/guided.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::DisplayMesh` | `DisplayMesh` | [sampled.rs](../../crates/scx-tess/src/sampled.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::EdgeIndex` | [`scx-tess-model`](scx-tess-model.md) `EdgeIndex` | [index.rs](../../crates/scx-tess-model/src/index.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::EdgePolyline` | [`scx-tess-model`](scx-tess-model.md) `EdgePolyline` | [mesh.rs](../../crates/scx-tess-model/src/mesh.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::EdgeSampler` | `EdgeSampler` | [edge.rs](../../crates/scx-tess/src/edge.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
 | `scx_tess::EdgeSamples` | `EdgeSamples` | [edge.rs](../../crates/scx-tess/src/edge.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
-| `scx_tess::Mesh` | `Mesh` | [mesh.rs](../../crates/scx-tess/src/mesh.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
-| `scx_tess::TessDefect` | `TessDefect` | [error.rs](../../crates/scx-tess/src/error.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
-| `scx_tess::TessError` | `TessError` | [error.rs](../../crates/scx-tess/src/error.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
-| `scx_tess::TessRefusal` | `TessRefusal` | [error.rs](../../crates/scx-tess/src/error.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
-| `scx_tess::TessSpec` | `TessSpec` | [spec.rs](../../crates/scx-tess/src/spec.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
-| `scx_tess::TessUnsupported` | `TessUnsupported` | [error.rs](../../crates/scx-tess/src/error.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::FaceIndex` | [`scx-tess-model`](scx-tess-model.md) `FaceIndex` | [index.rs](../../crates/scx-tess-model/src/index.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::FaceModes` | [`scx-tess-model`](scx-tess-model.md) `FaceModes` | [spec.rs](../../crates/scx-tess-model/src/spec.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::FacePlan` | [`scx-tess-model`](scx-tess-model.md) `FacePlan` | [plan.rs](../../crates/scx-tess-model/src/plan.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::Form` | [`scx-tess-model`](scx-tess-model.md) `Form` | [form.rs](../../crates/scx-tess-model/src/form.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::GuideFault` | [`scx-tess-model`](scx-tess-model.md) `GuideFault` | [error.rs](../../crates/scx-tess-model/src/error.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::GuidedMesh` | [`scx-tess-model`](scx-tess-model.md) `GuidedMesh` | [guided.rs](../../crates/scx-tess-model/src/guided.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::IsoLine` | [`scx-tess-model`](scx-tess-model.md) `IsoLine` | [guided.rs](../../crates/scx-tess-model/src/guided.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::MAX_ANGLE_BOUNDARY` | [`scx-tess-model`](scx-tess-model.md) `MAX_ANGLE_BOUNDARY` | [spec.rs](../../crates/scx-tess-model/src/spec.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::MAX_ISOPARMS` | [`scx-tess-model`](scx-tess-model.md) `MAX_ISOPARMS` | [guided.rs](../../crates/scx-tess-model/src/guided.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::MAX_MESH_MIN_ANGLE` | [`scx-tess-model`](scx-tess-model.md) `MAX_MESH_MIN_ANGLE` | [spec.rs](../../crates/scx-tess-model/src/spec.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::MAX_PLAN_DEGREE` | [`scx-tess-model`](scx-tess-model.md) `MAX_PLAN_DEGREE` | [form.rs](../../crates/scx-tess-model/src/form.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::MAX_PLAN_KNOTS` | [`scx-tess-model`](scx-tess-model.md) `MAX_PLAN_KNOTS` | [form.rs](../../crates/scx-tess-model/src/form.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::MAX_PLAN_POINTS` | [`scx-tess-model`](scx-tess-model.md) `MAX_PLAN_POINTS` | [form.rs](../../crates/scx-tess-model/src/form.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::MAX_RELAX` | [`scx-tess-model`](scx-tess-model.md) `MAX_RELAX` | [spec.rs](../../crates/scx-tess-model/src/spec.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::MESH_MIN_ANGLE` | [`scx-tess-model`](scx-tess-model.md) `MESH_MIN_ANGLE` | [spec.rs](../../crates/scx-tess-model/src/spec.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::MIN_DISPLAY_ANGLE` | [`scx-tess-model`](scx-tess-model.md) `MIN_DISPLAY_ANGLE` | [tolerance.rs](../../crates/scx-tess-model/src/tolerance.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::Mesh` | [`scx-tess-model`](scx-tess-model.md) `Mesh` | [mesh.rs](../../crates/scx-tess-model/src/mesh.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::MeshTolerance` | [`scx-tess-model`](scx-tess-model.md) `MeshTolerance` | [tolerance.rs](../../crates/scx-tess-model/src/tolerance.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::NoForm` | [`scx-tess-model`](scx-tess-model.md) `NoForm` | [form.rs](../../crates/scx-tess-model/src/form.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::NodeMesh` | [`scx-tess-model`](scx-tess-model.md) `NodeMesh` | [plan.rs](../../crates/scx-tess-model/src/plan.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::OverChord` | [`scx-tess-model`](scx-tess-model.md) `OverChord` | [stats.rs](../../crates/scx-tess-model/src/stats.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::PinchedSide` | [`scx-tess-model`](scx-tess-model.md) `PinchedSide` | [stats.rs](../../crates/scx-tess-model/src/stats.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::PlanStats` | [`scx-tess-model`](scx-tess-model.md) `PlanStats` | [stats.rs](../../crates/scx-tess-model/src/stats.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::PlanSurface` | [`scx-tess-model`](scx-tess-model.md) `PlanSurface` | [form.rs](../../crates/scx-tess-model/src/form.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::PlanarFaces` | [`scx-tess-model`](scx-tess-model.md) `PlanarFaces` | [spec.rs](../../crates/scx-tess-model/src/spec.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::PoleNode` | [`scx-tess-model`](scx-tess-model.md) `PoleNode` | [plan.rs](../../crates/scx-tess-model/src/plan.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::PoleRule` | [`scx-tess-model`](scx-tess-model.md) `PoleRule` | [plan.rs](../../crates/scx-tess-model/src/plan.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::PreviewBudget` | [`scx-tess-model`](scx-tess-model.md) `PreviewBudget` | [preview.rs](../../crates/scx-tess-model/src/preview.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::RefineCap` | [`scx-tess-model`](scx-tess-model.md) `RefineCap` | [stats.rs](../../crates/scx-tess-model/src/stats.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::RefinementCell` | [`scx-tess-model`](scx-tess-model.md) `RefinementCell` | [error.rs](../../crates/scx-tess-model/src/error.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::RefinementCheck` | [`scx-tess-model`](scx-tess-model.md) `RefinementCheck` | [error.rs](../../crates/scx-tess-model/src/error.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::RefusedEdge` | [`scx-tess-model`](scx-tess-model.md) `RefusedEdge` | [stats.rs](../../crates/scx-tess-model/src/stats.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::RefusedFace` | [`scx-tess-model`](scx-tess-model.md) `RefusedFace` | [stats.rs](../../crates/scx-tess-model/src/stats.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::SHADER_AGREEMENT` | [`scx-tess-model`](scx-tess-model.md) `SHADER_AGREEMENT` | [plan.rs](../../crates/scx-tess-model/src/plan.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::ShapeLimit` | [`scx-tess-model`](scx-tess-model.md) `ShapeLimit` | [stats.rs](../../crates/scx-tess-model/src/stats.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::SizeField` | [`scx-tess-model`](scx-tess-model.md) `SizeField` | [spec.rs](../../crates/scx-tess-model/src/spec.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::TessDefect` | [`scx-tess-model`](scx-tess-model.md) `TessDefect` | [error.rs](../../crates/scx-tess-model/src/error.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::TessError` | [`scx-tess-model`](scx-tess-model.md) `TessError` | [error.rs](../../crates/scx-tess-model/src/error.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::TessPlan` | [`scx-tess-model`](scx-tess-model.md) `TessPlan` | [plan.rs](../../crates/scx-tess-model/src/plan.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::TessRefusal` | [`scx-tess-model`](scx-tess-model.md) `TessRefusal` | [error.rs](../../crates/scx-tess-model/src/error.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::TessSpec` | [`scx-tess-model`](scx-tess-model.md) `TessSpec` | [spec.rs](../../crates/scx-tess-model/src/spec.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::TessUnsupported` | [`scx-tess-model`](scx-tess-model.md) `TessUnsupported` | [error.rs](../../crates/scx-tess-model/src/error.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::Unshaped` | [`scx-tess-model`](scx-tess-model.md) `Unshaped` | [stats.rs](../../crates/scx-tess-model/src/stats.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::cdt` | module of [`scx-algo`](scx-algo.md) | [cdt.rs](../../crates/scx-algo/src/cdt.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::display_mesh` | `display_mesh` | [sampled.rs](../../crates/scx-tess/src/sampled.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::display_mesh_cached` | `display_mesh_cached` | [sampled.rs](../../crates/scx-tess/src/sampled.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::display_plan` | `display_plan` | [plan.rs](../../crates/scx-tess/src/plan.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::edge_id` | `edge_id` | [ids.rs](../../crates/scx-tess/src/ids.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::edge_index` | `edge_index` | [ids.rs](../../crates/scx-tess/src/ids.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::extent` | `extent` | [tolerance.rs](../../crates/scx-tess/src/tolerance.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::face_id` | `face_id` | [ids.rs](../../crates/scx-tess/src/ids.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::face_index` | `face_index` | [ids.rs](../../crates/scx-tess/src/ids.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::form::Form` | [`scx-tess-model`](scx-tess-model.md) `Form` | [form.rs](../../crates/scx-tess-model/src/form.rs) | [form.rs](../../crates/scx-tess/src/form.rs) |
+| `scx_tess::form::MAX_PLAN_DEGREE` | [`scx-tess-model`](scx-tess-model.md) `MAX_PLAN_DEGREE` | [form.rs](../../crates/scx-tess-model/src/form.rs) | [form.rs](../../crates/scx-tess/src/form.rs) |
+| `scx_tess::form::MAX_PLAN_KNOTS` | [`scx-tess-model`](scx-tess-model.md) `MAX_PLAN_KNOTS` | [form.rs](../../crates/scx-tess-model/src/form.rs) | [form.rs](../../crates/scx-tess/src/form.rs) |
+| `scx_tess::form::MAX_PLAN_POINTS` | [`scx-tess-model`](scx-tess-model.md) `MAX_PLAN_POINTS` | [form.rs](../../crates/scx-tess-model/src/form.rs) | [form.rs](../../crates/scx-tess/src/form.rs) |
+| `scx_tess::form::NoForm` | [`scx-tess-model`](scx-tess-model.md) `NoForm` | [form.rs](../../crates/scx-tess-model/src/form.rs) | [form.rs](../../crates/scx-tess/src/form.rs) |
+| `scx_tess::form::PlanSurface` | [`scx-tess-model`](scx-tess-model.md) `PlanSurface` | [form.rs](../../crates/scx-tess-model/src/form.rs) | [form.rs](../../crates/scx-tess/src/form.rs) |
+| `scx_tess::form_of` | `form_of` | [form.rs](../../crates/scx-tess/src/form.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::isoparms` | `isoparms` | [iso.rs](../../crates/scx-tess/src/iso.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::mesh_with_guides` | `mesh_with_guides` | [guided.rs](../../crates/scx-tess/src/guided.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::plan` | `plan` | [face.rs](../../crates/scx-tess/src/face.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::sample_curve` | `sample_curve` | [edge.rs](../../crates/scx-tess/src/edge.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
 | `scx_tess::sample_edge` | `sample_edge` | [edge.rs](../../crates/scx-tess/src/edge.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::sample_edge_curve` | `sample_edge_curve` | [edge.rs](../../crates/scx-tess/src/edge.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
+| `scx_tess::spec_for` | `spec_for` | [tolerance.rs](../../crates/scx-tess/src/tolerance.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
 | `scx_tess::tessellate` | `tessellate` | [face.rs](../../crates/scx-tess/src/face.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
 | `scx_tess::tessellate_faces` | `tessellate_faces` | [face.rs](../../crates/scx-tess/src/face.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |
 | `scx_tess::wireframe` | `wireframe` | [wire.rs](../../crates/scx-tess/src/wire.rs) | [lib.rs](../../crates/scx-tess/src/lib.rs) |

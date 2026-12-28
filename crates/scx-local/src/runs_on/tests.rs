@@ -159,3 +159,32 @@ fn a_miss_on_a_large_face_is_paid_for_by_its_corners() {
         }
     });
 }
+
+/// Three faces behind the corners of one held face, each level with the next and the first not with the last. The end
+/// goes on up from the first and the second, and comes down to the last: that one lies wide for the second alone,
+/// whichever of the three is known first.
+#[test]
+fn faces_level_with_a_third_are_not_taken_for_level() {
+    let zone = 1e-5;
+    let offs = [0.0, 0.75 * zone, 1.5 * zone];
+    let comes = [(0.0, true), (2.0, true), (3.0, false)].map(|(at, up)| Contact { at, up });
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        // The face `k` goes by the name `order[k]`, and names are met in their order.
+        let mut known: BTreeMap<usize, Reached> = BTreeMap::new();
+        let mut off = [0.0_f64; 3];
+        for ((name, c), o) in order.into_iter().zip(comes).zip(offs) {
+            known.entry(name).or_default().note(c);
+            off[name] = o;
+        }
+        let level = |a: usize, b: usize| Ok((off[a] - off[b]).abs() <= zone);
+        let wide = [0, 1, 2].map(|k| lies_wide(order[k], comes[k], &known, zone, level).unwrap());
+        assert_eq!(wide, [false, true, true], "{order:?}");
+    }
+}

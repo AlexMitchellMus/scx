@@ -450,14 +450,14 @@ fn no_offset_reports_more_work_than_its_limit() {
     // bevel, five units, and the floor and what is beside it for a slide, 19 units
     // (the pick, the cap, 4 uses of 2 faces each, and 5 faces).
     let pinned = [
-        ("slot past a bore", "offset", 626, 0),
-        ("slot past a bore", "move", 981, 6),
-        ("pocket past a bore", "offset", 449, 20),
-        ("pocket past a bore", "move", 769, 0),
-        ("slot over a bore", "offset", 329, 0),
-        ("slot over a bore", "move", 513, 0),
-        ("slot", "offset", 456, 0),
-        ("slot", "move", 209, 0),
+        ("slot past a bore", "offset", 563, 0),
+        ("slot past a bore", "move", 918, 6),
+        ("pocket past a bore", "offset", 466, 20),
+        ("pocket past a bore", "move", 786, 0),
+        ("slot over a bore", "offset", 378, 0),
+        ("slot over a bore", "move", 562, 0),
+        ("slot", "offset", 505, 0),
+        ("slot", "move", 258, 0),
     ];
     assert_eq!(costs, pinned);
 }

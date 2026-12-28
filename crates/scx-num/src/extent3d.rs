@@ -506,8 +506,8 @@ impl Extent3d {
         })
     }
 
-    /// Squared diagonal of the union: the largest squared distance between two
-    /// points of the two boxes (`MaximumDistanceSquared`).
+    /// Squared diagonal of the union: an upper bound, to rounding, on the squared distance
+    /// between two points of the two boxes (`MaximumDistanceSquared`).
     #[must_use]
     #[inline]
     pub fn max_distance_squared(&self, other: &Self) -> f64 {

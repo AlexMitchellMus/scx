@@ -270,6 +270,9 @@ pub enum Associated {
     Pcurve(Pcurve),
     /// A surface.
     Surface(Arc<Surface>),
+    /// A `PCURVE` on a locally refined spline surface, or such a surface (entity id). This
+    /// module has no form for one. The curve in space stands without it.
+    Unread(u64),
 }
 
 /// A STEP curve.

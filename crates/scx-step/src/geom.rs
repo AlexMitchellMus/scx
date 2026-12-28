@@ -43,6 +43,7 @@ pub(crate) mod bounded;
 mod breaks;
 pub(crate) mod circle;
 mod hull;
+pub(crate) mod refined;
 pub(crate) mod round_cone;
 mod swept;
 pub(crate) mod trims;

@@ -5,7 +5,7 @@
 
 **Purpose:** The neutral CAD model, and (from CD2) its reader into bodies and (from CD3) its writer back (research 86 §6, CD0 study).
 
-**Layer:** 13 · **Path:** `scx_cadir` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-cadir-model`](scx-cadir-model.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 32 (32 with a doc comment)
+**Layer:** 13 · **Path:** `scx_cadir` · **Depends on:** [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-cadir-model`](scx-cadir-model.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 32 (32 with a doc comment)
 
 ### Entry-point functions
 

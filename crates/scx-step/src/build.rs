@@ -579,7 +579,8 @@ fn left_out_rounds<T>(
 fn named_face(why: &BuildError, body: &ImportedBody) -> Option<u64> {
     let e = match *why {
         BuildError::Pending { entity, .. } | BuildError::Geometry { entity, .. } => entity,
-        BuildError::Pcurve { face, .. }
+        BuildError::LocalSpline { face, .. }
+        | BuildError::Pcurve { face, .. }
         | BuildError::PastPatch { face, .. }
         | BuildError::EitherHalf { face, .. } => face,
         _ => return None,
@@ -1643,14 +1644,19 @@ impl Reading<'_> {
             }
             stop.check().map_err(|_| BuildError::Cancelled)?;
             kept.insert(face.entity);
-            // A surface that cannot be read refuses its face, and so the body, when it is made.
-            if hull.lacks(face.surface)
-                && let Ok(s) = self.reader.surface(face.surface)
-                && !hull
+            // A surface that cannot be read refuses its face, and so the body, when it is made; or it
+            // is a locally refined patch, read with its face.
+            if hull.lacks(face.surface) {
+                let Ok(s) = self.reader.surface(face.surface) else {
+                    hull.unread();
+                    continue;
+                };
+                if !hull
                     .add(face.surface, &s, stop)
                     .map_err(|_| BuildError::Cancelled)?
-            {
-                return Ok(None);
+                {
+                    return Ok(None);
+                }
             }
         }
         if !hull.has_nets() {
@@ -1937,7 +1943,11 @@ impl Reading<'_> {
         if bounds.len() > MAX_BOUNDS {
             return Err(uses::too_many_bounds(id, bounds.len()));
         }
-        let trimmed = self.reader.surface(surface).map_err(|x| x.within(id))?;
+        let (trimmed, loss) = geom::refined::on_face(self.ex, &mut self.reader, id, surface, rec)?;
+        if let Some(note) = loss {
+            self.asm.note(note);
+        }
+        let rounding = geom::refined::rounding(loss);
         // A face on a trimmed surface is on its basis, its normal turned by the senses.
         let (read, turned) = geom::untrimmed(&trimmed);
         let mut loops = Vec::with_capacity(bounds.len());
@@ -2093,6 +2103,7 @@ impl Reading<'_> {
             id,
             surface,
             trimmed,
+            rounding,
             shell,
             natural,
             loops,
@@ -2118,6 +2129,7 @@ impl Reading<'_> {
             id,
             surface,
             trimmed,
+            rounding,
             shell,
             natural,
             loops,
@@ -2138,6 +2150,7 @@ impl Reading<'_> {
                 .collect(),
             points: points.iter().map(|&v| self.asm.vertex_point(v)).collect(),
         };
+        let rec = &mut geom::refined::remaining(rec, rounding);
         let on = mid.and_then(|m| geom::cornered_on(read, rec, &corners, reach.as_ref(), m));
         let alone = match on
             .unwrap_or_else(|| geom::face_surface(read, rec, &corners, reach.as_ref(), bound))
@@ -2155,6 +2168,7 @@ impl Reading<'_> {
             });
         }
         if let Ok((surf, Some(deviation))) = &alone {
+            let deviation = geom::refined::combined(*deviation, rounding);
             self.asm.note(Note::Recognized {
                 face: id,
                 deviation: deviation.mm(),
@@ -2163,7 +2177,7 @@ impl Reading<'_> {
                 face: id,
                 surface,
                 built_on: surf.clone(),
-                deviation: *deviation,
+                deviation,
             });
         }
         let surf = match alone {
@@ -2698,6 +2712,8 @@ struct Part {
     surface: u64,
     /// Its surface as the file writes it.
     trimmed: std::sync::Arc<scx_p21::part42::geom::Surface>,
+    /// Error of the conversion from a local basis, before recognition.
+    rounding: f64,
     shell: usize,
     natural: bool,
     loops: Vec<BoundSpec>,

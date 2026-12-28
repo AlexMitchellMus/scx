@@ -1408,7 +1408,8 @@ fn between_pairs(
 /// A blend between two chains of edges of two bodies (the pin's `blend_between`): each side
 /// leaves the face its chain bounds, repeating that face up to its requested continuity, and
 /// the two sides blend station to station. Each side leaves its face square to the chain, on
-/// the side towards the other chain's middle ([`Leave::Across`]), so the
+/// the side towards the other chain's middle ([`Leave::Across`]: one side for the whole chain,
+/// also where a long rim turns away from that middle), so the
 /// blend carries the face on past its edge and its ends meet faces that run square to the
 /// chains without a corner; a side given an `align` point leaves towards it instead, projected
 /// into the face ([`Leave::Along`]). The support face's tangent plane must hold at
@@ -1549,7 +1550,9 @@ fn chain_lines<'b>(
         middle(&pa, closed).ok_or(BridgeError::Coincide)?,
         middle(&pb, closed).ok_or(BridgeError::Coincide)?,
     );
-    let line = |s: &ChainSide<'b>, own: Point3, other: Point3| {
+    // one budget for the two sides: they are chosen in one step
+    let mut budget = cx.budget();
+    let mut line = |s: &ChainSide<'b>, own: Point3, other: Point3| {
         // the pin's `Leave::Along` for an aligned side, `Leave::Across` otherwise
         let (to, how, none) = match s.align {
             Some(p) => (p, Leave::Along, BridgeError::AlignSeam),
@@ -1566,6 +1569,8 @@ fn chain_lines<'b>(
             MIN_IN_PLANE,
             s.order,
             res,
+            &mut budget,
+            cx.stop,
         )
         .map_err(BridgeError::Frames)
     };

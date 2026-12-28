@@ -213,3 +213,27 @@ fn what_the_blend_said_is_still_said_with_the_lines_drawn_back() {
         assert!(said.contains(&on(e)), "{said:?}");
     }
 }
+
+/// A curve that cannot be drawn again, one that ends in the middle of the floor, is a refusal: the blend
+/// is not returned without it.
+#[test]
+fn a_line_that_does_not_go_back_refuses_the_blend() {
+    let doc = Document::default();
+    let (body, top) = plate();
+    let ask = BlendAsk {
+        edges: vec![foot(&body)],
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let opts = BlendOptions::default();
+    let blended = blend_placed(&body, &[ask], &opts, crate::plan::Earlier::default(), cx).unwrap();
+    let cuts = [line([-10.0, 8.0], [0.0, 8.0])];
+    let mut budget = Budget::new(1_000_000);
+    let kept = drawn_back(blended, top, (&cuts, true), &mut budget, cx).unwrap_err();
+    assert!(
+        matches!(kept, crate::InsertError::SplitBack { face, .. } if face == top),
+        "{kept:?}"
+    );
+}

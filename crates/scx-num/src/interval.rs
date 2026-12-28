@@ -312,7 +312,7 @@ impl Ivl {
     }
 
     /// The part common to both, or `None` where they do not meet. An end that is NaN sets no
-    /// bound: the other's stands.
+    /// bound: the other's stands. Where both lower or both upper ends are NaN there is `None`.
     #[must_use]
     #[inline]
     pub fn meet(self, b: Self) -> Option<Self> {

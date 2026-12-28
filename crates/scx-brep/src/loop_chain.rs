@@ -104,7 +104,7 @@ mod tests {
     /// themselves and loops through one place are common; most of them close, some do not.
     #[test]
     fn chains_are_those_found_by_looking_at_every_piece_left() {
-        let mut rng = scx_num::hash::Rng::new(1003);
+        let mut rng = scx_base::hash::Rng::new(1003);
         let mut pick = |n: u64| rng.next_u64() % n;
         let mut closed = [0; 2];
         for _ in 0..20_000 {

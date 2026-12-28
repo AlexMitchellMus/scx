@@ -218,7 +218,8 @@ fn cfgs<const N: usize>(full: bool) -> Vec<(usize, Cfg<N>)> {
 }
 
 /// `holds!` on a run of the integrator: the truth is the pin's own integrator with
-/// `fmath::powf` for its two step factors and every other line unchanged (`odes::pinf`,
+/// `fmath::powf` for its two step factors, an infinite end or first step refused
+/// (`bug:integral-to-infinity-read-as-zero`) and every other line unchanged (`odes::pinf`,
 /// written by the build script), within the default tolerance (80 QK12b: was `diff!`
 /// against the pin, with this truth where the platform's `powf` moved the pin's steps). The
 /// steps' accuracy is held to closed forms by the `truth_*` tests.

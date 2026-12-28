@@ -53,7 +53,7 @@ pub struct Supports {
 /// [`NODE_LIMIT`] additional nodes or total emitted support nodes.
 pub fn lower(graph: &Graph, budget: &mut Budget, stop: &Stop) -> Result<Supports, Error> {
     charge(budget, stop, graph.nodes.len() as u64)?;
-    graph.validate()?;
+    graph.validate_with_stop(stop)?;
     let mut pass = Pass {
         arena: Vec::with_capacity(graph.nodes.len()),
         budget,

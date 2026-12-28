@@ -13,9 +13,11 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, InsertError, RollWhy, Size, blend};
-use scx_brep::op::{Cx, PlainCx, Scratch};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_blend::{
+    BlendAsk, BlendOptions, EdgeOverflow, InsertError, RollWhy, Size, blend, blend_with,
+};
+use scx_brep::op::{Cx, NotHonoured, PlainCx, Scratch, Warning, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -127,19 +129,50 @@ fn rounded([width, base]: [f64; 2], [wall, ledge]: [f64; 2]) -> f64 {
     whole - 42.0 * taken(wall, width) - 10.0 * taken(ledge, base)
 }
 
+/// [`rounded`] where each round wider than its face keeps the face's far edge (PF7336, Brett D123):
+/// the ball stands `sqrt(r^2 - (r - w)^2)` along the other face, not `r`.
+fn kept([width, base]: [f64; 2], [wall, ledge]: [f64; 2]) -> f64 {
+    let less = |r: f64, w: f64| {
+        let past = (r - w).max(0.0);
+        w * (r - (r * r - past * past).sqrt())
+    };
+    rounded([width, base], [wall, ledge]) + 42.0 * less(wall, width) + 10.0 * less(ledge, base)
+}
+
+/// The counts where a round rolls past, or keeps, the far edge through the wall's inner corner on
+/// the ledge's front edge: rolled past, a short edge on the inner side runs from the round to that
+/// corner; kept, the round ends on the corner itself.
+fn at_corner(how: EdgeOverflow, [f, e, v]: [usize; 3]) -> [usize; 3] {
+    match how {
+        EdgeOverflow::KeepEdges => [f, e - 1, v - 1],
+        _ => [f, e, v],
+    }
+}
+
 /// Both rounds on `width`, `base` and `lean`, asked in the order given and reversed: the
 /// result, the same both ways, or the refusal.
-fn both(
+fn both(size: [f64; 3], r: [f64; 2], map: &Map) -> Result<Brep, InsertError> {
+    both_as(EdgeOverflow::KeepEdges, size, r, map)
+}
+
+/// [`both`] keeping or rolling past the far edge of a face narrower than its round, as the pin does
+/// with two picks.
+fn both_as(
+    how: EdgeOverflow,
     [width, base, lean]: [f64; 3],
     [wall, ledge]: [f64; 2],
     map: &Map,
 ) -> Result<Brep, InsertError> {
+    let opts = BlendOptions {
+        edge_overflow: how,
+        ..BlendOptions::default()
+    };
     let given = part(width, base, lean);
     let [w, l] = middles(lean).map(|m| edge_at(&given, m));
     let body = moved(&given, map).unwrap();
     let mut out = Vec::new();
     for of in [[(w, wall), (l, ledge)], [(l, ledge), (w, wall)]] {
-        out.push(with_cx(|cx| blend(&body, &rounds(&of), cx)).map(|b| b.done.body));
+        out.push(with_cx(|cx| blend_with(&body, &rounds(&of), &opts, cx)).map(|b| b.done.body));
     }
     let second = out.pop().unwrap();
     let first = out.pop().unwrap();
@@ -170,11 +203,16 @@ fn a_round_under_the_wall_is_built_where_the_walls_round_takes_the_rest() {
         let want = rounded([WALL, BASE], [wall, ledge]);
         assert!((want - pin).abs() <= 1e-12 * want, "{want} {pin}");
         for map in [Map::IDENTITY, turned(), mirrored()] {
-            let out = both([WALL, BASE, 0.0], [wall, ledge], &map).unwrap();
-            sound(&out);
-            let shown = format!("{wall} {ledge} {}", map.name);
-            assert!((vol(&out) - want).abs() <= 1e-11 * want, "{shown}");
-            assert_eq!(counts(&out), counted, "{shown}");
+            for (how, want) in [
+                (EdgeOverflow::RollPast, want),
+                (EdgeOverflow::KeepEdges, kept([WALL, BASE], [wall, ledge])),
+            ] {
+                let out = both_as(how, [WALL, BASE, 0.0], [wall, ledge], &map).unwrap();
+                sound(&out);
+                let shown = format!("{how:?} {wall} {ledge} {}: {}", map.name, vol(&out));
+                assert!((vol(&out) - want).abs() <= 1e-11 * want, "{shown}");
+                assert_eq!(counts(&out), at_corner(how, counted), "{shown}");
+            }
         }
     }
 }
@@ -209,18 +247,25 @@ fn a_ledge_round_capped_past_what_the_walls_round_takes() {
         let want = rounded([4.5, 7.5], [5.0, ledge]);
         assert!((want - pin).abs() <= 1e-12 * want, "{want} {pin}");
         for map in [Map::IDENTITY, turned(), mirrored()] {
-            let out = both([4.5, 7.5, 0.0], [5.0, ledge], &map).unwrap();
-            sound(&out);
-            let shown = format!("{ledge} {}", map.name);
-            assert!((vol(&out) - want).abs() <= 1e-11 * want, "{shown}");
-            assert_eq!(counts(&out), [10, 24, 16], "{shown}");
+            for (how, want) in [
+                (EdgeOverflow::RollPast, want),
+                (EdgeOverflow::KeepEdges, kept([4.5, 7.5], [5.0, ledge])),
+            ] {
+                let out = both_as(how, [4.5, 7.5, 0.0], [5.0, ledge], &map).unwrap();
+                sound(&out);
+                let shown = format!("{how:?} {ledge} {}: {}", map.name, vol(&out));
+                assert!((vol(&out) - want).abs() <= 1e-11 * want, "{shown}");
+                assert_eq!(counts(&out), at_corner(how, [10, 24, 16]), "{shown}");
+            }
         }
     }
 }
 
 /// Row `PF984`: a leaning wall (its top moved 1 towards -x or +x), its faces not square to the
 /// ledge's top, the wall's round 5 and the ledge's 5 or 6. The ledge's round is capped on the
-/// ledge's top as upright: the pin's volumes and counts.
+/// ledge's top as upright: the pin's volumes and counts. The wall's inner side runs straight on to the
+/// foot of the base, so it leans over 52 where the picked edge leans over 42: no one ball touches a far
+/// edge at a slant, so the round rolls past it and the pick is named.
 #[test]
 fn a_leaning_wall() {
     let cases = [
@@ -230,6 +275,17 @@ fn a_leaning_wall() {
         (-1.0, 6.0, 9_019.225_737_662_95),
     ];
     for (lean, ledge, pin) in cases {
+        let given = part(WALL, BASE, lean);
+        let [w, l] = middles(lean).map(|m| edge_at(&given, m));
+        let made = with_cx(|cx| blend(&given, &rounds(&[(w, 5.0), (l, ledge)]), cx)).unwrap();
+        let past = WarningKind::PickNotHonoured {
+            why: NotHonoured::EdgeRolledPast,
+        };
+        let named = |x: &&Warning| x.kind == past;
+        let warned: Vec<Entity> = (made.done.report.warnings.iter().filter(named))
+            .map(|x| x.entity)
+            .collect();
+        assert_eq!(warned, [Entity::Edge(w)], "{lean} {ledge}");
         for map in [Map::IDENTITY, turned(), mirrored()] {
             let out = both([WALL, BASE, lean], [5.0, ledge], &map).unwrap();
             sound(&out);
@@ -250,23 +306,35 @@ fn a_leaning_wall() {
 #[test]
 fn a_base_wider_on_both_sides() {
     for (base, ledge, counted) in [(7.5, 5.0, [11, 27, 18]), (15.0, 5.0, [11, 27, 18])] {
-        let want = rounded([WALL, base], [5.0, ledge]);
-        let out = both([WALL, base, 0.0], [5.0, ledge], &Map::IDENTITY).unwrap();
-        sound(&out);
-        assert!((vol(&out) - want).abs() <= 1e-11 * want, "{base}");
-        assert_eq!(counts(&out), counted, "{base}");
+        for (how, want) in [
+            (EdgeOverflow::RollPast, rounded([WALL, base], [5.0, ledge])),
+            (EdgeOverflow::KeepEdges, kept([WALL, base], [5.0, ledge])),
+        ] {
+            let out = both_as(how, [WALL, base, 0.0], [5.0, ledge], &Map::IDENTITY).unwrap();
+            sound(&out);
+            let shown = format!("{how:?} {base}: {}", vol(&out));
+            assert!((vol(&out) - want).abs() <= 1e-11 * want, "{shown}");
+            // kept, the wall's edge ends on the ledge's front edge and parts the ledge's top in two
+            let [f, e, v] = counted;
+            let counted = match how {
+                EdgeOverflow::KeepEdges => [f + 1, e + 1, v],
+                _ => counted,
+            };
+            assert_eq!(counts(&out), counted, "{shown}");
+        }
     }
 }
 
 /// A ledge round of 7 has its rail on the wall's inner edge, x = 16, where the plan's reading of
 /// the rail as running out or as off its face goes either way. Upright it runs out and is capped: the pin's volume and counts. Turned or mirrored it is off its face and refused as
-/// before (`Interacts`), though the pin builds it: row `PF899`'s open part.
+/// before (`Interacts`), though the pin builds it: row `PF899`'s open part. Rolled past, as the pin does with two
+/// picks: kept, the wall's round is cut first (`a_ledge_round_as_wide_as_the_base`).
 #[test]
 fn a_ledge_round_whose_rail_is_on_the_walls_edge() {
     let (want, pin) = (rounded([WALL, BASE], [5.0, 7.0]), 9_190.921_694_020_253);
     assert!((want - pin).abs() <= 1e-12 * want);
     for map in [Map::IDENTITY, turned(), mirrored()] {
-        match both([WALL, BASE, 0.0], [5.0, 7.0], &map) {
+        match both_as(EdgeOverflow::RollPast, [WALL, BASE, 0.0], [5.0, 7.0], &map) {
             Ok(out) => {
                 sound(&out);
                 assert!((vol(&out) - want).abs() <= 1e-11 * want, "{}", map.name);
@@ -373,7 +441,8 @@ fn either_side_of_two_rounds_that_run_out() {
 /// Row `PF989`: a ledge round as wide as the base or wider. At 7 its rail on the front face lies
 /// along the base's far edge, the face running on up the wall, so the round is off that face; the
 /// wall's round runs on the face too, and the two regions meet back to back on the ledge's top.
-/// The pin's bodies and volumes at 7 and 7.01, alone and in pairs.
+/// The pin's bodies and volumes at 7, and rolled past at 7.01, alone and in pairs; where a round is wider
+/// than its face it keeps the far edge (PF7336).
 #[test]
 fn a_ledge_round_as_wide_as_the_base() {
     let cases = [
@@ -383,13 +452,25 @@ fn a_ledge_round_as_wide_as_the_base() {
     ];
     for map in [Map::IDENTITY, turned(), mirrored()] {
         for (wall, ledge, counted, pin) in cases {
-            let want = rounded([WALL, BASE], [wall, ledge]);
-            let out = both([WALL, BASE, 0.0], [wall, ledge], &map).unwrap();
-            sound(&out);
-            let v = vol(&out);
-            assert!((v - want).abs() <= 1e-11 * want, "{} {ledge} {v}", map.name);
-            assert!((v - pin).abs() <= 1e-9 * pin, "{} {ledge} {v}", map.name);
-            assert_eq!(counts(&out), counted, "{} {ledge}", map.name);
+            let rolled = rounded([WALL, BASE], [wall, ledge]);
+            assert!((rolled - pin).abs() <= 1e-9 * pin, "{rolled} {pin}");
+            for (how, want) in [
+                (EdgeOverflow::RollPast, rolled),
+                (EdgeOverflow::KeepEdges, kept([WALL, BASE], [wall, ledge])),
+            ] {
+                let out = both_as(how, [WALL, BASE, 0.0], [wall, ledge], &map).unwrap();
+                sound(&out);
+                let v = vol(&out);
+                let shown = format!("{how:?} {} {ledge} {v}", map.name);
+                assert!((v - want).abs() <= 1e-11 * want, "{shown}");
+                // past 4 the wall's round keeps its own far edge, and ends on the inner corner
+                let ends = if wall > WALL {
+                    how
+                } else {
+                    EdgeOverflow::RollPast
+                };
+                assert_eq!(counts(&out), at_corner(ends, counted), "{shown}");
+            }
         }
         // the ledge's round alone, the pin's 10/22/14
         let given = part(WALL, BASE, 0.0);
@@ -420,15 +501,16 @@ fn a_ledge_round_wider_than_the_base_where_the_pin_finds_no_room() {
     ];
     for map in [Map::IDENTITY, turned(), mirrored()] {
         for (wall, ledge, counted) in cases {
-            let want = rounded([WALL, BASE], [wall, ledge]);
-            let out = both([WALL, BASE, 0.0], [wall, ledge], &map).unwrap();
-            sound(&out);
-            assert!(
-                (vol(&out) - want).abs() <= 1e-11 * want,
-                "{} {wall} {ledge}",
-                map.name
-            );
-            assert_eq!(counts(&out), counted, "{} {wall} {ledge}", map.name);
+            for (how, want) in [
+                (EdgeOverflow::RollPast, rounded([WALL, BASE], [wall, ledge])),
+                (EdgeOverflow::KeepEdges, kept([WALL, BASE], [wall, ledge])),
+            ] {
+                let out = both_as(how, [WALL, BASE, 0.0], [wall, ledge], &map).unwrap();
+                sound(&out);
+                let shown = format!("{how:?} {} {wall} {ledge}: {}", map.name, vol(&out));
+                assert!((vol(&out) - want).abs() <= 1e-11 * want, "{shown}");
+                assert_eq!(counts(&out), at_corner(how, counted), "{shown}");
+            }
         }
     }
 }

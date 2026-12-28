@@ -300,7 +300,6 @@ mod tests {
                     strips: Vec::new(),
                     apart: Vec::new(),
                     strip_gaps: BTreeMap::new(),
-                    crossed: BTreeSet::new(),
                 },
             )
         };

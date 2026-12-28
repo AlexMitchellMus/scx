@@ -79,6 +79,12 @@
 //! 17 points per edge of every face; the work here is one surface intersection per pair whose
 //! boxes meet plus one curve-surface intersection per edge of the two faces.
 //!
+//! **Walls that meet in a point.** Where the draft turns every round wall round a flat cap into
+//! a cone whose pole stands on the cap, to within the resolution, no curve is left for
+//! [`replace_faces`] to find: a post is made a cone, a slot shape a ridge, a hole is closed at
+//! one end, and the round corners of a block end in points (`apex`). The break-through check
+//! reads the result as any other.
+//!
 //! **A wall passed.** Where [`replace_faces`] does not close the gap (or make a section) at a
 //! drafted face and a kept cylinder or cone, such as a notch's wall through the rim, and the
 //! new surface is proved, in interval arithmetic, to pass the wall at their corner (no common
@@ -122,6 +128,7 @@ use crate::replace::{
 };
 use crate::roof::{Roof, roof_draft, solid_behind};
 
+mod apex;
 pub(crate) mod contract;
 mod covered;
 mod rim;
@@ -439,8 +446,9 @@ pub enum DraftUnsupported {
 /// drafts across an edge with no point proved a crease (module docs, "A face with no draft
 /// among others", row `PF3130`).
 ///
-/// The work in the report is the roof's reading, [`replace_faces`]' and the break-through check's
-/// surface and curve-surface intersections.
+/// The work in the report is the reading of round walls that may meet in a point at their cap (one
+/// unit a wall and an edge use, more where they do; `apex` module docs), the roof's reading,
+/// [`replace_faces`]' and the break-through check's surface and curve-surface intersections.
 ///
 /// # Errors
 ///
@@ -607,6 +615,60 @@ fn draft_made(
     if let Some(r) = rim::choose(body, &with)? {
         return rim::build(body, &r, cx);
     }
+    // Round walls that meet in a point at their cap (`apex`). The reading is charged whether or
+    // not they do, and what is built is built on what it left.
+    let mut budget = cx.budget();
+    let mut read = apex::Reading {
+        budget: &mut budget,
+        stop: cx.stop,
+    };
+    let end = apex::closing(body, &with, draft, &mut read);
+    let spent = budget.used();
+    cx.scratch.note_charged(spent);
+    let made = (with, moves, leans, fits);
+    let done = end.and_then(|end| {
+        cx.metered(&mut budget, |cx| match end {
+            Some(end) => draft_closed(body, &end, cx),
+            None => draft_open(body, faces, made, (neutral, pull, angle), draft, cx),
+        })
+    });
+    if done.is_err() {
+        cx.scratch.note_unreported(spent);
+    }
+    let mut done = done?;
+    done.report.work = done.report.work.saturating_add(spent);
+    Ok(done)
+}
+
+/// The body closed as `end` says. On the way the walls may sweep over a face they do not touch: a
+/// pin in the hole they close, a void or a blind hole in the post.
+fn draft_closed(
+    body: &Brep,
+    end: &apex::Closing,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Drafted>, LocalError> {
+    let mut done = end.build(body, cx)?;
+    let checked = break_through(
+        body,
+        &done.body,
+        &end.moves,
+        end.angle,
+        (&[], end.met()),
+        cx,
+    )?;
+    done.report.work = done.report.work.saturating_add(checked);
+    Ok(done)
+}
+
+/// [`draft_made`] where the walls do not close the body at a cap.
+fn draft_open(
+    body: &Brep,
+    faces: &[FaceId],
+    (with, moves, leans, fits): Made,
+    (neutral, pull, angle): (&Plane, UnitVec3, f64),
+    draft: &Pull,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Drafted>, LocalError> {
     // A whole round wall contracting: the body less its radial sweep (`contract`).
     if let Some(c) = contract::choose(body, &with)? {
         return contract::build(body, &c, cx);
@@ -718,7 +780,7 @@ fn draft_made(
     let (replaced, found) = crate::replace::themselves_resolved(replaced, &touched, cx)?;
     // It reads boxes in uv before `loops_hold` below judges the loops: a flat face with none, having
     // lost its outer loop, is named as that here.
-    let checked = break_through(body, &replaced.body, &moves, angle, &caps, cx)
+    let checked = break_through(body, &replaced.body, &moves, angle, (&caps, None), cx)
         .map_err(|e| crate::replace::no_box(body, &replaced.body, e, cx.stop))?;
     // A break-through names the face and the hole; any other crossing of the faces' loops
     // is the replacement's own refusal.
@@ -1556,13 +1618,14 @@ pub fn missed_wall(
     Ok(None)
 }
 
-/// The break-through check on the replaced body `new` (module docs): the work done.
+/// The break-through check on the replaced body `new` (module docs): the work done. `met` is a
+/// face the drafted ones meet in a point no vertex of it stands at: a closed hole's cap.
 fn break_through(
     old: &Brep,
     new: &Brep,
     moves: &[(FaceId, Move)],
     angle: f64,
-    caps: &[Surface],
+    (caps, met): (&[Surface], Option<FaceId>),
     cx: &mut Cx<'_>,
 ) -> Result<u64, LocalError> {
     let res = new.resolution();
@@ -1635,7 +1698,7 @@ fn break_through(
         for (g, vertices, bounds) in &mut others {
             let gid = g.id();
             // a pair of drafted faces is checked once
-            if gid == d || (drafted.contains(&gid) && gid < d) {
+            if gid == d || Some(gid) == met || (drafted.contains(&gid) && gid < d) {
                 continue;
             }
             let verts = vertices.get_or_insert_with(|| face_vertices(new, gid));
@@ -1855,15 +1918,16 @@ fn edge_cuts(
     let near = 16.0 * work.tol;
     let mut cuts = Vec::new();
     for e in edges {
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        // A cone's tip cuts nothing, and only the one face is at it.
+        let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+            continue;
+        };
         let [a, b] = work.fins(e)?;
         let other = if a == f { b } else { a };
         if other == f {
             continue;
         }
-        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
-        let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
-            continue;
-        };
         let of = body.face(other).ok_or(LocalRefusal::NoFace(other))?;
         let se = of.uv_box().ok_or(LocalCause::NoUvBox(other))?;
         work.calls += 1;

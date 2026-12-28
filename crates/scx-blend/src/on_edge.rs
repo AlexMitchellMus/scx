@@ -101,6 +101,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::blend::{ExactRound, Section, Side, Size, Support};
 use scx_surface::{Cylinder, Plane, Surface, SurfaceError, pcurve_of, same_surface};
 
+use crate::balance::Share;
 use crate::carry_on::{stopped, stops};
 use crate::chain::{Reading, decide_sides, read};
 use crate::flat::{Halt, read_as, whole_plane};
@@ -221,7 +222,7 @@ pub(crate) fn folds(c: Point2, f: Point2, q: Point2, r: f64, tol: f64) -> bool {
 /// # Errors
 ///
 /// [`Halt`] where the budget runs out or the call is stopped.
-fn outward_at(
+pub(crate) fn outward_at(
     body: &Brep,
     f: FaceId,
     q: Point3,
@@ -1764,7 +1765,7 @@ fn region(
             Err(e) => refused(e.kind(), cx)?,
         }
     } else {
-        cut_strip(&section, t, budget, cx)?
+        cut_strip(&section, t, Share::Apart, budget, cx)?
     };
     let Some(w) = w else {
         return Ok(None);
@@ -1998,10 +1999,11 @@ pub(crate) fn section_of(t: &Touch, res: Resolution) -> Option<Region> {
 pub(crate) fn cut_strip(
     section: &Region,
     t: &Touch,
+    share: Share,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, InsertError> {
-    let Some(strip) = cut_strip_parts(section, t, budget, cx)? else {
+    let Some(strip) = cut_strip_parts(section, t, share, budget, cx)? else {
         return Ok(None);
     };
     let o = t.sect.frame.origin();
@@ -2044,6 +2046,7 @@ pub(crate) fn cut_strip(
 fn cut_strip_parts(
     section: &Region,
     t: &Touch,
+    share: Share,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, InsertError> {
@@ -2062,7 +2065,12 @@ fn cut_strip_parts(
                 start: Length::from_mm(part.span[0]),
                 end: Length::from_mm(part.span[1]),
             };
-            let swept = match extrude(section, &t.sect.frame, span, cx) {
+            let swept = match share.run(
+                budget,
+                cx,
+                |cx| extrude(section, &t.sect.frame, span, cx),
+                |_| 0,
+            )? {
                 Ok(swept) => swept,
                 Err(e) => return refused(e.kind(), cx),
             };
@@ -2077,6 +2085,7 @@ fn cut_strip_parts(
                 part.cuts.iter().copied(),
                 inside,
                 &caps,
+                share,
                 budget,
                 cx,
             )?
@@ -2088,7 +2097,12 @@ fn cut_strip_parts(
                 Some(sofar) => {
                     budget.charge(1)?;
                     cx.stop.check()?;
-                    let u = match boolean(&sofar, &piece, BooleanOp::Union, cx) {
+                    let u = match share.run(
+                        budget,
+                        cx,
+                        |cx| boolean(&sofar, &piece, BooleanOp::Union, cx),
+                        |r| r.as_ref().map_or(0, |d| d.report.work),
+                    )? {
                         Ok(u) => u,
                         Err(e) => return refused(e.kind(), cx),
                     };
@@ -2105,7 +2119,12 @@ fn cut_strip_parts(
         start: Length::from_mm(-t.past),
         end: Length::from_mm(t.length + t.past),
     };
-    let swept = match extrude(section, &t.sect.frame, span, cx) {
+    let swept = match share.run(
+        budget,
+        cx,
+        |cx| extrude(section, &t.sect.frame, span, cx),
+        |_| 0,
+    )? {
         Ok(swept) => swept,
         Err(e) => return refused(e.kind(), cx),
     };
@@ -2124,6 +2143,7 @@ fn cut_strip_parts(
         t.cuts.iter().map(|(c, _)| c),
         inside,
         &caps,
+        share,
         budget,
         cx,
     )
@@ -2313,7 +2333,7 @@ fn cut_turn(
         })
         .collect();
     let cuts = t.arc_cuts.iter().flatten().map(|(c, _)| c);
-    cut_ends(swept.body, cuts, inside, &caps, budget, cx)
+    cut_ends(swept.body, cuts, inside, &caps, Share::Apart, budget, cx)
 }
 
 /// A point inside the section: a tenth of the way from P to the middle of F and Q (the arc
@@ -2339,6 +2359,7 @@ pub(crate) fn cut_ends<'c>(
     cuts: impl Iterator<Item = &'c EndCut>,
     inside: Point3,
     caps: &[(Point3, Vec3)],
+    share: Share,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, InsertError> {
@@ -2347,7 +2368,12 @@ pub(crate) fn cut_ends<'c>(
         cx.stop.check()?;
         // perf: a split builds both sides and one is parted off, where a cylinder or plane end
         // was one Boolean with a tool body (ring tab test 620.9M -> 779.4M; SD179)
-        let sides = match split(&swept, &Tool::Surface(&c.by), cx) {
+        let sides = match share.run(
+            budget,
+            cx,
+            |cx| split(&swept, &Tool::Surface(&c.by), cx),
+            |r| r.as_ref().map_or(0, |s| s.done.report.work),
+        )? {
             Ok(sides) => sides,
             Err(e) => return refused(e.kind(), cx),
         };
@@ -2552,9 +2578,9 @@ mod tests {
         let strip = |t: &Touch, checked: bool, cx: &mut Cx<'_>| {
             let mut budget = Budget::unlimited();
             if checked {
-                cut_strip(&section, t, &mut budget, cx).unwrap()
+                cut_strip(&section, t, Share::Apart, &mut budget, cx).unwrap()
             } else {
-                cut_strip_parts(&section, t, &mut budget, cx).unwrap()
+                cut_strip_parts(&section, t, Share::Apart, &mut budget, cx).unwrap()
             }
         };
         let right = vol(&strip(&t, true, &mut cx).expect("the true reach cuts the strip"));

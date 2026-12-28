@@ -916,7 +916,8 @@ fn after(
 
 /// The inward shell of `body` by `thickness` with `dropped` deleted from the cavity's source
 /// (module docs): the body less the offset of `delete(body, dropped)`, a slot whose moved floor
-/// lands there (as `choose` says) split off it (`crate::landing`); cut from `outer`. A refusal of the deletion or of that offset is
+/// lands there (as `choose` says) split off it (`crate::landing`); cut from `outer`. A thread's reading there comes out of `look`,
+/// for the caller to report. A refusal of the deletion or of that offset is
 /// the shell's.
 ///
 /// # Errors
@@ -931,6 +932,7 @@ pub(crate) fn hollow_dropped(
     dropped: &Dropped,
     thickness: Length,
     choose: Choose,
+    look: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let others = dropped.run_on.is_some() || dropped.faces.len() > dropped.strips.len();
@@ -964,7 +966,7 @@ pub(crate) fn hollow_dropped(
     }
     // A slot whose floor, moved in, lands on the source's bottom moved in, or passes it, is
     // split off up front (row `PF5723`, `crate::landing`), as in [`crate::shell::hollow`].
-    let landed = crate::landing::cavity(&source.body, &open, thickness, choose, cx)
+    let landed = crate::landing::cavity(&source.body, &open, thickness, choose, look, cx)
         .map_err(|e| wall(e, thickness, body))?;
     let (deleted, mut other) = match landed {
         Some(other) => after(source, other),
@@ -974,7 +976,8 @@ pub(crate) fn hollow_dropped(
         None if crate::features::bores_meet(&source.body, &open, thickness.mm(), cx)?
             || crate::features::breaks_out(&source.body, &open, thickness.mm(), cx)? =>
         {
-            let made = crate::features::cavity(&source.body, &open, thickness, Join::Extend, cx)?;
+            let made =
+                crate::features::cavity(&source.body, &open, thickness, Join::Extend, look, cx)?;
             let other = made.ok_or(OffsetError::Unsupported(
                 OffsetUnsupported::TopologyChanges {
                     faces: Vec::new(),
@@ -983,9 +986,14 @@ pub(crate) fn hollow_dropped(
             ))?;
             after(source, other)
         }
-        None => {
-            offset_source(source, &open, thickness, cx).map_err(|e| wall(e, thickness, body))?
-        }
+        None => match crate::features::cavity_in_bands(&source.body, &open, thickness, look, cx)
+            .map_err(|e| wall(e, thickness, body))?
+        {
+            Some(other) => after(source, other),
+            None => {
+                offset_source(source, &open, thickness, cx).map_err(|e| wall(e, thickness, body))?
+            }
+        },
     };
     // The offset's changes run from the cavity's source; composed after the deletion's they
     // run from `body`, so every origin `by_boolean` reads names an entity of the input (as in

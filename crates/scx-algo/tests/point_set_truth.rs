@@ -174,6 +174,68 @@ fn a_negative_tolerance_is_its_magnitude() {
     assert_eq!(given.tol_3d(), 0.1);
 }
 
+/// A segment that stays in one quadrant about the point can pass it within the tolerance. The
+/// segment from `(0.02, 0.105)` to `(0.105, 0.02)` is `0.125 / sqrt(2)`, or 0.0884, from the
+/// origin, and each of its ends is farther than 0.1. The answer does not depend on the turn of
+/// the loop, the vertex it starts at or the quadrant.
+#[test]
+fn a_segment_across_a_quadrants_corner_is_boundary_within_the_tolerance() {
+    let corner = [
+        pt(0.02, 0.105, 0.0),
+        pt(0.105, 0.02, 0.0),
+        pt(5.0, 5.0, 0.0),
+    ];
+    let at = |pts: Vec<Point3>, tol: f64| {
+        PointLoop::new(PointSet::with_normal(pts, tol, UnitVec3::Z)).containment(pt(0.0, 0.0, 0.0))
+    };
+    for (sx, sy) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+        let mut pts: Vec<Point3> = corner.iter().map(|p| pt(sx * p.x, sy * p.y, 0.0)).collect();
+        for _ in 0..3 {
+            pts.rotate_left(1);
+            let mut back = pts.clone();
+            back.reverse();
+            assert_eq!(at(pts.clone(), 0.1), PointContainment::OnBoundary);
+            assert_eq!(at(back.clone(), 0.1), PointContainment::OnBoundary);
+            // 0.0884 is farther than 0.088: the point is outside.
+            assert_eq!(at(pts.clone(), 0.088), PointContainment::Outside);
+            assert_eq!(at(back, 0.088), PointContainment::Outside);
+        }
+    }
+    // The same corner cut from a large square, with the point inside: the chord passes 0.0884
+    // from it, and no vertex is nearer than 0.1.
+    let cut = vec![
+        pt(-5.0, -5.0, 0.0),
+        pt(5.0, -5.0, 0.0),
+        pt(5.0, 0.02, 0.0),
+        pt(0.105, 0.02, 0.0),
+        pt(0.02, 0.105, 0.0),
+        pt(0.02, 5.0, 0.0),
+        pt(-5.0, 5.0, 0.0),
+    ];
+    assert_eq!(at(cut.clone(), 0.1), PointContainment::OnBoundary);
+    assert_eq!(at(cut, 0.01), PointContainment::Inside);
+}
+
+/// Each point of the loop's first segment has an `x` of 1.8e-9 or more, so the segment is not
+/// within 1e-9 of the origin. The segment is long, and its rounded distance from the origin is
+/// 2e-10. The answer does not come from that distance. The second loop has the same segment
+/// with one end below the `x` axis, thus with its ends in two quadrants.
+#[test]
+fn a_segment_past_the_tolerance_along_an_axis_is_not_boundary() {
+    for y in [2e-10, -2e-10] {
+        let pts = vec![
+            pt(1e8, 6e-10, 0.0),
+            pt(1.8e-9, y, 0.0),
+            pt(3.0, -5.0, 0.0),
+            pt(-5.0, -5.0, 0.0),
+            pt(-5.0, 5.0, 0.0),
+            pt(1e8, 1e8, 0.0),
+        ];
+        let l = PointLoop::new(PointSet::with_normal(pts, 1e-9, UnitVec3::Z));
+        assert_eq!(l.containment(pt(0.0, 0.0, 0.0)), PointContainment::Inside);
+    }
+}
+
 /// A coordinate that is not finite does not panic. A fit that needs it is refused, and a set
 /// with a given normal keeps the arithmetic of IEEE numbers: an infinite x is the mean's x.
 #[test]

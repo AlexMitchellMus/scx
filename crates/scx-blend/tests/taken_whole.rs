@@ -25,7 +25,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, Size};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{RelAccuracy, volume};
@@ -77,12 +77,20 @@ fn round(edges: &[EdgeId], r: f64) -> BlendAsk {
 }
 
 fn run(body: &Brep, asks: &[BlendAsk]) -> Result<Brep, InsertError> {
+    run_with(body, asks, EdgeOverflow::KeepEdges)
+}
+
+fn run_with(body: &Brep, asks: &[BlendAsk], how: EdgeOverflow) -> Result<Brep, InsertError> {
+    let opts = BlendOptions {
+        edge_overflow: how,
+        ..BlendOptions::default()
+    };
     let doc = Document::default();
     let settings = Settings::new().with_budget(1_000_000_000);
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_blend::blend_with(body, asks, &BlendOptions::default(), &mut cx).map(|b| b.done.body)
+    scx_blend::blend_with(body, asks, &opts, &mut cx).map(|b| b.done.body)
 }
 
 fn vol(b: &Brep) -> f64 {
@@ -246,7 +254,8 @@ fn rounds_whose_corner_takes_their_edges_fit_at_the_edge_length() {
 /// two passes, the upright first and the top pair with the arc it left second, an eighth of a
 /// sphere; to the edges' fillet sections and the ball's octant. Past it (6) it builds too (row
 /// `PF5630`): the top rounds and the octant run on past the floor and are cut there, to the
-/// closed form [`past_floor`] and the pin's `1689.547200849233` (probe at pin `ca90a33b45`).
+/// closed form [`past_floor`] and the pin's `1689.547200849233` (probe at pin `ca90a33b45`), asked
+/// to roll past the floor's edges: by default they are kept (PF7336, `far_edge_in_a_request`).
 #[test]
 fn a_short_upright_its_corner_takes_builds_in_two_passes() {
     let plate = block([20.0, 20.0, 5.0]);
@@ -259,7 +268,7 @@ fn a_short_upright_its_corner_takes_builds_in_two_passes() {
         "{} vs {want}",
         vol(&five)
     );
-    let six = run(&plate, &[round(&es, 6.0)]).unwrap();
+    let six = run_with(&plate, &[round(&es, 6.0)], EdgeOverflow::RollPast).unwrap();
     let want = past_floor(20.0, 5.0, 6.0);
     assert!(
         (want - 1_689.547_200_849_233).abs() <= 1e-12 * want,

@@ -27,17 +27,27 @@ pub struct GenTable<T: Clone + Send + Sync, Tb: Table<Slot<T>>> {
 
 impl<T: Clone + Send + Sync, Tb: Table<Slot<T>>> GenTable<T, Tb> {
     pub fn new() -> Self {
-        Self { slots: Tb::from_vec(Vec::new()), free: Vec::new(), _p: std::marker::PhantomData }
+        Self {
+            slots: Tb::from_vec(Vec::new()),
+            free: Vec::new(),
+            _p: std::marker::PhantomData,
+        }
     }
     pub fn insert(&mut self, item: T) -> GenId {
         if let Some(i) = self.free.pop() {
             if let Some(s) = self.slots.get_mut(i as usize) {
                 s.item = Some(item);
-                return GenId { index: i, gen: s.gen };
+                return GenId {
+                    index: i,
+                    gen: s.gen,
+                };
             }
         }
         let index = self.slots.len() as u32;
-        self.slots.push(Slot { gen: 0, item: Some(item) });
+        self.slots.push(Slot {
+            gen: 0,
+            item: Some(item),
+        });
         GenId { index, gen: 0 }
     }
     pub fn get(&self, id: GenId) -> Option<&T> {

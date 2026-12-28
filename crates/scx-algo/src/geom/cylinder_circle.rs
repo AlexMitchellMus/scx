@@ -68,6 +68,8 @@ impl Cylinder {
 
     /// Whether the circle of centre `origin`, frame `x_axis` and `y_axis` and `radius` is this
     /// cylinder's circle at `height` within `tol` (a tilt `s` moves its rim `radius * s`).
+    /// `x_axis` and `y_axis` must be unit vectors square to each other: this is not checked, and
+    /// two parallel ones pass.
     #[must_use]
     pub fn is_circle_at(
         &self,
