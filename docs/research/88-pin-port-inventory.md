@@ -175029,6 +175029,20 @@ line with a flat triangle and past its end is at its distance, where both copies
 
 One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as before, 3,104 refused; main before it: 5,399 right, 1,618 wrong, 2,687 refused, and 568 ended the process. The decision holds on the lines through the section's corners, not on all of the section between them. Open: PF10666, PF10689, PF10722.
 
+## PF11244 as built (2026-12-28): a volume over a net with a wall between neighbouring knots states the wall in its error (issue #2217, second part)
+
+`scx-mass/src/face.rs` `passed_by`, `breaks.rs` `short_spans`, `enclose.rs` `span_area`. `volume` and the other measures integrate by samples. Between two knots a float apart no sample reads the surface, and the rules' difference does not show it: a box with a tent of 0.5 that ends in a wall there has 0.61125, and was given as 0.580231 with an error of 1.5e-8.
+
+For each span of a net up to 1e-6 of its face's range, on every copy that the face reaches, the stated error grows by the wall's area (a bound over the span), for the part of the span that the roundings of the places can hide, times the face's size as often as a component has it. Where the copies cannot be told apart, or the area cannot be read, the face is refused (`StepControl`). A net with no such span costs a walk over its knots; a surface that does not move over the span adds a rounding.
+
+The range is the loops' whole one, past an open end of the net too (`uv_reach_by`), and a face whose range is not known is refused where its net has such spans. The walks over the uses, their numbers and samples are paid in blocks; more than 2^20 short spans, or lines across one, are a refusal.
+
+The value itself is not mended: at one float the error is 2.06 for a volume of 0.61. It is an estimate's error made honest, no narrow answer.
+
+104 volumes of that box, the knots 1 to 2^34 floats apart, along `u` and `v`, on four copies: the error holds each, and three are refused.
+
+Not shared with PF11234: `lost_spans` has the spans with no float on a copy, for the enclosure; here a span with many floats counts too, and the net's own copy.
+
 ## PF11011 as built (2026-12-28): the slit of a closed net is in its volume's enclosure (PR #1365, on PR #1040, issue #953; with PR #1068, PF10924)
 
 `scx-mass/src/enclose.rs`, `breaks.rs`. The two end rows of a closed net may stand a little apart (up to the tolerance of its closing). The volume behind that slit was in no range: a tube whose net is open by 1e-9 stated a range that misses its volume.
