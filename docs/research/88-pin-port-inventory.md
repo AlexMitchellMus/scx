@@ -175693,3 +175693,12 @@ line with a flat triangle and past its end is at its distance, where both copies
 
 - 8,062 Sample checks, each with and without the proof: 74 undecided pairs are decided with it and one decided pair is open (`pt-341ca86fce90dddb#0`, faces 3 and 4, a body with ten more open; its grant is short). No check decided before is undecided, no finding changes. The ridges of issue 610: 56 pairs decided, none lost.
 - Left: where the search leaves a pair open and the proof fails too, the check pays for both. 17 of the checks pay over 3 % more and 15 of them gain nothing, the dearest at 2.28 million units for 0.70.
+## PF10124 as built (2026-12-28): two chamfers over a side edge end on one section (#765)
+
+A rim's short straight edge runs into an arc, the walls' edge between them reads sharp by a fold far under every tolerance, and the top leans along the rim. The one section the two chamfer faces share there stands past the vertex, `l` along the owner's length of the rim. The other face was carried on along its own edge, missed the section by `l^2 / 2r`, and past 5e-6 mm the chamfer was refused (`blend_rib`).
+
+- **The change** (jyviko): the other face is traced again along the owner's edge, to the station of that section (`trace_links`). A refusal of a face's end says why (`InsertError::RibUse`).
+- **The fold** (ours): it is the walls', not that face's. Left in the curve the face follows, it stood the sections either side of the vertex the fold times the chamfer apart, and from about 5e-6 mm on the last strip became a face of its own, faulty or undecided. It is taken in between the vertex and the section (`Spine::unfolded_at_last_joint`): the curve leaves the vertex along the link's own edge and reaches the section with the owner's point and tangent. The sections turn by the fold on the way, at most four times as fast at the vertex as on the mean. Where that is more than half of what the slower rail goes (a chamfer 0.9 deep round a bend of 0.95 has one at 1/19 of the edge's speed), there is no room, and the link is cut on the section's plane as before.
+- **Where nothing is missed** (`Run::passes_from`): a link whose two rails pass through the shared section's feet already, to 1/1024 of the resolution, is not traced again. A stretch traced for less bends by its rounding.
+- Sampled: none new. Retries: none. Slow-downs: one more trace of the link at such a joint (`// perf:` in trace.rs).
+- Left: PF10274, two picks at 0.9 and 0.2 that end at a joint folded by 2e-8 to 6e-6 are built or refused by rounding, on main too.

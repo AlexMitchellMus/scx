@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, INNER_POLE_ZONE};
 use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet;
@@ -734,6 +735,7 @@ impl Spine {
             here.point,
             here.d[0] * (1.0 / p.scale),
             p.gap,
+            false,
         ) else {
             return (self, 0.0);
         };
@@ -805,6 +807,70 @@ impl Spine {
             p.curve = Curve::Nurbs(Arc::new(curve));
         }
         (self, moved)
+    }
+
+    /// The spine with the last piece joined past its top (`after`, else past its bottom) ended at
+    /// its own parameter `to`, and the fold at the joint taken in on the way there: the piece
+    /// leaves the joint along the spine and comes to `to` as it did, the same point and the same
+    /// tangent ([`tangent_end`] over the whole of it). For a joint whose fold is real but less than
+    /// a section shows, where one face runs on along the next edge to the section at `to`: with the
+    /// fold left in, the sections either side of the joint stand apart by the fold times their
+    /// reach, and with the piece turned as a whole, the section at `to` is off the next edge's own
+    /// by as much. No point moves by more than the fold times the piece's length.
+    ///
+    /// `None` where there is no room for that: a section `reach` long turns by the whole fold over
+    /// the piece, up to four times as fast at the joint as on the mean, and more than half the
+    /// piece's length would go in it. A caller whose section has a rail slower than the spine gives
+    /// `reach` over that rail's share of the spine's speed. Also where nothing is joined there, `to` is the joint, or
+    /// the piece has no NURBS form.
+    #[must_use]
+    pub fn unfolded_at_last_joint(mut self, after: bool, to: f64, reach: f64) -> Option<Self> {
+        let (side, beyond) = if after {
+            (Approach::Below, Approach::Above)
+        } else {
+            (Approach::Above, Approach::Below)
+        };
+        let last = if after {
+            self.after.last()
+        } else {
+            self.before.last()
+        };
+        let p = last?.clone();
+        let read = flip(beyond, p.scale);
+        let over = Extent1d::new(p.at.min(to), p.at.max(to))?;
+        let (here, end) = (self.jet::<1>(p.joint, side), p.curve.point(to));
+        let past = self.jet::<1>(p.joint, beyond);
+        let (own, on) = (here.d[0], past.d[0]);
+        let fold = fmath::atan2(own.cross(on).length(), own.dot(on));
+        let long = (end - past.point).length();
+        if !(8.0 * reach * fold <= long && long > 0.0) {
+            return None;
+        }
+        let form = in_one_span(&p.curve, over)?;
+        let form = if form.degree() < 3 {
+            form.elevate(3 - form.degree()).ok()?
+        } else {
+            form
+        };
+        // the form's speed at the joint is not the curve's: the scale is read again
+        let speed = Curve::Nurbs(Arc::new(form.clone())).jet::<1>(p.at, read).d[0].length();
+        let scale = (own.length() / speed).copysign(p.scale);
+        if !(scale.is_finite() && scale != 0.0) {
+            return None;
+        }
+        let d = own * (1.0 / scale);
+        // a fold within rounding is left: no move is found for it
+        let form = tangent_end(&form, p.at, read, past.point, d, long * fold, true)
+            .map_or(form, |(curve, _)| curve);
+        let last = if after {
+            self.after.last_mut()
+        } else {
+            self.before.last_mut()
+        };
+        if let Some(p) = last {
+            (p.curve, p.scale) = (Curve::Nurbs(Arc::new(form)), scale);
+        }
+        Some(self)
     }
 
     /// The spine with the last joint past its top (`after`, else past its bottom) on a knot that
@@ -967,6 +1033,27 @@ impl Spine {
     }
 }
 
+/// The NURBS form of `c` over `over`, on `over` ([`Curve::nurbs_over`]), but a circle's or an
+/// ellipse's arc under a quarter turn in one span: the rational quadratic through its ends whose
+/// middle point is where the end tangents meet, with middle weight `cos h`, `h` half the angle.
+/// The form there is cut where the curve's own angle passes a quarter turn, and an edge that
+/// starts at one but for a fold starts beside a cut: a span of `r` times the fold, 9.6e-7 mm at a
+/// fold of 3e-7 and an `r` of 3.2, in which a turn at the joint would all be taken in.
+fn in_one_span(c: &Curve, over: Extent1d) -> Option<scx_nurbs::NurbsCurve<3>> {
+    let (lo, hi) = (over.min(), over.max());
+    let half = 0.5 * (hi - lo);
+    if !matches!(c, Curve::Circle(_) | Curve::Ellipse(_)) || half >= core::f64::consts::FRAC_PI_4 {
+        return c.nurbs_over(over).ok();
+    }
+    // the tangent at `lo` meets the one at `hi` at `tan h` times the derivative by the angle
+    let start = c.jet::<1>(lo, Approach::Above);
+    let middle = start.point + start.d[0] * fmath::tan(half);
+    let knots = scx_nurbs::KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi]).ok()?;
+    let points = [start.point, middle, c.point(hi)].map(Point3::to_array);
+    let weights = vec![1.0, fmath::cos(half), 1.0];
+    scx_nurbs::NurbsCurve::new(knots, points.to_vec(), Some(weights)).ok()
+}
+
 /// `n` moved on `side` of `at` so it passes through `point` there with derivative `d` from
 /// that side, the move fading out along the curve. With the largest move of a control point,
 /// which bounds the curve's ([`Spine::tangent_at_last_joint`]).
@@ -980,6 +1067,8 @@ impl Spine {
 /// points and not by its knots (a chain of parabolas), its speed stepping, and a move with one
 /// derivative on both sides would turn it (row `PF6437`; below that multiplicity the basis is
 /// `C1`, whatever the points). For the longer window no point moves more than twice `dp`. So
+/// With `whole` it runs on so far as those knots and `most` let it, whatever `dp`: a turn alone
+/// (`dp` zero) is then taken in over the whole curve, not over the span at the joint. So
 /// `dp` adds a second derivative of `6 |dp| / L^2` over the window's length, not over the length
 /// of the one span at the joint: a trace's last step may be any length, and over one of 3e-3 mm a difference
 /// of 1.3e-6 mm, inside the edges' accuracy, bent the spine by 0.9 per mm, which stopped a
@@ -1018,6 +1107,7 @@ fn tangent_end(
     point: Point3,
     d: Vec3,
     most: f64,
+    whole: bool,
 ) -> Option<(scx_nurbs::NurbsCurve<3>, f64)> {
     let dom = n.domain();
     if n.degree() < 2 || !(dom.min() <= at && at <= dom.max()) {
@@ -1053,8 +1143,9 @@ fn tangent_end(
     let leg = |to: f64| dp + dd * ((to - at).abs() / 3.0);
     // the farthest knot over which the derivative's share of the move is no more than the
     // point's: past it a longer window moves the piece more than it straightens it
-    let within =
-        |to: f64| dd.length() * ((to - at).abs() / 3.0) <= dp.length() && leg(to).length() <= most;
+    let within = |to: f64| {
+        (whole || dd.length() * ((to - at).abs() / 3.0) <= dp.length()) && leg(to).length() <= most
+    };
     let mut to = next;
     let least = dp.length().max(leg(to).length());
     if !(least > 0.0 && least <= most) {
@@ -2011,6 +2102,89 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A line run on along an arc of radius 3.2, or along a line, it meets `fold` off tangent: the
+    /// piece leaves the joint tangent to the line, ends at the point asked with the arc's own
+    /// tangent, and moves by no more than the fold times its length, at either end of the line.
+    /// Where a section turns by the fold over too short a piece there is no room for it.
+    #[test]
+    fn a_piece_unfolded_at_its_joint_leaves_along_the_spine_and_ends_as_it_did() {
+        const R: f64 = 3.2;
+        let line = Line::new(Point3::ORIGIN, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+        // the arc read from its zero angle, or from a hair beside it, where its quarters part
+        let shapes = [Some(0.0), Some(3e-7), Some(-3e-7), None];
+        for (after, round, fold) in [true, false].into_iter().flat_map(|after| {
+            [6e-6, -6e-6, 3e-7, 2e-8, 1e-4]
+                .into_iter()
+                .flat_map(move |fold| shapes.map(|round| (after, round, fold)))
+        }) {
+            let joint = if after { 1.0 } else { 0.0 };
+            let at = Point3::new(0.0, joint, 0.0);
+            // square to a tangent `fold` off the line's
+            let out = Vec3::new(fmath::cos(fold), fmath::sin(fold), 0.0);
+            let start = round.unwrap_or(0.0);
+            let next: Curve = if round.is_some() {
+                let up = Vec3::new(-out.y, out.x, 0.0);
+                let zero = out * fmath::cos(start) - up * fmath::sin(start);
+                let frame = Frame::new(at - out * R, Vec3::new(0.0, 0.0, 1.0), zero).unwrap();
+                scx_curve::Circle::new(frame, Length::from_mm(R), Sense::Forward)
+                    .unwrap()
+                    .into()
+            } else {
+                Line::new(at, Vec3::new(-out.y, out.x, 0.0)).unwrap().into()
+            };
+            let folded = Spine::from(Curve::Line(line))
+                .joined(after, joint, next.clone(), start, after, 1e-12)
+                .unwrap();
+            let (side, beyond) = if after {
+                (Approach::Below, Approach::Above)
+            } else {
+                (Approach::Above, Approach::Below)
+            };
+            let turn = |a: Vec3, b: Vec3| fmath::atan2(a.cross(b).length(), a.dot(b));
+            for to in [2e-3, 0.02] {
+                let to = start + if after { to } else { -to };
+                let s = folded
+                    .clone()
+                    .unfolded_at_last_joint(after, to, 0.5)
+                    .unwrap();
+                let p = if after { s.after() } else { s.before() }.last().unwrap();
+                let (own, past) = (s.jet::<1>(joint, side), s.jet::<1>(joint, beyond));
+                assert!(
+                    (own.d[0] - past.d[0]).length() < 1e-11,
+                    "{after} {round:?} {fold}"
+                );
+                // read from inside the piece, whose end it is
+                let end = s.jet::<1>(p.t(to), side);
+                let want = next.jet::<1>(to, Approach::Above);
+                assert!((end.point - want.point).length() < 1e-14);
+                assert!(
+                    turn(end.d[0], want.d[0]) < 1e-11,
+                    "{after} {round:?} {fold}"
+                );
+                let long = (want.point - at).length();
+                for k in 1..8 {
+                    let q = s.point(joint + (p.t(to) - joint) * f64::from(k) / 8.0);
+                    let off = if round.is_some() {
+                        ((q - (at - out * R)).length() - R).abs()
+                    } else {
+                        (q - at).dot(out).abs()
+                    };
+                    assert!(
+                        off <= long * fold.abs() + 1e-14,
+                        "{after} {round:?} {fold}: {off}"
+                    );
+                }
+            }
+        }
+        // 1e-4 times 0.9 is 9e-5, more than an eighth of 7e-4 and less than one of 8e-4
+        let turned = Line::new(Point3::new(0.0, 1.0, 0.0), Vec3::new(1e-4, 1.0, 0.0)).unwrap();
+        let s = Spine::from(Curve::Line(line))
+            .joined(true, 1.0, Curve::Line(turned), 0.0, true, 1e-12)
+            .unwrap();
+        assert!(s.clone().unfolded_at_last_joint(true, 7e-4, 0.9).is_none());
+        assert!(s.unfolded_at_last_joint(true, 8e-4, 0.9).is_some());
     }
 
     #[test]

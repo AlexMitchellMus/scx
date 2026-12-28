@@ -25,7 +25,7 @@ use scx_blend::{BlendAsk, Chamfer, InsertError, Size, TraceEnd, blend, plan, sid
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape};
-use scx_check::{Class, Scope, Undecided};
+use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, face_area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -277,12 +277,10 @@ fn a_creased_edge_read_for_rounding_it_shows_its_sides() {
 
 /// A fold just past what the chamfer resolves, `ABOVE` (the bound at 0.3 is
 /// `2 atan(1e-5 / 0.6)`, 3.33e-5): the side edges stay sharp, and the Joins across them join on one
-/// section. At four of them it stands past the arc's end, on the line's length of the loop, and the
-/// arc's chamfer runs on along the line to it: carried on round the arc it missed the line's by
-/// `l^2 / 2r`, and the chamfer was refused. It adds the derived volume ([`HELD_FROM_EDGE`]). The Full
-/// check finds no fault, and leaves two pairs open: at two of the joints, the arc's chamfer and its
-/// piece past the vertex, whose nets it has no room to cross. Once it decides them, this asks for
-/// a clean body.
+/// section. At four of them it stands 0.0125 past the arc's end, on the line's length of the loop, and
+/// the arc's chamfer runs on along the line to it, the crease taken in on the way: carried on round
+/// the arc it missed the line's by `l^2 / 2r`, 6.2e-5, and the chamfer was refused. The body is
+/// clean, and the chamfer adds the derived volume ([`HELD_FROM_EDGE`]).
 #[test]
 fn a_chamfer_across_a_crease_just_past_its_resolution_adds_the_derived_volume() {
     const ABOVE: f64 = 4e-5;
@@ -297,14 +295,7 @@ fn a_chamfer_across_a_crease_just_past_its_resolution_adds_the_derived_volume() 
         .body;
     let found = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
     assert_eq!((found.class, found.list.len()), (Class::Solid, 0));
-    let open = &found.undecided;
-    assert!(
-        open.len() == 2
-            && open
-                .iter()
-                .all(|u| matches!(u, Undecided::SsiRefused { .. })),
-        "{open:?}"
-    );
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
     // both volumes to 1e-12, the derived one to 1e-7
     let added = vol(&out).0 - vol(&part).0;
     assert!(
