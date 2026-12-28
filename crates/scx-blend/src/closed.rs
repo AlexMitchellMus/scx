@@ -18,8 +18,9 @@
 //!    chamfer between planes): one certified station's feet and centre at the middle, every
 //!    rail a line along the spine. Anything else is the general trace's ([`crate::trace`]).
 //! 2. **Feet.** At the edge's middle the centre is inverted on each support (a closed form
-//!    on every analytic surface); the foot must be the radius off the centre and inside its
-//!    face. A ball whose feet are off its faces there is read at a joined end instead
+//!    on every analytic surface). On a spindle's coaxial cylinder the spine supplies the
+//!    radial direction before the centre is rounded. The foot must be the radius off the
+//!    centre and inside its face. A ball whose feet are off its faces there is read at a joined end instead
 //!    ([`Ask::from`]), where a foot is on its face's boundary, on the edge out of the join.
 //!    A foot within the tolerance of a smooth seam of its face is on the face (row `PF4293`,
 //!    [`on_smooth_seam`]).
@@ -688,6 +689,39 @@ impl Centre {
             Self::Fixed { c } => Some(c),
         }
     }
+
+    /// The ball centre and, on a spindle's cylindrical wall, its exact contact in the same
+    /// meridian. Inverting the centre on the cylinder would recover the angle from a vector
+    /// of length `major` after adding and subtracting the axis origin. That magnifies each
+    /// coordinate's rounding by wall radius / major (2e8 in #798). Both points have the
+    /// same height and azimuth, so form them from the spine's radial direction instead.
+    fn ball_at(&self, p: Point3, wall: &Surface, r: f64) -> Option<(Point3, Option<Point3>)> {
+        if let (Self::Ring { o, z, major }, Surface::Cylinder(c)) = (*self, wall)
+            && major < r
+        {
+            let w = p - o;
+            let radial = (w - z * w.dot(z)).normalized()?.as_vec();
+            return Some((o + radial * major, Some(o + radial * c.radius().mm())));
+        }
+        Some((self.at(p)?, None))
+    }
+
+    /// How far [`Self::ball_at`]'s contact stands off a spindle's wall at most, at any azimuth,
+    /// by the wall's own axis: its distance from the ring's centre, and its tilt over the wall's
+    /// radius. Three stations do not show it: a wall moved square to all three (a closed ring's
+    /// lie on one line) meets their contacts and is off everywhere between. Zero for any other
+    /// support, whose foot is read from the centre.
+    fn off_wall(&self, wall: &Surface, r: f64) -> f64 {
+        let (Self::Ring { o, z, major }, Surface::Cylinder(c)) = (*self, wall) else {
+            return 0.0;
+        };
+        if !(major < r) {
+            return 0.0;
+        }
+        let axis = c.frame().z().as_vec();
+        let w = o - c.frame().origin();
+        (w - axis * w.dot(axis)).length() + axis.cross(z).length() * c.radius().mm()
+    }
 }
 
 /// One rail's crossing of a boundary edge.
@@ -1272,11 +1306,11 @@ fn ball(
     let mut bound = 0.0_f64;
     let mut scale = r;
     for (j, s) in blend.supports().iter().enumerate() {
-        let Some(c) = centre.at(spine.point(ask.tm)) else {
+        let Some((c, contact)) = centre.ball_at(spine.point(ask.tm), s.surface(), r) else {
             return Ok(None);
         };
         let seed = ask.seeds.get(j).copied();
-        let Some(foot) = foot_on(s.surface(), c, seed, budget, stop)? else {
+        let Some(foot) = foot_on(s.surface(), contact.unwrap_or(c), seed, budget, stop)? else {
             return Ok(None);
         };
         if !(((foot.1 - c).length() - r).abs() <= ON_RADIUS * (1.0 + r)) {
@@ -1296,14 +1330,20 @@ fn ball(
                 return Ok(None);
             }
         }
+        let off_wall = centre.off_wall(s.surface(), r);
         for t in [lo, ask.tm, hi] {
             let p = rail.point(t);
-            let Some(c) = centre.at(spine.point(t)) else {
+            let Some((c, contact)) = centre.ball_at(spine.point(t), s.surface(), r) else {
                 return Ok(None);
             };
-            let Some(f) = foot_on(s.surface(), c, None, budget, stop)? else {
+            let Some(f) = foot_on(s.surface(), contact.unwrap_or(c), None, budget, stop)? else {
                 return Ok(None);
             };
+            // Count any discrepancy between the meridian and the actual support, too.
+            if let Some(q) = contact {
+                bound = bound.max(q.distance(f.1));
+            }
+            bound = bound.max(off_wall);
             let off = ((f.1 - c).length() - r).abs();
             bound = bound.max((p - f.1).length()).max(off);
             scale = scale.max(p.to_vec().length());
@@ -3296,6 +3336,39 @@ mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_testkit::bodies::made;
+
+    /// #798: a spindle's contacts are read at three stations, on one line where the ring is
+    /// closed. A wall moved square to that line meets all three, and stands off between them by
+    /// as much as it was moved: the bound says so at every azimuth.
+    #[test]
+    fn a_wall_off_a_spindles_axis_is_bounded_between_the_stations() {
+        let (r, major, moved) = (4000.0, 2e-5, 1e-6);
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let z = Vec3::Z;
+        let centre = Centre::Ring { o, z, major };
+        let wall = |by: Vec3| {
+            let frame = Frame::new(o + by, z, Vec3::X).unwrap();
+            let radius = Length::from_mm(r + major);
+            Surface::Cylinder(scx_surface::Cylinder::new(frame, radius, Sense::Forward).unwrap())
+        };
+        assert_eq!(centre.off_wall(&wall(Vec3::ZERO), r), 0.0);
+        let off = wall(Vec3::Y * moved);
+        let stands_off = |turn: f64| {
+            let at = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+            let (c, q) = centre.ball_at(o + at * r, &off, r).unwrap();
+            let q = q.unwrap();
+            assert!((q.distance(c) - r).abs() < 1e-11);
+            ((q - (o + Vec3::Y * moved)).length() - (r + major)).abs()
+        };
+        let bound = centre.off_wall(&off, r);
+        assert!(stands_off(0.0) < 1e-11 && stands_off(core::f64::consts::PI) < 1e-11);
+        assert!((stands_off(core::f64::consts::FRAC_PI_2) - moved).abs() < 1e-11);
+        for k in 0..64 {
+            assert!(stands_off(f64::from(k) * 0.1) <= bound + 1e-11);
+        }
+        // no spindle, or no wall: the foot is read from the centre and nothing is owed
+        assert_eq!(centre.off_wall(&off, 0.5 * major), 0.0);
+    }
 
     /// A rail must be proved clear of a NURBS neighbour's boundary even
     /// if its surface box is far away. Test the box partition directly,

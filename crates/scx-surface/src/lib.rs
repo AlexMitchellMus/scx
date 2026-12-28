@@ -259,7 +259,7 @@ pub use offset::{Collapse, OffsetError};
 pub use on_plane::{net_on_plane, net_on_plane_by};
 pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{
-    Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, circle_row_gap,
+    Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, circle_on_row, circle_row_gap,
     flat_projection, is_chart_image, is_projection, lifts_in_kind, near_form, pcurve_of,
     pcurve_of_projection, pcurve_standing, pcurve_through, phased_helix, phased_row,
     rounding_covers_radius, row_on_wall, row_path, ruling_past_apex, samples_bound_a_turn,
