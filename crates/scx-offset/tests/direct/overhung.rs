@@ -83,6 +83,43 @@ fn a_hollow_in_the_post_stays_where_it_is() {
     }
 }
 
+/// An opening on the rim itself is a bite out of the stock face, no hole in it. A ball half in
+/// the post, and a cone whose tip ends there.
+#[test]
+fn an_opening_on_the_rim_stays_open_in_the_post() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let stock = cube(cx);
+    let b = posted(&stock, 8., cx);
+    let ball = scx_make::sphere(&frame(10., 0., FOOT), mm(0.7), cx)
+        .unwrap()
+        .body;
+    let at = Frame::new(Point3::new(10., 0., -12.), Vec3::Z, -Vec3::X).unwrap();
+    let cone = scx_make::cone(&at, [mm(1.2), mm(0.)], mm(25.), cx)
+        .unwrap()
+        .body;
+    // The ball loses the quarter that is under the post and outside the stock. The cone has
+    // half of what is below the foot in the stock, and all of its tip in the post.
+    let part = |h: f64| PI / 3. * (1.2 * h / 25.) * (1.2 * h / 25.) * h;
+    let tip = part(3.);
+    for (tool, want) in [
+        (&ball, WITH_POST - PI * 0.343),
+        (&cone, WITH_POST - (part(23.) - tip) / 2. - tip),
+    ] {
+        let b = joined(&b, tool, Subtract, cx).compact().0;
+        assert!((valid(&b, cx) - want).abs() < 1e-7);
+        for x in [8.3, 9., 10.5, 12.] {
+            let moved = shift(&b, x - 8., cx).unwrap();
+            assert!((valid(&moved.body, cx) - want).abs() < 1e-7, "{x}");
+            assert_eq!(moved.body.faces().len(), b.faces().len());
+            let back = moved.body.compact().0;
+            let back = shift(&back, 8. - x, cx).unwrap();
+            assert!((valid(&back.body, cx) - want).abs() < 1e-7, "back from {x}");
+        }
+    }
+}
+
 /// While the post stays across the same rim nothing changes but its place, and the faces
 /// stay the same ones.
 #[test]
@@ -111,6 +148,44 @@ fn a_post_that_stays_over_the_rim_is_moved_as_it_stands() {
         let back = shift(&back, 8. - x, cx).unwrap();
         assert!((valid(&back.body, cx) - WITH_POST).abs() < 1e-7);
         assert!((area(&back.body) - square - 2. * past(2.)).abs() < 1e-6);
+    }
+}
+
+/// Two limits choose who moves the post: a quarter turn of the rim's ends about it, and four
+/// resolutions from a tangency. The body is the same on either side of each, there and back.
+#[test]
+fn the_route_does_not_change_the_body() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let round = scx_make::cylinder(&frame(0., 0., -10.), mm(10.), mm(20.), cx)
+        .unwrap()
+        .body;
+    let block = cube(cx);
+    // From 8 the ends have turned a quarter at 12.236.
+    let near = [(8., 12.2), (8., 12.3)];
+    // Three and five resolutions from the tangency inside at 7 and outside at 13, where the
+    // ends of a straight rim turn by more than a quarter.
+    let hairs = [
+        (12., 7.000_03),
+        (12., 7.000_05),
+        (8., 12.999_97),
+        (8., 12.999_95),
+    ];
+    for (stock, own, moves) in [
+        (&block, 8000., near.iter().chain(&hairs)),
+        (&round, 2000. * PI, hairs.iter().chain(&near)),
+    ] {
+        for &(from, to) in moves {
+            let b = posted(stock, from, cx).compact().0;
+            let want = own + 54. * PI;
+            let there = shift(&b, to - from, cx).unwrap().body.compact().0;
+            assert!((valid(&there, cx) - want).abs() < 1e-7, "{own} {to}");
+            let back = shift(&there, from - to, cx).unwrap().body.compact().0;
+            assert!((valid(&back, cx) - want).abs() < 1e-7, "{own} back {to}");
+            assert!((area(&back) - area(&b)).abs() < 1e-6);
+            assert_eq!(back.faces().len(), b.faces().len());
+        }
     }
 }
 
