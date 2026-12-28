@@ -9,7 +9,7 @@ use super::{
 use scx_brep::EdgeShape;
 use scx_brep::op::{Closure, Mm, Removal, Removed, UsedUp, Warning, WarningKind};
 use scx_brep::{Entity, Vertex};
-use scx_curve::Curve;
+use scx_curve::{Circle, Curve};
 use scx_num::expansion::{difference3, dot3, vec3};
 use scx_num::interval::Ivl;
 use scx_num::{budget::Budget, fmath};
@@ -21,7 +21,9 @@ struct Plan {
     point: Point3,
     /// The corners of the fixed end taken as on the plane; `None` where every one within the
     /// resolution is.
-    on: Option<BTreeSet<VertexId>>,
+    on: BTreeSet<VertexId>,
+    /// How the plane cuts each arc of the fixed end.
+    arcs: BTreeMap<EdgeId, ArcCut>,
     /// The farthest a corner taken onto the plane may stand off it.
     snapped: f64,
     /// Whether one of them is off it at all: what is left out there is recorded.
@@ -150,8 +152,290 @@ impl Level {
     }
 }
 
+/// How the plane cuts an arc of the fixed end: read once, before anything is built, and all the
+/// clip goes by.
+#[derive(Debug, Clone, PartialEq)]
+struct ArcCut {
+    /// The parts under the plane.
+    pieces: Vec<Extent1d>,
+    /// The two parts meet in the one place where the arc touches the plane.
+    tip: bool,
+    /// That place is where a whole circle starts and ends, so that it is parted across from it.
+    seam: bool,
+}
+
+/// The highest or the lowest place of an arc, over the plane.
+struct Peak {
+    off: Ivl,
+    at: Place,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Place {
+    /// Outside the arc.
+    Away,
+    /// Where it starts or ends, to the rounding of its own parameter.
+    End,
+    In(f64),
+}
+
+/// An arc against the plane, with nothing of how far along it the plane's own point lies.
+struct Bow {
+    high: Peak,
+    low: Peak,
+    /// Half of how far its whole circle rises.
+    span: Ivl,
+    /// The parameter of the highest place, before it is brought into the arc's own turn.
+    top: f64,
+}
+
+/// How far a corner or a tip may be moved where an arc is beside it, in resolutions.
+const CLOSE: f64 = 1. / 1024.;
+
+impl Level {
+    fn bow(&self, c: &Circle, iv: Extent1d) -> Bow {
+        let f = c.frame();
+        let along = |v: Vec3| past(Point3::ORIGIN, self.normal, Point3::ORIGIN + v);
+        let x = along(f.x().as_vec());
+        let y = along(f.y().as_vec()) * Ivl::from(c.sense().sign());
+        let span = (x.square() + y.square()).sqrt() * Ivl::from(c.radius().mm());
+        let mid = self.off(f.origin());
+        let top = fmath::atan2(y.mid(), x.mid());
+        let place = |p: f64| {
+            let turn = core::f64::consts::TAU;
+            let on = (p - iv.min()).rem_euclid(turn);
+            let t = iv.min() + on;
+            let near = on.min(turn - on).min((iv.max() - t).abs());
+            if near <= 64. * f64::EPSILON * turn {
+                Place::End
+            } else if t < iv.max() {
+                Place::In(t)
+            } else {
+                Place::Away
+            }
+        };
+        Bow {
+            high: Peak {
+                off: mid + span,
+                at: place(top),
+            },
+            low: Peak {
+                off: mid - span,
+                at: place(top + core::f64::consts::PI),
+            },
+            span,
+            top,
+        }
+    }
+
+    /// Whether the plane only touches the arc at its highest place, `off` over it: exactly, or
+    /// with what is left out there proved thin. Under the plane that is the ruling; past it also
+    /// the whole chord the plane cuts off.
+    fn touches(&self, c: &Circle, span: Ivl, off: Ivl) -> bool {
+        let r = Ivl::from(c.radius().mm());
+        let half = (Ivl::from(2.) * r * r * Ivl::from(off.mag()) / span).sqrt();
+        self.ruling(off).hi <= CLOSE * self.zone && (off.hi <= 0. || 2.5 * half.hi < self.zone)
+    }
+
+    /// How the plane cuts the arc `c` over `iv`, whose ends stand at `ends`; with how far a place
+    /// taken onto the plane stands off it. `None` where a part of it is too near the plane to
+    /// tell, or too thin.
+    fn arc(&self, c: &Circle, iv: Extent1d, ends: [Corner; 2]) -> Option<(ArcCut, Ivl)> {
+        let none = Ivl::from(0.);
+        let bow = self.bow(c, iv);
+        let close = |off: Ivl| off.mig() <= self.zone;
+        let at = |t: f64| self.off(c.point(t));
+        let whole = iv.length() == core::f64::consts::TAU;
+        if matches!(bow.low.at, Place::In(_)) && close(bow.low.off) {
+            return None;
+        }
+        let r = c.radius().mm();
+        let from_ends = |t: f64| (t - iv.min()).min(iv.max() - t) * r;
+        let part = |a: f64, b: f64| Extent1d::new(a, b);
+        if close(bow.high.off) && (whole || matches!(bow.high.at, Place::In(_))) {
+            if !self.touches(c, bow.span, bow.high.off) {
+                return None;
+            }
+            // An enclosure that holds zero is a touch; what is outside it is recorded.
+            let off = if bow.high.off.mig() == 0. {
+                none
+            } else {
+                bow.high.off
+            };
+            return match bow.high.at {
+                Place::In(t)
+                    if from_ends(t) > self.zone
+                        && ends == [Corner::Under; 2]
+                        && [iv.min(), iv.max()].iter().all(|&e| at(e).hi < -self.zone) =>
+                {
+                    let pieces = vec![part(iv.min(), t)?, part(t, iv.max())?];
+                    Some((
+                        ArcCut {
+                            pieces,
+                            tip: true,
+                            seam: false,
+                        },
+                        off,
+                    ))
+                }
+                Place::End
+                    if whole
+                        && ends.iter().all(|e| matches!(e, Corner::On { .. }))
+                        && at(iv.mid()).hi < -self.zone =>
+                {
+                    let pieces = vec![part(iv.min(), iv.mid())?, part(iv.mid(), iv.max())?];
+                    Some((
+                        ArcCut {
+                            pieces,
+                            tip: true,
+                            seam: true,
+                        },
+                        off,
+                    ))
+                }
+                _ => None,
+            };
+        }
+        let mut knots = vec![iv.min()];
+        if bow.high.off.lo > 0. && bow.low.off.hi < 0. {
+            let mid = self.off(c.frame().origin()).mid();
+            let half = fmath::acos((-mid / bow.span.mid()).clamp(-1., 1.));
+            for p in [bow.top - half, bow.top + half] {
+                let t = iv.min() + (p - iv.min()).rem_euclid(core::f64::consts::TAU);
+                let on = t - iv.min();
+                // A crossing at a corner on the plane is that corner's.
+                let here = [
+                    on.min(core::f64::consts::TAU - on) * r <= self.zone,
+                    (t - iv.max()).abs() * r <= self.zone,
+                ];
+                if here.contains(&true) {
+                    let on = here
+                        .iter()
+                        .zip(&ends)
+                        .any(|(&h, e)| h && matches!(e, Corner::On { .. }));
+                    if !on {
+                        return None;
+                    }
+                } else if t < iv.max() {
+                    knots.push(t);
+                }
+            }
+        }
+        knots.push(iv.max());
+        knots.sort_by(f64::total_cmp);
+        let mut pieces = Vec::new();
+        let mut kept = Vec::new();
+        for &[a, b] in knots.array_windows::<2>() {
+            let v = part(a, b)?;
+            let off = at(v.mid());
+            if close(off) {
+                return None;
+            }
+            kept.push(off.hi < 0.);
+            if off.hi < 0. {
+                pieces.push(v);
+            }
+        }
+        let agree = |k: Option<&bool>, e: Corner| match e {
+            Corner::Under => k == Some(&true),
+            Corner::Past => k == Some(&false),
+            Corner::On { .. } => true,
+            Corner::Open => false,
+        };
+        let [first, last] = ends;
+        (agree(kept.first(), first) && agree(kept.last(), last)).then_some((
+            ArcCut {
+                pieces,
+                tip: false,
+                seam: false,
+            },
+            none,
+        ))
+    }
+
+    /// How far from the corner of `u` where it starts (`first`) or ends the plane, `gap` under
+    /// that corner, comes through it at most; `None` where it does not fall away steeply.
+    fn reach(&self, u: scx_brep::Use<'_>, first: bool, gap: Ivl) -> Option<f64> {
+        let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+            return None;
+        };
+        match curve {
+            Curve::Line(_) => {
+                let (at, far) = if first {
+                    (u.start().point(), u.end().point())
+                } else {
+                    (u.end().point(), u.start().point())
+                };
+                let other = self.off(far);
+                (other.hi < 0.).then(|| (length(between(far, at)) * (gap / (gap - other))).hi)
+            }
+            Curve::Circle(c) => {
+                let bow = self.bow(c, *interval);
+                let starts = (u.record().sense == Sense::Forward) == first;
+                let (t, way) = if starts {
+                    (interval.min(), 1.)
+                } else {
+                    (interval.max(), -1.)
+                };
+                let r = c.radius().mm();
+                let slope = -way * fmath::sin(t - bow.top) * bow.span.mid() / r;
+                // Within twice the straight line's reach the arc bends back by less than half of
+                // what it falls.
+                let far = -2.5 * gap.hi / slope;
+                (slope < 0.
+                    && gap.hi < 0.25 * slope * slope * r
+                    && far < 0.25 * interval.length() * r)
+                    .then_some(far)
+            }
+            _ => None,
+        }
+    }
+
+    /// Where the corner `u` starts at stands, with an arc beside it.
+    fn beside_arc(&self, u: scx_brep::Use<'_>) -> Corner {
+        let gap = self.off(u.start().point());
+        let on = Corner::On {
+            off: gap.mag(),
+            thin: gap.mag() > 0.,
+        };
+        if gap.mag() == 0. {
+            return on;
+        }
+        if self.ruling(gap).hi <= CLOSE * self.zone {
+            if gap.hi < 0. {
+                return on;
+            }
+            // A whole circle that starts where the plane touches it.
+            if let EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                interval,
+            } = u.edge().shape()
+                && interval.length() == core::f64::consts::TAU
+            {
+                let bow = self.bow(c, *interval);
+                if bow.high.at == Place::End && self.touches(c, bow.span, gap) {
+                    return on;
+                }
+            }
+            if let (Some(a), Some(b)) = (self.reach(u, true, gap), self.reach(u.prev(), false, gap))
+                && a + b < self.zone
+            {
+                return on;
+            }
+        }
+        if gap.mig() <= self.zone {
+            Corner::Open
+        } else if gap.lo > 0. {
+            Corner::Past
+        } else {
+            Corner::Under
+        }
+    }
+}
+
 /// Every corner of the fixed end against the plane.
 struct Corners {
+    each: BTreeMap<VertexId, Corner>,
     on: BTreeSet<VertexId>,
     snapped: f64,
     thin: bool,
@@ -160,14 +444,17 @@ struct Corners {
     met: bool,
 }
 
-/// The corners of `base` read ([`Level::corner`]); `None` where one is open, or one beside an arc
-/// is near the plane and not on it.
+/// The corners of `base` read ([`Level::corner`], [`Level::beside_arc`]); `None` where one is open.
+/// Where only what is `left` of the end is asked for, one within the resolution of the plane is
+/// open too, unless it is as good as on it.
 fn corners_on(
     base: scx_brep::Face<'_>,
     level: &Level,
+    left: bool,
     tick: &mut impl FnMut() -> Result<(), LocalError>,
 ) -> Result<Option<Corners>, LocalError> {
     let mut read = Corners {
+        each: BTreeMap::new(),
         on: BTreeSet::new(),
         snapped: 0.,
         thin: false,
@@ -182,24 +469,17 @@ fn corners_on(
         tick()?;
         let before = u.prev();
         let at = u.start().point();
-        let corner = level.corner(at, [before.start().point(), u.end().point()]);
         let corner = if straight(u) && straight(before) {
-            corner
+            level.corner(at, [before.start().point(), u.end().point()])
         } else {
-            // What an arc takes off beside the corner is not read here. Its own ruling is.
-            let gap = level.off(at);
-            let close = gap.mag() <= level.zone / 1024.;
-            match corner {
-                Corner::On { thin: false, .. } => corner,
-                _ if gap.hi < 0. && close && level.ruling(gap).hi < level.zone => Corner::On {
-                    off: gap.mag(),
-                    thin: true,
-                },
-                _ if gap.mig() <= level.zone => Corner::Open,
-                _ if gap.lo > 0. => Corner::Past,
-                _ => Corner::Under,
-            }
+            level.beside_arc(u)
         };
+        let corner = match corner {
+            Corner::On { off, .. } if !left || off <= CLOSE * level.zone => corner,
+            _ if left && level.off(at).mig() <= level.zone => Corner::Open,
+            _ => corner,
+        };
+        read.each.insert(u.start().id(), corner);
         match corner {
             Corner::Under => read.under = true,
             Corner::Past => read.met = true,
@@ -265,7 +545,7 @@ fn plan(
                 {
                     return Ok(None);
                 }
-                fixed = Some((f, (p.frame().origin() - r.frame().origin()).dot(axis)));
+                fixed = Some((f, past(r.frame().origin(), axis, p.frame().origin()).mid()));
             }
             _ => return Ok(None),
         }
@@ -277,10 +557,15 @@ fn plan(
     if !taken && height <= zone {
         return Ok(None);
     }
+    let level = Level {
+        point,
+        normal,
+        cos: past(Point3::ORIGIN, normal, Point3::new(axis.x, axis.y, axis.z)),
+        zone,
+    };
     let mut low = f64::INFINITY;
     let mut high = f64::NEG_INFINITY;
-    let mut contact = false;
-    let mut arcs = false;
+    let mut bows = Vec::new();
     let mut lids = BTreeSet::new();
     for lid in [base, top] {
         let mut adj = BTreeSet::new();
@@ -298,79 +583,28 @@ fn plan(
             if lid.id() != base.id() {
                 continue;
             }
-            let (lo, hi) = match e.shape() {
+            let ends = [e.start(), e.end()];
+            let [a, b] = ends.map(|v| level.off(v.point()).mid());
+            let (mut lo, mut hi) = (a.min(b), a.max(b));
+            match e.shape() {
                 EdgeShape::Curve {
                     curve: Curve::Line(_),
                     ..
-                } => {
-                    let a = (e.start().point() - point).dot(normal);
-                    let b = (e.end().point() - point).dot(normal);
-                    (a.min(b), a.max(b))
-                }
+                } => {}
                 EdgeShape::Curve {
                     curve: Curve::Circle(c),
                     interval,
                 } => {
-                    let f = c.frame();
-                    let v = (f.origin() - point).dot(normal);
-                    let x = normal.dot(f.x().as_vec());
-                    let y = normal.dot(f.y().as_vec()) * c.sense().sign();
-                    let r = c.radius().mm() * (x * x + y * y).sqrt();
-                    let phi = fmath::atan2(y, x);
-                    let within = |p: f64| {
-                        interval.min() + (p - interval.min()).rem_euclid(core::f64::consts::TAU)
-                            <= interval.max()
-                    };
-                    let a = (e.start().point() - point).dot(normal);
-                    let b = (e.end().point() - point).dot(normal);
-                    (
-                        if within(phi + core::f64::consts::PI) {
-                            v - r
-                        } else {
-                            a.min(b)
-                        },
-                        if within(phi) { v + r } else { a.max(b) },
-                    )
+                    let bow = level.bow(c, *interval);
+                    if bow.low.at != Place::Away {
+                        lo = bow.low.off.mid();
+                    }
+                    if bow.high.at != Place::Away {
+                        hi = bow.high.off.mid();
+                    }
+                    bows.push((e.id(), c, *interval, ends.map(Vertex::id)));
                 }
                 _ => return Ok(None),
-            };
-            // The analytic apex requires an exact touch. Send a narrow
-            // gap, a sliver or a possible pinch inside a cut to the general
-            // plane split before drafting any edges.
-            let (mid, round) = match e.shape() {
-                EdgeShape::Curve {
-                    curve: Curve::Circle(c),
-                    ..
-                } => (c.frame().origin(), c.radius().mm()),
-                _ => (point, 0.),
-            };
-            let ends = [e.start().point(), e.end().point(), mid];
-            let sum: f64 = ends
-                .map(|x| {
-                    let d = x - point;
-                    (d.x * normal.x).abs() + (d.y * normal.y).abs() + (d.z * normal.z).abs()
-                })
-                .iter()
-                .sum();
-            let roundoff = 64. * f64::EPSILON * (sum + round);
-            let straight = matches!(
-                e.shape(),
-                EdgeShape::Curve {
-                    curve: Curve::Line(_),
-                    ..
-                }
-            );
-            arcs |= !straight;
-            for gap in [lo, hi] {
-                if gap.abs() <= zone {
-                    if straight && taken {
-                        continue;
-                    }
-                    if gap.abs() > roundoff {
-                        return Ok(None);
-                    }
-                    contact = true;
-                }
             }
             low = low.min(lo);
             high = high.max(hi);
@@ -379,31 +613,39 @@ fn plan(
             return Ok(None);
         }
     }
-    let mut read = None;
+    let Some(mut read) = corners_on(base, &level, !taken, &mut tick)? else {
+        return Ok(None);
+    };
     if taken {
-        let cos = past(Point3::ORIGIN, normal, Point3::new(axis.x, axis.y, axis.z));
-        let level = Level {
-            point,
-            normal,
-            cos,
-            zone,
-        };
-        let Some(corners) = corners_on(base, &level, &mut tick)? else {
-            return Ok(None);
-        };
-        if if arcs { low >= 0. } else { !corners.under } {
+        if if bows.is_empty() {
+            !read.under
+        } else {
+            low >= 0.
+        } {
             return Err(super::MoveRefusal::NoSolid { faces: vec![cap] }.into());
         }
-        if !arcs && !corners.met {
+        if bows.is_empty() && !read.met {
             return Ok(None);
         }
-        read = Some(corners);
     }
-    let (on, snapped, thin) = match read {
-        Some(c) => (Some(c.on), c.snapped, c.thin),
-        None => (None, 0., false),
-    };
-    if (on.is_none() || arcs) && (low >= -zone || high < -zone || (contact && high > zone)) {
+    // An arc's top on the plane beside a part that is cut is the replacement's, and in the direct
+    // edit a corner there is the general split's.
+    let mut contact = !taken && !read.on.is_empty();
+    let mut arcs = BTreeMap::new();
+    for (id, c, iv, ends) in bows {
+        tick()?;
+        let [Some(&a), Some(&b)] = ends.map(|v| read.each.get(&v)) else {
+            return Ok(None);
+        };
+        let Some((cut, off)) = level.arc(c, iv, [a, b]) else {
+            return Ok(None);
+        };
+        contact |= cut.tip;
+        read.snapped = read.snapped.max(off.mag());
+        read.thin |= off.mag() > 0.;
+        arcs.insert(id, cut);
+    }
+    if (!taken || !arcs.is_empty()) && (low >= -zone || high < -zone || (contact && high > zone)) {
         return Ok(None);
     }
     for e in body.edges().filter(|e| !lids.contains(&e.id())) {
@@ -418,9 +660,10 @@ fn plan(
         normal,
         point,
         axis,
-        on,
-        snapped,
-        thin,
+        on: read.on,
+        arcs,
+        snapped: read.snapped,
+        thin: read.thin,
     }))
 }
 
@@ -492,99 +735,59 @@ struct Cut<'a> {
     n: Vec3,
     o: Point3,
     zone: f64,
-    on: Option<&'a BTreeSet<VertexId>>,
+    on: &'a BTreeSet<VertexId>,
+    arcs: &'a BTreeMap<EdgeId, ArcCut>,
 }
 impl Cut<'_> {
+    /// How far past the plane a point is, its sign that of the exact product.
     fn off(&self, p: Point3) -> f64 {
-        (p - self.o).dot(self.n)
-    }
-    /// How far past the plane a corner is, its sign that of the exact product.
-    fn corner(&self, v: Vertex<'_>) -> f64 {
-        past(self.o, self.n, v.point()).mid()
+        past(self.o, self.n, p).mid()
     }
     /// The side of the plane a corner of the fixed end is on: under it, on it or past it.
     fn side(&self, v: Vertex<'_>) -> Ordering {
-        let off = self.corner(v);
-        let on = match self.on {
-            Some(on) => on.contains(&v.id()),
-            None => off.abs() <= self.zone,
-        };
-        if on {
+        if self.on.contains(&v.id()) {
             Ordering::Equal
         } else {
-            off.total_cmp(&0.)
+            self.off(v.point()).total_cmp(&0.)
         }
     }
-    /// The parts of a side of the fixed end under the plane, `ends` its corners.
-    fn interval(&self, c: &Curve, iv: Extent1d, ends: [Vertex<'_>; 2]) -> Option<Vec<Extent1d>> {
+    /// The parts of the side `e` of the fixed end under the plane.
+    fn interval(&self, e: scx_brep::Edge<'_>) -> Option<Vec<Extent1d>> {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return None;
+        };
+        match curve {
+            Curve::Line(l) => self.straight(l, *interval, [e.start(), e.end()]),
+            Curve::Circle(_) => Some(self.arcs.get(&e.id())?.pieces.clone()),
+            _ => None,
+        }
+    }
+    fn straight(&self, l: &Line, iv: Extent1d, ends: [Vertex<'_>; 2]) -> Option<Vec<Extent1d>> {
         let sides = ends.map(|v| self.side(v));
-        let a = iv.min();
-        let b = iv.max();
-        let z = self.zone;
-        let mut knots = vec![a, b];
-        match c {
-            Curve::Line(_) => {
-                if !sides.contains(&Ordering::Less) {
-                    return Some(vec![]);
-                }
-                if !sides.contains(&Ordering::Greater) {
-                    return Some(vec![iv]);
-                }
-                // Read at the corners, whose sides are known: far from the origin the line's own
-                // ends round to the plane's other side.
-                let [x, y] = ends.map(|v| self.corner(v));
-                let share = x / (x - y);
-                // The cut stays inside the side, where a number is left there, and only where the
-                // line comes to the crossing at it.
-                let (first, last) = (a.next_up(), b.next_down());
-                if first > last {
-                    return None;
-                }
-                let t = (a + (b - a) * share).clamp(first, last);
-                let [from, to] = ends.map(Vertex::point);
-                if c.point(t).distance(from + (to - from) * share) > 0.5 * z {
-                    return None;
-                }
-                let part = if x < 0. { [a, t] } else { [t, b] };
-                return Some(vec![Extent1d::new(part[0], part[1])?]);
-            }
-            Curve::Circle(r) => {
-                let f = r.frame();
-                let x = self.n.dot(f.x().as_vec());
-                let y = self.n.dot(f.y().as_vec()) * r.sense().sign();
-                let span = r.radius().mm() * (x * x + y * y).sqrt();
-                let v = self.off(f.origin());
-                if (v.abs() - span).abs() <= z {
-                    if v > 0. {
-                        return Some(vec![]);
-                    }
-                    let angle = fmath::atan2(y, x);
-                    let t = a + (angle - a).rem_euclid(core::f64::consts::TAU);
-                    if t < b && (t - a).abs().min((b - t).abs()) * r.radius().mm() > z {
-                        knots.push(t);
-                    }
-                } else if v.abs() < span {
-                    let mid = fmath::atan2(y, x);
-                    let delta = fmath::acos(-v / span);
-                    for angle in [mid - delta, mid + delta] {
-                        let t = a + (angle - a).rem_euclid(core::f64::consts::TAU);
-                        if t < b && (t - a).abs().min((b - t).abs()) * r.radius().mm() > z {
-                            knots.push(t);
-                        }
-                    }
-                }
-            }
-            _ => return None,
+        if !sides.contains(&Ordering::Less) {
+            return Some(vec![]);
         }
-        knots.sort_by(f64::total_cmp);
-        let mut out = vec![];
-        for &[start, end] in knots.array_windows::<2>() {
-            let v = Extent1d::new(start, end)?;
-            if self.off(c.point(v.mid())) < 0. {
-                out.push(v);
-            }
+        if !sides.contains(&Ordering::Greater) {
+            return Some(vec![iv]);
         }
-        Some(out)
+        let (a, b) = (iv.min(), iv.max());
+        // Read at the corners, whose sides are known: far from the origin the line's own
+        // ends round to the plane's other side.
+        let [x, y] = ends.map(|v| self.off(v.point()));
+        let share = x / (x - y);
+        // The cut stays inside the side, where a number is left there, and only where the
+        // line comes to the crossing at it.
+        let (first, last) = (a.next_up(), b.next_down());
+        if first > last {
+            return None;
+        }
+        let t = (a + (b - a) * share).clamp(first, last);
+        let [from, to] = ends.map(Vertex::point);
+        if l.point(t).distance(from + (to - from) * share) > 0.5 * self.zone {
+            return None;
+        }
+        let part = if x < 0. { [a, t] } else { [t, b] };
+        Some(vec![Extent1d::new(part[0], part[1])?])
     }
 }
 fn direct(
@@ -597,6 +800,8 @@ fn direct(
     tick: &mut impl FnMut() -> Option<()>,
 ) -> Option<(Brep, scx_brep::Changes, BTreeSet<FaceId>)> {
     let mut tips = BTreeSet::new();
+    // The corner the clip makes where an arc touches the plane.
+    let mut touched = BTreeSet::new();
     let base = body.face(pl.fixed)?;
     let top = body.face(cap)?;
     let Surface::Plane(old) = top.surface() else {
@@ -612,7 +817,8 @@ fn direct(
         n,
         o: pl.point,
         zone: body.resolution().zone().mm(),
-        on: pl.on.as_ref(),
+        on: &pl.on,
+        arcs: &pl.arcs,
     };
     let z = cut.zone;
     let project = |p: Point3| p - axis * (cut.off(p) / dot);
@@ -707,82 +913,36 @@ fn direct(
         else {
             return None;
         };
-        let mut ranges = cut.interval(c, *iv, [e.start(), e.end()])?;
-        let seam = if let (Curve::Circle(r), Surface::Cylinder(_)) = (c, wall.surface()) {
-            let f = r.frame();
-            let x = cut.n.dot(f.x().as_vec());
-            let y = cut.n.dot(f.y().as_vec()) * r.sense().sign();
-            let eps = 64. * f64::EPSILON * (1. + r.radius().mm() + (f.origin() - cut.o).length());
-            let t = iv.min() + (fmath::atan2(y, x) - iv.min()).rem_euclid(core::f64::consts::TAU);
-            e.ends()[0] == e.ends()[1]
-                && iv.length() == core::f64::consts::TAU
-                && ranges.as_slice() == [*iv]
-                && eps < z
-                && cut.off(c.point(iv.min())).abs() <= eps
-                && cut.off(c.point(iv.max())).abs() <= eps
-                && (t - iv.min()).abs().min((t - iv.max()).abs()) * r.radius().mm() <= eps
-        } else {
-            false
-        };
-        if seam {
-            ranges = vec![
-                Extent1d::new(iv.min(), iv.mid())?,
-                Extent1d::new(iv.mid(), iv.max())?,
-            ];
-        }
+        let ranges = cut.interval(e)?;
+        let arc = pl.arcs.get(&e.id());
+        let seam = arc.is_some_and(|a| a.seam);
         unchanged &= ranges.as_slice() == [*iv];
         if ranges.is_empty() {
             d.remove_face(w)?;
             continue;
         }
         let (q, shift) = c.transformed(&aff).ok()?;
-        // A circular corner just touched in its interior. In the cylinder chart
+        // An arc just touched ([`Level::arc`]). In the cylinder chart
         // the two rails are graphs of height over angle, joined at their
         // unique tangency. On either side of the maximum the separation
         // is proportional to 1 - cos(t - tip), strictly positive to the ruling.
-        let apex = if let (Curve::Circle(r), Surface::Cylinder(cy), [left, right]) =
-            (c, wall.surface(), ranges.as_slice())
-        {
+        let apex = arc.is_some_and(|a| a.tip);
+        if apex {
+            let (Curve::Circle(r), Surface::Cylinder(cy)) = (c, wall.surface()) else {
+                return None;
+            };
             let f = r.frame();
-            let x = cut.n.dot(f.x().as_vec());
-            let y = cut.n.dot(f.y().as_vec()) * r.sense().sign();
-            let rr = r.radius().mm();
-            let span = rr * (x * x + y * y).sqrt();
-            let v = cut.off(f.origin());
-            let t = iv.min() + (fmath::atan2(y, x) - iv.min()).rem_euclid(core::f64::consts::TAU);
-            let eps = 64. * f64::EPSILON * (1. + rr + (f.origin() - cut.o).length());
             let wr = cy.frame().z().as_vec();
             let ca = f.origin() - cy.frame().origin();
-            left.min() == iv.min()
-                && right.max() == iv.max()
-                && left.max() == right.min()
-                && (if seam {
-                    left.max() == iv.mid() && cut.off(c.point(iv.mid())) < -z
-                } else {
-                    left.max() == t
-                        && cut.off(c.point(iv.min())) < -z
-                        && cut.off(c.point(iv.max())) < -z
-                })
-                && iv.length() <= core::f64::consts::TAU
-                && left.length() > 0.
-                && right.length() > 0.
-                && x.is_finite()
-                && y.is_finite()
-                && span > z
-                && eps < z
-                && (v + span).abs() <= eps
-                && cut.off(c.point(t)).abs() <= eps
-                && wr.cross(axis).length() < 1e-13
-                && f.z().as_vec().cross(axis).length() < 1e-13
-                && ca.cross(wr).length() < z
-                && (cy.radius().mm() - rr).abs() < z
-        } else {
-            false
-        };
-        let opposite = if seam {
-            if !apex {
+            if wr.cross(axis).length() >= 1e-13
+                || f.z().as_vec().cross(axis).length() >= 1e-13
+                || ca.cross(wr).length() >= z
+                || (cy.radius().mm() - r.radius().mm()).abs() >= z
+            {
                 return None;
             }
+        }
+        let opposite = if seam {
             let p = c.point(iv.mid());
             let a = d.add_vertex(VertexRecord::new(p)).ok()?;
             let b = d.add_vertex(VertexRecord::new(project(p))).ok()?;
@@ -819,11 +979,15 @@ fn direct(
                     return Some((v, v, None));
                 }
                 let p = c.point(t);
-                if cut.off(p).abs() > z {
+                // The moved side ends where the plane is over this place.
+                if cut.off(p).abs() > CLOSE * z * dot {
                     return None;
                 }
                 let id = d.add_vertex(VertexRecord::new(p)).ok()?;
                 d.derive(id, Origin::Edge(e.id())).ok()?;
+                if apex {
+                    touched.insert(id);
+                }
                 prev = Some((t, id));
                 Some((id, id, None))
             };
@@ -915,19 +1079,17 @@ fn direct(
         return None;
     }
     let tangent = axis.cross(n).normalized()?.as_vec();
+    // Measured from the body: the plane's own point may be far along it.
+    let from = base.uses().next()?.start().point();
     let mut loose = vec![];
     let mut contact = vec![];
     for (v, k) in ends {
         tick()?;
-        let touches = match cut.on {
-            Some(on) => on.contains(&v),
-            None => cut.off(vertex(&d, v)?).abs() <= z,
-        };
-        if k == 0 && touches {
-            contact.push((vertex(&d, v)? - pl.point).dot(tangent));
-        }
+        let at = (vertex(&d, v)? - from).dot(tangent);
         if k != 0 {
-            loose.push(((vertex(&d, v)? - pl.point).dot(tangent), v, k));
+            loose.push((at, v, k));
+        } else if pl.on.contains(&v) || touched.contains(&v) {
+            contact.push(at);
         }
     }
     loose.sort_by(|x, y| x.0.total_cmp(&y.0));
@@ -1169,6 +1331,14 @@ fn clipped(
         .map_err(|_| LocalError::from(MoveUnsupported::ClipBudget { face: cap }))?;
     done.report.closed = closed;
     done.report.work = budget.used() - start;
+    if done.body.removed().len() > body.removed().len() {
+        done.report.warnings.push(Warning {
+            entity: Entity::Face(cap),
+            kind: WarningKind::FeatureRemoved {
+                how: Removal::Collapsed,
+            },
+        });
+    }
     Ok(Some(done))
 }
 
@@ -1301,14 +1471,6 @@ pub(crate) fn closing_end(
         return Ok(None);
     };
     done.report.work = budget.used();
-    if done.body.removed().len() > body.removed().len() {
-        done.report.warnings.push(Warning {
-            entity: Entity::Face(*cap),
-            kind: WarningKind::FeatureRemoved {
-                how: Removal::Collapsed,
-            },
-        });
-    }
     Ok(Some(done))
 }
 
@@ -1391,7 +1553,7 @@ fn prism_way(
         if own.contains(&u.start().id()) {
             return Ok(None);
         }
-        reached |= (u.start().point() - q.frame().origin()).dot(n) * sign >= -zone;
+        reached |= (past(q.frame().origin(), n, u.start().point()) * Ivl::from(sign)).hi >= -zone;
     }
     Ok(reached.then(|| end.frame().z().as_vec() * -under))
 }

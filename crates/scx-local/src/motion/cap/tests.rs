@@ -397,7 +397,7 @@ fn cut_far(steps: u32, at: f64) -> Option<Vec<Extent1d>> {
         b.vertices().find(|v| v.point() == want).unwrap()
     });
     let far = Point3::new(-fmath::powi(2., 52), 0., 0.);
-    let line = Curve::Line(Line::through(far, Point3::ORIGIN).unwrap());
+    let line = Line::through(far, Point3::ORIGIN).unwrap();
     let last = (0..steps).fold(1_f64, |t, _| t.next_up());
     assert_eq!([1., last].map(|t| line.point(t)), ends.map(Vertex::point));
     let on = BTreeSet::new();
@@ -405,9 +405,10 @@ fn cut_far(steps: u32, at: f64) -> Option<Vec<Extent1d>> {
         n: Vec3::new(0.6, 0., 0.8),
         o: Point3::new(at, 0., 0.),
         zone: ZONE,
-        on: Some(&on),
+        on: &on,
+        arcs: &BTreeMap::new(),
     };
-    cut.interval(&line, Extent1d::new(1., last).unwrap(), ends)
+    cut.straight(&line, Extent1d::new(1., last).unwrap(), ends)
 }
 
 /// A side whose parameter has no number at the crossing, or none near it, is not cut elsewhere.
@@ -417,4 +418,72 @@ fn a_cut_with_no_number_for_it_is_refused() {
     assert_eq!(cut_far(2, 0.5), None);
     let kept = cut_far(2, 1.).unwrap();
     assert_eq!(kept, [Extent1d::new(1., 1_f64.next_up()).unwrap()]);
+}
+
+/// The farthest a curve of `b` ends from its vertex.
+fn ends_off(b: &Brep) -> f64 {
+    let each = b.edges().filter_map(|e| {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return None;
+        };
+        let start = curve.point(interval.min()).distance(e.start().point());
+        let end = curve.point(interval.max()).distance(e.end().point());
+        Some(start.max(end))
+    });
+    each.fold(0., f64::max)
+}
+
+/// The quarter of a unit disc, 10 high, under a plane that falls along (1, 1) and stands `dz` over
+/// the middle of the arc, its own point slid `w` along itself.
+fn sector(w: f64, dz: f64) -> Result<Option<Done<Moved>>, LocalError> {
+    let doc = scx_brep::Document::default();
+    let mut plain = PlainCx::default();
+    let cx = &mut plain.cx(&doc);
+    let p = Point2::new;
+    let sides = vec![
+        Segment::line(p(0., 0.), p(1., 0.)),
+        Segment::arc(p(0., 0.), p(1., 0.), p(0., 1.), Sense::Forward),
+        Segment::line(p(0., 1.), p(0., 0.)),
+    ];
+    let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+    let span = scx_make::Span::new(Length::from_mm(0.), Length::from_mm(10.));
+    let b = scx_make::extrude(&region, &Frame::WORLD, span, cx)
+        .unwrap()
+        .body;
+    let lid = b
+        .faces()
+        .find(|f| f.uses().all(|u| u.start().point().z > 5.))
+        .unwrap()
+        .id();
+    let at = Point3::new(w, -w, 12. * 2_f64.sqrt() + dz);
+    let frame = Frame::new(at, Vec3::new(12., 12., 1.), Vec3::new(1., -1., 0.)).unwrap();
+    let to = Surface::Plane(scx_surface::Plane::new(frame));
+    closing_end(&b, &[(lid, to)], cx, &mut Settings::new().budget())
+}
+
+/// The upper rail 2e-5 under the foot at the middle of the arc, or as much over it: the plane cuts
+/// twice, 3e-3 apart, or not at all. Neither is a touch, wherever the plane's own point is.
+#[test]
+fn an_arc_is_touched_only_where_it_is_met_at_its_top() {
+    let slides = [0., 1., 1e3, fmath::powi(2., 27), fmath::powi(2., 31)];
+    for w in slides.into_iter().flat_map(|w| [w, -w]) {
+        for dz in [-2e-5, -1e-5, -1e-7, 1e-7, 1e-5, 2e-5] {
+            assert!(matches!(sector(w, dz), Ok(None)), "{w} {dz}");
+        }
+        // Clearly cut, in two places, and clearly met by none.
+        let cut = sector(w, -1e-2).unwrap().unwrap();
+        assert!(ends_off(&cut.body) < 1e-8, "{w}");
+        assert!(sector(w, 1e-2).unwrap().is_none(), "{w}");
+    }
+    for w in [0., 1., -1.] {
+        let met = sector(w, 0.).unwrap().unwrap();
+        assert_eq!(met.body.faces().len(), 6, "{w}");
+        assert!(ends_off(&met.body) < 1e-12, "{w}");
+    }
+    // Far out the nearest numbers may stand a rounding off: a touch then, or declined.
+    for w in slides {
+        if let Some(met) = sector(w, 0.).unwrap() {
+            assert!(ends_off(&met.body) < 1e-8, "{w}");
+        }
+    }
 }
