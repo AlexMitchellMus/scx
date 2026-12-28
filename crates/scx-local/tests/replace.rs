@@ -2164,13 +2164,8 @@ fn solid_and_clean(b: &Brep) {
     assert_eq!(check.class, Class::Solid);
 }
 
-/// A post beveled at both rims, both bevels cut in two on the wall's seam: the moved wall leaves
-/// the corners at both ends of the seam, and each end goes on to its own rim. The post without
-/// the cuts, moved away from its seam, has the same volume; the history names each rim's two
-/// pieces and every face. The pin builds the move towards +y, with two more edges as here.
-#[test]
-fn a_seam_leaves_the_dividers_of_the_bevels_at_both_its_ends() {
-    use scx_num::math::Affine;
+/// A post of radius 10 and height 17 about z, beveled by 0.75 at both rims, its seam at +x.
+fn post_with_two_bevels() -> Brep {
     use scx_num::vector2d::Point2;
     use scx_planar::{Region, Segment};
 
@@ -2188,13 +2183,24 @@ fn a_seam_leaves_the_dividers_of_the_bevels_at_both_its_ends() {
         .zip(profile.iter().cycle().skip(1))
         .map(|(&a, &b)| Segment::line(a, b))
         .collect();
-    let whole = with_cx(|cx| {
+    with_cx(|cx| {
         let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
         let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
         scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx)
             .unwrap()
             .body
-    });
+    })
+}
+
+/// A post beveled at both rims, both bevels cut in two on the wall's seam: the moved wall leaves
+/// the corners at both ends of the seam, and each end goes on to its own rim. The post without
+/// the cuts, moved away from its seam, has the same volume; the history names each rim's two
+/// pieces and every face. The pin builds the move towards +y, with two more edges as here.
+#[test]
+fn a_seam_leaves_the_dividers_of_the_bevels_at_both_its_ends() {
+    use scx_num::math::Affine;
+
+    let whole = post_with_two_bevels();
     let cut = cones_cut_on_the_seam(&whole);
     assert_eq!(cut.faces().len(), whole.faces().len() + 2);
     let wall = |b: &Brep, by: Vec3| {
@@ -2230,6 +2236,72 @@ fn a_seam_leaves_the_dividers_of_the_bevels_at_both_its_ends() {
                 close(vol(&back), vol(&cut));
                 assert_eq!(back.edges().len(), cut.edges().len());
                 assert_eq!(back.vertices().len(), cut.vertices().len());
+            }
+        }
+    });
+}
+
+/// The same post with a pocket in its wall beside the seam, 8 to 10 from the axis. Where the moved
+/// wall brings the seam across the pocket, at half its height or with the pocket's floor exactly
+/// there, the seam has no one run between the rims: refused by name. With the pocket clear of the
+/// seam it builds, to the volume of the moved post without its cuts less the pocket's own.
+#[test]
+fn a_seam_with_both_ends_lost_is_not_run_across_a_pocket() {
+    use scx_num::math::Affine;
+    let whole = post_with_two_bevels();
+    let with_pocket = |y: f64, z: f64| {
+        let tool = with_cx(|cx| {
+            let f = Frame::new(Point3::new(8., y, z), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&f, [mm(4.), mm(2.), mm(1.5)], cx)
+                .unwrap()
+                .body
+        });
+        with_cx(|cx| scx_boolean::boolean(&whole, &tool, scx_boolean::BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    };
+    let moved = |b: &Brep, way: Vec3, cx: &mut Cx<'_>| {
+        let wall = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let to = wall.surface().transformed(&Affine::translation(way * 0.5));
+        replace_faces(b, &[(wall.id(), to.unwrap().0)], cx)
+    };
+    in_both(|cx| {
+        for (y, z, crossed) in [
+            (0.3, 7.75, true),
+            (0.3, 8.5, true),
+            (0.3, 7., true),
+            (0.3, 3., true),
+            (1., 7.75, false),
+        ] {
+            let body = with_pocket(y, z);
+            let got = moved(&cones_cut_on_the_seam(&body), Vec3::Y, cx);
+            if crossed {
+                let e = got.map(|d| vol(&d.body)).unwrap_err();
+                assert!(
+                    matches!(
+                        e,
+                        LocalError::Refused(LocalRefusal::Replace(
+                            ReplaceRefusal::GapDoesNotClose {
+                                cause: GapCause::NoPoint { .. },
+                                ..
+                            }
+                        ))
+                    ),
+                    "{y} {z}: {e:?}"
+                );
+            } else {
+                let got = got.unwrap().body;
+                solid_and_clean(&got);
+                let post = moved(&whole, Vec3::X, cx).unwrap().body;
+                // under the wall's circle from y = 1 to 3, its middle at 0.5, down to x = 8
+                let under = |t: f64| {
+                    0.5 * (t * (100. - t * t).sqrt() + 100. * scx_num::fmath::asin(t / 10.))
+                };
+                let pocket = 1.5 * (under(2.5) - under(0.5) - 8. * 2.);
+                close(vol(&got), vol(&post) - pocket);
             }
         }
     });
