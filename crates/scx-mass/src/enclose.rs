@@ -89,6 +89,13 @@ const STRIP_ORDER: usize = 4;
 const _: () = assert!(STRIP_ORDER <= SMALL_TOP);
 /// The cells an enclosure may hold before it settles.
 pub const CELL_BUDGET: usize = 1 << 17;
+/// A cell split this often whose halves along `t` are together over [`STUCK`] of its width is
+/// stuck: where splitting narrows it at all, they are a quarter as wide, or less.
+const STUCK_DEPTH: u32 = 6;
+/// See [`STUCK_DEPTH`].
+const STUCK: f64 = 0.9;
+/// The part of what no split narrows that the rest may be where a width out of reach is given up.
+const FLOOR_REST: f64 = 0.125;
 /// The splits a cell may take.
 const MAX_DEPTH: u32 = 60;
 /// The patches a cell over a break line may meet before it is enclosed as the whole line.
@@ -527,6 +534,9 @@ struct Cell {
     rem: f64,
     /// Whether the remainder asks for a split along `t` (else `s`).
     split_t: bool,
+    /// Whether no split narrows it: the last along `t` left it as wide as it was, or it refines
+    /// no further and may hold a corner at no float ([`loose`]). See [`Engine::floored`].
+    stuck: bool,
 }
 
 /// A heap entry: the widest first, then the oldest.
@@ -1474,15 +1484,13 @@ struct Engine<'a, 'm> {
     /// in or out times the epsilon, summed; a cell once huge and then refined away can
     /// leave the sums far from the cells', and they are summed afresh when it shows.
     drift: f64,
-    /// The width of the cells that refine no further and may hold a corner at no float
-    /// ([`Corners`]), summed in floats: about what refining cannot take away. It proves
-    /// nothing of the enclosures to come, and only ends a search for a width.
-    stuck: f64,
     /// The curves' recent coefficient sets.
     memo: Memo<'a>,
     /// Each face's knot spans' ranges of `(z0 - z) J` read so far ([`span_g`]), by face and
     /// span: a bracketed cell's parts read them at every split.
     spans: BTreeMap<(usize, usize, usize), Option<Ivl>>,
+    /// The width asked for, where one is.
+    asked: Option<f64>,
     /// The strips' runs evaluated.
     #[cfg(test)]
     runs_read: usize,
@@ -1575,6 +1583,7 @@ impl<'a> Engine<'a, '_> {
                 value: Ivl::whole(),
                 rem: 0.0,
                 split_t: true,
+                stuck: false,
             };
             self.evaluate(&mut cell)?;
             out.push(cell);
@@ -1609,6 +1618,7 @@ impl<'a> Engine<'a, '_> {
                     value,
                     rem: 0.0,
                     split_t: true,
+                    stuck: false,
                 });
                 Ok(())
             }
@@ -1654,6 +1664,7 @@ impl<'a> Engine<'a, '_> {
             value: Ivl::whole(),
             rem: 0.0,
             split_t: true,
+            stuck: false,
         };
         self.evaluate(&mut cell)?;
         let i = self.cells.len();
@@ -1835,7 +1846,25 @@ impl<'a> Engine<'a, '_> {
             u = ut;
             (va, vb, vr, (on_u, on_v)) = reads(u, vt);
         }
+        let hits = match (trace, p.path) {
+            (Trace::Trim, Path::Curve(c)) => line_hits(c, t0, t1),
+            _ => 1.0,
+        };
+        let mut brink = None;
         if on_u || on_v {
+            self.charge(face, 1)?;
+            let du = trace
+                .coeffs(&mut self.memo, &p, Ivl::new(t0, t1), 1)
+                .get(1)
+                .map_or(Ivl::whole(), |c| c[0]);
+            let run = Run {
+                u: mag(du) * (Ivl::from(t1) - Ivl::from(t0)),
+                v: mag(vb - va) * (Ivl::from(s1) - Ivl::from(s0)),
+                hits,
+            };
+            brink = past_a_brink(fc, flux, (u, vr), &run)?;
+        }
+        if (on_u || on_v) && brink.is_none() {
             // Over a line where the surface may not be smooth: the integrand's range,
             // hulled over each patch the cell meets, times the cell's area.
             // Along `t` when `u` is on the line, or when `v` is and its range over the cell
@@ -1930,7 +1959,8 @@ impl<'a> Engine<'a, '_> {
             };
             return Ok(());
         }
-        let near = Point2::new(u.mid(), vr.mid());
+        let (near, past) =
+            brink.unwrap_or_else(|| (Point2::new(u.mid(), vr.mid()), Ivl::from(0.0)));
         let sm = s0 + (s1 - s0) / 2.0;
         let (mut taylor, mut rem) = (Ivl::from(0.0), Ivl::from(0.0));
         let (mut wt, mut ws) = (0.0, 0.0);
@@ -1957,7 +1987,10 @@ impl<'a> Engine<'a, '_> {
             ws += part.3;
             from = to;
         }
-        let value = (taylor + rem) * Ivl::from(p.sign * w) + sliver;
+        let mut value = (taylor + rem) * Ivl::from(p.sign * w) + sliver;
+        if past.hi != 0.0 {
+            value = value + either_way(past, w);
+        }
         cell.value = if value.is_finite() {
             value
         } else {
@@ -2352,8 +2385,8 @@ impl<'a> Engine<'a, '_> {
         } else {
             1.0
         };
-        let smooth = !(coarse || tears) && past.as_ref().is_some_and(|p| p.off.hi == 0.0);
-        if !smooth {
+        // Each patch the cell meets read over its own part.
+        let by_parts = |memo: &mut Memo<'a>| -> Result<Ivl, MassError> {
             let (d0, d1) = largest(memo, boxed, 1)?;
             let gap = if tears || step.hi > 0.0 {
                 d0 * get(0)
@@ -2368,12 +2401,15 @@ impl<'a> Engine<'a, '_> {
             } else {
                 Ivl::from(reach)
             };
-            cell.value = within(far * (gap * (cp + d1) + d0 * step * Ivl::from(hits / 2.0)));
-        }
+            Ok(within(
+                far * (gap * (cp + d1) + d0 * step * Ivl::from(hits / 2.0)),
+            ))
+        };
         // The formula of one patch over the whole cell, though the cell pass some lines: a
         // cell that ends on a line, or whose pcurve runs along one, has its range's rounding
         // straddle it however far it is split, and by the bound above it would not narrow.
         let Some(past) = past.filter(|_| !(coarse || tears)) else {
+            cell.value = by_parts(memo)?;
             return Ok(());
         };
         let (gap, slope, most) = taylor(memo, &past.own)?;
@@ -2404,13 +2440,20 @@ impl<'a> Engine<'a, '_> {
             bound
         };
         // Both are of the strip to the formula, not to the surface.
+        let own = value;
         if past.off.hi != 0.0 {
             let (r, run) = (Ivl::from(reach) + past.off, cp + slope + past.turn);
             let len = Ivl::from(t1) - Ivl::from(t0);
             let off = strays(past.off, past.turn, (past.step, hits), most, run, r, len);
             value = value + either_way(off, w);
         }
-        cell.value = intersect(cell.value, value);
+        // perf: a second reading only where what the formula leaves out is most of the value.
+        if past.off.hi != 0.0
+            && (!value.is_finite() || value.hi - value.lo > 2.0 * (own.hi - own.lo))
+        {
+            value = intersect(by_parts(memo)?, value);
+        }
+        cell.value = value;
         Ok(())
     }
 
@@ -2496,6 +2539,7 @@ impl<'a> Engine<'a, '_> {
             value: Ivl::whole(),
             rem: 0.0,
             split_t: true,
+            stuck: false,
         };
         self.strip(&mut cell, face, strip)?;
         Ok(cell)
@@ -2603,9 +2647,27 @@ impl<'a> Engine<'a, '_> {
         );
         self.evaluate(&mut x)?;
         self.evaluate(&mut y)?;
+        let width = |c: &Cell| c.value.hi - c.value.lo;
+        x.stuck = c.depth >= STUCK_DEPTH
+            && width(&c).is_finite()
+            && width(&x) + width(&y) > STUCK * width(&c);
+        y.stuck = x.stuck;
         self.replace(i, x);
         self.insert(y);
         Ok(true)
+    }
+
+    /// Whether what no split narrows is wider than `asked`, and the rest is small beside it: the
+    /// corners' bound, the lines' slips in it, and the stuck cells (a trim along a line that its
+    /// rounding passes, a corner of a moved pcurve at no float). More cells would
+    /// only spend work, to [`CELL_BUDGET`].
+    fn floored(&self, asked: f64) -> bool {
+        let (mut fixed, mut rest) = (2.0 * self.set.corners, 0.0);
+        for c in &self.cells {
+            let sum = if c.stuck { &mut fixed } else { &mut rest };
+            *sum += c.value.hi - c.value.lo;
+        }
+        fixed > asked && rest <= FLOOR_REST * fixed
     }
 
     fn insert(&mut self, c: Cell) {
@@ -2639,20 +2701,21 @@ impl<'a> Engine<'a, '_> {
 
     /// Refines until `done` holds of the enclosure, the cell cap, or the floor.
     fn run(&mut self, done: impl Fn(Ivl) -> bool) -> Result<(Ivl, Settle), MassError> {
-        self.run_unless(done, |_, _, _| false)
+        self.run_unless(done, |_, _| false)
     }
 
-    /// [`Engine::run`], ended as at the floor once `spent(inner, corners, stuck)` says, of the
-    /// enclosure without the caps' bound, of that bound and of [`Engine::stuck`], that no
-    /// refinement can bring about `done`.
+    /// [`Engine::run`], ended as at the floor once `spent(inner, corners)` says, of the
+    /// enclosure without the caps' bound and of that bound, that no refinement can bring about
+    /// `done`, or [`Engine::floored`] that none brings about the width asked.
     fn run_unless(
         &mut self,
         done: impl Fn(Ivl) -> bool,
-        spent: impl Fn(Ivl, f64, f64) -> bool,
+        spent: impl Fn(Ivl, f64) -> bool,
     ) -> Result<(Ivl, Settle), MassError> {
         let mut best = self.total();
         let (mut next_check, mut next_resum) = (0, 0);
         let mut next_spent = 0;
+        let mut next_floor = 0;
         loop {
             if self.drift > 1e-9 * (1.0 + self.lo.abs().max(self.hi.abs()))
                 && self.cells.len() >= next_resum
@@ -2669,14 +2732,20 @@ impl<'a> Engine<'a, '_> {
                 next_check = self.cells.len() + self.cells.len() / 8 + 1;
             }
             let quick = Ivl::new(self.lo + self.set.whole.lo, self.hi + self.set.whole.hi);
-            if self.open == 0
-                && spent(quick, self.set.corners, self.stuck)
-                && self.cells.len() >= next_spent
-            {
-                if spent(self.inner(), self.set.corners, self.stuck) {
+            if self.open == 0 && spent(quick, self.set.corners) && self.cells.len() >= next_spent {
+                if spent(self.inner(), self.set.corners) {
                     return Ok((intersect(best, self.total()), Settle::Floor));
                 }
                 next_spent = self.cells.len() + self.cells.len() / 8 + 1;
+            }
+            if let Some(asked) = self.asked
+                && self.open == 0
+                && self.cells.len() >= next_floor
+            {
+                if self.floored(asked) {
+                    return Ok((intersect(best, self.total()), Settle::Floor));
+                }
+                next_floor = self.cells.len() + self.cells.len() / 8 + 1;
             }
             if self.cells.len() >= CELL_BUDGET {
                 return Ok((intersect(best, self.total()), Settle::CellCap));
@@ -2698,8 +2767,11 @@ impl<'a> Engine<'a, '_> {
             if !current {
                 continue;
             }
-            if !self.refine(e.cell)? && self.holds_corner(e.cell) {
-                self.stuck += e.width;
+            if !self.refine(e.cell)?
+                && self.holds_corner(e.cell)
+                && let Some(c) = self.cells.get_mut(e.cell)
+            {
+                c.stuck = true;
             }
         }
     }
@@ -2891,6 +2963,71 @@ fn overrun(s: &Surface, (u, v): (Ivl, Ivl), (du, dv): (Ivl, Ivl), slips: [f64; 2
         turn,
         step,
     })
+}
+
+/// How far a span cell's trace and its `s` run at most, `int |u'| dt` and `|b - a| ds`, and how
+/// often its trace crosses one line at most ([`line_hits`]).
+struct Run {
+    u: Ivl,
+    v: Ivl,
+    hits: f64,
+}
+
+/// For a span cell over the box `[u] x [v]` that passes each of its lines by no more than a
+/// rounding: the place whose patch's formula stands for the surface over all of it, and how much
+/// of the flux that leaves out at most. `None` where a line is passed by more.
+///
+/// The flux is `int g(u, v) du dv`, `g = (z0 - z) (x_u y_v - x_v y_u)`: over the part of the box
+/// past a line it is wrong by the two formulas' `g` apart, times that part's area as the cell runs
+/// over it. A trim along a line passes it by a rounding however far the cell is split, and by the
+/// range over each patch such a cell would narrow only as fast as it is halved.
+fn past_a_brink(
+    face: Face<'_>,
+    flux: Flux,
+    (u, v): (Ivl, Ivl),
+    run: &Run,
+) -> Result<Option<(Point2, Ivl)>, MassError> {
+    let s = face.surface();
+    let Some(parts) = patches(s, u, v) else {
+        return Ok(None);
+    };
+    let holds = |x: Ivl, m: f64| x.lo <= m && m <= x.hi;
+    let own = (parts.iter()).find(|q| holds(q.u, u.mid()) && holds(q.v, v.mid()));
+    let Some(own) = own else {
+        return Ok(None);
+    };
+    let brink = |axis, x: Ivl| {
+        let long = patch::net_of(s).map_or(1.0, |n| {
+            let (a, b) = n.knot_vector(axis).ends();
+            b - a
+        });
+        let width = Ivl::from(x.hi) - Ivl::from(x.lo);
+        (width.hi <= scx_num::domain::cut_rounding(long, x.lo)).then_some(width)
+    };
+    let g = |q: &Patch, near: Point2| -> Result<Ivl, MassError> {
+        let (x, y) = (Ser::<SMALL>::var_t(q.u, 1), Ser::var_s(q.v, 1));
+        Ok(Engine::integrand(&eval(face, &x, &y, near)?, flux, false).at(0, 0))
+    };
+    let mut out = Ivl::from(0.0);
+    for q in &parts {
+        let (on_u, on_v) = (q.u != own.u, q.v != own.v);
+        let area = if on_u {
+            let Some(past) = brink(ParamAxis::U, q.u) else {
+                return Ok(None);
+            };
+            let ran = past * Ivl::from(run.hits);
+            run.v * if ran.hi < run.u.hi { ran } else { run.u }
+        } else if on_v {
+            let Some(past) = brink(ParamAxis::V, q.v) else {
+                return Ok(None);
+            };
+            run.u * if past.hi < run.v.hi { past } else { run.v }
+        } else {
+            continue;
+        };
+        out = out + mag(g(q, q.near())? - g(q, own.near())?) * area;
+    }
+    Ok(out.is_finite().then(|| (own.near(), out)))
 }
 
 /// How far a knot line that `x` reaches along `axis` may lie from its place, by rounding, on the
@@ -3239,11 +3376,10 @@ enum Start {
 }
 
 /// What an enclosure is refined for.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Goal {
-    /// A width: refining is worth its cost to the end, unless corners at no float seem to
-    /// leave it wider than asked and most of what is left is theirs.
-    Width,
+    /// This width: refining is worth its cost until it is out of reach ([`Engine::floored`]).
+    Width(f64),
     /// A sign, and what is asked only of a decided one: over once [`signless`].
     Sign,
 }
@@ -3280,16 +3416,13 @@ fn settle(
         0.0
     };
     let done = |x: Ivl| done(padded(x, pad));
-    let spent = |inner: Ivl, corners: f64, stuck: f64| match goal {
-        Goal::Sign => signless(inner, corners, pad),
-        // By these sums the rest refined to the end would about halve the width at most: a
-        // reason to stop, not a bound of what could come. perf: such a body went
-        // on to the cell cap, some seconds.
-        Goal::Width => {
-            stuck > 0.0 && inner.hi - inner.lo <= 2.0 * stuck && !done(Ivl::new(0.0, stuck))
-        }
+    let spent = |inner: Ivl, corners: f64| goal == Goal::Sign && signless(inner, corners, pad);
+    let asked = match goal {
+        // At zero, what is asked is the narrowest.
+        Goal::Width(w) if w > 0.0 => Some(w - 2.0 * pad),
+        _ => None,
     };
-    let (v, settle, cells) = settle_nets(faces, budget, stop, (nets, start), done, spent)?;
+    let (v, settle, cells) = settle_nets(faces, budget, stop, (nets, start, asked), done, spent)?;
     Ok((padded(v, pad), settle, cells))
 }
 
@@ -3298,12 +3431,13 @@ fn settle_nets(
     faces: &[(Face<'_>, f64)],
     budget: &mut Budget,
     stop: &Stop,
-    (nets, start): (Nets, Start),
+    (nets, start, asked): (Nets, Start, Option<f64>),
     done: impl Fn(Ivl) -> bool,
-    spent: impl Fn(Ivl, f64, f64) -> bool,
+    spent: impl Fn(Ivl, f64) -> bool,
 ) -> Result<(Ivl, Settle, usize), MassError> {
     let (v, settle, cells, recharted) = {
         let mut e = engine(faces, Meter::new(budget, stop), nets, true, start)?;
+        e.asked = asked;
         let (v, settle) = e.run_unless(&done, &spent)?;
         (v, settle, e.cells.len(), e.set.recharted)
     };
@@ -3311,6 +3445,7 @@ fn settle_nets(
         return Ok((v, settle, cells));
     }
     let mut e = engine(faces, Meter::new(budget, stop), nets, false, start)?;
+    e.asked = asked;
     let (w, settle) = e.run_unless(&done, &spent)?;
     let both = Ivl::new(v.lo.max(w.lo), v.hi.min(w.hi));
     let settle = if done(both) { Settle::Reached } else { settle };
@@ -3340,9 +3475,9 @@ fn unlaid<'a, 'm>(set: Set<'a>, meter: Meter<'m>) -> Engine<'a, 'm> {
         hi: 0.0,
         open: 0,
         drift: 0.0,
-        stuck: 0.0,
         memo: Memo::new(),
         spans: BTreeMap::new(),
+        asked: None,
         #[cfg(test)]
         runs_read: 0,
     }
@@ -3430,6 +3565,7 @@ fn lay(e: &mut Engine<'_, '_>, start: Start) -> Result<(), MassError> {
                 value: done.unwrap_or(Ivl::whole()),
                 rem: 0.0,
                 split_t: true,
+                stuck: false,
             };
             if done.is_some() {
                 e.insert(cell);
@@ -3998,7 +4134,7 @@ fn enclose(
         budget,
         stop,
         (nets, Start::Spans),
-        Goal::Width,
+        Goal::Width(width),
         |x| x.hi - x.lo <= width,
     )?;
     Ok(VolumeEnclosure {
@@ -4291,7 +4427,7 @@ fn thick_sign_of(
         let mut thin: Option<f64> = None;
         let v = loop {
             let t = thin.unwrap_or(gate);
-            let (v, _) = e.run_unless(|x| decided(x) || inside(x, t), |x, c, _| spent(x, c, t))?;
+            let (v, _) = e.run_unless(|x| decided(x) || inside(x, t), |x, c| spent(x, c, t))?;
             if decided(v) || !inside(v, t) {
                 break v;
             }
@@ -4322,7 +4458,7 @@ fn thick_sign_of(
         let t = thin.unwrap_or(0.0);
         let (w, _) = e.run_unless(
             |x| decided(x) || (thin.is_some() && inside(x, t)),
-            |x, c, _| {
+            |x, c| {
                 if thin.is_some() {
                     spent(x, c, t)
                 } else {
@@ -5546,9 +5682,9 @@ mod tests {
             hi: 0.0,
             open: 0,
             drift: 0.0,
-            stuck: 0.0,
             memo: Memo::new(),
             spans: BTreeMap::new(),
+            asked: None,
             #[cfg(test)]
             runs_read: 0,
         };
@@ -5568,6 +5704,7 @@ mod tests {
             value: Ivl::whole(),
             rem: 0.0,
             split_t: true,
+            stuck: false,
         };
         let mut coarse = span(0.0, 1.0, FIRST_ORDER);
         e.evaluate(&mut coarse).unwrap();
