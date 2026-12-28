@@ -21058,30 +21058,38 @@ fn once_routed(
         proofs: cx.settings.proofs,
         limit: cx.budget().limit(),
         tol,
+        walks: Budget::new(budget.remaining()),
         ..Insert::over(&mut draft, body, plan, asks, &rolls, &caps, reach, cx.stop)
     };
-    ins.whole_spokes()?;
-    // a Mixed corner's vertices off its rails, before any edge finds its ends (row BL65)
-    for (v, p, faces) in points {
-        for f in faces {
-            ins.vertex_at(v, p, Some(f))?;
+    let built = (|| -> Result<_, InsertError> {
+        ins.whole_spokes()?;
+        // a Mixed corner's vertices off its rails, before any edge finds its ends (row BL65)
+        for (v, p, faces) in points {
+            for f in faces {
+                ins.vertex_at(v, p, Some(f))?;
+            }
         }
-    }
-    ins.all(
-        &all,
-        &blends_of,
-        &extra,
-        &setbacks,
-        tol,
-        budget,
-        &mut made,
-        &mut corners,
-    )?;
-    ins.place_short_seam_holes()?;
-    let mut turned = Vec::with_capacity(panels.len());
-    for panel in &panels {
-        turned.push(ins.split_panel(panel, *cx.doc)?);
-    }
+        ins.all(
+            &all,
+            &blends_of,
+            &extra,
+            &setbacks,
+            tol,
+            budget,
+            &mut made,
+            &mut corners,
+        )?;
+        ins.place_short_seam_holes()?;
+        let mut turned = Vec::with_capacity(panels.len());
+        for panel in &panels {
+            turned.push(ins.split_panel(panel, *cx.doc)?);
+        }
+        Ok(turned)
+    })();
+    // what the lookups walked is the operation's, built or not
+    budget.record(ins.walks.used());
+    let turned = built?;
+    budget.charge(0)?;
     let continued = core::mem::take(&mut ins.continued);
     let rail_ends = core::mem::take(&mut ins.rail_ends);
     let leave_ends = core::mem::take(&mut ins.leave_ends);
@@ -22336,26 +22344,34 @@ struct NewVertex {
 /// entry of an id the other is found, nor by a third vertex's: with one of them and a third within
 /// reach of each other no answer is right for every order the three are asked in, so that is
 /// refused with the one of the pair, whichever comes first.
+///
+/// Four passes over `verts` at most, two of them only with an opened line ([`Insert::walked`]).
 fn taken(
     verts: &[NewVertex],
     [at, across]: [VertexId; 2],
-    opened: &[[VertexId; 2]],
+    opened: &Partners,
     skipped: impl Fn(VertexId) -> bool,
     other_end: Option<VertexId>,
     near: impl Fn(&NewVertex) -> Option<f64>,
 ) -> Result<Option<(usize, bool)>, VertexId> {
-    let mut held: Vec<VertexId> = Vec::new();
+    let mut held: BTreeSet<VertexId> = BTreeSet::new();
     if !opened.is_empty() {
-        let of_pair = |v: VertexId| opened.iter().any(|p| p.contains(&v));
-        let close = |id: VertexId| verts.iter().any(|n| n.id == id && near(n).is_some());
+        // the ids within reach, by any entry; then every source each of them has
+        let close: BTreeSet<VertexId> = (verts.iter())
+            .filter(|n| near(n).is_some() && !skipped(n.id))
+            .map(|n| n.id)
+            .collect();
+        let partners = opened.get(&at);
         for n in verts {
-            if n.at == at || skipped(n.id) || !close(n.id) {
+            if n.at == at || !close.contains(&n.id) {
                 continue;
             }
-            if opened.iter().any(|p| p.contains(&at) && p.contains(&n.at)) {
-                held.push(n.id);
-            } else if let Some(v) = [at, n.at].into_iter().find(|&v| of_pair(v)) {
-                return Err(v);
+            if partners.is_some_and(|p| p.contains(&n.at)) {
+                held.insert(n.id);
+            } else if partners.is_some() {
+                return Err(at);
+            } else if opened.contains_key(&n.at) {
+                return Err(n.at);
             }
         }
     }
@@ -22369,6 +22385,18 @@ fn taken(
             .map(|(_, k)| (k, own))
     };
     Ok(nearest(true).or_else(|| nearest(false)))
+}
+
+/// For each vertex an opened line parted ([`crate::touch_strip`]), those it was parted from.
+type Partners = BTreeMap<VertexId, BTreeSet<VertexId>>;
+
+fn partners(pairs: &[[VertexId; 2]]) -> Partners {
+    let mut out = Partners::new();
+    for &[a, b] in pairs {
+        out.entry(a).or_default().insert(b);
+        out.entry(b).or_default().insert(a);
+    }
+    out
 }
 
 /// How far from a new vertex a point may be and still be that vertex (row `PF2639`).
@@ -22582,7 +22610,11 @@ struct Insert<'a> {
     seams_ended: Vec<VertexId>,
     /// The vertices made where a seam leaves the strip inside a rail (row `PF7074`): no other
     /// point is taken for one of them, however near.
-    exit_verts: Vec<VertexId>,
+    exit_verts: BTreeSet<VertexId>,
+    /// Row `PF10807`: the vertices an opened line parted ([`taken`]).
+    opened: Partners,
+    /// What the lookups for them walked, on a grant of its own: they have no budget at hand.
+    walks: Budget,
     /// The retries the edges made took on the way: a spoke traced by the general intersector
     /// whose answer owes PF1216's [`Owed::ScxRetry`] ([`corner::SpokePiece::owed`]).
     retried: Vec<Owed>,
@@ -23529,7 +23561,9 @@ impl<'a> Insert<'a> {
             rail_ends: Vec::new(),
             leave_ends: Vec::new(),
             seams_ended: Vec::new(),
-            exit_verts: Vec::new(),
+            exit_verts: BTreeSet::new(),
+            opened: partners(plan.opened()),
+            walks: Budget::unlimited(),
             retried: Vec::new(),
             stood: Vec::new(),
             run_past: Vec::new(),
@@ -28708,9 +28742,7 @@ impl Insert<'_> {
                 Some(id) if id != v => return Err(InsertError::Rib { vertex: ends[1] }),
                 Some(_) => {}
                 // the rail's two ends at one point, one of them parted from another vertex there
-                None if let Some(&v) =
-                    (ends.iter()).find(|v| self.plan.opened().iter().any(|p| p.contains(v))) =>
-                {
+                None if let Some(&v) = (ends.iter()).find(|v| self.opened.contains_key(v)) => {
                     return Err(self.two_at_one(v, p));
                 }
                 None => self.verts.push(NewVertex {
@@ -29515,7 +29547,12 @@ impl Insert<'_> {
             let near = self.vertex_at(vertex, p, None);
             *end = if let Ok(id) = near {
                 id
-            } else if let Err(e @ InsertError::TouchLine { .. }) = near {
+            } else if let Err(
+                e @ (InsertError::TouchLine { .. }
+                | InsertError::Exhausted(_)
+                | InsertError::Stopped),
+            ) = near
+            {
                 return Err(e);
             } else {
                 let id = self.draft.add_vertex(VertexRecord::new(p))?;
@@ -31198,6 +31235,9 @@ impl Insert<'_> {
         reach: Reach,
         apart: Option<VertexId>,
     ) -> Result<VertexId, InsertError> {
+        if !self.opened.is_empty() {
+            self.walked(2 * self.verts.len())?;
+        }
         let whole = self.reach;
         let within = |n: &NewVertex, d: f64| reach.holds(d, n.local, whole);
         let local = match reach {
@@ -31222,7 +31262,7 @@ impl Insert<'_> {
         let found = taken(
             &self.verts,
             [at, across],
-            self.plan.opened(),
+            &self.opened,
             |id| self.exit_verts.contains(&id),
             apart,
             |n| Some((n.point - p).length()).filter(|&d| within(n, d)),
@@ -31266,6 +31306,13 @@ impl Insert<'_> {
             local,
         });
         Ok(id)
+    }
+
+    /// The stop polled and `work` units charged to the insert's own count of what its lookups walk,
+    /// before they do: the build adds it to the operation's budget ([`Self::walks`]).
+    fn walked(&mut self, work: usize) -> Result<(), InsertError> {
+        self.stop.check().map_err(|_| InsertError::Stopped)?;
+        Ok(self.walks.charge(work as u64)?)
     }
 
     /// The refusal where a new vertex at `p` made for `v`, one of two an opened line parted, would
@@ -31313,7 +31360,7 @@ impl Insert<'_> {
             faces: vec![face],
             local: None,
         });
-        self.exit_verts.push(id);
+        self.exit_verts.insert(id);
         Ok(id)
     }
 
@@ -38070,25 +38117,7 @@ impl Insert<'_> {
     /// `None` where an end's distance is not bounded, or no accuracy holds it: the record is what
     /// lets the two vertices be one.
     fn cover_moved(&mut self, v: VertexId, ends: &[(EdgeId, Which)]) -> Option<()> {
-        let p = self.draft.vertex(v)?.point();
-        let mut worst: Option<(f64, Which)> = None;
-        for &(e, end) in ends {
-            let Some(e) = self.draft.edge(e) else {
-                continue;
-            };
-            let EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
-                continue;
-            };
-            let t = match end {
-                Which::Start => interval.min(),
-                Which::End => interval.max(),
-            };
-            let gap = vertex_curve_gap(p, curve, t).ok()?.upper();
-            if gap > self.res.xsect().mm() && worst.is_none_or(|(w, _)| gap > w) {
-                worst = Some((gap, end));
-            }
-        }
-        worst.map_or(Some(()), |w| record_end(self.draft, v, w))
+        cover_moved(self.draft, self.res.xsect().mm(), v, ends)
     }
 
     /// Row PF4803 (the pin's #26082 rod end rounded by the rod's radius): `rings` where the
@@ -40828,22 +40857,12 @@ fn homed(pc: &Curve2, piece: Extent1d, strip: (Point2, Point2)) -> Option<Curve2
 /// of an edge there ([`vertex_curve_gap`]), where that is past `zone` and past what it
 /// records.
 pub(crate) fn cover_ends(draft: &mut Draft, zone: f64, v: VertexId) {
-    let on: Vec<EdgeId> = (draft.vertex(v).into_iter())
-        .flat_map(scx_brep::Vertex::edges)
-        .map(scx_brep::Edge::id)
-        .collect();
-    cover_ends_of(draft, zone, v, &on);
-}
-
-/// [`cover_ends`] where the caller knows the edges at `v`, `on`: a draft finds them by its whole
-/// edge table.
-pub(crate) fn cover_ends_of(draft: &mut Draft, zone: f64, v: VertexId, on: &[EdgeId]) {
     let Some(vx) = draft.vertex(v) else {
         return;
     };
     let p = vx.point();
     let mut worst: Option<(f64, Which)> = None;
-    for e in on.iter().filter_map(|&e| draft.edge(e)) {
+    for e in vx.edges() {
         let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
             continue;
         };
@@ -40867,6 +40886,36 @@ pub(crate) fn cover_ends_of(draft: &mut Draft, zone: f64, v: VertexId, on: &[Edg
         // an accuracy that cannot be held is left as it was
         let _kept = record_end(draft, v, w);
     }
+}
+
+/// Records at vertex `v` how far it stands from each of `ends`, moved to it or changed, where that is
+/// past `least`. An edge no longer in the draft has no end. `None` where an end's distance is not
+/// bounded, or no accuracy holds it.
+pub(crate) fn cover_moved(
+    draft: &mut Draft,
+    least: f64,
+    v: VertexId,
+    ends: &[(EdgeId, Which)],
+) -> Option<()> {
+    let p = draft.vertex(v)?.point();
+    let mut worst: Option<(f64, Which)> = None;
+    for &(e, end) in ends {
+        let Some(e) = draft.edge(e) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
+            continue;
+        };
+        let t = match end {
+            Which::Start => interval.min(),
+            Which::End => interval.max(),
+        };
+        let gap = vertex_curve_gap(p, curve, t).ok()?.upper();
+        if gap > least && worst.is_none_or(|(w, _)| gap > w) {
+            worst = Some((gap, end));
+        }
+    }
+    worst.map_or(Some(()), |w| record_end(draft, v, w))
 }
 
 /// Raises vertex `v`'s recorded accuracy to `upper`, a certified bound on how far it stands from
@@ -47397,6 +47446,89 @@ mod touch_place_tests {
         assert!(two[0] != two[1] && two[..2] == two[2..], "{two:?}");
     }
 
+    /// A long list of vertices far off, one pair opened, and a late entry that gives a near id another
+    /// source: each entry is measured a fixed number of times, and through the insert the walk is
+    /// paid for and polled before it is made.
+    #[test]
+    fn a_long_miss_beside_an_opened_line_is_walked_once() {
+        use core::sync::atomic::Ordering::Relaxed;
+        const MANY: usize = 20_000;
+        let (body, rail, _) = plate(0.0, false);
+        let ids: Vec<VertexId> = body.vertices().map(scx_brep::Vertex::id).take(5).collect();
+        let &[a, b, c, x, y] = ids.as_slice() else {
+            panic!("five vertices")
+        };
+        let entry = |at: VertexId, id: VertexId, d: f64| NewVertex {
+            at,
+            id,
+            point: Point3::new(d, 0.0, 0.0),
+            faces: Vec::new(),
+            local: None,
+        };
+        let mut verts = vec![entry(a, x, 0.0)];
+        verts.extend((0..MANY).map(|_| entry(c, y, 5.0)));
+        let reads = core::sync::atomic::AtomicUsize::new(0);
+        let ask = |verts: &[NewVertex]| {
+            reads.store(0, Relaxed);
+            taken(
+                verts,
+                [b, b],
+                &partners(&[[a, b]]),
+                |_| false,
+                None,
+                |n| {
+                    reads.fetch_add(1, Relaxed);
+                    (n.point.x <= 1.0).then_some(n.point.x)
+                },
+            )
+        };
+        assert_eq!(ask(&verts), Ok(None));
+        assert!(
+            reads.load(Relaxed) <= 3 * verts.len(),
+            "{}",
+            reads.load(Relaxed)
+        );
+        // the near id has the third vertex for a source too, said last and far off
+        verts.push(entry(c, x, 5.0));
+        assert_eq!(ask(&verts), Err(b));
+        assert!(
+            reads.load(Relaxed) <= 3 * verts.len(),
+            "{}",
+            reads.load(Relaxed)
+        );
+
+        let far = body
+            .edges()
+            .map(scx_brep::Edge::id)
+            .find(|&e| e != rail)
+            .unwrap();
+        let asks = [BlendAsk {
+            edges: vec![far],
+            size: crate::Size::Radius(Length::from_mm(0.1)),
+            section: scx_surface::blend::Section::Circle,
+        }];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let tol = body.resolution().approx();
+        let mut plan = crate::plan::plan(&body, &asks, tol, &mut budget, &stop).unwrap();
+        plan.open(&[[a, b]]);
+        let rolls = OverflowPlan::default();
+        let mut draft = body.edit();
+        let reach = vertex_reach(tol.mm(), 0.0);
+        let mut ins = Insert::over(&mut draft, &body, &plan, &asks, &rolls, &[], reach, &stop);
+        let face = body.edge(rail).unwrap().fins().next().unwrap().face;
+        ins.verts = (0..MANY).map(|_| entry(c, y, 5.0)).collect();
+        let work = 2 * MANY as u64;
+        let mut at = |grant: u64| {
+            ins.walks = Budget::new(grant);
+            ins.vertex_at(b, Point3::ORIGIN, Some(face))
+        };
+        assert!(matches!(at(work - 1), Err(InsertError::Exhausted(_))));
+        stop.set();
+        assert!(matches!(at(work), Err(InsertError::Stopped)));
+        assert_eq!(ins.walks.used(), 0);
+        assert_eq!(ins.verts.len(), MANY);
+    }
+
     /// [`two_vertices_an_opening_parted_are_never_one`] where a bridge joins two of the three:
     /// that arm asks the same, and two parted ones a bridge joins stay two as well.
     #[test]
@@ -47419,7 +47551,7 @@ mod touch_place_tests {
                 let found = taken(
                     &verts,
                     [at, across],
-                    &[[a, b]],
+                    &partners(&[[a, b]]),
                     |_| false,
                     None,
                     |_| Some(0.0),

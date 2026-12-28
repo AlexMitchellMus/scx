@@ -194,13 +194,7 @@ fn sewn(
     stop: &Stop,
 ) -> (Result<Brep, crate::InsertError>, u64) {
     let mut budget = Budget::new(limit);
-    let mut on = super::Sewing {
-        body: &opened.body,
-        d: opened.body.edit(),
-        meets: std::collections::BTreeMap::new(),
-        budget: &mut budget,
-        stop,
-    };
+    let mut on = super::Sewing::of(&opened.body, &mut budget, stop);
     for s in &opened.strips {
         match s.sewn(&mut on) {
             Ok(()) => {}
@@ -295,30 +289,37 @@ fn a_dense_miss_is_paid_for() {
     ));
 }
 
+/// Whether `curve`'s points at `s` and `t` are one end, `None` where that is refused, under `limit`
+/// units; and the units used.
+fn one(
+    curve: &Curve,
+    [s, t]: [f64; 2],
+    limit: u64,
+    stop: &Stop,
+) -> (Result<Option<bool>, crate::InsertError>, u64) {
+    let (b, _) = touching();
+    let strip = super::Strip {
+        curve: curve.clone(),
+        layers: Vec::new(),
+        split: Vec::new(),
+        pairs: Vec::new(),
+        refused: crate::InsertError::Full,
+    };
+    let mut budget = Budget::new(limit);
+    let got = match strip.one(&mut super::Sewing::of(&b, &mut budget, stop), s, t) {
+        Ok(one) => Ok(Some(one)),
+        Err(super::Unsewn::Refused) => Ok(None),
+        Err(super::Unsewn::Cut(e)) => Err(e),
+    };
+    (got, budget.used())
+}
+
 /// Two ends are one by the line between them, not by how near they are: a circle all but closed has
 /// its ends at one point and all of itself between them. Exactly the resolution stays.
 #[test]
 fn ends_are_one_only_with_nothing_between_them() {
-    let (b, _) = touching();
     let stop = Stop::new();
-    let one = |curve: Curve, s: f64, t: f64| {
-        let strip = super::Strip {
-            curve,
-            layers: Vec::new(),
-            split: Vec::new(),
-            pairs: Vec::new(),
-            refused: crate::InsertError::Full,
-        };
-        let mut budget = Budget::unlimited();
-        let mut on = super::Sewing {
-            body: &b,
-            d: b.edit(),
-            meets: std::collections::BTreeMap::new(),
-            budget: &mut budget,
-            stop: &stop,
-        };
-        strip.one(&mut on, s, t).ok()
-    };
+    let one = |curve: Curve, s: f64, t: f64| one(&curve, [s, t], u64::MAX, &stop).0.unwrap();
     let frame = scx_num::frame::Frame::new(
         Point3::new(0.0, 0.0, 0.0),
         Vec3::new(0.0, 0.0, 1.0),
@@ -336,4 +337,93 @@ fn ends_are_one_only_with_nothing_between_them() {
     assert_eq!(one(round.clone(), 0.0, 1.9e-6), Some(true));
     assert_eq!(one(round.clone(), 0.0, 2.1e-6), Some(false));
     assert_eq!(one(round, 1.0, 1.0), Some(true));
+}
+
+/// A line of 16,384 spans: ends apart are told by their points alone, near ones with no more than a
+/// few spans between them by those, and near ones with many are refused with none read. What is read
+/// is paid for first, and the stop asked.
+#[test]
+fn a_dense_line_is_not_read_through() {
+    const SPANS: u32 = 16_384;
+    let dense = |long: f64| {
+        let at = |i: u32| f64::from(i) / f64::from(SPANS);
+        let mut knots = vec![0.0];
+        knots.extend((0..=SPANS).map(at));
+        knots.push(1.0);
+        let points = (0..=SPANS).map(|i| [long * at(i), 0.0, 0.0]).collect();
+        let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+        Curve::Nurbs(std::sync::Arc::new(
+            scx_nurbs::NurbsCurve::new(knots, points, None).unwrap(),
+        ))
+    };
+    let stop = Stop::new();
+    let long = dense(1.0);
+    assert_eq!(one(&long, [0.0, 1.0], 1, &stop), (Ok(Some(false)), 1));
+    assert_eq!(
+        one(&long, [0.5, 0.5 + 9e-6], 65, &stop),
+        (Ok(Some(true)), 65)
+    );
+    assert!(matches!(
+        one(&long, [0.5, 0.5 + 9e-6], 64, &stop).0,
+        Err(crate::InsertError::Exhausted(_))
+    ));
+    // all of it thinner than the resolution
+    assert_eq!(one(&dense(5e-6), [0.0, 1.0], 1, &stop), (Ok(None), 1));
+    stop.set();
+    for t in [1.0, 0.5 + 9e-6] {
+        let got = one(&long, [0.5, t], u64::MAX, &stop);
+        assert!(matches!(got, (Err(crate::InsertError::Stopped), 0)), "{t}");
+    }
+}
+
+/// An end cut short of its vertex raises what the vertex records, though it stays that vertex's; one
+/// whose distance is not bounded refuses the strip. An end nothing moved is not asked.
+#[test]
+fn a_moved_end_is_covered_or_the_strip_is_refused() {
+    const CUT: f64 = 1e-3;
+    let (b, _) = touching();
+    let stop = Stop::new();
+    let far = Point3::new(1.0, 0.0, 0.0);
+    let line = between(&b, [Point3::new(0.0, 0.0, 0.0), far]);
+    let edge = b.edge(line).unwrap();
+    let scx_brep::EdgeShape::Curve { interval, .. } = edge.shape() else {
+        panic!("a line")
+    };
+    let whole = *interval;
+    let (cut, v) = if edge.end().point() == far {
+        (
+            [whole.min(), whole.max() - CUT * whole.length()],
+            edge.end().id(),
+        )
+    } else {
+        (
+            [whole.min() + CUT * whole.length(), whole.max()],
+            edge.start().id(),
+        )
+    };
+    let cut = scx_num::extent1d::Extent1d::new(cut[0], cut[1]).unwrap();
+    // what the vertex records after, where it stands `aside`; `None` where that is refused
+    let run = |over: scx_num::extent1d::Extent1d, aside: f64| {
+        let mut budget = Budget::unlimited();
+        let mut on = super::Sewing::of(&b, &mut budget, &stop);
+        on.d.vertex_mut(v).unwrap().point = Point3::new(aside, 0.0, 0.0);
+        let done = on.narrow(line, over).and_then(|()| on.cover());
+        match done {
+            Ok(()) => {
+                Some((on.d.vertex(v).unwrap().accuracy()).map_or(0.0, |r| r.acc.length().mm()))
+            }
+            Err(super::Unsewn::Refused) => None,
+            Err(super::Unsewn::Cut(e)) => panic!("{e:?}"),
+        }
+    };
+    let had = b
+        .vertex(v)
+        .unwrap()
+        .accuracy()
+        .map_or(0.0, |r| r.acc.length().mm());
+    assert!(had < CUT);
+    let raised = run(cut, 1.0).unwrap();
+    assert!((raised - CUT).abs() < 1e-9, "{raised}");
+    assert_eq!(run(cut, 1e200), None);
+    assert_eq!(run(whole, 1e200), Some(had));
 }

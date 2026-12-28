@@ -39,7 +39,7 @@
 //! Between any two of the ends, the edges still there are zipped, two neighbours to one over the
 //! stretch both have, which takes the strip between them; ends are one where the line between them
 //! is proved thinner than the resolution, and the vertex kept records how far off it those moved to
-//! it end; where a chain has taken its round's edge, what is left lies between `W` and what stands
+//! it, or cut shorter there, end, or the strip is refused; where a chain has taken its round's edge, what is left lies between `W` and what stands
 //! on the other side. The opened body never leaves this module's callers.
 //!
 //! **What is refused as the touch line** ([`InsertError::TouchLine`], with `P` as the caller has
@@ -63,15 +63,17 @@ use scx_brep::{
 };
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Recorded;
+use scx_num::cert::{Basis, EdgeEnd as Which, Recorded};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::SurfaceError;
+use scx_surface::{SurfaceError, vertex_curve_gap};
 
 use crate::chain::ROUNDING;
 use crate::plan::{Bend, BlendAsk, Character, character};
@@ -135,9 +137,11 @@ fn pay(work: usize, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError>
     Ok(budget.charge(work as u64)?)
 }
 
-/// How many uses the loops of a face have: what a walk over them, or a copy, costs.
-fn uses(f: &FaceRecord) -> usize {
-    f.loops.iter().map(|l| l.uses.len()).sum()
+/// A walk over the uses of a face, or a copy of them, paid for: its loops before they are counted
+/// over, then what they hold.
+fn pay_uses(f: &FaceRecord, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+    pay(f.loops.len(), budget, stop)?;
+    pay(f.loops.iter().map(|l| l.uses.len()).sum(), budget, stop)
 }
 
 /// The two faces of an open edge between two; `None` for any other edge.
@@ -335,7 +339,7 @@ fn facing(
         let mut read: Option<(Vec3, f64)> = None;
         for side in SIDES {
             let (Some(n), Some([a, b])) = (
-                s.normal(foot, side).map(|n| n.as_vec()),
+                s.normal(foot, side).map(scx_num::math::UnitVec3::as_vec),
                 s.principal_curvatures(foot, side),
             ) else {
                 continue;
@@ -508,7 +512,9 @@ pub(crate) fn open(
             .collect();
         let rounds = (line.ends.iter().flatten()).flat_map(|c| c.sides.map(|s| s.round));
         for f in on.iter().copied().chain(rounds) {
-            pay(d.face(f).map_or(0, |f| uses(f.record())), budget, cx.stop)?;
+            if let Some(f) = d.face(f) {
+                pay_uses(f.record(), budget, cx.stop)?;
+            }
         }
         strips.push(drafted(body, &mut d, line).ok_or_else(|| line.refused())?);
         for wall in on {
@@ -521,7 +527,7 @@ pub(crate) fn open(
             .face(wall)
             .map(scx_brep::Face::record)
             .ok_or_else(refused)?;
-        pay(uses(had), budget, cx.stop)?;
+        pay_uses(had, budget, cx.stop)?;
         // every use the wall had keeps its image and its record
         let given: Vec<Given> = (had.loops.iter())
             .flat_map(|l| &l.uses)
@@ -894,13 +900,7 @@ impl Opened {
             corners,
             ends: _,
         } = built;
-        let mut sewing = Sewing {
-            body: &done.body,
-            d: done.body.edit(),
-            meets: BTreeMap::new(),
-            budget,
-            stop: cx.stop,
-        };
+        let mut sewing = Sewing::of(&done.body, budget, cx.stop);
         for strip in self.strips.iter().rev() {
             match strip.sewn(&mut sewing) {
                 Ok(()) => {}
@@ -946,6 +946,8 @@ struct Sewing<'a> {
     d: Draft,
     /// The edges at each vertex the sewing has touched: a draft finds them by its whole edge table.
     meets: BTreeMap<VertexId, Vec<EdgeId>>,
+    /// The ends of edges a strip moved, by the vertex they are at now ([`Self::cover`]).
+    moved: BTreeMap<VertexId, Vec<(EdgeId, Which)>>,
     budget: &'a mut Budget,
     stop: &'a Stop,
 }
@@ -953,38 +955,63 @@ struct Sewing<'a> {
 /// A piece of a layer, over its interval.
 type Piece = (EdgeId, Extent1d);
 
-impl Sewing<'_> {
+impl<'a> Sewing<'a> {
+    fn of(body: &'a Brep, budget: &'a mut Budget, stop: &'a Stop) -> Self {
+        Self {
+            body,
+            d: body.edit(),
+            meets: BTreeMap::new(),
+            moved: BTreeMap::new(),
+            budget,
+            stop,
+        }
+    }
+
     fn pay(&mut self, work: usize) -> Result<(), Unsewn> {
         Ok(pay(work, self.budget, self.stop)?)
     }
 
     /// The uses of the faces `edge` lies on paid for.
     fn pay_faces(&mut self, edge: EdgeId) -> Result<(), Unsewn> {
-        let on = self.d.edge(edge).ok_or(Unsewn::Refused)?;
-        let work = (on.fins())
-            .filter_map(|f| self.d.face(f.face))
-            .map(|f| uses(f.record()))
-            .sum();
-        self.pay(work)
+        for fin in self.d.edge(edge).ok_or(Unsewn::Refused)?.fins() {
+            if let Some(f) = self.d.face(fin.face) {
+                pay_uses(f.record(), self.budget, self.stop)?;
+            }
+        }
+        Ok(())
     }
 
-    /// The edges at `v`.
-    fn at(&mut self, v: VertexId) -> &mut Vec<EdgeId> {
-        self.meets.entry(v).or_insert_with(|| {
-            (self.body.vertex(v).into_iter())
+    /// The edges at `v`, a walk over them paid for: each lot of them before it is read, the first
+    /// time they are.
+    fn at(&mut self, v: VertexId) -> Result<&mut Vec<EdgeId>, Unsewn> {
+        const LOT: usize = 64;
+        if let Some(on) = self.meets.get(&v) {
+            pay(on.len(), self.budget, self.stop)?;
+        } else {
+            let mut all = (self.body.vertex(v).into_iter())
                 .flat_map(scx_brep::Vertex::edges)
-                .map(scx_brep::Edge::id)
-                .collect()
-        })
+                .map(scx_brep::Edge::id);
+            let mut on: Vec<EdgeId> = Vec::new();
+            loop {
+                pay(LOT, self.budget, self.stop)?;
+                let had = on.len();
+                on.extend(all.by_ref().take(LOT));
+                if on.len() < had + LOT {
+                    break;
+                }
+            }
+            self.meets.insert(v, on);
+        }
+        self.meets.get_mut(&v).ok_or(Unsewn::Refused)
     }
 
     /// `edge` cut at `t`: the new edge past it.
     fn split(&mut self, edge: EdgeId, t: f64) -> Result<EdgeId, Unsewn> {
         self.pay_faces(edge)?;
         let [_, end] = self.d.edge(edge).ok_or(Unsewn::Refused)?.ends();
-        self.at(end);
+        self.at(end)?;
         let (v, new) = self.d.split_edge(edge, t).map_err(|_| Unsewn::Refused)?;
-        for e in self.at(end) {
+        for e in self.at(end)? {
             if *e == edge {
                 *e = new;
             }
@@ -995,18 +1022,58 @@ impl Sewing<'_> {
 
     /// Vertex `drop` made one with `keep`, its edges' ends moved there.
     fn merge(&mut self, drop: VertexId, keep: VertexId) -> Result<(), Unsewn> {
-        let on = self.at(drop).clone();
-        self.pay(on.len())?;
+        self.at(drop)?;
+        let on = self.meets.remove(&drop).ok_or(Unsewn::Refused)?;
         for &e in &on {
+            let ends = self.d.edge(e).ok_or(Unsewn::Refused)?.ends();
+            for (was, end) in ends.into_iter().zip([Which::Start, Which::End]) {
+                if was == drop {
+                    self.moved.entry(keep).or_default().push((e, end));
+                }
+            }
             re_end(&mut self.d, e, drop, keep).ok_or(Unsewn::Refused)?;
         }
-        self.at(keep).extend(on);
-        self.meets.remove(&drop);
+        self.at(keep)?.extend(on);
+        let zone = self.body.resolution().zone();
         let had = self.d.vertex(drop).and_then(|v| v.accuracy().copied());
         if let Some(v) = self.d.vertex_mut(keep) {
-            v.accuracy = wider(v.accuracy.as_deref(), had.as_ref());
+            v.accuracy = wider(v.accuracy.as_deref(), had.as_ref(), zone);
         }
         self.d.merge_vertex(drop, keep).ok_or(Unsewn::Refused)?;
+        Ok(())
+    }
+
+    /// `edge` over `over`, a part of its interval ([`narrowed`]): an end whose parameter that
+    /// changes is a changed end.
+    fn narrow(&mut self, edge: EdgeId, over: Extent1d) -> Result<(), Unsewn> {
+        self.pay_faces(edge)?;
+        let (was, [start, end]) = match self.d.edge(edge).map(|e| (e.shape(), e.ends())) {
+            Some((Some(EdgeShape::Curve { interval, .. }), ends)) => (*interval, ends),
+            _ => return Err(Unsewn::Refused),
+        };
+        for (v, end, same) in [
+            (start, Which::Start, was.min() == over.min()),
+            (end, Which::End, was.max() == over.max()),
+        ] {
+            if !same {
+                self.moved.entry(v).or_default().push((edge, end));
+            }
+        }
+        narrowed(&mut self.d, edge, over).ok_or(Unsewn::Refused)
+    }
+
+    /// Every end moved to another vertex or to another parameter covered by its vertex's record
+    /// ([`crate::insert::cover_moved`]): one that cannot be refuses the strip.
+    fn cover(&mut self) -> Result<(), Unsewn> {
+        let zone = self.body.resolution().zone().mm();
+        for (v, ends) in core::mem::take(&mut self.moved) {
+            self.pay(ends.len())?;
+            // a vertex that states less than the resolution is held to what it states
+            let least = (self.d.vertex(v).ok_or(Unsewn::Refused)?.accuracy())
+                .and_then(Recorded::stated)
+                .map_or(zone, |a| a.length().mm().min(zone));
+            crate::insert::cover_moved(&mut self.d, least, v, &ends).ok_or(Unsewn::Refused)?;
+        }
         Ok(())
     }
 }
@@ -1017,12 +1084,23 @@ impl Strip {
     fn sewn(&self, on: &mut Sewing<'_>) -> Result<(), Unsewn> {
         let mut over: Vec<Extent1d> = Vec::with_capacity(self.layers.len());
         for &e in &self.layers {
-            match on.body.edge(e).map(|e| e.shape().clone()) {
-                Some(EdgeShape::Curve { curve, interval }) if curve == self.curve => {
-                    over.push(interval);
+            let Some(EdgeShape::Curve { curve, interval }) =
+                on.body.edge(e).map(scx_brep::Edge::shape)
+            else {
+                return Err(Unsewn::Refused);
+            };
+            let same = match (curve, &self.curve) {
+                (Curve::Nurbs(a), Curve::Nurbs(b)) if Arc::ptr_eq(a, b) => true,
+                (Curve::Nurbs(a), Curve::Nurbs(_)) => {
+                    on.pay(a.knots().len())?;
+                    *curve == self.curve
                 }
-                _ => return Err(Unsewn::Refused),
+                _ => *curve == self.curve,
+            };
+            if !same {
+                return Err(Unsewn::Refused);
             }
+            over.push(*interval);
         }
         // the places where layers end, each named by its first parameter
         let mut ends: Vec<f64> = over.iter().flat_map(|x| [x.min(), x.max()]).collect();
@@ -1068,7 +1146,6 @@ impl Strip {
             }
         }
         // the ends at one place are one vertex, the caller's own where one is there
-        let mut kept: Vec<VertexId> = Vec::new();
         for k in 0..places.len() {
             let mut at: Vec<VertexId> = Vec::new();
             let before = k.checked_sub(1).and_then(|j| pieces.get(j));
@@ -1083,9 +1160,6 @@ impl Strip {
             let (&keep, drop) = at.split_first().ok_or(Unsewn::Refused)?;
             for &v in drop {
                 on.merge(v, keep)?;
-            }
-            if !drop.is_empty() {
-                kept.push(keep);
             }
         }
         for row in &pieces {
@@ -1107,55 +1181,69 @@ impl Strip {
             if self.one(on, from, to)? {
                 return Err(Unsewn::Refused);
             }
-            on.pay_faces(keep)?;
-            narrowed(&mut on.d, keep, over).ok_or(Unsewn::Refused)?;
+            on.narrow(keep, over)?;
             for &(drop, _) in drops {
                 on.pay_faces(keep)?;
                 on.pay_faces(drop)?;
-                zip(&mut on.d, keep, drop).ok_or(Unsewn::Refused)?;
+                zip(&mut on.d, keep, drop, on.body.resolution().zone()).ok_or(Unsewn::Refused)?;
             }
         }
-        // what was moved to a vertex ends farther off it than it did: its record says how far
-        let zone = on.body.resolution().zone().mm();
-        for v in kept {
-            let at = on.at(v).clone();
-            on.pay(at.len())?;
-            crate::insert::cover_ends_of(&mut on.d, zone, v, &at);
-        }
-        Ok(())
+        on.cover()
     }
 
     /// Whether the line's points at `s <= t` are one end: the stretch of the line between them, which
     /// the sewing leaves out, proved thinner than the resolution (one of exactly the resolution
-    /// stays). Two points near each other with more of the line between them are two; a stretch
-    /// neither proved is refused.
+    /// stays). Points proved no nearer than that are two, whatever the line is between them. Points
+    /// near each other are two with more of the line between them; a stretch neither proved, or of
+    /// more than `PIECES` knots, is refused before any of it is read.
     fn one(&self, on: &mut Sewing<'_>, s: f64, t: f64) -> Result<bool, Unsewn> {
         const PIECES: usize = 64;
         on.pay(1)?;
         let Some(over) = Extent1d::new(s, t).filter(|x| x.length() > 0.0) else {
             return Ok(true);
         };
-        let thin = on.body.resolution().zone().mm().next_down();
-        match self.curve.length_at_most(over, thin, PIECES) {
+        let zone = on.body.resolution().zone().mm();
+        let at = self.curve.point(s);
+        let off = |t: f64| vertex_curve_gap(at, &self.curve, t).map_err(|_| Unsewn::Refused);
+        // `at` is the line's point at `s` but for its rounding, the first of the two
+        if (Ivl::from(off(t)?.lower()) - Ivl::from(off(s)?.upper())).lo >= zone {
+            return Ok(false);
+        }
+        if let Curve::Nurbs(n) = &self.curve {
+            let k = n.knots();
+            let inside = k.partition_point(|&x| x < t) - k.partition_point(|&x| x <= s);
+            if inside >= PIECES {
+                return Err(Unsewn::Refused);
+            }
+        }
+        on.pay(PIECES)?;
+        match self.curve.length_at_most(over, zone.next_down(), PIECES) {
             Ok(Some(one)) => Ok(one),
             Ok(None) | Err(_) => Err(Unsewn::Refused),
         }
     }
 }
 
-/// The record that holds what both of two do, of two edges or two vertices made one.
-fn wider(a: Option<&Recorded>, b: Option<&Recorded>) -> Option<Arc<Recorded>> {
-    let both = match (a, b) {
-        (Some(a), Some(b)) => Recorded {
-            acc: if a.acc.length().mm() < b.acc.length().mm() {
-                b.acc
-            } else {
-                a.acc
-            },
-            basis: a.basis.join(b.basis),
-        },
+/// The record that holds what both of two do, of two edges or two vertices made one: the larger
+/// length, or the resolution `zone` where one says less than that and the other nothing
+/// ([`Recorded::larger_covers`]).
+fn wider(a: Option<&Recorded>, b: Option<&Recorded>, zone: Length) -> Option<Arc<Recorded>> {
+    let mut both = match (a, b) {
+        (Some(a), Some(b)) => {
+            let (more, less) = if a.acc < b.acc { (b, a) } else { (a, b) };
+            Recorded {
+                acc: more.acc,
+                basis: more.basis.join(less.basis),
+            }
+        }
         (one, other) => *one.or(other)?,
     };
+    if !Recorded::larger_covers(a, b, zone) {
+        both = Recorded {
+            acc: Accuracy::new(zone)?,
+            basis: Basis::Measured.join(both.basis),
+        };
+    }
     Some(Arc::new(both))
 }
 
@@ -1173,7 +1261,7 @@ fn narrowed(d: &mut Draft, edge: EdgeId, over: Extent1d) -> Option<()> {
 }
 
 /// `drop` sewn onto `keep`, the same piece of one curve, the strip between them gone.
-fn zip(d: &mut Draft, keep: EdgeId, drop: EdgeId) -> Option<()> {
+fn zip(d: &mut Draft, keep: EdgeId, drop: EdgeId, zone: Length) -> Option<()> {
     let on = |d: &Draft, e: EdgeId| -> Option<Vec<FaceId>> {
         Some(d.edge(e)?.fins().map(|f| f.face).collect())
     };
@@ -1192,7 +1280,7 @@ fn zip(d: &mut Draft, keep: EdgeId, drop: EdgeId) -> Option<()> {
     rename(d, past, drop, keep)?;
     let had = d.edge(drop)?.accuracy().copied();
     let kept = d.edge_mut(keep)?;
-    kept.accuracy = wider(kept.accuracy.as_deref(), had.as_ref());
+    kept.accuracy = wider(kept.accuracy.as_deref(), had.as_ref(), zone);
     d.merge_edge(drop, keep)?;
     Some(())
 }
