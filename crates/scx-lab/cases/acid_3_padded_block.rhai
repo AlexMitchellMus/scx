@@ -39,7 +39,7 @@
 // The notch at 1e-5 leaves a wall as thick as the resolution along a line; scx closes it there, with a
 // warning (PF8251).
 
-describe("acid_3_padded_block", "Acid test 3: a padded block, drilled, notched 1e-5 from a corner, shelled closed, its outline rounded. Fails today: final, at the shell; it needs its notch's thin wall kept (PF10945) and the rounds beside it (PF11098)");
+describe("acid_3_padded_block", "Acid test 3: a padded block, drilled, notched 1e-5 from a corner, shelled closed, its outline rounded. Fails today: final, at the rounds beside the notch (PF11098)");
 
 let drilled = choice("drilled", "yes", ["yes", "no", "slot"]);
 let threaded = choice("threaded", "no", ["no", "yes"]);      // with the bores
