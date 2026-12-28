@@ -333,7 +333,8 @@ pub(crate) fn rim(face: Face<'_>, meter: &mut Meter<'_>) -> Result<f64, MassErro
     let at = Entity::from(face.id());
     let surface = face.surface();
     let domain = surface.domain();
-    let boundary = pieces_over(face, (domain.u.period(), domain.v.period()), &[])?;
+    let periods = (domain.u.period(), domain.v.period());
+    let boundary = pieces_over(face, periods, &[], |_| Ok(()))?;
     let (mut far, mut length) = (0.0_f64, 0.0);
     for p in &boundary.pieces {
         meter
@@ -352,11 +353,14 @@ pub(crate) fn rim(face: Face<'_>, meter: &mut Meter<'_>) -> Result<f64, MassErro
 }
 
 /// The face's loops as pieces, joined; refuses the windings the integral cannot close. The
-/// trims are the face's own, or `trims`' where one is moved ([`local_trims`]).
+/// trims are the face's own, or `trims`' where one is moved ([`local_trims`]). `count` is told of
+/// each use before it is taken up and of each two ends before they are read, and its error ends the
+/// walk.
 fn pieces_over<'a>(
     face: Face<'a>,
     periods: Periods,
     trims: &'a [Option<Curve2>],
+    mut count: impl FnMut(usize) -> Result<(), MassError>,
 ) -> Result<Boundary<'a>, MassError> {
     let mut trims = trims.iter();
     let id = face.id();
@@ -375,29 +379,31 @@ fn pieces_over<'a>(
             net_u += d.x;
             continue;
         }
-        let curves: Vec<Piece<'_>> = lp
-            .uses()
-            .filter_map(|u| match u.geom() {
-                UseGeom::Pcurve { curve, interval } => Some(Piece {
-                    path: Path::Curve {
-                        curve: match trims.next() {
-                            Some(Some(moved)) => moved,
-                            _ => curve,
-                        },
-                        sign: match u.sense() {
-                            Sense::Forward => 1.0,
-                            Sense::Reversed => -1.0,
-                        },
+        let mut curves: Vec<Piece<'_>> = Vec::new();
+        for u in lp.uses() {
+            count(1)?;
+            let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                continue;
+            };
+            curves.push(Piece {
+                path: Path::Curve {
+                    curve: match trims.next() {
+                        Some(Some(moved)) => moved,
+                        _ => curve,
                     },
-                    lo: interval.min(),
-                    hi: interval.max(),
-                    strip: strip(u),
-                }),
-                UseGeom::Point(_) => None,
-            })
-            .collect();
+                    sign: match u.sense() {
+                        Sense::Forward => 1.0,
+                        Sense::Reversed => -1.0,
+                    },
+                },
+                lo: interval.min(),
+                hi: interval.max(),
+                strip: strip(u),
+            });
+        }
         let (mut wind_u, mut wind_v) = (0.0, 0.0);
         for (i, p) in curves.iter().enumerate() {
+            count(2)?;
             let next = curves.get((i + 1) % curves.len()).unwrap_or(p);
             let (s, e) = (p.start(), p.end());
             let (d, closing) = join(e, next.start(), periods);
@@ -438,7 +444,7 @@ fn pieces_over<'a>(
 
 /// The face's loops as pieces, its trims read in the world ([`pieces_over`]).
 pub(crate) fn pieces(face: Face<'_>, periods: Periods) -> Result<Boundary<'_>, MassError> {
-    pieces_over(face, periods, &[])
+    pieces_over(face, periods, &[], |_| Ok(()))
 }
 
 /// The points a strip's least bend is read at ([`least_bend`]), and the most parts it is first
@@ -2861,8 +2867,9 @@ pub(crate) fn integrate_on(
 }
 
 /// The part of its face's range that a span of a net is looked at up to ([`passed_by`]), or
-/// [`INSIDE`] floats of the greatest parameter that the face reaches, whichever is longer: far from
-/// zero a span of one float is no small part of the range. Longer ones are left to the rules.
+/// [`INSIDE`] floats of the greatest parameter that the face reaches or the net has, whichever is
+/// longer: far from zero a span of one float is no small part of the range, and a face near zero can
+/// read a copy of a net that lies far out, at the net's own floats. Longer ones are left to the rules.
 const PASSED: f64 = 1e-6;
 
 /// The most short spans that a face's error counts ([`passed_by`]).
@@ -2917,11 +2924,18 @@ pub(crate) fn passed_by(
         return Ok(());
     }
     let domain = surface.domain();
-    let short = |over: [(f64, f64); 2]| {
-        let short = over.map(|(lo, hi)| {
-            let float = lo.abs().max(hi.abs()) * f64::EPSILON;
+    let far = [ParamAxis::U, ParamAxis::V].map(|axis| {
+        net_of(surface).map_or(0.0, |n| {
+            let (a, b) = n.knot_vector(axis).ends();
+            a.abs().max(b.abs())
+        })
+    });
+    let short = |[u, v]: [(f64, f64); 2]| {
+        let of = |(lo, hi): (f64, f64), far: f64| {
+            let float = lo.abs().max(hi.abs()).max(far) * f64::EPSILON;
             (PASSED * (hi - lo)).max(INSIDE * float)
-        });
+        };
+        let short = [of(u, far[0]), of(v, far[1])];
         (least[0] <= short[0] || least[1] <= short[1]).then_some(short)
     };
     let whole = |d: ParamDomain| match d {
@@ -2953,7 +2967,9 @@ pub(crate) fn passed_by(
     let Some(short) = short(ranges) else {
         return Ok(());
     };
-    let boundary = pieces(face, (domain.u.period(), domain.v.period()))?;
+    // The trims as they are stored: the attempts' may be moved to the net's origin.
+    let periods = (domain.u.period(), domain.v.period());
+    let boundary = pieces_over(face, periods, &[], |n| toll.add(n))?;
     let samples = usize::try_from(SAMPLES).unwrap_or(usize::MAX) + 1;
     let mut trims = Vec::with_capacity(boundary.pieces.len());
     for p in &boundary.pieces {
@@ -2972,14 +2988,15 @@ pub(crate) fn passed_by(
             .ok_or(MassError::Defect(MassDefect::StepControl { at }))?;
         for (place, [a, b]) in spans {
             pay(1)?;
+            let own = a.abs().max(b.abs()) * f64::EPSILON;
             let mut hidden = 0.0;
             let mut toll = Toll::new(&mut pay);
             // Each trim integrates on its own from the base to where it is.
             for trim in &trims {
                 toll.add(2 * samples)?;
                 hidden += match dir {
-                    Dir::U => trim.across(place, b - a),
-                    Dir::V => trim.along(place, b - a, over),
+                    Dir::U => trim.across(place, b - a, own),
+                    Dir::V => trim.along(place, b - a, own, over),
                 };
             }
             toll.settle()?;
@@ -3062,8 +3079,10 @@ impl Trim {
     /// The part of a span across `u` at `place`, `wide`, that the roundings hide from the trim's
     /// integral: for each time it crosses, or comes as near as its rounding. Between two samples on
     /// one side of the span it can pass it and come back where its range there meets the span: two
-    /// times more.
-    fn across(&self, place: f64, wide: f64) -> f64 {
+    /// times more. `own` is a float of the net's own knots there: the net is read at its own copy,
+    /// whatever copy the trim is on.
+    fn across(&self, place: f64, wide: f64, own: f64) -> f64 {
+        let off = self.off + 4.0 * own;
         let side = |q: &Point2| q.x < place + 0.5 * wide;
         let turns: u32 = (self.at.windows(2).zip(&self.between))
             .map(|(w, x)| match w {
@@ -3072,19 +3091,20 @@ impl Trim {
                 _ => 2,
             })
             .sum();
-        let near = |q: &Point2| (q.x - place).abs() <= self.off + wide;
+        let near = |q: &Point2| (q.x - place).abs() <= off + wide;
         let turns = turns.max(u32::from(self.at.iter().any(near)));
-        f64::from(turns) * (self.off / wide).min(1.0)
+        f64::from(turns) * (off / wide).min(1.0)
     }
 
     /// The part of a span across `v` at `place`, `wide`, that a rule along the trim can pass by, for
-    /// the part of the face's range `over` that the trim goes along.
-    fn along(&self, place: f64, wide: f64, over: (f64, f64)) -> f64 {
+    /// the part of the face's range `over` that the trim goes along; `own` as in [`Trim::across`].
+    fn along(&self, place: f64, wide: f64, own: f64, over: (f64, f64)) -> f64 {
         let (lo, hi) = (self.at.iter()).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), q| {
             (l.min(q.x), h.max(q.x))
         });
         // A rule's last nodes round onto the span's ends where it is few floats long.
-        let floats = wide / (place.abs().max((place + wide).abs()) * f64::EPSILON);
+        let here = place.abs().max((place + wide).abs()) * f64::EPSILON;
+        let floats = wide / here.max(own);
         let part = if floats < INSIDE { 1.0 } else { 4.0 / floats };
         let whole = over.1 - over.0;
         part * if whole > 0.0 { (hi - lo) / whole } else { 1.0 }
@@ -3270,7 +3290,7 @@ fn attempt(
     let periods = (domain.u.period(), domain.v.period());
     let Boundary {
         pieces, corners, ..
-    } = pieces_over(face, periods, &near.trims)?;
+    } = pieces_over(face, periods, &near.trims, |_| Ok(()))?;
 
     // Each piece's samples: the extents, the base, the lengths and the crossings.
     let mut sampled = Vec::with_capacity(pieces.len());
@@ -4831,6 +4851,35 @@ mod tests {
                 // and no more than a few times what a record of the gap itself gives
                 assert!(e.off <= 40.0 * missed, "{what}: {:e} of {missed:e}", e.off);
             }
+        }
+    }
+
+    /// A trim near zero that reads a copy of a net far out, over a wall one float of the net's own
+    /// wide: no place is read inside the wall, however many floats there are on the trim's copy. The
+    /// whole wall counts for a trim across it, and the trim's share for one along it.
+    #[test]
+    fn a_wall_one_float_wide_on_a_far_net_counts_whole_for_a_trim_near_zero() {
+        let trim = |a: [f64; 2], b: [f64; 2]| {
+            let (a, b) = (Point2::new(a[0], a[1]), Point2::new(b[0], b[1]));
+            Trim::of(&Piece {
+                path: Path::Segment { a, d: b - a },
+                lo: 0.0,
+                hi: 1.0,
+                strip: None,
+            })
+        };
+        for base in [8_589_934_592.0_f64, -8_589_934_593.0] {
+            let (a, b) = (base + 0.625, (base + 0.625).next_up());
+            let wide = b - a;
+            assert_eq!(wide, 1.0 / 524_288.0);
+            let own = a.abs().max(b.abs()) * f64::EPSILON;
+            let across = trim([0.3125, 0.0], [0.875, 0.0]);
+            assert_eq!(across.across(0.625, wide, own), 1.0, "{base}");
+            assert!(across.across(0.625, wide, 0.0) < 1e-6);
+            assert_eq!(across.across(0.25, wide, own), 0.0);
+            let along = trim([0.25, 0.3125], [0.75, 0.3125]);
+            assert_eq!(along.along(0.625, wide, own, (0.0, 1.0)), 0.5, "{base}");
+            assert!(along.along(0.625, wide, 0.0, (0.0, 1.0)) < 1e-6);
         }
     }
 }

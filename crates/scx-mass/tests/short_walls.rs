@@ -216,3 +216,37 @@ fn a_wall_over_one_spacing_far_from_zero_is_in_the_volume_s_error() {
     }
     assert!(told > 0);
 }
+
+/// The same net far out with the trims near zero, a whole number of periods away: the trims' copy has
+/// many floats over the wall, the net's own none, and the net is read at its own. Over one spacing the
+/// whole wall, 0.1, is in the error; the volume is within its error, or refused by name.
+#[test]
+fn a_wall_over_one_spacing_of_a_far_net_is_in_the_error_of_a_face_near_zero() {
+    let (x, far) = ([0.3125, 0.5625, 0.375, 0.9375], 8_589_934_592.0_f64);
+    let mut told = 0;
+    for turned in [false, true] {
+        for base in [far, -far - 1.0] {
+            for wide in [1.0, 2.0, 4.0] {
+                let v = volume(
+                    &walled_at(wide / 524_288.0, -base, turned, x, base),
+                    RelAccuracy::new(1e-6).unwrap(),
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                match v {
+                    Ok(v) => {
+                        told += 1;
+                        assert!(
+                            (v.value - 0.575).abs() <= v.error && (wide > 1.0 || v.error > 0.1),
+                            "{base} {turned} {wide}: {v:?}"
+                        );
+                    }
+                    Err(MassError::Defect(MassDefect::StepControl { .. })) => {}
+                    Err(e) => panic!("{base} {turned} {wide}: {e:?}"),
+                }
+            }
+        }
+    }
+    assert!(told > 0);
+}

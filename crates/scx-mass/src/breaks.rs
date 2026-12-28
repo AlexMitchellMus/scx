@@ -338,7 +338,7 @@ pub(crate) type ShortSpan = (f64, [f64; 2]);
 /// over samples can pass by. `None` where there are some and the copies cannot be told
 /// ([`untold`]), and over more than `most`. Each knot looked at counts, and each copy of a span, one
 /// that the range misses too: `pay` is asked at the start and with each [`POLL`] of them, then with
-/// the rest, and its error ends the walk.
+/// the rest, where there is no list too, and its error ends the walk.
 pub(crate) fn short_spans<E>(
     s: &Surface,
     dir: Dir,
@@ -361,29 +361,32 @@ pub(crate) fn short_spans<E>(
         }
         pay(core::mem::take(&mut owed))
     };
-    let mut out = Vec::new();
-    for w in knots.windows(2) {
-        step(&mut pay)?;
-        let [a, b] = *w else { continue };
-        if !(a < b && b - a <= short) {
-            continue;
-        }
-        let Some(copies) = copies.clone() else {
-            return Ok(None);
-        };
-        for m in copies {
+    let found = 'walk: {
+        let mut out = Vec::new();
+        for w in knots.windows(2) {
             step(&mut pay)?;
-            let at = m as f64 * period;
-            if a + at <= hi && lo <= b + at {
-                if out.len() >= most || out.try_reserve(1).is_err() {
-                    return Ok(None);
+            let [a, b] = *w else { continue };
+            if !(a < b && b - a <= short) {
+                continue;
+            }
+            let Some(copies) = copies.clone() else {
+                break 'walk None;
+            };
+            for m in copies {
+                step(&mut pay)?;
+                let at = m as f64 * period;
+                if a + at <= hi && lo <= b + at {
+                    if out.len() >= most || out.try_reserve(1).is_err() {
+                        break 'walk None;
+                    }
+                    out.push((a + at, [a, b]));
                 }
-                out.push((a + at, [a, b]));
             }
         }
-    }
+        Some(out)
+    };
     pay(owed)?;
-    Ok(Some(out))
+    Ok(found)
 }
 
 /// How many cuts of `s` across `dir` lie strictly inside `(lo, hi)`: none where it does not close,
@@ -1438,6 +1441,22 @@ mod tests {
         }
         // Over more periods than are told one by one: none, but where there is no such span.
         assert_eq!(list((0.0, 100.0), usize::MAX, u32::MAX).0, Ok(None));
+        // A refusal pays for what was looked at before it: the knots and copies up to the limit, or
+        // up to the first span. A grant short of that ends it.
+        for (over, most, least) in [((0.0, 30.0), 100, 100), ((0.0, 100.0), usize::MAX, 1)] {
+            let (all, asked, paid) = list(over, most, u32::MAX);
+            assert_eq!((all, asked), (Ok(None), 2));
+            assert!((least..POLL).contains(&paid), "{paid}");
+            let under = |grant: usize| {
+                let mut left = grant;
+                short_spans(&s, Dir::U, over, 1e-13, most, |n| {
+                    left = left.checked_sub(n).ok_or("short")?;
+                    Ok(())
+                })
+            };
+            assert_eq!(under(paid), Ok(None));
+            assert_eq!(under(paid - 1), Err("short"));
+        }
         let long = short_spans(&s, Dir::U, (0.0, 100.0), 1e-17, 9, |_| Ok::<_, ()>(()));
         assert_eq!(long, Ok(Some(Vec::new())));
     }
