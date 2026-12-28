@@ -692,6 +692,14 @@ pub(super) fn collect_ends(
         {
             continue;
         }
+        for bevel in tilted_bevels(b, round)? {
+            if picks.contains(&bevel.face) {
+                return Err(unsupported(bevel.face, BlendWhy::Supports));
+            }
+            if carried.iter().chain(&ends).all(|c| c.face != bevel.face) {
+                ends.push(bevel);
+            }
+        }
         for u in wall.uses() {
             let edge = u.edge();
             if !matches!(
@@ -714,6 +722,50 @@ pub(super) fn collect_ends(
     }
     carried.extend(ends);
     Ok(())
+}
+
+/// The bevels stored by their definition between the cylinder round `round` and a flat cap, as on a cap
+/// that leans to it. When a wall of the round moves the round follows, and such a bevel loses its rail
+/// on it, though the wall is none of its supports. Its square ends, and the piece it may have beyond
+/// the round, are read with it.
+fn tilted_bevels(b: &Brep, round: &Carried) -> Result<Vec<Carried>, OffsetError> {
+    let uses = b
+        .face(round.face)
+        .into_iter()
+        .flat_map(scx_brep::Face::uses);
+    let ids: BTreeSet<FaceId> = uses
+        .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
+        .collect();
+    let flat = |f: FaceId| {
+        b.face(f)
+            .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+    };
+    let mut out = Vec::new();
+    for id in ids {
+        let Some(Surface::Procedural(p)) = b.face(id).map(scx_brep::Face::surface) else {
+            continue;
+        };
+        let super::super::Definition::Blend(s) = p.definition() else {
+            continue;
+        };
+        let own = crate::read_nets::OwnSurfaces::new();
+        if let Some((supports, size, super::Section::Chord)) = super::super::stored(b, &own, id, s)?
+            && supports.contains(&round.face)
+            && supports.iter().any(|&f| flat(f))
+        {
+            out.push(Carried {
+                face: id,
+                supports,
+                size,
+                section: super::Section::Chord,
+                route: super::super::Route::Reblend,
+                linked: false,
+                picked: false,
+                stretches: None,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// At a normal cut across a round, an equal setback bevel reduces
