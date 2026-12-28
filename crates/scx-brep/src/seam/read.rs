@@ -1570,8 +1570,9 @@ pub fn seam_edges_paid<E>(
     paid(pay, |pay| read_edges(draft, face, zone, pay))
 }
 
-/// Whether `wall` is carried through a volume map, or moved off one that is: a point of it, or its
-/// domain, takes as much as the maps are long, and no count of them is kept.
+/// Whether `wall` is carried through a volume map, or moved off one that is: a point of it takes as
+/// much as the maps are long. The wall keeps a count of its maps and its domain, but no reading here
+/// is priced by them.
 fn is_carried(wall: &Surface) -> bool {
     let mut wall = wall;
     while let Surface::Procedural(p) = wall {
@@ -3335,11 +3336,11 @@ mod tests {
         };
         let wide = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let chain = (0..64).flat_map(|_| [twist(1e6), twist(-1e6)]).collect();
+        let chain: Vec<_> = (0..64).flat_map(|_| [twist(1e6), twist(-1e6)]).collect();
         let plane = Surface::from(Plane::new(Frame::WORLD));
         let through = InVolume::new(
             plane.clone(),
-            VolumeMap::Chain(chain),
+            VolumeMap::Chain(scx_surface::MapChain::new(chain)),
             wide,
             1e-3,
             &mut budget,
