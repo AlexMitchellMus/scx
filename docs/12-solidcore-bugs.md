@@ -3649,7 +3649,8 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - Truth: the value less a whole number of periods, in exact arithmetic: 0.2027 and 1023.6 (less 2.3e-11).
 - solidcore: 0.1875, which is 0.015 off, and 1023.599999886, which is 1.1e-7 off. The count times the period rounds, and the period is taken again from the rounded ends of its interval. (The numbers are of scx's copy of it before the repair, which gave the pin's bits on every recorded input.)
 - Beside an end the rounded place also gives a wrong yes or no: 1.1 on `[0, 0.25]` at period 1, tolerance 0.1, is refused, though 0.1 lies inside the interval.
-- scx: the place worked out from the value itself with one rounding; beside an end the exact distance tells.
+- A negative period is laid below the interval's start: -7 is not found in `[0, 0.25]` at period -1. An interval of more than a turn is read as the arc between the places of its two ends, which can be a point or nothing, where it meets all of any other (`intersect_periodic`).
+- scx: the place worked out from the value itself with one rounding; beside an end the distance of its copies tells, from exact remainders; the period's sign has no meaning, and more than a turn is the circle.
 - Evidence: `pin_defects::e1_periodic_value`, `e1_periodic_wrap`, `e1_periodic_boundary`, `e1_are_disjoint_periodic`, `e1_intersect_periodic`, `e1_point_inversion`, `e2_contains_periodic_point`, `end_clamp_vector`.
 - Row: none (scx right). Seen: current pin.
 

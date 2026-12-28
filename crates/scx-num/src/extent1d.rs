@@ -613,7 +613,11 @@ impl Extent1d {
     /// The intersection of two intervals of the same periodic space of length
     /// `period` (`0`: not periodic, as [`Extent1d::intersect`]): 0, 1 or 2 intervals,
     /// contiguous where possible. With [`AtSeam::Split`], results are split at this
-    /// interval's boundaries (`IntersectPeriodic`; upstream default [`AtSeam::Join`]).
+    /// interval's boundaries (`IntersectPeriodic`; upstream default [`AtSeam::Join`]). The sign
+    /// of `period` has no meaning, but where the period is lost in the start or overflows from it.
+    ///
+    /// Of an interval longer than the period, only the part in the period from its start is
+    /// intersected, unless `other` covers the circle: then all of it is.
     ///
     /// Fails (`SM_ERR`) only for `period == 0` and disjoint intervals (upstream's
     /// result is then one `Init()` interval), and with `InvalidInput` for a period that is
@@ -645,11 +649,32 @@ impl Extent1d {
             return Ok(out);
         }
 
+        let turn = period.abs();
+        // A turn or more, to the rounding of its ends where that is little beside a turn, holds a
+        // copy of every value: the places of its ends do not say so. One turn told as closed is
+        // split at its seam below.
+        let far = other.min.abs().max(other.max.abs());
+        let rounding = (f64::EPSILON * far).min(1e-6 * turn);
+        let whole = other.length() >= turn - rounding;
+        // (at a period of about the zero, a point is told as closed too)
+        let closed = other.is_closed(turn) && turn > EFF_ZERO && other.length() > 0.5 * turn;
+        let longer = self.length() > turn && !self.is_closed(turn);
+        if whole && !other.is_closed(turn) || closed && longer {
+            out.push(*self);
+            return Ok(out);
+        }
+
+        let period = self.turning(period);
         let (lo, hi) = ordered(self.min, self.min + period);
         let this_min = self.min;
         let this_max = self.max;
-        let mut other_min = wrap(lo, hi, period.abs(), other.min);
-        let mut other_max = wrap(lo, hi, period.abs(), other.max);
+        let mut other_min = wrap(lo, hi, turn, other.min);
+        // (the ends of a whole turn are one place, also where they round apart)
+        let mut other_max = if closed {
+            other_min
+        } else {
+            wrap(lo, hi, turn, other.max)
+        };
         // a piece of the answer: `None` where a non-finite `period` left an end non-finite
         let piece = |a: f64, b: f64| {
             Self::spanning(a, b).ok_or(NumError::InvalidInput {
@@ -675,6 +700,8 @@ impl Extent1d {
             }
         } else if other_min > other_max + EFF_ZERO {
             let this_closed = self.is_closed(period);
+            // `other` ends a period on, which a longer interval goes past
+            let end = if longer { other_max + turn } else { this_max };
             if this_closed && !dont_cross {
                 out.push(*other);
             } else {
@@ -691,7 +718,7 @@ impl Extent1d {
                         other_min = this_max;
                     }
                     if !(this_closed && are_same(this_max, other_min)) {
-                        out.push(piece(this_min.max(other_min), this_max)?);
+                        out.push(piece(this_min.max(other_min), this_max.min(end))?);
                     }
                 }
             }
@@ -728,7 +755,12 @@ impl Extent1d {
 
     /// Whether `v`, accounting for a period of length `period` (`0`: not periodic),
     /// lies in the interval to within `tol` (`tol <= 0`: `EFF_ZERO_DEG`), with the
-    /// periodic value and its distances to the ends (`ContainsPeriodicValue`).
+    /// periodic value and its distances to the ends (`ContainsPeriodicValue`). The sign of
+    /// `period` has no meaning, but where the period is lost in the start or overflows from it.
+    ///
+    /// `v` itself is told as [`Extent1d::contains_value`] tells it, by the rounded limits, and a
+    /// copy beside a limit by its distance, to that number's last bit: a value past `tol` by less
+    /// than such a rounding can be contained.
     #[must_use]
     pub fn contains_periodic_value(&self, v: f64, period: f64, tol: f64) -> PeriodicContainment {
         let zero = if tol > 0.0 { tol } else { EFF_ZERO_DEG };
@@ -742,10 +774,12 @@ impl Extent1d {
             };
         }
 
+        let turn = period.abs();
+        let period = self.turning(period);
         let (lo, hi) = ordered(self.min, self.min + period);
         let mut map = v;
         if !(v >= lo - zero && v <= hi + zero) {
-            map = wrap(lo, hi, period.abs(), v);
+            map = wrap(lo, hi, turn, v);
         }
 
         // Within some roundings of a limit, or of the start's limits one period up, the rounded
@@ -756,7 +790,7 @@ impl Extent1d {
         let close = limits.iter().any(|limit| (map - limit).abs() <= near);
         let mut kept_down = false;
         if close {
-            if let Some(copy) = self.copy_held(v, period.abs(), map, zero) {
+            if let Some(copy) = self.copy_held(v, turn, map, zero) {
                 contained = true;
                 kept_down = copy != map;
                 map = copy;
@@ -804,33 +838,53 @@ impl Extent1d {
         }
     }
 
-    /// The copy of `v` within `tol` of the interval, by its exact distances from the ends: `map`,
-    /// a place of `v` whole periods `turn` away, or the copy one period to either side of it.
-    /// The place is in `min - tol..=max + tol`, also where the exact copy rounds past it.
-    fn copy_held(&self, v: f64, turn: f64, map: f64, tol: f64) -> Option<f64> {
-        // Past 2^50 periods out, the counts beside each other are not told apart: the copies are
-        // counted from the remainder there, itself a copy and exact.
-        let far = (map - v).abs() > (1_u64 << 50) as f64 * turn;
-        let v = if far { v % turn } else { v };
-        let count = ((map - v) / turn).round();
-        let (low, high) = (self.min - tol, self.max + tol);
-        // not `clamp`: that panics for ends out of order
-        let copy = |count: f64| fma(count, turn, v).max(low).min(high);
-        let held = |count: f64| {
-            let (whole, rest) = two_prod(count, turn);
-            let (at, lost) = two_sum(v, whole);
-            let past = |end: f64| (at - end) + (lost + rest);
-            past(self.min) >= -tol && past(self.max) <= tol
-        };
-        if held(count) {
-            // `wrap` can leave its place a little past the limit it was told by
-            let inside = map >= low && map <= high;
-            return Some(if inside { map } else { copy(count) });
+    /// `period` by its size. One that is lost in the start, or overflows from it, turns nothing
+    /// and is left as given.
+    fn turning(&self, period: f64) -> f64 {
+        let turn = period.abs();
+        let width = (self.min + turn) - self.min;
+        if turn > EFF_ZERO && width > EFF_ZERO && width.is_finite() {
+            turn
+        } else {
+            period
         }
-        [count - 1.0, count + 1.0]
+    }
+
+    /// The copy of `v` within `tol` of the interval: `map`'s own, a place of `v` some periods
+    /// `turn` away, where that is one, else one beside it or the nearest ones to the start. The
+    /// place is in `min - tol..=max + tol`, also where the exact copy rounds past it.
+    ///
+    /// The remainders of `v` and of the start are exact, however many periods out either lies, and
+    /// a copy's distances from the ends are held in the two numbers of each sum and product. Their
+    /// last sum rounds: a copy past `tol` by less than its last bit can be held.
+    fn copy_held(&self, v: f64, turn: f64, map: f64, tol: f64) -> Option<f64> {
+        let (off, lost) = two_sum(v % turn, -(self.min % turn));
+        let (length, short) = two_sum(self.max, -self.min);
+        // how far the copy `k` lies past the start
+        let past = |k: f64| {
+            let (whole, rest) = two_prod(k, turn);
+            let (at, more) = two_sum(off, whole);
+            (at, more + (lost + rest))
+        };
+        let held = |k: f64| {
+            let (at, rest) = past(k);
+            // no copy is past a length that overflows
+            at + rest >= -tol && (length.is_infinite() || (at - length) + (rest - short) <= tol)
+        };
+        let own = ((map - self.min - off) / turn).round();
+        let first = (-off / turn).ceil();
+        let k = [own, own - 1.0, own + 1.0, first, first - 1.0, first + 1.0]
             .into_iter()
-            .find(|&k| held(k))
-            .map(copy)
+            .find(|&k| held(k))?;
+        let (low, high) = (self.min - tol, self.max + tol);
+        // `wrap` can leave its place a little past the limit it was told by
+        if k == own && map >= low && map <= high {
+            return Some(map);
+        }
+        let (at, rest) = past(k);
+        let (place, more) = two_sum(self.min, at);
+        // not `clamp`: that panics for ends out of order
+        Some((place + (more + rest)).max(low).min(high))
     }
 
     /// True when the interval covers a whole period (`IsClosed`).
@@ -1203,6 +1257,97 @@ mod tests {
             let e = Extent1d::new(lo, hi).unwrap();
             let c = e.contains_periodic_value(v, period, tol);
             assert_eq!(c.contained.then_some(c.periodic_value), place, "{v}");
+        }
+    }
+
+    /// Where a period is less than the last bit of the interval's ends, the start has a remainder
+    /// of its own: a copy is told by the two remainders. The answers are worked out in fractions.
+    #[test]
+    fn a_copy_is_found_in_an_interval_many_periods_out() {
+        let a = 54_043_195_528_445_976.0;
+        for (hi, v, tol, contained) in [
+            (a, 6.0, 4.5, true),
+            (a, 6.0, 1e-3, true),
+            (a, 7.0, 0.999, false),
+            (a, 7.0, 1.0, true),
+            (a, 5.0, 0.999, false),
+            (a + 8.0, 5.0, 1e-3, true),
+            (a, 8.0, 1.999, false),
+            (a, 8.0, 2.0, true),
+        ] {
+            for scale in [1.0, 1.0 / (1_u64 << 30) as f64] {
+                for sign in [1.0, -1.0] {
+                    let ends = [a * scale * sign, hi * scale * sign];
+                    let e = Extent1d::new(ends[0].min(ends[1]), ends[0].max(ends[1])).unwrap();
+                    for period in [5.0 * scale, -5.0 * scale] {
+                        let c = e.contains_periodic_value(v * scale * sign, period, tol * scale);
+                        assert_eq!(c.contained, contained, "{v} in {e:?}, {tol}");
+                        let limits = e.min() - tol * scale..=e.max() + tol * scale;
+                        assert!(!contained || limits.contains(&c.periodic_value));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The sign of a period has no meaning: the answers, and the distances, are those of its size.
+    #[test]
+    fn a_negative_period_is_read_by_its_size() {
+        // one that overflows from the start is left as given: the place is a number
+        let far = Extent1d::new(1e300, 1e300).unwrap();
+        let c = far.contains_periodic_value(0.5, -f64::MAX, 1e-12);
+        assert!(!c.contained && c.periodic_value == 0.5);
+        for e in [[0.0, 0.25], [-3.0, 4.5], [0.0, 1.0]] {
+            let e = Extent1d::new(e[0], e[1]).unwrap();
+            for v in [-7.0, -1.0, -0.4, 1.0, 1.2, 1.3, 7.0, 1e6] {
+                let read = |p: f64| e.contains_periodic_value(v, p, 1e-12);
+                assert_eq!(read(1.0), read(-1.0), "{v}");
+            }
+            for other in [[-0.9, -0.8], [6.2, 6.4], [2.9, 3.1], [5.0, 8.0]] {
+                let other = Extent1d::new(other[0], other[1]).unwrap();
+                for at in [AtSeam::Join, AtSeam::Split] {
+                    let read = |p: f64| e.intersect_periodic(&other, p, at).unwrap();
+                    assert_eq!(read(1.0), read(-1.0), "{other:?}");
+                }
+            }
+        }
+        let e = Extent1d::new(0.0, 0.25).unwrap();
+        assert!(e.contains_periodic_value(-7.0, -1.0, 1e-12).contained);
+    }
+
+    /// An interval of more than a turn meets all of any other, wherever its ends' places fall.
+    #[test]
+    fn an_interval_of_whole_turns_meets_all_of_another() {
+        // one turn, far out, whose ends round apart
+        let p = 33.732_620_373_346_03;
+        let a = Extent1d::new(89.794_645_537_261_26, 98.227_800_630_597_77).unwrap();
+        let b = Extent1d::new(-14_893_840.346_177_563, -14_893_806.613_557_19).unwrap();
+        for at in [AtSeam::Join, AtSeam::Split] {
+            assert_eq!(a.intersect_periodic(&b, p, at).unwrap(), [a]);
+        }
+        // a point so far out that a period is within its last bits is a point still
+        let point = Extent1d::new(1e16 + 2.0, 1e16 + 2.0).unwrap();
+        let arc = Extent1d::new(0.0, 1.0).unwrap();
+        assert_eq!(
+            arc.intersect_periodic(&point, 5.0, AtSeam::Join),
+            Ok(vec![])
+        );
+        // nor is it the circle at a period that is no more than the zero
+        let point = Extent1d::new(0.5, 0.5).unwrap();
+        let cut = arc.intersect_periodic(&point, 1e-24, AtSeam::Split);
+        let halves = [[0.0, 0.5], [0.5, 1.0]].map(|e| Extent1d::new(e[0], e[1]).unwrap());
+        assert_eq!(cut, Ok(halves.to_vec()));
+        for a in [[0.3, 0.3], [0.0, 0.25], [0.0, 1.0], [0.5, 3.0]] {
+            let a = Extent1d::new(a[0], a[1]).unwrap();
+            for b in [[7.0, 10.0], [-3.5, -1.0], [0.4, 2.4], [1e6, 1e6 + 1.5]] {
+                let b = Extent1d::new(b[0], b[1]).unwrap();
+                for at in [AtSeam::Join, AtSeam::Split] {
+                    for period in [1.0, -1.0] {
+                        let got = a.intersect_periodic(&b, period, at).unwrap();
+                        assert_eq!(got, [a], "{b:?}");
+                    }
+                }
+            }
         }
     }
 

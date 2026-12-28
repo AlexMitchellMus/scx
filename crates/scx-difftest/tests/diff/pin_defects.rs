@@ -1250,7 +1250,10 @@ type Periodic = Option<scx_num::Result<Vec<scx_num::extent1d::Extent1d>>>;
 ///
 /// Ends of `b` out of [`near_by`] are placed to the last bit, and the pin's are not: the pieces are
 /// held to the overlaps ([`common_pieces`]). Where a period changes neither end of `b`, or not the
-/// start of `a`, nothing moves, here or in the pin, and the two are compared.
+/// start of `a`, nothing moves, here or in the pin, and the two are compared. The pin reads a
+/// negative period below the start, and a `b` of more than a turn as the arc between the places of
+/// its ends: scx reads the period's size, and all of `a` is met by the whole circle. Where `a` is
+/// longer than the period, the pin's piece can run past the end of `b`.
 /// `bug:periodic-place-drifts`.
 pub fn e1_intersect_periodic() -> PinDefect<([f64; 2], [f64; 2], f64, bool), Periodic> {
     PinDefect {
@@ -1266,7 +1269,13 @@ pub fn e1_intersect_periodic() -> PinDefect<([f64; 2], [f64; 2], f64, bool), Per
             plain
                 && ordered(a)
                 && ordered(b)
-                && (!p.is_finite() || (*p == 0.0 && apart(a, b)) || far)
+                && (!p.is_finite()
+                    || (*p == 0.0 && apart(a, b))
+                    || far
+                    || (moves(a[0])
+                        && b.iter().any(|&v| moves(v))
+                        && (*p < 0.0 || a[1] - a[0] > p.abs() + scx_num::math::EFF_ZERO))
+                    || (*p != 0.0 && b[1] - b[0] >= p.abs()))
         }),
         check: |(a, b, p, split), r| match r {
             Some(Err(scx_num::NumError::InvalidInput {
@@ -1287,7 +1296,7 @@ pub fn e1_intersect_periodic() -> PinDefect<([f64; 2], [f64; 2], f64, bool), Per
             // `b` whole, as it was given, where `a` is the circle and may be crossed at its seam
             Some(Ok(pieces))
                 if !split
-                    && scx_num::tol::are_same(a[1] - a[0], *p)
+                    && scx_num::tol::are_same(a[1] - a[0], p.abs())
                     && matches!(&pieces[..], [e] if [e.min(), e.max()] == *b) =>
             {
                 Ok(())
@@ -6496,10 +6505,9 @@ fn holds_a_place(a: &[f64; 2], v: f64, period: f64, tol: f64) -> Result<Option<b
     Ok((sure == may).then_some(sure))
 }
 /// Where "not contained" stands, here and in the pin, though the interval can hold a place of `v`:
-/// a negative period lays the place below the start, and a period that is no more than the zero, or
-/// that does not change `v`, moves nothing.
+/// a period that is no more than the zero, or that does not change `v`, moves nothing.
 fn may_miss(v: f64, period: f64) -> bool {
-    period <= scx_num::math::EFF_ZERO || v + period == v
+    period.abs() <= scx_num::math::EFF_ZERO || v + period == v
 }
 /// `place` is in the interval `a` grown by the tolerance, to the rounding.
 fn within(place: f64, a: &[f64; 2], tol: f64) -> Result<(), String> {
@@ -6585,7 +6593,7 @@ pub fn e1_periodic_value() -> PinDefect<PeriodicIn, Contains> {
             if *clamp != want {
                 return Err(format!("clamped to {clamp}, not {want}"));
             }
-            if a[1] - a[0] + periodic_zero(t) > p {
+            if a[1] - a[0] + periodic_zero(t) > p.abs() {
                 return Ok(()); // the distances are of the place alone, not of the nearest one
             }
             for (end, dist) in [(a[0], c.dist_to_min), (a[1], c.dist_to_max)] {
@@ -6608,7 +6616,7 @@ pub fn e1_periodic_boundary() -> PinDefect<PeriodicIn, Option<(bool, f64)>> {
             if on != (dist < t) {
                 return Err(format!("{on} at a distance of {dist}"));
             }
-            if a[1] - a[0] + periodic_zero(t) > p {
+            if a[1] - a[0] + periodic_zero(t) > p.abs() {
                 return Ok(()); // the distance is of one place, not of the nearest one
             }
             let off = |end: f64| -> Result<Rat, String> {
@@ -6727,11 +6735,11 @@ pub fn end_clamp_vector() -> PinDefect<ClampIn, Clamped> {
     }
 }
 
-/// `pieces` against the values that `a` holds of the copies of `b` by whole periods: each piece is
-/// in both, and together they are as long as the overlaps. An `a` longer than the period meets more
-/// copies than the answer has pieces: only that it is not empty is held there. A negative period lays
-/// the ends of `b` below the start of `a`, where they can miss it, here and in the pin: only the
-/// pieces that there are, are held.
+/// `pieces` against the values that `a` holds of the copies of `b` by whole periods, the period's
+/// sign without meaning: each piece is in both, no part is there twice, and together they are as
+/// long as the overlaps. All of `a` where `b` is the circle. Else an `a` longer than the period
+/// meets more copies than are intersected, here and in the pin (it is read from its start for one
+/// period): only that the answer is not empty is held there.
 fn common_pieces(
     a: &[f64; 2],
     b: &[f64; 2],
@@ -6745,65 +6753,50 @@ fn common_pieces(
         exact(b[1])?,
         exact(period)?.abs(),
     );
-    // a `b` longer than the period is taken for the arc between the places of its ends
+    if turn.is_zero() {
+        return Err("a period of 0".to_owned());
+    }
     let length = &b1 - &exact(b[0])?;
-    let whole = length
-        .checked_div(&turn)
-        .ok_or("a period of 0")?
-        .floor_at(0)
-        * &turn;
-    let length = length - &whole;
-    // whole turns, to the rounding, are the circle: every value is in a copy, and the answer may
-    // be the arc of no length as well
-    let circle = !whole.is_zero() && length <= slack || &turn - &length <= slack;
+    let circle = length >= &turn - &place_slack(&[b[0], b[1], period])?;
     let long = &a1 - &a0 > &turn + &slack;
     let copy = |from: &Rat| first_place(&b1, &turn, from).ok_or("a period of 0");
-    // a negative period lays the ends in the period below the start
-    let below = if period < 0.0 {
-        &turn + &slack
-    } else {
-        slack.clone()
-    };
     let mut got = Rat::zero();
+    let mut ends = Vec::new();
     for e in pieces {
         let (x, y) = (exact(e.min())?, exact(e.max())?);
-        if x < &a0 - &below || y > &a1 + &slack {
+        if x < &a0 - &slack || y > &a1 + &slack {
             return Err(format!("{e:?} is not in {a:?}"));
         }
-        if !long && !circle && copy(&(&y - &slack))? - &length > &x + &slack {
+        if !circle && copy(&(&y - &slack))? - &length > &x + &slack {
             return Err(format!("{e:?} is in no copy of {b:?}"));
         }
-        got = got + (y - x);
+        got = got + (&y - &x);
+        ends.push((x, y));
     }
-    let mut ends = pieces
-        .iter()
-        .map(|e| Ok((exact(e.min())?, exact(e.max())?)))
-        .collect::<Result<Vec<_>, String>>()?;
     ends.sort();
     if ends.windows(2).any(|w| w[0].1 > &w[1].0 + &slack) {
         return Err(format!("{pieces:?} hold a part twice"));
     }
-    // a `b` of more turns is taken for the arc between the places of its ends, which can be none
-    let one_turn = (&whole + &length - &turn).abs() <= slack;
-    if one_turn && period > 0.0 && pieces.is_empty() {
-        return Err(format!("{b:?} is the whole circle, and meets {a:?}"));
-    }
-    if circle {
-        return Ok(());
-    }
-    // the first copy that ends in `a` or past it
-    let mut end = copy(&(&a0 + &slack))?;
-    if period > 0.0 && pieces.is_empty() && &end - &length <= &a1 - &slack {
-        return Err(format!("{b:?} has a copy that meets {a:?}"));
-    }
-    if long || period < 0.0 {
-        return Ok(());
-    }
     let mut want = Rat::zero();
-    while &end - &length < a1 {
-        let from = (&end - &length).max(a0.clone());
-        want = want + (end.clone().min(a1.clone()) - from);
-        end = end + &turn;
+    if circle {
+        if pieces.is_empty() {
+            return Err(format!("{b:?} is the circle, and meets {a:?}"));
+        }
+        want = &a1 - &a0;
+    } else {
+        // the first copy that ends in `a` or past it
+        let mut end = copy(&(&a0 + &slack))?;
+        if pieces.is_empty() && &end - &length <= &a1 - &slack {
+            return Err(format!("{b:?} has a copy that meets {a:?}"));
+        }
+        if long {
+            return Ok(());
+        }
+        while &end - &length < a1 {
+            let from = (&end - &length).max(a0.clone());
+            want = want + (end.clone().min(a1.clone()) - from);
+            end = end + &turn;
+        }
     }
     if (&got - &want).abs() <= slack.scale(3) {
         Ok(())
