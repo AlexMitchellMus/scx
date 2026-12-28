@@ -176782,7 +176782,7 @@ Open: both pairs close and a spoke is periodic (`Ambiguous`; PF10402). Where the
   exact (review 1372P). The range holds the place it reads too (`NurbsSurface::home`, called, not copied), wherever a place is
   judged, and the fit asks the same of a foot it moves by whole periods. The way a place faces is read where the evaluator reads it, and
   the far place, all its range too, is held to the way the start faces: two places each within a quarter turn of a third may face
-  more than one apart (review 1373I). A box that touches the
+  more than one apart (review 1373I). So is the whole way out to a place past an open end, which may turn off and back again (review 1374A). A box that touches the
   cut is read a rounding past it, so a path that touches and turns back meets both sides; each piece of a box over the cut is proved
   by the surface or by a pole's factor.
 - **The poles are found on the caller's work** (ours, review 1353N): the plane of a pole's fan is the widest of all pairs of its
@@ -176801,4 +176801,4 @@ Open: both pairs close and a spoke is periodic (`Ambiguous`; PF10402). Where the
   once, a unit for each use, with the stop asked at each; `thicken`, the plan of a replacement and the reading of rounds (`blend/nurbs.rs`, review 1346Y: a side split into many edges) ask it. A walk cut short tells nothing. It gives the use the walk found, the first of two at a seam. The test for a round in a corner (`drop.rs`) carries the use from its own paid walk (PF9872).
 - **Two readings of a normal at an edge**: at the stored pcurve's place it is off by up to the use's bound over the radius, at the refined foot it is not. A round's rails (`rail_normal`, two degrees) take the first, so a record wide for its radius, about a thirtieth of it, can
   move that verdict; `thicken` (1e-8) takes the second.
-- Tests: scx-brep `bodies.rs` (1); scx-local `delete.rs` (2), `blend/nurbs.rs` (1), `split_joint.rs` (1); scx-offset `turned_back_wall.rs` (7), `thicken.rs` (1); scx-surface `part_foot.rs` (18); scx-nurbs-surface `pole_factor/tests.rs` (2). sampled: none new. retries: a step not proved is halved, 64 times at most; a pcurve's step with no foot on its part is halved, 10 times at most, then refused. pin: not asked.
+- Tests: scx-brep `bodies.rs` (1); scx-local `delete.rs` (2), `blend/nurbs.rs` (1), `split_joint.rs` (1); scx-offset `turned_back_wall.rs` (7), `thicken.rs` (1); scx-surface `part_foot.rs` (19); scx-nurbs-surface `pole_factor/tests.rs` (2). sampled: none new. retries: a step not proved is halved, 64 times at most; a pcurve's step with no foot on its part is halved, 10 times at most, then refused. pin: not asked.

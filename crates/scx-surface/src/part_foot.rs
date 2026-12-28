@@ -554,7 +554,8 @@ impl<'a> Parts<'a> {
     /// `a` is on, by which it is reached; `a` there is left on `b`'s line, held to the way it faces on
     /// its own. No other place is moved: a row narrower than `tol` has a normal at each of its places, and may
     /// have two of them for one point, on parts that face opposite ways. A place past an open end is one of
-    /// its own too, and joined to the domain only by a proved way ([`Self::inside`]).
+    /// its own too, and joined to the domain only by a proved way ([`Self::inside`]), all of it held to the way `a`
+    /// faces as well.
     ///
     /// # Errors
     ///
@@ -592,9 +593,15 @@ impl<'a> Parts<'a> {
         let Some(a) = self.inside(a, budget, stop)? else {
             return Ok(None);
         };
-        let Some(own) = self.inside(own, budget, stop)? else {
+        let there = own;
+        let Some(own) = self.inside(there, budget, stop)? else {
             return Ok(None);
         };
+        // the way out to `b` past an open end is a part of the way from `a`: it may turn off from the way
+        // `a` faces and back again before it is at `b`
+        if there != own && !self.way_clear((own, there), facing, (budget, stop))? {
+            return Ok(None);
+        }
         if a == own {
             return Ok(faced.then_some(b));
         }
@@ -1564,6 +1571,56 @@ mod tests {
             for (a, b) in [(a, b), (b, a)] {
                 let there = parts.same_part((a, b), 5e-6, &mut budget, &stop);
                 assert_eq!(there, Ok(alike.then_some(b)), "{x}");
+            }
+        }
+    }
+
+    /// Row PF9496, t2's net (review 1374A): past its open end the wall over (3u, 3u^2 + 4u^3) turns
+    /// more than a quarter turn from the way it faces at `u` = 1, and at -1/2 it is back within one. Out to
+    /// -1/16 it is so all the way. Every place of it is within a quarter turn of the way it faces at -1/2.
+    #[test]
+    fn the_way_out_past_an_open_end_faces_as_the_start_does() {
+        let along = KnotVector::new(3, [[0.0; 4], [1.0; 4]].concat()).unwrap();
+        let line = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let rim = [[0.0, 0.0], [1.0, 0.0], [2.0, 1.0], [3.0, 7.0]];
+        let row = |z: f64| rim.iter().map(move |p| [p[0], p[1], z]);
+        let stop = Stop::new();
+        for swapped in [false, true] {
+            let n = if swapped {
+                let points = row(0.0).chain(row(1.0)).collect();
+                let net = Net::new(2, 4, points).unwrap();
+                NurbsSurface::new(line.clone(), along.clone(), net, None)
+            } else {
+                let points = row(0.0).zip(row(1.0)).flat_map(|(a, b)| [a, b]).collect();
+                let net = Net::new(4, 2, points).unwrap();
+                NurbsSurface::new(along.clone(), line.clone(), net, None)
+            };
+            let s = Surface::Nurbs(Arc::new(n.unwrap()));
+            let parts = Parts::new(&s);
+            let way = |at: Point2| s.normal(at, SIDES).unwrap().as_vec();
+            for (from, to, middle, held) in [
+                (1.0, -0.5, -0.25, false),
+                (1.0, -0.0625, -0.03125, true),
+                (-0.5, 1.0, -0.25, true),
+            ] {
+                let [a, b, middle] = [from, to, middle].map(|x| {
+                    if swapped {
+                        Point2::new(0.5, x)
+                    } else {
+                        Point2::new(x, 0.5)
+                    }
+                });
+                let what = format!("{swapped} {from} {to}");
+                assert!(way(a).dot(way(b)) > 0.0, "{what}");
+                assert_eq!(way(a).dot(way(middle)) > 0.0, held, "{what}");
+                let mut budget = Budget::unlimited();
+                let there = parts.same_part((a, b), 5e-6, &mut budget, &stop);
+                assert_eq!(there, Ok(held.then_some(b)), "{what}");
+                // the way out is on the caller's work
+                for short in 0..budget.used() {
+                    let there = parts.same_part((a, b), 5e-6, &mut Budget::new(short), &stop);
+                    assert!(matches!(there, Err(SurfaceError::Exhausted(_))), "{what}");
+                }
             }
         }
     }
