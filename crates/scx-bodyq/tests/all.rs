@@ -71,6 +71,7 @@ mod ray_edges;
 mod ray_hits;
 mod reads;
 mod recognize;
+mod ridge_box;
 mod rise;
 mod round_face;
 mod round_joint;

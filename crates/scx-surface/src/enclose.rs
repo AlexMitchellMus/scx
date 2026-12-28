@@ -12,7 +12,7 @@
 use core::ops::{Add, Div, Mul, Sub};
 use scx_curve::arcs::Arcs;
 use scx_num::budget::Budget;
-use scx_num::domain::UvDomain;
+use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
@@ -310,6 +310,63 @@ impl Surface {
     pub fn along(&self, dir: Vec3, uv: Extent2d) -> Option<Along> {
         let d = [Ivl::from(dir.x), Ivl::from(dir.y), Ivl::from(dir.z)];
         self.along_d(d, uv, BISECT)
+    }
+
+    /// The box a search asks [`Surface::along`] of for its cell `cell` of `region`, where it
+    /// drops a cell whose partial excludes 0: the cell, its far side in a direction moved one
+    /// `f64` on where that side lies on a line inside `region` across which a first partial may
+    /// step. A partial of one sign over the box then holds on both sides of the line.
+    ///
+    /// Without it such a search is unsound. A coordinate rising to a ridge from both sides is
+    /// monotone over each of the two cells that meet there, so each is dropped for the other and
+    /// the ridge is in neither (PF10912). A line belongs to the cell below it, so of cells that
+    /// cover a region, sharing their sides, one holds each point of a line with both its sides.
+    /// A side on `region`'s own end stays, unless the direction is periodic: that end is the
+    /// boundary, which such a search reads by itself.
+    ///
+    /// The lines are a net's knots of its degree or more, where it is only continuous, and the
+    /// place one copy of a closed net meets the next. (A knot of less has one partial, whatever
+    /// the control points, a rational net's too.) An analytic kind has none, nor a line or a conic
+    /// revolved or extruded. Of any other procedural surface nothing is claimed (an offset steps
+    /// where its base is only once smooth), and every side is moved.
+    #[must_use]
+    pub fn past_steps(&self, cell: Extent2d, region: Extent2d) -> Extent2d {
+        let turns = |axis| {
+            let d = self.domain();
+            let d = if axis == ParamAxis::U { d.u } else { d.v };
+            matches!(d, ParamDomain::Periodic { .. })
+        };
+        let side = |axis, hi: f64, end: f64| {
+            if self.may_step(axis, hi) && (hi < end || turns(axis)) {
+                hi.next_up()
+            } else {
+                hi
+            }
+        };
+        let (lo, hi, end) = (cell.min(), cell.max(), region.max());
+        Extent2d::from_bounds(
+            lo.x,
+            lo.y,
+            side(ParamAxis::U, hi.x, end.x),
+            side(ParamAxis::V, hi.y, end.y),
+        )
+        .unwrap_or(cell)
+    }
+
+    /// Whether a first partial may step across the line `at` of `axis` ([`Surface::past_steps`]).
+    fn may_step(&self, axis: ParamAxis, at: f64) -> bool {
+        match self {
+            Self::Plane(_)
+            | Self::Cylinder(_)
+            | Self::Cone(_)
+            | Self::Sphere(_)
+            | Self::Torus(_) => false,
+            Self::Nurbs(n) => net_may_step(n, axis, at),
+            Self::Procedural(p) => match p.exact_net() {
+                Some(n) => net_may_step(n, axis, at),
+                None => p.closed_form().is_none(),
+            },
+        }
     }
 
     /// [`Surface::along`] over `uv` with what does not depend on the direction worked out
@@ -2566,6 +2623,18 @@ fn nurbs(n: &NurbsSurface<3>, uv: Extent2d, cuts: u32) -> Option<Extent3d> {
         // perf: such a patch spends its bisections before its form is given up.
         (f, h) => f.or(h),
     }
+}
+
+/// Whether a net's first partial may step across the line `at` of `axis`: a knot of its degree or
+/// more there, or on a direction with a period the place one copy meets the next.
+fn net_may_step(n: &NurbsSurface<3>, axis: ParamAxis, at: f64) -> bool {
+    let k = n.knot_vector(axis);
+    if n.period(axis).is_none() {
+        return k.multiplicity(at) >= k.degree();
+    }
+    let (_, end) = k.ends();
+    (n.knot_lines(axis, at.next_down(), at.next_up()))
+        .is_none_or(|mut lines| lines.any(|l| l.times >= k.degree() || l.own == end))
 }
 
 /// `[lo, hi]` cut at the distinct knots strictly inside it, each part with the span whose

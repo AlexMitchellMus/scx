@@ -851,7 +851,9 @@ fn climbs(
         if (height - level).hi < low - room {
             continue;
         }
-        let Some((su, sv)) = surface.partials_over(cell) else {
+        // (past a side on a crease: two cells that climb to a ridge from its two sides do not
+        // climb on it, PF10912)
+        let Some((su, sv)) = surface.partials_over(surface.past_steps(cell, over)) else {
             return Ok(false);
         };
         let size = |s: Vec3<Ivl>| (s.x * s.x + s.y * s.y + s.z * s.z).sqrt();
