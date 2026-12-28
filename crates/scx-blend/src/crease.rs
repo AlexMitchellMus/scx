@@ -218,6 +218,7 @@ use crate::{
 
 mod nets;
 mod own_seam;
+mod passed;
 pub(crate) use lone::{Lone, Under};
 pub(crate) use nets::Nets;
 mod past_touch;
@@ -2851,10 +2852,12 @@ fn cut_rounds(
     }
     // a face a round is off that runs on smoothly into the next face is rolled over there,
     // not cut at a crease
+    let mut asked = passed::Asked::new(body, plan.corners(), &rounds, tol, budget, cx.stop)?;
     for o in plan.overflows() {
-        if let Overflow::Off { edge, face, .. } = o
-            && let Some(x) = smooth_edge(body, plan, *face, *edge, budget, cx)?
-        {
+        let Overflow::Off { edge, face, .. } = o else {
+            continue;
+        };
+        if let Some(x) = asked.named(*face, *edge, budget, cx.stop)? {
             // a face beyond that does not carry the ball (row `PF80`): no ball of the size.
             // A wall runs on into its own cylinder continued, which carries the ball: it is
             // the rollover's
@@ -2868,6 +2871,10 @@ fn cut_rounds(
                 Some(beyond) if !wall => RollWhy::Folds { face: beyond },
                 _ => RollWhy::Rollover { edge: x },
             }));
+        }
+        // nor is the round's other face, over a smooth edge its foot passes (row PF11284)
+        if let Some(x) = asked.other(*face, *edge, budget, cx.stop)? {
+            return Err(refuse(RollWhy::Rollover { edge: x }));
         }
     }
     // a face a round is off whose other edge another chain rounds: the two rounds may meet
@@ -5847,74 +5854,6 @@ fn rail(
 /// The least sine of the angle between two faces' normals across an edge that is not
 /// smooth.
 pub(crate) const SMOOTH: f64 = 1e-6;
-
-/// An edge of `face` other than `rounded` across which the face runs on smoothly into the
-/// next (normals parallel at the edge's middle, the faces continuing each other). An edge at
-/// an end of `rounded` where it runs on tangentially into an edge not asked
-/// ([`EndKind::AtSmooth`]) is not one: the round is cut there by its section through that
-/// vertex ([`section_cut`]), the pin's section end in a cliff overflow, where the pin rolls
-/// nothing over (#2406), so nothing of the face past that edge is reached. Nor is an edge at
-/// a plain join of `rounded`'s chain (every edge not asked there smooth): the face past it is
-/// the next link's support, cut by that link's own region (row `PF1299`, #10843: a plate's
-/// whole top outline rounded past its thickness, its side walls running on into the corners'
-/// cylinder walls). Nor is an edge at an end of `rounded` on its end faces
-/// ([`EndKind::OnEndFace`]): the face past it is the end face, which the end's cut reaches
-/// (row `PF1854`, #10843: the plate's side top edge rounded alone past the thickness, its
-/// side wall running on into the corners' cylinders, its end faces).
-fn smooth_edge(
-    body: &Brep,
-    plan: &Plan,
-    face: FaceId,
-    rounded: EdgeId,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<Option<EdgeId>, InsertError> {
-    let Some(f) = body.face(face) else {
-        return Ok(None);
-    };
-    let section_ends: Vec<VertexId> = body.edge(rounded).map_or_else(Vec::new, |e| {
-        [e.start().id(), e.end().id()]
-            .into_iter()
-            .filter(|v| {
-                matches!(
-                    plan.corner(*v).map(crate::Corner::kind),
-                    Some(
-                        CornerKind::End(EndKind::AtSmooth { .. } | EndKind::OnEndFace)
-                            | CornerKind::Join(crate::JoinKind::Plain)
-                    )
-                )
-            })
-            .collect()
-    });
-    let mut es: Vec<EdgeId> = f.uses().map(|u| u.record().edge).collect();
-    es.sort_unstable();
-    es.dedup();
-    for x in es {
-        if x == rounded {
-            continue;
-        }
-        let at_section = body.edge(x).is_some_and(|e| {
-            section_ends.contains(&e.start().id()) || section_ends.contains(&e.end().id())
-        });
-        if at_section {
-            continue;
-        }
-        let Some(EdgeShape::Curve { interval, .. }) = body.edge(x).map(scx_brep::Edge::shape)
-        else {
-            continue;
-        };
-        budget.charge(1)?;
-        let Ok(rd) = read(body, x, interval.mid(), budget, cx.stop) else {
-            continue;
-        };
-        let [n0, n1] = rd.n;
-        let [b0, b1] = rd.into;
-        if n0.cross(n1).length() <= SMOOTH * n0.length() * n1.length() && b0.dot(b1) <= 0.0 {
-            return Ok(Some(x));
-        }
-    }
-    Ok(None)
-}
 
 /// Whether the straight round `r` of one size ends at `v` on a planar wall its edge runs into with both its
 /// rails coming to the wall's plane: each on its face, that face's boundary included, or carried on
