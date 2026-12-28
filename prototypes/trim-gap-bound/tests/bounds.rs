@@ -11,18 +11,41 @@ const SAMPLES: usize = 50_000;
 fn check<S: Surface>(name: &str, p: &Problem<S>, tight_ratio: f64) {
     let (s, _) = p.sampled_max(SAMPLES);
     assert!(s > 0.0, "{name}: zero gap");
-    for m in [Method::Centred, Method::Second, Method::Lipschitz, Method::Direct] {
+    for m in [
+        Method::Centred,
+        Method::Second,
+        Method::Lipschitz,
+        Method::Direct,
+    ] {
         let o = p.certify(m, Stop::Tight);
-        assert!(o.bound >= s, "{name} {m:?}: bound {} below sampled {}", o.bound, s);
-        assert!(o.lower <= s * (1.0 + 1e-9), "{name} {m:?}: proved-attained {} above sampled {}", o.lower, s);
+        assert!(
+            o.bound >= s,
+            "{name} {m:?}: bound {} below sampled {}",
+            o.bound,
+            s
+        );
+        assert!(
+            o.lower <= s * (1.0 + 1e-9),
+            "{name} {m:?}: proved-attained {} above sampled {}",
+            o.lower,
+            s
+        );
         if matches!(m, Method::Second | Method::Centred) {
             assert!(o.resolved, "{name}: not resolved");
-            assert!(o.bound <= tight_ratio * s, "{name}: bound {} not within {tight_ratio} of {}", o.bound, s);
+            assert!(
+                o.bound <= tight_ratio * s,
+                "{name}: bound {} not within {tight_ratio} of {}",
+                o.bound,
+                s
+            );
         }
     }
     for m in [Method::Centred, Method::Second] {
         let w = p.certify(m, Stop::Within(1.1 * s));
-        assert!(w.resolved && w.bound <= 1.1 * s && w.bound >= s, "{name} {m:?}: within");
+        assert!(
+            w.resolved && w.bound <= 1.1 * s && w.bound >= s,
+            "{name} {m:?}: within"
+        );
     }
 }
 
@@ -61,7 +84,10 @@ fn blend_composition_holds() {
         let (on_net, on_def, net) = cases::blend(n, 6, 9);
         let area = net.domain();
         let e = net_gap_bound(&net, &on_def.surf, area);
-        assert!(e.bound >= net_gap_sampled(&net, &on_def.surf, area, 200), "eps n={n}");
+        assert!(
+            e.bound >= net_gap_sampled(&net, &on_def.surf, area, 200),
+            "eps n={n}"
+        );
         let b = on_net.certify(Method::Centred, Stop::Tight);
         let (sd, _) = on_def.sampled_max(SAMPLES);
         assert!(b.bound + e.bound >= sd, "composed n={n}");

@@ -1155,7 +1155,18 @@ impl<'a> Reader<'a> {
     }
 
     fn associated(&mut self, id: u64, depth: usize) -> Result<Associated> {
-        if entity(self.ex, id)?.name() == "PCURVE" {
+        let e = entity(self.ex, id)?;
+        let on = if e.name() == "PCURVE" {
+            entity(self.ex, Fields::of(id, e).reference(1)?)?
+        } else {
+            e
+        };
+        if on.has("LOCALLY_REFINED_SPLINE_SURFACE")
+            || on.has("RATIONAL_LOCALLY_REFINED_SPLINE_SURFACE")
+        {
+            return Ok(Associated::Unread(id));
+        }
+        if e.name() == "PCURVE" {
             Ok(Associated::Pcurve(self.pcurve_in(id, depth)?))
         } else {
             Ok(Associated::Surface(self.surface_in(id, depth)?))

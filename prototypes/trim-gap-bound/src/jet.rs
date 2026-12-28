@@ -48,13 +48,23 @@ impl<T: Ring> Jet<T> {
     /// A constant scalar (every derivative zero).
     pub fn of(v: T) -> Self {
         let z = T::lift(0.0);
-        Self { v, d: z, dd: z, ddd: z }
+        Self {
+            v,
+            d: z,
+            dd: z,
+            ddd: z,
+        }
     }
 
     /// The parameter itself (derivative one).
     pub fn var(v: T) -> Self {
         let z = T::lift(0.0);
-        Self { v, d: T::lift(1.0), dd: z, ddd: z }
+        Self {
+            v,
+            d: T::lift(1.0),
+            dd: z,
+            ddd: z,
+        }
     }
 
     /// Times the constant `k`.
@@ -62,7 +72,12 @@ impl<T: Ring> Jet<T> {
     pub fn scale(self, k: f64) -> Self {
         let k = T::lift(k);
         let ddd = if third() { self.ddd * k } else { self.ddd };
-        Self { v: self.v * k, d: self.d * k, dd: self.dd * k, ddd }
+        Self {
+            v: self.v * k,
+            d: self.d * k,
+            dd: self.dd * k,
+            ddd,
+        }
     }
 }
 
@@ -70,7 +85,12 @@ impl<T: Ring> Add for Jet<T> {
     type Output = Self;
     fn add(self, b: Self) -> Self {
         let ddd = if third() { self.ddd + b.ddd } else { self.ddd };
-        Self { v: self.v + b.v, d: self.d + b.d, dd: self.dd + b.dd, ddd }
+        Self {
+            v: self.v + b.v,
+            d: self.d + b.d,
+            dd: self.dd + b.dd,
+            ddd,
+        }
     }
 }
 
@@ -78,7 +98,12 @@ impl<T: Ring> Sub for Jet<T> {
     type Output = Self;
     fn sub(self, b: Self) -> Self {
         let ddd = if third() { self.ddd - b.ddd } else { self.ddd };
-        Self { v: self.v - b.v, d: self.d - b.d, dd: self.dd - b.dd, ddd }
+        Self {
+            v: self.v - b.v,
+            d: self.d - b.d,
+            dd: self.dd - b.dd,
+            ddd,
+        }
     }
 }
 
@@ -128,7 +153,11 @@ impl<T: TayScalar> Jet<T> {
         let two_v = v + v;
         let d = self.d / two_v;
         let dd = (self.dd - d * d - d * d) / two_v;
-        let ddd = if third() { (self.ddd - T::lift(6.0) * d * dd) / two_v } else { self.ddd };
+        let ddd = if third() {
+            (self.ddd - T::lift(6.0) * d * dd) / two_v
+        } else {
+            self.ddd
+        };
         Self { v, d, dd, ddd }
     }
 
@@ -140,13 +169,26 @@ impl<T: TayScalar> Jet<T> {
         let zero = T::lift(0.0);
         let (ds, dc) = if third() {
             let (d3, dd1) = (d2 * self.d, T::lift(3.0) * self.d * self.dd);
-            (c * self.ddd - s * dd1 - c * d3, s * d3 - c * dd1 - s * self.ddd)
+            (
+                c * self.ddd - s * dd1 - c * d3,
+                s * d3 - c * dd1 - s * self.ddd,
+            )
         } else {
             (zero, zero)
         };
         (
-            Self { v: s, d: c * self.d, dd: c * self.dd - s * d2, ddd: ds },
-            Self { v: c, d: zero - s * self.d, dd: zero - c * d2 - s * self.dd, ddd: dc },
+            Self {
+                v: s,
+                d: c * self.d,
+                dd: c * self.dd - s * d2,
+                ddd: ds,
+            },
+            Self {
+                v: c,
+                d: zero - s * self.d,
+                dd: zero - c * d2 - s * self.dd,
+                ddd: dc,
+            },
         )
     }
 }
@@ -171,7 +213,11 @@ pub fn mul3<T: Ring>(k: Jet<T>, a: V3<T>) -> V3<T> {
 
 /// `a × b`.
 pub fn cross3<T: Ring>(a: V3<T>, b: V3<T>) -> V3<T> {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 /// `a · b`.

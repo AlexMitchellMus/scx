@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: STEP's exchange structure (ISO 10303-21, "Part 21") read and written, the geometry entities of ISO 10303-42 as plain data, units (ISO 10303-41) and product structure.
 
-**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-num`](scx-num.md) · **Public items:** 178 (178 with a doc comment)
+**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 226 (226 with a doc comment)
 
 ### Entry-point functions
 
@@ -13,22 +13,38 @@
 |---|---|---|---|
 | `scx_p21::check_memory` | `fn check_memory(len: usize, memory: usize) -> Result<(), P21Error>` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Whether reading a text of `len` bytes fits in `memory` bytes; `Limit::NeedsMemory`, naming `PEAK_PER_BYTE` times `len`, when it does not. A caller can ask before it reads the file. |
 | `scx_p21::parse` | `fn parse(text: &str) -> Result<Parsed, P21Error>` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Read `text` under the default `Limits`. |
+| `scx_p21::parse_as` | `fn parse_as(text: &str, options: &ParseOptions, progress: &dyn Progress) -> Result<Parsed, P21Error>` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Read `text` as `options` say, telling `progress` how far it is. |
 | `scx_p21::parse_with` | `fn parse_with(text: &str, limits: Limits, progress: &dyn Progress) -> Result<Parsed, P21Error>` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Read `text` under `limits`, telling `progress` how far it is. |
 | `scx_p21::part42::write::axis1` | `fn axis1(w: &mut Writer, a: &Axis1) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | An `AXIS1_PLACEMENT` in millimetres. |
 | `scx_p21::part42::write::curve` | `fn curve(w: &mut Writer, c: &Curve) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A 3D curve. |
 | `scx_p21::part42::write::direction` | `fn direction(w: &mut Writer, d: P3) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A `DIRECTION` in model space, its ratios as given. |
+| `scx_p21::part42::write::operator` | `fn operator(w: &mut Writer, o: &Operator) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A `CARTESIAN_TRANSFORMATION_OPERATOR_3D` (`_NON_UNIFORM` where it has a second or third scale), with an empty name and description: a replica's transformation, or an assembly relationship's. |
 | `scx_p21::part42::write::pcurve` | `fn pcurve(w: &mut Writer, pc: &Pcurve) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A `PCURVE`: its surface, a `DEFINITIONAL_REPRESENTATION` of its 2D curve in the 2D parameter-space context, and the pcurve. |
 | `scx_p21::part42::write::placement` | `fn placement(w: &mut Writer, p: &Placement) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | An `AXIS2_PLACEMENT_3D` in millimetres. |
 | `scx_p21::part42::write::point` | `fn point(w: &mut Writer, p: P3) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A `CARTESIAN_POINT` in millimetres. |
 | `scx_p21::part42::write::surface` | `fn surface(w: &mut Writer, sf: &Surface) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A surface. |
+| `scx_p21::product::body_kind` | `fn body_kind(name: &str) -> Option<BodyKind>` | [product.rs](../../crates/scx-p21/src/product.rs) | The kind of body an entity type names, if it is one a representation lists as a body. |
+| `scx_p21::product::is_construction` | `fn is_construction(e: &Instance) -> bool` | [construction.rs](../../crates/scx-p21/src/product/construction.rs) | Whether `e` is a representation of construction geometry, simple or complex. |
+| `scx_p21::product::is_definition` | `fn is_definition(name: &str) -> bool` | [product.rs](../../crates/scx-p21/src/product.rs) | Whether an entity type is a product definition, as `read` takes them (`ProductStructure::definitions`). |
+| `scx_p21::product::occurrence_kind` | `fn occurrence_kind(name: &str) -> Option<OccurrenceKind>` | [product.rs](../../crates/scx-p21/src/product.rs) | The kind of assembly occurrence an entity type names, if it is one `read` takes. That of an instance, which may be of several types, is `occurrence_of`'s. |
+| `scx_p21::product::occurrence_of` | `fn occurrence_of(e: &Instance) -> Option<OccurrenceKind>` | [usage.rs](../../crates/scx-p21/src/product/usage.rs) | The kind of assembly occurrence `e` is, if it is one `read` takes. |
 | `scx_p21::product::operator_attributes` | `fn operator_attributes(e: &Instance) -> &[Param]` | [product.rs](../../crates/scx-p21/src/product.rs) | The attributes of a `CARTESIAN_TRANSFORMATION_OPERATOR_3D` (or `_NON_UNIFORM`) from `axis1` on: `axis1, axis2, local_origin, scale, axis3` (then `scale2, scale3`). |
 | `scx_p21::product::pre_defined_rgb` | `fn pre_defined_rgb(name: &str) -> Option<[f64; 3]>` | [product.rs](../../crates/scx-p21/src/product.rs) | The RGB of a pre-defined colour name (ISO 10303-46, `pre_defined_colour`). |
 | `scx_p21::product::read` | `fn read(ex: &Exchange) -> Result<ProductStructure>` | [product.rs](../../crates/scx-p21/src/product.rs) | Reads the product structure of `ex`. |
 | `scx_p21::product::read_assuming` | `fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStructure>` | [product.rs](../../crates/scx-p21/src/product.rs) | `read`, with the length unit `assume` supplies for a representation context that names none (the file's own unit always wins). |
+| `scx_p21::product::representation_params` | `fn representation_params(e: &Instance) -> Option<&[Param]>` | [product.rs](../../crates/scx-p21/src/product.rs) | The name, items and context of a representation entity: a simple `…REPRESENTATION`, `DRAUGHTING_MODEL` (a representation subtype a relationship may name) or `TESSELLATED_SHAPE_REPRESENTATION_WITH_ACCURACY_PARAMETERS`, or a complex instance's `REPRESENTATION` record, else its first record named `…REPRESENTATION` with three parameters. |
 | `scx_p21::protocol::declared` | `fn declared(schemas: &[String]) -> Declared` | [protocol.rs](../../crates/scx-p21/src/protocol.rs) | The protocol the `FILE_SCHEMA` names `schemas` declare: the first of the first `MAX_SCHEMAS` names that is AP203, AP214 or AP242, compared without case. |
 | `scx_p21::protocol::of_exchange` | `fn of_exchange(ex: &Exchange) -> Declared` | [protocol.rs](../../crates/scx-p21/src/protocol.rs) | The protocol a parsed exchange's `FILE_SCHEMA` declares. |
-| `scx_p21::units::context` | `fn context(ex: &Exchange, id: u64) -> Context` | [units.rs](../../crates/scx-p21/src/units.rs) | The units and uncertainty of the representation context `#id` (nothing named when `#id` is not an entity or lists no readable unit). |
-| `scx_p21::units::unit_factor` | `fn unit_factor(ex: &Exchange, id: u64) -> Option<(UnitKind, f64)>` | [units.rs](../../crates/scx-p21/src/units.rs) | A unit's kind and size: millimetres for lengths, radians for plane angles (1 for anything else, or a unit that cannot be read). |
+| `scx_p21::units::angle_rad` | `fn angle_rad(ex: &impl Lookup, id: u64) -> Option<f64>` | [units.rs](../../crates/scx-p21/src/units.rs) | The radians in plane angle unit `#id`, when its size is stated, as `length_mm` reads a length. |
+| `scx_p21::units::context` | `fn context(ex: &impl Lookup, id: u64) -> Context` | [units.rs](../../crates/scx-p21/src/units.rs) | The units and uncertainty of the representation context `#id` (nothing named when `#id` is not an entity or lists no readable unit). |
+| `scx_p21::units::declared` | `fn declared<'a>(e: &'a Instance, record: &str) -> Option<&'a [Param]>` | [units.rs](../../crates/scx-p21/src/units.rs) | The attributes that type `record` of named unit `e` (ISO 10303-41 `named_unit`) declares itself: an `SI_UNIT`'s prefix and name, a `CONVERSION_BASED_UNIT`'s name and factor, a `CONTEXT_DEPENDENT_UNIT`'s name. |
+| `scx_p21::units::grams` | `fn grams(ex: &impl Lookup, id: u64) -> Option<f64>` | [units.rs](../../crates/scx-p21/src/units.rs) | The grams in mass unit `#id` (ISO 10303-41 `mass_unit`; the pin's `units::grams`, #25702): an `SI_UNIT` of the gram with its prefix (a kilogram is 1000), or a `CONVERSION_BASED_UNIT` of a mass unit (a pound given as 0.45359237 kg). |
+| `scx_p21::units::length_mm` | `fn length_mm(ex: &impl Lookup, id: u64) -> Option<f64>` | [units.rs](../../crates/scx-p21/src/units.rs) | The millimetres in length unit `#id`, when its size is stated (`unit_factor`). `None` for a unit that is not a length, or one whose size is not stated: a quantity never guesses a size. |
+| `scx_p21::units::listed` | `fn listed(ex: &impl Lookup, id: u64) -> Vec<(UnitKind, u64)>` | [units.rs](../../crates/scx-p21/src/units.rs) | The length and plane angle units (entity ids) the representation context `#id` lists, in its order. |
+| `scx_p21::units::measure_record` | `fn measure_record(m: &Instance) -> Option<&[Param]>` | [units.rs](../../crates/scx-p21/src/units.rs) | The value and unit of a conversion factor `m`, and what its record has after them: the record named `...MEASURE_WITH_UNIT` with at least two values, wherever a complex instance lists it, or a simple `MEASURE_REPRESENTATION_ITEM` after its name. |
+| `scx_p21::units::seconds` | `fn seconds(ex: &impl Lookup, id: u64) -> Option<f64>` | [units.rs](../../crates/scx-p21/src/units.rs) | The seconds in time unit `#id` (ISO 10303-41 `time_unit`), read as `grams` reads a mass: a minute given as 60 s is 60. |
+| `scx_p21::units::stated_prefix` | `fn stated_prefix(p: Option<&Param>) -> Option<f64>` | [units.rs](../../crates/scx-p21/src/units.rs) | The factor of an SI prefix (`$`: 1) where it is stated: `None` for one STEP does not define. |
+| `scx_p21::units::unit_factor` | `fn unit_factor(ex: &impl Lookup, id: u64) -> Option<(UnitKind, f64)>` | [units.rs](../../crates/scx-p21/src/units.rs) | A unit's kind and size: millimetres for lengths, radians for plane angles (1 for anything else, times the values of the conversions to it; nobody reads it). |
 | `scx_p21::write` | `fn write(ex: &Exchange) -> Result<String, P21Error>` | [write.rs](../../crates/scx-p21/src/write.rs) | `ex` as Part 21 text. |
 | `scx_p21::write_into` | `fn write_into(ex: &Exchange, o: &mut String) -> Result<(), P21Error>` | [write.rs](../../crates/scx-p21/src/write.rs) | `write` appending to `o`. On an error, `o` holds what was written before it. |
 
@@ -42,9 +58,13 @@
 | `DataSection::instances` | `fn instances(&self) -> &[(u64, Instance)]` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | The instances in id order. |
 | `DataSection::len` | `fn len(&self) -> usize` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | How many instances. |
 | `DataSection::is_empty` | `fn is_empty(&self) -> bool` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | Whether it holds no instance. |
+| `scx_p21::EndsEarly` | `struct EndsEarly` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | A text that ended before its `END-ISO-10303-21;`, of which only the records it holds whole were read (`ParseOptions::cut_off`). |
 | `scx_p21::Exchange` | `struct Exchange` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | An exchange structure (§5.5 `EXCHANGE_FILE`). |
 | `Exchange::new` | `fn new(header: Header, data: DataSection) -> Self` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | An exchange of one DATA section. |
-| `Exchange::get` | `fn get(&self, id: u64) -> Option<&Instance>` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | The instance `#id` (from the first section that defines it). |
+| `Exchange::get` | `fn get(&self, id: u64) -> Option<&Instance>` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | The instance `#id` (from the first section that defines it): one search, however many sections there are. |
+| `Exchange::last_id` | `fn last_id(&self) -> Option<u64>` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | The largest id of an instance; `None` where there is none. |
+| `Exchange::common_face_name` | `fn common_face_name(&self, faces: &[u64]) -> Option<&str>` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | The label every listed face carries, repeats included: a face's label is its `ADVANCED_FACE`, `FACE_SURFACE` or `FACE` name, trimmed, read through at most `ORIENTED_FACE_DEPTH` `ORIENTED_FACE` wrappers (whose own names are not the face's). |
+| `Exchange::in_id_order` | `fn in_id_order(&self) -> InIdOrder<'_>` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | Every instance in id order across the DATA sections, as one id space (the pin's exchange is one map): of an id two sections define, the first, as `Self::get` finds it. |
 | `Exchange::instances` | `fn instances(&self) -> impl Iterator<Item = (u64, &Instance)>` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | Every instance, section by section, each in id order. |
 | `Exchange::len` | `fn len(&self) -> usize` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | How many instances in all sections. |
 | `Exchange::is_empty` | `fn is_empty(&self) -> bool` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | Whether no section holds an instance. |
@@ -56,6 +76,9 @@
 | `Header::file_description` | `fn file_description(&self) -> Option<FileDescription>` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | `FILE_DESCRIPTION`, its fields read where they are of their type. |
 | `Header::file_name` | `fn file_name(&self) -> Option<FileName>` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | `FILE_NAME`, its fields read where they are of their type. |
 | `Header::schemas` | `fn schemas(&self) -> Vec<String>` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | `FILE_SCHEMA`'s schema names (empty when there is none). |
+| `scx_p21::InIdOrder` | `enum InIdOrder<'a>` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | The instances of every DATA section in id order: `Exchange::in_id_order`. |
+| `InIdOrder::iter` | `fn iter(&self) -> impl Iterator<Item = (u64, &'a Instance)> + '_` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | The instances, in id order. |
+| `InIdOrder::get` | `fn get(&self, id: u64) -> Option<&'a Instance>` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | The instance `#id`, the one `Exchange::get` finds, by one search. |
 | `scx_p21::Instance` | `enum Instance` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | An entity instance (§5.5 `ENTITY_INSTANCE`). |
 | `Instance::simple` | `fn simple(name: impl Into<String>, params: Vec<Param>) -> Self` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | A simple instance. |
 | `Instance::complex` | `fn complex(mut parts: Vec<Record>) -> Self` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | A complex instance, its parts sorted by name as §12.2.5.3 orders them. |
@@ -77,9 +100,14 @@
 | `Param::as_enum` | `fn as_enum(&self) -> Option<&str>` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | The value of an enumeration, without its dots. |
 | `Param::as_bool` | `fn as_bool(&self) -> Option<bool>` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | A BOOLEAN or LOGICAL (§12.1.1.3, §12.1.1.4): `.T.` is true, `.F.` false, and `.U.` or anything else `None`. |
 | `Param::as_list` | `fn as_list(&self) -> Option<&[Param]>` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | The items of a list. |
+| `scx_p21::ParseOptions` | `struct ParseOptions` | [parse.rs](../../crates/scx-p21/src/parse.rs) | What the caller decides about a parse. The default is `parse`'s. |
+| `ParseOptions::within` | `const fn within(mut self, limits: Limits) -> Self` | [parse.rs](../../crates/scx-p21/src/parse.rs) | These options, refusing beyond `limits`. |
+| `ParseOptions::taking_cut_off` | `const fn taking_cut_off(mut self) -> Self` | [parse.rs](../../crates/scx-p21/src/parse.rs) | These options, taking the whole records of a text without its end (`Self::cut_off`). |
 | `scx_p21::Parsed` | `struct Parsed` | [parse.rs](../../crates/scx-p21/src/parse.rs) | A read exchange, with what the read passed over. |
 | `scx_p21::Record` | `struct Record` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | One record: the entity type's name and its parameters (§5.5 `SIMPLE_RECORD`). A HEADER entry is one too. |
 | `Record::new` | `fn new(name: impl Into<String>, params: Vec<Param>) -> Self` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | A record. |
+| `scx_p21::Sections` | `struct Sections` | [sections.rs](../../crates/scx-p21/src/sections.rs) | The DATA sections in file order: a slice of `DataSection`s that finds an id's first definition with one search however many sections there are. |
+| `Sections::push` | `fn push(&mut self, section: DataSection)` | [sections.rs](../../crates/scx-p21/src/sections.rs) | Adds a section after the others. |
 | `scx_p21::Unwatched` | `struct Unwatched` | [parse.rs](../../crates/scx-p21/src/parse.rs) | A `Progress` that never stops and hears nothing. |
 | `scx_p21::Warning` | `enum Warning` | [error.rs](../../crates/scx-p21/src/error.rs) | Something a successful read passed over or normalised, for the caller to report. |
 | `scx_p21::Writer` | `struct Writer` | [write.rs](../../crates/scx-p21/src/write.rs) | A DATA section under construction. |
@@ -97,6 +125,7 @@
 | `scx_p21::part42::geom::Axis1` | `struct Axis1` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | `AXIS1_PLACEMENT`: an origin and a direction, as the file writes them. |
 | `scx_p21::part42::geom::BSplineCurve` | `struct BSplineCurve` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | A B-spline curve (ISO 10303-42 `b_spline_curve_with_knots`): distinct knots with their multiplicities, as STEP writes them. |
 | `scx_p21::part42::geom::BSplineSurface` | `struct BSplineSurface` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | A B-spline surface; `pointsi` runs along u with `i`, along v with `j`. |
+| `scx_p21::part42::geom::BoxDomain` | `struct BoxDomain` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | `BOX_DOMAIN`: a box along the axes of the representation it stands in. |
 | `scx_p21::part42::geom::Curve` | `enum Curve` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | A STEP curve. |
 | `scx_p21::part42::geom::CurveForm` | `enum CurveForm` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | `b_spline_curve_form`. |
 | `scx_p21::part42::geom::KnotSpec` | `enum KnotSpec` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | `knot_type`. A B-spline given without knots (`BEZIER_CURVE`, `UNIFORM_CURVE`, `QUASI_UNIFORM_CURVE` and their surfaces) has them laid out on reading, and keeps the matching type here. |
@@ -105,16 +134,22 @@
 | `scx_p21::part42::geom::Pcurve` | `struct Pcurve` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | `PCURVE`: a 2D curve in the parameter space of `surface`. Its coordinates are the surface's own parameters (lengths in mm, angles in radians). |
 | `scx_p21::part42::geom::Placement` | `struct Placement` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | `AXIS2_PLACEMENT_3D`, or `AXIS2_PLACEMENT_2D` (no `axis`): an origin and the directions of its local Z and X axes, as the file writes them. |
 | `scx_p21::part42::geom::PreferredRep` | `enum PreferredRep` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | `preferred_surface_curve_representation`. |
+| `scx_p21::part42::geom::Solid` | `enum Solid` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | A solid that a file gives by its construction, not by its faces: a primitive of ISO 10303-42, a plane area swept along a line or round an axis, or the solid of a tree. |
+| `scx_p21::part42::geom::SolidOperator` | `enum SolidOperator` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | The `boolean_operator` of a `BOOLEAN_RESULT`. |
 | `scx_p21::part42::geom::Surface` | `enum Surface` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | A STEP surface. |
 | `scx_p21::part42::geom::SurfaceCurveKind` | `enum SurfaceCurveKind` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | Which `SURFACE_CURVE` subtype. |
 | `scx_p21::part42::geom::SurfaceForm` | `enum SurfaceForm` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | `b_spline_surface_form`. |
+| `scx_p21::part42::geom::Swept` | `enum Swept` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | What a solid is swept from (entity ids). |
 | `scx_p21::part42::geom::Trim` | `enum Trim` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | One end of a `TRIMMED_CURVE`: a point on the basis curve or its parameter (a trim lists one or both). |
 | `scx_p21::part42::geom::TrimPreference` | `enum TrimPreference` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | `trimming_preference`. |
 | `scx_p21::part42::geom::Vector` | `struct Vector` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | `VECTOR`: an orientation and a magnitude, as the file writes them, and the unit factors of the space they are in. |
 | `scx_p21::part42::read::Reader` | `struct Reader<'a>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Reads geometry from one exchange structure, in one context's units. |
 | `Reader::new` | `fn new(ex: &'a Exchange, units: Units) -> Self` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A reader of `ex` whose lengths and angles are in `units`. |
+| `Reader::unused_points` | `fn unused_points(&self) -> &BTreeMap<u64, usize>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The B-splines read so far (entity ids) that list control points nothing uses, each with how many it left out: the outermost point (a surface's outermost row) at an end whose knot has the multiplicity degree + 2, one more than ISO 10303-42 allows. |
 | `Reader::units` | `fn units(&self) -> Units` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The units the reader converts from. |
 | `Reader::point` | `fn point(&self, id: u64) -> Result<P3>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A `CARTESIAN_POINT` in millimetres. |
+| `Reader::plane_point` | `fn plane_point(&self, id: u64) -> Result<P3>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A `CARTESIAN_POINT` of a drawing in the plane, of one or two coordinates: in millimetres, at z = 0. |
+| `Reader::plane_curve` | `fn plane_curve(&mut self, id: u64) -> Result<Arc<Curve>>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The curve `#id` of a drawing in the plane, its points and placements of two coordinates: in millimetres, at z = 0. A reader that reads one so should read no `PCURVE`. |
 | `Reader::direction` | `fn direction(&self, id: u64) -> Result<P3>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A `DIRECTION` in model space: its ratios as written (not normalised). |
 | `Reader::placement` | `fn placement(&self, id: u64) -> Result<Placement>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | An `AXIS2_PLACEMENT_3D` in millimetres. |
 | `Reader::frame` | `fn frame(&self, id: u64) -> Result<Placement>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A placement in 3D space (an assembly's or a mapped item's): `AXIS2_PLACEMENT_3D`, or an `AXIS2_PLACEMENT_2D` as the placement in the XY plane it describes. |
@@ -122,26 +157,34 @@
 | `Reader::curve` | `fn curve(&mut self, id: u64) -> Result<Arc<Curve>>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A 3D curve entity. |
 | `Reader::pcurve` | `fn pcurve(&mut self, id: u64) -> Result<Pcurve>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A `PCURVE`: its surface, and the one 2D curve of its `DEFINITIONAL_REPRESENTATION` in the surface's parameter units. |
 | `Reader::surface` | `fn surface(&mut self, id: u64) -> Result<Arc<Surface>>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A surface entity. |
+| `Reader::solid` | `fn solid(&self, id: u64) -> Result<Solid>` | [solid.rs](../../crates/scx-p21/src/part42/read/solid.rs) | The solid `#id`, one given by its construction. |
 | `scx_p21::product::BodyKind` | `enum BodyKind` | [product.rs](../../crates/scx-p21/src/product.rs) | The kinds of body a representation lists. |
+| `BodyKind::is_constructed` | `const fn is_constructed(self) -> bool` | [product.rs](../../crates/scx-p21/src/product.rs) | Whether the file gives such a body by its construction alone: it has no shells, and `Reader::solid` reads what it is made of. |
 | `scx_p21::product::Colour` | `enum Colour` | [product.rs](../../crates/scx-p21/src/product.rs) | A colour as the file gives it. |
 | `scx_p21::product::Definition` | `struct Definition` | [product.rs](../../crates/scx-p21/src/product.rs) | `PRODUCT_DEFINITION` (or `PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS`): a version of a product, with its shape. |
+| `scx_p21::product::Expanded` | `struct Expanded` | [product.rs](../../crates/scx-p21/src/product.rs) | The assembly tree expanded (`ProductStructure::instances`). |
 | `scx_p21::product::Frame` | `enum Frame` | [product.rs](../../crates/scx-p21/src/product.rs) | A placement as the file gives it. |
+| `scx_p21::product::HigherUsage` | `struct HigherUsage` | [usage.rs](../../crates/scx-p21/src/product/usage.rs) | The two usages a `SPECIFIED_HIGHER_USAGE_OCCURRENCE` combines. An assembly used twice has its components placed twice, by one usage each: the higher usage is of one of these placements. |
 | `scx_p21::product::Item` | `struct Item` | [product.rs](../../crates/scx-p21/src/product.rs) | An item of a representation. |
 | `scx_p21::product::ItemKind` | `enum ItemKind` | [product.rs](../../crates/scx-p21/src/product.rs) | What a representation item is. |
-| `scx_p21::product::Link` | `struct Link` | [product.rs](../../crates/scx-p21/src/product.rs) | A relationship between two representations: `SHAPE_REPRESENTATION_RELATIONSHIP` (or `REPRESENTATION_RELATIONSHIP`), with or without `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION`. |
+| `scx_p21::product::Link` | `struct Link` | [product.rs](../../crates/scx-p21/src/product.rs) | A relationship between two representations: `SHAPE_REPRESENTATION_RELATIONSHIP` (or `REPRESENTATION_RELATIONSHIP`), with or without `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION`, or one of construction geometry. |
 | `scx_p21::product::Node` | `struct Node` | [product.rs](../../crates/scx-p21/src/product.rs) | One node of the expanded assembly tree (`ProductStructure::instances`). |
 | `scx_p21::product::Occurrence` | `struct Occurrence` | [product.rs](../../crates/scx-p21/src/product.rs) | An assembly occurrence: one use of a definition (the child) in another (the parent). |
+| `Occurrence::is_placement` | `fn is_placement(&self) -> bool` | [usage.rs](../../crates/scx-p21/src/product/usage.rs) | Whether it places a component of its own. A higher usage does not: it names a placement that two others make. One that names none (`Occurrence::higher` is `None`) does. |
 | `scx_p21::product::OccurrenceKind` | `enum OccurrenceKind` | [product.rs](../../crates/scx-p21/src/product.rs) | The kinds of assembly occurrence. |
 | `scx_p21::product::Operator` | `struct Operator` | [product.rs](../../crates/scx-p21/src/product.rs) | `CARTESIAN_TRANSFORMATION_OPERATOR_3D` (and `_NON_UNIFORM`), as the file writes it. |
 | `scx_p21::product::Product` | `struct Product` | [product.rs](../../crates/scx-p21/src/product.rs) | `PRODUCT`. |
 | `scx_p21::product::ProductStructure` | `struct ProductStructure` | [product.rs](../../crates/scx-p21/src/product.rs) | The product structure of a file. Every vector is in entity id order; cross references are indices into them. |
-| `ProductStructure::instances` | `fn instances(&self) -> Result<Vec<Node>>` | [product.rs](../../crates/scx-p21/src/product.rs) | The assembly tree expanded: every root, then depth first each occurrence of the definition just placed, in occurrence order. A definition used `n` times is `n` nodes. |
+| `ProductStructure::instances` | `fn instances(&self) -> Expanded` | [product.rs](../../crates/scx-p21/src/product.rs) | The assembly tree expanded: every root, then depth first each occurrence of the definition just placed, in occurrence order. |
 | `scx_p21::product::Representation` | `struct Representation` | [product.rs](../../crates/scx-p21/src/product.rs) | A representation (`SHAPE_REPRESENTATION`, `ADVANCED_BREP_SHAPE_REPRESENTATION`, …). |
 | `scx_p21::product::RepresentationMap` | `struct RepresentationMap` | [product.rs](../../crates/scx-p21/src/product.rs) | `REPRESENTATION_MAP`: a representation that mapped items place. |
 | `scx_p21::product::Side` | `enum Side` | [product.rs](../../crates/scx-p21/src/product.rs) | Which side of a surface a style is for. |
 | `scx_p21::product::StyledItem` | `struct StyledItem` | [product.rs](../../crates/scx-p21/src/product.rs) | `STYLED_ITEM` (or `OVER_RIDING_STYLED_ITEM`): the styles of one item. |
 | `scx_p21::product::SurfaceStyle` | `struct SurfaceStyle` | [product.rs](../../crates/scx-p21/src/product.rs) | `SURFACE_STYLE_USAGE` and what its `SURFACE_SIDE_STYLE` says about colour. |
 | `scx_p21::product::Transformation` | `enum Transformation` | [product.rs](../../crates/scx-p21/src/product.rs) | The `transformation_operator` of a relationship with transformation. |
+| `scx_p21::product::Unlocated` | `struct Unlocated` | [product.rs](../../crates/scx-p21/src/product.rs) | A mapped item or a relationship whose placement cannot be read. |
+| `scx_p21::product::UsageQuantity` | `struct UsageQuantity` | [usage.rs](../../crates/scx-p21/src/product/usage.rs) | How much of its component a usage is for: the `quantity` of a `QUANTIFIED_ASSEMBLY_COMPONENT_USAGE`. |
+| `UsageQuantity::is_one` | `fn is_one(&self) -> bool` | [usage.rs](../../crates/scx-p21/src/product/usage.rs) | Whether it is one piece, as a usage without a quantity is. |
 | `scx_p21::protocol::Ap242Edition` | `enum Ap242Edition` | [protocol.rs](../../crates/scx-p21/src/protocol.rs) | An edition of AP242. |
 | `Ap242Edition::number` | `const fn number(self) -> u8` | [protocol.rs](../../crates/scx-p21/src/protocol.rs) | The edition's number, 1 to 4. |
 | `scx_p21::protocol::Declared` | `struct Declared` | [protocol.rs](../../crates/scx-p21/src/protocol.rs) | What a file's `FILE_SCHEMA` declares. |
@@ -150,11 +193,13 @@
 | `scx_p21::units::Context` | `struct Context` | [units.rs](../../crates/scx-p21/src/units.rs) | What a representation context says about its numbers. Nothing is assumed: see `Unit`. |
 | `Context::uncertainty` | `fn uncertainty(&self, length: f64) -> Uncertainty` | [units.rs](../../crates/scx-p21/src/units.rs) | The distance uncertainty in millimetres. |
 | `Context::units` | `fn units(&self, assume: Option<Units>) -> Result<(Units, MissingUnits), UnitsFault>` | [units.rs](../../crates/scx-p21/src/units.rs) | The units to read the context's numbers in. |
+| `Context::length_factor` | `fn length_factor(&self, assume: Option<Units>) -> Result<f64, UnitsFault>` | [units.rs](../../crates/scx-p21/src/units.rs) | The length factor of `Self::units`, also where only the plane angle unit is at fault. |
 | `scx_p21::units::MissingUnits` | `struct MissingUnits` | [units.rs](../../crates/scx-p21/src/units.rs) | Which of a context's two units (an error names the ones at fault). |
 | `MissingUnits::any` | `const fn any(self) -> bool` | [units.rs](../../crates/scx-p21/src/units.rs) | Whether anything is named. |
 | `MissingUnits::describe` | `const fn describe(self) -> &'static str` | [units.rs](../../crates/scx-p21/src/units.rs) | "length unit", "plane angle unit" or "length unit or plane angle unit". |
 | `MissingUnits::describe_plural` | `const fn describe_plural(self) -> &'static str` | [units.rs](../../crates/scx-p21/src/units.rs) | The plural of `MissingUnits::describe`. |
 | `scx_p21::units::Uncertainty` | `struct Uncertainty` | [units.rs](../../crates/scx-p21/src/units.rs) | A context's distance uncertainty in millimetres. |
+| `scx_p21::units::UndefinedPrefix` | `struct UndefinedPrefix` | [units.rs](../../crates/scx-p21/src/units.rs) | A length or plane angle unit read as if its undefined SI prefix were not there. |
 | `scx_p21::units::Unit` | `enum Unit` | [units.rs](../../crates/scx-p21/src/units.rs) | What a representation context says about one kind of unit. |
 | `Unit::named` | `const fn named(self) -> Option<f64>` | [units.rs](../../crates/scx-p21/src/units.rs) | The factor, when the context names exactly one. |
 | `scx_p21::units::UnitKind` | `enum UnitKind` | [units.rs](../../crates/scx-p21/src/units.rs) | What a unit measures. |
@@ -165,6 +210,8 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_p21::Lookup` | `trait Lookup` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | Where an instance is looked up by its id: the `Exchange`, which asks each DATA section in turn, or its `InIdOrder`, which halves one list. |
+| `Lookup::instance` | `fn instance(&self, id: u64) -> Option<&Instance>` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | The instance `#id` (of an id two sections define, the first). |
 | `scx_p21::Progress` | `trait Progress` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Someone waiting for a long parse: told how far it is, and able to stop it. Asked every 4096 instances; neither answer changes what is read. |
 | `Progress::stop` | `fn stop(&self) -> bool` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Whether to stop at this check. |
 | `Progress::read` | `fn read(&self, done: usize, total: usize)` | [parse.rs](../../crates/scx-p21/src/parse.rs) | `done` of `total` bytes are read. |
@@ -200,8 +247,9 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_p21::exchange::ORIENTED_FACE_DEPTH` | `const ORIENTED_FACE_DEPTH: usize` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | The most `ORIENTED_FACE` wrappers a face label is read through: the pin's bound, the one its topology reader keeps. |
 | `scx_p21::parse::MAX_BYTES` | `const MAX_BYTES: usize` | [parse.rs](../../crates/scx-p21/src/parse.rs) | The longest text read by default, in bytes. |
-| `scx_p21::parse::PEAK_PER_BYTE` | `const PEAK_PER_BYTE: usize` | [parse.rs](../../crates/scx-p21/src/parse.rs) | The memory a parse takes at its peak, per byte of text, at most. |
+| `scx_p21::parse::PEAK_PER_BYTE` | `const PEAK_PER_BYTE: usize` | [parse.rs](../../crates/scx-p21/src/parse.rs) | What a parse's memory is estimated at before it starts, per byte of text: at its peak, for the data. No limit an allocator is held to. |
 | `scx_p21::part42::read::MAX_COORD` | `const MAX_COORD: f64` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Largest coordinate or length, in file units (exclusive). |
 | `scx_p21::part42::read::MAX_CTRL` | `const MAX_CTRL: usize` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Most control points in one B-spline (the whole net for a surface). |
 | `scx_p21::part42::read::MAX_DEGREE` | `const MAX_DEGREE: usize` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Highest B-spline degree. |
@@ -223,7 +271,8 @@
 | `scx_p21::part42::write` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | ISO 10303-42 curves and surfaces of `super::geom` written into a `Writer`, so that `super::read::Reader` reads back the same values bit for bit. |
 | `scx_p21::product` | [product.rs](../../crates/scx-p21/src/product.rs) | The product structure of a STEP file as plain data: the products and their definitions (ISO 10303-41), the shape representations with their items and contexts (ISO 10303-43), the relationships between representations with or without a transformation and the assembly occurrences (ISO 10303-44), and the colours the presentation styles give items (ISO 10303-46). |
 | `scx_p21::protocol` | [protocol.rs](../../crates/scx-p21/src/protocol.rs) | Which application protocol a STEP file declares in its `FILE_SCHEMA`: AP203, AP214, or AP242 and its edition. |
-| `scx_p21::units` | [units.rs](../../crates/scx-p21/src/units.rs) | The units of a representation context (ISO 10303-41 measures and units, ISO 10303-43 representation contexts): `GLOBAL_UNIT_ASSIGNED_CONTEXT`'s length and plane angle units and `GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT`'s distance uncertainty, read from a parsed `Exchange`. |
+| `scx_p21::sections` | [sections.rs](../../crates/scx-p21/src/sections.rs) | The DATA sections of an exchange, read as one id space. |
+| `scx_p21::units` | [units.rs](../../crates/scx-p21/src/units.rs) | The units of a representation context (ISO 10303-41 measures and units, ISO 10303-43 representation contexts): `GLOBAL_UNIT_ASSIGNED_CONTEXT`'s length and plane angle units and `GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT`'s distance uncertainty, read from a parsed `Exchange` or its list in id order (each a `Lookup`). |
 | `scx_p21::write` | [write.rs](../../crates/scx-p21/src/write.rs) | Writing an exchange structure (ISO 10303-21:2016 §5 to §11). |
 
 ### Re-exports
@@ -233,26 +282,36 @@ Names a `pub use` makes public at a path other than where they are defined.
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
 | `scx_p21::DataSection` | `DataSection` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
+| `scx_p21::EndsEarly` | `EndsEarly` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::Exchange` | `Exchange` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::FileDescription` | `FileDescription` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::FileName` | `FileName` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::Header` | `Header` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
+| `scx_p21::InIdOrder` | `InIdOrder` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::Instance` | `Instance` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::Limit` | `Limit` | [error.rs](../../crates/scx-p21/src/error.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::Limits` | `Limits` | [parse.rs](../../crates/scx-p21/src/parse.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
+| `scx_p21::Lookup` | `Lookup` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::P21Error` | `P21Error` | [error.rs](../../crates/scx-p21/src/error.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::Param` | `Param` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
+| `scx_p21::ParseOptions` | `ParseOptions` | [parse.rs](../../crates/scx-p21/src/parse.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::Parsed` | `Parsed` | [parse.rs](../../crates/scx-p21/src/parse.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::Progress` | `Progress` | [parse.rs](../../crates/scx-p21/src/parse.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::Record` | `Record` | [exchange.rs](../../crates/scx-p21/src/exchange.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::Refusal` | `Refusal` | [error.rs](../../crates/scx-p21/src/error.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
+| `scx_p21::Sections` | `Sections` | [sections.rs](../../crates/scx-p21/src/sections.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::Syntax` | `Syntax` | [error.rs](../../crates/scx-p21/src/error.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::Unwatched` | `Unwatched` | [parse.rs](../../crates/scx-p21/src/parse.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::Warning` | `Warning` | [error.rs](../../crates/scx-p21/src/error.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::Writer` | `Writer` | [write.rs](../../crates/scx-p21/src/write.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::check_memory` | `check_memory` | [parse.rs](../../crates/scx-p21/src/parse.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::parse` | `parse` | [parse.rs](../../crates/scx-p21/src/parse.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
+| `scx_p21::parse_as` | `parse_as` | [parse.rs](../../crates/scx-p21/src/parse.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::parse_with` | `parse_with` | [parse.rs](../../crates/scx-p21/src/parse.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
+| `scx_p21::product::HigherUsage` | `HigherUsage` | [usage.rs](../../crates/scx-p21/src/product/usage.rs) | [product.rs](../../crates/scx-p21/src/product.rs) |
+| `scx_p21::product::UsageQuantity` | `UsageQuantity` | [usage.rs](../../crates/scx-p21/src/product/usage.rs) | [product.rs](../../crates/scx-p21/src/product.rs) |
+| `scx_p21::product::is_construction` | `is_construction` | [construction.rs](../../crates/scx-p21/src/product/construction.rs) | [product.rs](../../crates/scx-p21/src/product.rs) |
+| `scx_p21::product::occurrence_of` | `occurrence_of` | [usage.rs](../../crates/scx-p21/src/product/usage.rs) | [product.rs](../../crates/scx-p21/src/product.rs) |
 | `scx_p21::write` | `write` | [write.rs](../../crates/scx-p21/src/write.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 | `scx_p21::write_into` | `write_into` | [write.rs](../../crates/scx-p21/src/write.rs) | [lib.rs](../../crates/scx-p21/src/lib.rs) |
 

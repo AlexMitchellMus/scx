@@ -155,8 +155,8 @@ fn at_x(b: &Brep) -> FaceId {
         .id()
 }
 
-/// PF7648. The segment left at tangency is judged at the resolution, 1e-5: above it the flat
-/// stays, at or below it the wall is whole and the result says what it left out, and past
+/// PF7648. The segment left at tangency is judged at the resolution, 1e-5: from it up the flat
+/// stays, below it the wall is whole and the result says what it left out, and past
 /// tangency there is nothing to say.
 #[test]
 fn a_flat_within_the_resolution_of_tangency_is_gone_and_said() {
@@ -171,9 +171,17 @@ fn a_flat_within_the_resolution_of_tangency_is_gone_and_said() {
             for (left, kept) in [
                 (2e-5, true),
                 (1.1e-5, true),
+                (1e-5, true),
                 (0.9999e-5, false),
                 (5e-6, false),
             ] {
+                // On a leaning bar one end's chord alone is left, and the cut finds no edge of
+                // exactly the resolution there: it is refused, never dropped.
+                if s != 0. && left == 1e-5 {
+                    let made = direct::move_faces(&b, &[id], Motion::Offset(mm(last - left)), cx);
+                    assert!(made.is_err_and(|e| matches!(e, scx_offset::OffsetError::Boolean(_))));
+                    continue;
+                }
                 let made =
                     direct::move_faces(&b, &[id], Motion::Offset(mm(last - left)), cx).unwrap();
                 assert_eq!(made.changes.faces.kept(id).len(), usize::from(kept));
@@ -211,9 +219,47 @@ fn a_flat_within_the_resolution_of_tangency_is_gone_and_said() {
     });
 }
 
+/// PF10987. A flat moved alone until exactly the resolution is left, 1e-5, stays with its face and
+/// nothing is said, by an offset and by a plane whose stored place leaves an ulp less. At 1e-9 less
+/// it is gone, and the body and the report say so.
+#[test]
+fn a_flat_of_exactly_the_resolution_stays_and_a_thinner_one_goes() {
+    use scx_brep::{Entity, op::WarningKind};
+    in_both(|cx| {
+        let bar = scx_make::cylinder(&frame(0., 0., -8.), mm(10.), mm(16.), cx)
+            .unwrap()
+            .body;
+        for h in [8., 9.] {
+            let b = flat(&bar, 0., Vec3::Y, h, cx);
+            let id = at_x(&b);
+            for (left, stays) in [(1e-5 + 1e-9, true), (1e-5, true), (1e-5 - 1e-9, false)] {
+                let d = 10. - h - left;
+                let target = Frame::new(Point3::new(h + d, 0., 0.), Vec3::X, Vec3::Y).unwrap();
+                let plane = Surface::Plane(scx_surface::Plane::new(target));
+                for made in [
+                    direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx).unwrap(),
+                    direct::replace_faces(&b, &[(id, plane)], cx).unwrap(),
+                ] {
+                    valid(&made.body, cx);
+                    let gone = usize::from(!stays);
+                    assert_eq!(made.changes.faces.kept(id).len(), 1 - gone, "{h} {left}");
+                    assert_eq!(made.body.faces().len(), 4 - gone, "{h} {left}");
+                    assert_eq!(made.body.removed().len(), gone, "{h} {left}");
+                    assert_eq!(made.report.warnings.len(), gone, "{h} {left}");
+                    assert!(made.report.warnings.iter().all(|w| {
+                        w.entity == Entity::Face(id)
+                            && matches!(w.kind, WarningKind::FeatureRemoved { .. })
+                    }));
+                }
+            }
+        }
+    });
+}
+
 /// PF7648. What a move leaves is the distance from the wall to the plane it asks for, however
-/// far along the bar the origin lies: the flat stays from the first double over the resolution,
-/// goes from the one under it, and nothing goes unsaid short of tangency itself.
+/// far along the bar the origin lies: the flat stays from the two doubles beside the resolution,
+/// which no one can ask for apart, goes a hair under it, and nothing goes unsaid short of
+/// tangency itself.
 #[test]
 fn a_flat_goes_at_the_same_move_anywhere_along_the_bar() {
     use scx_brep::op::{Removal, WarningKind};
@@ -221,10 +267,12 @@ fn a_flat_goes_at_the_same_move_anywhere_along_the_bar() {
         // The flat stands 11.5 from the origin and the wall ends at 12: these planes are doubles.
         let limit = 11.5_f64 + 0.49999;
         assert!(12. - limit <= 1e-5 && 12. - limit.next_down() > 1e-5);
+        let stays = 1e-5 - 5e-13;
         let square = [
             0.499989999,
             limit.next_down() - 11.5,
             limit - 11.5,
+            limit - 11.5 + 1e-12,
             0.499995,
             0.5 - 256. * f64::EPSILON,
             0.5,
@@ -241,12 +289,12 @@ fn a_flat_goes_at_the_same_move_anywhere_along_the_bar() {
                     let made = direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx)
                         .unwrap_or_else(|e| panic!("{s} {d} {up}: {e:?}"));
                     let kept = made.changes.faces.kept(id).len();
-                    assert_eq!(kept, usize::from(left > 1e-5), "{s} {d} {up}");
+                    assert_eq!(kept, usize::from(left > stays), "{s} {d} {up}");
                     let off = (valid(&made.body, cx) - volume(s, d)).abs();
                     let removed = made.body.removed();
                     let bound = removed.iter().map(|r| r.bound).sum::<f64>();
                     assert!(off <= bound + 1e-6, "{s} {d} {up}: {off}");
-                    let gone = left > 0. && left <= 1e-5;
+                    let gone = left > 0. && left <= stays;
                     assert_eq!(removed.len(), usize::from(gone), "{s} {d} {up}");
                     let warned = made
                         .report

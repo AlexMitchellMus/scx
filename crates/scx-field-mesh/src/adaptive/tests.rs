@@ -372,3 +372,133 @@ fn preview_retains_uncertainty_and_obeys_shared_limits() -> Result<(), MeshError
     ));
     Ok(())
 }
+
+#[test]
+fn center_probe_can_jump_across_more_than_one_sheet() -> Result<(), MeshError> {
+    // At the origin, z(r² - 1/16) crosses inward. Outside the sphere
+    // of radius 1/4 the plane crosses outward. The edge midpoints lie
+    // outside the sphere, so only a near center probe can see the flip.
+    struct Layers;
+    impl Field for Layers {
+        fn sample(&self, [x, y, z]: Vec3) -> Result<f64, Error> {
+            Ok(z * (x * x + y * y + z * z - 0.0625))
+        }
+    }
+    let mut work = Work::Legacy;
+    let probes = preview::Probes {
+        field: &Layers,
+        domain: DOMAIN,
+        offset: 0.5,
+    };
+    let face = [[-1., -1., 0.], [1., 0., 0.], [0., 1., 0.]];
+    assert!(!probes.accepts(face, &mut work)?);
+    let shifted = face.map(|[x, y, z]| [x + 0.5, y, z]);
+    assert!(probes.accepts(shifted, &mut work)?);
+    Ok(())
+}
+
+// A spherical shell 0.35 thick, in cells several times as wide.
+struct Shell;
+
+impl Shell {
+    const CENTER: Vec3 = [0.3, -0.3, 0.];
+    const RADII: [f64; 2] = [2.75, 3.1];
+
+    fn balls() -> [Sphere; 2] {
+        Self::RADII.map(|radius| Sphere {
+            center: Self::CENTER,
+            radius,
+        })
+    }
+}
+
+impl Field for Shell {
+    fn sample(&self, p: Vec3) -> Result<f64, Error> {
+        let [inner, outer] = Self::balls();
+        Ok(outer.sample(p)?.max(-inner.sample(p)?))
+    }
+    fn sample_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<f64, Error> {
+        scx_field::charge(budget, stop, 1)?;
+        self.sample(p)
+    }
+    fn gradient_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<Vec3, Error> {
+        let [inner, outer] = Self::balls();
+        if outer.sample(p)? >= -inner.sample(p)? {
+            outer.gradient_with(p, budget, stop)
+        } else {
+            Ok(inner.gradient_with(p, budget, stop)?.map(|v| -v))
+        }
+    }
+    fn bounds_with(
+        &self,
+        b: Aabb,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<scx_field::Interval, Error> {
+        let [inner, outer] = Self::balls();
+        let (a, b) = (
+            outer.bounds_with(b, budget, stop)?,
+            inner.bounds_with(b, budget, stop)?,
+        );
+        Ok(scx_field::Interval {
+            lo: a.lo.max(-b.hi),
+            hi: a.hi.max(-b.lo),
+        })
+    }
+}
+
+#[test]
+fn a_wide_offset_does_not_turn_the_faces_of_a_thin_shell() -> Result<(), MeshError> {
+    let domain = Aabb {
+        min: [-4.; 3],
+        max: [4.; 3],
+    };
+    let settings = Settings {
+        tolerance: 1.75,
+        max_cells: 585,
+    };
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let fine = crate::mesh_with_budget(&Shell, domain, settings, &mut budget, &stop)?;
+    let preview = mesh_adaptive_preview(
+        &Shell,
+        domain,
+        settings,
+        Coarsening {
+            max_displacement: Length::from_mm(2.),
+            levels: 3,
+            min_cosine: 0.8,
+            refinement_queries: 0,
+        },
+        // Longer than the wall.
+        Length::from_mm(0.5),
+        &mut budget,
+        &stop,
+    )?;
+    // Cells this wide already turn some faces of the fine mesh. The probes
+    // answer only for the faces that coarsening changes.
+    let turned = |mesh: &Mesh| -> Result<Vec<[Vec3; 3]>, MeshError> {
+        let mut out = Vec::new();
+        for &face in &mesh.triangles {
+            let points = mesh.triangle(face)?;
+            let [u, v, w] = links::normal(points).ok_or(MeshError::InvalidInput)?;
+            let [a, b, c] = points.map(|p| sub(p, Shell::CENTER));
+            let [x, y, z] = sub(sub(a, b.map(|t| -t)), c.map(|t| -t)).map(|t| t / 3.);
+            // Outward on the outer sheet, towards the center on the inner.
+            let [inner, outer] = Shell::RADII;
+            let side = norm([x, y, z]) - inner.midpoint(outer);
+            if (x * u + y * v + z * w) * side <= 0. {
+                out.push(points);
+            }
+        }
+        Ok(out)
+    };
+    let before = turned(&fine)?;
+    for face in turned(&preview.mesh)? {
+        // The same triangle may start at another of its corners.
+        let kept = before
+            .iter()
+            .any(|old| face.iter().all(|p| old.contains(p)));
+        assert!(kept, "{face:?}");
+    }
+    Ok(())
+}

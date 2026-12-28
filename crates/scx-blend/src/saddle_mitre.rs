@@ -30,6 +30,7 @@
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, Origin, VertexId};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -37,6 +38,7 @@ use scx_nurbs::Approach;
 use scx_surface::blend::Section;
 
 use crate::corner::{Cap, solve3_rows};
+use crate::flat::Halt;
 use crate::insert::{InsertError, MadeFace};
 use crate::made_corner::{CornerShape, MadeCorner};
 use crate::{CornerKind, Plan};
@@ -239,9 +241,19 @@ pub(crate) fn piece(body: &Brep, plan: &Plan, v: VertexId, caps: &[Cap]) -> Opti
 
 /// The caps of the chords or chamfers ended apart at `v` ([`crate::free_cap::apart_caps`])
 /// and their mitre's piece, where they mitre ([`piece`]).
-pub(crate) fn mitred(body: &Brep, plan: &Plan, v: VertexId) -> Option<Piece> {
-    let caps = crate::free_cap::apart_caps(body, plan, v)?;
-    piece(body, plan, v, &caps)
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn mitred(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Piece>, Halt> {
+    let caps = crate::free_cap::apart_caps(body, plan, v, budget, stop)?;
+    Ok(caps.and_then(|caps| piece(body, plan, v, &caps)))
 }
 
 /// The triangle `t` ordered counter-clockwise seen from outside its tetrahedron, whose fourth

@@ -51,7 +51,7 @@ mod newton;
 mod polar;
 
 use scx_algo::geom::line::line_line_closest_point;
-use scx_algo::global_solve::{Accumulator, Join as Joined, Operation, SolveOptions};
+use scx_algo::global_solve::{Accumulator, Join as Joined, Looks, Operation, SolveOptions};
 use scx_algo::pseudo_box::{BoxBasis, PseudoBox};
 use scx_algo::solution::{Solution, SolutionEnd, SolutionKind, SortKey};
 use scx_num::cert::{Licence, Unproved};
@@ -820,7 +820,7 @@ impl Search<'_, '_> {
                 };
                 parts.push(self.coincidence(licence, leaves, at, true, depth + 1)?);
             }
-            return Ok(self.merged(parts, ivl));
+            return self.merged(parts, ivl);
         }
         let ends = |c: &Curve, x: Extent1d| {
             let s = c.jet::<1>(x.min(), Approach::Above);
@@ -935,7 +935,14 @@ impl Search<'_, '_> {
     /// range of `ivl`. The pin skips a point named at the wrong end of a closed seam; here a
     /// point that is one meeting with a point already taken is skipped ([`Search::same`]
     /// names seams both ways).
-    fn merged(&self, parts: Vec<Coincidence>, ivl: [Extent1d; 2]) -> Coincidence {
+    ///
+    /// The budget pays for the walks over the points taken and the answers held ([`Looks`]), and
+    /// the stop is asked in them.
+    fn merged(
+        &mut self,
+        parts: Vec<Coincidence>,
+        ivl: [Extent1d; 2],
+    ) -> Result<Coincidence, CurveError> {
         let [a, b] = [self.c[0].curve, self.c[1].curve];
         // the pin's MergeSolver reads the curves' natural intervals (`IdenticalSolutions`)
         let objects = [
@@ -945,18 +952,22 @@ impl Search<'_, '_> {
         // an intersection with no tolerance (`tolerance_3d = 0`): no best is kept
         let mut sols = Accumulator::new(SolveOptions::new(Operation::Intersect, 0.0));
         let mut taken: Vec<Pair> = Vec::new();
+        let mut looks = Looks::new();
         for part in parts {
-            for x in part.points {
-                if taken.iter().any(|y| self.same(*y, x)) {
-                    continue;
+            'points: for x in part.points {
+                for y in &taken {
+                    looks.take::<CurveError>(1, self.budget, self.stop)?;
+                    if self.same(*y, x) {
+                        continue 'points;
+                    }
                 }
                 taken.push(x);
                 let s = Solution::point(x.gap, x.t).with_objects(objects);
-                sols.add_sorted(&s, SortKey::ByAllParameters, Joined::Touching);
+                self.add(&mut sols, &s, &mut looks)?;
             }
             for [s, e] in part.ranges {
                 let r = Solution::range((s.gap, s.t), (e.gap, e.t)).with_objects(objects);
-                sols.add_sorted(&r, SortKey::ByAllParameters, Joined::Touching);
+                self.add(&mut sols, &r, &mut looks)?;
             }
         }
         let mut out = Coincidence::default();
@@ -994,7 +1005,18 @@ impl Search<'_, '_> {
             ((r1[1] - r1[0]) - ivl[0].length()).abs() < EFF_ZERO
                 || ((r2[1] - r2[0]) - ivl[1].length()).abs() < EFF_ZERO
         });
-        out
+        Ok(out)
+    }
+
+    /// One answer added to the merged ones, joined with the ranges that it touches.
+    fn add(
+        &mut self,
+        sols: &mut Accumulator<Named>,
+        s: &Solution<Named>,
+        looks: &mut Looks,
+    ) -> Result<(), CurveError> {
+        let (key, join) = (SortKey::ByAllParameters, Joined::Touching);
+        sols.add_sorted_paid(s, key, join, looks, self.budget, self.stop)
     }
 
     /// Point `p` dropped on curve `on` over `over` (the pin's `drop_point_cached`, its curve
@@ -1099,7 +1121,7 @@ mod tests {
         let (a, b) = (line(), line());
         let whole = e(0.0, 1.0);
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let search = Search {
+        let mut search = Search {
             c: [Ranged::new(&a, whole, 1e-5), Ranged::new(&b, whole, 1e-5)],
             reach: 1e-5,
             budget: &mut budget,
@@ -1121,7 +1143,7 @@ mod tests {
                 part(vec![], vec![[at(0.625), at(1.0)]]),
             ]
         };
-        let joined = search.merged(parts(), [whole, whole]);
+        let joined = search.merged(parts(), [whole, whole]).unwrap();
         assert!(joined.points.is_empty(), "{joined:?}");
         assert_eq!(joined.ranges.len(), 1, "{joined:?}");
         assert_eq!(joined.ranges[0][0].t, [0.0, 0.0]);
@@ -1130,11 +1152,74 @@ mod tests {
         // the middle part gone: two ranges, the run stops at the gap, a point apart stays
         let mut gapped = parts();
         gapped[1] = part(vec![at(0.5)], vec![]);
-        let split = search.merged(gapped, [whole, whole]);
+        let split = search.merged(gapped, [whole, whole]).unwrap();
         assert_eq!(split.ranges.len(), 2, "{split:?}");
         assert_eq!(split.points.len(), 1, "{split:?}");
         assert_eq!(split.points[0].t, [0.5, 0.5]);
         assert!(split.more);
+    }
+
+    /// Many ranges in three parts: 4,096 apart, one of them 65 times more, and one new. The repeats
+    /// cost their scans, and the new range no walk over all the pairs. A grant that is too small and
+    /// a stop are errors.
+    #[test]
+    fn repeated_ranges_of_split_parts_cost_their_scans_only() {
+        let knots = vec![0.0, 0.0, 1.0, 1.0];
+        let points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let line = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+        let line = Curve::Nurbs(Arc::new(line));
+        let whole = e(0.0, 1.0);
+        let at = |t: f64| Pair {
+            t: [t, t],
+            gap: 0.0,
+        };
+        let nth = |k: u32| {
+            let from = f64::from(k) / 4200.0;
+            [at(from), at(from + 1e-4)]
+        };
+        let part = |ranges: Vec<[Pair; 2]>| Coincidence {
+            points: vec![],
+            ranges,
+            more: true,
+        };
+        let merge = |repeats: usize, grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let mut search = Search {
+                c: [
+                    Ranged::new(&line, whole, 1e-5),
+                    Ranged::new(&line, whole, 1e-5),
+                ],
+                reach: 1e-5,
+                budget: &mut budget,
+                stop,
+            };
+            let parts = vec![
+                part((0..4096).map(nth).collect()),
+                part(vec![nth(7); repeats]),
+                part(vec![nth(4100)]),
+            ];
+            let out = search.merged(parts, [whole, whole]);
+            (out.map(|c| c.ranges.len()), budget.used())
+        };
+        let clear = Stop::new();
+        let (plain, without) = merge(0, u64::MAX, &clear);
+        let (repeated, with) = merge(65, u64::MAX, &clear);
+        assert_eq!((plain.unwrap(), repeated.unwrap()), (4097, 4097));
+        // 65 scans of 8 ranges each, up to the held one
+        assert!(with - without <= 1, "{without} {with}");
+        let (short, used) = merge(65, with - 1, &clear);
+        assert!(
+            matches!(short, Err(crate::error::CurveError::Exhausted(_))),
+            "{short:?}"
+        );
+        assert_eq!(used, with);
+        let stop = Stop::new();
+        stop.set();
+        let (stopped, _) = merge(65, u64::MAX, &stop);
+        assert!(
+            matches!(stopped, Err(crate::error::CurveError::Stopped)),
+            "{stopped:?}"
+        );
     }
 
     /// A leaf over its control points, as `leaves` builds one.

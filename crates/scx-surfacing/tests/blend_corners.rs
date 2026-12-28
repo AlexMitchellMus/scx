@@ -16,7 +16,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
-use scx_make::{EndOrder, nurbs_sheet};
+use scx_make::{ChainLine, EndOrder, Leave, SheetBlendError, nurbs_sheet};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent2d::Extent2d;
@@ -27,8 +27,10 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::{Region, Segment};
 use scx_stitch::Want;
+use scx_surface::SurfaceError;
 use scx_surfacing::bridge::{
-    Between, BetweenFace, BridgeError, ChainSide, CornerFault, FaceEnd, blend_between, stitch_blend,
+    Between, BetweenFace, BridgeError, ChainSide, CornerFault, FaceEnd, MIN_IN_PLANE,
+    blend_between, stitch_blend,
 };
 use scx_testkit::bodies::made::{Span, block, cylinder, extrude, sphere};
 
@@ -578,6 +580,38 @@ fn a_corner_without_a_partner_stands_on_an_edge() {
         smooth[0].1.distance(p(12.0, 12.0, 40.0)) < 1e-12,
         "{smooth:?}"
     );
+    // Each rim is left out of its own flat face all round. By the way to the other rim's middle,
+    // station by station, the triangle's legs were left back over it.
+    let mut legs = 0;
+    for f in &out.faces {
+        for w in [0.25, 0.5, 0.75] {
+            let (low, high) = (at(f, 0.0, w), at(f, 1.0, w));
+            let away = if low.x + 20.0 < 1e-6 {
+                Vec3::new(-1.0, 0.0, 0.0)
+            } else if low.y + 20.0 < 1e-6 {
+                Vec3::new(0.0, -1.0, 0.0)
+            } else {
+                Vec3::new(1.0, 1.0, 0.0) * 0.5_f64.sqrt()
+            };
+            legs += usize::from(away.x + away.y < 0.0);
+            let leaves = jet(f, 0.0, w)[1];
+            assert!(
+                leaves.dot(away) > 0.5 * leaves.length(),
+                "{low:?} {leaves:?}"
+            );
+            let away = if high.x.abs() > high.y.abs() {
+                Vec3::new(high.x.signum(), 0.0, 0.0)
+            } else {
+                Vec3::new(0.0, high.y.signum(), 0.0)
+            };
+            let leaves = -jet(f, 1.0, w)[1];
+            assert!(
+                leaves.dot(away) > 0.5 * leaves.length(),
+                "{high:?} {leaves:?}"
+            );
+        }
+    }
+    assert_eq!(legs, 6);
 }
 
 const fn line(start: Point2, end: Point2) -> Segment {
@@ -912,29 +946,171 @@ fn a_corner_left_over_beside_a_pair_is_refused_there() {
     }
 }
 
-/// The pairing of corners stops when asked, and when its budget is spent.
-#[test]
-fn the_pairing_of_corners_stops_and_keeps_to_its_budget() {
+/// The refusal of [`up_to_a_smaller`].
+fn unmet(aligned: bool, settings: &Settings, stop: &Stop) -> BridgeError {
+    up_to_a_smaller(aligned, settings, stop).unwrap_err()
+}
+
+/// A blend from a square rim up to a smaller one, each side aligned or not.
+fn up_to_a_smaller(
+    aligned: bool,
+    settings: &Settings,
+    stop: &Stop,
+) -> Result<Between, BridgeError> {
     let low = boxed(0.0, 0.0, 0.0, 40.0, 10.0);
     let high = boxed(0.0, 0.0, 30.0, 24.0, 10.0);
     let (rl, rh) = (ring(&low, 10.0), ring(&high, 30.0));
-    let (a, b) = (
+    let (mut a, mut b) = (
         side(&low, &rl, EndOrder::G0),
         side(&high, &rh, EndOrder::G0),
     );
-    let run = |settings: Settings, stop: &Stop| {
-        let (d, mut scratch) = (doc(), Scratch::new());
-        let mut cx = Cx::new(&d, &settings, &mut scratch, stop, &NoTrace);
-        blend_between(&a, &b, [0.0; 2], 41, &mut cx).unwrap_err()
-    };
+    if aligned {
+        a.align = Some(p(0.0, 0.0, 100.0));
+        b.align = Some(p(0.0, 0.0, -100.0));
+    }
+    let (d, mut scratch) = (doc(), Scratch::new());
+    let mut cx = Cx::new(&d, settings, &mut scratch, stop, &NoTrace);
+    blend_between(&a, &b, [0.0; 2], 41, &mut cx)
+}
+
+/// The pairing of corners stops when asked, and when its budget is spent. The sides are aligned,
+/// so no side is chosen before it.
+#[test]
+fn the_pairing_of_corners_stops_and_keeps_to_its_budget() {
     let stop = Stop::new();
     assert_eq!(
-        run(Settings::default().with_budget(1), &stop),
+        unmet(true, &Settings::default().with_budget(1), &stop),
         BridgeError::Exhausted(Exhausted { limit: 1 })
     );
     stop.set();
     assert_eq!(
-        run(Settings::default(), &stop),
+        unmet(true, &Settings::default(), &stop),
         BridgeError::Stopped(Stopped)
     );
+}
+
+/// So does choosing the side each chain is left on.
+#[test]
+fn choosing_the_sides_stops_and_keeps_to_its_budget() {
+    let side = |e| BridgeError::Frames(SheetBlendError::Surface(e));
+    let stop = Stop::new();
+    assert_eq!(
+        unmet(false, &Settings::default().with_budget(3), &stop),
+        side(SurfaceError::Exhausted(Exhausted { limit: 3 }))
+    );
+    stop.set();
+    assert_eq!(
+        unmet(false, &Settings::default(), &stop),
+        side(SurfaceError::Stopped)
+    );
+}
+
+/// The two sides are paid from one budget: what pays for either alone does not for both.
+#[test]
+fn the_two_sides_are_chosen_from_one_budget() {
+    let (low, high) = (
+        boxed(0.0, 0.0, 0.0, 40.0, 10.0),
+        boxed(0.0, 0.0, 30.0, 24.0, 10.0),
+    );
+    let cost = |b: &Brep, z: f64, up: f64| {
+        let mut spent = Budget::unlimited();
+        ChainLine::new(
+            b,
+            &ring(b, z),
+            true,
+            Vec3::new(0.0, 0.0, up),
+            Leave::Across,
+            MIN_IN_PLANE,
+            EndOrder::G0,
+            doc().resolution(),
+            &mut spent,
+            &Stop::new(),
+        )
+        .unwrap();
+        spent.used()
+    };
+    let (a, b) = (cost(&low, 10.0, 1.0), cost(&high, 30.0, -1.0));
+    let got = |limit| {
+        let settings = Settings::default().with_budget(limit);
+        up_to_a_smaller(false, &settings, &Stop::new()).map(|out| out.faces.len())
+    };
+    for limit in [a.max(b), a + b - 1] {
+        let out = SurfaceError::Exhausted(Exhausted { limit });
+        let want = BridgeError::Frames(SheetBlendError::Surface(out));
+        assert_eq!(got(limit), Err(want), "{a} {b}");
+    }
+    assert_eq!(got(a + b), Ok(4), "{a} {b}");
+}
+
+/// The flat sheet between the radii `r[0]` and `r[1]` about z, `half` radians to either side of
+/// x, at height `z`.
+fn sector(r: [f64; 2], half: f64, z: f64) -> Brep {
+    let at = |r: f64, a: f64| Point2::new(r * a.cos(), r * a.sin());
+    let o = Point2::new(0.0, 0.0);
+    let line = |start, end| Segment::Line { start, end };
+    let region = Region::new(
+        vec![
+            line(at(r[0], -half), at(r[1], -half)),
+            Segment::arc(o, at(r[1], -half), at(r[1], half), Sense::Forward),
+            line(at(r[1], half), at(r[0], half)),
+            Segment::arc(o, at(r[0], half), at(r[0], -half), Sense::Reversed),
+        ],
+        vec![],
+        doc().resolution(),
+    )
+    .unwrap();
+    let plane = scx_surface::Plane::new(upright(0.0, 0.0, z));
+    with_cx(|cx| scx_make::face(&plane.into(), &scx_make::Bound::Region(region), cx))
+        .unwrap()
+        .body
+}
+
+/// Two flat sheets in one plane, the outer rim of one and the inner rim of the other round the
+/// same centre: the blend is the flat ring between them, also where the rims run more than half
+/// way round and their ends leave the sheets away from the other rim's middle.
+#[test]
+fn a_blend_of_rims_past_half_a_turn_leaves_its_sheets_outward_all_the_way() {
+    for degrees in [60.0_f64, 100.0, 150.0] {
+        let half = degrees.to_radians();
+        let (a, b) = (
+            sector([10.0, 20.0], half, 0.0),
+            sector([40.0, 50.0], half, 0.0),
+        );
+        let ea = [edge(&a, p(20.0, 0.0, 0.0))];
+        let eb = [edge(&b, p(40.0, 0.0, 0.0))];
+        let (sa, sb) = (side(&a, &ea, EndOrder::G1), side(&b, &eb, EndOrder::G1));
+        let out = blend(&sa, &sb, 41).unwrap();
+        for (i, k) in (0..=40).flat_map(|i| (0..=40).map(move |k| (i, k))) {
+            let q = jet(&out.faces[0], f64::from(i) / 40.0, f64::from(k) / 40.0)[0];
+            let r = q.x.hypot(q.y);
+            assert!(
+                (20.0 - zone()..=40.0 + zone()).contains(&r) && q.z.abs() < 1e-9,
+                "{degrees}: {q:?}, {r} from the centre"
+            );
+        }
+    }
+}
+
+/// A whole round rim blended to one beside it and higher up leaves its flat disc outward all
+/// round, also on the side away from the other.
+#[test]
+fn a_blend_of_a_whole_rim_leaves_its_disc_outward_all_round() {
+    let disc = |x: f64, z: f64| {
+        let rim = Segment::circle(Point2::new(0.0, 0.0), 10.0, Sense::Forward);
+        let region = Region::new(vec![rim], vec![], doc().resolution()).unwrap();
+        let plane = scx_surface::Plane::new(upright(x, 0.0, z));
+        with_cx(|cx| scx_make::face(&plane.into(), &scx_make::Bound::Region(region), cx))
+            .unwrap()
+            .body
+    };
+    let (a, b) = (disc(0.0, 0.0), disc(30.0, 10.0));
+    let (ea, eb) = (ring(&a, 0.0), ring(&b, 10.0));
+    let (sa, sb) = (side(&a, &ea, EndOrder::G1), side(&b, &eb, EndOrder::G1));
+    let out = blend(&sa, &sb, 41).unwrap();
+    for f in &out.faces {
+        for i in 0..=80 {
+            let [q, su, ..] = jet(f, 0.0, f64::from(i) / 80.0);
+            assert!(q.x * su.x + q.y * su.y > 0.0, "{q:?} leaves along {su:?}");
+        }
+    }
 }

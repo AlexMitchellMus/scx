@@ -21,9 +21,11 @@ use scx_brep::{
     RegionId, VertexId,
 };
 use scx_curve::CurveError;
+use scx_num::budget::{Budget, Exhausted};
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Point3;
 
+use crate::balance::on_balance;
 use crate::insert::{Blended, InsertError};
 
 /// What [`apart`] answers.
@@ -55,6 +57,8 @@ pub(crate) enum Way {
 /// perf: PF9243: a body of one solid is counted and no more; of several, their boxes are read, and
 /// where one meets a tool's, one part of the body and one Boolean of it a tool.
 ///
+/// The Booleans are on `on` where a caller shares its budget ([`crate::balance`]).
+///
 /// # Errors
 ///
 /// A spent budget or a stop.
@@ -62,6 +66,7 @@ pub(crate) fn in_the_way(
     body: &Brep,
     picked: &impl Fn(EdgeId) -> bool,
     tools: &[&Brep],
+    mut on: Option<&mut Budget>,
     cx: &mut Cx<'_>,
 ) -> Result<Way, BooleanError> {
     if body.lumps().nth(1).is_none() {
@@ -80,7 +85,7 @@ pub(crate) fn in_the_way(
     };
     let mut stands = false;
     for tool in tools {
-        stands = match boolean(&others, tool, BooleanOp::Intersect, cx) {
+        stands = match booled((&others, tool, BooleanOp::Intersect), on.as_deref_mut(), cx) {
             Ok(met) => met.body.faces().next().is_some(),
             Err(e) if crate::carry_on::stops(e.kind()) => return Err(e),
             // not told: as one that does
@@ -112,13 +117,50 @@ pub(crate) fn cut(
     tool: &Brep,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<NoItems>>, BooleanError> {
+    cut_of(body, &|e| e == edge, tool, None, cx)
+}
+
+/// `a` with `b` by `op`, on the budget `on` where there is one, else on the context's own.
+///
+/// # Errors
+///
+/// The Boolean's.
+fn booled(
+    (a, b, op): (&Brep, &Brep, BooleanOp),
+    on: Option<&mut Budget>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, BooleanError> {
+    let Some(budget) = on else {
+        return boolean(a, b, op, cx);
+    };
+    on_balance(
+        budget,
+        cx,
+        |cx| boolean(a, b, op, cx),
+        |r| r.as_ref().map_or(0, |d| d.report.work),
+    )
+    .map_err(|Exhausted { limit }| BooleanError::Exhausted { limit })?
+}
+
+/// [`cut`] from the solid the `picked` edges are on, its Booleans on `on` where a caller shares its budget.
+///
+/// # Errors
+///
+/// The Boolean's.
+pub(crate) fn cut_of(
+    body: &Brep,
+    picked: &impl Fn(EdgeId) -> bool,
+    tool: &Brep,
+    mut on: Option<&mut Budget>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<NoItems>>, BooleanError> {
     let op = BooleanOp::Subtract;
-    let parts = match in_the_way(body, &|e| e == edge, &[tool], cx)? {
-        Way::Clear => return boolean(body, tool, op, cx).map(Some),
+    let parts = match in_the_way(body, picked, &[tool], on.as_deref_mut(), cx)? {
+        Way::Clear => return booled((body, tool, op), on, cx).map(Some),
         Way::Held => return Ok(None),
         Way::Aside(parts) => parts,
     };
-    let mut done = boolean(&parts.part, tool, op, cx)?;
+    let mut done = booled((&parts.part, tool, op), on, cx)?;
     Ok(match parts.put_back(&done.body, &mut done.changes, cx) {
         Ok(body) => {
             done.body = body;

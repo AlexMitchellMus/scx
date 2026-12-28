@@ -579,7 +579,8 @@ fn left_out_rounds<T>(
 fn named_face(why: &BuildError, body: &ImportedBody) -> Option<u64> {
     let e = match *why {
         BuildError::Pending { entity, .. } | BuildError::Geometry { entity, .. } => entity,
-        BuildError::Pcurve { face, .. }
+        BuildError::LocalSpline { face, .. }
+        | BuildError::Pcurve { face, .. }
         | BuildError::PastPatch { face, .. }
         | BuildError::EitherHalf { face, .. } => face,
         _ => return None,
@@ -1060,6 +1061,7 @@ fn run_under(
             entity: body.entity,
             waits: Waits::OtherSurface,
         })?;
+        let mut hull = b.hull(body, cx.stop)?;
         for (k, shell) in body.shells.iter().enumerate() {
             let kept: Vec<_> = shell
                 .faces
@@ -1074,6 +1076,7 @@ fn run_under(
             for plan in kept {
                 let mut rec = geom::Recognize {
                     accuracy,
+                    hull: hull.as_mut(),
                     budget: &mut *work,
                     stop: cx.stop,
                 };
@@ -1096,6 +1099,7 @@ fn run_under(
             for w in &waiting {
                 let mut rec = geom::Recognize {
                     accuracy,
+                    hull: hull.as_mut(),
                     budget: &mut *work,
                     stop: cx.stop,
                 };
@@ -1104,6 +1108,7 @@ fn run_under(
             for (either, mid) in waiting.into_iter().zip(mids) {
                 let mut rec = geom::Recognize {
                     accuracy,
+                    hull: hull.as_mut(),
                     budget: &mut *work,
                     stop: cx.stop,
                 };
@@ -1335,6 +1340,39 @@ fn body_edges(ex: &Exchange, body: &ImportedBody) -> Vec<(u64, [u64; 2], bool)> 
         }
     });
     out
+}
+
+/// The `VERTEX_POINT`s the edges of the faces `kept` of `body` end at. Each of their loops is read
+/// once, however many of them it bounds; a loop only of faces not kept is not read.
+///
+/// # Errors
+///
+/// [`Stopped`](scx_num::budget::Stopped) once `stop` is set.
+fn edge_ends(
+    ex: &Exchange,
+    body: &ImportedBody,
+    kept: &BTreeSet<u64>,
+    stop: &Stop,
+) -> core::result::Result<BTreeSet<u64>, scx_num::budget::Stopped> {
+    let mut ends = BTreeSet::new();
+    let mut loops = BTreeSet::new();
+    // Whether the face is kept is asked first: a loop met on a dropped one is still to be read.
+    let wanted = |face, l| !stop.is_set() && kept.contains(&face) && loops.insert(l);
+    each_edge_loop(ex, body, wanted, |_, uses| {
+        for (i, &(ec, _)) in uses.iter().enumerate() {
+            if geom::poll(i, stop).is_err() {
+                return;
+            }
+            let at = ex.get(ec).and_then(|e| {
+                let p = e.record("EDGE_CURVE")?;
+                Some([p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?])
+            });
+            ends.extend(at.into_iter().flatten());
+        }
+    });
+    // A set stop stays set.
+    stop.check()?;
+    Ok(ends)
 }
 
 /// The points of the sides of a clamped B-spline surface whose control points are all one
@@ -1588,6 +1626,50 @@ impl Reading<'_> {
                 }
             }
         }
+    }
+
+    /// The hull of the solid `body` ([`geom::Hull`]), of the faces that are kept. `None` for a sheet,
+    /// which bounds nothing, and where a face is on a surface whose points do not hold it (any but
+    /// a plane or a B-spline of positive weights): a plane is then read as it was. Each surface is
+    /// read once, however many faces lie on it, and the reader keeps it for them.
+    fn hull(&mut self, body: &ImportedBody, stop: &Stop) -> Result<Option<geom::Hull>> {
+        if body.kind != SolidOrSheet::Solid {
+            return Ok(None);
+        }
+        let mut hull = geom::Hull::default();
+        let mut kept = BTreeSet::new();
+        for face in body.shells.iter().flat_map(|s| &s.faces) {
+            if self.joins.dropped.contains(&face.entity) {
+                continue;
+            }
+            stop.check().map_err(|_| BuildError::Cancelled)?;
+            kept.insert(face.entity);
+            // A surface that cannot be read refuses its face, and so the body, when it is made; or it
+            // is a locally refined patch, read with its face.
+            if hull.lacks(face.surface) {
+                let Ok(s) = self.reader.surface(face.surface) else {
+                    hull.unread();
+                    continue;
+                };
+                if !hull
+                    .add(face.surface, &s, stop)
+                    .map_err(|_| BuildError::Cancelled)?
+                {
+                    return Ok(None);
+                }
+            }
+        }
+        if !hull.has_nets() {
+            return Ok(None);
+        }
+        let ends = edge_ends(self.ex, body, &kept, stop).map_err(|_| BuildError::Cancelled)?;
+        for (i, v) in ends.into_iter().enumerate() {
+            geom::poll(i, stop).map_err(|_| BuildError::Cancelled)?;
+            if let Some(p) = self.vertex_at(v) {
+                hull.add_end(p);
+            }
+        }
+        Ok(Some(hull))
     }
 
     /// The shortest distance between the two vertices of an `EDGE_CURVE` of `body` that are
@@ -1861,7 +1943,11 @@ impl Reading<'_> {
         if bounds.len() > MAX_BOUNDS {
             return Err(uses::too_many_bounds(id, bounds.len()));
         }
-        let trimmed = self.reader.surface(surface).map_err(|x| x.within(id))?;
+        let (trimmed, loss) = geom::refined::on_face(self.ex, &mut self.reader, id, surface, rec)?;
+        if let Some(note) = loss {
+            self.asm.note(note);
+        }
+        let rounding = geom::refined::rounding(loss);
         // A face on a trimmed surface is on its basis, its normal turned by the senses.
         let (read, turned) = geom::untrimmed(&trimmed);
         let mut loops = Vec::with_capacity(bounds.len());
@@ -2017,6 +2103,7 @@ impl Reading<'_> {
             id,
             surface,
             trimmed,
+            rounding,
             shell,
             natural,
             loops,
@@ -2042,6 +2129,7 @@ impl Reading<'_> {
             id,
             surface,
             trimmed,
+            rounding,
             shell,
             natural,
             loops,
@@ -2062,6 +2150,7 @@ impl Reading<'_> {
                 .collect(),
             points: points.iter().map(|&v| self.asm.vertex_point(v)).collect(),
         };
+        let rec = &mut geom::refined::remaining(rec, rounding);
         let on = mid.and_then(|m| geom::cornered_on(read, rec, &corners, reach.as_ref(), m));
         let alone = match on
             .unwrap_or_else(|| geom::face_surface(read, rec, &corners, reach.as_ref(), bound))
@@ -2079,6 +2168,7 @@ impl Reading<'_> {
             });
         }
         if let Ok((surf, Some(deviation))) = &alone {
+            let deviation = geom::refined::combined(*deviation, rounding);
             self.asm.note(Note::Recognized {
                 face: id,
                 deviation: deviation.mm(),
@@ -2087,7 +2177,7 @@ impl Reading<'_> {
                 face: id,
                 surface,
                 built_on: surf.clone(),
-                deviation: *deviation,
+                deviation,
             });
         }
         let surf = match alone {
@@ -2622,6 +2712,8 @@ struct Part {
     surface: u64,
     /// Its surface as the file writes it.
     trimmed: std::sync::Arc<scx_p21::part42::geom::Surface>,
+    /// Error of the conversion from a local basis, before recognition.
+    rounding: f64,
     shell: usize,
     natural: bool,
     loops: Vec<BoundSpec>,
@@ -2942,5 +3034,45 @@ mod blocked_tests {
         let never = |e| panic!("{e:?} asked for");
         assert_eq!(blocked(vec![], (&list, &[]), never), None);
         assert_eq!(blocked(kept(), (&[], &[]), never), None);
+    }
+}
+
+#[cfg(test)]
+mod edge_ends_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use std::collections::BTreeSet;
+
+    use scx_num::budget::{Stop, Stopped};
+
+    use super::edge_ends;
+
+    /// A loop that bounds two faces, the first of them dropped, is read for the second: the ends of
+    /// its edges are the kept face's. A loop of no kept face gives none, and a set stop is passed on.
+    #[test]
+    fn a_loop_met_first_on_a_dropped_face_is_read_for_a_kept_one() {
+        // The cylinder's wall #25, and a face #901 before it in the shell on the same loop.
+        let text = include_str!("../tests/data/wall_edges_off.step");
+        let two = text.replace("(#25)", "(#901,#25)").replace(
+            "#25=ADVANCED_FACE('',(#24),#7,.T.);",
+            "#25=ADVANCED_FACE('',(#24),#7,.T.);\n#901=ADVANCED_FACE('',(#24),#7,.T.);",
+        );
+        let ex = scx_p21::parse(&two).unwrap().exchange;
+        let read = crate::read(&ex, &crate::ReadOptions::default()).unwrap();
+        let body = &read.bodies[0];
+        let faces: Vec<u64> = (body.shells.iter().flat_map(|s| &s.faces))
+            .map(|f| f.entity)
+            .collect();
+        assert_eq!(faces, [901, 25]);
+        let ends =
+            |kept: &[u64], stop: &Stop| edge_ends(&ex, body, &kept.iter().copied().collect(), stop);
+        let both = BTreeSet::from([12, 13]);
+        for kept in [&[25][..], &[901], &[901, 25]] {
+            assert_eq!(ends(kept, &Stop::new()), Ok(both.clone()), "{kept:?}");
+        }
+        assert_eq!(ends(&[], &Stop::new()), Ok(BTreeSet::new()));
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(ends(&[25], &stop), Err(Stopped));
     }
 }

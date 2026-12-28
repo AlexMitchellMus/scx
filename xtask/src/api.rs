@@ -1286,7 +1286,8 @@ fn render(world: &World, c: usize, layer: usize, deps: &[String]) -> Rendered {
     };
     let _ = writeln!(
         b,
-        "**Layer:** {layer} · **Path:** `{}` · **Depends on:** {dep_text} · **Public items:** {count} ({documented} with a doc comment)\n",
+        "**Layer:** {} · **Path:** `{}` · **Depends on:** {dep_text} · **Public items:** {count} ({documented} with a doc comment)\n",
+        layer_label(&cr.name, layer),
         cr.ident
     );
     for (title, body) in [
@@ -1402,12 +1403,28 @@ fn parse_world(root: &Path, libs: &[String]) -> Result<World, String> {
     Ok(World { crates, stack })
 }
 
-/// Layer = the longest path of normal and build dependencies from `scx-num`.
+/// The crate below layer 0 (issue 874): shared helpers, in no layer of its own.
+const BASE_LAYER: &str = "scx-base";
+
+/// How the pages name `krate`'s layer.
+fn layer_label(krate: &str, layer: usize) -> String {
+    if krate == BASE_LAYER {
+        "base".to_string()
+    } else {
+        layer.to_string()
+    }
+}
+
+/// Layer = the longest path of normal and build dependencies from `scx-num`. The base layer
+/// does not count, so `scx-num` stays 0 when it uses it.
 fn layers_of(libs: &[String], deps: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
     for l in libs {
         let mut layer = 0;
         for d in deps.get(l).into_iter().flatten() {
+            if d == BASE_LAYER {
+                continue;
+            }
             if let Some(x) = out.get(d) {
                 layer = layer.max(x + 1);
             }
@@ -1477,7 +1494,7 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<String, String> {
         let (Some(cr), Some(r)) = (world.crates.get(c), rendered.get(&c)) else {
             continue;
         };
-        let l = layer.get(&cr.name).copied().unwrap_or(0);
+        let l = layer_label(&cr.name, layer.get(&cr.name).copied().unwrap_or(0));
         total += r.count;
         let _ = writeln!(
             index,

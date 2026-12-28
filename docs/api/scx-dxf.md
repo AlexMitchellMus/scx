@@ -5,14 +5,18 @@
 
 **Purpose:** solidcorex layer 4: reading DXF to planar geometry (research 79 §4, DX1 and DX2).
 
-**Layer:** 4 · **Path:** `scx_dxf` · **Depends on:** [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-planar`](scx-planar.md) · **Public items:** 98 (98 with a doc comment)
+**Layer:** 5 · **Path:** `scx_dxf` · **Depends on:** [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-planar`](scx-planar.md) · **Public items:** 113 (113 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_dxf::arc_pieces` | `fn arc_pieces(centre: Point3, radius: f64, degrees: [f64; 2], frame: &Frame, scale: f64) -> Result<ArcPieces, NoArc>` | [space.rs](../../crates/scx-dxf/src/space.rs) | An `ARC` as arcs held by three points in the world. |
+| `scx_dxf::bulge_middle` | `fn bulge_middle(from: Point3, to: Point3, bulge: f64, frame: &Frame) -> Option<Point3>` | [space.rs](../../crates/scx-dxf/src/space.rs) | The point halfway along the arc of a polyline's segment from `from` to `to` with a bulge, in the world. |
+| `scx_dxf::circle_pieces` | `fn circle_pieces(centre: Point3, radius: f64, frame: &Frame) -> Option<[[Point3; 3]; 2]>` | [space.rs](../../crates/scx-dxf/src/space.rs) | A `CIRCLE` as two half arcs that meet exactly at both ends, each held by three points (start, middle, end) in the world. |
 | `scx_dxf::decode` | `fn decode(bytes: &[u8], enc: Encoding) -> Result<String, DecodeError>` | [text.rs](../../crates/scx-dxf/src/text.rs) | Decodes `bytes` as `enc`, and the format's `\U+XXXX` escapes (in every encoding). |
 | `scx_dxf::dxf_encoding` | `const fn dxf_encoding() -> ScalarEncoding` | [number.rs](../../crates/scx-dxf/src/number.rs) | The `ScalarEncoding` the DXF writer certifies against: every finite scalar is written exactly, so a conversion is refused only where a value is not finite or the format's own limits (the ellipse ratio, the whole-turn parameter) say so. |
+| `scx_dxf::object_frame` | `fn object_frame(extrusion: Vec3) -> Option<Frame>` | [space.rs](../../crates/scx-dxf/src/space.rs) | The object coordinate system of an entity with this extrusion direction (groups 210, 220, 230), by the DXF reference's arbitrary axis algorithm: z along the direction, x along world Y × z where z lies within 1/64 of the world's Z axis in both x and y, along world Z × z elsewhere. |
 | `scx_dxf::read` | `fn read(bytes: &[u8], budget: &mut Budget, stop: &Stop) -> Result<Drawing, DxfError>` | [parse.rs](../../crates/scx-dxf/src/parse.rs) | Reads a DXF file (ASCII or binary) to a `Drawing`. |
 | `scx_dxf::spell_real` | `fn spell_real(x: f64) -> Option<String>` | [number.rs](../../crates/scx-dxf/src/number.rs) | The shortest spelling of `x` that reads back to the same bits, or `None` for a NaN or an infinity. |
 | `scx_dxf::value_kind` | `const fn value_kind(code: i32) -> Option<ValueKind>` | [tokens.rs](../../crates/scx-dxf/src/tokens.rs) | The type the reference gives group code `code`, or `None` for a code it does not define. |
@@ -23,6 +27,7 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_dxf::ArcPieces` | `enum ArcPieces` | [space.rs](../../crates/scx-dxf/src/space.rs) | An `ARC` in the world, each piece held by three points: start, middle, end. Two pieces are one entity, for the caller to keep as one. |
 | `scx_dxf::Block` | `struct Block` | [model.rs](../../crates/scx-dxf/src/model.rs) | A block definition. |
 | `Block::is_external` | `const fn is_external(&self) -> bool` | [model.rs](../../crates/scx-dxf/src/model.rs) | Whether the block is an external reference or its overlay (its geometry is in another file). |
 | `scx_dxf::Blocks` | `struct Blocks` | [model.rs](../../crates/scx-dxf/src/model.rs) | The blocks, found by name (ASCII case is not significant). |
@@ -32,6 +37,8 @@
 | `Blocks::get` | `fn get(&self, index: usize) -> Option<&Block>` | [model.rs](../../crates/scx-dxf/src/model.rs) | The block at `index`. |
 | `Blocks::find` | `fn find(&self, name: &[u8]) -> Option<&Block>` | [model.rs](../../crates/scx-dxf/src/model.rs) | The block called `name`. |
 | `Blocks::iter` | `fn iter(&self) -> core::slice::Iter<'_, Block>` | [model.rs](../../crates/scx-dxf/src/model.rs) | The blocks in file order. |
+| `scx_dxf::ClosedArc` | `struct ClosedArc` | [model.rs](../../crates/scx-dxf/src/model.rs) | An `ARC` made the circle its writer did not close (`Entity::close_circle`). |
+| `scx_dxf::ClosedGap` | `struct ClosedGap` | [space.rs](../../crates/scx-dxf/src/space.rs) | The gap of an `ARC` made a whole circle. |
 | `scx_dxf::CodePage` | `enum CodePage` | [text.rs](../../crates/scx-dxf/src/text.rs) | The `$DWGCODEPAGE` a file names. |
 | `CodePage::from_name` | `fn from_name(name: &[u8]) -> Self` | [text.rs](../../crates/scx-dxf/src/text.rs) | The code page a `$DWGCODEPAGE` value names (compared without ASCII case). |
 | `scx_dxf::Drawing` | `struct Drawing` | [model.rs](../../crates/scx-dxf/src/model.rs) | A DXF file read. |
@@ -41,6 +48,7 @@
 | `Drawing::expand` | `fn expand(&self, budget: &mut Budget, stop: &Stop) -> Result<Expanded, DxfError>` | [place.rs](../../crates/scx-dxf/src/place.rs) | Places every `INSERT`: the drawing's entities with each insert replaced by its block's entities in world coordinates (nested inserts and arrays included). |
 | `scx_dxf::Encoding` | `enum Encoding` | [text.rs](../../crates/scx-dxf/src/text.rs) | How a file's text bytes are to be read. |
 | `scx_dxf::Entity` | `struct Entity` | [model.rs](../../crates/scx-dxf/src/model.rs) | One entity read. |
+| `Entity::close_circle` | `fn close_circle(&mut self, scale: f64) -> Option<TurnEnds>` | [model.rs](../../crates/scx-dxf/src/model.rs) | Makes an `ARC` that its writer all but closed the circle of its own centre and radius, as a `CIRCLE` is read, and tells the gap for the import report. |
 | `scx_dxf::EntityCounts` | `struct EntityCounts` | [write.rs](../../crates/scx-dxf/src/write.rs) | The entities written, by kind. |
 | `scx_dxf::Expanded` | `struct Expanded` | [place.rs](../../crates/scx-dxf/src/place.rs) | The drawing with its inserts expanded. |
 | `scx_dxf::FileModel` | `enum FileModel` | [file.rs](../../crates/scx-dxf/src/file.rs) | How much of a file is written around the entities. |
@@ -53,9 +61,12 @@
 | `Insert::transform` | `fn transform(&self, base: Point2, normal: Normal, column: u32, row: u32) -> Transform2` | [place.rs](../../crates/scx-dxf/src/place.rs) | The map from the block's coordinates to its insert's, for the array cell at `column` and `row` (zero-based): scale, then rotation, then the base point moved to the insertion point plus the cell's offset (the spacings, along the rotated axes), and the mirror of an object coordinate system of extrusion down. |
 | `scx_dxf::Item` | `enum Item<'a>` | [reader.rs](../../crates/scx-dxf/src/reader.rs) | What the file holds, in order. |
 | `scx_dxf::LayerId` | `struct LayerId` | [model.rs](../../crates/scx-dxf/src/model.rs) | A layer of the drawing: an index into `Drawing::layers`. |
+| `scx_dxf::LostGap` | `struct LostGap` | [model.rs](../../crates/scx-dxf/src/model.rs) | An `ARC` left open whose ends, as rounded where it lies, are one point to a sketch or have passed each other. |
 | `scx_dxf::Malformed` | `enum Malformed` | [error.rs](../../crates/scx-dxf/src/error.rs) | What is wrong with a file that is not DXF. |
+| `scx_dxf::NoArc` | `enum NoArc` | [space.rs](../../crates/scx-dxf/src/space.rs) | Why `arc_pieces` draws nothing. |
 | `scx_dxf::Normal` | `enum Normal` | [model.rs](../../crates/scx-dxf/src/model.rs) | Which way an entity's extrusion direction points: the only two the plane allows. |
 | `Normal::sign` | `const fn sign(self) -> f64` | [model.rs](../../crates/scx-dxf/src/model.rs) | `1.0` for `Normal::Up`, `-1.0` for `Normal::Down`. |
+| `scx_dxf::OpenTurn` | `struct OpenTurn` | [model.rs](../../crates/scx-dxf/src/model.rs) | What an `ARC` over a half turn leaves out of its circle, by the file's own numbers. They hold where the arc's two points do not: far from the origin these round, even to one point. |
 | `scx_dxf::Path` | `struct Path` | [model.rs](../../crates/scx-dxf/src/model.rs) | A connected run of segments from one polyline: each starts exactly where the one before ends. |
 | `scx_dxf::PathJoin` | `struct PathJoin` | [write.rs](../../crates/scx-dxf/src/write.rs) | A join made while writing: the path it was in and the join (its ends are piece indices into that path's pieces, counting every piece). |
 | `scx_dxf::RawGroup` | `struct RawGroup` | [model.rs](../../crates/scx-dxf/src/model.rs) | One group of a record, owned. |
@@ -88,6 +99,7 @@
 | `Transform2::apply` | `fn apply(&self, p: Point2) -> Point2` | [place.rs](../../crates/scx-dxf/src/place.rs) | The image of the point `p`. |
 | `Transform2::apply_vec` | `fn apply_vec(&self, v: Vec2) -> Vec2` | [place.rs](../../crates/scx-dxf/src/place.rs) | The image of the vector `v` (no translation). |
 | `Transform2::then` | `fn then(&self, outer: &Self) -> Self` | [place.rs](../../crates/scx-dxf/src/place.rs) | This map, then `outer`. |
+| `scx_dxf::TurnEnds` | `enum TurnEnds` | [model.rs](../../crates/scx-dxf/src/model.rs) | What `Entity::close_circle` tells of an `ARC`'s ends, for the import report. |
 | `scx_dxf::Units` | `enum Units` | [units.rs](../../crates/scx-dxf/src/units.rs) | What the file says its drawing units are. |
 | `Units::from_code` | `fn from_code(code: i64) -> Self` | [units.rs](../../crates/scx-dxf/src/units.rs) | The units `$INSUNITS = code` names. |
 | `Units::code` | `const fn code(&self) -> i64` | [units.rs](../../crates/scx-dxf/src/units.rs) | The `$INSUNITS` code (0 for `Units::Unitless`). |
@@ -99,6 +111,9 @@
 | `scx_dxf::Value` | `enum Value<'a>` | [tokens.rs](../../crates/scx-dxf/src/tokens.rs) | A group's value, as its group code types it. |
 | `scx_dxf::ValueKind` | `enum ValueKind` | [tokens.rs](../../crates/scx-dxf/src/tokens.rs) | How a group code types its value. |
 | `scx_dxf::Version` | `enum Version` | [write.rs](../../crates/scx-dxf/src/write.rs) | The file version written. |
+| `scx_dxf::WirePlacement` | `struct WirePlacement` | [space.rs](../../crates/scx-dxf/src/space.rs) | A drawing's place in a sketch: `pivot` to the origin, a turn about Z, a scale (heights too), then a move in x and y. |
+| `WirePlacement::new` | `fn new(pivot: Point2, degrees: f64, scale: f64, shift: Vec2) -> Option<Self>` | [space.rs](../../crates/scx-dxf/src/space.rs) | The placement that turns by `degrees` counter-clockwise (exactly, at a multiple of 90) and scales by `scale` about `pivot`, then moves `pivot` to `shift`. |
+| `WirePlacement::point` | `fn point(&self, p: Point3) -> Point3` | [space.rs](../../crates/scx-dxf/src/space.rs) | The point `p` placed. It is measured from the pivot before it is turned, so a drawing far from its origin (a survey) loses nothing to the distance. |
 | `scx_dxf::WriteOptions` | `struct WriteOptions<'a>` | [write.rs](../../crates/scx-dxf/src/write.rs) | What to write. |
 | `scx_dxf::WrittenDxf` | `struct WrittenDxf` | [write.rs](../../crates/scx-dxf/src/write.rs) | What `write_dxf` made. |
 
@@ -113,7 +128,7 @@
 | `DxfError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-dxf/src/error.rs) | The class of the error (docs/01-architecture.md §5.1). |
 | `scx_dxf::RefusalCause` | `enum RefusalCause` | [place.rs](../../crates/scx-dxf/src/place.rs) | Why an entity could not be placed. |
 | `scx_dxf::WriteCause` | `enum WriteCause` | [write.rs](../../crates/scx-dxf/src/write.rs) | Why a path cannot be written. |
-| `WriteCause::kind` | `const fn kind(&self) -> ErrorKind` | [write.rs](../../crates/scx-dxf/src/write.rs) | What the caller does next: budgets `Exhausted`, a version without the entity `Unsupported`, and the rest the caller's own input (`Refused`); a conversion refusal keeps its own kind. |
+| `WriteCause::kind` | `const fn kind(&self) -> ErrorKind` | [write.rs](../../crates/scx-dxf/src/write.rs) | What the caller does next: budgets `Exhausted`, and the rest the caller's own input (`Refused`), a version without the entity among them: no writer can put it in that version, so the caller asks a later one or a polyline (row `PF3739`); a conversion refusal keeps its own kind. |
 | `WriteCause::name` | `const fn name(&self) -> &'static str` | [write.rs](../../crates/scx-dxf/src/write.rs) | A stable name. |
 | `scx_dxf::WriteRefusal` | `struct WriteRefusal` | [write.rs](../../crates/scx-dxf/src/write.rs) | A path that cannot be written: which path of the call, and why. |
 | `WriteRefusal::kind` | `const fn kind(&self) -> ErrorKind` | [write.rs](../../crates/scx-dxf/src/write.rs) | The cause's kind. |
@@ -131,8 +146,11 @@ Names a `pub use` makes public at a path other than where they are defined.
 
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
+| `scx_dxf::ArcPieces` | `ArcPieces` | [space.rs](../../crates/scx-dxf/src/space.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::Block` | `Block` | [model.rs](../../crates/scx-dxf/src/model.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::Blocks` | `Blocks` | [model.rs](../../crates/scx-dxf/src/model.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
+| `scx_dxf::ClosedArc` | `ClosedArc` | [model.rs](../../crates/scx-dxf/src/model.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
+| `scx_dxf::ClosedGap` | `ClosedGap` | [space.rs](../../crates/scx-dxf/src/space.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::CodePage` | `CodePage` | [text.rs](../../crates/scx-dxf/src/text.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::DecodeError` | `DecodeError` | [text.rs](../../crates/scx-dxf/src/text.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::Drawing` | `Drawing` | [model.rs](../../crates/scx-dxf/src/model.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
@@ -151,9 +169,12 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_dxf::Insert` | `Insert` | [model.rs](../../crates/scx-dxf/src/model.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::Item` | `Item` | [reader.rs](../../crates/scx-dxf/src/reader.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::LayerId` | `LayerId` | [model.rs](../../crates/scx-dxf/src/model.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
+| `scx_dxf::LostGap` | `LostGap` | [model.rs](../../crates/scx-dxf/src/model.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::MIN_ELLIPSE_RATIO` | `MIN_ELLIPSE_RATIO` | [number.rs](../../crates/scx-dxf/src/number.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::Malformed` | `Malformed` | [error.rs](../../crates/scx-dxf/src/error.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
+| `scx_dxf::NoArc` | `NoArc` | [space.rs](../../crates/scx-dxf/src/space.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::Normal` | `Normal` | [model.rs](../../crates/scx-dxf/src/model.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
+| `scx_dxf::OpenTurn` | `OpenTurn` | [model.rs](../../crates/scx-dxf/src/model.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::Path` | `Path` | [model.rs](../../crates/scx-dxf/src/model.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::PathJoin` | `PathJoin` | [write.rs](../../crates/scx-dxf/src/write.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::RawGroup` | `RawGroup` | [model.rs](../../crates/scx-dxf/src/model.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
@@ -169,17 +190,23 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_dxf::SplineSource` | `SplineSource` | [model.rs](../../crates/scx-dxf/src/model.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::Tokens` | `Tokens` | [tokens.rs](../../crates/scx-dxf/src/tokens.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::Transform2` | `Transform2` | [place.rs](../../crates/scx-dxf/src/place.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
+| `scx_dxf::TurnEnds` | `TurnEnds` | [model.rs](../../crates/scx-dxf/src/model.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::Units` | `Units` | [units.rs](../../crates/scx-dxf/src/units.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::Unsupported` | `Unsupported` | [error.rs](../../crates/scx-dxf/src/error.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::Value` | `Value` | [tokens.rs](../../crates/scx-dxf/src/tokens.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::ValueKind` | `ValueKind` | [tokens.rs](../../crates/scx-dxf/src/tokens.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::Version` | `Version` | [write.rs](../../crates/scx-dxf/src/write.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
+| `scx_dxf::WirePlacement` | `WirePlacement` | [space.rs](../../crates/scx-dxf/src/space.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::WriteCause` | `WriteCause` | [write.rs](../../crates/scx-dxf/src/write.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::WriteOptions` | `WriteOptions` | [write.rs](../../crates/scx-dxf/src/write.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::WriteRefusal` | `WriteRefusal` | [write.rs](../../crates/scx-dxf/src/write.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::WrittenDxf` | `WrittenDxf` | [write.rs](../../crates/scx-dxf/src/write.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
+| `scx_dxf::arc_pieces` | `arc_pieces` | [space.rs](../../crates/scx-dxf/src/space.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
+| `scx_dxf::bulge_middle` | `bulge_middle` | [space.rs](../../crates/scx-dxf/src/space.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
+| `scx_dxf::circle_pieces` | `circle_pieces` | [space.rs](../../crates/scx-dxf/src/space.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::decode` | `decode` | [text.rs](../../crates/scx-dxf/src/text.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::dxf_encoding` | `dxf_encoding` | [number.rs](../../crates/scx-dxf/src/number.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
+| `scx_dxf::object_frame` | `object_frame` | [space.rs](../../crates/scx-dxf/src/space.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::read` | `read` | [parse.rs](../../crates/scx-dxf/src/parse.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::spell_real` | `spell_real` | [number.rs](../../crates/scx-dxf/src/number.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |
 | `scx_dxf::value_kind` | `value_kind` | [tokens.rs](../../crates/scx-dxf/src/tokens.rs) | [lib.rs](../../crates/scx-dxf/src/lib.rs) |

@@ -12,9 +12,9 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
-use scx_brep::{Brep, Document, Entity};
+use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::{Finding, Findings};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -479,10 +479,12 @@ fn a_real_gap_read_as_a_touch_is_within_what_the_edges_state() {
 }
 
 /// The same ball and post `5e-10` off their touch beside the origin, far more than the radii round,
-/// each cut down to a block about the touch: what the post's wall leaves of
-/// the ball's comes in two pieces or in one, and either is a clean body. Read as touching, it
-/// would be reported pinched at a point its faces do not share. The volumes are integrated from
-/// the two walls' formulas.
+/// each cut down to a block about the touch. Through the ball's wall the post leaves two pieces of
+/// it, a clean body; read as touching, it would be reported pinched at a point its faces do not
+/// share. Short of the wall it leaves one piece, joined by a wall `5e-10` thick: thinner than the
+/// resolution, so refused by name. That reverses what was held here before PF10296, a clean body of
+/// one piece; the gap is still not read as a touch, which would be built and reported pinched. The
+/// volume is integrated from the two walls' formulas.
 #[test]
 fn a_cut_does_not_read_a_gap_the_stored_numbers_hold_as_a_touch() {
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
@@ -495,7 +497,7 @@ fn a_cut_does_not_read_a_gap_the_stored_numbers_hold_as_a_touch() {
         &doc,
     );
     let (ball, block) = (ball.unwrap().body, block.unwrap().body);
-    for (gap, want) in [(5e-10, 0.033_854_425_645_6), (-5e-10, 0.033_854_427_650_6)] {
+    for gap in [5e-10, -5e-10] {
         let foot = frame(&at, [5.0 + gap, 0.0, -15.0], z, x);
         let post = made::cylinder(&foot, mm(5.0), mm(30.0), &doc).unwrap().body;
         let part = |whole: &Brep| {
@@ -508,8 +510,20 @@ fn a_cut_does_not_read_a_gap_the_stored_numbers_hold_as_a_touch() {
         let (one, two) = (part(&ball), part(&post));
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let what = format!("{gap} {proofs:?}");
-            let left = built([&one, &two], BooleanOp::Subtract, proofs, want, &what);
-            assert_eq!(left, "", "{what}");
+            if gap > 0.0 {
+                let want = 0.033_854_425_645_6;
+                let left = built([&one, &two], BooleanOp::Subtract, proofs, want, &what);
+                assert_eq!(left, "", "{what}");
+                continue;
+            }
+            let settings = Settings::new().with_proofs(proofs);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = boolean(&one, &two, BooleanOp::Subtract, &mut cx).map(|_| ());
+            let thin = BooleanRefusal::ThinnerThanResolution {
+                faces: [FaceId::from_raw(1), FaceId::from_raw(3)],
+            };
+            assert_eq!(got, Err(BooleanError::Refused(thin)), "{what}");
         }
     }
 }

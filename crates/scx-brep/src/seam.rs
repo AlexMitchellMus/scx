@@ -882,12 +882,14 @@ impl Hull {
         }
         let mut arcs = self.arcs.clone();
         arcs.sort_by(|p, q| p.0.total_cmp(&q.0));
-        // Sweep once round, from the first arc's start, keeping the covered end.
+        // Sweep once round, from the first arc's start, keeping the covered end. An arc that runs
+        // on past the whole turn covers the angles after the seam too.
+        let past = arcs.iter().map(|&(s, w)| s + w - 1.0).fold(0.0, f64::max);
         let Some(&(first, w0)) = arcs.first() else {
             return vec![Gap::WHOLE];
         };
         let mut gaps = Vec::new();
-        let mut end = first + w0;
+        let mut end = (first + w0).max(past);
         let ends = arcs.iter().skip(1).copied().chain([(first + 1.0, 0.0)]);
         for (s, w) in ends {
             if s > end {
@@ -3696,6 +3698,70 @@ mod tests {
         assert!((g.start() - 120.0 / 360.0).abs() <= 2.0 * w);
         assert!((g.width() - 270.0 / 360.0).abs() <= 3.0 * w);
         assert!(h.holds(75.0 / 360.0) && !h.holds(200.0 / 360.0));
+    }
+
+    /// The gaps are the angles no arc holds, and a seam is placed in one, also where an arc runs
+    /// on past the whole turn and over the first one after it.
+    #[test]
+    fn the_gaps_are_free_where_an_arc_runs_past_the_whole_turn() {
+        for arcs in [
+            // the last arc ends at a fifth of a turn, past the first
+            &[(0.01, 0.02), (0.35, 0.25), (0.6, 0.25), (0.95, 0.25)][..],
+            // before the first, and at its middle
+            &[(0.1, 0.02), (0.35, 0.25), (0.95, 0.1)],
+            &[(0.1, 0.1), (0.35, 0.25), (0.95, 0.2)],
+            // two of them, the longer not the last
+            &[(0.01, 0.02), (0.5, 0.2), (0.9, 0.25), (0.95, 0.1)],
+            // one arc alone
+            &[(0.9, 0.2)],
+        ] {
+            let mut h = Hull::new();
+            for &(from, width) in arcs {
+                arc(&mut h, 2.0, from * 360.0, (from + width) * 360.0);
+            }
+            let gaps = h.gaps();
+            for i in 0..1000 {
+                let t = (f64::from(i) + 0.5) / 1000.0;
+                let free = gaps.iter().any(|g| (t - g.start).rem_euclid(1.0) < g.width);
+                assert_eq!(free, !h.holds(t), "{arcs:?} at {t}");
+            }
+            match place(&h, FaceId::from_raw(0)).unwrap() {
+                SeamRoom::Turn { by, .. } => assert!(!h.holds(by), "{arcs:?}: {by}"),
+                SeamRoom::Clear { .. } => assert!(!h.holds(0.0), "{arcs:?}"),
+            }
+        }
+    }
+
+    /// Every set of three arcs that start and end on an eighth of a turn (exact in a float): the
+    /// gaps are the runs of eighths no arc covers, one over the seam in one piece, and none where
+    /// the arcs close the circle.
+    #[test]
+    fn the_gaps_of_arcs_on_eighths_are_the_runs_left_uncovered() {
+        let arcs: Vec<(u32, u32)> = (0..8).flat_map(|s| (1..8).map(move |w| (s, w))).collect();
+        let covers = |&(s, w): &(u32, u32)| (0..w).fold(0_u32, |m, i| m | 1 << ((s + i) % 8));
+        let eighths = |n: u32| f64::from(n) / 8.0;
+        for p in &arcs {
+            for q in &arcs {
+                for r in &arcs {
+                    let set = [p, q, r];
+                    let covered = set.iter().fold(0, |m, a| m | covers(a));
+                    let free = |i: u32| covered & 1 << (i % 8) == 0;
+                    let mut want: Vec<(f64, f64)> = (0..8)
+                        .filter(|&i| free(i) && !free(i + 7))
+                        .map(|i| (eighths(i), eighths((1..8).find(|&n| !free(i + n)).unwrap())))
+                        .collect();
+                    let h = Hull {
+                        arcs: set.map(|&(s, w)| (eighths(s), eighths(w))).to_vec(),
+                        ..Hull::new()
+                    };
+                    let mut got: Vec<(f64, f64)> =
+                        h.gaps().iter().map(|g| (g.start, g.width)).collect();
+                    got.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    want.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    assert_eq!(got, want, "{set:?}");
+                }
+            }
+        }
     }
 
     /// A line beside the axis covers the angles between its ends; a ruling one angle.

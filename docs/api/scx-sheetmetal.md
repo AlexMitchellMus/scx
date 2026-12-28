@@ -5,25 +5,60 @@
 
 **Purpose:** solidcorex layer 4: flat pattern and fold of sheet metal parts, from a stated `Sheet` (research 78 §4, tasks SH1-SH7).
 
-**Layer:** 4 · **Path:** `scx_sheetmetal` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-num`](scx-num.md), [`scx-planar`](scx-planar.md) · **Public items:** 241 (241 with a doc comment)
+**Layer:** 11 · **Path:** `scx_sheetmetal` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-deform`](scx-deform.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 362 (362 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_sheetmetal::along` | `fn along(c: &NurbsCurve<2>, forward: bool) -> NurbsCurve<2>` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | The pcurve run with its loop: itself for a forward use; for a backward one its controls reversed and its knots negated in reverse order, each exact. |
 | `scx_sheetmetal::bead_flank_angle` | `fn bead_flank_angle(depth: f64, width: f64, crown_width: f64) -> Result<f64, BeadRefusal>` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | The flanks' angle (radians) of a bead `depth` deep and `width` wide that leaves a crown `crown_width` wide between the flanks' virtual sharps: the one whose run across, `(width − crown_width) / 2`, the depth rises over. |
 | `scx_sheetmetal::bead_footprint` | `fn bead_footprint(b: &Bead, t: f64) -> Result<[Point2; 4], BeadRefusal>` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | Bead `b`'s footprint in its panel's chart, counter-clockwise, on a sheet `t` thick. |
+| `scx_sheetmetal::certify_flat` | `fn certify_flat(surface: &NurbsSurface<3>, domain: [[f64; 2]; 2]) -> Result<SplineFlat<'_>, FlatRefusal>` | [spline_flat.rs](../../crates/scx-sheetmetal/src/spline_flat.rs) | Certifies that `surface` lies flat over `domain = [[u_lo, u_hi], [v_lo, v_hi]]`: on every knot cell of the domain the Gaussian curvature's numerator vanishes within its enclosure, and two cells meeting along a knot line are one plane there. |
+| `scx_sheetmetal::check_segment` | `fn check_segment(seg: &Segment) -> Result<(), SegFault>` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | Whether a checked `Segment` is one the sheet reads: `SegFault` says why not. |
+| `scx_sheetmetal::cut_holes` | `fn cut_holes(fold: &Fold, material: &[(PanelId, Outline)], bends: &[HoleBend], holes: &[FieldHole], keep_out: &[Outline]) -> Result<Vec<Option<CutHole>>, HoleRefusal>` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | The holes of a sheet's perforation fields that go into its solid (`FieldCut::Solid`), each as the panel it goes through and its outline in the flat (a cut-out's loop: two half circles, clockwise), else `None`. |
 | `scx_sheetmetal::develop` | `fn develop(sheet: &Sheet, anchors: &[(PanelId, Rigid2)], aim: Aim) -> Result<Development, SheetError>` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | Lays `sheet` out flat. |
+| `scx_sheetmetal::develop_certified_face` | `fn develop_certified_face(flat: &SplineFlat<'_>, depth: f64, loops: &[Vec<NurbsCurve<2>>], target: f64) -> Result<FlatFace, WalkRefusal>` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | Every loop of a face on `flat`, a B-spline surface certified to lie flat, developed at `depth` (the certified class): each edge as spans within `target`, walked from the first loop's first edge, whose start is the flat's origin and whose heading is `+x`. |
+| `scx_sheetmetal::develop_edge` | `fn develop_edge(flat: &SplineFlat<'_>, depth: f64, pcurve: &NurbsCurve<2>, range: [f64; 2], start: &Pose, target: f64) -> Result<DevelopedEdge, EdgeRefusal>` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | The edge of `pcurve` over `range` on the certified-flat `flat`, at `depth` along its normal, developed from `start` into Hermite spans each within `target` of the developed curve. |
+| `scx_sheetmetal::develop_face` | `fn develop_face(chart: &FaceChart, loops: &[Vec<UvPiece>], target: f64) -> Result<FlatFace, FaceRefusal>` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | Every loop of a face developed by its chart. |
+| `scx_sheetmetal::flange_reach` | `fn flange_reach(outline: impl IntoIterator<Item = Point2>, corner: Point2, dir: UnitVec2, place: impl Fn(Point2) -> Point2, axis: UnitVec2) -> Option<f64>` | [junction.rs](../../crates/scx-sheetmetal/src/junction.rs) | How far along `axis` a flange reaches on the line through `corner` square to `dir`: the farthest of the corners of `outline` on that line (within 1e-9 mm), each moved by `place` first. |
+| `scx_sheetmetal::flat_frame` | `fn flat_frame(chart: &FaceChart, placement: &Rigid2, mirrored: bool, at: f64) -> Result<Frame, FoldRefusal>` | [folded.rs](../../crates/scx-sheetmetal/src/folded.rs) | The frame in space that a plane's flat lies on at depth `at`: a segment of the flat is placed by it exactly. A mirrored flat's frame has its normal against the plane's. |
+| `scx_sheetmetal::flat_hole_masses` | `fn flat_hole_masses(flat: &Rigid3, holes: &[Circle], t: f64) -> Result<Vec<HoleMass>, HoleRefusal>` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | The holes of a sheet laid out flat, `t` thick: every hole a cylinder through the flat, whose plane lies in space at `flat` (its `z` the way into the material). |
+| `scx_sheetmetal::flatten` | `fn flatten(body: &Brep, face: FaceId, depth: f64, target: f64) -> Result<BodyFlat, FlattenError>` | [body_flat.rs](../../crates/scx-sheetmetal/src/body_flat.rs) | Face `face` of `body` laid flat at `depth` along its surface's natural normal, in its chart's own frame (`Rigid2::IDENTITY`); `target` bounds a certified edge. |
+| `scx_sheetmetal::flatten_faces` | `fn flatten_faces(body: &Brep, faces: &[FaceId], depth: f64, target: f64) -> Result<Vec<BodyFlat>, FlattenError>` | [body_flat.rs](../../crates/scx-sheetmetal/src/body_flat.rs) | The faces `faces` of `body` laid flat in one plane: `faces[0]` in its chart's frame, every other face against a placed face along an edge they share, reached breadth first. |
 | `scx_sheetmetal::fold` | `fn fold(sheet: &Sheet, dev: &Development, roots: &[(PanelId, Rigid3)]) -> Result<Fold, SheetError>` | [fold.rs](../../crates/scx-sheetmetal/src/fold.rs) | Folds a developed sheet. Each of `roots` places one panel's frame in space; every other panel goes where the bends and seams that join it to a root's panel put it, so each piece of the flat (`Development::pieces`) takes exactly one root, on whichever of its panels. |
-| `scx_sheetmetal::hermite::cubic` | `fn cubic(p0: Point2, d0: Vec2, p3: Point2, d3: Vec2, h: f64) -> Seg` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | The cubic from `p0`, leaving it at the rate `d0`, to `p3`, reaching it at the rate `d3`, over a step `h` of the parameter: at `u` of the way along it stands for the curve at `t₀ + u h`. |
+| `scx_sheetmetal::fold_face` | `fn fold_face(chart: &FaceChart, placement: &Rigid2, mirrored: bool, loops: &[Vec<Segment>], at: f64, tolerance: f64, budget: &mut Budget, stop: &Stop) -> Result<FoldedFace, FoldRefusal>` | [folded.rs](../../crates/scx-sheetmetal/src/folded.rs) | The loops of a flat region (outer counter-clockwise in the flat) on a cylinder chart, placed by `placement` and `mirrored` or not, folded onto the cylinder at depth `at`: each edge a ruling or a parallel within half the `tolerance` (the convention of an exact pcurve), or else the bend's certified fit of its helix within half of it (`ChartBend`), and each join within half of it in space. |
+| `scx_sheetmetal::fold_point` | `fn fold_point(chart: &FaceChart, placement: &Rigid2, mirrored: bool, p: Point2, at: f64) -> Result<Point3, FoldRefusal>` | [folded.rs](../../crates/scx-sheetmetal/src/folded.rs) | The point of the surface `at` along its natural normal that the flat point `p` of `chart`, placed by `placement` (`mirrored` or not), folds to. |
+| `scx_sheetmetal::fold_region` | `fn fold_region(laid: &Laid, region: &Region, at: f64, cx: &mut Cx<'_>) -> Result<Brep, FoldError>` | [body_fold.rs](../../crates/scx-sheetmetal/src/body_fold.rs) | The flat `region` (in the flat frame) folded onto `laid`'s surface `at` along its natural normal, as a one-face sheet. |
+| `scx_sheetmetal::fold_sew` | `fn fold_sew(pieces: &[(Laid, Region)], at: f64, tolerance: f64, cx: &mut Cx<'_>) -> Result<Sewn, FoldError>` | [body_fold.rs](../../crates/scx-sheetmetal/src/body_fold.rs) | The pieces, each folded (`fold_region`), joined into one body and sewn within `tolerance`: ends and open edges of different pieces that close are one (`sew_within`, `Want::Sheets`). |
+| `scx_sheetmetal::hermite::cubic` | `fn cubic(p0: Point2, d0: Vec2, p3: Point2, d3: Vec2, h: f64) -> Segment` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | The cubic from `p0`, leaving it at the rate `d0`, to `p3`, reaching it at the rate `d3`, over a step `h` of the parameter: at `u` of the way along it stands for the curve at `t₀ + u h`. |
 | `scx_sheetmetal::hermite::even_steps` | `fn even_steps(fourth: f64, aim: f64) -> usize` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | The least number of even steps over the parameter 0 to 1 whose pieces `remainder` keeps within `aim` of a curve whose fourth derivative is at most `fourth` long: from 1 to `MAX_PIECES`, 1 where the bound is not finite. |
 | `scx_sheetmetal::hermite::fourth` | `fn fourth(c: [f64; 4], g: [f64; 4]) -> f64` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | A bound on the length of the fourth derivative of a map `g` of a curve `c`, `g(c(t))`, from bounds `c` on the lengths of the curve's first four derivatives and `g` on the map's (as multilinear maps): `f⁗ = g′[c⁗] + g″(4 [c′, c‴] + 3 [c″, c″]) + 6 g‴[c′, c′, c″] + g⁗[c′, c′, c′, c′]` (Faà di Bruno). |
 | `scx_sheetmetal::hermite::nodes` | `fn nodes(off: impl Fn(f64, f64) -> Option<f64>, start: usize, aim: f64) -> Option<Nodes>` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | The parameters from 0 to 1, in order, between which cubic pieces stand proved within `aim` of the curve they follow, from `start` even steps: `off(t₀, t₁)` is a proven bound on how far the piece from `t₀` to `t₁` lies from it (`None` where none is had over so long a step), and a step whose bound passes `aim` is halved. |
-| `scx_sheetmetal::hermite::rates` | `fn rates(seg: &Seg) -> Option<Rates>` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | The `Rates` of `seg`: |
+| `scx_sheetmetal::hermite::rates` | `fn rates(seg: &Segment) -> Option<Rates>` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | The `Rates` of `seg`: |
 | `scx_sheetmetal::hermite::remainder` | `fn remainder(h: f64, fourth: f64) -> f64` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | How far a cubic piece over a step `h` lies at most from the carried curve it follows, where the curve's fourth derivative is at most `fourth` long over the step (module docs). |
-| `scx_sheetmetal::offset_contour` | `fn offset_contour(segs: &[Seg], depth: f64, thickness: f64, side: ContourSide, smooth: f64) -> Result<Vec<Seg>, ContourRefusal>` | [contour.rs](../../crates/scx-sheetmetal/src/contour.rs) | The surfaces of a contour flange's profile `segs` drawn `depth` into the material from the face the surfaces are: each line shifted, each arc's radius changed, end to end again. |
+| `scx_sheetmetal::hermite::smooth_pieces` | `fn smooth_pieces(curve: &Curve, over: Extent1d) -> Result<Vec<Smooth>, SmoothError>` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | The pieces of `curve` over `over` of its parameter on which it is smooth, in order, each with bounds on its first four derivatives and its slack (`Smooth::slack`) (the pin's `develop::hermite::smooth_pieces`): |
+| `scx_sheetmetal::hole_masses` | `fn hole_masses(fold: &Fold, material: &[(PanelId, Outline)], bends: &[HoleBend], holes: &[Circle], t: f64) -> Result<Vec<HoleMass>, HoleRefusal>` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | The holes of a folded sheet, `t` thick, as circles in the developed flat: what each takes out of the body. |
+| `scx_sheetmetal::moved_pcurve` | `fn moved_pcurve(m: &Rigid2, c: &NurbsCurve<2>) -> Option<NurbsCurve<2>>` | [uncertainty.rs](../../crates/scx-sheetmetal/src/uncertainty.rs) | The pcurve moved by `m` through its control points: the knots kept, and a rational pcurve's weights kept (the motion is affine, so the weighted controls move by the same map, the shift scaled by each weight). |
+| `scx_sheetmetal::offset_contour` | `fn offset_contour(segs: &[Segment], depth: f64, thickness: f64, side: ContourSide, smooth: f64) -> Result<Vec<Segment>, ContourRefusal>` | [contour.rs](../../crates/scx-sheetmetal/src/contour.rs) | The surfaces of a contour flange's profile `segs` drawn `depth` into the material from the face the surfaces are: each line shifted, each arc's radius changed, end to end again. |
+| `scx_sheetmetal::overlap_across` | `fn overlap_across(a: &Outline, common: &[Outline], zone: &Zone) -> Result<Overrun, MeetRefusal>` | [meet.rs](../../crates/scx-sheetmetal/src/meet.rs) | How piece `a` of a flat, hanging from the bend whose zone is `zone`, runs into another piece where they overlap (`common`, their common part): measured across the bend, away from it on `a`'s side (the side its box's middle lies on), how far `a`'s far end lies past where `common` begins, and how far `common` reaches. |
+| `scx_sheetmetal::preimage` | `fn preimage(flat: &SplineFlat<'_>, depth: f64, anchor: &Stand, p: Point2, near: [f64; 2], target: f64) -> Result<Preimage, InverseRefusal>` | [spline_inverse.rs](../../crates/scx-sheetmetal/src/spline_inverse.rs) | The preimage of `p` under the development pinned at `anchor` (a `WalkedFace`'s), sought from `near`, with `bound <= target`. |
+| `scx_sheetmetal::read_edge` | `fn read_edge<'f, 's, 'c>(flat: &'f SplineFlat<'s>, depth: f64, pcurve: &'c NurbsCurve<2>, range: [f64; 2]) -> Result<EdgeOn<'f, 's, 'c>, EdgeRefusal>` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | Reads `pcurve` over `range` on `flat` at `depth`, its steps split at the knots and cells. |
+| `scx_sheetmetal::retarget_corner_tail` | `fn retarget_corner_tail(outline: &Outline, edge: [Point2; 2], anchor_origin: Point2, anchor_direction: Vec2, bend_length: f64, old_cut: f64, new_cut: f64) -> Result<Outline, CornerTailRefusal>` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | Restores a previous corner setback and applies the new setback to the same side. |
+| `scx_sheetmetal::retarget_corner_tail_with_history` | `fn retarget_corner_tail_with_history(outline: &Outline, edge: [Point2; 2], anchor_origin: Point2, anchor_direction: Vec2, bend_length: f64, old_cut: f64, new_cut: f64) -> Result<CornerTailEdit, CornerTailRefusal>` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | `retarget_corner_tail` with where each segment of the edit came from (`CornerTailEdit`). |
 | `scx_sheetmetal::same_circle` | `fn same_circle(a: Circle, b: Circle, tol: f64) -> bool` | [holes.rs](../../crates/scx-sheetmetal/src/holes.rs) | Whether `a` and `b` are the same hole: their centres less than `tol` apart and their radii less than `tol` apart. |
+| `scx_sheetmetal::same_image` | `fn same_image(a: &FlatEdge, ua: &Uncertainty, b: &FlatEdge, ub: &Uncertainty, reversed: bool) -> Result<(), FaceRefusal>` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | Proves two images of one edge one curve where they lie: `b` runs along `a`, or against it when `reversed`; `ua` and `ub` are the placement uncertainties of the faces they belong to. |
+| `scx_sheetmetal::set_back_past` | `fn set_back_past(outline: &Outline, from: Point2, m: Vec2, rise: f64, h: f64, into: Vec2, by: f64) -> Result<Outline, SetBackRefusal>` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | Sets a straight side of `outline` back, keeping its holes. |
+| `scx_sheetmetal::set_back_past_with_history` | `fn set_back_past_with_history(outline: &Outline, from: Point2, m: Vec2, rise: f64, h: f64, into: Vec2, by: f64) -> Result<CornerTailEdit, SetBackRefusal>` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | `set_back_past` with where each segment of the edit came from (`CornerTailEdit`). |
+| `scx_sheetmetal::shared_edge_ways` | `fn shared_edge_ways(a: &Outline, b: &Outline, zone: &Zone) -> Result<SharedEdges, MeetRefusal>` | [meet.rs](../../crates/scx-sheetmetal/src/meet.rs) | How long the straight edges that pieces `a` and `b` of a flat share run along the bend whose zone is `zone` (a piece's tip on another's edge), and across it (a piece's sides along another's), each within `SQUARE` of the bend's line or of square to it. |
+| `scx_sheetmetal::slit_strip` | `fn slit_strip(a: Point2, b: Point2, width: f64) -> Option<[Point2; 4]>` | [junction.rs](../../crates/scx-sheetmetal/src/junction.rs) | The corners of the strip `width` wide about the segment from `a` to `b`, reaching `width` past `b`, counter-clockwise: a cut of no width as a planar boolean can try it. |
+| `scx_sheetmetal::tangent_cylinder` | `fn tangent_cylinder(chart: &FaceChart, placement: &Rigid2, mirrored: bool, line: [Point2; 2], slack: f64, radius: f64, side: AxisSide) -> Result<Laid, TangentRefusal>` | [laid.rs](../../crates/scx-sheetmetal/src/laid.rs) | The cylinder of `radius` touching the piece (`chart` laid by `placement`, `mirrored` or not) along the ruling the flat line `line` folds to, its axis on `side` of the flat, laid edge to edge with the piece: its chart's origin at `line[0]`, its rulings along the line. |
+| `scx_sheetmetal::tangent_plane` | `fn tangent_plane(chart: &FaceChart, placement: &Rigid2, mirrored: bool, line: [Point2; 2], slack: f64) -> Result<Laid, TangentRefusal>` | [laid.rs](../../crates/scx-sheetmetal/src/laid.rs) | The plane tangent to the piece (`chart` laid by `placement`, `mirrored` or not) along the ruling the flat line `line` folds to, laid edge to edge with the piece: its chart's origin at `line[0]`, its first axis along the ruling. |
 | `scx_sheetmetal::tear_slit` | `fn tear_slit(from: Point2, to: Point2, depth: f64, ends: &Anchor, at: f64, outline: &Outline, place: &Rigid2) -> Option<[Point2; 2]>` | [slit.rs](../../crates/scx-sheetmetal/src/slit.rs) | Where the flat is cut at one end of a bend's zone that a tear bend relief parts: along the zone's end, from `from` (where the tangent line of the panel that runs on past the end meets it) toward `to` (where the other panel's tangent line meets it: the panel that ends there). |
+| `scx_sheetmetal::turn` | `fn turn(a: [Ivl; 3], b: [Ivl; 3], n: [Ivl; 3]) -> [Ivl; 2]` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | The turn (cos, sin) of the flat tangent where the curve's space tangent goes from `a` to `b` on the surface of normal direction `n`: the development keeps the angle between them about `n`. |
+| `scx_sheetmetal::walk_face` | `fn walk_face(flat: &SplineFlat<'_>, depth: f64, loops: &[Vec<NurbsCurve<2>>], start: &Pose, target: f64) -> Result<WalkedFace, WalkRefusal>` | [spline_walk.rs](../../crates/scx-sheetmetal/src/spline_walk.rs) | Every loop of a face on `flat` developed at `depth`. |
+| `scx_sheetmetal::zone_middle` | `fn zone_middle(zone: &Zone) -> Point2` | [meet.rs](../../crates/scx-sheetmetal/src/meet.rs) | The middle of a bend's zone in the flat: the mean of its edges' ends. |
+| `scx_sheetmetal::zones_cross` | `fn zones_cross(a: &Zone, b: &Zone) -> bool` | [meet.rs](../../crates/scx-sheetmetal/src/meet.rs) | Whether the lines of two bends in the flat cross: both have a length, and they are not parallel (the sine of the angle between them above `PARALLEL`). |
 
 ### Types
 
@@ -33,6 +68,7 @@
 | `Aim::new` | `fn new(distance: Length) -> Option<Self>` | [chart.rs](../../crates/scx-sheetmetal/src/chart.rs) | The aim `distance`, where it is above 0 and finite. |
 | `Aim::distance` | `const fn distance(self) -> Length` | [chart.rs](../../crates/scx-sheetmetal/src/chart.rs) | The distance. |
 | `scx_sheetmetal::Anchor` | `struct Anchor` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | Where a joint lies on one of its panels: a straight line in the panel's parameters, through `origin` along the unit `dir`. |
+| `scx_sheetmetal::AxisSide` | `enum AxisSide` | [laid.rs](../../crates/scx-sheetmetal/src/laid.rs) | The side of the flat a cylinder's axis lies on. |
 | `scx_sheetmetal::Bead` | `struct Bead` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | A bead on a planar panel, in the panel's chart. |
 | `scx_sheetmetal::BeadEnd` | `enum BeadEnd` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | Which end of the centreline. |
 | `scx_sheetmetal::BeadFrom` | `enum BeadFrom` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | Which face of its panel a bead stands out of. |
@@ -68,23 +104,29 @@
 | `Bent::axis` | `fn axis(&self) -> (Point3, Vec3)` | [fold.rs](../../crates/scx-sheetmetal/src/fold.rs) | A point of the bend's axis and its direction (unit), round which the sheet turns positively (right-handed) from the `a` panel to the `b` one. |
 | `Bent::angle` | `const fn angle(&self) -> f64` | [fold.rs](../../crates/scx-sheetmetal/src/fold.rs) | How far the bend turns (radians). |
 | `Bent::flat_way` | `const fn flat_way(&self) -> UnitVec2` | [fold.rs](../../crates/scx-sheetmetal/src/fold.rs) | The joint's way in the flat, from the `a` panel's side. |
+| `scx_sheetmetal::BodyFlat` | `struct BodyFlat` | [body_flat.rs](../../crates/scx-sheetmetal/src/body_flat.rs) | A face laid flat: where its chart lies (`Laid`: its surface, depth, placement and mirror) and its loops' edges in the face's order, carried there. |
 | `scx_sheetmetal::CentreSide` | `enum CentreSide` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | Which side of the centreline, in the panel's chart looking from its start to its end. |
 | `scx_sheetmetal::Chart` | `enum Chart` | [chart.rs](../../crates/scx-sheetmetal/src/chart.rs) | From a panel's parameters to its neutral surface laid flat. |
 | `Chart::of` | `fn of(surface: &Surface, thickness: Length, roll: RollNeutral) -> Result<Self, PanelRefusal>` | [chart.rs](../../crates/scx-sheetmetal/src/chart.rs) | The chart of a panel on `surface`, of a sheet `thickness` thick whose rolls and cones are developed at `roll`. |
 | `Chart::point` | `fn point(&self, p: Point2) -> Point2` | [chart.rs](../../crates/scx-sheetmetal/src/chart.rs) | The flat point of the parameters `p`. |
 | `Chart::param` | `fn param(&self, p: Point2, near: f64) -> Point2` | [chart.rs](../../crates/scx-sheetmetal/src/chart.rs) | The parameters of a flat point: `Chart::point` undone. A cone's angle is the one nearest `near` (radians round its axis). |
 | `Chart::push` | `fn push(&self, p: Point2, v: Vec2) -> Vec2` | [chart.rs](../../crates/scx-sheetmetal/src/chart.rs) | The parameter direction `v` at `p`, flattened: the chart's derivative there. |
-| `Chart::follow` | `fn follow(&self, seg: &Seg, aim: Aim) -> Result<Followed, PanelRefusal>` | [chart.rs](../../crates/scx-sheetmetal/src/chart.rs) | `seg`'s flat image (`Followed`). |
+| `Chart::follow` | `fn follow(&self, seg: &Segment, aim: Aim) -> Result<Followed, PanelRefusal>` | [chart.rs](../../crates/scx-sheetmetal/src/chart.rs) | `seg`'s flat image (`Followed`). |
 | `Chart::flatten` | `fn flatten(&self, outline: &Outline, aim: Aim) -> Result<Flat, PanelRefusal>` | [chart.rs](../../crates/scx-sheetmetal/src/chart.rs) | `outline`'s flat image (`Flat`). |
 | `scx_sheetmetal::Circle` | `struct Circle` | [holes.rs](../../crates/scx-sheetmetal/src/holes.rs) | A circle in the flat. |
 | `scx_sheetmetal::ContourRefusal` | `enum ContourRefusal` | [contour.rs](../../crates/scx-sheetmetal/src/contour.rs) | Why a contour profile has no surfaces at the depth asked. Each names the piece (its index in the profile) or the joint (the index of the piece after it). |
 | `scx_sheetmetal::ContourSide` | `enum ContourSide` | [contour.rs](../../crates/scx-sheetmetal/src/contour.rs) | Which side of the profile's travel the material lies on. The surfaces lie on the other. |
 | `scx_sheetmetal::Corner` | `struct Corner` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | What is cut where two bends meet at a corner. |
 | `scx_sheetmetal::CornerRelief` | `enum CornerRelief` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | The shape of a corner's relief. |
+| `scx_sheetmetal::CornerTailEdit` | `struct CornerTailEdit` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | A contour edit with where each segment of its outer loop came from. |
+| `scx_sheetmetal::CornerTailParent` | `struct CornerTailParent` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | One input outer segment a segment of an edit came from. |
+| `scx_sheetmetal::CornerTailRefusal` | `enum CornerTailRefusal` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | Why the previous setback of a flange side could not be replaced. |
 | `scx_sheetmetal::CreaseWork` | `struct CreaseWork` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | The work `BeadShape::faces` did on its creases. |
 | `scx_sheetmetal::Crown` | `struct Crown` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | A crown's width between its virtual sharps and its line's length between the end ramps. |
 | `scx_sheetmetal::Cut` | `struct Cut` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | A cut through the sheet that crosses a joint, so that no one panel's region can hold it: a hole across a bend's tangent line, or across a seam. |
+| `scx_sheetmetal::CutHole` | `struct CutHole` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | A hole that goes through the solid (`cut_holes`): the panel it goes through and its outline in the flat, a cut-out's loop (two half circles, clockwise: a whole circle's ends would be one vertex). |
 | `scx_sheetmetal::Datum` | `enum Datum` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | The line the anchors mark. |
+| `scx_sheetmetal::DevelopedEdge` | `struct DevelopedEdge` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | A developed edge: its spans in order, the largest span bound, and the pose at its end. |
 | `scx_sheetmetal::Development` | `struct Development` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | A sheet laid out flat. |
 | `Development::placement` | `fn placement(&self, id: PanelId) -> Option<Rigid2>` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | Where panel `id`'s neutral chart lies in the flat frame (a planar panel's neutral chart is its chart). Every panel of the sheet has one. |
 | `Development::placements` | `fn placements(&self) -> &[Rigid2]` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | Every panel's placement, in the order of `Sheet::panel_ids`. |
@@ -98,17 +140,47 @@
 | `Development::fits` | `fn fits(&self) -> &[Fit]` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | Each edge the layout follows rather than builds exactly, with how near it is proved to what it stands for: a rip's new edge that is no closed form, and a zone's end torn or following its panels' outlines. |
 | `Development::deviation` | `const fn deviation(&self) -> f64` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | The furthest any panel's flat outline lies from its neutral surface's image: 0 where every chart is exact (planes and rolls), the cones' proved bound otherwise. |
 | `scx_sheetmetal::EdgeFrom` | `enum EdgeFrom` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | What an edge of a flat panel is in its sheet. |
+| `scx_sheetmetal::EdgeOn` | `struct EdgeOn<'f, 's, 'c>` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | An edge's pcurve read on a certified-flat surface over a range, ready to develop from any pose. |
+| `EdgeOn::frames` | `fn frames(&self) -> Result<[EndFrame; 2], EdgeRefusal>` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | The frames at the range's start and end. |
+| `EdgeOn::develop` | `fn develop(&self, start: &Pose, target: f64) -> Result<DevelopedEdge, EdgeRefusal>` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | As `develop_edge` from `start`, the edge read once: the same value for the same input. |
+| `scx_sheetmetal::EndFrame` | `struct EndFrame` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | The neutral curve's rate (not unit) and the surface's unit normal at one end of an edge, enclosed. |
+| `scx_sheetmetal::FaceChart` | `struct FaceChart` | [face_chart.rs](../../crates/scx-sheetmetal/src/face_chart.rs) | A plane, a cylinder or a cone of space laid flat at a depth along its natural normal. |
+| `FaceChart::of` | `fn of(surface: &Surface, depth: f64) -> Result<Self, ChartRefusal>` | [face_chart.rs](../../crates/scx-sheetmetal/src/face_chart.rs) | The chart of `surface` at `depth` along its natural normal. |
+| `FaceChart::surface` | `const fn surface(&self) -> &Surface` | [face_chart.rs](../../crates/scx-sheetmetal/src/face_chart.rs) | The surface this chart lays flat. |
+| `FaceChart::depth` | `const fn depth(&self) -> f64` | [face_chart.rs](../../crates/scx-sheetmetal/src/face_chart.rs) | The depth along the natural normal at which it lies flat. |
+| `FaceChart::point` | `fn point(&self, uv: Point2) -> Result<Point2, ChartRefusal>` | [face_chart.rs](../../crates/scx-sheetmetal/src/face_chart.rs) | The flat point of the parameters `uv`. |
+| `FaceChart::point_bound` | `fn point_bound(&self, uv: Point2) -> Result<f64, ChartRefusal>` | [face_chart.rs](../../crates/scx-sheetmetal/src/face_chart.rs) | The proved bound on the rounding of `FaceChart::point` at `uv`: its distance from the flat point the closed form stands for, derived from the operations it runs. |
+| `FaceChart::param` | `fn param(&self, p: Point2, near_u: f64) -> Result<Point2, ChartRefusal>` | [face_chart.rs](../../crates/scx-sheetmetal/src/face_chart.rs) | The parameters of the flat point `p`: `FaceChart::point` undone. On a cone the angle is taken in the turn nearest the parameter `near_u`'s; a plane and a cylinder ignore it. |
+| `FaceChart::normal` | `fn normal(&self, uv: Point2) -> Result<Vec3, ChartRefusal>` | [face_chart.rs](../../crates/scx-sheetmetal/src/face_chart.rs) | The unit natural normal `S_u x S_v / \|S_u x S_v\|` at `uv`; at a cone's apex its limit along the ruling of `uv.x`. |
+| `FaceChart::lift` | `fn lift(&self, uv: Point2, at: f64) -> Result<Point3, ChartRefusal>` | [face_chart.rs](../../crates/scx-sheetmetal/src/face_chart.rs) | The point of space at `uv`, `at` along the natural normal from the surface (not from the neutral surface). |
+| `scx_sheetmetal::FieldCut` | `enum FieldCut` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | Whether a field's holes are cut into the solid or taken off its measure. |
+| `scx_sheetmetal::FieldHole` | `struct FieldHole` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | A hole of a perforation field: its circle in the flat, its field, and whether the field is cut into the solid. |
 | `scx_sheetmetal::Fit` | `struct Fit` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | An edge the layout follows rather than builds exactly: the joint it is for, which edge, and how near it is to what it stands for. |
 | `scx_sheetmetal::FitBound` | `enum FitBound` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | How near a followed edge is to what it stands for (mm). |
 | `FitBound::worse` | `fn worse(self, other: Self) -> Self` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | The weaker of two bounds on one edge's parts: unproven if either is, and the larger. |
 | `scx_sheetmetal::Fitted` | `enum Fitted` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | Which edge a `Fit` is about. |
 | `scx_sheetmetal::Flat` | `struct Flat` | [chart.rs](../../crates/scx-sheetmetal/src/chart.rs) | An outline's flat image. |
+| `scx_sheetmetal::FlatEdge` | `enum FlatEdge` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | A flat edge: a line or an arc of the exact class, a pcurve's image by a linear chart, or Hermite spans of the certified class. |
+| `FlatEdge::ends` | `fn ends(&self) -> Result<([Point2; 2], [f64; 2]), FaceRefusal>` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | The two ends' images and their proved rounding bounds. |
+| `FlatEdge::bound` | `fn bound(&self) -> f64` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | The largest proved rounding bound of the edge's ends, or its largest span bound. |
+| `FlatEdge::segment` | `fn segment(&self) -> Option<Segment>` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | The line or arc as a planar segment; `None` for a curve or spans. |
+| `FlatEdge::moved` | `fn moved(&self, m: &Rigid2) -> Result<Self, FaceRefusal>` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | The edge carried by a rigid motion, its ends' bounds grown by the rounding the motion adds. |
+| `FlatEdge::mirrored` | `fn mirrored(&self) -> Self` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | The edge's image under the reflection `(x, y) -> (x, -y)`: an arc turns the other way, a curve's knots are kept; bounds and parameters kept (negation is exact). |
+| `scx_sheetmetal::FlatFace` | `struct FlatFace` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | A developed face: for each loop, its edges' images in order, in the flat frame. |
+| `FlatFace::moved` | `fn moved(&self, m: &Rigid2) -> Result<Self, FaceRefusal>` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | The face carried by a rigid motion, edge by edge; loops and their order kept. |
+| `FlatFace::mirrored` | `fn mirrored(&self) -> Self` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | The face's image under the reflection `(x, y) -> (x, -y)`, edge by edge. |
+| `FlatFace::bound` | `fn bound(&self) -> f64` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | The largest rounding bound over every edge; `0` for a face with no edge. |
 | `scx_sheetmetal::FlatPanel` | `struct FlatPanel` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | A panel laid flat. For each loop of its outline, `from` gives what each segment is in the sheet. |
+| `scx_sheetmetal::FlatSpan` | `struct FlatSpan` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | One cubic Hermite piece of the net: over `t`, from `p[0]` with rate `d[0]` to `p[1]` with rate `d[1]`; every point of it within `bound` of the developed curve at the same parameter. |
+| `FlatSpan::point` | `fn point(&self, t: f64) -> Point2` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | The net's point at `t`, the Hermite cubic of the span's ends and rates. |
+| `FlatSpan::bezier` | `fn bezier(&self) -> Segment` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | The span as a cubic Bézier. |
 | `scx_sheetmetal::Fold` | `struct Fold` | [fold.rs](../../crates/scx-sheetmetal/src/fold.rs) | A developed sheet folded (`fold`). |
 | `Fold::panel` | `fn panel(&self, id: PanelId) -> Option<&FoldedPanel>` | [fold.rs](../../crates/scx-sheetmetal/src/fold.rs) | Panel `id` folded. `None` only for a panel the sheet does not have. |
 | `Fold::panels` | `fn panels(&self) -> &[FoldedPanel]` | [fold.rs](../../crates/scx-sheetmetal/src/fold.rs) | Every panel folded, in the order of `Sheet::panel_ids`. |
 | `Fold::bend` | `fn bend(&self, id: JointId) -> Option<&Bent>` | [fold.rs](../../crates/scx-sheetmetal/src/fold.rs) | Joint `id`'s bend in space. `None` for a seam, a rip or a joint the sheet does not have. |
 | `Fold::loops` | `fn loops(&self) -> &[Mismatch]` | [fold.rs](../../crates/scx-sheetmetal/src/fold.rs) | The bends and seams that close a ring, where the fold reached both panels another way: how far the joint itself would put its `b` panel from where the ring put it, in space. |
+| `scx_sheetmetal::FoldedEdge` | `struct FoldedEdge` | [folded.rs](../../crates/scx-sheetmetal/src/folded.rs) | One edge of a folded face: its curve, its interval on it, its two vertices (at the interval's start and end), whether its loop runs along it, and the proved distance of the flat edge's fold from it. |
+| `scx_sheetmetal::FoldedFace` | `struct FoldedFace` | [folded.rs](../../crates/scx-sheetmetal/src/folded.rs) | A flat region folded onto its surface: the surface at the depth asked, the parameter box of the loops, the vertices, the edges, each loop as indices into `edges`, in order (outer counter-clockwise about the surface's natural normal), and the side the flat's `+z` folds to. |
 | `scx_sheetmetal::FoldedPanel` | `struct FoldedPanel` | [fold.rs](../../crates/scx-sheetmetal/src/fold.rs) | A panel folded: where its surface's frame lies in space, and its flat material's way there and back. |
 | `FoldedPanel::place` | `const fn place(&self) -> Rigid3` | [fold.rs](../../crates/scx-sheetmetal/src/fold.rs) | Where its surface's frame lies in space. |
 | `FoldedPanel::surface` | `const fn surface(&self) -> Surface` | [fold.rs](../../crates/scx-sheetmetal/src/fold.rs) | The surface it lies on. |
@@ -122,6 +194,9 @@
 | `FormEdge::reversed` | `fn reversed(&self) -> Self` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | The same edge run the other way. |
 | `scx_sheetmetal::FormFace` | `struct FormFace` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | A face of a bead in its panel's frame: its loop (counter-clockwise about `out`, the frame taken right-handed), its surface, a point on it, the way out of the material there, and what it is. |
 | `scx_sheetmetal::FormSurface` | `enum FormSurface` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | The surface a bead's face lies on. |
+| `scx_sheetmetal::HoleBend` | `struct HoleBend` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | A bend's zone that holes may reach: the zone in the flat, its bend in space, and the tabs the cuts left of the zone, each with the panel it lies flat with. |
+| `scx_sheetmetal::HoleMass` | `struct HoleMass` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | What one hole takes out of the body, at unit density. |
+| `scx_sheetmetal::HoleRefusal` | `enum HoleRefusal` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | Why the holes' masses, or the holes cut into the solid, are not found. |
 | `scx_sheetmetal::Joint` | `struct Joint` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | Two panels meeting along a line. |
 | `scx_sheetmetal::JointFrame` | `struct JointFrame` | [bend.rs](../../crates/scx-sheetmetal/src/bend.rs) | A joint's frame in the flat: where its `a` anchor lies, the joint's direction, and the direction from the `a` panel toward the `b` panel (the `a` panel's material lies on the left of the joint, so this is its right). |
 | `JointFrame::from_a` | `fn from_a(joint: &Joint, a: &Rigid2) -> Option<Self>` | [bend.rs](../../crates/scx-sheetmetal/src/bend.rs) | The frame of `joint` with its `a` panel placed by `a`. `None` where the anchor's direction has no length once moved. |
@@ -136,6 +211,12 @@
 | `scx_sheetmetal::JointId` | `` struct JointId (made by `id!`) `` | [sheet.rs](../../crates/scx-sheetmetal/src/sheet.rs) | A joint of a `Sheet`: its place in the joints given to `Sheet::new`. |
 | `scx_sheetmetal::JointKind` | `enum JointKind` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | What a joint is. |
 | `scx_sheetmetal::JointRefusal` | `enum JointRefusal` | [refusal.rs](../../crates/scx-sheetmetal/src/refusal.rs) | Why a joint is not laid out. |
+| `scx_sheetmetal::JunctionLine` | `struct JunctionLine` | [junction.rs](../../crates/scx-sheetmetal/src/junction.rs) | The line two bends of a split edge end on, in the flat: from the deeper of their two tangent lines out to the nearer of their flanges' far edges. |
+| `JunctionLine::between` | `fn between(near: [Point2; 2], far: [f64; 2], axis: UnitVec2) -> Self` | [junction.rs](../../crates/scx-sheetmetal/src/junction.rs) | The junction's line along `axis`, from the two bends' points `near` on their tangent lines and how far their flanges reach along it (`far`, from `flange_reach`). It runs through the first of `near`. |
+| `JunctionLine::slit` | `fn slit(&self, depth: f64) -> [Point2; 2]` | [junction.rs](../../crates/scx-sheetmetal/src/junction.rs) | The ends of the slit along it, from `depth` inside its origin out to its reach. |
+| `JunctionLine::room_behind` | `fn room_behind(&self, outline: &Outline) -> Option<f64>` | [junction.rs](../../crates/scx-sheetmetal/src/junction.rs) | How far `outline` runs behind the origin, against the axis: below 0 where it lies wholly ahead. An arc's own edge is read, not its chords. `None` where a curve's reach is not measured. |
+| `JunctionLine::notch` | `fn notch(&self, width: f64, depth: f64, end: NotchEnd) -> Result<Outline, NotchRefusal>` | [junction.rs](../../crates/scx-sheetmetal/src/junction.rs) | The notch that relieves the junction: `width` across its line, centred on it, from `depth` inside the origin out to the reach, its inner end as `end` says. |
+| `scx_sheetmetal::Laid` | `struct Laid` | [laid.rs](../../crates/scx-sheetmetal/src/laid.rs) | A surface laid in the flat: the surface, its depth along its natural normal, the motion that places its (mirrored) chart, and whether the chart is mirrored (`flat = placement(M^m(chart))`). |
 | `scx_sheetmetal::Lap` | `enum Lap` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | How a rip parts its panels. |
 | `Lap::cuts` | `fn cuts(&self, turn: f64, thickness: Length) -> (Length, Length)` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | What each panel `(a, b)` is cut back from the edge, square to it on its own surface, where the sheet turns `turn` across it (radians, toward the material where above 0) and is `thickness` thick. |
 | `scx_sheetmetal::Material` | `enum Material` | [surface.rs](../../crates/scx-sheetmetal/src/surface.rs) | Which side of its surface a roll's or cone's material lies: toward the axis, or away. Replaces the pin's `material_inward: bool`. |
@@ -143,29 +224,27 @@
 | `Measure::plus` | `fn plus(self, o: Self) -> Self` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | The sum of two measures. |
 | `Measure::sign` | `fn sign(self) -> Option<bool>` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | Whether the true value is surely above 0, surely below it, or neither. |
 | `scx_sheetmetal::Mismatch` | `struct Mismatch` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | How far a joint that closes a loop is from fitting: laid out through the rest of the loop, its second panel lands `distance` (mm) and `angle` (radians) from where the joint itself would put it. |
-| `scx_sheetmetal::Outline` | `struct Outline` | [outline.rs](../../crates/scx-sheetmetal/src/outline.rs) | An outer loop and the holes in it, each a closed chain of `Seg`s: every segment checked, each ending exactly where the next starts, the outer loop counter-clockwise and every hole clockwise. |
-| `Outline::new` | `fn new(outer: Vec<Seg>, holes: Vec<Vec<Seg>>) -> Result<Self, OutlineError>` | [outline.rs](../../crates/scx-sheetmetal/src/outline.rs) | The outline of `outer` with `holes`. |
-| `Outline::outer` | `fn outer(&self) -> &[Seg]` | [outline.rs](../../crates/scx-sheetmetal/src/outline.rs) | The outer loop, counter-clockwise. |
-| `Outline::holes` | `fn holes(&self) -> &[Vec<Seg>]` | [outline.rs](../../crates/scx-sheetmetal/src/outline.rs) | The holes, each clockwise. |
-| `Outline::loops` | `fn loops(&self) -> impl Iterator<Item = &[Seg]>` | [outline.rs](../../crates/scx-sheetmetal/src/outline.rs) | The outer loop, then every hole. |
+| `scx_sheetmetal::NotchEnd` | `enum NotchEnd` | [junction.rs](../../crates/scx-sheetmetal/src/junction.rs) | How a junction's notch ends inside the panel. |
+| `scx_sheetmetal::Outline` | `struct Outline` | [outline.rs](../../crates/scx-sheetmetal/src/outline.rs) | An outer loop and the holes in it, each a closed chain of `Segment`s: every segment checked, each ending exactly where the next starts, the outer loop counter-clockwise and every hole clockwise. |
+| `Outline::moved` | `fn moved(&self, m: &Rigid2) -> Self` | [outline.rs](../../crates/scx-sheetmetal/src/outline.rs) | The outline moved by `m`, loop by loop and segment by segment. Each loop stays closed (a shared end moves to one point) and keeps its turning (no reflection). |
+| `Outline::new` | `fn new(outer: Vec<Seg>, holes: Vec<Vec<Seg>>) -> Result<Self, OutlineError>` | [outline.rs](../../crates/scx-sheetmetal/src/outline.rs) | The outline of the loose `outer` with `holes`: each segment made a checked `Segment` (`Seg::to_segment`), then as `Outline::of_segments`. |
+| `Outline::of_segments` | `fn of_segments(outer: Vec<Segment>, holes: Vec<Vec<Segment>>) -> Result<Self, OutlineError>` | [outline.rs](../../crates/scx-sheetmetal/src/outline.rs) | The outline of the checked segments `outer` with `holes`. |
+| `Outline::outer` | `fn outer(&self) -> &[Segment]` | [outline.rs](../../crates/scx-sheetmetal/src/outline.rs) | The outer loop, counter-clockwise. |
+| `Outline::holes` | `fn holes(&self) -> &[Vec<Segment>]` | [outline.rs](../../crates/scx-sheetmetal/src/outline.rs) | The holes, each clockwise. |
+| `Outline::loops` | `fn loops(&self) -> impl Iterator<Item = &[Segment]>` | [outline.rs](../../crates/scx-sheetmetal/src/outline.rs) | The outer loop, then every hole. |
 | `Outline::area` | `fn area(&self) -> Measure` | [outline.rs](../../crates/scx-sheetmetal/src/outline.rs) | The area within it: the outer loop's less its holes', with a proved bound on its rounding (its holes taken to lie inside it and apart). |
 | `scx_sheetmetal::OutlineFault` | `enum OutlineFault` | [outline.rs](../../crates/scx-sheetmetal/src/outline.rs) | What is wrong with a loop given to `Outline::new`. |
+| `scx_sheetmetal::Overrun` | `struct Overrun` | [meet.rs](../../crates/scx-sheetmetal/src/meet.rs) | How a piece hanging from a bend runs into another across it (`overlap_across`). |
 | `scx_sheetmetal::Panel` | `struct Panel` | [surface.rs](../../crates/scx-sheetmetal/src/surface.rs) | A face of the sheet. Its region is drawn in its surface's own parameters, so whatever is drawn on the panel keeps its place on the surface. |
 | `scx_sheetmetal::PanelId` | `` struct PanelId (made by `id!`) `` | [sheet.rs](../../crates/scx-sheetmetal/src/sheet.rs) | A panel of a `Sheet`: its place in the panels given to `Sheet::new`. |
 | `scx_sheetmetal::PanelRefusal` | `enum PanelRefusal` | [refusal.rs](../../crates/scx-sheetmetal/src/refusal.rs) | Why a panel is not laid out. |
+| `scx_sheetmetal::ParentPart` | `enum ParentPart` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | How much of an input segment a segment of an edit keeps. |
+| `scx_sheetmetal::Parents` | `type Parents = Option<Vec<CornerTailParent>>` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | The input segments one segment of an edit came from, at most `MAX_PARENTS`; `None` where they are not known (a bridge the edit made, or a set too large). |
+| `scx_sheetmetal::Pose` | `struct Pose` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | Where a developed curve is in the flat and which way it heads: enclosures of the point and of the unit tangent. |
+| `Pose::at` | `fn at(point: Point2, angle: f64) -> Self` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | The pose at `point` heading at `angle` from the flat's x axis. |
+| `Pose::turned` | `fn turned(&self, turn: [Ivl; 2]) -> Self` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | This pose turned by `turn` = (cos, sin). |
+| `scx_sheetmetal::Preimage` | `struct Preimage` | [spline_inverse.rs](../../crates/scx-sheetmetal/src/spline_inverse.rs) | A flat point's preimage: the neutral surface's point at `uv` is within `bound` of a point whose development is the flat point, and that point is within `reach` of `uv` in the parameters. |
 | `scx_sheetmetal::Relief` | `enum Relief` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | What is cut at one end of a bend's zone, from both its panels alike. Reliefs are the bend's, never drawn on its panels. |
-| `scx_sheetmetal::Rigid2` | `struct Rigid2` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | A rigid motion of the plane: a turn about the origin, then a shift. |
-| `Rigid2::IDENTITY` | `const IDENTITY: Self` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | The motion that moves nothing. |
-| `Rigid2::new` | `fn new(angle: f64, shift: Vec2) -> Option<Self>` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | The turn by `angle` radians about the origin, then the shift `shift`. `None` where either is not finite. |
-| `Rigid2::onto` | `fn onto(from: Point2, from_dir: Vec2, to: Point2, to_dir: Vec2) -> Option<Self>` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | The motion that puts the point `from` on `to` and turns the direction `from_dir` to `to_dir`. `None` where a direction has no length or anything is not finite. |
-| `Rigid2::angle` | `fn angle(&self) -> f64` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | The turn it makes, in radians, from -π to π. |
-| `Rigid2::shift` | `const fn shift(&self) -> Vec2` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | The shift after the turn: where the origin goes. |
-| `Rigid2::vector` | `fn vector(&self, v: Vec2) -> Vec2` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | A vector turned. |
-| `Rigid2::point` | `fn point(&self, p: Point2) -> Point2` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | A point moved. |
-| `Rigid2::then` | `fn then(&self, next: &Self) -> Self` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | This motion, then `next`. |
-| `Rigid2::inverse` | `fn inverse(&self) -> Self` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | The motion undone. |
-| `Rigid2::seg` | `fn seg(&self, s: &Seg) -> Seg` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | A segment moved: its points move, an arc's centre with them, and an arc keeps its sense. Exact for every kind, since a rigid motion maps each one to one of its own kind. |
-| `Rigid2::outline` | `fn outline(&self, outline: &Outline) -> Outline` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | An outline moved, loop by loop and segment by segment. Each loop stays closed (a shared end moves to one point) and keeps its turning (no reflection). |
 | `scx_sheetmetal::Rigid3` | `struct Rigid3` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | A rigid motion of space: a turn about the origin, then a shift; where a folded panel's frame lies. |
 | `Rigid3::IDENTITY` | `const IDENTITY: Self` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | The motion that moves nothing. |
 | `Rigid3::frame` | `fn frame(origin: Point3, x: Vec3, y: Vec3) -> Option<Self>` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | The frame at `origin` whose axes are `x`, `y` and `x × y`: the motion that takes the origin there and the axes to them. |
@@ -184,19 +263,13 @@
 | `RollNeutral::k` | `const fn k(self) -> f64` | [rule.rs](../../crates/scx-sheetmetal/src/rule.rs) | The roll's K-factor. |
 | `RollNeutral::neutral_offset` | `fn neutral_offset(self, material: Material, thickness: Length) -> Length` | [rule.rs](../../crates/scx-sheetmetal/src/rule.rs) | How far the neutral surface lies from the panel's surface, measured outward from the axis: `+K·T` for material `Material::Outside` (the surface is the roll's inside), `-(1-K)·T` for `Material::Inside` (the surface is the roll's outside). |
 | `scx_sheetmetal::RuleRefusal` | `enum RuleRefusal` | [refusal.rs](../../crates/scx-sheetmetal/src/refusal.rs) | Which of the sheet's rule values is refused. |
-| `scx_sheetmetal::Seg` | `enum Seg` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | A 2-D segment, from `start` to `end` as its parameter runs from 0 to 1. |
+| `scx_sheetmetal::Seg` | `enum Seg` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | A loose 2-D segment, from `start` to `end`, as an outline is given: checked and made a `Segment` by `Seg::to_segment`; `Outline::new` and `Sheet::new` check every one they are given. |
+| `Seg::moved` | `fn moved(&self, m: &Rigid2) -> Self` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | The loose segment moved by `m`: its points move, an arc's centre with them, and an arc keeps its sense. Exact for every kind, since a rigid motion maps each one to one of its own kind. |
 | `Seg::check` | `fn check(&self) -> Result<(), SegFault>` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | Whether it is a segment: `SegFault` says why not. |
-| `Seg::control_points` | `fn control_points(&self) -> Vec<Point2>` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | Every point it holds: its ends, and a curve's control points or an arc's centre. |
-| `Seg::start` | `fn start(&self) -> Point2` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | Its first end. |
-| `Seg::end` | `fn end(&self) -> Point2` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | Its second end. |
-| `Seg::reversed` | `fn reversed(&self) -> Self` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | The same points run the other way. |
-| `Seg::point_at` | `fn point_at(&self, t: f64) -> Point2` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | Its point at `t` (0 to 1): exactly its `start` at 0 and its `end` at 1. |
-| `Seg::derivative` | `fn derivative(&self, t: f64) -> Vec2` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | Its first derivative at `t` (0 to 1). |
-| `Seg::split_at` | `fn split_at(&self, t: f64) -> Option<(Self, Self)>` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | It cut at `t`, strictly between 0 and 1, into the piece before and the piece after, which meet at one point. `None` for a `t` outside. |
-| `Seg::hull` | `fn hull(&self) -> Option<Extent2d>` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | A box that holds it: an arc's own (its ends and the circle's extremes it passes), a line's ends, a curve's control points'. `None` where a point is not finite. |
-| `Seg::area_term` | `fn area_term(&self) -> Measure` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | Its term of Green's integral `½ ∮ x dy − y dx`, with a proved bound on its rounding: a loop's signed area is the sum of its segments' terms. |
-| `Seg::length` | `fn length(&self, tol: f64) -> Measure` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | Its length, enclosed within `tol` where the work allows: a line's and an arc's in closed form; a Bézier's between its chord and its control polygon, a conic's between its chord and its two legs (a conic of weight above 0 is a convex arc inside its control triangle), each halved evenly until the two meet within `tol` or it is in `MAX_LENGTH_PIECES` pieces. |
+| `Seg::to_segment` | `fn to_segment(&self) -> Result<Segment, SegFault>` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | The checked `Segment` it is: `Seg::check`, then the one path from loose to checked data. |
 | `scx_sheetmetal::SegFault` | `enum SegFault` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | Why a `Seg` is refused by `Seg::check`. |
+| `scx_sheetmetal::SetBackRefusal` | `enum SetBackRefusal` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | Why a side could not be set back. |
+| `scx_sheetmetal::SharedEdges` | `struct SharedEdges` | [meet.rs](../../crates/scx-sheetmetal/src/meet.rs) | How long the straight edges two pieces share run along a bend and across it (`shared_edge_ways`). |
 | `scx_sheetmetal::Sheet` | `struct Sheet` | [sheet.rs](../../crates/scx-sheetmetal/src/sheet.rs) | A sheet metal part's surfaces: the panels and the joints between them, checked. |
 | `Sheet::new` | `fn new(thickness: Length, rule: BendRule, roll: RollNeutral, parts: SheetParts) -> Result<Self, Refusal>` | [sheet.rs](../../crates/scx-sheetmetal/src/sheet.rs) | The sheet of `thickness` with bend rule `rule`, rolls and cones developed at `roll`, and `parts`. |
 | `Sheet::thickness` | `const fn thickness(&self) -> Length` | [sheet.rs](../../crates/scx-sheetmetal/src/sheet.rs) | How thick the sheet is: above 0 and finite. |
@@ -215,27 +288,72 @@
 | `scx_sheetmetal::SheetParts` | `struct SheetParts` | [sheet.rs](../../crates/scx-sheetmetal/src/sheet.rs) | What a sheet is made of, in the order its ids are given. |
 | `scx_sheetmetal::Side` | `enum Side` | [bend.rs](../../crates/scx-sheetmetal/src/bend.rs) | Which panel of a joint. |
 | `scx_sheetmetal::Skin` | `enum Skin` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | Which skin of a bead. |
+| `scx_sheetmetal::SplineFlat` | `struct SplineFlat<'s>` | [spline_flat.rs](../../crates/scx-sheetmetal/src/spline_flat.rs) | A B-spline surface with the knot cells on which it is certified to lie flat. |
+| `SplineFlat::cells` | `fn cells(&self) -> &[[usize; 2]]` | [spline_flat.rs](../../crates/scx-sheetmetal/src/spline_flat.rs) | The certified knot cells, `[u span, v span]`, u-major, ascending. |
+| `SplineFlat::surface` | `const fn surface(&self) -> &'s NurbsSurface<3>` | [spline_flat.rs](../../crates/scx-sheetmetal/src/spline_flat.rs) | The surface the certificate read. |
+| `SplineFlat::covers` | `fn covers(&self, cell: [usize; 2]) -> bool` | [spline_flat.rs](../../crates/scx-sheetmetal/src/spline_flat.rs) | Whether `cell` is one of the certified knot cells. |
+| `scx_sheetmetal::Stand` | `struct Stand` | [spline_walk.rs](../../crates/scx-sheetmetal/src/spline_walk.rs) | Where a walk stands: the parameter point (homogeneous `[u w, v w, w]`), a space frame carried to it, and the pose whose direction is the flat heading of `frame.tangent`. |
 | `scx_sheetmetal::Surface` | `enum Surface` | [surface.rs](../../crates/scx-sheetmetal/src/surface.rs) | The surface a panel lies on, and so what its parameters are. |
 | `Surface::embed` | `fn embed(&self, q: Point2, depth: f64) -> (Point3, Vec3)` | [surface.rs](../../crates/scx-sheetmetal/src/surface.rs) | The point at the parameters `q`, `depth` into the material, in the surface's own frame, and the unit normal toward the material there. |
 | `Surface::tangent` | `fn tangent(&self, q: Point2, dir: Vec2) -> Option<UnitVec3>` | [surface.rs](../../crates/scx-sheetmetal/src/surface.rs) | The unit direction, in the surface's frame, of the parameter direction `dir` at `q`. `None` where it has no length there (round a cone's apex). |
 | `Surface::metric` | `fn metric(&self, q: Point2) -> [f64; 3]` | [surface.rs](../../crates/scx-sheetmetal/src/surface.rs) | The first fundamental form at the parameters `q`, `[E, F, G]`: how parameter steps come out as lengths on the surface, in closed form (`Surface::embed`). |
 | `scx_sheetmetal::Tail` | `enum Tail` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | What a panel keeps beyond the bend zone's ends. |
+| `scx_sheetmetal::Tensor3` | `type Tensor3 = [[f64; 3]; 3]` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | A 3 × 3 tensor, row by row. |
 | `scx_sheetmetal::Trim` | `struct Trim` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | What a joint takes from a panel: the region to cut, and the line along which the panel's material ends once it is cut (its tangent line at a bend). |
+| `scx_sheetmetal::Uncertainty` | `struct Uncertainty` | [uncertainty.rs](../../crates/scx-sheetmetal/src/uncertainty.rs) | How far a laid face may lie from where it truly lies, relative to the first face laid: at a flat point `q`, at most `offset + lever·\|q − anchor\|`. |
+| `Uncertainty::NONE` | `const NONE: Self` | [uncertainty.rs](../../crates/scx-sheetmetal/src/uncertainty.rs) | The first face's: exact. |
+| `Uncertainty::at` | `fn at(&self, q: Point2) -> f64` | [uncertainty.rs](../../crates/scx-sheetmetal/src/uncertainty.rs) | The bound at `q`, its own rounding included. |
+| `Uncertainty::laid` | `fn laid(&self, from: [Point2; 2], from_bounds: [f64; 2], to: [Point2; 2], to_bounds: [f64; 2]) -> Result<Self, LaidRefusal>` | [uncertainty.rs](../../crates/scx-sheetmetal/src/uncertainty.rs) | The uncertainty of a face laid by the motion that takes its edge's ends `from` onto the laid-against image's ends `to` (placed), against a face of uncertainty `self`; `to` with their bounds `to_bounds`, `from` with `from_bounds`. |
+| `scx_sheetmetal::Unproved` | `enum Unproved` | [spline_patch.rs](../../crates/scx-sheetmetal/src/spline_patch.rs) | Why a box has no bounds. |
 | `scx_sheetmetal::Unwrapped` | `struct Unwrapped` | [fold.rs](../../crates/scx-sheetmetal/src/fold.rs) | Where a point of space lies in a bend (`Bent::unwrapped`). |
+| `scx_sheetmetal::UvPiece` | `enum UvPiece` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | A use's pcurve as `develop_face` reads it, run with its loop: a NURBS curve, or an angle line (`AngleLine2`, a line in angle and height) between two of its parameters. |
+| `UvPiece::along` | `fn along(&self, forward: bool) -> Self` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | The piece run the other way for a backward use (`along` for a NURBS one; an angle line's run swapped), each exact. |
+| `scx_sheetmetal::WalkedFace` | `struct WalkedFace` | [spline_walk.rs](../../crates/scx-sheetmetal/src/spline_walk.rs) | A face's loops, all placed from `anchor`: the start of the first loop's first edge. |
+| `scx_sheetmetal::WalkedLoop` | `struct WalkedLoop` | [spline_walk.rs](../../crates/scx-sheetmetal/src/spline_walk.rs) | A loop's edges developed in order; its developed end is proved within `closure` of its start. |
 | `scx_sheetmetal::Zone` | `struct Zone` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | A bend's zone in the flat frame: its region, its edge on the `a` panel's side (`near`) and on the `b` panel's side (`far`), each from the end at the anchors' origin to the other, and the panels on those sides. |
 | `scx_sheetmetal::ZoneEnds` | `struct ZoneEnds` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | The bend zone along its joint, in lengths along the anchors from their origin. |
 | `scx_sheetmetal::hermite::Nodes` | `struct Nodes` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | The parameters from 0 to 1 between which cubic pieces follow a curve, and the largest proved bound of any piece's distance from it. |
-| `scx_sheetmetal::hermite::Rates` | `struct Rates` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | Bounds on a segment's first four derivatives anywhere on it (its parameter 0 to 1), and how far a point of it, as `Seg::point_at` reads it, may lie from the segment it is. |
+| `scx_sheetmetal::hermite::Rates` | `struct Rates` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | Bounds on a segment's first four derivatives anywhere on it (its parameter 0 to 1), and how far a point of it, as `Segment::point_at` reads it, may lie from the segment it is. |
+| `scx_sheetmetal::hermite::Smooth` | `struct Smooth` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | A piece of a curve's parameter over which the curve is smooth (no knot of its spline inside it), the curve's own form there, bounds on the lengths of its first four derivatives anywhere on it, and how far its form, as it is read, may lie from the curve itself (the pin's `develop::hermite::Smooth`). |
+| `Smooth::span` | `fn span(&self) -> Extent1d` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | The piece of the parameter. |
+| `Smooth::rates` | `fn rates(&self) -> [f64; 4]` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | At least the length of each of the curve's first four derivatives anywhere on the piece. |
+| `Smooth::slack` | `fn slack(&self) -> f64` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | At most how far a point of the piece, as `Smooth::at` reads it, lies from the curve at the same parameter: the rounding of reading it, within `ROUNDING` of the sizes it is made of for a line or a conic, and for a spline's Bézier piece the rounding of the knot insertion that made it and of de Casteljau's levels that read it (see `smooth_pieces`). |
+| `Smooth::at` | `fn at(&self, t: f64) -> Option<(Point3, Vec3)>` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | The curve's point and first derivative at `t`, from the piece's own form: at an end of the piece, the rate from its side (a spline's knot may turn there). `None` where it is not finite. |
+
+### Traits
+
+| Item | Signature | Source | Description |
+|---|---|---|---|
+| `scx_sheetmetal::SegMeasure` | `trait SegMeasure` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | The measures scx-sheetmetal reads off a `Segment` beyond its own: its point with exact ends, its control points, its pieces either side of a parameter, its box, its area term and its length, each with a proved bound where it is a measure. |
+| `SegMeasure::at` | `fn at(&self, t: f64) -> Point2` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | Its point at `t` (0 to 1) by `Segment::point_at`'s parameter, in plain arithmetic (`Segment::points`, as the pin's `Seg2::point_at`): exactly its start at 0 and its end at 1 (the ends are data, so joints stay exact through every map). |
+| `SegMeasure::control_points` | `fn control_points(&self) -> Vec<Point2>` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | Every point it holds: its ends, and a curve's control points, an arc's centre, a circle's or an ellipse's box corners about its centre. |
+| `SegMeasure::area_term` | `fn area_term(&self) -> Measure` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | Its term of Green's integral `½ ∮ x dy − y dx`, with a proved bound on its rounding: a loop's signed area is the sum of its segments' terms. |
+| `SegMeasure::moved` | `fn moved(&self, m: &Rigid2) -> Segment` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | The segment moved by `m`: each kind maps to one of its own, an arc and a circle keeping their sense (a rigid motion never reflects), an ellipse its ratio. |
 
 ### Errors
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_sheetmetal::ChartRefusal` | `enum ChartRefusal` | [face_chart.rs](../../crates/scx-sheetmetal/src/face_chart.rs) | Why a surface or a point has no chart. |
+| `scx_sheetmetal::EdgeRefusal` | `enum EdgeRefusal` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | Why an edge is not developed. |
+| `scx_sheetmetal::FaceRefusal` | `enum FaceRefusal` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | Why a face is not developed, or a flat edge or face not moved or without ends. |
+| `scx_sheetmetal::FlatRefusal` | `enum FlatRefusal` | [spline_flat.rs](../../crates/scx-sheetmetal/src/spline_flat.rs) | Why `certify_flat` does not certify a surface flat. |
+| `scx_sheetmetal::FlattenError` | `enum FlattenError` | [body_flat.rs](../../crates/scx-sheetmetal/src/body_flat.rs) | Why faces are not laid flat: a bad argument, or a face's refusal. |
+| `scx_sheetmetal::FlattenRefusal` | `enum FlattenRefusal` | [body_flat.rs](../../crates/scx-sheetmetal/src/body_flat.rs) | Why a face is not laid flat. |
+| `scx_sheetmetal::FoldError` | `enum FoldError` | [body_fold.rs](../../crates/scx-sheetmetal/src/body_fold.rs) | Why a flat region is not folded into a sheet, or the pieces not sewn. |
+| `scx_sheetmetal::FoldRefusal` | `enum FoldRefusal` | [folded.rs](../../crates/scx-sheetmetal/src/folded.rs) | Why a flat region or point is not folded. |
+| `scx_sheetmetal::InverseRefusal` | `enum InverseRefusal` | [spline_inverse.rs](../../crates/scx-sheetmetal/src/spline_inverse.rs) | Why a flat point has no certified preimage. |
+| `scx_sheetmetal::LaidRefusal` | `enum LaidRefusal` | [uncertainty.rs](../../crates/scx-sheetmetal/src/uncertainty.rs) | Why a face is not laid against another. |
+| `scx_sheetmetal::MeetRefusal` | `enum MeetRefusal` | [meet.rs](../../crates/scx-sheetmetal/src/meet.rs) | Why `overlap_across` or `shared_edge_ways` gives no answer. |
+| `scx_sheetmetal::NotchRefusal` | `enum NotchRefusal` | [junction.rs](../../crates/scx-sheetmetal/src/junction.rs) | Why `JunctionLine::notch` cuts no notch. |
 | `scx_sheetmetal::OutlineError` | `struct OutlineError` | [outline.rs](../../crates/scx-sheetmetal/src/outline.rs) | Why `Outline::new` refuses its loops: which loop, which segment of it where one is to blame, and the fault. |
 | `scx_sheetmetal::Refusal` | `enum Refusal` | [refusal.rs](../../crates/scx-sheetmetal/src/refusal.rs) | Why a sheet is not built (`Sheet::new`), laid out or folded. |
 | `scx_sheetmetal::SheetCause` | `enum SheetCause` | [refusal.rs](../../crates/scx-sheetmetal/src/refusal.rs) | Valid input that the method does not take yet: not a fault of the sheet. |
 | `scx_sheetmetal::SheetError` | `enum SheetError` | [refusal.rs](../../crates/scx-sheetmetal/src/refusal.rs) | Why an operation on a sheet gives no answer. |
 | `SheetError::kind` | `const fn kind(&self) -> ErrorKind` | [refusal.rs](../../crates/scx-sheetmetal/src/refusal.rs) | What the caller can do about it (01 §5): a `Refusal::TooLarge` is a work limit, every other refusal is the sheet's, and a defect is the method's. |
+| `scx_sheetmetal::TangentRefusal` | `enum TangentRefusal` | [laid.rs](../../crates/scx-sheetmetal/src/laid.rs) | Why no tangent surface is laid. |
+| `scx_sheetmetal::WalkRefusal` | `enum WalkRefusal` | [spline_walk.rs](../../crates/scx-sheetmetal/src/spline_walk.rs) | Why a face's loops are not walked. |
+| `scx_sheetmetal::hermite::SmoothError` | `enum SmoothError` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | Why `smooth_pieces` gives no pieces. |
 
 ### Constants, statics and macros
 
@@ -250,11 +368,15 @@
 | `scx_sheetmetal::EDGE_TOL` | `const EDGE_TOL: f64` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | How far past a band's lines a panel's outline still counts as in the band (mm). |
 | `scx_sheetmetal::FRAME_TOL` | `const FRAME_TOL: f64` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | How far (unit lengths) a frame's axes may be off unit and off square (`Rigid3::frame`). |
 | `scx_sheetmetal::HEIGHT_TOL` | `const HEIGHT_TOL: f64` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | Two heights where the profiles change piece this close (mm) are one. |
+| `scx_sheetmetal::HOLE_WORK` | `const HOLE_WORK: u64` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | The work (segment searches) one call may spend finding how near loops come to holes. |
+| `scx_sheetmetal::INVERSE_STEPS` | `const INVERSE_STEPS: usize` | [spline_inverse.rs](../../crates/scx-sheetmetal/src/spline_inverse.rs) | The Newton steps taken at most (a root's enclosure runs a fixed count, 8). |
 | `scx_sheetmetal::LAP_ALONG_TOL` | `const LAP_ALONG_TOL: f64` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | How far the way into a panel must lean off the plane halfway between a mitre's panels before its cut is found by dividing by that lean: a half turn, whose panels lie back to back, cuts nothing. |
+| `scx_sheetmetal::LINE_LEVELS` | `const LINE_LEVELS: u32` | [spline_flat.rs](../../crates/scx-sheetmetal/src/spline_flat.rs) | The most halvings the sign test along a knot line makes: the pin's `LINE_LEVELS`, its certificate's `SPAN_MAX_LEVEL`. A piece still unproved there is a crease. |
 | `scx_sheetmetal::MAX_BEZIER_DEGREE` | `const MAX_BEZIER_DEGREE: usize` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | The highest degree of a `Seg::Bezier`: the pin's. |
 | `scx_sheetmetal::MAX_CREASE_PIECES` | `const MAX_CREASE_PIECES: usize` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | Most cubic pieces in one crease. |
 | `scx_sheetmetal::MAX_JOINTS` | `const MAX_JOINTS: usize` | [sheet.rs](../../crates/scx-sheetmetal/src/sheet.rs) | Most joints one development takes. |
 | `scx_sheetmetal::MAX_PANELS` | `const MAX_PANELS: usize` | [sheet.rs](../../crates/scx-sheetmetal/src/sheet.rs) | Most panels one development takes: a work limit, refused past it, never truncated. |
+| `scx_sheetmetal::MAX_PARENTS` | `const MAX_PARENTS: usize` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | How many input segments one segment of an edit may come from: taking back a step consumes three (the pin's slots). A set that would need more is unknown. |
 | `scx_sheetmetal::MIN_BEAD_RADIUS` | `const MIN_BEAD_RADIUS: f64` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | The smallest inner radius of a bead's bends (mm): below it a bend's faces collapse onto its edges. |
 | `scx_sheetmetal::MIN_BEND_RISE` | `const MIN_BEND_RISE: f64` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | The least a bend of a bead may rise across its arc (mm): heights nearer than `HEIGHT_TOL` are one height where the faces are built, so a gentler bend would lose its faces. |
 | `scx_sheetmetal::MIN_CROWN` | `const MIN_CROWN: f64` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | The narrowest a bead's crown, and the shortest its crown line, may be (mm). |
@@ -265,6 +387,10 @@
 | `scx_sheetmetal::PARALLEL_TOL` | `const PARALLEL_TOL: f64` | [contour.rs](../../crates/scx-sheetmetal/src/contour.rs) | Two shifted lines whose directions' cross product is below this are parallel: they do not cross. |
 | `scx_sheetmetal::PIECE_GAP` | `const PIECE_GAP: f64` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | The least gap between pieces laid side by side (mm); ten thicknesses where that is more. |
 | `scx_sheetmetal::REACH_TOL` | `const REACH_TOL: f64` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | How far a trim's band runs past its panel's anchor at the least, so that an edge lying on the anchor leaves no sliver (mm). |
+| `scx_sheetmetal::STORED_ROUNDINGS` | `const STORED_ROUNDINGS: usize` | [spline_flat.rs](../../crates/scx-sheetmetal/src/spline_flat.rs) | The rounded operations a stored homogeneous coordinate is taken to carry: one affine map of the net, four products and three sums (Higham's standard model). The pin's `STORED_ROUNDINGS`. |
+| `scx_sheetmetal::TAIL_PARALLEL` | `const TAIL_PARALLEL: f64` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | Directions whose cross product is at most this are parallel; a setback of this size or less is none. |
+| `scx_sheetmetal::TAIL_TOL` | `const TAIL_TOL: f64` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | Two points within this (scaled by the side's rise, at least 1 mm) are the same place. |
+| `scx_sheetmetal::TOUCH` | `const TOUCH: f64` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | How near (mm) a hole in the solid may come to another hole or a keep-out region and still be clear of it: nearer, the two would share a point, which the solid cannot have (the pin's). |
 | `scx_sheetmetal::hermite::MAX_PIECES` | `const MAX_PIECES: usize` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | Most cubic pieces one curve is followed by: far more than a curve of a sheet under 10⁹ mm across needs at any distance it is followed within. |
 | `scx_sheetmetal::hermite::ROUNDING` | `const ROUNDING: f64` | [hermite.rs](../../crates/scx-sheetmetal/src/hermite.rs) | The rounding a bound allows for: 64 units in the last place of the sizes it is made of, more than the rounding of computing them (a few operations each, or a level of de Casteljau's). |
 
@@ -285,6 +411,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_sheetmetal::ARC_RADIUS_TOL` | `ARC_RADIUS_TOL` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Aim` | `Aim` | [chart.rs](../../crates/scx-sheetmetal/src/chart.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Anchor` | `Anchor` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::AxisSide` | `AxisSide` | [laid.rs](../../crates/scx-sheetmetal/src/laid.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Bead` | `Bead` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::BeadEnd` | `BeadEnd` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::BeadFrom` | `BeadFrom` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
@@ -298,47 +425,82 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_sheetmetal::BendRule` | `BendRule` | [rule.rs](../../crates/scx-sheetmetal/src/rule.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::BendSide` | `BendSide` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Bent` | `Bent` | [fold.rs](../../crates/scx-sheetmetal/src/fold.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::BodyFlat` | `BodyFlat` | [body_flat.rs](../../crates/scx-sheetmetal/src/body_flat.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::CONTOUR_TOL` | `CONTOUR_TOL` | [contour.rs](../../crates/scx-sheetmetal/src/contour.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::CREASE_TOL` | `CREASE_TOL` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::CROSSING_WORK` | `CROSSING_WORK` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::CentreSide` | `CentreSide` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Chart` | `Chart` | [chart.rs](../../crates/scx-sheetmetal/src/chart.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::ChartRefusal` | `ChartRefusal` | [face_chart.rs](../../crates/scx-sheetmetal/src/face_chart.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Circle` | `Circle` | [holes.rs](../../crates/scx-sheetmetal/src/holes.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::ContourRefusal` | `ContourRefusal` | [contour.rs](../../crates/scx-sheetmetal/src/contour.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::ContourSide` | `ContourSide` | [contour.rs](../../crates/scx-sheetmetal/src/contour.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Corner` | `Corner` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::CornerRelief` | `CornerRelief` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::CornerTailEdit` | `CornerTailEdit` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::CornerTailParent` | `CornerTailParent` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::CornerTailRefusal` | `CornerTailRefusal` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::CreaseWork` | `CreaseWork` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Crown` | `Crown` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Cut` | `Cut` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::CutHole` | `CutHole` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Datum` | `Datum` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::DevelopedEdge` | `DevelopedEdge` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Development` | `Development` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::EDGE_TOL` | `EDGE_TOL` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::EdgeFrom` | `EdgeFrom` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::EdgeOn` | `EdgeOn` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::EdgeRefusal` | `EdgeRefusal` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::EndFrame` | `EndFrame` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::FRAME_TOL` | `FRAME_TOL` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::FaceChart` | `FaceChart` | [face_chart.rs](../../crates/scx-sheetmetal/src/face_chart.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::FaceRefusal` | `FaceRefusal` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::FieldCut` | `FieldCut` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::FieldHole` | `FieldHole` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Fit` | `Fit` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::FitBound` | `FitBound` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Fitted` | `Fitted` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Flat` | `Flat` | [chart.rs](../../crates/scx-sheetmetal/src/chart.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::FlatEdge` | `FlatEdge` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::FlatFace` | `FlatFace` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::FlatPanel` | `FlatPanel` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::FlatRefusal` | `FlatRefusal` | [spline_flat.rs](../../crates/scx-sheetmetal/src/spline_flat.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::FlatSpan` | `FlatSpan` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::FlattenError` | `FlattenError` | [body_flat.rs](../../crates/scx-sheetmetal/src/body_flat.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::FlattenRefusal` | `FlattenRefusal` | [body_flat.rs](../../crates/scx-sheetmetal/src/body_flat.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Fold` | `Fold` | [fold.rs](../../crates/scx-sheetmetal/src/fold.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::FoldError` | `FoldError` | [body_fold.rs](../../crates/scx-sheetmetal/src/body_fold.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::FoldRefusal` | `FoldRefusal` | [folded.rs](../../crates/scx-sheetmetal/src/folded.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::FoldedEdge` | `FoldedEdge` | [folded.rs](../../crates/scx-sheetmetal/src/folded.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::FoldedFace` | `FoldedFace` | [folded.rs](../../crates/scx-sheetmetal/src/folded.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::FoldedPanel` | `FoldedPanel` | [fold.rs](../../crates/scx-sheetmetal/src/fold.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Followed` | `Followed` | [chart.rs](../../crates/scx-sheetmetal/src/chart.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::FormEdge` | `FormEdge` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::FormFace` | `FormFace` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::FormSurface` | `FormSurface` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::HEIGHT_TOL` | `HEIGHT_TOL` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::HOLE_WORK` | `HOLE_WORK` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::HoleBend` | `HoleBend` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::HoleMass` | `HoleMass` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::HoleRefusal` | `HoleRefusal` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::INVERSE_STEPS` | `INVERSE_STEPS` | [spline_inverse.rs](../../crates/scx-sheetmetal/src/spline_inverse.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::InverseRefusal` | `InverseRefusal` | [spline_inverse.rs](../../crates/scx-sheetmetal/src/spline_inverse.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Joint` | `Joint` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::JointFrame` | `JointFrame` | [bend.rs](../../crates/scx-sheetmetal/src/bend.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::JointId` | `JointId` | [sheet.rs](../../crates/scx-sheetmetal/src/sheet.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::JointKind` | `JointKind` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::JointRefusal` | `JointRefusal` | [refusal.rs](../../crates/scx-sheetmetal/src/refusal.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::JunctionLine` | `JunctionLine` | [junction.rs](../../crates/scx-sheetmetal/src/junction.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::LAP_ALONG_TOL` | `LAP_ALONG_TOL` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::LINE_LEVELS` | `LINE_LEVELS` | [spline_flat.rs](../../crates/scx-sheetmetal/src/spline_flat.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::Laid` | `Laid` | [laid.rs](../../crates/scx-sheetmetal/src/laid.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::LaidRefusal` | `LaidRefusal` | [uncertainty.rs](../../crates/scx-sheetmetal/src/uncertainty.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Lap` | `Lap` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::MAX_BEZIER_DEGREE` | `MAX_BEZIER_DEGREE` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::MAX_CREASE_PIECES` | `MAX_CREASE_PIECES` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::MAX_JOINTS` | `MAX_JOINTS` | [sheet.rs](../../crates/scx-sheetmetal/src/sheet.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::MAX_PANELS` | `MAX_PANELS` | [sheet.rs](../../crates/scx-sheetmetal/src/sheet.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::MAX_PARENTS` | `MAX_PARENTS` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::MIN_BEAD_RADIUS` | `MIN_BEAD_RADIUS` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::MIN_BEND_RISE` | `MIN_BEND_RISE` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::MIN_CROWN` | `MIN_CROWN` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
@@ -347,26 +509,38 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_sheetmetal::MIN_SLOPE` | `MIN_SLOPE` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Material` | `Material` | [surface.rs](../../crates/scx-sheetmetal/src/surface.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Measure` | `Measure` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::MeetRefusal` | `MeetRefusal` | [meet.rs](../../crates/scx-sheetmetal/src/meet.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Mismatch` | `Mismatch` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::NotchEnd` | `NotchEnd` | [junction.rs](../../crates/scx-sheetmetal/src/junction.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::NotchRefusal` | `NotchRefusal` | [junction.rs](../../crates/scx-sheetmetal/src/junction.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::ON_END` | `ON_END` | [slit.rs](../../crates/scx-sheetmetal/src/slit.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Outline` | `Outline` | [outline.rs](../../crates/scx-sheetmetal/src/outline.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::OutlineError` | `OutlineError` | [outline.rs](../../crates/scx-sheetmetal/src/outline.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::OutlineFault` | `OutlineFault` | [outline.rs](../../crates/scx-sheetmetal/src/outline.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::Overrun` | `Overrun` | [meet.rs](../../crates/scx-sheetmetal/src/meet.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::PARALLEL_TOL` | `PARALLEL_TOL` | [contour.rs](../../crates/scx-sheetmetal/src/contour.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::PIECE_GAP` | `PIECE_GAP` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Panel` | `Panel` | [surface.rs](../../crates/scx-sheetmetal/src/surface.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::PanelId` | `PanelId` | [sheet.rs](../../crates/scx-sheetmetal/src/sheet.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::PanelRefusal` | `PanelRefusal` | [refusal.rs](../../crates/scx-sheetmetal/src/refusal.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::ParentPart` | `ParentPart` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::Parents` | `Parents` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::Pose` | `Pose` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::Preimage` | `Preimage` | [spline_inverse.rs](../../crates/scx-sheetmetal/src/spline_inverse.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::REACH_TOL` | `REACH_TOL` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Refusal` | `Refusal` | [refusal.rs](../../crates/scx-sheetmetal/src/refusal.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Relief` | `Relief` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
-| `scx_sheetmetal::Rigid2` | `Rigid2` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::Rigid2` | [`scx-num`](scx-num.md) `Rigid2` | [motion2.rs](../../crates/scx-num/src/motion2.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Rigid3` | `Rigid3` | [rigid.rs](../../crates/scx-sheetmetal/src/rigid.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Rip` | `Rip` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::RollNeutral` | `RollNeutral` | [rule.rs](../../crates/scx-sheetmetal/src/rule.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::RuleRefusal` | `RuleRefusal` | [refusal.rs](../../crates/scx-sheetmetal/src/refusal.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::STORED_ROUNDINGS` | `STORED_ROUNDINGS` | [spline_flat.rs](../../crates/scx-sheetmetal/src/spline_flat.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Seg` | `Seg` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::SegFault` | `SegFault` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::SegMeasure` | `SegMeasure` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::SetBackRefusal` | `SetBackRefusal` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::SharedEdges` | `SharedEdges` | [meet.rs](../../crates/scx-sheetmetal/src/meet.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Sheet` | `Sheet` | [sheet.rs](../../crates/scx-sheetmetal/src/sheet.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::SheetCause` | `SheetCause` | [refusal.rs](../../crates/scx-sheetmetal/src/refusal.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::SheetDefect` | `SheetDefect` | [refusal.rs](../../crates/scx-sheetmetal/src/refusal.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
@@ -374,18 +548,65 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_sheetmetal::SheetParts` | `SheetParts` | [sheet.rs](../../crates/scx-sheetmetal/src/sheet.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Side` | `Side` | [bend.rs](../../crates/scx-sheetmetal/src/bend.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Skin` | `Skin` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::SplineFlat` | `SplineFlat` | [spline_flat.rs](../../crates/scx-sheetmetal/src/spline_flat.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::Stand` | `Stand` | [spline_walk.rs](../../crates/scx-sheetmetal/src/spline_walk.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Surface` | `Surface` | [surface.rs](../../crates/scx-sheetmetal/src/surface.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::TAIL_PARALLEL` | `TAIL_PARALLEL` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::TAIL_TOL` | `TAIL_TOL` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::TOUCH` | `TOUCH` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Tail` | `Tail` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::TangentRefusal` | `TangentRefusal` | [laid.rs](../../crates/scx-sheetmetal/src/laid.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::Tensor3` | `Tensor3` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Trim` | `Trim` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::Uncertainty` | `Uncertainty` | [uncertainty.rs](../../crates/scx-sheetmetal/src/uncertainty.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::Unproved` | `Unproved` | [spline_patch.rs](../../crates/scx-sheetmetal/src/spline_patch.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Unwrapped` | `Unwrapped` | [fold.rs](../../crates/scx-sheetmetal/src/fold.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::UvPiece` | `UvPiece` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::WalkRefusal` | `WalkRefusal` | [spline_walk.rs](../../crates/scx-sheetmetal/src/spline_walk.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::WalkedFace` | `WalkedFace` | [spline_walk.rs](../../crates/scx-sheetmetal/src/spline_walk.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::WalkedLoop` | `WalkedLoop` | [spline_walk.rs](../../crates/scx-sheetmetal/src/spline_walk.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::Zone` | `Zone` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::ZoneEnds` | `ZoneEnds` | [joint.rs](../../crates/scx-sheetmetal/src/joint.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::along` | `along` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::bead_flank_angle` | `bead_flank_angle` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::bead_footprint` | `bead_footprint` | [bead.rs](../../crates/scx-sheetmetal/src/bead.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::certify_flat` | `certify_flat` | [spline_flat.rs](../../crates/scx-sheetmetal/src/spline_flat.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::check_segment` | `check_segment` | [seg.rs](../../crates/scx-sheetmetal/src/seg.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::cut_holes` | `cut_holes` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::develop` | `develop` | [develop.rs](../../crates/scx-sheetmetal/src/develop.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::develop_certified_face` | `develop_certified_face` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::develop_edge` | `develop_edge` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::develop_face` | `develop_face` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::flange_reach` | `flange_reach` | [junction.rs](../../crates/scx-sheetmetal/src/junction.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::flat_frame` | `flat_frame` | [folded.rs](../../crates/scx-sheetmetal/src/folded.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::flat_hole_masses` | `flat_hole_masses` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::flatten` | `flatten` | [body_flat.rs](../../crates/scx-sheetmetal/src/body_flat.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::flatten_faces` | `flatten_faces` | [body_flat.rs](../../crates/scx-sheetmetal/src/body_flat.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::fold` | `fold` | [fold.rs](../../crates/scx-sheetmetal/src/fold.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::fold_face` | `fold_face` | [folded.rs](../../crates/scx-sheetmetal/src/folded.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::fold_point` | `fold_point` | [folded.rs](../../crates/scx-sheetmetal/src/folded.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::fold_region` | `fold_region` | [body_fold.rs](../../crates/scx-sheetmetal/src/body_fold.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::fold_sew` | `fold_sew` | [body_fold.rs](../../crates/scx-sheetmetal/src/body_fold.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::hole_masses` | `hole_masses` | [perforation.rs](../../crates/scx-sheetmetal/src/perforation.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::moved_pcurve` | `moved_pcurve` | [uncertainty.rs](../../crates/scx-sheetmetal/src/uncertainty.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::offset_contour` | `offset_contour` | [contour.rs](../../crates/scx-sheetmetal/src/contour.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::overlap_across` | `overlap_across` | [meet.rs](../../crates/scx-sheetmetal/src/meet.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::preimage` | `preimage` | [spline_inverse.rs](../../crates/scx-sheetmetal/src/spline_inverse.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::read_edge` | `read_edge` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::retarget_corner_tail` | `retarget_corner_tail` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::retarget_corner_tail_with_history` | `retarget_corner_tail_with_history` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::same_circle` | `same_circle` | [holes.rs](../../crates/scx-sheetmetal/src/holes.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::same_image` | `same_image` | [flat_face.rs](../../crates/scx-sheetmetal/src/flat_face.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::set_back_past` | `set_back_past` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::set_back_past_with_history` | `set_back_past_with_history` | [corner_tail.rs](../../crates/scx-sheetmetal/src/corner_tail.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::shared_edge_ways` | `shared_edge_ways` | [meet.rs](../../crates/scx-sheetmetal/src/meet.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::slit_strip` | `slit_strip` | [junction.rs](../../crates/scx-sheetmetal/src/junction.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::tangent_cylinder` | `tangent_cylinder` | [laid.rs](../../crates/scx-sheetmetal/src/laid.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::tangent_plane` | `tangent_plane` | [laid.rs](../../crates/scx-sheetmetal/src/laid.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 | `scx_sheetmetal::tear_slit` | `tear_slit` | [slit.rs](../../crates/scx-sheetmetal/src/slit.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::turn` | `turn` | [spline_edge.rs](../../crates/scx-sheetmetal/src/spline_edge.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::walk_face` | `walk_face` | [spline_walk.rs](../../crates/scx-sheetmetal/src/spline_walk.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::zone_middle` | `zone_middle` | [meet.rs](../../crates/scx-sheetmetal/src/meet.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
+| `scx_sheetmetal::zones_cross` | `zones_cross` | [meet.rs](../../crates/scx-sheetmetal/src/meet.rs) | [lib.rs](../../crates/scx-sheetmetal/src/lib.rs) |
 
 <!-- api:end -->

@@ -691,6 +691,7 @@ impl Reading<'_> {
         let (basis, turned) = crate::geom::untrimmed(&read);
         let mut rec = crate::geom::Recognize {
             accuracy: scx_num::units::Accuracy::ZERO,
+            hull: None,
             budget,
             stop,
         };
@@ -881,6 +882,7 @@ impl Reading<'_> {
         let (basis, _) = crate::geom::untrimmed(&read);
         let mut rec = crate::geom::Recognize {
             accuracy: scx_num::units::Accuracy::ZERO,
+            hull: None,
             budget,
             stop,
         };

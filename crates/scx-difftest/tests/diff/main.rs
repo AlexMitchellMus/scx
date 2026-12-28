@@ -123,6 +123,7 @@ pub mod t_tess_bodies;
 pub mod t_tol;
 pub mod t_transform;
 pub mod t_vector;
+pub mod wide_truths;
 
 /// The harness itself: a different function, a nondeterministic one and a change in shape
 /// must each fail; a rounding error of drift must pass; the fingerprint stays bit-exact (one NaN); a

@@ -813,7 +813,8 @@ fn along(
         .filter(|(_, p)| !p.tied() && w.lens_theta(p).is_none())
         .map(|(k, _)| k)
         .collect();
-    match w.certify(&ask, budget) {
+    // The contract takes no flag from its caller: its budget alone ends it.
+    match w.certify(&ask, budget, &Stop::new()) {
         radial::Verdict::Kept => Ok(()),
         radial::Verdict::Swapped { .. } => {
             Err(ContractError::Broken(Breach::EdgeNotRadial { edge: id }))

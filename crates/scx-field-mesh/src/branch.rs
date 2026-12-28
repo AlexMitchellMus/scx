@@ -12,7 +12,10 @@ use std::collections::BTreeMap;
 
 mod clip;
 mod fit;
+mod nearby;
+mod refine;
 use clip::{Key, Point};
+use refine::{Plan, Search};
 
 pub use scx_field::branch::Op;
 use scx_field::branch::{FIELD_LIMIT, OP_LIMIT};
@@ -67,6 +70,7 @@ struct Build<'a, 'b> {
     settings: Settings,
     mesh: Mesh,
     index: BTreeMap<Key, u32>,
+    search: Search,
 }
 
 /// Mesh the piecewise linear approximation of a Boolean combination. Each
@@ -94,13 +98,17 @@ pub fn mesh_with_budget(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Mesh, MeshError> {
-    extract(
+    refined_with_budget(
         fields,
         program,
         bounds,
         settings,
-        Work::Shared(budget, stop),
-        false,
+        Refinement {
+            max_probes: 0,
+            fit: false,
+        },
+        budget,
+        stop,
     )
 }
 
@@ -108,11 +116,11 @@ pub fn mesh_with_budget(
 /// the active zero surfaces. All patches share one position per vertex
 /// throughout three fitting sweeps. Missing gradients or samples,
 /// ill-conditioned constraints or a triangle reversal skip the proposed
-/// move. This local adjustment does not certify residuals or rule out new
-/// contacts: each surface moves by itself, so two walls much closer than a
-/// cell can come to cross. [`mesh_with_budget`] cuts both from the same
+/// move. For multiple fields, contact between fitted patches can shorten
+/// or discard moves. This does not certify residuals or repair contacts of
+/// the unfitted mesh. [`mesh_with_budget`] cuts two walls from the same
 /// simplices and keeps them apart, but for the rounding of coordinates.
-/// [`Mesh::self_contact`] finds such a crossing.
+/// Check [`Mesh::self_contact`] on the result.
 ///
 /// # Errors
 ///
@@ -126,24 +134,60 @@ pub fn fitted_with_budget(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Mesh, MeshError> {
-    extract(
+    refined_with_budget(
         fields,
         program,
         bounds,
         settings,
-        Work::Shared(budget, stop),
-        true,
+        Refinement {
+            max_probes: 0,
+            fit: true,
+        },
+        budget,
+        stop,
     )
 }
 
-fn extract(
+/// Additional sampling for [`refined_with_budget`].
+#[derive(Clone, Copy, Debug)]
+pub struct Refinement {
+    /// Upper bound on extra field samples used to search for hidden crossings.
+    /// Zero disables the search. Rebuilding the mesh uses the shared limits.
+    pub max_probes: usize,
+    /// Apply the same optional vertex projection as [`fitted_with_budget`].
+    pub fit: bool,
+}
+
+/// Look for sign changes between grid samples before finalizing a preview.
+///
+/// For one field, probe cells that bounds could not exclude but that emitted
+/// no faces. Skip unknown or unsupported interior samples in this search.
+/// Required grid samples must still succeed, including on the refined grid.
+/// For several fields, look for a sign change of one field along
+/// the zero surface of another. A witness adds shared grid planes. Original
+/// grid points stay in place. At most one additional extraction runs.
+///
+/// The probe cap stops the search, keeping any planes already found. The
+/// cell and shared work limits cover both passes. Unresolved cells refer to
+/// the final grid. Sampling can miss features even then. As with
+/// [`fitted_with_budget`], fitting can introduce contacts.
+/// The refined grid can also fail, or get a feature wrong, where the plain
+/// grid did not.
+///
+/// # Errors
+///
+/// As for [`mesh_with_budget`]. Insufficient coordinate precision or grid
+/// index space for an additional plane also returns [`MeshError::Precision`].
+pub fn refined_with_budget(
     fields: &[&dyn Field],
     program: &[Op],
     bounds: Aabb,
     settings: Settings,
-    mut work: Work<'_>,
-    fit: bool,
+    refinement: Refinement,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Mesh, MeshError> {
+    let mut work = Work::Shared(budget, stop);
     work.poll()?;
     let span = sub(bounds.max, bounds.min);
     if !(1..=FIELD_LIMIT).contains(&fields.len())
@@ -185,12 +229,21 @@ fn extract(
         settings,
         mesh: Mesh::default(),
         index: BTreeMap::new(),
+        search: Search::new(refinement.max_probes),
     };
-    build.visit(bounds, [0; 3], depth)?;
+    build.visit(bounds, [0; 3], depth, None)?;
+    if let Some(plan) = build.search.finish(&mut build.work)? {
+        build.mesh = Mesh {
+            visited_cells: build.mesh.visited_cells,
+            ..Mesh::default()
+        };
+        build.index.clear();
+        build.visit(bounds, [0; 3], depth, Some(&plan))?;
+    }
     // The link audit is a topological test here. Uncertainty about the
     // original field must still be reported independently to the caller.
     if !build.mesh.triangles.is_empty() {
-        if fit {
+        if refinement.fit {
             build.fit_vertices(diagonal)?;
         }
         let unresolved = std::mem::take(&mut build.mesh.unresolved);
@@ -202,7 +255,7 @@ fn extract(
 }
 
 impl Build<'_, '_> {
-    fn visit(&mut self, cell: Aabb, grid: Grid, depth: u32) -> Result<(), MeshError> {
+    fn active(&mut self, cell: Aabb) -> Result<Option<u64>, MeshError> {
         if self.mesh.visited_cells >= self.settings.max_cells {
             return Err(MeshError::Budget);
         }
@@ -223,14 +276,41 @@ impl Build<'_, '_> {
             }
         }
         let sign = evaluate(self.program, neg, unknown)?;
-        if sign.certain || !sign.possible {
+        Ok((!sign.certain && sign.possible).then_some(unknown))
+    }
+
+    fn visit(
+        &mut self,
+        cell: Aabb,
+        grid: Grid,
+        depth: u32,
+        plan: Option<&Plan>,
+    ) -> Result<(), MeshError> {
+        let Some(unknown) = self.active(cell)? else {
             return Ok(());
-        }
+        };
         if depth == 0 {
             if norm(sub(cell.max, cell.min)) > self.settings.tolerance {
                 return Err(MeshError::Precision);
             }
-            return self.leaf(cell, grid);
+            if let Some(plan) = plan {
+                return self.subdivide(cell, grid, plan);
+            }
+            let before = self.mesh.triangles.len();
+            self.leaf(cell, grid)?;
+            if self.search.remaining > 0 {
+                match self.fields {
+                    [field] if before == self.mesh.triangles.len() => {
+                        self.search.pocket(&mut self.work, *field, cell, grid)?;
+                    }
+                    fields if unknown.count_ones() > 1 => {
+                        self.search
+                            .pairs(&mut self.work, fields, unknown, cell, grid)?;
+                    }
+                    _ => (),
+                }
+            }
+            return Ok(());
         }
         let m = mid(cell.min, cell.max);
         if m.into_iter()
@@ -261,7 +341,7 @@ impl Build<'_, '_> {
                     },
                 ),
             };
-            self.visit(child, next, depth - 1)?;
+            self.visit(child, next, depth - 1, plan)?;
         }
         Ok(())
     }

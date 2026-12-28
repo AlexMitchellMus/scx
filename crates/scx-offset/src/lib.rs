@@ -91,6 +91,7 @@ mod thick_section;
 mod thick_tip;
 mod thicken;
 mod thin;
+mod thread_bands;
 mod thread_separator;
 mod tip;
 pub mod under;

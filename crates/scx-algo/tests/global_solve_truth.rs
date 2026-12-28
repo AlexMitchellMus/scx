@@ -15,16 +15,18 @@
     clippy::disallowed_methods
 )]
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use scx_algo::error::{SolveError, SolveFailure};
 use scx_algo::global_solve::{
-    Accumulator, Branch, BranchSolver, Join, Keep, Next, Operation, SolveOptions, may_contain,
-    record_nodes, solve,
+    Accumulator, Branch, BranchSolver, Join, Keep, LOOKS_A_UNIT, Looks, Next, Operation,
+    SolveOptions, may_contain, record_nodes, solve,
 };
 use scx_algo::solution::{
     Contact, Pairing, Prefer, Solution, SolutionKind, SolutionObject, SortKey, identical,
 };
 use scx_algo::split_tree::{NodeId, SplitTree};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -182,6 +184,438 @@ fn points_are_sorted_and_a_range_over_them_absorbs_them() {
         ),
         (0.0, 9.0)
     );
+}
+
+/// `n` points at the parameters 0, 2, 4, ...
+fn spaced_points(n: usize) -> Accumulator<Obj> {
+    let mut acc = Accumulator::new(SolveOptions::new(Operation::Intersect, 0.0));
+    for k in 0..n {
+        let at = 2.0 * f64::from(u32::try_from(k).unwrap());
+        acc.add_sorted(
+            &point(0.0, at, Contact::Unclassified),
+            SortKey::ByAllParameters,
+            Join::Touching,
+        );
+    }
+    assert_eq!(acc.solutions().len(), n);
+    acc
+}
+
+/// A range over all the held points takes them all in, for any number of points
+/// (`bug:ranges-stay-apart-from-a-hundred-on`).
+#[test]
+fn a_range_takes_in_every_point_that_it_covers_however_many_are_held() {
+    for n in [1, 98, 99, 100, 250] {
+        let mut acc = spaced_points(n);
+        acc.add_sorted(
+            &range(0.0, 0.0, 0.0, 900.0, Contact::Unclassified),
+            SortKey::ByAllParameters,
+            Join::Touching,
+        );
+        let s = acc.solutions();
+        assert_eq!(s.len(), 1, "{n} points");
+        assert_eq!((s[0].start().param(0), s[0].end().param(0)), (0.0, 900.0));
+    }
+}
+
+/// Two ranges that touch become one, for any number of solutions beside them.
+#[test]
+fn ranges_that_touch_are_joined_however_many_solutions_are_held() {
+    for n in [0, 97, 98, 99, 250] {
+        let mut acc = spaced_points(n);
+        for (from, to) in [(700.0, 701.0), (701.0, 702.0)] {
+            acc.add_sorted(
+                &range(0.0, from, 0.0, to, Contact::Unclassified),
+                SortKey::ByAllParameters,
+                Join::Touching,
+            );
+        }
+        let s = acc.solutions();
+        assert_eq!(s.len(), n + 1, "{n} points");
+        assert_eq!((s[n].start().param(0), s[n].end().param(0)), (700.0, 702.0));
+    }
+}
+
+/// A new point replaces a held one that the caller's test says is the same, and it lies in a held
+/// range. The replacement joins nothing; the next insertion does.
+#[test]
+fn a_replaced_duplicate_that_lies_in_a_range_goes_into_it_at_the_next_insertion() {
+    let mut acc: Accumulator<Obj> = Accumulator::new(SolveOptions::new(Operation::Find, 1e-6));
+    let key = SortKey::ByFirstParameter;
+    let near = |a: &Sol, b: &Sol| {
+        let both_points = a.kind() == SolutionKind::Point && b.kind() == SolutionKind::Point;
+        if both_points && (a.start().param(0) - b.start().param(0)).abs() <= 1.0 {
+            Pairing::Identical(Prefer::First)
+        } else {
+            Pairing::DifferentParameters
+        }
+    };
+    acc.add_sorted(
+        &range(0.0, 10.0, 0.0, 12.0, Contact::Unclassified),
+        key,
+        Join::Touching,
+    );
+    for (at, held) in [(9.5, 2), (10.5, 2), (90.0, 2)] {
+        let new = point(0.0, at, Contact::Unclassified);
+        acc.add_sorted_by(&new, key, Join::Touching, near);
+        assert_eq!(acc.solutions().len(), held, "after the point at {at}");
+    }
+    let s = acc.solutions();
+    assert_eq!((s[0].start().param(0), s[0].end().param(0)), (10.0, 12.0));
+    assert_eq!(s[1].start().param(0), 90.0);
+}
+
+/// The joins compare only the solutions that changed. The answer is that of an accumulator that
+/// knows nothing about the held solutions, and thus compares all the pairs.
+#[test]
+fn joins_that_skip_the_compared_pairs_give_the_answer_of_all_pairs() {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut draw = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let mut longest = 0;
+    for round in 0..60 {
+        let op = [Operation::Intersect, Operation::Find][round % 2];
+        let options = SolveOptions::new(op, 1e-6);
+        let mut acc: Accumulator<Obj> = Accumulator::new(options);
+        for _ in 0..200 {
+            let mut number = |n: u64| f64::from(u32::try_from(draw(n)).unwrap());
+            let (from, long, tight) = (number(400), number(3), number(2));
+            let new = if number(3) == 0.0 {
+                range(1e-3, from, 1e-3, from + long + 1.0, Contact::Unclassified)
+            } else {
+                point(1e-3 * tight, from + 0.5 * long, Contact::Unclassified)
+            };
+            let join = if number(20) == 0.0 {
+                Join::Overlapping
+            } else {
+                Join::Touching
+            };
+            if number(10) == 0.0 {
+                acc.push(new);
+                continue;
+            }
+            let known = SolveOptions {
+                incumbent_sq: Some(acc.best_sq()),
+                ..options
+            };
+            let mut all = Accumulator::with_solutions(known, acc.solutions().to_vec());
+            all.add_sorted(&new, SortKey::ByAllParameters, join);
+            acc.add_sorted(&new, SortKey::ByAllParameters, join);
+            assert_eq!(acc.solutions(), all.solutions(), "round {round}");
+            longest = longest.max(acc.solutions().len());
+        }
+    }
+    assert!(longest > 100, "{longest}");
+}
+
+/// A join of a solution that was compared before removes it, and the solutions after it move up:
+/// the first one that was not compared is still compared. Here ranges of both directions make
+/// one from 6 down to 3. The point 7 is not in it. It is tighter than the ends of the range from
+/// 6 to 8, and splits it.
+#[test]
+fn a_point_still_splits_its_range_after_joins_before_it() {
+    let u = Contact::Unclassified;
+    let given = vec![
+        range(1e-9, 5.0, 0.0, 4.0, u),
+        range(0.0, 6.0, 1e-3, 4.0, u),
+        range(1e-3, 6.0, 0.0, 8.0, u),
+        point(1e-9, 7.0, u),
+        range(1e-3, 5.0, 1e-9, 3.0, u),
+    ];
+    let options = SolveOptions::new(Operation::Intersect, 1e-6);
+    let mut acc = Accumulator::with_solutions(options, given);
+    acc.add_sorted(
+        &range(1.0, 5.0, 1e-9, 6.0, u),
+        SortKey::ByAllParameters,
+        Join::Touching,
+    );
+    let ends: Vec<_> = acc
+        .solutions()
+        .iter()
+        .map(|s| (s.start().param(0), s.end().param(0)))
+        .collect();
+    assert_eq!(ends, [(6.0, 3.0), (6.0, 7.0), (7.0, 8.0)]);
+}
+
+/// An object that counts how often two of its kind are compared, and sets a stop at a count.
+#[derive(Clone, Copy)]
+struct Counted<'a> {
+    seen: &'a AtomicU64,
+    stop_at: u64,
+    stop: &'a Stop,
+}
+
+impl PartialEq for Counted<'_> {
+    fn eq(&self, _: &Self) -> bool {
+        if self.seen.fetch_add(1, Ordering::Relaxed) + 1 == self.stop_at {
+            self.stop.set();
+        }
+        true
+    }
+}
+
+impl SolutionObject for Counted<'_> {
+    fn parameter_count(&self) -> Option<usize> {
+        Some(1)
+    }
+    fn parameter_interval(&self, axis: usize) -> Option<Extent1d> {
+        (axis == 0).then(|| Extent1d::spanning(0.0, 1.0)).flatten()
+    }
+    fn tolerance(&self) -> f64 {
+        1e-6
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Ended {
+    Exhausted,
+    Stopped,
+}
+
+impl From<Exhausted> for Ended {
+    fn from(_: Exhausted) -> Self {
+        Self::Exhausted
+    }
+}
+
+impl From<Stopped> for Ended {
+    fn from(_: Stopped) -> Self {
+        Self::Stopped
+    }
+}
+
+/// `held` ranges apart from each other, then `added` one by one, paid from `budget`: what is held
+/// at the end, and how the insertions ended.
+fn paid<'a>(
+    held: u32,
+    added: &[(f64, f64, f64)],
+    object: Counted<'a>,
+    budget: &mut Budget,
+) -> (Accumulator<Counted<'a>>, Result<(), Ended>) {
+    let make = |&(value, from, to): &(f64, f64, f64)| {
+        if from == to {
+            Solution::point(value, [from]).with_objects([Some(object)])
+        } else {
+            Solution::range((value, [from]), (value, [to])).with_objects([Some(object)])
+        }
+    };
+    let apart = |k: u32| make(&(1.0, 4.0 * f64::from(k), 4.0 * f64::from(k) + 1.0));
+    let options = SolveOptions::new(Operation::Intersect, 1e-6);
+    let mut acc = Accumulator::with_solutions(options, (0..held).map(apart).collect());
+    let mut looks = Looks::new();
+    let (key, join) = (SortKey::ByAllParameters, Join::Touching);
+    for new in added.iter().map(make) {
+        let before = Accumulator::with_solutions(options, acc.solutions().to_vec());
+        let end = acc.add_sorted_paid(&new, key, join, &mut looks, budget, object.stop);
+        if end.is_err() {
+            return (acc, end);
+        }
+        // without a stop, the answer is that of the walk over all the pairs
+        if object.stop_at == 0 {
+            let mut all = before;
+            all.add_sorted(&new, key, join);
+            assert_eq!(all.solutions().len(), acc.solutions().len());
+            assert!(all == acc, "after {}", new.start().param(0));
+        }
+    }
+    (acc, Ok(()))
+}
+
+/// The paid insertion gives the answer of the walk over all the pairs, or an error: with too small
+/// a grant, and with a stop that is set during a walk. Neither lets it run on. The three streams are
+/// duplicates and then a new range, a point that splits a range and then one that lets the two parts
+/// join again, and one more range beside a long list.
+#[test]
+fn a_paid_insertion_ends_soon_after_its_grant_or_a_stop() {
+    const HELD: u32 = 1500;
+    let new = (1.0, 9000.0, 9010.0);
+    let mut repeats = vec![(1.0, 28.0, 29.0); 60];
+    repeats.push(new);
+    let tight = (1e-9, 9005.0, 9005.0);
+    let split = vec![new, tight, (1.0, 9500.0, 9500.0)];
+    for (added, ends) in [(repeats, 1501), (split, 1502), (vec![new], 1501)] {
+        let (seen, clear) = (AtomicU64::new(0), Stop::new());
+        let stops: [Stop; 4] = Default::default();
+        let object = |stop_at, stop| Counted {
+            seen: &seen,
+            stop_at,
+            stop,
+        };
+        let mut budget = Budget::unlimited();
+        let (whole, end) = paid(HELD, &added, object(0, &clear), &mut budget);
+        assert_eq!((end, whole.solutions().len()), (Ok(()), ends));
+        // each of the pairs of the given list is looked at once
+        let cost = budget.used();
+        assert!(
+            cost > u64::from(HELD * HELD / 2) / LOOKS_A_UNIT as u64,
+            "{cost}"
+        );
+
+        for grant in [0, 1, cost / 2, cost - 1] {
+            let mut budget = Budget::new(grant);
+            let (_, end) = paid(HELD, &added, object(0, &clear), &mut budget);
+            assert_eq!(end, Err(Ended::Exhausted), "{grant} of {cost}");
+            // the charge that did not fit is the one block that was next
+            assert!(budget.used() <= grant + 3, "{} of {grant}", budget.used());
+        }
+        let mut budget = Budget::new(cost);
+        assert_eq!(paid(HELD, &added, object(0, &clear), &mut budget).1, Ok(()));
+
+        seen.store(0, Ordering::Relaxed);
+        let never = object(u64::MAX, &clear);
+        assert_eq!(
+            paid(HELD, &added, never, &mut Budget::unlimited()).1,
+            Ok(())
+        );
+        let compared = seen.load(Ordering::Relaxed);
+        let at = [1, compared / 3, compared / 2, compared - 5000];
+        for (stop_at, stop) in at.into_iter().zip(&stops) {
+            seen.store(0, Ordering::Relaxed);
+            let mut budget = Budget::unlimited();
+            let (mut left, end) = paid(HELD, &added, object(stop_at, stop), &mut budget);
+            assert_eq!(end, Err(Ended::Stopped), "at {stop_at} of {compared}");
+            let after = seen.load(Ordering::Relaxed) - stop_at;
+            // a pair of ranges compares its objects three times at most
+            assert!(after <= 3 * LOOKS_A_UNIT as u64, "{after} after the stop");
+            // what is left knows nothing about its pairs, and the next insertion walks them all
+            let mut all = Accumulator::with_solutions(*left.options(), left.solutions().to_vec());
+            let far = Solution::point(1.0, [1e5]).with_objects([Some(object(0, &clear))]);
+            for acc in [&mut left, &mut all] {
+                acc.add_sorted(&far, SortKey::ByAllParameters, Join::Touching);
+            }
+            assert!(left == all);
+        }
+    }
+}
+
+/// A repeated answer costs the scan for duplicates and no more, now or at the next insertion: also
+/// when each repeat is a little better than the held one and replaces it.
+#[test]
+fn repeated_answers_do_not_make_the_next_insertion_dear() {
+    const HELD: u32 = 4096;
+    for better in [0.0, 1e-9] {
+        let options = SolveOptions::new(Operation::Intersect, 1e-6);
+        let mut acc: Accumulator<Obj> = Accumulator::new(options);
+        let (mut looks, mut budget, stop) = (Looks::new(), Budget::unlimited(), Stop::new());
+        let mut add = |acc: &mut Accumulator<Obj>, value: f64, from: f64| {
+            let new = range(value, from, value, from + 1.0, Contact::Unclassified);
+            let before = budget.used();
+            let (key, join) = (SortKey::ByAllParameters, Join::Touching);
+            acc.add_sorted_paid::<Ended>(&new, key, join, &mut looks, &mut budget, &stop)
+                .unwrap();
+            budget.used() - before
+        };
+        for k in 0..HELD {
+            add(&mut acc, 1.0, 4.0 * f64::from(k));
+        }
+        let scan = u64::from(HELD) / LOOKS_A_UNIT as u64;
+        for k in 1..=200 {
+            let cost = add(&mut acc, 1.0 - better * f64::from(k), 28.0);
+            assert!(cost <= scan + 1, "repeat {k}: {cost}");
+        }
+        // the scan for duplicates, the search for the place, the rows and one row of pairs
+        let cost = add(&mut acc, 1.0, 9e4);
+        assert!(cost <= 5 * scan, "{cost}");
+        assert_eq!(acc.solutions().len(), 4097);
+    }
+}
+
+/// One insertion with a grant of its own: how it ended, and the units used.
+fn granted(acc: &mut Accumulator<Obj>, new: &Sol, key: SortKey, grant: u64) -> (bool, u64) {
+    let (mut looks, mut budget, stop) = (Looks::new(), Budget::new(grant), Stop::new());
+    let join = Join::Touching;
+    let end = acc.add_sorted_paid::<Ended>(new, key, join, &mut looks, &mut budget, &stop);
+    assert!(matches!(end, Ok(()) | Err(Ended::Exhausted)), "{end:?}");
+    (end.is_ok(), budget.used())
+}
+
+/// A join pays for the move of the solutions after the removed one before it changes anything.
+#[test]
+fn a_join_that_the_grant_does_not_cover_is_not_made() {
+    let u = Contact::Unclassified;
+    let mut given = vec![range(1.0, 0.0, 1.0, 1.0, u), range(1.0, 1.0, 1.0, 2.0, u)];
+    given.extend((2..4096).map(|i| {
+        let from = 4.0 * f64::from(i);
+        range(1.0, from, 1.0, from + 1.0, u)
+    }));
+    let options = SolveOptions::new(Operation::Intersect, 1e-6);
+    let new = range(1.0, 30000.0, 1.0, 30001.0, u);
+    // two scans of the 4,096 fit in 8 units, and the move of 4,095 does not
+    let mut acc = Accumulator::with_solutions(options, given.clone());
+    assert!(!granted(&mut acc, &new, SortKey::ByAllParameters, 8).0);
+    assert_eq!(acc.solutions().len(), 4097);
+    assert_eq!(acc.solutions()[0], given[0]);
+    assert_eq!(acc.solutions()[1], given[1]);
+    // the next insertion makes the join
+    let far = range(1.0, 40000.0, 1.0, 40001.0, u);
+    acc.add_sorted(&far, SortKey::ByAllParameters, Join::Touching);
+    assert_eq!(acc.solutions().len(), 4097);
+    assert_eq!(acc.solutions()[0].end().param(0), 2.0);
+}
+
+/// A new index before many pending ones pays for their move; an index that is there pays nothing.
+#[test]
+fn a_better_duplicate_before_many_pending_ones_pays_for_their_move() {
+    let u = Contact::Unclassified;
+    let options = SolveOptions::new(Operation::Intersect, 1e-6);
+    let mut acc = Accumulator::with_solutions(options, vec![range(1.0, 0.0, 1.0, 1.0, u)]);
+    for i in 1..=4096 {
+        let from = 4.0 * f64::from(i);
+        acc.push(range(1.0, from, 1.0, from + 1.0, u));
+    }
+    let better = |by: f64| range(1.0 - by, 0.0, 1.0 - by, 1.0, u);
+    let key = SortKey::ByAllParameters;
+    let mut short = acc.clone();
+    assert!(!granted(&mut short, &better(1e-9), key, 0).0);
+    assert_eq!(short.solutions()[0].value(), 1.0);
+    assert_eq!(granted(&mut acc, &better(1e-9), key, 4), (true, 4));
+    assert_eq!(acc.solutions()[0].value(), 1.0 - 1e-9);
+    assert_eq!(granted(&mut acc, &better(2e-9), key, 0), (true, 0));
+    assert_eq!(acc.solutions()[0].value(), 1.0 - 2e-9);
+}
+
+/// A better answer that drops the held ones pays for each that it drops.
+#[test]
+fn a_better_answer_pays_for_the_ones_it_drops() {
+    let u = Contact::Unclassified;
+    let key = SortKey::ByValueWithParameter;
+    let mut held: Accumulator<Obj> = Accumulator::new(SolveOptions::new(Operation::Minimize, 1e-6));
+    for i in 1..=1024 {
+        held.add_sorted(&point(1.0, f64::from(i), u), key, Join::Touching);
+    }
+    assert_eq!(held.solutions().len(), 1024);
+    let best = point(0.0, 0.0, u);
+    // the insertion and its walk are 4 units and a few looks, the dropped ones a fifth
+    assert!(!granted(&mut held.clone(), &best, key, 4).0);
+    assert_eq!(granted(&mut held, &best, key, 5), (true, 5));
+    assert_eq!(held.solutions(), [best]);
+}
+
+/// Two accumulators with the same options, best value and solutions are equal, whatever their
+/// joins have compared: a repeated answer changes nothing.
+#[test]
+fn a_repeated_answer_leaves_an_equal_accumulator() {
+    let acc = spaced_points(3);
+    let mut again = acc.clone();
+    for _ in 0..5 {
+        again.add_sorted(
+            &point(0.0, 2.0, Contact::Unclassified),
+            SortKey::ByAllParameters,
+            Join::Touching,
+        );
+    }
+    assert_eq!(acc, again);
+    let options = *acc.options();
+    assert_eq!(
+        acc,
+        Accumulator::with_solutions(options, acc.solutions().to_vec())
+    );
+    again.push(point(0.0, 9.0, Contact::Unclassified));
+    assert_ne!(acc, again);
 }
 
 /// A maximising search that knows no answer starts at 0 and a minimising one at infinity; a

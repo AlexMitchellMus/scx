@@ -34,12 +34,14 @@ use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::tol::rounding_of_copies;
 use scx_num::trig::Trig;
+use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Cone, CurveSurfaceHit, Plane, Surface, intersect_curve};
 
 pub(crate) mod ball;
+mod net;
 pub(crate) mod poles;
 mod rim;
 
@@ -107,8 +109,10 @@ fn fixed_rulings<'a>(
 
 /// A cone can have a different radius at each junction. The same
 /// angular discrepancy must be within tolerance at both, regardless
-/// of loop order. Keep the ray from the wider end.
-fn common_ray(a: (Vec3, f64), b: (Vec3, f64), tol: f64) -> Option<(Vec3, f64)> {
+/// of loop order. Keep the ray from the wider end. A moved wall takes this
+/// ray for its seam; without one it keeps its own.
+#[must_use]
+pub fn common_ray(a: (Vec3, f64), b: (Vec3, f64), tol: f64) -> Option<(Vec3, f64)> {
     let wide = if a.1 >= b.1 { a } else { b };
     ((a.0 - b.0).length() * wide.1 <= tol).then_some(wide)
 }
@@ -528,11 +532,14 @@ fn with_seam(s: &Surface, x: Vec3) -> Option<Surface> {
 /// between the crossings away (`crate::crossing::itself`). A seam inside it would have its
 /// foot carried past its other end (`GapDoesNotClose`), so the seam is turned clear of those
 /// stretches, as of the loops: the result does not hang on where the seam lay. Each edge of
-/// `g` not on a replaced face and not its seam is cut where its curve meets the new surface
-/// ([`intersect_curve`]); a piece whose middle stands behind the new surface by more than the
-/// zone goes in the hull. An edge shown to be behind the old surface all along, a plane
-/// ([`stays_behind`], a pocket's floor) or a cone ([`was_behind`]), is none that the move cuts
-/// away (row PF5711). Decided up front, from the input and the asked surfaces.
+/// `g` not on a replaced face and not its seam gives what the new surface leaves behind and the old
+/// one did not ([`newly_cut`]): only what lies between the two is cut away. The old surface may be
+/// a plane (a pocket's floor), another closed form (a drum's rims, to the wall of a hole in the
+/// drum) or a net, read on the net itself whatever shape it has (rows PF5711, PF10421). Decided up
+/// front, from the input and the asked surfaces.
+///
+/// perf: an edge the new surface leaves behind is cut with an old closed form too, and its
+/// stretches read against it; every edge is read against a new net.
 ///
 /// # Errors
 ///
@@ -582,9 +589,27 @@ fn lens(
             continue;
         };
         let new_out = if alike { out } else { -out };
+        let from = old.surface();
+        let is_net = net::is_net(from);
         // The new surface's extent over the body's box (its feet, and the box's size past).
         let Some(se) = over_box(s, &corners, m, budget, cx)? else {
             return Ok(None);
+        };
+        // Where the old closed form is met, over the same box.
+        let oe = if is_net {
+            None
+        } else {
+            over_box(from, &corners, m, budget, cx)?
+        };
+        let was = Wall {
+            surface: from,
+            out,
+            over: oe.as_ref(),
+        };
+        let now = Wall {
+            surface: s,
+            out: new_out,
+            over: Some(&se),
         };
         // Not the seam (used twice), nor an edge the replaced face moves.
         for &e in &uses.once {
@@ -606,54 +631,146 @@ fn lens(
                 }
                 continue;
             };
-            if let Surface::Plane(plane) = old.surface()
-                && stays_behind(plane, out, curve, *interval, zone, budget, cx.stop)?
-            {
-                continue;
-            }
-            let hits = intersect_curve(curve, interval, s, &se, res, budget, cx.stop);
-            let Some(hits) = unless_spent(hits)? else {
+            let Some(cut) = newly_cut(curve, *interval, &was, &now, res, budget, cx.stop)? else {
                 return Ok(None);
             };
-            let mut cuts: Vec<f64> = hits
-                .iter()
-                .filter_map(|h| match h {
-                    CurveSurfaceHit::Point { t, .. } => Some(*t),
-                    CurveSurfaceHit::Overlap { .. } => None,
-                })
-                .filter(|t| *t > interval.min() && *t < interval.max())
-                .collect();
-            cuts.sort_by(f64::total_cmp);
-            let mut from = interval.min();
-            // Whether the edge was read against the old surface and stays in the lens.
-            let mut kept = false;
-            for to in cuts.into_iter().chain([interval.max()]) {
-                if to > from {
-                    let mid = curve.point(0.5 * (from + to));
-                    let Some(cut) = behind(s, new_out, mid, zone, budget, cx.stop)? else {
-                        return Ok(None);
-                    };
-                    if cut {
-                        if !kept {
-                            // Read once an edge, and only where the new surface leaves some of
-                            // it behind.
-                            let old = old.surface();
-                            if was_behind(old, out, curve, *interval, zone, budget, cx.stop)? {
-                                break;
-                            }
-                            kept = true;
-                        }
-                        let Some(piece) = Extent1d::new(from, to) else {
-                            return Ok(None);
-                        };
-                        hull.add_curve(&frame, curve, piece, zone + spread.mm());
-                    }
-                }
-                from = to;
+            for part in cut {
+                hull.add_curve(&frame, curve, part, zone + spread.mm());
             }
         }
     }
     Ok((hull.is_whole() || !hull.arcs().is_empty()).then_some(hull))
+}
+
+/// A replaced face's surface, old or new, as [`newly_cut`] reads it.
+struct Wall<'a> {
+    surface: &'a Surface,
+    /// The sign of its normal that points out of the material.
+    out: f64,
+    /// Its extent over the body's box; `None` where that is not read.
+    over: Option<&'a Extent2d>,
+}
+
+/// The stretches of `curve` over `interval` that the wall `now` leaves behind and the wall `was`
+/// did not, in their order; `None` where the new wall is not read. What is not shown to be one or
+/// the other stays among them.
+///
+/// A new closed form is met where the edge passes it, so between two meetings the middle tells
+/// for all. A new net ends at its rim and an edge can pass round it without a meeting: there the
+/// middle tells of nothing but itself, and every piece is read by [`net::not_in_front`]. The old wall is read only where the new one leaves something.
+///
+/// # Errors
+///
+/// As [`turn`].
+fn newly_cut(
+    curve: &Curve,
+    interval: Extent1d,
+    was: &Wall<'_>,
+    now: &Wall<'_>,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Extent1d>>, LocalError> {
+    let zone = res.zone().mm();
+    let (old, new) = (was.surface, now.surface);
+    if matches!(old, Surface::Plane(_))
+        && was_behind(old, was.out, curve, interval, zone, budget, stop)?
+    {
+        return Ok(Some(Vec::new()));
+    }
+    let Some(over) = now.over else {
+        return Ok(None);
+    };
+    let Some(cuts) = meetings(curve, interval, new, over, res, budget, stop)? else {
+        return Ok(None);
+    };
+    let parts = pieces(interval, &cuts);
+    let gone = if net::is_net(new) {
+        net::not_in_front(new, now.out, curve, parts, zone, budget, stop)?
+    } else {
+        let mut gone = Vec::new();
+        for piece in parts {
+            let mid = curve.point(0.5 * (piece.min() + piece.max()));
+            match behind(new, now.out, mid, zone, budget, stop)? {
+                None => return Ok(None),
+                Some(true) => gone.push(piece),
+                Some(false) => {}
+            }
+        }
+        gone
+    };
+    if net::is_net(old) {
+        return net::not_behind(old, was.out, curve, gone, zone, budget, stop).map(Some);
+    }
+    let mut kept = Vec::new();
+    if gone.is_empty()
+        || !matches!(old, Surface::Plane(_))
+            && was_behind(old, was.out, curve, interval, zone, budget, stop)?
+    {
+        return Ok(Some(kept));
+    }
+    // Where the edge meets the old surface says only where to part it: each stretch is shown to
+    // be behind by itself, or stays.
+    let old_cuts = match was.over {
+        Some(over) => meetings(curve, interval, old, over, res, budget, stop)?,
+        None => None,
+    }
+    .unwrap_or_default();
+    for piece in gone {
+        for part in pieces(piece, &old_cuts) {
+            if part == interval || !was_behind(old, was.out, curve, part, zone, budget, stop)? {
+                kept.push(part);
+            }
+        }
+    }
+    Ok(Some(kept))
+}
+
+/// Where `curve` over `interval` crosses or touches `s` over `over`, in rising order; `None` where
+/// that is not read.
+///
+/// # Errors
+///
+/// As [`turn`].
+fn meetings(
+    curve: &Curve,
+    interval: Extent1d,
+    s: &Surface,
+    over: &Extent2d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<f64>>, LocalError> {
+    let hits = unless_spent(intersect_curve(
+        curve, &interval, s, over, res, budget, stop,
+    ))?;
+    Ok(hits.map(|hits| {
+        let mut at: Vec<f64> = hits
+            .iter()
+            .filter_map(|h| match h {
+                CurveSurfaceHit::Point { t, .. } => Some(*t),
+                CurveSurfaceHit::Overlap { .. } => None,
+            })
+            .collect();
+        at.sort_by(f64::total_cmp);
+        at
+    }))
+}
+
+/// `over` parted at those of the rising `cuts` that are inside it, found by two searches.
+fn pieces(over: Extent1d, cuts: &[f64]) -> Vec<Extent1d> {
+    let first = cuts.partition_point(|&t| t <= over.min());
+    let last = cuts.partition_point(|&t| t < over.max()).max(first);
+    let inside = cuts.get(first..last).unwrap_or_default();
+    let mut from = over.min();
+    let mut out = Vec::with_capacity(inside.len() + 1);
+    for &to in inside.iter().chain([&over.max()]) {
+        if to > from {
+            out.extend(Extent1d::new(from, to));
+        }
+        from = to;
+    }
+    out
 }
 
 /// Whether `p` stands behind `s` (the side `-out` of its normal) by more than `zone`; `None`
@@ -678,22 +795,22 @@ fn behind(
         .map(|n| (p - s.point(uv)).dot(n.as_vec() * out) < -zone))
 }
 
-/// [`stays_behind`] for an old surface that is a cone: whether `curve` over `interval` is
-/// shown to stand behind `old` (the side `-out` of its normal) all along: none of it in front
-/// by more than `zone`, its middle behind by more. So a notch's floor and its mouth, inside a
-/// cone's old side, are not what the side's move cuts away. It may end on the cone.
+/// [`stays_behind`] for an old surface that is a cylinder, a cone, a ball or a ring: whether
+/// `curve` over `interval` is shown to stand behind `old` (the side `-out` of its normal) all
+/// along: none of it in front by more than `zone`, its middle behind by more. So a notch's
+/// floor and its mouth, inside a cone's old side, are not what the side's move cuts away, nor
+/// are a drum's rims, outside the old wall of a hole in it. It may end on the surface.
 ///
-/// A cone's nappe parts all of space in two, and how far a point is in front is a closed form
-/// of it ([`Excess`]). Its upper bound over the whole edge is what is read, in outward
-/// arithmetic, on cells halved until each is shown to be no more than `zone` in front. Not
-/// read from where the curve meets the cone: a curve that touches it and turns has one
+/// Each of these, whole, parts all of space in two, and how far a point is in front is a
+/// closed form of it ([`Excess`]). Its upper bound over the whole edge is what is read, in
+/// outward arithmetic, on cells halved until each is shown to be no more than `zone` in front.
+/// Not read from where the curve meets the surface: a curve that touches it and turns has one
 /// meeting there, and says nothing of how far it goes in front beside it.
 ///
-/// `false`, and the edge stays in the lens, for any other surface: a net ends at its rim, a
-/// curve passes round it without a meeting, and one sign says nothing of the rest. `false` too
+/// An old plane is read by [`stays_behind`]. `false` for a net, which [`net::not_behind`] reads,
 /// where a cell is shown to go in front, or past the cell cap with one not decided.
 ///
-/// perf: a few enclosures of the edge, for one whose middle is behind an old cone.
+/// perf: a few enclosures of the edge, for one whose middle is behind an old closed form.
 ///
 /// # Errors
 ///
@@ -707,11 +824,13 @@ fn was_behind(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, LocalError> {
-    let Surface::Cone(cone) = old else {
+    if let Surface::Plane(plane) = old {
+        return stays_behind(plane, out, curve, interval, zone, budget, stop);
+    }
+    let Some(excess) = Excess::new(old, out) else {
         return Ok(false);
     };
     let (start, end) = (interval.min(), interval.max());
-    let excess = Excess::new(cone, out);
     turn(budget, stop)?;
     let middle = excess.of(curve.point_over(Ivl::from(0.5 * (start + end))));
     // On the upper end, and so that no NaN passes.
@@ -758,41 +877,75 @@ fn was_behind(
     Ok(true)
 }
 
-/// Cells one edge is read in against an old cone before it is left undecided: as many as the
+/// Cells one edge is read in against an old surface before it is left undecided: as many as the
 /// spline's search along a direction takes ([`Curve::ends_along_within`]).
 const MAX_BEHIND_CELLS: u32 = 4096;
 
-/// How far a point lies in front of a cone's nappe, square to its wall, enclosed: the distance
-/// from the axis less the cone's radius at the point's height, by the cosine of the
-/// half-angle. Its zeros are the nappe alone, past the apex it is positive outside, where the
-/// radius is below zero. `out` signs it, so that positive is the side `out` of the normal.
+/// How far a point lies in front of a whole cylinder, cone, ball or ring, square to its wall,
+/// enclosed. Its zeros are that surface alone, and `out` signs it, so that positive is the side
+/// `out` of the normal.
 struct Excess {
     origin: Point3,
     axes: [Vec3<Ivl>; 3],
-    /// The radius at the origin and its rise per unit of height, both by the cosine.
-    radius: Ivl,
-    rise: Ivl,
-    cos: Ivl,
+    form: Form,
     out: Ivl,
 }
 
+/// How far out of its closed form a point lies whose distance from the axis is `rho` and whose
+/// height is `h`.
+enum Form {
+    /// `rho cos - radius - h rise`: the distance from the axis less the cone's radius at the
+    /// point's height, by the cosine of the half-angle, with which `radius` and `rise` are
+    /// given. Past the apex it is positive outside, where the radius is below zero. A cylinder
+    /// is the cone of cosine 1 that does not rise.
+    Nappe { radius: Ivl, rise: Ivl, cos: Ivl },
+    /// `|(rho - major, h)| - minor`: the distance from the tube's centre circle less the
+    /// tube's radius, inside the ring's eye as beyond it. A ball is the ring of `major` 0.
+    Tube { major: Ivl, minor: Ivl },
+}
+
 impl Excess {
-    fn new(cone: &Cone, out: f64) -> Self {
-        let (f, sense) = (cone.frame(), cone.sense().sign());
-        let (sin, cos) = Ivl::from(cone.half_angle()).sin_cos();
-        let axes = [f.x().as_vec(), f.y().as_vec(), f.z().as_vec() * sense]
-            .map(|v| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z)));
-        Self {
-            origin: f.origin(),
+    /// Of `s` with the side `out` of its normal in front; `None` for a plane, which
+    /// [`stays_behind`] reads, and for a net.
+    fn new(s: &Surface, out: f64) -> Option<Self> {
+        let of = |l: scx_num::units::Length| Ivl::from(l.mm());
+        let (frame, sense, form) = match s {
+            Surface::Cylinder(c) => {
+                let (radius, rise, cos) = (of(c.radius()), Ivl::from(0.0), Ivl::from(1.0));
+                (c.frame(), c.sense(), Form::Nappe { radius, rise, cos })
+            }
+            Surface::Cone(c) => {
+                let (rise, cos) = Ivl::from(c.half_angle()).sin_cos();
+                let radius = of(c.radius()) * cos;
+                (c.frame(), c.sense(), Form::Nappe { radius, rise, cos })
+            }
+            Surface::Sphere(b) => {
+                let (major, minor) = (Ivl::from(0.0), of(b.radius()));
+                (b.frame(), b.sense(), Form::Tube { major, minor })
+            }
+            Surface::Torus(t) => {
+                let (major, minor) = (of(t.major()), of(t.minor()));
+                (t.frame(), t.sense(), Form::Tube { major, minor })
+            }
+            _ => return None,
+        };
+        let sense = sense.sign();
+        // A cone's height runs with its sense; the other forms do not tell up from down.
+        let axes = [
+            frame.x().as_vec(),
+            frame.y().as_vec(),
+            frame.z().as_vec() * sense,
+        ]
+        .map(|v| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z)));
+        Some(Self {
+            origin: frame.origin(),
             axes,
-            radius: Ivl::from(cone.radius().mm()) * cos,
-            rise: sin,
-            cos,
+            form,
             out: Ivl::from(out * sense),
-        }
+        })
     }
 
-    /// `p` in the cone's axes.
+    /// `p` in the surface's axes.
     fn local(&self, p: Point3<Ivl>) -> [Ivl; 3] {
         let o = self.origin;
         let off = Vec3::new(
@@ -807,32 +960,47 @@ impl Excess {
     fn of(&self, p: Point3<Ivl>) -> Ivl {
         let [x, y, h] = self.local(p);
         let rho = (x.square() + y.square()).sqrt();
-        self.out * (rho * self.cos - self.radius - h * self.rise)
+        self.out
+            * match self.form {
+                Form::Nappe { radius, rise, cos } => rho * cos - radius - h * rise,
+                Form::Tube { major, minor } => ((rho - major).square() + h.square()).sqrt() - minor,
+            }
     }
 
-    /// How fast that changes along the direction `d` from the points of the box `p`. The unit
-    /// direction away from the axis is taken from the ratio of `p`'s two coordinates across it,
-    /// so that a box long in that direction, as an edge near a generator has, does not widen it.
-    /// Where the box may hold the axis, the distance from it changes no faster than the point
-    /// moves across it.
+    /// How fast that changes along the direction `d` from the points of the box `p`.
     fn rate(&self, p: Point3<Ivl>, d: Vec3<Ivl>) -> Ivl {
-        let [x, y, _] = self.local(p);
+        let [x, y, h] = self.local(p);
         let [dx, dy, dh] = self.axes.map(|a| a.dot(d));
-        // `(a da + b db) / rho`, where the box is clear of `a = 0`.
-        let along = |[a, da]: [Ivl; 2], [b, db]: [Ivl; 2]| {
-            let ratio = b / a;
-            let side = Ivl::from(if a.lo > 0.0 { 1.0 } else { -1.0 });
-            side * (da + ratio * db) / (Ivl::from(1.0) + ratio.square()).sqrt()
-        };
-        let away = if x.mig() > 0.0 && x.mig() >= y.mig() {
-            along([x, dx], [y, dy])
-        } else if y.mig() > 0.0 {
-            along([y, dy], [x, dx])
-        } else {
-            let most = (dx.square() + dy.square()).sqrt().hi;
-            Ivl::new(-most, most)
-        };
-        self.out * (away * self.cos - dh * self.rise)
+        let away = length_rate([x, dx], [y, dy]);
+        self.out
+            * match self.form {
+                Form::Nappe { rise, cos, .. } => away * cos - dh * rise,
+                Form::Tube { major, .. } => {
+                    let rho = (x.square() + y.square()).sqrt();
+                    length_rate([rho - major, away], [h, dh])
+                }
+            }
+    }
+}
+
+/// How fast the length of `(a, b)` changes, each part given with its own rate. The unit
+/// direction is taken from the ratio of the two parts, so that a box long in that direction, as
+/// an edge near a generator has, does not widen it. Where both may be nought, the length
+/// changes no faster than the point moves.
+fn length_rate([a, da]: [Ivl; 2], [b, db]: [Ivl; 2]) -> Ivl {
+    // `(a da + b db) / |(a, b)|`, where the box is clear of `a = 0`.
+    let along = |[a, da]: [Ivl; 2], [b, db]: [Ivl; 2]| {
+        let ratio = b / a;
+        let side = Ivl::from(if a.lo > 0.0 { 1.0 } else { -1.0 });
+        side * (da + ratio * db) / (Ivl::from(1.0) + ratio.square()).sqrt()
+    };
+    if a.mig() > 0.0 && a.mig() >= b.mig() {
+        along([a, da], [b, db])
+    } else if b.mig() > 0.0 {
+        along([b, db], [a, da])
+    } else {
+        let most = (da.square() + db.square()).sqrt().hi;
+        Ivl::new(-most, most)
     }
 }
 

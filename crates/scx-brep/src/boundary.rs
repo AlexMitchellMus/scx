@@ -33,13 +33,13 @@
 use core::cmp::Ordering;
 use std::collections::HashMap;
 
+use scx_base::hash::FixedState;
 use scx_curve::{Circle2, Curve2};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
-use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs::Approach;
@@ -660,9 +660,10 @@ impl Tree {
         for (at, (k, taylor)) in AREA_REFINE.into_iter().enumerate() {
             let a = self.area(rec, &undone, at, k, taylor, seed);
             let Some(a) = a else {
-                // Only whole refinements are kept.
+                // Only whole refinements are kept. A part this cut leaves without an enclosure (its
+                // end beside a pole) is halved alone below.
                 self.areas.truncate(at * self.runs.len());
-                return None;
+                break;
             };
             if a.lo > 0.0 {
                 return Some(Ordering::Greater);

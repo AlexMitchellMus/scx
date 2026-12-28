@@ -487,14 +487,21 @@ impl Face<'_> {
     // perf: a net's control points, read once until one stands off.
     #[must_use]
     pub fn outward_flat(self) -> Option<(Point3, Vec3)> {
+        self.outward_flat_past().map(|(at, n, _)| (at, n))
+    }
+
+    /// [`Face::outward_flat`], and how far the face runs on past its net ([`Face::net_cover_past`]; 0 on a plane):
+    /// that is read for the plane already, and to read it again costs the loops' stored numbers once more.
+    #[must_use]
+    pub fn outward_flat_past(self) -> Option<(Point3, Vec3, f64)> {
         let solid = |side| self.shell(side).region().is_solid();
         let sign = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
             (false, true) => 1.0,
             (true, false) => -1.0,
             _ => return None,
         };
-        let (at, n) = match self.surface() {
-            Surface::Plane(p) => (p.frame().origin(), p.frame().z().as_vec()),
+        let (at, n, past) = match self.surface() {
+            Surface::Plane(p) => (p.frame().origin(), p.frame().z().as_vec(), 0.0),
             s @ Surface::Nurbs(net) => {
                 let (cover, past) = self.net_cover_past()?;
                 let (lo, hi) = (cover.min(), cover.max());
@@ -515,11 +522,11 @@ impl Face<'_> {
                 if !flat {
                     return None;
                 }
-                (at, n)
+                (at, n, past)
             }
             _ => return None,
         };
-        Some((at, n * sign))
+        Some((at, n * sign, past))
     }
 }
 

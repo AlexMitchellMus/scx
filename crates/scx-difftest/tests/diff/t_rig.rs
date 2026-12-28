@@ -13,7 +13,9 @@
 //!   `pass`, `fail`, `unsupported`, or `none` where the export has no rig run), the pin side
 //!   of the swap (marked `rig@8ddce901` in the parity table). The landing:
 //!   - `built truth`: every result built (or left as recorded), and their total volume meets
-//!     the case's `expected.volume_mm3` within its tolerance; `built rig`: no closed form, and
+//!     the case's `expected.volume_mm3` within its tolerance; `built bounded`: the same, where
+//!     that tolerance is wider than 1e-4 in all (a coarse volume condition passed, never counted
+//!     as right: [`crate::wide_truths`]); `built rig`: no closed form, and
 //!     the total equals the rig's measured volume at 1e-6; `built unchecked`: nothing to judge
 //!     by (neither a closed form nor a rig volume, or `bodies untraced`: the design holds more
 //!     bodies than the case's results, copies a pattern placed without a traced call);
@@ -86,8 +88,9 @@ use serde_json::Value as Json;
 
 use super::pin_record::tree;
 use super::proofs::{Counts, counts};
-use super::t_booleans::{bucket, records, rel, same, scx_volume, within};
+use super::t_booleans::{bucket, records, rel, same, scx_volume};
 use super::t_fillets::{increase_bound, increase_met};
+use super::wide_truths::{self, Tolerance, within};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_import_sc::Opened;
@@ -268,7 +271,7 @@ impl Saves {
                 self.bytes += bytes.len();
                 self.keep_largest(vec![(bytes.len(), at.to_owned())]);
                 self.prints
-                    .push(scx_num::hash::FixedState.hash_one(bytes.as_slice()));
+                    .push(scx_base::hash::FixedState.hash_one(bytes.as_slice()));
                 Ok(())
             }
             Err(w) => {
@@ -608,7 +611,11 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
                 Ok(vs) => {
                     let v: f64 = vs.iter().sum();
                     match (want, case["rig"]["measured"]["volume_mm3"].as_f64()) {
-                        (Some(want), _) => truth_line(v, want, &tol, row),
+                        (Some(want), _) => {
+                            let name = key.rsplit('/').next().unwrap_or(key);
+                            let coarse = wide_truths::only_bounds(name, &want.into(), &tol);
+                            truth_line(v, want, &tol, row, coarse)
+                        }
                         (None, _) if let Some(Ok((base, upper))) = grown => {
                             if increase_met(base, upper, v) {
                                 "built truth".to_owned()
@@ -832,6 +839,13 @@ struct ResultTruth {
 /// and what lies over its section between the end walls, `30 + z` long at `z`, is 16.939741210 of the
 /// 144533.333333333.
 const RESULT_TRUTHS: &[ResultTruth] = &[
+    // t_fillets `TRUTHS`, with its derivation
+    ResultTruth {
+        case: "fillets/12342-round-wall-and-ledge-edges-r5-refused",
+        volume: 9_259.397581,
+        rel: 1e-8,
+        row: "PF7336",
+    },
     ResultTruth {
         case: "booleans/831-tapered-extrude-text-glyph",
         volume: 27.268_503_42,
@@ -1080,14 +1094,18 @@ const REPLACED_RANGES: &[(&str, [f64; 2])] = &[
 /// The relative tolerance a [`ResultTruth`] is judged to: the tighter of the case's own
 /// (`tolerance.rel`) and the ruling's.
 fn tighter(tol: &Json, rel: f64) -> f64 {
-    tol["rel"].as_f64().map_or(rel, |r| r.min(rel))
+    match Tolerance::read(tol) {
+        Tolerance::Rel(r) => r.min(rel),
+        Tolerance::Abs(_) => rel,
+    }
 }
 
 /// A result's line against a volume truth: `built truth` (with the ruling's row, if any)
-/// within `tol`, else `differs truth` and the bucket.
-fn truth_line(v: f64, want: f64, tol: &Json, row: Option<&str>) -> String {
+/// within `tol` (`built bounded` where the truth is `coarse`), else `differs truth` and the bucket.
+fn truth_line(v: f64, want: f64, tol: &Json, row: Option<&str>, coarse: bool) -> String {
     if within(v, want, tol) {
-        row.map_or_else(|| "built truth".to_owned(), |r| format!("built truth {r}"))
+        let word = if coarse { "bounded" } else { "truth" };
+        row.map_or_else(|| format!("built {word}"), |r| format!("built {word} {r}"))
     } else {
         format!("differs truth {}", bucket(rel(v, want)))
     }
@@ -2183,7 +2201,7 @@ fn a_bent_seam_sheet_thickens_under_every_mode() {
 fn a_result_truth_is_judged_after_the_result_and_check_gates() {
     let t = &RESULT_TRUTHS[0];
     let tol = serde_json::json!({ "rel": t.rel });
-    let judge = |found: &[f64]| truth_line(found.iter().sum(), t.volume, &tol, Some(t.row));
+    let judge = |found: &[f64]| truth_line(found.iter().sum(), t.volume, &tol, Some(t.row), false);
     let fails = "check-fails #0 blend_dropping FacesCross".to_owned();
     assert_eq!(
         graded(&[Some(t.volume)], Some(fails.clone()), None, judge),

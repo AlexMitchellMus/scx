@@ -53,10 +53,9 @@ const OVER: f64 = 15.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Across {
     Chamfer,
-    /// A round picked alone: past the wall's thickness it keeps the ceiling's far edge.
+    /// A round: past the wall's thickness it keeps the ceiling's far edge, whatever else is
+    /// picked (row `PF7336`).
     Round,
-    /// A round picked with another edge: it rolls past that edge.
-    Rolled,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -125,12 +124,7 @@ impl Window {
         let end = d.min(WALL);
         let h = |x: f64| height(d, across, x);
         // where the section is as high as the wall over the window
-        let top = if across == Across::Rolled {
-            d - (d * d - (d - OVER) * (d - OVER)).sqrt()
-        } else {
-            d - OVER
-        };
-        let top = if d > OVER { top } else { 0.0 };
+        let top = if d > OVER { d - OVER } else { 0.0 };
         let mut cuts = [0.0, self.at.min(end), top.clamp(0.0, end), end];
         cuts.sort_by(f64::total_cmp);
         let f = |t: f64| {
@@ -172,7 +166,6 @@ fn height(d: f64, across: Across, x: f64) -> f64 {
         Across::Chamfer => (d - x).min(OVER),
         Across::Round if d > WALL => round((d * d - (d - WALL) * (d - WALL)).sqrt()),
         Across::Round => round(d),
-        Across::Rolled => round(d).min(OVER),
     }
 }
 
@@ -1330,19 +1323,19 @@ fn both_outer_edges_of_a_window_end_alike_in_either_order() {
     let (top, bottom) = ([0.0, 0.0, CEILING], [0.0, 0.0, 15.0]);
     let mut wrong = Vec::new();
     for (m, at, k, [chamfer, round]) in [
-        (-1.5, 1.0, 0.3, [574.6, 283.05247]),
-        (-0.2, 2.6, 1.05, [619.2, 301.46618]),
+        (-1.5, 1.0, 0.3, [574.6, 215.17928]),
+        (-0.2, 2.6, 1.05, [619.2, 227.83253]),
     ] {
         let w = Window { m: [m; 2], at, k };
         // the closed form itself, against the row's figures
-        for (across, want) in [(Across::Chamfer, chamfer), (Across::Rolled, round)] {
+        for (across, want) in [(Across::Chamfer, chamfer), (Across::Round, round)] {
             assert!((2.0 * w.taken(5.0, across, false) - want).abs() < 1e-5);
         }
         let b = w.body();
         for d in [5.0, 14.0, 15.5, 16.0] {
             for is_round in [false, true] {
                 let across = if is_round {
-                    Across::Rolled
+                    Across::Round
                 } else {
                     Across::Chamfer
                 };

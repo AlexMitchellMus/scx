@@ -637,6 +637,13 @@ pub enum ShellWhy {
         /// The floor that lands.
         face: FaceId,
     },
+    /// A pocket with a thread whose turns run into each other at this wall (row `PF10713`,
+    /// `crate::thread_bands`), where the pocket's filling is not read as that thread: its grown
+    /// groove may not be taken off in bands, and no other way gives it.
+    ThreadTurnsMeet {
+        /// One of the thread's flanks.
+        face: FaceId,
+    },
     /// Open faces beside each other are one ball in pieces, each held as a net or a sphere of its own,
     /// and this one could not be put on the sphere of the others (row `PF7670`): opened apart, the
     /// cavity would end on each alone, a sound solid with a wrong volume.
@@ -1585,6 +1592,7 @@ impl scx_brep::Located for ShellWhy {
             Self::RimSplits { face }
             | Self::OpeningLost { face }
             | Self::LandedCut { face }
+            | Self::ThreadTurnsMeet { face }
             | Self::SplitBall { face } => face.loci(),
             Self::OverhangsRound { vertex } => vertex.loci(),
             Self::Shells | Self::NoCavity => Vec::new(),

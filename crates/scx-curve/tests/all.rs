@@ -31,6 +31,7 @@ mod projected;
 mod property_truth;
 mod pt43_truth;
 mod ray_nearest;
+mod repin_c39;
 mod sc_d6b_meetings;
 mod sc_d8_ellipse_closest;
 mod sc_delta_line_within;

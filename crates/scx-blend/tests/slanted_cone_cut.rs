@@ -187,3 +187,72 @@ fn both_edges_chamfer() {
         }
     }
 }
+
+/// The cone cut by `z = 12 - t y`, clear of its base, its wall's seam at `seam` degrees, and the
+/// slanted rim. The cut's lowest place on the wall is over `y > 0`, at 90 degrees.
+fn clear_of_the_base(t: f64, seam: f64) -> (Brep, [f64; 3]) {
+    let (sin, cos) = fmath::sin_cos(seam.to_radians());
+    let up = frame([0.0; 3], [0.0, 0.0, 1.0], [cos, sin, 0.0]);
+    let tan = fmath::tan(20f64.to_radians());
+    let cone = with_cx(|cx| {
+        scx_make::cone(&up, [mm(20.0), mm(20.0 - 25.0 * tan)], mm(25.0), cx)
+            .unwrap()
+            .body
+    });
+    let along = frame([-40.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let above = polygon(&[
+        [-40.0, 12.0 + 40.0 * t],
+        [40.0, 12.0 - 40.0 * t],
+        [40.0, 60.0],
+        [-40.0, 60.0],
+    ]);
+    let y = -(20.0 - 12.0 * tan) / (1.0 + t * tan);
+    let body = cut(&cone, &extrude_in(&along, above, vec![], 0.0, 80.0));
+    (body, [0.0, y, 12.0 - t * y])
+}
+
+/// `at` rounded by `r` in both modes, sound and with the volume `truth`: an integral apart from
+/// any kernel, the wedge past the ball over the normal planes of the ball's centre curve, cut off
+/// at the base. Settled to 1e-6; the round's net may stand 5e-5 of volume off. The import check:
+/// the full one leaves two nets that meet along a tangent line undecided.
+fn rounds_past_the_base(b: &Brep, at: [f64; 3], (r, truth): (f64, f64), what: &str) {
+    let rim = edges(b, &[at]);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let what = format!("{what}, {proofs:?}, r {r}");
+        let out = blended(b, &rim, ball(r), proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Import).unwrap());
+        assert!(
+            report.list.is_empty() && report.class == scx_check::Class::Solid,
+            "{what}: {report:?}"
+        );
+        let v = vol(&out);
+        assert!((v - truth).abs() < 5e-5, "{what}: {v}");
+    }
+}
+
+/// Row `PF8924`: the rim comes down to 0.5 over the base's and its round runs past that one, so
+/// the base cuts it off between two places where the cut is tangent to the base's rim (at 84.85
+/// and 95.15 degrees for `r` 2). The wall's seam splits both rims: opposite the cut (270), square
+/// to it, between the two places and beside each, the body is the same. At 20 degrees the coordinates'
+/// last bits open a second crossing 1.4e-5 from the cut's end (row `PF11063`).
+#[test]
+fn a_round_past_the_base_s_rim_builds_wherever_the_seam_is() {
+    for seam in [270.0, 180.0, 20.0, 85.0, 90.0, 95.0, 95.2] {
+        let (b, at) = clear_of_the_base(0.575, seam);
+        rounds_past_the_base(&b, at, (2.0, 11_211.688_680), &format!("seam {seam}"));
+    }
+}
+
+/// Row `PF8923`: the same with every face an exact net. The round's run crosses the wall's seam
+/// on the net, and its trace owes a proof there; so does its own net.
+#[test]
+fn a_round_past_the_base_s_rim_builds_on_nets() {
+    for seam in [0.0, 95.0] {
+        let (b, at) = clear_of_the_base(0.575, seam);
+        let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap();
+        assert!(twin.kept.is_empty(), "{:?}", twin.kept);
+        for size in [(2.0, 11_211.688_680), (3.0, 11_148.419_025)] {
+            rounds_past_the_base(&twin.body, at, size, &format!("nets, seam {seam}"));
+        }
+    }
+}

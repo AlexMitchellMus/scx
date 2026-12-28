@@ -13,6 +13,7 @@
 //! - [`parse_as`] with [`ParseOptions::taking_cut_off`] reads the whole records of a text that
 //!   ends early, and says so ([`Exchange::ends_early`]).
 //! - [`Writer`] builds a DATA section instance by instance, sharing identical ones.
+//! - [`links::Resolver`] follows entity references through caller-supplied exchanges.
 //! - [`units::context`] reads a representation context's units.
 //!
 //! Clause numbers (§) are those of ISO 10303-21:2016 (edition 3) unless another part is named.
@@ -21,6 +22,7 @@
 
 pub mod error;
 pub mod exchange;
+pub mod links;
 pub mod parse;
 pub mod part42;
 pub mod product;

@@ -141,6 +141,7 @@ use std::sync::Arc;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Proofs};
+use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -486,7 +487,8 @@ fn offset_ending(
 /// halved where the enclosure does not prove them, down to `2^-10` of the way: past a fold the
 /// offset is no surface to continue onto. An edge that needs more finds the net ends short.
 ///
-/// The work charged is one unit a step.
+/// The work charged is one unit a step, and one for every [`CONTROLS`] of the continued meridian,
+/// whether it is taken or not ([`on_its_side`]).
 ///
 /// # Errors
 ///
@@ -578,16 +580,105 @@ pub fn continued_along_meridian(
         };
         Arc::new(g.restrict(&cut).map_err(RevolvedError::Net)?)
     };
-    // The offset reads the generator's half-plane off its controls ([`Meridian::new`]), which
-    // may pass the axis where the curve itself does not: no continuation there.
-    let clear = as_read(&made).is_some_and(|r| {
-        r.profile
-            .points()
-            .iter()
-            .all(|p| (Point3::from_array(*p) - read.centre).dot(read.x) >= 0.0)
-    });
+    let clear = match as_read(&made) {
+        Some(r) => on_its_side(&r, &read, budget, stop)?,
+        None => false,
+    };
     let base = if clear { Surface::Nurbs(made) } else { source };
     Ok(Some((base, turn, owed)))
+}
+
+/// The controls of a meridian [`on_its_side`] reads for one unit of work.
+const CONTROLS: usize = 64;
+
+/// Whether the offset may be made of the continued net `made`: its meridian's controls stand on the
+/// near side of the axis of `source`, the net continued. The offset reads the half-plane off them
+/// ([`Meridian::new`]), and they may pass the axis where the curve itself does not.
+///
+/// An end that is a pole stands off the axis by a rounding, on either side of it (row PF10695), so
+/// an end control alone may pass it, under two conditions.
+///
+/// - It passes the axis by no more than the rounding of a point placed from the axis's. Far from the
+///   origin that is more than [`Meridian::new`] takes for a pole: 4e-6 mm for a net of 10 mm at
+///   `2^30`, against 1e-8.
+/// - It is an end [`Meridian::new`] takes for a pole, with half its allowance. What is tested there
+///   is not the control but the point the curve is evaluated to at the end, which far from the origin is
+///   off the control by the rounding of the product by its weight and of the division. So both are
+///   held to it, the point as the offset will compute it ([`end_slope`]), about the axis it will read. An
+///   end that may not pass is not continued.
+///
+/// Where the meridian meets the axis square at such an end, the offset has a pole there: the end is
+/// put on the axis, and how far the net's own points there are from it is in the bound
+/// ([`normals`], `Off::moved`). An apex, which does not meet it square, goes the way of every apex: its
+/// offset is cut where it crosses the axis, refused, or left off it as a rim (module docs, "A rim").
+///
+/// The work charged is one unit for every [`CONTROLS`] read, and as many again to read the end's
+/// point where a control has passed the axis within the first condition.
+fn on_its_side(
+    made: &NurbsRevolution,
+    source: &NurbsRevolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halted> {
+    let points = made.profile.points();
+    let last = points.len().saturating_sub(1);
+    // the longest reach from the source's centre and from the net's own, and the ends past the
+    // axis: how far past, and how far from the net's own axis
+    let (mut from_source, mut from_own) = (0.0_f64, 0.0_f64);
+    let (mut low, mut high) = ((0.0_f64, 0.0_f64), (0.0_f64, 0.0_f64));
+    for (block, some) in points.chunks(CONTROLS).enumerate() {
+        stop.check().map_err(|_| Halted::Stopped)?;
+        budget.charge(1).map_err(|_| Halted::Exhausted)?;
+        for (j, p) in (block * CONTROLS..).zip(some) {
+            let p = Point3::from_array(*p);
+            let (off, own) = (p - source.centre, p - made.centre);
+            from_source = from_source.max(off.length());
+            from_own = from_own.max(own.length());
+            let out = off.dot(source.x);
+            if out >= 0.0 {
+                continue;
+            }
+            if j != 0 && j != last {
+                return Ok(false);
+            }
+            let end = if j == 0 { &mut low } else { &mut high };
+            *end = (-out, (own - made.z * own.dot(made.z)).length());
+        }
+    }
+    let rounding = gamma(32) * (source.centre.to_vec().length() + from_source);
+    let pole = 0.5 * PLANE * from_own;
+    let near = |(out, radius): (f64, f64)| out <= rounding && radius <= pole;
+    if !(near(low) && near(high)) {
+        return Ok(false);
+    }
+    let ends = [(low, Approach::Above), (high, Approach::Below)];
+    if ends.iter().all(|((out, _), _)| *out == 0.0) {
+        return Ok(true);
+    }
+    for _ in points.chunks(CONTROLS) {
+        stop.check().map_err(|_| Halted::Stopped)?;
+        budget.charge(1).map_err(|_| Halted::Exhausted)?;
+    }
+    let Ok(r) = made.revolution() else {
+        return Ok(false);
+    };
+    let range = r.profile.range;
+    Ok(ends.into_iter().all(|((out, _), side)| {
+        let s = match side {
+            Approach::Above => range.min(),
+            Approach::Below => range.max(),
+        };
+        out == 0.0
+            || r.radial(end_slope(&r.profile, s, side).0 - r.origin)
+                .length()
+                <= pole
+    }))
+}
+
+/// A generator's point and first derivative at `s` in `f64`, the span at a break picked by `side`.
+fn end_slope(profile: &Profile, s: f64, side: Approach) -> (Point3, Vec3) {
+    let g = profile.point_on(D1::u(s), s, side);
+    (g.map(|c| c.v), g.map(|c| c.du).to_vec())
 }
 
 /// Why [`reach`] ended before it was done.
@@ -1106,8 +1197,7 @@ impl<'a> Meridian<'a> {
     /// The generator's point and first derivative at `s` in `f64`, the span at a break picked
     /// by `side`.
     fn slope(&self, s: f64, side: Approach) -> (Point3, Vec3) {
-        let g = self.profile.point_on(D1::u(s), s, side);
-        (g.map(|c| c.v), g.map(|c| c.du).to_vec())
+        end_slope(self.profile, s, side)
     }
 
     /// The pole the offset has at `s`, if `s` is an end on the axis.

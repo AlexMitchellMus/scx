@@ -119,7 +119,9 @@ impl core::error::Error for WriteError {}
 /// Why [`read`] gave no model: where, and what is wrong there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReadError {
-    /// Where, as `faces[3].loops` (empty for the model itself or for text that is not JSON).
+    /// A field path such as `faces[3].loops`, empty for the model itself or for invalid JSON.
+    /// For [a repeated key](ReadCause::DuplicateKey), `byte N` gives the zero-based offset
+    /// of the second key's opening quote in the input.
     pub at: String,
     /// What is wrong there.
     pub cause: ReadCause,
@@ -1014,9 +1016,13 @@ impl Parser<'_> {
                     if self.peek() != Some(b'"') {
                         return Err(self.syntax("a key"));
                     }
+                    let offset = self.pos;
                     let key = self.string()?;
                     if fields.iter().any(|m| m.key == key) {
-                        return fail("", ReadCause::DuplicateKey(key));
+                        return Err(ReadError {
+                            at: format!("byte {offset}"),
+                            cause: ReadCause::DuplicateKey(key),
+                        });
                     }
                     self.space();
                     self.eat(b':', "`:`")?;

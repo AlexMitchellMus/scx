@@ -47,7 +47,7 @@ use std::f64::consts::{PI, TAU};
 
 use scx_algo::error::EvalError;
 use scx_algo::local_solve1d::{LocalSolve1d, Outcome};
-use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -310,6 +310,18 @@ impl PropertyError {
             Self::Exhausted(_) => "property_exhausted",
             Self::Stopped => "property_stopped",
         }
+    }
+}
+
+impl From<Exhausted> for PropertyError {
+    fn from(e: Exhausted) -> Self {
+        Self::Exhausted(e)
+    }
+}
+
+impl From<Stopped> for PropertyError {
+    fn from(_: Stopped) -> Self {
+        Self::Stopped
     }
 }
 

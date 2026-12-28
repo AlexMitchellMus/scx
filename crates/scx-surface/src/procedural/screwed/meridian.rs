@@ -39,7 +39,7 @@
 
 use core::f64::consts::TAU;
 
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::certified::{UNIT, gamma};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
@@ -281,7 +281,10 @@ impl Separator<'_> {
             return Ok(None);
         }
         let range = Ivl::new(-past, 1.0 + past);
-        let root = |radius| flank.inverse(range, Affine::fixed(radius), Ivl::from(0.0));
+        let root = |radius| {
+            let budget = &mut Budget::unlimited();
+            flank.inverse(range, Affine::fixed(radius), Ivl::from(0.0), budget)
+        };
         let (root_a, root_b) = (root(self.radii[0])?, root(self.radii[1])?);
         let range = root_a.hull(root_b);
         let phase = section.meridian_bounds(range.lo, range.hi, radial)?.phase;
