@@ -28,7 +28,7 @@ fn segment(a: [f64; 2], b: [f64; 2]) -> UseGeom {
 }
 
 /// Each side of the box, run either way, whole and in part (from a third of it to its end): the
-/// side, and the ends bit for bit the segment's own points. One weight on both points cancels.
+/// side, and the ends bit for bit the segment's own points.
 #[test]
 fn a_segment_on_a_side_is_that_side_with_its_own_ends() {
     let [[u0, u1], [v0, v1]] = BOX;
@@ -48,11 +48,9 @@ fn a_segment_on_a_side_is_that_side_with_its_own_ends() {
             [part[0], a[1]]
         };
         for (from, to) in [(a, b), (b, a), (part, b), (b, part)] {
-            for w in [None, Some(vec![2.5, 2.5])] {
-                let g = spline(1, &[from, to], w, [3.0, 5.0]);
-                assert_eq!(side_in(BOX, &g), Some(side), "{from:?} {to:?}");
-                assert_eq!(pcurve_ends(&g, axis), Some([from[along], to[along]]));
-            }
+            let g = segment(from, to);
+            assert_eq!(side_in(BOX, &g), Some(side), "{from:?} {to:?}");
+            assert_eq!(pcurve_ends(&g, axis), Some([from[along], to[along]]));
         }
     }
 }
@@ -74,7 +72,7 @@ fn a_part_of_a_segment_ends_where_the_line_does() {
 }
 
 /// No side: a point one rounding off it at either end, a segment across the box, one point
-/// twice, three points on the side, a degree of 2, and two points of uneven weights.
+/// twice, three points on the side, a degree of 2, and two points of weights, even or not.
 #[test]
 fn no_other_spline_is_a_side() {
     let [[u0, _], [v0, v1]] = BOX;
@@ -91,7 +89,38 @@ fn no_other_spline_is_a_side() {
         spline(1, &[on[0], [0.2, 0.5], on[2]], None, [0.0, 1.0]),
         spline(2, &on, None, [0.0, 1.0]),
         spline(1, &[on[0], on[2]], Some(vec![1.0, 2.0]), [0.0, 1.0]),
+        spline(1, &[on[0], on[2]], Some(vec![1.0, 1.0]), [0.0, 1.0]),
     ] {
         assert_eq!(side_in(BOX, &g), None, "{g:?}");
     }
+}
+
+/// A rational segment is evaluated from its weighted points over its weights. Its control points
+/// on the side, one weight on both, do not put the curve there: `1.7500000000000002 * 2.5 / 2.5`
+/// is `1.7500000000000004`. And two weighted points that differ can both divide to the side's
+/// coordinate. Neither is the side.
+#[test]
+fn a_rational_segment_is_no_side_even_under_one_weight() {
+    let at = 1.75_f64.next_up();
+    let domain = [[at, 3.0], [0.0, 1.0]];
+    let g = spline(1, &[[at, 0.0], [at, 1.0]], Some(vec![2.5, 2.5]), [0.0, 1.0]);
+    let UseGeom::Pcurve { curve, .. } = &g else {
+        unreachable!()
+    };
+    for t in [0.0, 1.0] {
+        assert_eq!(curve.point(t).x, at.next_up());
+    }
+    assert_eq!(side_in(domain, &g), None);
+
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let weighted = vec![[2.500_000_000_000_001, 0.0], [2.500_000_000_000_001_3, 2.5]];
+    assert_ne!(weighted[0][0], weighted[1][0]);
+    let c = NurbsCurve::from_homogeneous(knots, weighted, vec![2.5, 2.5]).unwrap();
+    let at = 1.0_f64.next_up().next_up();
+    assert_eq!(c.points(), [[at, 0.0], [at, 1.0]]);
+    let g = UseGeom::Pcurve {
+        curve: Curve2::Nurbs(Arc::new(c)),
+        interval: Extent1d::new(0.0, 1.0).unwrap(),
+    };
+    assert_eq!(side_in([[at, 3.0], [0.0, 1.0]], &g), None);
 }

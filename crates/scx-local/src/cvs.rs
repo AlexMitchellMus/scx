@@ -466,7 +466,7 @@ pub(crate) fn zone(body: &Brep) -> f64 {
 }
 
 /// The side of the box `domain` (`[[u0, u1], [v0, v1]]`) a use's pcurve runs along: an
-/// axis line whose fixed coordinate is a side's, exactly. A segment written as a spline
+/// axis line whose fixed coordinate is a side's, exactly. A segment written as a polynomial spline
 /// ([`scx_nurbs::NurbsCurve::segment`], as solidcore's records hold a straight pcurve) is that
 /// line where both its points have the side's coordinate (PF11328). The pin's `side_in`, which
 /// takes a polynomial spline of any degree with every control point there.
