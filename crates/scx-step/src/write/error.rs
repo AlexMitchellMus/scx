@@ -1096,6 +1096,8 @@ pub enum WriteError {
     },
     /// The exchange structure refused an instance.
     Exchange(Box<P21Error>),
+    /// The points file would have an invalid name or the model's own name.
+    PointFileName,
     /// The name of a file of [`write_files`](crate::write::write_files) is missing, is another
     /// file's too, or is no plain path below the structure file's folder
     /// ([`Location::Marked`](crate::external::Location::Marked)).
@@ -1239,6 +1241,7 @@ impl WriteError {
             | Self::ChildDensity { .. }
             | Self::Recursive
             | Self::DrawnPart { .. }
+            | Self::PointFileName
             | Self::FileName { .. }
             | Self::Unnamed(_)
             | Self::Attribute { .. }
@@ -1269,6 +1272,7 @@ impl WriteError {
             Self::ChildDensity { .. } => "step_write_child_density",
             Self::DrawnPart { .. } => "step_write_drawn_part",
             Self::Recursive => "step_write_recursive",
+            Self::PointFileName => "step_write_point_file_name",
             Self::FileName { .. } => "step_write_file_name",
             Self::Standard { .. } => "step_write_standard",
             Self::Curve { cause, .. } => cause.name(),
@@ -1393,6 +1397,9 @@ impl fmt::Display for WriteError {
                 "STEP has no agreed text for the dimensioning standard `{}` of part {part}",
                 standard.edition().unwrap_or_else(|| standard.product())
             ),
+            Self::PointFileName => {
+                f.write_str("the points file needs a plain name distinct from the model")
+            }
             Self::FileName { part } => {
                 match part {
                     Some(part) => write!(f, "the file name of part {part}")?,
@@ -1627,6 +1634,7 @@ impl scx_brep::Located for WriteError {
             | Self::ChildDensity { .. }
             | Self::DrawnPart { .. }
             | Self::Recursive
+            | Self::PointFileName
             | Self::FileName { .. }
             | Self::Standard { .. }
             | Self::Curve { .. }
