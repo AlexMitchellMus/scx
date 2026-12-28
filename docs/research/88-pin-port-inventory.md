@@ -177051,3 +177051,37 @@ A plane that clips a ring just inside the circle where the ring runs into its ta
 - **Measured:** 74 rounds on wedges (ribs, open grooves, pockets; slanting ends, unequal walls, tips down to a ball of 8.25e-5) against an integral of the cone, all within 3e-8 mm³; rings of five sizes at 17 seam angles, rib and groove, both orders of the walls: 312 of 340 are built and right, the other 28 are the seams below.
 - **Left:** two seams between one and two resolutions apart on the rail are refused by name (`SeamUndecided`, `TooLarge`). The pin builds a ring 10 to 14 with its seams 1.26e-5 mm apart, and refuses the same ring with the seams 0.0006 to 180 degrees apart, all of which scx builds. Leaning walls that run together, middle faces with an opening and rings in parts are refused by name.
 - Tests: `full_wedge_ring.rs`, `full_round.rs`, `full_faces.rs`. sampled: none new. retries: none.
+
+## PF11279 as built (12-28): triangles the waist's frame turned over are laid right
+
+- **Before:** 21 of 60 rounds between nearly equal crossed cylinders (radius 25 against 24.99 to 25.01, turned 0 to 90 degrees, round 2, chord 0.1, angle 0.3) were refused `Defect(Folded)`, and 25 of 60 with PR #575. Neither the 16 mends of a fold (`UNFOLDS`) nor the 16 cut rounds (`CUT_ROUNDS`) ran out: the face was refused in its second to seventh round, because a point to be put in was there already.
+- **Cause:** the frame stretched at a waist (PF9977) is straight only between two of its lines. A side across a line bends in `uv` there. Of points nearly in line on both sides of a line, the middle one can lie left of the long side in the frame and right of it in `uv`: the triangle is turned over on the surface, over the ones across that side. In three of the 21 it ran the right way round in `uv` and was so flat there that it faced away on the surface all the same. Its centroid in `uv` lies outside it in the frame, so put in it splits another triangle and is asked for again. `chart.rs` said that a triangulation in the frame is one in `uv`; that holds only for the even frame.
+- **Now** (scx-tess `curved.rs`, for a proved face in a warped frame):
+  - `turn_right`: a triangle that runs the wrong way round in `uv` (exact test) or faces away from the surface, and that its bound refuses, is taken out with the triangles it lies over, and the hole is filled from its corner (`hole_at`). Every new triangle runs the right way round in both senses. One flip is a hole of two; where the corner has passed the next triangle too, that one goes as well.
+  - Where the hole runs into an edge whose chord sags past the corner, that edge is cut (`chords_past`, which did so only for a triangle's own side).
+  - `centroid_in`: the point put in is the centroid in `uv` where the frame has it inside the triangle, else the frame's own. So it always splits its triangle. That is for five or more points nearly in line, where no hole from one corner exists.
+- **It ends:** each hole leaves one wrong triangle fewer at least, and the triangles tried and taken out in a call are together no more than the face has. Both are paid and `stop` is asked at each.
+- **No limit and no size changed.** A face in an even frame does nothing new. A sampled drawing is as it was (60 of 60 `display_plan`s under Sample the same); there `lay_ears` handles its own warped frame.
+- **Compared, one binary with the cure on and off:**
+
+| radius | meshed before | now | with PR #575 | triangles before | now |
+|---|---|---|---|---|---|
+| 24.99 | 3 of 5 | 5 | 5 | 20,328 to 28,716 | 20,250 to 28,716 |
+| 24.997 | 4 | 5 | 5 | 20,752 to 37,118 | 20,694 to 37,118 |
+| 24.998 | 4 | 5 | 5 | 19,516 to 31,522 | 19,456 to 31,522 |
+| 24.9985 | 3 | 5 | 5 | 23,162 to 33,792 | 22,248 to 33,792 |
+| 24.999 | 5 | 5 | 5 | 24,884 to 39,986 | 24,866 to 39,986 |
+| 24.9992 | 4 | 5 | 5 | 26,414 to 36,600 | 26,394 to 36,598 |
+| 24.9995 | 0 | 5 | 5 | - | 24,846 to 34,684 |
+| 25.0005 | 1 | 5 | 5 | 28,782 | 28,758 to 32,646 |
+| 25.001 | 3 | 5 | 5 | 28,888 to 44,164 | 28,888 to 44,164 |
+| 25.002 | 3 | 5 | 5 | 24,012 to 32,398 | 24,012 to 32,384 |
+| 25.003 | 4 | 5 | 5 | 23,730 to 31,180 | 23,706 to 31,176 |
+| 25.01 | 5 | 5 | 5 | 21,560 to 30,592 | 21,506 to 30,592 |
+| all | 39 of 60 | 60 | 60 | | |
+
+- **A second table** (24.95, 24.995, 24.9999, 25.0001, 25.005, 25.05; turned 0, 10, 60; chords 0.03 and 0.3), 30 meshes: 28 before, 30 now, none lost, the same count of triangles in 27 of the 28 and two fewer in the other. Three bodies of it (24.9999 at 0 and 60, 25.0001 at 10) are not built at all, before the mesher: not looked into.
+- Every mesh: each face covered, closed, no fold, no corner normal past the angle, within its chord. Of the 39 that meshed before none is lost, and none has more triangles (0.4 % fewer at most: a hole filled where a point was put in).
+- pin: no code of it is ported; it has no stretched frame. sampled: none. retries: none. splits: none.
+- slow-downs: 4 to 8 % more instructions for meshing such a body (24.99 at 1 degree: 4,954M to 5,368M; 24.999 at 0: 11,988M to 12,761M), one orientation test and one normal for each triangle not read before; none on a face in an even frame. Work paid: 1.09 to 1.31 times, 1.21 in the mean (a unit a triangle and round, and one for each tried or taken out).
+- Tests: `triangles_the_warp_turned_over_are_laid_right`, `a_point_put_in_lies_inside_its_triangle_in_the_frame` (scx-tess), three more bodies in `rounded_junction_of_nearly_equal_cylinders_meshes` (scx-blend), all three refused before.
