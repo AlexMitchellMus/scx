@@ -360,6 +360,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`band-loses-an-entry`](#band-loses-an-entry): a banded system loses an entry outside its band and is solved as if it were not there.
 - [`infinite-pivot-solved-as-zero`](#infinite-pivot-solved-as-zero): a banded system with an infinite pivot gets the solution zero.
 - [`non-finite-input-answered`](#non-finite-input-answered): NaN and infinite inputs get an ordinary-looking answer.
+- [`integral-to-infinity-read-as-zero`](#integral-to-infinity-read-as-zero): an integral with one infinite end, or from minus to plus infinity, is 0, with no error.
 - [`nan-depends-on-argument-order`](#nan-depends-on-argument-order): whether a NaN survives a maximum, a minimum or a box depends on the order of the arguments.
 - [`interval-overflow-passes-exclusion`](#interval-overflow-passes-exclusion): an interval that overflows becomes NaN, so a test meant to rule something out passes wrongly.
 - [`small-arcs-lose-accuracy`](#small-arcs-lose-accuracy): arcs, fillet centres and unit directions in 2-D are refused or wrong for small or thin input.
@@ -3535,6 +3536,17 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx: refuses, or gives the exact answer.
 - Evidence: `pin_defects::e3_intersect_line`, `e3_line_hit_count`, `pb_intersect_line`, `e1_intersect_periodic`, `mx_eigen`, `pb_basis`, `pb_expand_union`, `e1_point_inversion`, `tr_concat`, `gu_sort`, `tr_is_regular`.
 - Seen: current pin.
+
+### `integral-to-infinity-read-as-zero`
+
+**An integral with one infinite end, or from minus to plus infinity, is 0, with no error.**
+
+- Input: `mass::integrator::integrate` of `e^-t` from 0 to infinity. Also `OdeIntegrator::integrate` over the same range.
+- Truth: 1. The integral of 1 over the same range has no finite value. No finite number of steps reaches the end, so the integrator can only refuse it.
+- solidcore (by reading, mass/integrator.rs; run on scx's copy of the file, `pin_integrator.rs`): 0, and the integrand is not evaluated. The early return for two ends that are the same comes before the test for a control that is not finite. The scaled zero of `are_same` is infinite where an end is, so any finite number and infinity are the same. Two equal infinite ends and a NaN end are refused.
+- scx: refuses each end that is not finite, before the early return.
+- Evidence: scx-algo `ode::tests::an_end_that_is_not_finite_is_refused`; `odes::pinf` gives the difftest `t_ode` the refusal as the truth.
+- Row: none (scx right). Seen: current pin.
 
 ### `nan-depends-on-argument-order`
 

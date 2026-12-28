@@ -424,7 +424,9 @@ pub mod s {
 /// The pin's integrator with `fmath::powf` for the platform's `powf` in its two step
 /// factors (`pin_integrator.rs`, its derived copy; every other line is the pin's), behind
 /// the same signature as [`s`]: the oracle for the inputs on which the platform's last bit
-/// of `powf` moves the pin's steps (`t_ode`'s `ode_diff!`, the truth of every run). Use as `m` (`m::od::...`).
+/// of `powf` moves the pin's steps (`t_ode`'s `ode_diff!`, the truth of every run). An
+/// infinite end is refused here, where the pin answers 0
+/// (`bug:integral-to-infinity-read-as-zero`). Use as `m` (`m::od::...`).
 pub mod pinf {
     #[allow(clippy::all, clippy::pedantic, dead_code, unused_imports)]
     mod pin {
@@ -466,9 +468,23 @@ pub mod pinf {
     pub mod od {
         use super::pin::{self as integrator, OdeIntegrator, OdeOptions};
         use crate::odes::{Cfg, Fp, Integral, Rec, Stepped};
+        use crate::pin_err::PinError;
+
+        /// The pin's own refusal of a control that is not finite, for an infinite end: its
+        /// early return for a range of no length answers 0 before that test is made.
+        fn finite_ends(a: f64, b: f64) -> Result<(), Fp> {
+            if a.is_infinite() || b.is_infinite() {
+                return Err(Fp::Local(PinError::InvalidInput {
+                    operation: "mass::integrator",
+                    reason: "non-finite integration control",
+                }));
+            }
+            Ok(())
+        }
 
         pub fn integrate<const N: usize>(c: &Cfg<N>, rec: &mut Rec) -> Integral<N> {
             let ode = OdeIntegrator::new(c.max_steps, c.tiny).map_err(Fp::Local)?;
+            finite_ends(c.x1, c.x2)?;
             let mut values = [0.0; N];
             let counts = ode
                 .integrate(
@@ -525,6 +541,7 @@ pub mod pinf {
             rate: Option<f64>,
             rec: &mut Rec,
         ) -> Result<f64, Fp> {
+            finite_ends(a, b)?;
             if rounding.is_none() && rate.is_none() {
                 integrator::integrate(a, b, accuracy, |t| rec.call1(t)).map_err(Fp::Local)
             } else {

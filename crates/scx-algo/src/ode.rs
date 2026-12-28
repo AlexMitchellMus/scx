@@ -238,7 +238,8 @@ impl<const N: usize> OdeIntegrator<N> {
     /// step budget above [`MAX_STEPS`], a `tiny` that is not finite, more than
     /// [`MAX_COMPONENTS`] components, controls that are not finite (a NaN accuracy, a rate
     /// that is not a finite non-negative number), a NaN scale floor and rounding bounds that
-    /// are not finite and non-negative.
+    /// are not finite and non-negative. An end that is not finite is refused before the early
+    /// return.
     pub fn integrate<E, F>(
         &self,
         x1: f64,
@@ -255,6 +256,10 @@ impl<const N: usize> OdeIntegrator<N> {
         if N > MAX_COMPONENTS {
             return Err(invalid("too many components"));
         }
+        // before `are_same`, whose scaled zero is infinite where an end is
+        if !(x1.is_finite() && x2.is_finite()) {
+            return Err(invalid("non-finite integration control"));
+        }
         let mut counts = StepCounts::default();
         if are_same(x1, x2) || are_same(self.initial_step, EFF_ZERO) {
             return Ok(OdeSolution {
@@ -262,7 +267,7 @@ impl<const N: usize> OdeIntegrator<N> {
                 counts,
             });
         }
-        if ![x1, x2, self.initial_step, self.minimum_step]
+        if ![self.initial_step, self.minimum_step]
             .iter()
             .all(|v| v.is_finite())
             || self.accuracy.is_nan()
@@ -839,8 +844,8 @@ impl Quadrature {
     /// `∫_a^b g(t) dt`. Intervals shorter than `EFF_ZERO` return zero without evaluating
     /// `g`.
     ///
-    /// Any error of [`OdeIntegrator::integrate`] (an integrand error, a non-finite sample
-    /// or control, unachievable accuracy, step underflow below the minimum step `(b - a)
+    /// Any error of [`OdeIntegrator::integrate`] (an integrand error, a non-finite sample,
+    /// end or control, unachievable accuracy, step underflow below the minimum step `(b - a)
     /// 1e-8`, or exceeding the step budget) is returned (WR-94): upstream returns `0.0`
     /// with success instead.
     ///
@@ -958,6 +963,32 @@ mod tests {
                 matches!(r, Err(SolveError::InvalidInput { operation: OP, .. })),
                 "{r:?}"
             );
+        }
+    }
+
+    /// An end that is not finite is refused before the integrand is evaluated: the scaled zero
+    /// of [`are_same`] is infinite there, so the range read as one of no length, and the
+    /// integral of `e^-t` from 0 to infinity as 0, not 1
+    /// (`bug:integral-to-infinity-read-as-zero`).
+    #[test]
+    fn an_end_that_is_not_finite_is_refused() {
+        let refused = Err(SolveError::InvalidInput {
+            operation: OP,
+            reason: "non-finite integration control",
+        });
+        let ode = OdeIntegrator::<1>::new(1e-6, 0.1, 0.0);
+        let quadrature = Quadrature::new(1e-6);
+        for bad in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            for (a, b) in [(0.0, bad), (bad, 0.0), (bad, bad), (-bad, bad)] {
+                let r = ode.integrate(a, b, |_, _| Err(Stop));
+                assert_eq!(
+                    r.map(|s| s.values),
+                    refused.clone().map(|v: f64| [v]),
+                    "{a}..{b}"
+                );
+                let r = quadrature.integrate(a, b, |_| Err(Stop));
+                assert_eq!(r, refused, "quadrature {a}..{b}");
+            }
         }
     }
 
