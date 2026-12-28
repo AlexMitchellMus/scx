@@ -137,6 +137,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::bezier::patches_within;
 use scx_nurbs_surface::{About, Boundary, NurbsSurface, ParamAxis};
 
 pub use flat::net_normal;
@@ -533,11 +534,35 @@ struct Kept {
     part: usize,
     place: Place,
     uv: Point2,
-    /// Whether the part shows the contact by itself. Not a touch whose foot lies on the cut: the
+    /// For a touch, not at the curve's end, whose foot lies on the cut: per direction, the cut's
+    /// side it lies on (`true` the domain's high end). The part does not show it by itself: the
     /// curve is nearest the part there because the part ends, and may go on toward the face, or
     /// through it, in the next one.
+    cuts: [Option<bool>; 2],
+    /// Whether the contact is shown: by its part, or by the parts on both sides of the cut.
     shown: bool,
     hit: CurveSurfaceHit,
+}
+
+impl Kept {
+    /// Whether its foot lies on the cut ([`Self::cuts`]): a touch its part does not show.
+    fn provisional(&self) -> bool {
+        self.cuts != [None; 2]
+    }
+
+    /// Whether this touch and `other` on the cut, one contact, are nearest the curve on both sides of it:
+    /// on one cut alone, its opposite sides, their parts the same in the other direction. At a
+    /// corner of two cuts four parts meet, and two of them do not show what the others hold.
+    fn meets(&self, other: &Self, parts: &[Extent2d]) -> bool {
+        let (Some(a), Some(b)) = (parts.get(self.part), parts.get(other.part)) else {
+            return false;
+        };
+        match (self.cuts, other.cuts) {
+            ([Some(x), None], [Some(y), None]) => x != y && a.y_interval() == b.y_interval(),
+            ([None, Some(x)], [None, Some(y)]) => x != y && a.x_interval() == b.x_interval(),
+            _ => false,
+        }
+    }
 }
 
 /// The hits `found` in `parts`, in the curve's order, each with its part and, a point, its
@@ -545,8 +570,8 @@ struct Kept {
 /// the parts are cut in.
 ///
 /// A touch on the cut that its part does not show ([`Kept::shown`]) is the contact the next part
-/// tells there, or a touch where both are nearest the curve at the cut; alone it says only that the
-/// part ends, and the call is undecided (row `PF9162`: a curve that crosses a wall once, 16
+/// tells there, or a touch where the parts on both sides of the cut are nearest the curve at it
+/// ([`Kept::meets`]); else it says only that the part ends, and the call is undecided (row `PF9162`: a curve that crosses a wall once, 16
 /// tolerances past the seam, was a touch at the seam and a crossing). So is a touch of one part and a
 /// run of the next that the curve does not leave the face between: one stretch, told as two.
 ///
@@ -566,9 +591,19 @@ fn across_parts(
 ) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
     let gate = Gate { c, tol, stop };
     let domain = n.domain();
-    let on_cut = |uv: Point2| {
+    let cuts = |uv: Point2| {
         let (lo, hi) = (domain.min(), domain.max());
-        cut[0] && (uv.x <= lo.x || uv.x >= hi.x) || cut[1] && (uv.y <= lo.y || uv.y >= hi.y)
+        let side = |x: f64, lo: f64, hi: f64| {
+            if x <= lo {
+                Some(false)
+            } else {
+                (x >= hi).then_some(true)
+            }
+        };
+        [
+            side(uv.x, lo.x, hi.x).filter(|_| cut[0]),
+            side(uv.y, lo.y, hi.y).filter(|_| cut[1]),
+        ]
     };
     // Whether two places of the curve, of two parts, are one contact: not [`Gate::apart`], and the curve
     // stays by one part or the other between them (as [`Search::dedup`] asks in one part).
@@ -620,11 +655,17 @@ fn across_parts(
             continue;
         }
         let end = t <= ce.min() || t >= ce.max();
+        let cuts = if contact == Contact::Crossing || end {
+            [None; 2]
+        } else {
+            cuts(uv)
+        };
         let new = Kept {
             part: k,
             place: gate.place(t),
             uv,
-            shown: contact == Contact::Crossing || end || !on_cut(uv),
+            cuts,
+            shown: cuts == [None; 2],
             hit: h,
         };
         let mut seen = false;
@@ -635,11 +676,12 @@ fn across_parts(
                 [old.part, new.part],
                 &[old.uv, new.uv],
             )? {
-                if !old.shown && new.shown {
+                if old.provisional() && !new.provisional() {
                     *old = new.clone();
+                } else if old.meets(&new, parts) {
+                    // least at the cut on both sides of it: the turn is there
+                    old.shown = true;
                 }
-                // least at the cut on both sides of it: the turn is there
-                old.shown = true;
                 seen = true;
                 break;
             }
@@ -5458,14 +5500,15 @@ impl<'a> Search<'a> {
                     let hit = self.touch_at_side(run, (lo, hi), budget)?;
                     // Nearest at an end the curve is not shown to leave the face by: it comes
                     // nearer past there, and its contact may be told farther along.
-                    let goes_on = |at_lo: bool| {
-                        let bound = if at_lo { lo } else { hi };
-                        side(at_lo, false).is_none()
-                            && self.sign_past(bound, at_lo).is_none()
-                            && !self.farther_at(bound, &hit)
-                    };
-                    if self.past_seam_side_alone(run) && (goes_on(true) || goes_on(false)) {
-                        return Err(Halt::Undecided(start(&hit)));
+                    if self.past_seam_side_alone(run) {
+                        for (at_lo, bound) in [(true, lo), (false, hi)] {
+                            if side(at_lo, false).is_none()
+                                && self.sign_past(bound, at_lo).is_none()
+                                && !self.farther_at(bound, &hit, budget)?
+                            {
+                                return Err(Halt::Undecided(start(&hit)));
+                            }
+                        }
                     }
                     hits.push(hit);
                 }
@@ -6039,17 +6082,31 @@ impl<'a> Search<'a> {
         })
     }
 
-    /// Whether the curve at `t` is proved farther from its foot on the face than at the point `hit`
-    /// ([`Self::nearest_in`] stops a rounding short of the end the distance falls to).
-    fn farther_at(&self, t: f64, hit: &CurveSurfaceHit) -> bool {
+    /// Whether the curve at `t` is proved farther from every point of the face than its point at `hit`
+    /// is from the point told there ([`Self::nearest_in`] stops a rounding short of the end the
+    /// distance falls to). The foot found at `t` bounds nothing from below: a Newton step cut back to a side
+    /// is not the point nearest on it (row `PF9162`).
+    // perf: the net's patches over the clip and at most `DECIDE_PIECES` pieces of them, each charged
+    // and polled, only for a run held by the face's own seam side alone.
+    fn farther_at(&self, t: f64, hit: &CurveSurfaceHit, budget: &mut Budget) -> Result<bool, Halt> {
         let CurveSurfaceHit::Point { t: at, uv, .. } = hit else {
-            return false;
+            return Ok(false);
         };
-        let uv = [uv.x, uv.y];
-        self.float_foot(t, uv).is_some_and(|foot| {
-            let gap = |uv: [f64; 2], t: f64| self.gap_at(uv.map(Ivl::from), t).1;
-            gap(foot, t).lo > gap(uv, *at).hi
-        })
+        let [cu, cv] = self.clip;
+        let clip = Extent2d::from_bounds(cu.lo, cv.lo, cu.hi, cv.hi);
+        let patches = clip.and_then(|clip| patches_within(self.n, &clip));
+        let (Some(patches), Some((p, off))) = (patches, nurbs_invert::enclosed_point(self.c, t))
+        else {
+            return Ok(false);
+        };
+        let at_hit = self.gap_at([Ivl::from(uv.x), Ivl::from(uv.y)], *at).1;
+        let d = (Ivl::from(at_hit.hi).sqrt() + Ivl::from(off)).hi;
+        match nurbs_invert::farther_than(&patches, p, d, budget, self.stop) {
+            Ok(far) => Ok(far == Some(true)),
+            Err(SurfaceError::Exhausted(e)) => Err(Halt::Exhausted(e)),
+            Err(SurfaceError::Stopped) => Err(Halt::Stopped),
+            Err(_) => Ok(false),
+        }
     }
 
     /// Whether each piece of `run` whose feet are not proved inside the extent has them at a side
@@ -6738,6 +6795,173 @@ mod tests {
             .unwrap()
             .with_period(ParamAxis::U)
             .unwrap()
+    }
+
+    /// A tube of flat walls, its first `(u, lean u + v, 0)` from the seam at `u = 0`: a face that ends there,
+    /// and a line that comes in over that side and nearer to it, `d` a step. A foot found by Newton and cut
+    /// back to the side of the leaning wall is not the nearest point on it, and its distance grows
+    /// where the true one still falls: the line's end is proved farther than its nearest place only
+    /// where it is (row `PF9162`).
+    #[test]
+    fn an_end_the_distance_still_falls_to_is_not_farther() {
+        use scx_curve::Line;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        const D: f64 = 2.5e-6;
+        let ring = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, 0.0],
+            [0.0, 0.0],
+        ];
+        let step = 2.0_f64.sqrt() * D;
+        let stop = Stop::new();
+        let clip = Extent2d::from_bounds(0.0, 0.0, 0.9, 1.0).unwrap();
+        let ce = Extent1d::new(-10.0 * D, 10.0 * D).unwrap();
+        // how far the run goes, in steps, and whether its far end is farther than its nearest place
+        for (lean, far, farther) in [
+            (1.0, 0.5, false),
+            (0.0, 0.5, false),
+            (1.0, 2.0, true),
+            (0.0, 2.0, true),
+        ] {
+            let points = (ring.iter())
+                .flat_map(|&[x, z]| [0.0, 1.0].map(|v| [x, lean * x + v, z]))
+                .collect();
+            let u = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 6.0];
+            let u = KnotVector::new(1, u.to_vec()).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let n = NurbsSurface::new(u, v, Net::new(7, 2, points).unwrap(), None).unwrap();
+            let hulls = Hulls::of_net(&n, 0.0).unwrap();
+            for back in [1.0, -1.0] {
+                let way = Vec3::new(-back, 0.0, -back);
+                let c = Curve::Line(Line::new(Point3::new(-D, 0.5, 2.6 * D), way).unwrap());
+                let s = Search::new(&c, &ce, &n, &hulls, clip, 4.0 * D, &stop).unwrap();
+                let end = back * far * step;
+                let budget = &mut Budget::unlimited();
+                let (t, uv) = s
+                    .nearest_in(end.min(0.0), end.max(0.0), [0.0, 0.5], budget)
+                    .unwrap()
+                    .unwrap();
+                let hit = s
+                    .point_hit(t, Point2::new(uv[0], uv[1]), Contact::Tangent)
+                    .unwrap();
+                let what = format!("{lean} {far} {back}: {hit:?}");
+                let used = budget.used();
+                assert_eq!(s.farther_at(end, &hit, budget).unwrap(), farther, "{what}");
+                assert!(budget.used() > used, "{what}");
+                let spent = s.farther_at(end, &hit, &mut Budget::new(0));
+                assert!(matches!(spent, Err(Halt::Exhausted(_))), "{what}");
+                let halted = Stop::new();
+                halted.set();
+                let s = Search::new(&c, &ce, &n, &hulls, clip, 4.0 * D, &halted).unwrap();
+                let stopped = s.farther_at(end, &hit, &mut Budget::unlimited());
+                assert!(matches!(stopped, Err(Halt::Stopped)), "{what}");
+            }
+        }
+    }
+
+    /// Touches told at the cuts of a net closed both ways are shown only by the parts on both sides of
+    /// one cut: not by two on the same side of it, nor by any at the corner where four parts meet.
+    /// A crossing told there is the contact, in whatever order it comes.
+    #[test]
+    fn touches_at_two_cuts_are_shown_by_opposite_sides_alone() {
+        use scx_curve::Line;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let tube = [[5.0, 0.0], [4.0, 1.0], [3.0, 0.0], [4.0, -1.0], [5.0, 0.0]];
+        let around = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]];
+        let points = (around.iter())
+            .flat_map(|&[x, y]| tube.map(|[r, z]| [r * x, r * y, z]))
+            .collect();
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+        let n = NurbsSurface::new(knots(), knots(), Net::new(5, 5, points).unwrap(), None).unwrap();
+        let s = Surface::from(n.clone());
+        let part = |u: f64, v: f64| Extent2d::from_bounds(u, v, u + 1.0, v + 1.0).unwrap();
+        // low and high in `u`, each low and high in `v`
+        let parts = [
+            part(0.0, 0.0),
+            part(0.0, 3.0),
+            part(3.0, 0.0),
+            part(3.0, 3.0),
+        ];
+        let ce = Extent1d::new(-1.0, 1.0).unwrap();
+        let ask = |told: &[(usize, [f64; 2], Contact)]| {
+            let at = told[0].1;
+            let q = n.jet::<0>(at, [Approach::Above; 2]).unwrap();
+            let q: [f64; 3] = q.get(0, 0).unwrap();
+            let point = Point3::new(q[0], q[1], q[2]);
+            let c = Curve::Line(Line::new(point, Vec3::new(0.0, 1.0, 0.0)).unwrap());
+            let found = (told.iter())
+                .map(|&(k, [u, v], contact)| {
+                    let uv = Point2::new(u, v);
+                    let hit = CurveSurfaceHit::Point {
+                        t: 0.0,
+                        uv,
+                        point,
+                        contact,
+                    };
+                    (k, hit, Some(uv))
+                })
+                .collect();
+            let budget = &mut Budget::unlimited();
+            let told = across_parts(
+                &c,
+                &ce,
+                (&s, &n),
+                (&parts, [true; 2]),
+                found,
+                1e-6,
+                budget,
+                &Stop::new(),
+            );
+            told.map(|hits| {
+                (hits.iter())
+                    .map(|h| match h {
+                        CurveSurfaceHit::Point { contact, .. } => *contact,
+                        CurveSurfaceHit::Overlap { .. } => panic!("{h:?}"),
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let undecided = |told: &[_]| matches!(ask(told), Err(SurfaceError::Undecided { .. }));
+        let touch = Contact::Tangent;
+        let (low, high) = ((0, [0.0, 0.5], touch), (2, [4.0, 0.5], touch));
+        assert_eq!(ask(&[low, high]).unwrap(), [touch]);
+        assert_eq!(
+            ask(&[(0, [0.5, 0.0], touch), (1, [0.5, 4.0], touch)]).unwrap(),
+            [touch]
+        );
+        assert!(undecided(&[low]));
+        // the same side of the cut in `u`, a hair to each side of the one in `v`
+        let e = 1e-9;
+        assert!(undecided(&[
+            (0, [0.0, e], touch),
+            (1, [0.0, 4.0 - e], touch)
+        ]));
+        // opposite sides, but of two strips
+        assert!(undecided(&[
+            (0, [0.0, e], touch),
+            (3, [4.0, 4.0 - e], touch)
+        ]));
+        let corner = [
+            (0, [0.0, 0.0], touch),
+            (1, [0.0, 4.0], touch),
+            (2, [4.0, 0.0], touch),
+            (3, [4.0, 4.0], touch),
+        ];
+        for k in 1..=4 {
+            assert!(undecided(&corner[..k]), "{k}");
+        }
+        let crossing = (3, [4.0, 4.0 - e], Contact::Crossing);
+        for k in 0..=2 {
+            let mut told = vec![(0, [0.0, e], touch), (2, [4.0, e], touch)];
+            told.insert(k, crossing);
+            assert_eq!(ask(&told).unwrap(), [Contact::Crossing], "{k}");
+        }
     }
 
     /// A run that ends at the curve's end without a crossing is hit there only at a foot proved

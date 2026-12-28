@@ -275,3 +275,71 @@ fn a_line_in_over_a_seam_side_does_not_also_touch_it() {
         );
     }
 }
+
+/// A ring closed both ways, its box over the corner where its two seams meet, and lines that pass the wall
+/// once beside it, 0.4 or 0.8 tolerances off it or inside it at the corner: no part that ends at a seam there
+/// tells a touch beside the crossing. A line may be undecided. (The stretch within the tolerance about
+/// the corner can still be told as an overlap of its own beside the crossing.)
+#[test]
+fn a_line_through_the_wall_at_the_corner_of_two_seams_is_no_touch() {
+    let k = 4.0 / 3.0 * (sqrt(2.0) - 1.0);
+    let mut round = Vec::new();
+    for [x, y] in [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]] {
+        let turned = |a: f64, b: f64| [a * x - b * y, a * y + b * x];
+        round.extend([turned(1.0, 0.0), turned(1.0, k), turned(k, 1.0)]);
+    }
+    round.push([1.0, 0.0]);
+    let points = (round.iter())
+        .flat_map(|[x, y]| {
+            (round.iter()).map(move |[out, up]| [(3.0 + out) * x, (3.0 + out) * y, *up])
+        })
+        .collect();
+    let knots = || {
+        let inner = [0.25, 0.5, 0.75].into_iter().flat_map(|at| [at; 3]);
+        let all = [0.0; 4].into_iter().chain(inner).chain([1.0; 4]);
+        KnotVector::new(3, all.collect()).unwrap()
+    };
+    let ring: Surface =
+        NurbsSurface::new(knots(), knots(), Net::new(13, 13, points).unwrap(), None)
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap()
+            .with_period(ParamAxis::V)
+            .unwrap()
+            .into();
+    let ask = |at: [f64; 3], way: [f64; 3]| {
+        let [out, along, up] = at.map(|x| x * TOL);
+        let [a, b, c] = way;
+        let line = Line::new(Point3::new(4.0 + out, along, up), Vec3::new(a, b, c)).unwrap();
+        intersect_curve(
+            &line.into(),
+            &Extent1d::new(-1e-3, 1e-3).unwrap(),
+            &ring,
+            &Extent2d::from_bounds(-0.25, -0.25, 0.25, 0.25).unwrap(),
+            Resolution::new(Length::from_mm(TOL)).unwrap(),
+            &mut Budget::new(400_000),
+            &Stop::new(),
+        )
+    };
+    let no_touch = |found: &Result<Vec<CurveSurfaceHit>, SurfaceError>| match found {
+        Ok(v) => {
+            !v.is_empty()
+                && v.iter().all(|h| match h {
+                    CurveSurfaceHit::Point { contact, .. } => *contact == Contact::Crossing,
+                    CurveSurfaceHit::Overlap { .. } => true,
+                })
+        }
+        Err(e) => matches!(e, SurfaceError::Undecided { .. }),
+    };
+    for (b, c) in [(1.0, 1.0), (1.0, -1.0), (1.0, 0.0), (0.0, 1.0)] {
+        for (along, up) in [(0.0, 0.0), (0.3, 0.1), (-0.2, 0.4)] {
+            for back in [1.0, -1.0] {
+                for (h, tilt) in [(-0.8, 0.02), (0.4, -0.02), (0.0, 0.5)] {
+                    let way = [back * tilt, back * b, back * c];
+                    let found = ask([h, along, up], way);
+                    assert!(no_touch(&found), "{h} {way:?} {along} {up}: {found:?}");
+                }
+            }
+        }
+    }
+}
