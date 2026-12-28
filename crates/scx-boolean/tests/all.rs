@@ -8,6 +8,7 @@ mod apex_on_wall;
 mod apex_sectors;
 mod api_cases;
 mod ball_a_hair_past_its_pole;
+mod ball_and_post;
 mod ball_at_the_zone;
 mod ball_cut_twice;
 mod ball_in_cone;
