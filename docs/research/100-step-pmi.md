@@ -228,10 +228,12 @@ Ruling Q4's extras, read against the ed4 long form:
 
 - **Standard reference (written).** `Pmi::standard: Option<Standard>`, one of RP 4.1 §4
   Figure 1's values: `Asme2009` (product `ASME Y14.5`, edition `ASME Y14.5-2009`), `Asme1994`
-  (`ASME Y14.5M-1994`), `Iso1101` (product `ISO 1101`, no edition). A part with records gets
-  its own `PRODUCT_DEFINITION_CONTEXT` in the application context `geometrical dimensioning and
-  tolerancing representation`, an `additional context` of its product definition (the RP says
-  this context is required whenever GD&T is present); with a standard, a `DOCUMENT` is applied
+  (`ASME Y14.5M-1994`), `Iso1101` (product `ISO 1101`, no edition). A part with records and a
+  writable standard gets its own `PRODUCT_DEFINITION_CONTEXT` in the application context
+  `geometrical dimensioning and tolerancing representation`, an `additional context` of its product
+  definition. Without a writable standard, the writer keeps the records, lists the part
+  in `pmi_without_standard` in both the plan and the write report, and leaves out the context.
+  WR11 requires a mandatory document on it (#2344). With a standard, a `DOCUMENT` is applied
   to that context (`APPLIED_DOCUMENT_REFERENCE`, `ROLE_ASSOCIATION` `mandatory`) and is a
   `DOCUMENT_PRODUCT_EQUIVALENCE` of the standard's edition (`PRODUCT_DEFINITION_FORMATION`,
   document type `configuration controlled document version`, WR3) or, for ISO, its product
@@ -242,7 +244,7 @@ Ruling Q4's extras, read against the ed4 long form:
   with the part's records; alone it writes nothing. The reader also takes an edition written
   with a colon (`ASME Y14.5:2009`, NIST stc_07); other documents (ASME Y14.41, ISO 16792:
   presentation standards) read as no standard. SolidCraft offers ASME Y14.5-2018, which
-  Figure 1 does not list: it has no `Standard` value until the RP names it.
+  Figure 1 does not list. The writer reports it as `Omitted::Standard`.
 - **ID_ATTRIBUTE (not written).** The ed4 global rule `unique_gdt_element_id_constraint` asks,
   per `PRODUCT_DEFINITION_SHAPE`, that either every shape aspect on it has an id or none does,
   and the same of geometric tolerances; but `general_datum_reference` WR3 forbids an id on a

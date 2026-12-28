@@ -23,6 +23,8 @@ use scx_surface::Surface;
 mod dimension_corners;
 #[path = "dimensions.rs"]
 mod dimensions;
+#[path = "documents.rs"]
+mod documents;
 #[path = "drawn.rs"]
 mod drawn;
 #[path = "edition.rs"]
@@ -2090,7 +2092,7 @@ fn a_common_datum_is_one_compartment_of_a_common_datum_list() {
 /// Each part's dimensioning standard is a document applied to the part's own geometrical
 /// dimensioning and tolerancing context, equivalent to an ASME edition (a formation, the document
 /// type a version) or to ISO 1101's product (the document type unversioned), RP 4.1 §4; each
-/// part of an assembly reads back its own, and a part with none has the context and no document.
+/// part reads back its own. A part without one keeps its tolerance but has no such context.
 #[test]
 fn each_part_reads_back_its_own_dimensioning_standard() {
     let b = block([0.0; 3], [40.0, 30.0, 10.0]);
@@ -2136,14 +2138,19 @@ fn each_part_reads_back_its_own_dimensioning_standard() {
     }
     let opts = WriteOptions::default().without_validation();
     let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
-    let ex = &w.clone().into_parts().0.exchange;
-    // One context per part with PMI, each an additional context of its product definition.
+    let planned = run(|cx| scx_step::write::plan(&parts, 0, &opts, cx)).unwrap();
+    assert_eq!(w.pmi_without_standard, [4]);
+    assert_eq!(planned.pmi_without_standard, w.pmi_without_standard);
+    let ex = &parse(&w.into_parts().0.text).unwrap().exchange;
+    assert_eq!(named(ex, "FLATNESS_TOLERANCE").len(), 4);
+    // One additional context per part with a stated standard.
     let gdt: Vec<u64> = named(ex, "PRODUCT_DEFINITION_CONTEXT_ASSOCIATION")
         .iter()
         .map(|(_, a)| rid(&a.params()[1]))
         .collect();
-    assert_eq!(gdt.len(), 4);
+    assert_eq!(gdt.len(), 3);
     for &c in &gdt {
+        assert!(documents::has_standard(ex, c, &["ISO 1101", "ASME Y14.5"]));
         let app = get(ex, rid(&get(ex, c).params()[1]));
         assert_eq!(
             app.params()[0].as_str(),
