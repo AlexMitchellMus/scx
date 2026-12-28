@@ -593,15 +593,7 @@ impl CreaseSheet {
             };
             kept
         };
-        let Some(on) = self.lying_on(
-            &body_faces(body),
-            &kept,
-            &of,
-            &changes,
-            first_end,
-            &mut budget,
-            cx,
-        )?
+        let Some(on) = self.lying_on(body, &kept, &of, &changes, first_end, &mut budget, cx)?
         else {
             return Ok(None);
         };
@@ -692,6 +684,11 @@ impl CreaseSheet {
         Ok(Some(all.filter(|f| !on.contains(f)).collect()))
     }
 
+    /// Whether the walls it is cut by are the body's own faces, with the body's own edges.
+    const fn whole(&self) -> bool {
+        self.spent.is_none() && self.filled.is_none()
+    }
+
     /// Each free edge of the kept lamina `kept` with the faces of the body (`faces`, by id
     /// and surface) it lies on (step 4's "the target faces it lies on", known here without
     /// the pin's `edge_on_surface` scans): an edge the split made lies on the wall face that
@@ -703,7 +700,7 @@ impl CreaseSheet {
     /// face).
     fn lying_on(
         &self,
-        faces: &[(FaceId, Surface)],
+        body: &Brep,
         kept: &Brep,
         of: &[(FaceId, usize)],
         changes: &Changes,
@@ -712,6 +709,7 @@ impl CreaseSheet {
         cx: &mut Cx<'_>,
     ) -> Result<Option<Vec<(EdgeId, Lies)>>, InsertError> {
         let tol = cx.doc.resolution().approx().mm();
+        let faces = body_faces(body);
         let walls = Operand::from_raw(1);
         let mut on = Vec::new();
         for e in kept.edges() {
@@ -739,6 +737,14 @@ impl CreaseSheet {
                         None => curved().map(|c| EndBy::Face(c.face)).or(end),
                     };
                 }
+            }
+            // the walls' own edge
+            if end.is_none()
+                && self.whole()
+                && let Some(g) = along_an_edge(body, &cut, e)
+            {
+                on.push((e.id(), Lies::Along(g)));
+                continue;
             }
             // a wall's cut lies on that face, an end plane's alone past its face (where the
             // two make one cut, the end face is the wall: on it)
@@ -848,6 +854,45 @@ impl CreaseSheet {
         }
         Ok(Some(on))
     }
+}
+
+/// The edge of one of `body`'s faces `cut` that the lamina's edge `e`, a wall's cut, is a stretch
+/// of: both are the one curve, and `e` lies within the edge's part of it (the pin's WR-717: a
+/// crease that runs along an edge of the face is that edge; row PF8924: where a round's cut of the
+/// base meets the base's rim at a hair's angle, the stretch the two share is the rim's).
+fn along_an_edge(body: &Brep, cut: &[FaceId], e: scx_brep::Edge<'_>) -> Option<EdgeId> {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return None;
+    };
+    cut.iter()
+        .filter_map(|&g| body.face(g))
+        .flat_map(|f| f.loops().flat_map(|l| l.uses().map(|u| u.record().edge)))
+        .find(|&x| {
+            body.edge(x).is_some_and(|x| match x.shape() {
+                EdgeShape::Curve {
+                    curve: own,
+                    interval: over,
+                } => own == curve && over.min() <= interval.min() && interval.max() <= over.max(),
+                EdgeShape::Collapsed => false,
+            })
+        })
+}
+
+/// Whether the edge `e` lies along the curve `cut`, its two ends and middle each within `tol` of
+/// it (row PF8924): the stretch between two of their meets where no piece of the cut is kept, too
+/// near the edge to be told from it. A sample, and only of which edges are the imprint: the sheet
+/// is sewn to it only where the two are proved one ([`scx_stitch::stitch`]), and is refused else.
+fn runs_along(e: scx_brep::Edge<'_>, cut: &BoolCut, tol: f64) -> bool {
+    let (EdgeShape::Curve { curve, interval }, Some(over)) = (e.shape(), cut.interval()) else {
+        return false;
+    };
+    [interval.min(), interval.mid(), interval.max()]
+        .into_iter()
+        .all(|t| {
+            let p = curve.point(t);
+            (cut.curve().invert(p, Some(&over)))
+                .is_ok_and(|on| cut.curve().point(on.foot().at).distance(p) <= tol)
+        })
 }
 
 /// Each face of `body` with its surface.
@@ -1190,6 +1235,23 @@ impl Inside {
                     })
                     .map(|(e, _)| *e),
             );
+            // the stretches of the face's own edges that a cut runs along stand as its imprint
+            for lp in out.face(f).into_iter().flat_map(scx_brep::Face::loops) {
+                for u in lp.uses() {
+                    let e = u.record().edge;
+                    let split = ch.edges.split_of(e);
+                    for p in split.map_or_else(|| vec![e], |s| s.pieces.clone()) {
+                        if !edges.contains(&p)
+                            && done
+                                .body
+                                .edge(p)
+                                .is_some_and(|p| cuts.iter().any(|c| runs_along(p, c, tol)))
+                        {
+                            edges.push(p);
+                        }
+                    }
+                }
+            }
             changes = Some(match changes {
                 Some(c) => c.then(done.changes, &done.body, |o| o),
                 None => done.changes,
@@ -1210,7 +1272,8 @@ impl Inside {
             let within = of.into_iter().flat_map(|s| &s.1).filter(|p| {
                 out.edge(**p).is_some_and(|x| match x.shape() {
                     EdgeShape::Curve { interval, .. } => {
-                        over.min() < interval.mid() && interval.mid() < over.max()
+                        let within = |a: &Extent1d, t: f64| a.min() < t && t < a.max();
+                        within(&over, interval.mid()) || within(interval, over.mid())
                     }
                     EdgeShape::Collapsed => false,
                 })
