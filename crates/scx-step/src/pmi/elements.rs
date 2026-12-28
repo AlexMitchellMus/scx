@@ -39,8 +39,8 @@ pub struct Stated {
 /// merged, the first figure of a name kept. An area or a length in a unit whose size the file does
 /// not state ([`length_mm`]) is no figure. A property on a `PRODUCT_DEFINITION_SHAPE` is the
 /// part's own ([`counts`](super::counts)). A property is one by its name or its description. The
-/// properties of a file may list a million items together: one that would pass that is in
-/// [`Checks::left_out`], and its element is missing or lacks what that property states.
+/// properties of a file may list a million items together, or as many as it has entities: one that
+/// would pass that is in [`Checks::left_out`], and its element is missing or lacks what that property states.
 #[must_use]
 pub fn stated(ex: &Exchange) -> Checks<Stated> {
     // Where each element is in `out`.

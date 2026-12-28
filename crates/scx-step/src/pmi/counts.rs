@@ -191,8 +191,8 @@ pub struct Stated {
 /// Every count the file's PMI validation properties state, in file order of the properties and,
 /// within one, of its items. A count a property gives twice is read twice; an item that is not
 /// one of Table 22's, or not a whole non-negative number, is not read. A property is one by its
-/// name or its description. The properties of a file may list a million items together: one that
-/// would pass that is in [`Checks::left_out`].
+/// name or its description. The properties of a file may list a million items together, or as
+/// many as it has entities: one that would pass that is in [`Checks::left_out`].
 #[must_use]
 pub fn stated(ex: &Exchange) -> Checks<Stated> {
     let shape = |id| ex.get(id)?.has("PRODUCT_DEFINITION_SHAPE").then_some(id);

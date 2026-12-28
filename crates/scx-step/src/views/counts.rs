@@ -95,8 +95,8 @@ pub struct Stated {
 
 /// Every figure the file's PMI validation properties state of parts, models and views, in file
 /// order. A figure that is no number, or a pair of lists that does not match, is not read. The
-/// properties of a file may list a million items together, and its camera checks a million points:
-/// a property that would pass either is in [`Checks::left_out`].
+/// properties of a file may list a million items together, or as many as it has entities, and its
+/// camera checks a million points: a property that would pass either is in [`Checks::left_out`].
 #[must_use]
 pub fn stated(ex: &Exchange, opts: &ReadOptions) -> Checks<Stated> {
     let mut readers = Readers::new(ex, opts);

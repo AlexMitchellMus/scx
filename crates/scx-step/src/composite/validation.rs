@@ -5,8 +5,8 @@
 //! the way in shows there.
 //!
 //! A value is an item of a `PROPERTY_DEFINITION` named `composite validation property`, or
-//! described as one where its name is another, on a part, a laminate table, a sequence or a ply. Compared are the numbers of tables, sequences,
-//! plies, cores, materials, orientations, rosettes and ply pieces, and the total ply surface
+//! described as one where its name is another, on a part, a laminate table, a sequence or a ply.
+//! Compared are the numbers of tables, sequences, plies, cores, materials, orientations, rosettes and ply pieces, and the total ply surface
 //! area, for which the caller gives the area of each ply ([`Areas`], [`areas`]). Any other value
 //! of the practice (volumes, centres, curve lengths, ordered lists) is answered as not checked.
 //!

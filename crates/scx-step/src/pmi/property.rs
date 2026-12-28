@@ -12,8 +12,15 @@ use crate::validation::kind;
 /// The name every PMI validation property carries.
 pub(crate) const PROPERTY: &str = "pmi validation property";
 
-/// Most items the properties of one file have together, one shared by several once for each.
+/// Items the properties of any file may have together, one shared by several once for each.
 const MAX_LISTED: usize = 1_000_000;
+
+/// The items the properties of a file of `entities` may have together: [`MAX_LISTED`], and in a
+/// larger file one for each entity. A file that states its values once has no more than that, so
+/// nothing of it is left out whatever its size.
+fn most_listed(entities: usize) -> usize {
+    MAX_LISTED.max(entities)
+}
 
 /// The attributes of `e` if it is a PMI validation property ([`kind`]).
 pub(crate) fn property(e: &Instance) -> Option<&[Param]> {
@@ -48,7 +55,7 @@ pub(crate) struct Given<'e, T> {
 ///
 /// Many of those may name one property, whose texts can be as long as the file, so each property
 /// is asked about once. And many properties may name one representation, so a file made to asks for
-/// the square of its size: past [`MAX_LISTED`] items a representation that would go over is left
+/// the square of its size: past [`most_listed`] items a representation that would go over is left
 /// out, and smaller ones after it are still read.
 pub(crate) fn checks<'e, S, T: Copy>(
     ex: &'e Exchange,
@@ -56,7 +63,7 @@ pub(crate) fn checks<'e, S, T: Copy>(
     mut read: impl FnMut(Given<'e, T>, &mut Vec<S>) -> bool,
 ) -> Checks<S> {
     let mut known: BTreeMap<u64, Option<T>> = BTreeMap::new();
-    let mut left = MAX_LISTED;
+    let mut left = most_listed(ex.len());
     let mut stated = Vec::new();
     let mut left_out = BTreeSet::new();
     for (_, link) in ex.in_id_order().iter() {
@@ -94,5 +101,17 @@ pub(crate) fn checks<'e, S, T: Copy>(
     Checks {
         stated,
         left_out: left_out.into_iter().collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_file_that_states_its_values_once_is_read_whole() {
+        assert_eq!(most_listed(0), 1_000_000);
+        assert_eq!(most_listed(1_000_000), 1_000_000);
+        assert_eq!(most_listed(3_000_000), 3_000_000);
     }
 }

@@ -67,8 +67,8 @@ pub struct Mismatch {
 
 /// Every figure the file's PMI validation properties state of an annotation of `drawn`
 /// ([`read`](super::read) of the same file), in file order. One that is no number, or in a unit
-/// that does not read, is not here. The properties of a file may list a million items together: one
-/// that would pass that is in [`Checks::left_out`].
+/// that does not read, is not here. The properties of a file may list a million items together, or
+/// as many as it has entities: one that would pass that is in [`Checks::left_out`].
 #[must_use]
 pub fn stated(ex: &Exchange, opts: &ReadOptions, drawn: &Read) -> Checks<Stated> {
     let annotations = by_entity(drawn);

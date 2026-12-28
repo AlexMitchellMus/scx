@@ -206,6 +206,33 @@ fn a_part_of_a_shape_has_no_area() {
     assert_eq!((areas.get(&lost), areas.get(&refused)), (None, None));
 }
 
+/// A ply's thickness from a property that only its description calls a check is read, as it was
+/// before descriptions counted: only the name takes a property from the ply's values.
+#[test]
+fn a_thickness_described_as_a_check_is_still_the_plys() {
+    for (name, description, thickness) in [
+        ("thickness", "", Some(0.25)),
+        ("thickness", "geometric validation property", Some(0.25)),
+        ("geometric validation property", "", None),
+    ] {
+        let mut p = plate("PLY_LAMINATE", &FOUR, 0.0);
+        let f = &mut p.file;
+        let (_, ply) = f.product("P5", "ply");
+        f.uses(p.sequences[3], ply);
+        let m = f.add("MEASURE_REPRESENTATION_ITEM('thickness',LENGTH_MEASURE(0.25),#1)");
+        let rep = f.add(format!("REPRESENTATION('thickness',(#{m}),#4)"));
+        let property = f.add(format!(
+            "PROPERTY_DEFINITION('{name}','{description}',#{ply})"
+        ));
+        f.add(format!(
+            "PROPERTY_DEFINITION_REPRESENTATION(#{property},#{rep})"
+        ));
+        let c = f.composites();
+        let read = c.plies.iter().find(|p| p.definition == ply).unwrap();
+        assert_eq!(read.thickness, thickness, "{name:?} {description:?}");
+    }
+}
+
 /// A composite check is one by its description too, where its name is of no kind, and written with
 /// underscores as the practice's other names; one that its name makes another kind's is none.
 #[test]

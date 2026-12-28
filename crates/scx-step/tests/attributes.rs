@@ -844,8 +844,8 @@ fn what_is_read_elsewhere_is_not_an_attribute() {
 /// The other readers know a property by its own whole name. One that only ends like theirs is an
 /// attribute, with an association or alone, and so is one whose general property has the name of
 /// theirs, and one of another name that an association makes an attribute and its description a
-/// validation property: they would not give its value (a text here). A property of their name is theirs whatever its general property is called, but not
-/// where it has no value of its own, which they do not look for in the general one.
+/// validation property: they would not give its value (a text here). A property of their name is
+/// theirs whatever its general property is called, but not where it has no value of its own, which they do not look for in the general one.
 #[test]
 fn only_a_name_another_reader_takes_is_left_to_it() {
     let own = |name: &str| format!("PROPERTY_DEFINITION('{name}'");
