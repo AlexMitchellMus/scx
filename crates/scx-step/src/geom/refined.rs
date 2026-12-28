@@ -261,6 +261,9 @@ impl<'a> Input<'a> {
                 if a.is_zero() {
                     continue;
                 }
+                if rec.stop.is_set() {
+                    return Ok(None);
+                }
                 let factor = a.try_mul(&scale)?;
                 for (node, b) in row.iter_mut().zip(&vs) {
                     if !b.is_zero() {

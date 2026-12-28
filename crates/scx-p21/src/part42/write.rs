@@ -357,6 +357,7 @@ fn curve_in(w: &mut Writer, c: &Curve, sp: Space) -> Result<u64> {
                 items.push(r(match a {
                     Associated::Pcurve(pc) => pcurve(w, pc)?,
                     Associated::Surface(sf) => surface(w, sf)?,
+                    Associated::Unread(_) => return refuse(NoPart42Form::UnreadGeometry),
                 }));
             }
             let name = match kind {

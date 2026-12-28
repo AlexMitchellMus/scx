@@ -2,6 +2,8 @@
 //! Synthetic AP242 E2–E4 controls for #939. The strip's area alone cannot detect
 //! a lost denominator. Compare parameters first, then test the resulting solid.
 
+use std::fmt::Write as _;
+
 use super::*;
 use crate::{
     ReadOptions, import,
@@ -391,4 +393,331 @@ fn the_two_strips_have_equal_volume_but_opposite_probes_even_after_exchange() {
             assert_eq!(&dropped[0].why, why);
         }
     }
+}
+
+/// A hat over `[a, b, c]` and its slope, from the definition.
+fn hat_at([a, b, c]: [f64; 3], x: f64) -> [f64; 2] {
+    if x > a && x < b {
+        [(x - a) / (b - a), 1.0 / (b - a)]
+    } else if x >= b && x < c {
+        [(c - x) / (c - b), -1.0 / (c - b)]
+    } else {
+        [0.0, 0.0]
+    }
+}
+
+/// Between the knots, on an uneven grid with lines that end inside, the expanded surface has
+/// the point and both slopes the file's own functions give, summed here from their definition.
+/// Each row of the net has knots of its own along u.
+#[test]
+fn points_and_slopes_between_uneven_knots_are_the_files_own() {
+    for rational in [false, true] {
+        // The weights on the grid must be whole doubles, so the rational patch has even ratios.
+        let (us, vs, rows): ([f64; 4], [f64; 3], [&[usize]; 3]) = if rational {
+            (
+                [0.0, 0.25, 0.5, 1.5],
+                [0.0, 0.5, 2.0],
+                [&[0, 1, 2, 3], &[0, 2, 3], &[0, 3]],
+            )
+        } else {
+            (
+                [0.0, 0.3, 0.45, 1.2],
+                [0.0, 0.7, 1.1],
+                [&[0, 1, 2, 3], &[0, 2, 3], &[0, 1, 3]],
+            )
+        };
+        let ends = |k: &[f64], ids: &[usize], i: usize| {
+            [i.saturating_sub(1), i, (i + 1).min(ids.len() - 1)].map(|j| k[ids[j]])
+        };
+        // The record of the hat `i` of the knots `ids`; the file counts from one.
+        let hat = |id: usize, ids: &[usize], i: usize| {
+            let (list, mult) = if i == 0 {
+                (format!("{},{}", ids[0] + 1, ids[1] + 1), "2,1")
+            } else if i + 1 == ids.len() {
+                (format!("{},{}", ids[i - 1] + 1, ids[i] + 1), "1,2")
+            } else {
+                let [a, b, c] = [ids[i - 1], ids[i], ids[i + 1]].map(|k| k + 1);
+                (format!("{a},{b},{c}"), "1,1,1")
+            };
+            format!("#{id}=LOCAL_B_SPLINE('',1,({list}),({mult}));\n")
+        };
+        let mut data: String = (0..3).map(|j| hat(700 + j, &[0, 1, 2], j)).collect();
+        let mut terms = Vec::new();
+        let mut lists: [Vec<String>; 5] = Default::default();
+        for (j, row) in rows.iter().enumerate() {
+            for i in 0..row.len() {
+                let k = terms.len();
+                let x = k as f64;
+                let p = [
+                    1.7 * x - 3.0,
+                    0.4 * x * x - 5.1 * j as f64,
+                    (7.0 * x) % 5.0 - 2.3,
+                ];
+                let w = match (rational, j) {
+                    (false, _) => 1.0,
+                    // One weight on the row whose hats divide unevenly.
+                    (true, 2) => 3.0,
+                    (true, _) => 1.0 + (k % 3) as f64,
+                };
+                data += &hat(800 + k, row, i);
+                writeln!(
+                    data,
+                    "#{}=CARTESIAN_POINT('',({:?},{:?},{:?}));",
+                    900 + k,
+                    p[0],
+                    p[1],
+                    p[2]
+                )
+                .unwrap();
+                let texts = [
+                    format!("#{}", 800 + k),
+                    format!("#{}", 700 + j),
+                    format!("#{}", 900 + k),
+                    "1.".to_owned(),
+                    format!("{w:?}"),
+                ];
+                for (to, text) in lists.iter_mut().zip(texts) {
+                    to.push(text);
+                }
+                terms.push((ends(&us, row, i), ends(&vs, &[0, 1, 2], j), p, w));
+            }
+        }
+        let [hu, hv, points, ones, weights] = lists.map(|l| l.join(","));
+        let real = |k: &[f64]| {
+            let k: Vec<String> = k.iter().map(|x| format!("{x:?}")).collect();
+            k.join(",")
+        };
+        let (kind, weights) = if rational {
+            ("RATIONAL_", format!(",({weights})"))
+        } else {
+            ("", String::new())
+        };
+        write!(
+            data,
+            "#920={kind}LOCALLY_REFINED_SPLINE_SURFACE('',({hu}),({hv}),({}),({}),({points}),
+({ones}),.INDEPENDENT.,.LR_B_SPLINE.,.F.,.F.,.F.,(({:?},{:?}),({:?},{:?})){weights});",
+            real(&us),
+            real(&vs),
+            us[0],
+            us[3],
+            vs[0],
+            vs[2]
+        )
+        .unwrap();
+        let ex = file(&data, 3);
+        let mut reader = Reader::new(&ex, Units::default());
+        let mut rec = Recognize {
+            accuracy: Accuracy::new(Length::from_mm(1e-9)).unwrap(),
+            budget: &mut Budget::unlimited(),
+            stop: &Stop::new(),
+        };
+        let (s, note) = on_face(&ex, &mut reader, 42, 920, &mut rec).unwrap();
+        assert!(matches!(
+            note,
+            Some(Note::LocalRefinementLost { grid: [4, 3], .. })
+        ));
+        let Surface::BSpline(b) = &*s else { panic!() };
+        let n = super::super::nurbs(b).unwrap();
+        for i in 0..23 {
+            for j in 0..17 {
+                let u = us[3] * (f64::from(i) + 0.37) / 23.0;
+                let v = vs[2] * (f64::from(j) + 0.41) / 17.0;
+                // Numerator and denominator, then their slopes along u and along v.
+                let mut sums = [[0.0; 4]; 3];
+                for &(a, b, p, w) in &terms {
+                    let ([f, df], [g, dg]) = (hat_at(a, u), hat_at(b, v));
+                    for (sum, c) in sums.iter_mut().zip([f * g, df * g, f * dg]) {
+                        for (to, x) in sum.iter_mut().zip([p[0], p[1], p[2], 1.0]) {
+                            *to += c * w * x;
+                        }
+                    }
+                }
+                let [x, xu, xv] = sums;
+                let jet = n.jet::<1>([u, v], [Approach::Above; 2]).unwrap();
+                let got = [(0, 0), (1, 0), (0, 1)].map(|(i, j)| jet.get(i, j).unwrap());
+                for d in 0..3 {
+                    let at = x[d] / x[3];
+                    let want = [at, (xu[d] - at * xu[3]) / x[3], (xv[d] - at * xv[3]) / x[3]];
+                    for (got, want) in got.iter().zip(want) {
+                        assert!(
+                            (got[d] - want).abs() < 1e-11,
+                            "{rational} ({u}, {v}) {d}: {} vs {want}",
+                            got[d]
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One face on the surface `#920`, bounded by straight sides through `corners`, each a point
+/// and its parameters. With `pcurves` each side is a `SURFACE_CURVE` with its line in the
+/// face's parameters too, as many systems write it.
+fn sheet(surface: &str, corners: &[([f64; 3], [f64; 2])], pcurves: bool) -> String {
+    let n = corners.len();
+    let mut data = String::from(
+        "#1=APPLICATION_CONTEXT('');
+#2=PRODUCT_CONTEXT('',#1,'mechanical');
+#3=PRODUCT('p','p','',(#2));
+#4=PRODUCT_DEFINITION_FORMATION('','',#3);
+#5=PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');
+#6=PRODUCT_DEFINITION('','',#4,#5);
+#7=PRODUCT_DEFINITION_SHAPE('','',#6);
+#8=SHAPE_DEFINITION_REPRESENTATION(#7,#9);
+#9=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#10),#20);
+#10=SHELL_BASED_SURFACE_MODEL('',(#11));
+#11=OPEN_SHELL('',(#12));
+#12=ADVANCED_FACE('',(#13),#920,.T.);
+#13=FACE_OUTER_BOUND('',#14,.T.);
+#20=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#24))
+GLOBAL_UNIT_ASSIGNED_CONTEXT((#21,#22,#23)) REPRESENTATION_CONTEXT('',''));
+#21=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));
+#22=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));
+#23=(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT());
+#24=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-05),#21,'distance_accuracy_value','');
+#25=(GEOMETRIC_REPRESENTATION_CONTEXT(2) PARAMETRIC_REPRESENTATION_CONTEXT()
+REPRESENTATION_CONTEXT('',''));
+",
+    );
+    let len = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let mut used = Vec::new();
+    for (k, &(p, uv)) in corners.iter().enumerate() {
+        let (q, to) = corners[(k + 1) % n];
+        let d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+        let e = [to[0] - uv[0], to[1] - uv[1]];
+        let (l, m) = (len(&d), len(&e));
+        // The records of a side: #x0 its start, #x1 the vertex, and so on.
+        let id = |i: usize| 100 + 20 * k + i;
+        let next = 100 + 20 * ((k + 1) % n) + 1;
+        let on = if pcurves { id(8) } else { id(4) };
+        used.push(format!("#{}", id(7)));
+        let mut add = |i: usize, text: String| writeln!(data, "#{}={text};", id(i)).unwrap();
+        add(
+            0,
+            format!("CARTESIAN_POINT('',({:?},{:?},{:?}))", p[0], p[1], p[2]),
+        );
+        add(1, format!("VERTEX_POINT('',#{})", id(0)));
+        let [x, y, z] = d.map(|x| x / l);
+        add(2, format!("DIRECTION('',({x:?},{y:?},{z:?}))"));
+        add(3, format!("VECTOR('',#{},1.)", id(2)));
+        add(4, format!("LINE('',#{},#{})", id(0), id(3)));
+        add(6, format!("EDGE_CURVE('',#{},#{next},#{on},.T.)", id(1)));
+        add(7, format!("ORIENTED_EDGE('',*,*,#{},.T.)", id(6)));
+        if pcurves {
+            add(
+                8,
+                format!("SURFACE_CURVE('',#{},(#{}),.CURVE_3D.)", id(4), id(9)),
+            );
+            add(9, format!("PCURVE('',#920,#{})", id(10)));
+            add(
+                10,
+                format!("DEFINITIONAL_REPRESENTATION('',(#{}),#25)", id(11)),
+            );
+            add(11, format!("LINE('',#{},#{})", id(12), id(13)));
+            add(12, format!("CARTESIAN_POINT('',({:?},{:?}))", uv[0], uv[1]));
+            add(13, format!("VECTOR('',#{},{:?})", id(14), m / l));
+            add(14, format!("DIRECTION('',({:?},{:?}))", e[0] / m, e[1] / m));
+        }
+    }
+    data + &format!("#14=EDGE_LOOP('',({}));\n{surface}", used.join(","))
+}
+
+/// The area of the one body in `data` and what its check found, or why it is not built.
+fn area_of(data: &str) -> std::result::Result<(f64, String), String> {
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = import(&file(data, 3), &ReadOptions::default(), &mut cx).unwrap();
+    if let Some(left) = got.unbuilt.first() {
+        return Err(left.why.to_string());
+    }
+    let [built] = &got.built[..] else {
+        panic!("{:?}", got.read.report.warnings)
+    };
+    let found = &built.findings;
+    let found = if found.is_clean() {
+        String::new()
+    } else {
+        format!("{:?} {:?}", found.list, found.undecided)
+    };
+    let area = scx_mass::area(
+        &built.body,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    Ok((area.unwrap().value, found))
+}
+
+/// A patch that is no plane: the corner at (10, 8) stands 3 mm up, so z = 3uv. The local patch,
+/// the ordinary spline and the integral agree, also with the sides' lines in the parameters.
+#[test]
+fn a_twisted_local_patch_is_the_face_of_the_ordinary_one() {
+    let flat = patch(0.0, 0.0);
+    let lifted = flat
+        .replace("(10.,4.,0.0)", "(10.,4.,1.5)")
+        .replace("(10.,8.,0.0)", "(10.,8.,3.)");
+    assert!(lifted.contains("(10.,4.,1.5)") && lifted.contains("(10.,8.,3.)"));
+    let points = &lifted[..lifted.find("#920=").unwrap()];
+    let plain = format!(
+        "{points}#920=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#910,#915),(#912,#916)),
+.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);"
+    );
+    let corners = [
+        ([0.0, 0.0, 0.0], [0.0, 0.0]),
+        ([10.0, 0.0, 0.0], [1.0, 0.0]),
+        ([10.0, 8.0, 3.0], [1.0, 1.0]),
+        ([0.0, 8.0, 0.0], [0.0, 1.0]),
+    ];
+    // Su x Sv = (-24 v, -30 u, 80), its length by the midpoint rule.
+    let steps = 400;
+    let at = |k: i32| (f64::from(k) + 0.5) / f64::from(steps);
+    let mut want = 0.0;
+    for i in 0..steps {
+        for j in 0..steps {
+            let (u, v) = (at(i), at(j));
+            want += (576.0 * v * v + 900.0 * u * u + 6400.0).sqrt();
+        }
+    }
+    want /= f64::from(steps * steps);
+    for pcurves in [false, true] {
+        let (ordinary, found) = area_of(&sheet(&plain, &corners, pcurves)).unwrap();
+        assert_eq!(found, "");
+        let local = area_of(&sheet(&lifted, &corners, pcurves));
+        assert!((ordinary - want).abs() < 1e-4, "{ordinary} vs {want}");
+        let (local, found) = local.unwrap_or_else(|why| panic!("pcurves {pcurves}: {why}"));
+        assert_eq!(found, "");
+        assert!((local - ordinary).abs() < 1e-8, "{local} vs {ordinary}");
+    }
+}
+
+/// A patch with a crease that ends inside it: the middle of the bottom side stands 2 mm up.
+/// The import builds the same face from it as from the same net written as an ordinary spline,
+/// and its check reports the crease of both.
+#[test]
+fn a_creased_local_patch_is_treated_as_the_ordinary_net() {
+    let flat = patch(0.0, 0.0);
+    let line = flat.lines().find(|l| l.starts_with("#911=")).unwrap();
+    let local = flat.replace(line, "#911=CARTESIAN_POINT('',(5.,0.,2.));");
+    let points = &local[..local.find("#920=").unwrap()];
+    let plain = format!(
+        "{points}#917=CARTESIAN_POINT('',(5.,4.,0.));
+#918=CARTESIAN_POINT('',(5.,8.,0.));
+#920=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#910,#913,#915),(#911,#917,#918),(#912,#914,#916)),
+.UNSPECIFIED.,.F.,.F.,.F.,(2,1,2),(2,1,2),(0.,0.5,1.),(0.,0.5,1.),.UNSPECIFIED.);"
+    );
+    let corners = [
+        ([0.0, 0.0, 0.0], [0.0, 0.0]),
+        ([5.0, 0.0, 2.0], [0.5, 0.0]),
+        ([10.0, 0.0, 0.0], [1.0, 0.0]),
+        ([10.0, 8.0, 0.0], [1.0, 1.0]),
+        ([0.0, 8.0, 0.0], [0.0, 1.0]),
+    ];
+    let (ordinary, crease) = area_of(&sheet(&plain, &corners, false)).unwrap();
+    let (local, found) = area_of(&sheet(&local, &corners, false)).unwrap();
+    assert!((local - ordinary).abs() < 1e-8, "{local} vs {ordinary}");
+    assert!(crease.contains("Crease"), "{crease}");
+    assert_eq!(found, crease);
 }
