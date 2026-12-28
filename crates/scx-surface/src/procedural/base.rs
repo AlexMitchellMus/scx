@@ -148,6 +148,8 @@ pub(crate) fn base_eval<T: Trig, N: Depth>(
     v: T,
     side: [Approach; 2],
 ) -> Point3<T> {
+    #[cfg(test)]
+    visits::note([0, 1]);
     let undefined = Point3::new(T::undefined(), T::undefined(), T::undefined());
     if let Surface::Nurbs(n) = base {
         let [x, y, z] = n.point_over([u, v], side);
@@ -386,4 +388,34 @@ fn mapped_net_by(
         return Err(SurfaceError::Procedural(ProceduralError::NotFinite));
     }
     Ok((out, grown))
+}
+
+/// How often a test went to the base of a surface: for its domain, for its point.
+#[cfg(test)]
+pub(crate) mod visits {
+    use std::sync::{Mutex, PoisonError};
+    use std::thread::{self, ThreadId};
+
+    /// Each visit by the thread that made it, so that tests side by side count their own.
+    static SEEN: Mutex<Vec<(ThreadId, [usize; 2])>> = Mutex::new(Vec::new());
+
+    /// Changes this thread's counts and gives them as they were.
+    fn change(f: impl FnOnce([usize; 2]) -> [usize; 2]) -> [usize; 2] {
+        let me = thread::current().id();
+        let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, n)) = seen.iter_mut().find(|(t, _)| *t == me) {
+            return std::mem::replace(n, f(*n));
+        }
+        seen.push((me, f([0; 2])));
+        [0; 2]
+    }
+
+    pub(crate) fn note([domain, point]: [usize; 2]) {
+        let _before = change(|[d, p]| [d + domain, p + point]);
+    }
+
+    /// The domains and points asked for since the last call.
+    pub(crate) fn take() -> [usize; 2] {
+        change(|_| [0; 2])
+    }
 }

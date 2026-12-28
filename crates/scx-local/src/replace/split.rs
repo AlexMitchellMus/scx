@@ -63,6 +63,9 @@
 //! (one may run in it, a tangent edge), and none with both to its inner side. Where no plane face
 //! tells, inside is read as the pin does.
 //!
+//! **One edge unlike the other three** (row PF11003): the sides are the pin's `side_of_other`'s, and
+//! told by [`odd_corner`](super::odd_corner).
+//!
 //! **At the mitre** (row PF4402, SolidCraft's shell of a plate whose front runs tangent into
 //! a round, with a lip ending on the tangent line). Where neither pair passes the cone test,
 //! the pin's vertex still has a place: its mitre (`construction::mitres::vertices::
@@ -75,7 +78,9 @@
 //! within the tolerance, where exactly one does; its `B` is the triple point as above, and
 //! the new edge runs on `F_k` and `F_{k+2}` as above. The cone test is not asked: at a lip
 //! standing on the face beside the round, the lip's end face bounds the body on neither side
-//! of the corner, and the pin's own `curved_corner_split` declines there too.
+//! of the corner, and the pin's own `curved_corner_split` declines there too. It is asked of a corner with
+//! one edge unlike the others as well: a pair whose two places stand, but not on the sides that rule asks
+//! for, may still be taken here.
 //!
 //! A given edge whose curve misses its vertex's new place (row `PF2667`, a chord a Boolean's
 //! lens collapse left within its stated accuracy of one face but not on it, moved by the
@@ -104,6 +109,7 @@ use std::sync::Arc;
 
 use scx_nurbs::{Approach, NurbsCurve};
 
+use super::odd_corner::Odd;
 use super::{NewCurve, Taken, Work, absent, nearest_piece};
 use crate::error::{LocalDefect, LocalError};
 use crate::feet::Feet;
@@ -323,11 +329,15 @@ impl Work<'_, '_> {
                 None => Side::Curved(now),
             });
         }
+        let reach = round.iter().map(|r| r.2.distance(old)).fold(0.0, f64::max);
         if new.iter().all(|s| matches!(s, Side::Flat(_))) {
             // A saddle of two faces of one plane moved apart (PF3063).
-            let reach = round.iter().map(|r| r.2.distance(old)).fold(0.0, f64::max);
             if let Some(split) = self.saddle(v, &new, reach, &at, &edge, &edges)? {
                 return Ok(Some(split));
+            }
+            // One edge unlike the others: the sides its rule asks for (module docs).
+            if let Some(Odd { signs, .. }) = self.odd(v, (old, reach), &at, &edge)? {
+                return self.flat_corners(v, &new, &signs, &at, &edge, &edges);
             }
             // Each plane's cone side: the side both edges off it leave to.
             let mut side: Vec<f64> = Vec::new();
@@ -368,6 +378,9 @@ impl Work<'_, '_> {
                 };
             }
         }
+        // One edge unlike the others (module docs): its sides in place of the corner's one.
+        let odd = self.odd(v, (old, reach), &at, &edge)?;
+        let side = odd.as_ref().map_or(side, |o| o.signs);
         let mut found: Option<(usize, Point3, Point3)> = None;
         let mut pairs: Vec<(usize, Point3, Point3)> = Vec::new();
         for k in 0..2 {
@@ -388,6 +401,17 @@ impl Work<'_, '_> {
                 curves,
                 corners,
             )?;
+            let (a, b) = match &odd {
+                Some(odd) => {
+                    let mut stands = |i: usize, p| {
+                        let faces = [at(i)?, at(i + 1)?, at(i + 2)?];
+                        let ends = [(edge(i)?, odd.turn(i)), (edge(i + 1)?, odd.turn(i + 1))];
+                        self.still_turns(v, faces, ends, p, curves, corners)
+                    };
+                    (stands(k, a)?, stands(k + 2, b)?)
+                }
+                None => (a, b),
+            };
             let (Some(a), Some(b)) = (a, b) else {
                 continue;
             };
@@ -407,7 +431,7 @@ impl Work<'_, '_> {
                 }
                 // A curved face continued past its own tangent edge is not the body there: a
                 // corner past it is not reached by the face (module docs).
-                if matches!(new.get(i % 4), Some(Side::Curved(_))) {
+                if odd.is_none() && matches!(new.get(i % 4), Some(Side::Curved(_))) {
                     let (f, ends) = (at(i)?, [edge(i + 3)?, edge(i)?]);
                     for (e, other) in [(ends[0], ends[1]), (ends[1], ends[0])] {
                         if me.past_tangent(v, f, [e, other], x, curves)? == Some(true) {
@@ -421,6 +445,7 @@ impl Work<'_, '_> {
             let holds = match (ia, ib) {
                 (true, true) => true,
                 (false, false) => false,
+                _ if odd.is_some() => false,
                 (false, true) => {
                     self.bevel_stop([at(k)?, at(k + 1)?, at(k + 2)?, at(k + 3)?], old, a, b)
                 }
@@ -607,7 +632,7 @@ impl Work<'_, '_> {
 
     /// Whether the solid lies behind face `f`, against its natural normal. `None` for a face
     /// with solid on both sides or on neither.
-    fn solid_behind(&self, f: FaceId) -> Option<bool> {
+    pub(super) fn solid_behind(&self, f: FaceId) -> Option<bool> {
         let face = self.body.face(f)?;
         let solid = |side| face.shell(side).region().is_solid();
         let (front, back) = (solid(FaceSide::Front), solid(FaceSide::Back));

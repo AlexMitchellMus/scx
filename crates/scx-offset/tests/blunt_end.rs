@@ -97,7 +97,7 @@ impl Groove {
 
     /// How far a flank moved by `w` stands from the groove's middle at radius `r`: the flank's
     /// line, moved along the normal of its screw sweep.
-    fn height(self, r: f64, w: f64) -> f64 {
+    pub fn height(self, r: f64, w: f64) -> f64 {
         let (t, k) = (fmath::tan(FRAC_PI_6), self.pitch / TAU);
         // the old flank's point at `q` moves to radius `to(q).0`, which grows with `q`
         let to = |q: f64| {

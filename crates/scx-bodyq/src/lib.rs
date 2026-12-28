@@ -265,7 +265,8 @@ pub use edge_projection::{
 };
 pub use edge_samples::{EDGE_SAMPLES_MAX, edge_samples};
 pub use either_side::{
-    EdgeLies, RimsKnown, RimsShow, meet_at_rims_on_a_plane, reads_rims_on, rims_show,
+    EdgeLies, RimsKnown, RimsShow, SpanOf, meet_at_rims_on_a_plane, reads_rims_on, rims_show,
+    rims_show_with_span,
 };
 pub use error::{
     BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported, SplineDistanceUnsupported,
@@ -283,9 +284,9 @@ pub use flush::{Chart, Flush, FlushContact, FlushDoubt, Unsettled, flush_contact
 pub use hidden_join::{Shown, hidden_join};
 pub use iso_line::{IsoGridLine, IsoPiece, MAX_ISO_COUNT, iso_grid, iso_pieces, iso_through};
 pub use joint::{
-    Convexity, FrameMoved, Leaving, Missing, PastCorner, RadialSector, Turn, convex_at,
-    convex_at_param, convex_mid, frame_moved, joint_turn, leaving, past_corner, pose_moved,
-    radial_sector, turn_at,
+    Convexity, FrameMoved, Leaving, Missing, OddEdge, PastCorner, RadialSector, Turn, convex_at,
+    convex_at_metered, convex_at_param, convex_mid, frame_moved, joint_turn, leaving, odd_edge,
+    past_corner, pose_moved, radial_sector, turn_at,
 };
 pub use measure::{
     AxisSpan, ClassifiedPoint, EDGE_POINTS_MAX, MaterialSides, NormalFace, SQUARE_TILT,

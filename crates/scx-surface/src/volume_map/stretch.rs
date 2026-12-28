@@ -118,7 +118,7 @@ fn first_frame(m: &VolumeMap) -> Option<Frame> {
     match m {
         VolumeMap::Bend(b) | VolumeMap::Unbend(b) => Some(b.frame),
         VolumeMap::Twist(t) => Some(t.frame),
-        VolumeMap::Chain(maps) => maps.first().and_then(first_frame),
+        VolumeMap::Chain(maps) => maps.maps().first().and_then(first_frame),
     }
 }
 
@@ -148,7 +148,7 @@ fn stretch_through(m: &VolumeMap, at: &mut Carried) -> Option<f64> {
     let (frame, c) = match m {
         VolumeMap::Chain(maps) => {
             let mut k = 1.0;
-            for step in maps.iter() {
+            for step in maps.maps() {
                 k *= stretch_through(step, at)?;
             }
             return Some(k);

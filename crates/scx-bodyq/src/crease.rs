@@ -279,7 +279,7 @@ pub fn crease_turns(
     let pieces = match &run.faces {
         Faces::Same => return Ok(none),
         Faces::Two(_) => run.pieces(),
-        Faces::Uses { sides, .. } => run.pieces_with(sides.iter()),
+        Faces::Uses { sides, .. } => run.pieces_with(sides.iter(), budget, stop)?,
     };
     let open = fmath::sin(smooth);
     // the crease's side at `t`, and whether the faces part by more than `smooth` there;

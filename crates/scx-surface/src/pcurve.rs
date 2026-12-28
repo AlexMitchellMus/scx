@@ -1720,14 +1720,60 @@ pub fn circle_row_gap(
         .into_iter()
         .filter_map(|form| form(c, s, over, tol))
         .find(|row| row.pcurve == *pc)?;
-    let off = row.off_circle(c)?;
-    let knots = row.iso.domain();
-    let (s0, s1) = (knots.min(), knots.max());
-    let made = gamma(64)
-        * (1.0 + over.min().abs().max(over.max().abs()) + (s0.abs() + s1.abs()) / (s1 - s0));
-    // the image and the circle each leave the arcs' end by at most the angle past it
-    let radii = (off + 2.0 * row.past + made) * (1.0 + gamma(8));
-    Some(Length::from_mm(c.radius().mm() * radii))
+    row.gap(c, over)
+}
+
+/// The pcurve of `curve`, a circle, over `over` along the row of the NURBS `surface` at `u`, in the
+/// circle's own angle, and how far the two stand apart at most, as [`circle_row_gap`]. The forms are
+/// [`pcurve_of`]'s along a control row: one rational quadratic arc at a side of the domain, or up to
+/// four quarter arcs from parameter 0. `None` where the surface has no such row there, or it is not
+/// told for the circle's within `res.approx()`. That is the tolerance of telling the row; the gap
+/// given back also counts the travel of the ends and the rounding, and may be more: the caller holds
+/// it against its own allowance.
+///
+/// For a caller that knows the row: it is found from its knot, and no other is read.
+///
+/// perf: a binary search of the knots in `u`, and one row of at most nine points.
+#[must_use]
+pub fn circle_on_row(
+    curve: &Curve,
+    surface: &Surface,
+    u: f64,
+    over: Extent1d,
+    res: Resolution,
+) -> Option<(Curve2, Length)> {
+    let (Curve::Circle(c), Surface::Nurbs(s)) = (curve, surface) else {
+        return None;
+    };
+    let (axis, tol) = (ParamAxis::U, res.approx().mm());
+    let along = s.knot_vector(other(axis));
+    let turn = turn_layout(along);
+    let count = match turn {
+        Some((_, n)) => 2 * n + 1,
+        None if one_arc(s, axis) => 3,
+        None => return None,
+    };
+    let i = passed_row(s.knot_vector(axis), u)?;
+    let (net, w) = (s.points(), s.weights()?);
+    let row = (0..count)
+        .map(|k| net.get(i, k).copied().zip(w.get(i, k).copied()))
+        .collect::<Option<Vec<_>>>()?;
+    // as `pcurve_of` asks them: at a side the one arc first, whose turn need not be a quarter
+    let side = i == 0 || i + 1 == s.knot_vector(axis).point_count();
+    let arc = match row.as_slice() {
+        &[(p0, w0), (p1, w1), (p2, w2)] if side => arc_pcurve(
+            c,
+            (&[p0, p1, p2], &[w0, w1, w2]),
+            along,
+            (axis, u),
+            over,
+            tol,
+        ),
+        _ => None,
+    };
+    let row = arc.or_else(|| turn_pcurve(c, &row, along, turn?, (axis, u), over, tol))?;
+    let gap = row.gap(c, over)?;
+    Some((row.pcurve, gap))
 }
 
 /// The pcurve of `curve`'s closest-point projection onto `surface` over `over`, for a curve
@@ -2431,6 +2477,19 @@ fn passed_rows(kv: &KnotVector) -> impl Iterator<Item = (usize, f64)> + '_ {
     })
 }
 
+/// The one of [`passed_rows`] at the knot `f`, found by its place; `None` where there is none. A net
+/// has at most one: no knot inside it is repeated more than the degree.
+fn passed_row(kv: &KnotVector, f: f64) -> Option<usize> {
+    let (k, p) = (kv.knots(), kv.degree());
+    // a clamped start has one knot more before the row's own
+    let first = k.partition_point(|&x| x < f).max(1);
+    let run = k.get(first..first + p)?;
+    if p == 0 || first > kv.point_count() || run.iter().any(|&x| x != f) {
+        return None;
+    }
+    Some(first - 1)
+}
+
 /// [`turn_iso`] for one control row `row` (points and weights) on the knots `kv`, laid out as
 /// the `n` quarter arcs `arcs`, at `f` along `axis`.
 fn turn_pcurve(
@@ -2534,6 +2593,18 @@ struct RowArc {
 }
 
 impl RowArc {
+    /// How far the row stands from `circle` over `over` at most ([`circle_row_gap`]).
+    fn gap(&self, circle: &Circle, over: Extent1d) -> Option<Length> {
+        let off = self.off_circle(circle)?;
+        let knots = self.iso.domain();
+        let (s0, s1) = (knots.min(), knots.max());
+        let made = gamma(64)
+            * (1.0 + over.min().abs().max(over.max().abs()) + (s0.abs() + s1.abs()) / (s1 - s0));
+        // the image and the circle each leave the arcs' end by at most the angle past it
+        let radii = (off + 2.0 * self.past + made) * (1.0 + gamma(8));
+        Some(Length::from_mm(circle.radius().mm() * radii))
+    }
+
     /// The form as an iso curve's, and how far it stands from the circle of radius `r`: past the
     /// row's ends the image and the circle each go on by at most the angle past them.
     fn held(self, r: Length) -> Option<Iso> {
@@ -6928,5 +6999,60 @@ mod tests {
             let l = AngleLine2::new(arcs, AngleAxis::U, 0.0, Sense::Forward, 0.0, 0.0).unwrap();
             assert_eq!(lifts_in_kind(&Curve2::AngleLine(l), &ring, &wall), want);
         }
+    }
+
+    /// #798: the circle on a known row of a net of many rows. The last row, one inside and the first
+    /// give the form and the gap [`pcurve_of`] and [`circle_row_gap`] find by their search; a row
+    /// that is not the circle's and a knot between two rows give none.
+    #[test]
+    fn a_circle_on_a_known_row_is_read_on_that_row_alone() {
+        let c = core::f64::consts::FRAC_1_SQRT_2;
+        let radius = |i: usize| 1.0 + 1e-3 * i as f64;
+        // a quarter round `Z` at each height, a hair wider from row to row, its rows at the knots of
+        // `ku`
+        let net = |ku: KnotVector| {
+            let rows = ku.point_count();
+            let points = (0..rows).flat_map(|i| {
+                let (z, r) = (i as f64, radius(i));
+                [[r, 0.0, z], [r, r, z], [0.0, r, z]]
+            });
+            let weights = (0..rows).flat_map(|_| [1.0, c, 1.0]).collect();
+            let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = scx_nurbs_surface::Net::new(rows, 3, points.collect()).unwrap();
+            let weights = scx_nurbs_surface::Net::new(rows, 3, weights).unwrap();
+            Surface::Nurbs(Arc::new(
+                NurbsSurface::new(ku, kv, points, Some(weights)).unwrap(),
+            ))
+        };
+        let ring = |i: usize| {
+            let at = Frame::new(Point3::new(0.0, 0.0, i as f64), Vec3::Z, Vec3::X).unwrap();
+            Curve::Circle(Circle::new(at, mm(radius(i)), Sense::Forward).unwrap())
+        };
+        let (over, res) = (span(0.1, 1.4), res(1e-6));
+
+        let last = 4000;
+        let mut ku = vec![0.0, 0.0];
+        ku.extend((1..last).map(|k| k as f64));
+        ku.extend([last as f64; 2]);
+        let dense = net(KnotVector::new(1, ku).unwrap());
+        for i in [last, 1234, 0] {
+            let (pc, gap) = circle_on_row(&ring(i), &dense, i as f64, over, res).unwrap();
+            assert_eq!(pcurve_of(&ring(i), &dense, over, res).unwrap(), pc);
+            let searched = circle_row_gap(&ring(i), &pc, &dense, over, res).unwrap();
+            assert_eq!(searched.mm().to_bits(), gap.mm().to_bits());
+            assert!(gap.mm() < 1e-11);
+        }
+        let none = |i: usize, u: f64| circle_on_row(&ring(i), &dense, u, over, res).is_none();
+        assert!(none(last, last as f64 - 1.0));
+        assert!(none(last, last as f64 + 1.0));
+        assert!(none(1234, 1234.5));
+        assert!(none(1234, f64::NAN));
+        assert!(none(0, -1.0));
+
+        // of degree two a row is passed only at a double knot
+        let ku = vec![0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 3.0, 3.0, 3.0];
+        let smooth = net(KnotVector::new(2, ku).unwrap());
+        assert!(circle_on_row(&ring(3), &smooth, 2.0, over, res).is_some());
+        assert!(circle_on_row(&ring(2), &smooth, 1.0, over, res).is_none());
     }
 }

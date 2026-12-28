@@ -56,7 +56,7 @@ impl Memo {
         net: &NurbsSurface<3>,
         lo: Point2,
         hi: Point2,
-        pole: Pole,
+        pole: &Pole,
     ) -> Option<Jet3> {
         let mut memo = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match memo.as_mut() {
@@ -108,7 +108,7 @@ impl Reach {
         net: &NurbsSurface<3>,
         lo: Point2,
         hi: Point2,
-        pole: Pole,
+        pole: &Pole,
     ) -> Option<Jet3> {
         let whole = |a: Point2, b: Point2| enclose(net, a, b);
         if address(net) != self.net
@@ -356,7 +356,11 @@ mod tests {
             let net = pole_net(40, along_v);
             let axis = if along_v { ParamAxis::V } else { ParamAxis::U };
             for at in [0.0, 1.0] {
-                let pole = Pole { axis, at };
+                let pole = Pole {
+                    axis,
+                    at,
+                    flat_tip: None,
+                };
                 let mut memo = Reach::new(&net);
                 let mut read = 0;
                 for k in 0..400 {
@@ -389,7 +393,7 @@ mod tests {
                             About::Middle,
                         )
                         .ok();
-                    let got = memo.partials(&net, glo, ghi, pole);
+                    let got = memo.partials(&net, glo, ghi, &pole);
                     assert_eq!(
                         own.as_ref().map(bits),
                         got.as_ref().map(bits),
@@ -417,6 +421,7 @@ mod tests {
         let pole = Pole {
             axis: ParamAxis::U,
             at: 1.0,
+            flat_tip: None,
         };
         let (lo, hi) = (Point2::new(0.2, 0.1), Point2::new(1.0, 0.4));
         let own = two
@@ -426,7 +431,7 @@ mod tests {
                 About::Middle,
             )
             .ok();
-        let got = memo.partials(&two, lo, hi, pole);
+        let got = memo.partials(&two, lo, hi, &pole);
         assert_eq!(own.as_ref().map(bits), got.as_ref().map(bits));
         assert!(memo.rows.is_empty());
     }

@@ -1,0 +1,240 @@
+// Written for solidcorex. Apache-2.0.
+//! The rim of a hole in the face of a round that is a spindle band (row `PF11229`, issue #2121).
+//!
+//! A drum (radius 10, `z` 2 to 22) with a conical pocket from below, its ceiling a disc of radius
+//! 2.5 at `z = 15`, has the ceiling's edge rounded 4: the ball circles the axis at
+//! `m = 4.5 - 2 sqrt 5 = 0.0279`, less than its radius, so the round is a band of a spindle
+//! torus. A hole of radius 1.5 on the axis, 20 deep, opens in that band. The hole's own seam parts
+//! the rim in two beside the band's: two arcs, either of which stands for the whole rim.
+//!
+//! Every volume is closed form. The meridian section turned about the axis holds
+//! `pi` times the integral of `rho^2 dz` round it (Pappus), and the pieces are lines and circles.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use core::f64::consts::{FRAC_PI_2, PI};
+
+use scx_blend::{BlendAsk, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::Section;
+use scx_testkit::bodies::made::{cone, cylinder};
+
+/// The first round's radius, the hole's, and the height of the first ball's centre.
+const F: f64 = 4.0;
+const HOLE: f64 = 1.5;
+const UP: f64 = 11.0;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn with_cx<R>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+/// The body's own axes at height `z`, turned `turn` degrees about its axis.
+fn at(place: &Frame, z: f64, turn: f64) -> Frame {
+    let (s, c) = fmath::sin_cos(turn.to_radians());
+    Frame::new(
+        place.to_world(Point3::new(0.0, 0.0, z)),
+        place.dir_to_world(Vec3::Z),
+        place.dir_to_world(Vec3::new(c, s, 0.0)),
+    )
+    .unwrap()
+}
+
+fn cut(a: &Brep, b: &Brep) -> Brep {
+    with_cx(Proofs::Prove, |cx| {
+        boolean(a, b, BooleanOp::Subtract, cx).unwrap().body
+    })
+}
+
+/// The edge that passes `p`.
+fn edge_through(b: &Brep, p: Point3) -> EdgeId {
+    let mut best = (f64::INFINITY, None);
+    for e in b.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        for i in 0..=720 {
+            let t = interval.min() + interval.length() * f64::from(i) / 720.0;
+            let d = (curve.point(t) - p).length();
+            if d < best.0 {
+                best = (d, Some(e.id()));
+            }
+        }
+    }
+    assert!(best.0 < 2e-2, "{best:?}");
+    best.1.unwrap()
+}
+
+/// The drum with its ceiling's edge rounded.
+fn drum(place: &Frame) -> Brep {
+    let doc = Document::default();
+    let solid = cylinder(&at(place, 2.0, 0.0), mm(10.0), mm(20.0), &doc);
+    let pocket = cone(&at(place, 0.0, 0.0), [mm(10.0), mm(2.5)], mm(15.0), &doc);
+    let b = cut(&solid.unwrap().body, &pocket.unwrap().body);
+    let e = edge_through(&b, place.to_world(Point3::new(0.0, 2.5, 15.0)));
+    rounded(&b, vec![e], F, Proofs::Prove)
+}
+
+/// `b` with the hole, its seam `turn` degrees round.
+fn holed(b: &Brep, place: &Frame, turn: f64) -> Brep {
+    let doc = Document::default();
+    let hole = cylinder(&at(place, 0.0, turn), mm(HOLE), mm(20.0), &doc);
+    cut(b, &hole.unwrap().body)
+}
+
+/// The rounds `r` on `edges`: one sound solid.
+fn rounded(b: &Brep, edges: Vec<EdgeId>, r: f64, proofs: Proofs) -> Brep {
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let got = with_cx(proofs, |cx| blend(b, &[ask], cx))
+        .unwrap_or_else(|e| panic!("r {r} {proofs:?}: {e:?}"))
+        .done
+        .body;
+    let class = with_cx(Proofs::Prove, |cx| {
+        scx_check::check(&got, cx, Scope::Import).unwrap().class
+    });
+    assert_eq!(class, Class::Solid, "r {r} {proofs:?}");
+    got
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// `pi` times the integral of `rho^2 dz` along the circle of radius `r` about `(m, _)`, from the
+/// angle `a` to `b` (from the way out of the axis, up).
+fn arc(m: f64, r: f64, a: f64, b: f64) -> f64 {
+    let whole = |t: f64| {
+        let (s, c) = fmath::sin_cos(t);
+        m * m * s + m * r * (t + s * c) + r * r * (s - s * s * s / 3.0)
+    };
+    PI * r * (whole(b) - whole(a))
+}
+
+/// The same along the straight line from `(p, y)` to `(q, z)`.
+fn line([p, y]: [f64; 2], [q, z]: [f64; 2]) -> f64 {
+    PI * (z - y) * (p * p + p * q + q * q) / 3.0
+}
+
+/// The distance of the first ball's centre from the axis.
+fn m() -> f64 {
+    4.5 - 2.0 * 5.0_f64.sqrt()
+}
+
+/// The angle on the band from straight up to the hole's rim, and the rim's height.
+fn rim() -> (f64, f64) {
+    let t = fmath::asin((HOLE - m()) / F);
+    (t, UP + F * fmath::cos(t))
+}
+
+/// The drum with its hole, unrounded.
+fn before() -> f64 {
+    let (m, (t, z)) = (m(), rim());
+    // the pocket outside the hole's radius, from below: the cone, the band to the rim, the hole's
+    // wall up to its floor at 20
+    let (sn, cs) = (1.0 / 5.0_f64.sqrt(), 2.0 / 5.0_f64.sqrt());
+    let touch = [m + F * cs, UP + F * sn];
+    let wall = fmath::atan2(sn, cs);
+    2000.0 * PI
+        - line([9.0, 2.0], touch)
+        - arc(m, F, wall, FRAC_PI_2 - t)
+        - line([HOLE, z], [HOLE, 20.0])
+}
+
+/// What a round `r` of the rim takes off: between the hole's wall, the ball and the band.
+fn taken(r: f64) -> f64 {
+    let (m, (t, z)) = (m(), rim());
+    let c = HOLE + r;
+    let h = UP + ((F + r) * (F + r) - (c - m) * (c - m)).sqrt();
+    // the foot on the band lies on the line of the two balls' centres
+    let foot = fmath::atan2(c - m, h - UP);
+    let ball = arc(c, r, PI, 1.5 * PI - foot);
+    -(line([HOLE, z], [HOLE, h]) + ball + arc(m, F, FRAC_PI_2 - foot, FRAC_PI_2 - t))
+}
+
+fn holds(b: &Brep, want: f64, by: f64, what: &str) {
+    let got = vol(b);
+    assert!((got - want).abs() < by, "{what}: {got}, not {want}");
+}
+
+/// The reporter's and the pin's figure for a round of 1 is 4766.48446, by hand and by the pin's
+/// own integral.
+#[test]
+fn the_closed_forms_are_the_known_volumes() {
+    assert!((before() - 4_767.117_046).abs() < 1e-5, "{}", before());
+    let one = before() - taken(1.0);
+    assert!((one - 4_766.484_456).abs() < 1e-5, "{one}");
+}
+
+/// Each arc of the rim picked alone, and both in either order, is the whole rim wherever the
+/// hole's seam stands. The rail past the band's own seam stayed on the next turn of its net: the
+/// face was refused as open by a turn, or written a turn outside its surface with no volume.
+fn each_pick(place: &Frame, turn: f64, sizes: &[f64], by: f64) {
+    let b = holed(&drum(place), place, turn);
+    let (_, z) = rim();
+    let on = |deg: f64| {
+        let (s, c) = fmath::sin_cos(deg.to_radians());
+        edge_through(&b, place.to_world(Point3::new(HOLE * c, HOLE * s, z)))
+    };
+    let (one, other) = (on(0.5 * turn), on(0.5 * turn + 180.0));
+    assert_ne!(one, other);
+    for &r in sizes {
+        for picks in [vec![one], vec![other], vec![one, other], vec![other, one]] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("seam {turn}, {picks:?}, r {r}, {proofs:?}");
+                let got = rounded(&b, picks.clone(), r, proofs);
+                holds(&got, before() - taken(r), by, &what);
+            }
+        }
+    }
+}
+
+#[test]
+fn either_arc_of_the_rim_is_the_whole_rim() {
+    each_pick(&Frame::WORLD, 35.13, &[0.01, 1.0, 2.0], 2e-5);
+}
+
+#[test]
+fn either_arc_is_the_whole_rim_with_the_holes_seam_opposite() {
+    each_pick(&Frame::WORLD, 180.0, &[0.01, 1.0, 2.0], 2e-5);
+}
+
+#[test]
+fn either_arc_is_the_whole_rim_with_the_holes_seam_three_quarters_round() {
+    each_pick(&Frame::WORLD, 270.0, &[0.01, 1.0, 2.0], 2e-5);
+}
+
+#[test]
+fn either_arc_is_the_whole_rim_turned_and_far_out() {
+    let z = Vec3::new(1.0, 2.0, 2.0) * (1.0 / 3.0);
+    let turned = Frame::new(Point3::new(3.0, -7.0, 5.0), z, Vec3::X).unwrap();
+    each_pick(&turned, 35.13, &[1.0], 2e-5);
+    let far = Frame::new(Point3::new(2e3, -3e3, 1e3), z, Vec3::X).unwrap();
+    each_pick(&far, 270.0, &[1.0], 2e-4);
+}

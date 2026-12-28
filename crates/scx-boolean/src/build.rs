@@ -5767,8 +5767,95 @@ pub(crate) fn lines_run_on(
     // On the kept line: its parameter at the far end of the other.
     let t =
         |p: Point3| (p - line.origin()).dot(line.direction()) / line.direction().length_squared();
-    let (s, e) = (t(l0.point(i0.min())), t(l1.point(i1.max())));
+    // Keep the surviving trim exactly. Projecting its own rounded
+    // point back onto a distant line can change the parameter at a
+    // cut shared with the next piece, so those pieces no longer run on.
+    let (s, e) = if keep_a {
+        (i0.min(), t(ends[3]))
+    } else {
+        (t(ends[0]), i1.max())
+    };
     Some((*line, Extent1d::new(s, e)?))
+}
+
+/// The line two pieces join on, its interval, and whether it is the first piece's. `pieces` are the
+/// one running into their vertex and the one out of it, `outer` the vertices at their other ends.
+///
+/// Where the faces are two planes that cross (`planes`), it is the line that stands nearer to both
+/// over the joined length, the kept edge's own (the first's if `first_kept`) at a tie; else the
+/// kept edge's own. The heights compared are rounded: they rank the two and bound nothing.
+///
+/// A line whose interval can't hold the other piece's end is no candidate ([`holds_end`]), however
+/// near the planes it runs: a line written from an origin `2^40` mm away has no parameter for an
+/// end between its roundings, and [`line_gap`] says nothing of a length lost along the line.
+pub(crate) fn joined_line(
+    pieces: [(&scx_curve::Line, Extent1d); 2],
+    outer: [Point3; 2],
+    first_kept: bool,
+    planes: Option<[(Point3, Vec3); 2]>,
+    reach: f64,
+) -> Option<(scx_curve::Line, Extent1d, bool)> {
+    let [a, b] = pieces;
+    let on = |first: bool| {
+        let (line, i) = lines_run_on(a, b, first, reach)?;
+        // The end projected is the other piece's outer one.
+        let holds = if first {
+            holds_end((&line, i.max()), (b.0, b.1.max()), outer[1], reach)
+        } else {
+            holds_end((&line, i.min()), (a.0, a.1.min()), outer[0], reach)
+        };
+        holds.then_some((line, i, first))
+    };
+    let own = on(first_kept);
+    let Some(planes) = planes else {
+        return own;
+    };
+    let off = |(line, i, _): &(scx_curve::Line, Extent1d, bool)| {
+        let ends = [line.point(i.min()), line.point(i.max())];
+        let heights = planes
+            .iter()
+            .flat_map(|&(o, n)| ends.map(|p| (p - o).dot(n).abs()));
+        heights.fold(0.0, f64::max)
+    };
+    match (own, on(!first_kept)) {
+        (Some(a), Some(b)) if off(&b) < off(&a) => Some(b),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Whether `line` at the parameter stored for an end is no farther from its vertex, `outer`, than
+/// `reach`, or than the piece the end is of, `own`, was there.
+///
+/// Asked twice, of the point as it is evaluated and of the exact one, each against the same reading
+/// of `own`: far from a line's origin the two part, and neither's old miss is leave for the other
+/// to grow. The exact misses are compared as sums of squares, without rounding.
+fn holds_end(
+    (line, t): (&scx_curve::Line, f64),
+    own: (&scx_curve::Line, f64),
+    outer: Point3,
+    reach: f64,
+) -> bool {
+    let evaluated = |(l, t): (&scx_curve::Line, f64)| l.point(t).distance(outer);
+    let miss = evaluated((line, t));
+    if !(miss <= reach || miss <= evaluated(own)) {
+        return false;
+    }
+    let exact = |(l, t): (&scx_curve::Line, f64)| {
+        let (o, d, t) = (l.origin(), l.direction(), Expansion::of(t));
+        let off = |o, d, p| Expansion::difference(o, p).add(&Expansion::of(d).mul(&t));
+        [
+            off(o.x, d.x, outer.x),
+            off(o.y, d.y, outer.y),
+            off(o.z, d.z, outer.z),
+        ]
+    };
+    let off = exact((line, t));
+    let [x, y, z] = off.each_ref().map(Expansion::enclosure);
+    if Vec3::new(x, y, z).norm().hi <= reach {
+        return true;
+    }
+    let square = |[x, y, z]: &[Expansion; 3]| x.mul(x).add(&y.mul(y)).add(&z.mul(z));
+    square(&off).sub(&square(&exact(own))).sign() <= 0
 }
 
 /// How far any point of `a` over `t` is from the line `b`, at most: farthest at an end. Zero where
@@ -5954,6 +6041,21 @@ pub(crate) fn same_sides(
     (!kept.is_empty() && kept == other).then_some(kept)
 }
 
+/// The faces of `sides` where they are two planes that cross, and so have one line in common: a
+/// point and the normal of each.
+fn planes_cross(m: &Imprint, sides: &[(FaceId, bool)]) -> Option<[(Point3, Vec3); 2]> {
+    let &[(a, _), (b, _)] = sides else {
+        return None;
+    };
+    let plane = |f| match m.draft.face(f)?.surface() {
+        Surface::Plane(p) => Some((p.frame().origin(), p.frame().z().as_vec())),
+        _ => None,
+    };
+    let [p, q] = [plane(a)?, plane(b)?];
+    p.1.cross(q.1).normalized()?;
+    Some([p, q])
+}
+
 /// How `e0` and `e1` become one at `v`, if they run on there.
 ///
 /// Which way an edge is stored says nothing about the solid: a section line runs along the
@@ -6061,9 +6163,28 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
         // plane, the other recorded its gap off it) and the distance between the lines, which
         // is in neither (row PF8402).
         let reach = ops.coincidence(recorded(first.accuracy()), recorded(second.accuracy()));
-        let (line, i) = lines_run_on((l0, *i0), (l1, *i1), runs_in, reach)?;
+        // Which edge keeps its name says nothing about which line is the better one: a short
+        // piece's carried on over the whole joined length is off by its slope times that length.
+        // Where the faces are two planes that cross, they have one line in common and both pieces
+        // are of it, so the line that stands nearer to both planes over the joined length is
+        // taken, whichever edge is kept (row PF11094); the kept edge's own at a tie, and wherever
+        // a face is curved ([`joined_line`]).
+        //
+        // perf: PF11094: a second reading of four points, two ends and four heights over a plane a
+        // join.
+        let outer = [
+            m.draft.vertex(ends[0])?.point(),
+            m.draft.vertex(ends[1])?.point(),
+        ];
+        let (line, i, first_kept) = joined_line(
+            [(l0, *i0), (l1, *i1)],
+            outer,
+            runs_in,
+            planes_cross(m, &fa),
+            reach,
+        )?;
         accuracy = joined_accuracy(first.accuracy(), second.accuracy());
-        let (gone, over) = if runs_in { (l1, i1) } else { (l0, i0) };
+        let (gone, over) = if first_kept { (l1, i1) } else { (l0, i0) };
         by = line_gap(gone, *over, &line);
         (Curve::Line(line), i)
     } else {

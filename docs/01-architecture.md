@@ -476,6 +476,9 @@ The pin's Boolean labels regions in one cellular body and then keeps or deletes 
 
 - **A seam edge** appears twice in one face's loop. Its adjacency lists the face twice, told apart by
   sense, and the mate is in the same face.
+- **An operation handles the seam where it lies.** A blend or a Boolean whose cut meets a seam deals
+  with the crossing; it never turns the seam out of the way. The seam is no part of the shape, so the
+  answer may not depend on it.
 - **A wire edge** has no face sides. It belongs to its shell's wire list.
 - **A lone vertex inside a face** (a cone apex, an imprinted point) is a loop of one `EdgeUse` on an
   edge collapsed to that vertex.

@@ -276,6 +276,7 @@ fn built(b: &Brep, ask: &FullAsk, r: f64, (added, within): (f64, f64), what: &st
         panic!("{what}: {:?}", out.radii);
     };
     assert_eq!(least, most, "{what}");
+    assert_eq!(out.radii, out.construction_radii);
     close(least.mm(), r, 1e-9, what);
     let between: Vec<_> = out.made.iter().map(MadeFull::between).collect();
     assert_eq!(between, sides.map(|s| [s, middle]), "{what}");
@@ -1270,13 +1271,18 @@ fn faces_no_ball_lies_between_are_refused() {
     close(radius.mm(), 5e-5, 1e-9, "a middle 0.0001 wide");
 }
 
-/// The wedge and the ring of the issue, not built yet, each refused by its own name, and any
-/// other curved face with the face.
+/// A wedge with a broken end, a partial ring and other curved faces keep their named refusals.
 #[test]
 fn the_shapes_not_built_yet_are_refused_by_name() {
     let wedge = extrude_on(
         &crate::sc::b3::plane_xy(),
-        polygon(&[[0.0, -15.0], [60.0, -9.0], [60.0, 9.0], [0.0, 15.0]]),
+        polygon(&[
+            [0.0, -15.0],
+            [60.0, -9.0],
+            [62.0, 0.0],
+            [60.0, 9.0],
+            [0.0, 15.0],
+        ]),
         Vec::new(),
         0.0,
         40.0,
@@ -1297,8 +1303,9 @@ fn the_shapes_not_built_yet_are_refused_by_name() {
     };
     let rod = cylinder([0.0; 3], UP, 18.0, 10.0);
     let ring = cut(&rod, &cylinder([0.0, 0.0, -1.0], UP, 14.0, 12.0));
+    let ring = cut(&ring, &block([-20.0, -20.0, -1.0], [0.0, 20.0, 11.0]));
     let walls = [round(&ring, 14.0), round(&ring, 18.0)];
-    let e = refused(&ring, &[ask(walls, face_at(&ring, p3(0.0, 0.0, 10.0)))]);
+    let e = refused(&ring, &[ask(walls, face_at(&ring, p3(16.0, 0.0, 10.0)))]);
     assert_eq!(e, FullError::Ring);
     assert_eq!(e.kind(), ErrorKind::Unsupported);
 

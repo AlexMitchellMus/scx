@@ -1,14 +1,17 @@
 // Written for solidcorex. Apache-2.0.
 //! [`Form`]: what a face's use reads its point and partials on ([`crate::net_use`]) where the
-//! face has no closed-form normal field: a NURBS net, or a drafted wall's own definition (row
-//! PF7701). Either is a grid of analytic pieces between lines of constant `u` and `v`, each
-//! piece enclosed over a box and continued past its lines. Along a direction a net repeats in,
-//! the pieces are the ones of the copy the pcurve is on, and the cut between two copies is a
-//! line like another (row PF9189): the end piece carried on past the cut is not the surface.
+//! face has no closed-form normal field: a NURBS net, or the definition of a drafted wall (row
+//! PF7701) or of a screw's sweep, as a thread's flank is (row PF10146). Each is a grid of
+//! analytic pieces between lines of constant `u` and `v`, each piece enclosed over a box and
+//! continued past its lines. Along a direction a net repeats in, the pieces are the ones of the
+//! copy the pcurve is on, and the cut between two copies is a line like another (row PF9189):
+//! the end piece carried on past the cut is not the surface.
 //!
-//! A drafted wall's fitted net is no answer here: it is within a bound of the wall, and the
+//! A definition's fitted net is no answer here: it is within a bound of the surface, and the
 //! bound says nothing of its normals or bends. The definition is exact, and two walls drawn
 //! from one curve at one lean agree on it to rounding wherever they meet.
+
+use std::borrow::Cow;
 
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
@@ -16,41 +19,63 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, CopySpan, NurbsSurface, ParamAxis};
-use scx_surface::{Definition, DraftWall, Procedural, Surface};
+use scx_surface::{Definition, Lines, Procedural, Surface};
 
 /// A surface read piece by piece (module docs).
 pub(crate) enum Form<'a> {
     /// A NURBS surface, or a blend's placed net.
     Net(&'a NurbsSurface<3>),
-    /// A drafted wall by its definition, one piece in `v`.
-    Wall {
+    /// A procedural surface by its definition.
+    Defined {
         surface: &'a Procedural,
-        wall: &'a DraftWall,
-        /// The lines its pieces in `u` lie between ([`DraftWall::pieces`]): where its formula
-        /// changes, not where its range ends.
-        ends: Vec<f64>,
+        /// The lines of constant `u` and `v` its pieces lie between ([`Procedural::pieces`]):
+        /// where its formula changes, not where its range ends.
+        ends: [Lines<'a>; 2],
     },
+}
+
+/// The most pieces of a definition's stored lines one box is read over: a box over more is not
+/// read, and the piece of the edge it is for is halved, at the proof's own charge.
+const PIECES: usize = 64;
+
+/// The one of the pair `x` along `axis`.
+const fn along<T>([u, v]: &[T; 2], axis: ParamAxis) -> &T {
+    match axis {
+        ParamAxis::U => u,
+        ParamAxis::V => v,
+    }
 }
 
 impl<'a> Form<'a> {
     /// `surface`'s form; `None` for a surface with none (an analytic one, which has a normal
-    /// field, or a swept or offset one).
+    /// field, or a revolved, extruded or offset one, or one swept along a path).
     pub(crate) fn of(surface: &'a Surface) -> Option<Self> {
         match surface {
             Surface::Nurbs(n) => Some(Self::Net(n)),
-            Surface::Procedural(p) => match p.definition() {
-                Definition::DraftWall(wall) => Some(Self::Wall {
-                    surface: p,
-                    wall,
-                    ends: wall.pieces(),
-                }),
-                _ => p.exact_net().map(Self::Net),
+            Surface::Procedural(p) => match p.pieces() {
+                Some(ends) => Some(Self::Defined { surface: p, ends }),
+                None => p.exact_net().map(Self::Net),
             },
             _ => None,
         }
     }
 
-    /// Whether `surface` has a form.
+    /// No fewer than the lines [`Form::of`] lists of `surface` and one reading of the form looks
+    /// through: what a caller pays before the two.
+    pub(crate) fn lines_most(surface: &Surface) -> usize {
+        if let Surface::Procedural(p) = surface
+            && p.exact_net().is_none()
+        {
+            return p.pieces_most();
+        }
+        (surface.exact_net()).map_or(0, |n| {
+            n.knots(ParamAxis::U).len() + n.knots(ParamAxis::V).len()
+        })
+    }
+
+    /// Whether a caller that proves or samples ([`crate::proof_reads`]) is to prove along
+    /// `surface`: it has a form and is no screw's sweep, whose edges such a caller samples and
+    /// owes, as it did before a sweep had one. One that asks for the proof gets it.
     pub(crate) fn reads(surface: &Surface) -> bool {
         match surface {
             Surface::Nurbs(_) => true,
@@ -62,14 +87,15 @@ impl<'a> Form<'a> {
     }
 
     /// The lines across `axis` where the formula changes strictly between `from` and `to`,
-    /// increasing, each once: a net's strictly inside its domain, on every copy the range meets
-    /// and with the cuts between them where it repeats, a wall's wherever its definition has one.
+    /// increasing, a definition's as often as it is stored: a net's strictly inside its domain, on every copy the range meets
+    /// and with the cuts between them where it repeats, a definition's wherever it has one.
     /// None of them where a net's copies cannot be told.
-    pub(crate) fn lines(&self, axis: ParamAxis, from: f64, to: f64) -> Vec<f64> {
+    pub(crate) fn lines(&self, axis: ParamAxis, from: f64, to: f64) -> Cow<'_, [f64]> {
         let inside = |&k: &f64| k > from && k < to;
         match self {
             Self::Net(net) if net.period(axis).is_some() => (net.knot_lines(axis, from, to))
-                .map_or_else(Vec::new, |lines| lines.map(|l| l.at).collect()),
+                .map_or_else(Vec::new, |lines| lines.map(|l| l.at).collect())
+                .into(),
             Self::Net(net) => {
                 let kv = net.knot_vector(axis);
                 let d = kv.domain();
@@ -80,14 +106,18 @@ impl<'a> Form<'a> {
                     .filter(|x| *x > d.min() && *x < d.max() && inside(x))
                     .collect();
                 lines.dedup();
-                lines
+                lines.into()
             }
-            Self::Wall { ends, .. } => match axis {
-                ParamAxis::U => (ends.iter().copied())
-                    .filter(|k| k.is_finite() && inside(k))
-                    .collect(),
-                ParamAxis::V => Vec::new(),
-            },
+            Self::Defined { ends, .. } => along(ends, axis).between(from, to).into(),
+        }
+    }
+
+    /// Whether [`Form::lines`] across `axis` are a definition's stored list, as many as 12 000 for a
+    /// turn of a screw, which a caller is to pay for as it walks them.
+    pub(crate) const fn stored(&self, axis: ParamAxis) -> bool {
+        match self {
+            Self::Defined { ends, .. } => along(ends, axis).stored(),
+            Self::Net(_) => false,
         }
     }
 
@@ -104,13 +134,13 @@ impl<'a> Form<'a> {
                 }
                 (kv.knots().iter()).any(|&k| k > d.min() && k < d.max() && inside(k))
             }
-            Self::Wall { ends, .. } => axis == ParamAxis::U && ends.iter().any(|&k| inside(k)),
+            Self::Defined { ends, .. } => !along(ends, axis).between(r.lo, r.hi).is_empty(),
         }
     }
 
     /// The piece across `axis` holding `x`, on `side` of a line `x` lies on: a net's end piece
-    /// past its domain, or the piece of the copy `x` is on where it repeats. `None` past a wall's
-    /// lines, and past the knots of a net whose copies are not known to hold them all
+    /// past its domain, or the piece of the copy `x` is on where it repeats. `None` past a
+    /// definition's lines, and past the knots of a net whose copies are not known to hold them all
     /// ([`NurbsSurface::period_meets_knots`]).
     pub(crate) fn span(&self, axis: ParamAxis, x: f64, side: Approach) -> Option<CopySpan> {
         let own = |span: usize| CopySpan { span, turns: 0.0 };
@@ -119,22 +149,7 @@ impl<'a> Form<'a> {
                 let on = net.row_span(axis, x, side)?;
                 (on.turns == 0.0 || net.period_meets_knots(axis)).then_some(on)
             }
-            Self::Wall { ends, .. } => {
-                if !x.is_finite() {
-                    return None;
-                }
-                if axis == ParamAxis::V {
-                    return Some(own(0));
-                }
-                let up = match side {
-                    Approach::Above => ends.partition_point(|&k| k <= x),
-                    Approach::Below => ends.partition_point(|&k| k < x),
-                };
-                (up < ends.len())
-                    .then(|| up.checked_sub(1))
-                    .flatten()
-                    .map(own)
-            }
+            Self::Defined { ends, .. } => along(ends, axis).piece(x, side).map(own),
         }
     }
 
@@ -164,17 +179,23 @@ impl<'a> Form<'a> {
                     knots.get(span + 1).copied().filter(|&k| k < d.max()),
                 )
             }
-            Self::Wall { ends, .. } => match axis {
-                ParamAxis::U => (ends.get(span).copied(), ends.get(span + 1).copied()),
-                ParamAxis::V => (None, None),
-            },
+            Self::Defined { ends, .. } => {
+                let ends = along(ends, axis);
+                (ends.get(span), ends.get(span + 1))
+            }
         };
         (lo.unwrap_or(f64::NEG_INFINITY), hi.unwrap_or(f64::INFINITY))
     }
 
     /// The pieces across `axis` that `r` meets, in order, each with the part of `r` in it; `None`
-    /// where one cannot be told.
+    /// where one cannot be told, or a stored list has more than [`PIECES`] there.
     pub(crate) fn parts(&self, axis: ParamAxis, r: Ivl) -> Option<Vec<(CopySpan, Ivl)>> {
+        if let Self::Defined { ends, .. } = self {
+            let lines = along(ends, axis);
+            if lines.stored() && lines.between(r.lo, r.hi).len() >= PIECES {
+                return None;
+            }
+        }
         let mut out = Vec::new();
         let mut from = r.lo;
         loop {
@@ -208,9 +229,10 @@ impl<'a> Form<'a> {
                 net.partials_over_piece::<K>([i.span, j.span], own, About::Middle)
                     .ok()
             }
-            Self::Wall { wall, ends, .. } => {
-                let piece = (*ends.get(i.span)?, *ends.get(i.span + 1)?);
-                wall.partials_over_piece::<K>(piece, u, v)
+            Self::Defined { surface, ends } => {
+                let [us, vs] = ends;
+                let piece = |ends: &Lines<'_>, at: usize| Some((ends.get(at)?, ends.get(at + 1)?));
+                surface.partials_over_piece::<K>([piece(us, i.span)?, piece(vs, j.span)?], uv)
             }
         }
     }
@@ -226,9 +248,10 @@ impl<'a> Form<'a> {
             return net.partials_over_lifted::<K>(uv, About::Middle).ok();
         }
         let [u, v] = uv;
-        let j = self.span(ParamAxis::V, v.lo, Approach::Above)?;
-        self.hull_of(ParamAxis::U, u, |i, part| {
-            self.over_piece::<K>([i, j], [part, v])
+        self.hull_of(ParamAxis::V, v, |j, across| {
+            self.hull_of(ParamAxis::U, u, |i, along| {
+                self.over_piece::<K>([i, j], [along, across])
+            })
         })
     }
 
@@ -260,7 +283,7 @@ impl<'a> Form<'a> {
     pub(crate) fn jet(&self, uv: [f64; 2], side: [Approach; 2]) -> Option<SurfaceJet<[f64; 3], 4>> {
         match self {
             Self::Net(net) => net.jet::<4>(uv, side).ok(),
-            Self::Wall { surface, .. } => {
+            Self::Defined { surface, .. } => {
                 let [u, v] = uv;
                 let jet = surface.jet::<4>(Point2::new(u, v), side);
                 let mut finite = true;

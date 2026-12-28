@@ -545,22 +545,115 @@ fn mirrored_knots(knots: &[f64]) -> bool {
 /// `|a_i - b_i| = a_i |E - e_i| / (1 + E) <= a_i 2 e / (1 - e)`. As `sum (a_i - b_i) = 0`,
 /// `C - D = sum a_i (P_i - Q_i) + sum (a_i - b_i) (Q_i - Q_0)`, of length at most
 /// `max |P_i - Q_i| + 2 e / (1 - e) max |Q_i - Q_0|`. Every step is rounded outward.
-fn weights_apart(p: &[[f64; 3]], w: &[f64], q: &[[f64; 3]], v: &[f64]) -> Option<f64> {
+///
+/// Past an open end the shares `a_i` still add up to 1, but some are negative: with `sum |a_i|` at
+/// most `held` ([`shares_held`]; 1 over the domain), `|E| <= held e`, and the bound is `held` times
+/// that with `(held + 1) e / (1 - held e)` in the place of `2 e / (1 - e)`.
+fn weights_apart(p: &[[f64; 3]], w: &[f64], q: &[[f64; 3]], v: &[f64], held: f64) -> Option<f64> {
     if w.len() != p.len() || v.len() != q.len() || p.len() != q.len() {
         return None;
     }
-    let f = share_moved(w, v)?;
+    let f = share_moved(w, v, held)?;
     let q0 = q.first()?;
     let gap = most_apart(p, q);
     let reach = q.iter().fold(0.0_f64, |m, b| m.max(apart(b, q0)));
-    let bound = Ivl::from(gap) + Ivl::from(f) * Ivl::from(reach);
+    let bound = Ivl::from(times(gap, held)) + Ivl::from(f) * Ivl::from(reach);
     bound.is_finite().then_some(bound.hi)
 }
 
+/// `x` times `held`, rounded up: `x` itself over the domain, where `held` is 1.
+fn times(x: f64, held: f64) -> f64 {
+    if held == 1.0 || x == 0.0 {
+        x
+    } else {
+        (Ivl::from(x) * Ivl::from(held)).hi
+    }
+}
+
+/// The most `sum |a_i|` is of the shares `a_i = N_i w_i / sum N_j w_j` that the poles have of a
+/// curve on `knots`, over the parameters `(lo, hi)`: exactly 1 inside the domain, where none is
+/// negative. Past an open end the curve is its end span continued. That span's `N_i` are
+/// combinations of its Bernstein polynomials with parts from 0 to 1 that add up to 1 for each, so at
+/// `r` times the span's length past it `sum |N_i| <= K = (1 + 2 r)^p`, the negative ones at most
+/// `(K - 1) / 2` of it. With the greatest weight `m` times the least, `sum N_j w_j` is at least
+/// `((K + 1) - m (K - 1)) / 2` of the least, and `sum |a_i| <= 1 + 2 m (K - 1) / ((K + 1) -
+/// m (K - 1))`: `K` for equal weights. `None` where that has no bound, the weights being too far
+/// apart for it, and where the weights are not all positive. Rounded up.
+fn shares_held(knots: &KnotVector, w: Option<&[f64]>, over: (f64, f64)) -> Option<f64> {
+    let k = bases_held(knots, over)?;
+    if is_one(k) {
+        return Some(1.0);
+    }
+    let ends = match w {
+        None => None,
+        Some(w) => Some(
+            w.iter()
+                .try_fold(NO_WEIGHT, |ends, &x| with_weight(ends, x))?,
+        ),
+    };
+    held_by(k, ends)
+}
+
+fn is_one(k: Ivl) -> bool {
+    (k.lo, k.hi) == (1.0, 1.0)
+}
+
+/// The least and the greatest of no weights ([`with_weight`]).
+const NO_WEIGHT: (f64, f64) = (f64::INFINITY, 0.0);
+
+/// The least and the greatest weight with `x` among them; `None` where `x` is not positive or not
+/// finite.
+fn with_weight((least, most): (f64, f64), x: f64) -> Option<(f64, f64)> {
+    (x > 0.0 && x.is_finite()).then(|| (least.min(x), most.max(x)))
+}
+
+/// `K` of [`shares_held`], the most `sum |N_i|` is over the parameters `(lo, hi)`; exactly 1 inside
+/// the domain.
+fn bases_held(knots: &KnotVector, (lo, hi): (f64, f64)) -> Option<Ivl> {
+    let (first, last) = knots.ends();
+    let one = Ivl::from(1.0);
+    if first <= lo && hi <= last {
+        return Some(one);
+    }
+    let all = knots.knots();
+    let second = *all.get(all.partition_point(|&k| k <= first))?;
+    let before = *all.get(all.partition_point(|&k| k < last).checked_sub(1)?)?;
+    let past = |by: Ivl, span: Ivl| (by / span).hi.max(0.0);
+    let far = past(
+        Ivl::from(first) - Ivl::from(lo),
+        Ivl::from(second) - Ivl::from(first),
+    )
+    .max(past(
+        Ivl::from(hi) - Ivl::from(last),
+        Ivl::from(last) - Ivl::from(before),
+    ));
+    let step = one + Ivl::from(2.0) * Ivl::from(far);
+    Some((0..knots.degree()).fold(one, |k, _| k * step))
+}
+
+/// [`shares_held`] of functions whose `sum |N_i|` is at most `k`, with weights from the least to the
+/// greatest of `w`: of a net too, whose functions are the products of its two directions' and `k` the
+/// product of theirs.
+fn held_by(k: Ivl, w: Option<(f64, f64)>) -> Option<f64> {
+    let one = Ivl::from(1.0);
+    if is_one(k) {
+        return Some(1.0);
+    }
+    let m = w.map_or(one, |(least, most)| Ivl::from(most) / Ivl::from(least));
+    let (more, less) = (k - one, k + one);
+    let least = less - m * more;
+    if least.lo.is_nan() || least.lo <= 0.0 {
+        return None;
+    }
+    let held = one + Ivl::from(2.0) * m * more / least;
+    held.hi.is_finite().then_some(held.hi.max(1.0))
+}
+
 /// `2 e / (1 - e)` of [`weights_apart`], rounded up: how much of itself a pole's share of
-/// a curve moves by at most, between the weights `w` and `v`. Zero for equal weights; `None`
+/// a curve moves by at most, between the weights `w` and `v`; with `held` over 1, the bound there of
+/// what all the shares move by. Zero for equal weights; `None`
 /// where they are not all positive, or one is apart from its twin by its whole size.
-fn share_moved(w: &[f64], v: &[f64]) -> Option<f64> {
+fn share_moved(w: &[f64], v: &[f64], held: f64) -> Option<f64> {
     let e = weight_moved(w, v)?;
     if e == 0.0 {
         return Some(0.0);
@@ -568,7 +661,17 @@ fn share_moved(w: &[f64], v: &[f64]) -> Option<f64> {
     if e >= 1.0 {
         return None;
     }
-    let f = Ivl::from(2.0) * Ivl::from(e) / (Ivl::from(1.0) - Ivl::from(e));
+    let (one, e) = (Ivl::from(1.0), Ivl::from(e));
+    let f = if held == 1.0 {
+        Ivl::from(2.0) * e / (one - e)
+    } else {
+        let held = Ivl::from(held);
+        let rest = one - held * e;
+        if rest.lo.is_nan() || rest.lo <= 0.0 {
+            return None;
+        }
+        held * (held + one) * e / rest
+    };
     f.is_finite().then_some(f.hi)
 }
 
@@ -595,18 +698,18 @@ fn weight_moved(w: &[f64], v: &[f64]) -> Option<f64> {
 /// [`weights_apart`] of the curves as evaluation reads them, the poles the quotients `x_i / w_i`
 /// and `y_i / v_i` of the stored homogeneous points, each enclosed: a stored point is its
 /// quotient rounded, and two quotients may round to one point. Zero for equal rows.
-fn quotients_apart(x: &[[f64; 3]], w: &[f64], y: &[[f64; 3]], v: &[f64]) -> Option<f64> {
+fn quotients_apart(x: &[[f64; 3]], w: &[f64], y: &[[f64; 3]], v: &[f64], held: f64) -> Option<f64> {
     if w.len() != x.len() || v.len() != y.len() || x.len() != y.len() {
         return None;
     }
-    let f = share_moved(w, v)?;
+    let f = share_moved(w, v, held)?;
     let (y0, v0) = (y.first()?, *v.first()?);
     let (mut gap, mut reach) = (0.0_f64, 0.0_f64);
     for ((a, &wa), (b, &wb)) in x.iter().zip(w).zip(y.iter().zip(v)) {
         gap = gap.max(quotient_apart(a, wa, b, wb));
         reach = reach.max(quotient_apart(b, wb, y0, v0));
     }
-    let bound = Ivl::from(gap) + Ivl::from(f) * Ivl::from(reach);
+    let bound = Ivl::from(times(gap, held)) + Ivl::from(f) * Ivl::from(reach);
     bound.is_finite().then_some(if gap == 0.0 && f == 0.0 {
         0.0
     } else {
@@ -691,6 +794,15 @@ fn largest(s: &NurbsSurface<3>) -> f64 {
         .points()
         .iter()
         .fold(0.0_f64, |m, p| m.max(max_abs(Vec3::from_array(*p))))
+}
+
+/// The box of all the poles of a net, and the least and the greatest of its weights
+/// ([`NurbsSurface::pole_box`]).
+#[derive(Clone, Copy, Debug)]
+pub struct PoleBox {
+    lo: [f64; 3],
+    hi: [f64; 3],
+    weights: Option<(f64, f64)>,
 }
 
 impl NurbsSurface<3> {
@@ -1458,23 +1570,122 @@ impl NurbsSurface<3> {
     ///
     /// `None` where the knots are not clamped (the rows are not the ends then) or the weights
     /// are too far apart for a bound ([`ends_within`]'s, with the weights in it).
+    ///
+    /// Over the other parameter's domain: a caller that reads the net past an open end of that asks
+    /// for [`NurbsSurface::cut_gap_over`].
     #[must_use]
     pub fn cut_gap(&self, axis: ParamAxis) -> Option<f64> {
+        let (lo, hi) = self.knot_vector(axis.opposite()).ends();
+        self.cut_gap_over(axis, (lo, hi))
+    }
+
+    /// The box of all the net's poles and the range of its weights, which
+    /// [`NurbsSurface::box_past`] widens for any range of the net: read once for all of them. The
+    /// rounding of a stored point of a rational net is in it. `pay` is asked before each 1,024 poles
+    /// with how many numbers and points those are, the weights and the quotients counted; its error
+    /// ends the walk. `None` where the net has no such box: a weight is not positive.
+    ///
+    /// # Errors
+    ///
+    /// `pay`'s.
+    pub fn pole_box<E>(
+        &self,
+        mut pay: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Option<PoleBox>, E> {
+        const BLOCK: usize = 1 << 10;
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        let mut hold = |p: [Ivl; 3]| {
+            for ((lo, hi), x) in lo.iter_mut().zip(&mut hi).zip(p) {
+                *lo = lo.min(x.lo);
+                *hi = hi.max(x.hi);
+            }
+        };
+        let mut rational = (self.weights().zip(self.weighted_points()))
+            .map(|(w, of)| (w.points().chunks(BLOCK), of.points().chunks(BLOCK)));
+        let mut weights = rational.is_some().then_some(NO_WEIGHT);
+        for block in self.points().points().chunks(BLOCK) {
+            pay(block.len() * if rational.is_some() { 3 } else { 1 })?;
+            for p in block {
+                hold(p.map(Ivl::from));
+            }
+            let Some((w, of)) = &mut rational else {
+                continue;
+            };
+            for (&w, p) in w
+                .next()
+                .into_iter()
+                .flatten()
+                .zip(of.next().into_iter().flatten())
+            {
+                let Some(ends) = weights.and_then(|ends| with_weight(ends, w)) else {
+                    return Ok(None);
+                };
+                weights = Some(ends);
+                hold(p.map(|x| Ivl::from(x) / Ivl::from(w)));
+            }
+        }
+        Ok(Some(PoleBox { lo, hi, weights }))
+    }
+
+    /// The corners of a box that holds the net over `u` and `v`, past an open end too, from the box
+    /// of all its `poles` ([`NurbsSurface::pole_box`]), however many spans that is. The point there
+    /// is the poles' sum with shares that add up to 1, the negative ones at most `(held - 1) / 2` of
+    /// it ([`shares_held`]), so it is at most that part of the poles' box past the box. A direction
+    /// that repeats is read on its copies. `None` where the weights leave no bound so far out, and
+    /// where it is not finite. `poles` must be this very net's: another net's box bounds nothing here,
+    /// and is not told.
+    #[must_use]
+    pub fn box_past(&self, poles: &PoleBox, u: (f64, f64), v: (f64, f64)) -> Option<[Point3; 2]> {
+        let of = |axis, over| match self.period(axis) {
+            Some(_) => Some(Ivl::from(1.0)),
+            None => bases_held(self.knot_vector(axis), over),
+        };
+        let k = of(ParamAxis::U, u)? * of(ParamAxis::V, v)?;
+        let past = (Ivl::from(held_by(k, poles.weights)?) - Ivl::from(1.0)) * Ivl::from(0.5);
+        let mut out = [poles.lo, poles.hi];
+        let [lo, hi] = &mut out;
+        for (lo, hi) in lo.iter_mut().zip(hi) {
+            let (a, b) = (Ivl::from(*lo), Ivl::from(*hi));
+            let by = Ivl::from((past * (b - a)).hi.max(0.0));
+            (*lo, *hi) = ((a - by).lo, (b + by).hi);
+            if !(lo.is_finite() && hi.is_finite()) {
+                return None;
+            }
+        }
+        Some(out.map(|[x, y, z]| Point3::new(x, y, z)))
+    }
+
+    /// [`NurbsSurface::cut_gap`] with the other parameter over `along`: past an open end of that
+    /// direction the net's end span runs on, and there the two ends of `axis` part from each other by
+    /// more than their rows do ([`shares_held`]). On a last span of the length `2^-30` whose rows are
+    /// `g` apart at its end, they are `2 g` apart as far again. `None` where
+    /// [`NurbsSurface::cut_gap`] is, and where the end rows' weights leave no bound so far out.
+    #[must_use]
+    pub fn cut_gap_over(&self, axis: ParamAxis, along: (f64, f64)) -> Option<f64> {
         if !self.knot_vector(axis).is_clamped() {
             return None;
         }
+        let across = axis.opposite();
+        let held = |w: Option<&[f64]>| {
+            if self.period(across).is_some() {
+                Some(1.0)
+            } else {
+                shares_held(self.knot_vector(across), w, along)
+            }
+        };
         let [p, q] = end_rows(self.points(), axis)?;
         let gap = match self.weights().zip(self.weighted_points()) {
-            None => most_apart(&p, &q),
+            None => times(most_apart(&p, &q), held(None)?),
             Some((w, weighted)) => {
                 let [w, v] = end_rows(w, axis)?;
                 let [x, y] = end_rows(weighted, axis)?;
+                let held = held(Some(&w))?;
                 let of_points = if w == v {
-                    most_apart(&p, &q)
+                    times(most_apart(&p, &q), held)
                 } else {
-                    weights_apart(&p, &w, &q, &v)?
+                    weights_apart(&p, &w, &q, &v, held)?
                 };
-                of_points.max(quotients_apart(&x, &w, &y, &v)?)
+                of_points.max(quotients_apart(&x, &w, &y, &v, held)?)
             }
         };
         gap.is_finite().then_some(gap)
@@ -1541,7 +1752,7 @@ impl NurbsSurface<3> {
                         w.push(*own.get(k)?);
                     }
                 }
-                let Some(share) = share_moved(own, &w) else {
+                let Some(share) = share_moved(own, &w, 1.0) else {
                     continue;
                 };
                 let first = net.first()?;

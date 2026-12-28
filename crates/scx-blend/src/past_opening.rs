@@ -72,6 +72,7 @@ use crate::{Bend, BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size};
 pub(crate) mod lone_piece;
 pub(crate) mod past_bevel;
 pub(crate) mod past_face;
+pub(crate) mod past_side;
 mod shares;
 pub(crate) mod slot;
 
@@ -483,6 +484,12 @@ impl Meter {
             |cx| boolean(a, b, how, cx),
             |r| r.as_ref().map_or(0, |d| d.report.work),
         )?;
+        #[cfg(test)]
+        let r = if tests::fails_here(cx.stop, "boolean") {
+            Err(tests::boolean_defect(a))
+        } else {
+            r
+        };
         match r {
             Ok(done) => Ok(Some(done)),
             Err(e) => self.failed(e.kind(), || crate::insert::OverOpeningWhy::Boolean(e), cx),
@@ -508,6 +515,12 @@ impl Meter {
             // the maker charges the scratch itself
             |_| 0,
         )?;
+        #[cfg(test)]
+        let r = if tests::fails_here(cx.stop, "make") {
+            Err(scx_make::MakeError::Defect(scx_make::Defect::Interval))
+        } else {
+            r
+        };
         match r {
             Ok(made) => Ok(Some(made.body)),
             Err(e) => self.failed(e.kind(), || crate::insert::OverOpeningWhy::Make(e), cx),
@@ -521,6 +534,15 @@ impl Meter {
         let c = classify_point_under(body, p, cx.settings.proofs, &mut self.budget, cx.stop);
         cx.scratch
             .note_charged(self.budget.used().saturating_sub(before));
+        #[cfg(test)]
+        let c = if tests::fails_here(cx.stop, "bodyq") {
+            let face = body.faces().next().unwrap().id();
+            Err(scx_bodyq::BodyqError::Defect(
+                scx_bodyq::BodyqDefect::Surface { face },
+            ))
+        } else {
+            c
+        };
         match c {
             Ok(c) => Ok(Some(c)),
             Err(e) => self.failed(e.kind(), || crate::insert::OverOpeningWhy::Bodyq(e), cx),
@@ -2165,7 +2187,7 @@ fn plain_joints(body: &Brep, picked: &[EdgeId]) -> Vec<Point3> {
 /// The vertices `at` of `body` taken out where the fill parted one curve of the part (the
 /// pin's `join_run_on`): a vertex of two edges between the same two faces, the two edges
 /// joined into one. A vertex that joins anything else, or whose join is refused, stays.
-fn join_run_on(body: Brep, at: &[VertexId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
+pub(crate) fn join_run_on(body: Brep, at: &[VertexId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
     let mut draft = body.edit();
     let none = std::collections::BTreeSet::new();
     let mut any = false;
@@ -4200,7 +4222,7 @@ mod tests {
 
     /// The faces' surfaces and the edges' shapes of `body`, in table order: two runs of one
     /// operation that cut the same body read the same.
-    fn shapes(body: &Brep) -> Vec<String> {
+    pub(super) fn shapes(body: &Brep) -> Vec<String> {
         let faces = body.faces().map(|f| format!("{:?}", f.surface()));
         let edges = body.edges().map(|e| format!("{:?}", e.geometry().shape));
         faces.chain(edges).collect()
@@ -4309,6 +4331,47 @@ mod tests {
     /// over an opening fails with a defect (t2's review 1221zzQW, its fault injection): one
     /// call's own, so the tests running beside it read as they are.
     static INJECT: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
+    /// A step to fail: the stop (by address) of its call, its kind and how many of that kind go
+    /// first.
+    type Fail = (usize, &'static str, usize);
+
+    /// The metered step past a column that fails with a defect (row PF10879).
+    static FAILS: std::sync::Mutex<Option<Fail>> = std::sync::Mutex::new(None);
+
+    /// Has the step of kind `what` after `after` more of the call with `stop` fail.
+    pub(super) fn fail_after(stop: &Stop, (what, after): (&'static str, usize)) {
+        *FAILS.lock().unwrap() = Some((key(stop), what, after));
+    }
+
+    /// Whether the step asked for by [`fail_after`] was not reached; nothing fails after.
+    pub(super) fn none_failed() -> bool {
+        FAILS.lock().unwrap().take().is_some()
+    }
+
+    /// Whether this step of kind `what` is the one to fail.
+    pub(super) fn fails_here(stop: &Stop, what: &str) -> bool {
+        let mut fails = FAILS.lock().unwrap();
+        let Some((k, kind, left)) = &mut *fails else {
+            return false;
+        };
+        if *k != key(stop) || *kind != what {
+            return false;
+        }
+        if *left > 0 {
+            *left -= 1;
+            return false;
+        }
+        *fails = None;
+        true
+    }
+
+    pub(super) fn boolean_defect(body: &Brep) -> scx_boolean::BooleanError {
+        scx_boolean::BooleanError::Defect(scx_boolean::BooleanDefect::NoFaceBox {
+            operand: scx_brep::Operand::from_raw(0),
+            face: body.faces().next().unwrap().id(),
+        })
+    }
 
     fn key(stop: &Stop) -> usize {
         std::ptr::from_ref(stop) as usize

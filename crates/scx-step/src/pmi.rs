@@ -84,6 +84,7 @@ mod dimension;
 mod dimension_modifier;
 mod dimensions;
 pub mod elements;
+mod filter;
 mod format;
 mod general;
 pub(crate) mod generals;
@@ -114,6 +115,7 @@ pub use dimension::{
 };
 pub use dimension_modifier::{DimensionModifier, Principle};
 pub(crate) use dimensions::MAX_NOTES;
+pub use filter::{FilterKind, FilterLength, FilterParameter, GpsFilter};
 pub use format::{Format, Unit};
 pub use general::{Allowed, Applies, Cell, General};
 pub(crate) use held::MAX_HELD;
@@ -329,6 +331,11 @@ pub struct FrameIds {
     /// The `DATUM` of each [`DatumRef`], compartment by compartment, the frame's first,
     /// then those of its directed or oriented zone.
     pub datums: Vec<u64>,
+    /// The filters stated directly on this frame, in list order within each specification.
+    /// Empty only when none is stated. See [`Self::filters_truncated`] for the reader's limit.
+    /// These are file data, so [`Loss::Filter`] still warns
+    /// that writing the [`Tolerance`] alone would leave them out.
+    pub filters: Vec<GpsFilter>,
     /// Those of the frames below it, as in [`Tolerance::lower`].
     pub lower: Vec<Self>,
 }
@@ -517,7 +524,7 @@ fn read_by(r: &Reader<'_>, room: losses::Room) -> Read {
             match r.tolerance(id, e, kind, &mut done.room) {
                 Ok((shape, mut t)) => {
                     done.frames.insert(id);
-                    r.keep(id, &mut done);
+                    r.keep_frame(&mut t.1, &mut done);
                     r.lower_frames(id, shape, &mut t, 0, &mut done, &mut skipped);
                     let (pmi, ids) = parts.entry(shape).or_default();
                     if r.is_unspecified(id) {
@@ -1550,9 +1557,9 @@ impl<'a> Reader<'a> {
         Some((params.first()?, params.get(1)?.as_ref_id()?))
     }
 
-    /// A measure's value in mm or radians, its representation item's name and whether it is a
-    /// plane angle.
-    fn measure(&self, id: u64) -> Why<(f64, &'a str, bool)> {
+    /// The number as stated, its unit, the unit's size in mm or radians and whether it is
+    /// a plane angle. The converted value must be representable too.
+    fn quantity(&self, id: u64) -> Why<(f64, u64, f64, bool)> {
         let (Param::Typed { name, value }, unit) = self.measured(id).ok_or(Skip::Broken)? else {
             return Err(Skip::Broken);
         };
@@ -1565,12 +1572,19 @@ impl<'a> Reader<'a> {
             "PLANE_ANGLE_MEASURE" | "POSITIVE_PLANE_ANGLE_MEASURE" => UnitKind::Angle,
             _ => return Err(Skip::NoValue),
         };
-        let v = unit_factor(&self.all, unit)
+        let (_, size) = unit_factor(&self.all, unit)
             .filter(|(kind, _)| *kind == of)
-            .and_then(|(_, size)| scaled(v, size))
             .ok_or(Skip::NoValue)?;
+        scaled(v, size).ok_or(Skip::NoValue)?;
+        Ok((v, unit, size, of == UnitKind::Angle))
+    }
+
+    /// A measure's value in mm or radians, its representation item's name and whether it is a
+    /// plane angle.
+    fn measure(&self, id: u64) -> Why<(f64, &'a str, bool)> {
+        let (value, _, size, angle) = self.quantity(id)?;
         let label = dimensions::label(self.get(id)?);
-        Ok((v, label, of == UnitKind::Angle))
+        Ok((value * size, label, angle))
     }
 
     fn tolerance(
@@ -1699,6 +1713,12 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Read the filters only for frames we keep, independently of the loss report.
+    fn keep_frame(&self, frame: &mut FrameIds, done: &mut Done) {
+        self.frame_filters(frame, &mut done.room);
+        self.keep(frame.entity, done);
+    }
+
     /// Lists what the record read of `id` does not hold.
     fn keep(&self, id: u64, done: &mut Done) {
         let lost = self.losses_within(id, true, &mut done.room);
@@ -1803,7 +1823,7 @@ impl<'a> Reader<'a> {
             return Err(Skip::ToleranceRelationship);
         }
         done.frames.insert(id);
-        self.keep(id, done);
+        self.keep_frame(&mut t.1, done);
         self.lower_frames(id, shape, &mut t, depth, done, skipped);
         Ok(t)
     }

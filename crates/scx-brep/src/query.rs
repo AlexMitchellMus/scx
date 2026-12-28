@@ -38,8 +38,37 @@ impl LoopRecord {
     /// turn (research 80, EC2). Each call encloses the loop afresh.
     #[must_use]
     pub fn is_outer(&self, surface: &Surface) -> Option<bool> {
+        match self.is_outer_paid(surface, |_| Ok::<_, Infallible>(())) {
+            Ok(outer) => outer,
+            Err(never) => match never {},
+        }
+    }
+
+    /// [`LoopRecord::is_outer`], with `each` asked before every enclosure of a part of a curved pcurve
+    /// (its box, and its area at every refinement), for a caller that pays for the read, bounds it or may
+    /// stop it: a thin loop is refined through more than a hundred parts for each piece. `each` is told what
+    /// the part comes to against one on a single knot span, by the knots it holds. What is not
+    /// asked for goes with the loop's uses and stored poles alone: a few passes over them.
+    ///
+    /// # Errors
+    ///
+    /// `each`'s, at once.
+    pub fn is_outer_paid<E>(
+        &self,
+        surface: &Surface,
+        mut each: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Option<bool>, E> {
         let sides = [ShellId::from_raw(0); 2]; // unread by the area
-        FaceRecord::new(surface.clone(), sides, vec![self.clone()]).is_bounded_region()
+        let face = FaceRecord::new(surface.clone(), sides, vec![self.clone()]);
+        let mut ended = None;
+        let outer = crate::boundary::is_bounded(&face, &mut |work| match each(work) {
+            Ok(()) => true,
+            Err(e) => {
+                ended = Some(e);
+                false
+            }
+        });
+        ended.map_or(Ok(outer), Err)
     }
 }
 
@@ -168,6 +197,27 @@ impl FaceRecord {
 }
 
 impl UseGeom {
+    /// Enclose the use even beyond the surface's ends. On a turn the
+    /// unwrapped arc parameter and the other, affine coordinate are both
+    /// monotone (as in `stays`). Enclose the ends separately: over a
+    /// quarter, bounding the sine and cosine of the same angle separately
+    /// can put the trim well past a spindle's end (#798). A single arc
+    /// or half turn can run past a pole on its continuation.
+    fn whole_image(&self) -> Point2<Ivl> {
+        match self {
+            Self::Point(p) => Point2::new(Ivl::from(p.x), Ivl::from(p.y)),
+            Self::Pcurve {
+                curve: Curve2::AngleLine(line),
+                interval,
+            } if line.arcs().is_turn() => {
+                let [a, b] =
+                    [interval.min(), interval.max()].map(|t| line.point_over(Ivl::from(t)));
+                Point2::new(a.x.hull(b.x), a.y.hull(b.y))
+            }
+            Self::Pcurve { curve, interval } => curve.enclose_over(interval.min(), interval.max()),
+        }
+    }
+
     /// Whether the whole of the use's image in uv is proved at `knot` or on one side of it along
     /// `axis`: `above` it or below. A line is read at its two ends and a NURBS curve by its
     /// control points (it lies in their hull), on the stored numbers with no rounding
@@ -658,12 +708,7 @@ impl<S: Stage> Face<'_, S> {
                 return Some((lo, hi));
             }
             let reach = self.uses().try_fold(Ivl::new(lo, hi), |all, u| {
-                let p = match u.geom() {
-                    UseGeom::Point(p) => Point2::new(Ivl::from(p.x), Ivl::from(p.y)),
-                    UseGeom::Pcurve { curve, interval } => {
-                        curve.enclose_over(interval.min(), interval.max())
-                    }
-                };
+                let p = u.geom().whole_image();
                 let x = match axis {
                     ParamAxis::U => p.x,
                     ParamAxis::V => p.y,
@@ -1108,6 +1153,30 @@ mod tests {
             assert_eq!(read(Some(low), None).0, Ok(false), "{low}");
         }
         assert_eq!(read(None, Some(2)), (Err(()), told[..2].to_vec()));
+    }
+
+    #[test]
+    fn a_quarter_across_an_arc_break_keeps_only_its_real_overhang() {
+        use core::f64::consts::{FRAC_PI_2, TAU};
+
+        let arcs = Arcs::turn(TAU);
+        let (a, b) = (3.725, 3.725 + FRAC_PI_2);
+        let (lo, hi) = (arcs.parameter(a), arcs.parameter(b));
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let line = AngleLine2::new(arcs, AngleAxis::U, 0., sense, 2., 0.25).unwrap();
+            let s = sense.sign();
+            let trim = |extra| UseGeom::Pcurve {
+                curve: Curve2::AngleLine(line),
+                interval: Extent1d::spanning(s * (a - extra), s * (b + extra)).unwrap(),
+            };
+            let u = trim(0.).whole_image().x;
+            assert!((u.lo - lo).abs() < 1e-12 && (u.hi - hi).abs() < 1e-12);
+            let past = trim(1e-4);
+            assert!(!past.stays(ParamAxis::U, lo, true));
+            assert!(!past.stays(ParamAxis::U, hi, false));
+            let u = past.whole_image().x;
+            assert!(u.lo < lo - 5e-5 && u.hi > hi + 5e-5);
+        }
     }
 
     #[test]

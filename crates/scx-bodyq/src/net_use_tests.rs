@@ -17,7 +17,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{CopySpan, Net, NurbsSurface, ParamAxis};
 use scx_surface::{Definition, DraftWall, Procedural, Surface};
 
-use super::{NetUse, reach};
+use super::{BLOCK, NetUse, reach, stretches};
 use crate::along::{Ask, Tm};
 use crate::form::Form;
 
@@ -530,5 +530,38 @@ fn a_use_past_knots_the_period_does_not_reach_reads_nothing() {
             assert!(using.read_at(0.5).is_none());
             assert!(using.read_over(0.25, 0.75, Ask::Normal).is_none());
         }
+    }
+}
+
+/// The pieces of a dense pcurve are asked for a block at a time all the way through: whichever ask is
+/// turned down, nothing is worked after it.
+#[test]
+fn a_dense_pcurve_is_paid_for_in_blocks() {
+    const N: usize = 3000;
+    // along `u` at one `v`: a run in `v`, and none in `u`
+    let knots = [0.0]
+        .into_iter()
+        .chain((0..=N).map(|i| i as f64))
+        .chain([N as f64]);
+    let points = (0..=N).map(|i| [i as f64, 0.5]).collect();
+    let knots = KnotVector::new(1, knots.collect()).unwrap();
+    let p = Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+    let read = |most: usize| {
+        let (mut asks, mut units) = (0, 0);
+        let got = stretches(&p, ext(0.0, N as f64), 1.0, &mut |n| {
+            assert!(n <= BLOCK, "{n}");
+            asks += 1;
+            units += n;
+            if asks > most { Err(asks) } else { Ok(()) }
+        });
+        (got.map(|s| s.len()), asks, units)
+    };
+    let (all, asks, units) = read(usize::MAX);
+    assert_eq!(all, Ok(N));
+    // the knots, two control points a piece, and the pieces once an axis
+    assert!(units >= 5 * N && asks > 3 * N, "{units} {asks}");
+    for most in [0, 1, N / 2, N + 20, 2 * N, 3 * N, asks - 1] {
+        let (got, asked, _) = read(most);
+        assert_eq!((got, asked), (Err(most + 1), most + 1));
     }
 }

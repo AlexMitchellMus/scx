@@ -423,7 +423,7 @@ impl Meridian {
     }
 
     /// The source's point `p` carried back into the half-plane.
-    fn carried<T: Trig>(&self, p: Point3<T>) -> Point3<T> {
+    pub(super) fn carried<T: Trig>(&self, p: Point3<T>) -> Point3<T> {
         let (e, f, k) = self.frame();
         let d = p - self.origin.map(T::lift);
         let (e, f, k) = (e.map(T::lift), f.map(T::lift), k.map(T::lift));

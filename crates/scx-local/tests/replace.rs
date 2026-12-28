@@ -3002,3 +3002,174 @@ fn four_face_vertex_picks_crossing_on_all_incident_faces() {
             - (2.0 / 3.0) * y * y * y);
     close(vol(&out), want);
 }
+
+/// A post with a 45 degree bevel. Two axes within the section's
+/// coincidence distance can still be too far apart for a level rim.
+#[test]
+fn the_bevel_meets_a_slightly_eccentric_post_at_both_heights() {
+    use scx_num::math::Affine;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    let q = Point2::new;
+    let profile = [
+        q(0., 0.),
+        q(10., 0.),
+        q(10., 16.25),
+        q(9.25, 17.),
+        q(0., 17.),
+    ];
+    for (normal, radial) in [(-Vec3::Y, Vec3::X), (Vec3::X, Vec3::Y)] {
+        let body = with_cx(|cx| {
+            let sides = profile
+                .iter()
+                .zip(profile.iter().cycle().skip(1))
+                .map(|(&a, &b)| Segment::line(a, b))
+                .collect();
+            let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+            let frame = Frame::new(Point3::ORIGIN, normal, radial).unwrap();
+            scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx)
+                .unwrap()
+                .body
+        });
+        let wall = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let cone = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap();
+        for dy in [-9e-6, 9e-6] {
+            let shift = Affine::translation(Vec3::Y * dy);
+            let target = wall.surface().transformed(&shift).unwrap().0;
+            let done = replace(&body, &[(wall.id(), target)]).unwrap();
+            let b = &done.body;
+            assert!(
+                body.faces()
+                    .all(|f| done.changes.faces.kept(f.id()) == [f.id()])
+            );
+            let rim = b
+                .edges()
+                .find(|e| {
+                    [wall.id(), cone.id()]
+                        .iter()
+                        .all(|id| e.fins().any(|f| f.face == *id))
+                })
+                .unwrap();
+            let EdgeShape::Curve { curve, interval } = rim.shape() else {
+                unreachable!()
+            };
+            // The post is ten from its moved axis. On the fixed bevel
+            // the radius from the old axis plus the height is 26.25.
+            let mut lo = f64::INFINITY;
+            let mut hi = f64::NEG_INFINITY;
+            for i in 0..=64 {
+                let p = curve.point(interval.min() + interval.length() * f64::from(i) / 64.);
+                let radius = |y| Vec3::new(p.x, p.y - y, 0.).length();
+                assert!((radius(dy) - 10.).abs() < 1e-7);
+                assert!((radius(0.) + p.z - 26.25).abs() < 1e-7);
+                lo = lo.min(p.z);
+                hi = hi.max(p.z);
+            }
+            assert!((lo - (16.25 - dy.abs())).abs() < 1e-7);
+            assert!((hi - (16.25 + dy.abs())).abs() < 1e-7);
+            let back = replace(b, &[(wall.id(), wall.surface().clone())]).unwrap();
+            close(vol(&back.body), vol(&body));
+            for solid in [b, &back.body] {
+                let report = with_cx(|cx| scx_check::check(solid, cx, Scope::Full).unwrap());
+                assert_eq!(report.class, Class::Solid);
+                assert!(report.is_clean(), "{report:?}");
+            }
+        }
+    }
+}
+
+/// The same post, its wall moved by a thousandth of the resolution up to the whole of it, along
+/// its seam and square to it, near, 1e5 out and 2^28 up its axis, in both modes (PF10961). Up to
+/// half the resolution the rim stays a circle, and its edge states how far that stands off the
+/// bevel and the wall; past that it is traced. The volume is the ring's integral, `V0 - 5 pi d^2`
+/// to `d^4`.
+#[test]
+fn a_bevels_rim_states_how_far_it_stands_off_a_wall_moved_by_less_than_the_resolution() {
+    use scx_num::cert::Proofs;
+    use scx_num::math::Affine;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    let q = Point2::new;
+    let profile = [
+        q(0., 0.),
+        q(10., 0.),
+        q(10., 16.25),
+        q(9.25, 17.),
+        q(0., 17.),
+    ];
+    let v0 = PI * (100. * 16.25 + 0.25 * (100. + 92.5 + 9.25 * 9.25));
+    for (o, proofs) in [
+        (Point3::ORIGIN, Proofs::Prove),
+        (Point3::ORIGIN, Proofs::Sample),
+        (Point3::new(1e5, -7e4, 3e4), Proofs::Prove),
+        (Point3::new(0., 0., f64::from(1_u32 << 28)), Proofs::Prove),
+        (Point3::new(0., 0., f64::from(1_u32 << 28)), Proofs::Sample),
+    ] {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let sides = (profile.iter().zip(profile.iter().cycle().skip(1)))
+            .map(|(&a, &b)| Segment::line(a, b))
+            .collect();
+        let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+        let frame = Frame::new(o, -Vec3::Y, Vec3::X).unwrap();
+        let body = scx_make::revolve(&region, &frame, scx_make::Turn::Full, &mut cx);
+        let body = body.unwrap().body;
+        let is_wall = |s: &Surface| matches!(s, Surface::Cylinder(_));
+        let is_bevel = |s: &Surface| matches!(s, Surface::Cone(_));
+        let wall = body.faces().find(|f| is_wall(f.surface())).unwrap();
+        for d in [1e-8, 1e-6, 4e-6, 5.5e-6, 7e-6, 1e-5] {
+            for dir in [Vec3::X, -Vec3::X, Vec3::Y] {
+                let what = format!("{o:?} {proofs:?} {d:e} {dir:?}");
+                let shift = Affine::translation(dir * d);
+                let target = wall.surface().transformed(&shift).unwrap().0;
+                let done = replace_faces(&body, &[(wall.id(), target)], &mut cx)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let b = &done.body;
+                assert!((vol(b) - (v0 - 5. * PI * d * d)).abs() < 1e-7, "{what}");
+                // The Full check of a traced rim that far up takes minutes, whatever the move.
+                if o.z < 1e8 || d < 4.5e-6 {
+                    let report = scx_check::check(b, &mut cx, Scope::Full).unwrap();
+                    assert!(report.is_clean(), "{what}: {report:?}");
+                }
+                let rim = b.edges().find(|e| {
+                    let on = |is: &dyn Fn(&Surface) -> bool| {
+                        e.fins().any(|f| is(b.face(f.face).unwrap().surface()))
+                    };
+                    on(&is_wall) && on(&is_bevel)
+                });
+                let rim = rim.unwrap();
+                let EdgeShape::Curve { curve, interval } = rim.shape() else {
+                    panic!("{what}: a rim with no curve")
+                };
+                assert_eq!(matches!(curve, Curve::Circle(_)), d < 4.5e-6, "{what}");
+                let mut off = 0.0_f64;
+                for i in 0..=64 {
+                    let p = curve.point(interval.min() + interval.length() * f64::from(i) / 64.);
+                    let w = p - o;
+                    let radius = |c: Vec3| Vec3::new(w.x - c.x, w.y - c.y, 0.).length();
+                    let bevel = radius(Vec3::new(0., 0., 0.)) + w.z - 26.25;
+                    off = off
+                        .max((radius(dir * d) - 10.).abs())
+                        .max(bevel.abs() * 0.5_f64.sqrt());
+                }
+                let said = rim.accuracy().map_or(0., |a| a.acc.length().mm());
+                let approx = doc.resolution().approx().mm();
+                // A traced rim that states nothing is a fit within half the resolution.
+                let round = matches!(curve, Curve::Circle(_));
+                let most = if round { said + 1e-9 } else { approx };
+                assert!(off <= most, "{what}: {off:e} off, {said:e} stated");
+                assert!(said <= approx, "{what}: {said:e}");
+            }
+        }
+    }
+}

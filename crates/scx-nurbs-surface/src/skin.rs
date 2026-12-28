@@ -442,12 +442,147 @@ pub fn skin_cornered<const D: usize>(
     degree: usize,
     corners: &[usize],
 ) -> Result<Skinned<D>> {
-    let failed = |_| defect("the pieces of a skin with corners do not join");
+    pieces(sections, params, degree, corners, |_, _| Ok(Edge::Point))
+}
+
+/// The open surface through `sections` at `params` that turns only part of a corner at each of the
+/// sections `corners` (inner ones, increasing), each with its share `s` in `[0, 1]`: 1 turns it as
+/// [`skin_cornered`] does, 0 runs through it as the smooth [`skin`] does, and between them the
+/// surface comes in and leaves by the derivatives `s` of the way from the smooth one's to the
+/// cornered one's, each control column by itself. The ends are free.
+///
+/// # Errors
+///
+/// [`skin_cornered`]'s, and [`SkinError::Defect`] for a share outside `[0, 1]`, whatever the other
+/// shares are; and what `pay` gives.
+///
+/// `pay` is asked before the control rows on one side of a corner are read, with how many there are,
+/// so a caller can charge them and stop between them.
+// perf: up to three skins for one: the smooth and the cornered one say how the pieces end; and
+// `degree + 1` control points of both for each control row on either side of each corner.
+pub fn skin_turned<const D: usize, E: From<SkinError>>(
+    sections: &CompatibleCurves<D>,
+    params: &[f64],
+    degree: usize,
+    corners: &[(usize, f64)],
+    mut pay: impl FnMut(u64) -> core::result::Result<(), E>,
+) -> core::result::Result<Skinned<D>, E> {
+    if corners.iter().any(|(_, s)| !(0.0..=1.0).contains(s)) {
+        return Err(defect("a corner's share is no share").into());
+    }
     let last = sections.count().saturating_sub(1);
+    let mut from = 0;
+    for &(k, _) in corners {
+        if k <= from || last <= k {
+            return Err(defect("a skin's corner is no inner section").into());
+        }
+        from = k;
+    }
+    let at: Vec<usize> = corners.iter().map(|&(k, _)| k).collect();
+    if corners.iter().all(|&(_, s)| s == 1.0) {
+        return Ok(skin_cornered(sections, params, degree, &at)?);
+    }
     let free = Skin::Open {
         start: Edge::Point,
         end: Edge::Point,
     };
+    let own = degree.min(sections.count().saturating_sub(1));
+    let smooth = skin(sections, params, own, &free)?;
+    if corners.iter().all(|&(_, s)| s == 0.0) {
+        return Ok(smooth);
+    }
+    let sharp = skin_cornered(sections, params, degree, &at)?;
+    let rows = sections.knot_vector().point_count() as u64;
+    pieces(sections, params, degree, &at, |k, approach| {
+        let share = corners.binary_search_by_key(&k, |&(c, _)| c);
+        let share = share.ok().and_then(|i| corners.get(i));
+        let (Some(&(_, s)), Some(&v)) = (share, params.get(k)) else {
+            return Ok(Edge::Point);
+        };
+        // Points, and weights where there are any, of two skins.
+        pay(if smooth.surface.weights().is_some() {
+            4
+        } else {
+            2
+        } * rows)?;
+        let [run, turn] = [&smooth.surface, &sharp.surface].map(|x| across(x, v, approach));
+        let ((p, w), (q, x)) = (run?, turn?);
+        let part = |a: f64, b: f64| a + s * (b - a);
+        let points = p.iter().zip(&q).map(|(a, b)| End::Tangent {
+            d1: core::array::from_fn(|i| {
+                part(
+                    a.get(i).copied().unwrap_or_default(),
+                    b.get(i).copied().unwrap_or_default(),
+                )
+            }),
+        });
+        let points: Vec<End<D>> = points.collect();
+        Ok(match w.zip(x) {
+            Some((w, x)) => Edge::Homogeneous {
+                points,
+                weights: w
+                    .iter()
+                    .zip(&x)
+                    .map(|(&a, &b)| End::Tangent { d1: [part(a, b)] })
+                    .collect(),
+            },
+            None => Edge::Held(points),
+        })
+    })
+}
+
+/// The derivatives of a surface's control columns across it: the points', weighted where it is
+/// rational, and the weights'.
+type Across<const D: usize> = (Vec<[f64; D]>, Option<Vec<f64>>);
+
+/// The derivatives along `v` at `v` of `surface`'s control columns across it, from the side
+/// `approach`.
+fn across<const D: usize>(
+    surface: &NurbsSurface<D>,
+    v: f64,
+    approach: Approach,
+) -> Result<Across<D>> {
+    fn slope<const E: usize>(row: &[[f64; E]], first: usize, slopes: &[f64]) -> [f64; E] {
+        let near = row.get(first..).unwrap_or_default();
+        core::array::from_fn(|i| {
+            let terms = near.iter().zip(slopes);
+            terms
+                .map(|(p, s)| s * p.get(i).copied().unwrap_or_default())
+                .sum()
+        })
+    }
+    let failed = || defect("a skin's control column has no derivative");
+    let basis = surface
+        .knot_vector(ParamAxis::V)
+        .basis_derivs::<2>(v, approach)
+        .map_err(|_| failed())?;
+    let (first, slopes) = (basis.first(), basis.row(1).ok_or_else(failed)?);
+    let net = surface
+        .weighted_points()
+        .unwrap_or_else(|| surface.points());
+    let points = net.rows().map(|row| slope(row, first, slopes)).collect();
+    let weights = surface.weights().map(|w| {
+        let of = |row: &[f64]| {
+            let near = row.get(first..).unwrap_or_default();
+            near.iter().zip(slopes).map(|(w, s)| s * w).sum()
+        };
+        w.rows().map(of).collect()
+    });
+    Ok((points, weights))
+}
+
+/// The open surface through `sections` at `params` in pieces that meet at the sections `corners`
+/// (inner ones, increasing), each made on its own ([`skin_cornered`]): it ends at a corner `k` as
+/// `edge(k, approach)` says, from below for the piece before it.
+fn pieces<const D: usize, E: From<SkinError>>(
+    sections: &CompatibleCurves<D>,
+    params: &[f64],
+    degree: usize,
+    corners: &[usize],
+    mut edge: impl FnMut(usize, Approach) -> core::result::Result<Edge<D>, E>,
+) -> core::result::Result<Skinned<D>, E> {
+    let failed = |_| defect("the pieces of a skin with corners do not join");
+    let last = sections.count().saturating_sub(1);
     let mut knots: Vec<f64> = Vec::with_capacity(params.len() + 2 * degree);
     // By row of the net, a control point of the sections: its points, and weights, across them.
     let width = sections.knot_vector().point_count();
@@ -457,7 +592,7 @@ pub fn skin_cornered<const D: usize>(
     let mut from = 0;
     for &to in corners.iter().chain(core::iter::once(&last)) {
         let (true, Some(at)) = (from < to && to <= last, params.get(from..=to)) else {
-            return Err(defect("a skin's corner is no inner section"));
+            return Err(defect("a skin's corner is no inner section").into());
         };
         let curves = (from..=to)
             .map(|k| sections.curve(k))
@@ -465,8 +600,22 @@ pub fn skin_cornered<const D: usize>(
             .ok_or_else(|| defect("a skin's corner is no inner section"))?;
         let piece = CompatibleCurves::from_curves(&curves)
             .map_err(|_| defect("the pieces of a skin with corners do not join"))?;
-        let own = degree.min(to - from);
-        let made = skin(&piece, at, own, &free)?.surface;
+        let start = if from == 0 {
+            Edge::Point
+        } else {
+            edge(from, Approach::Above)?
+        };
+        let end = if to == last {
+            Edge::Point
+        } else {
+            edge(to, Approach::Below)?
+        };
+        let held = [&start, &end]
+            .iter()
+            .filter(|e| !matches!(e, Edge::Point))
+            .count();
+        let own = degree.min(to - from + held);
+        let made = skin(&piece, at, own, &Skin::Open { start, end })?.surface;
         let made = made.elevate(ParamAxis::V, degree - own).map_err(failed)?;
         // The first piece whole but its last knot; each later one past its first `degree + 1`,
         // and past its first column, which is the last of the piece before.

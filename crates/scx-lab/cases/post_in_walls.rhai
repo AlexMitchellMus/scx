@@ -37,13 +37,19 @@ let edges  = choice("edges", "feet", ["feet", "corners", "both"]);
 let at     = choice("where", "all", ["all", "near"]);
 let blend  = choice("blend", "round", ["round", "chamfer", "none"]);
 
-// Gauss-Legendre, ten points, over the pieces between `cuts`.
-fn sum(f, a, b, cuts) {
+// Gauss-Legendre, ten points, over the pieces between `cuts`, each in `parts`.
+fn sum(f, a, b, cuts, parts) {
     let node = [0.14887433898163122, 0.4333953941292472, 0.6794095682990244, 0.8650633666889845, 0.9739065285171717];
     let weight = [0.29552422471475287, 0.26926671930999635, 0.21908636251598204, 0.1494513491505806, 0.06667134430868814];
     let ends = [a, b];
     for c in cuts { if c > a && c < b { ends.push(c); } }
     ends.sort();
+    // each piece in `parts`: the height the post first meets a corner's arc or slant at is no cut
+    let whole = ends;
+    ends = [a];
+    for i in 1..whole.len() {
+        for k in 1..(parts + 1) { ends.push(whole[i - 1] + (whole[i] - whole[i - 1]) * k / parts); }
+    }
     let total = 0.0;
     for i in 1..ends.len() {
         let mid = (ends[i] + ends[i - 1]) / 2.0;
@@ -134,7 +140,7 @@ if blend != "none" {
             let low = f + max(near, far);
             let high = y1 - if far_y { max(near, far) } else { 0.0 };
             k * max(0.0, min(high, cy + k) - max(low, cy - k))
-        }, -pi() / 2.0, pi() / 2.0, turns);
+        }, -pi() / 2.0, pi() / 2.0, turns, 2);
         filled - (pi() * post_r * post_r - open)
     };
     let from = 0.0;
@@ -159,11 +165,11 @@ if blend != "none" {
                 let z = r * (1.0 - cos(a));
                 let c = r * sin(a);
                 plan.call(r - c, if both { c } else { 0.0 }, z < post_h) * r * sin(a)
-            }, 0.0, pi() / 2.0, cuts);
+            }, 0.0, pi() / 2.0, cuts, 2);
         } else {
             let cuts = [r / 2.0, post_h];
             for v in reach { cuts.push(r - v); }
-            volume += sum(|z| plan.call(r - z, if both { max(0.0, 2.0 * z - r) } else { 0.0 }, z < post_h), 0.0, r, cuts);
+            volume += sum(|z| plan.call(r - z, if both { max(0.0, 2.0 * z - r) } else { 0.0 }, z < post_h), 0.0, r, cuts, 2);
         }
         from = r;
     }

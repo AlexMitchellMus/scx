@@ -16,7 +16,7 @@ use scx_ssi::analytic::IntersectionCurve;
 
 /// The end points compared, or the control points copied, for one unit of work: each is a few
 /// operations, a unit about a microsecond.
-const PER_UNIT: usize = 64;
+pub(super) const PER_UNIT: usize = 64;
 
 /// One turn of a loop that reads `items` things: at least one unit, and a poll of the stop.
 pub(super) fn turn(items: usize, budget: &mut Budget, stop: &Stop) -> Result<(), CurveError> {

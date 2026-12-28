@@ -140,6 +140,8 @@
 //! else (the heights' overlap, a meridian's slack) widens the tolerance by that offset, so
 //! an `Empty` is only answered where every point is apart by more. The circles are clipped
 //! to both extents like the plane sections'.
+//! Where the offset is more than the rounding of the stored places, a crossing's circle states
+//! it ([`IntersectionCurve::on_surfaces`]): the walls' own crossing rises and falls round the axis.
 //!
 //! # The off-axis pairs
 //!

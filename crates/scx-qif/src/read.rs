@@ -6,7 +6,7 @@
 //! does not ask for is checked for its syntax and passed over. A count the document states is
 //! never believed. Nothing recurses.
 //!
-//! Modules, bottom to top: `error`, `xml`, `tree`, `units`, `results`; `document`,
+//! Modules, bottom to top: `error`, `xml`, `tree`, `units`, `results`, `plan`; `document`,
 //! `agree`,
 //! `geometry`, `covers`, `requirements`, `model`.
 
@@ -17,6 +17,7 @@ mod error;
 mod geometry;
 mod model;
 mod placed;
+mod plan;
 mod requirements;
 mod results;
 mod tree;
@@ -28,6 +29,7 @@ use scx_p21::units::Units;
 pub use document::{NotRead, Unread};
 pub use error::{Malformed, Position, ReadError, XmlFault, XmlLimit};
 pub use model::{Model, ModelBody, model};
+pub use plan::{PlanDocument, PlanFinding, PlanResolution, plan_document};
 pub use results::{
     Characteristic, Component, Measurement, PlanReference, Quantity, Reference, Requirement,
     ResultSet, Results, Skipped, Status, Unreadable, results,

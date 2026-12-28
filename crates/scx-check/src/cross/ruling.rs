@@ -35,6 +35,154 @@ pub(super) fn scan(
     Ok(found)
 }
 
+/// A blend beyond the end of a cylinder (#798). Read the cylinder's
+/// axial extent on the trim itself: pulling a space arc's box through
+/// a tilted frame can carry the cylinder far past its end. Cut only
+/// the usual wide rim strips, leaving a side near a seam whole.
+/// The blend is kept whole, including any continuation of its net.
+/// A common point outside the strips must project into both intervals
+/// after widening by the travel past the net. A strict gap rules it out.
+/// Only used at a shared edge, where there is no shell contact to test.
+pub(super) fn past_end(
+    [(a, wa), (b, wb)]: [(Face<'_>, f64); 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<()> {
+    use std::{collections::BTreeMap, sync::Arc};
+
+    let (wall, wide, patch, net) = match (a.surface(), b.surface()) {
+        (Surface::Cylinder(_), Surface::Procedural(p)) => (a, wa, b, p.exact_shared_net()?),
+        (Surface::Procedural(p), Surface::Cylinder(_)) => (b, wb, a, p.exact_shared_net()?),
+        _ => return None,
+    };
+    // Each read of a face's box below runs through its trims without a poll.
+    for face in [wall, patch] {
+        trims_read(face.uses().map(Use::geom), &mut paid(budget, stop))?;
+    }
+    let uv = wall.uv_enclosure_within(budget, stop).ok()??;
+    let s = wall.surface();
+    let axes = super::band::axis_speeds(s, uv)?;
+    let cut = super::inner(wall, s, uv, Some(&axes), 0., wide, (wide, &[], &[]))?;
+    stop.check().ok()?;
+    let whole = patch.uv_whole()?;
+    let on = whole.intersect(net.domain())?;
+    // no width either way leaves no span of the net to read, and shows no gap
+    if on.min().x >= on.max().x || on.min().y >= on.max().y {
+        return None;
+    }
+    let surface = Surface::Nurbs(Arc::clone(net));
+    // perf: a round that runs along the wall, not past its end, has its middle beside what is left
+    // of the wall: no gap along the axis, told by one point and not by every hull of its net.
+    if let Surface::Cylinder(c) = s {
+        let f = c.frame();
+        let at = (surface.point(on.mid()) - f.origin()).dot(f.z().as_vec()) * c.sense().sign();
+        if cut.y_min() <= at && at <= cut.y_max() {
+            return None;
+        }
+    }
+    let off = {
+        let mut pay = paid(budget, stop);
+        overhang(&surface, whole, on, &mut || pay(1))?
+    };
+    super::apart_along_axis(
+        [s, &surface],
+        [cut, on],
+        off,
+        &mut BTreeMap::new(),
+        budget,
+        stop,
+    )
+    .ok()?
+    .then_some(())
+}
+
+/// Polls `stop`, then charges `budget` for the work that follows.
+fn paid<'a>(budget: &'a mut Budget, stop: &'a Stop) -> impl FnMut(u64) -> Option<()> + 'a {
+    move |work| {
+        stop.check().ok()?;
+        budget.charge(work).ok()
+    }
+}
+
+/// The most a face's trims may take to read for [`past_end`], in [`trims_read`]'s units: each read of
+/// them is one run with no poll. Far more than a round's or a corner's own trims.
+const MOST_TRIMS: u64 = 4096;
+
+/// Pays for the trims `uses`, each as it is reached: one, and a spline's knots times the points a
+/// span reads. `None` past [`MOST_TRIMS`], the rest neither counted nor read, and where `charge`
+/// refuses.
+fn trims_read<'a>(
+    uses: impl Iterator<Item = &'a UseGeom>,
+    charge: &mut impl FnMut(u64) -> Option<()>,
+) -> Option<()> {
+    let spline = |knots: usize, degree: usize| (knots as u64).saturating_mul(degree as u64 + 1);
+    let mut left = MOST_TRIMS;
+    for geom in uses {
+        let size = match geom {
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(c),
+                ..
+            } => spline(c.knots().len(), c.degree()),
+            UseGeom::Pcurve {
+                curve: Curve2::OnChart(c),
+                ..
+            } => match c.curve() {
+                Curve::Nurbs(n) => spline(n.knots().len(), n.degree()),
+                _ => 0,
+            },
+            _ => 0,
+        };
+        let size = size.saturating_add(1);
+        // one unit to have looked at a trim too large to read
+        charge(if size > left { 1 } else { size })?;
+        left = left.checked_sub(size)?;
+    }
+    Some(())
+}
+
+/// At most how far a point of the net `s` over `whole` is from one over `on`, the part of `whole` in
+/// its domain: zero where they are one. `None` for a net with a period.
+///
+/// A trim can pass an open end by a rounding. Follow the end polynomial back to the domain, one
+/// coordinate at a time, and bound its speed over the continuation too. Extending the homogeneous
+/// net first multiplies its rounding by the reach of the placed points when it is converted back to
+/// mm. The speeds are read a knot rectangle at a time ([`cells`]), each paid for by `step` and read
+/// once: one whose weights are not proved positive as it stands is not cut, and leaves no bound.
+fn overhang(
+    s: &Surface,
+    whole: Extent2d,
+    on: Extent2d,
+    step: &mut impl FnMut() -> Option<()>,
+) -> Option<f64> {
+    if whole == on {
+        return Some(0.);
+    }
+    let Surface::Nurbs(net) = s else { return None };
+    if [ParamAxis::U, ParamAxis::V]
+        .iter()
+        .any(|&axis| net.period(axis).is_some())
+    {
+        return None;
+    }
+    let (mut du, mut dv) = (0f64, 0f64);
+    cells(s, &whole, step, |jet| {
+        let [u, v] = [jet.su, jet.sv].map(|d| d.norm().hi);
+        // a bound not finite, or no number, is none
+        if !(u.is_finite() && v.is_finite()) {
+            return None;
+        }
+        (du, dv) = (du.max(u), dv.max(v));
+        Some(())
+    })?;
+    let past = |x: Extent1d, y: Extent1d| {
+        (Ivl::from(y.min()) - Ivl::from(x.min())).hull(Ivl::from(x.max()) - Ivl::from(y.max()))
+    };
+    let u = past(whole.x_interval(), on.x_interval());
+    let v = past(whole.y_interval(), on.y_interval());
+    let off = (u * Ivl::from(du) + v * Ivl::from(dv)).hi;
+    off.is_finite().then_some(off)
+}
+
 /// Bound travel along a generator. For plane normal n and ruling
 /// direction z the absolute rate per unit length is
 /// |n.z| / (|n| |z|). A parallel ruling proves nothing.
@@ -675,5 +823,126 @@ mod tests {
             assert!(travel(n, z, 4.1e-6, 4e-6).is_some_and(|x| x > allowance));
         }
         assert!(travel(n, Vec3::Y, 0., 0.).is_none());
+    }
+
+    /// #798: the trims are paid for one at a time as they are reached. A short grant and a stop end
+    /// the walk there, and too many trims, or one too large, leave the pair undecided.
+    #[test]
+    fn dense_trims_are_paid_for_as_they_are_reached() {
+        use scx_curve::Line2;
+        use scx_num::vector2d::Vec2;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+
+        let side = |curve| UseGeom::Pcurve {
+            curve,
+            interval: Extent1d::new(0., 1.).unwrap(),
+        };
+        let spline = |points: usize| {
+            let mut knots = vec![0.; 2];
+            knots.extend((1..points - 1).map(|k| k as f64));
+            knots.extend([(points - 1) as f64; 2]);
+            let at = (0..points).map(|k| [k as f64, 0.]).collect();
+            let c = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), at, None).unwrap();
+            side(Curve2::Nurbs(std::sync::Arc::new(c)))
+        };
+        let line = side(Curve2::Line(Line2::new(Point2::ORIGIN, Vec2::X).unwrap()));
+        // what the scan says, the trims reached and the units spent; the stop set at a trim
+        let read = |trims: &[UseGeom], limit, halt: Option<usize>| {
+            let (mut budget, stop, mut seen) = (Budget::new(limit), Stop::new(), 0);
+            let told = scan(&mut budget, &stop, |share| {
+                let reached = trims.iter().inspect(|_| {
+                    seen += 1;
+                    if halt == Some(seen) {
+                        stop.set();
+                    }
+                });
+                trims_read(reached, &mut paid(share, &stop))
+            });
+            (told, seen, budget.used())
+        };
+        let few = vec![line.clone(); 9];
+        assert!(matches!(read(&few, 9, None), (Ok(true), 9, 9)));
+        let dense = vec![line.clone(); 100_000];
+        let short = read(&dense, 5, None);
+        assert!(matches!(short, (Err(super::super::Halt::Exhausted), 6, 6)));
+        let stopped = read(&dense, u64::MAX, Some(4));
+        assert!(matches!(
+            stopped,
+            (Err(super::super::Halt::Cancelled), 4, 3)
+        ));
+        let most = MOST_TRIMS as usize;
+        let (told, seen, used) = read(&dense, u64::MAX, None);
+        assert!(matches!(told, Ok(false)));
+        assert_eq!((seen, used), (most + 1, MOST_TRIMS + 1));
+        // a spline of ten points has twelve knots, two points to a span
+        let own = [line.clone(), spline(10)];
+        assert!(matches!(read(&own, 26, None), (Ok(true), 2, 26)));
+        assert!(matches!(
+            read(&own, 25, None),
+            (Err(super::super::Halt::Exhausted), 2, 26)
+        ));
+        let large = [spline(most), line];
+        assert!(matches!(read(&large, u64::MAX, None), (Ok(false), 1, 1)));
+    }
+
+    /// #798: a trim a hair past the open side of a net of many spans. The speeds there are read a
+    /// knot rectangle at a time, so a short grant and a stop end the read where they fall.
+    #[test]
+    fn a_continuation_over_many_spans_is_paid_for_by_the_piece() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+
+        let spans = 3000u32;
+        let mut ku = vec![0.; 2];
+        ku.extend((1..spans).map(f64::from));
+        ku.extend([f64::from(spans); 2]);
+        let points = (0..=spans)
+            .flat_map(|x| [0., 3.].map(|y| [f64::from(x), y, 0.]))
+            .collect();
+        let net = NurbsSurface::new(
+            KnotVector::new(1, ku).unwrap(),
+            KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap(),
+            Net::new(spans as usize + 1, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let on = net.domain();
+        let s = Surface::Nurbs(std::sync::Arc::new(net));
+        let past = 1e-6;
+        let whole = Extent2d::from_bounds(0., 0., f64::from(spans), 1. + past).unwrap();
+        let read = |whole, limit, halt: Option<u64>| {
+            let (mut budget, stop, mut off) = (Budget::new(limit), Stop::new(), None);
+            let told = scan(&mut budget, &stop, |share| {
+                let (mut pay, mut steps) = (paid(share, &stop), 0);
+                off = overhang(&s, whole, on, &mut || {
+                    steps += 1;
+                    if halt == Some(steps) {
+                        stop.set();
+                    }
+                    pay(1)
+                });
+                off.map(|_| ())
+            });
+            (told, off, budget.used())
+        };
+        // nothing past the net costs nothing
+        assert!(matches!(read(on, 0, None), (Ok(true), Some(0.), 0)));
+        // each span, and its continuation
+        let all = 2 * u64::from(spans);
+        let (told, off, used) = read(whole, all, None);
+        assert!(matches!(told, Ok(true)));
+        assert_eq!(used, all);
+        // the net runs 3 mm a unit of v
+        assert!(off.is_some_and(|d| d >= 3. * (whole.y_max() - 1.) && d < 3.001 * past));
+        let short = read(whole, 7, None);
+        assert!(matches!(
+            short,
+            (Err(super::super::Halt::Exhausted), None, 8)
+        ));
+        let stopped = read(whole, u64::MAX, Some(5));
+        assert!(matches!(
+            stopped,
+            (Err(super::super::Halt::Cancelled), None, 4)
+        ));
     }
 }

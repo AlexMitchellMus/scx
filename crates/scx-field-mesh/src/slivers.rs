@@ -20,7 +20,7 @@ fn largest(v: Vec3) -> Option<f64> {
 
 // Scale before taking the length. The length of a subnormal vector can be
 // off by a large factor, and dividing by it would not give a unit vector.
-fn unit(v: Vec3) -> Option<Vec3> {
+pub(super) fn unit(v: Vec3) -> Option<Vec3> {
     let scale = largest(v)?;
     let v = v.map(|x| x / scale);
     let length = norm(v);
