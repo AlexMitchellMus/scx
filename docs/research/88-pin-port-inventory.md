@@ -175210,7 +175210,7 @@ One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as bef
 - **Points in one place** whose mean rounds off them, at a tolerance of 0 (seven times (0.1, 0.2, 0.3)): `Planar` with the normal Z before, now `Linear` along the rounding. Neither means anything; any tolerance above the rounding gives `PointSized`.
 - **Without #970** every answer in all these sets has the same bits. The author's accuracy proof uses that solver and is not public; nothing here rests on it.
 - **What changes downstream,** only for a trace below 1: `PointSet::new` (type, normal, frame, boxes, deviations), `PointLoop` (area and containment are seen along the normal), `align_321::fit_primary` and `align_321` (normal, `rms`, `max`, `planar`; a set near a line can turn from `CollinearPoints` to a plane or back). `PointSet::with_normal` fits nothing. No crate of the kernel outside scx-algo calls any of them, so no operation, check or Prove or Sample decision moves; they are for callers of the library.
-- **Against the pin.** It has the fault (12 `small-point-set-fit-direction`). `t_gutil::gu_best_fit_point_line`, `gu_best_fit_plane` and `t_pset::ps_loop` are recorded anew from the pin; where the two disagree the pin is not followed, and ours is held to what defines the direction: `S d = r d`, and square to `d` no eigenvalue of `S - r` of the other sign (the lesser one of its 2 by 2 block), to 2e-12 of the trace. First the numbers are finite, the centre is the points' mean and the centroid gap their largest distance from it, and a plane's two are its line's; then the gap, the type, and for a loop the area and each query's turns about it. 441, 445 and 254 of 8,162 inputs; a disagreement at a trace of 1 or more fails. `small_set_checks_refuse_a_wrong_fit` keeps what they must refuse: the pin's normal for the example, also with a centre or centroid gap that is wrong, a right normal turned by 1e-11, the middle of three directions a millionth apart, NaN in any number, a loop's NaN area or missing answer. No loop's containment is judged at a NaN tolerance, only the area and the number of answers.
+- **Against the pin.** It has the fault (12 `small-point-set-fit-direction`). `t_gutil::gu_best_fit_point_line`, `gu_best_fit_plane` and `t_pset::ps_loop` are recorded anew from the pin; where the two disagree the pin is not followed, and ours is held to what defines the direction: `S d = r d`, and square to `d` no eigenvalue of `S - r` of the other sign (the lesser one of its 2 by 2 block), to 2e-12 of the trace. First the numbers are finite, the centre is the points' mean and the centroid gap their largest distance from it, and a plane's two are its line's, equal as stored numbers; then the gap, the type, and for a loop the area and each query's turns about it. 441, 445 and 254 of 8,162 inputs; a disagreement at a trace of 1 or more fails. `small_set_checks_refuse_a_wrong_fit` keeps what they must refuse: the pin's normal for the example, also with a centre or centroid gap that is wrong, a right normal turned by 1e-11, the middle of three directions a millionth apart, NaN in any number, a loop's NaN area or missing answer. No loop's containment is judged at a NaN tolerance, only the area and the number of answers.
 - Tests: the author's `plane_fit_of_a_small_set_finds_its_plane`, `line_fit_of_a_small_set_finds_its_line`, `fits_of_an_ordinary_set_keep_their_bits`. sampled: none. retries: none. slow-downs: a plane fit of 3 or 16 points takes 256 to 745 ns and 660 to 989 ns at 1e-6 mm, where it stopped too early before; 598 to 754 and 945 to 1,000 at 1e-3; at a trace of 1 or more the same within the noise.
 
 ## PF10452 as built (12-27): a sheet blend's frames are read on the face's own side (PR #843, issue #842)
@@ -175467,20 +175467,21 @@ A bar out of a block's side, or a slot in it, whose top cuts the round over that
 (`tidy.rs`). It is scx-mesh's bit for bit, and within two units in the last place of scx-planar's, except that a point in
 line with a flat triangle and past its end is at its distance, where both copies said 0.
 
-### PF10559 and PF10720 as built (12-27): what a `qp` answer says (PRs #894, #976)
+## PF10559 and PF10720 as built (12-27): what a `qp` answer says (PRs #894, #976)
 
 - **`Solved`.** A solution is finite, and each row's slack with the allowance for its rounding is finite and at least `-tol`.
   A slack that overflows says nothing of its row and no longer passes: `1e308 y >= 1.5e308` was answered `y = 1`. The
   same rule stands in the first scan, the working set's and that of the planar fill's sectors (`SectorRows::violated`).
   There the row held beside the patches has the same slack with its allowance as the others: its bare sum can be 0
-  where two terms cancel and their sizes overflow.
+  where two terms cancel and their sizes overflow. This is the solver's numerical test, no proof: a row missed by no
+  more than its rounding passes.
 - **`Infeasible`.** `proven` says whether it is shown or only not decided, and allows for the rounding of its own sums:
   with coefficients of 1e8 and more it could refute rows that a `y` meets.
 - No refusal of input that is not finite: the callers in scx-blend take a `QpError` for a defect, and all three read
   `Infeasible` as "not certified", never `proven`.
 - 20,000 random programmes: the same bits and steps, 1.6% more instructions.
 
-### PF10560 as built, second part (12-27): biarcs, and an edge's bend from above (PRs #893, #897)
+## PF10560 as built, second part (12-27): biarcs, and an edge's bend from above (PRs #893, #897)
 
 - **`biarc` (#893).** None where the joint is one of the two points. The joint is judged as stored: each leg is longer than
   `1e-9` of the chord (the pin's measure) and than `1e5` times what the joint's coordinates can be off by, and the
@@ -175570,7 +175571,7 @@ line with a flat triangle and past its end is at its distance, where both copies
 - Tests: `hash_table.rs`, with a comparison of all items with all others. sampled: none. retries: none.
 
 ## PF10765, PF10766, PF10764 as built (12-27): PRs #1011, #1012, #1010
-- **#1011, `ParamDomain::wrapped` far out.** From `2^51` periods from the base the turns of a parameter cannot be counted to one step, and the parts missed the range: `[1e19, 1e19]` on a full turn came out as the point 0, its place is 4.59. The answer is the whole period there. `NurbsSurface::parts`, which pairs the parts with a count of its own, declines past `2^50` periods as `own_parts` does. Nearer, no answer changes.
+- **#1011, `ParamDomain::wrapped` far out.** From `2^51` periods from the base the turns of a parameter cannot be counted to one step, and the parts missed the range: `[1e19, 1e19]` on a full turn came out as the point 0, its place is 4.59. The answer is the whole period there. `NurbsSurface::parts`, which pairs the parts with a count of its own, declines past `2^50` periods as `own_parts` does. In the tested range, up to `2^50` periods, no answer changes.
 - Checked apart from the author's proof: 1.5 million ranges in exact fractions, periods 1e-290 to 1e270, bases to `2^40` periods from 0, both signs. None nearer than `2^50` periods differs from before; before, 53,666 of 218,004 beyond `2^51` missed the range, now none. The callers that count turns again are guarded by `copies_met` or read inside the parts. A closed drafted wall, a kind of its own, is held at 1e14 to 1e30 (test in `procedural/draft/tests.rs`).
 - **#1012, seven perpendicular helpers.** Every input is a unit vector, so the axis chosen and the sense are the same. The bits are the same in the cage, the loft section and the mesh's circle. In `round_joint`, `morph`, the pipe sweep and the section plane of `sweep_revolved` the last bits differ (at most 4.7e-16, 5 million directions each): the helpers there made the vector unit another way.
 - **#1010, `Vec3<Ivl>` for three private sets of helpers.** Same operations in the same order. `norm` gives the bits of `ball_ring`'s old length at a quarter fewer instructions (234 and 322), and on the draft's rim the same upper end with an equal or higher lower one. Past 1e154, where the square overflows, both have no upper end.
@@ -175581,7 +175582,7 @@ line with a flat triangle and past its end is at its distance, where both copies
 - Read by `scx-boolean` `build::edge_stays` (whether an edge stays within the tolerance where its face goes onto a flat) and `scx-bodyq` `either_side::climbs` (whether a face climbs off a plane), each a yes or no. Only a closed drafted wall with a box past its seam can be answered differently, either way.
 - Found while the callers for #1011 were read. sampled: none. retries: none. slow-downs: a box across the seam is read in two parts.
 
-### PF10745 as built (12-27): a value wrapped from very far out (PR #997)
+## PF10745 as built (12-27): a value wrapped from very far out (PR #997)
 
 - **`Extent1d::periodic_wrap`.** From about `2^52` periods out the count of the periods and its product round by a period or
   more, and the one correction at the end could leave the value outside: `5646439963011533` on `±0.6268805704310044`
@@ -175591,9 +175592,9 @@ line with a flat triangle and past its end is at its distance, where both copies
   misses, the place now comes from the value as given: the exact remainders of it and of the interval's start by the
   period itself (not by the rounded ends' distance), so also in a window that starts elsewhere. Whole periods from an
   end give the start from below and the end from above, as before.
-- Against exact fractions, 160,000 of those answers (centred, tiny, huge, off-centre windows): all right to the rounding of
-  the ends; main had 155,000 of them elsewhere in the period. Over 170 million calls no answer that was in the interval has other bits.
-- **Not changed.** Answers main has in the interval can be as far from their place: the error is about `2^-53` of a period
+- Against exact fractions, 160,000 of those answers (centred, tiny, huge, off-centre windows): all right within `4 u` of the
+  scale and `EFF_ZERO`; main had 155,000 of them elsewhere in the period. Over 170 million calls no answer that was in the interval has other bits.
+- **Not changed (PF10861).** Answers main has in the interval can be as far from their place: the error is about `2^-53` of a period
   for each period out. On random centred intervals 7% are off by more than a thousandth of the period at `2^43` periods,
   93% at `2^47`, nearly all from `2^50`. So `[-0.854, -0.627]` still takes in the negated value of the example, whose
   place is -0.348.
@@ -175643,7 +175644,7 @@ line with a flat triangle and past its end is at its distance, where both copies
 
 ## PF10793 and PF10794 as built (2026-12-27): exact vectors and two small helpers
 
-**PF10793 (#1016).** `scx_num::expansion` has `ExactVec3` with `vec3`, `point3`, `difference3`, `add3`, `sub3`, `scale3`, `dot3` and `cross3`, in place of five private copies and of the `dot`, `cross`, `between` and `vector` on `Expansion`. `difference3(p, q)` is `p - q`; `between(p, q)` was `q - p`, so its callers give the points the other way round. Three of the copies began their dot at zero, which can split the same exact value into other terms; its sign, enclosure and quotient do not depend on that.
+**PF10793 (#1016).** `scx_num::expansion` has `ExactVec3` with `vec3`, `point3`, `difference3`, `add3`, `sub3`, `scale3`, `dot3` and `cross3`, in place of five private copies and of the `dot`, `cross`, `between` and `vector` on `Expansion`. `difference3(p, q)` is `p - q`; `between(p, q)` was `q - p`, so its callers give the points the other way round. Three of the copies began their dot at zero, which can split the same exact value into other terms; the exact sum and its sign do not depend on that. The enclosure and the quotient are read from a rounded sum of the stored terms: they were the same to the bit in 3,000,000 dots, which is an observation and no proof for every expansion.
 
 **PF10794 (#1017).** `eft::two_sum_error` and `TmN::from_cubic_bernstein`, the same operations in the same order as the four copies they replace.
 
@@ -175655,7 +175656,7 @@ line with a flat triangle and past its end is at its distance, where both copies
 - **The stored place** (ours). As sent, the stated error left out where the body is stored, which `mass` promises to hold. A ring of radius 0.3 built at (1e5, -2e5, 5e4) was 6e-7 of its volume off and 3e-11 was stated. The error now holds the rounding of the patch's origin, over the patch and over the walls below its trims (chords between samples: an estimate). A body at the origin, turned or not, pays nothing. The far ring states 9e-6 of its volume, not 1e-10: from its records alone it is known no better. `Mass::placed`, which knows the source, keeps the source's error.
 - **Against 70 digits.** 680 bodies (rings, bored cones, columns, countersinks, notched balls, caps; sizes 0.1 to 3e4 and rings and columns of 3e6; at home, turned, 1e5 and 2^30 out, moved there and built there). Volume, first and second moments: a miss over the stated error in 98 as sent, in 2 now, main 12. The two are caps of a ball 1e-5 thick, thinner than the rounding where they are built; main misses them too, with a volume of 0 and 0 stated. A false stated error, row PF10813. No measure is lost.
 - **Copies** (`placed.rs`). For such a body only the patch's frame moves, so the map between the stored frames is bounded against the one asked, and `Motion` carries the difference. The run of a circle's pcurve past a pole is bounded by its monotone parts: longitude turns at most twice in a turn, latitude at most six times. Copies kept of the 680: 148 before, 196 now. A slip of 1e-7 mm, a turn of 1e-7, a mirror, a scaling by 1e-8 and a copy of a body 1e-6 different have none.
-- **The check** (`scx-check` `loops.rs`). Two whole circles are parted by a plane across either one's axis, in intervals. Ours: by more than their centres are written to, as the test of their radii already asked, and asked only once the pair is known not to lie along each other: two equal arcs 5e-6 apart in parallel planes are parted by such a plane and still lie within the tolerance of each other. `loops_crossed`, which an offset's choice reads, keeps that order too. As sent, two circles 6e-11 apart at 2e5 counted as parted. The turned ring and notch check clean. Against main on 25 bodies (rings, notches, flats on a ball, grooves, a drilled pin) in three poses, 150 checks and 1194 offsets of one face: 28 differ, all of the thin ring and notch at 30 m and 10 m, each by an undecided crossing now decided as none; no offset is built or refused otherwise.
+- **The check** (`scx-check` `loops.rs`). Two whole circles are parted by a plane across either one's axis, in intervals. Ours: by more than their centres are written to, as the test of their radii already asked, and asked only once the pair is known not to lie along each other: two equal arcs 5e-6 apart in parallel planes are parted by such a plane and still lie within the tolerance of each other. `loops_crossed`, which an offset's choice reads, keeps that order too. As sent, two circles 6e-11 apart at 2e5 counted as parted. The turned ring and notch check clean. Against main on 25 bodies (rings, notches, flats on a ball, grooves, a drilled pin) in three poses, 150 checks and 1194 offsets of one face: 28 checks differ, 8 of the 150 and 20 of offset results, all of the thin ring and notch at 30 m and 10 m, each by an undecided crossing now decided as none; no offset is built or refused otherwise.
 - **Cost.** Instructions of `mass` on ten ordinary bodies: -0.2% to +0.7%. The turned notch at 10 m takes 327,000 evaluations, not 1.06 million. Slower: a half-radius cap built turned, twice; a ball cut 2e-5 beside its pole and built turned and far out, 9 and 18 times in the two such cases seen (its moved copies are not).
 - **Left.** Bodies with other faces, such as a thin tube between two cylinders, are measured in world axes as before.
 

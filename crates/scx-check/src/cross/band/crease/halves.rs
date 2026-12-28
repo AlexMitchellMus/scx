@@ -1532,6 +1532,7 @@ mod tests {
             }
         }
         let (open, clean) = (run(short), run(enough));
+        assert!(!open.undecided.is_empty() && clean.undecided.is_empty());
         // a unit less in the grant is at most one less for the proof, which then lacks its last
         let [Some((lacks, false)), Some((has, true))] = [open, clean].map(|f| {
             let spent = |u: &Undecided| {

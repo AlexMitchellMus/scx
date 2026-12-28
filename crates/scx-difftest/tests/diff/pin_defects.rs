@@ -3286,7 +3286,7 @@ fn small_line(pts: &Pts, tol: f64, r: &FitOut) -> Result<(), String> {
     let (m, trace, room) = unit_scatter(pts, c)?;
     if trace >= 1.0 {
         return Err(format!(
-            "the trace is {trace:e}: the pin's solve is good there"
+            "the trace is {trace:e}: outside this small-set exception"
         ));
     }
     extreme(&m, d, false, room)?;

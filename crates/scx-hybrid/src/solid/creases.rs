@@ -14,7 +14,15 @@ impl Solid {
     /// caller's limits. A support may have a singularity that the original
     /// evaluation did not encounter. Oversized decompositions, coincident
     /// patches and open complexes may fail. No fallback hides a failure.
-    /// Check unresolved cells and contact separately before reusing a mesh.
+    ///
+    /// **Surfaces can cross.** This call always fits the vertices to the
+    /// zero surfaces. Each surface moves by itself, so two walls much
+    /// closer than a cell can come to cross where the clipped mesh kept
+    /// them apart, and even that one can cross at the scale of its
+    /// coordinates' rounding. A caller that needs clearance must check
+    /// [`Mesh::unresolved`] and require [`Mesh::self_contact`] to answer
+    /// clear. That check can itself be left unresolved, which is no
+    /// clearance.
     pub fn preview_creases_with_budget(
         &self,
         registry: &Registry,

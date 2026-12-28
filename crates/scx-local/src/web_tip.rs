@@ -1448,7 +1448,7 @@ mod tests {
         }
     }
 
-    /// The stop is asked for every corner, read already, not read, or past the grant.
+    /// A stop set at entry is answered for a corner read already, for one not read, and with no grant.
     #[test]
     fn a_set_stop_ends_the_warnings() {
         let doc = Document::default();

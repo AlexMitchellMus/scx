@@ -160,6 +160,12 @@ returns the same unresolved cell diagnostics as a preview. It does not
 authorize conversion to a body. The regular `preview_with_budget` remains
 available for general fields.
 
+This call always fits the mesh to the zero surfaces. Even the mesh before
+the fit can cross itself at the scale of its coordinates' rounding, and the
+fit can add a crossing where walls are much thinner than a cell. If you need
+clearance, check the unresolved cells and require `Mesh::self_contact` to
+answer clear. Its answer can itself be unresolved, which is no clearance.
+
 ## Bounds over a cell
 
 Use `BrepSolid::cell_report(cell, &mut budget, &stop)` to spend additional

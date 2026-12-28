@@ -20,7 +20,8 @@
 // less has no pick on its edge (the points below are 0.1 off the column's wall).
 // The volumes given below are integrals worked out outside the kernels: of the inner rounds' section over
 // the shelf's part off the column, and of the rims' ball rolled along edge and upright, its band cut by the
-// column's wall. Their allowance: twelve rounds' faces, each within 5e-6 of the ball's over at most 32 x 8.
+// column's wall. Their allowance is a numerical test allowance,
+// taken from twelve rounds' faces, each within 5e-6 of the ball's over at most 32 x 8. It proves no volume error.
 // The case opens without them, as a default has to build on both kernels and in both modes: Prove refuses the inner
 // rounds of one level at 0.5 and 1, which Sample builds (PF9775).
 

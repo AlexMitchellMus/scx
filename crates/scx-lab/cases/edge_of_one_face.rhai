@@ -21,7 +21,8 @@
 // r 0.1, 0.25 and 0.5 likewise: `solid` holds the area and the length of the outline with its notch filled
 // by the arc of `r` that touches both sides. With the notch left sharp, the rounds of the two sides meet
 // past the ends of the wall, so the volume hangs on how they are run on: straight, as reckoned here, or
-// by the wall's own curve, 0.0085 r^4 less for both rims. The tolerance takes in both.
+// by the wall's own curve, about 0.0085 r^4 less for both rims (the factor varies with r). The tolerance takes in both, so it does not
+// tell which was taken.
 
 describe("edge_of_one_face", "A teardrop or a lobe pulled up from one closed spline: the sharp upright edge has the same wall on both sides; that edge and the rims rounded, alone or together");
 
