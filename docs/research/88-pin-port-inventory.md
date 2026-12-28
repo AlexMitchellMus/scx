@@ -175354,6 +175354,6 @@ A bar out of a block's side, or a slot in it, whose top cuts the round over that
 | post, refused | 1 | 1 |
 
   No row that was clean has a finding, and no volume moves by more than 1e-6. One row that had `Radius` on a cut's end bend (arc 5, -1e-5, radius 0.05) has `Sharp` beside it.
-- On main no size of these tables is refused for this cause. It is there for a change of the last digits: with the tighter normal of PF9430 and without this row, far +1e-3 at radii 0.05 and 0.1 are refused (`CapShort`), and with this row they build.
-- Test: `a_step_too_long_is_shortened_and_a_rail_that_runs_out_is_refused` in `trace.rs`: an end 0, 1e-12 and 1e-10 off the line is taken, on either side and marched either way; 1e-8 and 1e-6 off, the line keeps a knot of its own.
+- Refusals, over 14,400 rounds beside the kinked wall (arc radius 5, 7.3 and 10, ten kinks from -1e-2 to 5e-3, 240 radii from 0.0301 to 0.4364, plain and far tilted, Prove): main refuses 117, this row 6, all six among main's. The 110 that go for `CapShort` are far tilted ones at kinks of 1e-3 and 5e-3; the six left are `RibTrace` at kinks of -2e-3. One `RibTrace` of main's (arc 7.3, -3e-3, radius 0.0301) goes too.
+- Tests: `kinked_wall_past_arc::a_march_ends_at_the_arc_s_end_at_every_size`, seven of those sizes against the closed volume; `a_step_too_long_is_shortened_and_a_rail_that_runs_out_is_refused` in `trace.rs`: an end 0, 1e-12 and 1e-10 off the line is taken, on either side and marched either way; 1e-8 and 1e-6 off, the line keeps a knot of its own.
 - sampled: none. retries: none. slow-downs: one station more on a step that ends at such a line beside the edge's end; not measured. splits: none.

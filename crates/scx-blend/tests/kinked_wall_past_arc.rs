@@ -487,6 +487,20 @@ fn small_and_large_radii_step_where_the_corner_allows() {
     );
 }
 
+/// Row `PF9858`: sizes whose march stopped a rounding short of the arc's end, where the wall's
+/// formula changes, and so was taken for a rail that ends before its cap (`CapShort`). Of 480
+/// rounds at this kink, two arcs and 240 radii in the far frame, 48 were refused.
+#[test]
+fn a_march_ends_at_the_arc_s_end_at_every_size() {
+    let [_, far] = frames();
+    holds(5.0, &[(5e-3, &[0.1797, 0.2307, 0.2919], false)], &[far]);
+    holds(
+        RC,
+        &[(5e-3, &[0.1457, 0.2392, 0.3174, 0.4245], false)],
+        &[far],
+    );
+}
+
 /// Arcs of radius 5 and 7 step where their fins reach the zone (`eps = 2e-3` and `1.69e-3`)
 /// for rounds whose corner is wide enough, and at half the accuracy (`1e-3`, `8.45e-4`) for
 /// radius 0.05.
