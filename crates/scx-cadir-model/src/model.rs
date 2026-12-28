@@ -11,16 +11,16 @@ use crate::geometry::{Curve, Pcurve, Placement, Surface};
 /// A neutral model: the entities of one source, by kind, in the source's order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
-    /// The length unit every length and point is in.
+    /// The length unit every length and point is in, but those of [`Self::sources`], which have
+    /// their own.
     pub units: LengthUnit,
     /// The source's linear tolerance in `units`: how far apart two points it holds to be one
     /// may be. `None` where the source states none.
     pub tolerance: Option<f64>,
     /// The source's description, line by line (as STEP's `FILE_DESCRIPTION`): free text an
     /// application carries with the model. scx's writer ends it with `not certified: ..` lines
-    /// where the body written is not certified (research 105 §5.3), which a reader of the model
-    /// gives back through `scx_cadir::write::Provenance::read`; empty where the source says
-    /// nothing.
+    /// where the body written is not certified, which `scx_cadir::write::Provenance::read` reads
+    /// back; empty where the source says nothing.
     pub description: Vec<String>,
     /// The bodies.
     pub bodies: Vec<Body>,
@@ -119,7 +119,7 @@ pub struct Body {
     pub kind: BodyKind,
     /// Its regions, by id.
     pub regions: Vec<String>,
-    /// Where the source places it (CADIR's body transform), its translation in `units`; `None`
+    /// Where the source places it (a transform of the whole body), its translation in `units`; `None`
     /// where it is where its carriers are. The reader accepts only a rigid one and gives it
     /// back checked; it does not move the body.
     pub placement: Option<Placement>,
@@ -133,7 +133,7 @@ pub struct Region {
     /// The body it belongs to.
     pub body: String,
     /// The shells bounding it, by id. In a solid the first bounds it from outside and the rest
-    /// are voids (CADIR's rule, and STEP's `BREP_WITH_VOIDS`); in a sheet the order means
+    /// are voids (as in STEP's `BREP_WITH_VOIDS`); in a sheet the order means
     /// nothing.
     pub shells: Vec<String>,
 }
@@ -245,7 +245,10 @@ pub enum EdgeCarrier {
     Endpoints([f64; 2]),
     /// A curve, by id, with the edge's extent given only by its vertices.
     Curve(String),
-    /// A curve, by id, and the edge's parameters on it, start then end.
+    /// A curve, by id, and the edge's parameters on it, start then end: the curve's own, which
+    /// on a line are no lengths where its direction is not of length 1
+    /// ([`CurveCarrier::Line`](crate::CurveCarrier::Line)). scx's reader does not read them: it
+    /// ends the edge at its vertices.
     Bounded {
         /// The curve.
         curve: String,

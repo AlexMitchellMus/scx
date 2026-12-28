@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! A surface with a definition, and a curve held by the net of a conic, in the model's JSON form
-//! (PF10818): every kind and variant comes back the same value and text; what the form does not
+//! A surface with a definition, and a curve held by the net of a conic, in the model's JSON
+//! form: every kind and variant comes back the same value and text; what the form does not
 //! know refuses the text by name; a model with neither is written as before; and what cannot be
 //! used as stated is told without geometry, for its own surface or curve alone.
 
@@ -1242,6 +1242,66 @@ fn spans_of_the_widest_half_angle_may_be_wider_by_the_stations_rounding() {
     // so far out that the rounding is as wide as the span, or lets a whole turn pass
     assert!(!wall_of(vec![1e16, 1e16 + 2.0]).is_a_wall());
     assert!(!wall_of(vec![4e15, 4e15 + 7.5]).is_a_wall());
+}
+
+/// The size of an exact chord is not the class's offsets as they stand: a reversed side turns one
+/// over.
+#[test]
+fn a_reversed_side_turns_an_exact_chords_offset_over() {
+    let with = |size, inputs| {
+        let mut b = chord(size, inputs);
+        b.supports[0].side = Some(Sense::Reversed);
+        b.supports[1].side = Some(Sense::Forward);
+        b
+    };
+    assert_eq!(with([-2.0, 3.0], [2.0, 3.0]).contradiction(), None);
+    assert_eq!(
+        with([2.0, 3.0], [2.0, 3.0]).contradiction(),
+        Some(Contradiction::Inputs {
+            size: [-2.0, 3.0],
+            inputs: [2.0, 3.0],
+        })
+    );
+}
+
+/// The deepest the form writes, as [`json::MAX_DEPTH`] states it.
+#[test]
+fn a_foot_in_a_source_is_the_deepest_the_form_writes() {
+    let mut b = round();
+    b.supports[0].foot = Some(Pcurve::Nurbs(NurbsPcurve {
+        degree: 1,
+        knots: vec![0.0, 0.0, 1.0, 1.0],
+        points: vec![[0.0, 0.0], [1.0, 0.0]],
+        weights: None,
+    }));
+    let inner = whole(b);
+    let mut m = model(vec![]);
+    m.sources.push(Source {
+        id: id("s"),
+        units: LengthUnit::Inch,
+        surfaces: inner.surfaces,
+        curves: inner.curves,
+    });
+    let (mut depth, mut most) = (0, 0);
+    for c in write(&m).unwrap().chars() {
+        match c {
+            '{' | '[' => depth += 1,
+            '}' | ']' => depth -= 1,
+            _ => {}
+        }
+        most = most.max(depth);
+    }
+    assert_eq!(most, 15);
+}
+
+/// Half angles that follow their widths do not make a wall: a writer asks both.
+#[test]
+fn half_angles_that_follow_may_be_of_no_wall() {
+    let far = 3.8e15;
+    for (stations, halves) in [(vec![far, far + 7.0], vec![0.25]), (vec![0.0], Vec::new())] {
+        assert!(half_angles_follow(&stations, &halves), "{stations:?}");
+        assert!(!ScrewWall { stations, ..wall() }.is_a_wall());
+    }
 }
 
 #[test]

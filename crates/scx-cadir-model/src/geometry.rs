@@ -3,9 +3,23 @@
 //!
 //! Each carrier keeps the form the source gives: a placed carrier stays placed (the reader
 //! checks the placement is rigid), a cone stays a cone (a recognition to another kind is the
-//! reader's to prove, never silent), and a kind scx does not read is `Other` with its name, so
-//! the reader refuses it by name. Lengths and points are in the model's unit, angles in radians,
-//! directions need not be unit length (the reader normalises and refuses a zero one).
+//! reader's to prove, never silent), and a writer puts a kind this module has none for as `Other`
+//! with its name, so the reader refuses it by name.
+//!
+//! Lengths and points are in the unit of the list the carrier stands in, the model's or that of a
+//! [`Source`](crate::definition::Source); angles are in radians. The axes of a [`Frame`] and the
+//! axis of a revolution give a direction alone: their length says nothing, but may not be 0. The
+//! direction of a [line](CurveCarrier::Line) or of a [`Pcurve::Line`] and the vector of an
+//! extrusion are used as they stand, length included: normalising one moves every point at a
+//! stated parameter.
+//!
+//! **Another unit.** Worked out in its own unit a carrier needs no rule: take the point, then
+//! multiply it by the factor between the units. To convert the numbers instead, multiply every
+//! length and point. A line's parameter is taken as a length and its direction as a ratio, so the
+//! direction stays and the parameter is multiplied, and with it an edge's interval on the line and
+//! all else that is given over that parameter. An extrusion's vector is a length, its own
+//! parameter none. Angles, weights, the parameters of conics and the knots of a NURBS curve or
+//! surface stay.
 //!
 //! A [`Pcurve`] is a curve in a surface carrier's own parameters (STEP's chart of it: a
 //! cylinder's angle in radians and height, a sphere's longitude and latitude), over the
@@ -26,7 +40,9 @@ pub struct Frame {
 }
 
 /// A placement: the 3×4 matrix `[R | t]` taking a point `p` of the placed carrier to
-/// `R p + t`, row by row. The reader accepts it only where `R` is a rotation (rigid).
+/// `R p + t`, row by row. For a placed carrier and a [body](crate::Body::placement) the reader
+/// accepts it only where `R` is a rotation (rigid); that of a
+/// [definition](crate::Defined::placement) may also mirror and scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     /// The rows of `[R | t]`.
@@ -45,21 +61,24 @@ pub struct Curve {
 /// A curve's kind and data.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CurveCarrier {
-    /// The line through `origin` along `direction`, parameterised by length along it.
+    /// The line `origin + t direction`: `direction` carries the speed and need not be of length 1.
+    /// From (-50, 30, 20) with the direction (0, -60, 0), the interval from 0 to 1 ends at
+    /// (-50, -30, 20). The distance travelled is the change of `t` times the direction's length.
     Line {
         /// A point on it.
         origin: [f64; 3],
-        /// Its direction.
+        /// Its velocity: its direction, and the distance travelled for one of `t`.
         direction: [f64; 3],
     },
-    /// The circle about `frame`'s axis, starting on its x axis.
+    /// The circle about `frame`'s axis: `origin + radius (cos t x + sin t y)`, `y` the axis
+    /// crossed with x.
     Circle {
         /// Its centre and plane.
         frame: Frame,
         /// Its radius.
         radius: f64,
     },
-    /// The ellipse about `frame`'s axis, its major axis along x.
+    /// The ellipse about `frame`'s axis: `origin + major cos t x + minor sin t y`.
     Ellipse {
         /// Its centre and plane.
         frame: Frame,
@@ -68,14 +87,16 @@ pub enum CurveCarrier {
         /// The semi-axis along y.
         minor: f64,
     },
-    /// The parabola with its vertex at `frame`'s origin, opening along x.
+    /// The parabola with its vertex at `frame`'s origin, opening along x:
+    /// `origin + focal (t^2 x + 2 t y)`.
     Parabola {
         /// Its vertex, axis and plane.
         frame: Frame,
         /// The focal distance.
         focal: f64,
     },
-    /// The hyperbola centred at `frame`'s origin, the branch along +x.
+    /// The hyperbola centred at `frame`'s origin, the branch along +x:
+    /// `origin + major cosh t x + minor sinh t y`.
     Hyperbola {
         /// Its centre and plane.
         frame: Frame,
@@ -89,9 +110,9 @@ pub enum CurveCarrier {
     /// A NURBS curve whose points are written multiplied by their weights
     /// ([`SurfaceCarrier::NurbsWeighted`]).
     NurbsWeighted(NurbsCurve),
-    /// A NURBS curve that is a line or a conic: its parameter is the net's.
+    /// A NURBS curve that is a line, a circle or an ellipse: its parameter is the net's.
     Form(Box<CurveForm>),
-    /// Straight segments through `points` in order.
+    /// Straight segments through `points` in order, segment `i`, from 0, over `i` to `i + 1`.
     Polyline {
         /// The points.
         points: Vec<[f64; 3]>,
@@ -108,7 +129,8 @@ pub enum CurveCarrier {
         /// The placement.
         placement: Placement,
     },
-    /// A kind scx does not read, by the source's name.
+    /// A kind this enum has none for, by the source's name: a writer's choice, never what
+    /// [`crate::json::read`] makes of a kind it does not know.
     Other {
         /// The source's name for the kind.
         kind: String,
@@ -200,7 +222,7 @@ pub enum SurfaceCarrier {
     },
     /// A NURBS surface whose points are written multiplied by their weights, as a kernel that
     /// holds them so has them, `(w x, w y, w z)` beside `w`: dividing here and multiplying there
-    /// need not give them back. There is a weight for each point, finite and above 0.
+    /// need not give them back. A weight is needed for each point, finite and above 0.
     NurbsWeighted(NurbsSurface),
     /// A surface with a definition, a round or an offset, and its net.
     Defined(Box<Defined>),
@@ -211,7 +233,8 @@ pub enum SurfaceCarrier {
         /// The placement.
         placement: Placement,
     },
-    /// A kind scx does not read, by the source's name.
+    /// A kind this enum has none for, by the source's name: a writer's choice, never what
+    /// [`crate::json::read`] makes of a kind it does not know.
     Other {
         /// The source's name for the kind.
         kind: String,
