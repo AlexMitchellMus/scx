@@ -4588,11 +4588,13 @@ fn spliced(
             *edge = pole_use(&mut m.draft, &mut seen, *edge, *sense)?;
         }
     }
-    // A straight edge either writer finds off a plane survivor, one run along it within the
-    // coincidence as the contact stage matched it, is recorded with its gap and the loops
-    // are written again, as imprint's writer records it ([`crate::imprint::record_plane_run`],
-    // PF605/PF1179: a joined top whose edges lie a tie off the joined plane). Each edge is
-    // recorded once; past that the writer's refusal stands.
+    // An edge either writer finds off the survivor within the coincidence of the two is recorded
+    // with its proved distance and the loops are written again, as imprint's writer records it
+    // ([`crate::imprint::record_off`]): a joined top whose edges lie a tie off the joined plane
+    // (PF605/PF1179), or the far rim of a wall joined to one `1e-5` narrower, whose distance reads
+    // the last digit past the resolution unless its seam lies along the axes (PF10284). Each edge
+    // is recorded once; past that the writer's refusal stands.
+    // perf: one proved distance, only for an edge the writer refused.
     let operand = kept.get(&survivor).map_or(Side::A, |k| k.side).operand();
     let of = kept.get(&survivor).map_or(survivor, |k| k.of);
     // An edge with no exact pcurve on the survivor's surface (a section of two curved
@@ -4695,9 +4697,18 @@ fn spliced(
             break (got, fitted);
         };
         let (edge, miss) = (*edge, *miss);
-        let within = crate::imprint::met(ops, &m.draft, edge, operand, of);
+        let zone = doc.resolution().zone().mm();
         if recorded.contains(&edge)
-            || !crate::imprint::record_plane_run(&mut m.draft, edge, miss, &surface, within)?
+            || !crate::imprint::record_off(
+                ops,
+                &mut m.draft,
+                (edge, miss),
+                &surface,
+                (operand, of),
+                zone,
+                budget,
+                stop,
+            )?
         {
             break (got, fitted);
         }
