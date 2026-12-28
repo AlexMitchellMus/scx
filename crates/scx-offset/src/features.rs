@@ -176,7 +176,7 @@ use scx_planar::Region;
 use scx_surface::{Surface, same_surface};
 
 use crate::caps::{Walls, Work as CapWork};
-use crate::consumed::{extent_by, extent_from};
+use crate::consumed::extent_by;
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported, ShellWhy};
 use crate::join::{
     Join, Offset, counted, offset_body_by, offset_faces_opened, plane_loops_reading,
@@ -1397,7 +1397,7 @@ impl Reach {
             return Ok(true);
         }
         for &(u, [from, to]) in &self.spans {
-            if span_of(f, self.at, u, work)?
+            if reach(f, self.at, u, work)?
                 .is_some_and(|[lo, hi]| hi <= from + zone || lo >= to - zone)
             {
                 return Ok(true);
@@ -1419,17 +1419,6 @@ fn net_of(s: &Surface) -> usize {
         Surface::Nurbs(s) => s.points().points().len(),
         _ => 0,
     }
-}
-
-/// [`extent_from`], paid for by the edges and control points it reads.
-fn span_of(
-    f: Face<'_>,
-    from: Point3,
-    u: Vec3,
-    work: &mut CapWork<'_>,
-) -> Result<Option<[f64; 2]>, OffsetError> {
-    pay_for(f, work)?;
-    Ok(extent_from(f, from, u).map(|(lo, hi)| [lo, hi]))
 }
 
 /// Pays for one reading of the edges and control points of `f`.
@@ -1465,7 +1454,7 @@ impl<'a> Piece<'a> {
         };
         let mut spans = vec![(n, [-t, 0.0])];
         for u in [plane.frame().x().as_vec(), plane.frame().y().as_vec()] {
-            spans.push((u, span_of(face, at, u, work)?.ok_or_else(named)?));
+            spans.push((u, reach(face, at, u, work)?.ok_or_else(named)?));
         }
         let zone = body.resolution().zone().mm();
         let behind = Reach { at, to: n, spans };
@@ -1604,7 +1593,7 @@ impl<'a> Piece<'a> {
             let mut span = [far.min(0.0), far.max(0.0)];
             for &f in &of {
                 let read = match prism.face(f) {
-                    Some(f) => span_of(f, at, u, work)?,
+                    Some(f) => reach(f, at, u, work)?,
                     None => None,
                 };
                 let Some([lo, hi]) = read else {
@@ -1714,8 +1703,8 @@ fn resting(
             let mut past = false;
             for w in b.faces() {
                 pay(work, 1)?;
-                past = own(w.id())
-                    && span_of(w, plane.0, plane.1, work)?.is_some_and(|[_, m]| m > zone);
+                past =
+                    own(w.id()) && reach(w, plane.0, plane.1, work)?.is_some_and(|[_, m]| m > zone);
                 if past {
                     break;
                 }
@@ -1867,7 +1856,7 @@ fn height(p: Point3, from: Point3, u: Vec3) -> Ivl {
     (Ivl::from(sum) + rest) / size(u.map(Ivl::from))
 }
 
-/// Bounds on the [`height`] of every point of `f`, rounded outward, paid for as [`span_of`]. `None`
+/// Bounds on the [`height`] of every point of `f`, rounded outward, paid for by the edges and control points it reads. `None`
 /// where the face is of a kind not read, or a height is not finite.
 fn reach(
     f: Face<'_>,
@@ -1876,10 +1865,8 @@ fn reach(
     work: &mut CapWork<'_>,
 ) -> Result<Option<[f64; 2]>, OffsetError> {
     pay_for(f, work)?;
-    // A circle's two turning terms are a dot, a product and a unit vector each: under 32 roundings.
-    let rough = 32.0 * f64::EPSILON;
     let mut read = true;
-    let found = extent_by(f, u, rough, |p| {
+    let found = extent_by(f, u, true, |p| {
         let h = height(p, from, u);
         read &= h.is_finite();
         let mid = h.mid();
@@ -2592,14 +2579,17 @@ mod tests {
 
     use scx_boolean::BooleanError;
     use scx_brep::op::{NoTrace, PlainCx, Proofs, Scratch, Settings};
+    use scx_curve::{Circle, Curve};
     use scx_mass::{RelAccuracy, volume};
+    use scx_num::extent1d::Extent1d;
     use scx_num::fmath;
-    use scx_num::frame::Frame;
+    use scx_num::frame::{Frame, Sense};
     use scx_num::vector3d::{Point3, Vec3};
     use scx_planar::Segment;
     use scx_surface::Plane;
 
     use super::*;
+    use crate::consumed::extent_from;
     use crate::error::OffsetDefect;
 
     fn mm(v: f64) -> Length {
@@ -3394,6 +3384,68 @@ mod tests {
                 told,
                 "{d}"
             );
+        }
+    }
+
+    /// A piece with an arc 2^45 turns round, whose top is 8e-5 past a side: the height at the top's
+    /// rounded angle is short of the side, and the piece is not told by it, nor at the foot of the
+    /// thickness, the mirror of it. A side and a thickness clear of the arc still tell it.
+    #[test]
+    fn a_piece_with_an_arc_far_round_is_not_told_by_its_rounded_top() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let far = 35_184_372_088_832.0 * core::f64::consts::TAU;
+        let (sin, cos) = fmath::sin_cos(0.014);
+        let (x, y) = (Vec3::new(cos, -sin, 0.0), Vec3::new(sin, cos, 0.0));
+        let ends = [far - 0.5, far + 0.5];
+        let [from, to] = ends.map(|t| {
+            let (s, c) = fmath::sin_cos(t);
+            let p = x * c + y * s;
+            Point2::new(p.x, p.y)
+        });
+        let arc = Segment::Arc {
+            centre: Point2::new(0.0, 0.0),
+            start: from,
+            end: to,
+            sense: Sense::Forward,
+        };
+        let outer = vec![arc, Segment::line(to, from)];
+        let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+        let at = Point3::new(0.0, 0.0, -0.5);
+        let level = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+        let made = scx_make::sheet(&[region], &level, cx).unwrap().body;
+        let circle = Curve::Circle(
+            Circle::new(Frame::new(at, Vec3::Z, x).unwrap(), mm(1.0), Sense::Forward).unwrap(),
+        );
+        let is_round = |e: &scx_brep::Edge<'_>| matches!(e.shape(), EdgeShape::Curve { curve, .. } if matches!(curve, Curve::Circle(_)));
+        let round = made.edges().find(is_round).unwrap().id();
+        let face = made.faces().next().unwrap().id();
+        let mut d = made.edit();
+        d.edge_mut(round).unwrap().shape = EdgeShape::Curve {
+            curve: circle,
+            interval: Extent1d::new(ends[0], ends[1]).unwrap(),
+        };
+        let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+        d.write_pcurves_fitting(face, &doc, Proofs::Prove, budget, &stop)
+            .unwrap();
+        let part = d.finish(&doc).unwrap().0;
+        let side = |x: f64| Bound::Flat {
+            at: Point3::new(x, 0.0, 0.0),
+            out: Vec3::X,
+            most: 0.0,
+        };
+        let (o, up) = (Point3::ORIGIN, Vec3::Z);
+        let past = 8e-5;
+        for (wall, bounds, told) in [
+            ((o, up), vec![side(1.0 - past)], None),
+            ((o, up), vec![side(1.0 + past)], Some(true)),
+            ((Point3::new(-past, 0.0, 0.0), -Vec3::X), vec![], None),
+            ((Point3::new(past, 0.0, 0.0), -Vec3::X), vec![], Some(true)),
+        ] {
+            let budget = &mut Budget::unlimited();
+            let read = walled(&part, wall, &bounds, (1.0, 1e-5), budget, cx);
+            assert_eq!(read.ok(), Some(told), "{wall:?}");
         }
     }
 
