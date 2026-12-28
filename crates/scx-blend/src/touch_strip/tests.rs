@@ -6,7 +6,8 @@ use scx_brep::{Brep, Document, EdgeId};
 use scx_curve::Curve;
 use scx_make::{SewEdge, SewFace, SewSurface, sew};
 use scx_num::budget::{Budget, Stop};
-use scx_num::units::Length;
+use scx_num::cert::{Basis, Recorded};
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
@@ -134,9 +135,13 @@ fn between(b: &Brep, ends: [Point3; 2]) -> EdgeId {
 /// its end leave the second rim no cusp there, however the edges read at their middles, and however
 /// tight the roofs bend: a hundredth as wide, a rise of 5.7 degrees is within what the normal of so
 /// tight a roof may turn over the distance its foot may be off (review 1363L), and is a corner.
+///
+/// Nor does a recorded accuracy make one of it: it says where the edge is, not how it runs (review
+/// 1365A).
 #[test]
 fn a_rim_that_leaves_its_upright_at_an_angle_is_no_cusp() {
     let o = Point3::new(0.0, 0.0, 0.0);
+    let doc = Document::default();
     for (w, turn, wanted) in [
         (1.0, 0.5, false),
         (1.0, 1e-3, false),
@@ -144,28 +149,41 @@ fn a_rim_that_leaves_its_upright_at_an_angle_is_no_cusp() {
         (1.0, 0.0, true),
         (0.01, 0.006, false),
         (0.01, 0.002, false),
+        (0.01, 1.6e-4, false),
+        (0.01, 8e-5, false),
         (0.01, 0.0, true),
     ] {
-        let b = roofs(w, turn);
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let touch = between(&b, [o, Point3::new(1.0, 0.0, 0.0)]);
-        assert_eq!(
-            character(&b, touch, 0.1, &mut budget, &stop),
-            Ok(Character::Smooth),
-            "{w} {turn}: at its middle"
-        );
-        let rims = [
-            between(&b, [o, Point3::new(0.0, w, 1.0)]),
-            between(&b, [o, Point3::new(0.0, -w, 1.0 + 0.5 * turn)]),
-        ];
-        for rim in rims {
-            let ask = BlendAsk {
-                edges: vec![rim],
-                size: crate::Size::Radius(Length::from_mm(0.1)),
-                section: Section::Circle,
-            };
-            let found = super::lines(&b, &[ask], &mut budget, &stop).unwrap();
-            assert_eq!(!found.is_empty(), wanted, "{w} {turn}: {found:?}");
+        let plain = roofs(w, turn);
+        let second = between(&plain, [o, Point3::new(0.0, -w, 1.0 + 0.5 * turn)]);
+        for recorded in [None, Some(1e-6), Some(9e-6)] {
+            let mut d = plain.edit();
+            d.edge_mut(second).unwrap().accuracy = recorded.map(|r| {
+                std::sync::Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(r)).unwrap(),
+                    basis: Basis::Measured,
+                })
+            });
+            let b = d.finish(&doc).unwrap().0;
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let touch = between(&b, [o, Point3::new(1.0, 0.0, 0.0)]);
+            assert_eq!(
+                character(&b, touch, 0.1, &mut budget, &stop),
+                Ok(Character::Smooth),
+                "{w} {turn}: at its middle"
+            );
+            for rim in [between(&b, [o, Point3::new(0.0, w, 1.0)]), second] {
+                let ask = BlendAsk {
+                    edges: vec![rim],
+                    size: crate::Size::Radius(Length::from_mm(0.1)),
+                    section: Section::Circle,
+                };
+                let found = super::lines(&b, &[ask], &mut budget, &stop).unwrap();
+                assert_eq!(
+                    !found.is_empty(),
+                    wanted,
+                    "{w} {turn} {recorded:?}: {found:?}"
+                );
+            }
         }
     }
 }

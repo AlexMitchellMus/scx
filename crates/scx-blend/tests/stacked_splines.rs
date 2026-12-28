@@ -574,7 +574,7 @@ mod rims {
         assert!(narrow(&out).is_some_and(|v| out.vertex(v).unwrap().point() != at.point()));
     }
 
-    /// Turned, moved and picked the other way about, the part takes the same rounds.
+    /// Turned, moved, a little and far, and picked the other way about, the part takes the same rounds.
     #[test]
     fn a_turned_part_takes_the_same_rounds() {
         let b = body(5.0, false);
@@ -584,14 +584,18 @@ mod rims {
         let doc = Document::default();
         let axis = Vec3::new(0.3, -0.5, 0.8);
         let turn = Affine::rotation(Point3::new(3.0, 1.0, -7.0), axis, 2.5).unwrap();
-        let mut d = b.edit();
-        d.transform(&turn, &doc).unwrap();
-        d.transform(&Affine::translation(Vec3::new(410.0, -270.0, 95.0)), &doc)
-            .unwrap();
-        let moved = d.finish(&doc).unwrap().0;
-        let taken = 2.0 * (TWO[0] + TWO[1]);
-        let out = takes(&moved, &edges, 2.0, taken, 4.0, Proofs::Sample);
-        assert_eq!(counts(&out), counts(&plain));
+        for to in [
+            Vec3::new(410.0, -270.0, 95.0),
+            Vec3::new(5e3, -3.5e3, 1.5e3),
+        ] {
+            let mut d = b.edit();
+            d.transform(&turn, &doc).unwrap();
+            d.transform(&Affine::translation(to), &doc).unwrap();
+            let moved = d.finish(&doc).unwrap().0;
+            let taken = 2.0 * (TWO[0] + TWO[1]);
+            let out = takes(&moved, &edges, 2.0, taken, 4.0, Proofs::Sample);
+            assert_eq!(counts(&out), counts(&plain));
+        }
     }
 
     /// The surfaces kept as they are, none made a simpler kind.

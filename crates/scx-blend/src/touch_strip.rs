@@ -21,7 +21,7 @@
 //! **What is planned** ([`lines`]), from the topology alone and before any blend: the edges at `P`
 //! are these and no others, the touch line and the edge between `W`'s faces are smooth, the rims
 //! convex, the uprights concave, one of the rims asked, and at `P` itself each rim leaves along its
-//! upright and the same way, within what reading the two edges and their own records leave open, the
+//! upright and the same way (within rounding, or 1e-8 where one of them is a fitted curve), the
 //! sides crossing the wall and the rounds there ([`closes`]; the edges' characters are read at their
 //! middles, which says nothing of `P`). No width or size is compared. The line's other end is opened too where it is such a point, and stays
 //! one vertex, a slit's tip, where it is not. Every line the asks end on is planned first; all are
@@ -335,15 +335,11 @@ fn facing(
     };
     Ok((|| {
         // at a knot each side has a normal of its own, and nothing here says which the face is on:
-        // read only where they are one
+        // every side has to read, and all as one
         let mut read: Option<(Vec3, f64)> = None;
         for side in SIDES {
-            let (Some(n), Some([a, b])) = (
-                s.normal(foot, side).map(scx_num::math::UnitVec3::as_vec),
-                s.principal_curvatures(foot, side),
-            ) else {
-                continue;
-            };
+            let n = s.normal(foot, side)?.as_vec();
+            let [a, b] = s.principal_curvatures(foot, side)?;
             let bend = a.abs().max(b.abs());
             read = Some(match read {
                 None => (n, bend),
@@ -360,18 +356,29 @@ fn facing(
     })())
 }
 
-/// Whether edges `a` and `b` leave their vertex `v` along one line and the same way: within the
-/// rounding of reading them and what their own records let their ends turn
-/// ([`crate::chain::leaving`]), and never past [`PARALLEL_ANGLE_RAD`], whatever the records say.
-/// Two edges with no record are held to the rounding. The record's part is a bound and a wide one, a
-/// fitted edge's last piece being short: on the shelves it is `4e-5` to the cap, and the edges
-/// themselves turn no more than `3e-9`.
+/// The most a rim may turn from its upright at a cusp, as a sine, where either is a fitted curve, one
+/// with a recorded accuracy: a tolerance of the recognition's own. It does not prove the two tangent.
+/// What the record allows is no part of it, being of the edge's place alone (a real corner of 0.004
+/// stands on an edge recorded to 9e-6 as well, review 1365A), nor is the rounding they are read with.
+///
+/// Measured on stacked shelves, a corner of a spline column and a round column, their sides upright and
+/// leaning: `2.5e-9` at most near the origin and `4.7e-9` at 1e6 from it, but for the whole spline
+/// column turned, whose far ends reach `3.5e-9` at 5e3 and `1.3e-8` at 1e4, which is no cusp here.
+const FITTED: f64 = 1e-8;
+
+/// Whether edges `a` and `b` leave their vertex `v` the same way and along one line: to [`FITTED`]
+/// where either is fitted, else within [`ROUNDING`] and the rounding of reading them.
 fn one_way(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> bool {
     let leaving = |e: EdgeId| crate::chain::leaving(body, e, v);
     let (Some((ta, ea)), Some((tb, eb))) = (leaving(a), leaving(b)) else {
         return false;
     };
-    let allowed = (ROUNDING + ea + eb).min(fmath::sin(PARALLEL_ANGLE_RAD));
+    let fitted = |e: EdgeId| body.edge(e).is_some_and(|e| e.accuracy().is_some());
+    let allowed = if fitted(a) || fitted(b) {
+        FITTED
+    } else {
+        ROUNDING + ea + eb
+    };
     ta.dot(tb) > 0.0 && ta.cross(tb).length() <= allowed
 }
 

@@ -951,13 +951,8 @@ pub(crate) fn touch_read(
 }
 
 /// The unit direction in which edge `e` leaves its end `v`, read on its own side of `v`, and how far
-/// that may turn, as a sine: by the rounding it is read with, and by the edge's record. `None` where it
-/// has none, or where both its ends are at `v`.
-///
-/// The record says how far the edge may stand from the curve it was fitted to, not how its end may
-/// turn. That is taken from the end's own polynomial piece: two polynomials of degree `p` that stay
-/// within `r` of each other over a width `w` differ in slope by no more than `2 p^2 r / w` at an end
-/// (Markov). An edge with no record is what it is.
+/// that may turn by the rounding it is read with, as a sine. `None` where it has none, or where both its
+/// ends are at `v`. What the edge records of its place says nothing of its direction, and is not read.
 pub(crate) fn leaving(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, f64)> {
     let edge = body.edge(e)?;
     let (curve, [a, b]) = curve_of(body, e).ok()?;
@@ -971,34 +966,9 @@ pub(crate) fn leaving(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, f64)
         (b, Approach::Below)
     };
     let tangent = tangent_at(curve, t, side, from_start);
-    if !tangent.is_read() {
-        return None;
-    }
-    let off = edge.accuracy().map_or(0.0, |r| r.acc.length().mm());
-    if off == 0.0 {
-        return Some((tangent.unit, tangent.rounding));
-    }
-    // the degree of the end's piece, and how much of it the edge runs over
-    let (degree, width) = match curve {
-        Curve::Nurbs(n) => {
-            let k = n.knots();
-            let past = if from_start {
-                k.get(k.partition_point(|&x| x <= t))
-                    .map_or(b, |x| x.min(b))
-                    - t
-            } else {
-                let last = k.partition_point(|&x| x < t).checked_sub(1)?;
-                t - k.get(last)?.max(a)
-            };
-            (n.degree(), past)
-        }
-        _ => (2, b - a),
-    };
-    let p = f64::from(u32::try_from(degree).ok()?);
-    let speed = curve.jet::<1>(t, side).d[0].length();
-    let turn = 2.0 * p * p * off / (width * speed);
-    turn.is_finite()
-        .then_some((tangent.unit, tangent.rounding + turn))
+    tangent
+        .is_read()
+        .then_some((tangent.unit, tangent.rounding))
 }
 
 /// The edge read at one of its points: the faces in fin order, each one's foot of the
