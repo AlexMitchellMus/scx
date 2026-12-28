@@ -3638,7 +3638,7 @@ fn take(
         chain,
         cause: CreaseError::Boolean(e),
     };
-    let way = crate::set_aside::in_the_way(body, &picked, &tools, cx).map_err(failed)?;
+    let way = crate::set_aside::in_the_way(body, &picked, &tools, None, cx).map_err(failed)?;
     let parts = match way {
         Way::Clear => None,
         Way::Aside(_) if ready.fill => return Err(blocked),

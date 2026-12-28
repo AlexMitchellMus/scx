@@ -832,6 +832,13 @@ struct ResultTruth {
 /// and what lies over its section between the end walls, `30 + z` long at `z`, is 16.939741210 of the
 /// 144533.333333333.
 const RESULT_TRUTHS: &[ResultTruth] = &[
+    // t_fillets `TRUTHS`, with its derivation
+    ResultTruth {
+        case: "fillets/12342-round-wall-and-ledge-edges-r5-refused",
+        volume: 9_259.397581,
+        rel: 1e-8,
+        row: "PF7336",
+    },
     ResultTruth {
         case: "booleans/831-tapered-extrude-text-glyph",
         volume: 27.268_503_42,

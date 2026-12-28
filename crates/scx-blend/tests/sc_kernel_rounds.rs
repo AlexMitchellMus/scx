@@ -301,9 +301,10 @@ fn reduced_rounds_of_a_thin_tube_start_from_the_size_the_refusal_names() {
 }
 
 /// `tests.rs::fillet_max_each_reduces_only_where_the_radius_does_not_fit`: a 2 mm fin on a
-/// 40 x 30 x 20 block; R4 on the fin's top edge runs over its 2 mm top past the far edge (a
-/// cliff) and builds as if the top went on, with R4 on a block corner far from it. The fin
-/// loses `2 * 4` less the quarter disc about (17, 26) inside it (x >= 19) along 30, the corner
+/// 40 x 30 x 20 block; R4 on the fin's top edge is wider than its 2 mm top and keeps the
+/// top's far edge, with R4 on a block corner far from it (PF7336, Brett D123; solidcore rolls past
+/// it, 24438.73). The ball touches the fin's side `sqrt(12)` below the top and passes through the
+/// far edge: the fin loses `2 sqrt(12)` less the quarter disc's part inside it along 30, the corner
 /// `(1 - π/4) 16` along 20. (Each edge's own largest radius is the app's search.)
 #[test]
 fn fillet_max_each_reduces_only_where_the_radius_does_not_fit() {
@@ -316,7 +317,7 @@ fn fillet_max_each_reduces_only_where_the_radius_does_not_fit() {
     let both = round(&body, &edges, 4.0).unwrap();
     sound("fin and corner", &both);
     let disc = |a: f64| 0.5 * (a * (16.0 - a * a).max(0.0).sqrt() + 16.0 * fmath::asin(a / 4.0));
-    let fin_section = 2.0 * 4.0 - (disc(4.0) - disc(2.0));
+    let fin_section = 2.0 * 12.0_f64.sqrt() - (disc(4.0) - disc(2.0));
     let removed = fin_section * 30.0 + (1.0 - PI / 4.0) * 16.0 * 20.0;
     assert!(
         rel(vol(&both), blk + fin - removed) < 1e-6,

@@ -68,7 +68,9 @@ use scx_surface::blend::Section;
 
 use crate::between::material;
 use crate::insert::NoItems;
-use crate::{BlendAsk, Blended, MadeBlend, Size, blend, radius_supported};
+use crate::{
+    BlendAsk, BlendOptions, Blended, EdgeOverflow, MadeBlend, Size, blend_with, radius_supported,
+};
 
 mod error;
 
@@ -332,8 +334,14 @@ fn rounded(
     let read = budget.used();
     cx.scratch.note_charged(read);
     let edges: Vec<BlendAsk> = rounds.iter().map(Full::ask).collect();
+    // its rounds take the middle face whole: none of them keeps a far edge and leaves some of it (row
+    // PF7336)
+    let past = BlendOptions {
+        edge_overflow: EdgeOverflow::NoFarEdge,
+        ..BlendOptions::default()
+    };
     let blended = cx
-        .metered(budget, |cx| blend(body, &edges, cx))
+        .metered(budget, |cx| blend_with(body, &edges, &past, cx))
         .map_err(FullError::blend)?;
     if let Some(left) = rounds.iter().find(|r| stays(&blended, r.faces.middle)) {
         return Err(FullError::MiddleStays {
