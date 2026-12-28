@@ -25,11 +25,11 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::Surface;
 use scx_surface::frames::{is_smooth_joint, smooth_within};
+use scx_surface::{KeptSide, Surface};
 
 use super::error::{SheetBlendError, SheetBlendRefusal, refused};
-use super::frames::{Leave, Station, Walk, Within, across, frame_and_sides, frame_at};
+use super::frames::{Leave, Station, Walk, across, frame_and_sides, frame_at};
 use super::uses::Uses;
 use crate::blend::{EndOrder, MIN_STATIONS, SectionFrame};
 
@@ -126,7 +126,7 @@ struct Seat<'b> {
     /// The unit vector square to `own` in the tangent plane, on the side the chain runs to.
     ahead: Vec3,
     /// Where the face lies about the station.
-    within: Within,
+    within: KeptSide,
 }
 
 const fn why(why: &'static str) -> SheetBlendError {

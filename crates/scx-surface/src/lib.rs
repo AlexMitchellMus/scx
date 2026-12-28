@@ -129,6 +129,7 @@ mod intersect;
 mod invert;
 mod iso;
 mod joint;
+mod kept_side;
 mod match_side;
 mod meet;
 mod meet_curvature;
@@ -248,6 +249,7 @@ pub use intersect::{
 };
 pub use invert::{Closest, Foot, Inversion};
 pub use iso::IsoCurve;
+pub use kept_side::{KeptSide, Leaving, NoSide};
 pub use match_side::{MatchSideError, match_side};
 pub use meet::{Meet, MeetError, points_meet};
 pub use meet_curvature::meet_curvature;

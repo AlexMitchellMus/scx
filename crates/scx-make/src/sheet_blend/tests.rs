@@ -20,7 +20,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::{Region, Segment};
 use scx_surface::blend::{Fullness, Section, Size, SmoothOrder};
-use scx_surface::{Cylinder, Definition, NetProof, Plane, Surface, SurfaceError};
+use scx_surface::{Cylinder, Definition, KeptSide, NetProof, Plane, Surface, SurfaceError};
 
 use super::*;
 use crate::{Bound, EndOrder, SectionFrame, block, face, sheet};
@@ -1371,7 +1371,7 @@ fn a_g2_blend_from_a_trimmed_face_continues_the_face() {
 /// there, flat, and not on the bent side behind.
 #[test]
 fn the_face_s_side_is_found_on_a_stretched_parameter() {
-    use super::frames::{Within, frame_at};
+    use super::frames::frame_at;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
     let k = |s: f64| {
@@ -1391,10 +1391,7 @@ fn the_face_s_side_is_found_on_a_stretched_parameter() {
         let s = NurbsSurface::new(k(1.0), k(stretch), net(), None).unwrap();
         let s = Surface::Nurbs(std::sync::Arc::new(s));
         // the start of an edge along (1, 1, 0), the face to its left
-        let within = Within {
-            along: [0.1, 0.1 * stretch],
-            end: Some(1.0),
-        };
+        let within = KeptSide::new([0.1, 0.1 * stretch], Some(1.0));
         let uv = Point2::new(1.0, 0.5 * stretch);
         let f = frame_at(&s, uv, s.point(uv), v(1.0, -1.0, 0.0), &within).unwrap();
         close(f.bend.length(), 0.0, 1e-12);
@@ -1405,7 +1402,7 @@ fn the_face_s_side_is_found_on_a_stretched_parameter() {
 /// one it runs through, over the face or back over it from outside.
 #[test]
 fn a_frame_from_a_slanting_edge_reads_the_side_it_runs_through() {
-    use super::frames::{Within, frame_at};
+    use super::frames::frame_at;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
     let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]).unwrap();
@@ -1420,10 +1417,7 @@ fn a_frame_from_a_slanting_edge_reads_the_side_it_runs_through() {
     let s = NurbsSurface::new(k(), k(), Net::new(6, 6, points).unwrap(), None).unwrap();
     let s = Surface::Nurbs(std::sync::Arc::new(s));
     // an edge along (1, 1, 0), the face to its left
-    let within = Within {
-        along: [0.1, 0.1],
-        end: None,
-    };
+    let within = KeptSide::new([0.1, 0.1], None);
     let uv = Point2::new(1.0, 0.5);
     for (leave, bends) in [
         (v(1.0, 2.0, 0.0), true),

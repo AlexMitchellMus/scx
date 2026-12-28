@@ -1,0 +1,473 @@
+// Written for solidcorex. Apache-2.0.
+//! The way of a pcurve, on curves whose derivatives are known, and the sides told from it at knots
+//! of small nets. On faces the sides are tested by what reads them (`scx-make`'s sheet blends and
+//! held lofts, `scx-repair`'s fills).
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::float_cmp)]
+
+use std::sync::Arc;
+
+use scx_curve::Curve2;
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::Sense;
+use scx_num::rational::Rational;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Vec3;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface};
+
+use super::{KeptSide, NoSide, way_of};
+use crate::surface::Surface;
+
+/// `x` moved by `n` steps of the doubles.
+fn ulps(mut x: f64, n: i64) -> f64 {
+    for _ in 0..n.abs() {
+        x = if n > 0 { x.next_up() } else { x.next_down() };
+    }
+    x
+}
+
+/// The way of a curve at rest at its start is that of its first span however short that is, with
+/// the parameters in either order and on any scale.
+#[test]
+fn a_curve_at_rest_runs_the_way_of_its_first_span() {
+    let poles = [
+        [1.0, 0.0],
+        [1.0, 0.0],
+        [0.9, 0.1],
+        [0.8, 0.2],
+        [1.2, 0.3],
+        [1.6, 0.4],
+        [1.6, 0.9],
+    ];
+    for h in [0.25, 1.0 / 4096.0] {
+        for swap in [false, true] {
+            for wide in [1.0, 1e10, 1e-10] {
+                let turned = |[x, y]: [f64; 2]| if swap { [y, x] } else { [x, y] };
+                let points = poles.map(|[x, y]| turned([x * wide, y]));
+                let knots = vec![0.0, 0.0, 0.0, h, h, 2.0 * h, 2.0 * h, 1.0, 1.0, 1.0];
+                let k = KnotVector::new(2, knots).unwrap();
+                let c = NurbsCurve::<2>::new(k, points.to_vec(), None).unwrap();
+                let [x, y] = turned(way_of(&c, 0.0, Approach::Above).unwrap());
+                assert!(x < 0.0 && y > 0.0, "{h} {swap} {wide}: {x}, {y}");
+            }
+        }
+    }
+}
+
+/// The way of a curve at rest at its start is that of its first term whatever its weights are, and
+/// read from the other end it is the same turned round. The start lies at `at`; a middle weight
+/// that is a power of two leaves the stored numerators in proportion there. Three times 0.3 and
+/// 0.7 round down, so with that weight the curve as stored is not at rest and first runs back.
+#[test]
+fn a_rational_curve_at_rest_runs_the_way_of_its_first_term() {
+    let clamped = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    for (at, middle, on) in [
+        ([0.0, 0.0], 1.0, 1.0),
+        ([0.0, 0.0], 3.0, 1.0),
+        ([0.0, 0.0], 1_073_741_824.0, 1.0),
+        ([0.3, 0.7], 1.0, 1.0),
+        ([0.3, 0.7], 0.5, 1.0),
+        ([0.3, 0.7], 1024.0, 1.0),
+        ([0.3, 0.7], 1_073_741_824.0, 1.0),
+        ([0.3, 0.7], 3.0, -1.0),
+    ] {
+        let mut poles = vec![at, at, [at[0] + 0.5, at[1] + 0.5]];
+        for (t, inside, sign) in [(0.0, Approach::Above, on), (1.0, Approach::Below, -on)] {
+            let w = Some(vec![1.0, middle, 1.0]);
+            let c = NurbsCurve::<2>::new(clamped(), poles.clone(), w).unwrap();
+            let [x, y] = way_of(&c, t, inside).unwrap();
+            assert!(
+                sign * x > 0.0 && sign * y > 0.0,
+                "{at:?} {middle} {t}: {x}, {y}"
+            );
+            poles.reverse();
+        }
+    }
+}
+
+/// A curve that stands still has no way, whatever its weights are.
+#[test]
+fn a_curve_that_stands_still_has_no_way() {
+    let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    for w in [1.0, 2.0, 1_073_741_824.0] {
+        let points = vec![[0.3, 0.7]; 3];
+        let c = NurbsCurve::<2>::new(k.clone(), points, Some(vec![1.0, w, 1.0])).unwrap();
+        assert_eq!(way_of(&c, 0.0, Approach::Above), None, "{w}");
+    }
+}
+
+/// Between the ends too a derivative that all but cancels is read as it is: at 1/2 this cubic's
+/// `u` falls by a rounding of 9, and its second derivative there is 6.
+#[test]
+fn a_derivative_that_all_but_cancels_is_read_exactly() {
+    let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    for (least, sign) in [(9.0_f64.next_down(), -1.0), (9.0_f64.next_up(), 1.0)] {
+        let poles = vec![[12.0, 0.0], [9.0, 1.0], [least, 2.0], [12.0, 3.0]];
+        let c = NurbsCurve::<2>::new(k.clone(), poles, None).unwrap();
+        for inside in [Approach::Above, Approach::Below] {
+            let [x, y] = way_of(&c, 0.5, inside).unwrap();
+            assert!(sign * x > 0.0 && x.abs() < 1e-14 && y > 0.0, "{x}, {y}");
+        }
+    }
+    let poles = vec![[12.0, 0.0], [9.0, 1.0], [9.0, 2.0], [12.0, 3.0]];
+    let c = NurbsCurve::<2>::new(k, poles, None).unwrap();
+    let [x, y] = way_of(&c, 0.5, Approach::Above).unwrap();
+    assert!(x == 0.0 && y > 0.0, "{x}, {y}");
+}
+
+/// t2's curve (1348B), read past its knots, where its end span goes on: over `[-1, 0]` it stays
+/// below `u = 10` and rises in `v`, though within its knots it runs up in both. The derivative at
+/// -1 is `(-0.8, 0.48)`; and the same reversed.
+#[test]
+fn a_curve_past_its_knots_is_read_where_it_is() {
+    let poles = [[10.0, 3.0], [10.5, 3.5], [11.6, 3.8]];
+    let weights = [1.0, 1.0, 1.25];
+    for back in [false, true] {
+        let (mut p, mut w) = (poles.to_vec(), weights.to_vec());
+        let (ends, t, inside, end, sign) = if back {
+            p.reverse();
+            w.reverse();
+            ([-1.0, 0.0], 1.0, Approach::Below, -1.0, -1.0)
+        } else {
+            ([0.0, 1.0], -1.0, Approach::Above, 1.0, 1.0)
+        };
+        let k = KnotVector::new(2, ends.map(|k| vec![k; 3]).concat()).unwrap();
+        let c = NurbsCurve::<2>::new(k, p, Some(w)).unwrap();
+        let [x, y] = way_of(&c, t, inside).unwrap();
+        assert!(sign * x < 0.0 && sign * y > 0.0, "{back}: {x}, {y}");
+        assert!((x / y + 0.8 / 0.48).abs() < 1e-12, "{back}: {x}, {y}");
+        let within = KeptSide::new([x, y], Some(end));
+        let sides = within.sides([1.0; 2]);
+        assert_eq!(
+            sides,
+            [Some(Approach::Below), Some(Approach::Above)],
+            "{back}"
+        );
+    }
+}
+
+/// Where a curve on `[0, 1]` with no inner knots is at `t`, exactly, as its numerators and weight.
+fn exactly(c: &NurbsCurve<2>, t: &Rational) -> [Rational; 3] {
+    let exact = |x: f64| Rational::from_f64(x).unwrap();
+    let from = c.weighted_points().unwrap_or_else(|| c.points());
+    let mut p: Vec<[Rational; 3]> = (0..from.len())
+        .map(|i| [from[i][0], from[i][1], c.weights().map_or(1.0, |w| w[i])].map(exact))
+        .collect();
+    while p.len() > 1 {
+        p = (1..p.len())
+            .map(|i| {
+                [0, 1, 2].map(|k| {
+                    let (a, b) = (&p[i - 1][k], &p[i][k]);
+                    let on = b.checked_sub(a).unwrap().checked_mul(t).unwrap();
+                    a.checked_add(&on).unwrap()
+                })
+            })
+            .collect();
+    }
+    p.remove(0)
+}
+
+/// The way of random curves whose first controls are 0 to 4 roundings apart is the one an exact
+/// evaluation `2^-1280` beside the place finds, at both ends, between them and past them, with
+/// weights and without.
+#[test]
+fn a_way_agrees_with_an_exact_step_along_the_curve() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let small = |k: u64| i64::try_from(k).unwrap();
+    // 2^-1280: beside 0 a rounding is 2^-1074
+    let mut tiny = Rational::from_f64(scx_num::rational::scale_by_pow2(1.0, -160)).unwrap();
+    for _ in 0..3 {
+        tiny = tiny.checked_mul(&tiny).unwrap();
+    }
+    let mut still = 0;
+    for case in 0..600 {
+        let degree = 2 + usize::try_from(next(3)).unwrap();
+        let start = [[10.0, 2.0], [0.3, 0.7], [0.0, 1.0 / 3.0]][usize::try_from(next(3)).unwrap()];
+        let mut poles: Vec<[f64; 2]> = (0..=degree)
+            .map(|i| {
+                start.map(|x| match i {
+                    0 => x,
+                    _ if i < degree => ulps(x, small(next(9)) - 4),
+                    _ => x + small(next(5)) as f64 - 2.0,
+                })
+            })
+            .collect();
+        let mut weights: Option<Vec<f64>> = (next(2) == 0).then(|| {
+            (0..=degree)
+                .map(|_| [1.0, 2.0, 3.0, 0.7, 1024.0][usize::try_from(next(5)).unwrap()])
+                .collect()
+        });
+        let (t, inside) = match next(6) {
+            0 => (0.0, Approach::Above),
+            1 => {
+                poles.reverse();
+                if let Some(w) = weights.as_mut() {
+                    w.reverse();
+                }
+                (1.0, Approach::Below)
+            }
+            2 => (0.1, Approach::Above),
+            // past the knots
+            3 => (-0.1, Approach::Above),
+            4 => (1.1, Approach::Below),
+            _ => (0.5, Approach::Below),
+        };
+        let ends = [0.0, 1.0].map(|k| vec![k; degree + 1]).concat();
+        let c =
+            NurbsCurve::<2>::new(KnotVector::new(degree, ends).unwrap(), poles, weights).unwrap();
+        let at = Rational::from_f64(t).unwrap();
+        let on = if inside == Approach::Above {
+            at.checked_add(&tiny)
+        } else {
+            at.checked_sub(&tiny)
+        };
+        let ([x0, y0, w0], [x1, y1, w1]) = (exactly(&c, &at), exactly(&c, &on.unwrap()));
+        let moved = |a: &Rational, b: &Rational| {
+            let d = b
+                .checked_div(&w1)
+                .unwrap()
+                .checked_sub(&a.checked_div(&w0).unwrap());
+            if inside == Approach::Above {
+                d.unwrap()
+            } else {
+                d.unwrap().negated()
+            }
+        };
+        let step = [moved(&x0, &x1), moved(&y0, &y1)];
+        let Some(way) = way_of(&c, t, inside) else {
+            assert!(
+                step.iter().all(Rational::is_zero),
+                "case {case}: a way untold"
+            );
+            still += 1;
+            continue;
+        };
+        for k in 0..2 {
+            if way[k] == 0.0 {
+                // no part of the first term: a higher one, next to nothing beside the other's
+                let scaled = Rational::from_f64(scx_num::rational::scale_by_pow2(1.0, 60)).unwrap();
+                let big = step[k].abs().checked_mul(&scaled).unwrap();
+                let less = big.checked_cmp(&step[1 - k].abs());
+                assert_eq!(less, Some(std::cmp::Ordering::Less), "case {case}: {way:?}");
+            } else {
+                let told = if way[k] > 0.0 { 1 } else { -1 };
+                assert_eq!(told, step[k].signum(), "case {case}: {way:?}");
+            }
+        }
+    }
+    assert!(still < 60, "{still} curves stand still");
+}
+
+/// The net of degree one over the knots `u` and `v` with the points `rows[i][j]`.
+fn bilinear(u: &[f64], v: &[f64], rows: &[Vec<[f64; 3]>]) -> Surface {
+    let k = |k: &[f64]| KnotVector::new(1, k.to_vec()).unwrap();
+    let net = Net::new(rows.len(), rows[0].len(), rows.concat()).unwrap();
+    Surface::Nurbs(Arc::new(NurbsSurface::new(k(u), k(v), net, None).unwrap()))
+}
+
+fn straight(a: [f64; 2], b: [f64; 2]) -> Curve2 {
+    let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    Curve2::Nurbs(Arc::new(NurbsCurve::new(k, vec![a, b], None).unwrap()))
+}
+
+/// A net flat for `u` in `[0, 1]`, then a wall `far` parameters long. The face is the
+/// flat triangle (1, 1), (0, 0), (1, 0), read at the corner on the knot where its slanting edge
+/// starts. How the wall is parametrized says nothing of the face, with the parameters exchanged or
+/// `u` stored backwards too.
+#[test]
+fn the_strip_past_the_face_does_not_choose_its_side() {
+    for far in [1.0, 1_048_576.0, 1.125_899_906_842_624e15] {
+        for swap in [false, true] {
+            for back in [false, true] {
+                let end = 1.0 + far;
+                let mut u = vec![0.0, 0.0, 1.0, end, end];
+                let mut rows = [[0.0, 0.0], [2048.0, 0.0], [2048.0, 1.0]]
+                    .map(|[x, z]| vec![[x, 0.0, z], [x, 2048.0, z]])
+                    .to_vec();
+                if back {
+                    u = u.iter().rev().map(|k| end - k).collect();
+                    rows.reverse();
+                }
+                let v = [0.0, 0.0, 1.0, 1.0];
+                let s = if swap {
+                    let turned: Vec<Vec<_>> = (0..2)
+                        .map(|j| rows.iter().map(|r| r[j]).collect())
+                        .collect();
+                    bilinear(&v, &u, &turned)
+                } else {
+                    bilinear(&u, &v, &rows)
+                };
+                let at = |u: f64, v: f64| {
+                    let u = if back { end - u } else { u };
+                    if swap { [v, u] } else { [u, v] }
+                };
+                let (from, to) = (at(1.0, 1.0), at(0.0, 0.0));
+                let sense = if swap == back {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                };
+                let over = Extent1d::new(0.0, 1.0).unwrap();
+                let edge = straight(from, to);
+                let kept = KeptSide::at(&s, &edge, over, sense, 0.0, 2).unwrap();
+                let uv = Point2::from_array(from);
+                let what = format!("{far} {swap} {back}");
+                let n = kept.normal(&s, uv).unwrap();
+                assert_eq!(n.z.abs(), 1.0, "{what}: {n:?}");
+                let tangent = Vec3::new(-1.0, -1.0, 0.0) * sense.sign();
+                let sides = kept.sides_across(&s, uv, tangent).unwrap();
+                let n = s.normal(uv, sides).unwrap().as_vec();
+                assert_eq!(n.z.abs(), 1.0, "{what}, across: {n:?}");
+            }
+        }
+    }
+}
+
+/// Between its ends an edge crosses the bottom of a valley, square to it. What leaves along the
+/// bottom ties and is read above it; what leans to a side is read there. Straight up out of the
+/// valley leads into both its walls and straight down into neither: no side is told.
+#[test]
+fn a_tie_at_a_crease_is_not_a_reading_that_does_not_settle() {
+    let rows = [[-1.0, 1.0], [0.0, 0.0], [1.0, 1.0]]
+        .map(|[x, z]| vec![[x, 0.0, z], [x, 1.0, z]])
+        .to_vec();
+    let s = bilinear(&[0.0, 0.0, 1.0, 2.0, 2.0], &[0.0, 0.0, 1.0, 1.0], &rows);
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let edge = straight([0.5, 0.0], [1.5, 0.0]);
+    let kept = KeptSide::at(&s, &edge, over, Sense::Forward, 0.5, 2).unwrap();
+    let read = |x: f64, z: f64| {
+        let leave = Vec3::new(x, 1.0, z);
+        kept.sides_toward(&s, Point2::new(1.0, 0.0), leave)
+            .map(|s| s[0])
+    };
+    assert_eq!(read(0.0, 0.0), Ok(Approach::Above));
+    assert_eq!(read(0.1, 0.0), Ok(Approach::Above));
+    assert_eq!(read(-0.1, 0.0), Ok(Approach::Below));
+    assert_eq!(read(0.0, 1.0), Err(NoSide));
+    assert_eq!(read(0.0, -1.0), Err(NoSide));
+}
+
+/// A curve at rest on one of many simple knots of a cubic: two derivatives are the same on both
+/// sides by the knots alone, the third is compared, and an order past those read is told only where
+/// there is no knot.
+#[test]
+fn a_curve_at_rest_among_many_knots() {
+    let n = 5000_u32;
+    let mut knots = vec![0.0; 3];
+    knots.extend((0..=n).map(f64::from));
+    knots.extend([f64::from(n); 3]);
+    let k = KnotVector::new(3, knots).unwrap();
+    let points = (0..n + 3)
+        .flat_map(|i| {
+            let x = f64::from(i);
+            [0.0, 1.0].map(|y| [x, y, f64::from(i * i % 7)])
+        })
+        .collect();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(n as usize + 3, 2, points).unwrap();
+    let s = Surface::Nurbs(Arc::new(NurbsSurface::new(k, v, net, None).unwrap()));
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let told = |u: f64, most: usize| {
+        let still = straight([u, 0.5], [u, 0.5]);
+        KeptSide::at(&s, &still, over, Sense::Forward, 0.0, most).is_ok()
+    };
+    for most in [0, 1, 2] {
+        assert!(told(2500.0, most), "{most}");
+    }
+    for most in [3, 4, 5, usize::MAX] {
+        assert!(!told(2500.0, most), "{most}");
+        assert!(told(2500.5, most), "{most}");
+    }
+}
+
+/// The sides of the face of `s` whose first edge runs from `from` to `to` in the use's sense, at
+/// that edge's start: those the normal is read on, and those read straight across it.
+fn at_start(s: &Surface, from: [f64; 2], to: [f64; 2]) -> Result<[f64; 2], NoSide> {
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let kept = KeptSide::at(s, &straight(from, to), over, Sense::Forward, 0.0, 2)?;
+    let uv = Point2::from_array(from);
+    let tangent = s.point(Point2::from_array(to)) - s.point(uv);
+    let across = kept.sides_across(s, uv, tangent)?;
+    let read = s.normal(uv, across).unwrap().as_vec();
+    Ok([kept.normal(s, uv).unwrap().z, read.z])
+}
+
+/// A floor in `z = 0` that turns up into a wall at the middle knot of `u`, `x` running from `low` at
+/// the first knot to `wide` there, and `y` to `wide`.
+fn floor_and_wall(u: [f64; 3], low: f64, wide: f64) -> Surface {
+    let rows =
+        [[low, 0.0], [wide, 0.0], [wide, wide]].map(|[x, z]| vec![[x, 0.0, z], [x, wide, z]]);
+    let knots = [u[0], u[0], u[1], u[2], u[2]];
+    bilinear(&knots, &[0.0, 0.0, 1.0, 1.0], &rows)
+}
+
+/// t2's triangle (1368X): all of it on the floor, one corner on the knot, and the edge from there
+/// leaves the knot by 5e-10 of the span, and of its own length. That is far over rounding, so it is
+/// read on the floor. The same triangle on a span as wide as itself is, and that moved two million
+/// along `u`, where its width is one step of the doubles.
+#[test]
+fn an_edge_that_hardly_leaves_the_knot_is_read_where_it_runs() {
+    let (m, d) = (131_072.0, 1.0 / 2_147_483_648.0);
+    let s = floor_and_wall([0.0, 1.0, 2.0], 0.0, m);
+    assert_eq!(at_start(&s, [1.0, 1.0], [1.0 - d, 0.0]), Ok([1.0; 2]));
+    for by in [0.0, 2_097_152.0] {
+        let u = [by, by + d, by + 2.0 * d];
+        assert!(u[0] < u[1] && u[1] < u[2]);
+        let s = floor_and_wall(u, m - m * d, m);
+        assert_eq!(at_start(&s, [u[1], 1.0], [u[0], 0.0]), Ok([1.0; 2]), "{by}");
+    }
+}
+
+/// An edge that runs along the knot has its face on its left, floor or wall, wherever `u` has its
+/// zero.
+#[test]
+fn an_edge_along_the_knot_has_its_face_on_the_left() {
+    for by in [0.0, 2_097_152.0] {
+        let s = floor_and_wall([by, by + 1.0, by + 2.0], 0.0, 131_072.0);
+        let (low, high) = ([by + 1.0, 0.0], [by + 1.0, 1.0]);
+        assert_eq!(at_start(&s, low, high), Ok([1.0; 2]), "{by}");
+        assert_eq!(at_start(&s, high, low), Ok([0.0; 2]), "{by}");
+    }
+}
+
+/// An edge that leaves the knot by a rounding or two may be one along it. Where that puts its face
+/// on the side it runs on, that is read; where it doesn't, the floor and the wall are two answers.
+#[test]
+fn a_rounding_off_the_knot_tells_no_side_of_a_crease() {
+    for by in [0.0, 2_097_152.0] {
+        let s = floor_and_wall([by, by + 1.0, by + 2.0], 0.0, 131_072.0);
+        let on = by + 1.0;
+        for n in [1, 2] {
+            let (less, more) = (ulps(on, -n), ulps(on, n));
+            assert_eq!(at_start(&s, [on, 1.0], [less, 0.0]), Err(NoSide), "{by}");
+            assert_eq!(at_start(&s, [on, 0.0], [more, 1.0]), Err(NoSide), "{by}");
+            assert_eq!(at_start(&s, [on, 0.0], [less, 1.0]), Ok([1.0; 2]), "{by}");
+            assert_eq!(at_start(&s, [on, 1.0], [more, 0.0]), Ok([0.0; 2]), "{by}");
+        }
+    }
+}
+
+/// Between its ends an edge that passes the knot by a millionth of the spans passes it wherever `u`
+/// has its zero, and one along the knot doesn't: the face is on both sides, or on the left.
+#[test]
+fn whether_an_edge_passes_the_knot_has_no_origin() {
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    for by in [0.0, 2_097_152.0] {
+        let s = floor_and_wall([by, by + 1.0, by + 2.0], 0.0, 131_072.0);
+        let on = by + 1.0;
+        let off = 1.0 / 1_048_576.0;
+        for (d, want) in [(off, None), (0.0, Some(Approach::Below))] {
+            let edge = straight([on - d, 0.0], [on + d, 1.0]);
+            let kept = KeptSide::at(&s, &edge, over, Sense::Forward, 0.5, 2).unwrap();
+            // the lengths in space left out, which would tell the same
+            assert_eq!(kept.sides([0.0, 1.0])[0], want, "{by} {d}");
+        }
+    }
+}
