@@ -6386,7 +6386,9 @@ fn crosses_rows(rules: &Rules, s: &Points, scale: (f64, f64), y0: f64, y1: f64) 
 ///
 /// A long face has any number of them (#740: 5.1 million on a cone 1 km long at a chord of
 /// 0.002). The whole walk is sized first, and refused before any row is made where it passes the
-/// points a mesh indexes or the budget left; the rows are then made one at a time.
+/// points a mesh indexes or the budget left; the rows are then made one at a time. Under a size
+/// field that size is a lower estimate: the field may ask more places of any row, which only
+/// reading it there tells, so [`row_sites`] counts and charges each row again as it comes.
 fn cylinder_rows(
     rules: &Rules,
     surface: &Surface,
@@ -6486,9 +6488,45 @@ fn cone_rows(
     }
 }
 
+/// How many places the row at `y` has at the angle step `dphi` over `phi0..phi1`, the step cut
+/// first to what a size field asks there ([`Rules::narrowed`]), added to `laid`, the places of
+/// the rows before it. Asked once a row, before the row is walked: a field asking the least side
+/// it can at one spot of a wide cone gives that row alone billions of places. A count that is not
+/// finite, or that takes `laid` to the points a mesh indexes, is refused; `charged` then charges
+/// the row's work ([`row_work`]).
+fn row_sites(
+    rules: &Rules,
+    surface: &Surface,
+    (y, dphi): (f64, f64),
+    (phi0, phi1): (f64, f64),
+    laid: &mut f64,
+    s: &Points,
+    cost: &mut Cost<'_>,
+    charged: bool,
+) -> Result<f64, TessError> {
+    let dphi = if rules.ask.is_set() {
+        rules.narrowed(surface, y, phi0, phi1, dphi)
+    } else {
+        dphi
+    };
+    let n = ((phi1 - phi0) / dphi).ceil();
+    *laid += n;
+    if !laid.is_finite() || *laid >= f64::from(u32::MAX / 4) {
+        return Err(TessError::Refused(TessRefusal::FaceTooFine {
+            face: cost.face,
+            needed: *laid,
+        }));
+    }
+    if charged {
+        cost.budget.charge(row_work(n, s))?;
+    }
+    Ok(n)
+}
+
 /// The rows' points, each row's spaced evenly over the face's angle span (every other row
-/// half a step on), kept where they are clear of the boundary.
-/// `charged` charges each row's work ([`row_work`]) before it is walked.
+/// half a step on), kept where they are clear of the boundary. The places of all rows together
+/// stay below the points a mesh indexes, and `charged` charges each row before it is walked
+/// ([`row_sites`]).
 fn place(
     rules: &Rules,
     surface: &Surface,
@@ -6502,19 +6540,13 @@ fn place(
     let span_u = phi1 - phi0;
     let mut samples = Samples::new(s, surface);
     let mut near = Vec::new();
+    let mut laid = 0.0;
     for (r, (y, dy, dphi)) in rows.into_iter().enumerate() {
         cost.stop.check()?;
-        let dphi = if rules.ask.is_set() {
-            rules.narrowed(surface, y, phi0, phi1, dphi)
-        } else {
-            dphi
-        };
-        let n = (span_u / dphi).ceil();
-        if !n.is_finite() || n < 1.0 {
+        let (row, turn) = ((y, dphi), (phi0, phi1));
+        let n = row_sites(rules, surface, row, turn, &mut laid, s, cost, charged)?;
+        if n < 1.0 {
             continue;
-        }
-        if charged {
-            cost.budget.charge(row_work(n, s))?;
         }
         let dphi = span_u / n;
         let cu = CLEAR * dphi * du_per_rad;
@@ -7602,6 +7634,144 @@ mod tests {
         let (done, laid) = run(20.0, &mut Budget::new(all.used() - 1), &go);
         assert!(matches!(done, Err(TessError::Exhausted { .. })), "{done:?}");
         assert_eq!(laid, 0);
+    }
+
+    /// PR #966's review: a size field cuts a row's step after the walk was sized. On a cone 8,000
+    /// to 3,200 over 32,000 with a window in it, the least side asked at one spot gives one row
+    /// billions of places: it is counted, and refused by name, before it is walked, and the field
+    /// is read for it once.
+    #[test]
+    fn a_row_a_size_field_narrows_is_counted_before_it_is_walked() {
+        use core::sync::atomic::{AtomicU32, Ordering};
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let height = 32_000.0;
+        let cone = scx_testkit::bodies::made::cone(&f, [mm(8e3), mm(3.2e3)], mm(height), &doc)
+            .unwrap()
+            .body;
+        let surface = cone
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap()
+            .surface();
+        let plain = TessSpec::new(mm(3.2), doc.resolution()).unwrap();
+        // The chart with a window from 8,000 to 12,000 up, clear of the seam and of the spot.
+        let window = || Points {
+            uv: [[0., 0.], [1., 0.], [1., height], [0., height]]
+                .into_iter()
+                .chain([[0.1, 8e3], [0.1, 1.2e4], [0.2, 1.2e4], [0.2, 8e3]])
+                .map(|[u, v]| Point2::new(u, v))
+                .collect(),
+            segments: vec![
+                [0, 1],
+                [1, 2],
+                [2, 3],
+                [3, 0],
+                [4, 5],
+                [5, 6],
+                [6, 7],
+                [7, 4],
+            ],
+            ..Points::default()
+        };
+        let (lo, hi) = (Point2::new(0., 0.), Point2::new(1., height));
+        let rules = Rules::of(surface, &plain).unwrap();
+        let by = scale(&rules, lo, hi).unwrap();
+        let (phi0, phi1) = (rules.u.angle(lo.x), rules.u.angle(hi.x));
+        let walk = |rules: &Rules, budget: &mut Budget| {
+            let mut s = window();
+            let cost = &mut Cost {
+                face: FaceIndex::new(7),
+                budget,
+                stop: &Stop::new(),
+            };
+            let done = cylinder_rows(rules, surface, lo, hi, by, &mut s, cost);
+            (done, s.uv.len() - 8)
+        };
+        // Without a field the count up front is the whole walk, and a modest one.
+        let mut whole = Budget::unlimited();
+        let (done, places) = walk(&rules, &mut whole);
+        done.unwrap();
+        assert!(places > 1000 && whole.used() < 100_000, "{places}");
+
+        // The spot: on the row nearest a radius of 6,000, halfway between two of the places the
+        // field is read from.
+        let (_, dv) = isometric_step(&rules, 0.0, height).unwrap();
+        let n = (height / dv).ceil();
+        let y = (6e3 - 8e3) / (3.2e3 - 8e3) * height;
+        let y = (y * n / height).round() * height / n;
+        let at = |k: f64| {
+            let phi = phi0 + k * (phi1 - phi0) / f64::from(FIELD_SAMPLES);
+            surface.point(Point2::new(rules.u.parameter(phi), y))
+        };
+        let spot = at(3.0) + (at(4.0) - at(3.0)) * 0.5;
+        let reads = Arc::new(AtomicU32::new(0));
+        let seen = Arc::clone(&reads);
+        let field = crate::SizeField::new(move |p| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            ((p - spot).length() < 1.0).then_some(mm(1e-9))
+        });
+        let asked = Rules::of(surface, &plain.clone().with_size_field(field)).unwrap();
+
+        // The count itself, on a grant that would pay for the row: nothing is walked here.
+        let s = window();
+        let mut grant = Budget::unlimited();
+        let cost = &mut Cost {
+            face: FaceIndex::new(7),
+            budget: &mut grant,
+            stop: &Stop::new(),
+        };
+        let mut count = |y: f64, dphi: f64, laid: &mut f64| {
+            row_sites(
+                &asked,
+                surface,
+                (y, dphi),
+                (phi0, phi1),
+                laid,
+                &s,
+                cost,
+                true,
+            )
+        };
+        let mut laid = 100.0;
+        let Err(TessError::Refused(TessRefusal::FaceTooFine { face, needed })) =
+            count(y, 0.05, &mut laid)
+        else {
+            panic!("{laid} places accepted");
+        };
+        // A turn of eight chords of `2 r sin(pi / 8)`, at 0.8 of the least side.
+        let turn = 16.0 * 6e3 * sin(FRAC_PI_4 / 2.0);
+        let least = turn / (SIDE * asked.zone);
+        assert_eq!(face, FaceIndex::new(7));
+        assert!(
+            needed > 4e9 && (needed / least - 1.0).abs() < 0.02,
+            "{needed}"
+        );
+        // One reading of the row: each chord's middle, and its start where that asks nothing.
+        assert!(reads.load(Ordering::Relaxed) <= 2 * FIELD_SAMPLES);
+        // Rows the field leaves alone add up, and the one that passes the limit is refused.
+        let mut laid = 0.0;
+        let one = count(100.0, 0.05, &mut laid).unwrap();
+        assert_eq!((one, laid), (126.0, 126.0));
+        let mut laid = f64::from(u32::MAX / 4) - 127.0;
+        count(100.0, 0.05, &mut laid).unwrap();
+        assert!(count(100.0, 0.05, &mut laid).is_err());
+        // A count that is not finite is refused, never a row left out.
+        assert!(count(100.0, 0.0, &mut 0.0).is_err());
+        assert!(count(100.0, f64::NAN, &mut 0.0).is_err());
+
+        // The walk asks it: refused by name before the row is charged or laid, though the count
+        // up front passed. (Were the row charged first, this grant would run out.)
+        let (done, laid) = walk(&asked, &mut Budget::new(1_000_000));
+        assert!(
+            matches!(
+                done,
+                Err(TessError::Refused(TessRefusal::FaceTooFine { needed, .. })) if needed > 4e9
+            ),
+            "{done:?}"
+        );
+        assert!(laid < places, "{laid} of {places}");
     }
 
     #[test]
