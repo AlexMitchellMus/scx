@@ -56,9 +56,14 @@ fn checked(
         of_exchange(&ex).protocol,
         Protocol::Ap242(Some(Ap242Edition::Third))
     );
+    let report = &imp.read.report;
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert!(report.raised.is_empty(), "{:?}", report.raised);
     assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
     assert_eq!(imp.built.len(), 1);
     let built = imp.built.into_iter().next().unwrap();
+    assert!(built.findings.is_clean(), "{:?}", built.findings);
+    assert!(built.notes.is_empty(), "{:?}", built.notes);
     assert_eq!(solids(&ex), [built.entity]);
     let tree = imp.read.products;
     assert_eq!(tree.parts.len(), 2);
@@ -151,7 +156,15 @@ fn parts<'a>(tree: &'a ProductTree, body: &'a Brep) -> (Vec<Part<'a>>, usize) {
 #[test]
 fn move_one_use_then_widen_the_shared_bore_in_e3() {
     let original = 3000.0 - 80.0 * PI;
-    let (tree, body, _) = checked(input(), [("A", 20.0, 8.0), ("B", 80.0, 8.0)], original);
+    let text = input();
+    let ex = parse(&text).unwrap().exchange;
+    let uses: Vec<_> = ex
+        .instances()
+        .filter(|(_, e)| e.name() == "NEXT_ASSEMBLY_USAGE_OCCURRENCE")
+        .map(|(_, e)| e.params()[1].as_str())
+        .collect();
+    assert_eq!(uses, [Some("B"), Some("A")], "the file's own order");
+    let (tree, body, _) = checked(text, [("A", 20.0, 8.0), ("B", 80.0, 8.0)], original);
     let (mut pair, root) = parts(&tree, &body);
     let second = pair[root]
         .children
@@ -168,6 +181,8 @@ fn move_one_use_then_widen_the_shared_bore_in_e3() {
     );
     // The outward normal of the material points into the hole.
     let wider = run(|cx| move_faces(&body, &[wall], Motion::Offset(mm(-0.05)), cx)).unwrap();
+    let found = run(|cx| scx_check::check(&wider.body, cx, scx_check::Scope::Full)).unwrap();
+    assert!(found.is_clean(), "{found:?}");
     let (pair, root) = parts(&tree, &wider.body);
     checked(
         save(&pair, root),
