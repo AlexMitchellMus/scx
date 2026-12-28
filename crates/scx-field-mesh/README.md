@@ -176,6 +176,9 @@ original geometry may persist. Use an independent contact audit on
 the result. The fit gives no error bound or guarantee of survival
 under coordinate rounding. Walls much
 thinner than a cell are where it withdraws most moves and costs most.
+The search for contacts can take more than the rest: fitting one field on
+320 small blocks spent up to 3.5 times the work it does without the search.
+If the budget runs out there, no mesh is returned.
 `branch::mesh_with_budget` cuts both walls from the same simplices,
 which leaves them apart until the gap is near the rounding of the
 coordinates.

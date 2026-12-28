@@ -117,15 +117,18 @@ pub fn mesh_with_budget(
 /// throughout three fitting sweeps. Missing gradients or samples,
 /// ill-conditioned constraints or a triangle reversal skip the proposed
 /// move. Contacts can shorten or discard moves even within a single fitted
-/// field. This does not certify residuals or repair contacts of
-/// the unfitted mesh. [`mesh_with_budget`] cuts two walls from the same
+/// field. This does not certify residuals or repair contacts of the
+/// unfitted mesh: two triangles that still touch did so before the fit, and
+/// none of their vertices has moved. [`mesh_with_budget`] cuts two walls from the same
 /// simplices and keeps them apart, but for the rounding of coordinates.
 /// Check [`Mesh::self_contact`] on the result.
 ///
 /// # Errors
 ///
 /// As for [`mesh_with_budget`], including failures during additional
-/// field queries.
+/// field queries. A budget that runs out during the fit or its search for
+/// contacts returns no mesh, not the unfitted one: ask [`mesh_with_budget`]
+/// for that.
 pub fn fitted_with_budget(
     fields: &[&dyn Field],
     program: &[Op],
@@ -169,9 +172,7 @@ pub struct Refinement {
 ///
 /// The probe cap stops the search, keeping any planes already found. The
 /// cell and shared work limits cover both passes. Unresolved cells refer to
-/// the final grid. Sampling can miss features even then. As with
-/// [`fitted_with_budget`], fitting can introduce contacts.
-/// The refined grid can also fail, or get a feature wrong, where the plain
+/// the final grid. Sampling can miss features even then. The refined grid can also fail, or get a feature wrong, where the plain
 /// grid did not.
 ///
 /// # Errors
