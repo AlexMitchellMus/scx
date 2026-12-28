@@ -34,8 +34,12 @@
 //! crease trim, which takes only a plane end face.
 //!
 //! **A loop with no contact** is wholly on one side of the rib. It is cut off where the segment
-//! from the end's vertex to a point of it starts between the supports and reaches the point
-//! before the blend: the corner cut off is seen whole from the vertex.
+//! from the end face's vertex in the corner to a point of it starts between the supports and
+//! reaches the point before the blend: the corner cut off is seen whole from there. That vertex
+//! is the end's own, or on an end of several faces the far end of the support's edge that the
+//! rail ran out along to reach the face ([`given_up`]): from a vertex off the face the segment
+//! leaves the face and can pass the rib by. Where no edge at the end's vertex leads to the face,
+//! the segment still starts at the end's vertex.
 //!
 //! **A hollow met** (a pocket's mouth, a step down: the edge met is convex) would be opened by
 //! the blend. The insert asks the plain trim's room check ([`crate::room`]) first, which names
@@ -47,6 +51,8 @@
 //!
 //! **Not decided here.** A pair the crossing does not settle in [`WORK`] units: the end is
 //! trimmed as before.
+
+mod given_up;
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, VertexId};
 use scx_curve::{Curve, CurveError, Inversion, Line};
@@ -97,30 +103,39 @@ pub(crate) fn overflow(
     for (chain, (planned, faces)) in plan.chains().iter().zip(faces).enumerate() {
         for blend in faces {
             for (k, end) in blend.ends().iter().enumerate() {
-                let (vertex, cuts, shared) = match end {
-                    FaceEnd::Cut { vertex, face, rib } => (*vertex, vec![(*face, rib)], &[][..]),
+                let (vertex, cuts, in_turn, shared) = match end {
+                    FaceEnd::Cut { vertex, face, rib } => {
+                        (*vertex, vec![(*face, rib)], &[][..], &[][..])
+                    }
                     FaceEnd::Cuts {
                         vertex,
                         cuts,
                         edges,
+                        faces,
                         spoke: None,
-                        ..
                     } => (
                         *vertex,
                         cuts.iter().map(|(f, r)| (*f, r)).collect(),
+                        &faces[..],
                         &edges[..],
                     ),
                     _ => continue,
                 };
                 // an end at a vertex of three edges only, as the pin's (row `PF1003`): at
                 // more, the end is cut by the faces round it in turn
-                if !plan.corner(vertex).is_some_and(|c| {
+                let Some(corner) = plan.corner(vertex).filter(|c| {
                     matches!(c.kind(), CornerKind::End(_))
                         && c.blended().len() + c.others().len() == 3
-                }) {
+                }) else {
                     continue;
-                }
-                for (id, rib) in cuts {
+                };
+                let turn = given_up::Turn {
+                    others: corner.others(),
+                    faces: in_turn,
+                    shared,
+                    supports: blend.rails().each_ref().map(crate::FaceRail::face),
+                };
+                for (nth, (id, rib)) in cuts.into_iter().enumerate() {
                     let (Some(face), Some(v)) = (body.face(id), body.vertex(vertex)) else {
                         continue;
                     };
@@ -178,7 +193,7 @@ pub(crate) fn overflow(
                     let met = at.leaves(near, shared, budget, stop)?;
                     if met.is_some()
                         || (planned.bend() == Bend::Convex
-                            && at.cut_off(face, vertex, budget, stop)?)
+                            && at.cut_off(face, nth == 0, vertex, turn, budget, stop)?)
                     {
                         return Ok(Fit::Overflows(Overflow::End {
                             chain,
@@ -450,43 +465,40 @@ impl<'a> At<'a> {
         Ok(None)
     }
 
-    /// Whether a loop of the planar end face other than the vertex's lies in the corner the
-    /// rib cuts off. [`At::leaves`] has found none that meets the rib.
+    /// Whether a loop of the planar end face away from the cut lies in the corner the rib cuts
+    /// off ([`given_up`]). [`At::leaves`] has checked crossings first. `first` for the end's cut
+    /// at rail 0's end.
     fn cut_off(
         &self,
         face: Face<'_>,
+        first: bool,
         vertex: VertexId,
+        turn: given_up::Turn<'_>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, InsertError> {
         if face.loops().len() < 2 || !matches!(face.surface(), Surface::Plane(_)) {
             return Ok(false);
         }
-        let Some(corner) = Extent3d::from_point(self.vertex).map(|b| b.union(self.along)) else {
+        let at = (face.id(), first);
+        let from = given_up::seen_from(self.body, at, vertex, turn, budget, stop)?
+            .and_then(|v| self.body.vertex(v))
+            .map_or(self.vertex, scx_brep::Vertex::point);
+        let Some(corner) = Extent3d::from_point(from).map(|b| b.union(self.along)) else {
             return Ok(false);
         };
-        let mut sides = None;
-        for l in face.loops() {
-            let mut points = l.uses().filter_map(|u| match u.edge().shape() {
-                EdgeShape::Curve { curve, interval } => Some(curve.point(interval.min())),
-                EdgeShape::Collapsed => None,
-            });
-            let Some(p) = points.next() else { continue };
-            if l.uses().any(|u| u.edge().ends().contains(&vertex)) || !corner.contains_point(p, 0.0)
-            {
-                continue;
-            }
-            if sides.is_none() {
-                sides = self.inward(vertex, budget, stop)?;
-            }
-            let Some(inward) = sides else {
-                return Ok(false);
-            };
+        let points = given_up::loops_in(face, &corner, vertex, turn.shared, budget, stop)?;
+        if points.is_empty() {
+            return Ok(false);
+        }
+        let Some(inward) = self.inward(vertex, budget, stop)? else {
+            return Ok(false);
+        };
+        for p in points {
             if inward.iter().any(|n| n.dot(p - self.vertex) <= 0.0) {
                 continue;
             }
-            let (Ok(line), Some(over)) = (Line::through(self.vertex, p), Extent1d::new(0.0, 1.0))
-            else {
+            let (Ok(line), Some(over)) = (Line::through(from, p), Extent1d::new(0.0, 1.0)) else {
                 continue;
             };
             if !self.meets(&Curve::Line(line), &over, false, budget, stop)? {
