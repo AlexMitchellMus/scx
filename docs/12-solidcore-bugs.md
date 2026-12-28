@@ -338,6 +338,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`axis-of-two-close-boxes-lost`](#axis-of-two-close-boxes-lost): the axis between two nearby boxes is always +z when they are close.
 - [`perspective-box-called-disjoint`](#perspective-box-called-disjoint): a box seen in perspective is said to be off-screen when it is not.
 - [`point-outside-box-called-inside`](#point-outside-box-called-inside): a 2-D box's inversion accepts a point its containment test refuses, where the tolerance is as large as the coordinates.
+- [`loop-boundary-in-one-quadrant-missed`](#loop-boundary-in-one-quadrant-missed): a point within the tolerance of a loop's segment is called inside or outside, where both ends of the segment are in one quadrant about the point.
 - [`box-sentinels-lose-far-coordinates`](#box-sentinels-lose-far-coordinates): boxes and domains beyond a built-in "large number" are wrong.
 - [`fin-top-round-refused-between-sizes-it-builds`](#fin-top-round-refused-between-sizes-it-builds): a fin top's round on a tube is refused as too large at 0.93, naming 0.8577 as the largest that fits, though 0.9 and 0.95 build to the closed form.
 - [`band-cut-foreign-sections`](#band-cut-foreign-sections): the check that a blend would cut the part in pieces refuses a chamfer from ball sections far off its edge, on its faces' extensions.
@@ -3377,6 +3378,17 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx: inversion snaps only a coordinate outside by at most the tolerance and refuses what containment refuses; `Extent2d::is_point_on_boundary` follows #33809.
 - Evidence: `pin_defects::e2_point_tol` (the disagreeing inputs); scx-num `extent_truth.rs` `a_point_on_a_sides_line_past_the_side_is_not_on_the_boundary`; research 83 §10.
 - Seen: pin 64e7045992 and earlier (narrowed at #33809).
+
+### `loop-boundary-in-one-quadrant-missed`
+
+**A point within the tolerance of a loop's segment is called inside or outside, where both ends of the segment are in one quadrant about the point.**
+
+- Input: a closed point loop, and a point near a segment that cuts the corner of one quadrant about it.
+- Truth: on the boundary, by the distance from the point to the segment.
+- solidcore (`point_containment`): it measures the distance only to a segment whose ends are in two quadrants. For a point 0.4905 from a segment, with the tolerance 0.5, it answers `Inside`.
+- scx: right. `PointLoop::containment` measures the distance to each segment whose ends are not both past the tolerance to one side of the point along an axis.
+- Evidence: `pin_defects::ps_loop` (input 5526 of `ps_loop`); scx-algo `point_set_truth.rs` `a_segment_across_a_quadrants_corner_is_boundary_within_the_tolerance`.
+- Seen: pin 1551075095 (source and recorded answers). The source file and the answers are the same at pin 58b1877ee3.
 
 ### `box-sentinels-lose-far-coordinates`
 
