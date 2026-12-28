@@ -175693,3 +175693,11 @@ line with a flat triangle and past its end is at its distance, where both copies
 
 - 8,062 Sample checks, each with and without the proof: 74 undecided pairs are decided with it and one decided pair is open (`pt-341ca86fce90dddb#0`, faces 3 and 4, a body with ten more open; its grant is short). No check decided before is undecided, no finding changes. The ridges of issue 610: 56 pairs decided, none lost.
 - Left: where the search leaves a pair open and the proof fails too, the check pays for both. 17 of the checks pay over 3 % more and 15 of them gain nothing, the dearest at 2.28 million units for 0.70.
+
+## PF10743 as built (2026-12-28): a small round's direction across, without its rim's length
+
+No pin function: the pin encloses a rational net's partials by the quotient rule alone (`nurbs_partials_over_piece`), as `NurbsSurface::partials_over_piece` does. In `S_y = (A_y - w_y S) / w` both `A_y` and `w_y S` hold the surface's travel along the other parameter, which cancels in the reals and not in intervals. So over one span of a round's net the partial across came out about as wide as the span is long times `w_y / w`, whatever the radius: 0.25 wide on a round of 0.01 where its values are 0.0077 apart.
+
+`Expansion::partial_less_travel` takes `t x` out before the quotient, `t` the double nearest the partial along `x` at the middle: `S - t x` has the same partial along `y`, for every `t`. It is always met with the enclosure as it was, never taken in its place. Two readers use it: the band beside a smooth edge (`Surface::partial_across`) and the radial order's normal (`Surface::normal_less_travel_over`). `Surface::along`, `Surface::normal_over` and every other reader of the quotient keep their bits, and so does any net without weights.
+
+The Bernstein form (`partials_over_piece_tight`) is narrower still and costs about six times the first partials of a rational piece, so it is not used here.
