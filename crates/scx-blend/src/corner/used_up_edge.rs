@@ -402,7 +402,10 @@ fn wedge(
     // its corner's vertex goes, and the edge that comes of it is the rounds' mitre
     let ends = block.edge(wall).map(scx_brep::Edge::ends);
     let corner = ends.into_iter().flatten().find(|&v| {
-        let mut at = block.vertex(v).into_iter().flat_map(|v| v.edges());
+        let mut at = block
+            .vertex(v)
+            .into_iter()
+            .flat_map(scx_brep::Vertex::edges);
         at.any(|e| e.id() == x)
     });
     let edges = &round.done.changes.edges;
@@ -462,7 +465,7 @@ fn lies_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
-    for e in body.vertex(v).into_iter().flat_map(|v| v.edges()) {
+    for e in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
         for f in e.fins() {
             paid(budget, stop)?;
             if faces.contains(&f.face) {
@@ -541,7 +544,7 @@ fn joints(
         paid(budget, stop)?;
         let mut edges = 0;
         let mut faces = BTreeSet::new();
-        for e in body.vertex(v).into_iter().flat_map(|v| v.edges()) {
+        for e in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
             edges += 1;
             for f in e.fins() {
                 paid(budget, stop)?;

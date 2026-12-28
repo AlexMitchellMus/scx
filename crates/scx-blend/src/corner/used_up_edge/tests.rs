@@ -257,7 +257,7 @@ fn the_walks_are_paid_for() {
     ));
     paid_for("no mitre", |b, s| mitre(&miss, body, &read, b, s));
 
-    let all: BTreeSet<VertexId> = body.vertices().map(|v| v.id()).collect();
+    let all: BTreeSet<VertexId> = body.vertices().map(scx_brep::Vertex::id).collect();
     let (mut b, s) = free();
     assert_eq!(joints(body, &all, &mut b, &s).unwrap(), []);
     assert!(b.used() as usize > all.len());

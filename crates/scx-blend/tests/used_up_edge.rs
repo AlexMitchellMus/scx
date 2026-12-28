@@ -505,7 +505,7 @@ fn the_history_names_every_asked_edge() {
     let top_corner = |b: &Brep| {
         let mut on_top = b
             .vertices()
-            .map(|v| v.point())
+            .map(scx_brep::Vertex::point)
             .filter(|p| (p.z - RISE).abs() < 1e-6 && (p.x - p.y).abs() < 1e-6)
             .collect::<Vec<_>>();
         on_top.sort_by(|p, q| p.x.total_cmp(&q.x));
@@ -515,7 +515,12 @@ fn the_history_names_every_asked_edge() {
     let (near, wall) = picks(part, &b);
     let across = {
         let v = crate::sc::vertex_at(&b, [c.x, c.y, c.z]);
-        let at: Vec<EdgeId> = b.vertex(v).unwrap().edges().map(|e| e.id()).collect();
+        let at: Vec<EdgeId> = b
+            .vertex(v)
+            .unwrap()
+            .edges()
+            .map(scx_brep::Edge::id)
+            .collect();
         let level = |e: &EdgeId| {
             let ends = b.edge(*e).unwrap().ends();
             ends.iter()
