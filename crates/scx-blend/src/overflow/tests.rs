@@ -243,3 +243,128 @@ fn a_ring_in_many_arcs_is_paid_for_and_stops() {
     // the long loop is read once
     assert_eq!(long, few + 499);
 }
+
+/// Which chain rolls over a side is looked up once for the plan, each edge of every chain paid for:
+/// behind a chain of many edges, and where no chain has it. The rim rolls off its ring beside the
+/// plate's outer edge in `outer` arcs, asked for first or last.
+#[test]
+fn the_chains_edges_are_read_once_and_paid_for() {
+    let tol = Document::default().resolution().approx();
+    let res = Resolution::new(tol * 2.0).unwrap();
+    let used = |outer: usize, late: bool, miss: bool| {
+        let (b, rim, _, _) = cut_boss(1, outer);
+        let first = |e: Vec<EdgeId>, r: f64| ask(e, r)[0].clone();
+        let mut asks = vec![
+            first(circles(&b, 20.0, 0.0), 0.5),
+            first(rim.iter().copied().collect(), 3.5),
+        ];
+        if !late {
+            asks.reverse();
+        }
+        let mut plan = planned(&b, &asks);
+        let edges = |p: &Plan| -> Vec<usize> {
+            let links = |c: &crate::Planned| c.chain().links().len();
+            p.chains().iter().map(links).collect()
+        };
+        let want = if late { [outer, 1] } else { [1, outer] };
+        assert_eq!(edges(&plan), want);
+        assert_eq!(plan.rolled_over().len(), 1);
+        if miss {
+            // an edge no chain has: the plate's lower one
+            plan.rolled_over_mut()[0].edge = circles(&b, 20.0, -5.0)[0];
+        }
+        let run = |budget: &mut Budget, stop: &Stop| {
+            plan_overflow(&b, &plan, &asks, tol.mm(), res, budget, stop)
+        };
+        let mut all = Budget::unlimited();
+        let rolls = run(&mut all, &Stop::new()).unwrap();
+        assert_eq!(rolls.rolls().len(), usize::from(!miss));
+        let spent = all.used();
+        for short in [1, spent / 2, spent - 1] {
+            let got = run(&mut Budget::new(short), &Stop::new());
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))),
+                "{short}: {got:?}"
+            );
+        }
+        run(&mut Budget::new(spent), &Stop::new()).unwrap();
+        spent
+    };
+    for miss in [false, true] {
+        for late in [false, true] {
+            let [few, many] = [used(10, late, miss), used(60, late, miss)];
+            assert_eq!(many, few + 50, "late {late}, miss {miss}");
+        }
+    }
+}
+
+/// The lookup keeps an edge's first chain, and a stop set while the edges are read ends it there.
+#[test]
+fn a_stop_ends_the_lookup_of_the_chains_where_it_is_set() {
+    let (b, _) = ridge();
+    let edges: Vec<(usize, EdgeId)> = b.edges().map(scx_brep::Edge::id).enumerate().collect();
+    let twice = || edges.iter().chain(&edges).copied().enumerate();
+    let mut all = Budget::unlimited();
+    let of = twice().map(|(k, (_, e))| (k, e));
+    let first = owners(of, &mut all, &Stop::new()).unwrap();
+    assert_eq!(first, edges.iter().map(|&(k, e)| (e, k)).collect());
+    assert_eq!(all.used(), 2 * edges.len() as u64);
+    let (mut some, stop) = (Budget::unlimited(), Stop::new());
+    let of = twice().map(|(k, (_, e))| {
+        if k == 7 {
+            stop.set();
+        }
+        (k, e)
+    });
+    let got = owners(of, &mut some, &stop);
+    assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
+    assert_eq!(some.used(), 8);
+}
+
+/// A face that is no ring of the rim is paid for as far as it is read, and so are the edges and
+/// faces at the far rim's vertex.
+#[test]
+fn a_ring_that_is_none_is_paid_for() {
+    let (b, rim, [off, onto], far) = cut_boss(50, 1);
+    let picked = ridge();
+    let plan = planned(&picked.0, &ask(picked.1, 3.5));
+    let tol = Document::default().resolution().approx();
+    let at = At {
+        body: &b,
+        plan: &plan,
+        chain: 0,
+        edge: *rim.first().unwrap(),
+        off,
+        tol: tol.mm(),
+        res: Resolution::new(tol * 2.0).unwrap(),
+    };
+    let read = |rim: &BTreeSet<EdgeId>, limit: u64| {
+        let mut budget = Budget::new(limit);
+        let got = ring(&at, rim, far, &mut budget, &Stop::new());
+        (got.map(|r| r.is_ok()), budget.used())
+    };
+    let (got, whole) = read(&rim, u64::MAX);
+    assert!(got.unwrap());
+    // one arc is left out: another edge than the seam, found in the second reading
+    let short: BTreeSet<EdgeId> = rim.iter().copied().skip(1).collect();
+    let (got, spent) = read(&short, u64::MAX);
+    assert!(!got.unwrap());
+    let uses = b.face(off).unwrap().uses().count() as u64;
+    assert!(spent > uses && spent < whole, "{uses}, {spent}, {whole}");
+    let (got, _) = read(&short, spent - 1);
+    assert!(matches!(got, Err(InsertError::Exhausted(_))));
+
+    let w = b.edge(far).unwrap().start().id();
+    let star = || b.vertex(w).unwrap().edges();
+    let mut budget = Budget::unlimited();
+    let gone = [Some(far), None];
+    let got = trims_at(&at, w, gone, onto, &mut budget, &Stop::new());
+    let trims = got.unwrap().unwrap();
+    let on = |e: EdgeId| b.edge_faces(e).contains(&onto) && e != far;
+    let want: Vec<EdgeId> = star().map(scx_brep::Edge::id).filter(|e| on(*e)).collect();
+    assert_eq!(trims, want);
+    assert!(budget.used() >= star().count() as u64);
+    let mut short = Budget::new(budget.used() - 1);
+    let got = trims_at(&at, w, gone, onto, &mut short, &Stop::new());
+    assert!(matches!(got, Err(InsertError::Exhausted(_))));
+}
