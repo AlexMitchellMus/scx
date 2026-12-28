@@ -137,6 +137,9 @@ pub struct NurbsSurface<const D: usize> {
     /// ([`NurbsSurface::boundary_collapsed`] at reach 0), by [`Boundary::ALL`]'s order, kept
     /// at its first ask; a clone copies them.
     pole_sides: [OnceLock<bool>; 4],
+    /// Whether the surface steps between its two ends along u and along v
+    /// ([`NurbsSurface::steps_at_cut`]), kept at its first ask; a clone copies them.
+    cut_steps: [OnceLock<bool>; 2],
     /// The canal surface the net was proved on ([`NurbsSurface::with_proved_canal`], a net
     /// opened from a pin record's exact round), read only by its offset; every new surface
     /// is built without one, and a clone shares it.
@@ -335,6 +338,7 @@ impl<const D: usize> NurbsSurface<D> {
             hulls: OnceLock::new(),
             middles: OnceLock::new(),
             pole_sides: Default::default(),
+            cut_steps: Default::default(),
             canal: None,
             ruled_from: None,
             piece_of: None,
@@ -404,6 +408,7 @@ impl<const D: usize> NurbsSurface<D> {
             hulls: OnceLock::new(),
             middles: OnceLock::new(),
             pole_sides: Default::default(),
+            cut_steps: Default::default(),
             canal: None,
             ruled_from: None,
             piece_of: None,
@@ -436,6 +441,7 @@ impl<const D: usize> NurbsSurface<D> {
             hulls: OnceLock::new(),
             middles: OnceLock::new(),
             pole_sides: Default::default(),
+            cut_steps: Default::default(),
             canal: None,
             ruled_from: None,
             piece_of: None,
@@ -647,6 +653,15 @@ impl<const D: usize> NurbsSurface<D> {
     /// The periods in u and v ([`NurbsSurface::period`]).
     pub(crate) const fn periods(&self) -> [Option<f64>; 2] {
         self.period
+    }
+
+    /// Where [`NurbsSurface::steps_at_cut`] keeps its answer for `axis`.
+    pub(crate) const fn cut_step_cell(&self, axis: ParamAxis) -> &OnceLock<bool> {
+        let [u, v] = &self.cut_steps;
+        match axis {
+            ParamAxis::U => u,
+            ParamAxis::V => v,
+        }
     }
 
     /// Records the period of `axis` ([`NurbsSurface::with_period`], which proves it).
@@ -988,6 +1003,7 @@ impl<const D: usize> NurbsSurface<D> {
                 hulls: OnceLock::new(),
                 middles: OnceLock::new(),
                 pole_sides: Default::default(),
+                cut_steps: Default::default(),
                 canal: None,
                 ruled_from: None,
                 piece_of: None,
