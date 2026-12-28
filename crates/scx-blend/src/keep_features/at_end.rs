@@ -12,8 +12,9 @@
 //! the triangle in that outline is convex, so its corner furthest from
 //! the ball's centre tells a round's fill; the outline is drawn closer there until it tells, or a boss still
 //! in doubt is taken as met. The outline may be too large (a boss that is hollow towards the fill), never too
-//! small, its rounding allowed for ([`SLOP`]): a boss that only comes near the fill is taken off and put
-//! back, and the body is the same.
+//! small, its rounding allowed for ([`SLOP`]), and so is what the contacts may be off by ([`Fill::of`]). That
+//! is an estimate on the safe side and no enclosure, and it only chooses the way: a boss in doubt is taken, for
+//! one that only comes near the fill is taken off and put back, and the body is the same.
 //!
 //! Read between two planes, or nets proved planes (with promotion off a boss on a net is put back as it stands,
 //! [`super::Column::alone`], row `PF10851`), for a blend of one size. Not read, and left to the blend as it is: a law's
@@ -22,8 +23,8 @@
 
 use super::{
     Along, BTreeMap, BTreeSet, Bend, BlendAsk, Brep, Character, Curve, Cx, EdgeShape, FaceId,
-    Feature, Frame, InsertError, KeepError, Point3, Surface, TraceError, Vec2, Vec3, Walk, feature,
-    footprint, line_of, loop_box,
+    Feature, Frame, InsertError, KeepError, Lines, Point3, Surface, TraceError, Vec2, Vec3, Walk,
+    feature, footprint, loop_box,
 };
 use std::collections::btree_map::Entry;
 
@@ -61,14 +62,17 @@ struct Fill {
 }
 
 impl Fill {
-    /// The fill between two planes from the edge through `origin` along `dir` to the contacts `feet`;
-    /// `None` where the three lie on a line.
-    fn of(origin: Point3, dir: Vec3, feet: [Point3; 2], round: bool) -> Option<Self> {
-        let off = |p: Point3| {
+    /// The fill between two planes from the edge through `origin` along `dir` to the contacts `feet`, each
+    /// within `off` of its exact place; `None` where the three lie on a line. The places are stored where the
+    /// body lies, so far out they are off by more than the section's own size says.
+    fn of(origin: Point3, dir: Vec3, feet: [Point3; 2], off: f64, round: bool) -> Option<Self> {
+        let out = [origin, feet[0], feet[1]].map(|p| (p - Point3::new(0.0, 0.0, 0.0)).length());
+        let stored = off + SLOP * out.into_iter().fold(0.0, f64::max);
+        let across = |p: Point3| {
             let w = p - origin;
             w - dir * w.dot(dir)
         };
-        let [a, b] = feet.map(off);
+        let [a, b] = feet.map(across);
         let x = a / a.length();
         let axes = [x, dir.cross(x)];
         let [a, b] = [a, b].map(|v| Vec2::new(v.dot(axes[0]), v.dot(axes[1])));
@@ -84,7 +88,10 @@ impl Fill {
         let span = feet.map(|p| (p - origin).length());
         let size = span[0].max(span[1]) + ball.map_or(0.0, |(c, r)| fmath::hypot(c.x, c.y) + r);
         let narrow = (aa * bb).sqrt() / turn.abs();
-        let doubt = SLOP * size * narrow.max(1.0);
+        let narrow = narrow.max(1.0);
+        // the ball's centre is off by as much more as it stands further out than the contacts
+        let further = ball.map_or(0.0, |(c, _)| fmath::hypot(c.x, c.y) / aa.min(bb).sqrt());
+        let doubt = (SLOP * size + stored * (4.0 + further)) * narrow;
         Some(Self {
             axes,
             feet: [a, b],
@@ -313,6 +320,7 @@ pub(super) fn ending_on(
     body: &Brep,
     asks: &[BlendAsk],
     supports: &BTreeSet<FaceId>,
+    lines: &mut Lines,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<BTreeMap<FaceId, BTreeSet<EdgeId>>, InsertError> {
@@ -322,7 +330,7 @@ pub(super) fn ending_on(
     }
     for ask in asks {
         for &edge in &ask.edges {
-            let mut on = ends(body, edge, &mut Walk::new(budget, cx.stop))?;
+            let mut on = ends(body, edge, lines, &mut Walk::new(budget, cx.stop))?;
             on.retain(|(f, _)| supports.contains(f));
             if on.is_empty() {
                 continue;
@@ -348,15 +356,14 @@ pub(super) fn ending_on(
 fn ends(
     body: &Brep,
     edge: EdgeId,
+    lines: &mut Lines,
     walk: &mut Walk<'_>,
 ) -> Result<Vec<(FaceId, Point3)>, InsertError> {
     let Some(e) = body.edge(edge) else {
         return Ok(Vec::new());
     };
-    let near = 1e-3 * body.resolution().zone().mm();
-    match e.shape() {
-        EdgeShape::Curve { curve, interval } if line_of(curve, *interval, near).is_some() => {}
-        _ => return Ok(Vec::new()),
+    if lines.along(body, edge, walk)?.is_none() {
+        return Ok(Vec::new());
     }
     let mut told: BTreeSet<FaceId> = e.fins().map(|f| f.face).collect();
     let mut found: Vec<(FaceId, Point3)> = Vec::new();
@@ -390,7 +397,8 @@ pub(super) fn plane_of(
     Ok(read.filter(|s| matches!(s, Surface::Plane(_))))
 }
 
-/// The inner loops of `f` that hold no asked edge, each with its place.
+/// The inner loops of `f`, which an asked edge ends on, that hold no asked edge, each with its place. The only
+/// loop of a face is the one that edge ends on, and no boss's foot: it is not asked whether it is an outer one.
 ///
 /// # Errors
 ///
@@ -405,13 +413,16 @@ fn inner<'b>(
     let Some(face) = body.face(f) else {
         return Ok(found);
     };
+    if face.record().loops.len() < 2 {
+        return Ok(found);
+    }
     for (at, (l, record)) in face.loops().zip(&face.record().loops).enumerate() {
         let mut free = true;
         for u in l.uses() {
             walk.step()?;
             free &= !asked.contains(&u.edge().id());
         }
-        if free && record.is_outer(face.surface()) == Some(false) {
+        if free && walk.is_outer(record, face.surface())? == Some(false) {
             found.push((at, l));
         }
     }
@@ -428,6 +439,7 @@ pub(super) fn standing(
     body: &Brep,
     asks: &[BlendAsk],
     asked: &BTreeSet<EdgeId>,
+    lines: &mut Lines,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Retried<Vec<(EdgeId, Feature)>>, InsertError> {
@@ -443,7 +455,7 @@ pub(super) fn standing(
             continue;
         }
         for &edge in &ask.edges {
-            let mut on = ends(body, edge, &mut Walk::new(budget, cx.stop))?;
+            let mut on = ends(body, edge, lines, &mut Walk::new(budget, cx.stop))?;
             for (f, _) in &on {
                 if let Entry::Vacant(e) = loops.entry(*f) {
                     e.insert(inner(body, *f, asked, &mut Walk::new(budget, cx.stop))?);
@@ -467,8 +479,9 @@ pub(super) fn standing(
             ) else {
                 continue;
             };
-            let Some(Along::Line(dir)) = Along::of(zone, e.ends(), curve, *interval, [&sa, &sb])
-            else {
+            let line = lines.along(body, edge, &mut Walk::new(budget, cx.stop))?;
+            let along = Along::of(zone, (e.ends(), line), curve, *interval, [&sa, &sb]);
+            let Some(Along::Line(dir)) = along else {
                 continue;
             };
             let size = ask.size.scale().mm();
@@ -500,7 +513,9 @@ pub(super) fn standing(
             };
             let origin = curve.point(interval.min());
             let round = ask.section == Section::Circle;
-            let Some(fill) = Fill::of(origin, dir, [p, q], round) else {
+            // the edge and its planes are read as those where they lie this near them
+            let off = contact.station.bound() + 2.0 * lines.near;
+            let Some(fill) = Fill::of(origin, dir, [p, q], off, round) else {
                 continue;
             };
             for (support, at) in on {
@@ -582,7 +597,16 @@ fn boss(
         footbox,
     );
     let how = (size, true, false);
-    match feature(body, support, (which, &rim), asked, foot, how, budget, cx) {
+    match feature(
+        body,
+        support,
+        (which, &rim, true),
+        asked,
+        foot,
+        how,
+        budget,
+        cx,
+    ) {
         Ok(f) => Ok(f.filter(|f| f.column.is_some())),
         // it may stand clear of the fill: no reason to refuse the blend
         Err(InsertError::Kept {
@@ -606,7 +630,7 @@ mod tests {
         let foot = |x: f64, y: f64| Point3::new(x, y, 3.0);
         let up = Vec3::new(0.0, 0.0, 1.0);
         let feet = [foot(8.0, 0.0), foot(0.0, 8.0)];
-        let fill = Fill::of(Point3::new(0.0, 0.0, 0.0), up, feet, round).unwrap();
+        let fill = Fill::of(Point3::new(0.0, 0.0, 0.0), up, feet, 0.0, round).unwrap();
         let c = 6.0 + gap;
         fill.meets(|n| Ok(c * n.x + c * n.y + 6.0), 1e-6).unwrap()
     }
@@ -652,7 +676,7 @@ mod tests {
         for size in [8.0, 8.0e5] {
             let up = Vec3::new(0.0, 0.0, 1.0);
             let feet = [Point3::new(size, 0.0, 0.0), Point3::new(0.0, size, 0.0)];
-            let fill = Fill::of(Point3::new(0.0, 0.0, 0.0), up, feet, false).unwrap();
+            let fill = Fill::of(Point3::new(0.0, 0.0, 0.0), up, feet, 0.0, false).unwrap();
             // a half plane past the chord, `depth` over it, seen the one way that bounds it
             let root = core::f64::consts::FRAC_1_SQRT_2;
             let met = |depth: f64| {
@@ -668,6 +692,134 @@ mod tests {
             assert!(!met(1e-6 - 4.0 * fill.doubt), "{size}");
         }
     }
+    /// A square chamfer far out, 2^30 from the origin both ways, asked for with setbacks of 8 and 0.45 of a
+    /// step of a double there: its feet are stored at 8. A square post's nearest corner stands 9.947e-6 in
+    /// by the stored feet and 1.0023e-5 by the asked ones, past the zone of 1e-5: it is met. A post a
+    /// thousandth short of the chamfer is told clear there.
+    #[test]
+    fn a_contact_stored_far_out_is_no_miss() {
+        let out = 1_073_741_824.0;
+        let step = 1.0 / 4_194_304.0;
+        let foot = 8.0 + 0.45 * step;
+        let feet = [
+            Point3::new(out + foot, out, 0.0),
+            Point3::new(out, out + foot, 0.0),
+        ];
+        assert!(feet[0].x - out == 8.0 && feet[1].y - out == 8.0);
+        let (o, up) = (Point3::new(out, out, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        // what the contact says it is off by is the least a double there may be
+        let fill = Fill::of(o, up, feet, 0.5 * step, false).unwrap();
+        let met = |x: f64, y: f64| {
+            let mut reach = Reach::default();
+            for [a, b] in [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]] {
+                reach
+                    .points
+                    .push(Point3::new(out + x + a, out + y + b, 0.0));
+            }
+            let (stop, mut budget) = (Stop::new(), Budget::unlimited());
+            let mut walk = Walk::new(&mut budget, &stop);
+            fill.meets(|n| reach.along(o, n, &mut walk), 1e-5).unwrap()
+        };
+        let (x, y) = (4.0, 4.0 - 59.0 * step);
+        let root = core::f64::consts::SQRT_2;
+        let depth = |foot: f64| (foot - x - y) / root;
+        assert!(depth(8.0) < 1e-5 && depth(foot) > 1e-5);
+        assert!(met(x, y));
+        assert!(!met(4.001, 4.001));
+    }
+
+    /// `edge` of `body` on a curve of straight pieces by the same parameter, `n` poles, the last but one
+    /// `off` its line.
+    fn redrawn(body: &Brep, edge: EdgeId, n: u32, off: f64) -> Brep {
+        let e = body.edge(edge).unwrap();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("no curve")
+        };
+        let (a, b) = (interval.min(), interval.max());
+        let at = |i: u32| a + (b - a) * f64::from(i) / f64::from(n - 1);
+        let mut knots = vec![a];
+        knots.extend((0..n).map(at));
+        knots.push(b);
+        // square to an edge along an axis
+        let way = |i: u32| if i + 2 == n { off } else { 0.0 };
+        let dir = curve.point(b) - curve.point(a);
+        let square = if dir.x.abs() > 0.5 * dir.length() {
+            Vec3::new(0.0, 1.0, 0.0)
+        } else {
+            Vec3::new(1.0, 0.0, 0.0)
+        };
+        let poles = (0..n)
+            .map(|i| curve.point(at(i)) + square * way(i))
+            .map(|p| [p.x, p.y, p.z])
+            .collect();
+        let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+        let curve = scx_nurbs::NurbsCurve::new(knots, poles, None).unwrap();
+        let mut draft = body.edit();
+        draft.edge_mut(edge).unwrap().shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(std::sync::Arc::new(curve)),
+            interval: *interval,
+        };
+        draft
+            .finish(&scx_brep::Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0
+    }
+
+    /// An edge on a curve of many poles, a line but for the last inner one: the miss is paid for up to there,
+    /// and stopped or spent on the way. A second question takes the answer known.
+    #[test]
+    fn an_edge_almost_a_line_is_paid_for_to_its_last_pole() {
+        use super::super::alone::tests::{at_every_unit, posts};
+        let (body, top) = posts(1);
+        let edge = body.face(top).unwrap().uses().next().unwrap().edge().id();
+        let near = Lines::of(&body).near;
+        for (off, line) in [(5.0 * near, false), (0.0, true)] {
+            let body = redrawn(&body, edge, 1600, off);
+            let whole = at_every_unit(&|w| ends(&body, edge, &mut Lines::of(&body), w).map(drop));
+            assert!(whole >= 100, "{off}: {whole}");
+            let stop = Stop::new();
+            let mut budget = Budget::unlimited();
+            let mut lines = Lines::of(&body);
+            let found = ends(&body, edge, &mut lines, &mut Walk::new(&mut budget, &stop)).unwrap();
+            assert_eq!(!found.is_empty(), line, "{off}");
+            let once = budget.used();
+            ends(&body, edge, &mut lines, &mut Walk::new(&mut budget, &stop)).unwrap();
+            assert!(budget.used() - once <= 2, "{off}");
+        }
+    }
+
+    /// The loops of a face with a post of many sides, and the post read off its foot: stopped or spent at
+    /// any unit on the way.
+    #[test]
+    fn a_dense_foot_is_paid_for_as_it_is_found() {
+        use super::super::{
+            alone::tests::{at_every_unit, many_sided},
+            flooded,
+        };
+        let (body, top) = many_sided(40);
+        let asked = BTreeSet::new();
+        // each use is walked, then paid for by itself where its loop is enclosed
+        assert!(at_every_unit(&|w| inner(&body, top, &asked, w).map(drop)) >= 44);
+        // the flood of its faces from its walls: each use, and both sides of each edge but the foot's
+        let foot = body.face(top).unwrap().loops().nth(1).unwrap();
+        let rims: BTreeSet<EdgeId> = foot.uses().map(|u| u.edge().id()).collect();
+        let across = |e: &EdgeId| {
+            body.edge(*e)
+                .unwrap()
+                .fins()
+                .map(|f| f.face)
+                .find(|f| *f != top)
+        };
+        let walls: BTreeSet<FaceId> = rims.iter().filter_map(across).collect();
+        let read = |w: &mut Walk<'_>| {
+            let (faces, leaks) = flooded(&body, (top, &walls, &rims), &asked, w)?.unwrap();
+            assert!(!leaks && faces.len() == 41);
+            Ok(())
+        };
+        assert!(at_every_unit(&read) >= (200 + 2 * 160) / 16);
+    }
+
     /// The reads before the blend, too: the faces an edge ends on, their loops, and how far a boss reaches.
     #[test]
     fn a_read_ends_where_it_is_stopped_or_spent() {
@@ -695,7 +847,7 @@ mod tests {
         let edge = edge.edge().id();
         let (o, n) = (Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
         let reads: [Read<'_>; 4] = [
-            &|w| (0..8).try_for_each(|_| ends(&body, edge, w).map(drop)),
+            &|w| (0..8).try_for_each(|_| ends(&body, edge, &mut Lines::of(&body), w).map(drop)),
             &|w| inner(&body, top, &asked, w).map(drop),
             &|w| Reach::of(&body, &boss, w).map(drop),
             &|w| reach.along(o, n, w).map(drop),

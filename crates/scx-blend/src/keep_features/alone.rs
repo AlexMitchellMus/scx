@@ -28,9 +28,9 @@ pub(super) struct Alone {
     at: usize,
 }
 
-/// The boss `faces` whose foot is loop `at` of `support`, where the two meet nothing else: every edge of
-/// the boss is between two of its faces, or in that loop, every corner has only its edges, and the same
-/// material and air lie on both sides of the whole. `None` else.
+/// The boss `faces` whose foot is loop `at` of `support`, proved an inner one by the caller, where the two
+/// meet nothing else: every edge of the boss is between two of its faces, or in that loop, every corner has
+/// only its edges, and the same material and air lie on both sides of the whole. `None` else.
 ///
 /// # Errors
 ///
@@ -91,25 +91,7 @@ pub(super) fn of(
         walk.step()?;
     }
     let whole = l.uses.len() == rim.len() && l.uses.iter().all(|u| rim.contains(&u.edge));
-    let stands =
-        whole && l.is_outer(base.surface()) == Some(false) && cap(body, support, at).is_some();
-    Ok(stands.then_some(Alone { faces, at }))
-}
-
-/// The support's surface inside its loop `at`, as the face that closes the boss there.
-fn cap(body: &Brep, support: FaceId, at: usize) -> Option<FaceRecord> {
-    let rec = body.face(support)?.record();
-    let turned = rec.loops.get(at)?.uses.iter().rev().map(|u| {
-        let mut u = u.clone();
-        u.sense = u.sense.reversed();
-        u
-    });
-    let made = FaceRecord::new(
-        rec.surface.clone(),
-        [rec.sides[1], rec.sides[0]],
-        vec![LoopRecord::new(turned.collect())],
-    );
-    (made.is_bounded_region() == Some(true)).then_some(made)
+    Ok(whole.then_some(Alone { faces, at }))
 }
 
 /// `body` without the `bosses`, each with its support, all taken off in one walk of them.
@@ -189,7 +171,10 @@ pub(super) fn solid(
     }
 }
 
-/// The records of [`solid`], each marked [`TAKEN_OFF`] with the body's it is a copy of.
+/// The records of [`solid`], each marked [`TAKEN_OFF`] with the body's it is a copy of. The last face is the
+/// cap, the support's surface inside the boss's foot: that loop, proved an inner one where the boss was read
+/// ([`of`]), run the other way, so an outer one. Each use is paid for before it is copied; the surfaces and
+/// curves are shared.
 fn copied(
     body: &Brep,
     support: FaceId,
@@ -198,11 +183,14 @@ fn copied(
 ) -> Result<Option<Draft>, InsertError> {
     let mut draft = Draft::new();
     let from = |e: Entity| Origin::Operand(TAKEN_OFF, e);
-    let Some(cap) = cap(body, support, boss.at) else {
+    let Some(base) = body.face(support).map(scx_brep::Face::record) else {
+        return Ok(None);
+    };
+    let Some(foot) = base.loops.get(boss.at) else {
         return Ok(None);
     };
     let mut shells: BTreeMap<ShellId, ShellId> = BTreeMap::new();
-    for was in cap.sides {
+    for was in base.sides {
         let Some(shell) = body.shell(was) else {
             return Ok(None);
         };
@@ -222,10 +210,31 @@ fn copied(
     let mut edges: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
     let mut vertices: BTreeMap<VertexId, VertexId> = BTreeMap::new();
     let mut faces: BTreeMap<FaceId, FaceId> = BTreeMap::new();
-    let recs = (boss.faces.iter()).filter_map(|&f| Some((f, body.face(f)?.record().clone())));
-    for (was, mut rec) in recs.chain([(support, cap)]) {
-        for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+    for &was in boss.faces.iter().chain([&support]) {
+        let Some(face) = body.face(was).map(scx_brep::Face::record) else {
+            return Ok(None);
+        };
+        let capped = was == support;
+        let of = if capped {
+            core::slice::from_ref(foot)
+        } else {
+            face.loops.as_slice()
+        };
+        let mut loops = Vec::new();
+        for l in of {
+            let mut uses = Vec::new();
+            for i in 0..l.uses.len() {
+                walk.step()?;
+                let i = if capped { l.uses.len() - 1 - i } else { i };
+                uses.extend(l.uses.get(i).cloned());
+            }
+            loops.push(LoopRecord::new(uses));
+        }
+        for u in loops.iter_mut().flat_map(|l| &mut l.uses) {
             walk.step()?;
+            if capped {
+                u.sense = u.sense.reversed();
+            }
             if let Some(&made) = edges.get(&u.edge) {
                 u.edge = made;
                 continue;
@@ -260,17 +269,19 @@ fn copied(
             edges.insert(u.edge, made);
             u.edge = made;
         }
-        for side in &mut rec.sides {
-            let Some(&made) = shells.get(side) else {
-                return Ok(None);
-            };
-            *side = made;
+        let [Some(&front), Some(&back)] = face.sides.map(|s| shells.get(&s)) else {
+            return Ok(None);
+        };
+        let sides = if capped { [back, front] } else { [front, back] };
+        let mut rec = FaceRecord::new(face.surface.clone(), sides, loops);
+        if !capped {
+            rec.made_over.clone_from(&face.made_over);
         }
         let Ok(made) = draft.add_face(rec) else {
             return Ok(None);
         };
         // the cap is new
-        if was != support && draft.derive(made, from(was.into())).is_err() {
+        if !capped && draft.derive(made, from(was.into())).is_err() {
             return Ok(None);
         }
         faces.insert(was, made);
@@ -304,12 +315,14 @@ pub(super) mod tests {
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
-    use scx_make::block;
+    use scx_make::{Span, block, extrude};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent3d::Extent3d;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_planar::{Region, Segment};
 
     use super::super::not_clear;
     use super::*;
@@ -340,6 +353,89 @@ pub(super) mod tests {
             .unwrap()
             .id();
         (body, top)
+    }
+
+    /// `read` as a whole, then stopped before each unit it pays for in a walk, and on every grant below its
+    /// work: each ends right there. The work of the whole.
+    pub(in super::super) fn at_every_unit(read: Read<'_>) -> u64 {
+        let run = |limit: Option<u64>, fuse: Option<u64>| {
+            let stop = Stop::new();
+            let mut budget = limit.map_or_else(Budget::unlimited, Budget::new);
+            let mut walk = Walk::new(&mut budget, &stop);
+            walk.fuse = fuse;
+            let out = read(&mut walk);
+            let left = walk.fuse;
+            (out, budget.used(), left)
+        };
+        let (whole, work, left) = run(None, Some(u64::MAX));
+        whole.unwrap();
+        let polls = u64::MAX - left.unwrap();
+        for k in 0..polls {
+            let (out, used, _) = run(None, Some(k));
+            assert!(matches!(out, Err(InsertError::Stopped)), "{k} of {polls}");
+            assert!(k <= used && used < work, "{k}: {used} of {work}");
+        }
+        for k in 0..work {
+            let (out, ..) = run(Some(k), None);
+            assert!(
+                matches!(out, Err(InsertError::Exhausted(_))),
+                "{k} of {work}"
+            );
+        }
+        work
+    }
+
+    /// A slab 0..10 x 0..10 x -4..0 with a post of `n` sides, 1.5 round (5, 5) and 3 high, and its top.
+    pub(in super::super) fn many_sided(n: u32) -> (Brep, FaceId) {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let frame = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), up, Vec3::new(1.0, 0.0, 0.0));
+        let slab = [10.0, 10.0, 4.0].map(Length::from_mm);
+        let slab = block(&frame(-4.0).unwrap(), slab, &mut plain.cx(&doc)).unwrap();
+        let at = |i: u32| {
+            let t = core::f64::consts::TAU * f64::from(i % n) / f64::from(n);
+            let (s, c) = scx_num::fmath::sin_cos(t);
+            Point2::new(5.0 + 1.5 * c, 5.0 + 1.5 * s)
+        };
+        let sides = (0..n).map(|i| Segment::line(at(i), at(i + 1))).collect();
+        let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(4.0));
+        let post = extrude(&region, &frame(-1.0).unwrap(), span, &mut plain.cx(&doc)).unwrap();
+        let body = boolean(
+            &slab.body,
+            &post.body,
+            BooleanOp::Union,
+            &mut plain.cx(&doc),
+        );
+        let body = body.unwrap().body;
+        let top = body.faces().find(|f| f.loops().count() == 2).unwrap().id();
+        (body, top)
+    }
+
+    /// A post of many sides, so that its foot and its lid are long loops: found, copied with its cap and
+    /// taken off, each stopped or spent at any unit on the way, the first one included.
+    #[test]
+    fn a_dense_cap_is_paid_for_as_it_is_read() {
+        let doc = Document::default();
+        let (body, top) = many_sided(200);
+        let free = Stop::new();
+        let mut budget = Budget::unlimited();
+        let mut walk = Walk::new(&mut budget, &free);
+        let boss = of(&body, (top, 1), faces(&body, top, 1), &mut walk);
+        let boss = boss.unwrap().unwrap();
+        assert_eq!(boss.faces.len(), 201);
+        let mut plain = PlainCx::new();
+        let made = solid(&body, top, &boss, &mut walk, &plain.cx(&doc));
+        let made = made.unwrap().unwrap().0;
+        assert_eq!((made.faces().count(), made.edges().count()), (202, 600));
+        // 1200 uses in all: each is copied, then told its edge
+        let read = |w: &mut Walk<'_>| copied(&body, top, &boss, w).map(drop);
+        assert!(at_every_unit(&read) >= 2 * 1200 / 16);
+        // each use, and both sides of each edge
+        let sides = faces(&body, top, 1);
+        let read = |w: &mut Walk<'_>| of(&body, (top, 1), sides.clone(), w).map(drop);
+        assert!(at_every_unit(&read) >= (1000 + 1200) / 16);
     }
 
     /// The faces across the edges of `top`'s loop `at`, with those across theirs.

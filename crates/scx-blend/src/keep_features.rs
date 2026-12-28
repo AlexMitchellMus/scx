@@ -193,7 +193,6 @@ use scx_surface::{Aim, CurveSurfaceHit, Surface, curve_surface_gap, intersect_cu
 
 use crate::corner::BlendOptions;
 use crate::edge_reach::{Found, Framed, Piece};
-use crate::flat::line_of;
 use crate::insert::{reported, step_within};
 use crate::plan::{Bend, Character};
 use crate::retried::Retried;
@@ -214,6 +213,9 @@ struct Walk<'a> {
     budget: &'a mut Budget,
     stop: &'a Stop,
     seen: u32,
+    /// How many units it still pays for before the stop is set.
+    #[cfg(test)]
+    fuse: Option<u64>,
 }
 
 impl<'a> Walk<'a> {
@@ -222,7 +224,26 @@ impl<'a> Walk<'a> {
             budget,
             stop,
             seen: 0,
+            #[cfg(test)]
+            fuse: None,
         }
+    }
+
+    /// One unit more: `stop` polled, then the unit charged.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    fn pay(&mut self) -> Result<(), InsertError> {
+        #[cfg(test)]
+        match &mut self.fuse {
+            Some(0) => self.stop.set(),
+            Some(n) => *n -= 1,
+            None => {}
+        }
+        self.stop.check()?;
+        self.budget.charge(1)?;
+        Ok(())
     }
 
     /// One entity more.
@@ -232,11 +253,69 @@ impl<'a> Walk<'a> {
     /// A spent budget and a stop.
     fn step(&mut self) -> Result<(), InsertError> {
         if self.seen == 0 {
-            self.stop.check()?;
-            self.budget.charge(1)?;
+            self.pay()?;
         }
         self.seen = (self.seen + 1) % READ_PER_UNIT;
         Ok(())
+    }
+
+    /// Whether `l`, a loop on `surface`, is an outer one ([`scx_brep::LoopRecord::is_outer`]). It encloses the
+    /// loop afresh in one go, so that is paid before it begins: a unit for each use, `stop` polled with it.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    fn is_outer(
+        &mut self,
+        l: &scx_brep::LoopRecord,
+        surface: &Surface,
+    ) -> Result<Option<bool>, InsertError> {
+        for _ in &l.uses {
+            self.pay()?;
+        }
+        Ok(l.is_outer(surface))
+    }
+}
+
+/// The lines the edges lie on, each edge read once for all who ask.
+struct Lines {
+    /// How near its line an edge has to lie.
+    near: f64,
+    read: BTreeMap<scx_brep::EdgeId, Option<Vec3>>,
+}
+
+impl Lines {
+    fn of(body: &Brep) -> Self {
+        Self {
+            near: 1e-3 * body.resolution().zone().mm(),
+            read: BTreeMap::new(),
+        }
+    }
+
+    /// The unit direction of the line `edge` lies on; `None` for any other edge. Each pole of a net's curve
+    /// is an entity `walk` pays for.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    fn along(
+        &mut self,
+        body: &Brep,
+        edge: scx_brep::EdgeId,
+        walk: &mut Walk<'_>,
+    ) -> Result<Option<Vec3>, InsertError> {
+        if let Some(&known) = self.read.get(&edge) {
+            return Ok(known);
+        }
+        let read = match body.edge(edge).map(scx_brep::Edge::shape) {
+            Some(EdgeShape::Curve { curve, interval }) => {
+                curve.line_within_paid(*interval, self.near, || walk.step())?
+            }
+            _ => None,
+        };
+        let along = read.map(|(_, dir)| dir);
+        self.read.insert(edge, along);
+        Ok(along)
     }
 }
 
@@ -598,6 +677,7 @@ pub(crate) fn ahead(
     // the edge whose band each feature was found in
     let mut of_edge: Vec<scx_brep::EdgeId> = Vec::new();
     let mut past: Vec<(scx_brep::EdgeId, FaceId)> = Vec::new();
+    let mut lines = Lines::of(body);
     for ask in asks {
         for &edge in &ask.edges {
             let Some(e) = body.edge(edge) else { continue };
@@ -631,7 +711,8 @@ pub(crate) fn ahead(
             let (Some(mut sa), Some(mut sb)) = (read_as(fa.face)?, read_as(fb.face)?) else {
                 continue;
             };
-            let mut along = Along::of(zone, e.ends(), curve, *interval, [&sa, &sb]);
+            let line = lines.along(body, edge, &mut Walk::new(budget, cx.stop))?;
+            let mut along = Along::of(zone, (e.ends(), line), curve, *interval, [&sa, &sb]);
             // with promotion off two nets proved planes are read as those for one thing: whether a concave
             // blend between them runs into a boss, which is then put back as it is ([`Column::alone`], row
             // PF10851)
@@ -644,7 +725,7 @@ pub(crate) fn ahead(
                     continue;
                 };
                 (sa, sb) = (a, b);
-                along = Along::of(zone, e.ends(), curve, *interval, [&sa, &sb]);
+                along = Along::of(zone, (e.ends(), line), curve, *interval, [&sa, &sb]);
             }
             let Some(along) = along else {
                 continue;
@@ -911,10 +992,9 @@ pub(crate) fn ahead(
                     };
                     // a footprint is an inner loop: the face's outline round a hole whose rim is
                     // asked is none, however far past it the blend goes (row PF9278)
-                    let record = face.record().loops.get(at);
-                    if normal.is_some()
-                        && record.and_then(|x| x.is_outer(face.surface())) == Some(true)
-                    {
+                    let record = (face.record().loops.get(at)).filter(|_| normal.is_some());
+                    let outer = record.and_then(|x| x.is_outer(face.surface()));
+                    if outer == Some(true) {
                         continue;
                     }
                     // a loop round a rim's axis holds the blend's whole contact circle, and the
@@ -946,7 +1026,7 @@ pub(crate) fn ahead(
                     let read = feature(
                         body,
                         support,
-                        (at, &rim),
+                        (at, &rim, outer == Some(false)),
                         &asked,
                         foot,
                         (size, concave, stops && !concave),
@@ -1063,7 +1143,7 @@ pub(crate) fn ahead(
         }
     }
     // a boss on a face a concave edge ends on, which its fill runs into (row PF10803)
-    let standing = at_end::standing(body, asks, &asked, budget, cx)?;
+    let standing = at_end::standing(body, asks, &asked, &mut lines, budget, cx)?;
     retried = retried.or(standing.retried);
     for (edge, mut feature) in standing.value {
         let bores = std::mem::take(&mut feature.bores);
@@ -1079,7 +1159,7 @@ pub(crate) fn ahead(
     }
     let supports = features.iter().filter(|f| f.column.is_some());
     let supports = supports.map(|f| f.support).collect();
-    let ending = at_end::ending_on(body, asks, &supports, budget, cx)?;
+    let ending = at_end::ending_on(body, asks, &supports, &mut lines, budget, cx)?;
     let mut adding = BTreeSet::new();
     if (features.iter().filter_map(|f| f.column.as_ref())).any(|c| c.alone.is_some()) {
         for ask in asks {
@@ -1355,16 +1435,16 @@ enum Along {
 }
 
 impl Along {
-    /// How the edge of `ends` along `curve` over `interval`, between two surfaces, runs; `None`
-    /// for any other edge.
+    /// How the edge of `ends` along `curve` over `interval`, on the `line` of that direction where it is
+    /// straight ([`Lines`]), runs between two surfaces; `None` for any other edge.
     fn of(
         zone: f64,
-        ends: [scx_brep::VertexId; 2],
+        (ends, line): ([scx_brep::VertexId; 2], Option<Vec3>),
         curve: &Curve,
         interval: Extent1d,
         [sa, sb]: [&Surface; 2],
     ) -> Option<Self> {
-        if let Some((_, dir)) = line_of(curve, interval, 1e-3 * zone) {
+        if let Some(dir) = line {
             // a plane, or a cylinder about a line along the edge: the same in every section
             let length = (curve.point(interval.max()) - curve.point(interval.min())).length();
             let tilt = zone / length.max(zone);
@@ -2474,6 +2554,48 @@ fn reversed_ellipse(s: Segment) -> Segment {
 /// edge is one ([`footprint`]).
 type Planar = (Vec3, Frame, Option<Vec<Segment>>);
 
+/// The faces reached from `walls` across every edge but those of `rims`, and whether they come to an asked
+/// edge or to `support`: they are not all told then. `None` where a face is not the body's.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn flooded(
+    body: &Brep,
+    (support, walls, rims): (FaceId, &BTreeSet<FaceId>, &BTreeSet<scx_brep::EdgeId>),
+    asked: &BTreeSet<scx_brep::EdgeId>,
+    walk: &mut Walk<'_>,
+) -> Result<Option<(BTreeSet<FaceId>, bool)>, InsertError> {
+    let mut faces = walls.clone();
+    let mut front: Vec<FaceId> = walls.iter().copied().collect();
+    while let Some(f) = front.pop() {
+        walk.step()?;
+        let Some(face) = body.face(f) else {
+            return Ok(None);
+        };
+        for u in face.uses() {
+            walk.step()?;
+            let e = u.edge();
+            if rims.contains(&e.id()) {
+                continue;
+            }
+            if asked.contains(&e.id()) {
+                return Ok(Some((faces, true)));
+            }
+            for fin in e.fins() {
+                walk.step()?;
+                if fin.face == support {
+                    return Ok(Some((faces, true)));
+                }
+                if faces.insert(fin.face) {
+                    front.push(fin.face);
+                }
+            }
+        }
+    }
+    Ok(Some((faces, false)))
+}
+
 /// The feature whose footprint is loop `at` of `support`, of rim edges `rim`: its faces, cut
 /// off from the rest of the body by the rim, and a boss's column; `None` where the rim is not
 /// all of one bend, the faces reach the support or an asked edge, a boss stands on a curved
@@ -2481,12 +2603,12 @@ type Planar = (Vec3, Frame, Option<Vec<Segment>>);
 /// plane (module docs). In a `concave` round's band a cut whose faces reach the support or
 /// an asked edge runs on through the body: it is kept as [`Through`] on a plane with a footprint
 /// of segments (PF2614, PF7800), else `None` as before. With `own` a boss's leaning sides go on along their
-/// own surfaces ([`Slopes`], row PF6778).
+/// own surfaces ([`Slopes`], row PF6778). `hole` says that the loop is proved an inner one.
 #[allow(clippy::too_many_arguments)]
 fn feature(
     body: &Brep,
     support: FaceId,
-    (at, rim): (usize, &[scx_brep::EdgeId]),
+    (at, rim, hole): (usize, &[scx_brep::EdgeId], bool),
     asked: &BTreeSet<scx_brep::EdgeId>,
     (planar, footbox): (Option<Planar>, Extent3d),
     (size, concave, own): (f64, bool, bool),
@@ -2522,34 +2644,11 @@ fn feature(
     let boss = !convex;
     // the faces the rim cuts off: across every edge but the rim's
     let rims: BTreeSet<_> = rim.iter().copied().collect();
-    let mut faces: BTreeSet<FaceId> = walls.clone();
-    let mut front: Vec<FaceId> = walls.iter().copied().collect();
-    let mut leaks = false;
-    'flood: while let Some(f) = front.pop() {
-        budget.charge(1)?;
-        let Some(face) = body.face(f) else {
-            return Ok(None);
-        };
-        for u in face.uses() {
-            let e = u.edge();
-            if rims.contains(&e.id()) {
-                continue;
-            }
-            if asked.contains(&e.id()) {
-                leaks = true;
-                break 'flood;
-            }
-            for fin in e.fins() {
-                if fin.face == support {
-                    leaks = true;
-                    break 'flood;
-                }
-                if faces.insert(fin.face) {
-                    front.push(fin.face);
-                }
-            }
-        }
-    }
+    let cut = (support, &walls, &rims);
+    let Some((mut faces, leaks)) = flooded(body, cut, asked, &mut Walk::new(budget, cx.stop))?
+    else {
+        return Ok(None);
+    };
     if leaks && boss && !concave {
         return Ok(None);
     }
@@ -2652,7 +2751,7 @@ fn feature(
     let all: BTreeSet<FaceId> = (faces.iter().copied())
         .chain(bores.iter().flat_map(|b| b.faces.iter().copied()))
         .collect();
-    let alone = if concave && !leaks {
+    let alone = if concave && !leaks && hole {
         alone::of(
             body,
             (support, at),
@@ -4279,7 +4378,7 @@ fn bores(
             let cut = feature(
                 body,
                 top,
-                (at, &rim),
+                (at, &rim, true),
                 asked,
                 (planar, footbox),
                 of,
