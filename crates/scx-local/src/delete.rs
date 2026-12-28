@@ -1461,6 +1461,33 @@ struct NewLoop {
     uses: Vec<(Ins, Sense)>,
 }
 
+/// The records of a plan's new edges, by index into its edges, with the largest kept as they
+/// are added: a caller asks for it once a wall.
+#[derive(Clone, Debug, Default)]
+struct NewRecords {
+    by: BTreeMap<usize, Arc<Recorded>>,
+    most: f64,
+}
+
+impl NewRecords {
+    /// Keeps `r` for the new edge `idx`.
+    fn insert(&mut self, idx: usize, r: Arc<Recorded>) {
+        self.most = self.most.max(r.acc.length().mm());
+        self.by.insert(idx, r);
+    }
+
+    /// The record of the new edge `idx`.
+    fn get(&self, idx: usize) -> Option<&Arc<Recorded>> {
+        self.by.get(&idx)
+    }
+
+    /// The largest length one of them states, mm (an [`Accuracy`](scx_num::units::Accuracy), so
+    /// finite); one that states none, like an edge with no record, lies within the resolution.
+    const fn most(&self) -> f64 {
+        self.most
+    }
+}
+
 /// Everything the draft is given.
 #[derive(Clone, Debug, Default)]
 struct Plan {
@@ -1531,7 +1558,7 @@ struct Plan {
     traced: Vec<Traced>,
     /// The records of new edges (by index into `edges`) built on a section traced by the
     /// pin's span test ([`ring`] under `Proofs::Sample`); every other new edge is exact.
-    records: BTreeMap<usize, Arc<Recorded>>,
+    records: NewRecords,
     /// The marks of such sections that built no edge: the body records them.
     unbuilt: Vec<Mark>,
     /// Edges of the kept faces that no loop uses any more (a pole's second part).
@@ -3951,11 +3978,13 @@ fn rim_apart(
 ///
 /// A proof needs every part clear of the whole heal by more than the
 /// wall's rim accuracy, the new edges' records, the zone, the test's
-/// tolerance and the rounding of putting wall and heal into one frame
-/// ([`Held::drift`]), and a heal where a fitted curve can be told sound
-/// ([`poles_told_apart`]). Stop at contact, missing bounds or the search
-/// limit with no proof. The two limits bound stack depth and total
-/// work separately, even for long, almost touching walls.
+/// tolerance and what the heal's box can be off by ([`Held::drift`]),
+/// and a heal where the Full check still tells the ends of a fitted
+/// curve apart ([`poles_told_apart`]). The wall itself is enclosed on
+/// its own parameters ([`Held::surface_grown`]). Stop at contact,
+/// missing bounds or the search limit with no proof. The two limits
+/// bound stack depth and total work separately, even for long, almost
+/// touching walls.
 ///
 /// `hull` holds the heal of `faces` planned in `plan`, in the frame
 /// `held`; what it can be off by is [`heal_reach`].
@@ -3967,75 +3996,118 @@ fn split_wall_apart(
 ) -> Result<bool, LocalError> {
     let body = work.body;
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-    let (origin, radius) = match face.surface() {
-        Surface::Cylinder(s) => (s.frame().origin(), s.radius().mm()),
-        Surface::Cone(s) => (s.frame().origin(), s.radius().mm()),
-        _ => return Ok(false),
-    };
+    if !matches!(face.surface(), Surface::Cylinder(_) | Surface::Cone(_)) {
+        return Ok(false);
+    }
     if !poles_told_apart(held, hull, work.res) {
         return Ok(false);
     }
     // The rim's records and the hull of its loops are read over every use: polled and paid
-    // before the first reading.
-    for _ in face.uses() {
-        work.stop.check().map_err(|_| LocalError::Stopped)?;
-        work.budget.charge(1).map_err(CurveError::Exhausted)?;
+    // before the first reading, a spline's control points too.
+    for u in face.uses() {
+        pay(work, 1)?;
+        if let UseGeom::Pcurve {
+            curve: Curve2::Nurbs(n),
+            ..
+        } = u.geom()
+        {
+            pay(work, n.points().len())?;
+        }
     }
-    let (Some(uv), Some(stored)) = (face.uv_box(), face.bounding_box()) else {
+    let Some(uv) = face.uv_box() else {
         return Ok(false);
     };
     let Some(heal) = heal_reach(work, faces, plan, (held, hull))? else {
         return Ok(false);
     };
-    let wall = most_magnitudes(&stored) + 2.0 * magnitudes(origin) + radius;
-    let grow = face.rim_accuracy().map_or(0.0, |a| a.length().mm())
-        + work.res.zone().mm()
-        + work.tol
-        + heal.record
-        + held.drift(wall)
-        + held.drift(heal.reach);
+    let grow = [
+        work.res.zone().mm(),
+        work.tol,
+        heal.record,
+        held.drift(heal.reach),
+    ]
+    .into_iter()
+    .fold(
+        Ivl::from(face.rim_accuracy().map_or(0.0, |a| a.length().mm())),
+        |sum, x| sum + Ivl::from(x),
+    );
+    parts_apart(work, held, (face.surface(), uv), grow.hi, &heal.over)
+}
+
+/// Whether `s` over `uv`, halved by turns along `u` and `v`, stands clear of the box `over` of
+/// the frame `held` by more than `grow` in every part ([`split_wall_apart`]).
+fn parts_apart(
+    work: &mut Work<'_, '_>,
+    held: Held,
+    (s, uv): (&Surface, Extent2d),
+    grow: f64,
+    over: &Extent3d,
+) -> Result<bool, LocalError> {
     let mut pending = vec![(uv, 0_u8)];
     for _ in 0..32 {
         let Some((cell, depth)) = pending.pop() else {
             return Ok(true);
         };
-        work.stop.check().map_err(|_| LocalError::Stopped)?;
-        work.budget.charge(1).map_err(CurveError::Exhausted)?;
-        let (lo, mid, hi) = (cell.min(), cell.mid(), cell.max());
-        let parts = if depth % 2 == 0 {
-            [(lo.x, lo.y, mid.x, hi.y), (mid.x, lo.y, hi.x, hi.y)]
-        } else {
-            [(lo.x, lo.y, hi.x, mid.y), (lo.x, mid.y, hi.x, hi.y)]
-        };
-        for (x0, y0, x1, y1) in parts {
-            let Some(part) = Extent2d::from_bounds(x0, y0, x1, y1) else {
+        pay(work, 1)?;
+        for part in halves(&cell, depth) {
+            let Some(bounds) = part.and_then(|p| held.surface_grown(s, p, grow)) else {
                 return Ok(false);
             };
-            let Some(bounds) = held
-                .surface(face.surface(), part)
-                .and_then(|b| b.expanded(grow))
-            else {
-                return Ok(false);
-            };
-            if !bounds.are_disjoint(&heal.over, 0.0) {
+            if !bounds.are_disjoint(over, 0.0) {
                 if depth == 7 {
                     return Ok(false);
                 }
-                pending.push((part, depth + 1));
+                pending.extend(part.map(|p| (p, depth + 1)));
             }
         }
     }
     Ok(pending.is_empty())
 }
 
-/// Whether a curve fitted over the heal, whose box in the frame is `hull`, can still be told
-/// sound where it stands. A move that keeps a round's size heals the round and blends the edge
-/// again. The blend's rails are fitted, and the Full check takes a curve's last two control
-/// points for one where they stand within `EFF_ZERO (1 + |coordinate|)` of each other
-/// ([`scx_curve::shape_check::ShapeTest::EndPoles`]). Where that reaches the zone, points the
-/// resolution keeps apart count as one, and rails with the right place and volume fail the
-/// check (measured from `2^29` mm out, with or without a wall beside the round). Read before
-/// anything is healed, so such a place keeps the refusal it had.
+/// The two halves of `cell`: along `u` at an even `depth`, along `v` at an odd one.
+fn halves(cell: &Extent2d, depth: u8) -> [Option<Extent2d>; 2] {
+    let (lo, mid, hi) = (cell.min(), cell.mid(), cell.max());
+    if depth.is_multiple_of(2) {
+        [
+            Extent2d::from_bounds(lo.x, lo.y, mid.x, hi.y),
+            Extent2d::from_bounds(mid.x, lo.y, hi.x, hi.y),
+        ]
+    } else {
+        [
+            Extent2d::from_bounds(lo.x, lo.y, hi.x, mid.y),
+            Extent2d::from_bounds(lo.x, mid.y, hi.x, hi.y),
+        ]
+    }
+}
+
+/// The most units [`pay`] charges between two polls of the stop.
+const PAID_AT_ONCE: usize = 64;
+
+/// Polls the stop and charges `units` before they are read, in blocks of [`PAID_AT_ONCE`]: a
+/// short grant ends a long net's reading at the block it does not cover.
+fn pay(work: &mut Work<'_, '_>, units: usize) -> Result<(), LocalError> {
+    let mut left = units;
+    while left > 0 {
+        let block = left.min(PAID_AT_ONCE);
+        work.stop.check().map_err(|_| LocalError::Stopped)?;
+        work.budget
+            .charge(block as u64)
+            .map_err(CurveError::Exhausted)?;
+        left -= block;
+    }
+    Ok(())
+}
+
+/// Whether the clearance may be used for a heal whose box in the frame is `hull`: a permission
+/// kept narrow, no guarantee about a curve fitted later. A move that keeps a round's size heals
+/// the round and blends the edge again. The blend's rails are fitted, and the Full check takes a
+/// curve's last two control points for one where they stand within `EFF_ZERO (1 + |coordinate|)`
+/// of each other, its end's largest coordinate
+/// ([`scx_curve::shape_check::ShapeTest::EndPoles`]). Where that passes the zone, points the
+/// resolution keeps apart can count as one, and rails with the right place and volume have
+/// failed the check (measured from `2^29` mm out, with or without a wall beside the round). There
+/// the refusal the heal had is kept, read before anything is healed. How close a later fit puts
+/// its last two points is not known here.
 fn poles_told_apart(held: Held, hull: &Extent3d, res: Resolution) -> bool {
     held.corners(hull)
         .iter()
@@ -4064,18 +4136,46 @@ fn most_magnitudes(b: &Extent3d) -> f64 {
     lo.x.abs().max(hi.x.abs()) + lo.y.abs().max(hi.y.abs()) + lo.z.abs().max(hi.z.abs())
 }
 
+/// The most [`magnitudes`] of the control points `points`, each paid for before it is read.
+fn poles_reach<'p>(
+    work: &mut Work<'_, '_>,
+    points: impl ExactSizeIterator<Item = &'p [f64; 3]>,
+) -> Result<f64, LocalError> {
+    pay(work, points.len())?;
+    Ok(points
+        .map(|p| magnitudes(Point3::from_array(*p)))
+        .fold(0.0, f64::max))
+}
+
+/// The [`magnitudes`] of what the turned image of `c` is placed by: its origin, or the most of
+/// its control points, each a unit paid before it is read. `None` for a kind not known here.
+fn curve_reach(work: &mut Work<'_, '_>, c: &Curve) -> Result<Option<f64>, LocalError> {
+    pay(work, 1)?;
+    Ok(Some(match c {
+        Curve::Line(c) => magnitudes(c.origin()),
+        Curve::Circle(c) => magnitudes(c.frame().origin()),
+        Curve::Ellipse(c) => magnitudes(c.frame().origin()),
+        Curve::Parabola(c) => magnitudes(c.frame().origin()),
+        Curve::Hyperbola(c) => magnitudes(c.frame().origin()),
+        Curve::Nurbs(c) => poles_reach(work, c.points().iter())?,
+        _ => return Ok(None),
+    }))
+}
+
 /// What the box `hull` of the heal of `faces` planned in `plan` can be off by. In a turned frame
 /// everything the box is made of was turned in plain doubles, so each new or extended curve and
 /// each deleted face and its edges count by their own origins or control points; in world
 /// coordinates nothing was turned and the box alone counts. `None` where a curve's kind is not
-/// known or a deleted face has no box.
+/// known or a deleted face has no box. How far round its axis a turned cylinder's parameters stand
+/// does not count here: [`Held::surface`] encloses that.
 ///
 /// The box's corners are read as the frame's own coordinates: a turn keeps lengths, so no world
 /// point of the box has more than `sqrt 3` times their sum.
 ///
 /// # Errors
 ///
-/// [`LocalError::Stopped`], and the budget's defect: each edge read in a turned frame is a unit.
+/// [`LocalError::Stopped`], and the budget's defect: in a turned frame each edge, each deleted
+/// face and each control point read is a unit, paid before the reading ([`pay`]).
 fn heal_reach(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
@@ -4083,11 +4183,7 @@ fn heal_reach(
     (held, hull): (Held, &Extent3d),
 ) -> Result<Option<HealReach>, LocalError> {
     let body = work.body;
-    let record = plan
-        .records
-        .values()
-        .map(|r| r.acc.length().mm())
-        .fold(0.0, f64::max);
+    let record = plan.records.most();
     let mut over = *hull;
     if held.is_world() {
         return Ok(Some(HealReach {
@@ -4096,44 +4192,24 @@ fn heal_reach(
             record,
         }));
     }
-    let of_curve = |c: &Curve| -> Option<f64> {
-        Some(match c {
-            Curve::Line(c) => magnitudes(c.origin()),
-            Curve::Circle(c) => magnitudes(c.frame().origin()),
-            Curve::Ellipse(c) => magnitudes(c.frame().origin()),
-            Curve::Parabola(c) => magnitudes(c.frame().origin()),
-            Curve::Hyperbola(c) => magnitudes(c.frame().origin()),
-            Curve::Nurbs(c) => c
-                .points()
-                .iter()
-                .map(|p| magnitudes(Point3::from_array(*p)))
-                .fold(0.0, f64::max),
-            _ => return None,
-        })
-    };
     let mut from = 0.0_f64;
     let new = plan.edges.iter().map(|(c, ..)| c);
     for c in new.chain(plan.spokes.values().map(|(c, _)| c)) {
-        work.stop.check().map_err(|_| LocalError::Stopped)?;
-        work.budget.charge(1).map_err(CurveError::Exhausted)?;
-        let Some(c) = of_curve(c) else {
+        let Some(c) = curve_reach(work, c)? else {
             return Ok(None);
         };
         from = from.max(c);
     }
-    for f in faces.iter().filter_map(|f| body.face(*f)) {
+    for &f in faces {
+        pay(work, 1)?;
+        let f = body.face(f).ok_or_else(|| absent(f.into()))?;
         from = from.max(match f.surface() {
             Surface::Plane(s) => magnitudes(s.frame().origin()),
             Surface::Cylinder(s) => magnitudes(s.frame().origin()) + s.radius().mm(),
             Surface::Cone(s) => magnitudes(s.frame().origin()) + s.radius().mm(),
             Surface::Sphere(s) => magnitudes(s.frame().origin()) + s.radius().mm(),
             Surface::Torus(s) => magnitudes(s.frame().origin()) + s.major().mm() + s.minor().mm(),
-            Surface::Nurbs(n) => n
-                .points()
-                .points()
-                .iter()
-                .map(|p| magnitudes(Point3::from_array(*p)))
-                .fold(0.0, f64::max),
+            Surface::Nurbs(n) => poles_reach(work, n.points().points().iter())?,
             // A blend's or an offset's definition is not read here: its stored box, turned by its
             // corners, stands for the box its turned definition gave.
             _ => {
@@ -4148,13 +4224,13 @@ fn heal_reach(
             }
         });
         for u in f.uses() {
-            work.stop.check().map_err(|_| LocalError::Stopped)?;
-            work.budget.charge(1).map_err(CurveError::Exhausted)?;
             if let EdgeShape::Curve { curve, .. } = u.edge().shape() {
-                let Some(c) = of_curve(curve) else {
+                let Some(c) = curve_reach(work, curve)? else {
                     return Ok(None);
                 };
                 from = from.max(c);
+            } else {
+                pay(work, 1)?;
             }
         }
     }
@@ -12408,7 +12484,7 @@ fn apply(
             },
             ends,
         );
-        geom.accuracy = plan.records.get(&idx).cloned();
+        geom.accuracy = plan.records.get(idx).cloned();
         let id = draft.add_edge(geom).map_err(LocalDefect::Full)?;
         new_ids.push(id);
     }

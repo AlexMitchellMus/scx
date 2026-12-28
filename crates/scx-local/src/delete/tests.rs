@@ -4075,15 +4075,165 @@ fn a_split_wall_far_out_needs_the_gap_its_rounding_could_make() {
                 gap[usize::from(clear)] = mid;
             }
             assert!(gap[1] < 0.5, "{turned} {out}: {gap:?}");
-            // The arcs' own boxes cost the same wherever the body stands; the rest is the drift of
-            // wall and heal, each of at least twice the origin's coordinates.
+            // The arcs' own boxes cost the same wherever the body stands but for their rounding;
+            // the rest is the heal's drift, of at least twice the origin's coordinates as the
+            // frame has them.
             let near = *first.get_or_insert(gap[1]);
             let more = gap[1] - near;
-            assert!(more >= held.drift(4. * out), "{turned} {out}: {more:e}");
+            assert!(more >= held.drift(3.5 * out), "{turned} {out}: {more:e}");
             assert!(
                 more <= held.drift(40. * out) + 1e-12,
                 "{turned} {out}: {more:e}"
             );
         }
+    }
+}
+
+/// A cylinder's `u` is a length: scaled with its radius by a turn whose axes are a rounding off
+/// unit, a `u` of `2^40` stands at another angle, and a box of the turned cylinder missed the
+/// wall by 1.4e-4 mm (t2's case). The parts of a wall are enclosed on its own parameters, and a
+/// turned box holds the places it had.
+#[test]
+fn a_wall_many_turns_round_is_not_lost_in_a_turned_frame() {
+    let far = 1_099_511_627_776.0; // 2^40
+    let c = Cylinder::new(Frame::WORLD, mm(10.), Sense::Forward).unwrap();
+    let wall = Surface::Cylinder(c);
+    let uv = Extent2d::from_bounds(far, 0., far + 0.25, 1.).unwrap();
+    let k = 1. + 4. * f64::EPSILON;
+    let f = Frame::from_axes(
+        Point3::ORIGIN,
+        Vec3::new(0.6 * k, 0.8 * k, 0.),
+        Vec3::new(0., 0., k),
+    )
+    .unwrap();
+    let held = Held::along([*f.x(), *f.y(), *f.z()]);
+    let on = c.point(uv.min());
+    let seen = held.point(on);
+    assert!((seen.x + 7.766_927_843_743_141).abs() < 1e-13, "{seen:?}");
+    let [first, second] = super::halves(&uv, 0).map(Option::unwrap);
+    // The point is the first part's own corner, and the two share the middle.
+    for (part, at) in [
+        (first, uv.min()),
+        (first, Point2::new(first.max().x, 1.)),
+        (second, second.min()),
+        (second, uv.max()),
+    ] {
+        let p = held.point(c.point(at));
+        for b in [
+            held.surface_grown(&wall, part, 0.).unwrap(),
+            held.surface(&wall, part).unwrap(),
+        ] {
+            assert!(b.contains_point(p, 1e-13), "{p:?} {b:?}");
+            // tight still: the part is an eighth of a millimetre of arc
+            assert!(b.size().x < 0.13 && b.size().y < 0.13, "{b:?}");
+        }
+    }
+    // A heal at the point is met at any allowance; one 1e-3 mm off the wall on either side is
+    // clear by the 3e-5 asked for.
+    let body = block(&upright(), [1.; 3], Document::default());
+    let res = body.resolution();
+    let (stop, mut budget) = (Stop::new(), Budget::unlimited());
+    let mut work = planning(
+        &body,
+        (res, res.xsect().mm()),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    let mut ask = |p: Point3, grow: f64| {
+        let over = held.hull([p]).unwrap();
+        super::parts_apart(&mut work, held, (&wall, uv), grow, &over).unwrap()
+    };
+    let out = Vec3::new(on.x, on.y, 0.) * 0.1;
+    assert!(!ask(on, 3e-5));
+    assert!(!ask(on + out * 2e-5, 3e-5));
+    assert!(ask(on + out * 1e-3, 3e-5));
+    assert!(ask(on - out * 1e-3, 3e-5));
+    // no number is no allowance
+    for grow in [f64::NAN, f64::INFINITY, -1.] {
+        assert!(!ask(on + out * 1e-3, grow));
+    }
+}
+
+/// Every control point the clearance reads in a turned frame is paid and polled before it is
+/// read: a new edge's, and a deleted net's.
+#[test]
+fn a_heals_control_points_are_paid_before_they_are_read() {
+    let turned = Held::along([Vec3::new(0.6, 0.8, 0.), Vec3::new(-0.8, 0.6, 0.), Vec3::Z]);
+    let mut b = cylinder_side(Vec3::Z, Vec3::X);
+    let id = curled(&b);
+    let face = b.face(id).unwrap();
+    let net = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+    let mut poles = net.points().points().len();
+    let edges = face.uses().count();
+    let mut d = b.edit();
+    d.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    b = d.finish(&Document::default()).unwrap().0;
+    // a spline of 201 control points as a new edge
+    let n = 201_u32;
+    let points = (0..n).map(|i| [f64::from(i), 0., 0.]).collect();
+    let knots = std::iter::once(0.)
+        .chain((0..n).map(f64::from))
+        .chain([f64::from(n - 1)])
+        .collect();
+    let line = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+    let ends = b.vertices().next().unwrap().id();
+    let plan = Plan {
+        edges: vec![(
+            Curve::Nurbs(Arc::new(line)),
+            Extent1d::new(0., 200.).unwrap(),
+            [ends; 2],
+        )],
+        ..Plan::default()
+    };
+    poles += 201;
+    let res = b.resolution();
+    let hull = Extent3d::hull([Point3::new(1., 2., 4.)]).unwrap();
+    let ask = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let mut work = planning(
+            &b,
+            (res, res.xsect().mm()),
+            &mut budget,
+            stop,
+            Distances::Automatic,
+        );
+        let got = super::heal_reach(&mut work, &[id], &plan, (turned, &hull));
+        (got.map(|r| r.is_some()), budget.used())
+    };
+    let stop = Stop::new();
+    let (got, whole) = ask(u64::MAX, &stop);
+    assert!(got.unwrap());
+    // the new edge, the face and its edges, and every control point
+    assert_eq!(whole, (1 + 1 + edges + poles) as u64);
+    // The new edge's unit, then its points in blocks of 64: a grant ends at the block it does
+    // not cover.
+    for (limit, used) in [(0, 1), (1, 65), (64, 65), (65, 129), (201, 202)] {
+        let (got, spent) = ask(limit, &stop);
+        assert!(got.is_err());
+        assert_eq!(spent, used, "{limit}");
+    }
+    let (got, spent) = ask(whole - 1, &stop);
+    assert!(got.is_err() && spent == whole);
+    assert!(ask(whole, &stop).0.unwrap());
+    stop.set();
+    let (got, spent) = ask(u64::MAX, &stop);
+    assert!(matches!(got, Err(LocalError::Stopped)));
+    assert_eq!(spent, 0);
+}
+
+/// The largest record of a plan's new edges is kept as they are added, in any order.
+#[test]
+fn a_plan_keeps_the_largest_record_of_its_new_edges() {
+    let of = |x: f64| Arc::new(Recorded::measured(mm(x)).unwrap());
+    let mut plan = Plan::default();
+    assert_eq!(plan.records.most(), 0.);
+    for (i, (own, most)) in [(2e-6, 2e-6), (5e-5, 5e-5), (3e-6, 5e-5)]
+        .into_iter()
+        .enumerate()
+    {
+        plan.records.insert(i, of(own));
+        assert_eq!(plan.records.most(), most);
+        assert_eq!(plan.records.get(i).unwrap().acc.length().mm(), own);
     }
 }

@@ -227,10 +227,10 @@ fn post_in_a_pocket(
 }
 
 /// The post's lid raised or lowered, its round kept. Beside the origin the walls are clear and
-/// the body is right. `2^30` mm out the healed post's new rails fail the check, wall or no
+/// the body is right. `2^30` mm out the healed post's new rails failed the check, wall or no
 /// wall (`CurveShape`, `EndPoles`), so the clearance is not used and the move is refused, there
 /// and a little beside.
-fn moves_where_its_rails_are_sound(shape: [f64; 4], beside: Vec3) {
+fn moves_near_the_origin_only(shape: [f64; 4], beside: Vec3) {
     let doc = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&doc);
@@ -267,13 +267,13 @@ fn moves_where_its_rails_are_sound(shape: [f64; 4], beside: Vec3) {
 }
 
 #[test]
-fn a_post_beside_a_narrowing_wall_moves_where_its_new_round_can_be_told_sound() {
+fn a_post_beside_a_narrowing_wall_moves_near_the_origin_and_is_refused_far_out() {
     let shape = [-0.1, std::f64::consts::FRAC_PI_4, 0., 10.913129394111];
-    moves_where_its_rails_are_sound(shape, Vec3::new(1., 0., 0.));
+    moves_near_the_origin_only(shape, Vec3::new(1., 0., 0.));
 }
 
 #[test]
-fn a_post_beside_a_widening_wall_moves_where_its_new_round_can_be_told_sound() {
+fn a_post_beside_a_widening_wall_moves_near_the_origin_and_is_refused_far_out() {
     let shape = [0.1, 0.24, 2.4, 11.511633602682];
-    moves_where_its_rails_are_sound(shape, Vec3::new(-7.7, -3.1, 2.2));
+    moves_near_the_origin_only(shape, Vec3::new(-7.7, -3.1, 2.2));
 }
