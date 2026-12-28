@@ -278,6 +278,8 @@ fn a_boss_on_the_side_is_in_the_end_s_way_and_a_hole_is_not() {
 
 /// The work reported is the work done: one unit less runs out. The check at the end shares what is left between
 /// pairs of faces, so the least budget may be a few units more.
+///
+/// A move and a replacement also pay 15 units for reading whether the face slides (`PF10845`).
 #[test]
 fn an_end_used_up_costs_what_it_reports() {
     let end = End {
@@ -302,7 +304,7 @@ fn an_end_used_up_costs_what_it_reports() {
     });
     assert_eq!(
         costs,
-        [("move", 894, 6), ("replace", 894, 6), ("offset", 992, 6)]
+        [("move", 909, 6), ("replace", 909, 6), ("offset", 992, 6)]
     );
 }
 
