@@ -6753,7 +6753,7 @@ mod tests {
                 [g * g + bump, 0.2 + 0.5 * g]
             })
             .collect();
-        Curve2::Nurbs(std::sync::Arc::new(
+        Curve2::Nurbs(Arc::new(
             NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap(),
         ))
     }
