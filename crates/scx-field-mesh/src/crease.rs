@@ -29,7 +29,8 @@ fn dot([x, y, z]: Vec3, [a, b, c]: Vec3) -> f64 {
 
 // The size of a face, as a power of two. Dividing by it is exact unless a
 // component is so much smaller than the largest that it leaves the normal
-// doubles. The products of a face of any size then stay in range.
+// doubles. The products for a well-shaped face then neither vanish nor
+// overflow because of its size.
 fn size([a, b, c]: [Vec3; 3]) -> f64 {
     let max = [sub(b, a), sub(c, b), sub(a, c)]
         .into_iter()
