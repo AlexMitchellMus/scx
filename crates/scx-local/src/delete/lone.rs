@@ -79,8 +79,8 @@ pub(super) fn orders<T: Copy + Ord>(
     Ok(Orders::Only(starts))
 }
 
-/// Of the gaps that the faces `of` leave with `faces` deleted, the first, in the order of `of`, that at
-/// most one open band could close: the deleted faces it is left by, ascending. `None` where each could be
+/// Of the gaps that the faces `of` leave with `faces` deleted, the first, in the order of `of`, that
+/// exactly one open band could close: the deleted faces it is left by, ascending. `None` where each could be
 /// closed by two or more, or by none, and where a gap cannot be read, which the deletion itself tells.
 ///
 /// Each deleted face is walked once and each gap read once, however many of `of` lie in it. One unit of
