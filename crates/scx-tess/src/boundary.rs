@@ -562,7 +562,7 @@ fn nodes_on(a: &Side<'_>, b: &Side<'_>, wire: &Mesh, vertices: usize, zone: Leng
 /// and a seam a little round from the contact is still within the zone of the line (#644).
 ///
 /// Only a node so near that the triangle over the side has no height ([`flat_over`]): any other
-/// meshes as it is, and keeps its mesh. A vertex, or a sample of an edge that lies along the side
+/// meshes as it is. A vertex, or a sample of an edge that lies along the side
 /// from end to end (the rail between a contact and a seam 1e-4 mm on). Other samples are
 /// [`nodes_on`]'s. The node is looked at first, then the whole rim is bounded: the two chords at
 /// the node alone cannot rule out a secant between samples.
@@ -647,7 +647,7 @@ fn rim_on_line(
     let Some(edges) = rim_part(n, uses, on.ring == rim.ring, &mut pay)? else {
         return Ok(None);
     };
-    Ok(supported(edges.into_iter(), &level, zone, budget, stop)?.then_some(cut))
+    Ok(supported(edges.iter(), &level, zone, budget, stop)?.then_some(cut))
 }
 
 /// How many steps of a walk of a loop are paid for at once, with one look at the stop.
@@ -676,6 +676,21 @@ struct Told<V> {
     line: bool,
 }
 
+/// Uses next to one another in a loop, over its start too: `len` of them from use `from` on.
+#[derive(Debug, Clone)]
+struct Part<T> {
+    own: Vec<T>,
+    from: usize,
+    len: usize,
+}
+
+impl<T: Copy> Part<T> {
+    fn iter(&self) -> impl Iterator<Item = T> {
+        let turn = self.own.iter().cycle().skip(self.from);
+        turn.take(self.len).copied()
+    }
+}
+
 /// The rim's edges among the `n` uses of a loop: the whole loop, or, where the line is in it too
 /// (`shared`), the part [`round_from`] or else [`run_about`] gives. `None` where the shared loop
 /// does not have both. Every use is paid for before it is read.
@@ -684,7 +699,7 @@ fn rim_part<T: Copy, V: Ord + Copy>(
     uses: impl Iterator<Item = (T, Told<V>)>,
     shared: bool,
     pay: &mut Pay<'_>,
-) -> Result<Option<Vec<T>>, TessError> {
+) -> Result<Option<Part<T>>, TessError> {
     let mut uses = uses;
     let (mut own, mut told) = (Vec::new(), Vec::new());
     let (mut at, mut line) = (None, None);
@@ -703,20 +718,17 @@ fn rim_part<T: Copy, V: Ord + Copy>(
         }
     }
     if !shared {
-        return Ok(Some(own));
+        let len = own.len();
+        return Ok(Some(Part { own, from: 0, len }));
     }
     let (Some(at), Some(line)) = (at, line) else {
         return Ok(None);
     };
-    let part = match round_from(&told, at, line, pay)? {
+    let (from, len) = match round_from(&told, at, line, pay)? {
         Some(part) => part,
         None => run_about(&told, at, pay)?,
     };
-    Ok(Some(
-        part.into_iter()
-            .filter_map(|k| own.get(k).copied())
-            .collect(),
-    ))
+    Ok(Some(Part { own, from, len }))
 }
 
 /// Whether the triangle over the side `on` with its tip at the node `v` has no height, as
@@ -736,13 +748,13 @@ fn flat_over(on: &Side<'_>, v: u32, wire: &Mesh) -> bool {
 /// through `line`: the loop's uses there, `starts` the vertex each starts from. A rim that
 /// touches a line at a vertex of both is one loop with it (a pinch), and its own seam, beside
 /// that vertex, is still a vertex off the line (#644: a foot round 1e-4 mm from its contact).
-/// `None` where the loop passes no vertex twice about `at`.
+/// The first of them and how many. `None` where the loop passes no vertex twice about `at`.
 fn round_from<V: Ord + Copy>(
     uses: &[Told<V>],
     at: usize,
     line: usize,
     pay: &mut Pay<'_>,
-) -> Result<Option<Vec<usize>>, TessError> {
+) -> Result<Option<(usize, usize)>, TessError> {
     let n = uses.len();
     if at >= n || line >= n || at == line {
         return Ok(None);
@@ -760,7 +772,7 @@ fn round_from<V: Ord + Copy>(
         step(back, n - ahead, pay)?;
         let from = (at + n - back) % n;
         if let Some(on) = uses.get(from).and_then(|u| next.get(&u.start)) {
-            return Ok(Some((0..back + on).map(|k| (from + k) % n).collect()));
+            return Ok(Some((from, back + on)));
         }
     }
     Ok(None)
@@ -770,8 +782,12 @@ fn round_from<V: Ord + Copy>(
 /// ended by the first straight use either way. It is the arc the line touches where two sides of
 /// the face cut a round rim open. It is not the whole rim of a loop with straight pieces, and
 /// nothing past its ends is bounded: what lies there is other edges of the face, whose own
-/// chords the mesh reads.
-fn run_about<V>(uses: &[Told<V>], at: usize, pay: &mut Pay<'_>) -> Result<Vec<usize>, TessError> {
+/// chords the mesh reads. The first of the run and how many.
+fn run_about<V>(
+    uses: &[Told<V>],
+    at: usize,
+    pay: &mut Pay<'_>,
+) -> Result<(usize, usize), TessError> {
     let n = uses.len();
     let curved = |k: usize| uses.get(k % n).is_some_and(|u| u.curved);
     let (mut ahead, mut back) = (0, 0);
@@ -789,9 +805,7 @@ fn run_about<V>(uses: &[Told<V>], at: usize, pay: &mut Pay<'_>) -> Result<Vec<us
         }
         back += 1;
     }
-    Ok((0..=ahead + back)
-        .map(|k| (at + n - back + k) % n)
-        .collect())
+    Ok(((at + n - back) % n, ahead + back + 1))
 }
 
 /// Where the heights of a rim over a line are measured from, as stored, and how far that is off
@@ -855,15 +869,9 @@ impl Level {
         })
     }
 
-    /// A bound on how far a height measured here is off the height over the line, for the points
-    /// of `curve` over `interval`.
-    fn error(&self, curve: &Curve, interval: Extent1d) -> f64 {
-        let held = curve.enclose_over(interval.min(), interval.max());
-        let far = norm3_upper([
-            (held.x - Ivl::from(self.from.x)).mag(),
-            (held.y - Ivl::from(self.from.y)).mag(),
-            (held.z - Ivl::from(self.from.z)).mag(),
-        ]);
+    /// A bound on how far a height measured here is off the height over the line, for points no
+    /// farther than `far` from `from`.
+    fn error(&self, far: f64) -> f64 {
         (Ivl::from(self.shift) + Ivl::from(self.turn) * Ivl::from(far)).hi
     }
 }
@@ -874,7 +882,8 @@ impl Level {
 /// undecided bound leaves the original refusal in place, and so does a straight edge of the rim
 /// that lies along the line: two edges that run together are a spike's to mend, not a touch.
 ///
-/// Each edge costs a unit and polls the stop, a spline what its heights cost besides.
+/// Each edge costs a unit and polls the stop, a spline what its heights cost besides; how far it
+/// is from the foot is read off the same pieces.
 fn supported<'a>(
     edges: impl Iterator<Item = &'a EdgeShape>,
     level: &Level,
@@ -893,13 +902,15 @@ fn supported<'a>(
         let EdgeShape::Curve { curve, interval } = edge else {
             return Ok(false);
         };
-        let h = match curve.heights_over(*interval, level.from, level.axis, z / 4.0, budget, stop) {
-            Ok(Some(h)) => h,
+        let (from, axis) = (level.from, level.axis);
+        let read = curve.heights_and_far_over(*interval, from, axis, z / 4.0, budget, stop);
+        let (h, far) = match read {
+            Ok(Some(read)) => read,
             Err(CurveError::Exhausted(x)) => return Err(x.into()),
             Err(CurveError::Stopped) => return Err(TessError::Cancelled),
             _ => return Ok(false),
         };
-        let off = level.error(curve, *interval);
+        let off = level.error(far);
         if !off.is_finite() {
             return Ok(false);
         }
@@ -1367,6 +1378,60 @@ mod tests {
         assert!(Level::of(&up, 0.0, Vec3::Z).is_none());
     }
 
+    /// A rim that is one rational spline of 500 spans: what its heights cost is all that is asked
+    /// for besides its own unit, as how far it reaches is read off the same pieces. A unit less
+    /// runs out, and a stop is seen.
+    #[test]
+    fn a_dense_spline_rim_is_read_once() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+
+        let n = 500_u32;
+        let points: Vec<[f64; 3]> = (0..=n)
+            .map(|k| f64::from(k % n) * core::f64::consts::TAU / f64::from(n))
+            .map(|a| {
+                let (s, c) = scx_num::fmath::sin_cos(a);
+                [6.0 * c, 6.0 * s, 0.0]
+            })
+            .collect();
+        let weights = (0..=n).map(|k| f64::from(1 + k % 2)).collect();
+        let mut knots = vec![0.0];
+        knots.extend((0..=n).map(f64::from));
+        knots.push(f64::from(n));
+        let knots = KnotVector::new(1, knots).unwrap();
+        let rim = NurbsCurve::new(knots, points, Some(weights)).unwrap();
+        let curve = Curve::Nurbs(std::sync::Arc::new(rim));
+        let over = Extent1d::new(0.0, f64::from(n)).unwrap();
+        let zone = Length::from_mm(1e-5);
+        let axis = Vec3::X.normalized().unwrap();
+        let level = level(Point3::new(6.0, 1.0, 0.0), axis);
+        let mut alone = Budget::unlimited();
+        let (from, axis) = (level.from, level.axis);
+        let tol = zone.mm() / 4.0;
+        curve
+            .heights_over(over, from, axis, tol, &mut alone, &Stop::new())
+            .unwrap()
+            .unwrap();
+        assert!(alone.used() >= u64::from(n), "{}", alone.used());
+        let edge = [EdgeShape::Curve {
+            curve,
+            interval: over,
+        }];
+        let ask = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let got = supported(edge.iter(), &level, zone, &mut budget, stop);
+            (got, budget.used())
+        };
+        let whole = alone.used() + 1;
+        assert_eq!(ask(whole, &Stop::new()), (Ok(true), whole));
+        for limit in [0, 1, whole / 2, whole - 1] {
+            let (got, _) = ask(limit, &Stop::new());
+            assert!(matches!(got, Err(TessError::Exhausted { .. })), "{limit}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(ask(whole, &stop).0, Err(TessError::Cancelled));
+    }
+
     /// Uses starting at `starts`, straight where `straight` says.
     fn told(starts: &[u32], straight: &[usize]) -> Vec<Told<u32>> {
         let use_at = |(k, &start): (usize, &u32)| Told {
@@ -1387,12 +1452,12 @@ mod tests {
         // a square 0 1 2 3 whose side from 1 is met at 7 by a rim 7 8 9
         let starts = [0, 1, 7, 8, 9, 7, 2, 3];
         for (at, line) in [(3, 5), (3, 1), (4, 5), (2, 1)] {
-            assert_eq!(part(&starts, at, line), Some(vec![2, 3, 4]));
+            assert_eq!(part(&starts, at, line), Some((2, 3)));
         }
         // the loop told from another start
         let starts = [9, 7, 2, 3, 0, 1, 7, 8];
-        assert_eq!(part(&starts, 7, 1), Some(vec![6, 7, 0]));
-        assert_eq!(part(&starts, 0, 5), Some(vec![6, 7, 0]));
+        assert_eq!(part(&starts, 7, 1), Some((6, 3)));
+        assert_eq!(part(&starts, 0, 5), Some((6, 3)));
         assert_eq!(part(&[0, 1, 2, 3], 1, 3), None);
         assert_eq!(part(&starts, 1, 1), None);
     }
@@ -1404,10 +1469,10 @@ mod tests {
             let starts: Vec<u32> = (0..n).collect();
             run_about(&told(&starts, straight), at, &mut |_| Ok(())).unwrap()
         };
-        assert_eq!(run(6, 5, &[2, 3]), vec![4, 5, 0, 1]);
-        assert_eq!(run(6, 1, &[2, 3]), vec![4, 5, 0, 1]);
-        assert_eq!(run(3, 1, &[]).len(), 3);
-        assert_eq!(run(4, 2, &[0, 1, 2, 3]), vec![2]);
+        assert_eq!(run(6, 5, &[2, 3]), (4, 4));
+        assert_eq!(run(6, 1, &[2, 3]), (4, 4));
+        assert_eq!(run(3, 1, &[]).1, 3);
+        assert_eq!(run(4, 2, &[0, 1, 2, 3]), (2, 1));
     }
 
     /// A long loop is paid for before it is read, whether it is the line's own, closes at the rim's
@@ -1447,7 +1512,13 @@ mod tests {
             ("missed", None),
         ] {
             let (got, whole, _) = ask(kind, u64::MAX, usize::MAX);
-            assert_eq!(got.unwrap().map(|p| p.len()), len, "{kind}");
+            let got: Option<Vec<usize>> = got.unwrap().map(|p| p.iter().collect());
+            assert_eq!(got.as_ref().map(Vec::len), len, "{kind}");
+            // each next to the last, the rim's among them
+            for w in got.iter().flat_map(|p| p.windows(2)) {
+                assert_eq!((w[0] + 1) % n, w[1], "{kind}");
+            }
+            assert!(got.is_none_or(|p| p.contains(&(n / 2))), "{kind}");
             assert!(whole >= n as u64, "{kind}: {whole}");
             for limit in [0, 1, 65, n as u64 / 2, whole - 1] {
                 let (got, used, read) = ask(kind, limit, usize::MAX);
@@ -1465,7 +1536,7 @@ mod tests {
                     continue;
                 }
                 let (got, used, read) = ask(kind, u64::MAX, after);
-                assert_eq!(got, Err(TessError::Cancelled), "{kind} {after}");
+                assert_eq!(got.err(), Some(TessError::Cancelled), "{kind} {after}");
                 assert!(used <= (after * BLOCK) as u64, "{kind} {after}: {used}");
                 assert!(read <= after * BLOCK, "{kind} {after}: {read} read");
             }
