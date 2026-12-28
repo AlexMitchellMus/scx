@@ -2134,6 +2134,144 @@ fn a_translated_seam_leaves_a_divider_on_the_bevel() {
     }
 }
 
+/// `body` with its conical faces cut by the plane y = 0, in which the round wall's seam lies.
+fn cones_cut_on_the_seam(body: &Brep) -> Brep {
+    let cones: Vec<FaceId> = body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cone(_)))
+        .map(|f| f.id())
+        .collect();
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap(),
+    ));
+    with_cx(|cx| scx_boolean::split_faces(body, &cones, &[scx_boolean::Tool::Surface(&plane)], cx))
+        .unwrap()
+        .body
+}
+
+/// Under both kinds of proof.
+fn in_both(mut f: impl FnMut(&mut Cx<'_>)) {
+    for proofs in [scx_num::cert::Proofs::Prove, scx_num::cert::Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        let (d, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+        f(&mut Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace));
+    }
+}
+
+fn solid_and_clean(b: &Brep) {
+    let check = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+    assert!(check.is_clean(), "{check:?}");
+    assert_eq!(check.class, Class::Solid);
+}
+
+/// A post beveled at both rims, both bevels cut in two on the wall's seam: the moved wall leaves
+/// the corners at both ends of the seam, and each end goes on to its own rim. The post without
+/// the cuts, moved away from its seam, has the same volume; the history names each rim's two
+/// pieces and every face. The pin builds the move towards +y, with two more edges as here.
+#[test]
+fn a_seam_leaves_the_dividers_of_the_bevels_at_both_its_ends() {
+    use scx_num::math::Affine;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    let q = Point2::new;
+    let profile = [
+        q(0., 0.),
+        q(9.25, 0.),
+        q(10., 0.75),
+        q(10., 16.25),
+        q(9.25, 17.),
+        q(0., 17.),
+    ];
+    let sides = profile
+        .iter()
+        .zip(profile.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let whole = with_cx(|cx| {
+        let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+        scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx)
+            .unwrap()
+            .body
+    });
+    let cut = cones_cut_on_the_seam(&whole);
+    assert_eq!(cut.faces().len(), whole.faces().len() + 2);
+    let wall = |b: &Brep, by: Vec3| {
+        let wall = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let to = wall.surface().transformed(&Affine::translation(by));
+        (wall.id(), to.unwrap().0)
+    };
+    in_both(|cx| {
+        for d in [0.01, 0.12, 0.5] {
+            let want = vol(&replace(&whole, &[wall(&whole, Vec3::X * d)]).unwrap().body);
+            for way in [Vec3::Y, -Vec3::Y] {
+                let moved = replace_faces(&cut, &[wall(&cut, way * d)], cx).unwrap();
+                solid_and_clean(&moved.body);
+                close(vol(&moved.body), want);
+                assert_eq!(moved.body.edges().len(), cut.edges().len() + 2);
+                for f in cut.faces() {
+                    assert_eq!(moved.changes.faces.kept(f.id()), [f.id()]);
+                }
+                let pieces: Vec<_> = cut
+                    .edges()
+                    .map(|e| moved.changes.edges.kept(e.id()))
+                    .collect();
+                assert_eq!(pieces.iter().filter(|p| p.len() == 2).count(), 2);
+                let named: std::collections::BTreeSet<_> = pieces.into_iter().flatten().collect();
+                assert!(moved.body.edges().all(|e| named.contains(&e.id())));
+            }
+        }
+    });
+}
+
+/// A post with a notch in its rim, 2 degrees from the wall's seam: the wall and both caps move
+/// over the notch as one, so that every face round the seam's old end goes with it, and still
+/// the seam ends on the notch's floor. The volume is the post's less the notch's lens.
+#[test]
+fn a_carried_seam_ends_where_the_outline_is_and_not_where_the_move_took_it() {
+    let post = with_cx(|cx| {
+        scx_make::cylinder(&frame_at(0.0, 1.0), mm(10.0), mm(17.0), cx)
+            .unwrap()
+            .body
+    });
+    let (s, c) = scx_num::fmath::sin_cos(9_f64.to_radians());
+    let at = Point3::new(10. * c, 10. * s, 10.);
+    let tool = with_cx(|cx| {
+        let f = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+        scx_make::cylinder(&f, mm(1.2), mm(10.), cx).unwrap().body
+    });
+    let body = with_cx(|cx| {
+        scx_boolean::boolean(&post, &tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let faces: Vec<FaceId> = body
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Cylinder(c) => c.radius().mm() > 5.,
+            _ => (f.uses().next().unwrap().start().point().z - 10.).abs() > 1.,
+        })
+        .map(|f| f.id())
+        .collect();
+    assert_eq!(faces.len(), 3);
+    in_both(|cx| {
+        for d in [0.5, 1.] {
+            let by = scx_local::Motion::Translate(Vec3::Y * d);
+            let moved = scx_local::move_faces(&body, &faces, by, cx).unwrap().body;
+            solid_and_clean(&moved);
+            let apart = (at.x * at.x + (at.y - d) * (at.y - d)).sqrt();
+            close(
+                vol(&moved),
+                1700. * PI - 7. * discs_overlap(10., 1.2, apart),
+            );
+        }
+    });
+}
+
 /// A cylindrical post with a conical chamfer. Move either wall
 /// transversely. By rotational symmetry the volume must be the same
 /// as when moving along the original seam's radial direction.
