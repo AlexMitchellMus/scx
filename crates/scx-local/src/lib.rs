@@ -107,7 +107,7 @@ pub use defeature::{Feature, FeatureBody, Separated, defeature, separate};
 pub use delete::{
     ChordEnds, DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, Rebuild, chord_ends,
     delete_faces, delete_faces_within, delete_picks_alone, delete_picks_and_ends, name_ends_left,
-    stands_in_reach, wall_range,
+    one_band_alone, stands_in_reach, wall_range,
 };
 pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
 pub use draft::{
