@@ -30,6 +30,10 @@ const ROUNDING: f64 = 1e-12;
 /// lengths, which overflow above about 1e61 and lose their digits below about 1e-61.
 const PLAIN: core::ops::RangeInclusive<f64> = 1e-60..=1e60;
 
+/// The radius below which its square has lost digits, or is 0: the ball is then measured again,
+/// by [`Ball::about`].
+const LEAST_SQUARED: f64 = 1e-145;
+
 /// The power of two that is near `size`, the largest coordinate, or 0 where the coordinates
 /// need no scale: `size` is in [`PLAIN`], is 0 or is not finite.
 fn exponent(size: f64) -> i64 {
@@ -62,27 +66,50 @@ impl Ball {
     /// Points whose largest coordinate is above 1e60 or below 1e-60 are scaled by a power of two
     /// first, to avoid overflow and underflow from the overall scale. `None` also when a
     /// coordinate of the centre or the radius is larger than [`f64::MAX`]. Below about 1e-307 a
-    /// double has fewer digits, and the radius is larger by up to three of the least doubles.
+    /// double has fewer digits, and the radius can be larger by up to three of the least doubles,
+    /// but not than that of the ball about the first point. Points that differ by less than about
+    /// 1e-145 of their largest coordinate have the ball about the first point.
     #[must_use]
     pub fn enclosing(points: &[Point3]) -> Option<Ball> {
         // One block of memory: a list that grows point by point is slower.
         let mut p = points.to_vec();
         p.retain(|q| q.is_finite());
         let exp = exponent(p.iter().map(|q| q.max_dimension()).fold(0.0, larger));
-        if exp == 0 {
-            return Self::smallest(p);
-        }
-        for q in &mut p {
-            *q = scaled(*q, -exp);
+        if exp != 0 {
+            for q in &mut p {
+                *q = scaled(*q, -exp);
+            }
         }
         let near = Self::smallest(p)?;
+        if near.radius < LEAST_SQUARED {
+            // The squares, and at a scale the points too, lose or miss a distance that the points
+            // as given have.
+            return Self::about(points);
+        }
+        if exp == 0 {
+            return Some(near);
+        }
         let mut ball = near.scaled(exp);
         if ball.scaled(-exp) != near {
             // The scale moved each coordinate of the centre and the radius by less than the
             // least double. So a point is outside by less than three of them.
             ball.radius += f64::from_bits(3);
+            // Those three can be more than the least ball itself.
+            if let Some(first) = Self::about(points).filter(|b| b.radius < ball.radius) {
+                ball = first;
+            }
         }
         (ball.center.is_finite() && ball.radius.is_finite()).then_some(ball)
+    }
+
+    /// The ball about the first finite point of `points` that reaches the farthest of them. No
+    /// square in it overflows or vanishes: each difference has a scale of its own.
+    #[cold]
+    fn about(points: &[Point3]) -> Option<Self> {
+        let mut finite = points.iter().filter(|q| q.is_finite());
+        let center = *finite.next()?;
+        let radius = finite.map(|&q| length_up(q - center)).fold(0.0, larger);
+        Some(Self { center, radius })
     }
 
     /// The ball times two to the power `exp`.
@@ -227,6 +254,19 @@ fn with_center(center: Point3, r: &[Point3]) -> Ball {
 fn farthest2(center: Point3, r: &[Point3]) -> f64 {
     let squares = r.iter().map(|q| q.distance_squared(center));
     squares.fold(0.0, larger)
+}
+
+/// The length of `v` at any size, to its last bits. Where the double nearest to it is below it
+/// because doubles have fewer digits there, the next one.
+fn length_up(v: Vec3) -> f64 {
+    let exp = exponent(v.max_dimension());
+    let length = scaled(v.to_point(), -exp).to_vec().length();
+    let back = scale_by_pow2(length, exp);
+    if scale_by_pow2(back, -exp) < length {
+        back.next_up()
+    } else {
+        back
+    }
 }
 
 /// The larger of the two, or `a` where `b` is a NaN. It is faster than [`f64::max`], which also
@@ -432,6 +472,69 @@ mod tests {
         let ball = Ball::enclosing(&[a, b]).unwrap();
         assert_eq!((ball.center.x, ball.radius), (2.0 * least, 2.0 * least));
         assert_eq!(Ball::enclosing(&[b]).unwrap().radius, 0.0);
+    }
+
+    /// Points that are close together for their distance from the origin, where the square of
+    /// their distance vanishes or keeps few digits: the radius is still their distance, in either
+    /// order, and also where the scale takes the difference away.
+    #[test]
+    fn a_distance_whose_square_vanishes_is_still_the_radius() {
+        for (x, y) in [
+            (1e200, 100.0),
+            (1e300, 1e138),
+            (1e300, 1.1e138),
+            (1e300, 1e-20),
+            (-1e308, 1e-300),
+            (1.0, 1e-170),
+            (1.0, 1e-161),
+            (1e-60, 1e-300),
+        ] {
+            for z in [0.0, x, -0.3 * x] {
+                let (a, b) = (Point3::new(x, 0.0, z), Point3::new(x, y, z));
+                let c = Point3::new(x, 0.5 * y, z);
+                for p in [vec![a, b], vec![b, a], vec![c, b, a], vec![a, c, a, b]] {
+                    let ball = Ball::enclosing(&p).unwrap();
+                    assert!(p.contains(&ball.center), "{x:e} {y:e}: {ball:?}");
+                    let far = ball.center.y.max(y - ball.center.y);
+                    assert!(
+                        (ball.radius - far).abs() <= 1e-15 * far,
+                        "{x:e} {y:e}: {ball:?}, not {far:e}"
+                    );
+                }
+                for n in 1..4 {
+                    let ball = Ball::enclosing(&vec![b; n]).unwrap();
+                    assert_eq!((ball.center, ball.radius), (b, 0.0));
+                }
+            }
+        }
+        // the control: the same two points at the origin have the least ball
+        for y in [100.0, 1e138, 1.1e138, 1e-20, 1e-300] {
+            for p in [[0.0, y], [y, 0.0]] {
+                let ball = Ball::enclosing(&p.map(|y| Point3::new(0.0, y, 0.0))).unwrap();
+                assert!(
+                    (ball.radius - 0.5 * y).abs() <= 1e-15 * y,
+                    "{y:e}: {ball:?}"
+                );
+            }
+        }
+    }
+
+    /// Among the least doubles the radius is not larger than that of the ball about the first
+    /// point, rounded up.
+    #[test]
+    fn the_ball_of_the_least_doubles_is_not_larger_than_the_one_about_a_point() {
+        let least = f64::from_bits(1);
+        let at = |x: f64, y: f64| Point3::new(x * least, y * least, 0.0);
+        for (p, most) in [
+            (vec![at(0.0, 0.0), at(0.0, 1.0)], 1.0),
+            (vec![at(0.0, 1.0), at(0.0, 0.0)], 1.0),
+            (vec![at(0.0, 0.0), at(1.0, 1.0)], 2.0),
+            (vec![at(3.0, 0.0), at(0.0, 0.0), at(3.0, 0.0)], 3.0),
+        ] {
+            let ball = Ball::enclosing(&p).unwrap();
+            assert!(ball.radius <= most * least, "{p:?}: {ball:?}");
+            assert!(p.iter().all(|&q| ball.holds(q)), "{p:?}: {ball:?}");
+        }
     }
 
     /// Points times a power of two have the ball times that power, to rounding, where products of
