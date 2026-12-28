@@ -2375,6 +2375,84 @@ mod closing_arcs {
         assert!(lost > 0);
     }
 
+    /// The lens turned: its walls' stored centres decide on a leaning axis too, up the pull,
+    /// along the gap and along the chord, whichever wall comes first. A single wall in two
+    /// pieces (gap 0) closes everywhere.
+    #[test]
+    fn a_leaning_lens_is_no_cone() {
+        let p = Point2::new;
+        let lens = |gap: f64, frame: &Frame, turned: bool| {
+            let (a, b) = (p(0.0, -5.0), p(0.0, 5.0));
+            let mut outline = vec![
+                Segment::arc(p(-gap / 2.0, 0.0), a, b, Sense::Forward),
+                Segment::arc(p(gap / 2.0, 0.0), b, a, Sense::Forward),
+            ];
+            if turned {
+                outline.reverse();
+            }
+            let region = Region::new(outline, vec![], doc().resolution()).unwrap();
+            let span = Span::new(mm(0.0), mm(10.0));
+            with_cx(|cx| scx_make::extrude(&region, frame, span, cx))
+                .unwrap()
+                .body
+        };
+        let mut one_stored = 0;
+        for (z, x) in [
+            (Vec3::new(0.6, 0.0, 0.8), Vec3::Y),
+            (Vec3::new(0.3, -0.5, 0.8), Vec3::new(0.2, 1.0, 0.1)),
+        ] {
+            let axes = Frame::new(Point3::ORIGIN, z, x).unwrap();
+            for n in [0, 23, 29, 30] {
+                let far = if n == 0 { 0.0 } else { f64::from(1_u32 << n) };
+                for along in [axes.z(), axes.x(), axes.y()] {
+                    let o = Point3::ORIGIN + along.as_vec() * far;
+                    let frame = Frame::new(o, z, x).unwrap();
+                    for gap in [0.0, 1e-7, 4e-7, 1e-6, 2.1e-5] {
+                        for turned in [false, true] {
+                            let body = lens(gap, &frame, turned);
+                            let walls: Vec<_> = body
+                                .faces()
+                                .filter_map(|f| match f.surface() {
+                                    Surface::Cylinder(c) => {
+                                        let c = c.frame();
+                                        Some((f.id(), c.origin(), c.z().as_vec()))
+                                    }
+                                    _ => None,
+                                })
+                                .collect();
+                            assert_eq!(walls.len(), 2);
+                            let picked = [walls[0].0, walls[1].0];
+                            let (plane, slope) = (Plane::new(frame), fmath::atan(0.5));
+                            let got = draft(&body, &picked, &plane, frame.z(), slope);
+                            let tag = format!("{n} {along:?} {gap} {turned}: {walls:?}");
+                            assert_eq!(walls[0].2, walls[1].2, "{tag}");
+                            if walls[0].1 != walls[1].1 {
+                                assert!(
+                                    matches!(got, Err(ref e) if !matches!(e, LocalError::Defect(_))),
+                                    "{tag}: {got:?}"
+                                );
+                                continue;
+                            }
+                            // the gap is in no number of the body
+                            one_stored += usize::from(gap != 0.0);
+                            assert!(gap == 0.0 || n == 30, "{tag}");
+                            let body = got.unwrap_or_else(|e| panic!("{tag}: {e:?}")).body;
+                            assert_eq!(body.faces().len(), 3, "{tag}");
+                            assert_eq!(over_the_foot(&body, &frame), 1, "{tag}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(one_stored > 0);
+    }
+
+    /// How many vertices of `body` stand over its foot in the plane of `frame`.
+    fn over_the_foot(body: &Brep, frame: &Frame) -> usize {
+        let up = |p: Point3| (p - frame.origin()).dot(frame.z().as_vec());
+        body.vertices().filter(|v| up(v.point()) > 5.0).count()
+    }
+
     /// A boss closes on its plate and a post round a void its cone clears; the walls of a hole
     /// do not close over a pin that stands in it, nor a post over a void in its shoulder.
     #[test]

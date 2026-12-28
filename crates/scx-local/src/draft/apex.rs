@@ -28,6 +28,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_num::predicates::cross_is_zero;
 use scx_num::union_find::{join, root};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -315,27 +316,16 @@ type Closed = ([VertexId; 2], Point3, Axis);
 
 impl Axis {
     /// Whether the two are one line by their stored numbers: one direction, either way round,
-    /// and no separation square to it that the numbers show. Two that are merely as close as
-    /// roundings of one centre could have left them are two: nothing in the body says that they
-    /// were one. Along `z` this is `x` and `y` equal, wherever on the axis each centre stands.
+    /// and a separation that is exactly along it. Two that are merely as close as roundings of
+    /// one centre could have left them are two: nothing in the body says that they were one.
+    /// Along `z` this is `x` and `y` equal, wherever on the axis each centre stands.
     ///
-    /// On a leaning axis a centre far along it blurs the separation. No blur over a thousandth
-    /// of `zone` is taken for none.
-    fn is_one_with(&self, other: &Self, zone: f64) -> bool {
-        if other.z != self.z && other.z != -self.z {
-            return false;
-        }
-        let (a, b) = (self.o, other.o);
-        let w = Vec3::new(
-            Ivl::difference(b.x, a.x),
-            Ivl::difference(b.y, a.y),
-            Ivl::difference(b.z, a.z),
-        );
-        // as long as the separation, the direction being unit
-        let aside = w.cross(self.z.map(Ivl::from));
-        [aside.x, aside.y, aside.z]
-            .iter()
-            .all(|c| c.mig() == 0.0 && c.mag() <= NIL * zone)
+    /// The cross product is decided from the stored numbers with all their residuals, so it is
+    /// shown to be zero, not only not told from it: how far along a leaning axis a centre stands
+    /// neither joins two axes nor parts one.
+    fn is_one_with(&self, other: &Self) -> bool {
+        (other.z == self.z || other.z == -self.z)
+            && (other.o == self.o || cross_is_zero(self.o, other.o, self.z))
     }
 }
 
@@ -457,7 +447,6 @@ fn walls(
             &closed,
             d.dir,
             [along, across].map(|w| w.min(ONE * zone)),
-            zone,
             read,
         )?,
         lines,
@@ -473,7 +462,6 @@ fn tips(
     arcs: &[Closed],
     dir: Vec3,
     within: [f64; 2],
-    zone: f64,
     read: &Reading<'_>,
 ) -> Option<BTreeMap<VertexId, (VertexId, Point3)>> {
     let mut at = BTreeMap::new();
@@ -504,7 +492,7 @@ fn tips(
         let up = off.dot(dir);
         if up.abs() > within[0]
             || (off - dir * up).length() > within[1]
-            || !axes.get(&ends[0])?.is_one_with(axis, zone)
+            || !axes.get(&ends[0])?.is_one_with(axis)
         {
             return None;
         }
@@ -817,17 +805,16 @@ mod tests {
     }
 
     /// Two stored axes are one line only where their numbers say so: a separation of one step of
-    /// a coordinate is one, and where along an axis its centre stands says nothing (t2 1359D).
+    /// a coordinate is one, and where along an axis its centre stands says nothing (t2 1359D, 1359S).
     #[test]
     fn axes_a_step_apart_are_two() {
-        let zone = Document::default().resolution().zone().mm();
         let axis = |x: f64, y: f64, h: f64, z: Vec3| Axis {
             o: Point3::new(x, y, h),
             z,
         };
         let one = |a: Axis, b: Axis| {
-            let got = a.is_one_with(&b, zone);
-            assert_eq!(b.is_one_with(&a, zone), got);
+            let got = a.is_one_with(&b);
+            assert_eq!(b.is_one_with(&a), got);
             got
         };
         let (n22, n24, n29) = (4_194_304.0, 16_777_216.0, 536_870_912.0);
@@ -845,23 +832,24 @@ mod tests {
                 }
             }
         }
-        // a leaning axis: itself, a step beside itself, and a centre too far along to tell
+        // a leaning axis: itself, a step beside itself, and a centre far along it, both where the
+        // stored numbers are exactly on it and where they were rounded off it
         let lean = Vec3::new(0.6, 0.0, 0.8);
-        let at = |k: f64| Point3::new(1.0 + 0.6 * k, 2.0, 3.0 + 0.8 * k);
-        let own = Axis {
-            o: at(0.0),
-            z: lean,
-        };
+        let at = |k: f64| axis(1.0 + 0.6 * k, 2.0, 3.0 + 0.8 * k, lean);
+        let own = at(0.0);
         assert!(one(own, own) && one(own, Axis { o: own.o, z: -lean }));
-        let beside = Point3::new(own.o.x, own.o.y.next_up(), own.o.z);
-        assert!(!one(own, Axis { o: beside, z: lean }));
-        assert!(!one(
-            own,
-            Axis {
-                o: at(n29),
-                z: lean
+        assert!(!one(own, axis(1.0, 2.0_f64.next_up(), 3.0, lean)));
+        assert!(one(own, at(n29)) && !one(own, at(1.0 / 3.0)));
+        // one step of X beside the axis, at its origin and 2^23 along it, where an interval of
+        // the cross product holds zero (t2 1359S)
+        let step = 1.0 / f64::from(1_u32 << 30);
+        for k in [0.0, 2.0 * n22] {
+            for z in [lean, -lean] {
+                let first = axis(0.0, 0.0, 0.0, lean);
+                assert!(one(first, axis(0.6 * k, 0.0, 0.8 * k, z)));
+                assert!(!one(first, axis(0.6 * k + step, 0.0, 0.8 * k, z)));
             }
-        ));
+        }
         let turned = Vec3::new(0.6_f64.next_up(), 0.0, 0.8);
         assert!(!one(
             own,
