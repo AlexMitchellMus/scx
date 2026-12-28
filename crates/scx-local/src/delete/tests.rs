@@ -4243,6 +4243,7 @@ fn a_plan_keeps_the_largest_record_of_its_new_edges() {
 #[test]
 fn a_bands_end_is_the_place_that_moves_its_junctions_least() {
     use super::least_moved;
+    type Case<'a> = (&'a [(f64, Point3)], Option<Point3>);
     let (tol, p) = (2e-5, |x: f64| Point3::new(x, 0., 0.));
     let ask = |near: &[(f64, Point3)], limit, stop: &Stop| {
         let mut budget = Budget::new(limit);
@@ -4254,7 +4255,7 @@ fn a_bands_end_is_the_place_that_moves_its_junctions_least() {
     let again = (1. + 1e-6, p(1e-6));
     // another place as good as the first
     let alike = (1. + 5e-5, p(2.));
-    let cases: [(&[(f64, Point3)], Option<Point3>); 7] = [
+    let cases: [Case<'_>; 7] = [
         (&[], None),
         (&[near], Some(near.1)),
         (&[near, far], Some(near.1)),

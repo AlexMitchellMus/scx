@@ -158,3 +158,31 @@ fn a_blend_round_a_bend_is_no_last_piece_of_the_one_before() {
     assert!((end.at - Point3::new(5.0, 15.0, 20.0)).length() < 1e-6);
     assert!((end.setbacks[0] - 1.0).abs() < 1e-6 && (end.setbacks[1] - 1.0).abs() < 1e-6);
 }
+
+/// A blend a hundredth of a millimetre long, from a corner to where the edge goes on round a bend, has
+/// its square end there as a long one has: how short its rails are takes nothing from the end.
+#[test]
+fn a_very_short_blend_has_its_square_end() {
+    let side = vec![
+        line([0.0, 9.99], [10.0, 9.99]),
+        line([10.0, 9.99], [10.0, 15.0]),
+        line([10.0, 15.0], [5.0, 15.0]),
+        arc([5.0, 10.0], 5.0, FRAC_PI_2, FRAC_PI_2),
+        line([0.0, 10.0], [0.0, 9.99]),
+    ];
+    let b = extrude_xy(side, Vec::new(), 0.0, 20.0);
+    for size in [
+        (Size::Chamfer(Chamfer::Equal(mm(1.0))), Section::Chord),
+        (Size::Radius(mm(1.0)), Section::Circle),
+    ] {
+        let case = format!("{:?}", size.1);
+        let (got, made) = put(&b, vec![edge_at(&b, [0.0, 9.995, 20.0])], size);
+        let found = read(&got);
+        let [end] = found.as_slice() else {
+            panic!("{case}: {found:?}");
+        };
+        assert!(made.contains(&end.blend), "{case}: {end:?}");
+        let at = Point3::new(0.0, 10.0, 20.0);
+        assert!((end.at - at).length() < 1e-6, "{case}: {end:?}");
+    }
+}

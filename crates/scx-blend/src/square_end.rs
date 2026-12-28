@@ -248,6 +248,15 @@ fn whole(
     Ok(Some(found.unwrap_or(one)))
 }
 
+/// How far along `n`, a flat's normal, an edge goes that sets out from the flat along the unit `way`: a
+/// part of its way, by sign to the one side or the other. `None` where that is no more than `tol` over
+/// all of its length `long`: the edge leaves the flat smoothly. So the two edges a round ends in leave
+/// the round's own support, which is no end of it, and to which side is rounding alone.
+fn leads_off(way: Vec3, long: f64, n: Vec3, tol: f64) -> Option<f64> {
+    let off = way.dot(n);
+    (off.abs() * long > tol).then_some(off)
+}
+
 /// `end` read as a square end of `blend` (module docs). The work is that of reading a curved support's
 /// surface, at the tip alone; a plane's costs none.
 fn read(
@@ -290,8 +299,8 @@ fn read(
         last = last.next();
     }
     let feet = [last.end().id(), first.start().id()];
-    // the rail that ends at each foot: the support across it, and the way it leaves
-    let mut rails: [Option<(FaceId, Vec3)>; 2] = [None; 2];
+    // the rail that ends at each foot: the support across it, and to which side of the end it leaves
+    let mut rails: [Option<(FaceId, f64)>; 2] = [None; 2];
     for (foot, rail) in feet.iter().zip(&mut rails) {
         let Some(vertex) = body.vertex(*foot) else {
             return Ok(None);
@@ -301,9 +310,10 @@ fn read(
             if !fins.contains(&blend) || fins.contains(&end) {
                 continue;
             }
+            let long = e.start().point().distance(e.end().point());
             let (Some(&on), Some(back)) = (
                 fins.iter().find(|&&f| f != blend),
-                leaving(body, e.id(), *foot),
+                leaving(body, e.id(), *foot).and_then(|way| leads_off(way, long, n, tol)),
             ) else {
                 return Ok(None);
             };
@@ -315,10 +325,10 @@ fn read(
     let [Some((a, back)), Some((b, other))] = rails else {
         return Ok(None);
     };
-    if a == b || back.dot(n) * other.dot(n) <= 0.0 {
+    if a == b || back * other <= 0.0 {
         return Ok(None);
     }
-    let away = if back.dot(n) > 0.0 { -n } else { n };
+    let away = if back > 0.0 { -n } else { n };
     // The vertex the sharp edge goes on from, from the first foot on. All of the end up to there lies
     // on that support's surface, so on a plane the walk stops at the first corner that does not: a
     // wide face beside the blend is passed by at a look. The surfaces are read only where some edge
@@ -482,4 +492,33 @@ fn natural_normal(
     Ok(surface
         .normal(foot, [Approach::Above; 2])
         .map(UnitVec3::as_vec))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::leads_off;
+    use scx_num::vector3d::Vec3;
+
+    /// The limit is what an edge gains on the flat over its own length. The same small angle counts on
+    /// a long edge and is smooth on a short one, and a very short edge square to the flat counts.
+    #[test]
+    fn an_edge_leads_off_a_flat_by_more_than_the_resolution_over_its_length() {
+        let tol = 2e-5;
+        let way = |angle: f64| {
+            Vec3::X * scx_num::fmath::cos(angle) + Vec3::Z * scx_num::fmath::sin(angle)
+        };
+        for (angle, long, off) in [
+            (1.01e-4, 0.2, true),
+            (0.99e-4, 0.2, false),
+            (0.99e-4, 2.0, true),
+            (core::f64::consts::FRAC_PI_2, 1e-4, true),
+            (0.0, 1e3, false),
+        ] {
+            for side in [1.0, -1.0] {
+                let got = leads_off(way(side * angle), long, Vec3::Z, tol);
+                assert_eq!(got.is_some(), off, "{angle} over {long}");
+                assert!(got.is_none_or(|x| x * side > 0.0), "{angle} over {long}");
+            }
+        }
+    }
 }

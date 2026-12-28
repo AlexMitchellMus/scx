@@ -3,6 +3,7 @@
 //! it ended in, so the gap runs over five faces: the drum's wall, two stops, the cap and the cut.
 //! The sharp rim comes back between the wall and the cap (row PF11365: it was drawn between the
 //! two stops, across the body and out of it).
+//! Beside it, what else a deletion on such a drum closes over.
 use super::bar::in_both;
 use super::*;
 use scx_boolean::{BooleanOp, boolean};
@@ -11,22 +12,28 @@ use scx_boolean::{BooleanOp, boolean};
 /// rectangle, integrated over Y.
 const STOCK: f64 = 5_809.175_447_6;
 
+/// A block of 20 by 23.75 by 19 about the origin cut to a drum of radius `r`, 17 long about `centre`,
+/// that leans by `lean` along `way`, X or Y.
+fn drum_in_block((lean, way): (f64, Vec3), centre: Point3, r: f64, cx: &mut Cx<'_>) -> Brep {
+    let (s, c) = scx_num::fmath::sin_cos(lean);
+    let axis = Vec3::Z * c - way * s;
+    let at = Frame::new(centre - axis * 8.5, axis, way * c + Vec3::Z * s).unwrap();
+    let drum = scx_make::cylinder(&at, mm(r), mm(17.), cx).unwrap().body;
+    let sides = [mm(20.), mm(23.75), mm(19.)];
+    let block = scx_make::block(&frame(-10., -11.875, -9.5), sides, cx)
+        .unwrap()
+        .body;
+    boolean(&block, &drum, BooleanOp::Intersect, cx)
+        .unwrap()
+        .body
+}
+
 /// The drum's rim rounded, `tool` taken off where one of the flats is, and the round deleted:
 /// a sound solid with the volume `STOCK` less `taken`, and the faces, edges and vertices of the
 /// stock with the same cut and no round.
 fn comes_back_sharp(tool: impl Fn(&mut Cx<'_>) -> Brep, taken: f64) {
     in_both(|cx| {
-        let (s, c) = scx_num::fmath::sin_cos(-0.05);
-        let foot = Point3::new(0.5 - 8.5 * s, 2., 0.4 - 8.5 * c);
-        let at = Frame::new(foot, Vec3::new(s, 0., c), Vec3::new(c, 0., -s)).unwrap();
-        let drum = scx_make::cylinder(&at, mm(10.6), mm(17.), cx).unwrap().body;
-        let sides = [mm(20.), mm(23.75), mm(19.)];
-        let block = scx_make::block(&frame(-10., -11.875, -9.5), sides, cx)
-            .unwrap()
-            .body;
-        let stock = boolean(&block, &drum, BooleanOp::Intersect, cx)
-            .unwrap()
-            .body;
+        let stock = drum_in_block((0.05, Vec3::X), Point3::new(0.5, 2., 0.4), 10.6, cx);
         let corner = Point3::new(0.075, 11.85, 8.89);
         // the round of the arc from the corner to the far wall, and its small flat at the corner
         let to_the_wall = |e: &scx_brep::Edge<'_>| {
@@ -101,18 +108,7 @@ fn a_rim_comes_back_sharp_where_a_notch_took_the_rounds_flat_end() {
 #[test]
 fn a_side_deleted_beside_a_chamfer_ends_on_the_drum_past_it() {
     in_both(|cx| {
-        let (s, c) = scx_num::fmath::sin_cos(0.2);
-        let axis = Vec3::new(0., -s, c);
-        let foot = Point3::new(0.5, 0.5, 0.4) - axis * 8.5;
-        let at = Frame::new(foot, axis, Vec3::new(0., c, s)).unwrap();
-        let drum = scx_make::cylinder(&at, mm(12.5), mm(17.), cx).unwrap().body;
-        let sides = [mm(20.), mm(23.75), mm(19.)];
-        let block = scx_make::block(&frame(-10., -11.875, -9.5), sides, cx)
-            .unwrap()
-            .body;
-        let stock = boolean(&block, &drum, BooleanOp::Intersect, cx)
-            .unwrap()
-            .body;
+        let stock = drum_in_block((0.2, Vec3::Y), Point3::new(0.5, 0.5, 0.4), 12.5, cx);
         let straight = |e: &scx_brep::Edge<'_>| {
             let ends = [e.start().point(), e.end().point()];
             ends.iter().all(|p| (p.x - 10.).abs() < 1e-6 && p.y < 0.)
@@ -136,5 +132,52 @@ fn a_side_deleted_beside_a_chamfer_ends_on_the_drum_past_it() {
         let made = direct::delete_faces(&body, &[side], cx).unwrap().body;
         let error = valid(&made, cx) - 7_618.746_460;
         assert!(error.abs() < 1e-5, "{error}");
+    });
+}
+
+/// The straight edge between the drum's leaning cap and the block's top is rounded, and the round
+/// deleted. At some radii the cap, a support of the round, was read as the round's end and went with
+/// it, for the arcs the round ends in leave the cap smoothly. The stock comes back, by its volume.
+#[test]
+fn a_round_deleted_leaves_the_cap_it_stands_on() {
+    in_both(|cx| {
+        for (way, centre, r, volume, sizes) in [
+            (
+                Vec3::X,
+                Point3::new(0.5, 0.5, 0.4),
+                12.5,
+                7_258.928_796,
+                [0.5, 0.8],
+            ),
+            (
+                Vec3::Y,
+                Point3::new(0.5, 2., 0.4),
+                10.6,
+                5_729.373_522,
+                [2.4, 2.5],
+            ),
+        ] {
+            let stock = drum_in_block((0.2, way), centre, r, cx);
+            let on_top = |e: &scx_brep::Edge<'_>| {
+                let [a, b] = [e.start().point(), e.end().point()];
+                let inside = |p: Point3| p.to_vec().dot(way) > 0. && p.to_vec().dot(way) < 9.;
+                a.z.min(b.z) > 9.4 && (a - b).dot(way).abs() < 1e-6 && inside(a)
+            };
+            let edge = stock.edges().find(on_top).unwrap().id();
+            for size in sizes {
+                let ask = BlendAsk {
+                    edges: vec![edge],
+                    size: Size::Radius(mm(size)),
+                    section: Section::Circle,
+                };
+                let body = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
+                let new = |f: &scx_brep::Face<'_>| stock.face(f.id()).is_none();
+                let round = body.faces().find(new).unwrap().id();
+                let made = direct::delete_faces(&body, &[round], cx).unwrap().body;
+                let error = valid(&made, cx) - volume;
+                assert!(error.abs() < 1e-5, "{size}: {error}");
+                assert_eq!(made.faces().count(), stock.faces().count(), "{size}");
+            }
+        }
     });
 }
