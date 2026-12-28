@@ -4638,7 +4638,12 @@ fn ready(
                 }),
                 (Some(at), None) => Ok(EndAt::Spoke(v, *f, at)),
                 (None, Some(k)) => Ok(EndAt::Crest(v, *f, k)),
-                (None, None) => Ok(EndAt::Cut(v, *f)),
+                // the other rail runs on over a hollow edge past the end of the blend beside this one
+                // (row PF9585): the wall past it cuts the end too
+                (None, None) => Ok(match plan.past_first(e, v) {
+                    Some(past) => EndAt::Cuts(v, Chain::two(past.onto(), past.fold)),
+                    None => EndAt::Cut(v, *f),
+                }),
             };
         }
         if let Some(tb) = turned.get(end).copied().flatten() {

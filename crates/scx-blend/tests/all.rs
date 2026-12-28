@@ -383,6 +383,7 @@ mod overflow_no_room;
 mod own_splits;
 mod pass_order;
 mod passed_strip;
+mod past_first_blend;
 mod past_side_edge_end;
 mod past_split;
 mod past_voids;

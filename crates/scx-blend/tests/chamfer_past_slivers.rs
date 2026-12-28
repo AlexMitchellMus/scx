@@ -181,17 +181,62 @@ fn a_window_chamfer_a_hair_past_its_filled_corners_builds() {
     }
 }
 
-/// The pin's `a_window_round_past_its_filled_corners_names_the_radius_that_fits`: the round
-/// would meet the shelf tangentially, so it is refused, naming the corner cuts' depth less the
-/// fit margin.
+/// What a round `r`, no more than the wall is thick, of the window's edge takes where it stops on the sides
+/// and the filled corners carried on up: `int (r - sqrt(r^2 - (r - x)^2)) w(x) dx`, `w` the
+/// window's width, with `x = r (1 - cos a)`; Simpson's rule in `a` on either side of the corner.
+fn window_round_removed(m: f64, r: f64) -> f64 {
+    let f = |a: f64| {
+        let x = r * (1.0 - fmath::cos(a));
+        let width = 30.0 + 2.0 * m * x - 2.0 * (m + 1.05) * (x - CORNER_CUT_AT).max(0.0);
+        r * r * (1.0 - fmath::sin(a)) * fmath::sin(a) * width
+    };
+    let n = 400_u32;
+    let piece = |lo: f64, hi: f64| {
+        let h = (hi - lo) / f64::from(n);
+        let inner: f64 = (1..n)
+            .map(|i| if i % 2 == 1 { 4.0 } else { 2.0 } * f(lo + f64::from(i) * h))
+            .sum();
+        (f(lo) + inner + f(hi)) * h / 3.0
+    };
+    let bend = fmath::acos(1.0 - CORNER_CUT_AT / r);
+    piece(0.0, bend) + piece(bend, PI / 2.0)
+}
+
+/// Row `PF9585`: a round past the filled corners stops on the corners' walls carried up, as the chamfer
+/// does; the pin refuses it, naming the corner cuts' depth less the fit margin. So does scx where it is
+/// asked to cut under them, and past the wall's thickness; the size it names builds.
 #[test]
-fn a_window_round_past_its_filled_corners_names_the_radius_that_fits() {
+fn a_window_round_past_its_filled_corners_stops_on_them_or_names_the_radius_that_fits() {
     for m in [0.2, 0.0] {
-        for r in [2.61, 2.8, 2.95] {
-            let b = wall_with_window(m, CORNER_CUT_AT);
-            let e = refused(round(&b, &[edge_at(&b, [0.0, 0.0, CEILING])], r));
-            assert_names(&format!("m {m} r {r}"), &e, CORNER_CUT_AT - 0.01);
+        let b = wall_with_window(m, CORNER_CUT_AT);
+        let e = [edge_at(&b, [0.0, 0.0, CEILING])];
+        for (r, faces) in [(2.61, 13), (2.8, 13), (2.95, 13), (WALL, 12)] {
+            let what = format!("m {m} r {r}");
+            let done = round(&b, &e, r).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            sound(&what, &done);
+            let (took, want) = (vol(&b) - vol(&done), window_round_removed(m, r));
+            assert!((took - want).abs() < 1e-6, "{what}: {took} against {want}");
+            assert_eq!(done.faces().len(), faces, "{what}: faces");
         }
+        let under = BlendOptions {
+            wall_foot: WallFoot::CutUnder,
+            ..BlendOptions::default()
+        };
+        let ask = [BlendAsk {
+            edges: e.to_vec(),
+            size: Size::Radius(mm(2.8)),
+            section: Section::Circle,
+        }];
+        let cut = with_cx(|cx| blend_with(&b, &ask, &under, cx).map(|x| x.done.body));
+        assert_names(
+            &format!("m {m} cut under"),
+            &refused(cut),
+            CORNER_CUT_AT - 0.01,
+        );
+        let InsertError::TooLarge { fits, .. } = refused(round(&b, &e, 3.2)) else {
+            panic!("m {m}: 3.2 names no size");
+        };
+        sound(&format!("m {m} {fits}"), &round(&b, &e, fits).unwrap());
     }
 }
 
@@ -688,13 +733,62 @@ fn a_tube_window_chamfer_that_stops_on_its_slivers_leaves_the_material_over_them
     }
 }
 
-/// The pin's `a_tube_window_blend_that_is_not_built_names_a_size_that_fits`.
+/// What a round `r`, no more than the wall is thick, of the tube window's outer top edge takes where it stops
+/// on the slivers' plane x = -40 carried up: `r - sqrt(r^2 - (r - (45.5 - rho))^2)` tall over the wall between
+/// `|y| < 15` and past that plane. Simpson's rule over y, in two pieces where the plane begins to bound it, and over
+/// x in `x = hi - q^2`, smooth at the edge.
+fn tube_round_removed(r: f64) -> f64 {
+    let simpson = |lo: f64, hi: f64, f: &dyn Fn(f64) -> f64| {
+        let n = 400_u32;
+        let h = (hi - lo) / f64::from(n);
+        let inner: f64 = (1..n)
+            .map(|i| if i % 2 == 1 { 4.0 } else { 2.0 } * f(lo + f64::from(i) * h))
+            .sum();
+        (f(lo) + inner + f(hi)) * h / 3.0
+    };
+    let lo = TUBE - r;
+    let tall = |rho: f64| {
+        let x = (rho - lo).max(0.0);
+        r - (r * r - x * x).max(0.0).sqrt()
+    };
+    let strip = |y: f64| {
+        let hi = (TUBE * TUBE - y * y).sqrt();
+        let from = (lo * lo - y * y).sqrt().max(40.0);
+        simpson(0.0, (hi - from).sqrt(), &|q| {
+            2.0 * q * tall(fmath::hypot(hi - q * q, y))
+        })
+    };
+    let bend = (lo * lo - 1600.0).sqrt();
+    2.0 * (simpson(0.0, bend, &strip) + simpson(bend, 15.0, &strip))
+}
+
+/// Row `PF9585`: the tube window's round past its slivers stops on them, as the chamfer does. The pin's
+/// `a_tube_window_blend_that_is_not_built_names_a_size_that_fits` refuses 2.9. What is not built names one that is:
+/// the round asked to cut under them, and a chamfer past the wall's thickness.
 #[test]
-fn a_tube_window_blend_that_is_not_built_names_a_size_that_fits() {
+fn a_tube_window_round_stops_on_its_slivers_or_names_a_size_that_fits() {
     let b = tube_with_window(10.0);
     let e = [edge_at(&b, [-TUBE, 0.0, 165.0])];
+    for r in [2.8, 2.9, 2.99] {
+        let done = round(&b, &e, r).unwrap_or_else(|e| panic!("r {r}: {e:?}"));
+        sound(&format!("r {r}"), &done);
+        let (took, want) = (vol(&b) - vol(&done), tube_round_removed(r));
+        assert!((took - want).abs() < 1e-5, "{r}: {took} against {want}");
+        assert_eq!(done.faces().len(), 11, "{r}: faces");
+    }
+    let under = BlendOptions {
+        wall_foot: WallFoot::CutUnder,
+        ..BlendOptions::default()
+    };
+    let ask = [BlendAsk {
+        edges: e.to_vec(),
+        size: Size::Radius(mm(2.9)),
+        section: Section::Circle,
+    }];
+    let cut = with_cx(|cx| blend_with(&b, &ask, &under, cx).map(|x| x.done.body));
     let slivers = reaches_the_slivers() - 0.01;
-    assert_names("round 2.9", &refused(round(&b, &e, 2.9)), slivers);
+    assert_names("round 2.9 cut under", &refused(cut), slivers);
+    sound("the size named", &round(&b, &e, slivers).unwrap());
     assert_names(
         "chamfer 3.2",
         &refused(chamfer_cut_under(&b, &e, 3.2)),

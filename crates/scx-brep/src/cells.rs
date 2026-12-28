@@ -78,6 +78,11 @@ pub(crate) struct FaceCells {
 }
 
 impl FaceCells {
+    /// Whether the boundary's cell is filled.
+    pub(crate) fn has_boundary(&self) -> bool {
+        self.boundary.get().is_some()
+    }
+
     /// Whether no cell is filled or seeded: a reset would change nothing.
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {

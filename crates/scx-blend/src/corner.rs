@@ -1138,6 +1138,7 @@ impl BlendOptions {
             listed: self.edge_extensions.as_slice(),
             ends: self.ends,
             opened: self.opened.as_slice(),
+            wall_foot: self.wall_foot,
         }
     }
 

@@ -196,6 +196,12 @@ fn shape(
             for (j, ends) in traced.iter().enumerate() {
                 match (left_onto(j), ends.get(end)?) {
                     (Some(onto), _) if onto == f => {}
+                    // the rail runs on over a hollow edge past the end face, onto the wall below it
+                    // (row PF9585)
+                    (Some(_), _)
+                        if plan
+                            .past_first(e, v)
+                            .is_some_and(|p| p.rail == j && p.first == f) => {}
                     (None, TraceEnd::RunsOut { .. }) => ran_out = true,
                     (None, TraceEnd::Boundary { .. })
                         if supports
