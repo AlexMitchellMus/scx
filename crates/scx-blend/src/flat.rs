@@ -149,15 +149,17 @@ pub(crate) fn proved_plane(
     plane_over(s, &over, acc, budget, stop)
 }
 
-/// The normal of the plane `face`'s surface is, a net's proved within `acc` of it over the whole face,
-/// and whether it is the surface's own side: always a plane's, and a net's where every normal of it is proved
-/// on that side. `None` where no plane is proved. What is read of the face is paid for before it is
-/// read, the first read of its box ([`cover`]) too.
+/// The normal of the plane `face`'s surface is, a net's proved within `acc` of it over the face's box
+/// ([`cover`], cut at the ends of the net), and whether it may be taken for the whole face's own side: always a
+/// plane's, and a net's where every normal over that box is proved on that side and no part of the face
+/// is on the net's continuation past an end ([`Face::uv_reach_by`]). `None` where no plane is proved.
+/// What is read of the face is paid for before it is read, the first read of its box too.
 ///
 /// # Errors
 ///
 /// As [`proved_plane`].
-// perf: PF9585: a use of a net's face is one unit, and one for each pole of its image; a plane reads none
+// perf: PF9585: a use of a net's face is one unit, and one for each pole of its image, or of the 3-D
+// spline its image is a chart of; a plane reads none
 pub(crate) fn flat_normal(
     body: &Brep,
     face: FaceId,
@@ -178,32 +180,42 @@ pub(crate) fn flat_normal(
     for u in f.uses() {
         stop.check().map_err(|_| Halt::Stopped)?;
         let poles = match u.geom() {
-            UseGeom::Pcurve {
-                curve: Curve2::Nurbs(n),
-                ..
-            } => n.points().len() as u64,
-            _ => 0,
+            UseGeom::Pcurve { curve, .. } => match curve {
+                Curve2::Nurbs(n) => n.points().len(),
+                Curve2::OnChart(c) => match c.curve() {
+                    Curve::Nurbs(n) => n.points().len(),
+                    _ => 0,
+                },
+                _ => 0,
+            },
+            UseGeom::Point(_) => 0,
         };
-        budget.charge(1 + poles).map_err(Halt::Exhausted)?;
+        budget.charge(1 + poles as u64).map_err(Halt::Exhausted)?;
     }
     let Some(over) = cover(f) else {
         return Ok(None);
     };
-    match recognize_kinds(s, &over, acc, RecognizeKinds::Plane, budget, stop) {
+    let (n, sided) = match recognize_kinds(s, &over, acc, RecognizeKinds::Plane, budget, stop) {
         Ok(Some(
             ref r @ Recognized {
                 surface: Surface::Plane(p),
                 deviation,
                 ..
             },
-        )) if deviation <= acc.length() => Ok(Some((
+        )) if deviation <= acc.length() => (
             p.normal(Point2::new(0.0, 0.0)).as_vec(),
             r.owed.is_empty() && r.side_reaches_ends(),
-        ))),
-        Err(SurfaceError::Exhausted(e)) => Err(Halt::Exhausted(e)),
-        Err(SurfaceError::Stopped) => Err(Halt::Stopped),
-        Ok(_) | Err(_) => Ok(None),
-    }
+        ),
+        Err(SurfaceError::Exhausted(e)) => return Err(Halt::Exhausted(e)),
+        Err(SurfaceError::Stopped) => return Err(Halt::Stopped),
+        Ok(_) | Err(_) => return Ok(None),
+    };
+    let reach = f.uv_reach_by(|n| {
+        stop.check().map_err(|_| Halt::Stopped)?;
+        budget.charge(n).map_err(Halt::Exhausted)
+    })?;
+    let all = reach.is_some_and(|r| over.union(r) == over);
+    Ok(Some((n, sided && all)))
 }
 
 /// [`proved_plane`] with the proved bound on the surface's distance from it over the face, zero

@@ -25,8 +25,8 @@
 //! - The wall stands on the blend's other support too, where that line ends: a shelf whose plane falls away from
 //!   the blend, so its foot on that support ends at the wall. The first face is no more than the corner between the two.
 //! - The rail stays on its face past the blended edge's own end, up to the plane of a flat end face, and leaves
-//!   it over a wall that draws back behind that plane. The blend fits, and ends on the plane (Brett, D132;
-//!   row `PF6593`).
+//!   it over a wall that draws back behind that plane. The blend fits, and ends on the plane (row
+//!   `PF7818`).
 //! - The first face and the wall are both flat and both written as nets. The chain marches its edges on
 //!   nets, and the volume of a thin strip beside such an edge is not read; the routes for flat walls write
 //!   lines there, or refuse.
@@ -140,19 +140,21 @@ pub(crate) fn at(
     {
         return Ok(None);
     }
-    // a flat net whose side is not proved does not tell whether the blend fits
+    // a flat net whose side is not proved, or that is not proved flat under all of the face, does not tell
+    // whether the blend fits
     if flat[0].is_some_and(|(n, told)| !told || fits_on_the_plane(body, (e, v), n, l, tol)) {
         return Ok(None);
     }
-    let Some(fold) = meet_at(body, far, [first, wall], budget, stop)? else {
+    let Met::One(fold) = meet_at(body, far, [first, wall], budget, stop)? else {
         return Ok(None);
     };
-    // the wall stands on the other support itself, past the first face
+    // the wall stands on the other support itself, past the first face, in one edge there or in more; an edge
+    // there that is not between two faces does not say that it does not
     let round = body
         .edge(fold)
         .and_then(|x| x.ends().into_iter().find(|&w| w != far));
     if let Some(w) = round
-        && meet_at(body, w, [wall, other], budget, stop)?.is_some()
+        && meet_at(body, w, [wall, other], budget, stop)? != Met::None
     {
         return Ok(None);
     }
@@ -229,31 +231,46 @@ fn end_between(
     })
 }
 
-/// The edge between the two faces `on` that ends at `v`; `None` for none, or for more than one.
+/// The edges between two faces that end at a vertex.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Met {
+    None,
+    One(EdgeId),
+    /// More than one, or an edge of more than two uses there: which stands between the two is not told.
+    Several,
+}
+
+/// The edges between the two faces `on` that end at `v`.
 fn meet_at(
     body: &Brep,
     v: VertexId,
     on: [FaceId; 2],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<EdgeId>, PlanError> {
+) -> Result<Met, PlanError> {
     let Some(vertex) = body.vertex(v) else {
-        return Ok(None);
+        return Ok(Met::None);
     };
-    let mut found = None;
+    let mut found = Met::None;
     for x in vertex.edges() {
         stop.check()?;
         budget.charge(1)?;
-        if faces_of(&x).is_some_and(|[a, b]| on == [a, b] || on == [b, a])
-            && found.replace(x.id()).is_some_and(|y| y != x.id())
-        {
-            return Ok(None);
+        if x.fins().len() > 2 {
+            return Ok(Met::Several);
+        }
+        if faces_of(&x).is_some_and(|[a, b]| on == [a, b] || on == [b, a]) {
+            match found {
+                Met::None => found = Met::One(x.id()),
+                Met::One(y) if y == x.id() => {}
+                _ => return Ok(Met::Several),
+            }
         }
     }
     Ok(found)
 }
 
-/// Whether `fold` is the one edge the two faces share. Where a hole parts the line they meet on, which piece the
+/// Whether `fold` is the one edge the two faces share; not where an edge of the first face has more than two
+/// uses, whose faces are not read. Where a hole parts the line they meet on, which piece the
 /// cut goes over on is not asked.
 // perf: PF9585: one unit a use of the first face, read only where all else holds
 fn only_edge(
@@ -270,7 +287,7 @@ fn only_edge(
         stop.check()?;
         budget.charge(1)?;
         let x = u.edge();
-        if x.id() != fold && x.fins().any(|fin| fin.face == g) {
+        if x.fins().len() > 2 || (x.id() != fold && x.fins().any(|fin| fin.face == g)) {
             return Ok(false);
         }
     }
@@ -366,7 +383,7 @@ fn flat_outward(
 
 /// Whether the rail left at `l` is on its face as far as the section at `v`, the end of `e`, and as far as
 /// the plane of the flat end face whose outward normal is `n`, `tol` allowed: the blend fits there and ends on that plane,
-/// whatever stands behind it (Brett, D132; rows `PF6593` and `PF7818`, `past_end` in
+/// whatever stands behind it (row `PF7818`; `past_end` in
 /// [`crate::insert`] and `ends_on_wall` in [`crate::crease`]).
 fn fits_on_the_plane(
     body: &Brep,
@@ -391,12 +408,15 @@ mod tests {
 
     use super::*;
     use scx_boolean::{BooleanOp, boolean};
-    use scx_brep::Document;
     use scx_brep::op::PlainCx;
-    use scx_num::frame::Frame;
+    use scx_brep::{Document, UseGeom};
+    use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
+    use scx_num::frame::{Frame, Sense};
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::Point3;
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_testkit::bodies::made::{self, Region, Segment, Span};
+    use std::sync::Arc;
 
     const TOL: f64 = 5e-6;
 
@@ -507,6 +527,163 @@ mod tests {
             assert!(most[k] > u64::from(n) / 2, "none stood late: {most:?}");
         }
         assert!(most[1] <= 5 * most[0], "{most:?}");
+    }
+
+    /// At the middle vertex of an edge cut in two both halves stand between its two faces: no one fold is there,
+    /// and the faces do meet there, whichever half is read first and whichever face (t2, 1370W: two read
+    /// as none).
+    #[test]
+    fn two_halves_of_one_edge_at_a_vertex_are_neither_one_nor_none() {
+        let whole = plate(6, None);
+        let (top, side, on) = top_and_side(&whole, 6, 2);
+        let x = whole.edge(on[0]).unwrap();
+        let EdgeShape::Curve { interval, .. } = x.shape() else {
+            unreachable!()
+        };
+        let ends = x.ends();
+        let mut d = whole.edit();
+        let (mid, new) = d.split_edge(on[0], interval.evaluate(0.3)).unwrap();
+        let b = d.finish(&Document::default()).unwrap().0;
+        let met = |v, on| meet_at(&b, v, on, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let one = |x, on| only_edge(&b, x, on, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        for pair in [[top, side], [side, top]] {
+            assert_eq!(met(mid, pair), Met::Several);
+            assert!(ends.iter().all(|&v| matches!(met(v, pair), Met::One(_))));
+            assert!(!one(on[0], pair) && !one(new, pair));
+        }
+        let ids = b.faces().map(scx_brep::Face::id);
+        let bottom = ids
+            .into_iter()
+            .find(|&f| f != top && b.shared_edges(f, top).is_empty())
+            .unwrap();
+        assert_eq!(met(mid, [bottom, side]), Met::None);
+    }
+
+    /// Two blocks that touch along an edge: that edge has four uses, and which faces it stands between is
+    /// not told, so it neither clears an end nor is walked.
+    #[test]
+    fn an_edge_of_four_uses_grants_no_clearance() {
+        let doc = Document::default();
+        let at = |x: f64| {
+            let frame = Frame::new(Point3::new(x, x, 0.0), Vec3::Z, Vec3::X).unwrap();
+            let size = [1.0; 3].map(Length::from_mm);
+            made::block(&frame, size, &doc).unwrap().body
+        };
+        let mut plain = PlainCx::new();
+        let b = boolean(&at(0.0), &at(1.0), BooleanOp::Union, &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        let four = b.edges().find(|e| e.fins().len() == 4).unwrap();
+        let (v, on) = (four.ends()[0], four.fins().next().unwrap().face);
+        let away = b
+            .faces()
+            .map(scx_brep::Face::id)
+            .find(|&f| f != on && b.shared_edges(f, on).is_empty())
+            .unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let met = meet_at(&b, v, [on, away], &mut budget, &stop).unwrap();
+        assert_eq!(met, Met::Several);
+        let two = b
+            .face(on)
+            .unwrap()
+            .uses()
+            .map(scx_brep::Use::edge)
+            .find(|e| e.fins().len() == 2)
+            .unwrap();
+        let far = two.fins().map(|f| f.face).find(|&f| f != on).unwrap();
+        assert!(!only_edge(&b, two.id(), [on, far], &mut budget, &stop).unwrap());
+    }
+
+    /// A flat net with one side the plane chart of a spline of 65,536 spans: they are paid for before the face's
+    /// box is first read, so a short grant or a stop leaves it unread (t2, 1370W: four units got into it).
+    #[test]
+    fn a_chart_s_spline_is_paid_for_before_the_box_is_read() {
+        const SPANS: u32 = 65_536;
+        let doc = Document::default();
+        let unit = made::block(&Frame::WORLD, [1.0; 3].map(Length::from_mm), &doc)
+            .unwrap()
+            .body;
+        let nets = scx_bodyq::nurbs_twin(&unit, &[]).unwrap().body;
+        let top = nets
+            .faces()
+            .find(|f| f.uses().all(|u| (u.end().point().z - 1.0).abs() < 1e-9))
+            .unwrap()
+            .id();
+        // the first side's own line, of many spans, seen through the plane's chart
+        let mut d = nets.into_draft();
+        let face = d.face_mut(top).unwrap();
+        let UseGeom::Pcurve { curve, interval } = &mut face.loops[0].uses[0].geom else {
+            unreachable!()
+        };
+        let ts: Vec<f64> = (0..=SPANS)
+            .map(|k| interval.evaluate(f64::from(k) / f64::from(SPANS)))
+            .collect();
+        let points: Vec<[f64; 3]> = ts
+            .iter()
+            .map(|&t| curve.point(t))
+            .map(|p| [p.x, p.y, 0.0])
+            .collect();
+        let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+        let knots = [vec![ts[0]], ts.clone(), vec![ts[SPANS as usize]]].concat();
+        let line = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+        let chart = Chart::new(Frame::WORLD, Sense::Forward, ChartKind::Plane).unwrap();
+        let on = OnChart::new(Curve::Nurbs(Arc::new(line)), chart, *interval, ends).unwrap();
+        *curve = Curve2::OnChart(Arc::new(on));
+        let b = d.finish(&doc).unwrap().0;
+        let seen = || b.face(top).unwrap().uv_box_is_read();
+        assert!(!seen(), "the box is read already");
+        let stop = Stop::new();
+        for grant in [0, 4, 1000, u64::from(SPANS)] {
+            let got = flat_outward(&b, top, TOL, &mut Budget::new(grant), &stop);
+            assert!(
+                matches!(got, Err(PlanError::Exhausted(_))) && !seen(),
+                "{grant}"
+            );
+        }
+        let stopped = Stop::new();
+        stopped.set();
+        let got = flat_outward(&b, top, TOL, &mut Budget::unlimited(), &stopped);
+        assert!(matches!(got, Err(PlanError::Stopped)) && !seen());
+        let mut ample = Budget::unlimited();
+        let (n, _) = flat_outward(&b, top, TOL, &mut ample, &stop)
+            .unwrap()
+            .unwrap();
+        assert!(seen() && (n - Vec3::Z).length() < 1e-9, "{n:?}");
+        assert!(ample.used() > u64::from(SPANS) + 4, "{}", ample.used());
+    }
+
+    /// A flat net whose face runs on past its open end is flat over its box, but tells no side for all of
+    /// the face: what is past the end is the net's continuation (t2, 1370W).
+    #[test]
+    fn a_flat_net_s_side_is_not_told_for_a_face_past_its_end() {
+        let doc = Document::default();
+        let unit = made::block(&Frame::WORLD, [1.0; 3].map(Length::from_mm), &doc)
+            .unwrap()
+            .body;
+        let b = scx_bodyq::nurbs_twin(&unit, &[]).unwrap().body;
+        for f in b.faces() {
+            let Surface::Nurbs(net) = f.surface() else {
+                unreachable!()
+            };
+            let over = f.uv_box().unwrap();
+            // no more than the resolution past its end is a face at all
+            let short = scx_num::extent2d::Extent2d::from_bounds(
+                over.x_min(),
+                over.y_min(),
+                over.x_max() - 1e-6 * (over.x_max() - over.x_min()),
+                over.y_max(),
+            )
+            .unwrap();
+            let short = net.restrict(&short).unwrap();
+            let mut d = b.edit();
+            d.face_mut(f.id()).unwrap().surface = Surface::Nurbs(Arc::new(short));
+            let cut = d.finish(&doc).unwrap().0;
+            let read = |b: &Brep| {
+                flat_outward(b, f.id(), TOL, &mut Budget::unlimited(), &Stop::new()).unwrap()
+            };
+            let ((n, whole), (m, part)) = (read(&b).unwrap(), read(&cut).unwrap());
+            assert!(whole && !part && (n - m).length() < 1e-9, "{n:?} {m:?}");
+        }
     }
 
     /// Whether a face is flat, a net or not, is read in paid steps, its box's first read too; and the

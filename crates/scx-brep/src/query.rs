@@ -586,6 +586,14 @@ impl<S: Stage> Face<'_, S> {
         ))
     }
 
+    /// Whether [`Face::uv_box`] has been read, so that reading it again costs nothing: for a test that a
+    /// caller pays for the first read before it makes it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn uv_box_is_read(self) -> bool {
+        self.rec.cells.has_boundary()
+    }
+
     /// A box holding the face's region in uv: the hull of its loops when it has an outer
     /// loop, one window of its surface's domain when it is holes in the whole domain, and
     /// `None` when that is unbounded or a pcurve cannot be enclosed. Filled on first read.
