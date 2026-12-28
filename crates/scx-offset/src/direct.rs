@@ -425,9 +425,23 @@ fn none_left(
             return unread(round);
         }
     }
-    for (round, edges, past) in &left.on_edges {
-        for &side in past.iter().filter(|f| faces.contains(f)) {
-            if !target(body, side, faces, request).is_some_and(|to| holds_edges(body, edges, &to)) {
+    if left.on_edges.is_empty() && left.mitred.is_empty() {
+        return Ok(relied);
+    }
+    let asked = crate::blends::charged(cx, &mut budget, |budget, stop| {
+        picked(faces, request, budget, stop)
+    })?;
+    for (round, past) in &left.on_edges {
+        for (&side, edges) in past {
+            let holds = crate::blends::charged(cx, &mut budget, |budget, stop| {
+                crate::between::read(budget, 1, stop)?;
+                if !asked.contains_key(&side) {
+                    return Ok(true);
+                }
+                let to = target(body, side, &asked, request);
+                holds_edges(body, edges, to.as_ref(), budget, stop)
+            })?;
+            if !holds {
                 return unread(*round);
             }
         }
@@ -437,7 +451,7 @@ fn none_left(
         for &side in &m.rolls {
             all = all && cx.metered(&mut budget, |cx| stands(body, side, request, cx))?;
         }
-        let to = |f| target(body, f, faces, request);
+        let to = |f| target(body, f, &asked, request);
         if all {
             continue;
         }
@@ -449,16 +463,39 @@ fn none_left(
     Ok(relied)
 }
 
-/// What `request` puts the face `id` on, its own surface where it is not asked for; `None` where that
-/// is not told here.
-fn target(body: &Brep, id: FaceId, asked: &[FaceId], request: Request<'_>) -> Option<Surface> {
+/// The faces an edit names, each with the surface it is given, if any: a unit each.
+fn picked<'a>(
+    faces: &[FaceId],
+    request: Request<'a>,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<BTreeMap<FaceId, Option<&'a Surface>>, OffsetError> {
+    let mut out = BTreeMap::new();
+    for &f in faces {
+        crate::between::read(budget, 1, stop)?;
+        out.insert(f, None);
+    }
+    if let Request::Supports(with) = request {
+        for (f, to) in with {
+            crate::between::read(budget, 1, stop)?;
+            out.entry(*f).or_insert(None).get_or_insert(to);
+        }
+    }
+    Ok(out)
+}
+
+/// What `request` puts the face `id` on, its own surface where it is none of those `asked`
+/// ([`picked`]); `None` where that is not told here.
+fn target(
+    body: &Brep,
+    id: FaceId,
+    asked: &BTreeMap<FaceId, Option<&Surface>>,
+    request: Request<'_>,
+) -> Option<Surface> {
     let own = body.face(id)?.surface();
     match request {
-        Request::Supports(with) => {
-            let to = with.iter().find(|(f, _)| *f == id);
-            Some(to.map_or(own, |(_, s)| s).clone())
-        }
-        Request::Motion(_) if !asked.contains(&id) => Some(own.clone()),
+        Request::Supports(_) => Some(asked.get(&id).copied().flatten().unwrap_or(own).clone()),
+        Request::Motion(_) if !asked.contains_key(&id) => Some(own.clone()),
         Request::Motion(Motion::Offset(d)) => match own {
             Surface::Plane(s) => s.offset(d).ok().map(|v| Surface::Plane(v.0)),
             Surface::Cylinder(s) => s.offset(d).ok().map(|v| Surface::Cylinder(v.0)),
@@ -468,21 +505,20 @@ fn target(body: &Brep, id: FaceId, asked: &[FaceId], request: Request<'_>) -> Op
     }
 }
 
-/// Whether the straight or round `edges` lie on the plane `to`: a face that turns about its own edge
-/// leaves what rests on the edge where it is. No other surface is read.
-fn holds_edges(body: &Brep, edges: &[EdgeId], to: &Surface) -> bool {
-    let Surface::Plane(p) = to else {
-        return false;
+/// Whether `edges` lie on the plane `to`, all along ([`crate::blends::lie_on`]): a face that turns
+/// about its own edge leaves what rests on the edge where it is. No other surface is read.
+fn holds_edges(
+    body: &Brep,
+    edges: &[EdgeId],
+    to: Option<&Surface>,
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<bool, OffsetError> {
+    let Some(Surface::Plane(p)) = to else {
+        return Ok(false);
     };
-    let zone = body.resolution().zone().mm();
-    let on = |q: Point3| (q - p.frame().origin()).dot(p.frame().z().as_vec()).abs() <= zone;
-    edges.iter().filter_map(|&e| body.edge(e)).all(|e| {
-        let mid = e.middle().is_some_and(on);
-        mid && e
-            .ends()
-            .into_iter()
-            .all(|v| body.vertex(v).is_some_and(|v| on(v.point())))
-    })
+    let at = (p.frame().origin(), p.frame().z());
+    crate::blends::lie_on(body, edges.iter().copied(), at, budget, stop)
 }
 
 /// [`stays`], charged to `cx`.
@@ -987,12 +1023,13 @@ fn replace_chain(
     // come off with those it is mitred with. Where the cut reaches the mitre they would be put back
     // past it. None of them comes off then, and each is replaced as any other face (row PF9819).
     let mut run = Vec::new();
+    let given: BTreeMap<_, _> = with.iter().map(|(f, to)| (*f, Some(to))).collect();
     for (&face, on) in &chained {
         let mut on = on.iter().copied();
         let (Some(a), Some(b), None) = (on.next(), on.next(), on.next()) else {
             continue;
         };
-        let to = target(body, face, &[], Request::Supports(with));
+        let to = target(body, face, &given, Request::Supports(with));
         let radius = match to {
             Some(Surface::Cylinder(c)) => Some(c.radius()),
             _ => None,
@@ -1028,7 +1065,7 @@ fn replace_chain(
         let read = cx.metered(&mut budget, |cx| {
             crate::blends::cut_at_mitre(body, &faces, &run, &mut relied, cx)
         })?;
-        let to = |f| target(body, f, &[], Request::Supports(with));
+        let to = |f| target(body, f, &given, Request::Supports(with));
         let clear = match &read[..] {
             [m] => cx.metered(&mut budget, |cx| m.clears(body, &to, cx))?,
             _ => None,
@@ -2349,4 +2386,78 @@ fn a_disc_stays_only_with_all_of_its_rim() {
         assert!(stands(20.0, Vec3::new(0.0, 1e-8, 1.0)));
         assert!(stands(20.0 + 1e-6, Vec3::Z) && !stands(20.0 + 2e-5, Vec3::Z));
     }
+}
+
+/// Row `PF11200`: a round that rests on the edges of many named faces. Each face is asked of its own
+/// pieces alone, the last as the first, and all of it is paid for once.
+#[cfg(test)]
+#[test]
+fn every_face_past_a_resting_edge_is_asked() {
+    use scx_brep::Document;
+    use scx_num::{frame::Frame, units::Length, vector2d::Point2};
+    use scx_planar::{Region, Segment};
+    const SIDES: u32 = 48;
+    let doc = Document::default();
+    let at = |i: u32| {
+        let turn = core::f64::consts::TAU * f64::from(i % SIDES) / f64::from(SIDES);
+        let (y, x) = scx_num::fmath::sin_cos(turn);
+        Point2::new(20.0 * x, 20.0 * y)
+    };
+    let sides = (0..SIDES).map(|i| Segment::line(at(i), at(i + 1)));
+    let region = Region::new(sides.collect(), Vec::new(), doc.resolution()).unwrap();
+    let span = scx_make::Span::new(Length::ZERO, Length::from_mm(10.0));
+    let mut plain = scx_brep::op::PlainCx::new();
+    let body = scx_make::extrude(&region, &Frame::WORLD, span, &mut plain.cx(&doc))
+        .unwrap()
+        .body;
+    let top = |e: &scx_brep::Edge<'_>| e.middle().is_some_and(|p| p.z > 9.9);
+    // each side turned about its own top edge
+    let mut with: Vec<(FaceId, Surface)> = Vec::new();
+    let mut past: BTreeMap<FaceId, Vec<EdgeId>> = BTreeMap::new();
+    for f in body.faces() {
+        let edges: Vec<_> = f.uses().map(scx_brep::Use::edge).filter(top).collect();
+        let ([e], Some((_, n))) = (&edges[..], f.outward_flat()) else {
+            continue;
+        };
+        let n = n + Vec3::new(0.0, 0.0, 0.1);
+        let on = Frame::new(e.middle().unwrap(), n, Vec3::Z.cross(n)).unwrap();
+        with.push((f.id(), Surface::Plane(scx_surface::Plane::new(on))));
+        past.insert(f.id(), vec![e.id()]);
+    }
+    assert_eq!((with.len(), past.len()), (SIDES as usize, SIDES as usize));
+    let round = body.faces().find(|f| !past.contains_key(&f.id())).unwrap();
+    let round = round.id();
+    let left = crate::blends::LeftBehind {
+        on_edges: vec![(round, past)],
+        ..Default::default()
+    };
+    let asked = |with: &[(FaceId, Surface)], grant: u64| {
+        let faces: Vec<_> = with.iter().map(|w| w.0).collect();
+        let mut plain = scx_brep::op::PlainCx::with_budget(grant);
+        let request = Request::Supports(with);
+        let told = none_left(&body, &faces, &left, request, &mut plain.cx(&doc));
+        (told.map(|held| held.len()), plain.charged())
+    };
+    let (told, whole) = asked(&with, u64::MAX);
+    assert_eq!(told, Ok(0));
+    // a pick and its surface, a face past the edge, and the edge there
+    assert_eq!(whole, 4 * u64::from(SIDES));
+    for grant in [0, 1, whole / 2, whole - 1] {
+        assert_eq!(
+            asked(&with, grant),
+            (Err(OffsetError::Exhausted), grant + 1)
+        );
+    }
+    assert!(asked(&with, whole).0.is_ok());
+    // the last of them goes on with its edge left behind
+    let mut late = with.clone();
+    let last = *left.on_edges[0].1.keys().next_back().unwrap();
+    let to = late.iter_mut().find(|w| w.0 == last).unwrap();
+    let off = Affine::translation(Vec3::new(0.0, 0.0, 0.01));
+    to.1 = to.1.transformed(&off).unwrap().0;
+    let refused = crate::blends::unsupported(round, crate::BlendWhy::Unread);
+    assert_eq!(asked(&late, u64::MAX), (Err(refused.clone()), whole));
+    // one that is not asked for stays, and is not held to anything
+    late.retain(|w| w.0 != last);
+    assert!(asked(&late, u64::MAX).0.is_ok());
 }

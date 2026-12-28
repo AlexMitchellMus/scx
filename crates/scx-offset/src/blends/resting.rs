@@ -16,28 +16,29 @@
 //! plane tells, or two do, a move of the wall is refused by name ([`BlendWhy::Unread`]), and the face
 //! past the edge moves as any other face. The pin refuses all of these moves.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, SurfaceExtension, Voids, blend_step};
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, EdgeId, FaceId};
+use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId, KeptIndex, Use};
+use scx_curve::AxialRange;
 use scx_local::{Offsetting, Replaced, TANGENT_ANGLE};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector2d::Vec2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use super::feet::pay;
 use super::{
     AskSize, BlendWhy, Carried, OffsetError, Relied, Route, charged, restore, rules, unsupported,
-    went_to,
 };
+use crate::between::read as units;
 use crate::extinct::plane_of;
-use crate::join::gate_as;
+use crate::join::{counted, gate_as};
 use crate::margin::outward_sign;
 
 /// A round that rests on an edge.
@@ -46,9 +47,8 @@ pub(super) struct Rest {
     pub(super) round: FaceId,
     /// The one face it is tangent to.
     pub(super) wall: FaceId,
-    /// The edge it rests on, in its pieces, and the faces past it.
-    pub(super) edges: Vec<EdgeId>,
-    pub(super) past: BTreeSet<FaceId>,
+    /// The faces past the edge it rests on, each with the pieces of that edge which bound it.
+    pub(super) past: BTreeMap<FaceId, Vec<EdgeId>>,
     radius: Length,
     /// The plane of the ledge it covers, and its outward normal; `None` where the body does not tell.
     pub(super) ledge: Option<(Surface, Vec3)>,
@@ -61,47 +61,162 @@ impl Rest {
     /// the ledge. Empty where the ledge has closed under the wall, which meets the face past it in the
     /// ledge's plane: there is no foot left to round. `None` where the wall went past the ledge, and
     /// hangs over.
-    fn feet<K>(
+    fn feet(
         &self,
-        done: &Done<K>,
+        went: &Went<'_>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<BTreeSet<EdgeId>>, OffsetError> {
-        let Some((plane, up)) = &self.ledge else {
+        let Some((Surface::Plane(plane), up)) = &self.ledge else {
             return Ok(None);
         };
-        let on = |f: FaceId| went_to(&done.body, &done.changes, f);
-        let (walls, ledges) = (on(self.wall), on(self.round));
-        let past: Vec<FaceId> = self.past.iter().flat_map(|&f| on(f)).collect();
+        let body = went.body;
+        let walls = went.to([self.wall], budget, stop)?;
+        let ledges = went.to([self.round], budget, stop)?;
+        let past = went.to(self.past.keys().copied(), budget, stop)?;
         if walls.is_empty() {
             return Ok(None);
         }
-        let rises = |&f: &FaceId| plane_of(&done.body, f).is_some_and(|p| p.outward.dot(*up) > 0.0);
+        let rises = |&f: &FaceId| plane_of(body, f).is_some_and(|p| p.outward.dot(*up) > 0.0);
         if !ledges.iter().all(rises) {
             return Ok(None);
         }
-        let zone = done.body.resolution().zone().mm();
-        let level = |p: Point3| match plane {
-            Surface::Plane(s) => (p - s.frame().origin()).dot(s.frame().z().as_vec()).abs() <= zone,
-            _ => false,
-        };
         let mut feet = BTreeSet::new();
-        let mut closed = walls.iter().any(|w| past.contains(w));
+        let mut closed = !walls.is_disjoint(&past);
         for u in walls
             .iter()
-            .filter_map(|&w| done.body.face(w))
+            .filter_map(|&w| body.face(w))
             .flat_map(scx_brep::Face::uses)
         {
             pay((&mut *budget, stop))?;
             let e = u.edge();
-            if e.fins().any(|n| ledges.contains(&n.face)) {
+            let (mut on, mut beyond) = (false, false);
+            each_side(e, budget, stop, |f| {
+                on |= ledges.contains(&f);
+                beyond |= past.contains(&f);
+            })?;
+            if on {
                 feet.insert(e.id());
             }
-            closed |= e.fins().any(|n| past.contains(&n.face))
-                && [e.start(), e.end()].into_iter().all(|v| level(v.point()));
+            // (asked only where there may be no foot at all)
+            if beyond && !closed && ledges.is_empty() {
+                let level = (plane.frame().origin(), plane.frame().z());
+                closed = lie_on(body, [e.id()], level, budget, stop)?;
+            }
         }
         Ok((!feet.is_empty() || (ledges.is_empty() && closed)).then_some(feet))
     }
+}
+
+/// Where the faces of the body an edit was given went in it, as [`went_to`](super::went_to) has it: the
+/// edit's records read once, for all the faces asked after.
+struct Went<'a> {
+    body: &'a Brep,
+    changes: &'a Changes,
+    kept: KeptIndex<FaceId>,
+}
+
+impl<'a> Went<'a> {
+    fn read(
+        body: &'a Brep,
+        changes: &'a Changes,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, OffsetError> {
+        Ok(Self {
+            body,
+            changes,
+            kept: changes.faces.kept_index(|n| units(budget, n, stop))?,
+        })
+    }
+
+    /// The faces that `from` went to: a unit each.
+    fn to(
+        &self,
+        from: impl IntoIterator<Item = FaceId>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<BTreeSet<FaceId>, OffsetError> {
+        let mut out = BTreeSet::new();
+        let mut take = |g: FaceId| {
+            pay((&mut *budget, stop))?;
+            if self.body.face(g).is_some() {
+                out.insert(g);
+            }
+            Ok::<_, OffsetError>(())
+        };
+        for f in from {
+            if self.body.face(f).is_none() {
+                self.kept.of(f).try_for_each(&mut take)?;
+            } else if let Some(cut) = self.changes.faces.split_of(f) {
+                cut.pieces.iter().copied().try_for_each(&mut take)?;
+            } else {
+                take(f)?;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// `f` of the face at each fin of `e`, in a walk that paid a unit for `e` with its two sides: a unit
+/// for each fin past them, which an edge that several regions share has.
+fn each_side(
+    e: Edge<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut f: impl FnMut(FaceId),
+) -> Result<(), OffsetError> {
+    for (i, n) in e.fins().enumerate() {
+        if i >= 2 {
+            pay((&mut *budget, stop))?;
+        }
+        f(n.face);
+    }
+    Ok(())
+}
+
+/// Whether `edges` lie in the plane through `origin` square to `normal`: all of each curve over its
+/// trim, a circle's highest and lowest points with its ends, and the vertices stored at its ends,
+/// within the resolution's zone. An edge that cannot be read lies in none.
+///
+/// **Cost.** A unit an edge, and one a halving of a curve that is no line, circle or ellipse.
+///
+/// # Errors
+///
+/// Stopped or exhausted.
+pub(crate) fn lie_on(
+    body: &Brep,
+    edges: impl IntoIterator<Item = EdgeId>,
+    (origin, normal): (Point3, UnitVec3),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    /// How far the range is read and widened, as a part of the zone.
+    const READ: f64 = 1.0 / 1024.0;
+    let zone = body.resolution().zone().mm();
+    let Some(mut heights) = AxialRange::new(origin, normal, zone * READ) else {
+        return Ok(false);
+    };
+    for e in edges {
+        pay((&mut *budget, stop))?;
+        let Some(e) = body.edge(e) else {
+            return Ok(false);
+        };
+        let curve = match e.shape() {
+            EdgeShape::Curve { curve, interval } => heights.add(curve, *interval),
+            EdgeShape::Collapsed => Some(()),
+        };
+        let read = curve
+            .and_then(|()| heights.add_point(e.start().point()))
+            .and_then(|()| heights.add_point(e.end().point()));
+        if read.is_none() {
+            return Ok(false);
+        }
+    }
+    let read = heights
+        .outward(budget, stop)
+        .map_err(super::turn::unread_range)?;
+    Ok(read.is_some_and(|[lo, hi]| lo >= -zone && hi <= zone))
 }
 
 /// The section of a round: a circle about the origin.
@@ -126,17 +241,23 @@ impl Across<'_> {
         }
     }
 
-    /// The normal `n` of a plane in every section alike; `None` for a plane that lies otherwise.
-    fn normal(&self, n: Vec3) -> Option<Vec2> {
+    /// The normal `n` of a plane in every section alike, `None` for a plane that lies otherwise: at a
+    /// slope which over the reach of the round's section, a torus's from its axis, comes to more than
+    /// `zone`. (Along a cylinder the edge itself is held to the plane, [`lie_on`].)
+    fn normal(&self, n: Vec3, zone: f64) -> Option<Vec2> {
         match self.0 {
             Surface::Cylinder(c) => {
                 let (x, y) = (c.frame().x().as_vec(), c.frame().y().as_vec());
-                (n.dot(c.frame().z().as_vec()).abs() <= TANGENT_ANGLE)
+                let slope = n.dot(c.frame().z().as_vec()).abs();
+                (slope <= TANGENT_ANGLE && slope * c.radius().mm() <= zone)
                     .then(|| Vec2::new(n.dot(x), n.dot(y)))
             }
             Surface::Torus(t) => {
                 let z = t.frame().z().as_vec();
-                (n.cross(z).length() <= TANGENT_ANGLE).then(|| Vec2::new(0.0, n.dot(z).signum()))
+                let slope = n.cross(z).length();
+                let reach = t.major().mm() + t.minor().mm();
+                (slope <= TANGENT_ANGLE && slope * reach <= zone)
+                    .then(|| Vec2::new(0.0, n.dot(z).signum()))
             }
             _ => None,
         }
@@ -154,8 +275,9 @@ impl Across<'_> {
 /// How `round` rests on an edge by its shape: a hollow cylinder or torus, tangent along itself to
 /// one face, that ends along itself in one sharp convex edge. `None` for any other face.
 ///
-/// **Cost.** A unit an edge of the round, the proofs of those along it, and a unit a face of the body and an edge rested on
-/// there, for a round that has both contacts.
+/// **Cost.** A unit an edge of the round and the proofs of those along it. For a round that has both
+/// contacts, a unit a face of the body, and for each plane the round can stand over the reading of the
+/// edge against it ([`lie_on`]).
 ///
 /// # Errors
 ///
@@ -183,17 +305,25 @@ pub(super) fn read(
         return Ok(None);
     }
     let mut walls: BTreeSet<FaceId> = BTreeSet::new();
-    let (mut past, mut edges, mut ends_flat) = (BTreeSet::new(), Vec::new(), true);
+    let mut past: BTreeMap<FaceId, Vec<EdgeId>> = BTreeMap::new();
+    let mut ends_flat = true;
     let mut rail = None;
     for u in face.uses() {
         pay((&mut *budget, stop))?;
         let e = u.edge();
-        let mut others = e.fins().map(|n| n.face).filter(|g| *g != round);
-        let g = match (others.next(), others.next()) {
-            (Some(g), None) => g,
-            // its own seam, where it goes all round
-            (None, _) => continue,
-            _ => return Ok(None),
+        let (mut other, mut more) = (None, false);
+        each_side(e, budget, stop, |g| {
+            if g != round {
+                more |= other.is_some();
+                other = Some(g);
+            }
+        })?;
+        if more {
+            return Ok(None);
+        }
+        // (none beside its own seam, where it goes all round)
+        let Some(g) = other else {
+            continue;
         };
         if !rules(face.surface(), e.shape()) {
             ends_flat &= plane_of(body, g).is_some();
@@ -201,44 +331,50 @@ pub(super) fn read(
             walls.insert(g);
             rail = across.place(e.start().point());
         } else {
-            past.insert(g);
-            edges.push(e.id());
+            past.entry(g).or_default().push(e.id());
         }
     }
     let mut walls = walls.into_iter();
     let (Some(wall), None, Some(rail)) = (walls.next(), walls.next(), rail) else {
         return Ok(None);
     };
-    if past.contains(&wall) {
+    if past.contains_key(&wall) {
         return Ok(None);
     }
     // one line or circle, all of it convex
     let zone = body.resolution().zone().mm();
-    let mut at: Vec<Point3> = Vec::new();
-    for &e in &edges {
+    let mut rest: Option<(Point3, Vec2)> = None;
+    for &e in past.values().flatten() {
         match convex_along(body, e, TANGENT_ANGLE, budget, stop) {
             Ok(ConvexAlong::Convex) => {}
             Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
             Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
             _ => return Ok(None),
         }
-        let ends = body.edge(e).into_iter().flat_map(scx_brep::Edge::ends);
-        at.extend(ends.filter_map(|v| Some(body.vertex(v)?.point())));
+        for v in body.edge(e).into_iter().flat_map(|e| [e.start(), e.end()]) {
+            let Some(q) = across.place(v.point()) else {
+                return Ok(None);
+            };
+            let (_, first) = *rest.get_or_insert_with(|| (v.point(), q));
+            if (q - first).length() > zone {
+                return Ok(None);
+            }
+        }
     }
-    let Some(rest) = at.first().and_then(|&p| across.place(p)) else {
+    let Some((at, rest)) = rest else {
         return Ok(None);
     };
-    if !at
-        .iter()
-        .all(|&p| across.place(p).is_some_and(|q| (q - rest).length() <= zone))
-    {
-        return Ok(None);
+    // a circle may leave its place between its ends, where it is no parallel of the torus
+    if let Surface::Torus(t) = face.surface() {
+        let level = (at, t.frame().z());
+        if !lie_on(body, past.values().flatten().copied(), level, budget, stop)? {
+            return Ok(None);
+        }
     }
-    let ledge = ledge(body, (&across, rail, rest), (&at, &past), budget, stop)?;
+    let ledge = ledge(body, (&across, rail, rest), &past, budget, stop)?;
     Ok(Some(Rest {
         round,
         wall,
-        edges,
         past,
         radius,
         ledge,
@@ -247,8 +383,8 @@ pub(super) fn read(
 }
 
 /// The plane of the ledge under a round whose section `across` touches its wall in `rail` and rests in
-/// `rest`: that of a plane face of the body which all of the edge, `at` its ends, lies in, and over
-/// which the ball rests on the edge:
+/// `rest`: that of a plane face of the body which all of the edge lies in, and over which the ball
+/// rests on the edge:
 ///
 /// - its centre is on the open side of the plane, and past the edge as seen from the wall, so that it
 ///   clears the ledge;
@@ -259,14 +395,17 @@ pub(super) fn read(
 fn ledge(
     body: &Brep,
     (across, rail, rest): (&Across<'_>, Vec2, Vec2),
-    (at, past): (&[Point3], &BTreeSet<FaceId>),
+    past: &BTreeMap<FaceId, Vec<EdgeId>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Surface, Vec3)>, OffsetError> {
     let zone = body.resolution().zone().mm();
     let one = |a: Vec3, b: Vec3| a.dot(b) > 0.0 && a.cross(b).length() <= TANGENT_ANGLE;
+    // one plane as far as the ledge can reach from the edge, no farther than the ball does
+    let reach = across.radius().map_or(f64::INFINITY, Length::mm);
+    let same = |a: Vec3, b: Vec3| one(a, b) && a.cross(b).length() * reach <= zone;
     let mut beyond = Vec::new();
-    for &g in past {
+    for &g in past.keys() {
         pay((&mut *budget, stop))?;
         beyond.extend(plane_of(body, g).map(|p| p.outward));
     }
@@ -278,17 +417,9 @@ fn ledge(
         let Some(plane) = plane_of(body, face.id()) else {
             continue;
         };
-        let Some(up) = across.normal(plane.outward) else {
+        let Some(up) = across.normal(plane.outward, zone) else {
             continue;
         };
-        let mut on = true;
-        for &p in at {
-            pay((&mut *budget, stop))?;
-            on &= (p - plane.origin).dot(plane.outward).abs() <= zone;
-        }
-        if !on || beyond.iter().any(|&n| one(n, plane.outward)) {
-            continue;
-        }
         // along the plane, away from the wall
         let side = Vec2::new(up.y, -up.x);
         let side = side * out.dot(side).signum();
@@ -299,8 +430,24 @@ fn ledge(
         if !rests {
             continue;
         }
+        let Surface::Plane(level) = face.surface() else {
+            continue;
+        };
+        let level = (level.frame().origin(), level.frame().z());
+        let edges = past.values().flatten().copied();
+        if !lie_on(body, edges, level, budget, stop)? {
+            continue;
+        }
+        let mut of_past = false;
+        for &n in &beyond {
+            pay((&mut *budget, stop))?;
+            of_past |= one(n, plane.outward);
+        }
+        if of_past {
+            continue;
+        }
         match &found {
-            Some((_, n)) if !one(*n, plane.outward) => return Ok(None),
+            Some((_, n)) if !same(*n, plane.outward) => return Ok(None),
             Some(_) => {}
             None => found = Some((face.surface().clone(), plane.outward)),
         }
@@ -308,14 +455,13 @@ fn ledge(
     Ok(found)
 }
 
-/// The cylinders and tori beside `sides` that are not `named`: one look at each edge of `sides`, the
-/// stop polled at each side. As in [`left_behind`](super::turn::left_behind) that look is not charged,
-/// so that a body without such a round pays nothing: it is no longer than the edges the offset is
-/// about to move. What is read of a round is charged ([`read`]).
-fn near(
+/// The cylinders and tori across `uses`, the uses of the faces that move, which are not `named`: a unit
+/// a use, whatever is found there.
+fn near<'a>(
     body: &Brep,
-    sides: &BTreeSet<FaceId>,
+    uses: impl Iterator<Item = Use<'a>>,
     named: &BTreeSet<FaceId>,
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BTreeSet<FaceId>, OffsetError> {
     let round = |f: FaceId| {
@@ -323,10 +469,13 @@ fn near(
             .is_some_and(|f| matches!(f.surface(), Surface::Cylinder(_) | Surface::Torus(_)))
     };
     let mut out = BTreeSet::new();
-    for side in sides.iter().filter_map(|&s| body.face(s)) {
-        stop.check().map_err(|_| OffsetError::Stopped)?;
-        let beside = side.uses().flat_map(|u| u.edge().fins()).map(|n| n.face);
-        out.extend(beside.filter(|&f| round(f) && !named.contains(&f)));
+    for u in uses {
+        pay((&mut *budget, stop))?;
+        each_side(u.edge(), budget, stop, |f| {
+            if round(f) && !named.contains(&f) {
+                out.insert(f);
+            }
+        })?;
     }
     Ok(out)
 }
@@ -342,27 +491,37 @@ impl Resting {
     /// none. One on a ledge the body does not tell is left for
     /// [`uncarried`](super::turn::uncarried) to refuse where its wall moves.
     ///
+    /// **Cost**, on `budget` with the caller's other steps: a unit a face asked and a use of those that
+    /// move, whether or not such a round is there, and what [`read`] takes of each cylinder and torus
+    /// beside them.
+    ///
     /// # Errors
     ///
     /// [`BlendWhy::Unread`] naming the round where its ledge does not close in its place.
     pub(super) fn off(
         body: &Brep,
         asks: &[(FaceId, Length)],
+        budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<Option<Self>, OffsetError> {
-        let named: BTreeSet<FaceId> = asks.iter().map(|a| a.0).collect();
-        let moved: BTreeSet<FaceId> = asks
-            .iter()
-            .filter(|a| a.1.mm() != 0.0)
-            .map(|a| a.0)
-            .collect();
-        let mut budget = cx.budget();
-        let rests = charged(cx, &mut budget, |budget, stop| {
+        let rests = charged(cx, budget, |budget, stop| {
+            let (mut named, mut moved) = (BTreeSet::new(), BTreeSet::new());
+            for &(f, d) in asks {
+                pay((&mut *budget, stop))?;
+                named.insert(f);
+                if d.mm() != 0.0 {
+                    moved.insert(f);
+                }
+            }
+            let uses = moved
+                .iter()
+                .filter_map(|&f| body.face(f))
+                .flat_map(scx_brep::Face::uses);
             let mut rests = Vec::new();
-            for round in near(body, &moved, &named, stop)? {
+            for round in near(body, uses, &named, budget, stop)? {
                 if let Some(rest) = read(body, round, budget, stop)?
                     && rest.ledge.is_some()
-                    && (moved.contains(&rest.wall) || !moved.is_disjoint(&rest.past))
+                    && (moved.contains(&rest.wall) || rest.past.keys().any(|f| moved.contains(f)))
                 {
                     rests.push(rest);
                 }
@@ -379,11 +538,13 @@ impl Resting {
             .iter()
             .filter_map(|r| Some((r.round, r.ledge.as_ref()?.0.clone())))
             .collect();
-        let laid = cx
-            .metered(&mut budget, |cx| {
-                scx_local::replace_faces(body, &with, cx).map_err(OffsetError::Local)
-            })
-            .map_err(|e| named_after(first, e))?;
+        let laid = counted(
+            budget,
+            cx,
+            |cx| scx_local::replace_faces(body, &with, cx).map_err(OffsetError::Local),
+            |d| Some(&d.report),
+        )?
+        .map_err(|e| named_after(first, e))?;
         Ok(Some(Self { rests, laid }))
     }
 
@@ -426,8 +587,12 @@ impl Resting {
     ) -> Result<Done<K>, OffsetError> {
         let (mut asks, mut whose) = (Vec::new(), Vec::new());
         let mut budget = cx.budget();
-        for r in &self.rests {
-            let feet = charged(cx, &mut budget, |budget, stop| r.feet(&done, budget, stop))?;
+        let stood = charged(cx, &mut budget, |budget, stop| {
+            let went = Went::read(&done.body, &done.changes, budget, stop)?;
+            let feet = |r: &Rest| r.feet(&went, budget, stop);
+            self.rests.iter().map(feet).collect::<Result<Vec<_>, _>>()
+        })?;
+        for (r, feet) in self.rests.iter().zip(stood) {
             match feet {
                 Some(feet) if feet.is_empty() => {}
                 Some(feet) => {
@@ -466,16 +631,15 @@ impl Resting {
         let mut last = made.done;
         cx.metered(&mut budget, |cx| gate_as(&mut last.body, offsetting, cx))?;
         let mut out = self.laid.clone().kind().then(done).then(last.kind());
-        let carried: Vec<Carried> = self
-            .rests
-            .iter()
-            .map(|r| {
+        let carried: Vec<Carried> = charged(cx, &mut budget, |budget, stop| {
+            let blends: BTreeSet<FaceId> = new.iter().map(|n| n.0).collect();
+            let went = Went::read(&out.body, &out.changes, budget, stop)?;
+            let mut carried = Vec::new();
+            for r in &self.rests {
                 // on the ledge where it shows again, else on the edge
-                let shows = !went_to(&out.body, &out.changes, r.round)
-                    .iter()
-                    .all(|f| new.iter().any(|n| n.0 == *f));
-                let on = r.past.first().filter(|_| !shows).copied();
-                Carried {
+                let shows = !went.to([r.round], budget, stop)?.is_subset(&blends);
+                let on = r.past.keys().next().filter(|_| !shows).copied();
+                carried.push(Carried {
                     face: r.round,
                     supports: [r.wall, on.unwrap_or(r.round)],
                     size: AskSize::Radius(r.radius),
@@ -484,9 +648,10 @@ impl Resting {
                     linked: false,
                     picked: false,
                     stretches: None,
-                }
-            })
-            .collect();
+                });
+            }
+            Ok(carried)
+        })?;
         restore(body, &carried, (&new, &BTreeSet::new()), &mut out);
         Ok(out)
     }
@@ -498,5 +663,134 @@ fn named_after(round: FaceId, e: OffsetError) -> OffsetError {
     match e.kind() {
         ErrorKind::Refused | ErrorKind::Unsupported => unsupported(round, BlendWhy::Unread),
         _ => e,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment, Sense};
+    use scx_surface::Torus;
+
+    fn post(outline: Vec<Segment>) -> Brep {
+        let doc = Document::default();
+        let region = Region::new(outline, Vec::new(), doc.resolution()).unwrap();
+        let span = scx_make::Span::new(Length::from_mm(-20.0), Length::ZERO);
+        scx_make::extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    /// The post's rim at height 0, with its seam (or both of its joints) on the x axis.
+    fn rims(r: f64) -> [(Brep, Vec<EdgeId>); 2] {
+        let p = |x: f64| Point2::new(x, 0.0);
+        let whole = vec![Segment::circle(p(0.0), r, Sense::Forward)];
+        let halves = [[r, -r], [-r, r]];
+        let halves = halves.map(|[a, b]| Segment::arc(p(0.0), p(a), p(b), Sense::Forward));
+        [whole, halves.to_vec()].map(|outline| {
+            let pieces = outline.len();
+            let body = post(outline);
+            let high = |v: scx_brep::Vertex<'_>| v.point().z.abs() < 1e-9;
+            let rim: Vec<_> = body
+                .edges()
+                .filter(|e| high(e.start()) && high(e.end()))
+                .map(Edge::id)
+                .collect();
+            assert_eq!(rim.len(), pieces);
+            (body, rim)
+        })
+    }
+
+    /// A rim that a plane meets at its seam, its joints and its middle, and leaves in between.
+    #[test]
+    fn a_rim_lies_on_a_plane_with_all_of_it() {
+        for (r, slope, on) in [
+            (7.0, 0.0, true),
+            (7.0, 1e-7, true),
+            (7.0, 2e-6, false),
+            (7.0, 1e-3, false),
+            (5000.0, 0.0, true),
+            (5000.0, 5e-9, false),
+        ] {
+            for (body, rim) in rims(r) {
+                let n = Vec3::new(0.0, -slope, 1.0).normalized().unwrap();
+                let budget = &mut Budget::unlimited();
+                let edges = rim.iter().copied();
+                let got = lie_on(&body, edges, (Point3::ORIGIN, n), budget, &Stop::new());
+                assert_eq!(got, Ok(on), "{r} {slope}");
+                assert_eq!(budget.used(), rim.len() as u64);
+                let budget = &mut Budget::new(rim.len() as u64 - 1);
+                let edges = rim.iter().copied();
+                let got = lie_on(&body, edges, (Point3::ORIGIN, n), budget, &Stop::new());
+                assert_eq!(got, Err(OffsetError::Exhausted));
+            }
+        }
+    }
+
+    /// A plane is level under a round that goes round an axis as far as it can be told from one that
+    /// is, over the whole of the round.
+    #[test]
+    fn a_ledge_is_level_over_all_of_its_round() {
+        let mm = Length::from_mm;
+        for (major, slope, level) in [
+            (7.0, 0.0, true),
+            (7.0, 5e-9, true),
+            (7.0, 1e-3, false),
+            (5000.0, 0.0, true),
+            (5000.0, 5e-9, false),
+        ] {
+            let torus = Torus::new(Frame::WORLD, mm(major), mm(3.0), Sense::Forward).unwrap();
+            let round = Surface::Torus(torus);
+            let n = Vec3::new(0.0, slope, 1.0).normalized().unwrap().as_vec();
+            let told = Across(&round).normal(n, 1e-5);
+            assert_eq!(told.is_some(), level, "{major} {slope}");
+        }
+    }
+
+    /// One face with many edges and no round beside it: a unit an edge, and an end wherever in the
+    /// face the grant or the caller stops it.
+    #[test]
+    fn a_face_without_a_round_is_looked_over_for_a_unit_an_edge() {
+        const SIDES: u32 = 300;
+        let at = |i: u32| {
+            let turn = core::f64::consts::TAU * f64::from(i % SIDES) / f64::from(SIDES);
+            let (y, x) = scx_num::fmath::sin_cos(turn);
+            Point2::new(200.0 * x, 200.0 * y)
+        };
+        let body = post(
+            (0..SIDES)
+                .map(|i| Segment::line(at(i), at(i + 1)))
+                .collect(),
+        );
+        let lid = body
+            .faces()
+            .find(|f| f.uses().count() == SIDES as usize)
+            .unwrap();
+        let named = BTreeSet::from([lid.id()]);
+        let look = |grant: u64, stopped: Option<usize>| {
+            let (mut budget, stop) = (Budget::new(grant), Stop::new());
+            let uses = lid.uses().enumerate().map(|(i, u)| {
+                if Some(i) == stopped {
+                    stop.set();
+                }
+                u
+            });
+            let found = near(&body, uses, &named, &mut budget, &stop);
+            (found, budget.used())
+        };
+        let all = u64::from(SIDES);
+        assert_eq!(look(all, None), (Ok(BTreeSet::new()), all));
+        for grant in [0, 1, all / 2, all - 1] {
+            assert_eq!(look(grant, None), (Err(OffsetError::Exhausted), grant + 1));
+        }
+        for i in [0, 1, 150, 299] {
+            assert_eq!(look(all, Some(i)), (Err(OffsetError::Stopped), i as u64));
+        }
     }
 }

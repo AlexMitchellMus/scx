@@ -514,7 +514,16 @@ fn a_short_grant_or_a_stop_leaves_no_round_behind() {
     assert!((size(&free.unwrap().body) - want).abs() < 1e-6 * want);
     for i in 0..60 {
         let grant = if i < 30 { i } else { whole * (i - 29) / 31 };
-        match run(grant).0 {
+        let (made, spent) = run(grant);
+        assert_eq!(made.is_ok(), grant >= whole, "{grant} of {whole}");
+        // what is read of the round is paid to the last unit; a later step may end before it spends
+        // a block that is more than is left
+        let least = if i < 30 { grant } else { 30 };
+        assert!(
+            (least..=whole).contains(&spent),
+            "{grant}: {spent} of {whole}"
+        );
+        match made {
             Ok(done) => {
                 let got = size(&done.body);
                 assert!(
@@ -531,4 +540,187 @@ fn a_short_grant_or_a_stop_leaves_no_round_behind() {
     let asks = [(side, mm(-0.5))];
     let made = offset_faces(&b, &asks, Join::Extend, &mut own.cx_stopping(&doc, &stop));
     assert_eq!(made.unwrap_err().kind(), ErrorKind::Cancelled);
+}
+
+/// What the look for a resting round costs is in the work said, and what it leaves is all the move
+/// has, whether there is none (a lid of many sides), a hollow that is no round (a groove across the
+/// face), a round between two faces, or one that rests on its edge.
+#[test]
+fn the_look_for_a_round_is_paid_for_once() {
+    use scx_num::error::ErrorKind;
+    let at = places()[0];
+    let doc = Document::default();
+    let made = |ring: Vec<Segment>| {
+        let region = Region::new(ring, vec![], doc.resolution()).unwrap();
+        let span = Span::new(mm(0.0), mm(LONG));
+        extrude(&region, &at, span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    let p = Point2::new;
+    let turned = |i: u32| {
+        let (y, x) = fmath::sin_cos(2.0 * PI * f64::from(i % 90) / 90.0);
+        p(50.0 * x, 50.0 * y)
+    };
+    let many = made(
+        (0..90)
+            .map(|i| Segment::line(turned(i), turned(i + 1)))
+            .collect(),
+    );
+    let lid = many.faces().find(|f| f.uses().count() == 90).unwrap().id();
+    let line = |a: [f64; 2], b: [f64; 2]| Segment::line(p(a[0], a[1]), p(b[0], b[1]));
+    let grooved = made(vec![
+        line([-20.0, -10.0], [20.0, -10.0]),
+        line([20.0, -10.0], [20.0, 0.0]),
+        line([20.0, 0.0], [3.0, 0.0]),
+        Segment::arc(
+            p(0.0, 0.0),
+            p(3.0, 0.0),
+            p(-3.0, 0.0),
+            scx_planar::Sense::Reversed,
+        ),
+        line([-3.0, 0.0], [-20.0, 0.0]),
+        line([-20.0, 0.0], [-20.0, -10.0]),
+    ]);
+    let beside = wall_at(&grooved, |q| q.y.abs() < 1e-9 && q.x > 2.0);
+    let wide = Part {
+        slot: [9.0, 13.0],
+        ..PART
+    };
+    let carried = footed(&wide.sharp(&at), &at, 3.0, 3.0);
+    let resting = footed(&PART.sharp(&at), &at, 3.0, 3.0);
+    let rows = [
+        ("many sides", &many, lid, 0.5, None),
+        ("a groove", &grooved, beside, -0.5, None),
+        (
+            "a round",
+            &carried,
+            wall(&carried, &at, 3.0),
+            0.5,
+            Some(Part {
+                rib: [-3.0, 3.5],
+                ..wide
+            }),
+        ),
+        (
+            "a round on an edge",
+            &resting,
+            wall(&resting, &at, 3.0),
+            0.5,
+            Some(Part {
+                rib: [-3.0, 3.5],
+                ..PART
+            }),
+        ),
+    ];
+    for (what, b, face, by, to) in rows {
+        let run = |grant: u64| {
+            let mut own = PlainCx::with_budget(grant);
+            let made = offset_faces(b, &[(face, mm(by))], Join::Extend, &mut own.cx(&doc));
+            (made, own.charged())
+        };
+        let (free, whole) = run(1 << 40);
+        let free = free.unwrap();
+        if let Some(to) = to {
+            assert!((size(&free.body) - to.rounded(3.0)).abs() < 1e-4, "{what}");
+        }
+        let uses = b.face(face).unwrap().uses().count() as u64;
+        assert!(whole > uses, "{what}: {whole}");
+        assert_eq!(free.report.work, whole, "{what}");
+        for grant in (0..=uses + 8).chain([whole / 2, whole - 1]) {
+            let (made, spent) = run(grant);
+            let kind = made.map(|_| ()).map_err(|e| e.kind());
+            assert_eq!(
+                kind,
+                Err(ErrorKind::Exhausted),
+                "{what}: {grant} of {whole}"
+            );
+            // the looks overrun by a unit at most, and nothing spends more than the whole move does
+            let most = if grant <= uses { grant + 1 } else { whole };
+            assert!(spent <= most, "{what}: {grant}: {spent} of {whole}");
+        }
+        // (the check at the end shares what is left between pairs of faces)
+        let least = (0..12).map(|k| whole << k).find(|&g| run(g).0.is_ok());
+        let least = least.unwrap_or_else(|| panic!("{what}: {whole}"));
+        let (made, spent) = run(least);
+        assert_eq!((made.unwrap().report.work, spent), (whole, whole), "{what}");
+    }
+}
+
+/// The one flat face with the middles of all its edges that run along the part, and no others, `on`.
+fn wall_at(b: &Brep, on: impl Fn(Point3) -> bool) -> FaceId {
+    let found: Vec<FaceId> = b
+        .faces()
+        .filter(|f| {
+            matches!(f.surface(), Surface::Plane(_))
+                && f.uses().all(|u| u.edge().middle().is_some_and(&on))
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(found.len(), 1);
+    found[0]
+}
+
+/// The slot's wall under the edge in two pieces, one of them sloped under the ledge: both turned about
+/// the edge leave the round where it is, and one that goes off its edge does not take it along.
+#[test]
+fn two_faces_past_the_edge_are_each_asked_of_their_own_piece() {
+    use scx_local::Motion;
+    let at = places()[0];
+    let doc = Document::default();
+    let half = |z: [f64; 2]| {
+        let p = Point2::new;
+        let ring = [p(5.0, 0.0), p(4.0, -6.0), p(6.0, -6.0)];
+        let sides = (0..3).map(|i| Segment::line(ring[i], ring[(i + 1) % 3]));
+        let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+        let span = Span::new(mm(z[0]), mm(z[1]));
+        extrude(&region, &at, span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    let b = cut(
+        &footed(&PART.sharp(&at), &at, 3.0, 3.0),
+        &half([20.0, 41.0]),
+    );
+    let off = |f: &scx_brep::Face<'_>, z: f64| {
+        let m = f.uses().map(|u| at.to_local(u.edge().middle().unwrap()));
+        let m: Vec<_> = m.collect();
+        matches!(f.surface(), Surface::Plane(_))
+            && m.iter().all(|m| (3.9..5.1).contains(&m.x) && m.y < 1e-6)
+            && m.iter().any(|m| m.y.abs() < 1e-6 && (m.z - z).abs() < 1e-6)
+            && m.iter().any(|m| (m.y + 6.0).abs() < 1e-6)
+    };
+    let one = |z: f64| {
+        let found: Vec<_> = b
+            .faces()
+            .filter(|f| off(f, z))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(found.len(), 1, "{z}");
+        found[0]
+    };
+    let picks = [one(10.0), one(30.0)];
+    let was = size(&b);
+    let edge = Motion::Rotate {
+        point: at.to_world(Point3::new(5.0, 0.0, 0.0)),
+        axis: at.z(),
+        angle: 0.02,
+    };
+    let run =
+        |by: Motion| scx_offset::direct::move_faces(&b, &picks, by, &mut PlainCx::new().cx(&doc));
+    let turned = run(edge).unwrap();
+    // the edge at x = 5 stays, and the foot of each wall at -6 goes out: 1 in from it, or under it
+    let foot = |x: f64| 6.0 * fmath::tan(fmath::atan2(x, 6.0) + 0.02);
+    let more = 0.5 * 6.0 * 20.0 * (foot(0.0) + foot(-1.0) + 1.0);
+    let got = size(&turned.body) - was;
+    assert!((got - more).abs() < 1e-6, "{got} for {more}");
+    assert!(clean(&turned.body));
+    assert_eq!(round(&turned.body, 3.0), round(&b, 3.0));
+    let away = Motion::Translate(Vec3::new(0.1, 0.0, 0.0));
+    match run(away) {
+        Err(OffsetError::Unsupported(OffsetUnsupported::Blend { face, why, .. })) => {
+            assert_eq!((Some(face), why), (round(&b, 3.0), BlendWhy::Unread));
+        }
+        made => panic!("{:?}", made.map(|d| size(&d.body))),
+    }
 }

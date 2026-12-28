@@ -125,7 +125,7 @@ pub(crate) fn left_behind(
     let carried = turn.map_or(&[][..], |t| &t.carried);
     let run: Vec<_> = carried.iter().map(Neighbour::of).collect();
     let mut budget = cx.budget();
-    let (mut relied, mut on_edges) = (Vec::new(), BTreeMap::new());
+    let (mut relied, mut on_edges) = (Vec::new(), Vec::new());
     Ok(LeftBehind {
         pairs: cx.metered(&mut budget, |cx| {
             uncarried(body, faces, carried, (&mut relied, &mut on_edges), cx)
@@ -134,10 +134,7 @@ pub(crate) fn left_behind(
             cut_at_mitre(body, faces, &run, &mut relied, cx)
         })?,
         relied,
-        on_edges: on_edges
-            .into_values()
-            .map(|r| (r.round, r.edges, r.past))
-            .collect(),
+        on_edges: on_edges.into_iter().map(|r| (r.round, r.past)).collect(),
     })
 }
 
@@ -147,8 +144,9 @@ pub(crate) struct LeftBehind {
     /// A round that is not carried, and a named face it rolls on.
     pub(crate) pairs: Vec<(FaceId, FaceId)>,
     pub(crate) mitred: Vec<Mitred>,
-    /// A round that rests on an edge of a named face, the edge's pieces and the faces past it.
-    pub(crate) on_edges: Vec<(FaceId, Vec<scx_brep::EdgeId>, BTreeSet<FaceId>)>,
+    /// A round that rests on an edge of a named face, once, and the faces past that edge, each with
+    /// the edge's pieces which bound it.
+    pub(crate) on_edges: Vec<(FaceId, BTreeMap<FaceId, Vec<scx_brep::EdgeId>>)>,
     /// What the walls the edit builds are to be held to ([`Relied::hold`]).
     pub(crate) relied: Vec<Relied>,
 }
@@ -160,13 +158,14 @@ pub(super) fn uncarried(
     body: &Brep,
     faces: &[FaceId],
     carried: &[Carried],
-    (relied, on_edges): (&mut Vec<Relied>, &mut BTreeMap<FaceId, Rest>),
+    (relied, on_edges): (&mut Vec<Relied>, &mut Vec<Rest>),
     cx: &mut Cx<'_>,
 ) -> Result<Vec<(FaceId, FaceId)>, OffsetError> {
     let mut budget = cx.budget();
     let mut left = Vec::new();
     // how each round beside them rests, read once
     let mut rests: BTreeMap<FaceId, Option<Rest>> = BTreeMap::new();
+    let mut under: BTreeSet<FaceId> = BTreeSet::new();
     for &side in faces {
         for round in beside(body, side) {
             if carried.iter().any(|c| c.face == round)
@@ -196,8 +195,8 @@ pub(super) fn uncarried(
                     let Some(rest) = rest else {
                         return Ok(false);
                     };
-                    if rest.ledge.is_some() && rest.past.contains(&side) {
-                        on_edges.insert(round, rest.clone());
+                    if rest.ledge.is_some() && rest.past.contains_key(&side) {
+                        under.insert(round);
                     }
                     Ok(rest.wall == side)
                 }
@@ -207,6 +206,8 @@ pub(super) fn uncarried(
             }
         }
     }
+    let asked = rests.into_iter().filter(|(round, _)| under.contains(round));
+    on_edges.extend(asked.filter_map(|(_, rest)| rest));
     Ok(left)
 }
 
@@ -347,10 +348,15 @@ pub(crate) fn reach_of<'a>(
             return Ok(None);
         }
     }
-    range.outward(budget, stop).map_err(|e| match e {
+    range.outward(budget, stop).map_err(unread_range)
+}
+
+/// The error of an [`AxialRange::outward`] that was stopped or ran out.
+pub(super) fn unread_range(e: CurveError) -> OffsetError {
+    match e {
         CurveError::Stopped => OffsetError::Stopped,
         _ => OffsetError::Exhausted,
-    })
+    }
 }
 
 /// `f` on `budget`, its work noted in the scratch, by which the callers' own budgets are charged.

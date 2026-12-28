@@ -54,7 +54,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{OffsetError, OffsetUnsupported, TopologyCause};
-use crate::join::{Offset, counted, extend_resolved, resolve, settled};
+use crate::join::{Offset, counted, resolve, settled};
 use crate::read_nets::OwnSurfaces;
 use crate::used_up::{farthest, one_distance};
 
@@ -956,12 +956,7 @@ fn step(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    let moved =
-        |cx: &mut Cx<'_>| match crate::blends::with_blends(body, own, asks, Offsetting::Faces, cx)?
-        {
-            Some(made) => Ok(made),
-            None => extend_resolved(body, asks, &[], Offsetting::Faces, cx),
-        };
+    let moved = |cx: &mut Cx<'_>| crate::blends::extended(body, own, asks, Offsetting::Faces, cx);
     let mut made = counted(budget, cx, moved, |g| Some(&g.done.report))??.done;
     // Counted: what follows says its own work alone, and all else this step says.
     made.report = Report {
