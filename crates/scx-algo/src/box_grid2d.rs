@@ -12,7 +12,8 @@ use scx_num::extent2d::Extent2d;
 /// Maximum cells per axis (`1024 × 1024`).
 const MAX_CELLS: usize = 1024;
 
-/// A uniform 2D grid indexing axis-aligned boxes `[x_min, y_min, x_max, y_max]`.
+/// A uniform 2D grid indexing axis-aligned boxes `[x_min, y_min, x_max, y_max]`
+/// (the pin's grid in its hidden-line `cover`).
 #[derive(Debug, Clone)]
 pub struct BoxGrid2d {
     lo: [f64; 2],
@@ -21,10 +22,8 @@ pub struct BoxGrid2d {
     cells: Vec<Vec<usize>>,
     /// Present items whose box is not finite (returned by every query).
     everywhere: Vec<usize>,
-    /// Indices omitted (`None`) when built with [`Self::new`]; sorted.
-    omitted: Vec<usize>,
-    /// Total number of slots (`boxes.len()`).
-    count: usize,
+    /// Every present item, in order (returned by a query that is not finite).
+    present: Vec<usize>,
 }
 
 impl BoxGrid2d {
@@ -32,52 +31,28 @@ impl BoxGrid2d {
     /// `least` wide (clamped to [`f64::MIN_POSITIVE`] if non-finite or non-positive).
     #[must_use]
     pub fn new(boxes: &[Option<[f64; 4]>], least: f64) -> Self {
-        let min_cell = if least.is_finite() {
-            least.max(f64::MIN_POSITIVE)
-        } else {
-            f64::MIN_POSITIVE
-        };
         let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
         for &[x0, y0, x1, y1] in boxes.iter().flatten().filter(|b| is_finite_box(**b)) {
             lo = [lo[0].min(x0), lo[1].min(y0)];
             hi = [hi[0].max(x1), hi[1].max(y1)];
         }
-        let n = cell_count(boxes.len());
-        let k = n as f64;
-        let cell = [
-            ((hi[0] - lo[0]) / k).max(min_cell),
-            ((hi[1] - lo[1]) / k).max(min_cell),
-        ];
-        let mut grid = Self {
-            lo,
-            cell,
-            n,
-            cells: vec![Vec::new(); n * n],
-            everywhere: Vec::new(),
-            omitted: Vec::new(),
-            count: boxes.len(),
-        };
-        let laid =
-            lo[0].is_finite() && lo[1].is_finite() && cell[0].is_finite() && cell[1].is_finite();
-        for (i, b) in boxes.iter().enumerate() {
-            let Some(&b) = b.as_ref() else {
-                grid.omitted.push(i);
-                continue;
-            };
-            if !(laid && is_finite_box(b)) {
-                grid.everywhere.push(i);
-                continue;
-            }
-            grid.insert(i, b);
-        }
-        grid
+        Self::laid(boxes.iter().copied(), lo, hi, least)
     }
 
-    /// Builds a grid over `boxes` with explicit domain bounds `[lo, hi]` and minimum cell
-    /// width `least`.
+    /// Builds a grid over `boxes` with the domain `[lo, hi]` the caller already has, and minimum
+    /// cell width `least`. A box past the domain is held by the cells at its edge.
     #[must_use]
     pub fn with_bounds(boxes: &[Extent2d], lo: [f64; 2], hi: [f64; 2], least: f64) -> Self {
-        let min_cell = if least.is_finite() {
+        Self::laid(boxes.iter().map(|&b| Some(sides(b))), lo, hi, least)
+    }
+
+    fn laid(
+        boxes: impl ExactSizeIterator<Item = Option<[f64; 4]>>,
+        lo: [f64; 2],
+        hi: [f64; 2],
+        least: f64,
+    ) -> Self {
+        let least = if least.is_finite() {
             least.max(f64::MIN_POSITIVE)
         } else {
             f64::MIN_POSITIVE
@@ -85,8 +60,8 @@ impl BoxGrid2d {
         let n = cell_count(boxes.len());
         let k = n as f64;
         let cell = [
-            ((hi[0] - lo[0]) / k).max(min_cell),
-            ((hi[1] - lo[1]) / k).max(min_cell),
+            ((hi[0] - lo[0]) / k).max(least),
+            ((hi[1] - lo[1]) / k).max(least),
         ];
         let mut grid = Self {
             lo,
@@ -94,18 +69,17 @@ impl BoxGrid2d {
             n,
             cells: vec![Vec::new(); n * n],
             everywhere: Vec::new(),
-            omitted: Vec::new(),
-            count: boxes.len(),
+            present: Vec::with_capacity(boxes.len()),
         };
-        let laid =
-            lo[0].is_finite() && lo[1].is_finite() && cell[0].is_finite() && cell[1].is_finite();
-        for (i, &b) in boxes.iter().enumerate() {
-            let arr = [b.x_min(), b.y_min(), b.x_max(), b.y_max()];
-            if !(laid && is_finite_box(arr)) {
+        let laid = lo.iter().chain(&cell).all(|v| v.is_finite());
+        for (i, b) in boxes.enumerate() {
+            let Some(b) = b else { continue };
+            grid.present.push(i);
+            if laid && is_finite_box(b) {
+                grid.insert(i, b);
+            } else {
                 grid.everywhere.push(i);
-                continue;
             }
-            grid.insert(i, arr);
         }
         grid
     }
@@ -142,11 +116,7 @@ impl BoxGrid2d {
     /// not finite) into `out`, sorted and deduplicated.
     pub fn near(&self, b: [f64; 4], out: &mut Vec<usize>) {
         if !is_finite_box(b) {
-            if self.omitted.is_empty() {
-                out.extend(0..self.count);
-            } else {
-                out.extend((0..self.count).filter(|i| self.omitted.binary_search(i).is_err()));
-            }
+            out.extend_from_slice(&self.present);
             out.sort_unstable();
             out.dedup();
             return;
@@ -166,8 +136,12 @@ impl BoxGrid2d {
 
     /// [`Self::near`] for an [`Extent2d`].
     pub fn near_extent(&self, b: Extent2d, out: &mut Vec<usize>) {
-        self.near([b.x_min(), b.y_min(), b.x_max(), b.y_max()], out);
+        self.near(sides(b), out);
     }
+}
+
+fn sides(b: Extent2d) -> [f64; 4] {
+    [b.x_min(), b.y_min(), b.x_max(), b.y_max()]
 }
 
 fn cell_count(len: usize) -> usize {
@@ -226,5 +200,39 @@ mod tests {
             grid.near_extent(ext(9.5, 9.5, 20.0, 20.0), &mut out);
             assert_eq!(out, vec![15], "least={least}");
         }
+    }
+
+    /// No box that meets the query is left out, as judged against every box, and a grid with the
+    /// caller's bounds answers as one that finds them itself.
+    #[test]
+    fn leaves_out_no_box_that_meets_the_query() {
+        let at = |i: usize, step: usize, of: usize| ((i * step) % of) as f64 / of as f64;
+        let boxes: Vec<[f64; 4]> = (0..300)
+            .map(|i| {
+                let (x, y) = (10.0 * at(i, 37, 101), 5.0 * at(i, 53, 97));
+                [x, y, x + at(i, 7, 13), y + 2.0 * at(i, 5, 11)]
+            })
+            .collect();
+        let own = BoxGrid2d::new(&boxes.iter().copied().map(Some).collect::<Vec<_>>(), 1e-6);
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for &[x0, y0, x1, y1] in &boxes {
+            lo = [lo[0].min(x0), lo[1].min(y0)];
+            hi = [hi[0].max(x1), hi[1].max(y1)];
+        }
+        let extents: Vec<Extent2d> = boxes.iter().map(|b| ext(b[0], b[1], b[2], b[3])).collect();
+        let given = BoxGrid2d::with_bounds(&extents, lo, hi, 1e-6);
+        let mut left_out = 0;
+        for (q, e) in boxes.iter().zip(&extents) {
+            let (mut found, mut same) = (Vec::new(), Vec::new());
+            own.near(*q, &mut found);
+            given.near_extent(*e, &mut same);
+            assert_eq!(found, same);
+            for (i, b) in boxes.iter().enumerate() {
+                let meets = b[0] <= q[2] && q[0] <= b[2] && b[1] <= q[3] && q[1] <= b[3];
+                assert!(!meets || found.contains(&i), "{i} {q:?}");
+            }
+            left_out += boxes.len() - found.len();
+        }
+        assert!(left_out > 200 * boxes.len(), "{left_out}");
     }
 }
