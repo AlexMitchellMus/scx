@@ -1,4 +1,4 @@
-# pin 58b1877ee343f0bfc8cd1b225eb0c6419f6c132b driver d7323f3f575e5a1f
+# pin 1551075095c1dee8473104478e865a814d2ffcb9 driver d7323f3f575e5a1f
 10422-extrude-cut-from-the-top-face-of-a-cylinder-with-a-rounded-rim-r3%233 e01fda5d48f14a67 built ok 40d22dbea77b9b66 ok
 10843-fillet-plate-thinner-than-round-top-loop-r1-3%233 492470e63577b021 built ok 40a3a1bc0e653f71 ok
 10971-fillet-arc-ending-at-0-05-sliver-r1%239 d8ec69552c149e98 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.0500000000001819
@@ -151,7 +151,7 @@
 20516-fillet-slot-floor-under-a-rim-round-r2-5%237 b8e08ec0ae8a8775 built ok 40d78475edb50cf8 ok
 20516-fillet-top-edges-of-a-cylinder-with-a-flat-at-y-6-r2%235 21bf295fd819db73 built ok 40b4db5072ce725e ok
 20980-fillet-capped-tube-foot-on-both-faces-r1%2310 c75731f93b97bac0 built ok 410aaf1d4b8c47d7 ok
-20980-fillet-capped-tube-foot-on-front-face-r1%2310 9a1bec03d907b186 built ok 410aaed9204fc8ce ok
+20980-fillet-capped-tube-foot-on-front-face-r1%2310 9a1bec03d907b186 built ok 410aaed9204fc8cd ok
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2%233 7df9abafdaa076f5 built ok 412a9813a3bdf5e0 ok
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2%238 9c5ee83271c01a17 built ok 412a72c712b71307 ok
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4%233 7df9abafdaa076f5 built ok 412a9813a3bdf5e0 ok

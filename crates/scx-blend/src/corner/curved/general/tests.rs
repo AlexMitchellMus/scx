@@ -10,7 +10,7 @@ use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::Net as Points;
+use scx_nurbs_surface::{Net as Points, NurbsSurface};
 
 use super::super::{Cut, Round};
 use super::*;

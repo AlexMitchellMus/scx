@@ -327,6 +327,16 @@ impl Aim {
         }
     }
 
+    /// The width a bracket at a point has to come under for the aim to be met in all but a sliver
+    /// of cases: its own, and for [`Aim::Against`], which has none, the share of the allowance
+    /// [`Aim::near`] stops at.
+    fn asks(self) -> f64 {
+        match self {
+            Self::Width(width) | Self::Decide { width, .. } | Self::Bound { width, .. } => width,
+            Self::Against(allowance) => NEAR * allowance,
+        }
+    }
+
     /// The aim for a bracket that can never be narrower than `by` more than the aim's width:
     /// a distance read through a net within `bound` of the surface is bracketed at least
     /// `2 bound` wide (the net's gap less and plus the bound), so a width the net's own gap
@@ -1303,16 +1313,35 @@ impl Series {
     }
 }
 
-/// `[c, a, b]` with `p(t) = c + a cos t + b sin t`, each enclosed from `p` at `0`, `pi`
-/// and `pi/2` (for a circle or ellipse, whose formula is that).
-fn trig_parts<const N: usize>(p: impl Fn(Ivl) -> [Ivl; N]) -> [[Ivl; N]; 3] {
-    use core::f64::consts::{FRAC_PI_2, PI};
-    let pi = Ivl::new(PI, round_up(PI));
-    let half = Ivl::new(FRAC_PI_2, round_up(FRAC_PI_2));
-    let (p0, pp, ph) = (p(Ivl::from(0.0)), p(pi), p(half));
-    let h = Ivl::from(0.5);
-    let c = each(p0, pp, |a, b| h * (a + b));
-    [c, each(p0, c, |a, b| a - b), each(ph, c, |a, b| a - b)]
+/// Enclose the stored centre and axes directly. Reconstructing the centre
+/// from opposite points widens its enclosure with the major radius, even
+/// for a short arc beside the minor axis.
+fn conic_parts(curve: &Curve) -> Option<[[Ivl; 3]; 3]> {
+    let (frame, a, b, sense) = match curve {
+        Curve::Circle(c) => (c.frame(), c.radius(), c.radius(), c.sense()),
+        Curve::Ellipse(c) => (c.frame(), c.semi_x(), c.semi_y(), c.sense()),
+        _ => return None,
+    };
+    let (r, s) = (Ivl::from(a.mm()), Ivl::from(b.mm() * sense.sign()));
+    Some([
+        vec3(frame.origin().to_vec()),
+        vec3(*frame.x()).map(|x| r * x),
+        vec3(*frame.y()).map(|y| s * y),
+    ])
+}
+
+/// The same basis for a conic in a plane's parameter space.
+fn planar_conic(curve: &Curve2) -> Option<[Series; 2]> {
+    let (frame, a, b, sense) = match curve {
+        Curve2::Circle(c) => (c.frame(), c.radius(), c.radius(), c.sense()),
+        Curve2::Ellipse(c) => (c.frame(), c.semi_x(), c.semi_y(), c.sense()),
+        _ => return None,
+    };
+    let (o, x, y) = (frame.origin(), frame.x(), frame.y());
+    let (r, s) = (Ivl::from(a.mm()), Ivl::from(b.mm() * sense.sign()));
+    let at =
+        |c: f64, u: f64, v: f64| Series::trig(Ivl::from(c), r * Ivl::from(u), s * Ivl::from(v));
+    Some([at(o.x, x.x, y.x), at(o.y, x.y, y.y)])
 }
 
 /// `f` of `a` and `b` coordinate by coordinate.
@@ -1322,20 +1351,6 @@ fn each<const N: usize>(a: [Ivl; N], b: [Ivl; N], f: impl Fn(Ivl, Ivl) -> Ivl) -
         *o = f(*o, y);
     }
     out
-}
-
-/// The edge's curve as series in its parameter, one per world coordinate: a circle or
-/// ellipse only.
-fn conic_series(curve: &Curve) -> Option<[Series; 3]> {
-    if !matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)) {
-        return None;
-    }
-    let [c, a, b] = trig_parts(|t| ivl3(curve.point_over(t)));
-    Some([
-        Series::trig(c[0], a[0], b[0]),
-        Series::trig(c[1], a[1], b[1]),
-        Series::trig(c[2], a[2], b[2]),
-    ])
 }
 
 /// Where a kind's distance is measured from: a centre or an origin, and the line along the frame's
@@ -1470,11 +1485,7 @@ impl<'a> Source<'a> {
                 let (p0, p1) = (at(Ivl::from(0.0)), at(Ivl::from(1.0)));
                 Some((false, [sub3(p0, o), sub3(p1, p0), [Ivl::from(0.0); 3]]))
             }
-            Curve::Circle(_) | Curve::Ellipse(_) => {
-                let [c, a, b] = trig_parts(at);
-                Some((true, [sub3(c, o), a, b]))
-            }
-            _ => None,
+            _ => conic_parts(curve).map(|[c, a, b]| (true, [sub3(c, o), a, b])),
         };
         let Some((trig, [c, a, b])) = coeffs else {
             return Self::Jet { curve, about };
@@ -1521,22 +1532,34 @@ impl<'a> Source<'a> {
     }
 
     /// Whether a conic's series loses more than half its digits to cancellation in the
-    /// squared distance from the axis at `t`: a circle far larger than its distance from the axis (a short arc of a
+    /// squared distance from the axis at `t`, or reads the gap there wider than an eighth of
+    /// `width`, the finest its question asks ([`Aim::asks`]): a circle far larger than its distance from the axis (a short arc of a
     /// 7000 mm circle along a 0.2 mm cylinder) sums terms of `R^2` to `rho^2`, so its
     /// brackets cannot narrow past about `eps R^2 / rho` (PF2034), where the curve's own jet,
     /// whose coordinates are `rho` to `eps R`, can. Lines are not asked: their cancellation
     /// at the axis is the plane coordinates' ([`Kind::cone_planar`]).
-    fn cancels(&self, t: f64) -> bool {
-        let Self::Series {
-            rr: rr @ Series::Trig(_),
-            ..
-        } = self
-        else {
+    ///
+    /// The digits alone do not tell: with half of them kept a distance of 1000 mm is read to
+    /// 7e-6, and the jet, which reads it to 1e-9 there, was not asked (row PF10536).
+    ///
+    /// perf: one point of the series more for a question of a conic, uncharged; and two readings
+    /// a point where the series alone is too wide for the aim.
+    fn cancels(&self, kind: Kind, t: f64, width: f64) -> bool {
+        if !matches!(
+            self,
+            Self::Series {
+                z: Series::Trig(_),
+                ..
+            }
+        ) {
             return false;
-        };
-        let f = rr.jet(Ivl::from(t)).f;
+        }
+        let l = self.loc(Ivl::from(t));
+        let f = l.rr.f;
+        let b = bracket_of(&kind.dist(&l));
         // NaN (an enclosure that holds nothing) cancels too.
-        let kept = f.hi - f.lo <= f.mag() * f64::EPSILON.sqrt();
+        let kept =
+            f.hi - f.lo <= f.mag() * f64::EPSILON.sqrt() && b.upper - b.lower <= 0.125 * width;
         !kept
     }
 
@@ -2101,7 +2124,7 @@ pub fn curve_surface_gap_then(
     let about = About::new(kind, &axes);
     let src = Source::new(curve, kind, about);
     let alt = src
-        .cancels(lo + (hi - lo) / 2.0)
+        .cancels(kind, lo + (hi - lo) / 2.0, first.asks().min(then.asks()))
         .then_some(Source::Jet { curve, about });
     let field = ToSurface { src, alt, kind };
     staged(field, &cuts, (first, then, carry_on), 0.0, budget, stop)
@@ -2216,7 +2239,8 @@ pub fn curve_surface_end_gaps(
     let about = About::new(kind, &axes);
     let src = Source::new(curve, kind, about);
     let alt = src
-        .cancels(lo + (hi - lo) / 2.0)
+        // The callers compare the ends' brackets with one another: as fine as they come.
+        .cancels(kind, lo + (hi - lo) / 2.0, 0.0)
         .then_some(Source::Jet { curve, about });
     let field = ToSurface { src, alt, kind };
     let one_way = |src: &Source<'_>| {
@@ -3188,19 +3212,17 @@ impl Lift {
 
     /// The lift of `pcurve` on `surface` against `curve` over `range`, where it has one.
     fn new(surface: &Surface, pcurve: &Curve2, curve: &Curve, range: (f64, f64)) -> Option<Self> {
-        let c = conic_series(curve)?;
+        let [k, a, b] = conic_parts(curve)?;
+        let c = [
+            Series::trig(k[0], a[0], b[0]),
+            Series::trig(k[1], a[1], b[1]),
+            Series::trig(k[2], a[2], b[2]),
+        ];
         let zero = Ivl::from(0.0);
         let konst = |k: Ivl| Series::trig(k, zero, zero);
-        if let (Surface::Plane(p), Curve2::Circle(_) | Curve2::Ellipse(_)) = (surface, pcurve) {
+        if let Surface::Plane(p) = surface {
             // `S = O + u X + v Y`, exact: no pad.
-            let [k, a, b] = trig_parts(|t| {
-                let q = pcurve.point_over(t);
-                [q.x, q.y]
-            });
-            let (u, v) = (
-                Series::trig(k[0], a[0], b[0]),
-                Series::trig(k[1], a[1], b[1]),
-            );
+            let [u, v] = planar_conic(pcurve)?;
             let f = p.frame();
             let (o, x, y) = (f.origin(), vec3(*f.x()), vec3(*f.y()));
             let o = [o.x, o.y, o.z];

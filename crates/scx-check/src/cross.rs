@@ -1547,6 +1547,7 @@ fn over_faces(
         res,
         analytic::Rims::default(),
         analytic::ThinLens::Touch,
+        analytic::Places::Stated,
         analytic::Beyond::untold(),
     )
 }

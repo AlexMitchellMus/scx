@@ -29,17 +29,6 @@ pub(crate) enum PatchFail {
     Table,
 }
 
-/// The NURBS surface whose knots cut `s` into smooth patches and whose series stand for it:
-/// a NURBS surface itself, a procedural surface's net (within its
-/// [`bound`](scx_surface::Procedural::bound) of the definition).
-pub(crate) fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
-    match s {
-        Surface::Nurbs(n) => Some(n),
-        Surface::Procedural(p) => Some(p.net()),
-        _ => None,
-    }
-}
-
 /// The period a closed net's copies repeat by along `axis`, as the surface's domain states
 /// it: a NURBS surface's own; a procedural surface's where its net spans exactly one period
 /// there (its uv is the definition's, so the net's knots run from the domain's base a whole
@@ -82,7 +71,7 @@ pub(crate) fn eval<const L: usize>(
         // gap to the definition is added by the caller, [`crate::enclose`]'s allowance, not
         // read here), each read on its own copy of a period (PF826, PF1163).
         Surface::Nurbs(_) | Surface::Procedural(_) => {
-            let n = net_of(s).ok_or(PatchFail::Kind)?;
+            let n = s.net().ok_or(PatchFail::Kind)?;
             let (u, nu) = own_copy(copies(s, ParamAxis::U), n.knots(ParamAxis::U), u, near.x);
             let (v, nv) = own_copy(copies(s, ParamAxis::V), n.knots(ParamAxis::V), v, near.y);
             return nurbs(n, &u, &v, Point2::new(nu, nv));

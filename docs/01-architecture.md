@@ -48,7 +48,9 @@ These come from the owner's rules and from the faults in section 11. Every later
 5. **Tolerances are data.** There is one resolution per document. Accuracies are recorded on the
    entities that need them. No tolerance is raised silently.
 6. **The same answer every time.** The answer does not depend on thread count, call order, cache
-   state, a save and load or, in the end, platform.
+   state, a save and load or, in the end, platform. Nor does it depend on where a surface's seam
+   lies: an operation handles a seam it meets and never turns it out of the way
+   ([conventions §3](07-conventions.md#3-parameter-domains), rule 5).
 7. **Typed errors.** Each crate has its own error type, and each failure has a cause an app can match
    on.
 8. **Knowledge, not structure.** Algorithms come from solidcore. Layout, caching and interfaces are

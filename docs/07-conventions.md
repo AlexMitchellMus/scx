@@ -180,6 +180,25 @@ They are converted once there and never snapped.
 5. **Periodic surfaces.** A face's trims lie in one period window, `[u0, u0 + 2π)`, chosen by the
    operation that makes the face. A seam the face crosses is an edge, as today.
 
+   **A seam stays where it is (ruled 12-22, Brett).** Where the seam of a cylinder, cone, sphere,
+   torus or closed net lies is a choice of the parameters, not of the shape. An operation has to give
+   the same solid wherever it lies, so it handles a seam it meets:
+
+   - It never turns a surface, moves its start or picks another meridian so that a cut, a blend or a
+     check misses the seam. That also goes for a surface the operation makes itself. Turning it only
+     moves the failure: another cut, a second plane on the far side or a user's own body still meets
+     the seam.
+   - Where a curve crosses a seam, the crossing is found and treated as a crossing: the curve goes on
+     over the seam in the next period, and what counts as one edge or one face away from the seam
+     counts as one there too.
+   - A seam of a support that runs under a blend doesn't split the blend's face. The blend looks as it
+     does where the seam is out of the way.
+   - A test for such a case runs the same shape with the seam in several places, one of them right
+     through the place that matters, and expects the same volume and the same faces and edges, apart
+     from the seam itself.
+
+   A cure that turns the seam isn't accepted, even when every test passes with it.
+
 - **Why:**
   - It removes the box error of research 32.
   - It makes "the domain" mean one thing.

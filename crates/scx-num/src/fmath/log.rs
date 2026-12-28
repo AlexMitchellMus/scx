@@ -13,13 +13,16 @@
 //! The speed of these three, before that and after. MEASURED 2026-12-26, off the repository, on
 //! a Ryzen 9 3900X, one core pinned, random inputs in `(0, 20)`: `ln` 21 ns and 10 ns, `log2`
 //! 25 ns and 12 ns, `log10` 26 ns and 12 ns (wasm32: 27 ns and 13 ns, 35 ns and 16 ns, 35 ns and
-//! 16 ns). The slowest call seen: 29 µs, before 28 µs (research note 70, section 4.2). The tables
-//! in the docs of `fmath` are of the functions before.
+//! 16 ns). Research note 70, section 4.2, has the time of the slowest calls. The tables in the
+//! docs of `fmath` are of the functions before.
 //!
 //! [`ln_1p`] and [`log`] also first try [`fast_ln`]: [`ln_1p`] for `|x|` from `2^-7` to `2^1000`,
 //! and [`log`] for two normal arguments above 0 that are not 1. Their speed, measured in the same
 //! way: `ln_1p` 26 ns and 13 ns, `log` 51 ns and 19 ns (wasm32: 41 ns and 19 ns, 64 ns and 28 ns).
-//! The slowest call seen: 30 µs for `ln_1p` and 54 µs for `log`, as before.
+//! Section 4.2a of the note has the time of their slowest calls.
+//!
+//! All functions here follow a version with a proof. Sections 4.2 and 4.2a of the note say where
+//! it is and what it covers.
 
 use super::accurate;
 use super::dd::{self, at};
@@ -31,27 +34,28 @@ use super::wave::quotient;
 use crate::eft::{fast_two_sum, two_prod, two_prod_err, two_sum};
 
 /// `ln(x) = e ln(2) + lm` for a finite positive `x`, as `(e, lm)` with `lm` a
-/// double-double and `|lm| < 0.35`. Its error is below `2^-73.5` absolute plus `2^-100`
-/// relative, and below `2^-66.5` relative for `c = 1` (where `|lm| < 2^-7`, the other
-/// intervals giving `|lm| >= ln(1 + 1/128) > 2^-7.01`): the tail `r^3 (1/3 - ...)`,
-/// at most `0.34 |r|^3`, is evaluated in doubles to `2^-51` of itself, so within
-/// `2^-52.5 |r|^3`, below `2^-73.5` and below `2^-66.5 |r|` for `|r| < 2^-7` (the largest
-/// seen: `2^-74.7` and `2^-66.95`).
+/// double-double and `|lm| <= 0.37`. Its error is below `9.4 2^-76`, that is `2^-72.7`. For
+/// `c = 1` it is also below `2.3 2^-53 |r|^3 + 2^-76 |r|`, that is `2^-65.7 |r|` for
+/// `|r| <= 2^-7`: the tail `r^3 (1/3 - ...)` is evaluated in doubles (the largest errors
+/// seen: `2^-74.7` and `2^-66.95 |r|`). Research note 70, section 4.2, says where the proof of
+/// these bounds is.
 fn split(x: f64) -> (f64, (f64, f64)) {
     let (x, bias) = if x < f64::MIN_POSITIVE {
-        (x * dd::pow2(54), -54)
+        (x * TWO_54, LOW_BIAS)
     } else {
-        (x, 0)
+        (x, WHOLE_BIAS)
     };
     let bits = x.to_bits();
-    let mut e = ((bits >> 52) as i32) - 1023 + bias;
+    // The bias is an `i32`: as a double or as an `i64`, it makes subnormal arguments slower.
+    let e = (bits >> 52) as i32 - bias;
     let i = ((bits >> 45) & 127) as usize;
-    let mut m = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
-    if i >= LN_FOLD {
-        m *= 0.5;
-        e += 1;
-    }
     let (c, nlc_hi, nlc_lo) = at(&LN_TAB, i);
+    let m = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) + 0x3ff0_0000_0000_0000);
+    let (m, e): (f64, i32) = if i >= LN_FOLD {
+        (m * 0.5, e + 1)
+    } else {
+        (m, e)
+    };
     // r = m c - 1 exactly: m c lies within 1/128 of 1, so p - 1 is exact (Sterbenz).
     let (p, pe) = two_prod(m, c);
     let (rh, rl) = fast_two_sum(p - 1.0, pe);
@@ -61,21 +65,21 @@ fn split(x: f64) -> (f64, (f64, f64)) {
 /// `start + ln(1 + rh + rl)` for `|rh| < 2^-7`, with [`split`]'s error (its `c = 1` when
 /// `start` is zero).
 #[inline]
-fn near_one((nlc_hi, nlc_lo): (f64, f64), rh: f64, rl: f64) -> (f64, f64) {
+fn near_one(start: (f64, f64), rh: f64, rl: f64) -> (f64, f64) {
     // log1p(r) = r - r^2/2 + r^3 (1/3 - r/4 + ... + r^8/11), the polynomial by Estrin's
     // scheme (a shorter dependency chain than Horner's).
     let (s, se) = two_prod(rh, rh);
     let s_lo = se + 2.0 * rh * rl;
     let s2 = s * s;
-    let p01 = 1.0 / 3.0 - 0.25 * rh;
-    let p23 = 0.2 - (1.0 / 6.0) * rh;
-    let p45 = 1.0 / 7.0 - 0.125 * rh;
-    let p67 = 1.0 / 9.0 - 0.1 * rh;
-    let poly = (p01 + s * p23) + s2 * ((p45 + s * p67) + s2 * (1.0 / 11.0));
+    let p01 = THIRD - 0.25 * rh;
+    let p23 = FIFTH - SIXTH * rh;
+    let p45 = SEVENTH - 0.125 * rh;
+    let p67 = NINTH - 0.1 * rh;
+    let poly = (p01 + s * p23) + s2 * ((p45 + s * p67) + s2 * ELEVENTH);
     let tail = s * rh * poly;
-    let (a, ae) = two_sum(nlc_hi, rh);
+    let (a, ae) = two_sum(start.0, rh);
     let (b, be) = two_sum(a, -0.5 * s);
-    fast_two_sum(b, ae + be + nlc_lo + rl - 0.5 * s_lo + tail)
+    fast_two_sum(b, ae + be + start.1 + rl - 0.5 * s_lo + tail)
 }
 
 /// The special values every logarithm shares: `Some` for NaN, negative, zero or infinite
@@ -92,8 +96,9 @@ fn special(x: f64) -> Option<f64> {
     }
 }
 
-/// `ln(x)` as a double-double for a finite positive `x`. Error as [`split`]'s, the `e ln 2`
-/// part adding below `2^-86`.
+/// `ln(x)` as a double-double `(h, l)` for a finite positive `x`. The error is below
+/// `9.4 2^-76`, that is `2^-72.7`, and below `2.32 2^-67 |h|`, that is `2^-65.7 |h|`. For
+/// `|h| <= 1/500` it is below `2.4 2^-53 |h|^3 + 2^-75 |h|`. All three have a proof.
 pub(super) fn ln_dd(x: f64) -> (f64, f64) {
     let (e, lm) = split(x);
     ln_join(e, lm)
@@ -101,41 +106,46 @@ pub(super) fn ln_dd(x: f64) -> (f64, f64) {
 
 /// `e ln 2 + lm`.
 #[inline]
-fn ln_join(e: f64, (lh, ll): (f64, f64)) -> (f64, f64) {
+fn ln_join(e: f64, lm: (f64, f64)) -> (f64, f64) {
     // e LN2_HI42 is exact (|e| < 2^11).
-    let (s, se) = two_sum(e * LN2_HI42, lh);
-    fast_two_sum(s, se + ll + e * LN2_LO42)
+    let (s, se) = two_sum(e * LN2_HI42, lm.0);
+    fast_two_sum(s, se + lm.1 + e * LN2_LO42)
 }
 
-/// Twice [`split`]'s relative bound for `c = 1`, and the double-double part of [`round_log`].
+/// The relative radius of [`radius`] near 1, and the double-double part of [`round_log`].
 const NEAR: f64 = 1.9166167708542177e-20; // 2^-65.5
 const REL: f64 = 3.1554436208840472e-30; // 2^-98
 
-/// The rounded logarithm `h + l` (`e` from [`split`]), else `accurate()`, the test's radius
-/// twice [`split`]'s bound carried through (`abs`: its `2^-73.5`, twice, in the
-/// function's units), plus `2^-98 |h|` for the double-double products and sums.
+/// The rounded logarithm `h + l` (`e` from [`split`]), or `None` near a tie. A value is the
+/// nearest double, with a proof.
 ///
-/// For `e != 0`, `|h| >= 0.149` (`|lm| < 0.35`; log10's `log10(2) - 0.35/ln 10` is the
-/// smallest), so `abs <= 2^-70.93 |h|` for each of the three, and the relative test with
-/// `2^-70.75` holds it. For `e = 0`, `|h| < 2^-9` only for `c = 1` (`|lm| < 2^-7.8`,
-/// the other intervals giving `|lm| > 2^-7.01`), where the bound is relative.
+/// For `e != 0`, `|h| >= 0.139` (log10 has the smallest), so the error is below
+/// `29.4 2^-76 |h|`, that is `2^-71.1 |h|`, for each of the three functions. That is less than
+/// 7/8 of [`FAR_LOG`]. For `e = 0`, the error is at most 8/9 of [`radius`]. There `|h| < 2^-9`
+/// occurs only for `c = 1`, where the bound is relative. The tests need no more than that.
 ///
-/// log2 passes `(s, se + l)` unnormalised: for `e = 0` it is `(h, l)` (the
-/// `two_sum` with zero is exact), and for `e != 0` `|se + l| < 2^-51 |s|`. Neither
-/// test needs a normalised pair: [`dd::rounds_to_hi`]'s derivation bounds `lo` from the
-/// test itself, and the ball's `lo -+ err` rounds within `2^-104 |s|`, inside the
-/// factor-two margin.
+/// log2 passes `(s, se + l)` unnormalised, with `|se + l| <= 2^-51 |s|`: for `e = 0` it is
+/// `(h, l)`, because the `two_sum` with zero is exact. The two tests permit such a pair.
 #[inline]
-fn round_log(h: f64, l: f64, e: f64, abs: f64, accurate: impl FnOnce() -> f64) -> f64 {
-    const FAR: f64 = 5.036488037582692e-22; // 2^-70.75
+fn round_log(h: f64, l: f64, e: f64, abs: f64) -> Option<f64> {
     if e != 0.0 {
-        return dd::round_or(h, l, FAR, accurate);
+        return dd::round_if(h, l, FAR_LOG);
     }
-    dd::round_ball_or(h, l, radius(h, abs), accurate)
+    dd::round_ball(h, l, radius(h, abs))
 }
 
+/// True if [`round_log`] gives `h` by its first test, for `e != 0`. The callers do this test
+/// first, because a return without the `Option` is faster.
+#[inline]
+fn is_clear(h: f64, l: f64, e: f64) -> bool {
+    e != 0.0 && dd::rounds_to_hi(h, l, 1.0 + FAR_LOG * TWO_54)
+}
+
+/// The relative error radius of [`round_log`] for `e != 0`.
+const FAR_LOG: f64 = 5.036488037582692e-22; // 2^-70.75
+
 /// The absolute error radius of [`round_log`] for `e = 0`, and for [`ln_dd`]'s logarithm `h`
-/// whatever its `e` (then `|h| >= 0.149`, where `abs` holds): twice the bound.
+/// whatever its `e` (then `|h| >= 0.3`, where `abs` holds): at least 9/8 of the bound.
 #[inline]
 fn radius(h: f64, abs: f64) -> f64 {
     let a = h.abs();
@@ -155,9 +165,7 @@ pub(super) fn ln_radius(h: f64) -> f64 {
 // `evaluate_wide` of Rattle's logarithm (https://github.com/anthropics/rattle, commit 3237c149,
 // `rattle/library/core/src/num/elementary/log.rt`, Apache-2.0), which follows Arm's optimized
 // routines and CORE-MATH (MIT). `NOTICE` has the notices. Changed for solidcorex: Rattle has
-// fused multiply-adds where the products here are exact without them. All from `fast_ln` to
-// `log10`, without the three `*_rare` functions, is the text that has a proof: research note
-// 70, section 4.2, says where it is and what it covers.
+// fused multiply-adds where the products here are exact without them.
 
 /// The bits of the first double of part 0 of [`LN_PARTS`], 0.708984375.
 const FIRST: u64 = 0x3fe6_b000_0000_0000;
@@ -173,6 +181,13 @@ const FIFTH: f64 = f64::from_bits(0x3fc9_9999_9999_999a);
 const SIXTH: f64 = f64::from_bits(0x3fc5_5555_5555_5555);
 const SEVENTH: f64 = f64::from_bits(0x3fc2_4924_9249_2492);
 const NINTH: f64 = f64::from_bits(0x3fbc_71c7_1c71_c71c);
+const ELEVENTH: f64 = f64::from_bits(0x3fb7_45d1_745d_1746);
+/// `2^54`: a subnormal double times this is normal, and exact.
+const TWO_54: f64 = 18_014_398_509_481_984.0;
+/// [`BIAS`] as an integer.
+const WHOLE_BIAS: i32 = 1023;
+/// [`WHOLE_BIAS`] plus 54, for a subnormal double times [`TWO_54`].
+const LOW_BIAS: i32 = 1077;
 
 /// `ln(x)` as `(h, l)` from the bits of a normal `x` above 0, within `2^-65` of it relative.
 ///
@@ -233,11 +248,17 @@ fn ln_rare(x: f64) -> f64 {
     }
     let (e, lm) = split(x);
     let (h, l) = ln_join(e, lm);
-    round_log(h, l, e, LN_ABS, || accurate::ln(x))
+    if is_clear(h, l, e) {
+        return h;
+    }
+    match round_log(h, l, e, LN_ABS) {
+        Some(v) => v,
+        None => accurate::ln(x),
+    }
 }
 
-/// Twice [`split`]'s `2^-73.5` for ln, and that divided by `ln 2` and `ln 10` (rounded
-/// up) for log2 and log10.
+/// `2^-72.5` for ln, and that divided by `ln 2` and `ln 10` (rounded up) for log2 and log10.
+/// Each is at least 9/8 of the bound of [`round_log`]'s argument for `e = 0`.
 const LN_ABS: f64 = 1.4973568522298576e-22; // 2^-72.5
 const LOG2_ABS: f64 = 2.2e-22; // 2^-71.94
 const LOG10_ABS: f64 = 6.6e-23; // 2^-73.68
@@ -305,7 +326,14 @@ fn log2_rare(x: f64) -> f64 {
     let (e, lm) = split(x);
     let (h, l) = dd::mul(lm, INV_LN2);
     let (s, se) = two_sum(e, h);
-    round_log(s, se + l, e, LOG2_ABS, || accurate::log2(x))
+    let l = se + l;
+    if is_clear(s, l, e) {
+        return s;
+    }
+    match round_log(s, l, e, LOG2_ABS) {
+        Some(v) => v,
+        None => accurate::log2(x),
+    }
 }
 
 /// [`log10`] where its rounding test fails, and for the arguments that are not normal or not
@@ -320,18 +348,26 @@ fn log10_rare(x: f64) -> f64 {
     let (h, l) = dd::mul(lm, INV_LN10);
     let (s, se) = two_sum(e * LOG10_2_HI42, h);
     let (s, se) = fast_two_sum(s, se + l + e * LOG10_2_LO42);
-    round_log(s, se, e, LOG10_ABS, || accurate::log10(x))
+    if is_clear(s, se, e) {
+        return s;
+    }
+    match round_log(s, se, e, LOG10_ABS) {
+        Some(v) => v,
+        None => accurate::log10(x),
+    }
 }
 
-/// Twice the relative error of [`ln_1p_dd`] (`2^-66.4`), rounded up.
+/// The radius for [`ln_1p_dd`] and for the inverse hyperbolic functions, whose relative error is
+/// below `3.37 2^-67`. That is less than 7/8 of this radius, and the test needs no more.
 pub(super) const LN_1P_ERR: f64 = 2.710505431213761e-20; // 2^-65
 
 /// `ln(1 + th + tl)` as a double-double, for a double-double above -1 with `2^-54 <= |th|`
-/// (and `tl = 0` below zero). Relative error below `2^-66.4`.
+/// (and `tl = 0` below zero). Relative error below `3.35 2^-67`, that is `2^-65.2`, with a proof
+/// (research note 70, section 4.2a).
 ///
 /// Below `2^-7`, [`split`]'s series on `t` itself. Above, `1 + t = s + d` exactly but for
-/// `tl`, and `ln s + d/s`: `|d/s| <= 2^-52`, so its square is below `2^-105`, against a
-/// logarithm of at least `2^-7.01`, where [`ln_dd`]'s error is below `2^-66.4` of it.
+/// `tl`, and `ln s + d/s`: `|d/s| <= 2^-52`, so its square is below `2^-104`, against a
+/// logarithm of at least `2^-7.01`. There the error is mostly that of [`ln_dd`].
 pub(super) fn ln_1p_dd(th: f64, tl: f64) -> (f64, f64) {
     if th.abs() < 0.0078125 {
         return near_one((0.0, 0.0), th, tl);
@@ -347,9 +383,6 @@ pub(super) fn ln_twice_dd(a: f64) -> (f64, f64) {
     let (e, lm) = split(a);
     ln_join(e + 1.0, lm)
 }
-
-// `ln_1p`, `fast_log`, `log` and their constants are also text that has a proof, without the two
-// `*_rare` functions: research note 70, section 4.2a.
 
 const ONE: f64 = 1.0;
 /// Below `2^-7`, the series of [`near_one`] is faster than [`fast_ln`].
@@ -382,21 +415,31 @@ pub(super) fn ln_1p(x: f64) -> f64 {
 /// below `2^-7` in size comes here.
 #[inline(never)]
 fn ln_1p_rare(x: f64) -> f64 {
+    match ln_1p_phase(x) {
+        Some(v) => v,
+        None => accurate::ln_1p(x),
+    }
+}
+
+/// The double-double phase of [`ln_1p_rare`], with the special values: the rounded
+/// `ln(1 + x)`, or `None` where its rounding test fails.
+#[inline]
+fn ln_1p_phase(x: f64) -> Option<f64> {
     // Below 2^-54, x - x^2/2 rounds to x.
     if x.abs() < 5.551115123125783e-17 {
-        return x;
+        return Some(x);
     }
     if x.is_nan() || x < -1.0 {
-        return f64::NAN;
+        return Some(f64::NAN);
     }
     if x == -1.0 {
-        return f64::NEG_INFINITY;
+        return Some(f64::NEG_INFINITY);
     }
     if x == f64::INFINITY {
-        return x;
+        return Some(x);
     }
     let (h, l) = ln_1p_dd(x, 0.0);
-    dd::round_or(h, l, LN_1P_ERR, || accurate::ln_1p(x))
+    dd::round_if(h, l, LN_1P_ERR)
 }
 
 /// `1 + 129 2^-17`: the factor of the low part in the rounding test of [`fast_log`]. It allows an
@@ -447,16 +490,42 @@ pub(super) fn log(x: f64, base: f64) -> f64 {
 #[cold]
 #[inline(never)]
 fn log_rare(x: f64, base: f64) -> f64 {
-    /// Twice the quotient's relative error: `2^-66.4` for each logarithm, `2^-65.4` for both.
-    const ERR: f64 = 5.421010862427522e-20; // 2^-64
-    let ordinary = |v: f64| special(v).is_none() && v != 1.0;
-    if !(ordinary(x) && ordinary(base)) {
-        // A logarithm that is zero, infinite or NaN: IEEE 754's quotient.
-        let q = ln(x) / ln(base);
-        return if q.is_nan() { f64::NAN } else { q };
+    match log_phase(x, base) {
+        Some(v) => v,
+        None => accurate::log(x, base),
     }
-    let (h, l) = dd::div(ln_dd(x), ln_dd(base));
-    dd::round_or(h, l, ERR, || accurate::log(x, base))
+}
+
+/// The radius for the quotient, whose relative error is below `2^-64.7`: `2^-65.7` for each
+/// logarithm.
+const LOG_ERR: f64 = 5.421010862427522e-20; // 2^-64
+
+/// The double-double phase of [`log_rare`], as [`ln_1p_phase`].
+#[inline]
+fn log_phase(x: f64, base: f64) -> Option<f64> {
+    if ordinary(x) && ordinary(base) {
+        let (h, l) = dd::div(ln_dd(x), ln_dd(base));
+        return dd::round_if(h, l, LOG_ERR);
+    }
+    // A logarithm that is zero, infinite or NaN: IEEE 754's quotient.
+    let q = like_ln(x) / like_ln(base);
+    Some(if q.is_nan() { f64::NAN } else { q })
+}
+
+/// Whether `ln(v)` is finite and not zero.
+#[inline]
+fn ordinary(v: f64) -> bool {
+    0.0 < v && v < f64::INFINITY && v != 1.0
+}
+
+/// `ln(v)` where [`ordinary`] is false, else a finite number with the sign of `ln(v)`. That
+/// is enough for a quotient with a zero, an infinity or a NaN.
+#[inline]
+fn like_ln(v: f64) -> f64 {
+    match special(v) {
+        Some(l) => l,
+        None => v - 1.0,
+    }
 }
 
 #[cfg(test)]
@@ -465,12 +534,12 @@ mod tests {
     use super::*;
     use crate::hash::Rng;
 
-    /// One function: with the fast path, as it was before (now its `*_rare`), its last phase,
-    /// and the pair and the rounding test of the fast path.
+    /// One function: with the fast path, its rare path alone, its last phase, and the pair of the
+    /// fast path.
     struct Log {
         name: &'static str,
         now: fn(f64) -> f64,
-        before: fn(f64) -> f64,
+        rare: fn(f64) -> f64,
         last: fn(f64) -> f64,
         pair: fn(u64) -> (f64, f64),
     }
@@ -479,14 +548,14 @@ mod tests {
         Log {
             name: "log",
             now: ln,
-            before: ln_rare,
+            rare: ln_rare,
             last: accurate::ln,
             pair: fast_ln,
         },
         Log {
             name: "log2",
             now: log2,
-            before: log2_rare,
+            rare: log2_rare,
             last: accurate::log2,
             pair: |bits| {
                 let (h, l) = fast_ln(bits);
@@ -496,7 +565,7 @@ mod tests {
         Log {
             name: "log10",
             now: log10,
-            before: log10_rare,
+            rare: log10_rare,
             last: accurate::log10,
             pair: |bits| {
                 let (h, l) = fast_ln(bits);
@@ -506,10 +575,10 @@ mod tests {
     ];
 
     impl Log {
-        /// Checks the function bit for bit against the one before the fast path. Says whether
-        /// the fast path left `x`.
+        /// Checks the function bit for bit against its rare path. Says whether the fast path
+        /// left `x`.
         fn check(&self, x: f64) -> bool {
-            let (got, want) = ((self.now)(x), (self.before)(x));
+            let (got, want) = ((self.now)(x), (self.rare)(x));
             assert_eq!(got.to_bits(), want.to_bits(), "{}({x:e})", self.name);
             let (h, l) = (self.pair)(x.to_bits());
             !(f64::MIN_POSITIVE..=f64::MAX).contains(&x) || h + l * CLEAR != h
@@ -610,7 +679,7 @@ mod tests {
 
     /// The vendored worst cases of CORE-MATH: the fast path leaves those beside a halfway point,
     /// about half of them (the others lie beside a double, for the directed roundings), and the
-    /// last phase gives the result that the function had before.
+    /// last phase gives the result of the function.
     #[test]
     fn the_worst_cases_reach_the_last_phase() {
         let texts = [
@@ -635,8 +704,8 @@ mod tests {
         }
     }
 
-    /// Checks `ln_1p` bit for bit against the function before its fast path, and the last phase,
-    /// forced, against it if `last`. Says whether the fast path left `x`.
+    /// Checks `ln_1p` bit for bit against its rare path, and the last phase, forced, against it if
+    /// `last`. Says whether the fast path left `x`.
     fn check_1p(x: f64, last: bool) -> bool {
         let got = ln_1p(x);
         assert_eq!(got.to_bits(), ln_1p_rare(x).to_bits(), "ln_1p({x:e})");
@@ -709,8 +778,8 @@ mod tests {
         assert!(inside > 200, "{inside} of {n}");
     }
 
-    /// Checks `log` bit for bit against the function before its fast path, and the last phase,
-    /// forced, against it if `last`. Says whether the fast path left the arguments.
+    /// Checks `log` bit for bit against its rare path, and the last phase, forced, against it if
+    /// `last`. Says whether the fast path left the arguments.
     fn check_log(x: f64, base: f64, last: bool) -> bool {
         let got = log(x, base);
         let want = log_rare(x, base).to_bits();

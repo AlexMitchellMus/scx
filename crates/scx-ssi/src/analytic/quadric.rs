@@ -800,14 +800,17 @@ fn cylinders(
     // `nodal`'s near tee takes the radii's difference only well past the opening. Read as two
     // nodes, the pair builds where the other neck is short beside what it bounds, and is refused
     // on nearly one axis. Nothing bounds how far these ellipses stand from the section.
-    if pair.touches(tol) {
+    let near = pair.node(tol);
+    let stored = near.is_none() && (clip.capture()).is_some_and(|c| pair.stored([ra, rb], tol, c));
+    if !stored && pair.touches(tol) {
         return miller_goldman((a, ae), [ra, rb], clip, tol);
     }
-    let Some(near) = pair.node(tol) else {
+    if near.is_none() && !stored {
         return crossing::section(&pair, clip, tol).unwrap_or(Closed::General);
-    };
+    }
+    let near = near.unwrap_or(0.0);
     let mut answer = miller_goldman((a, ae), [ra, rb], clip, tol);
-    if near > 0.0
+    if (near > 0.0 || stored)
         && let Closed::Solved(Intersection::Pieces { curves, .. }) = &mut answer
     {
         for k in curves {
@@ -825,6 +828,13 @@ fn cylinders(
                 }
                 _ => None,
             };
+            // The section may stand farther off: only the distance from the walls is stated.
+            if stored {
+                let Some(off) = k.on_surfaces else {
+                    return Closed::General;
+                };
+                k.near = off;
+            }
         }
     }
     answer
