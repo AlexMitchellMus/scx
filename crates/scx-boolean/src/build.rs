@@ -5825,29 +5825,37 @@ pub(crate) fn joined_line(
 
 /// Whether `line` at the parameter stored for an end is no farther from its vertex, `outer`, than
 /// `reach`, or than the piece the end is of, `own`, was there.
+///
+/// Asked twice, of the point as it is evaluated and of the exact one, each against the same reading
+/// of `own`: far from a line's origin the two part, and neither's old miss is leave for the other
+/// to grow. The exact misses are compared as sums of squares, without rounding.
 fn holds_end(
     (line, t): (&scx_curve::Line, f64),
     own: (&scx_curve::Line, f64),
     outer: Point3,
     reach: f64,
 ) -> bool {
-    end_miss(line, t, outer) <= reach.max(end_miss(own.0, own.1, outer))
-}
-
-/// How far `line` at `t` is from `p`: the larger of the exact point's distance and that of the
-/// point as it is evaluated, which far from the line's origin loses digits of its own.
-fn end_miss(line: &scx_curve::Line, t: f64, p: Point3) -> f64 {
-    let (o, d) = (line.origin(), line.direction());
-    let exact = |o: f64, d: f64, p: f64| {
-        let off = Expansion::difference(o, p).add(&Expansion::of(d).mul(&Expansion::of(t)));
-        off.enclosure()
+    let evaluated = |(l, t): (&scx_curve::Line, f64)| l.point(t).distance(outer);
+    let miss = evaluated((line, t));
+    if !(miss <= reach || miss <= evaluated(own)) {
+        return false;
+    }
+    let exact = |(l, t): (&scx_curve::Line, f64)| {
+        let (o, d, t) = (l.origin(), l.direction(), Expansion::of(t));
+        let off = |o, d, p| Expansion::difference(o, p).add(&Expansion::of(d).mul(&t));
+        [
+            off(o.x, d.x, outer.x),
+            off(o.y, d.y, outer.y),
+            off(o.z, d.z, outer.z),
+        ]
     };
-    let off = Vec3::new(
-        exact(o.x, d.x, p.x),
-        exact(o.y, d.y, p.y),
-        exact(o.z, d.z, p.z),
-    );
-    off.norm().hi.max(line.point(t).distance(p))
+    let off = exact((line, t));
+    let [x, y, z] = off.each_ref().map(Expansion::enclosure);
+    if Vec3::new(x, y, z).norm().hi <= reach {
+        return true;
+    }
+    let square = |[x, y, z]: &[Expansion; 3]| x.mul(x).add(&y.mul(y)).add(&z.mul(z));
+    square(&off).sub(&square(&exact(own))).sign() <= 0
 }
 
 /// How far any point of `a` over `t` is from the line `b`, at most: farthest at an end. Zero where

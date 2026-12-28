@@ -201,6 +201,72 @@ fn a_line_that_cannot_hold_the_other_pieces_end_is_not_joined_on() {
     }
 }
 
+/// Row PF11094, review 1369S: how far a stored end is from its vertex, exactly and as evaluated,
+/// are two lengths, and an old miss of one kind is no leave for the other. The near piece is
+/// written from `3 * 2^40` mm away: its outer end is exactly `4095/4096` from the vertex between
+/// the pieces and evaluates to 1. The line on both planes would take that end to 1 exactly where
+/// the vertex is at `4095/4096`, or, written from far away too, to an evaluated `1 + 2^-15` where
+/// the vertex is at 1. Either way the near piece's line is taken, which holds the other end.
+#[test]
+fn a_miss_of_one_kind_is_no_leave_for_the_other() {
+    let span = |a, b| Extent1d::new(a, b).unwrap();
+    let line = |o: [f64; 3], dx: f64| Line::new(pt(o), pt([dx, 0., 0.]) - pt([0.; 3])).unwrap();
+    let planes = [[0., 1., 0.], [0., 0., 1.]].map(|n| (pt([0.; 3]), pt(n) - pt([0.; 3])));
+    let far = fmath::powi(2.0, 40);
+    let off = fmath::powi(2.0, -21);
+    let past = 1365.0 * fmath::powi(2.0, -12);
+    let from = 7.0 * fmath::powi(2.0, 35);
+    let exact = 4095.0 / 4096.0;
+    // The near piece runs in from -x where `side` is 1; the same turned round where it is -1.
+    for side in [1.0, -1.0] {
+        let run = |a: f64, b: f64| span((side * a).min(side * b), (side * a).max(side * b));
+        let near = line([side * 3.0 * far, off, 0.], 3.0);
+        let near_span = run(-far - past, -far);
+        let outer_t = if side > 0. {
+            near_span.min()
+        } else {
+            near_span.max()
+        };
+        assert_eq!(near.point(outer_t).x, -side);
+        for (vertex, on, on_span, end) in [
+            (exact, line([0.; 3], 1.0), run(0., 3.), 3.0),
+            (
+                1.0,
+                line([side * from, 0., 0.], 7.0),
+                run(-from / 7.0, -from / 7.0 + 3.0),
+                21.0,
+            ),
+        ] {
+            let (v, w) = (pt([-side * vertex, 0., 0.]), pt([side * end, 0., 0.]));
+            let (pieces, outer) = if side > 0. {
+                ([(&near, near_span), (&on, on_span)], [v, w])
+            } else {
+                ([(&on, on_span), (&near, near_span)], [w, v])
+            };
+            let near_first = side > 0.;
+            for first_kept in [true, false] {
+                let what = format!("{side} {vertex} {first_kept}");
+                let (got, i, first) =
+                    joined_line(pieces, outer, first_kept, Some(planes), 1e-5).expect(&what);
+                assert_eq!(first, near_first, "{what}");
+                assert_eq!(got, near, "{what}");
+                // Its own trim to the bit, and the other piece's end where that was.
+                let ends = if near_first {
+                    [i.min(), i.max()]
+                } else {
+                    [i.max(), i.min()]
+                };
+                assert_eq!(ends[0], outer_t, "{what}");
+                assert_eq!(got.point(ends[1]).x, side * end, "{what}");
+                // The other line is no candidate where it is the only one either.
+                let own = joined_line(pieces, outer, first_kept, None, 1e-5);
+                let near_kept = first_kept == near_first;
+                assert_eq!(own.map(|j| j.2), near_kept.then_some(first_kept), "{what}");
+            }
+        }
+    }
+}
+
 #[test]
 fn pieces_that_fold_back_on_each_other_stay_apart() {
     // Two pieces of the x axis that meet at x = 5, as the first running into the vertex and
