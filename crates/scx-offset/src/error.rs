@@ -558,8 +558,13 @@ pub enum BlendWhy {
     /// The face is a net that runs on smoothly into the moved face and into another one, as a
     /// round between them does, and it is not read as a round of one radius. Moved as an
     /// ordinary face it would be cut where the moved face now passes, and touch it no more
-    /// (row `PF8350`).
+    /// (row `PF8350`). So too a round, a cylinder or a torus, that a third face cuts along its rails:
+    /// a bar out of its side, or a slot in it (row `PF9819`).
     Unread,
+    /// The ball of a corner is picked, and it can't go along with the rounds that meet in it: they
+    /// would not all have its new radius, or would be gone (row `PF9762`). A ball that was not
+    /// picked is made again, or not, as its rounds need.
+    Ball,
     /// The round stops square at the round `at` of another radius, both tangent to one face there,
     /// and both grow with the body. Grown, they meet along a curve that starts in the point where
     /// they touch the face and each other, and that curve is not built (row `PF9234`).
@@ -782,6 +787,12 @@ impl fmt::Display for OffsetUnsupported {
                 ..
             } => {
                 "the round or chamfer round a boss's foot would be left hanging over the edge of the moved face or of a round that follows it"
+            }
+            Self::Blend {
+                why: BlendWhy::Ball,
+                ..
+            } => {
+                "the ball picked at a corner would be lost, because the rounds that meet in it would not all have its new radius; pick the rounds without the ball, or move them so that they stay equal"
             }
             Self::Blend {
                 why: BlendWhy::StopsAt { .. },
@@ -1466,7 +1477,8 @@ impl scx_brep::Located for BlendWhy {
             | Self::Standing
             | Self::NoSection
             | Self::Unread
-            | Self::Short => Vec::new(),
+            | Self::Short
+            | Self::Ball => Vec::new(),
         }
     }
 }

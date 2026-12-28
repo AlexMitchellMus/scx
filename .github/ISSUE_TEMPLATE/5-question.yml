@@ -1,0 +1,18 @@
+name: Question
+description: 'How something works, or how to implement it'
+labels: ['type: question', 'state: needs triage']
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: 'Question'
+      description: 'For a question about a change you are making: the choices you see, and the one you would take.'
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: 'Context'
+      description: 'The shape, the code or the pull request it is about.'
+    validations:
+      required: false

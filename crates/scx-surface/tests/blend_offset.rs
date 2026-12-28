@@ -8,13 +8,15 @@
 
 use std::sync::Arc;
 
-use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
+use scx_curve::arcs::Arcs;
+use scx_curve::{AngleAxis, AngleLine2, Circle, Circle2, Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::blend::{
     Blend, ExactRound, Fullness, NoIdentityCause, OffsetBlendError, Section, Side, Size,
     SmoothOrder, StationCache, Support,
@@ -98,6 +100,12 @@ fn square(r: f64, section: Section) -> Blend {
 
 /// A boss of radius `big` on the plane `z = 0`, both balls in front, rounded by `r`.
 fn boss(big: f64, r: f64, section: Section) -> Blend {
+    let wall = rail(Point2::new(0.0, 0.0), Vec2::new(big, 0.0));
+    boss_on(big, r, section, wall)
+}
+
+/// [`boss`] with the rail `wall` on its cylinder.
+fn boss_on(big: f64, r: f64, section: Section, wall: Curve2) -> Blend {
     let z = Vec3::new(0.0, 0.0, 1.0);
     let floor_rail =
         Curve2::Circle(Circle2::new(Frame2::WORLD, mm(big + r), Sense::Forward).unwrap());
@@ -112,11 +120,7 @@ fn boss(big: f64, r: f64, section: Section) -> Blend {
     Blend::new(
         [
             support(plane(Point3::ORIGIN, z), Side::Front, floor_rail),
-            support(
-                cylinder(Point3::ORIGIN, z, big),
-                Side::Front,
-                rail(Point2::new(0.0, 0.0), Vec2::new(big, 0.0)),
-            ),
+            support(cylinder(Point3::ORIGIN, z, big), Side::Front, wall),
         ],
         spine,
         Size::Constant(mm(r)),
@@ -198,6 +202,46 @@ fn a_boss_round_offsets_to_its_torus_offset() {
         };
         assert!((p.frame().origin().z - d).abs() < 1e-15);
     }
+}
+
+/// A wall's rail held as an angle line (an arcs circle's pcurve) is carried to the moved wall at
+/// its own parameter: each point of the moved rail is the old one moved by `d` along the wall's
+/// normal (row PF10176). A spline rail is a fit of the contact and is not carried.
+#[test]
+fn an_angle_line_rail_is_carried_and_a_spline_is_not() {
+    let (big, r) = (8.0, 5.0);
+    let line = AngleLine2::new(
+        Arcs::turn(core::f64::consts::TAU * big),
+        AngleAxis::U,
+        0.3,
+        Sense::Reversed,
+        r,
+        0.0,
+    )
+    .unwrap();
+    let of = |rail: Curve2| boss_on(big, r, Section::Circle, rail);
+    for d in [-2.0, 0.75] {
+        let b = of(Curve2::AngleLine(line));
+        let moved = off(&b, mm(d)).unwrap();
+        let [old, new] = [&b, &moved].map(|b| b.supports()[1].clone());
+        assert!(matches!(new.rail(), Curve2::AngleLine(_)));
+        for t in [0.0, 0.4, 1.7, 3.9, 6.0] {
+            let p = old.surface().point(old.rail().point(t));
+            let q = new.surface().point(new.rail().point(t));
+            let out = Vec3::new(p.x, p.y, 0.0) * (1.0 / big);
+            assert!(
+                (q - (p + out * d)).length() < 1e-13 * 50.0,
+                "{t}: {p:?} {q:?}"
+            );
+        }
+    }
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let ends = vec![[0.0, r], [big, r]];
+    let spline = Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, ends, None).unwrap()));
+    assert_eq!(
+        off(&of(spline), mm(-2.0)),
+        Err(OffsetBlendError::RailNotMapped { support: 1 })
+    );
 }
 
 /// The pin's box chamfer (`wr669`): the edge between the faces `z = 25` and `y = 25`, the

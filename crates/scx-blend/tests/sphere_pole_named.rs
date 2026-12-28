@@ -493,7 +493,13 @@ fn a_seam_goes_with_the_band_that_takes_its_pole_and_is_crossed_by_one_that_does
                         let got = rounded(body, &picks, r, proofs, net)
                             .unwrap_or_else(|e| panic!("{case}: {e:?}"));
                         let v = checked(&got, proofs, &case);
-                        assert!((v - want).abs() < 2e-6, "{case}: {v}");
+                        // On the net here the last bits of the post choose between one band over the
+                        // pole and two that meet there, their edges known to 7.2e-6 mm: 1.34e-5 mm3
+                        // off, in 23 of 60 turns of 1e-7 with the post's edges as chords of its corners
+                        // and in 20 with them along its frame (row PF9581).
+                        let two_bands = !joined && i == 2 && net && r == 2.0;
+                        let room = if two_bands { 2e-5 } else { 2e-6 };
+                        assert!((v - want).abs() < room, "{case}: {v}");
                     }
                 }
             }

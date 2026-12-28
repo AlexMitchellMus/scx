@@ -362,6 +362,24 @@ impl Surface {
         }
     }
 
+    /// The NURBS surface whose points this surface's are (exactly for a NURBS surface, or a
+    /// procedural surface's net within its [`Procedural::bound`](crate::Procedural::bound)).
+    /// `None` for any of the five analytic kinds. The net is the surface's own, whole and
+    /// borrowed: a face's trim does not cut it.
+    #[inline]
+    #[must_use]
+    pub fn net(&self) -> Option<&NurbsSurface<3>> {
+        match self {
+            Self::Nurbs(n) => Some(n),
+            Self::Procedural(p) => Some(p.net()),
+            Self::Plane(_)
+            | Self::Cylinder(_)
+            | Self::Cone(_)
+            | Self::Sphere(_)
+            | Self::Torus(_) => None,
+        }
+    }
+
     /// The NURBS surface whose points this surface's are exactly, at the same uv: a NURBS
     /// surface itself, or a procedural one's exact net
     /// ([`Procedural::exact_net`](crate::Procedural::exact_net)). `None` for any other,
@@ -1679,7 +1697,52 @@ pub(crate) mod tests {
         assert!(Arc::ptr_eq(m, &n));
         assert!(!shared.is_analytic());
         assert!(std::ptr::eq(shared.exact_net().unwrap(), &raw const *n));
+        assert!(std::ptr::eq(shared.net().unwrap(), &raw const *n));
         assert_ne!(Surface::from(cy), Surface::from(sp));
+    }
+
+    #[test]
+    fn surface_net_returns_nurbs_and_procedural_nets_only() {
+        let f = Frame::WORLD;
+        let analytics: [Surface; 5] = [
+            Plane::new(f).into(),
+            Cylinder::new(f, Length::from_mm(2.0), Sense::Forward)
+                .unwrap()
+                .into(),
+            Cone::new(f, Length::from_mm(2.0), 0.3, Sense::Forward)
+                .unwrap()
+                .into(),
+            Sphere::new(f, Length::from_mm(3.0), Sense::Forward)
+                .unwrap()
+                .into(),
+            Torus::new(
+                f,
+                Length::from_mm(4.0),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap()
+            .into(),
+        ];
+        for s in analytics {
+            assert!(s.net().is_none(), "{s:?}");
+        }
+
+        let Surface::Nurbs(n) = nurbs(&mut Rng::new(35)).remove(0) else {
+            unreachable!()
+        };
+        let nurbs_surface = Surface::from(Arc::clone(&n));
+        assert!(std::ptr::eq(nurbs_surface.net().unwrap(), &raw const *n));
+
+        let line = scx_curve::Curve::Line(
+            scx_curve::Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::X).unwrap(),
+        );
+        let unit = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+        let proc = Arc::new(
+            Procedural::new(crate::Extrusion::new(&line, unit, Vec3::Z, unit).unwrap()).unwrap(),
+        );
+        let proc_surface = Surface::from(Arc::clone(&proc));
+        assert!(std::ptr::eq(proc_surface.net().unwrap(), proc.net()));
     }
 
     /// A C0 knot line: the normal differs by side, and the enum follows `side`.

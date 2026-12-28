@@ -1001,3 +1001,37 @@ fn a_line_deformed_to_the_golden_targets_has_the_pins_net() {
     assert!(d.curve.point(0.0).distance(p(9.0, -4.5, 0.6)) < 1e-12);
     assert!(d.curve.point(1.0).distance(p(11.1, 0.5, -0.1)) < 1e-12);
 }
+
+/// A start turned to all but its opposite. The cross of the two directions has the squared
+/// length 1e-24, the limit itself, at `d = 1e-12`: still parallel, so the half-turn goes about
+/// the third axis of the arbitrary frame, Z, and not about the cross, -Y.
+#[test]
+fn an_end_turned_back_at_the_limit_of_parallel_turns_about_z() {
+    let c = nurbs(
+        3,
+        &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        &[
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 100.0, 0.0],
+            [3.0, 0.0, 0.0],
+        ],
+        None,
+    );
+    let limit = 1e-12_f64;
+    for (d, y) in [
+        (limit.next_down(), -0.7125),
+        (limit, -0.7125),
+        (limit.next_up(), 0.7125),
+    ] {
+        let start = EndTarget {
+            point: Some(p(0.0, 0.0, 0.0)),
+            tangent: EndTangent::Along(unit(-1.0, 0.0, d)),
+        };
+        let r = c
+            .deformed_to_ends(ext(0.0, 1.0), &start, &EndTarget::KEEP)
+            .unwrap();
+        let at = r.curve.point(0.05);
+        assert!((at.y - y).abs() < 1e-9, "d {d:e}: y is {}, not {y}", at.y);
+    }
+}

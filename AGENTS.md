@@ -12,10 +12,28 @@ working on, or [open an issue](https://github.com/tangency-labs/scx/issues/new)
 if there is none. The maintainers will reply promptly. This goes for agents too:
 ask there rather than guess.
 
+**A decision that has been made can still be questioned.** If you have a very good
+reason to think that one is wrong, whether it is in the [decisions](docs/04-decisions.md),
+the design notes, an issue or a review, raise it as a question for the maintainers.
+Name the decision, and show what speaks against it: a shape that comes out wrong, a
+measurement, or a case it didn't consider. Until they answer, follow the decision as it
+stands, and don't build against it or work around it without saying so.
+
 A good question names the shape or the code it is about, the choices you see and
 the one you would take. Carry on with the parts that don't depend on the answer,
 and keep the pull request in draft while a question that could change its design
 is open.
+
+To find something to work on, and to ask for it, see
+[issue tracking](docs/15-issue-tracking.md).
+
+## Handle a seam where it is
+
+Never solve a failure by turning a surface's seam out of the way, or by choosing the start
+of a new surface so that a cut misses it. The solid doesn't depend on where a seam lies, and
+another cut will meet it. Make the operation work through the seam, and test the shape with
+the seam in several places. The full rule is in the
+[conventions](docs/07-conventions.md#3-parameter-domains), rule 5.
 
 ## Sending a pull request for review
 

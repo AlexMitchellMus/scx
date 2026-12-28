@@ -446,9 +446,11 @@ fn a_tilted_ball_pocket_s_chamfer_runs_past_the_side_across_its_seam() {
 /// The ball's seam is cut back at the rail and read again on the net, as its other end, at the pole, may
 /// lie a rounding past the net's domain; at these turns both its uses were read at one side of the
 /// net's cut, and the face's loop stood open by the whole turn (refused `AtSeam`).
+///
+/// Row `PF9581`: the last is built whether a section beside a line of the net is followed by its slopes or
+/// by its stretches; with the slopes it comes to the net's cut, as the two before it do.
 #[test]
 fn a_turned_ball_pocket_s_rim_is_chamfered_across_its_seam_on_a_net() {
-    let r = 3.0;
     for (size, [x, y], z_axis, x_axis, d) in [
         (
             [
@@ -488,42 +490,107 @@ fn a_turned_ball_pocket_s_rim_is_chamfered_across_its_seam_on_a_net() {
             ],
             0.434_425_469_598_404_33,
         ),
+        (
+            [
+                29.097_427_791_976_06,
+                28.197_501_325_964_208,
+                11.952_144_756_607_238,
+            ],
+            [12.095_575_674_765_84, 15.911_911_070_880_567],
+            [
+                -0.934_489_941_235_637_6,
+                -0.078_313_763_074_644,
+                0.660_205_215_994_703_4,
+            ],
+            [
+                0.736_121_225_502_632_8,
+                0.891_964_041_383_272_6,
+                0.805_735_199_906_563,
+            ],
+            1.946_908_970_388_869_8,
+        ),
     ] {
-        let case = format!("chamfer {d}");
-        let up = frame([0.0; 3], z_axis, x_axis);
-        let [ax, ay, az] = [up.x(), up.y(), up.z()].map(Vec3::from);
-        let middle = up.origin() + ax * x + ay * y + az * size[2];
-        let (plate, ball) = with_cx(|cx| {
-            let plate = scx_make::block(&up, size.map(mm), cx).unwrap();
-            let f = Frame::new(middle, az, ax).unwrap();
-            (plate.body, scx_make::sphere(&f, mm(r), cx).unwrap().body)
-        });
-        let b = scx_bodyq::nurbs_twin(&cut(&plate, &ball), &[])
-            .unwrap()
-            .body;
-        let edges: Vec<EdgeId> = (b.edges())
-            .filter(|e| match e.shape() {
-                EdgeShape::Curve { curve, interval } => [0.0, 0.37, 1.0].iter().all(|k| {
-                    let q = curve.point(interval.min() + k * interval.length()) - middle;
-                    q.dot(az).abs() < 1e-7 && (q.length() - r).abs() < 1e-7
-                }),
-                EdgeShape::Collapsed => false,
-            })
-            .map(scx_brep::Edge::id)
-            .collect();
-        assert!(!edges.is_empty(), "{case}: no rim");
-        let ask = BlendAsk {
-            edges,
-            size: Size::Chamfer(Chamfer::Equal(mm(d))),
-            section: Section::Chord,
-        };
-        let done = with_cx(|cx| blend(&b, &[ask], cx).map(|b| b.done.body));
-        let done = done.unwrap_or_else(|e| panic!("{case}: {e:?}"));
-        sound(&case, &done);
-        // the chamfer is traced on the nets, some 6e-7 mm off its cone over tens of mm2
-        let off = vol(&b) - vol(&done) - sphere_on_plane_chamfer(r, d);
-        assert!(off.abs() < 5e-5, "{case}: {off:e}");
+        pocket_rim_chamfered([0.0; 3], size, [x, y], [z_axis, x_axis], d);
     }
+}
+
+/// Chamfers by `d` the rim of a ball pocket of radius 3 in a block of `size` at `o` on nets, its middle at
+/// `at` on the top, and holds the body to the closed form.
+fn pocket_rim_chamfered(
+    o: [f64; 3],
+    size: [f64; 3],
+    [x, y]: [f64; 2],
+    [z_axis, x_axis]: [[f64; 3]; 2],
+    d: f64,
+) {
+    let r = 3.0;
+    let case = format!("chamfer {d} at {o:?}");
+    let up = frame(o, z_axis, x_axis);
+    let [ax, ay, az] = [up.x(), up.y(), up.z()].map(Vec3::from);
+    let middle = up.origin() + ax * x + ay * y + az * size[2];
+    let (plate, ball) = with_cx(|cx| {
+        let plate = scx_make::block(&up, size.map(mm), cx).unwrap();
+        let f = Frame::new(middle, az, ax).unwrap();
+        (plate.body, scx_make::sphere(&f, mm(r), cx).unwrap().body)
+    });
+    let b = scx_bodyq::nurbs_twin(&cut(&plate, &ball), &[])
+        .unwrap()
+        .body;
+    let edges: Vec<EdgeId> = (b.edges())
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => [0.0, 0.37, 1.0].iter().all(|k| {
+                let q = curve.point(interval.min() + k * interval.length()) - middle;
+                q.dot(az).abs() < 1e-6 && (q.length() - r).abs() < 1e-6
+            }),
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert!(!edges.is_empty(), "{case}: no rim");
+    let ask = BlendAsk {
+        edges,
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    };
+    let done = with_cx(|cx| blend(&b, &[ask], cx).map(|b| b.done.body));
+    let done = done.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+    sound(&case, &done);
+    // the chamfer is traced on the nets, some 6e-7 mm off its cone over tens of mm2
+    let off = vol(&b) - vol(&done) - sphere_on_plane_chamfer(r, d);
+    assert!(off.abs() < 5e-5, "{case}: {off:e}");
+}
+
+/// Row `PF9581`: a rim 1.4e4 mm out. Its section there ends on a line of the ball's net, and the crossing
+/// with that line was not placed: the side of the plane was not sure 2e-10 mm from it, and the next
+/// place asked was eight times as far (refused `NoSection`).
+#[test]
+fn a_ball_pocket_s_rim_is_chamfered_far_out_where_its_section_ends_on_a_line() {
+    pocket_rim_chamfered(
+        [
+            8_872.690_234_267_973,
+            -7_368.988_902_630_717,
+            -8_218.598_192_581_077,
+        ],
+        [
+            37.643_181_054_523_92,
+            24.900_904_659_709_397,
+            10.159_425_768_231_847,
+        ],
+        [16.264_886_444_143_553, 12.924_430_658_085_692],
+        [
+            [
+                -0.934_968_106_765_166_5,
+                0.250_352_630_621_145_9,
+                0.935_958_667_245_141_7,
+            ],
+            [
+                0.939_565_683_522_840_5,
+                0.239_631_183_195_831_54,
+                -0.906_400_816_479_268_5,
+            ],
+        ],
+        1.717_776_065_375_994_6,
+    );
 }
 
 /// Row `PF10223`: a ball bored along its axis, on nets: each rim of the bore runs once round a pole of the
