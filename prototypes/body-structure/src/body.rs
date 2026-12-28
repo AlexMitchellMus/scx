@@ -8,8 +8,8 @@
 //! A finished body is never written. `body.edit()` gives a [`Draft`] that shares every table
 //! with the body; writes through the draft copy only what they reach (whole table, chunk, trie
 //! path or face record). `into_draft()` takes the body by value: where nothing else holds a part,
-//! writes go in place (the transient mode). `Draft::finish` resets the cells of every touched
-//! face and returns the new body with each touched input face's fate.
+//! writes go in place (the transient mode). Each write invalidates the affected cells before
+//! the next draft read. `Draft::finish` also clears any fills made through the draft.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -124,7 +124,8 @@ pub trait Body: Clone + Send + Sync + Sized + 'static {
 
 /// The mutable working form.
 pub struct Draft<B: Body> {
-    pub body: B,
+    // Keep writes on the paths that invalidate cells. Readers use read().
+    body: B,
     /// Faces touched so far, with whether their surface changed.
     touched: BTreeMap<u32, bool>,
 }
@@ -133,15 +134,21 @@ impl<B: Body> Draft<B> {
     pub fn read(&self) -> &B {
         &self.body
     }
+    // A read may have filled the cells since the last write, even on a face
+    // already in the fate map. Only the fact of a surface change accumulates.
+    fn touch(&mut self, f: u32, geometry: bool) {
+        self.body.reset_cells(f);
+        *self.touched.entry(f).or_default() |= geometry;
+    }
     pub fn set_surface(&mut self, f: u32, g: Geo) {
         self.body.set_surface(f, g);
-        self.touched.insert(f, true);
+        self.touch(f, true);
     }
     /// Changes an edge's tolerance; both faces on it are touched (their cells read it).
     pub fn set_edge_tol(&mut self, e: u32, tol: f64) {
         self.body.set_edge_tol(e, tol);
         for f in self.body.edge(e).faces {
-            self.touched.entry(f).or_insert(false);
+            self.touch(f, false);
         }
     }
     /// Seals the draft: touched faces get fresh cells; everything else keeps its cells.
@@ -181,7 +188,7 @@ impl<B: Body> Draft<B> {
         }
         for &f in &faces {
             self.body.retrim(f, &edges, salt);
-            self.touched.entry(f).or_insert(false);
+            self.touch(f, false);
         }
     }
 }
@@ -312,7 +319,13 @@ impl<F: Family> Body for TableBody<F> {
         }
     }
     fn reset_cells(&mut self, f: u32) {
-        must!(self.faces.get_mut(f as usize)).cells = Arc::default();
+        // Detach shared cells even when empty. Reuse the allocation on later writes.
+        let cells = &mut must!(self.faces.get_mut(f as usize)).cells;
+        if let Some(own) = Arc::get_mut(cells) {
+            *own = FaceCells::default();
+        } else {
+            *cells = Arc::default();
+        }
     }
 }
 
