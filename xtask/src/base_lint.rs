@@ -6,6 +6,9 @@
 //! each crate that finishes switching adds its crate name to [`SWITCHED_ERROR`] below.
 //! Any re-introduced reference to the old `scx_num::error` path in a switched crate fails
 //! `cargo xtask lint`. Once every crate has switched, the re-exports and this check go.
+//!
+//! It finds the paths written out from `scx_num` in the directories of [`SOURCE_DIRS`]. It
+//! resolves no names: one reached through `use scx_num as n;` or `use scx_num::*;` gets by.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -51,7 +54,11 @@ fn walk(tokens: TokenStream, within: &[String], hits: &mut Vec<(usize, String)>)
                 continue;
             }
         };
-        if !follows {
+        if part == "scx_num" {
+            // The crate, whatever stands before it: a leading `::` follows a `use`, a `return`
+            // or a field's colon as it would follow a segment.
+            path.clear();
+        } else if !follows {
             path = within.to_vec();
         }
         path.push(part);
@@ -191,6 +198,42 @@ fn f(e: &dyn std::error::Error) {
             (14, kind),
         ];
         assert_eq!(hits, want.map(|(line, path)| (line, path.to_string())));
+    }
+
+    /// A leading `::` starts a path, whatever word or colon stands before it.
+    #[test]
+    fn finds_paths_from_the_absolute_root() {
+        let kind = "scx_num::error::ErrorKind";
+        for (source, want) in [
+            ("use ::scx_num::error::ErrorKind;", kind),
+            (
+                "use ::scx_num::error::{chain, NumError};",
+                "scx_num::error::chain",
+            ),
+            ("use ::scx_num::error;", "scx_num::error"),
+            ("use ::{scx_num::error::ErrorKind};", kind),
+            ("fn f(k: ::scx_num::error::ErrorKind) {}", kind),
+            (
+                "fn f() -> K { return ::scx_num::error::ErrorKind::Refused; }",
+                kind,
+            ),
+            ("made!(return ::scx_num::error::ErrorKind::Refused);", kind),
+        ] {
+            let hits = old_error_paths(source).expect("valid rust");
+            assert_eq!(hits, [(1, want.to_string())], "{source}");
+        }
+        for source in [
+            "use ::scx_num::error::NumError;",
+            "use ::scx_num::error::{Limit, NumError};",
+            "use ::{scx_num::error::NumError};",
+            "fn f(k: ::scx_num::error::NumError) {}",
+            "fn f() -> K { return ::scx_num::error::NumError::failed(a, b); }",
+            "use ::scx_base::error::{ErrorKind, chain};",
+            "fn f(k: ::scx_base::error::ErrorKind) {}",
+        ] {
+            let hits = old_error_paths(source).expect("valid rust");
+            assert!(hits.is_empty(), "{source}: {hits:?}");
+        }
     }
 
     #[test]
