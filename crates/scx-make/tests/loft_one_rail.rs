@@ -318,6 +318,114 @@ fn a_bar_round_a_true_corner_keeps_its_size() {
     }
 }
 
+/// The bar round a corner with straight legs, the rail's corner cut by a step `long` across it, the
+/// section on the step's middle, drawn either way (PF11335).
+///
+/// - A step the tolerance, 4e-3, hides leaves the bar as it is: 6000. The rail is within the tolerance of
+///   the one with a corner, 5 from the middle, so each wire's size is within a part 8e-4 of its own and the
+///   volume within 9.6. Run through smooth, the corner of 60 degrees had 1688 outside and 14098 inside.
+/// - One it does not hide is refused by name, the section made to end on the rail or it would be off it.
+#[test]
+fn a_corner_cut_by_a_step_is_whole_or_named() {
+    let h = 5.0;
+    let bar = |x: f64, y: f64, a: f64, [lo, hi]: [f64; 2]| {
+        let p = [[lo, -h], [hi, -h], [hi, h], [lo, h]].map(|[x, y]| Point2::new(x, y));
+        let sides = (0..4)
+            .map(|i| Segment::line(p[i], p[(i + 1) % 4]))
+            .collect();
+        standing(x, y, a, sides)
+    };
+    for degrees in [10.0, 60.0] {
+        let turn = PI * degrees / 180.0;
+        let (s, c) = (fmath::sin(turn), fmath::cos(turn));
+        let (half_s, half_c) = (fmath::sin(turn / 2.0), fmath::cos(turn / 2.0));
+        for d in [h, -h] {
+            for (long, hidden) in [
+                (1e-6, true),
+                (1e-4, true),
+                (1e-3, true),
+                (1e-2, true),
+                (1.0, false),
+            ] {
+                let t = d * half_s / half_c;
+                let back = long / (2.0 * half_c);
+                let mut rail = vec![
+                    [d, -30.0, 0.0],
+                    [d, t - back, 0.0],
+                    [d - back * s, t + back * c, 0.0],
+                    [-30.0 * s + d * c, 30.0 * c + d * s, 0.0],
+                ];
+                // where the step crosses the mitre
+                let on = d / half_c - back * half_s;
+                let wide = h / half_c;
+                let across = match (hidden, d > 0.0) {
+                    (true, _) => [-wide, wide],
+                    (false, true) => [-wide, on],
+                    (false, false) => [on, wide],
+                };
+                let mut sections = vec![
+                    bar(0.0, -30.0, 0.0, [-h, h]),
+                    bar(0.0, 0.0, turn / 2.0, across),
+                    bar(-30.0 * s, 30.0 * c, turn, [-h, h]),
+                ];
+                for turned in [false, true] {
+                    let what = format!("{degrees} {d} {long} {turned}");
+                    if turned {
+                        sections.reverse();
+                        rail.reverse();
+                    }
+                    if hidden {
+                        let made = lofted(&sections, &chords(&rail), 4e-3);
+                        let v = volume(&made);
+                        assert_eq!(made.faces.walls.len(), 8, "{what}");
+                        assert!((v - 6000.0).abs() < 9.6, "{what}: {v}");
+                    } else {
+                        let refused = loft_rails(
+                            &sections,
+                            &Loft::new(),
+                            &[chords(&rail)],
+                            RailFit::Scale,
+                            Accuracy::new(Length::from_mm(4e-3)).unwrap(),
+                            &mut PlainCx::new().cx(&Document::with_resolution(
+                                Resolution::new(Length::from_mm(1e-5)).unwrap(),
+                            )),
+                        )
+                        .unwrap_err()
+                        .to_string();
+                        assert!(
+                            refused.starts_with("the rail cuts the corner at section 1 by a step"),
+                            "{what}: {refused}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Level squares 10, 16 and 10 wide at 0, 30 and 60 up, the middle one in a stretch 4 long where the rail
+/// runs straight up: the sections do not go round a corner, so nothing is refused. Two frustums 28 high
+/// and the box between: `2 * 28 (100 + 160 + 256) / 3 + 4 * 256 = 10656`.
+#[test]
+fn a_section_on_a_flat_between_two_tapers_is_no_corner() {
+    let sections = [
+        level(0.0, 0.0, square(5.0)),
+        level(0.0, 30.0, square(8.0)),
+        level(0.0, 60.0, square(5.0)),
+    ];
+    let rail = chords(&[
+        [5.0, 0.0, 0.0],
+        [8.0, 0.0, 28.0],
+        [8.0, 0.0, 32.0],
+        [5.0, 0.0, 60.0],
+    ]);
+    let made = lofted(&sections, &rail, 4e-3);
+    let v = volume(&made);
+    assert_eq!(made.faces.walls.len(), 4);
+    // each wire within the tolerance: 4 sides of 16 at most, 60 up
+    assert!((v - 10656.0).abs() < 4.0 * 16.0 * 60.0 * 4e-3, "{v}");
+}
+
 /// `segments` in the plane z = `z` about the point `(x, 0, z)`.
 fn level(x: f64, z: f64, segments: Vec<Segment>) -> Section {
     let at = Point3::new(x, 0.0, z);

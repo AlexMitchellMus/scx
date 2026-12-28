@@ -86,7 +86,7 @@ use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
 use super::guide::{
     Around, Rounds, Start, WireAt, check_tolerance, rail_corners, rounds, turned_sections,
-    turned_skin,
+    turned_skin, wide_step,
 };
 use super::held::HeldSections;
 use super::rails::{
@@ -557,6 +557,12 @@ fn held(
         let met = |rail: usize, k: usize| anchors.get(rail)?.get(k).map(|a: &Anchor| a.t);
         let tol = tolerance.length().mm();
         shares = turned_sections(rails, v.len(), met, tol, budget, stop)?;
+        if let ([rail], [met]) = (rails, anchors.as_slice()) {
+            let met: Vec<f64> = met.iter().map(|a| a.t).collect();
+            if let Some((section, long)) = wide_step(rail, &met, &normals, tol, budget, stop)? {
+                return Err(LoftError::Refused(LoftRefusal::StepAtCorner { section, long }).into());
+            }
+        }
         if !shares.is_empty() {
             plain = turned_skin(&compatible, &v, &shares, budget, stop)?.surface;
         }

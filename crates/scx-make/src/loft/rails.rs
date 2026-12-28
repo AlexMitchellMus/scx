@@ -80,7 +80,7 @@ use super::error::{LoftError, LoftRefusal};
 use super::free::{Free, GAUSS_8};
 use super::guide::{
     Guides, MAX_WIRES, RailNode, Wire, WireAt, check_tolerance, guided, pay, rail_corners,
-    turned_sections, turned_skin,
+    turned_sections, turned_skin, wide_step,
 };
 use super::held::{HeldSections, LAID};
 use super::rolled::{Corner, Rolled};
@@ -276,6 +276,16 @@ fn ready(
         let met = |rail: usize, k: usize| Some(plan.crossings.get(rail)?.get(k)?.t);
         let tol = tolerance.length().mm();
         shares = turned_sections(rails, plan.v.len(), met, tol, budget, stop)?;
+        if let ([rail], [met]) = (rails, plan.crossings.as_slice()) {
+            let met: Vec<f64> = met.iter().map(|c| c.t).collect();
+            let normals: Vec<Vec3> = plan.placed.iter().map(|p| p.n).collect();
+            if let Some((section, long)) = wide_step(rail, &met, &normals, tol, budget, stop)? {
+                return Err(LoftError::Refused(LoftRefusal::StepAtCorner {
+                    section,
+                    long,
+                }));
+            }
+        }
         plan.corners = shares.iter().map(|&(k, _)| k).collect();
     }
     if rails.len() >= 3 {
