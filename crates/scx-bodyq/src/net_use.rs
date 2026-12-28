@@ -59,6 +59,7 @@
 //! coordinate is a run whose control points were rounded: its box holds both sides of a line there.
 
 use scx_curve::Curve2;
+use scx_num::budget::{Budget, Stop};
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
@@ -69,6 +70,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{CopySpan, ParamAxis};
 
 use crate::along::{Ask, N, Num, Span, Tm};
+use crate::error::BodyqError;
 use crate::form::Form;
 use crate::section_rates;
 
@@ -307,7 +309,19 @@ impl<'a> NetUse<'a> {
     /// to their rounding. A crossing the ends do not show (the pcurve turning back within a
     /// piece) is left to the halving, as is a coordinate the pcurve holds exactly. Bisection
     /// on the floats decides only where to cut: every part is still enclosed.
-    pub(crate) fn crossings(&self, pieces: &[(f64, f64)]) -> Vec<f64> {
+    ///
+    /// The lines of a screw's stored stations are charged for piece by piece before they are
+    /// listed, a unit each, and the stop is looked at before each of them ([`Form::lines_work`]).
+    ///
+    /// # Errors
+    ///
+    /// `budget`'s and `stop`'s.
+    pub(crate) fn crossings(
+        &self,
+        pieces: &[(f64, f64)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<f64>, BodyqError> {
         let coords = |t: f64| {
             let p = self.pcurve.jet_over::<f64, 1>(t, Approach::Above).point;
             [p.x, p.y]
@@ -324,7 +338,15 @@ impl<'a> NetUse<'a> {
                     continue;
                 }
                 let (min, max) = if a < b { (a, b) } else { (b, a) };
+                let work = self.net.lines_work(axis, min, max);
+                if work > 0 {
+                    stop.check()?;
+                    budget.charge(work)?;
+                }
                 for line in self.net.lines(axis, min, max) {
+                    if work > 0 {
+                        stop.check()?;
+                    }
                     let below = a < line;
                     let (mut l, mut h) = (lo, hi);
                     loop {
@@ -343,7 +365,7 @@ impl<'a> NetUse<'a> {
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     /// The net's point and partials at the pcurve's point at `t`, and the pcurve's
