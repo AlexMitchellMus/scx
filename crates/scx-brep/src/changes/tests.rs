@@ -16,6 +16,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
 
+use super::leave_out;
 use crate::*;
 
 mod chains;
@@ -1119,4 +1120,79 @@ fn map_origins_transforms_all_origin_kinds() {
             taken: vec![Origin::Offset(Entity::Face(f0))],
         }]
     );
+}
+
+/// What a survivor took in is held against what it absorbed in one pass: 10,000 absorbed faces and
+/// 10,000 edges taken, the last absorbed face taken too, and the offset of an absorbed face, which
+/// is not that face.
+#[test]
+fn mapped_origins_leave_out_what_was_absorbed() {
+    let absorbed: Vec<FaceId> = (1..=10_000).map(FaceId::from_raw).collect();
+    let last = Origin::Face(FaceId::from_raw(10_000));
+    let offset = Origin::Offset(Entity::Face(FaceId::from_raw(10_000)));
+    let edges: Vec<Origin> = (0..10_000)
+        .map(|k| Origin::Edge(EdgeId::from_raw(k)))
+        .collect();
+    let mut faces = EntityChanges {
+        merged: vec![Merge {
+            survivor: FaceId::from_raw(0),
+            absorbed: absorbed.clone(),
+            taken: edges.iter().copied().chain([offset]).collect(),
+        }],
+        ..EntityChanges::default()
+    };
+    // the first edge stands for the last face too
+    faces.map_origins(|o| {
+        if o == edges[0] {
+            vec![last, o]
+        } else {
+            vec![o]
+        }
+    });
+    let mut want: Vec<Origin> = edges.iter().copied().chain([offset]).collect();
+    want.sort_unstable();
+    assert_eq!(faces.merged[0].taken, want);
+    assert_eq!(faces.merged[0].absorbed, absorbed);
+}
+
+/// [`leave_out`] compares at most as often as the two lists are long together.
+#[test]
+fn leaving_out_is_one_pass() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    struct Counted<'a>(u32, &'a AtomicUsize);
+    impl PartialEq for Counted<'_> {
+        fn eq(&self, other: &Self) -> bool {
+            self.cmp(other).is_eq()
+        }
+    }
+    impl Eq for Counted<'_> {}
+    impl Ord for Counted<'_> {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            self.1.fetch_add(1, Relaxed);
+            self.0.cmp(&other.0)
+        }
+    }
+    impl PartialOrd for Counted<'_> {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    let n = 10_000;
+    // all below, all above, one of two at each place, and only the last one met
+    for (from, step) in [(0, 1), (2 * n, 1), (0, 2), (n - 1, 1)] {
+        let count = AtomicUsize::new(0);
+        let mut list: Vec<_> = (n..2 * n).map(|k| Counted(k, &count)).collect();
+        let out: Vec<u32> = (0..n).map(|k| from + k * step).collect();
+        leave_out(&mut list, out.iter().map(|&k| Counted(k, &count)));
+        assert!(
+            count.load(Relaxed) <= 20_000,
+            "{from} {step}: {}",
+            count.load(Relaxed)
+        );
+        let left: Vec<u32> = list.iter().map(|c| c.0).collect();
+        let want: Vec<u32> = (n..2 * n)
+            .filter(|k| out.binary_search(k).is_err())
+            .collect();
+        assert_eq!(left, want, "{from} {step}");
+    }
 }

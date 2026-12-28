@@ -445,19 +445,30 @@ impl<I: Tracked> EntityChanges<I> {
                 .iter()
                 .copied()
                 .flat_map(&mut map)
-                .filter(|&o| {
-                    o != Origin::Free
-                        && o != m.survivor.origin()
-                        && !m.absorbed.iter().any(|a| a.origin() == o)
-                })
+                .filter(|&o| o != Origin::Free && o != m.survivor.origin())
                 .collect();
             taken.sort_unstable();
             taken.dedup();
+            leave_out(&mut taken, m.absorbed.iter().map(|a| a.origin()));
             m.taken = taken;
             !m.absorbed.is_empty() || !m.taken.is_empty()
         });
         self.coincident.clear();
     }
+}
+
+/// Take the values of `out` from `list`, both ascending: one pass over the two.
+fn leave_out<T: Ord>(list: &mut Vec<T>, out: impl IntoIterator<Item = T>) {
+    let mut out = out.into_iter().peekable();
+    list.retain(|x| {
+        loop {
+            match out.peek().map(|o| o.cmp(x)) {
+                Some(Ordering::Less) => out.next(),
+                Some(Ordering::Equal) => return false,
+                Some(Ordering::Greater) | None => return true,
+            };
+        }
+    });
 }
 
 /// Where the entities of one kind went in an edit ([`EntityChanges::kept_index`]).
