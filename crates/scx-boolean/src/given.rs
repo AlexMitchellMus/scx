@@ -405,6 +405,9 @@ pub(crate) struct Given {
     tangent: Vec<TangentPair>,
     /// The edges stated one, `a`'s then `b`'s, each pair found so.
     same: Vec<[EdgeId; 2]>,
+    /// The selection to be built, where it is known: stage 2 reads a lens that would be a film of
+    /// its result as stage 4 does ([`crate::mouth::films`], row PF6252).
+    pub(crate) pinch: Option<crate::mouth::Pinch>,
     /// The plane faces stated left by one cut, `a`'s then `b`'s.
     cuts: Vec<[FaceId; 2]>,
 }
@@ -420,6 +423,7 @@ impl Given {
         faces: Vec::new(),
         tangent: Vec::new(),
         same: Vec::new(),
+        pinch: None,
         cuts: Vec::new(),
     };
 

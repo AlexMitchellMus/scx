@@ -28,7 +28,7 @@
 use std::f64::consts::{PI, TAU};
 
 use scx_curve::Curve;
-use scx_num::certified::gamma;
+use scx_num::certified::{above, gamma};
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -38,6 +38,7 @@ use super::Contact::Transversal;
 use super::clip::{Clip, FULL_TURN, Raw, Shape};
 use super::coaxial::{Revolution, on_axis};
 use super::overlap::{Map1, Span1, rectangles, spans};
+use super::quadric::sides;
 use super::{IntersectionCurve, Overlap};
 
 pub(super) mod planes;
@@ -54,6 +55,8 @@ pub(super) struct Banded {
     pub(super) overlaps: Vec<Overlap>,
     pub(super) curves: Vec<IntersectionCurve>,
     pub(super) plain: Vec<usize>,
+    /// The crossings whose band falls outside one wall's extent: so does the crossing.
+    pub(super) off: Vec<usize>,
 }
 
 /// The cross-section's 2D cross product.
@@ -120,12 +123,52 @@ fn in_turn(lo: f64, hi: f64, around: [f64; 2]) -> Option<Vec<[f64; 2]>> {
     (!pieces.is_empty()).then_some(pieces)
 }
 
-/// The angles on `a`'s wall (its own, as `around`) of the two extents' shared stretch: `a`'s
+/// The point of `b`'s wall at its own angle `x` in `a`'s section with `b`'s centre at `c`, from `a`'s
+/// axis. Read from `c`, never through a place in space: far from the origin that is rounded by more than
+/// the walls are apart (review 1348H).
+fn seen(ra: &Revolution, (rb, r2): (&Revolution, f64), c: Point2, x: f64) -> Point2 {
+    let (s, k) = fmath::sin_cos(x);
+    let d = ra
+        .axes
+        .local_vec(rb.axes.x * (r2 * k) + rb.axes.y * (r2 * s));
+    Point2::new(c.x + d[0], c.y + d[1])
+}
+
+/// The angle about `b`'s axis of the point `p` of `a`'s section with `b`'s centre at `c`; as [`seen`], from
+/// `c` alone.
+fn about(ra: &Revolution, rb: &Revolution, c: Point2, p: Point2) -> f64 {
+    let d = p - c;
+    let l = rb.axes.local_vec(ra.axes.x * d.x + ra.axes.y * d.y);
+    fmath::atan2(l[1], l[0])
+}
+
+/// The window `around` begun within half a turn of zero: the same places of the wall, in angles whose
+/// rounding is a few units of a turn's. An extent may begin any number of turns off, where a double's own
+/// steps are wider than what is asked of the angles here (review 1352W: at `2^30` turns the widening of
+/// [`shared`] was lost in them, and a cover left out the end that opens a crescent). The start is brought
+/// home by its sine and cosine, whose reduction is exact, and the width, the difference of two doubles, is
+/// added to it: each within [`home_off`].
+fn at_home([x0, x1]: [f64; 2]) -> [f64; 2] {
+    let (s, c) = fmath::sin_cos(x0);
+    let l = fmath::atan2(s, c);
+    [l, l + (x1 - x0)]
+}
+
+/// How far an angle of [`at_home`] may be off its place, a window being a turn at most: the sine and
+/// cosine, the arc tangent, the width and the sum, each a rounding of a figure under three half turns; and
+/// the one turn [`in_turn`] may take off it.
+fn home_off() -> f64 {
+    16.0 * gamma(4)
+}
+
+/// The angles on `a`'s wall of the two extents' shared stretch, each window begun within a turn of zero
+/// ([`at_home`]) and not in `a`'s own turn: for the walls' gap alone. `a`'s
 /// extent met with the angles `b`'s extent subtends from `a`'s axis (each point of `b`'s wall
 /// seen along its ray from `a`'s axis, one to one since that axis lies inside `b`'s circle),
-/// widened by the angles' rounding and the tilt's reach `delta` (seen from `a`'s axis, at
-/// least `r2 - |c|` away) so it is never narrower than the faces share. `None` where both
-/// extents are whole turns.
+/// both widened by their angles' rounding and `b`'s by `delta`, how far the tilt and the rounding of `c`
+/// may move `b`'s wall (seen from `a`'s axis, at least `r2 - |c|` away), so it is never narrower than the
+/// faces share: all of `a`'s extent where `a`'s axis is no farther inside `b`'s circle than that. `None`
+/// where both extents are whole turns.
 fn shared(
     ra: &Revolution,
     rb: &Revolution,
@@ -134,25 +177,35 @@ fn shared(
     delta: f64,
 ) -> Option<Vec<[f64; 2]>> {
     let full = |[x0, x1]: [f64; 2]| x1 - x0 >= FULL_TURN;
+    let [a0, a1] = at_home(ra.around);
+    let home = home_off();
+    let mine = [a0 - home, a1 + home];
+    let whole = || (!full(ra.around)).then(|| vec![mine]);
     if full(rb.around) {
-        return (!full(ra.around)).then(|| vec![ra.around]);
+        return whole();
     }
-    let back = |xb: f64| {
-        let (s, c) = fmath::sin_cos(xb);
-        let p = ra.axes.local(rb.axes.point([r2 * c, r2 * s, 0.0]));
-        fmath::atan2(p[1], p[0])
-    };
-    let [b0, b1] = rb.around;
-    // `b`'s extent is under a whole turn, so each end lies within half a turn of its middle
-    // seen from `a` (the axes `delta` apart, far less than the radii).
-    let mid = back(0.5 * (b0 + b1));
-    let (y0, y1) = (mid + wrap(back(b0) - mid), mid + wrap(back(b1) - mid));
     let near = r2 - c.to_vec().length();
-    if near <= delta {
-        return (!full(ra.around)).then(|| vec![ra.around]);
+    let delta = delta + rounding_of(0.0, r2, c);
+    if !above(near, delta) {
+        return whole();
     }
-    let pad = gamma(8) * (1.0 + y0.abs().max(y1.abs())) + 2.0 * delta / near;
-    in_turn(y0.min(y1) - pad, y0.max(y1) + pad, ra.around)
+    // `a`'s axis is inside `b`'s circle, so a point of `b`'s wall is seen from it less than a quarter
+    // turn off the way it faces from `b`'s own axis, and that way turns evenly with `b`'s angle. So the
+    // angle seen is carried on from the facing one, whole turns and all, over any extent: the two ends
+    // of one a hair short of a turn may both lie past half a turn from its middle (review 1347C).
+    let x = ra.axes.local_vec(rb.axes.x);
+    let y = ra.axes.local_vec(rb.axes.y);
+    let way = (x[0] * y[1] - x[1] * y[0]).signum();
+    let faces = fmath::atan2(x[1], x[0]);
+    let [y0, y1] = at_home(rb.around).map(|xb| {
+        let facing = faces + way * xb;
+        let p = seen(ra, (rb, r2), c, xb);
+        facing + wrap(fmath::atan2(p.y, p.x) - facing)
+    });
+    // `b`'s angle at home, the way it faces and the point seen: `home` for the first, and as much again
+    // for the rest, figures of two turns at most.
+    let pad = 2.0 * home + 2.0 * (delta + r2 * home) / near;
+    in_turn(y0.min(y1) - pad, y0.max(y1) + pad, mine)
 }
 
 /// The radial gap from `a`'s wall at angle `x` to `b`'s wall: `|r1 u(x) - c| - r2`.
@@ -161,8 +214,8 @@ fn gap(r1: f64, r2: f64, c: Point2, x: f64) -> f64 {
     (Point2::new(r1 * k, r1 * s) - c).length() - r2
 }
 
-/// The least, over the crescents (the stretches of one sign of [`gap`]) the angles `over`
-/// meet, of the widest the walls part within `over` there. The gap runs monotone between the
+/// How far the walls part at the widest within `over`, on each crescent (the stretches of one sign of
+/// [`gap`]: `b`'s wall inside `a`'s, then outside; `None` where `over` meets none), and at a crossing. The gap runs monotone between the
 /// angle of `c` and its opposite, so within each piece of `over` it is widest at a piece end
 /// or at one of those two; each crescent holds one of the two, so every crescent `over` meets
 /// has a candidate in it.
@@ -184,7 +237,13 @@ fn gap(r1: f64, r2: f64, c: Point2, x: f64) -> f64 {
 /// such an end parts by no more than that end's gap, no more than [`resolved`] discounts
 /// anyway. Where no candidate is off the crossing the widest is that within-slack gap,
 /// never resolved.
-fn parting_over(r1: f64, r2: f64, c: Point2, over: &[[f64; 2]], slack: f64) -> f64 {
+fn widest_over(
+    r1: f64,
+    r2: f64,
+    c: Point2,
+    over: &[[f64; 2]],
+    slack: f64,
+) -> ([Option<f64>; 2], f64) {
     let xc = fmath::atan2(c.y, c.x);
     // The widest |gap| met on each sign: `(outside, inside)`, `None` where unmet.
     let (mut out, mut inn): (Option<f64>, Option<f64>) = (None, None);
@@ -205,13 +264,13 @@ fn parting_over(r1: f64, r2: f64, c: Point2, over: &[[f64; 2]], slack: f64) -> f
             *w = Some(w.map_or(g.abs(), |m| m.max(g.abs())));
         }
     }
-    if out.is_none() && inn.is_none() {
-        return on;
-    }
-    [out, inn]
-        .into_iter()
-        .flatten()
-        .fold(f64::INFINITY, f64::min)
+    ([out, inn], on)
+}
+
+/// The least of the crescents' widest parting within `over` ([`widest_over`]).
+fn parting_over(r1: f64, r2: f64, c: Point2, over: &[[f64; 2]], slack: f64) -> f64 {
+    let (sides, on) = widest_over(r1, r2, c, over, slack);
+    sides.into_iter().flatten().reduce(f64::min).unwrap_or(on)
 }
 
 /// The rounding of the cross-section's closed forms (the band ends' and the parting's).
@@ -249,38 +308,136 @@ fn resolved(
     parting.min(over) > 2.0 * tol
 }
 
+/// Whether one crescent between the crossings parts the walls by no more than `2 tol` at any height both
+/// extents share: what the band's ruling rests on (PF670), so with axes that lean it is asked at both
+/// ends of those heights, between which a crescent's widest run is no wider than its wider end's but by
+/// the sections' `bow` (row PF9413).
+///
+/// Either the whole circles' does, read as [`resolved`] reads them, or it does over the faces' `shared`
+/// angles, proved past the figures' error, that of the centres ([`Sections::off`]) with it: where that is
+/// in doubt the stretch says nothing and the whole circles stand (review 1348H).
+fn thin(
+    r1: f64,
+    r2: f64,
+    at: &Sections,
+    tol: f64,
+    delta: f64,
+    shared: Option<&[[f64; 2]]>,
+) -> bool {
+    let slack = rounding_of(r1, r2, at.c);
+    let err = slack + at.bow;
+    if at
+        .ends
+        .iter()
+        .all(|e| e.to_vec().length() - (r1 - r2).abs() <= 2.0 * tol + err)
+    {
+        return true;
+    }
+    let Some(over) = shared else { return false };
+    let [(p, p_on), (q, q_on)] = at.ends.map(|e| widest_over(r1, r2, e, over, slack + delta));
+    let proved = |w: f64| w <= 2.0 * tol - err - at.off;
+    if p.iter().chain(&q).all(Option::is_none) {
+        // Every place of the stretch is on a crossing, which stands as a line where the axes lean
+        // ([`super::quadric`]'s `lines_stand`).
+        return at.heights.is_none() && proved(p_on.max(q_on));
+    }
+    p.into_iter().zip(q).any(|(p, q)| {
+        let widest = p.into_iter().chain(q).reduce(f64::max);
+        widest.is_some_and(proved)
+    })
+}
+
+/// The sections two cylinders' walls are read in for the bands about their crossings.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Sections {
+    /// `b`'s centre halfway up the shared heights, where the crossings are.
+    pub(super) c: Point2,
+    /// Its centre at either end of them: where the axes are one direction, `c` twice.
+    pub(super) ends: [Point2; 2],
+    /// How far `b`'s wall in `a`'s section between those stands off the circle there, and off the two
+    /// ends' gaps' straight run.
+    pub(super) bow: f64,
+    /// The heights both extents share, in `a`'s axes: `None` where the axes are one direction.
+    pub(super) heights: Option<[f64; 2]>,
+    /// How far rounding may have put the centres off: it grows with the distance between the two stored
+    /// origins and with the heights, however small the centres are.
+    pub(super) off: f64,
+}
+
 /// The two ends of the band about crossing `q` (module docs), each midway between `a`'s
 /// point at gap `+- z` and its foot on `b`, with its distance off the walls; `None` where the
 /// crossing stays plain: above the small-angle bar, or walls facing apart there (two
 /// cylinders side by side, overlapping by a hair: the touching closed forms downstream take
 /// them; PF670 scope: the band is for walls lying along each other, one inside the other).
+///
+/// Where the axes lean the walls are one surface where they are within `tol` at every shared
+/// height, so each end is the nearer to `q` of the two that the sections at either end of the
+/// heights give (along a ruling the gap runs straight but for the sections' `bow`); `None` where
+/// those leave nothing about `q`. That is not yet a band about the walls' crossing: a lean across the
+/// offset turns the crossing round the walls, out of a strip that is within `tol` all along. So the
+/// strip's two rulings must stand one outside `b` and one inside it at every shared height
+/// ([`sides`]), and neither way the gap turns back (towards `b`'s centre and away from it) may fall in
+/// the strip: the gap then runs one way across it at each height, so the crossing beside `q`, and no
+/// other, is between them there (review 1342R).
+///
+/// perf: four interval values of the gap's parabola per band of two cylinders that lean.
 fn ends(
-    r1: f64,
-    r2: f64,
-    c: Point2,
+    (ra, r1): (&Revolution, f64),
+    (rb, r2): (&Revolution, f64),
+    at: Sections,
     q: Point2,
     tol: f64,
-    rounding: f64,
 ) -> Option<[(Point2, f64); 2]> {
+    let c = at.c;
     let na = q.to_vec() / r1;
     let nb = (q - c) / r2;
-    let sine = (na.x * nb.y - na.y * nb.x).abs();
+    let turn = na.x * nb.y - na.y * nb.x;
     let facing = na.x * nb.x + na.y * nb.y > 0.0;
-    if sine > SMALL_ANGLE_SINE || !facing {
+    if turn.abs() > SMALL_ANGLE_SINE || !facing {
         return None;
     }
+    let rounding = rounding_of(r1, r2, c) + at.bow + at.off;
     let mut out = Vec::with_capacity(2);
+    // The way round `a` that `b`'s wall falls behind it from `q`: away from `b`'s centre.
+    let way = cross(c, q).signum();
     for s in [1.0, -1.0] {
-        let p = meet(r1, c, r2 + s * tol, q)?;
-        let u = (p - c).normalized()?;
-        let m = c + *u * (r2 + 0.5 * s * tol);
-        let near = (m.to_vec().length() - r1)
-            .abs()
-            .max(((m - c).length() - r2).abs())
+        let mut best: Option<(f64, Point2)> = None;
+        for e in at.ends {
+            let p = meet(r1, e, r2 + s * tol, q)?;
+            let u = (p - e).normalized()?;
+            let m = e + *u * (r2 + 0.5 * s * tol);
+            let far = s * way * fmath::atan2(cross(q, p), q.to_vec().dot(p.to_vec()));
+            if best.is_none_or(|(f, _)| far < f) {
+                best = Some((far, m));
+            }
+        }
+        let (far, m) = best?;
+        if far <= 0.0 {
+            return None;
+        }
+        let off = |e: Point2| ((m - e).length() - r2).abs();
+        let near = at
+            .ends
+            .into_iter()
+            .map(off)
+            .fold((m.to_vec().length() - r1).abs(), f64::max)
             + rounding;
         out.push((m, near));
     }
     let [e0, e1] = out[..] else { return None };
+    if let Some(heights) = at.heights {
+        let outside = sides((ra, r1), (rb, r2), heights);
+        let told = |(m, _): (Point2, f64)| outside(fmath::atan2(m.y, m.x));
+        // `cross(e, m)` runs straight along the chord of centres, so of one sign at both ends is of it
+        // between.
+        let turns = at
+            .ends
+            .iter()
+            .any(|&e| [e0, e1].iter().any(|&(m, _)| way * cross(e, m) <= 0.0));
+        if turns || told(e0) != Some(true) || told(e1) != Some(false) {
+            return None;
+        }
+    }
     Some([e0, e1])
 }
 
@@ -292,34 +449,63 @@ fn span(ang: &dyn Fn(Point2) -> f64, q: Point2, m0: Point2, m1: Point2) -> (f64,
     (x0.min(x1), x0.max(x1))
 }
 
+/// Whether the pair's crossings may be bands: it is not [`resolved`], and one crescent is [`thin`].
+fn undecided(
+    (ra, r1): (&Revolution, f64),
+    (rb, r2): (&Revolution, f64),
+    at: &Sections,
+    tol: f64,
+    delta: f64,
+) -> bool {
+    let delta = delta + at.off;
+    let over = shared(ra, rb, r2, at.c, delta);
+    // The gap moves by no more than `|c|` a radian: past a crossing by the windows' own widening it is
+    // still on it.
+    let delta = delta + 4.0 * home_off() * at.c.to_vec().length();
+    !resolved(r1, r2, at.c, tol, delta, over.as_deref())
+        && thin(r1, r2, at, tol, delta, over.as_deref())
+}
+
+/// The `crossings` that [`bands`] makes bands of and not lines: those with a band about them
+/// ([`ends`]) where the pair is [`undecided`].
+pub(super) fn banded(
+    (ra, r1): (&Revolution, f64),
+    (rb, r2): (&Revolution, f64),
+    at: Sections,
+    crossings: &[Point2],
+    tol: f64,
+    delta: f64,
+) -> Vec<Point2> {
+    if !undecided((ra, r1), (rb, r2), &at, tol, delta) {
+        return Vec::new();
+    }
+    crossings
+        .iter()
+        .copied()
+        .filter(|&q| ends((ra, r1), (rb, r2), at, q, tol).is_some())
+        .collect()
+}
+
 /// Whether `p`, a point of `a`'s cross-section (in `a`'s axes) on both walls, lies in a band
-/// [`bands`] makes of the same crossings: the pair is not [`resolved`], and `p`'s angle on
+/// [`bands`] makes of the same crossings: the pair is [`undecided`], and `p`'s angle on
 /// `a` is within the band about a crossing under the bar. An edge of either wall crossing the
 /// other wall there meets it at no determined place: the walls are one surface over the band
 /// (PF670 edge-level R2, the coordinator's 12-06 ruling for boolean48's slice 2).
 pub(super) fn holds(
     (ra, r1): (&Revolution, f64),
     (rb, r2): (&Revolution, f64),
-    c: Point2,
+    at: Sections,
     crossings: &[Point2],
     tol: f64,
     delta: f64,
     p: Point2,
 ) -> bool {
-    if resolved(
-        r1,
-        r2,
-        c,
-        tol,
-        delta,
-        shared(ra, rb, r2, c, delta).as_deref(),
-    ) {
+    if !undecided((ra, r1), (rb, r2), &at, tol, delta) {
         return false;
     }
-    let rounding = rounding_of(r1, r2, c);
     let angle_a = |x: Point2| fmath::atan2(x.y, x.x);
     crossings.iter().any(|&q| {
-        let Some([(m0, _), (m1, _)]) = ends(r1, r2, c, q, tol, rounding) else {
+        let Some([(m0, _), (m1, _)]) = ends((ra, r1), (rb, r2), at, q, tol) else {
             return false;
         };
         let (lo, hi) = span(&angle_a, q, m0, m1);
@@ -331,12 +517,12 @@ pub(super) fn holds(
 
 /// The bands of two cylinders whose axes are parallel within the tolerance (`delta` the
 /// tilt's reach), `crossings` the meeting points of their cross-sections (in `a`'s axes,
-/// `c` `b`'s centre there): module docs. `None` where the heights both extents share are
+/// `at` `b`'s centres): module docs. `None` where the heights both extents share are
 /// undecided (every crossing then stays plain, as before).
 pub(super) fn bands(
     (a, ra, r1): (&Surface, &Revolution, f64),
     (b, rb, r2): (&Surface, &Revolution, f64),
-    c: Point2,
+    at: Sections,
     crossings: &[Point2],
     clip: &Clip<'_>,
     tol: f64,
@@ -346,6 +532,7 @@ pub(super) fn bands(
         overlaps: Vec::new(),
         curves: Vec::new(),
         plain: Vec::new(),
+        off: Vec::new(),
     };
     let dir = rb.axes.z.dot(ra.axes.z).signum();
     let (h, _) = on_axis(&ra.axes, rb.axes.o);
@@ -357,37 +544,26 @@ pub(super) fn bands(
     let mut vs: Option<Vec<Span1>> = None;
     let za = ra.axes.z;
     let angle_a = |p: Point2| fmath::atan2(p.y, p.x);
-    let angle_b = |p: Point2| {
-        let l = rb.axes.local(ra.axes.point([p.x, p.y, 0.0]));
-        fmath::atan2(l[1], l[0])
-    };
-    // The exact route resolves the pair, or the band answers ([`resolved`]).
-    let rounding = rounding_of(r1, r2, c);
-    if resolved(
-        r1,
-        r2,
-        c,
-        tol,
-        delta,
-        shared(ra, rb, r2, c, delta).as_deref(),
-    ) {
+    let angle_b = |p: Point2| about(ra, rb, at.c, p);
+    // The exact route resolves the pair, or the band answers ([`undecided`]).
+    if !undecided((ra, r1), (rb, r2), &at, tol, delta) {
         out.plain.extend(0..crossings.len());
         return Some(out);
     }
     for (i, &q) in crossings.iter().enumerate() {
-        let Some([(m0, n0), (m1, n1)]) = ends(r1, r2, c, q, tol, rounding) else {
+        let Some([(m0, n0), (m1, n1)]) = ends((ra, r1), (rb, r2), at, q, tol) else {
             out.plain.push(i);
             continue;
         };
         let span_of = |ang: &dyn Fn(Point2) -> f64| span(ang, q, m0, m1);
         let (lo, hi) = span_of(&angle_a);
         let Some(on_a) = in_turn(lo, hi, ra.around) else {
-            out.plain.push(i);
+            out.off.push(i);
             continue;
         };
         let (blo, bhi) = span_of(&angle_b);
         let Some(on_b) = in_turn(blo, bhi, rb.around) else {
-            out.plain.push(i);
+            out.off.push(i);
             continue;
         };
         if vs.is_none() {
@@ -408,10 +584,8 @@ pub(super) fn bands(
         let mut cuts: Vec<f64> = on_a.iter().flat_map(|&[x0, x1]| [x0, x1]).collect();
         // Map `b`'s piece ends back onto `a` by the angle of `b`'s point there seen from `a`.
         let back = |xb: f64| {
-            let (s, c) = fmath::sin_cos(xb);
-            let lb = [r2 * c, r2 * s, 0.0];
-            let p = ra.axes.local(rb.axes.point(lb));
-            fmath::atan2(p[1], p[0])
+            let p = seen(ra, (rb, r2), at.c, xb);
+            fmath::atan2(p.y, p.x)
         };
         for &xb in &b_cuts {
             let xa = back(xb);

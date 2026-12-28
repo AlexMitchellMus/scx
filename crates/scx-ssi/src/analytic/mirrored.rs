@@ -39,7 +39,7 @@ use scx_surface::Closed;
 
 use super::Intersection;
 use super::clip::{Clip, FULL_TURN};
-use super::coaxial::{Form, Meet, Revolution, line_circle};
+use super::coaxial::{Depth, Form, Meet, Revolution, line_circle};
 
 /// The side of `P` an angle range `[u0, u1]` lies on, `1.0` or `-1.0`, its angles measured
 /// so that `sin (u - phi)` is the side; `None` when it lies on neither, past `slack` (an
@@ -71,6 +71,7 @@ pub(super) fn opposite(
     rb: &Revolution,
     clip: &Clip<'_>,
     tol: f64,
+    zone: f64,
 ) -> Option<Closed<Intersection>> {
     let (torus, cyl) = match (ra.form, rb.form) {
         (Form::Torus { .. }, Form::Cylinder { .. }) => (ra, rb),
@@ -115,6 +116,11 @@ pub(super) fn opposite(
         return None;
     }
     let slack = tol + delta;
+    let depth = Depth::Zone {
+        zone,
+        moved: delta + rounding,
+        copies: 0.0,
+    };
     let mut out = Vec::new();
     for s in [d + r, d - r] {
         // The ruling at `|s|` in the torus's half-plane towards the cylinder's axis (`s`
@@ -129,6 +135,7 @@ pub(super) fn opposite(
             true,
             tol,
             slack,
+            depth,
         );
         let Some(Meet::Points(points)) = found else {
             // Between the tolerance and its slack.

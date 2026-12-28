@@ -10,6 +10,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::collections::VecDeque;
 
 use scx_curve::Curve2;
+use scx_num::certified::gamma;
 use scx_num::expansion::{Expansion as Exact, difference3, dot3, vec3};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -21,6 +22,7 @@ use scx_surface::{Closed, Cone, Cylinder, Definition, Plane, Sphere, Surface, To
 
 use super::Contact::{Tangent, Transversal};
 use super::clip::{Axes, Clip, Part, Raw, Shape, Side, Tip, step_bounds};
+use super::coaxial::Depth;
 use super::extruded::parallel::beside;
 use super::{BallAtPlane, Intersection, extruded, nodal, swept};
 use crate::general::Branch;
@@ -146,8 +148,10 @@ pub(super) fn section(
     pe: &Extent2d,
     tol: Length,
     res: Resolution,
+    touch: f64,
     order: Order,
     rims: super::Rims,
+    lens: super::ThinLens,
     beyond: super::Beyond<'_>,
 ) -> Closed<Intersection> {
     let tol = tol.mm();
@@ -233,6 +237,17 @@ pub(super) fn section(
     {
         return answer;
     }
+    // How deep the plane may pass a quadric and still touch it once (row PF6252).
+    let depth = |o: Point3| Depth::between(touch, o, p0);
+    // A cone lying along the plane, or a tube's top or bottom, as deep as the zone crosses it in a
+    // union; the other operations still read it at the reach. There the thin lens itself, or its
+    // print, is a solid of the answer: the cone's end arc, off the plane by the depth over the
+    // cosine of the half angle, is laid on the plane beside the section's chord (refused
+    // `NonManifold`), and the order of the walls round the ring's lens is left undecided.
+    let in_union = |o: Point3| match lens {
+        super::ThinLens::Touch => Depth::Reach,
+        super::ThinLens::Cross | super::ThinLens::Closing => depth(o),
+    };
     let mut found = Found::default();
     let solved = match s {
         Surface::Plane(k) => match plane_plane(s, k, se, plane, pe, tol, &clip, rims, &mut found) {
@@ -250,27 +265,34 @@ pub(super) fn section(
             // face, so the boolean opens it by the mouth (its lines cut and proved) rather
             // than as a film: about twice the Boolean (research 88, PF2938).
             let span = heights(&Axes::new(k.frame(), k.sense()), plane, pe);
-            cylinder(k, se, n, p0, span, tol, &mut found)
+            let depth = depth(k.frame().origin());
+            cylinder(k, se, n, p0, span, tol, depth, &mut found)
                 .and_then(|()| cylinder_kept(k, se, (plane, pe), span, &clip, &mut found))
         }
         // Either way's line is held to the faces' trims, which an extent does not tell of.
-        Surface::Cone(k) => cone_touch(k, se, (plane, pe), &clip, &mut found)
-            .or_else(|| cone(k, se, n, p0, tol, &mut found))
-            .and_then(|()| cone_kept(k, se, (plane, pe), &clip, &mut found))
-            .map(|()| {
-                for raw in &mut found.raws {
-                    if let Shape::Conic { circle, .. } = raw.shape {
-                        let cut = tip_cut(k, se, n, p0, circle, tol);
-                        raw.tip = cut.0;
-                        found.unwritable.extend(cut.1);
+        Surface::Cone(k) => {
+            let depth = in_union(k.frame().origin());
+            cone_touch(k, se, (plane, pe), &clip, depth, &mut found)
+                .or_else(|| cone(k, se, n, p0, tol, depth, &mut found))
+                .and_then(|()| cone_kept(k, se, (plane, pe), &clip, &mut found))
+                .map(|()| {
+                    for raw in &mut found.raws {
+                        if let Shape::Conic { circle, .. } = raw.shape {
+                            let cut = tip_cut(k, se, n, p0, circle, tol);
+                            raw.tip = cut.0;
+                            found.unwritable.extend(cut.1);
+                        }
                     }
-                }
-            }),
+                })
+        }
         Surface::Sphere(k) => {
             sphere(k, plane, [tol, res.zone().mm()], &mut found);
             Some(())
         }
-        Surface::Torus(k) => torus(k, &clip, n, p0, [tol, res.zone().mm()], &mut found),
+        Surface::Torus(k) => {
+            let depth = in_union(k.frame().origin());
+            torus(k, &clip, n, p0, [tol, res.zone().mm()], depth, &mut found)
+        }
         _ => None,
     };
     if solved.is_none() {
@@ -437,6 +459,37 @@ pub(super) fn cut_heights(face: [f64; 2], span: [f64; 2]) -> Option<[f64; 2]> {
     (v0 <= v1).then_some([v0, v1])
 }
 
+/// `depth`, or the reach where the plane's face and the cylinder's share at most two tolerances of
+/// height, one for each (a boss standing on a block, over its side): there is no wall there for the
+/// lens to cut. What becomes of the overhang is decided in the plane between the two, where a sliver
+/// up to the reach wide goes, so the wall below it is read as touched too (row PF6252). The reach too
+/// where the caller's own tolerance for a lens is wider than it: a lens that would be a film of what is
+/// built.
+pub(super) fn over_height(depth: Depth, [v0, v1]: [f64; 2], tol: f64) -> Depth {
+    match depth {
+        Depth::Zone { zone, .. } if v1 - v0 > 2.0 * tol && zone <= tol => depth,
+        _ => Depth::Reach,
+    }
+}
+
+/// Whether the plane passes a cylinder of radius `r` no deeper than `depth` allows a touch
+/// (row PF6252) at one height, `dl` its distance from the axis in the cross-section there. `d` is
+/// the plane's distance from the axis's origin along its normal, `nz` and `s` the normal's parts
+/// along the axis and across it, `heights` the two faces' shared ones. The depth is linear in the
+/// height, so the two ends bound it: the section and the mouth both ask at both, and so agree
+/// which pairs cross.
+pub(super) fn thin_at(
+    dl: f64,
+    (r, d, nz, s): (f64, f64, f64, f64),
+    heights: [f64; 2],
+    depth: Depth,
+    tol: f64,
+) -> bool {
+    let deep = s * (r - dl.abs());
+    let size = r + d.abs() + nz.abs() * heights[0].abs().max(heights[1].abs());
+    deep <= 0.0 || depth.under(deep, size, tol)
+}
+
 /// The ends of a line along a cylinder's wall as a plane face and the cylinder's own clip it
 /// (PF7630), heights from some middle; the first past the second where they leave nothing. `off`
 /// is the line's signed distance from the plane at that middle, `nz` and `s` the plane normal's
@@ -470,6 +523,7 @@ pub(super) fn cylinder(
     p0: Point3,
     span: [f64; 2],
     tol: f64,
+    depth: Depth,
     found: &mut Found,
 ) -> Option<()> {
     let axes = Axes::new(k.frame(), k.sense());
@@ -481,6 +535,7 @@ pub(super) fn cylinder(
     let Some([v0, v1]) = cut_heights(face, span) else {
         return Some(());
     };
+    let depth = over_height(depth, [v0, v1], tol);
     if apart(d, nz, s, [(v0, r), (v1, r)], tol) {
         return Some(());
     }
@@ -509,8 +564,10 @@ pub(super) fn cylinder(
         let delta = |v: f64| (d - nz * v) / s;
         let half = |dl: f64| half_chord(r, dl);
         let dm = delta(vm);
-        // The plane within the tolerance of the generator at the deepest over the whole
-        // height (row PF839): one tangent line, by the depth rule. The depth `s (r - |delta|)`
+        // The plane off the generator at the deepest by no more than the tolerance, or past it by
+        // less than the zone, proved ([`Depth`], row PF6252), over the whole height (row PF839):
+        // one tangent line, by the depth rule. A plane as deep as the zone at either end crosses.
+        // The depth `s (r - |delta|)`
         // is linear in `v` while the plane stays on one side of the axis, so its two ends
         // bound it. Read from the depths, not the half-widths below: near tangency a
         // half-width is `sqrt(2 r depth)`, so a lean that rounding alone gives a copy far from
@@ -518,7 +575,8 @@ pub(super) fn cylinder(
         // within 1e-9 of the generator.
         let ends = [delta(v0), delta(v1)];
         let one_side = ends[0].signum() == ends[1].signum();
-        let near = |dl: f64| (s * (r - dl.abs())).abs() <= tol;
+        let under = |dl: f64| thin_at(dl, (r, d, nz, s), [v0, v1], depth, tol);
+        let near = |dl: f64| s * (r - dl.abs()) >= -tol && under(dl);
         let touch = one_side && ends.iter().all(|&dl| near(dl));
         let deepest = scale(e_r, dm.signum());
         // The line proposed, its direction in the axes: the wall's deepest generator, or the
@@ -570,10 +628,10 @@ pub(super) fn cylinder(
         }
         let hm = half(dm);
         if lines_stand(r, (nz, s), d, [v0, v1], tol) {
-            // The lines no deeper than the tolerance into the cylinder between them (or a miss
-            // within it): one tangent line at the deepest, where it stands. Where it does not,
+            // The lines no deeper than the depth rule's touch into the cylinder between them (or a
+            // miss within the tolerance): one tangent line at the deepest, where it stands. Where it does not,
             // the two lines do, which lie in the plane at `vm`, if they are two; else the ellipse.
-            let shallow = s * (r - dm.abs()) <= tol;
+            let shallow = under(dm) && ends.iter().all(|&dl| under(dl));
             if shallow && let Some(dir) = line() {
                 tangent(dir, found)?;
                 return Some(());
@@ -991,7 +1049,7 @@ fn heights_of(axes: &Axes, (o, d): (Point3, Vec3), runs: Vec<[f64; 2]>) -> Vec<[
 fn computed_to(axes: &Axes, (r, k): (f64, f64), face: [f64; 2], p0: Point3) -> f64 {
     let w = p0 - axes.o;
     let high = face.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-    scx_num::certified::gamma(16) * (w.x.abs() + w.y.abs() + w.z.abs() + r + (1.0 + k.abs()) * high)
+    gamma(16) * (w.x.abs() + w.y.abs() + w.z.abs() + r + (1.0 + k.abs()) * high)
 }
 
 /// How far the depth may be from the one meant, the plane (normal `n`, through `p0`) and the wall
@@ -1044,6 +1102,7 @@ pub(super) fn cylinder_exact(
         p0,
         [f64::NEG_INFINITY, f64::INFINITY],
         tol,
+        Depth::Reach,
         &mut read,
     )?;
     let axes = Axes::new(k.frame(), k.sense());
@@ -1057,7 +1116,63 @@ pub(super) fn cylinder_exact(
     Some(())
 }
 
-/// Whether [`cylinder`] reads `plane` over `pe` against `k` over `se` within `tol` as crossing:
+/// The side of `plane` the axis of `k` is on over the heights its face over `se` shares with the
+/// plane's over `pe`: `true` where the normal points. The distance is linear along the axis, so the
+/// two ends of a stretch hold it; what the axis does past the shared one, at its origin too, does not
+/// count. Asked over the stretch [`cylinder`] reads the depth at, and over one that holds the true
+/// one ([`heights_held`]): far out the first can miss a part of it, the part where the axis crosses.
+/// `None` where the faces share no height, the axis crosses the plane there, or an end is as near the
+/// plane as its distance is rounded.
+pub(super) fn axis_side(k: &Cylinder, se: &Extent2d, plane: &Plane, pe: &Extent2d) -> Option<bool> {
+    let axes = Axes::new(k.frame(), k.sense());
+    let (n, p0) = (*plane.frame().z(), plane.frame().origin());
+    let apart = [
+        Ivl::difference(p0.x, axes.o.x),
+        Ivl::difference(p0.y, axes.o.y),
+        Ivl::difference(p0.z, axes.o.z),
+    ];
+    let along = |[x, y, z]: [Ivl; 3], w: Vec3| x * w.x.into() + y * w.y.into() + z * w.z.into();
+    let (nz, d) = (
+        along([n.x, n.y, n.z].map(Ivl::from), axes.z),
+        along(apart, n),
+    );
+    let (_, face) = step_bounds(|p| k.to_step(p), se);
+    let read = cut_heights(face, heights(&axes, plane, pe))?;
+    let held = cut_heights(face, heights_held(&axes, along(apart, axes.z), plane, pe))?;
+    let size = (p0 - axes.o).length();
+    let mut sides = [read, held].into_iter().flatten().map(|v| {
+        let rounding = gamma(8) * (size + v.abs());
+        let off = nz * v.into() - d;
+        if off.lo > rounding {
+            Some(true)
+        } else if off.hi < -rounding {
+            Some(false)
+        } else {
+            None
+        }
+    });
+    let side = sides.next()??;
+    sides.all(|other| other == Some(side)).then_some(side)
+}
+
+/// [`heights`] rounded outward, `from` the height of the plane's origin over the axes': that
+/// difference and the two terms of the plane's own parameters, no point of the plane between them.
+/// Such a point far out is rounded to the grid of its coordinates, and with it a face's end nearer the
+/// origin than that grid is wide.
+fn heights_held(axes: &Axes, from: Ivl, plane: &Plane, pe: &Extent2d) -> [f64; 2] {
+    let f = plane.frame();
+    let term = |t: Vec3, lo: f64, hi: f64| {
+        let slope = Ivl::from(t.x) * axes.z.x.into()
+            + Ivl::from(t.y) * axes.z.y.into()
+            + Ivl::from(t.z) * axes.z.z.into();
+        slope * Ivl::new(lo, hi)
+    };
+    let all = from + term(*f.x(), pe.x_min(), pe.x_max()) + term(*f.y(), pe.y_min(), pe.y_max());
+    [all.lo, all.hi]
+}
+
+/// Whether [`cylinder`] reads `plane` over `pe` against `k` over `se` within `tol`, a lens under
+/// `touch` a touch ([`Depth`]), as crossing:
 /// a transversal curve, or no closed form. Not a tangent line or no section.
 pub(super) fn cylinder_crosses(
     k: &Cylinder,
@@ -1065,11 +1180,13 @@ pub(super) fn cylinder_crosses(
     plane: &Plane,
     pe: &Extent2d,
     tol: f64,
+    touch: f64,
 ) -> bool {
+    let depth = Depth::between(touch, k.frame().origin(), plane.frame().origin());
     let span = heights(&Axes::new(k.frame(), k.sense()), plane, pe);
     let mut found = Found::default();
     let (n, p0) = (*plane.frame().z(), plane.frame().origin());
-    cylinder(k, se, n, p0, span, tol, &mut found).is_none()
+    cylinder(k, se, n, p0, span, tol, depth, &mut found).is_none()
         || found.raws.iter().any(|raw| raw.contact == Transversal)
 }
 
@@ -1143,6 +1260,7 @@ fn cone_touch(
     se: &Extent2d,
     (plane, pe): (&Plane, &Extent2d),
     clip: &Clip<'_>,
+    depth: Depth,
     found: &mut Found,
 ) -> Option<()> {
     let (n, p0, tol) = (*plane.frame().z(), plane.frame().origin(), clip.tolerance());
@@ -1164,7 +1282,13 @@ fn cone_touch(
             .fold(0.0, f64::max)
     };
     let turns = ends.iter().any(|&(rho, _)| s * rho > tol);
-    if !one_side || !turns || gap(1.0) > tol {
+    // Past the generator the plane touches only while no deeper than the zone, proved
+    // ([`Depth`], row PF6252).
+    let under = ends.iter().zip(face).all(|(&(rho, off), v)| {
+        let deep = s * rho - off.abs();
+        deep <= 0.0 || depth.under(deep, rho + d.abs() + v.abs(), tol)
+    });
+    if !one_side || !turns || gap(1.0) > tol || !under {
         return None;
     }
     let deepest = scale(e_r, ends[0].1.signum());
@@ -1256,6 +1380,7 @@ pub(super) fn cone(
     n: Vec3,
     p0: Point3,
     tol: f64,
+    depth: Depth,
     found: &mut Found,
 ) -> Option<()> {
     let axes = Axes::new(k.frame(), k.sense());
@@ -1275,6 +1400,11 @@ pub(super) fn cone(
     if apart(d, nz, s, [(v0, r + kk * v0), (v1, r + kk * v1)], tol) {
         return Some(());
     }
+    // Whether a lens `deep` in the cone is one touch ([`Depth`], row PF6252), and whether the plane
+    // passes the apex into the nappe (`k delta nz > 0`) deeper than that: then it is not through it.
+    let size = r.abs() + d.abs() + za.abs() + v0.abs().max(v1.abs());
+    let under = |deep: f64| depth.under(deep, size, tol);
+    let inside = kk * delta * nz > 0.0 && !under(delta.abs());
     let den = nz.abs() - s * kk.abs();
     if den > 0.0 && s != 0.0 {
         // Less steep than the generators (`den > 0`, so `e > 0`), but by a hair: the generator
@@ -1283,7 +1413,7 @@ pub(super) fn cone(
         // steeper (below). The exact section is a needle about it or the apex alone, and for a
         // plane meant to be tangent which of them is the rounding of `nz` and `s kk`.
         let off = delta.abs() + (v0 - za).abs().max((v1 - za).abs()) * den;
-        if off <= tol {
+        if off <= tol && !inside {
             let along = axes.vec(add(scale(e_r, -(nz * kk).signum() * kk), Z));
             found.line(apex, along, Tangent)?;
             return Some(());
@@ -1307,7 +1437,9 @@ pub(super) fn cone(
     }
     // Off the apex: the conic. An ellipse is that however near the apex the plane passes.
     let ellipse = nz * nz - kk * kk * s * s > 0.0;
-    if delta.abs() > tol || ellipse && !parabolic((kk, za), (nz, s), delta, [v0, v1], tol) {
+    // So is a parabola the plane cuts from the nappe deeper than a touch.
+    let parabola = parabolic((kk, za), (nz, s), delta, [v0, v1], tol);
+    if delta.abs() > tol || ellipse && !parabola || inside && parabola {
         return conic(&axes, (kk, za), &leant, delta, [v0, v1], tol, found);
     }
     if s == 0.0 {
@@ -1317,8 +1449,9 @@ pub(super) fn cone(
     let (cos, sin, dirs) = generators(&axes, kk, &leant);
     let rho = (kk * v0 + r).abs().max((kk * v1 + r).abs());
     // Between the generators the cone leaves the plane by at most `s rho (1 - |cos|)` (at
-    // the thin sector's middle); within the tolerance they are one tangent generator there.
-    if s * rho * sin * sin / (1.0 + cos.abs()) <= tol {
+    // the thin sector's middle); where that is proved under the zone they are one tangent
+    // generator there.
+    if under(s * rho * sin * sin / (1.0 + cos.abs())) {
         let along = axes.vec(add(scale(e_r, cos.signum() * kk), Z));
         found.line(apex, along, Tangent)?;
     } else {
@@ -1700,13 +1833,15 @@ fn sphere(k: &Sphere, plane: &Plane, limits: [f64; 2], found: &mut Found) {
 }
 
 /// A torus: circles across the axis, a touch on the tube's outside, meridians along it,
-/// else `General`. `tol` is the tolerance, `zone` the resolution's zone.
+/// else `General`. `tol` is the tolerance, `zone` the resolution's zone, `top` how deep the tube's
+/// top or bottom may pass the plane and touch it once.
 fn torus(
     k: &Torus,
     clip: &Clip<'_>,
     n: Vec3,
     p0: Point3,
     [tol, zone]: [f64; 2],
+    top: Depth,
     found: &mut Found,
 ) -> Option<()> {
     let axes = Axes::new(k.frame(), k.sense());
@@ -1734,8 +1869,9 @@ fn torus(
             return Some(());
         }
         let half = c2.max(0.0).sqrt();
-        if small - h.abs() <= tol {
-            // The tube's top or bottom no deeper than the tolerance through the plane.
+        if top.under(small - h.abs(), small + h.abs(), tol) {
+            // The tube's top or bottom through the plane by less than the zone, proved
+            // ([`Depth`], row PF6252).
             found.conic(c, axes.x * big, axes.y * big, true, Tangent);
         } else {
             for rho in [big + half, big - half] {

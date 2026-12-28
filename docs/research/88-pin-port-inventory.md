@@ -171598,6 +171598,130 @@ One upright of a waisted bore alone, or the two upper ones, from the size whose 
 - sampled: no new site. retries: none. slow-downs: at most 64 steps for a run's first box, each up to three jets of the line and three of the side, and one jet before them; the stop is polled at each.
 - Tests: scx-ssi `a_line_beside_a_side_is_told_from_one_that_crosses_it`, `floor_boxes_at_a_bound_that_touch_are_one_run`, `found_roots_are_looked_up_as_by_reading_every_one`; scx-offset `a_shell_whose_walls_meet_along_their_border_ends`.
 
+## PF6252 as built (2026-12-25): a plane, a cone or a tube is held to the zone, as two cylinders are
+
+**A lens is one touch only where its depth is proved under the document's zone.** PF6232 made that the rule for two circles; a plane and a cylinder, and a line and a circle, still held the
+depth to the search reach (the zone, the bodies' accuracies and the rounding of copies). A rod sunk the zone less 3.8e-16 into a block, united, was two solids whose faces cross, 1.61 too much area.
+
+- **One rule, one allowance** (`coaxial::Depth`): the depth, the rounding of its own arithmetic (`gamma(8)` of its terms) and of the places it is read off (`gamma(8)` of their distance and,
+  new, of their own sizes) together under the zone. The new term is an allowance for placing the pair: one at the zone, turned and moved a metre off, read 1e-13 less deep and so a touch there and a crossing at home.
+  It is conservative, for deciding when to withhold the touch; it does not make the answer the same under any translation, nor bound what earlier transforms did. An uncertain sign alone proves no crossing.
+  It holds for two parallel cylinders too, whose rule is otherwise as it was. A gap is a touch up to the reach, as before.
+- **What a face records counts.** The limit is the pair's own tolerance: the zone, or the accuracy a face records where that is coarser (`Operands::touch`, without the rounding of copies). How far two such
+  faces pass each other is not known closer than that, so nothing shows that they cross (`trim.rs` `a_dip_within_a_faces_recorded_accuracy_does_not_cut`). Two circles are still held to the bare zone (PF6232): its own row.
+- **A plane and a cylinder whose faces share at most two tolerances of height** (`section::over_height`) stay on the reach: a boss the zone over a block's side stands on the block's top, and the side ends there. No wall is there for the lens to cut;
+  the overhang is a sliver in the top's plane, and a union still collapses a sliver up to the reach wide. By the rule on the side alone the union was half of each (the block's edge parted at the crossings, the sliver gone), and
+  its shell was refused (`NoCurve`), where main builds both. The sliver's own bound is a row.
+- **Every stage reads a plane and a cylinder alike.** The section alone was not enough: a boss over a block's side by the zone, stood into its top by more than two tolerances, was cut by the section while its rim still
+  touched the side once, and the union was refused (`Trace`), which main builds. So:
+  - a rim's arc past the plane, proved as deep as the zone, meets it at its two crossings (`contact::on_face`, `rim_crossings::on_plane`), as a line past a cylinder does (PF3258);
+  - a strip and a lying piece that deep between two walls that cross are no one place (`classify::crossed_as_deep`): the lens is cut, not left standing. A strip off a plane is read at both its ends, where the distance is
+    largest (it was read at the middle and the lean added, and a leaning rod's lens then stayed uncut with nothing recorded).
+- **A film stays on the reach** (`mouth::films`, asked by stages 2 and 4 through `Operands::touch_for`): where what the plane cuts off the round is itself the material that would be left, with nothing solid on either side (a boss less
+  its block, past the side; what a rod shares with its block), the pair is read as before. A wall as thin as the resolution to rounding is pinched with the thinner ones and recorded (PF8251), or refused `ThinnerThanResolution`.
+  Tried without: the film was kept exactly, and the check left its two edges undecided (`EdgesWithinCoincidence`, their gap the allowance itself).
+  Which side of the plane the axis is on, which tells the film from a void, is read at both ends of the heights the two faces share (`analytic::axis_side`), as the depth is, and at the ends of those heights rounded outward, which far from the world's origin hold a crossing the first can miss; where no one side is established nothing is exempt.
+  Asked at the cylinder's origin it was wrong for an axis made from far off: a rod 513 long climbing 1/32768, started 512 back from the block it runs over, begins under the block's top, and the exemption went to
+  the difference and not to the intersection.
+- **Tried and left out:** the rule in `scx_surface::intersect_curve` itself, which reads a curve the zone deep in a surface as one touch. At the zone, clean cuts of a cone and of leaning rods became refusals, since those pairs stay on the reach. Its own row.
+- **What each compared, and compares now:**
+
+| predicate | before | now |
+|---|---|---|
+| `section::cylinder`, plane and cylinder, level or leaning | the distance either way to the reach, at both ends; then the middle's depth to the reach again (`shallow`) | a gap to the reach, a lens by the rule at both ends and the middle |
+| `coaxial::line_circle`, a line and a tube's circle on one axis (also `spindle`, `mirrored`) | depth to the reach | the rule |
+| `mouth::opened`, plane and cylinder | the middle's depth to the reach: a bore through a wall by the zone got the mouth of a wall under it, 0.44 of the top too much | the rule at both ends, as the section asks it (`section::thin_at`): the bore's own two lines |
+| `section::cone_touch`, `cone`, `torus` (a tube's top or bottom) | to the reach | the rule in a union (`ThinLens::Cross`), the reach elsewhere |
+| `quadric::leaning_touch`, two leaning cylinders | to the reach | unchanged, see below |
+
+  Each erred one way only: a lens between the zone and the reach was taken for a touch. With accuracies above the zone the reach is wider, and so was the error.
+- **Table** (8 depths from 0.5 to 2 zones, 5 operations, analytic and nets, home, turned, far, both; volumes and areas from closed forms, Full check, and the record of what was removed): 4480 rows, 8 pairs and a boss
+  over a side at 7 heights shared (0 to 1 mm). Only rows at the zone moved.
+  At it the unions of a rod, a leaning rod, a cone and a ring on a block and of a bar in a ring are one solid with nothing found, in every place that builds; before they were two, the rods' and cones' with findings.
+- **Cone and ring outside a union** stay on the reach. By the rule a cut by such a cone is refused `NonManifold` in three places of four (its end arc, off the plane by the depth over the cosine of the half angle, is
+  laid on the plane beside the chord), where main gives the whole block with the lens recorded; and the ring's lens itself comes out with the order of its walls undecided.
+- **Leaning cylinders** stay on the reach: the general method they would go to refuses such a lens at the zone (`Loops`, `LooseSection`) or, at 1.0001 zones, leaves out up to half of it with nothing found. Its own row.
+- **Ball on a plane** stays on the reach: a union welds it, one solid; as a crossing about the ball's own pole it is refused `PoleEdgeAlong`.
+  Cut from each other, a rod and its block, level or leaning, and a boss's block both lose the lens, where main left it in and recorded it. The boss's unions at 1 mm shared are right to the lens (main was 0.2 of one short, and
+  refused one place of four).
+- Seen and not changed: a bar in a ring, unturned, at the zone is refused `Nurbs`; a bore through its wall by the zone, taken the other way round, is refused as on main. A leaning rod on nets, turned and far, the rod first, measures a
+  lens short in the union and 1.5 in the difference (5.0e-6 and 6.8e-6 mm3), clean. Its faces are all there and its cut lines stand within 6e-9 mm of the exact ones; moved there and back the union measures right to 6e-11 mm3, the difference does not.
+  Neither is off by more than the measurement states (4.7e-4 and 5.3e-4 mm3), so the figure shows nothing either way: the faces and the cut lines carry the argument.
+- pin d917cbe37f: two solids for the rod (docs/12 `rod-sunk-just-under-the-zone-two-lumps`), so no guide.
+- Tests: scx-boolean `zone_depth.rs` (one a pair, the boss, the rod made from far off, and the rod a hair under the reach); `line_join.rs` two points moved from the zone to 9.99e-6; at the zone `ops_cases.rs`, `seam_fins.rs` and
+  `point_touch.rs` (leaning 2e-6) now ask for one solid; scx-ssi `a_line_a_hair_into_a_ball_s_circle_crosses_it_twice_and_a_tube_s_once` at the zone.
+- **A hair under the reach.** Where the depth is past the zone by no more than the rounding of copies (7e-14 at the origin), a rod's end arc stands for the cap's chord in the block's top, and no search tells its distance from that top from
+  the reach. It was refused `Unsupported(Pcurve)`; `Build::write_loops` records it now at its proved upper end, past the reach by no more than the search's own resolution. Swept at 15 depths from 1e-14 to 5e-12 past the zone, 8 pairs, 4 places:
+  nothing main builds right is refused. Left: a leaning rod and its block, cut from each other at one depth (5e-14 past, at the origin), `Defect(Build)`; and a bar in a ring, turned and
+  far off, at five depths 1.8e-12 to 3e-12 past, `Defect(Loops)` for every operation. Main's bodies there are a whole lens off, recorded as removed. A row each.
+  The pin (0b976da3bc) reads a touch up to two zones at least and records nothing.
+- **On the main of 12-26.** A piece that lies on another face already (PF9323) is asked before the depth: it takes its side of the face across from it exactly, at any depth. A touch over a seam (PF8231, `mouth::open_past_seam`)
+  and the mouth it opens are held to the same tolerance as the pair's own section. Main's lines held to the trims (PF8112) take the tangent line this rule leaves, no other.
+- sampled: none. retries: none. Cost: a few products a pair; not measured.
+
+## PF9413 as built (2026-12-26): two leaning cylinders are held to the zone, in both orders
+
+**The lens two leaning cylinders share is a touch only where its deepest place over the heights both have is proved under the zone.** PF6252 left these pairs on the reach, since the general method they
+go to lost or refused the lens. That method was not at fault. Three readings before and after it were.
+
+- **Order.** `quadric::Parallel::of` reads the pair as parallel where the tilt moves no point of the *second* operand's extent by the tolerance. Radii 12.5, leaning 5e-7, one 6 long and one 40: with the long one first they were
+  parallel, two rulings beside each other, though the lens narrows by a third over the height. The union was 0.021 mm2 short at the zone (0.086 of the lens's walls), clean and unrecorded; the other order was right or refused.
+  The lines are now kept only where they are the walls' crossing over the shared heights (`Parallel::lines_stand`), and a touch only where the lens is proved under the zone at its deepest there (`deepest`).
+- **A line that stands.** The section is taken halfway up the shared heights, so where an axis is stored from says nothing. The ruling of `a` through a crossing there is kept where the crossing is nowhere farther off it than the tolerance along `a`'s wall. `stands` proves it by signs: the rulings that far to
+  either side are one outside `b` and one inside it at every shared height. Square to `b`'s axis a ruling's distance squared is a parabola in the height, so its two ends and its sag bound it; all in intervals and in space, so `b`'s oblique section and the rounding are in it. Two rods of radius 10 leaning 4e-7 share a height of 0.01 ten up from the one's origin, where the lines stood 1.1e-3 off. Both orders and both ways of making the long rod give the crossing now (`a_leaning_pairs_curves_stand_where_its_walls_cross_however_it_is_read`).
+- **What goes unchecked**: axes stored as one direction, or opposite ones, bit for bit, and a crossing that is a band of PF670, decided by the bands' own rule (`band::banded`), which `in_band` asks through the same function. A lean is never let by for
+  its size: 7e-9 beside a crossing 0.019 off the line of centres moves it 1.9e-5 in a height of ten, and a long unused length of the first rod made that look like rounding. Nor for crescents as wide all along: a lean of 2e-7 across the offset (radii 10
+  and 9.9, five zones deep) carries both crossings 2e-4 the same way (review 1338J). Both were given lines before. A bore a hair out of a larger disc, the disc the longer and given first, was 0.025 mm2 short in silence; it is the truth's now. A band of a leaning pair is where the walls are within the tolerance at both ends of the shared heights,
+  so all along: each bound is the nearer of the two ends'.
+  The reach is what the lean moves the second wall off the section over the shared heights, so a length neither wall shares adds nothing to it.
+  Read off the section at the second's own origin, the bounds stood past a rim's meeting with the wall wherever the crevice narrowed toward the other end: a screw 1.2 to 2 zones off its hole and leaning -1e-8 to -1.5e-6 was refused
+  (`Trace`, `UndecidedSpan`) in one order or both.
+- **A band holds its crossing.** Within the tolerance of both walls all along is not enough: a lean across the offset turns the crossing round the walls, out of the strip (radii 1, 1.5 zones off, lean 8e-7 over 20: 0.43 beside
+  it at the end, and two strips were the whole answer; review 1342R). `band::ends` proves by the signs of `stands` that the strip's two rulings are one outside the second wall and one inside it at every shared height, and that the gap turns back nowhere
+  in it. `band::thin` holds PF670's scope over the heights: one crescent parts by no more than two zones at both ends of them, not in the middle section alone. A crossing that is no ruling is its band or nothing, never a line (`parallel`); `in_band` asks the same.
+  Of 880 screws, 81 bands whose crevice opens past two zones toward the foot are exact now, 19 exact with something the check reports, and 40 were lost at a seam beside a crossing until the rule below.
+- **A wall a hair short of a turn** (review 1347C). The crescents are read over the angles both walls have, the second's seen from the first's axis (`band::shared`). Its two ends were put within half a turn of its middle, which is false for a turn
+  short by 1e-4 and less: the 1e-4 it lacks was read for all it has, and two rods three zones off were a band in one order. The first's axis is inside the second's circle there, so a point is seen less than a quarter turn off the way it faces;
+  the angle is carried on from that one, over any extent. Test `a_wall_a_hair_short_of_a_turn_is_read_over_all_of_it`.
+- **A clip is read from the axes** (review 1348H). `band::shared` carried the second's end through a point in space; 2^34 from the origin that moved it by 1.2e-6, past where a crescent opens two zones, and a pair of three zones was a band in one order. `seen` takes the
+  point from the second's centre in the first's section, the origins' difference taken first. The centres' own rounding (`Sections::off`, of the origins' distance and of the heights up a leaning axis) widens the clip, and a clip tells of a thin crescent only where that is proved past
+  it (`thin`); in doubt the whole circles stand. A rod stored from an origin 1e9 along its axis still has a band where the crescent is one zone wide, none a hair under two. Test `a_clips_end_is_read_from_the_axes_wherever_the_rods_are`.
+- **A window's angles are read at home** (review 1352W). An extent may state its turn any number of turns off; at 2^30 a double's steps are 1e-6, the clip's own widening was lost in them, and the pair was a band in one order. `at_home` starts each wall's window within half a turn of zero by its sine and cosine and adds the
+  width; `shared` widens both windows by that reading's rounding. The angles of a band's pieces stay in the extent's own turn, to its own steps. Test `a_clip_is_read_the_same_however_many_turns_off_the_angles_start`.
+- **With PF9273**: a seam inside a crossing's lens is left out of the imprint, so a rod sunk by the zone into a ring has one lens piece, its middle on the ring's seam. `classify::seam_side` tells it by its proved height off that wall (`exact_side`), only at a cylinder's or a ring's own seam
+  (`seam_uses`: one face's two opposed uses, apart in its chart, `Use::stands_apart`; each face's uses are walked once, on demand, paid and polled). A slit, an edge used once and a spline's join stay unplaced (review 1352W). Test `a_height_tells_the_side_at_a_seam_and_not_at_a_slit`.
+- **With PF10175**: the bands' rule answers first. The least distance (`Sides::nearest`) is asked only of cylinders the quadrics leave open, and says nothing where the walls share heights and angles, which a band needs.
+- **A seam beside a crossing (PF10401).** Past two zones the crossings are lines. Where the hole's own seam is a zone or two beside one, one rim joins the crossing to the seam's end and the other does not, and the walk was lost there between two
+  edges of one direction (`Trace`, `Seeds`). On a curved wall `Build::lines_beside` orders two lines that share one vertex and run one way by the side the one stands on of the other, past rounding, as `lines_lens` does for two that share both.
+  Test `a_crossing_beside_a_walls_own_seam_is_ordered_by_the_side_it_stands_on`. Left: a screw whose crossing starts on the seam's end and ends beside it is `Defect(Seeds)` (lean 1e-6 the other way, 3 zones, shank's seam at 200 degrees).
+  With the shank's seam at 40 degrees the Full check leaves shank against plate undecided at its own limit of pieces; with 128 times the pieces it ends clean (PF10525).
+- **The check read two walls as one surface.** Such a screw's vertex holds the crossing's end and the seam's, 1.06 zones apart, and says so. At that reach the walls, 2.1 zones apart at most, are one band; the trace gave a shared region, and the plate's rim in it
+  was a crossing 0.585 mm deep (15 screws, by the place of the shank's seam). The walls are exact: `scx-check` asks two such cylinders at the coincidence itself, and holds the crossings' depth to the reach as before. Control: `two_walls_that_cross_beside_a_loose_vertex_are_still_found`.
+- **One limit for two cylinders**, parallel or leaning: `Depth::walls`, the document's zone less the rounding of copies (PF7777). The rim's reading (`arc_inside`) holds the same limit. A plane or a line against a circle keeps PF6252's.
+- **`leaning_touch`** holds the lens to that limit, no longer to the reach.
+- **The rim at the zone.** Where the lens meets the short rod's cap, the rim's arc in the other wall is as deep as the lens (1.6e-12 more). Stage 2 gave the dip as one touch in a copy far off, and stage 4 laid the arc on the wall
+  at home; the shell was refused (`Loops`, `Pcurve`, `Trace`). Both ask `arc_inside` now: a dip as deep as the zone, between two ends that are not, is a crossing. A rim within the tolerance of the wall on its far side too (a plug's in a hole of its size, which bounds a film) and a seam (an edge whose two uses are of one face, a ring's) are read as before; that settles nothing about how a seam's dip should be read. A NURBS wall is asked as the
+  cylinder stage 2 read it to be. Of a rod in a bore the wall's arc between the crossings runs beside the cap, not on it, and is dropped
+  (`turned_inside`, which now reads a circle's side too).
+- **A line edge at the zone** meets a cylinder at its two crossings where each face beside it does. That was read for flat faces only (PF3258); a face that is round, or no plane, counts where the line itself goes as deep into the
+  cylinder as the zone (`faceface::line_inside`, the limit of `arc_inside`, and as there no seam), since the line lies on that face too. A drill through a bent plate's flange by exactly the zone (PF9018) was refused `Trace` between the two rules: the
+  flange crossed the drill and the edge at its bend touched it. It crosses there now, as a hair deeper, so nothing is opened and nothing is said; just under the zone the line is opened and recorded as before (`bend_drill.rs`).
+- **Table.** Leans of 4e-7 to 1e-4 in the plane of the centres and across it, 5, 30, 60 and 90 degrees, rods beside each other, rods in bores, discs round them, shanks in holes, radii equal and not, 10 depths from 0.9 to 100
+  zones, at home and turned far off, union, difference and intersection in both orders, analytic and NURBS, Prove and Sample, Full check; areas and volumes from our own integral.
+- **A lens that closes inside the height has a pointed end** (a lean of 2e-6): its curve turns there on a radius of `t rs / (r + s)`, 7e-6 mm for radii 12.5 and 5 side by side, 1.7e-5 for the one in the other
+  (`r - s`), under the check's limit of 1e-4, which says so (`CurveShape`, `Radius`). The bodies are right and each edge lies within what it records, 4e-6 to 5e-6; that is too coarse for the check to pass the turn as a true knee (`knee.rs`). It stays (row PF9861).
+- **"0.2 to 0.5 of the lens left out at 1.0001 zones" was the measure, not the body.** The end of the lens that is less deep than the zone is closed and recorded in `Brep::removed`; the shell is left open there by 5e-8 mm2, so a volume taken about a
+  far point reads a part of the lens too much or too little. `scx_mass` states it (an error of 1e-4 mm3 and more, not proved closed). The areas are the truth's to 1e-8. The same holds for the leaning rod on a block on nets, turned and far:
+  about the contact every operation is the truth's to 2e-10 mm3, the lens 4.6e-6.
+- pin 0b976da3bc: refuses one order and gives the other the parallel reading's lens (docs/12 `leaning-cylinders-lens-past-the-resolution-by-order`), so no guide.
+- Tests: scx-ssi `quadrics.rs` `a_leaning_pairs_curves_stand_where_its_walls_cross_however_it_is_read`, `a_leaning_pair_of_two_sizes_gives_a_ruling_only_where_it_stands`,
+  `a_leaning_pairs_lines_are_the_crossing_all_along_the_wall`, `a_thin_band_keeps_its_bounds_under_a_lean`,
+  `a_ruling_near_both_walls_is_no_crossing_where_the_crossing_runs_off_it`, `a_band_holds_its_crossing_at_every_height_or_is_none`; scx-boolean `interference.rs`
+  `a_screw_leaning_so_its_crevice_narrows_is_joined_in_both_orders`; `zone_depth.rs`
+  `two_leaning_rods_share_a_narrowing_lens_from_the_resolution_on`, `a_bore_leaning_out_of_a_disc_by_the_resolution_opens_its_wall`, `a_short_rod_far_up_a_leaning_one_shares_the_lens_where_it_stands`,
+  `a_rod_beside_a_ring_joins_it_wherever_the_ring_is_cut`, and `a_bar_driven_into_a_ring...` with the ring's cut in three places; scx-make `bend_drill.rs` at the zone and just under it.
+- sampled: none. retries: none. Cost: a dozen products a pair of cylinders, one closed-form read more for a circle with one touch on a cylinder.
+
 ### PF8940 as built (12-26)
 
 **A wall of a STEP file that is turned over as a whole no longer turns the rim of the ball on it unsaid.** A ball on a cylinder post whose wall has both its sense and its loops wrong came in as the hollow, 183.260 for 706.858, on every axis.

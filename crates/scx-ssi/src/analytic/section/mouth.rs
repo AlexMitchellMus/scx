@@ -49,16 +49,22 @@ use scx_surface::{Closed, Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 use super::super::Intersection;
 use super::super::clip::{Axes, Clip, Part, step_bounds};
-use super::super::coaxial::Revolution;
+use super::super::coaxial::{Depth, Revolution};
 use super::super::quadric::Parallel;
 use super::{
-    Found, Order, Transversal, Z, add, clipped, cut_heights, heights, lean, line_ends, runs_on,
-    scale,
+    Found, Order, Transversal, Z, add, clipped, cut_heights, heights, lean, line_ends, over_height,
+    runs_on, scale, thin_at,
 };
 
 /// The mouth of `s` over `se` against `plane` over `pe` (module docs), its curves oriented by
 /// `order`; `None` where the pair is no near-tangent plane and cylinder along it, plane and
-/// sphere, or plane and torus at its tube's top or bottom, within `tol` and past `-zone`.
+/// sphere, or plane and torus at its tube's top or bottom, within `tol` and past `-zone`; a
+/// cylinder past the plane only by a depth proved under `touch` ([`Depth`], as [`super::section`]
+/// reads its touch).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pair and how each depth is held"
+)]
 pub(in crate::analytic) fn opened(
     s: &Surface,
     se: &Extent2d,
@@ -66,12 +72,13 @@ pub(in crate::analytic) fn opened(
     pe: &Extent2d,
     tol: f64,
     zone: f64,
+    touch: f64,
     order: Order,
 ) -> Option<Closed<Intersection>> {
     let p0 = plane.frame().origin();
     let mut found = Found::default();
     let shape = match s {
-        Surface::Cylinder(k) => cylinder(k, se, plane, pe, tol, zone, &mut found)?,
+        Surface::Cylinder(k) => cylinder(k, se, plane, pe, tol, zone, touch, &mut found)?,
         Surface::Sphere(k) => {
             sphere(k, plane, p0, tol, zone, &mut found)?;
             Mouth::Whole
@@ -167,6 +174,10 @@ enum Mouth {
 ///
 /// The heights are the cylinder face's cut to the plane face's span ([`cut_heights`]), as the
 /// depth rule reads them: the wall lies only where both faces do (PF2938).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pair and how each depth is held"
+)]
 fn cylinder(
     k: &Cylinder,
     se: &Extent2d,
@@ -174,6 +185,7 @@ fn cylinder(
     pe: &Extent2d,
     tol: f64,
     zone: f64,
+    touch: f64,
     found: &mut Found,
 ) -> Option<Mouth> {
     let n = *plane.frame().z();
@@ -191,9 +203,12 @@ fn cylinder(
         return None;
     }
     let dm = (d - nz * vm) / s;
-    // How far the cylinder passes the plane at its deepest, along the plane's normal.
+    // How far the cylinder passes the plane at the middle height, along the plane's normal.
     let depth = s * (r - dm.abs());
-    if !(depth <= tol && depth > -zone) {
+    let lens = over_height(Depth::between(touch, axes.o, p0), [v0, v1], tol);
+    // Past it no deeper than a touch at either end of the shared heights, as the section reads it.
+    let thin = |v: f64| thin_at((d - nz * v) / s, (r, d, nz, s), [v0, v1], lens, tol);
+    if !(depth > -zone && thin(v0) && thin(v1)) {
         return None;
     }
     // Along the plane within half the zone over the height: the lines' stand-off changes by
@@ -578,13 +593,15 @@ pub(in crate::analytic) fn cylinders(
     } else {
         [ra, rb]
     };
+    let pair = Parallel::of(&small, &large, tol, zone)?;
+    let deepest = pair.deepest();
     let Parallel {
         r: [r_s, r_l],
         delta,
         c,
         depth: lens,
         ..
-    } = Parallel::of(&small, &large, tol, zone)?;
+    } = pair;
     if !matches!(delta.partial_cmp(&(0.5 * zone)), Some(Less)) {
         return None;
     }
@@ -600,7 +617,9 @@ pub(in crate::analytic) fn cylinders(
     let depth = out.min(inn);
     // A touch: a gap under the zone, or a lens proved thinner than it (`Depth`, the depth
     // rule `circles` reads by); a lens at the zone or deeper is two crossings, no mouth.
-    if !(depth > -zone && lens.under(depth, r_s + r_l + 2.0 * d, tol)) {
+    // The lens is held at its deepest over the heights both share, as the pair's touch is (PF9413).
+    let deepest = deepest.map_or(depth, |x| x.max(depth));
+    if !(depth > -zone && lens.under(deepest, r_s + r_l + 2.0 * d, tol)) {
         return None;
     }
     // The larger's circle moved towards the smaller by the zone less the tilt's reach.

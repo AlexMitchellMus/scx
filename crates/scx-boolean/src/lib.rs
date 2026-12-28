@@ -109,6 +109,7 @@ mod rim_crossings;
 mod rim_touch;
 mod sampled;
 mod seam_strip;
+mod seam_uses;
 mod section;
 mod split;
 mod split_faces;

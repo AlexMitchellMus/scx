@@ -713,7 +713,8 @@ pub(crate) fn meet_sampling(
 ) -> Result<(Meet, Interference), BooleanError> {
     sampling.rest_on_nets(ops, proofs);
     sampling.common = pinch.is_some_and(crate::mouth::Pinch::keeps_common);
-    let given = Given::of(ops, facts)?;
+    let mut given = Given::of(ops, facts)?;
+    given.pinch = pinch;
     let mut found = interfere_given(ops, &given, sampling, budget, stop)?;
     given.judge_edges(ops, &found, proofs, budget, stop)?;
     found.tangent = given.tangent_pairs();
