@@ -14,7 +14,8 @@ use scx_p21::protocol::{self, Ap242Edition, Protocol};
 use scx_p21::{Exchange, Param};
 
 use super::{
-    Counted, MAX_TRIANGLES, MAX_VERTICES, Malformed, TessellatedError, facets, index, unsupported,
+    Counted, MAX_TRIANGLES, MAX_VERTICES, Malformed, TessellatedError, count, facets, index,
+    unsupported,
 };
 
 /// The zero-based slots of the ten control indices in each STEP `ctriangles` row.
@@ -55,7 +56,10 @@ pub struct CubicMesh {
 ///
 /// An unknown edition or unsupported item gives [`TessellatedError::Unsupported`].
 /// Malformed control data, a grid over budget or a failed distance guarantee
-/// returns an error without a partial mesh.
+/// returns an error without a partial mesh. So does a patch with two grid vertices at one
+/// point, as one with an edge drawn together has. The budget counts each patch's grid by
+/// itself, before any of it is made. An `mm` that is not finite and positive is
+/// [`Malformed::Coordinate`], as no coordinate reads with it.
 pub fn cubic_mesh(
     ex: &Exchange,
     id: u64,
@@ -86,28 +90,26 @@ pub fn cubic_mesh(
             MeshRefusal::DeviationBelowResolution,
         )));
     }
-    let [
-        Param::Str(_),
-        Param::Ref(list),
-        Param::Int(pnmax),
-        Param::List(normals),
-        Param::Unset | Param::Ref(_),
-        Param::List(rows),
-    ] = e.params()
-    else {
-        return Err(bad(Malformed::List));
+    // As for the other faces, neither the name nor the geometric link takes part.
+    let p = e.params();
+    let list_at = |i: usize| {
+        p.get(i)
+            .and_then(Param::as_list)
+            .ok_or_else(|| bad(Malformed::List))
     };
+    let list = p
+        .get(1)
+        .and_then(Param::as_ref_id)
+        .ok_or_else(|| bad(Malformed::Coordinates))?;
+    let (normals, rows) = (list_at(3)?, list_at(5)?);
     if !normals.is_empty() {
         return Err(bad(Malformed::CubicFace));
     }
     if rows.is_empty() {
         return Err(bad(Malformed::TriangleCount));
     }
-    let points = facets::coordinates(ex, *list).ok_or_else(|| bad(Malformed::Coordinates))??;
-    let count = usize::try_from(*pnmax)
-        .ok()
-        .filter(|n| (1..=points.len()).contains(n))
-        .ok_or_else(|| bad(Malformed::Count))?;
+    let points = facets::coordinates(ex, list).ok_or_else(|| bad(Malformed::Coordinates))??;
+    let count = count(p.get(2), points.len()).ok_or_else(|| bad(Malformed::Count))?;
     let limit = |what, count, left| {
         if count > left {
             Err(TessellatedError::TooMany {
@@ -123,7 +125,7 @@ pub fn cubic_mesh(
     limit(Counted::Triangles, rows.len(), MAX_TRIANGLES)?;
     if !points.iter().all(|p| facets::point(p, mm).is_some()) {
         return Err(TessellatedError::Malformed {
-            entity: *list,
+            entity: list,
             what: Malformed::Coordinate,
         });
     }
@@ -226,6 +228,8 @@ fn linear_error([a, ab, ba, b, bc, cb, c, ca, ac, h]: &Net) -> f64 {
 
 /// Bernstein weights on this dyadic grid are exact (n <= 1024). Group the corners
 /// and each edge's pair separately so even a reversed shared edge rounds identically.
+/// What has no weight is an exact 0 and widens nothing, so that holds whichever of its
+/// three edges each patch has there.
 fn vertex(net: &Net, [u, v, w]: [f64; 3], rounding: &mut f64) -> Point3 {
     let xyz = Axis::ALL.map(|axis| {
         let [a, ab, ba, b, bc, cb, c, ca, ac, h] = net.each_ref().map(|p| p[axis]);

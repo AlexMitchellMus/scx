@@ -2,6 +2,7 @@
 //! Synthetic cubic faces, with a stated row order, not a producer sample.
 
 use scx_brep::Document;
+use scx_num::fmath::{cos, powi, sin};
 use scx_num::units::Length;
 use scx_p21::parse;
 use scx_step::tessellated::{CubicMesh, CubicOrder, Malformed, TessellatedError, cubic_mesh};
@@ -146,6 +147,110 @@ fn a_curved_edge_welds_in_reverse_between_differently_curved_patches() {
     }
 }
 
+// The poles of `row` from another corner: the same patch, its boundary begun `corner` edges on.
+fn turned(row: [u32; 10], corner: usize) -> String {
+    let mut slots = row;
+    slots[..9].rotate_left(3 * corner);
+    format!("({})", slots.map(|i| i.to_string()).join(","))
+}
+
+/// Two patches on one curved edge, in numbers that round, each begun at each of its corners: the
+/// edge rounds to the same points whichever of its three edges a patch has there.
+#[test]
+fn a_shared_edge_has_one_set_of_points_whichever_edge_of_a_patch_it_is() {
+    let mut points: Vec<[f64; 3]> = net(0.9).to_vec();
+    points.extend([
+        [3., 1., 0.],
+        [3., 2., 0.],
+        [3., 3., 0.],
+        [2., 3., 0.],
+        [1., 3., 0.],
+        [2., 2., 0.],
+    ]);
+    for (k, p) in points.iter_mut().enumerate() {
+        let k = k as f64;
+        *p = [
+            p[0] / 7. + 0.013 * sin(1.7 * k) + 91.3,
+            p[1] / 7. + 0.011 * cos(2.3 * k) - 17.9,
+            p[2] / 7. + 0.1 * sin(3.1 * k),
+        ];
+    }
+    for one in 0..3 {
+        for other in 0..3 {
+            let rows = [
+                turned([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], one),
+                turned([4, 3, 2, 1, 11, 12, 13, 14, 15, 16], other),
+            ];
+            let data = face(&points, &rows.join(","));
+            let got = read(&data, 3, perimeter(), 25.4, 0.01).unwrap();
+            let half = got.mesh.triangles().len() / 2;
+            let n = half.isqrt();
+            assert!(n >= 8 && n * n == half);
+            assert_eq!(
+                got.mesh.positions().len(),
+                (n + 1) * (n + 1),
+                "{one} {other}"
+            );
+        }
+    }
+}
+
+/// Heights over a flat net, so the patch is a function of the place and each triangle can be
+/// compared with it anywhere: no place is farther off than the bound, which is not idle either.
+#[test]
+fn no_place_of_a_triangle_is_farther_off_than_the_bound() {
+    const POLES: [[i32; 3]; 10] = [
+        [3, 0, 0],
+        [2, 1, 0],
+        [1, 2, 0],
+        [0, 3, 0],
+        [0, 2, 1],
+        [0, 1, 2],
+        [0, 0, 3],
+        [1, 0, 2],
+        [2, 0, 1],
+        [1, 1, 1],
+    ];
+    let mut closest = 0.0_f64;
+    for seed in 0..12 {
+        let mut points = net(0.);
+        for (k, p) in points.iter_mut().enumerate() {
+            p[2] = 2. * sin(f64::from(seed) * 5.3 + 1.9 * k as f64);
+        }
+        let height = |x: f64, y: f64| -> f64 {
+            let uvw = [x / 3., y / 3., 1. - (x + y) / 3.];
+            let term = |(p, powers): (&[f64; 3], &[i32; 3])| {
+                let below: i32 = powers.iter().map(|&k| (1..=k).product::<i32>()).product();
+                let weight: f64 = uvw.iter().zip(powers).map(|(t, &k)| powi(*t, k)).product();
+                p[2] * weight * f64::from(6 / below)
+            };
+            points.iter().zip(&POLES).map(term).sum()
+        };
+        for distance in [2., 0.3, 0.02] {
+            let got = read(&face(&points, ROW), 3, perimeter(), 1., distance).unwrap();
+            let bound = got.deviation.mm();
+            assert!(bound <= distance);
+            for t in got.mesh.triangles() {
+                let [a, b, c] = t.map(|i| got.mesh.positions()[i.index()]);
+                for i in 0..=6 {
+                    for j in 0..=6 - i {
+                        let [u, v, w] = [i, j, 6 - i - j].map(|k| f64::from(k) / 6.);
+                        let [x, y, z] = [
+                            a.x * u + b.x * v + c.x * w,
+                            a.y * u + b.y * v + c.y * w,
+                            a.z * u + b.z * v + c.z * w,
+                        ];
+                        let off = (z - height(x, y)).abs();
+                        assert!(off <= bound, "{seed} {distance}: {off} past {bound}");
+                        closest = closest.max(off / bound);
+                    }
+                }
+            }
+        }
+    }
+    assert!(closest > 0.3, "{closest}");
+}
+
 #[test]
 fn the_ordinary_reader_does_not_guess_the_order() {
     let ex = exchange(&face(&net(0.9), ROW));
@@ -177,7 +282,22 @@ fn malformed_or_unsupported_faces_do_not_fall_back_to_the_corners() {
             ..
         })
     ));
+    // An index in the coordinates list, past what the face says it uses.
     let data = face(&net(0.9), ROW);
+    let fewer = data.replace("#30,10,", "#30,9,");
+    assert!(matches!(
+        read(&fewer, 3, perimeter(), 1., 0.01),
+        Err(Bad {
+            what: Malformed::Index,
+            ..
+        })
+    ));
+    // A name or a link left out or derived is no part of the patch.
+    let unnamed = data.replace("'Patch'", "$").replace("(),$", "(),*");
+    assert_eq!(
+        read(&unnamed, 3, perimeter(), 1., 0.01).unwrap(),
+        read(&data, 3, perimeter(), 1., 0.01).unwrap()
+    );
     let normals = data.replace("(),$", "((0.,0.,1.)),$");
     assert!(matches!(
         read(&normals, 3, perimeter(), 1., 0.01),
@@ -203,6 +323,15 @@ fn neither_a_grid_over_budget_nor_lost_triangles_receive_a_bound() {
     assert!(matches!(
         read(&huge, 3, perimeter(), 1., 0.01),
         Err(TessellatedError::TooMany { .. })
+    ));
+    // One pole for a whole edge: a place is refused, not left out.
+    let mut drawn = net(0.9);
+    for k in 1..4 {
+        drawn[k] = drawn[0];
+    }
+    assert!(matches!(
+        read(&face(&drawn, ROW), 3, perimeter(), 1., 0.01),
+        Err(TessellatedError::Mesh { entity: 51, .. })
     ));
     let fins = face(&net(0.), &format!("{ROW},{REVERSED}"));
     assert!(matches!(
