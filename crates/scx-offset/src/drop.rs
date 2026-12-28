@@ -60,17 +60,22 @@ use scx_local::TANGENT_ANGLE;
 use scx_local::blend::{Recognised, stored_supports};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::blend::Section;
-use scx_surface::{Definition, Surface, collapses_everywhere};
+use scx_surface::{
+    Definition, OffsetError as SurfaceOffsetError, RevolvedError, Surface, collapses_everywhere,
+};
 
 use crate::blends::{PIN_TANGENCY_DEG, normal_at_middle, rules};
 use crate::capped::RunOn;
-use crate::error::{OffsetError, OffsetSurfaceError, OffsetUnsupported, Part, ShellWhy};
+use crate::error::{
+    OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, Part, ShellWhy,
+};
 use crate::faces::offsets_by;
 use crate::join::{Join, Offset, counted, offset_body_by, settled};
 use crate::landing::Choose;
@@ -106,7 +111,12 @@ pub(crate) fn collapsing(
         rest(face.surface(), along, (tol, zone), &mut budget, stop)
     })
     .map_err(|e| match e {
-        crate::error::OffsetFacesError::Stopped => OffsetError::Stopped,
+        OffsetFacesError::Stopped => OffsetError::Stopped,
+        // the reading of a net or a revolution ran out of work ([`everywhere`]): the call's, not
+        // that face's
+        OffsetFacesError::Face { cause, .. } if cause.kind() == ErrorKind::Exhausted => {
+            OffsetError::Exhausted
+        }
         e => OffsetError::Faces(e),
     })?;
     // A face with no neighbour (a whole ball) bridges nothing: it is no round to drop.
@@ -386,7 +396,8 @@ enum Rest {
     /// It stays here, a round of less than the smallest radius: a shell may take it off
     /// ([`crate::sharpen`]).
     Hair,
-    /// It is dropped, and less than a tolerance of it may be left.
+    /// It is dropped, and less than a tolerance of it may be left: any net or revolution dropped,
+    /// as it is read within one.
     Within,
     /// It is dropped, used up.
     Nothing,
@@ -441,7 +452,14 @@ fn rest(
     }
 }
 
-/// [`rest`] of a surface of revolution, which collapses within `tol` of its curvature's radius.
+/// [`rest`] of a surface of revolution: one reading, which reaches `tol` past its distance and so
+/// tells no radius used up from one a tolerance short of it. A geometry the reading does not decide
+/// stays; work run out is no answer.
+///
+/// # Errors
+///
+/// [`OffsetSurfaceError::Stopped`], and [`OffsetSurfaceError::Surface`] with
+/// [`RevolvedError::Exhausted`] where the budget ran out.
 fn everywhere(
     surface: &Surface,
     along: Length,
@@ -449,24 +467,14 @@ fn everywhere(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Rest, OffsetSurfaceError> {
-    let mut by = |d: f64| match collapses_everywhere(surface, d, tol, budget, stop) {
-        Ok(found) => Ok(found.is_some()),
-        Err(scx_surface::RevolvedError::Stopped) => Err(OffsetSurfaceError::Stopped),
-        Err(_) => Ok(false),
-    };
-    let d = along.mm();
-    if !by(d)? {
-        return Ok(Rest::Kept);
+    match collapses_everywhere(surface, along.mm(), tol, budget, stop) {
+        Ok(Some(_)) => Ok(Rest::Within),
+        Err(RevolvedError::Stopped) => Err(OffsetSurfaceError::Stopped),
+        Err(e @ RevolvedError::Exhausted) => {
+            Err(OffsetSurfaceError::Surface(SurfaceOffsetError::Revolved(e)))
+        }
+        Ok(None) | Err(_) => Ok(Rest::Kept),
     }
-    // The reading reaches `tol` past its distance, and a net may stand `tol` off its revolution:
-    // short by both, it is past the radius itself.
-    // perf: a second reading, a unit for each piece, of a face that is dropped
-    let short = d.abs() - 2.0 * tol;
-    Ok(if short > 0.0 && by(short.copysign(d))? {
-        Rest::Nothing
-    } else {
-        Rest::Within
-    })
 }
 
 /// A complete cylindrical hole closes when its wall moves out into
@@ -1046,6 +1054,7 @@ mod tests {
     use scx_make::{Span, Turn};
     use scx_num::budget::{Budget, Stop};
     use scx_num::cert::Owed;
+    use scx_num::error::ErrorKind;
     use scx_num::fmath::{self, powi};
     use scx_num::frame::{Frame, Sense};
     use scx_num::math::Affine;
@@ -1055,10 +1064,10 @@ mod tests {
     use scx_nurbs::Approach;
     use scx_nurbs_surface::ParamAxis;
     use scx_planar::{Region, Segment};
-    use scx_surface::Surface;
     use scx_surface::blend::Section;
+    use scx_surface::{Surface, collapses_everywhere};
 
-    use crate::error::OffsetError;
+    use crate::error::{OffsetError, OffsetSurfaceError};
 
     fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
         let doc = Document::default();
@@ -1471,9 +1480,9 @@ mod tests {
         }
     }
 
-    /// A cylinder's radius, a torus's tube and the net of either are told apart alike: used up at
-    /// the radius and past it, and a hair short of it something is left. The net is read within a
-    /// tolerance, so it is dropped a hair early, and is then not said to be used up (row PF10281).
+    /// A cylinder's radius, a torus's tube and its tube are told apart alike: used up at the
+    /// radius and past it, and a hair short of it something is left. The net of either is read within
+    /// a tolerance, so it is dropped a hair early, and is never said to be used up (row PF10281).
     #[test]
     fn a_round_a_hair_short_of_its_radius_is_not_used_up() {
         use super::Rest;
@@ -1506,10 +1515,73 @@ mod tests {
             (0.017, Rest::Kept),
             (0.0195, Rest::Within),
             (r, Rest::Within),
-            (0.025, Rest::Nothing),
+            (0.025, Rest::Within),
         ] {
             assert!(by(&net, wall, 2e-3) == want, "{wall}");
         }
+        // one reading, and it answers on what it costs and on no less
+        let read = |grant: Budget, stop: &Stop| {
+            let mut budget = grant;
+            let along = Length::from_mm(-0.025);
+            let rest = super::rest(&net, along, (2e-3, zone), &mut budget, stop);
+            (rest, budget.used())
+        };
+        let stop = Stop::new();
+        let mut first = Budget::unlimited();
+        let found = collapses_everywhere(&net, -0.025, 2e-3, &mut first, &stop).unwrap();
+        assert!(found.is_some());
+        let cost = first.used();
+        assert!(cost > 1, "{cost}");
+        for grant in [Budget::unlimited(), Budget::new(cost)] {
+            let (rest, used) = read(grant, &stop);
+            assert!(rest.unwrap() == Rest::Within);
+            assert_eq!(used, cost);
+        }
+        let short = read(Budget::new(cost - 1), &stop).0.err().unwrap();
+        assert_eq!(short.kind(), ErrorKind::Exhausted, "{short:?}");
+        stop.set();
+        let stopped = read(Budget::unlimited(), &stop).0.err();
+        assert_eq!(stopped, Some(OffsetSurfaceError::Stopped));
+    }
+
+    /// The work of a net's reading is the call's: one unit short of it the drop is not decided and
+    /// says so, and no rail rule is chosen on it (row PF10281).
+    #[test]
+    fn a_net_not_read_for_want_of_work_is_exhaustion_and_no_answer() {
+        let ring = with_cx(|cx| {
+            let [major, minor] = [3.0, 1.0].map(Length::from_mm);
+            scx_make::torus(&Frame::WORLD, major, minor, cx)
+        });
+        let b = scx_bodyq::nurbs_twin(&ring.unwrap().body, &[])
+            .unwrap()
+            .body;
+        let asks: Vec<_> = b.faces().map(|f| (f.id(), Length::from_mm(-1.5))).collect();
+        let doc = Document::default();
+        let read = |settings: Settings, stop: &Stop| {
+            let mut scratch = Scratch::new();
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            super::collapsing(&b, &asks, cx)
+        };
+        let stop = Stop::new();
+        // nothing but the one net's reading takes work here: with no neighbour it has no rail
+        assert_eq!(b.faces().count(), 1);
+        let ring = b.faces().next().unwrap();
+        let (tol, mut cost) = (b.resolution().xsect().mm(), None);
+        for along in [1.5, -1.5] {
+            let mut budget = Budget::unlimited();
+            let gone = collapses_everywhere(ring.surface(), along, tol, &mut budget, &stop);
+            if gone.unwrap().is_some() {
+                cost = Some(budget.used());
+            }
+        }
+        let cost = cost.unwrap();
+        let (gone, used_up) = read(Settings::new().with_budget(cost), &stop).unwrap();
+        assert!(gone.is_empty() && !used_up);
+        let short = read(Settings::new().with_budget(cost - 1), &stop);
+        assert!(matches!(short, Err(OffsetError::Exhausted)), "{short:?}");
+        stop.set();
+        let stopped = read(Settings::new(), &stop);
+        assert!(matches!(stopped, Err(OffsetError::Stopped)), "{stopped:?}");
     }
 
     /// A round used up beside one of which 1e-5 is left: one rule for both, told before any rail is
