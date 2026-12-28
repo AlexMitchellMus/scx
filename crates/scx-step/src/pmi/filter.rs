@@ -122,7 +122,10 @@ pub(super) struct Filter {
     kind: FilterKind,
     /// The name of its type, whether it is read or not.
     pub(super) word: String,
-    pub(super) parameters: Vec<FilterParameter>,
+    /// How many measures its list has.
+    pub(super) count: usize,
+    /// Those, once a reader with room for `count` of them has asked.
+    parameters: Option<Vec<FilterParameter>>,
 }
 
 /// The filters read so far and their measures, by entity. Any number of specifications may name
@@ -134,21 +137,45 @@ pub(super) struct Filters {
 }
 
 impl Reader<'_> {
-    /// The `GPS_FILTER` `id`; `None` where it is something else or nothing.
+    /// The `GPS_FILTER` `id`; `None` where it is something else or nothing. Its list is not gone
+    /// through: one filter may name more measures than the read has room for.
     pub(super) fn filter<'k>(&self, id: u64, known: &'k mut Filters) -> Option<&'k Filter> {
-        if !known.filters.contains_key(&id) {
-            let params = self.find(id).and_then(|e| e.record("GPS_FILTER"));
-            let filter = params.map(|params| Filter {
+        let read = || {
+            let params = self.find(id)?.record("GPS_FILTER")?;
+            Some(Filter {
                 kind: FilterKind::of(params),
                 word: clip(params.first().and_then(word).unwrap_or("")),
-                parameters: members(params.get(1))
-                    .iter()
-                    .map(|p| self.filter_parameter(p, known))
-                    .collect(),
-            });
-            known.filters.insert(id, filter);
+                count: members(params.get(1)).len(),
+                parameters: None,
+            })
+        };
+        known.filters.entry(id).or_insert_with(read).as_ref()
+    }
+
+    /// The measures of the `GPS_FILTER` `id`, none where it is no filter. Whoever asks has counted
+    /// [`Filter::count`] of them against its room.
+    pub(super) fn filter_parameters<'k>(
+        &self,
+        id: u64,
+        known: &'k mut Filters,
+    ) -> &'k [FilterParameter] {
+        if self
+            .filter(id, known)
+            .is_some_and(|f| f.parameters.is_none())
+        {
+            let params = self.find(id).and_then(|e| e.record("GPS_FILTER"));
+            let read = members(params.and_then(|p| p.get(1)))
+                .iter()
+                .map(|p| self.filter_parameter(p, known))
+                .collect();
+            if let Some(Some(f)) = known.filters.get_mut(&id) {
+                f.parameters = Some(read);
+            }
         }
-        known.filters.get(&id)?.as_ref()
+        let filter = known.filters.get(&id).and_then(Option::as_ref);
+        filter
+            .and_then(|f| f.parameters.as_deref())
+            .unwrap_or_default()
     }
 
     /// Each specification belongs to one target, but any number of them may name the
@@ -165,6 +192,7 @@ impl Reader<'_> {
             for k in 0..given.len().max(1) {
                 let filter = given.get(k).and_then(Param::as_ref_id);
                 let read = filter.and_then(|id| self.filter(id, &mut room.known));
+                let count = read.map_or(0, |f| f.count);
                 let kind = read
                     .filter(|_| list.and_then(Param::as_list).is_some())
                     .map_or(FilterKind::Unread, |f| f.kind);
@@ -181,10 +209,11 @@ impl Reader<'_> {
                     return;
                 };
                 room.filter_entries = left;
-                let values = read.map_or(&[][..], |f| f.parameters.as_slice());
-                if let Some(left) = room.filter_values.checked_sub(values.len()) {
+                if let Some(left) = room.filter_values.checked_sub(count) {
                     room.filter_values = left;
-                    entry.parameters = values.to_vec();
+                    if let Some(id) = filter {
+                        entry.parameters = self.filter_parameters(id, &mut room.known).to_vec();
+                    }
                     entry.truncated = false;
                 }
                 frame.filters.push(entry);
@@ -205,5 +234,121 @@ impl Reader<'_> {
         };
         let length = id.and_then(|m| *known.lengths.entry(m).or_insert_with(|| length(m)));
         length.map_or(FilterParameter::Unread(id), FilterParameter::Length)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::losses::Loss;
+    use super::*;
+
+    /// #46 has a filter of `long` measures the file does not have, then one of one; #47 has one of
+    /// its own.
+    fn file(long: usize) -> scx_p21::Exchange {
+        let missing: Vec<_> = (0..long).map(|k| format!("#{}", 1_000 + k)).collect();
+        let text = format!(
+            "ISO-10303-21;HEADER;FILE_DESCRIPTION((''),'2;1');FILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {{ 1 0 10303 442 3 1 4 }}'));ENDSEC;
+DATA;
+#5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#46=FLATNESS_TOLERANCE('','',#63,#22);
+#47=FLATNESS_TOLERANCE('','',#63,#22);
+#61=GPS_FILTRATION_SPECIFICATION(#46,(#62));
+#62=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),({}));
+#63=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.8),#5);
+#71=GPS_FILTRATION_SPECIFICATION(#46,(#72));
+#72=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.CUTOFF_LENGTH.),(#63));
+#81=GPS_FILTRATION_SPECIFICATION(#47,(#82));
+#82=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.CUTOFF_LENGTH.),(#63));
+ENDSEC;END-ISO-10303-21;",
+            missing.join(",")
+        );
+        scx_p21::parse(&text).unwrap().exchange
+    }
+
+    fn frame(entity: u64) -> FrameIds {
+        FrameIds {
+            entity,
+            ..FrameIds::default()
+        }
+    }
+
+    /// Whether the measures of the filter `id` were gone through; `None` where it was not read.
+    fn walked(room: &Room, id: u64) -> Option<bool> {
+        let filter = room.known.filters.get(&id)?.as_ref()?;
+        Some(filter.parameters.is_some())
+    }
+
+    fn measures(room: &Room) -> Vec<u64> {
+        room.known.lengths.keys().copied().collect()
+    }
+
+    /// The first list that is read is longer than the room: neither the frame nor its losses go
+    /// through it, whichever comes first, and the short one after it is read.
+    #[test]
+    fn a_list_past_the_room_is_told_by_its_length() {
+        const LONG: usize = 20_000;
+        let ex = file(LONG);
+        let reader = Reader::new(&ex);
+        let mut room = Room::new(ex.len());
+        let values = room.filter_values;
+        assert!(values < LONG && room.visits < LONG);
+
+        let mut first = frame(46);
+        reader.frame_filters(&mut first, &mut room);
+        let [long, short] = first.filters.as_slice() else {
+            panic!("{first:?}");
+        };
+        assert_eq!((long.filter, long.kind), (Some(62), FilterKind::Gaussian));
+        assert!(long.truncated && long.parameters.is_empty());
+        assert_eq!(short.filter, Some(72));
+        assert_eq!(short.kind, FilterKind::CutoffLength);
+        assert!(!short.truncated);
+        assert_eq!(short.parameters[0].mm(), Some(0.8));
+        assert_eq!(room.filter_values, values - 1);
+        assert_eq!(reader.losses_within(46, true, &mut room), [Loss::More]);
+        assert_eq!(
+            (walked(&room, 62), walked(&room, 72)),
+            (Some(false), Some(true))
+        );
+        assert_eq!(measures(&room), [63]);
+
+        // The losses first.
+        let mut room = Room::new(ex.len());
+        assert_eq!(reader.losses_within(46, true, &mut room), [Loss::More]);
+        assert_eq!((walked(&room, 62), walked(&room, 72)), (Some(false), None));
+        assert!(measures(&room).is_empty());
+        let mut again = frame(46);
+        reader.frame_filters(&mut again, &mut room);
+        assert_eq!(again, first);
+        assert_eq!(measures(&room), [63]);
+
+        // One that fits is gone through, by either.
+        let ex = file(3);
+        let reader = Reader::new(&ex);
+        let mut room = Room::new(ex.len());
+        assert_eq!(reader.losses_within(46, true, &mut room).len(), 2);
+        assert_eq!(walked(&room, 62), Some(true));
+        assert_eq!(measures(&room), [63, 1_000, 1_001, 1_002]);
+    }
+
+    /// With no room for an entry, the one that marks its frame has its reference and kind, and
+    /// nothing of its list is read.
+    #[test]
+    fn a_filter_past_the_last_entry_is_marked_by_its_header() {
+        let ex = file(1);
+        let reader = Reader::new(&ex);
+        let mut room = Room::new(ex.len());
+        room.filter_entries = 0;
+        let mut second = frame(47);
+        reader.frame_filters(&mut second, &mut room);
+        let [marker] = second.filters.as_slice() else {
+            panic!("{second:?}");
+        };
+        assert_eq!((marker.specification, marker.filter), (81, Some(82)));
+        assert_eq!(marker.kind, FilterKind::CutoffLength);
+        assert!(marker.truncated && marker.parameters.is_empty());
+        assert_eq!(walked(&room, 82), Some(false));
+        assert!(measures(&room).is_empty());
     }
 }

@@ -653,21 +653,20 @@ impl Reader<'_> {
             for k in 0..given.len().max(1) {
                 let id = given.get(k).and_then(Param::as_ref_id);
                 let read = id.and_then(|id| self.filter(id, lost.known));
-                let count = read.map_or(0, |f| f.parameters.len());
+                let filter = id.filter(|_| read.is_some());
+                let (count, word) = read.map_or((0, String::new()), |f| (f.count, f.word.clone()));
                 // Any number of specifications may name one filter.
                 if !lost.visit(count) {
                     return;
                 }
-                let filter = id.and_then(|id| Some((id, self.filter(id, lost.known)?)));
-                let loss = Loss::Filter {
+                let values = filter.map_or(&[][..], |id| self.filter_parameters(id, lost.known));
+                let lengths_mm = values.iter().map(|p| p.mm()).collect();
+                lost.push(Loss::Filter {
                     specification,
-                    filter: filter.map(|(id, _)| id),
-                    word: filter.map_or(String::new(), |(_, f)| f.word.clone()),
-                    lengths_mm: filter.map_or(Vec::new(), |(_, f)| {
-                        f.parameters.iter().map(|p| p.mm()).collect()
-                    }),
-                };
-                lost.push(loss);
+                    filter,
+                    word,
+                    lengths_mm,
+                });
                 if lost.full() {
                     return;
                 }
@@ -1285,17 +1284,17 @@ ENDSEC;END-ISO-10303-21;",
         let ex = ex.unwrap().exchange;
         let mut known = Filters::default();
         let whole = Reader::new(&ex);
-        let of = |f: &super::super::filter::Filter| (f.word.clone(), f.parameters.clone());
-        let first = whole.filter(62, &mut known).map(of).unwrap();
-        assert_eq!(first.0, "GAUSSIAN");
-        let lengths: Vec<_> = first.1.iter().map(|p| p.mm()).collect();
+        assert_eq!(whole.filter(62, &mut known).unwrap().count, 2);
+        let first = whole.filter_parameters(62, &mut known).to_vec();
+        let lengths: Vec<_> = first.iter().map(|p| p.mm()).collect();
         assert_eq!(lengths, [Some(0.8), None]);
         assert!(whole.filter(63, &mut known).is_none());
         let none = scx_p21::Exchange::default();
         let nothing = Reader::new(&none);
-        assert_eq!(nothing.filter(62, &mut known).map(of), Some(first.clone()));
+        assert_eq!(nothing.filter(62, &mut known).unwrap().word, "GAUSSIAN");
+        assert_eq!(nothing.filter_parameters(62, &mut known), first);
         let again = [63, 5].map(|id| nothing.filter_parameter(&Param::Ref(id), &mut known));
-        assert_eq!(again.as_slice(), first.1);
+        assert_eq!(again.as_slice(), first);
     }
 
     /// Thousands of sizes, each first of one class that has a long grade in its first text, and then
