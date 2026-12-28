@@ -15,6 +15,7 @@
 //! All of it is read from the body's own fixed rim. Where on the neutral plane its origin lies
 //! says nothing of the draft, a coordinate square to the pull nothing of a height, and one along
 //! it nothing of where an axis stands: the poles that become one tip are held to each apart.
+//! And only walls about one stored axis get one tip, whatever the coordinates' size leaves open.
 
 use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
@@ -302,6 +303,56 @@ fn arranged(
     Ok(shape)
 }
 
+/// The stored axis of a wall before its draft: a point of it and its direction.
+#[derive(Clone, Copy)]
+struct Axis {
+    o: Point3,
+    z: Vec3,
+}
+
+/// An arc that closes: its ends, its cone's pole and its wall's axis.
+type Closed = ([VertexId; 2], Point3, Axis);
+
+impl Axis {
+    /// Whether the two may be one line stored twice. Their difference is taken from the stored
+    /// numbers, rounded outward, and what is left of it square to the axis is held to each
+    /// coordinate's own rounding: that of placing a centre and of one move, and nothing of
+    /// another coordinate but what the axis's lean mixes in. Walls along `z` are told apart by
+    /// their `x` alone however large their `y`. `size` is that of the lengths added in the
+    /// placing.
+    fn is_one_with(&self, other: &Self, size: f64) -> bool {
+        const PLACED: f64 = f64::EPSILON;
+        const TURNED: f64 = 8.0 * f64::EPSILON;
+        let sign = self.z.dot(other.z).signum();
+        let turn = self.z - other.z * sign;
+        if [turn.x, turn.y, turn.z].iter().any(|c| c.abs() > TURNED) {
+            return false;
+        }
+        let pair = |a: f64, b: f64| {
+            let slack = PLACED * (a.abs() + b.abs() + 2.0 * size);
+            (Ivl::difference(b, a), slack)
+        };
+        let (a, b) = (self.o, other.o);
+        let n = [self.z.x, self.z.y, self.z.z].map(Ivl::from);
+        let off = [pair(a.x, b.x), pair(a.y, b.y), pair(a.z, b.z)];
+        let nil = Ivl::from(0.0);
+        let (up, square) = n
+            .iter()
+            .zip(off)
+            .fold((nil, nil), |(up, sq), (&n, (w, _))| {
+                (up + w * n, sq + n * n)
+            });
+        let up = up / square;
+        n.iter().zip(off).enumerate().all(|(i, (&ni, (w, _)))| {
+            let shares = n.iter().zip(off).enumerate().map(|(j, (&nj, (_, slack)))| {
+                let own = Ivl::from(if i == j { 1.0 } else { 0.0 });
+                (own - ni * nj).mag() * slack
+            });
+            (w - ni * up).mig() <= shares.sum::<f64>() + TURNED * up.mag()
+        })
+    }
+}
+
 /// What the walls have at the cap.
 struct Found {
     cap: FaceId,
@@ -326,7 +377,7 @@ fn walls(
     let across = (NIL * zone + 2.0 * rims.across).min(zone);
     let mut cap = None;
     let mut arcs = BTreeSet::new();
-    let mut closed: Vec<([VertexId; 2], Point3)> = Vec::new();
+    let mut closed: Vec<Closed> = Vec::new();
     let mut lines = BTreeSet::new();
     let mut top = Vec::new();
     let mut base = None;
@@ -337,7 +388,13 @@ fn walls(
             return None;
         }
         let pole = match (wall.surface(), surface) {
-            (Surface::Cylinder(_), Surface::Cone(c)) => Some(c.pole().point),
+            (Surface::Cylinder(w), Surface::Cone(c)) => {
+                let axis = Axis {
+                    o: w.frame().origin(),
+                    z: w.frame().z().as_vec(),
+                };
+                Some((c.pole().point, axis))
+            }
             (Surface::Plane(_), Surface::Plane(_)) => None,
             _ => return None,
         };
@@ -387,13 +444,13 @@ fn walls(
             }
             has_top = true;
             match (curve, pole) {
-                (Curve::Circle(c), Some(point)) => {
+                (Curve::Circle(c), Some((point, axis))) => {
                     let off = point - c.frame().origin();
                     let up = off.dot(d.dir);
                     if up.abs() > along || (off - d.dir * up).length() > across {
                         return None;
                     }
-                    closed.push((e.ends(), point));
+                    closed.push((e.ends(), point, axis));
                     arcs.insert(e.id());
                 }
                 (Curve::Line(_), None) => {
@@ -414,6 +471,7 @@ fn walls(
             &closed,
             d.dir,
             [along, across].map(|w| w.min(ONE * zone)),
+            rims.radius.max(rims.height),
             read,
         )?,
         lines,
@@ -423,21 +481,23 @@ fn walls(
 
 /// The one tip of each run of arcs that share an end, whichever walls they are on: the end first
 /// met, at its arc's pole. `None` where a pole of the run is further than `within` from that very
-/// one, along the pull `dir` or across it: the arcs are about two axes.
+/// one, along the pull `dir` or across it, or where its wall's stored axis is not that one's
+/// ([`Axis::is_one_with`], of walls of `size`): the arcs are about two axes.
 fn tips(
-    arcs: &[([VertexId; 2], Point3)],
+    arcs: &[Closed],
     dir: Vec3,
     within: [f64; 2],
+    size: f64,
     read: &Reading<'_>,
 ) -> Option<BTreeMap<VertexId, (VertexId, Point3)>> {
     let mut at = BTreeMap::new();
     let mut first = Vec::new();
     let mut sets = Vec::new();
-    for (ends, pole) in arcs {
+    for (ends, pole, axis) in arcs {
         read.on()?;
         let [a, b] = ends.map(|v| {
             *at.entry(v).or_insert_with(|| {
-                first.push((v, *pole));
+                first.push((v, *pole, *axis));
                 sets.push(sets.len());
                 sets.len() - 1
             })
@@ -445,15 +505,21 @@ fn tips(
         join(&mut sets, a, b);
     }
     let mut out = BTreeMap::new();
+    let mut axes = BTreeMap::new();
     for (&v, &i) in &at {
         read.on()?;
-        out.insert(v, *first.get(root(&mut sets, i))?);
+        let &(keep, pole, axis) = first.get(root(&mut sets, i))?;
+        out.insert(v, (keep, pole));
+        axes.insert(v, axis);
     }
-    for (ends, pole) in arcs {
+    for (ends, pole, axis) in arcs {
         read.on()?;
         let off = *pole - out.get(&ends[0])?.1;
         let up = off.dot(dir);
-        if up.abs() > within[0] || (off - dir * up).length() > within[1] {
+        if up.abs() > within[0]
+            || (off - dir * up).length() > within[1]
+            || !axes.get(&ends[0])?.is_one_with(axis, size)
+        {
             return None;
         }
     }

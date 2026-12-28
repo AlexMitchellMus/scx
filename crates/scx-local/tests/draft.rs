@@ -2288,8 +2288,8 @@ mod closing_arcs {
     }
 
     /// Two arcs about axes `gap` apart that share their ends close at one tip only where the axes
-    /// are one, wherever the part stands along the pull or across it, and whichever wall comes
-    /// first. Two axes are refused before anything is written.
+    /// are one, wherever the part stands along the pull, along the gap or square to both, and
+    /// whichever wall comes first. Two axes are refused before anything is written.
     #[test]
     fn a_lens_is_no_cone() {
         let p = Point2::new;
@@ -2310,7 +2310,17 @@ mod closing_arcs {
                 .unwrap()
                 .body
         };
-        for at in [[0.0; 3], [0.0, 0.0, far], [far, 0.0, 0.0], [far, -far, far]] {
+        let (y22, y24) = (f64::from(1_u32 << 22), f64::from(1_u32 << 24));
+        for at in [
+            [0.0; 3],
+            [0.0, 1e5, 0.0],
+            [0.0, y22, 0.0],
+            [0.0, y24, 0.0],
+            [0.0, far, 0.0],
+            [0.0, 0.0, far],
+            [far, 0.0, 0.0],
+            [far, -far, far],
+        ] {
             let at = Point3::new(at[0], at[1], at[2]);
             for (turned, proofs) in [
                 (false, Proofs::Prove),
@@ -2323,7 +2333,12 @@ mod closing_arcs {
                 let top: Vec<_> = top.filter(|p| p.z > at.z + 5.0).collect();
                 assert_eq!((one.body.faces().len(), top.len()), (3, 1), "{at:?}");
                 assert!((top[0] - at - Vec3::Z * 10.0).length() < 1e-6, "{top:?}");
-                for gap in [1e-6, 7e-6, 1.1e-5, 1.5e-5, 2.1e-5, 6.0] {
+                // as far across as this a gap of 1e-7 is not in the stored centres
+                let least = if at.x == 0.0 { 0.0 } else { 9e-7 };
+                for gap in [1e-7, 4e-7, 5e-7, 1e-6, 7e-6, 1.1e-5, 1.5e-5, 2.1e-5, 6.0] {
+                    if gap < least {
+                        continue;
+                    }
                     let got = run(&lens(gap, at, turned), at.z, 0.5, proofs);
                     assert!(
                         matches!(got, Err(ref e) if !matches!(e, LocalError::Defect(_))),
