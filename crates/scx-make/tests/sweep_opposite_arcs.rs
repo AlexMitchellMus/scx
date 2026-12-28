@@ -207,9 +207,8 @@ fn wrong(c: &Corner, place: &Frame, (r, hole): (f64, Option<f64>), faces: usize)
     out
 }
 
-/// Two arcs of opposite bend, radii 8 and 10, at the corners of the issue, turning both ways. All but the
-/// one of 1e-5: there each rim stands the whole resolution off the mitre plane, no bound within it holds,
-/// and the walls are traced, which takes more than this budget.
+/// Two arcs of opposite bend, radii 8 and 10, turning both ways. The case where the outer
+/// rim stands the full resolution off the plane is tested with a hole below.
 #[test]
 fn two_arcs_of_opposite_bend_are_united_at_any_corner() {
     let place = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
@@ -242,6 +241,7 @@ fn other_sections_and_paths_are_united_at_a_small_corner() {
         Vec3::new(3.0, 0.0, -1.0),
     )
     .unwrap();
+    let reported = Frame::new(Point3::ORIGIN, Vec3::Z, -Vec3::X).unwrap();
     let ring = (2.0, Some(1.0));
     let disc = (2.0, None);
     let line = |corner: f64| Corner {
@@ -258,6 +258,10 @@ fn other_sections_and_paths_are_united_at_a_small_corner() {
         // the hole's outlines are a quarter as far apart as the ring's: one crescent, not two
         (arcs(1e-2, [-8.0, 10.0]), &flat, ring, 11),
         (arcs(1e-3, [-8.0, 10.0]), &flat, ring, 10),
+        // The last ring in #753 and its reflection put the exposed half on opposite
+        // sides of the circle's seam. Neither corner leaves a straight wall.
+        (arcs(-1e-5, [8.0, -10.0]), &reported, ring, 6),
+        (arcs(1e-5, [-8.0, 10.0]), &flat, ring, 6),
         (arcs(5e-6, [-8.0, 10.0]), &flat, ring, 6),
         (arcs(1e-3, [-10.0, 10.0]), &flat, disc, 6),
         (arcs(-1e-3, [-10.0, 10.0]), &flat, disc, 6),
