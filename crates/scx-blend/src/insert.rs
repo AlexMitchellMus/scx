@@ -1292,6 +1292,15 @@ pub enum InsertError {
         /// What the plan named it.
         kind: CornerKind,
     },
+    /// The chamfer of a ball pocket's rim leaves pieces of the part that hold together at points
+    /// alone. A touch on a part joined elsewhere is built and said
+    /// ([`WarningKind::Pinched`]).
+    RimPinch {
+        /// The asked rim.
+        edge: EdgeId,
+        /// Where the boundary touches itself.
+        at: Point3,
+    },
     /// A face beside an asked edge closes to a point at `vertex`, where a corner is refused:
     /// the edge and another edge of that face leave it along one tangent, the other not
     /// blended and of the other convexity, or blended and of the same, so no blend of any size
@@ -2010,6 +2019,7 @@ impl InsertError {
             | Self::BreaksThrough(_)
             | Self::InTheWay { .. }
             | Self::BandsCross { .. }
+            | Self::RimPinch { .. }
             | Self::FaceClosesToPoint { .. }
             | Self::NearStraight { .. }
             | Self::TooLarge { .. }
@@ -2205,6 +2215,7 @@ impl InsertError {
             Self::Corner { .. } => "blend_corner",
             Self::CliffTouch { .. } => "blend_cliff_touch",
             Self::RailsCross { .. } => "blend_rails_cross",
+            Self::RimPinch { .. } => "blend_rim_pinch",
             Self::FaceClosesToPoint { .. } => "blend_face_closes_to_point",
             Self::NoHeight { .. } => "blend_no_height",
             Self::BandsCross { .. } => "blend_bands_cross",
@@ -2407,6 +2418,10 @@ impl fmt::Display for InsertError {
                 f,
                 "a rail of the closed round at the tangent cliff lies within rounding of the \
                  tolerance from the cliff's plane, so neither its cut nor its region is taken"
+            ),
+            Self::RimPinch { .. } => write!(
+                f,
+                "the chamfer cuts the part: what is left holds together at points alone"
             ),
             Self::FaceClosesToPoint { .. } => write!(
                 f,
@@ -3180,7 +3195,9 @@ pub fn blend_with(
     made.done.report.work += work;
     let made = crate::cut_edges::noted(body, asks, made, spent + read + work, cx)?;
     let spent = cx.scratch.charged().saturating_sub(before);
-    crate::turned_wall::noted(body, asks, made, (spent, opts), cx)
+    let made = crate::turned_wall::noted(body, asks, made, (spent, opts), cx)?;
+    let spent = cx.scratch.charged().saturating_sub(before);
+    crate::band_cut::touches_said(body, asks, made, spent, cx)
 }
 
 /// [`blend_with`] as a step of another operation, whose body is not the one the user blended (a
@@ -13884,9 +13901,38 @@ fn blend_metered(
     // reads the kept round's rails, which stay on the face)
     let (keeps, sampled) = crate::outline::decided(body, &plan, asks, opts, budget, cx)?;
     let plan = plan.with_net_sampled(sampled);
-    if !keeps && let Some(refused) = crate::band_cut::cuts_the_part(body, asks, cx)? {
+    let cut = if keeps {
+        None
+    } else {
+        crate::band_cut::cuts_the_part(body, asks, cx)?
+    };
+    // perf: on the closed rim of a ball pocket a size the check says is too large is built all the
+    // same, so a real cut is refused only after the build.
+    let mouth = crate::band_cut::closed_mouth(body, asks);
+    if mouth.is_none()
+        && let Some(refused) = cut
+    {
         return Err(refused);
     }
+    let built = finish_plan(body, asks, opts, earlier, plan, cx, budget, in_scratch);
+    match mouth {
+        Some(rim) => crate::band_cut::whole_mouth(body, rim, built, cut, budget, cx.stop),
+        None => built,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_plan(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    earlier: Earlier<'_>,
+    plan: Plan,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    in_scratch: &mut u64,
+) -> Result<Blended, InsertError> {
+    let tolerance = cx.doc.resolution().approx();
     // the rounds wider than their faces go first, the others round what they leave (row
     // PF1271, the pin's `overflow_first`), decided from the plan
     if let Some(done) = overflow_first(body, &plan, asks, opts, earlier, cx, budget)? {
@@ -40993,6 +41039,7 @@ impl scx_brep::Located for InsertError {
             | Self::RollRefused { vertex, .. }
             | Self::CornerPick { vertex, .. } => vertex.loci(),
             Self::WrapKnot { arc, at } => [arc.loci(), at.loci()].concat(),
+            Self::RimPinch { edge, at } => [edge.loci(), at.loci()].concat(),
             Self::NoHeight { vertex, at } | Self::RailEnd { vertex, at } => {
                 [vertex.loci(), at.loci()].concat()
             }
@@ -41133,6 +41180,7 @@ impl InsertError {
             Self::NoRoom { edge, .. }
             | Self::InTheWay { edge }
             | Self::ClosedTurn { edge, .. }
+            | Self::RimPinch { edge, .. }
             | Self::RimCone { edge, .. }
             | Self::Swallowed { edge, .. }
             | Self::Side { edge }
