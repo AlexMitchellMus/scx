@@ -27,6 +27,14 @@ is open.
 To find something to work on, and to ask for it, see
 [issue tracking](docs/15-issue-tracking.md).
 
+## Handle a seam where it is
+
+Never solve a failure by turning a surface's seam out of the way, or by choosing the start
+of a new surface so that a cut misses it. The solid doesn't depend on where a seam lies, and
+another cut will meet it. Make the operation work through the seam, and test the shape with
+the seam in several places. The full rule is in the
+[conventions](docs/07-conventions.md#3-parameter-domains), rule 5.
+
 ## Sending a pull request for review
 
 **Ready for review puts a PR in the review and landing queue.** A draft stays
