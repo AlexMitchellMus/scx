@@ -175336,3 +175336,24 @@ A bar out of a block's side, or a slot in it, whose top cuts the round over that
 - **What a net costs** is a unit for each knot span an enclosure walks and each pole copied, with the stop polled every 64 spans. The spans are those on the stored knots the enclosure reads, on whatever copy of a net that closes the box is. A box of more spans than that which no parameter cuts has no proof. A question has an allowance of 2^18 units, past which it has no proof; the caller's own budget and stop are errors as elsewhere.
 - **A bent net is ruled out as the hidden side** (`turn::freeform_touches`) only where a point of the face itself, proved within its loops, is inside the ball of the round half way along its rail (what is left of a side was all there when the ball rolled on it), and the whole surface is proved not to touch that ball (its boxes and normal cones, halved). A point of the surface that the face does not hold says nothing. A round that is proved to run on into another face at its far end, as the end of a slot does, hides none. Otherwise it is not known, and the edit is refused by the round's name: so is a cylinder that ends at a sharp edge, in a solid with a bent net beside it along the axis.
 - **Right bodies refused**: the piece a bar leaves of a round, picked with the lid, where the moved rail stays hidden behind the bar (row PF10086, 16 of the table's edits). Also a net of degree 4 with an end span shorter than about 1/1000 of it (degree 3: 1/16000, degree 5: 1/128): what it does two ranges past its end is not enclosed closely enough to rule it out. On a slant the poles' own rounding moves such a net by 0.003 mm at degree 4 and 1/512 and by 0.08 mm at 1/1024; one square to the axes does not move, and is refused by the width of the enclosure alone.
+
+### PF9858 as built (12-28), the rest of PF9545: a march ends at its edge's end
+
+**A step that ends where the wall's formula changes ends at the edge's own end where the two are one place.** The line's station is solved to 1e-10 of the arc, so on an arc edge whose end is that line the knot stood 1e-14 to 1e-11 to one side of the vertex or the other, by rounding. What reads the trace against the vertex took the one for a rail that stops short of it and the other for one that runs on past it.
+
+- `Tracer::edge_end_at`: the edge's end where it lies in the step, its station and the line's are one place to the tolerance, and the foot at the end stands on the line within `LINE_CLEAR` of the arc, the rule a knot of the spine has already (PF2345).
+- An exit found from that knot is within the tolerance past the vertex. Cut at its bracket's outside end the leg had a span 2.7e-7 long there. It is cut at the end itself now, and what the span given up read of the other rail is read again.
+- Size tables against main 9a0694406f, Full check, both modes: 408 rounds beside a kinked wall (arc radius 10 and 5, twelve kinks from -5e-2 to 1e-3, up to 15 radii from 0.05 to 1.9, plain and far tilted), 320 along an arc still at one end, 100 onto a torus's equator, 25 beside a post:
+
+| | main | this row |
+|---|---|---|
+| kinked wall, Prove: clean, with a finding, refused | 403, 5, 0 | 403, 5, 0 |
+| the same, Sample | 366, 42, 0 | 366, 42, 0 |
+| still-ended arc: refused or off the closed volume | 0 | 0 |
+| torus equator, refused | 53 | 53 |
+| post, refused | 1 | 1 |
+
+  No row that was clean has a finding, and no volume moves by more than 1e-6. One row that had `Radius` on a cut's end bend (arc 5, -1e-5, radius 0.05) has `Sharp` beside it.
+- On main no size of these tables is refused for this cause. It is there for a change of the last digits: with the tighter normal of PF9430 and without this row, far +1e-3 at radii 0.05 and 0.1 are refused (`CapShort`), and with this row they build.
+- Test: `a_step_too_long_is_shortened_and_a_rail_that_runs_out_is_refused` in `trace.rs`: an end 0, 1e-12 and 1e-10 off the line is taken, on either side and marched either way; 1e-8 and 1e-6 off, the line keeps a knot of its own.
+- sampled: none. retries: none. slow-downs: one station more on a step that ends at such a line beside the edge's end; not measured. splits: none.
