@@ -177062,10 +177062,13 @@ A plane that clips a ring just inside the circle where the ring runs into its ta
 - **Beside a neck** (two branches passing close by each other) or a node (two walls whose crests meet): the node is on the seam where the seam's line, or its crossings, are within the reach of it. A crossing
   counts as off it only where its enclosure is, measured from the middle of the dip too, where the other wall's seam may pass. `Cuts` says as well whether the neck is open (wider than the reach, and no corner). Only then is the
   tracer told that the branches part there (`RimCrossing::Through::parted`), and it does not ask again how they bend (`TouchEnd::is_between`). At a closed neck the node stays an end.
-- **Bars that touch at one neck and pass each other at the other** (radii `w` and axes `d` apart, `w = d`): the closed form gives their section as two ellipses that cross at both (`quadric::miller_goldman`), where one sphere
-  is inscribed in both to the resolution. The seam is read as the section is given: `analytic::necks` says two nodes, by the closed form's own test (`quadric::one_inscribed`). Read against the walls, a seam on the open neck
-  cleared the section, and the corner there was lost: `a section of f0 and f0 ends at no merged point`.
+- **Bars that touch at one neck and pass each other at the other** (radii `w` and axes `d` apart, `w = d`): which section they are given goes by their size and place, so the seam is read as `analytic::necks` says the pair is
+  answered, by each closed form's own test and in their order. *The tee* (`nodal::tee_of`), two lobes that cross in one node, where the touch is good to a sixteenth of `w`; *two ellipses that cross at both necks*
+  (`quadric::one_inscribed`), where one sphere is inscribed in both walls to the resolution; else *traced*. At r 5 the eight pairs at `w` 1e-6 are the second: read against the walls, a seam on the open neck cleared the section and the
+  corner there was lost, `a section of f0 and f0 ends at no merged point`. At `w` 4e-6, and at r 0.05 with `w` 1e-6, it is the tee.
   Still open, as before this row: with a seam elsewhere many of these pairs are refused, by that message or by `the pcurve writer refused a traced loop`.
+- **Walls nearly of one size** whose section comes from their axes have their seams read from the axes too, not off the stored line, as equal ones are (PF10092): 1e5 out a rounding of the coordinates is as large as the gap at the necks.
+- **Exactly the resolution apart**: walls of 5 and 5.00002, axes 1e-5 apart, whose section has a point at the lower neck. A seam there is not said to clear it.
 - **What it takes out of PF10947:** `scx_ssi::analytic::seam_crossed`, `Pair::ruling_crossed` and their call in `contact.rs`. `seam_past` reads the seams they read, and those that touch nothing or run on over the neck. PF10947's
   tests of bodies are as they were; its test of rulings asks `generator_past` now. Its closed form and the limit on parts (PF10282) stay.
 - **A corner** (`CORNER` in `touch_end.rs`): a neck whose bend is under `2 FIT / THETA_MAX^2`, 69.4 resolutions, is one node. A step of the march on a bend r is `THETA_MAX r` long and the trace may lie `FIT` of the resolution off

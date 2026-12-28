@@ -438,3 +438,58 @@ fn a_seam_far_out_beside_the_neck_of_bars_nearly_of_one_size_is_cut_where_their_
         }
     }
 }
+
+/// Row `PF9974`: which section bars that touch at one neck are given goes by their size and by what is asked. Where the
+/// touch is good to a small part of the radii's difference it is the tee's, two lobes that cross in one node: so for
+/// bars of 0.05 whose radii and axes are 1e-6 apart, a seam on the open neck and one on the touch. Read against two
+/// ellipses instead, the common part and the join were refused. And walls of 5 and 5.00002 with their axes 1e-5 apart
+/// leave exactly the resolution between them at the lower neck, where their section has a point on the wider bar's seam:
+/// the wider less the thinner keeps it.
+#[test]
+fn a_seam_on_the_touch_of_two_bars_is_read_by_the_section_they_are_given() {
+    let quarter = core::f64::consts::FRAC_PI_2;
+    let mm = Length::from_mm;
+    let bar = |r: f64, axis: Vec3, up: Vec3, d: f64, seam: f64| {
+        let (s, c) = fmath::sin_cos(seam);
+        let start = Point3::new(0.0, 0.0, d) - axis * (3.0 * r);
+        let frame = Frame::new(start, axis, up * c + axis.cross(up) * s).unwrap();
+        let made = cylinder(&frame, mm(r), mm(6.0 * r), &Document::default());
+        made.unwrap().body
+    };
+    let whole = |r: f64| 6.0 * core::f64::consts::PI * r * r * r;
+    let (both, cut) = (
+        [BooleanOp::Intersect, BooleanOp::Union],
+        [BooleanOp::Subtract],
+    );
+    for (r, wider, d, ops) in [
+        (0.05, 1e-6, 1e-6, &both[..]),
+        (0.05, -1e-6, 1e-6, &both[..]),
+        (5.0, 2e-5, 1e-5, &cut[..]),
+    ] {
+        let common = crossed(r, r + wider, d);
+        let a = bar(r, Vec3::X, Vec3::Y, 0.0, quarter);
+        let b = bar(r + wider, Vec3::Y, Vec3::Z, d, 2.0 * quarter);
+        for (first, x, y) in [(r + wider, &b, &a), (r, &a, &b)] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for &op in ops {
+                    let what = format!("{r} {wider:e} {d:e}, {first}, {op:?}, {proofs:?}");
+                    let want = match op {
+                        BooleanOp::Intersect => common,
+                        BooleanOp::Union => whole(r) + whole(r + wider) - common,
+                        BooleanOp::Subtract => whole(first) - common,
+                    };
+                    let body = with(proofs, |cx| boolean(x, y, op, cx))
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                        .body;
+                    let found = with(Proofs::Prove, |cx| check(&body, cx, Scope::Full)).unwrap();
+                    assert!(found.is_clean(), "{what}: {found:?}");
+                    let mut budget = Budget::unlimited();
+                    let to = RelAccuracy::new(1e-9).unwrap();
+                    let v = volume(&body, to, &mut Scratch::new(), &mut budget, &Stop::new());
+                    let v = v.unwrap_or_else(|e| panic!("{what}: {e:?}")).value;
+                    assert!((v - want).abs() < 1e-7 * want, "{what}: {v} against {want}");
+                }
+            }
+        }
+    }
+}
