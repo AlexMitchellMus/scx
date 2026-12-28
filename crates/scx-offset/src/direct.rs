@@ -62,7 +62,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{
-    Brep, Entity, FaceId, Origin, Origins,
+    Brep, EdgeId, Entity, FaceId, Origin, Origins,
     op::{Closure, Cx, Done},
 };
 use scx_local::{Goes, LocalRefusal, Motion, MoveRefusal, Moved, ReplaceRefusal};
@@ -425,6 +425,13 @@ fn none_left(
             return unread(round);
         }
     }
+    for (round, edges, past) in &left.on_edges {
+        for &side in past.iter().filter(|f| faces.contains(f)) {
+            if !target(body, side, faces, request).is_some_and(|to| holds_edges(body, edges, &to)) {
+                return unread(*round);
+            }
+        }
+    }
     for m in &left.mitred {
         let mut all = true;
         for &side in &m.rolls {
@@ -459,6 +466,23 @@ fn target(body: &Brep, id: FaceId, asked: &[FaceId], request: Request<'_>) -> Op
         },
         Request::Motion(by) => own.transformed(&by.rigid()?).ok().map(|v| v.0),
     }
+}
+
+/// Whether the straight or round `edges` lie on the plane `to`: a face that turns about its own edge
+/// leaves what rests on the edge where it is. No other surface is read.
+fn holds_edges(body: &Brep, edges: &[EdgeId], to: &Surface) -> bool {
+    let Surface::Plane(p) = to else {
+        return false;
+    };
+    let zone = body.resolution().zone().mm();
+    let on = |q: Point3| (q - p.frame().origin()).dot(p.frame().z().as_vec()).abs() <= zone;
+    edges.iter().filter_map(|&e| body.edge(e)).all(|e| {
+        let mid = e.middle().is_some_and(on);
+        mid && e
+            .ends()
+            .into_iter()
+            .all(|v| body.vertex(v).is_some_and(|v| on(v.point())))
+    })
 }
 
 /// [`stays`], charged to `cx`.
@@ -2083,7 +2107,7 @@ fn a_preparation_leaves_only_a_refusal_to_the_motion() {
     use scx_num::error::ErrorKind;
 
     let face = FaceId::from_raw(0);
-    let edge = scx_brep::EdgeId::from_raw(0);
+    let edge = EdgeId::from_raw(0);
     for (cause, kind) in [
         (LocalError::Stopped, ErrorKind::Cancelled),
         (LocalError::SeamProofExhausted(edge), ErrorKind::Exhausted),

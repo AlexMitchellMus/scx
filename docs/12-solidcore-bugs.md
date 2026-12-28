@@ -10206,3 +10206,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (1551075095, every fix on, run): no answer in 200 s. At 2 it takes a second and is right.
 - scx: 24135.415656 in under a second. Row: none (scx right).
 - Evidence: crates/scx-lab/cases/two_bosses_on_plate.rhai with foot_a 2.00002, foot_b 0, lean 0.
+
+### `wall-beside-a-round-on-an-edge`
+
+**The wall over a round that rests on a slot's edge is not moved, though the round can follow it.**
+
+- Input: a block 60 by 40 by 12 with a rib 6 wide and 10 high, a slot 8 wide and 6 deep beside it that leaves a ledge of 2, and the rib's foot rounded by 3; the rib's side, or the slot's wall, moved by 0.5 or 1.
+- Truth: the part whose round is made after the move. The side out by 0.5 is 29525.3313, in by 1 is 28957.2567; the slot's wall by 0.5 is 29472.7817 (by hand: a sector of the ball's circle less the triangle under its centre).
+- solidcore (97225bb2a3, `offset_faces`): refuses them all by the round (`edge_rests.rs`). Before #42682 it left the round behind, as scx did.
+- scx: builds them.
+- Row: PF11200. Evidence: crates/scx-offset/tests/round_on_an_edge.rs.

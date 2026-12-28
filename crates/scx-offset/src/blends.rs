@@ -2822,8 +2822,9 @@ fn none_left(
 ) -> Result<Vec<Relied>, OffsetError> {
     let asked: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
     let stays = |f: &FaceId| asks.iter().any(|a| a.0 == *f && a.1.mm() == 0.0);
-    let mut relied = Vec::new();
-    let left = turn::uncarried(body, &asked, carried, &mut relied, cx)?;
+    // those on an edge of a moved face came off before ([`resting::Resting::off`])
+    let (mut relied, mut on_edges) = (Vec::new(), BTreeMap::new());
+    let left = turn::uncarried(body, &asked, carried, (&mut relied, &mut on_edges), cx)?;
     // the round ends of a link stay where they are ([`link`])
     let moves = |&&(round, side): &&(FaceId, FaceId)| {
         !stays(&side) && !link::end_of_link(body, round) && !link::end_of_cut_link(body, round)
@@ -2865,6 +2866,31 @@ fn with_blends_noted(
         })?;
         let done = off.hold(inner, noted, done, cx)?;
         return Ok(Some(Gated::unpassed(done)));
+    }
+    // A round that rests on an edge comes off first: its ledge is there for the other rounds.
+    let mut budget = cx.budget();
+    if matches!(offsetting, Offsetting::Faces)
+        && let Some(off) = cx.metered(&mut budget, |cx| resting::Resting::off(body, asks, cx))?
+    {
+        // the three steps on one balance
+        let ledges = off.body();
+        let mut inner = Vec::new();
+        let around = cx.metered(&mut budget, |cx| {
+            with_blends_noted(ledges, own, asks, offsetting, &mut inner, cx)
+        })?;
+        let done = match around {
+            Some(gated) => gated.done,
+            None => {
+                cx.metered(&mut budget, |cx| {
+                    extend_resolved(ledges, asks, &[], offsetting, cx)
+                })?
+                .done
+            }
+        };
+        return cx.metered(&mut budget, |cx| {
+            let done = off.back(body, done, offsetting, cx)?;
+            Ok(Some(Gated::unpassed(off.hold(inner, noted, done, cx)?)))
+        });
     }
     flat_end::grown_at_round(body, asks, cx)?;
     let carried = found(
@@ -3256,9 +3282,9 @@ fn turned(
     if cx.promotes() {
         cx.metered(&mut budget, |cx| turn::all_read(body, faces, &carried, cx))?;
     }
-    let mut relied = Vec::new();
+    let (mut relied, mut on_edges) = (Vec::new(), BTreeMap::new());
     let left = cx.metered(&mut budget, |cx| {
-        turn::uncarried(body, faces, &carried, &mut relied, cx)
+        turn::uncarried(body, faces, &carried, (&mut relied, &mut on_edges), cx)
     })?;
     if let Some(&(round, _)) = left.first() {
         return Err(unsupported(round, BlendWhy::Unread));
@@ -3388,6 +3414,7 @@ mod mitred;
 mod nets;
 mod onward;
 mod relied;
+mod resting;
 mod turn;
 pub(crate) use aside::Aside;
 pub(crate) use mitre::Neighbour;
