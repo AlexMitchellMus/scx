@@ -99,7 +99,8 @@ fn a_miss_is_paid_for_and_reported() {
     let alone = hollow_on(&body, open, mm(-WALL), join, landed, None, &mut look, cx).unwrap();
     assert_eq!(look.used(), took);
     let whole = crate::shell::hollow(&body, open, mm(-WALL), join, None, cx).unwrap();
-    assert_eq!(whole.report.work, alone.report.work + took);
+    let with = alone.report.then(Report::empty(took));
+    assert_eq!(whole.report, with);
 }
 
 /// A thread taken off in bands: the body's reading, its lump's and the moves of each band come out of
