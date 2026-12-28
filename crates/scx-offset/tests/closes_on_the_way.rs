@@ -685,3 +685,28 @@ fn an_inside_bevel_closes_with_a_moving_end_or_two_moving_sides() {
         }
     }
 }
+
+/// A block 20 x 20 x 20 with a bevel 1 x 3 along an edge, and a groove across it half as deep as
+/// the bevel. The bevelled side comes in, and the bevel closes on the way. Up to the zone before
+/// or after that, the corners left lie where the faces left meet. One stood on the bevel's old
+/// edge, up to the zone off the side: the volume was off by it, and at the zone itself the check
+/// could not decide.
+#[test]
+fn a_bevel_closes_with_a_groove_across_it() {
+    let bar = prism(
+        &[[-10., -10.], [10., -10.], [10., 7.], [9., 10.], [-10., 10.]],
+        -10.,
+        10.,
+    );
+    let groove = block([-11., 8.5, -2.], [11., 11., 3.]);
+    let b = all(&bar, &[groove], BooleanOp::Subtract);
+    let mut on = b.faces().filter(|f| {
+        f.outward_flat()
+            .is_some_and(|(_, n)| (n - Vec3::X).length() < 1e-9)
+    });
+    let side = on.next().unwrap().id();
+    for by in [-1e-6, 0., 1e-7, 1e-6, 1e-5, 0.4] {
+        let d = 1. + by;
+        builds(&b, &[(side, -d)], (20. - d) * (400. - 5. * 1.5));
+    }
+}
