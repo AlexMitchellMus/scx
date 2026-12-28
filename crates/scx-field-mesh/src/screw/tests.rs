@@ -447,6 +447,81 @@ fn phases_too_close_to_store_are_refused() {
 }
 
 #[test]
+fn crossing_order_polls_between_tied_events() -> Result<(), Error> {
+    let mut budget = Budget::unlimited();
+    let stop = Stop::new();
+    {
+        let mut crossings = GRID.crossings(0., &mut budget, &stop);
+        assert!(matches!(
+            crossings.next().transpose()?,
+            Some((0., Crossing::Top(0)))
+        ));
+        assert!(matches!(
+            crossings.next().transpose()?,
+            Some((_, Crossing::Bottom(2)))
+        ));
+        stop.set();
+        // The matching top event still has to check cancellation.
+        assert!(matches!(crossings.next(), Some(Err(Error::Cancelled))));
+    }
+    assert_eq!(budget.used(), 2);
+    Ok(())
+}
+
+#[test]
+fn crossing_order_matches_sorted_cap_events() -> Result<(), Error> {
+    for part in [0., 0.1, 0.1875, 0.25, 0.625, 0.75, 1.0_f64.next_down()] {
+        let mut expected = Vec::new();
+        for (i, &p) in GRID.phases.iter().enumerate() {
+            expected.push((1. - p, false, i));
+            let t = part - p;
+            expected.push((if t < 0. { 1. + t } else { t }, true, i));
+        }
+        expected.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut actual = Vec::new();
+        for event in GRID.crossings(part, &mut Budget::unlimited(), &Stop::new()) {
+            let (at, line) = event?;
+            actual.push(match line {
+                Crossing::Bottom(i) => (at, false, i),
+                Crossing::Top(i) => (at, true, i),
+            });
+        }
+        assert_eq!(actual, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn station_order_charges_each_crossing_even_when_the_caps_coincide() -> Result<(), Error> {
+    let grid = Screw {
+        ends: [0., 1.],
+        pitch: 1.,
+        phases: &[0., 0.125, 0.25, 0.75],
+        ..GRID
+    };
+    let stop = Stop::new();
+    let turns = grid.turns(&mut Budget::unlimited(), &stop)?;
+    // A binary search for the wrap, then one visit to each line at each cap.
+    let units = 3 + 2 * grid.phases.len() as u64;
+    let mut exact = Budget::new(units);
+    let stations = grid.stations(turns, &mut exact, &stop)?;
+    assert_eq!(exact.remaining(), 0);
+    assert_eq!(stations.len(), grid.phases.len());
+    assert!(
+        stations
+            .iter()
+            .all(|s| s.bottom.is_some() && s.bottom == s.top)
+    );
+    let mut short = Budget::new(units - 1);
+    assert!(matches!(
+        grid.stations(turns, &mut short, &stop),
+        Err(Error::Limit)
+    ));
+    assert_eq!(short.used(), units);
+    Ok(())
+}
+
+#[test]
 fn exact_work_replays_and_short_budget_refuses() -> Result<(), Error> {
     let mut budget = Budget::unlimited();
     let stop = Stop::new();
