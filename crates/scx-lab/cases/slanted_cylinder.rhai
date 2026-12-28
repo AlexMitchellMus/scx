@@ -48,7 +48,7 @@ if blend != "none" {
     show(out);
 }
 
-sweep("size", #{ h: [2.0, 12.0], r: [0.1, 0.25, 0.5, 1.0, 2.0, 3.0], blend: ["round", "chamfer"] });
+sweep("size", #{ h: [2.0, 3.0, 12.0], r: [0.1, 0.25, 0.5, 1.0, 2.0, 3.0], blend: ["round", "chamfer"] });
 
 gate(#{});
 // row PF7317: the wall seam at the end of the crease

@@ -31,7 +31,7 @@ fn pay(budget: &mut Budget, cx: &mut Cx<'_>, work: usize) -> Result<(), OffsetEr
     budget.charge(work).map_err(|_| OffsetError::Exhausted)
 }
 
-/// `n · (q - p)`, rounded once. A stored plane's origin may lie anywhere along it, so the terms
+/// `n · (q - p)`, summed exactly and then rounded to within a few last places. A stored plane's origin may lie anywhere along it, so the terms
 /// can be far longer than their sum.
 fn height(p: Point3, n: Vec3, q: Point3) -> f64 {
     dot3(&difference3(q, p), &vec3(n)).quotient(&Expansion::of(1.))

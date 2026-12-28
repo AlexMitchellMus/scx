@@ -395,9 +395,10 @@ impl Frame {
     /// the plane, which the kind accounts for (research 63, 3.2).
     ///
     /// `None` when the image is not finite or `a` flattens the frame (its linear part is
-    /// singular on the frame's axes). The scale of `a` does not matter while the images are
-    /// normal numbers: where their products are too small or too large, the images over their
-    /// largest coordinate take their place. Where the triple product of these is less than
+    /// singular on the frame's axes). While the images are normal numbers the scale of `a` does
+    /// not matter to their products: where these are too small or too large, the images over their
+    /// largest coordinate take their place. The images have to pass the tests for a direction as
+    /// well, and near those tests' floor the scale can decide whether there is a frame. Where the triple product of these is less than
     /// [`EFF_ZERO`], `a` is almost singular: it has a frame only where the images as they are
     /// give one, and the sense can follow the rounding.
     ///

@@ -433,6 +433,10 @@ const STATION: f64 = 4.0 * f64::EPSILON;
 /// the largest station of the wall stands for it. A half angle is above 0 and at most an eighth of
 /// pi, and half of each width is above that rounding, as in [`ScrewWall::is_a_wall`].
 ///
+/// This compares the angles with the widths and tells no more: a single station with no angles
+/// passes, and so do stations more than a turn apart. That they are a wall's is for
+/// [`ScrewWall::is_a_wall`] to say, so ask both.
+///
 /// Only the writer has the half angles: it asks before it leaves them out.
 #[must_use]
 pub fn half_angles_follow(stations: &[f64], half_angles: &[f64]) -> bool {

@@ -321,8 +321,20 @@ fn off_the_line(grid: Screw<'_>, end: f64, at: f64, p: f64) -> f64 {
     rest.quotient(&pitch).abs()
 }
 
+// The least distance round the circle between two of `phases`, in order,
+// from the stored numbers.
+fn closest_stored(phases: &[f64]) -> f64 {
+    use scx_num::expansion::Expansion;
+    let one = Expansion::of(1.);
+    let round = Expansion::difference(phases[0], phases[phases.len() - 1]).add(&one);
+    phases
+        .windows(2)
+        .map(|w| Expansion::difference(w[1], w[0]).quotient(&one))
+        .fold(round.quotient(&one), f64::min)
+}
+
 // No crossing lies further from its line than a millionth of the closest
-// phase spacing, measured against the stored ends and pitch.
+// phase spacing, measured against the stored phases, ends and pitch.
 #[test]
 fn every_crossing_stays_within_the_allowance() {
     let e = f64::EPSILON;
@@ -338,6 +350,8 @@ fn every_crossing_stays_within_the_allowance() {
             for start in [0., e, 5. * e, 12. * e, 17. * e, 1e-12, 0.1, 0.3, 0.5 - e] {
                 for lift in [0., e, 7. * e, 15. * e, 0.137, spacing, spacing + 9. * e] {
                     let phases = [start, start + spacing, start + 0.5];
+                    // The last factor is the rounding of the two sides.
+                    let most = 1e-6 * closest_stored(&phases) * (1. + 16. * e);
                     let grid = Screw {
                         ends: [base, base + (7. + lift) * f64::abs(pitch)],
                         pitch,
@@ -362,7 +376,7 @@ fn every_crossing_stays_within_the_allowance() {
                             if let Some(i) = line {
                                 *count += 1;
                                 let off = off_the_line(grid, end, s.at, phases[i]);
-                                assert!(off <= 1.000_001e-6 * spacing, "{off} in {grid:?}");
+                                assert!(off <= most, "{off} over {most} in {grid:?}");
                             }
                         }
                     }
