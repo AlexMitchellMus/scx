@@ -254,8 +254,7 @@ pub struct CreaseTurns {
 ///
 /// Refused for an edge the body does not have, a collapsed or one-sided edge and a `smooth`
 /// not in `(0, pi / 2)` ([`Tolerance`](BodyqRefusal::Tolerance)); Unsupported for more than
-/// two faces, a face read neither by a field nor through its use, or a screw's sweep; Exhausted or
-/// Cancelled.
+/// two faces or a face read neither by a field nor through its use; Exhausted or Cancelled.
 pub fn crease_turns(
     body: &Brep,
     edge: EdgeId,
@@ -276,7 +275,7 @@ pub fn crease_turns(
     if planes {
         return Ok(none);
     }
-    let run = Edge::but_screws(body, edge)?;
+    let run = Edge::of(body, edge)?;
     let pieces = match &run.faces {
         Faces::Same => return Ok(none),
         Faces::Two(_) => run.pieces(),

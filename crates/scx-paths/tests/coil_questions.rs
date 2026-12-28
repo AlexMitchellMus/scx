@@ -1,11 +1,10 @@
 // Written for solidcorex. Apache-2.0.
-//! Row PF11509: what is asked of every edge of a finished body is not read along a coil's walls.
-//! A round groove of one turn at pitch 120 in a rod: which way the creases of the cut turn and
-//! how smooth its edges are cost ten times what the cut did, the coil's sweep being read by
-//! interval jets on each piece between its screw's stations.
+//! Rows PF11509 and PF11524: what is asked of every edge of a finished body beside a coil's walls,
+//! read by the coil's own sweep. A round groove of one turn at pitch 120 in a rod: its two long
+//! edges are creases that turn nowhere, and are asked for within a stated work.
 #![allow(clippy::unwrap_used)]
 
-use scx_bodyq::{BodyqError, JoinTolerances, crease_turns, join};
+use scx_bodyq::{Join, JoinTolerances, crease_turns, join};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
@@ -19,7 +18,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
 #[test]
-fn the_edges_of_a_coil_cut_cost_nothing_to_ask_about() {
+fn the_long_edges_of_a_coil_cut_are_creases_that_turn_nowhere() {
     let (doc, mut own) = (Document::default(), PlainCx::new());
     let cx = &mut own.cx(&doc);
     let mm = Length::from_mm;
@@ -45,24 +44,21 @@ fn the_edges_of_a_coil_cut_cost_nothing_to_ask_about() {
         angle: 0.0087,
         curvature: 1e-3,
     };
-    let (mut budget, stop, mut walls) = (Budget::unlimited(), Stop::new(), 0);
+    let (mut budget, stop, mut long) = (Budget::unlimited(), Stop::new(), 0);
     for e in cut.edges() {
-        let sweep = |f| matches!(cut.face(f).unwrap().surface(), Surface::Procedural(_));
-        if !e.fins().any(|fin| sweep(fin.face)) {
+        let is = |f, k: fn(&Surface) -> bool| k(cut.face(f).unwrap().surface());
+        let beside = |k| e.fins().any(|fin| is(fin.face, k));
+        if !beside(|s| matches!(s, Surface::Procedural(_)))
+            || !beside(|s| matches!(s, Surface::Cylinder(_)))
+        {
             continue;
         }
-        walls += 1;
-        let turns = crease_turns(&cut, e.id(), within.angle, &mut budget, &stop);
-        assert!(
-            matches!(turns, Err(BodyqError::Unsupported(_))),
-            "{turns:?}"
-        );
-        let smooth = join(&cut, e.id(), &within, &mut budget, &stop);
-        assert!(
-            matches!(smooth, Err(BodyqError::Unsupported(_))),
-            "{smooth:?}"
-        );
+        long += 1;
+        let turns = crease_turns(&cut, e.id(), within.angle, &mut budget, &stop).unwrap();
+        assert!(turns.turns.is_empty(), "{turns:?}");
+        let smooth = join(&cut, e.id(), &within, &mut budget, &stop).unwrap();
+        assert!(matches!(smooth, Join::Crease { .. }), "{smooth:?}");
     }
-    assert!(walls >= 2, "{walls}");
-    assert_eq!(budget.used(), 0);
+    assert!(long >= 2, "{long}");
+    assert!(budget.used() < 4_000, "{}", budget.used());
 }
