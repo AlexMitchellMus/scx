@@ -1,0 +1,377 @@
+// Written for solidcorex. Apache-2.0.
+//! A post on a floor beside the corner of two walls, and the walls' upright inside edge blended until
+//! the fill runs into the post (row `PF10803`): the post keeps its place and the fill stops at it.
+//!
+//! The room's floor is z = 0 for x, y in 0..30, its walls 10 high and 4 thick at x < 0 and y < 0; the
+//! edge blended is x = y = 0. The posts are square, so what the fill adds is read off its plan. A
+//! chamfer of 4 fills x + y < 4; a round of 8 fills what lies outside the disc r 8 about (8, 8).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::math::Affine;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::Section;
+use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+use crate::keep_features::spandrel;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+/// The box from `o` to `p`.
+fn block(o: [f64; 3], p: [f64; 3]) -> Brep {
+    let at = Point3::new(o[0], o[1], o[2]);
+    let frame = Frame::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let size = [0, 1, 2].map(|i| mm(p[i] - o[i]));
+    made::block(&frame, size, &Document::default())
+        .unwrap()
+        .body
+}
+
+fn joined(parts: &[Brep]) -> Brep {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let mut all = parts[0].clone();
+    for p in &parts[1..] {
+        all = boolean(&all, p, BooleanOp::Union, &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+    }
+    all
+}
+
+/// The room with `posts` on its floor.
+fn room(posts: &[Brep]) -> Brep {
+    let mut parts = vec![
+        block([-4.0, -4.0, -4.0], [30.0, 30.0, 0.0]),
+        block([-4.0, -4.0, -4.0], [0.0, 30.0, 10.0]),
+        block([-4.0, -4.0, -4.0], [30.0, 0.0, 10.0]),
+    ];
+    parts.extend_from_slice(posts);
+    joined(&parts)
+}
+
+/// The room alone.
+const ROOM: f64 = 34.0 * 34.0 * 14.0 - 30.0 * 30.0 * 10.0;
+
+/// The edge whose middle is `q`.
+fn pick(b: &Brep, q: [f64; 3]) -> EdgeId {
+    let q = Point3::new(q[0], q[1], q[2]);
+    let there = |e: &scx_brep::Edge<'_>| match e.shape() {
+        EdgeShape::Curve { curve, interval } => (curve.point(interval.mid()) - q).length() < 1e-6,
+        EdgeShape::Collapsed => false,
+    };
+    b.edges().find(there).expect("an edge there").id()
+}
+
+/// The edge through `q` blended: one sound solid.
+fn blended(b: &Brep, q: [f64; 3], size: f64, section: Section) -> Result<Blended, InsertError> {
+    edge_blended(b, pick(b, q), size, section)
+}
+
+fn edge_blended(b: &Brep, e: EdgeId, size: f64, section: Section) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let size = match section {
+        Section::Chord => Size::Chamfer(Chamfer::Equal(mm(size))),
+        _ => Size::Radius(mm(size)),
+    };
+    let ask = BlendAsk {
+        edges: vec![e],
+        size,
+        section,
+    };
+    let out = blend(b, &[ask], &mut PlainCx::new().cx(&doc))?;
+    let report = scx_check::check(&out.done.body, &mut PlainCx::new().cx(&doc), Scope::Full);
+    let report = report.unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    Ok(out)
+}
+
+fn assert_volume(b: &Brep, want: f64) {
+    let v = volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!(
+        (v - want).abs() <= 1e-9 * want,
+        "volume {v}, expected {want}"
+    );
+}
+
+const CORNER: [f64; 3] = [0.0, 0.0, 5.0];
+
+/// A post over 1..5 x 1..5: the chamfer's fill meets it in the triangle 1 < x, 1 < y, x + y < 4.
+#[test]
+fn a_chamfered_corner_stops_at_a_post() {
+    for top in [14.0, 10.0, 3.0] {
+        let b = room(&[block([1.0, 1.0, -1.0], [5.0, 5.0, top])]);
+        let out = blended(&b, CORNER, 4.0, Section::Chord).unwrap().done.body;
+        assert_volume(&out, ROOM + 16.0 * top + 8.0 * 10.0 - 2.0 * top.min(10.0));
+    }
+}
+
+/// The round's fill over the same post: over y > 1 it runs from x = 1 to 8 - sqrt 15, up to
+/// y = 8 - sqrt(64 - (8 - x)^2).
+fn round_in_post() -> f64 {
+    let part = |u: f64| u / 2.0 * (64.0 - u * u).sqrt() + 32.0 * fmath::asin(u / 8.0);
+    let near = 15.0_f64.sqrt();
+    7.0 * (7.0 - near) - (part(7.0) - part(near))
+}
+
+/// And what became of the post's foot: the two sides the fill runs over are cut back to where it ends,
+/// the other two stay, and the corner between the first two is gone.
+#[test]
+fn a_rounded_corner_stops_at_a_post() {
+    for top in [14.0, 3.0] {
+        let b = room(&[block([1.0, 1.0, -1.0], [5.0, 5.0, top])]);
+        let done = blended(&b, CORNER, 8.0, Section::Circle).unwrap().done;
+        let want = ROOM + 16.0 * top + 10.0 * spandrel(8.0) - top.min(10.0) * round_in_post();
+        assert_volume(&done.body, want);
+        let end = 8.0 - 15.0_f64.sqrt();
+        for (foot, length) in [
+            ([3.0, 1.0, 0.0], 5.0 - end),
+            ([1.0, 3.0, 0.0], 5.0 - end),
+            ([5.0, 3.0, 0.0], 4.0),
+            ([3.0, 5.0, 0.0], 4.0),
+        ] {
+            let [now] = done.changes.edges.kept(pick(&b, foot))[..] else {
+                panic!("the post's side at {foot:?} is in one piece");
+            };
+            let [p, q] =
+                (done.body.edge(now).unwrap().ends()).map(|v| done.body.vertex(v).unwrap().point());
+            assert!(
+                ((p - q).length() - length).abs() < 1e-9,
+                "{foot:?}: {p:?} to {q:?}"
+            );
+        }
+        let corner = b.edge(pick(&b, [3.0, 1.0, 0.0])).unwrap().ends();
+        let corner = corner
+            .into_iter()
+            .find(|&v| (b.vertex(v).unwrap().point() - Point3::new(1.0, 1.0, 0.0)).length() < 1e-9);
+        assert!(done.changes.vertices.kept(corner.unwrap()).is_empty());
+    }
+}
+
+/// A post whose foot lies whole in the fill comes out on top of it, and none of its foot is left.
+#[test]
+fn a_post_whole_in_the_fill_stands_out_of_its_top() {
+    let b = room(&[block([1.0, 1.0, -1.0], [2.0, 2.0, 14.0])]);
+    let done = blended(&b, CORNER, 8.0, Section::Circle).unwrap().done;
+    assert_volume(&done.body, ROOM + 10.0 * spandrel(8.0) + 4.0);
+    for foot in [
+        [1.5, 1.0, 0.0],
+        [1.0, 1.5, 0.0],
+        [2.0, 1.5, 0.0],
+        [1.5, 2.0, 0.0],
+    ] {
+        assert_eq!(done.changes.edges.kept(pick(&b, foot)), []);
+    }
+}
+
+/// A post wider at its top: its foot, 3..5, stands clear of the fill, its cap, 1..5 between 4 and 6
+/// high, does not. The fill goes on below the cap and above it.
+#[test]
+fn the_fill_stops_at_a_cap_high_on_the_post() {
+    let b = room(&[
+        block([3.0, 3.0, -1.0], [5.0, 5.0, 5.0]),
+        block([1.0, 1.0, 4.0], [5.0, 5.0, 6.0]),
+    ]);
+    let out = blended(&b, CORNER, 4.0, Section::Chord).unwrap().done.body;
+    assert_volume(&out, ROOM + 4.0 * 4.0 + 16.0 * 2.0 + 8.0 * 10.0 - 2.0 * 2.0);
+}
+
+/// A floor that falls by a quarter along x: the edge does not stand square to it.
+#[test]
+fn the_floor_may_lean() {
+    let outline = [
+        [-4.0, -20.0],
+        [30.0, -20.0],
+        [30.0, -7.5],
+        [0.0, 0.0],
+        [-4.0, 0.0],
+    ];
+    let points = outline.map(|[x, z]| Point2::new(x, z));
+    let sides = (0..5)
+        .map(|i| Segment::line(points[i], points[(i + 1) % 5]))
+        .collect();
+    let doc = Document::default();
+    let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+    // x along x, y up, so z along -y
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let span = Span::new(mm(-30.0), mm(4.0));
+    let floor = made::extrude(&region, &frame.unwrap(), span, &doc)
+        .unwrap()
+        .body;
+    let b = joined(&[
+        floor,
+        block([-4.0, -4.0, -20.0], [0.0, 30.0, 10.0]),
+        block([-4.0, -4.0, -20.0], [30.0, 0.0, 10.0]),
+        block([1.0, 1.0, -5.0], [5.0, 5.0, 14.0]),
+    ]);
+    let out = blended(&b, CORNER, 4.0, Section::Chord).unwrap().done.body;
+    // the plan's areas by the depth at their middles, 10 + x / 4
+    let over = |area: f64, x: f64| area * (10.0 + x / 4.0);
+    let walls = 34.0 * 34.0 * 30.0 - 30.0 * 30.0 * (10.0 + 15.0 / 4.0);
+    let post = 16.0 * (14.0 + 3.0 / 4.0);
+    assert_volume(
+        &out,
+        walls + post + over(8.0, 4.0 / 3.0) - over(2.0, 5.0 / 3.0),
+    );
+}
+
+/// A square post, its right section 5 by 4, that leans by `slope` along x from its foot at `x`, 1 < y < 5: its
+/// near side stands at x + slope z.
+fn leaning(x: f64, slope: f64) -> (Brep, f64) {
+    let corners = [[0.0, 0.0], [5.0, 0.0], [5.0, 4.0], [0.0, 4.0]].map(|[x, y]| Point2::new(x, y));
+    let sides = (0..4)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+        .collect();
+    let doc = Document::default();
+    let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+    let frame = Frame::new(
+        Point3::new(x, 1.0, 0.0),
+        Vec3::new(slope, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, -slope),
+    );
+    let span = Span::new(mm(-2.5), mm(14.0));
+    let post = made::extrude(&region, &frame.unwrap(), span, &doc)
+        .unwrap()
+        .body;
+    // the floor cuts it at `slope` times the way across it
+    (post, 20.0 * (14.0 - 2.5 * slope))
+}
+
+/// Leaning away, its foot in the fill, and leaning in, its foot clear of it and its side in the fill
+/// from 2 up: at each height the fill meets it in half the square of 3 less its near side's place.
+#[test]
+fn a_leaning_post_keeps_its_sides() {
+    for (x, slope, met) in [
+        (1.0, 0.15, (8.0 - 0.125) / (6.0 * 0.15)),
+        (3.5, -0.25, 512.0 * 0.0625 / 6.0),
+    ] {
+        let (post, volume) = leaning(x, slope);
+        let out = blended(&room(&[post]), CORNER, 4.0, Section::Chord).unwrap();
+        assert_volume(&out.done.body, ROOM + volume + 80.0 - met);
+    }
+}
+
+/// Two posts in one fill, the one whole in it.
+#[test]
+fn two_posts_keep_their_places() {
+    let b = room(&[
+        block([1.0, 1.0, -1.0], [1.5, 1.5, 14.0]),
+        block([2.2, 0.5, -1.0], [3.0, 1.2, 14.0]),
+    ]);
+    let out = blended(&b, CORNER, 4.0, Section::Chord).unwrap().done.body;
+    let (one, two) = (0.25, 0.56);
+    assert_volume(
+        &out,
+        ROOM + 14.0 * (one + two) + 80.0 - 10.0 * (one + two - 0.02),
+    );
+}
+
+/// A post a thousandth clear of the fill and one a thousandth into it: the body differs by that sliver
+/// alone, and every edge of the post's foot is told in both.
+#[test]
+fn a_post_just_clear_and_one_just_met() {
+    for near in [2.001, 1.999] {
+        let b = room(&[block([near, near, -1.0], [6.0, 6.0, 14.0])]);
+        let done = blended(&b, CORNER, 4.0, Section::Chord).unwrap().done;
+        let side = (4.0 - 2.0 * near).max(0.0);
+        let met = side * side / 2.0;
+        let post = (6.0 - near) * (6.0 - near) * 14.0;
+        assert_volume(&done.body, ROOM + post + 80.0 - 10.0 * met);
+        let middle = f64::midpoint(near, 6.0);
+        for foot in [[middle, near], [near, middle], [middle, 6.0], [6.0, middle]] {
+            let was = pick(&b, [foot[0], foot[1], 0.0]);
+            assert_eq!(done.changes.edges.kept(was).len(), 1, "{near} {foot:?}");
+            for f in b.edge(was).unwrap().fins() {
+                assert_eq!(done.changes.faces.kept(f.face).len(), 1, "{near} {foot:?}");
+            }
+        }
+    }
+}
+
+/// A post whose edge just touches the fill, and one that stands against a wall: the right body or none.
+#[test]
+fn a_post_that_touches_is_no_wrong_body() {
+    let b = room(&[block([2.0, 2.0, -1.0], [6.0, 6.0, 14.0])]);
+    match blended(&b, CORNER, 4.0, Section::Chord) {
+        Ok(out) => assert_volume(&out.done.body, ROOM + 16.0 * 14.0 + 80.0),
+        Err(e) => println!("touching the fill: {e:?}"),
+    }
+    let b = room(&[block([-1.0, 1.0, -1.0], [2.0, 3.0, 14.0])]);
+    match blended(&b, CORNER, 4.0, Section::Chord) {
+        // it stands on the wall too, above 10
+        Ok(out) => assert_volume(&out.done.body, ROOM + 4.0 * 14.0 + 2.0 * 4.0 + 80.0 - 35.0),
+        Err(e) => println!("against a wall: {e:?}"),
+    }
+}
+
+/// The part turned about a skew axis and far from the origin.
+#[test]
+fn the_part_may_stand_anywhere() {
+    let b = room(&[block([1.0, 1.0, -1.0], [5.0, 5.0, 14.0])]);
+    let e = pick(&b, CORNER);
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let far = Affine::translation(Vec3::new(3000.0, -2000.0, 1000.0));
+    for by in [turn, far] {
+        let doc = Document::default();
+        let mut draft = b.clone().into_draft();
+        draft.transform(&by, &doc).unwrap();
+        let moved = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let out = edge_blended(&moved, e, 8.0, Section::Circle)
+            .unwrap()
+            .done
+            .body;
+        let want = ROOM + 16.0 * 14.0 + 10.0 * spandrel(8.0) - 10.0 * round_in_post();
+        assert_volume(&out, want);
+    }
+}
+
+/// A bore in the post, blind or on through the floor, under a fill that goes on over the post: it stays
+/// open up through the fill.
+#[test]
+fn a_bored_post_keeps_its_bore_open() {
+    for floor in [2.0, -5.0] {
+        let whole = room(&[block([1.0, 1.0, -1.0], [5.0, 5.0, 6.0])]);
+        let bore = block([1.2, 1.2, floor], [1.6, 1.6, 7.0]);
+        let doc = Document::default();
+        let cut = boolean(
+            &whole,
+            &bore,
+            BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&doc),
+        );
+        let out = blended(&cut.unwrap().body, CORNER, 4.0, Section::Chord).unwrap();
+        // the block's underside is at -4
+        let open = 0.16 * (10.0 - f64::max(floor, -4.0));
+        assert_volume(&out.done.body, ROOM + 16.0 * 6.0 + 80.0 - 2.0 * 6.0 - open);
+    }
+}

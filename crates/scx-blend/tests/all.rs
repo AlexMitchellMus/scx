@@ -410,6 +410,7 @@ mod pocket_rims;
 mod pole_chamfer;
 mod pole_rim;
 mod polyline_rim_round;
+mod post_in_corner;
 mod post_seam_chamfer;
 mod pot_handle_round;
 mod probe3_a2_support;

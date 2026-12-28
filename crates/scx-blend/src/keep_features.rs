@@ -128,8 +128,10 @@
 //! the band as [`InsertError::Consumed`]; the pin refuses a boss on a curved support too
 //! (`WallsNotUpright`).
 //!
-//! **A concave edge**: its round only adds material, so a boss in its band
-//! stands through the round, `R ∪ (B ∩ C)` as above, whether its top clears the fill or the
+//! **A concave edge**: its round only adds material, so a boss in its band, or on the face the edge ends
+//! on ([`at_end`], row `PF10803`),
+//! stands through the round, `R` with the boss as it stands put back ([`alone`]; `R ∪ (B ∩ C)` as above where a
+//! bore runs through it into the rest of the body), whether its top clears the fill or the
 //! fill covers it in part (ruled 12-05: one re-apply rule for every kept boss; where the fill
 //! covers the boss's foot, the fill meets the boss's walls in a sharp edge, not a ball rolled
 //! over the boss). A cut on a plane is never sealed by the fill: it goes straight up from its
@@ -195,6 +197,9 @@ use crate::insert::{reported, step_within};
 use crate::plan::{Bend, Character};
 use crate::retried::Retried;
 use crate::{BlendAsk, Blended, Chamfer, InsertError, MadeFace, Size, TraceError};
+
+mod alone;
+mod at_end;
 
 /// Why a feature kept in a band was not built.
 #[derive(Debug, Clone, PartialEq)]
@@ -488,6 +493,9 @@ struct Column {
     /// For a boss with a side at its foot that leans to the support's normal, under a convex
     /// blend stopped on the walls: what carries its sides on (row PF6778).
     slopes: Option<Slopes>,
+    /// Under a concave blend, the boss's faces, its bores' among them, where it is put back as it stands
+    /// ([`alone`], row `PF10803`) and needs no column; empty else.
+    alone: BTreeSet<FaceId>,
 }
 
 /// A boss's sides at its foot, to be carried on below it along their own surfaces.
@@ -510,6 +518,11 @@ pub(crate) struct Kept {
     /// the axis, with one of the boss's faces: that foot is a far edge the round rolls past
     /// ([`goes_round`], row `PF9074`), unless it ends there ([`Self::at_feet`]).
     past: Vec<(scx_brep::EdgeId, FaceId)>,
+    /// The concave asked edges that end on each boss's support: their fills stand on it too
+    /// ([`at_end`]).
+    ending: BTreeMap<FaceId, BTreeSet<scx_brep::EdgeId>>,
+    /// The concave asked edges, whose blends only add material, where a boss is put back as it stands.
+    adding: BTreeSet<scx_brep::EdgeId>,
 }
 
 impl Kept {
@@ -575,10 +588,25 @@ pub(crate) fn ahead(
                 crate::flat::read_as(body, f, 1e-3 * zone, &mut budget, cx.stop)
                     .map_err(|h| InsertError::Plan(h.into()))
             };
-            let (Some(sa), Some(sb)) = (read_as(fa.face)?, read_as(fb.face)?) else {
+            let (Some(mut sa), Some(mut sb)) = (read_as(fa.face)?, read_as(fb.face)?) else {
                 continue;
             };
-            let Some(along) = Along::of(zone, e.ends(), curve, *interval, [&sa, &sb]) else {
+            let mut along = Along::of(zone, e.ends(), curve, *interval, [&sa, &sb]);
+            // with promotion off two nets proved planes are read as those for one thing: whether a concave
+            // blend between them runs into a boss, which is then put back as it is ([`Column::alone`], row
+            // PF10851)
+            let nets = along.is_none() && !cx.settings.promotes();
+            if nets {
+                let (Some(a), Some(b)) = (
+                    at_end::plane_of(body, fa.face, &mut budget, cx)?,
+                    at_end::plane_of(body, fb.face, &mut budget, cx)?,
+                ) else {
+                    continue;
+                };
+                (sa, sb) = (a, b);
+                along = Along::of(zone, e.ends(), curve, *interval, [&sa, &sb]);
+            }
+            let Some(along) = along else {
                 continue;
             };
             let size = ask.size.scale().mm();
@@ -590,6 +618,9 @@ pub(crate) fn ahead(
             else {
                 continue;
             };
+            if nets && bend == Bend::Convex {
+                continue;
+            }
             // a concave edge reads its contact only with a loop on a face of the edge whose
             // first rim edge is sharp (a boss's or a cut's)
             if bend == Bend::Concave {
@@ -833,7 +864,7 @@ pub(crate) fn ahead(
                     };
                     // (on a net it is the wall's foot route's, which puts the faces on their
                     // planes: row PF7037; across a rim's contact circle, the insert's)
-                    let stored = matches!(face.surface(), Surface::Plane(_));
+                    let stored = nets || matches!(face.surface(), Surface::Plane(_));
                     let astride = !whole
                         && !touches
                         && stored
@@ -889,8 +920,9 @@ pub(crate) fn ahead(
                         cx,
                     );
                     let mut feature = match read {
-                        Ok(Some(feature)) => feature,
-                        Ok(None) => continue,
+                        Ok(Some(feature)) if !nets || feature.column.is_some() => feature,
+                        Ok(_) => continue,
+                        Err(InsertError::Kept { .. }) if nets => continue,
                         // across a rim's contact circle a boss not told to stand on its own side of
                         // the flat is the insert's, as one that leans is
                         Err(InsertError::Kept {
@@ -992,11 +1024,54 @@ pub(crate) fn ahead(
             }
         }
     }
+    // a boss on a face a concave edge ends on, which its fill runs into (row PF10803)
+    let standing = at_end::standing(body, asks, &asked, &mut budget, cx)?;
+    retried = retried.or(standing.retried);
+    for (edge, mut feature) in standing.value {
+        let bores = std::mem::take(&mut feature.bores);
+        let all = || core::iter::once(&feature).chain(&bores);
+        // in the band of an edge beside its support too, and kept as that
+        if all().any(|f| f.faces.iter().any(|f| taken.contains(f))) {
+            continue;
+        }
+        taken.extend(all().flat_map(|f| f.faces.iter().copied()));
+        of_edge.extend(all().map(|_| edge));
+        features.push(feature);
+        features.extend(bores);
+    }
+    let mut ending = BTreeMap::new();
+    for support in features
+        .iter()
+        .filter(|f| f.column.is_some())
+        .map(|f| f.support)
+    {
+        if let std::collections::btree_map::Entry::Vacant(e) = ending.entry(support) {
+            e.insert(at_end::ending_on(body, asks, support, &mut budget, cx)?);
+        }
+    }
+    let mut adding = BTreeSet::new();
+    if (features.iter().filter_map(|f| f.column.as_ref())).any(|c| !c.alone.is_empty()) {
+        for ask in asks {
+            let size = ask.size.scale().mm();
+            for &e in &ask.edges {
+                let bend = crate::plan::character(body, e, size, &mut budget, cx.stop)
+                    .map_err(InsertError::Plan)?;
+                if matches!(bend, Character::Sharp(Bend::Concave)) {
+                    adding.insert(e);
+                }
+            }
+        }
+    }
     pair_mouths(&mut features);
     open_into_others(&mut features, &of_edge, body.resolution(), &mut budget, cx)?;
     features.iter().try_for_each(carried_or_refused)?;
     Ok(Retried {
-        value: (!features.is_empty()).then_some(Kept { features, past }),
+        value: (!features.is_empty()).then_some(Kept {
+            features,
+            past,
+            ending,
+            adding,
+        }),
         retried,
     })
 }
@@ -2541,8 +2616,28 @@ fn feature(
     let Some((normal, frame, segs)) = planar else {
         return Ok(None);
     };
+    // under a concave blend it is put back as it stands. A bore of its own that leaves it by another face of the
+    // body, or by the support, does not let it
+    let all: BTreeSet<FaceId> = (faces.iter().copied())
+        .chain(bores.iter().flat_map(|b| b.faces.iter().copied()))
+        .collect();
+    let stands = concave && !leaks && alone::stands(body, support, &all);
+    // where promotion is off a net takes no column of planes and cylinders, and a bore in it is not
+    // read: a fill over the bore would close it
+    if concave
+        && !cx.promotes()
+        && body
+            .face(support)
+            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    {
+        let bored =
+            |f: &FaceId| !walls.contains(f) && body.face(*f).is_some_and(|f| f.loops().count() > 1);
+        if !stands || all.iter().any(bored) {
+            return Ok(None);
+        }
+    }
     // its column is made of segments; sides carried on are not
-    if segs.is_none() && !own {
+    if segs.is_none() && !own && !stands {
         return Ok(None);
     }
     // towards it from the support
@@ -2560,6 +2655,24 @@ fn feature(
     let Some(frame) = Frame::new(o, up, frame.x().into()) else {
         return Ok(None);
     };
+    if stands {
+        return Ok(Some(Feature {
+            support,
+            faces,
+            column: Some(Column {
+                frame,
+                segs: Vec::new(),
+                footbox,
+                walls: walls.into_iter().collect(),
+                over: None,
+                slopes: None,
+                alone: all,
+            }),
+            through: None,
+            bores,
+            open: false,
+        }));
+    }
     // the most a wall runs, up to the boss's top or down to the body's far side: what leans by
     // more than the zone over it is no upright wall
     let Some(whole) = body.bounding_box() else {
@@ -2656,6 +2769,7 @@ fn feature(
             walls: walls.into_iter().collect(),
             over,
             slopes,
+            alone: BTreeSet::new(),
         }),
         through: None,
         bores,
@@ -5313,8 +5427,44 @@ pub(crate) fn blend_kept(
         .map_or(FaceId::from_raw(0), |f| f.support);
     let refuse = |face: FaceId| move |cause: KeepError| InsertError::Kept { face, cause };
     let gone: Vec<FaceId> = kept.features.iter().flat_map(|f| f.faces.clone()).collect();
-    let deleted = scx_local::delete_picks_alone(body, &gone, cx)
-        .map_err(|e| refuse(first)(KeepError::Delete(e)))?;
+    // the bosses that are put back as they stand come off by themselves, the rest is deleted from what is left
+    let standing: Vec<(FaceId, BTreeSet<FaceId>)> = (kept.features.iter())
+        .filter_map(|f| Some((f.support, f.column.as_ref()?.alone.clone())))
+        .filter(|(_, faces)| !faces.is_empty())
+        .collect();
+    let taken = if standing.is_empty() {
+        None
+    } else {
+        let taken = alone::without(body, &standing, cx)?;
+        let not_told = || KeepError::SidesNotTold {
+            support: first,
+            sides: gone.clone(),
+        };
+        Some(taken.ok_or_else(|| refuse(first)(not_told()))?)
+    };
+    let rest: Vec<FaceId> = gone
+        .iter()
+        .copied()
+        .filter(|f| !standing.iter().any(|(_, faces)| faces.contains(f)))
+        .collect();
+    let deleted = match taken {
+        Some((bare, changes)) if rest.is_empty() => Bare {
+            body: bare,
+            changes,
+        },
+        taken => {
+            let from = taken.as_ref().map_or(body, |(b, _)| b);
+            let done = scx_local::delete_picks_alone(from, &rest, cx)
+                .map_err(|e| refuse(first)(KeepError::Delete(e)))?;
+            Bare {
+                changes: match taken {
+                    Some((_, first)) => first.then(done.changes, &done.body, |o| o),
+                    None => done.changes,
+                },
+                body: done.body,
+            }
+        }
+    };
     let Blended {
         done,
         mut made,
@@ -5415,12 +5565,47 @@ pub(crate) fn blend_kept(
     let reaching = |m: &MadeFace, support: FaceId| {
         body.edge(m.edge)
             .is_some_and(|e| e.fins().any(|f| f.face == support))
+            || (kept.ending.get(&support)).is_some_and(|on| on.contains(&m.edge))
     };
     // the bosses alone, by the body's own ids: the body less the body without its features
     let mut stood: Option<Brep> = None;
     let mut unbossed: Option<Brep> = None;
     // the round before any boss is put back, once one is
     let mut rounded: Option<Brep> = None;
+    for (support, faces) in &standing {
+        // the fill runs round the boss, whatever edge it is of: it only adds. A round that takes away beside it
+        // may take what the boss stands on
+        let mut boxed = scx_num::extent3d::Hull3d::EMPTY;
+        for b in (faces.iter()).filter_map(|&f| body.face(f)?.bounding_box()) {
+            boxed.add_extent(b);
+        }
+        let boxed = boxed.finish();
+        let other = (made.iter().filter(|m| !kept.adding.contains(&m.edge))).find(|m| {
+            let round = at.face(m.face).and_then(scx_brep::Face::bounding_box);
+            (round.zip(boxed)).is_some_and(|(a, b)| !a.are_disjoint(&b, 0.0))
+        });
+        if let Some(other) = other {
+            return Err(refuse(*support)(KeepError::OtherRound { face: other.face }));
+        }
+        let Some((boss, own)) = alone::solid(body, *support, faces, cx)? else {
+            return Err(refuse(*support)(KeepError::SidesNotTold {
+                support: *support,
+                sides: faces.iter().copied().collect(),
+            }));
+        };
+        let step = boolean(&at, &boss, BooleanOp::Union, cx)
+            .map_err(|e| refuse(*support)(KeepError::Boolean(e)))?;
+        work += step.report.work;
+        let tool = Kit {
+            body: boss,
+            changes: own,
+        };
+        let mapped = operand_origins(step.changes, |e| tool.stands_for(body, e, |e| live(&at, e)));
+        carry_made(&mut made, &mut shaped, &mapped, &step.body);
+        changes = changes.then(mapped, &step.body, |o| o);
+        let before = core::mem::replace(&mut at, step.body);
+        rounded.get_or_insert(before);
+    }
     for f in &kept.features {
         let Some(Column {
             frame,
@@ -5429,10 +5614,14 @@ pub(crate) fn blend_kept(
             walls,
             over,
             slopes,
+            alone,
         }) = &f.column
         else {
             continue;
         };
+        if !alone.is_empty() {
+            continue;
+        }
         let up: Vec3 = frame.z().into();
         let o = frame.origin();
         let depth_of = |b: Extent3d| {
@@ -5642,37 +5831,7 @@ pub(crate) fn blend_kept(
                 return Err(refuse(f.support)(s.open(f.support, None)));
             }
         }
-        // the tool's entities stand for the body's they came from, where the round left them. A part
-        // less its bosses may have ids of its own, which name nothing here
-        let ours = |e: Entity| {
-            let has = match e {
-                Entity::Face(x) => body.face(x).is_some(),
-                Entity::Edge(x) => body.edge(x).is_some(),
-                Entity::Vertex(x) => body.vertex(x).is_some(),
-                _ => false,
-            };
-            if has { live(&at, e) } else { Origin::Free }
-        };
-        let of_tool = |e: Entity| -> Vec<Origin> {
-            let created = match e {
-                Entity::Face(x) => tool.changes.faces.origins(x),
-                Entity::Edge(x) => tool.changes.edges.origins(x),
-                Entity::Vertex(x) => tool.changes.vertices.origins(x),
-                _ => None,
-            };
-            match created {
-                Some(os) => os
-                    .iter()
-                    .map(|o| match o {
-                        Origin::Face(x) => ours(Entity::Face(*x)),
-                        Origin::Edge(x) => ours(Entity::Edge(*x)),
-                        Origin::Vertex(x) => ours(Entity::Vertex(*x)),
-                        _ => Origin::Free,
-                    })
-                    .collect(),
-                None => vec![ours(e)],
-            }
-        };
+        let of_tool = |e| tool.stands_for(body, e, |e| live(&at, e));
         let mapped = operand_origins(step.changes, of_tool);
         carry_made(&mut made, &mut shaped, &mapped, &step.body);
         changes = changes.then(mapped, &step.body, |o| o);
@@ -5758,9 +5917,17 @@ pub(crate) fn blend_kept(
             .map(|g| (g, exits_of(g)))
             .collect();
         let exits = exits_of(f);
-        let Some(Heights { fill, inward, sign }) =
-            fill_heights(body, &at, &made, f, &exits, &opens, reach, cx)
-                .map_err(refuse(f.support))?
+        let Some(Heights { fill, inward, sign }) = fill_heights(
+            body,
+            &at,
+            (&made, &kept.ending),
+            f,
+            &exits,
+            &opens,
+            reach,
+            cx,
+        )
+        .map_err(refuse(f.support))?
         else {
             continue;
         };
@@ -5862,6 +6029,7 @@ pub(crate) fn blend_kept(
             cx.scratch.note_warning(crate::insert::rolled_past(e));
         }
     }
+    let changes = named_again(changes, &at);
     let report = reported(&at, work);
     Ok(Blended::new(Done::new(at, changes, report), made, shaped))
 }
@@ -5920,10 +6088,80 @@ fn with_boss(
     }
 }
 
+/// The body without the features, and its changes from the body.
+struct Bare {
+    body: Brep,
+    changes: Changes,
+}
+
 /// What a boss puts back: the body, and its changes from the part.
 struct Kit {
     body: Brep,
     changes: Changes,
+}
+
+/// Marks an entity that was taken off with its boss before the blend, so that the changes put together step
+/// by step still name it when the boss is back ([`named_again`]).
+const TAKEN_OFF: scx_brep::Operand = scx_brep::Operand::from_raw(1);
+
+/// `changes` with what is marked [`TAKEN_OFF`] named as the body's own again: a boss's face, edge or vertex
+/// was removed and what is left of it came back, as pieces of it. `body` is what the changes made.
+fn named_again(changes: Changes, body: &Brep) -> Changes {
+    let marked = |o: &Origin| matches!(o, Origin::Operand(TAKEN_OFF, _));
+    let own = |c: &Changes| {
+        (c.faces.created.iter().map(|(_, os)| os))
+            .chain(c.edges.created.iter().map(|(_, os)| os))
+            .chain(c.vertices.created.iter().map(|(_, os)| os))
+            .any(|os| os.iter().any(marked))
+            || (c.faces.merged.iter().map(|m| &m.taken))
+                .chain(c.edges.merged.iter().map(|m| &m.taken))
+                .chain(c.vertices.merged.iter().map(|m| &m.taken))
+                .any(|os| os.iter().any(marked))
+    };
+    if !own(&changes) {
+        return changes;
+    }
+    let named = operand_origins(changes, |e| vec![Origin::of(e).unwrap_or(Origin::Free)]);
+    // the splits follow from the origins
+    named.then(Changes::default(), body, |o| o)
+}
+
+impl Kit {
+    /// What of `body` the tool's entity `e` stands for: the entities it came from, by the round's names where
+    /// it left them (`live`), else as [`TAKEN_OFF`], those of the boss. A part less its bosses may have ids of its own, which name nothing here.
+    fn stands_for(&self, body: &Brep, e: Entity, live: impl Fn(Entity) -> Origin) -> Vec<Origin> {
+        let ours = |e: Entity| {
+            let has = match e {
+                Entity::Face(x) => body.face(x).is_some(),
+                Entity::Edge(x) => body.edge(x).is_some(),
+                Entity::Vertex(x) => body.vertex(x).is_some(),
+                _ => false,
+            };
+            match live(e) {
+                _ if !has => Origin::Free,
+                Origin::Free => Origin::Operand(TAKEN_OFF, e),
+                o => o,
+            }
+        };
+        let created = match e {
+            Entity::Face(x) => self.changes.faces.origins(x),
+            Entity::Edge(x) => self.changes.edges.origins(x),
+            Entity::Vertex(x) => self.changes.vertices.origins(x),
+            _ => None,
+        };
+        match created {
+            Some(os) => os
+                .iter()
+                .map(|o| match o {
+                    Origin::Face(x) => ours(Entity::Face(*x)),
+                    Origin::Edge(x) => ours(Entity::Edge(*x)),
+                    Origin::Vertex(x) => ours(Entity::Vertex(*x)),
+                    _ => Origin::Free,
+                })
+                .collect(),
+            None => vec![ours(e)],
+        }
+    }
 }
 
 /// `body` with the bosses of `kept` gone and its cuts there, by the body's ids: `bare`, `body`
@@ -6813,7 +7051,7 @@ struct Heights {
 fn fill_heights(
     body: &Brep,
     at: &Brep,
-    made: &[MadeFace],
+    (made, ending): (&[MadeFace], &BTreeMap<FaceId, BTreeSet<scx_brep::EdgeId>>),
     f: &Feature,
     exits: &[FaceId],
     opens: &[(&Feature, Vec<FaceId>)],
@@ -6860,6 +7098,9 @@ fn fill_heights(
     let rolls = |m: &MadeFace| {
         body.edge(m.edge())
             .is_some_and(|e| e.fins().any(|fin| fin.face == *base))
+            // a boss's bore goes up through the fills that end on its support too
+            || (*base != f.support
+                && (ending.get(base)).is_some_and(|on| on.contains(&m.edge())))
     };
     let mut own: Option<Extent3d> = None;
     for m in made.iter().filter(|m| rolls(m)) {
