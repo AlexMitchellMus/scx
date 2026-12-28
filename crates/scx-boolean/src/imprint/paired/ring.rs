@@ -38,7 +38,7 @@ type Face = (Side, FaceId);
 const ENTRIES: u64 = 64;
 
 /// The entries looked at so far, whatever list they are in. Each block of [`ENTRIES`] is paid
-/// for, and the stop asked for, before its first is read. The first block is free.
+/// for, and the stop asked for, before its first is read.
 struct Reads<'r> {
     seen: u64,
     budget: &'r mut Budget,
@@ -54,12 +54,12 @@ impl<'r> Reads<'r> {
         }
     }
 
-    /// Asked before `n` more entries are read.
+    /// Asked before `n` more entries are read. A large `n` is one request: the blocks it
+    /// begins are paid for together and the stop asked for once, not at each block.
     fn read(&mut self, n: usize) -> Result<(), BooleanError> {
-        let blocks = |seen: u64| seen.div_ceil(ENTRIES).max(1);
         let after = self.seen.saturating_add(n as u64);
-        let units = blocks(after) - blocks(self.seen);
-        if units > 0 || self.seen == 0 {
+        let units = after.div_ceil(ENTRIES) - self.seen.div_ceil(ENTRIES);
+        if units > 0 {
             self.stop.check()?;
             self.budget.charge(units)?;
         }
@@ -403,7 +403,7 @@ impl Build<'_> {
 
     /// Folds the parts of `line` proved within the resolution, `line` cut between a part that
     /// is and one that is not. Each fold and cut looks through the draft's lists of cuts, paid
-    /// for before it.
+    /// for before it in one request.
     fn fold_strip(
         &mut self,
         line: &Listed,
@@ -500,9 +500,7 @@ impl Build<'_> {
         if !share_a_circle(body, ring, base, reads)? {
             return Ok(None);
         }
-        // one enclosure for each part
-        reads.budget.charge(chain.len() as u64)?;
-        let Some(mut spans) = self.strip_spans(line.edge, chain, &strip) else {
+        let Some(mut spans) = self.strip_spans(line.edge, chain, &strip, reads)? else {
             return Ok(None);
         };
         // Prove the bound on the actual trace, too. The analytic surface alone
@@ -536,47 +534,66 @@ impl Build<'_> {
         Ok(Some(spans))
     }
 
-    fn strip_spans(&self, edge: EdgeId, chain: Vec<EdgeId>, strip: &Strip) -> Option<Vec<Span>> {
-        let g = self.geometry(edge)?;
+    /// The parts of the straight section `edge` beside each of `chain`'s, with the height
+    /// over each. A unit is paid, and the stop asked for, before each part's enclosure.
+    /// `None` where they do not follow each other along it.
+    fn strip_spans(
+        &self,
+        edge: EdgeId,
+        chain: Vec<EdgeId>,
+        strip: &Strip,
+        reads: &mut Reads<'_>,
+    ) -> Result<Option<Vec<Span>>, BooleanError> {
+        let Some(g) = self.geometry(edge) else {
+            return Ok(None);
+        };
         let EdgeShape::Curve {
             curve: Curve::Line(l),
             interval,
         } = &g.shape
         else {
-            return None;
+            return Ok(None);
         };
         let [mut v, last] = g.ends;
         let zone = self.doc.resolution().zone().mm();
         if zone >= strip.minor.lo {
-            return None;
+            return Ok(None);
         }
         let mut from = interval.min();
         let mut spans = Vec::new();
         for edge in chain {
-            let g = self.geometry(edge)?;
-            let forward = g.ends[0] == v;
-            let end = if forward { g.ends[1] } else { g.ends[0] };
-            let to = if end == last {
-                interval.max()
-            } else {
-                let p = self.draft.vertex(end)?.point();
-                (p - l.origin()).dot(l.direction()) / l.direction().length_squared()
+            reads.stop.check()?;
+            reads.budget.charge(1)?;
+            let part = || {
+                let g = self.geometry(edge)?;
+                let forward = g.ends[0] == v;
+                let end = if forward { g.ends[1] } else { g.ends[0] };
+                let to = if end == last {
+                    interval.max()
+                } else {
+                    let p = self.draft.vertex(end)?.point();
+                    (p - l.origin()).dot(l.direction()) / l.direction().length_squared()
+                };
+                if !(from < to && to <= interval.max()) || (end != last && to == interval.max()) {
+                    return None;
+                }
+                let (a, b) = (l.point_over(Ivl::from(from)), l.point_over(Ivl::from(to)));
+                Some(Span {
+                    edge,
+                    end,
+                    chord: Extent1d::new(from, to)?,
+                    forward,
+                    gap: strip.below(a, b, zone),
+                })
             };
-            if !(from < to && to <= interval.max()) || (end != last && to == interval.max()) {
-                return None;
-            }
-            let (a, b) = (l.point_over(Ivl::from(from)), l.point_over(Ivl::from(to)));
-            spans.push(Span {
-                edge,
-                end,
-                chord: Extent1d::new(from, to)?,
-                forward,
-                gap: strip.below(a, b, zone),
-            });
-            v = end;
-            from = to;
+            let Some(span) = part() else {
+                return Ok(None);
+            };
+            v = span.end;
+            from = span.chord.max();
+            spans.push(span);
         }
-        Some(spans)
+        Ok(Some(spans))
     }
 }
 
@@ -804,15 +821,15 @@ mod tests {
             (got, budget.used(), asked.into_inner())
         };
         let (got, used, _) = walk(u64::MAX, 0);
-        assert_eq!((got.unwrap().unwrap().len(), used), (500, 7));
-        // One block of 64 is free: the start and 63 vertices. Each unit is another 64.
-        for limit in [0, 1, 6] {
+        assert_eq!((got.unwrap().unwrap().len(), used), (500, 8));
+        // A unit is a block of 64. The first holds the start and 63 vertices.
+        for limit in [0, 1, 2, 7] {
             let (got, _, asked) = walk(limit, 0);
             assert!(
                 matches!(got, Err(BooleanError::Exhausted { .. })),
                 "{got:?}"
             );
-            assert_eq!(asked, 63 + 64 * limit, "{limit}");
+            assert_eq!(asked, (64 * limit).saturating_sub(1), "{limit}");
         }
         let (got, _, asked) = walk(u64::MAX, 3);
         assert!(matches!(got, Err(BooleanError::Cancelled)), "{got:?}");
@@ -841,35 +858,186 @@ mod tests {
             near_faces: false,
             sampled: None,
         };
-        let n = 2 * ENTRIES as usize + 5;
-        let ff = FaceFace {
-            sections: vec![section; n],
-            ..FaceFace::default()
-        };
         let both = |m| m == Membership::BOTH;
         let pinch = Pinch::of(&Rule {
             solid: &both,
             faces: Faces::Boundary,
         });
-        let mut b = Build::new(ops, doc, Proofs::Prove);
-        b.sections = vec![made.edges().next().unwrap().id(); n];
-        let mut run = |budget: &mut Budget, stop: &Stop| {
-            b.ring_strips(&ff, pinch, Mixed::Parts, budget, stop)
+        // Fewer than two sections make no strip, and nothing is read.
+        for (n, units) in [(1, 0), (2, 1), (64, 1), (65, 2), (133, 3)] {
+            let ff = FaceFace {
+                sections: vec![section.clone(); n],
+                ..FaceFace::default()
+            };
+            let mut b = Build::new(ops, doc, Proofs::Prove);
+            b.sections = vec![made.edges().next().unwrap().id(); n];
+            let mut run = |budget: &mut Budget, stop: &Stop| {
+                b.ring_strips(&ff, pinch, Mixed::Parts, budget, stop)
+            };
+            let (mut budget, stop) = go();
+            run(&mut budget, &stop).unwrap();
+            assert_eq!(budget.used(), units, "{n}");
+            for limit in 0..units {
+                let mut budget = Budget::new(limit);
+                let e = run(&mut budget, &stop);
+                assert!(matches!(e, Err(BooleanError::Exhausted { .. })), "{e:?}");
+                // the block refused, and none after it
+                assert_eq!(budget.used(), limit + 1, "{n}");
+            }
+            stop.set();
+            let mut budget = Budget::unlimited();
+            let e = run(&mut budget, &stop);
+            assert_eq!(
+                matches!(e, Err(BooleanError::Cancelled)),
+                units > 0,
+                "{e:?}"
+            );
+            assert_eq!(budget.used(), 0, "{n}");
+        }
+    }
+
+    /// Entries are counted over every list, a unit for each block of 64 begun.
+    #[test]
+    fn each_block_of_entries_is_paid_for_before_its_first() {
+        let used = |limit: u64, reads: &[usize]| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let mut r = Reads::new(&mut budget, &stop);
+            let done = reads.iter().try_for_each(|&n| r.read(n)).is_ok();
+            (done, budget.used())
+        };
+        for (reads, units) in [
+            (&[1][..], 1),
+            (&[64], 1),
+            (&[65], 2),
+            (&[1, 63], 1),
+            (&[1, 63, 1], 2),
+            (&[640], 10),
+        ] {
+            assert_eq!(used(units, reads), (true, units), "{reads:?}");
+            assert!(!used(units - 1, reads).0, "{reads:?}");
+        }
+        assert_eq!(used(0, &[]), (true, 0));
+        assert_eq!(used(0, &[0]), (true, 0));
+    }
+
+    /// A strip of two parts, the first within the resolution: the straight section is cut at
+    /// the seam and its first part folded. With the grant one unit short of the cut nothing is
+    /// changed, and one short of the fold the cut is made and the fold is not.
+    #[test]
+    fn a_mixed_strip_is_not_cut_or_folded_before_it_is_paid_for() {
+        let doc = Document::default();
+        let sides = [Length::from_mm(1.0); 3];
+        let made = block(&Frame::WORLD, sides, &doc).unwrap().body;
+        let ops = Operands { a: &made, b: &made };
+        let mut faces = made.faces().map(scx_brep::Face::id);
+        let (fa, fb) = (faces.next().unwrap(), faces.next().unwrap());
+        // Whether the section was cut, whether its first part was folded, and the units taken.
+        let run = |limit: u64| {
+            let mut b = Build::new(ops, doc, Proofs::Prove);
+            let at = [0.0, 1.0, 3.0].map(|x| Point3::new(x, 0.0, 0.0));
+            let v = at.map(|p| b.draft.add_vertex(VertexRecord::new(p)).unwrap());
+            let mut edge = |i: usize, j: usize| {
+                let (p, q) = (*at.get(i).unwrap(), *at.get(j).unwrap());
+                let shape = EdgeShape::Curve {
+                    curve: line(p, q),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
+                };
+                let ends = [*v.get(i).unwrap(), *v.get(j).unwrap()];
+                b.draft.add_edge(EdgeGeom::new(shape, ends)).unwrap()
+            };
+            let (long, arcs) = (edge(0, 2), [edge(0, 1), edge(1, 2)]);
+            let on = (Side::A, fa);
+            b.cut.insert(on, vec![long, arcs[0], arcs[1]]);
+            b.cut.insert((Side::B, fb), vec![long]);
+            // enough entries that each edit begins a block
+            b.made = vec![arcs[1]; 100];
+            let span = |k: usize, from, to, gap| Span {
+                edge: *arcs.get(k).unwrap(),
+                end: *v.get(k + 1).unwrap(),
+                chord: Extent1d::new(from, to).unwrap(),
+                forward: true,
+                gap,
+            };
+            let third = 1.0 / 3.0;
+            let spans = [span(0, 0.0, third, Some(1e-6)), span(1, third, 1.0, None)];
+            let listed = Listed {
+                edge: long,
+                on,
+                other: (Side::B, fb),
+                faces: [fa, fb],
+            };
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let reads = &mut Reads::new(&mut budget, &stop);
+            let done = b.fold_strip(&listed, &spans, &mut Meeting::default(), reads);
+            let short = matches!(done, Err(BooleanError::Exhausted { .. }));
+            assert!(done.is_ok() || short, "{done:?}");
+            // cut: a new edge on both faces; folded: the first part gone
+            let cut = b.cut.get(&(Side::B, fb)).unwrap().len() == 2;
+            let whole = b.geometry(long).map(|g| g.ends) == Some([v[0], v[2]]);
+            assert_eq!(whole, !cut);
+            let folded = b.geometry(long).is_none();
+            assert_eq!(b.folded.contains(&arcs[0]), folded);
+            (cut, folded, budget.used())
+        };
+        // Two lists are counted, then 120 entries a time: 104 in the lists and 16 for the cuts.
+        assert_eq!(run(u64::MAX), (true, true, 4));
+        assert_eq!(run(0), (false, false, 1));
+        assert_eq!(run(1), (false, false, 2));
+        assert_eq!(run(2), (true, false, 4));
+        assert_eq!(run(3), (true, false, 4));
+        assert_eq!(run(4), (true, true, 4));
+    }
+
+    /// Parts too high to fold are paid for one by one all the same, the stop asked for first.
+    #[test]
+    fn a_strip_whose_every_part_is_too_high_ends_with_its_budget_or_a_stop() {
+        let doc = Document::default();
+        let sides = [Length::from_mm(1.0); 3];
+        let made = block(&Frame::WORLD, sides, &doc).unwrap().body;
+        let mut b = Build::new(Operands { a: &made, b: &made }, doc, Proofs::Prove);
+        let ring = Torus::new(
+            Frame::new(Point3::new(0.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap(),
+            Length::from_mm(6.0),
+            Length::from_mm(1.0),
+            Sense::Reversed,
+        )
+        .unwrap();
+        let at = |s: f64| Point3::new(5.5, s, 0.0);
+        let clip = Plane::new(Frame::new(at(0.0), Vec3::X, Vec3::Y).unwrap());
+        let strip = Strip::new(&ring, &Plane::new(Frame::WORLD), false, &clip, true).unwrap();
+        let n = 8_u32;
+        let place = |i: u32| at(f64::from(i) * 0.125 - 0.5);
+        let v: Vec<VertexId> = (0..=n)
+            .map(|i| b.draft.add_vertex(VertexRecord::new(place(i))).unwrap())
+            .collect();
+        let mut edge = |i: u32, j: u32| {
+            let shape = EdgeShape::Curve {
+                curve: line(place(i), place(j)),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            let ends = [i, j].map(|k| *v.get(k as usize).unwrap());
+            b.draft.add_edge(EdgeGeom::new(shape, ends)).unwrap()
+        };
+        let long = edge(0, n);
+        let chain: Vec<EdgeId> = (0..n).map(|i| edge(i, i + 1)).collect();
+        let run = |budget: &mut Budget, stop: &Stop| {
+            b.strip_spans(long, chain.clone(), &strip, &mut Reads::new(budget, stop))
         };
         let (mut budget, stop) = go();
-        run(&mut budget, &stop).unwrap();
-        assert_eq!(budget.used(), 2);
-        for (limit, used) in [(0, 1), (1, 2)] {
+        let spans = run(&mut budget, &stop).unwrap().unwrap();
+        assert_eq!((spans.len(), budget.used()), (8, 8));
+        assert!(spans.iter().all(|s| s.gap.is_none()));
+        for limit in [0, 1, 7] {
             let mut budget = Budget::new(limit);
-            let e = run(&mut budget, &stop);
-            assert!(matches!(e, Err(BooleanError::Exhausted { .. })), "{e:?}");
-            // the block refused, and none after it
-            assert_eq!(budget.used(), used);
+            let short =
+                run(&mut budget, &stop).is_err_and(|e| matches!(e, BooleanError::Exhausted { .. }));
+            assert!(short, "{limit}");
+            assert_eq!(budget.used(), limit + 1);
         }
         stop.set();
-        let mut budget = Budget::unlimited();
-        let e = run(&mut budget, &stop);
-        assert!(matches!(e, Err(BooleanError::Cancelled)), "{e:?}");
+        let (mut budget, _) = go();
+        let stopped = run(&mut budget, &stop).is_err_and(|e| matches!(e, BooleanError::Cancelled));
+        assert!(stopped);
         assert_eq!(budget.used(), 0);
     }
 
