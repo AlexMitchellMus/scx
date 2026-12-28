@@ -5156,6 +5156,28 @@ where
     }
 }
 
+/// The slope `v` of a run's pcurve at `at`, a vertex with the run on both sides of it, within
+/// the side's extent `e`: where `at` stands on a side of `e`, to the rounding of a point of
+/// `size`, the run only touches that side, so its slope across it is zero (row PF10356). The
+/// parabola's is zero but for rounding and the curve's third derivative, and as often as not
+/// points out of `e`: a round's cut that touched the wall's end had its next control `2.4e-12`
+/// past it and its span written as a chord, in a bend of radius `1.5e-4`, which the check read
+/// as half of that.
+fn along_side(e: &Extent2d, at: Point2, size: f64, v: Vec2) -> Vec2 {
+    let across = |x: f64, lo: f64, hi: f64, slope: f64| {
+        let round = gamma(16) * x.abs().max(size);
+        if (x - lo).min(hi - x) <= round {
+            0.0
+        } else {
+            slope
+        }
+    };
+    Vec2::new(
+        across(at.x, e.x_min(), e.x_max(), v.x),
+        across(at.y, e.y_min(), e.y_max(), v.y),
+    )
+}
+
 /// A branch's cubic Hermite spans (module docs, "Cubic branches"): the knots and the control
 /// points of the curve in space and of its two pcurves, each span's distance from its chord,
 /// and the boxes of the pcurves' control points.
@@ -5213,12 +5235,19 @@ impl Cubic {
                 return Some(t);
             }
             let r = 1.0 / len;
+            let inner = wrap || (i > 0 && i + 1 < n);
+            let on = |side: &Extent2d, at: fn(&Placed) -> Point2| {
+                let v = parabola_slope(&|k| step(k).map(|(a, b)| at(b) - at(a)), &h, i, wrap)?;
+                let v = v * r;
+                Some(match vs.get(i) {
+                    Some(p) if inner => along_side(side, at(p), p.p.max_dimension(), v),
+                    _ => v,
+                })
+            };
             Some(Tangent {
                 t: m * r,
-                vn: parabola_slope(&|k| step(k).map(|(a, b)| b.uv - a.uv), &h, i, wrap)
-                    .map(|v| v * r),
-                vf: parabola_slope(&|k| step(k).map(|(a, b)| b.q - a.q), &h, i, wrap)
-                    .map(|v| v * r),
+                vn: on(out.ne, |v| v.uv),
+                vf: on(out.fe, |v| v.q),
             })
         };
         let mut c = Self {

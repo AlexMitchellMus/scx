@@ -378,10 +378,7 @@ fn the_truths_hold_the_pin_s_answers() {
 /// it turning (row PF4051). Full-clean in both frames, each at its truth.
 #[test]
 fn a_wall_kinked_in_runs_on() {
-    let big: &[f64] = &[1.0];
-    // the one left out turns with the last digits: a span 4.7e-6 long before the bend, whose
-    // cubic can read half the bend's radius
-    let all = KINKED_IN.map(|eps| (eps, if eps == -4e-4 { big } else { BOTH }, true));
+    let all = KINKED_IN.map(|eps| (eps, BOTH, true));
     holds(RC, &all, &[Frame::WORLD]);
 }
 
@@ -390,6 +387,18 @@ fn a_wall_kinked_in_runs_on() {
 fn a_wall_kinked_in_runs_on_far_out() {
     let all = KINKED_IN.map(|eps| (eps, BOTH, true));
     holds(RC, &all, &[frames()[1]]);
+}
+
+/// Row PF10356: thin rounds whose cut turns beside `J1` with radius `1.2e-4` to `1.5e-4`, just
+/// over the check's least. The cut touches the end of the wall's extent there, and one span of
+/// it was a chord, which read as half the radius (`TrimShape Sharp`).
+#[test]
+fn a_thin_round_s_cut_turns_at_the_wall_s_end() {
+    holds(
+        5.0,
+        &[(-3e-3, &[0.04, 0.047, 0.05, 0.0505], true)],
+        &[Frame::WORLD],
+    );
 }
 
 /// The kinks into the part.

@@ -2468,6 +2468,47 @@ fn a_tight_bend_s_chords_are_halved_on_the_curve() {
     assert_eq!((same.len(), work), (9, 0));
 }
 
+/// Row PF10356: a run that touches the side of its extent at a vertex, in a bend of `1.5e-4`,
+/// keeps cubic spans there whatever its spacing either side: its slope across that side is zero,
+/// and no control point falls past it by a rounding. The side stands on the vertex or a rounding
+/// beyond it.
+#[test]
+fn a_run_that_touches_its_extent_s_side_keeps_its_cubics() {
+    let r = 1.5e-4;
+    let fs =
+        Surface::Cylinder(Cylinder::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap());
+    let ns = Surface::Plane(Plane::new(Frame::WORLD));
+    let turn = core::f64::consts::TAU;
+    let fe = Extent2d::from_bounds(0.0, -1.0, turn * r, 1.0).unwrap();
+    let limit = |_: f64| 1e-6;
+    for beyond in [0.0, 1e-20] {
+        for k in 0..40 {
+            let [before, after] = [0.035, 0.012 + 0.001 * f64::from(k)];
+            let vs: Vec<Placed> = (-3..=3)
+                .map(|i| {
+                    let step = if i < 0 { before } else { after };
+                    let q = Point2::new((0.75 * turn + step * f64::from(i)) * r, 0.0);
+                    let p = fs.point(q);
+                    Placed {
+                        uv: Point2::new(p.x, p.y),
+                        p,
+                        q,
+                        inside: true,
+                        past: 0,
+                        err: 0.0,
+                        residual: 0.0,
+                        apart: 0.0,
+                    }
+                })
+                .collect();
+            let ne = Extent2d::from_bounds(-1.0, vs[3].p.y - beyond, 1.0, 1.0).unwrap();
+            let c = super::Cubic::new(&out(&ns, &ne, &fs, &fe), &vs, false, &limit);
+            let cubic: Vec<bool> = c.spans.iter().map(|s| s.cubic).collect();
+            assert_eq!(cubic, [true; 6], "{beyond:e} {after}");
+        }
+    }
+}
+
 /// A vertex where the surface itself turns by a right angle is no bend: its spans are solved
 /// once each and the run is left as it was (row PF4051).
 #[test]
