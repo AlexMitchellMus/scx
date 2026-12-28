@@ -10,6 +10,7 @@ use scx_brep::EdgeShape;
 use scx_brep::op::{Closure, Mm, Removal, Removed, UsedUp, Warning, WarningKind};
 use scx_brep::{Entity, Vertex};
 use scx_curve::Curve;
+use scx_num::expansion::{difference3, dot3, vec3};
 use scx_num::interval::Ivl;
 use scx_num::{budget::Budget, fmath};
 
@@ -23,7 +24,7 @@ struct Plan {
     on: Option<BTreeSet<VertexId>>,
     /// The farthest a corner taken onto the plane may stand off it.
     snapped: f64,
-    /// Whether one of them is more than rounding off it: what is left out there is recorded.
+    /// Whether one of them is off it at all: what is left out there is recorded.
     thin: bool,
 }
 
@@ -54,16 +55,18 @@ enum Corner {
     Under,
     /// Past it, cut off by more than the resolution.
     Past,
-    /// On it: `off` bounds how far it stands from it, and `thin` says that this is more than the
-    /// rounding of the reading, so that something is left out.
+    /// On it: `off` bounds how far it stands from it, and `thin` says that this is not zero, so that
+    /// something is left out.
     On { off: f64, thin: bool },
     /// Neither is proved, or no edge through it would lie on the plane.
     Open,
 }
 
-fn dot(a: [Ivl; 3], b: Vec3) -> Ivl {
-    let [x, y, z] = a;
-    x * Ivl::from(b.x) + y * Ivl::from(b.y) + z * Ivl::from(b.z)
+/// How far `p` is past the plane through `o` square to the unit `n`: the exact sum of the exact
+/// products of the stored numbers, rounded outward once. Its sign is that of the sum, and it is
+/// `[0, 0]` for a zero alone; how far off `o` is along the plane is no part of it.
+fn past(o: Point3, n: Vec3, p: Point3) -> Ivl {
+    dot3(&difference3(p, o), &vec3(n)).enclosure()
 }
 
 fn between(a: Point3, b: Point3) -> [Ivl; 3] {
@@ -74,17 +77,15 @@ fn length([x, y, z]: [Ivl; 3]) -> Ivl {
     (x.square() + y.square() + z.square()).sqrt()
 }
 
-/// The rounding of a distance `p` stands off the plane through `o` square to `n`, from the terms it
-/// is the sum of: how far off `p` is along the plane is no part of it.
-fn terms(p: Point3, o: Point3, n: Vec3) -> f64 {
-    let d = p - o;
-    (d.x * n.x).abs() + (d.y * n.y).abs() + (d.z * n.z).abs()
-}
-
 impl Level {
     /// How far past the plane `p` is.
     fn off(&self, p: Point3) -> Ivl {
-        dot(between(p, self.point), self.normal)
+        past(self.point, self.normal, p)
+    }
+
+    /// How much of the ruling at a corner `gap` off the plane is left.
+    fn ruling(&self, gap: Ivl) -> Ivl {
+        Ivl::new(gap.mig(), gap.mag()) / self.cos
     }
 
     /// Where the corner `at` between the straight sides to the corners `beside` stands.
@@ -92,14 +93,13 @@ impl Level {
     /// A corner under the plane is on it where its ruling, the piece of a side the plane leaves
     /// there or the width of the wall between the two is thinner than the resolution; one past
     /// it where the cut across its tip is. Each has to be proved thinner: what is exactly the
-    /// resolution stays, and as the full check does not accept it yet it is [`Corner::Open`].
+    /// resolution stays, and as the full check does not accept it yet it is [`Corner::Open`]. Only a
+    /// corner exactly on the plane is on it with nothing left out.
     fn corner(&self, at: Point3, beside: [Point3; 2]) -> Corner {
         let gap = self.off(at);
-        // The plane asked for was itself turned there: a few roundings of the same terms.
-        let slack = 16. * f64::EPSILON * (self.zone + terms(at, self.point, self.normal));
-        if gap.mag() <= slack && slack <= self.zone / 1024. {
+        if gap.mag() == 0. {
             return Corner::On {
-                off: gap.mag(),
+                off: 0.,
                 thin: false,
             };
         }
@@ -125,7 +125,7 @@ impl Level {
                 read(length([ax * s - bx * t, ay * s - by * t, az * s - bz * t]));
             }
         } else {
-            let ruling = Ivl::from(gap.mag()).hull(Ivl::from(gap.mig())) / self.cos;
+            let ruling = self.ruling(gap);
             read(ruling);
             for (side, share) in shares.into_iter().flatten() {
                 let along = length(side) * share;
@@ -186,10 +186,17 @@ fn corners_on(
         let corner = if straight(u) && straight(before) {
             corner
         } else {
+            // What an arc takes off beside the corner is not read here. Its own ruling is.
+            let gap = level.off(at);
+            let close = gap.mag() <= level.zone / 1024.;
             match corner {
                 Corner::On { thin: false, .. } => corner,
-                _ if level.off(at).mig() <= level.zone => Corner::Open,
-                _ if level.off(at).lo > 0. => Corner::Past,
+                _ if gap.hi < 0. && close && level.ruling(gap).hi < level.zone => Corner::On {
+                    off: gap.mag(),
+                    thin: true,
+                },
+                _ if gap.mig() <= level.zone => Corner::Open,
+                _ if gap.lo > 0. => Corner::Past,
                 _ => Corner::Under,
             }
         };
@@ -338,7 +345,13 @@ fn plan(
                 _ => (point, 0.),
             };
             let ends = [e.start().point(), e.end().point(), mid];
-            let sum: f64 = ends.map(|x| terms(x, point, normal)).iter().sum();
+            let sum: f64 = ends
+                .map(|x| {
+                    let d = x - point;
+                    (d.x * normal.x).abs() + (d.y * normal.y).abs() + (d.z * normal.z).abs()
+                })
+                .iter()
+                .sum();
             let roundoff = 64. * f64::EPSILON * (sum + round);
             let straight = matches!(
                 e.shape(),
@@ -368,7 +381,7 @@ fn plan(
     }
     let mut read = None;
     if taken {
-        let cos = dot([axis.x, axis.y, axis.z].map(Ivl::from), normal);
+        let cos = past(Point3::ORIGIN, normal, Point3::new(axis.x, axis.y, axis.z));
         let level = Level {
             point,
             normal,
@@ -485,9 +498,13 @@ impl Cut<'_> {
     fn off(&self, p: Point3) -> f64 {
         (p - self.o).dot(self.n)
     }
+    /// How far past the plane a corner is, its sign that of the exact product.
+    fn corner(&self, v: Vertex<'_>) -> f64 {
+        past(self.o, self.n, v.point()).mid()
+    }
     /// The side of the plane a corner of the fixed end is on: under it, on it or past it.
     fn side(&self, v: Vertex<'_>) -> Ordering {
-        let off = self.off(v.point());
+        let off = self.corner(v);
         let on = match self.on {
             Some(on) => on.contains(&v.id()),
             None => off.abs() <= self.zone,
@@ -514,9 +531,20 @@ impl Cut<'_> {
                     return Some(vec![iv]);
                 }
                 // Read at the corners, whose sides are known: far from the origin the line's own
-                // ends round to the plane's other side. The cut stays inside the side.
-                let [x, y] = ends.map(|v| self.off(v.point()));
-                let t = (a + (b - a) * x / (x - y)).clamp(a.next_up(), b.next_down());
+                // ends round to the plane's other side.
+                let [x, y] = ends.map(|v| self.corner(v));
+                let share = x / (x - y);
+                // The cut stays inside the side, where a number is left there, and only where the
+                // line comes to the crossing at it.
+                let (first, last) = (a.next_up(), b.next_down());
+                if first > last {
+                    return None;
+                }
+                let t = (a + (b - a) * share).clamp(first, last);
+                let [from, to] = ends.map(Vertex::point);
+                if c.point(t).distance(from + (to - from) * share) > 0.5 * z {
+                    return None;
+                }
                 let part = if x < 0. { [a, t] } else { [t, b] };
                 return Some(vec![Extent1d::new(part[0], part[1])?]);
             }
@@ -1152,7 +1180,12 @@ fn used_up(
     gone: &[FaceId],
     tick: &mut impl FnMut() -> Result<(), LocalError>,
 ) -> Result<Vec<Closure>, LocalError> {
-    let gone: BTreeSet<FaceId> = gone.iter().copied().collect();
+    let mut index = BTreeSet::new();
+    for &face in gone {
+        tick()?;
+        index.insert(face);
+    }
+    let gone = index;
     let mut closed = Vec::new();
     for lp in base.loops() {
         let mut runs: Vec<Vec<UsedUp>> = vec![Vec::new()];

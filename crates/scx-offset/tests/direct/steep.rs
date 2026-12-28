@@ -344,7 +344,11 @@ fn a_top_turned_twice_ends_as_turned_once() {
         for (more, volume) in [(15., 500.), (30., 500. / 3_f64.sqrt())] {
             let done = move_faces(&slant, &[lid], part(more), cx).unwrap();
             solid(&done.body, 5, volume, cx);
-            assert_eq!(said(&done), (vec![1], false));
+            // The second turn's plane may stand a rounding over the foot: that much is said, and
+            // what it can be.
+            let gone = done.body.removed();
+            assert_eq!(said(&done), (vec![1], !gone.is_empty()), "{more}");
+            assert!(gone.iter().all(|r| r.bound < 1e-11), "{more}");
         }
     });
 }
@@ -412,6 +416,7 @@ fn a_far_place_along_the_axis_takes_no_wall() {
 #[test]
 fn an_exact_touch_far_away_closes() {
     both(|_, _, cx| {
+        let mut left_out = 0;
         for i in 0..12 {
             let (sin, cos) = fmath::sin_cos(0.3 + 0.5 * f64::from(i));
             let z = Vec3::new(sin, 0.3, cos).normalized().unwrap().as_vec();
@@ -432,7 +437,14 @@ fn an_exact_touch_far_away_closes() {
                 let done = move_faces(&b.body, &[b.faces.top], by, cx).unwrap();
                 assert_eq!(done.body.faces().len(), faces, "{i}");
                 assert!((valid(&done.body, cx) - volume).abs() < 1e-6, "{i}");
+                // Where the numbers stand a rounding under the plane, that much is left out, and
+                // it is said, with how much it can be.
+                let gone = done.body.removed();
+                assert_eq!(said(&done).1, !gone.is_empty(), "{i}");
+                assert!(gone.iter().all(|r| r.bound > 0. && r.bound < 1e-7), "{i}");
+                left_out += gone.len();
             }
         }
+        assert!(left_out > 0);
     });
 }

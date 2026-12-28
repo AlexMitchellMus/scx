@@ -206,22 +206,24 @@ fn a_long_run_is_said_by_one_walk() {
             Ok(())
         })
         .unwrap();
-        assert_eq!(steps, n);
+        assert_eq!(steps, gone.len() + n);
         let [run] = &runs[..] else { panic!("{runs:?}") };
         let mut want = gone.clone();
         want.sort();
         assert_eq!(run.faces.iter().map(|u| u.face).collect::<Vec<_>>(), want);
-        // A stop on the way ends it there.
-        let mut left = 7;
-        let halted = used_up(base, lid, &gone, &mut || {
-            left -= 1;
-            if left == 0 {
-                Err(LocalError::Stopped)
-            } else {
-                Ok(())
-            }
-        });
-        assert_eq!((halted.unwrap_err(), left), (LocalError::Stopped, 0));
+        // A stop on the way ends it there, while the walls are looked up and round the end.
+        for after in [1, gone.len(), gone.len() + 7] {
+            let mut left = after;
+            let halted = used_up(base, lid, &gone, &mut || {
+                left -= 1;
+                if left == 0 {
+                    Err(LocalError::Stopped)
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!((halted.unwrap_err(), left), (LocalError::Stopped, 0));
+        }
     }
 }
 
@@ -300,4 +302,119 @@ fn the_reading_is_carried_into_the_next_method() {
             MoveUnsupported::ClipBudget { face: lid }.into()
         );
     }
+}
+
+/// The runs are grouped by then: each is looked for on the finished body, and a stop in that look
+/// ends it within a block of edges.
+#[test]
+fn a_late_stop_ends_the_look_for_the_runs() {
+    let doc = scx_brep::Document::default();
+    let (b, lid) = prism(1024, &mut PlainCx::default().cx(&doc));
+    let polled = |stop_at: usize| {
+        let mut plain = PlainCx::default();
+        let mut budget = Settings::new().budget();
+        let with = [(lid, turned(1., 0.2))];
+        let done = closing_end(&b, &with, &mut plain.cx(&doc), &mut budget)
+            .unwrap()
+            .unwrap();
+        assert_eq!(done.report.closed.len(), 1);
+        let edges = done.body.edges().len();
+        let mut asked = 0;
+        let said = done.say_used_up(&b, &[lid], || {
+            asked += 1;
+            if asked == stop_at {
+                Err(LocalError::Stopped)
+            } else {
+                Ok(())
+            }
+        });
+        (said.map(|d| d.report.warnings.len()), asked, edges)
+    };
+    let (said, all, edges) = polled(0);
+    assert_eq!(said.unwrap(), 1);
+    assert!(edges > 1024 && all > (edges - 1) / 256, "{all} of {edges}");
+    for at in [1, 2, all] {
+        let (said, asked, _) = polled(at);
+        assert_eq!((said.unwrap_err(), asked), (LocalError::Stopped, at));
+    }
+}
+
+/// The corner (0, 0) with sides back along x and y, and a plane that takes 1.2e-5 off both: the
+/// cut across the tip is 1.7e-5 long. Its point slid along the plane, either way, takes nothing.
+#[test]
+fn a_slide_of_the_plane_in_itself_takes_no_tip() {
+    let c = (1_f64 - 2e-8).sqrt();
+    let n = Frame::new(Point3::ORIGIN, Vec3::new(1e-4, 1e-4, c), Vec3::X)
+        .unwrap()
+        .z()
+        .as_vec();
+    let p = |x, y| Point3::new(x, y, 0.);
+    for w in [0., 1e5, fmath::powi(2., 31), fmath::powi(2., 40)] {
+        for w in [w, -w] {
+            let plane = Level {
+                point: Point3::new(w, -w, -1.2e-9),
+                normal: n,
+                cos: Ivl::from(n.z),
+                zone: ZONE,
+            };
+            let got = plane.corner(p(0., 0.), [p(-1., 0.), p(0., -1.)]);
+            assert_eq!(got, Corner::Past, "{w}");
+        }
+    }
+}
+
+/// A corner exactly on the plane needs neither a warning nor a record.
+#[test]
+fn an_exact_touch_leaves_nothing_out() {
+    let doc = scx_brep::Document::default();
+    let mut plain = PlainCx::default();
+    let (b, lid) = prism(4, &mut plain.cx(&doc));
+    let mut budget = Settings::new().budget();
+    let with = [(lid, turned(10., 1.))];
+    let done = closing_end(&b, &with, &mut plain.cx(&doc), &mut budget)
+        .unwrap()
+        .unwrap();
+    assert!(
+        done.report.warnings.is_empty(),
+        "{:?}",
+        done.report.warnings
+    );
+    assert!(done.body.removed().is_empty());
+    assert_eq!(done.body.faces().len(), 6);
+}
+
+/// The side from (0, 0, 0) to (`steps`, 0, 0) on a line whose parameter goes `steps` doubles from
+/// one end to the other, cut at x = `at`.
+fn cut_far(steps: u32, at: f64) -> Option<Vec<Extent1d>> {
+    let doc = scx_brep::Document::default();
+    let mut plain = PlainCx::default();
+    let size = [f64::from(steps), 1., 1.].map(Length::from_mm);
+    let b = scx_make::block(&Frame::WORLD, size, &mut plain.cx(&doc))
+        .unwrap()
+        .body;
+    let ends = [0., f64::from(steps)].map(|x| {
+        let want = Point3::new(x, 0., 0.);
+        b.vertices().find(|v| v.point() == want).unwrap()
+    });
+    let far = Point3::new(-fmath::powi(2., 52), 0., 0.);
+    let line = Curve::Line(Line::through(far, Point3::ORIGIN).unwrap());
+    let last = (0..steps).fold(1_f64, |t, _| t.next_up());
+    assert_eq!([1., last].map(|t| line.point(t)), ends.map(Vertex::point));
+    let on = BTreeSet::new();
+    let cut = Cut {
+        n: Vec3::new(0.6, 0., 0.8),
+        o: Point3::new(at, 0., 0.),
+        zone: ZONE,
+        on: Some(&on),
+    };
+    cut.interval(&line, Extent1d::new(1., last).unwrap(), ends)
+}
+
+/// A side whose parameter has no number at the crossing, or none near it, is not cut elsewhere.
+#[test]
+fn a_cut_with_no_number_for_it_is_refused() {
+    assert_eq!(cut_far(1, 0.5), None);
+    assert_eq!(cut_far(2, 0.5), None);
+    let kept = cut_far(2, 1.).unwrap();
+    assert_eq!(kept, [Extent1d::new(1., 1_f64.next_up()).unwrap()]);
 }

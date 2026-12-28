@@ -343,7 +343,9 @@ pub fn move_faces(
 ) -> Result<Done<Moved>, LocalError> {
     let done = moved(body, faces, by, Sweep::Asked, cx)?
         .ok_or_else(|| LocalError::from(LocalDefect::Boundary))?
-        .say_used_up(body, faces);
+        .say_used_up(body, faces, || {
+            cx.stop.check().map_err(|_| LocalError::Stopped)
+        })?;
     let goes = |&f: &FaceId| Some((f, Goes::of(body.face(f)?, by)));
     let asks: Vec<_> = faces.iter().filter_map(goes).collect();
     let done = say_left_standing(done, body, &asks, cx);

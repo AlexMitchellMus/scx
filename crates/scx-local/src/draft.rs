@@ -619,7 +619,11 @@ fn draft_made(
     if angle != 0.0
         && let Some(done) = crate::motion::closing_end(body, &made.0, cx, &mut budget)?
     {
-        return Ok(done.say_used_up(body, faces).kind());
+        return Ok(done
+            .say_used_up(body, faces, || {
+                cx.stop.check().map_err(|_| LocalError::Stopped)
+            })?
+            .kind());
     }
     let read = budget.used();
     if read == 0 {
