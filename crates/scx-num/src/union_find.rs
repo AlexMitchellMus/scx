@@ -24,7 +24,8 @@ pub fn root(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-/// Makes the sets of `a` and `b` one, under the lower of their roots.
+/// Makes the sets of `a` and `b` one, under the lower of their roots. It joins nothing where a
+/// root is outside `parent`.
 #[inline]
 pub fn join(parent: &mut [usize], a: usize, b: usize) {
     let (a, b) = (root(parent, a), root(parent, b));
