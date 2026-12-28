@@ -1009,7 +1009,7 @@ pub(crate) fn ruled_rounding(
 /// the world whichever way they are read, their moves' roundings added: the world's rounding is
 /// the floor of what a far face's closure claims. Where a net's rail is read past the net's end,
 /// its point's rounding and its move's are the grown ones, if larger. The derivatives' is that of the rails as read,
-/// each over the span it is read on and its move with it; the pcurve's own rounding is not in it.
+/// each over the span it is read on, from the side it is read from, and its move with it; the pcurve's own rounding is not in it.
 ///
 /// Returns the strip's width there, which the records promise is within its `tol`, and how
 /// far of it the edge stands off the surface, along the normal (all of it where there is none).
@@ -1040,7 +1040,7 @@ pub(crate) fn strip_at(
         let (at, slopes) = match &face.net {
             Some(n) => {
                 // past the net's end its roundings and its move grow, the world's do not
-                let (read, slopes) = n.at(uv).rounding(j.point(), su, sv);
+                let (read, slopes) = n.at(uv, sides).rounding(j.point(), su, sv);
                 let most = |a: f64, b: f64| if a >= b { a } else { b };
                 let at = Vec3::new(
                     most(world.x, read.x),

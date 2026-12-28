@@ -179,8 +179,8 @@ fn own_lines(s: &Surface, dir: Dir, over: (f64, f64), which: Lines) -> Vec<f64> 
     out
 }
 
-/// The distinct knots of the surface's net from `lo` to `hi`, both included, that a strip beside a
-/// trim is read by ([`crate::closure::strip_at`]). None for a surface with no net, nor along a
+/// The distinct knots of the surface's net from `lo` to `hi`, both included, and the next one past
+/// either, that a strip beside a trim is read by ([`crate::closure::strip_at`]). None for a surface with no net, nor along a
 /// direction with a period: at its cut a point read from the other side can be another point, as
 /// the net's two ends may be a gap apart (PF11373).
 ///
@@ -202,8 +202,8 @@ pub(crate) fn strip_lines<E>(
         return Ok(out);
     }
     let knots = s.net().map_or(&[][..], |n| n.knots(axis));
-    let from = knots.partition_point(|&k| k < lo);
-    let to = knots.partition_point(|&k| k <= hi);
+    let from = knots.partition_point(|&k| k < lo).saturating_sub(1);
+    let to = knots.len().min(knots.partition_point(|&k| k <= hi) + 1);
     for block in knots.get(from..to).unwrap_or_default().chunks(POLL) {
         pay(block.len() as u64 / 256)?;
         for &k in block {

@@ -45,7 +45,7 @@ use scx_num::cert::{Basis, Owed};
 use scx_num::eft::two_sum_error;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::frame::{Frame, Sense};
+use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::jet::CurveJet;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -193,6 +193,14 @@ impl Piece<'_> {
         match self.path {
             Path::Curve { curve, .. } => conic_size(curve),
             Path::Segment { .. } => 0.0,
+        }
+    }
+
+    /// As [`Self::build`], for the point's `u` and for its `v`: [`conic_sizes`].
+    fn builds(&self) -> [f64; 2] {
+        match self.path {
+            Path::Curve { curve, .. } => conic_sizes(curve),
+            Path::Segment { .. } => [0.0; 2],
         }
     }
 
@@ -1368,6 +1376,24 @@ fn conic_size(curve: &Curve2) -> f64 {
     }
 }
 
+/// As [`conic_size`], what each coordinate of the point is summed from: a circle small in `u` and far
+/// out in `v` rounds little in `u`. An angle wave's `u` is its angle's, of its own size.
+fn conic_sizes(curve: &Curve2) -> [f64; 2] {
+    let about = |frame: &Frame2, a: f64, b: f64| {
+        let (o, x, y) = (frame.origin(), frame.x(), frame.y());
+        [
+            o.x.abs() + a * x.x.abs() + b * y.x.abs(),
+            o.y.abs() + a * x.y.abs() + b * y.y.abs(),
+        ]
+    };
+    match curve {
+        Curve2::Circle(c) => about(c.frame(), c.radius().mm(), c.radius().mm()),
+        Curve2::Ellipse(e) => about(e.frame(), e.semi_x().mm(), e.semi_y().mm()),
+        Curve2::AngleWave(_) => [0.0, conic_size(curve)],
+        _ => [0.0; 2],
+    }
+}
+
 /// The largest [`conic_size`] of the face's pcurves.
 fn pcurve_far(face: Face<'_>) -> f64 {
     face.loops()
@@ -1600,13 +1626,27 @@ impl Cell {
     }
 
     /// The cell as [`Self::within`], for a window of a strip beside a trim whose `lines` are taken
-    /// `du` past the face's extent: a line within `du` of an end of the extent is that end,
-    /// whichever side of it the end rounds to or if it is the line itself, and the window is in the
-    /// face's own cell. So a strip along the crease a face ends on is never read past it.
+    /// past the face's extent: the line nearest an end of the extent and within `du` of it is that
+    /// end, whichever side of it the end rounds to, and the window is in the face's own cell. So a
+    /// strip along the crease a face ends on is never read past it. A line on the end to the bit is
+    /// the nearest, whatever other knot stands a rounding from it; of two as near, the outer one.
     fn beside(lines: &[f64], u: f64, (start, end): (f64, f64), du: f64) -> Self {
-        let u = match (lines.first(), lines.last()) {
-            (Some(&first), _) if u < first && (first - start).abs() <= du => first,
-            (_, Some(&last)) if u >= last && (last - end).abs() <= du => last.next_down(),
+        let near = |at: f64, outer_below: bool| {
+            let i = lines.partition_point(|&k| k < at);
+            let below = i.checked_sub(1).and_then(|j| lines.get(j)).copied();
+            let line = match (below, lines.get(i).copied()) {
+                (Some(a), Some(b)) => {
+                    let (to_a, to_b) = (at - a, b - at);
+                    let a_first = to_a < to_b || (to_a <= to_b && outer_below);
+                    Some(if a_first { a } else { b })
+                }
+                (a, b) => a.or(b),
+            };
+            line.filter(|k| (k - at).abs() <= du)
+        };
+        let u = match (near(start, true), near(end, false)) {
+            (Some(first), _) if u < first => first,
+            (_, Some(last)) if u >= last => last.next_down(),
             _ => u,
         };
         Self::of(lines, u)
@@ -1657,6 +1697,106 @@ const PCURVE_ROUNDINGS: u32 = 8;
 /// ([`conic_size`]).
 fn point_rounding(q: Point2, build: f64) -> f64 {
     gamma(PCURVE_ROUNDINGS) * q.x.abs().max(q.y.abs()).max(build)
+}
+
+/// As [`point_rounding`], of one coordinate `x` of the point alone, `build` its own of
+/// [`conic_sizes`]: the other coordinate may be larger by any factor.
+fn coordinate_rounding(x: f64, build: f64) -> f64 {
+    gamma(PCURVE_ROUNDINGS) * larger(x.abs(), build)
+}
+
+/// The knot lines the strips beside a net's trims are read by, found once for all of a face's strips.
+/// A strip is read from its window's own side of a line, as the trims' integrals are ([`Cell`]): a
+/// wall that cuts a face along its crease leaves a trim that rounds to either side of the line
+/// (PF11304).
+struct Across {
+    /// Per axis the lines ([`strip_lines`]) and the face's extent.
+    axes: [(Vec<f64>, (f64, f64)); 2],
+}
+
+impl Across {
+    /// The lines of `surface` over the extent `u` by `v`, for pieces of up to `builds`
+    /// ([`Piece::builds`]).
+    fn of<E>(
+        surface: &Surface,
+        [u, v]: [(f64, f64); 2],
+        builds: [f64; 2],
+        mut pay: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let mut along = |dir, extent: (f64, f64), build| {
+            let past = Self::past(extent, build);
+            let over = (extent.0 - past, extent.1 + past);
+            strip_lines(surface, dir, over, &mut pay).map(|lines| (lines, extent))
+        };
+        let [bu, bv] = builds;
+        Ok(Self {
+            axes: [along(Dir::U, u, bu)?, along(Dir::V, v, bv)?],
+        })
+    }
+
+    /// How far an end of the extent may stand off the line it is on, along one axis.
+    fn past((lo, hi): (f64, f64), build: f64) -> f64 {
+        coordinate_rounding(larger(lo.abs(), hi.abs()), build)
+    }
+
+    /// The cells of a window about `mid`, of a piece of the sizes `builds`.
+    fn cells(&self, mid: Point2, builds: [f64; 2]) -> [Beside; 2] {
+        let [(us, u), (vs, v)] = &self.axes;
+        let [bu, bv] = builds;
+        [
+            Beside::of(us, mid.x, *u, Self::past(*u, bu)),
+            Beside::of(vs, mid.y, *v, Self::past(*v, bv)),
+        ]
+    }
+
+    /// Where, and from which sides, a sample `q` of such a window is read.
+    fn read([cu, cv]: [Beside; 2], q: Point2, [bu, bv]: [f64; 2]) -> (Point2, [Approach; 2]) {
+        let ((u, from), (v, up)) = (cu.read(q.x, bu), cv.read(q.y, bv));
+        (Point2::new(u, v), [from, up])
+    }
+}
+
+/// The cell a strip's window runs in along one axis.
+#[derive(Clone, Copy)]
+struct Beside {
+    cell: Cell,
+    /// How far below the cell's lower line and above its upper one a sample may lie by the rounding
+    /// of the face's extent. Near the parameter 0 a sample's own size says nothing of its rounding.
+    off: (f64, f64),
+}
+
+impl Beside {
+    /// The most of a span a sample is moved over by the extent's rounding.
+    const SHARE: f64 = 1.0 / (1_u64 << 40) as f64;
+
+    /// Of the window at `u` of a face of `extent`, whose ends may stand `past` off a line.
+    fn of(lines: &[f64], u: f64, extent: (f64, f64), past: f64) -> Self {
+        let cell = Cell::beside(lines, u, extent, past);
+        let own = cell.hi - cell.lo;
+        let i = lines.partition_point(|&k| k < cell.lo);
+        let before = i.checked_sub(1).and_then(|j| lines.get(j));
+        let after = lines.get(lines.partition_point(|&k| k <= cell.hi));
+        // past the net's end its end span runs on
+        let below = before.map_or(own, |k| own.min(cell.lo - k));
+        let above = after.map_or(own, |k| own.min(k - cell.hi));
+        Self {
+            cell,
+            off: (past.min(Self::SHARE * below), past.min(Self::SHARE * above)),
+        }
+    }
+
+    /// As [`Cell::read`], for a sample at `x` of a piece of the size `build`.
+    fn read(self, x: f64, build: f64) -> (f64, Approach) {
+        let own = coordinate_rounding(x, build);
+        let du = if x > self.cell.hi {
+            larger(own, self.off.1)
+        } else if x < self.cell.lo {
+            larger(own, self.off.0)
+        } else {
+            own
+        };
+        self.cell.read(x, du)
+    }
 }
 
 /// The part of its face a span of a trim runs over, or of its edge a span of a strip, below
@@ -2181,10 +2321,9 @@ impl<'n> NetRead<'n> {
         net_of(surface).map(|n| Self::of(n, off, NOWHERE, NOWHERE))
     }
 
-    /// The terms at `uv`, read from above.
-    pub(crate) fn at(&self, uv: Point2) -> Terms {
-        let line = self.line(uv.x, Approach::Above);
-        self.node(line, uv.y)
+    /// The terms at `uv` read from `sides`.
+    pub(crate) fn at(&self, uv: Point2, [from, up]: [Approach; 2]) -> Terms {
+        self.on_line(self.line(uv.x, from), uv.y, up)
     }
 
     /// The terms on the line at `u` read from `side`, and how far past the net's end it lies.
@@ -2193,8 +2332,13 @@ impl<'n> NetRead<'n> {
     }
 
     /// The terms at `v`, read from above, on a [`Self::line`].
-    fn node(&self, (terms, past_u): (Terms, f64), v: f64) -> Terms {
-        let (terms, past_v) = self.over(terms, ParamAxis::V, v, Approach::Above);
+    fn node(&self, line: (Terms, f64), v: f64) -> Terms {
+        self.on_line(line, v, Approach::Above)
+    }
+
+    /// The terms at `v`, read from `side`, on a [`Self::line`].
+    fn on_line(&self, (terms, past_u): (Terms, f64), v: f64, side: Approach) -> Terms {
+        let (terms, past_v) = self.over(terms, ParamAxis::V, v, side);
         if past_u == 0.0 && past_v == 0.0 {
             return terms;
         }
@@ -3217,26 +3361,17 @@ fn attempt(
         .iter()
         .any(|p| p.strip.is_some())
         .then(|| near.rail(surface, shift));
-    // On a net a strip is read from its window's own side of a knot line, as the trims' integrals
-    // are ([`Cell`]): a wall that cuts a face along its crease leaves a trim that rounds to either
-    // side of the line (PF11304). The lines are the face's, found once for all its strips.
-    let past = point_rounding(
-        Point2::new(
-            larger(u_lo.abs(), u_hi.abs()),
-            larger(v_lo.abs(), v_hi.abs()),
-        ),
-        0.0,
-    );
     let across = if rail.is_some() {
-        let mut lines = |dir, (lo, hi): (f64, f64)| {
-            strip_lines(surface, dir, (lo - past, hi + past), |work| {
-                meter.charge_aside(work)
-            })
-            .map_err(|f| fail(at, f))
-        };
-        (lines(Dir::U, (u_lo, u_hi))?, lines(Dir::V, (v_lo, v_hi))?)
+        let strips = pieces.iter().filter(|p| p.strip.is_some());
+        let builds = strips.fold([0.0; 2], |[a, b], p| {
+            let [u, v] = p.builds();
+            [larger(a, u), larger(b, v)]
+        });
+        let extent = [(u_lo, u_hi), (v_lo, v_hi)];
+        let lines = Across::of(surface, extent, builds, |work| meter.charge_aside(work));
+        Some(lines.map_err(|f| fail(at, f))?)
     } else {
-        (Vec::new(), Vec::new())
+        None
     };
     for (p, (_, len)) in pieces.iter().zip(&sampled) {
         let mut ends = vec![p.lo, p.hi];
@@ -3470,12 +3605,13 @@ fn attempt(
             .map_err(|f| fail(at, f))?;
         }
         p.pass(&mut bands, (band, 0), p.hi);
-        if let (Some(strip), Some(rail)) = (p.strip, &rail) {
+        if let (Some(strip), Some(rail), Some(across)) = (p.strip, &rail, &across) {
             let sign = match p.path {
                 Path::Curve { sign, .. } => sign,
                 Path::Segment { .. } => 1.0,
             };
             let edge = EdgeRail::of(&strip, shift, near.edges);
+            let builds = p.builds();
             let mut ends = ends.clone();
             if let Curve::Nurbs(c) = strip.edge {
                 ends.extend(c.knots().iter().copied().filter(|&k| p.lo < k && k < p.hi));
@@ -3488,11 +3624,7 @@ fn attempt(
             let mut stands = 0.0_f64;
             for w in ends.windows(2) {
                 let [a, b] = *w else { continue };
-                let mid = p.point(0.5 * (a + b));
-                let cells = (
-                    Cell::beside(&across.0, mid.x, (u_lo, u_hi), past),
-                    Cell::beside(&across.1, mid.y, (v_lo, v_hi), past),
-                );
+                let cells = across.cells(p.point(0.5 * (a + b)), builds);
                 let share = len / total * (b - a) / width;
                 let mut floor = [0.0; MAX_COMPONENTS];
                 for (f, s) in floor.iter_mut().zip(&scale) {
@@ -3517,9 +3649,8 @@ fn attempt(
                     |t, out, _| {
                         let rounding = out.rounds.then_some(out.rounding);
                         let (q, d) = p.at(t);
-                        let dq = point_rounding(q, build);
-                        let ((u, from), (v, up)) = (cells.0.read(q.x, dq), cells.1.read(q.y, dq));
-                        let at = (Point2::new(u, v), [from, up], d);
+                        let (uv, sides) = Across::read(cells, q, builds);
+                        let at = (uv, sides, d);
                         let (w, off) = closure::strip_at(
                             set,
                             (rail, &edge),
@@ -3892,6 +4023,113 @@ mod tests {
         }
     }
 
+    /// The roof `(i, height i)` over the knots `bent` of `dir`, level along the other direction, whose
+    /// parameter runs from 1 to 2: how the face up to `end`, or from it, reads a sample at `t` of the
+    /// strip along `end`. The point's place across the roof, and its slope there.
+    fn roof_read(bent: &[f64], dir: Dir, (extent, end): ((f64, f64), f64), t: f64) -> (f64, f64) {
+        let bent = KnotVector::new(1, bent.to_vec()).unwrap();
+        let line = KnotVector::new(1, vec![1.0, 1.0, 2.0, 2.0]).unwrap();
+        let along_u = matches!(dir, Dir::U);
+        let n = bent.knots().len() - 2;
+        let pole = |i: usize, j: usize| [i as f64, j as f64, if i == 0 { 1.0 } else { 0.0 }];
+        let (net, ku, kv) = if along_u {
+            let points = (0..n).flat_map(|i| [0, 1].map(|j| pole(i, j)));
+            (Net::new(n, 2, points.collect()).unwrap(), bent, line)
+        } else {
+            let points = [0, 1].map(|j| (0..n).map(move |i| pole(i, j)));
+            let points = points.into_iter().flatten().collect();
+            (Net::new(2, n, points).unwrap(), line, bent)
+        };
+        let surface = Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()));
+        let place = |t: f64| {
+            if along_u {
+                Point2::new(t, 1.5)
+            } else {
+                Point2::new(1.5, t)
+            }
+        };
+        let whole = if along_u {
+            [extent, (1.0, 2.0)]
+        } else {
+            [(1.0, 2.0), extent]
+        };
+        let none = [0.0; 2];
+        let across = Across::of(&surface, whole, none, |_| Ok::<(), ()>(())).unwrap();
+        let (uv, sides) = Across::read(across.cells(place(end), none), place(t), none);
+        let jet = surface.jet::<1>(uv, sides);
+        let d = if along_u {
+            jet.get(1, 0)
+        } else {
+            jet.get(0, 1)
+        };
+        (jet.point().x, d.unwrap().z)
+    }
+
+    /// PF11304: how far a sample may be moved onto a line is told per coordinate. A face whose `u` is
+    /// tiny beside its `v` ends an eighth of a span past a crease, less than `v`'s rounding: its strip
+    /// is read where it is, as the same roof over even knots.
+    #[test]
+    fn a_strip_is_not_moved_by_the_other_coordinates_rounding() {
+        for k in [1.0, 1.0 / (1_u64 << 48) as f64] {
+            let knots = [0.0, 0.0, k, 2.0 * k, 2.0 * k];
+            for dir in [Dir::U, Dir::V] {
+                let up = 9.0 * k / 8.0;
+                for t in [up.next_down(), up, up.next_up()] {
+                    let (x, slope) = roof_read(&knots, dir, ((0.0, up), up), t);
+                    assert!((x - 1.125).abs() < 1e-12, "{k:e} {dir:?}: {x}");
+                    assert_eq!(slope, 0.0, "{k:e} {dir:?}");
+                }
+                let down = 7.0 * k / 8.0;
+                for t in [down.next_down(), down, down.next_up()] {
+                    let (x, slope) = roof_read(&knots, dir, ((down, 2.0 * k), down), t);
+                    assert!((x - 0.875).abs() < 1e-12, "{k:e} {dir:?}: {x}");
+                    assert_eq!(slope * k, -1.0, "{k:e} {dir:?}");
+                }
+            }
+        }
+    }
+
+    /// PF11304: on a crease at the parameter 0 a sample has no size of its own to round by. One off by
+    /// the rounding of the face's extent is read from the window's side, on the line; one an eighth of
+    /// a tiny span off it stays, though that is as little.
+    #[test]
+    fn a_sample_beside_the_parameter_0_rounds_as_the_faces_extent() {
+        let off = f64::EPSILON;
+        for dir in [Dir::U, Dir::V] {
+            let knots = [-1.0, -1.0, 0.0, 1.0, 1.0];
+            for t in [-off, 0.0, off] {
+                for (extent, slope) in [((-1.0, 0.0), -1.0), ((0.0, 1.0), 0.0)] {
+                    assert_eq!(roof_read(&knots, dir, (extent, 0.0), t).1, slope, "{t:e}");
+                }
+            }
+            let k = 8.0 * off;
+            let knots = [-1.0, -1.0, 0.0, k, 1.0, 1.0];
+            let (x, _) = roof_read(&knots, dir, ((-1.0, 0.0), 0.0), k / 8.0);
+            assert!((x - 1.125).abs() < 1e-12, "{dir:?}: {x}");
+        }
+    }
+
+    /// PF11304: a knot a rounding past the crease a face ends on to the bit is not taken for that end:
+    /// the span between the two is outside the face, and here the roof runs a whole unit across it.
+    #[test]
+    fn a_knot_a_rounding_past_the_crease_is_not_the_faces_end() {
+        let one = 1.0_f64;
+        for dir in [Dir::U, Dir::V] {
+            let after = [0.0, 0.0, 1.0, one.next_up(), 2.0, 2.0];
+            for t in [one.next_down(), one, one.next_up()] {
+                let (x, slope) = roof_read(&after, dir, ((0.0, one), one), t);
+                assert!((x - 1.0).abs() < 1e-12, "{dir:?} {t:?}: {x}");
+                assert_eq!(slope, -1.0, "{dir:?} {t:?}");
+            }
+            let before = [0.0, 0.0, one.next_down(), 1.0, 2.0, 2.0];
+            for t in [one.next_down(), one, one.next_up()] {
+                let (x, slope) = roof_read(&before, dir, ((one, 2.0), one), t);
+                assert!((x - 2.0).abs() < 1e-12, "{dir:?} {t:?}: {x}");
+                assert_eq!(slope, 0.0, "{dir:?} {t:?}");
+            }
+        }
+    }
+
     /// PF11304: a strip has no lines along a direction with a period, whose two ends may be a gap
     /// apart, and keeps the creases of the other. A dense net's knots are paid for block by block,
     /// those in the range alone, and a refusal ends the walk.
@@ -3930,7 +4168,7 @@ mod tests {
         };
         assert_eq!(paid((-1.0, 3e4), 1000), (Ok(20_000), 16 * 4 + 14, 5));
         assert_eq!(paid((-1.0, 3e4), 20), (Err(()), 32, 2));
-        assert_eq!(paid((9_000.5, 9_010.5), 0), (Ok(10), 0, 1));
+        assert_eq!(paid((9_000.5, 9_010.5), 0), (Ok(12), 0, 1));
         // the meter it is paid from: a grant too short, and a stop
         let stop = scx_num::budget::Stop::new();
         let mut budget = Budget::new(20);

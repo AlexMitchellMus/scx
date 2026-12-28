@@ -798,7 +798,7 @@ fn a_net_read_beside_its_pole_states_its_denominators_rounding() {
         let net = beside_a_pole(r, 0.0);
         let x = -PAST * r * X1 / w;
         let du = r * X1 / w / w;
-        let terms = NetRead::of(&net, 0.0, NOWHERE, NOWHERE).at(q);
+        let terms = NetRead::of(&net, 0.0, NOWHERE, NOWHERE).at(q, [Approach::Above; 2]);
         let j = Surface::from(net).jet::<1>(q, [Approach::Above; 2]);
         let (s, su, sv) = (j.point(), j.get(1, 0).unwrap(), j.get(0, 1).unwrap());
         let (point, slopes) = terms.rounding(s, su, sv);
@@ -813,7 +813,7 @@ fn a_net_read_beside_its_pole_states_its_denominators_rounding() {
     }
     for r in [pole - 4.0, 2.0 * pole] {
         let net = beside_a_pole(r, 0.0);
-        let terms = NetRead::of(&net, 0.0, NOWHERE, NOWHERE).at(q);
+        let terms = NetRead::of(&net, 0.0, NOWHERE, NOWHERE).at(q, [Approach::Above; 2]);
         let one = Vec3::new(1.0, 1.0, 0.0);
         let (point, slopes) = terms.rounding(one, one, one);
         let (eu, ev) = slopes.unwrap();
@@ -821,6 +821,61 @@ fn a_net_read_beside_its_pole_states_its_denominators_rounding() {
             let none = [e.x, e.y, e.z].iter().all(|e| *e == f64::INFINITY);
             assert!(none, "{r}: {e:?}");
         }
+    }
+}
+
+/// A strip read from below a knot states the derivative's rounding over the span below it, along each
+/// axis: here that span is `2^-20` long and the one above it 1, and the control points a coordinate
+/// of 1 apart by `2^-20`, so the derivative of size 1 has lost their size's rounding `2^20` times.
+#[test]
+fn a_strip_beside_a_crease_states_its_own_sides_rounding() {
+    let line = Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(0.6, 0.0, 0.8));
+    let line = Curve::from(line.unwrap());
+    let strip = Strip {
+        edge: &line,
+        tol: 4.0,
+        proved: true,
+        start: Point3::new(0.0, 0.0, 0.0),
+        end: Point3::new(0.6, 0.0, 0.8),
+        terms: closure::EdgeTerms::of(&line),
+    };
+    let zero = Vec3::new(0.0, 0.0, 0.0);
+    let edge = EdgeRail::of(&strip, zero, false);
+    let short = 1.0 - 1.0 / f64::from(1 << 20);
+    let bent = KnotVector::new(1, vec![short, short, 1.0, 2.0, 2.0]).unwrap();
+    let even = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let at = [short, 1.0, 2.0];
+    for along_u in [true, false] {
+        let net = if along_u {
+            let points = at.map(|x| [[x, 1.0, 1.0], [x, 2.0, 1.0]]).concat();
+            let net = Net::new(3, 2, points).unwrap();
+            NurbsSurface::new(bent.clone(), even.clone(), net, None)
+        } else {
+            let points = [1.0, 2.0].map(|y| at.map(|x| [x, y, 1.0])).concat();
+            let net = Net::new(2, 3, points).unwrap();
+            NurbsSurface::new(even.clone(), bent.clone(), net, None)
+        };
+        let surface = Surface::from(net.unwrap());
+        let rail = FaceRail::of(&surface, zero, None);
+        let stated = |side: Approach| {
+            let (mut value, mut rounding) = ([0.0; 2], [0.0; 2]);
+            let above = Approach::Above;
+            let at = if along_u {
+                (Point2::new(1.0, 0.5), [side, above], Vec2::new(1.0, 0.0))
+            } else {
+                (Point2::new(0.5, 1.0), [above, side], Vec2::new(0.0, 1.0))
+            };
+            let r = Some(&mut rounding[..]);
+            closure::strip_at(Set::Volume, (&rail, &edge), 1.0, at, 0.5, &mut value, r).unwrap();
+            (value[0], rounding[0])
+        };
+        let (below, above) = (stated(Approach::Below), stated(Approach::Above));
+        // the same plane, read the same
+        assert!((below.0 - above.0).abs() < 1e-9 && above.0.abs() > 1e-3);
+        // half the least an ulp of the points makes over the short span
+        let least = f64::EPSILON * f64::from(1 << 18);
+        assert!(below.1 > least, "{along_u}: {:e}", below.1);
+        assert!(above.1 < 1e-3 * below.1, "{along_u}: {below:?} {above:?}");
     }
 }
 

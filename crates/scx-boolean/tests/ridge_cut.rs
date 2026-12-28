@@ -33,9 +33,10 @@ use scx_testkit::bodies::net_lid;
 fn ruled(lines: &[[f64; 2]], stand: &Frame) -> Brep {
     let doc = Document::default();
     let smooth = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
-    let mut knots = vec![0.0];
+    let (from, to) = (lines[0][0], lines[lines.len() - 1][0]);
+    let mut knots = vec![from];
     knots.extend(lines.iter().map(|l| l[0]));
-    knots.push(1.0);
+    knots.push(to);
     let creased = KnotVector::new(1, knots).unwrap();
     let step = 10.0 / (lines.len() - 1) as f64;
     let mut rows = Vec::new();
@@ -48,7 +49,7 @@ fn ruled(lines: &[[f64; 2]], stand: &Frame) -> Brep {
     }
     let net = Net::new(3, lines.len(), rows).unwrap();
     let net = NurbsSurface::new(smooth, creased, net, None).unwrap();
-    let whole = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let whole = [[0.0, from], [1.0, from], [1.0, to], [0.0, to]];
     let floor = Frame::new(stand.origin(), -*stand.z(), *stand.x()).unwrap();
     let (draft, _) = net_lid(&net, &whole, Some(floor), &doc).unwrap();
     draft.finish(&doc).unwrap().0
@@ -145,14 +146,14 @@ fn a_tool_clear_of_the_ridge_takes_nothing() {
 
 /// The lens the fault was reported on, in `n` chords: parabolas over the square of `stand`, their
 /// heights a sine. With it what it holds in all, and above the height 0.8 over `x` and `y` from 4 to
-/// 6, where `n` has a chord line at either end.
-fn lens(n: u16, stand: &Frame) -> (Brep, f64, f64) {
+/// 6, where `n` has a chord line at either end. The lines' knots run from `from` to `from + 1`.
+fn lens(n: u16, stand: &Frame, from: f64) -> (Brep, f64, f64) {
     let heights: Vec<f64> = (0..=n)
         .map(|j| (2e6 * (core::f64::consts::PI * f64::from(j) / f64::from(n)).sin()).round() / 1e6)
         .collect();
     let lines: Vec<[f64; 2]> = (0..=n)
         .zip(&heights)
-        .map(|(j, &z)| [f64::from(j) / f64::from(n), z])
+        .map(|(j, &z)| [f64::from(j) / f64::from(n) + from, z])
         .collect();
     // A parabola of middle control point `h` holds `10 h (x^2 - 2 x^3 / 3)` below `10 x`, and
     // between two lines the heights are straight.
@@ -172,7 +173,7 @@ fn lens(n: u16, stand: &Frame) -> (Brep, f64, f64) {
 /// The reported cut: a tool that meets only the middle of the lens.
 #[test]
 fn a_lens_ruled_through_a_hundred_parabolas_is_cut_at_its_top() {
-    let (body, whole, above) = lens(100, &Frame::WORLD);
+    let (body, whole, above) = lens(100, &Frame::WORLD, 0.0);
     let tool = block([4.0, 4.0, 0.8], [6.0, 6.0, 3.0]);
     for proofs in [Proofs::Prove, Proofs::Sample] {
         assert!(top(&body, proofs) >= 1.0);
@@ -186,20 +187,35 @@ fn a_lens_ruled_through_a_hundred_parabolas_is_cut_at_its_top() {
 
 /// Two walls of the tool run along creases of the lens. A sampled cut's edge there is a little off
 /// the face, and its trim rounds to either side of the crease: what lies between the two is measured
-/// from one side of it (PF11304; the measure gave up).
+/// from one side of it (PF11304; the measure gave up). So where the crease is the knot 0, on which a
+/// trim's `v` has no size of its own to round by.
 #[test]
 fn a_cut_along_a_crease_is_measured() {
     let far = Point3::new(1e3, -2e3, 5e2);
     let lean = Vec3::new(1.0, 2.0, 3.0);
     let stands = [
-        ("plain", Frame::WORLD),
-        ("far", Frame::new(far, Vec3::Z, Vec3::X).unwrap()),
-        ("turned", Frame::new(Point3::ORIGIN, lean, Vec3::X).unwrap()),
-        ("turned and far", Frame::new(far, lean, Vec3::X).unwrap()),
+        ("plain", Frame::WORLD, 0.0),
+        ("far", Frame::new(far, Vec3::Z, Vec3::X).unwrap(), 0.0),
+        (
+            "turned",
+            Frame::new(Point3::ORIGIN, lean, Vec3::X).unwrap(),
+            0.0,
+        ),
+        (
+            "turned and far",
+            Frame::new(far, lean, Vec3::X).unwrap(),
+            0.0,
+        ),
+        ("at the knot 0", Frame::WORLD, -0.4),
+        (
+            "at the knot 0, turned and far",
+            Frame::new(far, lean, Vec3::X).unwrap(),
+            -0.4,
+        ),
     ];
-    for (name, stand) in &stands {
+    for (name, stand, from) in &stands {
         for n in [5, 10, 50] {
-            let (body, whole, above) = lens(n, stand);
+            let (body, whole, above) = lens(n, stand, *from);
             let tool = block_on(stand, [4.0, 4.0, 0.8], [6.0, 6.0, 3.0]);
             let held = 2.0 * 2.0 * 2.2;
             for (op, want) in [
