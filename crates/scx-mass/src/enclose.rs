@@ -90,7 +90,8 @@ const _: () = assert!(STRIP_ORDER <= SMALL_TOP);
 /// The cells an enclosure may hold before it settles.
 pub const CELL_BUDGET: usize = 1 << 17;
 /// A cell split this often whose halves along `t` are together over [`STUCK`] of its width is
-/// stuck: where splitting narrows it at all, they are a quarter as wide, or less.
+/// stuck where its trim runs along a line ([`Engine::on_a_line`]): where splitting narrows it at
+/// all, they are a quarter as wide, or less.
 const STUCK_DEPTH: u32 = 6;
 /// See [`STUCK_DEPTH`].
 const STUCK: f64 = 0.9;
@@ -1860,7 +1861,9 @@ impl<'a> Engine<'a, '_> {
             _ => 1.0,
         };
         let mut brink = None;
-        if on_u || on_v {
+        // Not at an inner knot or an arc's join: a trim is split there, and the range narrows.
+        let cuts_alone = |dir, on: bool, x: Ivl| !on || only_cuts(surface, dir, (x.lo, x.hi));
+        if (on_u || on_v) && cuts_alone(Dir::U, on_u, u) && cuts_alone(Dir::V, on_v, vr) {
             self.charge(face, 1)?;
             let du = trace
                 .coeffs(&mut self.memo, &p, Ivl::new(t0, t1), 1)
@@ -2665,11 +2668,46 @@ impl<'a> Engine<'a, '_> {
         let width = |c: &Cell| c.value.hi - c.value.lo;
         x.stuck = c.depth >= STUCK_DEPTH
             && width(&c).is_finite()
-            && width(&x) + width(&y) > STUCK * width(&c);
+            && width(&x) + width(&y) > STUCK * width(&c)
+            && self.on_a_line(&c);
         y.stuck = x.stuck;
         self.replace(i, x);
         self.insert(y);
         Ok(true)
+    }
+
+    /// Whether the trim of `c` runs along a line of its surface to a rounding, on either side of
+    /// it: one that only passes a line leaves it as it is split.
+    fn on_a_line(&mut self, c: &Cell) -> bool {
+        let (Kind::Span { face, .. } | Kind::Column { face, .. } | Kind::Strip { face, .. }) =
+            c.kind;
+        let Some(f) = self.set.faces.get(face) else {
+            return false;
+        };
+        let path = match c.kind {
+            Kind::Strip { strip, .. } => f.strips.get(strip).map(|s| Path::Curve(s.pcurve)),
+            Kind::Span { piece, .. } | Kind::Column { piece, .. } => {
+                f.pieces.get(piece).map(|p| p.path)
+            }
+        };
+        let (s, Some(path)) = (f.face.surface(), path) else {
+            return false;
+        };
+        let piece = Piece {
+            path,
+            lo: c.t0,
+            hi: c.t1,
+            sign: 1.0,
+        };
+        let (u, v, _) = self.memo.ranges(&piece, c.t0, c.t1);
+        let along = |dir, axis, x: Ivl| {
+            let long = patch::net_of(s).map_or(1.0, |n| {
+                let (a, b) = n.knot_vector(axis).ends();
+                b - a
+            });
+            x.hi - x.lo <= 2.0 * scx_num::domain::cut_rounding(long, x.lo) && crosses(s, dir, x)
+        };
+        along(Dir::U, ParamAxis::U, u) || along(Dir::V, ParamAxis::V, v)
     }
 
     /// Whether what no split narrows is wider than `asked`, and the rest is small beside it: the
@@ -2990,8 +3028,7 @@ struct Run {
 
 /// For a span cell over the box `[u] x [v]` that passes each of its lines by no more than a
 /// rounding: the place whose patch's formula stands for the surface over all of it, and how much
-/// of the flux that leaves out at most. `None` where a line is passed by more, or is no cut of a
-/// closed net: at an inner knot or an arc's join a trim is split, and the range narrows.
+/// of the flux that leaves out at most. `None` where a line is passed by more.
 ///
 /// The flux is `int g(u, v) du dv`, `g = (z0 - z) (x_u y_v - x_v y_u)`: over the part of the box
 /// past a line it is wrong by the two formulas' `g` apart, times that part's area as the cell runs
@@ -3012,10 +3049,6 @@ fn past_a_brink(
     let Some(own) = own else {
         return Ok(None);
     };
-    let lines_are_cuts = |dir, x: Ivl| !crosses(s, dir, x) || only_cuts(s, dir, (x.lo, x.hi));
-    if !(lines_are_cuts(Dir::U, u) && lines_are_cuts(Dir::V, v)) {
-        return Ok(None);
-    }
     let brink = |axis, x: Ivl| {
         let long = patch::net_of(s).map_or(1.0, |n| {
             let (a, b) = n.knot_vector(axis).ends();

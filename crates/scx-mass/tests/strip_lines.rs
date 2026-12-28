@@ -73,6 +73,10 @@ fn block(size: [f64; 3]) -> Draft {
 
 impl Body {
     fn build(&self) -> Brep {
+        self.draft().finish(&Document::default()).unwrap().0
+    }
+
+    fn draft(&self) -> Draft {
         let (doc, l) = (Document::default(), self.size[1]);
         let mut d = block(self.size);
         let b = block(self.size).finish(&doc).unwrap().0;
@@ -136,7 +140,7 @@ impl Body {
                 }
             }
         }
-        d.finish(&doc).unwrap().0
+        d
     }
 
     /// The enclosure at `ask` reaches it and holds the exact volume, and each shell's sign is
@@ -214,6 +218,140 @@ fn a_trim_on_a_steep_knot_line_is_not_past_it() {
     let mut body = past_a_line([4.0, 5.0, 6.0], -120.0, false);
     body.trim = vec![(0.0, 0.0), (0.3, 0.0), (1.0, 0.0)];
     body.holds(1e-6);
+}
+
+/// The same on a closed net's cut, which its copies' floats meet exactly: the trim's `u` is
+/// constant, and a rounding of its derivative beside the steep span would hold the range wider
+/// than is asked.
+#[test]
+fn a_trim_on_a_steep_cut_is_not_past_it() {
+    let mut body = past_a_cut(9.5367431640625e-7, 1.0, 1.0);
+    body.trim = vec![(0.0, 0.0), (1.0, 0.0)];
+    body.holds(3e-7);
+    // The net's own rounding, `4e-9` of `x` there, is wider than this: told soon.
+    let v = enclose_volume(&body.build(), 1e-7, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert!(v.holds(120.0) && v.cells < 4000, "{v:?}");
+}
+
+/// Mirrored and leaning; `|det| = 1.3125`.
+fn lean(d: &mut Draft, far: f64) {
+    let map = Affine::from_axes(
+        Vec3::new(0.75, 0.5, 0.5),
+        Vec3::new(-0.25, 1.0, -0.5),
+        Vec3::new(0.5, -0.25, -1.0),
+        Point3::new(far, far, -far),
+    );
+    d.transform(&map, &Document::default()).unwrap();
+}
+
+/// Far out, trims that wiggle across the creases on all four sides of a face keep its cells'
+/// widths for some splits, until each crossing is alone in one. That is not a width out of reach.
+#[test]
+fn trims_that_wiggle_across_creases_far_out_are_not_given_up() {
+    // The top's lines, `(u, x)` and `(v, y)`.
+    let us = [
+        (1000.3, -4.125),
+        (1000.55, -4.0),
+        (1004.45, -1.0),
+        (1005.75, 0.0),
+    ];
+    let (v0, v1) = (1_048_576.5, 1_048_776.5);
+    let vs = [(v0 - 0.5, -0.5), (v0, 0.0), (v1, 5.0), (v1 + 0.5, 5.5)];
+    // Each side's trim: its place on the edge, and how far it passes the lines there.
+    let near = [(0.0, 0.0), (0.5, 8.6e-8), (0.75, -9.8e-8), (1.0, 0.0)];
+    let away = [
+        (0.0, 8.7e-8),
+        (0.5, -7.5e-8),
+        (0.75, -3.3e-8),
+        (1.0, -1.6e-9),
+    ];
+    let (right, left) = ([1005.75; 3], [1_000.550_000_096, 1_000.549_999_92, 1000.55]);
+    let doc = Document::default();
+    let mut d = block([4.0, 5.0, 6.0]);
+    let b = block([4.0, 5.0, 6.0]).finish(&doc).unwrap().0;
+    for f in b.faces() {
+        let Surface::Plane(p) = f.surface() else {
+            panic!("a block's face is a plane")
+        };
+        let at = |u, v| p.point(Point2::new(u, v));
+        if at(0.0, 0.0).z != 6.0 || at(1.0, 1.0).z != 6.0 {
+            continue;
+        }
+        let knots = |l: [(f64, f64); 4]| {
+            let k = l.map(|x| x.0);
+            KnotVector::new(1, [&k[..1], &k[..], &k[3..]].concat()).unwrap()
+        };
+        let pts = (us.iter())
+            .flat_map(|u| vs.map(|v| [u.1, v.1, 6.0]))
+            .collect();
+        let net = Net::new(4, 4, pts).unwrap();
+        let r = d.face_mut(f.id()).unwrap();
+        r.surface = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(knots(us), knots(vs), net, None).unwrap(),
+        ));
+        for (lp, rl) in f.loops().zip(&mut r.loops) {
+            for (u, ru) in lp.uses().zip(&mut rl.uses) {
+                let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+                    panic!("a block's edge is a curve")
+                };
+                let (a, b) = (interval.min(), interval.max());
+                let (pa, pb) = (curve.point(a), curve.point(b));
+                let (ts, ps): (Vec<f64>, Vec<[f64; 2]>) = if pa.y == pb.y {
+                    assert!(pa.x < pb.x);
+                    let (v, side) = if pa.y == 0.0 { (v0, near) } else { (v1, away) };
+                    let start = if pa.y == 0.0 { 1000.55 } else { left[0] };
+                    let u = [start, 1003.15, 1004.45, 1005.75];
+                    (side.iter().zip(u))
+                        .map(|(&(s, dv), u)| (a + (b - a) * s, [u, v + dv]))
+                        .unzip()
+                } else {
+                    assert!(pb.y < pa.y);
+                    let (u, corner) = if pa.x == 0.0 {
+                        (right, -1.6e-9)
+                    } else {
+                        (left, 8.7e-8)
+                    };
+                    let v = [v1 + corner, 0.5 * (v0 + v1) - 4.9e-8, v0];
+                    let ts = [a, 0.5 * (a + b), b];
+                    (ts.iter().zip(u.iter().zip(v)))
+                        .map(|(&t, (&u, v))| (t, [u, v]))
+                        .unzip()
+                };
+                ru.geom = UseGeom::Pcurve {
+                    curve: polyline(&ts, ps),
+                    interval: Extent1d::new(a, b).unwrap(),
+                };
+            }
+        }
+    }
+    lean(&mut d, 1_048_576.0);
+    let b = d.finish(&doc).unwrap().0;
+    let v = enclose_volume(&b, 1e-3, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert_eq!(v.settle, Settle::Reached, "{v:?}");
+    assert!(v.holds(157.5) && v.cells < 2000, "{v:?}");
+}
+
+/// A trim on a crease costs no more for the control points it has there.
+#[test]
+fn a_trim_of_many_points_on_a_crease_takes_few_cells() {
+    let body = Body {
+        size: [4.0, 5.0, 6.0],
+        rows: vec![
+            [1000.0, -4.0, 0.0],
+            [1004.0, 0.0, 0.0],
+            [1004.25, 0.125, 0.0],
+        ],
+        closed: false,
+        u0: 1004.0,
+        trim: (0..15).map(|i| (f64::from(i) / 14.0, 0.0)).collect(),
+        both: false,
+    };
+    let mut d = body.draft();
+    lean(&mut d, 0.0);
+    let b = d.finish(&Document::default()).unwrap().0;
+    let v = enclose_volume(&b, 1e-7, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert_eq!(v.settle, Settle::Reached, "{v:?}");
+    assert!(v.holds(157.5) && v.cells < 200, "{v:?}");
 }
 
 /// Case 3: past the cut a strip was read by the last span's formula continued.
