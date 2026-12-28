@@ -1916,7 +1916,8 @@ fn a_full_round_beside_a_fin_rounds_it_at_every_size() {
 /// Check the actual polyline indices independently of the volume and closure
 /// checks. At an offset seam the distance *along* the side can exceed the
 /// resolution even though the gap across it is much smaller (#644). The side is
-/// one edge, or two that meet at the contact where the seam is further from it.
+/// one edge, or two that meet: at the contact where the seam is further from it, or at
+/// the seam's own vertex, which is then one node of both (PF11009).
 fn check_rim_node(mesh: &scx_tess::Mesh, seam: Point3, side: [Point3; 2], zone: f64, what: &str) {
     let point = |i: u32| mesh.positions[i as usize];
     let lies = |p: Point3| (p.x - side[0].x).abs() <= zone && (p.z - side[0].z).abs() <= zone;
@@ -1941,8 +1942,18 @@ fn check_rim_node(mesh: &scx_tess::Mesh, seam: Point3, side: [Point3; 2], zone: 
         assert!(shared.is_empty(), "{what}: bridged clearance");
         return;
     }
-    assert_eq!(shared.len(), 1, "{what}: plate edge at {seam:?}");
-    let (line, v) = shared[0];
+    assert!(!shared.is_empty(), "{what}: plate edge at {seam:?}");
+    let v = shared[0].1;
+    let one = shared.iter().all(|&(_, i)| i == v);
+    let ended = shared.iter().all(|(l, _)| {
+        let ends = [l.points[0], *l.points.last().unwrap()];
+        ends.iter().filter(|&&i| i == v).count() == 1
+    });
+    assert!(
+        one && (shared.len() == 1 || shared.len() == lines.len() && ended),
+        "{what}: plate edge at {seam:?}: {:?}",
+        shared.iter().map(|(l, i)| (l.edge, *i)).collect::<Vec<_>>()
+    );
     assert!(
         mesh.edges
             .iter()
@@ -1950,11 +1961,19 @@ fn check_rim_node(mesh: &scx_tess::Mesh, seam: Point3, side: [Point3; 2], zone: 
         "{what}: unshared seam {v}"
     );
     let gap = (point(v).x - side[0].x).abs();
-    assert!(
-        gap <= line.chord.mm() && line.chord.mm() <= zone,
-        "{what}: gap {gap}, charged {:?}",
-        line.chord
-    );
+    for (line, _) in shared {
+        // a line's chord is charged for a vertex inside it, not for its own end's place
+        let charged = line.chord.mm();
+        assert!(
+            if ended {
+                gap <= zone && charged == 0.0
+            } else {
+                gap <= charged && charged <= zone
+            },
+            "{what}: gap {gap}, charged {:?}",
+            line.chord
+        );
+    }
 }
 
 /// A quarter-round reaches the side exactly. Its annular volume is the
