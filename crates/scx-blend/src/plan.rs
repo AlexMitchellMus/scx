@@ -58,11 +58,12 @@ use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{DecisionSite, Owed, Proofs};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
 use scx_num::tol::within_contact_tol;
 use scx_num::units::Length;
-use scx_surface::blend::{Section, Side};
+use scx_surface::blend::{EndWall, Section, Side};
 
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -1268,7 +1269,7 @@ fn onto_ends(
                     && splits(body, run, v, &l)
                     && !(run.stops() && cap_cuts(body, run, v, &l)))
                 || (rolls(l.end(), &mid)
-                    && mid_link(body, run, v, &l)
+                    && mid_link(body, run, v, &l, budget, stop)?
                     && holds_ball(body, run, &l, scale, bend_of, budget, stop)?))
         {
             more.push(l);
@@ -1386,7 +1387,7 @@ fn read_onto_ends(
         // march read the crossing itself (the foot's round a net): [`onto_ends`]' first gate
         let to_cap = rims.rolls_to_end(run.at_vertex(body, vertex), vertex)
             && before_cap(body, run, vertex, l);
-        let held = mid_link(body, run, vertex, l)
+        let held = mid_link(body, run, vertex, l, budget, stop)?
             && holds_ball(body, run, l, scale, bend_of, budget, stop)?;
         if !to_cap && !held {
             continue;
@@ -1493,35 +1494,100 @@ fn before_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
 /// is not at `v`, it lies between two surfaces (a seam of one surface is no roll-on), and the
 /// crossing lies short of the End's plane through `v`, so the ball rolls on over it onto the
 /// face beyond before the cap.
-fn mid_link(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
+fn mid_link(
+    body: &Brep,
+    run: &Run,
+    v: VertexId,
+    l: &Leave,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
     if body.edge(l.edge()).is_none_or(|g| g.ends().contains(&v)) {
-        return false;
+        return Ok(false);
     }
     let from = run.faces().get(l.rail()).and_then(|&f| body.face(f));
     if from.is_none_or(|f| {
         body.face(l.onto())
             .is_none_or(|g| g.surface() == f.surface())
     }) {
-        return false;
+        return Ok(false);
     }
     let tol = body.resolution().approx().mm();
-    ahead_of_cap(body, run, v, l).is_some_and(|ahead| ahead.lo > tol)
-        || inside_end_faces(body, run, v, l, tol)
+    Ok(
+        ahead_of_cap(body, run, v, l).is_some_and(|ahead| ahead.lo > tol)
+            || inside_end_faces(body, run, v, l, tol, budget, stop)?,
+    )
 }
 
-/// Row `PF4360` (the pin's #31876, `support_plan`): whether the smooth crossing `l` of a
-/// rail of `run` lies short of the end faces at `v` where the end faces cut the round there:
-/// the faces at `v` other than the run's own, each a plane with the crossing on its material
-/// side by more than `tol`. An end face slanted to the edge leaves a rail's crossing behind
-/// the End's plane square to the edge ([`ahead_of_cap`]) while the ball still rolls on over
-/// the seam before the end face cuts it.
-fn inside_end_faces(body: &Brep, run: &Run, v: VertexId, l: &Leave, tol: f64) -> bool {
-    end_planes(body, run, v, l).is_some_and(|planes| {
-        planes.iter().all(|end| {
-            end.is_past(lifted(l.point()), stands_within(run, l), tol)
-                && section_clear(run, l, (end.origin, end.normal), tol)
-        })
-    })
+/// Rows `PF4360` (the pin's #31876, `support_plan`), `PF11516`: whether the smooth crossing `l`
+/// of a rail of `run` lies short of the end faces at `v` where the end faces cut the round there:
+/// the faces at `v` other than the run's own, each a plane or a cylinder with the crossing on its
+/// material side by more than `tol`. An end face slanted to the edge leaves a rail's crossing
+/// behind the End's plane square to the edge ([`ahead_of_cap`]) while the ball still rolls on
+/// over the seam before the end face cuts it. A NURBS face is the plane or cylinder it is proved
+/// to be, held `tol` farther off.
+#[allow(clippy::too_many_arguments)]
+fn inside_end_faces(
+    body: &Brep,
+    run: &Run,
+    v: VertexId,
+    l: &Leave,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let Some(cut) = end_faces(body, run, v, l) else {
+        return Ok(false);
+    };
+    for (f, inward) in cut {
+        let read = match crate::flat::read_as(body, f, tol, budget, stop) {
+            Ok(read) => read,
+            Err(crate::flat::Halt::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+            Err(crate::flat::Halt::Stopped) => return Err(PlanError::Stopped),
+        };
+        let Some(surface) = read else {
+            return Ok(false);
+        };
+        let net = body
+            .face(f)
+            .is_some_and(|g| matches!(g.surface(), Surface::Nurbs(_)));
+        let clear = if net { 2.0 * tol } else { tol };
+        let p = lifted(l.point());
+        let held = match &surface {
+            Surface::Plane(_) => EndPlane::of(&surface, inward).is_some_and(|end| {
+                let wall = EndWall::Plane {
+                    origin: end.origin,
+                    out: end.normal,
+                };
+                end.is_past(p, stands_within(run, l), clear) && section_clear(run, l, &wall, clear)
+            }),
+            Surface::Cylinder(c) => {
+                let (origin, axis) = (c.frame().origin(), (*c.frame().z()).map(Ivl::from));
+                let radius = c.radius().mm();
+                // the surface's normal is out of the material but where the face looks inward
+                let within = (c.sense() == Sense::Forward) != inward;
+                let off =
+                    (p - lifted(origin)).cross(axis).norm() / axis.norm() + stands_within(run, l);
+                let short = if within {
+                    (off + Ivl::from(clear)).hi < radius
+                } else {
+                    (off - Ivl::from(clear)).lo > radius
+                };
+                let wall = EndWall::Cylinder {
+                    origin,
+                    axis,
+                    radius,
+                    within,
+                };
+                short && section_clear(run, l, &wall, clear)
+            }
+            _ => false,
+        };
+        if !held {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The plane of an end face, as [`end_planes`] reads it.
@@ -1561,8 +1627,9 @@ impl EndPlane {
 }
 
 /// The end faces at `v` of `run`, as [`inside_end_faces`] reads them: the faces there other
-/// than the run's own and the one `l` rolls onto, each a plane; `None` where there are none or one is not a plane.
-fn end_planes(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<Vec<EndPlane>> {
+/// than the run's own and the one `l` rolls onto, each with whether its surface's normal points
+/// into the material; `None` where there are none.
+fn end_faces(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<Vec<(FaceId, bool)>> {
     let vertex = body.vertex(v)?;
     let mut cut = Vec::new();
     for e in vertex.edges() {
@@ -1575,13 +1642,17 @@ fn end_planes(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<Vec<EndP
     if cut.is_empty() {
         return None;
     }
-    let mut planes = Vec::with_capacity(cut.len());
-    for f in cut {
-        let face = body.face(f)?;
-        let inward = face.shell(FaceSide::Front).region().is_solid();
-        planes.push(EndPlane::of(face.surface(), inward)?);
-    }
-    Some(planes)
+    cut.into_iter()
+        .map(|f| Some((f, body.face(f)?.shell(FaceSide::Front).region().is_solid())))
+        .collect()
+}
+
+/// [`end_faces`]' planes; `None` where one is not a plane.
+fn end_planes(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<Vec<EndPlane>> {
+    end_faces(body, run, v, l)?
+        .into_iter()
+        .map(|(f, inward)| EndPlane::of(body.face(f)?.surface(), inward))
+        .collect()
 }
 
 /// Row `PF4949` (the pin's #29742): the one end face that cuts the round of `run` at its end
@@ -1698,8 +1769,8 @@ fn end_reach(body: &Brep, run: &Run, v: VertexId, l: &Leave, scale: f64) -> Opti
 }
 
 /// Row `PF4360` (the pin's `seam_cut`, its G6 and run-out gates): whether the section of
-/// `run` at the crossing `l` lies wholly behind the end plane, a point on it and its outward
-/// normal of any length, by more than `tol`. An end face that cuts that section, or passes within the
+/// `run` at the crossing `l` lies wholly on the material's side of the end face's `wall` by more
+/// than `tol`. An end face that cuts that section, or passes within the
 /// tolerance of it, ends the round before its ball rolls on over the seam, and nothing is
 /// rolled on.
 ///
@@ -1709,7 +1780,7 @@ fn end_reach(body: &Brep, run: &Run, v: VertexId, l: &Leave, scale: f64) -> Opti
 /// The decision site [`Owed::EndReads`]: shown over the crossing's whole stretch of the run on
 /// one branch of stations, and `false` where that is not enclosed; under `Proofs::Sample` read
 /// at its middle.
-fn section_clear(run: &Run, l: &Leave, plane: (Point3, Vec3<Ivl>), tol: f64) -> bool {
+fn section_clear(run: &Run, l: &Leave, wall: &EndWall, tol: f64) -> bool {
     let blend = run.blend();
     let [r0, r1] = blend.supports();
     let at = |t: f64| {
@@ -1722,7 +1793,7 @@ fn section_clear(run: &Run, l: &Leave, plane: (Point3, Vec3<Ivl>), tol: f64) -> 
         return false;
     };
     if ends_read(run.proofs()).is_some() {
-        return blend.section_behind(&mid, plane, tol);
+        return blend.section_behind(&mid, wall, tol);
     }
     // a stretch of one value is widened: the enclosure is over a stretch
     let (a, b) = if a < b {
@@ -1733,7 +1804,7 @@ fn section_clear(run: &Run, l: &Leave, plane: (Point3, Vec3<Ivl>), tol: f64) -> 
     let (Some(lo), Some(hi)) = (at(a), at(b)) else {
         return false;
     };
-    blend.section_behind_over([a, b], &mid, [&lo, &hi], plane, tol)
+    blend.section_behind_over([a, b], &mid, [&lo, &hi], wall, tol)
 }
 
 /// Whether the face the crossing `l` rolls onto holds a ball of radius `scale` there: it
