@@ -288,7 +288,7 @@ fn stitched_on(
         let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
         if !faces.is_empty() {
             // a body of its own, so its first piece: it keeps its ids and its features
-            let (sheet, _) = crate::single::piece(body, &faces, true, true, cx)
+            let (sheet, _) = crate::single::piece(body, &faces, true, true, &mut |_| Ok(()), cx)
                 .map_err(|e| e.of_sheet(Operand::from_raw(i)))?;
             *c = Some(sheet);
         }

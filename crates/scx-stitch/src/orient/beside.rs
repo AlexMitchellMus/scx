@@ -35,14 +35,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_base::union_find;
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Draft, EdgeShape, Entity, FaceId, RegionId, ShellId, ShellRecord, VertexId};
+use scx_brep::{
+    Brep, Draft, Drafting, EdgeShape, Entity, Face, FaceId, RegionId, ShellId, ShellRecord,
+    VertexId,
+};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::units::Resolution;
 
 use super::fill::{connected, is_sheet};
 use super::loose::{Loose, box_floor, place_of};
-use super::{Plan, Unit, finish_defect, label, lost, paid_box, pay, pay_face, unit_alone};
+use super::{Plan, Unit, finish_defect, label, lost, paid_box, pay, pay_face, pay_new, unit_alone};
 use crate::error::{NestingPending, StitchError, StitchUnsupported, too_large};
 use crate::report::Left;
 use crate::stitch::Build;
@@ -108,7 +111,7 @@ fn closed_sheets(
 ) -> Result<(Vec<FaceId>, Vec<Unit>), StitchError> {
     let mut set = connected(d, budget, stop)?;
     let mut sets: BTreeMap<usize, Set> = BTreeMap::new();
-    for f in d.faces().map(scx_brep::Face::id) {
+    for f in d.faces().map(Face::id) {
         step(budget, stop)?;
         let s = sets
             .entry(union_find::root(&mut set, f.index()))
@@ -167,7 +170,7 @@ pub(crate) fn rims(
     Ok(Some(out))
 }
 
-fn two_sided(f: &scx_brep::Face<'_, scx_brep::Finished>) -> bool {
+fn two_sided(f: &Face<'_, scx_brep::Finished>) -> bool {
     let [front, back] = f.record().sides;
     front != back
 }
@@ -201,13 +204,14 @@ fn solid_part<'a>(
         .collect();
     let faces: Vec<FaceId> = solid
         .faces()
-        .map(scx_brep::Face::id)
+        .map(Face::id)
         .filter(|f| of.contains(&union_find::root(&mut set, f.index())))
         .collect();
     for &f in &faces {
         pay_face(solid.face(f).ok_or_else(lost)?.record(), budget, cx.stop)?;
     }
-    let (part, _) = crate::single::piece(solid, &faces, false, true, cx)?;
+    let mut read = |f: Face<'_, Drafting<'_>>| pay_new(f, budget, cx.stop);
+    let (part, _) = crate::single::piece(solid, &faces, false, true, &mut read, cx)?;
     Ok(Cow::Owned(part))
 }
 
@@ -735,7 +739,7 @@ fn nesting((operand, at): (scx_brep::Operand, Entity), why: NestingPending) -> S
 mod tests {
     use std::sync::Arc;
 
-    use super::super::ask_box;
+    use super::super::{ask_box, ask_read};
     use super::*;
     use scx_brep::op::PlainCx;
     use scx_brep::{
@@ -987,6 +991,75 @@ mod tests {
             let f = b.faces().next().unwrap();
             let got = paid_box(f, &mut Budget::new(whole), &Stop::new());
             assert!(got.unwrap().is_some());
+        }
+    }
+
+    /// A draft keeps nothing read of a face it is given: a face read before, put in one again, is
+    /// paid for as one never read, part by part, but for its outline. So is each copy made to be
+    /// asked by itself, before it is finished.
+    #[test]
+    fn a_copy_s_box_is_paid_for_before_the_copy_is_finished() {
+        let doc = Document::default();
+        let whole = |b: &Brep| {
+            let mut budget = Budget::unlimited();
+            let f = b.faces().next().unwrap();
+            assert!(paid_box(f, &mut budget, &Stop::new()).unwrap().is_some());
+            budget.used()
+        };
+        for (make, least) in [(thin_wave as fn() -> Brep, 3000), (drawn_square, 800)] {
+            let warm = make();
+            let whole = whole(&warm);
+            let source = warm.faces().next().unwrap();
+            let mut outline = Budget::unlimited();
+            pay_face(source.record(), &mut outline, &Stop::new()).unwrap();
+            let outline = outline.used();
+            // the charges for a new copy, the stop set at the `halt`th
+            let read = |halt: usize| {
+                let mut d = warm.edit();
+                let new = d.add_face(source.record().clone()).unwrap();
+                let (stop, mut asked) = (Stop::new(), Vec::new());
+                let mut budget = Budget::unlimited();
+                let got = ask_read(d.face(new).unwrap(), &mut |n| {
+                    asked.push(n);
+                    if asked.len() == halt {
+                        stop.set();
+                    }
+                    pay(n, &mut budget, &stop)
+                });
+                (asked, got)
+            };
+            let (asked, got) = read(0);
+            assert!(got.unwrap());
+            assert_eq!(asked.iter().sum::<usize>() as u64, whole - outline);
+            assert!(whole - outline >= least, "{whole} {outline}");
+            for halt in [1, asked.len()] {
+                let (some, got) = read(halt);
+                assert!(matches!(got, Err(StitchError::Cancelled)));
+                assert_eq!(some, asked[..halt]);
+            }
+
+            // the copy of a unit, and of a body's part: out at the new face, at the last charge too
+            let units = [Unit {
+                shell: ShellId::from_raw(0),
+                faces: vec![(source.id(), true)],
+            }];
+            let plan = Plan::trivial(1);
+            let alone = |b: &mut Budget| {
+                unit_alone(&warm, &units, 0, &plan, doc, b, &Stop::new()).map(drop)
+            };
+            let mut own = PlainCx::new();
+            let cx = own.cx(&doc);
+            let part = |b: &mut Budget| {
+                let mut read = |f: Face<'_, Drafting<'_>>| pay_new(f, b, cx.stop);
+                crate::single::piece(&warm, &[source.id()], false, true, &mut read, &cx).map(drop)
+            };
+            for limit in [outline, whole - 1] {
+                assert!(out_of(limit, alone) <= whole);
+                assert!(out_of(limit - outline, part) <= whole - outline);
+            }
+            let mut budget = Budget::new(whole - outline);
+            part(&mut budget).unwrap();
+            assert_eq!(budget.used(), whole - outline);
         }
     }
 

@@ -58,7 +58,8 @@ use scx_bodyq::{BodyqError, BodyqUnsupported};
 use scx_brep::op::{Cx, Scratch};
 use scx_brep::{
     Brep, Changes, Document, Draft, Drafting, EdgeId, EdgeShape, Entity, Face, FaceId, FaceRecord,
-    Operand, RegionId, ReverseError, ShellId, ShellRecord, TransformError, Use, UseGeom, VertexId,
+    Operand, RegionId, ReverseError, ShellId, ShellRecord, Stage, TransformError, Use, UseGeom,
+    VertexId,
 };
 use scx_curve::{Curve, Curve2};
 use scx_mass::{MassError, MassUnsupported, Sign, solid_sign};
@@ -717,17 +718,41 @@ fn ask_box(
     ask: &mut dyn FnMut(usize) -> Result<(), StitchError>,
 ) -> Result<Option<Extent3d>, StitchError> {
     ask_face(face.record(), ask)?;
-    let uv = face.uv_box_by(|n| ask(usize::try_from(n).unwrap_or(usize::MAX)))?;
-    let Some(uv) = uv else { return Ok(None) };
-    let held = face.surface().box_work(uv);
-    if held > 0 {
-        ask(held)?;
+    if !ask_read(face, ask)? {
+        return Ok(None);
     }
     Ok(face.bounding_box())
 }
 
+/// Pays for what the first read of the box of `face`, one just put in a draft, does: a draft keeps
+/// nothing read of the record it is given, and finishing it, or the first question about the body,
+/// may ask the box of every face.
+fn pay_new<S: Stage>(
+    face: Face<'_, S>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), StitchError> {
+    ask_read(face, &mut |n| pay(n, budget, stop)).map(drop)
+}
+
+/// Asks for all of a box but the outline: the boundary in uv, read here part by part, and what the
+/// surface holds over it. Whether there is a box to read.
+fn ask_read<S: Stage>(
+    face: Face<'_, S>,
+    ask: &mut dyn FnMut(usize) -> Result<(), StitchError>,
+) -> Result<bool, StitchError> {
+    let uv = face.uv_box_by(|n| ask(usize::try_from(n).unwrap_or(usize::MAX)))?;
+    let Some(uv) = uv else { return Ok(false) };
+    let held = face.surface().box_work(uv);
+    if held > 0 {
+        ask(held)?;
+    }
+    Ok(true)
+}
+
 /// The trial body's unit `k` alone, its material on its outward side: a body for
-/// nesting, and its solid region. All it copies is paid for first.
+/// nesting, and its solid region. All it copies is paid for first, and each new face's box before
+/// the body is finished.
 fn unit_alone(
     body: &Brep,
     units: &[Unit],
@@ -779,7 +804,8 @@ fn unit_alone(
         } else {
             [outer, inner]
         };
-        d.add_face(rec).map_err(too_large)?;
+        let new = d.add_face(rec).map_err(too_large)?;
+        pay_new(d.face(new).ok_or_else(lost)?, budget, stop)?;
     }
     let (alone, _) = d.finish(&doc).map_err(finish_defect)?;
     Ok((alone, region))
