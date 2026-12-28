@@ -674,6 +674,7 @@ mod spring_on_face;
 mod square_end_read;
 mod square_fill;
 mod stacked_splines;
+mod step_hole;
 mod stepped_arc_roll_over;
 mod stepped_chamfers;
 mod still_ball;
