@@ -524,6 +524,45 @@ pub(super) fn scan<T>(
     Ok(out)
 }
 
+fn shift_kept(
+    body: &Brep,
+    pick: (FaceId, Surface),
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Done<Moved>, OffsetError> {
+    super::stage(
+        cx,
+        budget,
+        |cx| {
+            scx_local::replace_faces(body, &[pick], cx)
+                .map(Done::kind)
+                .map_err(|e| match e {
+                    scx_local::LocalError::Stopped => OffsetError::Stopped,
+                    other => OffsetError::Local(other),
+                })
+        },
+        |done| Some(&done.report),
+    )
+}
+
+/// The one face that came of `id`. An edit's records can be long: each entry
+/// read is charged, and a stop ends the reading there.
+fn kept_alone(
+    done: &Done<Moved>,
+    id: FaceId,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<Option<FaceId>, OffsetError> {
+    let index = scan(cx, budget, |tick| {
+        let faces = &done.changes.faces;
+        faces.kept_index(|_| tick().ok_or(())).ok()
+    })?;
+    Ok(index.and_then(|index| {
+        let mut to = index.of(id);
+        to.next().filter(|_| to.next().is_none())
+    }))
+}
+
 // A cap and a side flat can cross their common chord in a single
 // edit. Keep the target planes together, including their chart frames.
 // Do not infer a flat from which of the two faces was picked first.
@@ -574,13 +613,12 @@ pub(super) fn paired(
     };
     let mut budget = cx.budget();
     let (left, right) = if a < z { (left, right) } else { (right, left) };
-    if left.1.cross(right.1).length() <= 64. * f64::EPSILON {
-        return Ok(None);
-    }
+    // An end and a side flat are never parallel. Two side flats can be.
+    let parallel = left.1.cross(right.1).length() <= 64. * f64::EPSILON;
     // At most one choice of end has its normal along the cylinder.
     // A failed construction is final. Only a declined plan can pass.
     for ((side, _, d), (end, _, _)) in [(&left, &right), (&right, &left)] {
-        if *d <= 0. {
+        if *d <= 0. || parallel {
             continue;
         }
         let single = super::Request::Supports(std::slice::from_ref(side));
@@ -589,6 +627,33 @@ pub(super) fn paired(
         })? {
             return Ok(Some(done));
         }
+    }
+    // Two side flats can also be independent. Close a disappearing
+    // one first. The other can itself run off the wall, so give it
+    // the same single-flat plan on the rejoined cylinder.
+    for ((side, _, d), (other, _, _)) in [(&left, &right), (&right, &left)] {
+        if *d <= 0. || scan(cx, &mut budget, |tick| flat::apart(b, side, other, tick))?.is_none() {
+            continue;
+        }
+        let single = |body: &Brep, pick: &(FaceId, Surface), cx: &mut Cx<'_>| {
+            let one = super::Request::Supports(std::slice::from_ref(pick));
+            recess(body, pick.0, one, Some(&pick.1), cx)
+        };
+        let Some(healed) = cx.metered(&mut budget, |cx| single(b, side, cx))? else {
+            return Ok(None);
+        };
+        let id = kept_alone(&healed, other.0, cx, &mut budget)?;
+        let pick = (id.ok_or_else(|| super::topology(&ids))?, other.1.clone());
+        let next = match cx.metered(&mut budget, |cx| single(&healed.body, &pick, cx))? {
+            Some(moved) => moved,
+            None => shift_kept(&healed.body, pick, cx, &mut budget)?,
+        };
+        let mut done = healed.then(next);
+        done.report = Report {
+            work: budget.used(),
+            ..done.report
+        };
+        return Ok(Some(done));
     }
     Ok(None)
 }
@@ -873,19 +938,7 @@ fn with_cap(
             let [e] = kept.as_slice() else {
                 return Err(super::topology(&[id, *end]));
             };
-            let shifted = super::stage(
-                cx,
-                &mut budget,
-                |cx| {
-                    scx_local::replace_faces(&healed.body, &[(*e, target.clone())], cx)
-                        .map(Done::kind)
-                        .map_err(|e| match e {
-                            scx_local::LocalError::Stopped => OffsetError::Stopped,
-                            other => OffsetError::Local(other),
-                        })
-                },
-                |done| Some(&done.report),
-            )?;
+            let shifted = shift_kept(&healed.body, (*e, target.clone()), cx, &mut budget)?;
             healed = healed.then(shifted);
         }
         if let Some(flat::Event::Gone(left)) = event {
@@ -1461,6 +1514,48 @@ mod tests {
         units::Length,
         vector3d::{Point3, Vec3},
     };
+
+    /// Finding a face again after the first of two steps ends at the entry a stop comes on, and at
+    /// the one a grant ends on.
+    #[test]
+    fn a_stop_ends_the_reading_of_a_step_s_records_where_it_comes() {
+        use scx_num::budget::{Budget, Stop};
+        let doc = Document::default();
+        let body = scx_make::block(
+            &Frame::WORLD,
+            [Length::from_mm(10.); 3],
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let id = body.faces().next().unwrap().id();
+        let mut changes = scx_brep::Changes::default();
+        changes.faces.removed = (100..140).map(FaceId::from_raw).collect();
+        let done = Done::<Moved>::new(body, changes, Report::empty(0));
+        let read = |grant: u64, stopped: bool| {
+            let stop = Stop::new();
+            if stopped {
+                stop.set();
+            }
+            let settings = scx_brep::op::Settings::new();
+            let mut scratch = scx_brep::op::Scratch::new();
+            let trace = scx_brep::op::NoTrace;
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &trace);
+            let mut budget = Budget::new(grant);
+            let out = kept_alone(&done, id, &mut cx, &mut budget);
+            (out, budget.used())
+        };
+        let (out, used) = read(40, false);
+        assert!(matches!(out, Ok(Some(f)) if f == id));
+        assert_eq!(used, 40);
+        for grant in 0..40 {
+            let (out, _) = read(grant, false);
+            assert!(matches!(out, Err(OffsetError::Exhausted)), "{grant}");
+        }
+        let (out, used) = read(40, true);
+        assert!(matches!(out, Err(OffsetError::Stopped)));
+        assert_eq!(used, 0);
+    }
 
     #[test]
     fn an_inward_section_must_match_the_clearance_plane() {

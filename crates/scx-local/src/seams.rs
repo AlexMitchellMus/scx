@@ -107,8 +107,10 @@ fn fixed_rulings<'a>(
 
 /// A cone can have a different radius at each junction. The same
 /// angular discrepancy must be within tolerance at both, regardless
-/// of loop order. Keep the ray from the wider end.
-fn common_ray(a: (Vec3, f64), b: (Vec3, f64), tol: f64) -> Option<(Vec3, f64)> {
+/// of loop order. Keep the ray from the wider end. A moved wall takes this
+/// ray for its seam; without one it keeps its own.
+#[must_use]
+pub fn common_ray(a: (Vec3, f64), b: (Vec3, f64), tol: f64) -> Option<(Vec3, f64)> {
     let wide = if a.1 >= b.1 { a } else { b };
     ((a.0 - b.0).length() * wide.1 <= tol).then_some(wide)
 }

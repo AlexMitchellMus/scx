@@ -700,6 +700,7 @@ impl<'m> Reader<'m> {
         for (fid, k, fi) in listed {
             let mut rec = Recognize {
                 accuracy,
+                hull: None,
                 budget: &mut budget,
                 stop: cx.stop,
             };

@@ -24,22 +24,22 @@ pub(super) struct Target {
 }
 
 /// `a . b`, rounded outward.
-fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
+pub(super) fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
     let ([x, y, z], [u, v, w]) = (a, b);
     x * u + y * v + z * w
 }
 
 /// `a - b`, rounded outward.
-fn apart(a: [f64; 3], b: [f64; 3]) -> [Ivl; 3] {
+pub(super) fn apart(a: [f64; 3], b: [f64; 3]) -> [Ivl; 3] {
     let gap = |a: f64, b: f64| Ivl::from(a) - Ivl::from(b);
     [gap(a[0], b[0]), gap(a[1], b[1]), gap(a[2], b[2])]
 }
 
-fn xyz(p: Point3) -> [f64; 3] {
+pub(super) fn xyz(p: Point3) -> [f64; 3] {
     [p.x, p.y, p.z]
 }
 
-fn exact(v: Vec3) -> [Ivl; 3] {
+pub(super) fn exact(v: Vec3) -> [Ivl; 3] {
     [v.x, v.y, v.z].map(Ivl::from)
 }
 

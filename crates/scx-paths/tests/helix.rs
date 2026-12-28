@@ -193,6 +193,131 @@ fn a_coil_and_a_screw_are_boxed_to_their_closed_forms() {
     }
 }
 
+/// #739, the long-screw table. The chart at a flat root used to run out of strip
+/// subdivisions at 16 turns, even though the body passed the full check.
+mod long_thread {
+    use super::*;
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_check::{Class, Contacts, Scope, check, contract};
+    use scx_num::cert::Proofs;
+
+    fn row(profile: &Region, pitch: f64, turns: f64, groove: Option<f64>) {
+        let doc = doc();
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let case = format!("{turns} turns, pitch {pitch}, groove {groove:?}, {proofs:?}");
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let coil = sweep_helix(
+                profile,
+                &meridian(),
+                Point3::ORIGIN,
+                z(),
+                &helix(pitch, turns, &[]),
+                cx,
+            )
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+            .body;
+            let angle = TAU * turns;
+            let (body, want) = if let Some(moment) = groove {
+                let h = pitch * turns + 4.0;
+                let bar = scx_make::cylinder(&xy(), Length::from_mm(6.0), Length::from_mm(h), cx)
+                    .unwrap();
+                let cut = boolean(&bar.body, &coil, BooleanOp::Subtract, cx)
+                    .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                (cut.body, 36.0 * PI * h - angle * moment)
+            } else {
+                (coil, angle * 5.5)
+            };
+            let full = check(&body, cx, Scope::Full).unwrap();
+            assert_eq!(full.class, Class::Solid, "{case}");
+            assert!(
+                full.is_clean(),
+                "{case}: {:?} {:?}",
+                full.list,
+                full.undecided
+            );
+            let certified = contract(&body, cx, Contacts::Manifold)
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+                .volume();
+            assert!(
+                certified.lo > 0.0 && certified.lo <= want && want <= certified.hi,
+                "{case}: {certified:?} must contain {want}"
+            );
+            let v = scx_mass::volume(
+                &body,
+                RelAccuracy::new(1e-9).unwrap(),
+                cx.scratch,
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .unwrap();
+            near(v.value, want, 1e-8, &case);
+        }
+    }
+
+    fn coils(pitch: f64) {
+        let square = square_at((5.5, 0.5), 0.5);
+        for turns in [3.0, 15.0, 15.9, 16.0, 16.1, 20.0, 40.0] {
+            row(&square, pitch, turns, None);
+        }
+    }
+
+    #[test]
+    fn close_turns() {
+        coils(1.5);
+    }
+
+    #[test]
+    fn two_mm_pitch() {
+        coils(2.0);
+    }
+
+    #[test]
+    fn wide_turns() {
+        coils(5.0);
+    }
+
+    #[test]
+    fn two_hundred_turns() {
+        row(&square_at((5.5, 0.5), 0.5), 1.5, 200.0, None);
+    }
+
+    fn grooves(profile: &Region, moment: f64) {
+        for turns in [15.0, 20.0, 40.0] {
+            row(profile, 2.0, turns, Some(moment));
+        }
+    }
+
+    #[test]
+    fn square_groove() {
+        grooves(&square_at((5.5, 1.5), 0.5), 5.5);
+    }
+
+    fn v_groove(points: &[[f64; 2]], root: f64) {
+        let p = |[r, h]: [f64; 2]| Point2::new(r, h);
+        let sides = points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .map(|(&a, &b)| Segment::line(p(a), p(b)))
+            .collect();
+        let profile = Region::new(sides, Vec::new(), doc().resolution()).unwrap();
+        // Only 5 <= r <= 6 is in the bar. Integrate (5+x) times the linear width
+        // root + x (1.6-root)/1.5 for x = r-5 from 0 to 1.
+        grooves(&profile, 5.5 * root + (17.0 / 6.0) * (1.6 - root) / 1.5);
+    }
+
+    #[test]
+    fn flat_root() {
+        v_groove(&[[5.0, 0.9], [6.5, 0.2], [6.5, 1.8], [5.0, 1.1]], 0.2);
+    }
+
+    #[test]
+    fn sharp_root() {
+        v_groove(&[[5.0, 1.0], [6.5, 0.2], [6.5, 1.8]], 0.0);
+    }
+}
+
 /// The square `[10, 12] x [0, 2]` screwed five turns at pitch 4 (its walls are lines carried
 /// by a screw with no law, affine along `v`: SD221) holds its closed forms at a loose and a
 /// tight accuracy, each miss within the accuracy and within the reported error. Per unit of

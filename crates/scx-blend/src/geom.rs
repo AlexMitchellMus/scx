@@ -3921,7 +3921,7 @@ fn ready(
             Some(CornerKind::End(EndKind::RunsOut)) => {
                 // a ledge-class end (row PF6133) whose cap is not proved is refused by its end
                 // face, never cut by it instead
-                crate::free_cap::on_tangent_plane(body, plan, v, e)
+                crate::free_cap::on_tangent_plane(plan, v, e)
                     .map_err(|face| GeomError::EndPlane { edge: e, face })?;
                 if let Some(cap) = crate::corner::runout_cap(body, plan, v, e) {
                     // on a tangent plane the rails cross off the vertex's section (row PF6378)
@@ -3986,17 +3986,16 @@ fn ready(
             }
             // two rounds ending apart (row BL38b)
             // each round's cap is built into its wall where it has one (rows PF993, PF1018)
-            Some(CornerKind::Turn) => {
-                crate::free_cap::two_caps(body, plan, v).is_some_and(|caps| {
+            Some(CornerKind::Turn) => crate::free_cap::two_caps(body, plan, v, budget, stop)?
+                .is_some_and(|caps| {
                     *wall = caps.iter().find(|c| c.edge == e).and_then(|c| c.wall);
                     true
-                })
-            }
+                }),
             // three chords or chamfers at a saddle vertex, each ending apart on its free cap
             // before their mitre (rows PF5183, PF5184)
             Some(CornerKind::Meet {
                 bend: Some(crate::Bend::Concave),
-            }) => crate::saddle_mitre::mitred(body, plan, v).is_some(),
+            }) => crate::saddle_mitre::mitred(body, plan, v, budget, stop)?.is_some(),
             _ => false,
         };
     }

@@ -180,6 +180,18 @@ impl Ser {
         }
     }
 
+    /// The part common to `self` and `o`, two enclosures of one series, coefficient by
+    /// coefficient; `None` where some two stand apart. An end that is not a number bounds nothing.
+    pub(super) fn common(mut self, o: Self) -> Option<Self> {
+        for (x, y) in self.c.iter_mut().zip(o.c).take(self.n.min(o.n)) {
+            if x.hi < y.lo || y.hi < x.lo {
+                return None;
+            }
+            *x = x.narrowed(y);
+        }
+        Some(self)
+    }
+
     /// Every coefficient finite.
     pub(super) fn is_finite(&self) -> bool {
         self.c.iter().take(self.n).all(|x| x.is_finite())
@@ -664,6 +676,36 @@ mod tests {
             assert_eq!(x.sqrt(), expected);
             assert_eq!(x.scaled(zero()), Ser::constant(zero()).to_order(n));
         }
+    }
+
+    /// Two enclosures of one series meet term by term over the orders both hold, the rest the
+    /// first's; where one term of theirs has no value in common, the series have none.
+    #[test]
+    fn the_common_part_of_two_series_is_term_by_term() {
+        let x = |lo: f64, hi: f64| Ivl::new(lo, hi);
+        let a = Ser::of([
+            x(0.0, 2.0),
+            x(1.0, 3.0),
+            x(-1.0, 1.0),
+            zero(),
+            zero(),
+            zero(),
+        ]);
+        let b = Ser::of([
+            x(1.0, 4.0),
+            x(0.0, 1.0),
+            x(2.0, 3.0),
+            zero(),
+            zero(),
+            zero(),
+        ]);
+        let c = a.common(b.to_order(2)).unwrap();
+        assert_eq!(
+            [c.c[0], c.c[1], c.c[2]],
+            [x(1.0, 2.0), x(1.0, 1.0), x(-1.0, 1.0)]
+        );
+        assert!(a.common(b).is_none(), "the third terms stand apart");
+        assert!(b.common(a).is_none());
     }
 
     /// `sqrt(1 + s)` and `1 / (2 + s)` against their closed series at a point.

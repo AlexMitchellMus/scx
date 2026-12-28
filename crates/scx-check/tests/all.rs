@@ -23,6 +23,7 @@ mod faces_cross_nurbs;
 mod faces_cross_periods;
 mod faces_cross_rail;
 mod faces_cross_resting_corner;
+mod faces_cross_screw_flank;
 mod faces_cross_shared;
 mod faces_cross_stalled_knot;
 mod faces_cross_turned_wall;

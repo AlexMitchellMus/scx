@@ -1060,6 +1060,7 @@ fn run_under(
             entity: body.entity,
             waits: Waits::OtherSurface,
         })?;
+        let mut hull = b.hull(body, cx.stop)?;
         for (k, shell) in body.shells.iter().enumerate() {
             let kept: Vec<_> = shell
                 .faces
@@ -1074,6 +1075,7 @@ fn run_under(
             for plan in kept {
                 let mut rec = geom::Recognize {
                     accuracy,
+                    hull: hull.as_mut(),
                     budget: &mut *work,
                     stop: cx.stop,
                 };
@@ -1096,6 +1098,7 @@ fn run_under(
             for w in &waiting {
                 let mut rec = geom::Recognize {
                     accuracy,
+                    hull: hull.as_mut(),
                     budget: &mut *work,
                     stop: cx.stop,
                 };
@@ -1104,6 +1107,7 @@ fn run_under(
             for (either, mid) in waiting.into_iter().zip(mids) {
                 let mut rec = geom::Recognize {
                     accuracy,
+                    hull: hull.as_mut(),
                     budget: &mut *work,
                     stop: cx.stop,
                 };
@@ -1335,6 +1339,39 @@ fn body_edges(ex: &Exchange, body: &ImportedBody) -> Vec<(u64, [u64; 2], bool)> 
         }
     });
     out
+}
+
+/// The `VERTEX_POINT`s the edges of the faces `kept` of `body` end at. Each of their loops is read
+/// once, however many of them it bounds; a loop only of faces not kept is not read.
+///
+/// # Errors
+///
+/// [`Stopped`](scx_num::budget::Stopped) once `stop` is set.
+fn edge_ends(
+    ex: &Exchange,
+    body: &ImportedBody,
+    kept: &BTreeSet<u64>,
+    stop: &Stop,
+) -> core::result::Result<BTreeSet<u64>, scx_num::budget::Stopped> {
+    let mut ends = BTreeSet::new();
+    let mut loops = BTreeSet::new();
+    // Whether the face is kept is asked first: a loop met on a dropped one is still to be read.
+    let wanted = |face, l| !stop.is_set() && kept.contains(&face) && loops.insert(l);
+    each_edge_loop(ex, body, wanted, |_, uses| {
+        for (i, &(ec, _)) in uses.iter().enumerate() {
+            if geom::poll(i, stop).is_err() {
+                return;
+            }
+            let at = ex.get(ec).and_then(|e| {
+                let p = e.record("EDGE_CURVE")?;
+                Some([p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?])
+            });
+            ends.extend(at.into_iter().flatten());
+        }
+    });
+    // A set stop stays set.
+    stop.check()?;
+    Ok(ends)
 }
 
 /// The points of the sides of a clamped B-spline surface whose control points are all one
@@ -1588,6 +1625,45 @@ impl Reading<'_> {
                 }
             }
         }
+    }
+
+    /// The hull of the solid `body` ([`geom::Hull`]), of the faces that are kept. `None` for a sheet,
+    /// which bounds nothing, and where a face is on a surface whose points do not hold it (any but
+    /// a plane or a B-spline of positive weights): a plane is then read as it was. Each surface is
+    /// read once, however many faces lie on it, and the reader keeps it for them.
+    fn hull(&mut self, body: &ImportedBody, stop: &Stop) -> Result<Option<geom::Hull>> {
+        if body.kind != SolidOrSheet::Solid {
+            return Ok(None);
+        }
+        let mut hull = geom::Hull::default();
+        let mut kept = BTreeSet::new();
+        for face in body.shells.iter().flat_map(|s| &s.faces) {
+            if self.joins.dropped.contains(&face.entity) {
+                continue;
+            }
+            stop.check().map_err(|_| BuildError::Cancelled)?;
+            kept.insert(face.entity);
+            // A surface that cannot be read refuses its face, and so the body, when it is made.
+            if hull.lacks(face.surface)
+                && let Ok(s) = self.reader.surface(face.surface)
+                && !hull
+                    .add(face.surface, &s, stop)
+                    .map_err(|_| BuildError::Cancelled)?
+            {
+                return Ok(None);
+            }
+        }
+        if !hull.has_nets() {
+            return Ok(None);
+        }
+        let ends = edge_ends(self.ex, body, &kept, stop).map_err(|_| BuildError::Cancelled)?;
+        for (i, v) in ends.into_iter().enumerate() {
+            geom::poll(i, stop).map_err(|_| BuildError::Cancelled)?;
+            if let Some(p) = self.vertex_at(v) {
+                hull.add_end(p);
+            }
+        }
+        Ok(Some(hull))
     }
 
     /// The shortest distance between the two vertices of an `EDGE_CURVE` of `body` that are
@@ -2942,5 +3018,45 @@ mod blocked_tests {
         let never = |e| panic!("{e:?} asked for");
         assert_eq!(blocked(vec![], (&list, &[]), never), None);
         assert_eq!(blocked(kept(), (&[], &[]), never), None);
+    }
+}
+
+#[cfg(test)]
+mod edge_ends_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use std::collections::BTreeSet;
+
+    use scx_num::budget::{Stop, Stopped};
+
+    use super::edge_ends;
+
+    /// A loop that bounds two faces, the first of them dropped, is read for the second: the ends of
+    /// its edges are the kept face's. A loop of no kept face gives none, and a set stop is passed on.
+    #[test]
+    fn a_loop_met_first_on_a_dropped_face_is_read_for_a_kept_one() {
+        // The cylinder's wall #25, and a face #901 before it in the shell on the same loop.
+        let text = include_str!("../tests/data/wall_edges_off.step");
+        let two = text.replace("(#25)", "(#901,#25)").replace(
+            "#25=ADVANCED_FACE('',(#24),#7,.T.);",
+            "#25=ADVANCED_FACE('',(#24),#7,.T.);\n#901=ADVANCED_FACE('',(#24),#7,.T.);",
+        );
+        let ex = scx_p21::parse(&two).unwrap().exchange;
+        let read = crate::read(&ex, &crate::ReadOptions::default()).unwrap();
+        let body = &read.bodies[0];
+        let faces: Vec<u64> = (body.shells.iter().flat_map(|s| &s.faces))
+            .map(|f| f.entity)
+            .collect();
+        assert_eq!(faces, [901, 25]);
+        let ends =
+            |kept: &[u64], stop: &Stop| edge_ends(&ex, body, &kept.iter().copied().collect(), stop);
+        let both = BTreeSet::from([12, 13]);
+        for kept in [&[25][..], &[901], &[901, 25]] {
+            assert_eq!(ends(kept, &Stop::new()), Ok(both.clone()), "{kept:?}");
+        }
+        assert_eq!(ends(&[], &Stop::new()), Ok(BTreeSet::new()));
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(ends(&[25], &stop), Err(Stopped));
     }
 }

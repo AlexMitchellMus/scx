@@ -94,7 +94,7 @@ use core::fmt;
 
 use scx_algo::krawczyk::{Invert, radii_in, scaled_contraction, solve4};
 use scx_curve::INNER_POLE_ZONE;
-use scx_num::budget::{Budget, Stop, Stopped};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{Basis, Owed};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -442,6 +442,16 @@ pub enum NetError {
         /// What is wrong with them.
         cause: SpanCause,
     },
+    /// Two enclosures of one span's sections, or one knot's, have no point in common, though
+    /// each is proved to hold them (`exact_controls`): a fault of this kernel. Where the span was
+    /// only proposed, to stand for others that are proved, those stay and nothing is refused.
+    EnclosuresApart {
+        /// The span's spine parameters (the knot's twice).
+        t: [f64; 2],
+    },
+    /// The budget ran out in the proof an edited net is coarsened by ([`BlendNet::edited`]). A
+    /// budget that runs out before it leaves spans [`Undecided::Budget`], and is no error.
+    Exhausted(Exhausted),
     /// The caller's stop flag was set.
     Stopped,
     /// A span of the pin's sampled fit under [`scx_num::Proofs::Defer`] whose estimate,
@@ -486,6 +496,8 @@ impl NetError {
             Self::Section(e) => e.kind(),
             Self::Net(e) => e.kind(),
             Self::Offset(e) => e.kind(),
+            Self::EnclosuresApart { .. } => ErrorKind::Defect,
+            Self::Exhausted(e) => e.kind(),
             Self::Stopped => ErrorKind::Cancelled,
         }
     }
@@ -506,6 +518,8 @@ impl NetError {
             Self::Ends { .. } => "blend_net_ends",
             Self::Offset(_) => "blend_net_offset",
             Self::Span { .. } => "blend_net_span",
+            Self::EnclosuresApart { .. } => "blend_net_enclosures_apart",
+            Self::Exhausted(e) => e.name(),
             Self::Stopped => "stopped",
             Self::Stalled { .. } => "blend_net_stalled",
         }
@@ -527,6 +541,10 @@ impl fmt::Display for NetError {
             Self::Joint { t } => {
                 write!(f, "the net across the rail joint at t = {t} is not proved")
             }
+            Self::EnclosuresApart { t: [a, b] } => write!(
+                f,
+                "two enclosures of the sections over t = [{a}, {b}] do not meet"
+            ),
             Self::EndSliver { t } => write!(
                 f,
                 "the run ends at t = {t} beside a knot of the spine, leaving a sliver span"
@@ -548,6 +566,7 @@ impl fmt::Display for NetError {
                     SpanCause::Weight(w) => write!(f, "has the weight {w}, not above zero"),
                 }
             }
+            Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
             Self::Stalled {
                 t: [a, b],
@@ -2119,19 +2138,70 @@ fn dot_ivl(a: [f64; 4], b: [Ivl; 4]) -> Ivl {
         .fold(Ivl::from(0.0), |s, (&x, y)| s + Ivl::from(x) * y)
 }
 
+/// How the radii of a round between a plane and a cylinder are enclosed ([`by_normals`]);
+/// every other blend is read one way.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Radii {
+    /// The feet less the centre, each enclosed for itself.
+    Apart,
+    /// The part common to [`Radii::Apart`] and `-r` times the feet's normals: only of a box
+    /// proved to hold the station's root, where both hold the sections.
+    Common,
+}
+
+/// Whether [`Radii::Common`] has a second enclosure to read: a circle of one radius between a
+/// plane and a cylinder. The plane's normal stands still there and the cylinder's only turns.
+///
+/// Read only where the plane's normal is nearer the cylinder's axis than square to it (a cap):
+/// a steep step's or side's round keeps the spans it had, whose contacts and trims other steps
+/// follow on from. A choice between two proved forms, not a bound: the limit is no term of one.
+fn by_normals(blend: &Blend, layout: Layout) -> bool {
+    layout == Layout::Arc
+        && matches!(blend.size(), Size::Constant(_))
+        && matches!(
+            blend.supports().each_ref().map(super::Support::surface),
+            [Surface::Plane(p), Surface::Cylinder(c)] | [Surface::Cylinder(c), Surface::Plane(p)]
+                if p.frame().z().as_vec().map(Ivl::from)
+                    .dot(c.frame().z().as_vec().map(Ivl::from))
+                    .square()
+                    .lo > 0.5
+        )
+}
+
 /// The control points of `layout` over the span `sol` is about, relative to `o`, enclosed
 /// (series in the spine parameter).
+///
+/// The radii to the feet of a ball of one radius are exactly `-r` times the two normals.
+/// Enclosing foot and centre apart loses their common travel along the spine, which for a small
+/// round can dwarf the radius; where the radius is near the cylinder's own the normals are the
+/// wider form. Both are series of the same points over the same box, each proved without the
+/// other, so each coefficient lies in the part common to its two enclosures. That part is never
+/// wider than [`Radii::Apart`]'s: a net certified by those alone is certified by it.
 fn exact_controls(
     blend: &Blend,
     layout: Layout,
     sol: &Solved,
     o: Vec3,
+    radii: Radii,
     memo: &mut SectionMemo,
 ) -> Result<Vec<Hom<Ser>>, smooth::Fail> {
-    match layout {
-        Layout::Smooth(n) => smooth::controls(blend, n, sol, o, memo),
-        _ => controls(layout, &sol.feet, o).ok_or(smooth::Fail::NoSeries),
+    if let Layout::Smooth(n) = layout {
+        return smooth::controls(blend, n, sol, o, memo);
     }
+    let mut q = controls(layout, &sol.feet, o).ok_or(smooth::Fail::NoSeries)?;
+    if radii == Radii::Common && by_normals(blend, layout) {
+        let Feet {
+            c, r, m: [m, n], ..
+        } = sol.feet;
+        let (p, h) = apex_by_normals(c - lifted::<Ser>(o), m, n, r);
+        // the feet themselves are read one way
+        if let Some(tip) = q.get_mut(1) {
+            for (x, y) in tip.iter_mut().zip(hom(p, h)) {
+                *x = x.common(y).ok_or(smooth::Fail::Apart)?;
+            }
+        }
+    }
+    Ok(q)
 }
 
 /// The station's series over a span: the feet's parameters, the feet and ball, the spine's
@@ -2432,7 +2502,7 @@ fn knot(
     } else {
         mitre::frame(blend, layout)
     };
-    knot_with(blend, layout, t, memo, how, frame.as_ref())
+    knot_with(blend, layout, t, memo, how, frame.as_ref(), Radii::Common)
 }
 
 fn knot_with(
@@ -2442,6 +2512,7 @@ fn knot_with(
     memo: &mut SectionMemo,
     how: How,
     frame: Option<&mitre::Mitre>,
+    radii: Radii,
 ) -> Result<Knot, NetError> {
     let proved = !how.samples();
     let (near, x, origin) = if proved {
@@ -2499,10 +2570,11 @@ fn knot_with(
             if a == Approach::Below { below } else { above },
             proved,
             frame,
+            radii,
             memo,
         )
     };
-    if let Some((q, after)) = side(Approach::Above) {
+    if let Some((q, after)) = side(Approach::Above)? {
         if !two {
             return Ok(Knot {
                 t,
@@ -2513,7 +2585,7 @@ fn knot_with(
                 q_below: None,
             });
         }
-        if let Some((q_below, before)) = side(Approach::Below) {
+        if let Some((q_below, before)) = side(Approach::Below)? {
             return Ok(Knot {
                 t,
                 x,
@@ -2526,6 +2598,9 @@ fn knot_with(
     }
     sampled_knot(blend, layout, &near, x, two, memo, how)
 }
+
+/// The control points on one side of a span end, and that side's derivatives.
+type SeriesSide = (Vec<Hom<f64>>, Side);
 
 /// One side of the span end at `t` (feet `x`) from the station's series on `approach`'s
 /// side: the control points and what the span on that side reads. A foot on one of `lines`
@@ -2547,26 +2622,41 @@ fn series_side(
     lines: Lines,
     proved: bool,
     frame: Option<&mitre::Mitre>,
+    radii: Radii,
     memo: &mut SectionMemo,
-) -> Option<(Vec<Hom<f64>>, Side)> {
+) -> Result<Option<SeriesSide>, NetError> {
     let ts = Ivl::from(t);
+    // about a point nothing is proved to stand at, two forms need not meet
+    let radii = if proved { radii } else { Radii::Apart };
     let ov = if proved {
-        station::over_met_on(blend, ts, approach, x, lines).ok()?
+        station::over_met_on(blend, ts, approach, x, lines).ok()
     } else {
-        point_over(blend, t, approach, x, lines)?
+        point_over(blend, t, approach, x, lines)
+    };
+    let Some(ov) = ov else {
+        return Ok(None);
     };
     // The foot box identifies the branch. Do not differentiate the
     // near-singular four-foot system to obtain an angle on that branch.
     let c = if let Some(frame) = frame {
-        frame.over(layout, [(ov.root, x, t); 2], ts, origin)?
+        let Some(c) = frame.over(layout, [(ov.root, x, t); 2], ts, origin) else {
+            return Ok(None);
+        };
+        c
     } else {
         let order = if proved {
             KNOT_ORDER
         } else {
             sampled_order(blend, layout)
         };
-        let sol = station_solved_on(blend, ts, approach, x, lines, &ov, order)?;
-        exact_controls(blend, layout, &sol, origin, memo).ok()?
+        let Some(sol) = station_solved_on(blend, ts, approach, x, lines, &ov, order) else {
+            return Ok(None);
+        };
+        match exact_controls(blend, layout, &sol, origin, radii, memo) {
+            Ok(c) => c,
+            Err(smooth::Fail::Apart) => return Err(NetError::EnclosuresApart { t: [t, t] }),
+            Err(smooth::Fail::NoSeries | smooth::Fail::Over) => return Ok(None),
+        }
     };
     let enclose = |c: &[Hom<Ser>]| Enclosed {
         origin,
@@ -2579,7 +2669,7 @@ fn series_side(
             .collect(),
     };
     if c.len() != layout.controls() {
-        return None;
+        return Ok(None);
     }
     let world = |h: &Hom<Ivl>| -> Hom<f64> {
         let [x, y, z, w] = h.map(Ivl::mid);
@@ -2588,13 +2678,13 @@ fn series_side(
     let e = enclose(&c);
     let q = e.q.iter().map(world).collect();
     let dq = e.dq.iter().map(world).collect();
-    Some((
+    Ok(Some((
         q,
         Side {
             dq,
             exact: proved.then_some(e),
         },
-    ))
+    )))
 }
 
 /// Whether some foot of `lines` stands on a knot line.
@@ -3229,6 +3319,9 @@ enum Cert {
     /// Over the allowance: the bound where one was reached (else infinite).
     Over(f64),
     Failed(Undecided),
+    /// Two enclosures of one section do not meet: the kernel's own fault
+    /// ([`NetError::EnclosuresApart`]).
+    Apart,
 }
 
 fn mag3(v: [Ivl; 3]) -> Ivl {
@@ -3403,7 +3496,16 @@ fn certify(
     memo: &mut SectionMemo,
 ) -> Cert {
     let frame = mitre::frame(blend, layout);
-    certify_with(blend, layout, [a, b], stored, allow, memo, frame.as_ref())
+    certify_with(
+        blend,
+        layout,
+        [a, b],
+        stored,
+        allow,
+        memo,
+        frame.as_ref(),
+        Radii::Common,
+    )
 }
 
 fn certify_with(
@@ -3414,6 +3516,7 @@ fn certify_with(
     allow: f64,
     memo: &mut SectionMemo,
     frame: Option<&mitre::Mitre>,
+    radii: Radii,
 ) -> Cert {
     if matches!(layout, Layout::Smooth(_)) && !smooth::has_series(blend) {
         return Cert::Failed(Undecided::NoSeries);
@@ -3454,10 +3557,11 @@ fn certify_with(
             }
             Err(cert) => return cert,
         };
-        match exact_controls(blend, layout, &sol, o, memo) {
+        match exact_controls(blend, layout, &sol, o, radii, memo) {
             Ok(c) => c,
             Err(smooth::Fail::NoSeries) => return Cert::Failed(Undecided::NoSeries),
             Err(smooth::Fail::Over) => return Cert::Over(f64::INFINITY),
+            Err(smooth::Fail::Apart) => return Cert::Apart,
         }
     };
     let h = Ivl::from(b.t) - Ivl::from(a.t);
@@ -5465,6 +5569,11 @@ fn decide(
             .map_or(SpanProof::Certified { bound: f64::NAN }, |x| {
                 x.unwrap_or(SpanProof::Certified { bound: f64::NAN })
             }),
+            Cert::Apart => {
+                return Err(NetError::EnclosuresApart {
+                    t: [p.lo.t, p.hi.t],
+                });
+            }
             Cert::Failed(why) => {
                 let s = sampled(blend, layout, &p.lo, &p.hi, memo, how);
                 if split(why, s) {
@@ -5611,6 +5720,12 @@ impl<'a> Spend<'a> {
         }
         !self.out
     }
+
+    /// Asks the stop flag, then charges one certificate: for a proof that has no unproven form.
+    fn pay(&mut self) -> Result<(), NetError> {
+        self.stop.check()?;
+        self.budget.charge(1).map_err(NetError::Exhausted)
+    }
 }
 
 /// What a span merged by [`collapse_pole_spans`] is decided against: the net's own.
@@ -5648,7 +5763,8 @@ impl Tight<'_> {
             Cert::Within(bound) | Cert::Refine { bound, .. } => {
                 Some(SpanProof::Certified { bound })
             }
-            Cert::Over(_) | Cert::Failed(_) => None,
+            // not laid: the spans it was to stand for keep their own certificates
+            Cert::Over(_) | Cert::Failed(_) | Cert::Apart => None,
         }
     }
 }
@@ -5699,7 +5815,8 @@ fn rail_pole(rows: &[Vec<Hom<f64>>]) -> bool {
 ///
 /// # Errors
 ///
-/// [`NetError::Stopped`] where the stop flag is set.
+/// [`NetError::Stopped`] where the stop flag is set, [`NetError::EnclosuresApart`] where a
+/// merged span's two enclosures have no common part.
 fn collapse_pole_spans(
     tight: &Tight<'_>,
     done: Vec<Laid>,
@@ -5731,6 +5848,8 @@ fn collapse_pole_spans(
             )
     };
     let mut stopped = false;
+    // the span whose two enclosures stand apart: a defect, so no merge is tried past it
+    let mut apart = None;
     // the spans merged so far, by their ends, and each kept end's neighbours
     let mut merged: BTreeMap<(usize, usize), Laid> = BTreeMap::new();
     let mut prev: Vec<usize> = (0..=n).map(|b| b.saturating_sub(1)).collect();
@@ -5745,6 +5864,9 @@ fn collapse_pole_spans(
             _ => false,
         },
         |m, k| {
+            if apart.is_some() {
+                return false;
+            }
             if stopped || spend.stop.is_set() {
                 stopped = true;
                 return false;
@@ -5789,6 +5911,10 @@ fn collapse_pole_spans(
                 };
                 match cert {
                     Cert::Within(bound) => Some(SpanProof::Certified { bound }),
+                    Cert::Apart => {
+                        apart = Some([a.t, b.t]);
+                        return false;
+                    }
                     Cert::Failed(Undecided::Budget) if unproven => {
                         let s = sampled(tight.blend, tight.layout, a, b, memo, tight.how);
                         (s <= allow).then_some(SpanProof::Unproven {
@@ -5822,6 +5948,9 @@ fn collapse_pole_spans(
             true
         },
     );
+    if let Some(t) = apart {
+        return Err(NetError::EnclosuresApart { t });
+    }
     if stopped {
         return Err(NetError::Stopped);
     }
@@ -6554,14 +6683,16 @@ impl BlendNet {
         if kept != n.joints || !at.iter().flat_map(|a| &a.inside).all(placed) {
             return Err(NetError::Parts(PartsCause::Joint));
         }
-        let bounds = n.proved(open, at.as_ref()).map_err(|e| match e {
-            // a joint with no crossing, cut support or enclosed sections to prove it by
-            NetError::Joint { t } => NetError::NotProved {
-                t: [t, t],
-                bound: f64::INFINITY,
-            },
-            e => e,
-        })?;
+        let bounds = n
+            .proved(open, at.as_ref(), Radii::Common, None)
+            .map_err(|e| match e {
+                // a joint with no crossing, cut support or enclosed sections to prove it by
+                NetError::Joint { t } => NetError::NotProved {
+                    t: [t, t],
+                    bound: f64::INFINITY,
+                },
+                e => e,
+            })?;
         for (s, b) in n.spans.iter_mut().zip(bounds) {
             if let (SpanProof::Certified { bound }, Some(b)) = (&mut s.proof, b) {
                 *bound = b;
@@ -6615,8 +6746,15 @@ impl BlendNet {
 
     /// The bound of each certified span, proved from the net's stored rows as its build did:
     /// region by region between the joints `at` of the run `open`, with the region's
-    /// allowance and what the span owes its joints, their boxes proved again too.
-    fn proved(&self, open: Extent1d, at: Option<&JointsAt>) -> Result<Vec<Option<f64>>, NetError> {
+    /// allowance and what the span owes its joints, their boxes proved again too. Each
+    /// certificate is paid from `spend` before it is made, where one is given.
+    fn proved(
+        &self,
+        open: Extent1d,
+        at: Option<&JointsAt>,
+        radii: Radii,
+        mut spend: Option<&mut Spend<'_>>,
+    ) -> Result<Vec<Option<f64>>, NetError> {
         let claimed = |p: SpanProof| matches!(p, SpanProof::Certified { .. });
         let mut out = vec![None; self.spans.len()];
         if !self.spans.iter().any(|s| claimed(s.proof)) {
@@ -6671,9 +6809,23 @@ impl BlendNet {
             // four-foot proof for an older record, must verify the actual
             // rows. New construction never switches proof methods.
             let mut verify = |method: Option<&mitre::Mitre>, cache: &mut Option<(usize, Knot)>| {
+                if let Some(spend) = spend.as_deref_mut() {
+                    spend.pay()?;
+                }
                 let mut at_knot = |t| {
-                    knot_with(blend, self.layout, t, &mut memo, How::Certified, method)
-                        .map_err(|_| over(f64::INFINITY))
+                    knot_with(
+                        blend,
+                        self.layout,
+                        t,
+                        &mut memo,
+                        How::Certified,
+                        method,
+                        radii,
+                    )
+                    .map_err(|e| match e {
+                        NetError::EnclosuresApart { .. } => e,
+                        _ => over(f64::INFINITY),
+                    })
                 };
                 let lo = match cache.take() {
                     Some((r, n)) if r == k && n.t == a => n,
@@ -6689,12 +6841,14 @@ impl BlendNet {
                     allow,
                     &mut memo,
                     method,
+                    radii,
                 );
                 *cache = Some((k, hi));
                 match proof {
                     Cert::Within(bound) | Cert::Refine { bound, .. } => Ok((bound, same)),
                     Cert::Over(bound) => Err(over(bound)),
                     Cert::Failed(_) => Err(over(f64::INFINITY)),
+                    Cert::Apart => Err(NetError::EnclosuresApart { t: [a, b] }),
                 }
             };
             let current = verify(frame.as_ref(), &mut last);
@@ -6800,39 +6954,94 @@ impl BlendNet {
     /// coarsens nothing and records none.
     #[must_use]
     pub fn coarsened(&self, reserve: f64) -> Self {
+        // unpaid, the proof ends with the geometry's answer alone
+        self.coarsened_by(reserve, None).unwrap_or_else(|_| Self {
+            coarse: None,
+            reserve: None,
+            ..self.clone()
+        })
+    }
+
+    /// [`Self::coarsened`], its proof paid from `spend` where one is given.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::Stopped`] and [`NetError::Exhausted`], of `spend` alone: a net the geometry
+    /// lets no span merge in is kept fine, and is no error.
+    fn coarsened_by(&self, reserve: f64, spend: Option<&mut Spend<'_>>) -> Result<Self, NetError> {
         let mut out = Self {
             coarse: None,
             reserve: None,
             ..self.clone()
         };
         if !(reserve >= 0.0) || !reserve.is_finite() {
-            return out;
+            return Ok(out);
         }
-        out.coarse = self.coarse_net(reserve);
+        out.coarse = match self.slack(reserve, spend)? {
+            Some(slack) => self.coarse_net(slack),
+            None => None,
+        };
         out.reserve = Some(reserve);
-        out
+        Ok(out)
     }
 
-    fn coarse_net(&self, reserve: f64) -> Option<coarse::Coarse> {
+    /// How far [`Self::coarsened`] may move the net's spans: the least over them of what the
+    /// allowance leaves of the bound, less `reserve`. `None` where the net is one it leaves as it
+    /// is, or a span has no bound to read it from.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::coarsened_by`].
+    fn slack(&self, reserve: f64, spend: Option<&mut Spend<'_>>) -> Result<Option<f64>, NetError> {
+        let unproven = |s: &SpanBound| matches!(s.proof, SpanProof::Unproven { .. });
         if self.how != How::Certified
             || self.leader != Leader::Spine
             || self.degree() != HERMITE_DEGREE
+            || self.spans.iter().any(unproven)
         {
-            return None;
+            return Ok(None);
         }
-        let open = self.open(self.along)?;
-        let mut slack = f64::INFINITY;
-        for s in &self.spans {
-            match s.proof {
-                SpanProof::Certified { bound } => {
-                    let (a, b) = (s.along.min(), s.along.max());
-                    let allow = self.fit.allowance(self.tolerance, open, a, b);
-                    slack = slack.min(round_down(round_down(allow - bound) - reserve));
-                }
-                SpanProof::Closing { .. } => {}
-                SpanProof::Unproven { .. } => return None,
+        let Some(open) = self.open(self.along) else {
+            return Ok(None);
+        };
+        // The slack is what the bounds of [`Radii::Apart`] leave, on writing and on reading:
+        // nets were stored coarsened by those, and a record names no method, so a tighter bound
+        // would merge other spans than the saved face has. None where those prove a span not.
+        // perf: a second certificate of each span, one an edit kept too, on a coarsened round of a
+        // plane and a cylinder: a net has no place for the bounds it does not report
+        let apart = if by_normals(&self.blend, self.layout) {
+            let Ok(at) = JointsAt::of(open, &self.joints) else {
+                return Ok(None);
+            };
+            match self.proved(open, at.as_ref(), Radii::Apart, spend) {
+                Ok(bounds) => Some(bounds),
+                Err(e @ (NetError::Stopped | NetError::Exhausted(_))) => return Err(e),
+                Err(_) => return Ok(None),
             }
+        } else {
+            None
+        };
+        let mut slack = f64::INFINITY;
+        for (i, s) in self.spans.iter().enumerate() {
+            let SpanProof::Certified { bound } = s.proof else {
+                continue;
+            };
+            let bound = match &apart {
+                Some(b) => b.get(i).copied().flatten(),
+                None => Some(bound),
+            };
+            let Some(bound) = bound else {
+                return Ok(None);
+            };
+            let (a, b) = (s.along.min(), s.along.max());
+            let allow = self.fit.allowance(self.tolerance, open, a, b);
+            slack = slack.min(round_down(round_down(allow - bound) - reserve));
         }
+        Ok(Some(slack))
+    }
+
+    /// The net's spans merged where that moves them no more than `slack`; `None` where none are.
+    fn coarse_net(&self, slack: f64) -> Option<coarse::Coarse> {
         if !(slack > 0.0) || !slack.is_finite() {
             return None;
         }
@@ -7337,15 +7546,19 @@ impl BlendNet {
     ///
     /// # Errors
     ///
-    /// Those of [`Blend::to_nurbs`].
+    /// Those of [`Blend::to_nurbs`], and [`NetError::Exhausted`] where the budget runs out in the
+    /// proof a coarsened net is coarsened again by.
     pub fn edited(
         &self,
         along: Extent1d,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, NetError> {
-        self.edited_fine(along, budget, stop)
-            .map(|n| self.coarsened_as(n))
+        let net = self.edited_fine(along, budget, stop)?;
+        match self.reserve {
+            Some(r) => net.coarsened_by(r, Some(&mut Spend::new(budget, stop))),
+            None => Ok(net),
+        }
     }
 
     /// This net built again over its run with the joint at `t` taken as the run's start

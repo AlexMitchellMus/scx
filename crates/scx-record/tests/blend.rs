@@ -3447,3 +3447,27 @@ fn a_blend_net_of_an_older_format_owes_its_pole() {
         assert_eq!((o.rests_on(), o.offset_rests_on()), (owed, owed), "{what}");
     }
 }
+
+/// Row `PF10686`: faces and a body main 262a8142d7 wrote before a small round between a plane
+/// and a cylinder was bounded by its contact normals. Two rounds whose ball nearly fills the
+/// post (9.9 in 10), which the normals alone bound wider than main did and refused; a round
+/// with its spans merged; and a plate with two tapered bosses and the round of 14 between
+/// them, merged too. Each is read, its merged spans the ones that were saved, and written
+/// back to the character.
+#[test]
+fn rounds_written_before_the_contact_normals_read_back_the_same() {
+    for text in [
+        include_str!("data/face_v37_post_nearly_filled.txt"),
+        include_str!("data/face_v37_post_nearly_filled_lid_first.txt"),
+        include_str!("data/face_v37_post_coarse.txt"),
+    ] {
+        let face = Surface::take(&mut TextReader::new(text)).unwrap();
+        assert!(txt(&face) == text, "another face");
+    }
+    let text = include_str!("data/body_v37_between_cones.txt");
+    let body = scx_record::read_text(text, &Document::default(), Limits::default()).unwrap();
+    assert!(
+        scx_record::write_text(&body).unwrap() == text,
+        "another body"
+    );
+}

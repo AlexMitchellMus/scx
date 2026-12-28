@@ -773,7 +773,7 @@ pub(crate) fn crease_stopped(
                     },
                 ..
             },
-        ) => {
+        ) if !rolled_apart(body, plan) => {
             let fold = match &e {
                 InsertError::Unrolled {
                     why:
@@ -813,7 +813,7 @@ pub(crate) fn crease_stopped(
                 why: RollWhy::TracedWall { .. },
                 ..
             },
-        ) => {
+        ) if !rolled_apart(body, plan) => {
             // a chamfer beside a net is held to its distances (row PF6003); one on a cone wall
             // came this way before it, and keeps the pin's fixed offsets
             let held = !matches!(&e, InsertError::Unrolled { why: RollWhy::TracedWall { face }, .. }
@@ -3020,6 +3020,16 @@ fn cut_rounds(
     })
 }
 
+/// Whether a side of the plan rolled over onto a face of another surface (row PF10980). The trim's
+/// region is that of the ball between the edge's own faces: cut so, such a round would be another
+/// body with nothing found. Two faces of one surface carry one ball.
+fn rolled_apart(body: &Brep, plan: &Plan) -> bool {
+    let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+    plan.rolled_over()
+        .iter()
+        .any(|r| surface(r.off) != surface(r.onto))
+}
+
 /// Every check of the crease trim, and the regions: no Boolean yet.
 fn prepare(
     body: &Brep,
@@ -3053,6 +3063,9 @@ fn prepare(
         budget,
         cx,
     )?;
+    if rolled_apart(body, plan) {
+        return Err(refuse(RollWhy::Partway));
+    }
     // entered by [`meet`]'s test, every two regions are proved apart or meet back to back
     let near = near.or_else(|| (entry == Entry::Meet).then_some(overflow_chain(&overflow)));
     let gap = cx.doc.resolution().zone().mm();

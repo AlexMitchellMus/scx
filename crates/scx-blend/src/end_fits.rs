@@ -93,6 +93,7 @@ pub(crate) fn overflow(
     stop: &Stop,
 ) -> Result<Fit, InsertError> {
     let mut panels = Vec::new();
+    let consumed = rolls.consumed_sides(body, budget, stop)?;
     for (chain, (planned, faces)) in plan.chains().iter().zip(faces).enumerate() {
         for blend in faces {
             for (k, end) in blend.ends().iter().enumerate() {
@@ -130,10 +131,8 @@ pub(crate) fn overflow(
                     // A rail rolled onto the next face can pass within the zone of the
                     // old strip's end. Like a support edge, the strip side this end
                     // gives up cannot cross the new loop: the trim takes it out.
-                    near.retain(|e| {
-                        !e.ends().contains(&vertex)
-                            || !rolls.consumes_side(blend.at_vertex(body, vertex), id, e.id())
-                    });
+                    let own = blend.at_vertex(body, vertex);
+                    near.retain(|e| !consumed.contains(&(own, vertex, id, e.id())));
                     if near.is_empty() && face.loops().len() < 2 {
                         continue;
                     }
@@ -217,7 +216,7 @@ pub(crate) fn open_ledge(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<
                 let Some(face) = crate::free_cap::ledge_end(body, plan, v, e) else {
                     continue;
                 };
-                if crate::free_cap::on_tangent_plane(body, plan, v, e).is_err()
+                if crate::free_cap::on_tangent_plane(plan, v, e).is_err()
                     || climbs_out(body, ask, edge, (v, ledge), w)
                 {
                     return Some(Overflow::End {

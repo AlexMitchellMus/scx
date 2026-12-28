@@ -29,7 +29,6 @@ doubt torus_box_corner one_curve_0_75
 doubt torus_box_corner one_curve_1
 doubt torus_box_corner one_curve_1_nurbs
 doubt torus_groove_rim after_rim_chamfer_0_1
-doubt tube_window_seam chamfer_convex
 doubt wedge_dimple_notch wide_chamfer_1_5_nurbs
 doubt wedge_dimple_notch wide_chamfer_2_nurbs
 pin acid_11_orrery just_over_shallow
@@ -39,8 +38,6 @@ pin foot_over_split_lines square_inside_the_lines_nurbs
 pin post_in_walls feet_and_corners_chamfer
 pin post_in_walls four_walls_nurbs
 pin post_pushed_back under_7_push_nurbs
-pin ramped_groove_disc uprights
-pin ramped_groove_disc uprights_straight
 pin slanted_cut past_base_rim_round_2_nurbs
 pin slit_in_block blind_end_knife_nurbs
 pin slit_in_block blind_knife_edge_nurbs
@@ -49,7 +46,6 @@ pin slit_in_block blind_run_off_prove_nurbs
 pin slit_in_block blind_run_on_nurbs
 pin torus_box_corner one_curve_half_nurbs
 pin torus_box_corner one_curve_quarter_nurbs
-pin tube_window_seam round_convex
 pin variable_fillets boss_drawn_longer_nurbs
 pin wedge_dimple_notch wide_round_2_prove_nurbs
 scx acid_2_spline_tray final
@@ -400,6 +396,9 @@ scx ramp_foot_edges both_2
 scx ramp_foot_edges design
 scx ramped_groove_disc corner_straight
 scx ramped_groove_disc ends_disc_nurbs
+scx ramped_groove_disc uprights
+scx ramped_groove_disc uprights_nurbs
+scx ramped_groove_disc uprights_straight
 scx rounds_beside_chamfer over_each_other
 scx six_edge_vertex concave
 scx six_edge_vertex concave_nurbs
@@ -544,6 +543,8 @@ scx torus_groove_rim with_rim_round_0_669
 scx torus_groove_rim with_rim_round_1
 scx tube_on_leg strip_left
 scx tube_on_leg strip_left_nurbs
+scx tube_window_seam chamfer_all
+scx tube_window_seam chamfer_convex
 scx tube_window_seam seam_clear
 scx tube_window_seam seam_clear_nurbs
 scx tube_window_seam seam_on_corner
