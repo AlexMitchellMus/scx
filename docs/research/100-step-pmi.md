@@ -1089,7 +1089,7 @@ group, as the file does not say that it is of the tolerance.
 
 **Reading the filters of a frame (issue 937).** The
 [AP242 edition 4 EXPRESS long form](https://standards.iso.org/iso/ts/10303/-442/ed-7/tech/express/mim_lf.exp)
-(lines 3950–3985 and 18585–18613) gives the two lists their order. The hand-written
+(`gps_filter` and `gps_filtration_specification`) gives the two lists their order. The hand-written
 `gps_filters` fixture uses a tolerance with modifiers as the specification's first attribute.
 Its second is a list of filter references. Each filter has a type and a list of
 `measure_with_unit` references. The inverse owner adds no field to the file. The examples use
@@ -1108,6 +1108,7 @@ Where a measure list does not fit, the entry keeps its references and kind with
 `truncated` set. A shorter list later can still fit. Past the entry limit each frame
 keeps one such marker for its first omitted reference. `FrameIds::filters_truncated()`
 reports either limit on the affected frame, independently of `Loss::More` on the report.
+A filter or a measure that many name is read once for the file.
 
 **Modifiers of a common datum (issue 423, after slice 4).** The modifiers on a
 `DATUM_REFERENCE_COMPARTMENT` whose base is a `COMMON_DATUM_LIST` belong to the whole

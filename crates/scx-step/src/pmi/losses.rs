@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_p21::exchange::{InIdOrder, Instance, Param};
 
 use super::dimensions::{ENTITIES, HeldValues, grouped, kept_text, note};
+use super::filter::Filters;
 use super::held::{held_modifiers, projection_params, toleranced};
 use super::held_zone::{HeldZones, zone_system};
 use super::{
@@ -213,6 +214,8 @@ pub(super) struct Room {
     /// list of measures can fill the second without using up the first.
     pub(super) filter_entries: usize,
     pub(super) filter_values: usize,
+    /// The filters read so far, which other records may name too.
+    pub(super) known: Filters,
     /// How many aspects and items more are looked at for the records' features, and how many
     /// members of the lists of the datum systems for their references.
     pub(super) items: usize,
@@ -233,6 +236,7 @@ impl Room {
             visits: losses.saturating_mul(VISITS),
             filter_entries: losses.saturating_mul(VISITS),
             filter_values: losses.saturating_mul(VISITS),
+            known: Filters::default(),
             items: losses.saturating_mul(ITEMS),
             zones: HeldZones::default(),
             values: HeldValues::default(),
@@ -261,6 +265,8 @@ impl Room {
 /// The losses of one record, each once.
 struct Lost<'a> {
     list: Vec<Loss>,
+    /// The filters read so far.
+    known: &'a mut Filters,
     /// How many members of shared lists the read still looks at.
     visits: &'a mut usize,
     /// What the records hold of their zones.
@@ -515,6 +521,7 @@ impl Reader<'_> {
     fn losses(&self, id: u64, read: bool, room: &mut Room) -> Vec<Loss> {
         let mut lost = Lost {
             list: Vec::new(),
+            known: &mut room.known,
             visits: &mut room.visits,
             zones: &room.zones,
         };
@@ -642,25 +649,25 @@ impl Reader<'_> {
             if !lost.visit(given.len().max(1)) {
                 return;
             }
-            let filter = |filter: Option<&Param>| {
-                let id = filter?.as_ref_id()?;
-                Some((id, self.find(id)?.record("GPS_FILTER")?))
-            };
             // Without one the specification is said all the same.
             for k in 0..given.len().max(1) {
-                let (id, filter) = filter(given.get(k)).unzip();
-                let filter = filter.unwrap_or(&[]);
+                let id = given.get(k).and_then(Param::as_ref_id);
+                let read = id.and_then(|id| self.filter(id, lost.known));
+                let count = read.map_or(0, |f| f.parameters.len());
                 // Any number of specifications may name one filter.
-                let values = members(filter.get(1));
-                if !lost.visit(values.len()) {
+                if !lost.visit(count) {
                     return;
                 }
-                lost.push(Loss::Filter {
+                let filter = id.and_then(|id| Some((id, self.filter(id, lost.known)?)));
+                let loss = Loss::Filter {
                     specification,
-                    filter: id,
-                    word: clip(filter.first().and_then(word).unwrap_or("")),
-                    lengths_mm: values.iter().map(|v| self.length(Some(v))).collect(),
-                });
+                    filter: filter.map(|(id, _)| id),
+                    word: filter.map_or(String::new(), |(_, f)| f.word.clone()),
+                    lengths_mm: filter.map_or(Vec::new(), |(_, f)| {
+                        f.parameters.iter().map(|p| p.mm()).collect()
+                    }),
+                };
+                lost.push(loss);
                 if lost.full() {
                     return;
                 }
@@ -1251,6 +1258,7 @@ END-ISO-10303-21;
         let mut visits = usize::MAX;
         let mut lost = Lost {
             list: Vec::new(),
+            known: &mut Filters::default(),
             visits: &mut visits,
             zones: &zones,
         };
@@ -1259,6 +1267,35 @@ END-ISO-10303-21;
         assert!(!lost.visit_each([half; 4].into_iter()));
         assert_eq!(lost.list, [Loss::More]);
         assert_eq!(visits, usize::MAX - half);
+    }
+
+    /// A filter and its measures, which any number of others may name, are gone through once for
+    /// the file: what was read is given again without the file.
+    #[test]
+    fn a_shared_filter_is_gone_through_once() {
+        let ex = scx_p21::parse(
+            "ISO-10303-21;HEADER;FILE_DESCRIPTION((''),'2;1');FILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 3 1 4 }'));ENDSEC;
+DATA;
+#5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#62=GPS_FILTER(GPS_FILTRATION_ENUMERATION(.GAUSSIAN.),(#63,#5));
+#63=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.8),#5);
+ENDSEC;END-ISO-10303-21;",
+        );
+        let ex = ex.unwrap().exchange;
+        let mut known = Filters::default();
+        let whole = Reader::new(&ex);
+        let of = |f: &super::super::filter::Filter| (f.word.clone(), f.parameters.clone());
+        let first = whole.filter(62, &mut known).map(of).unwrap();
+        assert_eq!(first.0, "GAUSSIAN");
+        let lengths: Vec<_> = first.1.iter().map(|p| p.mm()).collect();
+        assert_eq!(lengths, [Some(0.8), None]);
+        assert!(whole.filter(63, &mut known).is_none());
+        let none = scx_p21::Exchange::default();
+        let nothing = Reader::new(&none);
+        assert_eq!(nothing.filter(62, &mut known).map(of), Some(first.clone()));
+        let again = [63, 5].map(|id| nothing.filter_parameter(&Param::Ref(id), &mut known));
+        assert_eq!(again.as_slice(), first.1);
     }
 
     /// Thousands of sizes, each first of one class that has a long grade in its first text, and then

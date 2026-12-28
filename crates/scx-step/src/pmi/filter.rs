@@ -1,9 +1,11 @@
 // Written for solidcorex (docs/research/100-step-pmi.md). Apache-2.0.
 //! The filters of a frame, in the order of the two lists in AP242 edition 4.
 
+use std::collections::BTreeMap;
+
 use scx_p21::exchange::Param;
 
-use super::losses::{FILTRATION, Room, members};
+use super::losses::{FILTRATION, Room, clip, members, word};
 use super::{FrameIds, Reader};
 
 /// One entry of a frame's filtration specification. The owning tolerance is
@@ -105,7 +107,50 @@ impl FilterKind {
     }
 }
 
+impl FilterParameter {
+    /// Its length in millimetres, `None` where it is unread.
+    pub(super) fn mm(self) -> Option<f64> {
+        match self {
+            Self::Length(l) => Some(l.mm()),
+            Self::Unread(_) => None,
+        }
+    }
+}
+
+/// A `GPS_FILTER` by itself.
+pub(super) struct Filter {
+    kind: FilterKind,
+    /// The name of its type, whether it is read or not.
+    pub(super) word: String,
+    pub(super) parameters: Vec<FilterParameter>,
+}
+
+/// The filters read so far and their measures, by entity. Any number of specifications may name
+/// one filter, and any number of filters one measure: each is read once for the file.
+#[derive(Default)]
+pub(super) struct Filters {
+    filters: BTreeMap<u64, Option<Filter>>,
+    lengths: BTreeMap<u64, Option<FilterLength>>,
+}
+
 impl Reader<'_> {
+    /// The `GPS_FILTER` `id`; `None` where it is something else or nothing.
+    pub(super) fn filter<'k>(&self, id: u64, known: &'k mut Filters) -> Option<&'k Filter> {
+        if !known.filters.contains_key(&id) {
+            let params = self.find(id).and_then(|e| e.record("GPS_FILTER"));
+            let filter = params.map(|params| Filter {
+                kind: FilterKind::of(params),
+                word: clip(params.first().and_then(word).unwrap_or("")),
+                parameters: members(params.get(1))
+                    .iter()
+                    .map(|p| self.filter_parameter(p, known))
+                    .collect(),
+            });
+            known.filters.insert(id, filter);
+        }
+        known.filters.get(&id)?.as_ref()
+    }
+
     /// Each specification belongs to one target, but any number of them may name the
     /// same filter. Charge each occurrence and each copy of its measures separately.
     pub(super) fn frame_filters(&self, frame: &mut FrameIds, room: &mut Room) {
@@ -119,13 +164,10 @@ impl Reader<'_> {
             // An empty or broken specification still has a place of its own.
             for k in 0..given.len().max(1) {
                 let filter = given.get(k).and_then(Param::as_ref_id);
-                let record = filter.and_then(|id| self.find(id)?.record("GPS_FILTER"));
-                let params = record.unwrap_or(&[]);
-                let kind = if list.and_then(Param::as_list).is_some() {
-                    FilterKind::of(params)
-                } else {
-                    FilterKind::Unread
-                };
+                let read = filter.and_then(|id| self.filter(id, &mut room.known));
+                let kind = read
+                    .filter(|_| list.and_then(Param::as_list).is_some())
+                    .map_or(FilterKind::Unread, |f| f.kind);
                 let mut entry = GpsFilter {
                     specification,
                     filter,
@@ -139,10 +181,10 @@ impl Reader<'_> {
                     return;
                 };
                 room.filter_entries = left;
-                let values = members(params.get(1));
+                let values = read.map_or(&[][..], |f| f.parameters.as_slice());
                 if let Some(left) = room.filter_values.checked_sub(values.len()) {
                     room.filter_values = left;
-                    entry.parameters = values.iter().map(|p| self.filter_parameter(p)).collect();
+                    entry.parameters = values.to_vec();
                     entry.truncated = false;
                 }
                 frame.filters.push(entry);
@@ -150,7 +192,7 @@ impl Reader<'_> {
         }
     }
 
-    fn filter_parameter(&self, p: &Param) -> FilterParameter {
+    pub(super) fn filter_parameter(&self, p: &Param, known: &mut Filters) -> FilterParameter {
         let id = p.as_ref_id();
         let length = |measure| {
             let (value, unit, mm_per_unit, angle) = self.quantity(measure).ok()?;
@@ -161,9 +203,7 @@ impl Reader<'_> {
                 mm_per_unit,
             })
         };
-        match id.and_then(length) {
-            Some(l) => FilterParameter::Length(l),
-            None => FilterParameter::Unread(id),
-        }
+        let length = id.and_then(|m| *known.lengths.entry(m).or_insert_with(|| length(m)));
+        length.map_or(FilterParameter::Unread(id), FilterParameter::Length)
     }
 }
