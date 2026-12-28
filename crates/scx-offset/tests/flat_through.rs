@@ -451,15 +451,16 @@ fn no_offset_reports_more_work_than_its_limit() {
     // (the pick, the cap, 4 uses of 2 faces each, and 5 faces). Past a bore a Boolean that keeps
     // one side of a cut is made, which looks through its sections for a ring's strip: one unit for
     // up to 64 looks (PF9842).
+    // Each move also checks the flat rim: one pick, one cap and four edges.
     let pinned = [
         ("slot past a bore", "offset", 564, 0),
-        ("slot past a bore", "move", 919, 6),
+        ("slot past a bore", "move", 925, 6),
         ("pocket past a bore", "offset", 467, 20),
-        ("pocket past a bore", "move", 787, 0),
+        ("pocket past a bore", "move", 793, 0),
         ("slot over a bore", "offset", 378, 0),
-        ("slot over a bore", "move", 562, 0),
+        ("slot over a bore", "move", 568, 0),
         ("slot", "offset", 505, 0),
-        ("slot", "move", 258, 0),
+        ("slot", "move", 264, 0),
     ];
     assert_eq!(costs, pinned);
 }

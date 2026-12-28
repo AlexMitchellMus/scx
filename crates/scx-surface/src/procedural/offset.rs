@@ -1234,6 +1234,11 @@ impl Offset {
         Some((&self.base, unflipped(uv, self.flip)?))
     }
 
+    /// The nets the base's smooth poles are read on, at most one a side.
+    pub(crate) fn pole_factors(&self) -> impl Iterator<Item = &NurbsSurface<3>> {
+        self.poles.factors.iter().map(PoleFactor::factor)
+    }
+
     /// A certified box of the offset over `uv`: its base's box there ([`Surface::box_over`])
     /// moved by the distance along the base's unit normal, enclosed over the same box
     /// ([`Surface::normal_over`]; any direction where that has none or holds zero), and placed.
@@ -1478,6 +1483,8 @@ impl Offset {
 
     /// The base's domain, each flipped direction negated.
     pub(crate) fn domain(&self) -> UvDomain {
+        #[cfg(test)]
+        super::base::visits::note([1, 0]);
         let d = self.base.domain();
         let [fu, fv] = self.flip;
         UvDomain::new(

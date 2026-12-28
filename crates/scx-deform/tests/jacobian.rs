@@ -16,7 +16,6 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use std::f64::consts::PI;
-use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, decided, owing};
 use scx_brep::{Brep, Document, Entity};
@@ -28,7 +27,7 @@ use scx_num::cert::{Basis, Owed};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Bend, Surface, VolumeMap};
+use scx_surface::{Bend, MapChain, Surface, VolumeMap};
 use scx_testkit::bodies::made;
 
 fn mm(x: f64) -> Length {
@@ -291,7 +290,7 @@ fn bend_then_unbend_is_the_identity_to_the_stated_bound() {
     ];
     for (lo, size, d) in cases {
         let body = block(lo, size);
-        let chain = VolumeMap::Chain(Arc::from([bend(d), unbend(d)]));
+        let chain = VolumeMap::Chain(MapChain::new([bend(d), unbend(d)]));
         let bent = run(&body, &bend(d));
         let back = run(&bent, &unbend(d));
         let chained = run(&body, &chain);
@@ -337,7 +336,7 @@ fn a_small_bent_block_is_unbent() {
     close(vol(&back), vol(&body), 1e-9, "unbent volume");
     // The same as a chain: the world box of the long thin block's edges, turned back into
     // the frame, reached the unbend's axis.
-    let chain = VolumeMap::Chain(Arc::from([bend(0.4), unbend(0.4)]));
+    let chain = VolumeMap::Chain(MapChain::new([bend(0.4), unbend(0.4)]));
     let chained = deforms(&body, &chain).unwrap();
     close(vol(&chained), vol(&body), 1e-9, "chain volume");
     // And a block of 2 rad at u 3 to 4, d = 1, unbent in two calls.

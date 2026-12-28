@@ -555,7 +555,10 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`grazing-union-invalid-on-operands-read-back`](#grazing-union-invalid-on-operands-read-back): the acid test's near-touching union is valid on the bodies as built and fails solidcore's check on the same bodies read back.
 - [`end-past-the-last-of-its-sloping-cut`](#end-past-the-last-of-its-sloping-cut): a bar end moved out to where a sloping cut takes the last of it gives the bar without the cut, without a word.
 - [`bevel-between-two-moved-walls-refused`](#bevel-between-two-moved-walls-refused): a bevel whose two walls, or a wall and an end, are offset together is refused once they pass the place where it closes.
+
 - [`cap-past-a-chord-s-end-refused`](#cap-past-a-chord-s-end-refused): a sloping end of a clipped bar offset towards or past the end of the flat's chord is refused.
+
+- [`cap-past-a-cut-bevel-refused`](#cap-past-a-cut-bevel-refused): a face moved in past the far edge of a bevel is refused where a ball's bite or a bore cuts the bevel.
 
 **Looked at and not bugs** (application API gap, no kernel comparison)
 
@@ -10275,3 +10278,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin a892a8b7ea): 6.81 is refused, `NoRoom`. 8 and 10 give 70786.255377 and 70625.112491, the round of 3 on the edge's own line, cut by the top rounds. With an edge left it runs the small round along the mitre itself (`top_round_with_cut`), so a sharp mitre comes back all at once.
 - scx: the round along the mitre, or `EdgeUsedUp` by name.
 - Evidence: crates/scx-blend/tests/used_up_edge.rs, the lab's points `top_round_6_81_with_cut` and `top_round_10_with_cut`. Row: PF10876.
+
+### `cap-past-a-cut-bevel-refused`
+
+**A face moved in past the far edge of a bevel is refused where anything cuts the bevel: a ball's bite or a bore.**
+
+- Input: the block 20 x 20 x 20 with one long edge of the face `x = 10` bevelled by 1 and 1, 3 and 1, or 1 and 3; the bevel cut by a ball of radius 5 at one end, a ball in the middle over the wall's rail, the face's rail or both, or a bore along the wall's normal through the bevel or its rail; the face offset in by 1 to 3 times the bevel's width on the wall.
+- Truth: the bevel is used up at its own width, and the body is the block cut at the new face, less the ball or the bore. With the ball at the end and the bevel 1 and 1, in by 1.4: 7181.091779.
+- solidcore (pin 58b1877ee3, every fix on, run): one of the 90 is built, right. The rest are refused (`OffsetRefused`, status 1001). The plain bevel, and one with a second bevel on the face's other side, are right at every depth.
+- scx (PF10696, #960): builds them, Full clean, by the direct move, but for the ball over the face's own rail, which it refuses too (`NoPoint`).
+- Row: none (scx right). Evidence: scx-offset `tests/direct/rim.rs`, `flat_bevels_run_out_on_their_far_rails`, `a_bore_through_the_far_rail_is_passed`.
