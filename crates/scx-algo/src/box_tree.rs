@@ -422,8 +422,8 @@ impl<B: Bounds> BoxTree<B> {
     }
 
     /// The union of the boxes in the tree, if there are any. An item whose box had a NaN bound
-    /// when the tree was built is not in the tree, so its box is not in the union: not after a
-    /// [`refit`](Self::refit) either.
+    /// when the tree was built is not in the tree: its box is not in the union, also after a
+    /// [`refit`](Self::refit).
     #[must_use]
     pub fn bounds(&self) -> Option<B> {
         self.nodes.first().map(|n| n.bounds)

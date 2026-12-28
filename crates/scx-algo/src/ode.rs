@@ -237,8 +237,9 @@ impl<const N: usize> OdeIntegrator<N> {
     /// Integrates `y' = f(x, y)` from `y(x1) = 0` to `x2`.
     ///
     /// Returns zeros without evaluating `f` when `x1` and `x2` are the same, or the initial
-    /// step is `EFF_ZERO`, both by [`are_same`] (upstream's early return; it reads no other
-    /// control). The tolerance grows with the size: at 1e9 a range of 9e-4 is too short.
+    /// step is `EFF_ZERO`, both by [`are_same`] (upstream's early return). The tolerance grows
+    /// with the size: at 1e9 a range of 9e-4 is too short. A first step of 0 counts as
+    /// `EFF_ZERO`. The step budget, `tiny` and the number of components are tested first.
     ///
     /// Refuses a step budget above [`MAX_STEPS`], a `tiny` that is not finite, more than
     /// [`MAX_COMPONENTS`] components, controls that are not finite (a NaN accuracy, a rate

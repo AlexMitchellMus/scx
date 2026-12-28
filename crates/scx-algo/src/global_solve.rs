@@ -241,7 +241,8 @@ impl Operation {
     }
 
     /// Whether [`Accumulator::add_sorted`] drops the solutions at the end that are not within
-    /// tolerance of the first. The first is the best only where the key orders by the value.
+    /// tolerance of the first. The first is sure to be the best only where the key orders by the
+    /// value.
     const fn trims_to_best(&self) -> bool {
         matches!(
             self,

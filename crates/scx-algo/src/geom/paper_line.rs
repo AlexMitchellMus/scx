@@ -23,8 +23,8 @@ fn direction(v: Vec2) -> Option<UnitVec2> {
 /// The point of the runs of points `lines` nearest `to`: each run is a line through its points
 /// in order. Pieces shorter than `1e-12`, or with a number that is not finite, are passed over.
 /// `None` when no piece is left, or no piece's distance from `to` is finite. Of pieces equally
-/// near, the first. The square of a length above about `1e154` overflows: a piece that long can
-/// give a wrong point or none.
+/// near, the first. Where a product overflows, the point can be wrong or none: for example for a
+/// piece longer than about `1e154`.
 #[must_use]
 pub fn nearest_on_polylines(lines: &[Vec<Point2>], to: Point2) -> Option<Point2> {
     let mut best: Option<(f64, Point2)> = None;
@@ -44,10 +44,10 @@ pub fn nearest_on_polylines(lines: &[Vec<Point2>], to: Point2) -> Option<Point2>
 }
 
 /// The runs of a polyline outside a rectangle, given by its corners in order, with `gap` extra
-/// space on all sides. The boundary itself is outside, but for rounding: a piece along a side of
-/// a turned rectangle can be cut away. A single point, a piece of no length and a piece with a
-/// NaN give no run. A rectangle with a side too short to give a direction cuts nothing: the
-/// result is `points` as one run.
+/// space on all sides. The boundary itself is outside, but for rounding: a piece along it can be
+/// cut away, for example along a side of a turned rectangle. A single point, a piece of no length
+/// and a piece with a NaN give no run. A rectangle with a side not longer than `1e-9`, or not
+/// finite, cuts nothing: the result is `points` as one run.
 #[must_use]
 pub fn polyline_outside_rect(
     points: &[Point2],
@@ -109,8 +109,9 @@ pub fn polyline_outside_rect(
 /// Where the line through `p` along `dir` (any length but zero) meets the straight lines `lines`
 /// furthest from `p` each way, `p` itself being the nearest either end can be: what starts past
 /// an end starts clear of them all. A line along `dir`, to a sine of `1e-12`, is passed over, also
-/// where it crosses, and so is a line with a number that is not finite. `None` when `dir` has no
-/// length or a number of `p` or `dir` is not finite.
+/// where it crosses. So is a line of no length, and one with numbers that are not finite or so
+/// large that the calculation overflows. `None` when `dir` has no length or a number of `p` or
+/// `dir` is not finite.
 #[must_use]
 pub fn span_through(lines: &[[Point2; 2]], p: Point2, dir: Vec2) -> Option<[Point2; 2]> {
     let (_, u) = dir.length_and_unit().filter(|_| p.is_finite())?;
@@ -155,8 +156,8 @@ pub fn reach_from_middle(points: &[Point2], a: Point2, b: Point2, dir: Vec2) -> 
 
 /// The way text set along the line from `a` to `b` runs, so that it reads from below or from
 /// the right: the line's own direction, or the opposite one when that points left or straight
-/// down. A unit direction with an x within `1e-9` of 0 is upright. `None` when the ends are not
-/// more than `1e-9` apart, or their distance is not finite.
+/// down. A unit direction with an x within `1e-9` of 0 counts as upright. `None` when the ends
+/// are not more than `1e-9` apart, or their distance is not finite.
 #[must_use]
 pub fn reading_way(a: Point2, b: Point2) -> Option<UnitVec2> {
     let along = direction(b - a)?;
