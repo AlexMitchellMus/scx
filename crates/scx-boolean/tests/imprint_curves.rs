@@ -1213,3 +1213,74 @@ fn the_work_of_a_refused_imprint_is_noted() {
         assert_eq!(cx.scratch.charged(), 0, "{name}");
     }
 }
+
+/// Two pieces of one curve may share an end a rounding over each other: they are one curve, in all as
+/// long as the resolution. Past it they overlap, however many of a curve's quarters the stretch lies
+/// in: the circle's is centred on the end of one, less than the resolution on either side.
+#[test]
+fn two_pieces_of_a_curve_share_at_most_the_resolution() {
+    let (body, top) = cube();
+    let zone = body.resolution().zone().mm();
+    let drawn = |shared: f64| {
+        let l = Line::through(Point3::new(0.3, 0.0, 1.0), Point3::new(0.3, 1.0, 1.0)).unwrap();
+        let over = |a: f64, b: f64| Cut::over(Curve::Line(l), Extent1d::new(a, b).unwrap());
+        run(&body, top, &[over(-1.0, 0.5), over(0.5 - shared, 2.0)])
+    };
+    let r = 0.2;
+    let c = Circle::new(frame([0.5, 0.5, 1.0]), Length::from_mm(r), Sense::Forward).unwrap();
+    let round = |shared: f64| {
+        let over = |a: f64, b: f64| Cut::over(Curve::Circle(c), Extent1d::new(a, b).unwrap());
+        let half = 0.5 * shared / r;
+        run(
+            &body,
+            top,
+            &[over(0.0, 0.5 * PI + half), over(0.5 * PI - half, TAU)],
+        )
+    };
+    let hole = PI * r * r;
+    for k in [0.0, 0.9] {
+        assert_areas(&drawn(k * zone).unwrap(), &[0.3, 0.7]);
+        assert_areas(&round(k * zone).unwrap(), &[hole, 1.0 - hole]);
+    }
+    let overlap = BooleanError::Refused(BooleanRefusal::Cut(CutRefusal::Overlap([0, 1])));
+    for k in [1.1, 1.8] {
+        assert_eq!(drawn(k * zone).err().unwrap(), overlap, "{k}");
+        assert_eq!(round(k * zone).err().unwrap(), overlap, "{k}");
+    }
+}
+
+/// A square with rounded corners, its lines and quarter arcs end to end, wherever its arcs start: the
+/// pieces are smooth where they meet, and one arc runs over the angle 0.
+#[test]
+fn lines_and_arcs_drawn_end_to_end_cut_the_shape_they_close() {
+    let (body, top) = cube();
+    let (h, r) = (0.3, 0.1);
+    let k = h - r;
+    for turn in [0.0, 0.25 * PI, 0.75 * PI, 1.0] {
+        let (sin, cos) = (fmath::sin(turn), fmath::cos(turn));
+        let at =
+            |x: f64, y: f64| Point3::new(0.5 + cos * x - sin * y, 0.5 + sin * x + cos * y, 1.0);
+        let cuts: Vec<Cut> = (0..4_u32)
+            .flat_map(|i| {
+                let corner = [(k, k), (-k, k), (-k, -k), (k, -k)][i as usize];
+                let from = 0.5 * PI * f64::from(i);
+                let (s, c) = (fmath::sin(from), fmath::cos(from));
+                let side = |t: f64| at(c * h - s * t, s * h + c * t);
+                let (p, q) = (side(-k), side(k));
+                let line = Line::new(p, (q - p) * (0.5 / k)).unwrap();
+                let c = at(corner.0, corner.1);
+                let arc = Circle::new(frame([c.x, c.y, c.z]), Length::from_mm(r), Sense::Forward);
+                let start = from + turn;
+                [
+                    Cut::over(Curve::Line(line), Extent1d::new(0.0, 2.0 * k).unwrap()),
+                    Cut::over(
+                        Curve::Circle(arc.unwrap()),
+                        Extent1d::new(start, start + 0.5 * PI).unwrap(),
+                    ),
+                ]
+            })
+            .collect();
+        let inside = 4.0 * h * h - (4.0 - PI) * r * r;
+        assert_areas(&run(&body, top, &cuts).unwrap(), &[inside, 1.0 - inside]);
+    }
+}

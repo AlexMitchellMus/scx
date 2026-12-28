@@ -237,16 +237,23 @@ fn imprinted_on(
     let stop = cx.stop;
     // The boundary read once, cubics too: a plane face with a free-form stretch goes to the
     // uv route, as the pin's `merge_curves_on_surface` classifies every face in its uv (the
-    // plane's meets below have no cubic atoms, PF1181).
+    // plane's meets below have no cubic atoms, PF1181), and so does one with an edge the region
+    // has no segment for at all (a spline of several spans: a round's rail beside an oval foot,
+    // PF10769).
     // `WithCubics` reads no edge span by span: nothing is owed
-    let region = face_region_reading(view, Side::A, &frame, res, Reads::WithCubics)?;
-    if core::iter::once(region.outer())
-        .chain(region.holes())
-        .any(|lp| lp.segments().iter().any(Segment::is_general))
-    {
+    let region = match face_region_reading(view, Side::A, &frame, res, Reads::WithCubics) {
+        Ok(region) => Some(region),
+        Err(BooleanError::Unsupported(BooleanUnsupported::PlanarEdge { .. })) => None,
+        Err(e) => return Err(e),
+    };
+    let Some(region) = region.filter(|r| {
+        !core::iter::once(r.outer())
+            .chain(r.holes())
+            .any(|lp| lp.segments().iter().any(Segment::is_general))
+    }) else {
         let clipped = clipped_lines(view, curves);
         return uv::imprint_uv(body, view, &clipped, budget, cx);
-    }
+    };
     let mut boundary: Vec<Atom> = Vec::new();
     for lp in core::iter::once(region.outer()).chain(region.holes()) {
         for s in lp.segments() {
@@ -272,7 +279,7 @@ fn imprinted_on(
     for (i, c) in cuts.iter().enumerate() {
         for p in &c.atoms {
             for q in &boundary {
-                for at in meets(p, q, res, budget, stop, None)? {
+                for at in meets(p, q, res, budget, stop, &mut 0.0)? {
                     note(&mut marks, &mut pts, i, at, coin);
                 }
             }
@@ -281,11 +288,27 @@ fn imprinted_on(
             if touching.iter().any(|&(pair, _)| pair == [i, j]) {
                 continue;
             }
+            // Two cuts that end at one point meet there, though one goes on as the other did, which
+            // no crossing tells: a drawn line parted at a point of it (`PF10770`), whose pieces
+            // may also run a rounding over each other. What the two run along together is told
+            // over all their atoms: a stretch over an atom's end is in parts.
+            for a in ends_of(c, &frame) {
+                for b in ends_of(d, &frame) {
+                    if dist(a, b) <= res.zone().mm() {
+                        note(&mut marks, &mut pts, i, a, coin);
+                        note(&mut marks, &mut pts, j, a, coin);
+                    }
+                }
+            }
+            let mut along = 0.0;
             for p in &c.atoms {
                 for q in &d.atoms {
-                    for at in meets(p, q, res, budget, stop, Some([i, j]))? {
+                    for at in meets(p, q, res, budget, stop, &mut along)? {
                         note(&mut marks, &mut pts, i, at, coin);
                         note(&mut marks, &mut pts, j, at, coin);
+                    }
+                    if along > res.zone().mm() {
+                        return Err(refuse(CutRefusal::Overlap([i, j])));
                     }
                 }
             }
@@ -638,16 +661,22 @@ pub(crate) fn segment(curve: &Curve, span: &Extent1d, closed: bool, frame: &Fram
     }
 }
 
+/// The ends of a cut in the plane; none of a whole circle.
+fn ends_of(c: &Read, frame: &Frame) -> Vec<Point2> {
+    let ends = [c.span.min(), c.span.max()].map(|t| local(frame, c.curve.point(t)).0);
+    if c.closed { Vec::new() } else { ends.to_vec() }
+}
+
 /// The places atoms `p` and `q` meet, on both: a meet moved onto both curves (or to an end
 /// of either within the resolution), a shared stretch's two ends, and an end of either
-/// within the resolution of the other. A shared stretch of two cuts (`cuts`) is refused.
+/// within the resolution of the other. The length they share is added to `along`.
 fn meets(
     p: &Atom,
     q: &Atom,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-    cuts: Option<[usize; 2]>,
+    along: &mut f64,
 ) -> Result<Vec<Point2>, BooleanError> {
     if p.bbox().apart(&q.bbox(), res.zone().mm()) {
         return Ok(Vec::new());
@@ -657,12 +686,17 @@ fn meets(
         CrossError::Stopped(_) => BooleanError::Cancelled,
         _ => BooleanError::Unsupported(BooleanUnsupported::PlanarUndecided),
     })?;
-    if let (Some(pair), false) = (cuts, found.overlaps.is_empty()) {
-        return Err(BooleanError::Refused(BooleanRefusal::Cut(
-            CutRefusal::Overlap(pair),
-        )));
-    }
     let zone = res.zone().mm();
+    // by its middle: a stretch near a whole turn ends where it starts
+    *along += found
+        .overlaps
+        .iter()
+        .map(|o| {
+            let [s, t] = o.a;
+            let [a, m, b] = [s, 0.5 * (s + t), t].map(|t| point_on(p.conic(), t));
+            dist(a, m) + dist(m, b)
+        })
+        .sum::<f64>();
     let ends = found
         .overlaps
         .iter()
@@ -713,12 +747,15 @@ pub(crate) struct Piece {
     pub(crate) pcurve: Option<Curve2>,
 }
 
-/// The parameter of the curve at `p`, inside `span`'s turn when it is a circle.
+/// The parameter of the curve at `p`; on a circle in the turn that starts where `span` does, or for an
+/// arc the turn about its middle, so that an arc over the angle 0 keeps the order of its points.
 fn param(c: &Read, p: Point2, frame: &Frame) -> f64 {
     let inv = c.curve.invert(place(frame, p), None);
     let at = inv.map_or_else(|_| c.span.min(), |i| i.foot().at);
     if matches!(c.curve, Curve::Circle(_)) && c.span.length() >= TAU - 1e-9 {
         c.span.min() + (at - c.span.min()).rem_euclid(TAU)
+    } else if matches!(c.curve, Curve::Circle(_)) {
+        at + TAU * ((c.span.mid() - at) / TAU).round()
     } else {
         at
     }
