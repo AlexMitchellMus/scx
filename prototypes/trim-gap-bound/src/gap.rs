@@ -127,12 +127,20 @@ pub fn offset_point<T: TayScalar>(f: &Frame<T>, d: f64) -> V3<T> {
 }
 
 fn hull_jet(a: Jet<Ci>, b: Jet<Ci>) -> Jet<Ci> {
-    Jet { v: a.v.hull(b.v), d: a.d.hull(b.d), dd: a.dd.hull(b.dd), ddd: a.ddd.hull(b.ddd) }
+    Jet {
+        v: a.v.hull(b.v),
+        d: a.d.hull(b.d),
+        dd: a.dd.hull(b.dd),
+        ddd: a.ddd.hull(b.ddd),
+    }
 }
 
 fn clip(j: Jet<Ci>, lo: f64, hi: f64) -> Option<Jet<Ci>> {
     let (l, h) = (j.v.0.lo.max(lo), j.v.0.hi.min(hi));
-    (l <= h).then_some(Jet { v: Ci::span(l, h), ..j })
+    (l <= h).then_some(Jet {
+        v: Ci::span(l, h),
+        ..j
+    })
 }
 
 /// The frame of `surf` over every parameter the jets' values hold: each patch the box meets
@@ -143,7 +151,13 @@ fn clip(j: Jet<Ci>, lo: f64, hi: f64) -> Option<Jet<Ci>> {
 pub fn frame_ci<S: Surface>(surf: &S, u: Jet<Ci>, v: Jet<Ci>) -> Option<(Frame<Ci>, bool)> {
     let [u0, u1, v0, v1] = surf.domain();
     let (ui, vi) = (u.v.0, v.v.0);
-    if !(ui.is_finite() && vi.is_finite() && ui.lo >= u0 && ui.hi <= u1 && vi.lo >= v0 && vi.hi <= v1) {
+    if !(ui.is_finite()
+        && vi.is_finite()
+        && ui.lo >= u0
+        && ui.hi <= u1
+        && vi.lo >= v0
+        && vi.hi <= v1)
+    {
         return None;
     }
     let mut out: Option<Frame<Ci>> = None;
@@ -232,12 +246,31 @@ impl<S: Surface> Problem<S> {
         let trim = Hermite::fit(gamma, t0, t1, n_trim);
         let on = |t: f64| {
             let (p, m) = gamma(t);
-            let f = frame_f64(&surf, Jet { v: p[0], d: m[0], dd: 0.0, ddd: 0.0 }, Jet { v: p[1], d: m[1], dd: 0.0, ddd: 0.0 });
+            let f = frame_f64(
+                &surf,
+                Jet {
+                    v: p[0],
+                    d: m[0],
+                    dd: 0.0,
+                    ddd: 0.0,
+                },
+                Jet {
+                    v: p[1],
+                    d: m[1],
+                    dd: 0.0,
+                    ddd: 0.0,
+                },
+            );
             let q = offset_point(&f, d);
             ([q[0].v, q[1].v, q[2].v], [q[0].d, q[1].d, q[2].d])
         };
         let edge = Hermite::fit(on, t0, t1, n_edge);
-        Self { surf, d, trim, edge }
+        Self {
+            surf,
+            d,
+            trim,
+            edge,
+        }
     }
 
     /// The parameter range.
@@ -315,7 +348,8 @@ impl<S: Surface> Problem<S> {
     /// `|g(t)|` enclosed (the whole line where not enclosed).
     fn norm_at(&self, t: f64) -> Ivl {
         let (kc, ke) = (self.trim.span(t, t), self.edge.span(t, t));
-        self.g_ci(Jet::var(Ci::point(t)), kc, ke).map_or(Ivl::whole(), |(g, _)| norm_v(&g))
+        self.g_ci(Jet::var(Ci::point(t)), kc, ke)
+            .map_or(Ivl::whole(), |(g, _)| norm_v(&g))
     }
 
     /// Upper bound of `|g|` on `[a, b]` by `method`, a value proved attained, and `|g|` at
@@ -356,7 +390,11 @@ impl<S: Surface> Problem<S> {
             });
             let ends = Ci(Ivl::from(na.hi.max(nb.hi)));
             let up = ends + h * h * Ci(norm_mags(m)) / Ci::point(8.0);
-            return (finite_or_inf(up.0.hi), na.lo.max(nb.lo).max(nm.lo), Some(nm));
+            return (
+                finite_or_inf(up.0.hi),
+                na.lo.max(nb.lo).max(nm.lo),
+                Some(nm),
+            );
         }
         let Some((g, across)) = self.g_ci(t, kc, ke) else {
             return (f64::INFINITY, 0.0, None);
@@ -385,13 +423,19 @@ impl<S: Surface> Problem<S> {
     /// `max |g|` over `[a, b]`.
     pub fn piece_bound(&self, a: f64, b: f64, method: Method) -> f64 {
         let second = matches!(method, Method::Second | Method::Centred);
-        let (na, nb) = if second { (self.norm_at(a), self.norm_at(b)) } else { (Ivl::from(0.0), Ivl::from(0.0)) };
+        let (na, nb) = if second {
+            (self.norm_at(a), self.norm_at(b))
+        } else {
+            (Ivl::from(0.0), Ivl::from(0.0))
+        };
         self.enclose(a, b, na, nb, method).0
     }
 
     /// `max |g|` over `[a, b]` by sampling `n` equal steps (a reference for one piece).
     pub fn sampled_on(&self, a: f64, b: f64, n: usize) -> f64 {
-        (0..=n).map(|i| self.gap_f64(a + (b - a) * i as f64 / n as f64)).fold(0.0, f64::max)
+        (0..=n)
+            .map(|i| self.gap_f64(a + (b - a) * i as f64 / n as f64))
+            .fold(0.0, f64::max)
     }
 
     /// The certified bound of `max |g|` over the whole parameter range.
@@ -400,8 +444,11 @@ impl<S: Surface> Problem<S> {
         let ops0 = ops();
         let cuts = self.cuts();
         let second = matches!(method, Method::Second | Method::Centred);
-        let ends: Vec<Ivl> =
-            if second { cuts.iter().map(|&t| self.norm_at(t)).collect() } else { vec![Ivl::from(0.0); cuts.len()] };
+        let ends: Vec<Ivl> = if second {
+            cuts.iter().map(|&t| self.norm_at(t)).collect()
+        } else {
+            vec![Ivl::from(0.0); cuts.len()]
+        };
         let mut heap = BinaryHeap::new();
         let mut lower = 0.0_f64;
         for w in 0..cuts.len() - 1 {
@@ -409,7 +456,15 @@ impl<S: Surface> Problem<S> {
             let (na, nb) = (ends[w], ends[w + 1]);
             let (upper, lo, mid) = self.enclose(a, b, na, nb, method);
             lower = lower.max(lo);
-            heap.push(Piece { a, b, na, nb, mid, upper, depth: 0 });
+            heap.push(Piece {
+                a,
+                b,
+                na,
+                nb,
+                mid,
+                upper,
+                depth: 0,
+            });
         }
         let resolved;
         loop {
@@ -439,11 +494,26 @@ impl<S: Surface> Problem<S> {
             for (a, b, na, nb) in [(top.a, m, top.na, nm), (m, top.b, nm, top.nb)] {
                 let (upper, lo, mid) = self.enclose(a, b, na, nb, method);
                 lower = lower.max(lo);
-                heap.push(Piece { a, b, na, nb, mid, upper, depth: top.depth + 1 });
+                heap.push(Piece {
+                    a,
+                    b,
+                    na,
+                    nb,
+                    mid,
+                    upper,
+                    depth: top.depth + 1,
+                });
             }
         }
         let bound = heap.peek().map_or(0.0, |p| p.upper);
-        Outcome { bound, lower, pieces: heap.len(), ops: ops() - ops0, secs: start.elapsed().as_secs_f64(), resolved }
+        Outcome {
+            bound,
+            lower,
+            pieces: heap.len(),
+            ops: ops() - ops0,
+            secs: start.elapsed().as_secs_f64(),
+            resolved,
+        }
     }
 
     /// `max |g|` by dense sampling (`n` equal steps), each of the 32 largest local maxima
@@ -452,8 +522,9 @@ impl<S: Surface> Problem<S> {
         let [t0, t1] = self.range();
         let at = |i: usize| t0 + (t1 - t0) * i as f64 / n as f64;
         let vals: Vec<f64> = (0..=n).map(|i| self.gap_f64(at(i))).collect();
-        let mut peaks: Vec<usize> =
-            (0..=n).filter(|&i| (i == 0 || vals[i] >= vals[i - 1]) && (i == n || vals[i] >= vals[i + 1])).collect();
+        let mut peaks: Vec<usize> = (0..=n)
+            .filter(|&i| (i == 0 || vals[i] >= vals[i - 1]) && (i == n || vals[i] >= vals[i + 1]))
+            .collect();
         peaks.sort_by(|&x, &y| vals[y].total_cmp(&vals[x]));
         peaks.truncate(32);
         let mut best = (0.0, t0);
@@ -490,7 +561,11 @@ fn reach(piece: Ci, mid: f64) -> Ci {
 fn first_order(g: &V3<Ci>, nm: Ivl, na: Ivl, nb: Ivl, r: Ci) -> (f64, f64, Option<Ivl>) {
     let m = norm_mags([g[0].d, g[1].d, g[2].d]);
     let up = Ci::point(nm.hi) + r * Ci(m);
-    (finite_or_inf(up.0.hi), na.lo.max(nb.lo).max(nm.lo), Some(nm))
+    (
+        finite_or_inf(up.0.hi),
+        na.lo.max(nb.lo).max(nm.lo),
+        Some(nm),
+    )
 }
 
 fn finite_or_inf(x: f64) -> f64 {

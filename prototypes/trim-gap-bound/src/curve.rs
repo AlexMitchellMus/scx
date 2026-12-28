@@ -20,7 +20,9 @@ pub struct Hermite<const D: usize> {
 impl<const D: usize> Hermite<D> {
     /// The interpolant of `f` (point and slope) at `n` equal spans of `[t0, t1]`.
     pub fn fit(f: impl Fn(f64) -> ([f64; D], [f64; D]), t0: f64, t1: f64, n: usize) -> Self {
-        let t: Vec<f64> = (0..=n).map(|i| t0 + (t1 - t0) * i as f64 / n as f64).collect();
+        let t: Vec<f64> = (0..=n)
+            .map(|i| t0 + (t1 - t0) * i as f64 / n as f64)
+            .collect();
         let (p, m) = t.iter().map(|&x| f(x)).unzip();
         Self { t, p, m }
     }
@@ -28,7 +30,9 @@ impl<const D: usize> Hermite<D> {
     /// The span holding `[a, b]` (the last span for the end).
     pub fn span(&self, a: f64, b: f64) -> usize {
         let last = self.t.len() - 2;
-        (0..=last).find(|&k| self.t[k] <= a && b <= self.t[k + 1]).unwrap_or(last)
+        (0..=last)
+            .find(|&k| self.t[k] <= a && b <= self.t[k + 1])
+            .unwrap_or(last)
     }
 
     /// The span holding `t`.

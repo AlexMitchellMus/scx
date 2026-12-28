@@ -9,11 +9,11 @@
 
 use core::f64::consts::PI;
 
+use scx_trim_gap_bound::cases;
 use scx_trim_gap_bound::curve::Hermite;
 use scx_trim_gap_bound::gap::{frame_f64, offset_point, Method, Problem, Stop};
 use scx_trim_gap_bound::jet::Jet;
 use scx_trim_gap_bound::surface::HermiteNet;
-use scx_trim_gap_bound::cases;
 
 const P: f64 = 1.1;
 
@@ -24,7 +24,12 @@ fn kinked_net(k: f64) -> HermiteNet {
     for &u in &ku {
         for &v in &kv {
             let w = (u - P).max(0.0);
-            node.push([[u, v, -k * w * w], [1.0, 0.0, -2.0 * k * w], [0.0, 1.0, 0.0], [0.0; 3]]);
+            node.push([
+                [u, v, -k * w * w],
+                [1.0, 0.0, -2.0 * k * w],
+                [0.0, 1.0, 0.0],
+                [0.0; 3],
+            ]);
         }
     }
     HermiteNet { ku, kv, node }
@@ -32,25 +37,45 @@ fn kinked_net(k: f64) -> HermiteNet {
 
 /// `(t, 1/2)` on `[0, t1]`, one span.
 fn straight_trim(t1: f64) -> Hermite<2> {
-    Hermite { t: vec![0.0, t1], p: vec![[0.0, 0.5], [t1, 0.5]], m: vec![[1.0, 0.0], [1.0, 0.0]] }
+    Hermite {
+        t: vec![0.0, t1],
+        p: vec![[0.0, 0.5], [t1, 0.5]],
+        m: vec![[1.0, 0.0], [1.0, 0.0]],
+    }
 }
 
 /// `(t, 1/2, -l t)` on `[0, t1]`, one span: on the trim's image `g_z = z(t) + l t`.
 fn sloped_edge(l: f64, t1: f64) -> Hermite<3> {
-    Hermite { t: vec![0.0, t1], p: vec![[0.0, 0.5, 0.0], [t1, 0.5, -l * t1]], m: vec![[1.0, 0.0, -l]; 2] }
+    Hermite {
+        t: vec![0.0, t1],
+        p: vec![[0.0, 0.5, 0.0], [t1, 0.5, -l * t1]],
+        m: vec![[1.0, 0.0, -l]; 2],
+    }
 }
 
 /// The edge as the straight line between two points, on `[0, 2]`.
 fn chord(a: [f64; 3], b: [f64; 3]) -> Hermite<3> {
-    let s = [(b[0] - a[0]) / 2.0, (b[1] - a[1]) / 2.0, (b[2] - a[2]) / 2.0];
-    Hermite { t: vec![0.0, 2.0], p: vec![a, b], m: vec![s, s] }
+    let s = [
+        (b[0] - a[0]) / 2.0,
+        (b[1] - a[1]) / 2.0,
+        (b[2] - a[2]) / 2.0,
+    ];
+    Hermite {
+        t: vec![0.0, 2.0],
+        p: vec![a, b],
+        m: vec![s, s],
+    }
 }
 
 /// Pieces `[a, b]` around the line: wide and narrow, the middle on either side of it.
 fn straddling(t1: f64) -> Vec<[f64; 2]> {
     let mut out = vec![[0.0, t1]];
-    for a in [0.0, 0.5, 0.8, 0.9, 1.0, 1.05, 1.07, 1.075, 1.08, 1.09, 1.099] {
-        for b in [1.101, 1.11, 1.112, 1.115, 1.12, 1.15, 1.2, 1.3, 1.4, 1.6, 2.0] {
+    for a in [
+        0.0, 0.5, 0.8, 0.9, 1.0, 1.05, 1.07, 1.075, 1.08, 1.09, 1.099,
+    ] {
+        for b in [
+            1.101, 1.11, 1.112, 1.115, 1.12, 1.15, 1.2, 1.3, 1.4, 1.6, 2.0,
+        ] {
             if b <= t1 {
                 out.push([a, b]);
             }
@@ -64,7 +89,10 @@ fn every_piece_holds(name: &str, p: &Problem<HermiteNet>, pieces: &[[f64; 2]], m
         let s = p.sampled_on(a, b, 4000);
         for &m in methods {
             let up = p.piece_bound(a, b, m);
-            assert!(up >= s, "{name} {m:?} on [{a}, {b}]: piece bound {up} below sampled {s}");
+            assert!(
+                up >= s,
+                "{name} {m:?} on [{a}, {b}]: piece bound {up} below sampled {s}"
+            );
         }
     }
 }
@@ -84,11 +112,24 @@ fn centred_form_holds_across_a_c1_line() {
     };
     let (s, at) = p.sampled_max(50_000);
     let expected = l * P + l * l / 4.0;
-    assert!((s - expected).abs() < 1e-9 && (at - (P + l / 2.0)).abs() < 1e-4, "sampled {s} at {at}");
-    every_piece_holds("P1", &p, &straddling(2.0), &[Method::Centred, Method::Second]);
+    assert!(
+        (s - expected).abs() < 1e-9 && (at - (P + l / 2.0)).abs() < 1e-4,
+        "sampled {s} at {at}"
+    );
+    every_piece_holds(
+        "P1",
+        &p,
+        &straddling(2.0),
+        &[Method::Centred, Method::Second],
+    );
     for m in [Method::Centred, Method::Second] {
         let o = p.certify(m, Stop::Tight);
-        assert!(o.bound >= s && o.lower <= s * (1.0 + 1e-9), "P1 {m:?}: bound {} lower {} sampled {s}", o.bound, o.lower);
+        assert!(
+            o.bound >= s && o.lower <= s * (1.0 + 1e-9),
+            "P1 {m:?}: bound {} lower {} sampled {s}",
+            o.bound,
+            o.lower
+        );
         assert!(o.resolved && o.bound <= 1.01 * s, "P1 {m:?}: {o:?}");
     }
 }
@@ -104,9 +145,17 @@ fn centred_form_holds_across_a_c1_line() {
 #[test]
 fn centred_form_holds_across_a_c1_line_near_its_peak() {
     let (l, t1) = (0.002, 1.15);
-    let p = Problem { surf: kinked_net(1.0), d: 0.0, trim: straight_trim(t1), edge: sloped_edge(l, t1) };
+    let p = Problem {
+        surf: kinked_net(1.0),
+        d: 0.0,
+        trim: straight_trim(t1),
+        edge: sloped_edge(l, t1),
+    };
     let (s, at) = p.sampled_max(50_000);
-    assert!((s - (l * P + l * l / 4.0)).abs() < 1e-12 && (at - (P + l / 2.0)).abs() < 1e-5, "sampled {s} at {at}");
+    assert!(
+        (s - (l * P + l * l / 4.0)).abs() < 1e-12 && (at - (P + l / 2.0)).abs() < 1e-5,
+        "sampled {s} at {at}"
+    );
     let mut pieces = Vec::new();
     for w1 in [2.5e-3, 3e-3, 4e-3, 6e-3] {
         for w2 in [1.5e-3, 2e-3, 2.4e-3, 3e-3] {
@@ -115,11 +164,24 @@ fn centred_form_holds_across_a_c1_line_near_its_peak() {
             }
         }
     }
-    every_piece_holds("P1 near peak", &p, &pieces, &[Method::Centred, Method::Second]);
+    every_piece_holds(
+        "P1 near peak",
+        &p,
+        &pieces,
+        &[Method::Centred, Method::Second],
+    );
     for m in [Method::Centred, Method::Second] {
         let o = p.certify(m, Stop::Tight);
-        assert!(o.bound >= s && o.lower <= s * (1.0 + 1e-9), "P1 near peak {m:?}: bound {} lower {} sampled {s}", o.bound, o.lower);
-        assert!(o.resolved && o.bound <= 1.01 * s, "P1 near peak {m:?}: {o:?}");
+        assert!(
+            o.bound >= s && o.lower <= s * (1.0 + 1e-9),
+            "P1 near peak {m:?}: bound {} lower {} sampled {s}",
+            o.bound,
+            o.lower
+        );
+        assert!(
+            o.resolved && o.bound <= 1.01 * s,
+            "P1 near peak {m:?}: {o:?}"
+        );
     }
 }
 
@@ -136,13 +198,31 @@ fn offset_across_a_c1_line_holds() {
         [q[0].v, q[1].v, q[2].v]
     };
     let edge = chord(q(0.0), q(2.0));
-    let p = Problem { surf: surf.clone(), d, trim: straight_trim(2.0), edge };
+    let p = Problem {
+        surf: surf.clone(),
+        d,
+        trim: straight_trim(2.0),
+        edge,
+    };
     let (s, at) = p.sampled_max(50_000);
-    assert!(s > 0.1 && (at - P).abs() < 1e-3, "the gap peaks at the kink: {s} at {at}");
-    every_piece_holds("P2", &p, &straddling(2.0), &[Method::Centred, Method::Second, Method::Lipschitz]);
+    assert!(
+        s > 0.1 && (at - P).abs() < 1e-3,
+        "the gap peaks at the kink: {s} at {at}"
+    );
+    every_piece_holds(
+        "P2",
+        &p,
+        &straddling(2.0),
+        &[Method::Centred, Method::Second, Method::Lipschitz],
+    );
     for m in [Method::Centred, Method::Second] {
         let o = p.certify(m, Stop::Tight);
-        assert!(o.bound >= s && o.lower <= s * (1.0 + 1e-9), "P2 {m:?}: bound {} lower {} sampled {s}", o.bound, o.lower);
+        assert!(
+            o.bound >= s && o.lower <= s * (1.0 + 1e-9),
+            "P2 {m:?}: bound {} lower {} sampled {s}",
+            o.bound,
+            o.lower
+        );
         assert!(o.resolved && o.bound <= 1.01 * s, "P2 {m:?}: {o:?}");
     }
 }
@@ -152,11 +232,19 @@ fn offset_across_a_c1_line_holds() {
 /// overestimation, at every depth. The bound must still resolve.
 #[test]
 fn trim_touching_the_boundary_resolves() {
-    let gamma = |t: f64| ([t, 0.3 + 0.4 * t + 0.1 * (PI * t).sin()], [1.0, 0.4 + 0.1 * PI * (PI * t).cos()]);
+    let gamma = |t: f64| {
+        (
+            [t, 0.3 + 0.4 * t + 0.1 * (PI * t).sin()],
+            [1.0, 0.4 + 0.1 * PI * (PI * t).cos()],
+        )
+    };
     let p = Problem::fitted(cases::wavy_patch(), 0.05, gamma, [0.0, 1.0], 5, 7);
     let (s, _) = p.sampled_max(50_000);
     for m in [Method::Centred, Method::Second] {
         let o = p.certify(m, Stop::Tight);
-        assert!(o.resolved && o.bound >= s && o.bound <= 1.01 * s, "P4 {m:?}: {o:?}, sampled {s}");
+        assert!(
+            o.resolved && o.bound >= s && o.bound <= 1.01 * s,
+            "P4 {m:?}: {o:?}, sampled {s}"
+        );
     }
 }
