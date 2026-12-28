@@ -401,6 +401,27 @@ fn a_thin_round_s_cut_turns_at_the_wall_s_end() {
     );
 }
 
+/// Row PF11281: a cut whose bend of radius `1.03e-4` is within a few percent of the check's
+/// least. Its cubic on spans of 8 degrees read `9.86e-5` (`CurveShape Radius`).
+#[test]
+fn a_bend_just_over_the_least_radius_is_written_with_it() {
+    holds(
+        5.0,
+        &[(-1e-3, &[0.103_000_000_000_000_01], true)],
+        &[Frame::WORLD],
+    );
+}
+
+/// Row PF10355: a cut that is a certified crossing, known to `2.3e-6`, with a bend of radius
+/// `1.74e-5` at its end. The check tells no true knee there from a fit's (`TrimShape Sharp`), so
+/// the bend is an edge of its own (row PF4052), as at the size a rounding below, where the cut is
+/// marched.
+#[test]
+fn a_crossing_s_bend_the_check_cannot_pass_is_its_own_edge() {
+    let sizes: &[f64] = &[0.0435, 0.043_500_000_000_000_004];
+    holds(5.0, &[(-4e-4, sizes, true)], &[Frame::WORLD]);
+}
+
 /// The kinks into the part.
 const KINKED_IN: [f64; 9] = [
     -1e-6, -1e-5, -3e-5, -1e-4, -4e-4, -1e-3, -3e-3, -1e-2, -5e-2,

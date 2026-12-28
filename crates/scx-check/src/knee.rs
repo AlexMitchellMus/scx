@@ -47,11 +47,15 @@
 //! **Work.** Only a reading below the tolerance asks; the first condition is a field read, so
 //! an edge that is not a certified intersection costs nothing more.
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, UseGeom};
-use scx_curve::Curve;
-use scx_num::cert::{Basis, Claim, Owed};
+use scx_brep::{Brep, Drafting, Edge, EdgeId, EdgeShape, Entity, FaceId, Stage, Use, UseGeom};
+use scx_curve::{Curve, Curve2};
+use scx_num::budget::Budget;
+use scx_num::cert::{Basis, Claim, Owed, Recorded};
+use scx_num::extent1d::Extent1d;
 use scx_nurbs::Approach;
-use scx_surface::meet_curvature;
+use scx_surface::{Surface, meet_curvature};
+
+use crate::CheckError;
 
 /// A radius reading passed over as the definition's own knee (module docs).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -71,7 +75,8 @@ pub struct Knee {
 
 /// Whether an edge recorded on `basis` is a crossing of its two faces whose knee [`true_knee`]
 /// may pass over: a certified crossing, a decided one, or a traced span's. A constructor that
-/// would cut such a knee off as its own edge (row PF4052) leaves it to the check.
+/// would cut such a knee off as its own edge (row PF4052) leaves it to the check where
+/// [`knees_pass`].
 pub fn reads_knees(basis: &Basis) -> bool {
     // of several debts the leading one speaks
     match basis.lead() {
@@ -95,56 +100,147 @@ pub fn reads_knees(basis: &Basis) -> bool {
 /// disagrees with it.
 #[must_use]
 pub fn true_knee(edge: Edge<'_>, t: f64, reading: f64) -> Option<f64> {
-    let acc = edge.accuracy()?;
-    if !reads_knees(&acc.basis) {
-        return None;
-    }
-    let a = acc.acc.length().mm();
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
-    // a trim may run on past its edge's end, and the trims' readings cover the whole trim (as
-    // the pin's); past the end the feet are read on the same run-on (below)
-    let p = curve.point(t);
-    let mut feet = Vec::with_capacity(2);
-    for u in edge.uses() {
-        let UseGeom::Pcurve { curve: trim, .. } = u.geom() else {
-            return None;
-        };
-        let uv = trim.point(t);
-        let surface = u.face().surface();
-        let slack = a + u.bound().map_or(0.0, |b| b.acc.length().mm());
-        // a NaN distance is refused too
-        let off = surface.point(uv).distance(p);
-        if !matches!(
-            off.partial_cmp(&slack),
-            Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
-        ) {
-            return None;
-        }
-        feet.push((u.face().id(), surface, uv));
+    Crossing {
+        accuracy: edge.accuracy()?,
+        curve,
+        interval: *interval,
+        uses: edge.uses().map(on_face).collect::<Option<_>>()?,
     }
-    let [(fa, sa, ua), (fb, sb, ub)] = feet[..] else {
+    .true_knee(t, reading)
+}
+
+/// A use's face and pcurve, and its own recorded bound; `None` without a pcurve.
+fn on_face<S: Stage>(u: Use<'_, S>) -> Option<(FaceId, &Surface, &Curve2, f64)> {
+    let UseGeom::Pcurve { curve, .. } = u.geom() else {
         return None;
     };
-    if fa == fb {
-        return None;
+    let bound = u.bound().map_or(0.0, |b| b.acc.length().mm());
+    Some((u.face().id(), u.face().surface(), curve, bound))
+}
+
+/// Whether every reading of the edge's curve and pcurves below the check's radius tolerance is a
+/// true knee ([`true_knee`]), so that the check passes `edge` whole: `edge` a crossing of a draft
+/// with its faces written. For a constructor that cuts a bend off as an edge of its own (row
+/// PF4052) where the check would not pass it: a crossing known to no better than an eighth of its
+/// bend's radius is not one the check can tell from a fit's (row PF10355). `false` for an edge
+/// that is no NURBS curve with NURBS pcurves on two faces. Read at the check's places, and only
+/// where a reading is below its tolerance.
+///
+/// # Errors
+///
+/// [`CheckError::Exhausted`]: the budget, charged a unit for each reading.
+pub fn knees_pass(edge: Edge<'_, Drafting<'_>>, budget: &mut Budget) -> Result<bool, CheckError> {
+    let (Some(accuracy), Some(EdgeShape::Curve { curve, interval })) =
+        (edge.accuracy(), edge.shape())
+    else {
+        return Ok(false);
+    };
+    let Some(uses) = (edge.uses())
+        .map(|u| u.and_then(on_face))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(false);
+    };
+    let Curve::Nurbs(c) = curve else {
+        return Ok(false);
+    };
+    let mut trims = Vec::with_capacity(uses.len());
+    for &(_, surface, trim, _) in &uses {
+        let Curve2::Nurbs(trim) = trim else {
+            return Ok(false);
+        };
+        trims.push((surface, &**trim));
     }
-    let k = meet_curvature(sa, ua, sb, ub, [Approach::Below; 2])?;
-    // past the edge's end, only within the knee's own length of it: the same knee run on
-    let near = (interval.min()..=interval.max()).contains(&t)
-        || curve
-            .point(t.clamp(interval.min(), interval.max()))
-            .distance(p)
-            <= 1.0 / k;
-    let agrees = near && 8.0 * a * k < 1.0 && (1.0 / reading - k).abs() <= 8.0 * a * k * k;
-    agrees.then(|| 1.0 / k)
+    let crossing = Crossing {
+        accuracy,
+        curve,
+        interval: *interval,
+        uses,
+    };
+    // the curve's own, read as test 14's failure is: where the span turns tightest
+    for t in crate::trims::sharp_places(c, &[], budget)? {
+        let passed = least_radius(curve, t).and_then(|(r, at)| crossing.true_knee(at, r));
+        if passed.is_none() {
+            return Ok(false);
+        }
+    }
+    // each pcurve's, at the reading itself, as test 13's
+    for (surface, trim) in trims {
+        let passes = |t: f64, side: Approach| {
+            (trim.derivs::<3>(t, side).ok())
+                .and_then(|[uv, d1, d2]| image_radius(surface, uv, d1, d2))
+                .is_some_and(|r| crossing.true_knee(t, r).is_some())
+        };
+        if !crate::trims::sharp_pass(trim, surface, passes, budget)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// An edge as [`true_knee`] reads it: its record, its curve, and its faces with their pcurves and
+/// recorded bounds.
+struct Crossing<'a> {
+    accuracy: &'a Recorded,
+    curve: &'a Curve,
+    interval: Extent1d,
+    uses: Vec<(FaceId, &'a Surface, &'a Curve2, f64)>,
+}
+
+impl Crossing<'_> {
+    /// [`true_knee`].
+    fn true_knee(&self, t: f64, reading: f64) -> Option<f64> {
+        let Self {
+            accuracy: acc,
+            curve,
+            interval,
+            ..
+        } = self;
+        if !reads_knees(&acc.basis) {
+            return None;
+        }
+        let a = acc.acc.length().mm();
+        // a trim may run on past its edge's end, and the trims' readings cover the whole trim (as
+        // the pin's); past the end the feet are read on the same run-on (below)
+        let p = curve.point(t);
+        let mut feet = Vec::with_capacity(2);
+        for &(face, surface, trim, bound) in &self.uses {
+            let uv = trim.point(t);
+            // a NaN distance is refused too
+            let off = surface.point(uv).distance(p);
+            if !matches!(
+                off.partial_cmp(&(a + bound)),
+                Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
+            ) {
+                return None;
+            }
+            feet.push((face, surface, uv));
+        }
+        let [(fa, sa, ua), (fb, sb, ub)] = feet[..] else {
+            return None;
+        };
+        if fa == fb {
+            return None;
+        }
+        let k = meet_curvature(sa, ua, sb, ub, [Approach::Below; 2])?;
+        // past the edge's end, only within the knee's own length of it: the same knee run on
+        let near = (interval.min()..=interval.max()).contains(&t)
+            || curve
+                .point(t.clamp(interval.min(), interval.max()))
+                .distance(p)
+                <= 1.0 / k;
+        let agrees = near && 8.0 * a * k < 1.0 && (1.0 / reading - k).abs() <= 8.0 * a * k * k;
+        agrees.then(|| 1.0 / k)
+    }
 }
 
 /// The radius of curvature of the image of the UV trim's point and derivatives `uv`, `d1`, `d2`
 /// on `surface`, mm (infinite where it does not turn).
 pub(crate) fn image_radius(
-    surface: &scx_surface::Surface,
+    surface: &Surface,
     uv: [f64; 2],
     d1: [f64; 2],
     d2: [f64; 2],

@@ -221,6 +221,23 @@ pub fn sharp_places(
     Ok(out)
 }
 
+/// Whether `passes` answers for every reading of `trim` on `surface` below test 13's radius
+/// tolerance, asked of each at its parameter and side.
+pub(crate) fn sharp_pass(
+    trim: &NurbsCurve<2>,
+    surface: &Surface,
+    mut passes: impl FnMut(f64, Approach) -> bool,
+    budget: &mut Budget,
+) -> Result<bool, CheckError> {
+    let mut all = true;
+    let ask = |t, side| {
+        all &= passes(t, side);
+        true
+    };
+    faults(trim, trim, surface, |_| true, ask, budget)?;
+    Ok(all)
+}
+
 /// The radius of curvature of a plane curve with derivatives `d1`, `d2`; infinite where it
 /// does not turn.
 fn radius_of(d1: [f64; 2], d2: [f64; 2]) -> f64 {
