@@ -19,13 +19,14 @@
 //! along one edge and back along the next. So each chain ends as it does beside a strip of any
 //! width, both in one pass, and neither goes first.
 //!
-//! **What is planned** ([`line`]), from the topology alone and before any blend: the edges at
+//! **What is planned** ([`lines`]), from the topology alone and before any blend: the edges at
 //! `P` are these and no others, the touch line and the edge between `W`'s faces are smooth,
 //! the rims convex, the uprights concave, one of the rims asked, and at `P` itself the wall and the
 //! rounds have one tangent plane that both shelves' sides cross, each rim leaving `P` the way its
 //! upright does ([`closes`]; the edges' characters are read at their middles, which says nothing
 //! of `P`). No width or size is compared. The line's other end
-//! is opened too where it is such a point, and stays one vertex, a slit's tip, where it is not.
+//! is opened too where it is such a point, and stays one vertex, a slit's tip, where it is not. Every
+//! line the asks end on is planned first; all are opened in one body and blended once.
 //!
 //! **Nothing is read off the strip.** It holds no point or number of its own: its edges are
 //! the touch line, its vertices `P`, and its images on `W` are the touch line's, fitted there
@@ -47,6 +48,7 @@
 //! order read, only in that order their convexity, and only with that the faces at `P`. A body opened fits the line's image on
 //! `W`, two or four times.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done};
@@ -59,6 +61,7 @@ use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
@@ -100,19 +103,36 @@ pub(crate) struct Line {
     ends: [Option<Cusp>; 2],
 }
 
-/// A body with a touch line opened.
+/// A body with its touch lines opened.
 #[derive(Debug)]
 pub(crate) struct Opened {
     pub(crate) body: Brep,
     changes: Changes,
+    strips: Vec<Strip>,
+}
+
+/// A touch line opened.
+#[derive(Debug)]
+struct Strip {
     curve: Curve,
     /// The line's edges, from one round across `W` to the other.
     layers: Vec<EdgeId>,
     /// Every edge and vertex the opening made.
     split: Vec<Entity>,
     /// The vertices at each end opened, two by two: their new ones stay two.
-    pub(crate) pairs: Vec<[VertexId; 2]>,
+    pairs: Vec<[VertexId; 2]>,
     refused: InsertError,
+}
+
+/// `work` units charged and the stop polled, before the walk they are for.
+fn pay(work: usize, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    Ok(budget.charge(work as u64)?)
+}
+
+/// How many uses the loops of a face have: what a walk over them, or a copy, costs.
+fn uses(f: &FaceRecord) -> usize {
+    f.loops.iter().map(|l| l.uses.len()).sum()
 }
 
 /// The two faces of an open edge between two; `None` for any other edge.
@@ -121,7 +141,8 @@ fn faces(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
     if edge.start().id() == edge.end().id() {
         return None;
     }
-    let on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+    // a third is one too many, however many there are
+    let on: Vec<FaceId> = edge.fins().take(3).map(|f| f.face).collect();
     match on[..] {
         [f, g] if f != g => Some([f, g]),
         _ => None,
@@ -138,71 +159,89 @@ fn across([a, b]: [FaceId; 2], from: FaceId) -> Option<FaceId> {
     }
 }
 
-/// The first touch line an asked edge ends on in a cusp (module docs, "What is planned").
+/// Every touch line an asked edge ends on in a cusp, each once, in the order of the asks (module
+/// docs, "What is planned"). They are read off one body and opened together: a vertex has at most
+/// one, so none takes another's end, and there are no more than the asked edges have ends.
 ///
 /// # Errors
 ///
 /// A spent budget and a stop.
-pub(crate) fn line(
+pub(crate) fn lines(
     body: &Brep,
     asks: &[BlendAsk],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Line>, InsertError> {
-    for ask in asks {
-        for &rim in &ask.edges {
-            let Some(edge) = body.edge(rim) else {
-                continue;
-            };
-            for v in [edge.start().id(), edge.end().id()] {
-                let size = ask.size.scale().mm();
-                let Some(point) = body.vertex(v).map(scx_brep::Vertex::point) else {
-                    continue;
-                };
-                let Some(near) = cusp(body, v, rim, size, budget, stop)? else {
-                    continue;
-                };
-                let Some(touch) = body.edge(near.touch) else {
-                    continue;
-                };
-                let from_start = touch.start().id() == v;
-                let far = if from_start {
-                    touch.end()
-                } else {
-                    touch.start()
-                }
-                .id();
-                // the other end, from the rim there of the same round, opened where it is a
-                // cusp of the same faces
-                let [Side { round, .. }, _] = near.sides;
-                let mut other = None;
-                for x in body
-                    .vertex(far)
-                    .into_iter()
-                    .flat_map(scx_brep::Vertex::edges)
-                {
-                    if x.id() != near.touch
-                        && x.fins().any(|f| f.face == round)
-                        && let Some(c) = cusp(body, far, x.id(), size, budget, stop)?
-                        && c.touch == near.touch
-                        && c.seam.is_some() == near.seam.is_some()
-                        && (c.sides.iter().zip(&near.sides))
-                            .all(|(a, b)| a.wall == b.wall && a.round == b.round)
-                    {
-                        other = Some(c);
-                    }
-                }
-                let ends = if from_start {
-                    [Some(near), other]
-                } else {
-                    [other, Some(near)]
-                };
-                return Ok(Some(Line {
-                    at: (v, point),
-                    touch: near.touch,
-                    ends,
-                }));
-            }
+) -> Result<Vec<Line>, InsertError> {
+    // the ends looked at for the unit they are charged: each a count of at most seven edges
+    const A_UNIT: usize = 64;
+    let mut out: Vec<Line> = Vec::new();
+    let mut done: BTreeSet<VertexId> = BTreeSet::new();
+    let ends = asks.iter().flat_map(|ask| {
+        let size = ask.size.scale().mm();
+        (ask.edges.iter())
+            .filter_map(|&rim| body.edge(rim))
+            .flat_map(move |e| [e.start().id(), e.end().id()].map(|v| (e.id(), v, size)))
+    });
+    for (k, (rim, v, size)) in ends.enumerate() {
+        if (k + 1) % A_UNIT == 0 {
+            crate::insert::spend(budget, stop)?;
+        }
+        if done.contains(&v) {
+            continue;
+        }
+        let Some(near) = cusp(body, v, rim, size, budget, stop)? else {
+            continue;
+        };
+        let (Some(vertex), Some(touch)) = (body.vertex(v), body.edge(near.touch)) else {
+            continue;
+        };
+        let from_start = touch.start().id() == v;
+        let far = if from_start {
+            touch.end()
+        } else {
+            touch.start()
+        };
+        let other = other_end(body, &near, far, size, budget, stop)?;
+        done.extend([Some(v), other.map(|c| c.at)].into_iter().flatten());
+        out.push(Line {
+            at: (v, vertex.point()),
+            touch: near.touch,
+            ends: if from_start {
+                [Some(near), other]
+            } else {
+                [other, Some(near)]
+            },
+        });
+    }
+    Ok(out)
+}
+
+/// The cusp at the other end `far` of `near`'s line, read from the rim there of the same round:
+/// `None` where it is none, or one of other faces.
+fn other_end(
+    body: &Brep,
+    near: &Cusp,
+    far: scx_brep::Vertex<'_>,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Cusp>, InsertError> {
+    let [Side { round, .. }, _] = near.sides;
+    // seven edges are too many for a cusp ([`shape`])
+    if far.edges().take(7).count() > 6 {
+        return Ok(None);
+    }
+    for x in far.edges() {
+        crate::insert::spend(budget, stop)?;
+        if x.id() != near.touch
+            && faces(body, x.id()).is_some_and(|f| f.contains(&round))
+            && let Some(c) = cusp(body, far.id(), x.id(), size, budget, stop)?
+            && c.touch == near.touch
+            && c.seam.is_some() == near.seam.is_some()
+            && (c.sides.iter().zip(&near.sides))
+                .all(|(a, b)| a.wall == b.wall && a.round == b.round)
+        {
+            return Ok(Some(c));
         }
     }
     Ok(None)
@@ -351,7 +390,8 @@ fn shapes(body: &Brep, v: VertexId, rim: EdgeId) -> Vec<Cusp> {
 /// [`shapes`] with `side` the shelf's side at the rim, `round` its round.
 fn shape(body: &Brep, v: VertexId, rim: EdgeId, (side, round): (FaceId, FaceId)) -> Option<Cusp> {
     let vertex = body.vertex(v)?;
-    let count = vertex.edges().count();
+    // a seventh is one too many, however many there are
+    let count = vertex.edges().take(7).count();
     if !(5..=6).contains(&count) {
         return None;
     }
@@ -405,37 +445,41 @@ fn shape(body: &Brep, v: VertexId, rim: EdgeId, (side, round): (FaceId, FaceId))
     })
 }
 
-/// `body` with `line` opened (module docs).
+/// `body` with `lines` opened, all in one draft (module docs).
 ///
 /// # Errors
 ///
-/// [`InsertError::TouchLine`] where the line has no image on the wall, or the opened body
-/// does not finish; a spent budget and a stop.
+/// [`InsertError::TouchLine`] where a line has no image on its wall, or the opened body does not
+/// finish; a spent budget and a stop.
 pub(crate) fn open(
     body: &Brep,
-    line: &Line,
+    lines: &[Line],
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Opened, InsertError> {
-    let (vertex, at) = line.at;
-    let refused = InsertError::TouchLine { vertex, at };
-    let Some((mut d, curve, layers, split, pairs)) = drafted(body, line) else {
-        return Err(refused);
-    };
-    let mut walls: Vec<FaceId> = line
-        .ends
-        .iter()
-        .flatten()
-        .flat_map(|c| c.sides.map(|s| s.wall))
-        .collect();
-    walls.sort_unstable();
-    walls.dedup();
-    for wall in walls {
+    let mut d = body.edit();
+    let mut strips: Vec<Strip> = Vec::with_capacity(lines.len());
+    // each wall, and the first line opened on it
+    let mut walls: BTreeMap<FaceId, usize> = BTreeMap::new();
+    for (k, line) in lines.iter().enumerate() {
+        let on: BTreeSet<FaceId> = (line.ends.iter().flatten())
+            .flat_map(|c| c.sides.map(|s| s.wall))
+            .collect();
+        let rounds = (line.ends.iter().flatten()).flat_map(|c| c.sides.map(|s| s.round));
+        for f in on.iter().copied().chain(rounds) {
+            pay(d.face(f).map_or(0, |f| uses(f.record())), budget, cx.stop)?;
+        }
+        strips.push(drafted(body, &mut d, line).ok_or_else(|| line.refused())?);
+        for wall in on {
+            walls.entry(wall).or_insert(k);
+        }
+    }
+    for (&wall, &k) in &walls {
+        let refused = || lines.get(k).map_or(InsertError::Full, Line::refused);
+        let had = body.face(wall).map(|f| f.record()).ok_or_else(refused)?;
+        pay(uses(had), budget, cx.stop)?;
         // every use the wall had keeps its image and its record
-        let given: Vec<Given> = body
-            .face(wall)
-            .into_iter()
-            .flat_map(|f| f.record().loops.iter())
+        let given: Vec<Given> = (had.loops.iter())
             .flat_map(|l| &l.uses)
             .filter_map(|u| match &u.geom {
                 UseGeom::Pcurve { curve, interval } => Some(Given {
@@ -460,40 +504,37 @@ pub(crate) fn open(
                 cause: FitCause::Stopped,
                 ..
             }) => return Err(InsertError::Stopped),
-            Ok(_) | Err(_) => return Err(refused),
+            Ok(_) | Err(_) => return Err(refused()),
         }
     }
-    match d.finish(cx.doc) {
-        Ok((body, changes)) => Ok(Opened {
+    match (d.finish(cx.doc), lines.first()) {
+        (Ok((body, changes)), _) => Ok(Opened {
             body,
             changes,
-            curve,
-            layers,
-            split,
-            pairs,
-            refused,
+            strips,
         }),
-        Err(_) => Err(refused),
+        (Err(_), first) => Err(first.map_or(InsertError::Full, Line::refused)),
     }
 }
 
-/// [`open`]'s draft, its images on the wall still to write; the line's curve, its edges in
-/// order across the wall, what is new, and the vertices at each end two by two.
-#[allow(clippy::type_complexity)]
-fn drafted(
-    body: &Brep,
-    line: &Line,
-) -> Option<(Draft, Curve, Vec<EdgeId>, Vec<Entity>, Vec<[VertexId; 2]>)> {
-    let touch = body.edge(line.touch)?;
-    let EdgeShape::Curve { curve, .. } = touch.shape() else {
+impl Line {
+    /// The refusal of a blend that ends on the line.
+    const fn refused(&self) -> InsertError {
+        let (vertex, at) = self.at;
+        InsertError::TouchLine { vertex, at }
+    }
+}
+
+/// `line` of `body` opened in `d`, its images on the wall still to write.
+fn drafted(body: &Brep, d: &mut Draft, line: &Line) -> Option<Strip> {
+    let record = body.edge(line.touch)?;
+    let EdgeShape::Curve { curve, .. } = record.shape() else {
         return None;
     };
     let near = line.ends.iter().flatten().next()?;
-    let mut d = body.edit();
     let mut split: Vec<Entity> = Vec::new();
     // the line's edge on the second round, and the one between the wall's two faces
     let wanted = if near.seam.is_some() { 2 } else { 1 };
-    let record = body.edge(line.touch)?;
     let accuracy = record.accuracy().map(|r| Arc::new(*r));
     let mut twins = Vec::with_capacity(wanted);
     for _ in 0..wanted {
@@ -527,14 +568,14 @@ fn drafted(
         if let Some(mid) = middle.and_then(|(_, ends)| ends.get(k).copied()) {
             pairs.extend([[c.at, mid], [mid, to]]);
         }
-        re_end(&mut d, second.rim, c.at, to)?;
-        re_end(&mut d, second.upright, c.at, to)?;
+        re_end(d, second.rim, c.at, to)?;
+        re_end(d, second.upright, c.at, to)?;
         if let (Some(seam), Some((_, ends))) = (c.seam, middle) {
-            re_end(&mut d, seam, c.at, *ends.get(k)?)?;
+            re_end(d, seam, c.at, *ends.get(k)?)?;
         }
     }
     let [first, second] = near.sides;
-    rename(&mut d, second.round, line.touch, twin)?;
+    rename(d, second.round, line.touch, twin)?;
     // each face of the wall takes its two edges of the line, a strip between them
     let strips = match middle {
         Some((middle, _)) => vec![
@@ -553,16 +594,16 @@ fn drafted(
         });
         d.edit_face(wall, |f| slit(f, pair, turns))??;
     }
-    Some((
-        d,
-        curve.clone(),
-        [Some(line.touch), middle.map(|m| m.0), Some(twin)]
+    Some(Strip {
+        curve: curve.clone(),
+        layers: [Some(line.touch), middle.map(|m| m.0), Some(twin)]
             .into_iter()
             .flatten()
             .collect(),
         split,
         pairs,
-    ))
+        refused: line.refused(),
+    })
 }
 
 /// Puts the two edges `pair` of the line into the loops of a wall: at the line's start and end
@@ -761,42 +802,73 @@ fn rename(d: &mut Draft, face: FaceId, from: EdgeId, to: EdgeId) -> Option<()> {
 }
 
 impl Opened {
-    /// The refusal of the blend on the opened body as the caller's body has it: one that names
-    /// a part of the strip, or the wall's narrowing, is the touch line's.
-    pub(crate) fn named(&self, refused: InsertError) -> InsertError {
-        let ours = refused
-            .loci()
-            .iter()
-            .any(|l| matches!(l, Locus::Entity(e) if self.split.contains(e)));
-        if ours
-            || matches!(
-                refused,
-                InsertError::FaceClosesToPoint { .. } | InsertError::TouchLine { .. }
-            )
-        {
-            self.refused.clone()
-        } else {
-            refused
-        }
+    /// The pairs of vertices whose new ones stay two.
+    pub(crate) fn pairs(&self) -> Vec<[VertexId; 2]> {
+        self.strips.iter().flat_map(|s| s.pairs.clone()).collect()
     }
 
-    /// The blend made on the opened body, the strip sewn up (module docs), its changes told
-    /// from the caller's body.
+    /// The refusal of the blend on the opened body as the caller's body has it. One that names a
+    /// part of a strip, or says that a face closes to a point at its end, is that touch line's; any
+    /// other passes as it is, whatever its cause.
+    pub(crate) fn named(&self, refused: InsertError) -> InsertError {
+        let loci = refused.loci();
+        let names = |e: Entity| {
+            loci.iter()
+                .any(|l| matches!(l, Locus::Entity(x) if *x == e))
+        };
+        // the caller's own vertex stays the first of each pair
+        let end = matches!(
+            refused,
+            InsertError::FaceClosesToPoint { .. } | InsertError::TouchLine { .. }
+        );
+        let of = |s: &&Strip| {
+            s.split.iter().any(|&e| names(e))
+                || (end && s.pairs.iter().flatten().any(|&v| names(v.into())))
+        };
+        (self.strips.iter())
+            .find(of)
+            .map_or(refused, |s| s.refused.clone())
+    }
+
+    /// The blend made on the opened body, the strips sewn up (module docs), its changes told from
+    /// the caller's body. The report's work is the blend's: the caller adds what `budget` was
+    /// charged.
     ///
     /// # Errors
     ///
-    /// [`InsertError::TouchLine`] where the blend left an edge of the line that is no part of
-    /// its curve, or the sewn body does not finish.
-    pub(crate) fn sew(self, built: Blended, cx: &Cx<'_>) -> Result<Blended, InsertError> {
+    /// [`InsertError::TouchLine`] where the blend left an edge of a line that is no part of its
+    /// curve, or the sewn body does not finish; a spent budget and a stop.
+    pub(crate) fn sew(
+        self,
+        built: Blended,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Blended, InsertError> {
         let Blended {
             done,
             made,
             corners,
             ends: _,
         } = built;
-        let sewn = self.sewn(&done.body).and_then(|d| d.finish(cx.doc).ok());
-        let Some((body, more)) = sewn else {
-            return Err(self.refused);
+        let mut sewing = Sewing {
+            body: &done.body,
+            d: done.body.edit(),
+            meets: BTreeMap::new(),
+            budget,
+            stop: cx.stop,
+        };
+        for strip in self.strips.iter().rev() {
+            match strip.sewn(&mut sewing) {
+                Ok(()) => {}
+                Err(Unsewn::Cut(e)) => return Err(e),
+                Err(Unsewn::Refused) => return Err(strip.refused.clone()),
+            }
+        }
+        let Ok((body, more)) = sewing.d.finish(cx.doc) else {
+            return Err(self
+                .strips
+                .first()
+                .map_or(InsertError::Full, |s| s.refused.clone()));
         };
         let report = crate::insert::reported(&body, done.report.work);
         let corners = crate::made_corner::traced(corners, &self.changes);
@@ -808,79 +880,180 @@ impl Opened {
             corners,
         ))
     }
+}
 
-    fn sewn(&self, body: &Brep) -> Option<Draft> {
-        let within = body.resolution().approx().mm();
-        let one = |s: f64, t: f64| (self.curve.point(s) - self.curve.point(t)).length() <= within;
-        let mut over = Vec::with_capacity(self.layers.len());
-        let mut breaks: Vec<f64> = Vec::new();
+/// Why a strip was not sewn.
+enum Unsewn {
+    /// It cannot be: the touch line's refusal.
+    Refused,
+    /// The budget or the stop.
+    Cut(InsertError),
+}
+
+impl From<InsertError> for Unsewn {
+    fn from(e: InsertError) -> Self {
+        Self::Cut(e)
+    }
+}
+
+/// The blended body as its strips are sewn, each walk paid for before it is made.
+struct Sewing<'a> {
+    body: &'a Brep,
+    d: Draft,
+    /// The edges at each vertex the sewing has touched: a draft finds them by its whole edge table.
+    meets: BTreeMap<VertexId, Vec<EdgeId>>,
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+}
+
+/// A piece of a layer, over its interval.
+type Piece = (EdgeId, Extent1d);
+
+impl Sewing<'_> {
+    fn pay(&mut self, work: usize) -> Result<(), Unsewn> {
+        Ok(pay(work, self.budget, self.stop)?)
+    }
+
+    /// The uses of the faces `edge` lies on paid for.
+    fn pay_faces(&mut self, edge: EdgeId) -> Result<(), Unsewn> {
+        let on = self.d.edge(edge).ok_or(Unsewn::Refused)?;
+        let work = (on.fins())
+            .filter_map(|f| self.d.face(f.face))
+            .map(|f| uses(f.record()))
+            .sum();
+        self.pay(work)
+    }
+
+    /// The edges at `v`.
+    fn at(&mut self, v: VertexId) -> &mut Vec<EdgeId> {
+        self.meets.entry(v).or_insert_with(|| {
+            (self.body.vertex(v).into_iter())
+                .flat_map(scx_brep::Vertex::edges)
+                .map(scx_brep::Edge::id)
+                .collect()
+        })
+    }
+
+    /// `edge` cut at `t`: the new edge past it.
+    fn split(&mut self, edge: EdgeId, t: f64) -> Result<EdgeId, Unsewn> {
+        self.pay_faces(edge)?;
+        let [_, end] = self.d.edge(edge).ok_or(Unsewn::Refused)?.ends();
+        self.at(end);
+        let (v, new) = self.d.split_edge(edge, t).map_err(|_| Unsewn::Refused)?;
+        for e in self.at(end) {
+            if *e == edge {
+                *e = new;
+            }
+        }
+        self.meets.insert(v, vec![edge, new]);
+        Ok(new)
+    }
+
+    /// Vertex `drop` made one with `keep`, its edges' ends moved there.
+    fn merge(&mut self, drop: VertexId, keep: VertexId) -> Result<(), Unsewn> {
+        let on = self.at(drop).clone();
+        self.pay(on.len())?;
+        for &e in &on {
+            re_end(&mut self.d, e, drop, keep).ok_or(Unsewn::Refused)?;
+        }
+        self.at(keep).extend(on);
+        self.meets.remove(&drop);
+        self.d.merge_vertex(drop, keep).ok_or(Unsewn::Refused)?;
+        Ok(())
+    }
+}
+
+impl Strip {
+    /// Sews the strip up. What the blend left of the layers is cut wherever another of them ends;
+    /// over a stretch between two such places the pieces there are made one.
+    fn sewn(&self, on: &mut Sewing<'_>) -> Result<(), Unsewn> {
+        let mut over: Vec<Extent1d> = Vec::with_capacity(self.layers.len());
         for &e in &self.layers {
-            let EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
-                return None;
+            match on.body.edge(e).map(|e| e.shape().clone()) {
+                Some(EdgeShape::Curve { curve, interval }) if curve == self.curve => {
+                    over.push(interval);
+                }
+                _ => return Err(Unsewn::Refused),
+            }
+        }
+        // the places where layers end, each named by its first parameter
+        let mut ends: Vec<f64> = over.iter().flat_map(|x| [x.min(), x.max()]).collect();
+        ends.sort_by(f64::total_cmp);
+        let mut places: Vec<f64> = Vec::new();
+        for t in ends {
+            let new = match places.last() {
+                Some(&s) => !self.one(on, s, t)?,
+                None => true,
             };
-            if *curve != self.curve {
-                return None;
+            if new {
+                places.push(t);
             }
-            over.push(*interval);
-            breaks.extend([interval.min(), interval.max()]);
         }
-        breaks.sort_by(f64::total_cmp);
-        // ends at one point are one end
-        breaks.dedup_by(|b, a| one(*a, *b));
-        let mut d = body.edit();
-        // each layer's piece between two breaks that follow each other
-        let mut pieces: Vec<Vec<Option<EdgeId>>> = Vec::with_capacity(over.len());
+        // the last place that starts no later is an end's own
+        let place = |t: f64| places.partition_point(|&s| s <= t).checked_sub(1);
+        let stretches = places.len().saturating_sub(1);
+        let mut pieces: Vec<Vec<Piece>> = vec![Vec::new(); stretches];
         for (&e, x) in self.layers.iter().zip(&over) {
-            let mut row = Vec::with_capacity(breaks.len());
-            let mut rest = e;
-            for w in breaks.windows(2) {
-                let &[lo, hi] = w else { return None };
-                let inside = |t: f64| t > x.min() && t < x.max();
-                let (starts, stops) = (one(lo, x.min()), one(hi, x.max()));
-                if !(starts || inside(lo)) || !(stops || inside(hi)) {
-                    row.push(None);
-                    continue;
-                }
-                row.push(Some(rest));
-                if !stops {
-                    rest = d.split_edge(rest, hi).ok()?.1;
+            let (Some(from), Some(to)) = (place(x.min()), place(x.max())) else {
+                return Err(Unsewn::Refused);
+            };
+            // an edge no longer than what is taken as one place
+            if from == to {
+                return Err(Unsewn::Refused);
+            }
+            let (mut rest, mut start) = (e, x.min());
+            for (k, row) in pieces.iter_mut().enumerate().take(to).skip(from) {
+                let stop = if k + 1 == to {
+                    x.max()
+                } else {
+                    *places.get(k + 1).ok_or(Unsewn::Refused)?
+                };
+                let past = if k + 1 == to {
+                    None
+                } else {
+                    Some(on.split(rest, stop)?)
+                };
+                row.push((rest, Extent1d::new(start, stop).ok_or(Unsewn::Refused)?));
+                if let Some(past) = past {
+                    (rest, start) = (past, stop);
                 }
             }
-            pieces.push(row);
         }
-        // the ends at one break are one vertex, the caller's own where one is there
-        for k in 0..breaks.len() {
+        // the ends at one place are one vertex, the caller's own where one is there
+        for k in 0..places.len() {
             let mut at: Vec<VertexId> = Vec::new();
-            for row in &pieces {
-                let after = row.get(k).copied().flatten();
-                let before = k.checked_sub(1).and_then(|j| row.get(j).copied().flatten());
-                for (e, end) in [(after, 0), (before, 1)] {
-                    if let Some(e) = e {
-                        at.push(*d.edge(e)?.ends().get(end)?);
-                    }
+            let before = k.checked_sub(1).and_then(|j| pieces.get(j));
+            for (row, end) in [(pieces.get(k), 0), (before, 1)] {
+                for (e, _) in row.into_iter().flatten() {
+                    let ends = on.d.edge(*e).ok_or(Unsewn::Refused)?.ends();
+                    at.extend(ends.get(end));
                 }
             }
             at.sort_unstable();
             at.dedup();
-            let (&keep, drop) = at.split_first()?;
+            let (&keep, drop) = at.split_first().ok_or(Unsewn::Refused)?;
             for &v in drop {
-                let on: Vec<EdgeId> = d.vertex(v)?.edges().map(scx_brep::Edge::id).collect();
-                for e in on {
-                    re_end(&mut d, e, v, keep)?;
-                }
-                d.merge_vertex(v, keep)?;
+                on.merge(v, keep)?;
             }
         }
-        for k in 0..breaks.len().saturating_sub(1) {
-            let mut here = pieces
-                .iter()
-                .filter_map(|row| row.get(k).copied().flatten());
-            let Some(keep) = here.next() else { continue };
-            for drop in here {
-                zip(&mut d, keep, drop)?;
+        for row in &pieces {
+            let Some((&(keep, _), drops)) = row.split_first() else {
+                continue;
+            };
+            for &(drop, _) in drops {
+                on.pay_faces(keep)?;
+                on.pay_faces(drop)?;
+                zip(&mut on.d, keep, drop).ok_or(Unsewn::Refused)?;
             }
         }
-        Some(d)
+        Ok(())
+    }
+
+    /// Whether the line's points at `s <= t` are one end.
+    fn one(&self, on: &mut Sewing<'_>, s: f64, t: f64) -> Result<bool, Unsewn> {
+        on.pay(1)?;
+        let within = on.body.resolution().approx().mm();
+        Ok((self.curve.point(s) - self.curve.point(t)).length() <= within)
     }
 }
 

@@ -153,8 +153,133 @@ fn a_rim_that_leaves_its_upright_at_an_angle_is_no_cusp() {
                 size: crate::Size::Radius(Length::from_mm(0.1)),
                 section: Section::Circle,
             };
-            let found = super::line(&b, &[ask], &mut budget, &stop).unwrap();
-            assert_eq!(found.is_some(), wanted, "{turn}: {found:?}");
+            let found = super::lines(&b, &[ask], &mut budget, &stop).unwrap();
+            assert_eq!(!found.is_empty(), wanted, "{turn}: {found:?}");
         }
     }
+}
+
+/// The asks of one rim of `roofs(0)`, and the body.
+fn touching() -> (Brep, Vec<BlendAsk>) {
+    let b = roofs(0.0);
+    let rim = between(&b, [Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 1.0, 1.0)]);
+    let ask = BlendAsk {
+        edges: vec![rim],
+        size: crate::Size::Radius(Length::from_mm(0.1)),
+        section: Section::Circle,
+    };
+    (b, vec![ask])
+}
+
+fn counts(b: &Brep) -> [usize; 3] {
+    [b.faces().count(), b.edges().count(), b.vertices().count()]
+}
+
+/// The sewing of `opened` as it was opened, under `limit` units: the body, or the error, and the units
+/// used.
+fn sewn(
+    opened: &super::Opened,
+    limit: u64,
+    stop: &Stop,
+) -> (Result<Brep, crate::InsertError>, u64) {
+    let mut budget = Budget::new(limit);
+    let mut on = super::Sewing {
+        body: &opened.body,
+        d: opened.body.edit(),
+        meets: std::collections::BTreeMap::new(),
+        budget: &mut budget,
+        stop,
+    };
+    for s in &opened.strips {
+        match s.sewn(&mut on) {
+            Ok(()) => {}
+            Err(super::Unsewn::Cut(e)) => return (Err(e), budget.used()),
+            Err(super::Unsewn::Refused) => return (Err(s.refused.clone()), budget.used()),
+        }
+    }
+    let body = on.d.finish(&Document::default()).unwrap().0;
+    (Ok(body), budget.used())
+}
+
+/// A line opened and sewn with no blend between is the body it was. Each walk is paid for before it is
+/// made: a grant one short ends in the sewing's last, and a stop ends it at the first.
+#[test]
+fn an_opened_line_sews_up_to_the_body_it_was() {
+    let (b, asks) = touching();
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = plain.cx(&doc);
+    let stop = Stop::new();
+    let lines = super::lines(&b, &asks, &mut Budget::unlimited(), &stop).unwrap();
+    let mut budget = Budget::unlimited();
+    let opened = super::open(&b, &lines, &mut budget, &cx).unwrap();
+    let work = budget.used();
+    assert_ne!(counts(&opened.body), counts(&b));
+    for limit in [0, work / 2, work - 1] {
+        let got = super::open(&b, &lines, &mut Budget::new(limit), &cx);
+        assert!(
+            matches!(got, Err(crate::InsertError::Exhausted(_))),
+            "{limit} of {work}"
+        );
+    }
+    let (out, work) = sewn(&opened, u64::MAX, &stop);
+    assert_eq!(counts(&out.unwrap()), counts(&b));
+    assert!(sewn(&opened, work, &stop).0.is_ok());
+    for limit in [0, work / 2, work - 1] {
+        let (got, used) = sewn(&opened, limit, &stop);
+        assert!(
+            matches!(got, Err(crate::InsertError::Exhausted(_))) && used > limit,
+            "{limit} of {work}"
+        );
+    }
+    stop.set();
+    let (got, used) = sewn(&opened, u64::MAX, &stop);
+    assert!(matches!(got, Err(crate::InsertError::Stopped)) && used == 0);
+}
+
+/// Many asked edges, none on a touch line: the walk over their ends is charged and polled, and
+/// costs one unit for every 64.
+#[test]
+fn a_dense_miss_is_paid_for() {
+    const SIDES: u32 = 200;
+    let doc = Document::default();
+    let at = |k: u32| {
+        let a = std::f64::consts::TAU * f64::from(k % SIDES) / f64::from(SIDES);
+        scx_num::vector2d::Point2::new(50.0 * a.cos(), 50.0 * a.sin())
+    };
+    let sides = (0..SIDES)
+        .map(|k| scx_planar::Segment::line(at(k), at(k + 1)))
+        .collect();
+    let region = scx_planar::Region::new(sides, vec![], doc.resolution()).unwrap();
+    let frame = scx_num::frame::Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let over = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+    let mut plain = PlainCx::new();
+    let made = scx_make::extrude(&region, &frame, over, &mut plain.cx(&doc)).unwrap();
+    let asks = [BlendAsk {
+        edges: made.body.edges().map(|e| e.id()).collect(),
+        size: crate::Size::Radius(Length::from_mm(0.1)),
+        section: Section::Circle,
+    }];
+    let run = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let got = super::lines(&made.body, &asks, &mut budget, stop);
+        (got.map(|l| l.len()), budget.used())
+    };
+    let stop = Stop::new();
+    let units = 2 * 3 * u64::from(SIDES) / 64;
+    assert_eq!(run(u64::MAX, &stop), (Ok(0), units));
+    assert!(matches!(
+        run(units - 1, &stop).0,
+        Err(crate::InsertError::Exhausted(_))
+    ));
+    stop.set();
+    assert!(matches!(
+        run(u64::MAX, &stop).0,
+        Err(crate::InsertError::Stopped)
+    ));
 }

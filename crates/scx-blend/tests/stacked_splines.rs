@@ -757,4 +757,85 @@ mod rims {
             takes(&b, &edges, 2.0, taken, 4.0, Proofs::Sample);
         }
     }
+
+    /// `edges` rounded 2 under `limit`: the body and the work its report says, what the scratch was
+    /// charged, and what it was told no report has.
+    fn costed(
+        b: &Brep,
+        edges: &[EdgeId],
+        limit: u64,
+    ) -> (Result<(Brep, u64), InsertError>, [u64; 2]) {
+        let doc = Document::default();
+        let settings = Settings::new()
+            .with_proofs(Proofs::Sample)
+            .with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ask = BlendAsk {
+            edges: edges.to_vec(),
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        };
+        let made = blend_with(b, &[ask], &BlendOptions::default(), &mut cx)
+            .map(|m| (m.done.body, m.done.report.work));
+        (made, [scratch.charged(), scratch.unreported()])
+    }
+
+    /// Two columns side by side, a touch line on each: both are opened before the one blend and sewn
+    /// after it, and each takes what it takes alone. The report says what the scratch was charged, with
+    /// one line and with two, and no grant short of it is passed.
+    #[test]
+    fn two_lines_are_opened_for_one_blend() {
+        let (one, edges) = round_column(0.0, 0.0);
+        let doc = Document::default();
+        let by = Vec3::new(100.0, 0.0, 0.0);
+        let mut d = one.edit();
+        d.transform(&Affine::translation(by), &doc).unwrap();
+        let two = union(&one, &d.finish(&doc).unwrap().0);
+        let on = |e: EdgeId| {
+            let edge = one.edge(e).unwrap();
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                panic!("an edge with a curve")
+            };
+            curve.point(interval.mid())
+        };
+        let both: Vec<EdgeId> = [Vec3::new(0.0, 0.0, 0.0), by]
+            .into_iter()
+            .flat_map(|v| edges.iter().map(move |&e| on(e) + v))
+            .map(|p| nearest(&two, p))
+            .collect();
+        let (apart, plain) = round_column(0.0, 0.05);
+        let (_, [charged, _]) = costed(&apart, &plain, u64::MAX);
+        println!(
+            "DBG apart {charged}: {:?}",
+            costed(&apart, &plain, charged - 1).0.map(|m| m.1)
+        );
+        for (b, edges, lines) in [(&one, &edges, 1.0), (&two, &both, 2.0)] {
+            let (made, [charged, _]) = costed(b, edges, u64::MAX);
+            let (out, work) = made.unwrap();
+            assert_eq!(work, charged, "{lines} lines");
+            let got = vol(b) - vol(&out);
+            let taken = lines * 2.0 * (17.908_433 + 17.767_841);
+            assert!((got - taken).abs() < lines * 4.0 * ONE, "{got} for {taken}");
+            clean(&out, Proofs::Sample);
+            // a step of the blend may do without what it cannot pay for: never past the grant
+            let (made, _) = costed(b, edges, work - 1);
+            println!(
+                "DBG {lines} lines, {work}: {:?}",
+                made.as_ref().map(|m| m.1)
+            );
+            assert!(match made {
+                Ok((_, spent)) => spent < work,
+                Err(e) => matches!(e, InsertError::Exhausted(_)),
+            });
+            for limit in [work / 2, 100] {
+                let (made, [charged, unreported]) = costed(b, edges, limit);
+                assert!(
+                    matches!(made, Err(InsertError::Exhausted(_))) && charged + unreported > 0,
+                    "{limit} of {work}: {:?}",
+                    made.map(|m| m.1)
+                );
+            }
+        }
+    }
 }

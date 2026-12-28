@@ -6639,22 +6639,79 @@ fn blend_supported(
 ) -> Result<Blended, InsertError> {
     // an asked edge's end where two rounds touch and the wall between them has no width: blended
     // with the line they touch along opened to a strip of it, then sewn up (row PF10807)
+    // perf: PF10807: a count of the edges at each asked edge's ends (one unit for 64 of them), and
+    // where they are a touch line's a fit of the line on the wall, before the blend and sewing after
     let mut budget = cx.budget();
-    if let Some(line) = crate::touch_strip::line(body, asks, &mut budget, cx.stop)? {
-        let opened = crate::touch_strip::open(body, &line, &mut budget, cx)?;
-        // another such line is opened in turn on the opened body
-        let mut built = cx
-            .metered(&mut budget, |cx| {
-                let opts = BlendOptions {
-                    opened: [opts.opened.as_slice(), &opened.pairs].concat(),
-                    ..opts.clone()
-                };
-                blend_supported(&opened.body, asks, &opts, earlier, cx)
-            })
-            .map_err(|e| opened.named(e))?;
-        built.done.report.work = budget.used();
-        return opened.sew(built, cx);
+    let lines = crate::touch_strip::lines(body, asks, &mut budget, cx.stop);
+    let spent = budget.used();
+    match lines {
+        Ok(lines) if lines.is_empty() => after_spending(spent, cx, |cx| {
+            blend_unopened(body, asks, opts, earlier, cx)
+        }),
+        Ok(lines) => {
+            let made = blend_opened(body, &lines, asks, opts, earlier, &mut budget, cx);
+            match &made {
+                Ok(_) => cx.scratch.note_charged(budget.used()),
+                Err(_) => cx.scratch.note_unreported(budget.used()),
+            }
+            made
+        }
+        Err(e) => {
+            cx.scratch.note_unreported(spent);
+            Err(e)
+        }
     }
+}
+
+/// The blend on the body with `lines` opened to strips, sewn up again ([`crate::touch_strip`]).
+/// `budget` is the operation's, charged here with the opening and the sewing alone: the blend
+/// between them runs on what the opening leaves and notes its own work in the scratch, and the report
+/// has both.
+fn blend_opened(
+    body: &Brep,
+    lines: &[crate::touch_strip::Line],
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    earlier: Earlier<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let opened = crate::touch_strip::open(body, lines, budget, cx)?;
+    let own = BlendOptions {
+        opened: [opts.opened.clone(), opened.pairs()].concat(),
+        ..opts.clone()
+    };
+    let mut left = Budget::new(budget.remaining());
+    let built = cx
+        .metered(&mut left, |cx| {
+            blend_unopened(&opened.body, asks, &own, earlier, cx)
+        })
+        .map_err(|e| opened.named(e))?;
+    let blend = built.done.report.work;
+    let mut sewing = Budget::new(left.remaining());
+    let sewn = opened.sew(built, &mut sewing, cx);
+    budget.record(sewing.used());
+    match sewn {
+        Ok(mut made) => {
+            made.done.report.work = blend + budget.used();
+            Ok(made)
+        }
+        Err(e) => {
+            // the blend built, and no report carries it now
+            cx.scratch.note_unreported(blend);
+            Err(e)
+        }
+    }
+}
+
+/// [`blend_supported`] on a body whose asked edges end on no touch line.
+fn blend_unopened(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    earlier: Earlier<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // a contact past its support's split, read before the blend: blended with the split out
     // (rows `PF899`, `PF996`)
     let mut budget = cx.budget();
