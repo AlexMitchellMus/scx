@@ -761,3 +761,116 @@ fn a_circle_on_a_ball_too_large_to_place_it_is_left_to_the_general_route() {
         }
     }
 }
+
+/// The answers of [`intersect`] at the resolution 1e-5, `a` first and `b` first.
+fn either_first(a: &(Surface, Extent2d), b: &(Surface, Extent2d)) -> [Closed<Intersection>; 2] {
+    let t = Accuracy::new(mm(1e-7)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    [(a, b), (b, a)].map(|(a, b)| intersect(&a.0, &a.1, &b.0, &b.1, [t, t], res))
+}
+
+/// A post of radius 10 with its origin at height `o`, and a cone of `slope` at `at` of reference
+/// radius `r`, each over its heights.
+fn post_and_cone(
+    (o, v): (f64, [f64; 2]),
+    (at, r, slope, w): (f64, f64, f64, [f64; 2]),
+) -> [(Surface, Extent2d); 2] {
+    let post = Cylinder::new(up([0.0, 0.0, o]), mm(10.0), Sense::Forward).unwrap();
+    let half = fmath::atan(slope);
+    let cone = Cone::new(up([0.0, 0.0, at]), mm(r), half, Sense::Forward).unwrap();
+    [
+        (
+            Surface::Cylinder(post),
+            ext([0.0, core::f64::consts::TAU * 10.0], v),
+        ),
+        (Surface::Cone(cone), ext([0.0, 1.0], w)),
+    ]
+}
+
+/// PF10961 (PR #1071): a post whose origin is 2^40 below a cone crosses it 1.5e-5 above the cone's
+/// low end. In the post's heights that end rounds to the far side of the crossing, where the two
+/// look apart all along: the crossing is not lost, but left to the general route. With the cone's
+/// low end at 0.01 they are apart by 1e-2, which is proved however far the origins stand. Near by,
+/// the same pair gives its circle.
+#[test]
+fn a_crossing_by_the_end_of_a_wall_far_from_its_origin_is_not_lost() {
+    let far = f64::from(1_u32 << 20) * f64::from(1_u32 << 20);
+    let e = f64::from(1_u32 << 15).recip();
+    for (h, low, circles) in [
+        (far, -1.5 * e, None),
+        (far, 0.01, Some(0)),
+        (0.0, -1.5 * e, Some(1)),
+        (0.0, 0.01, Some(0)),
+    ] {
+        let [post, cone] =
+            post_and_cone((-h, [h - 1.0, h + 1.0]), (0.0, 10.0 + e, 1.0, [low, 0.25]));
+        for got in either_first(&post, &cone) {
+            let right = match circles {
+                None => Kind::General,
+                Some(0) => Kind::Empty,
+                Some(n) => Kind::Pieces(n, 0),
+            };
+            assert_eq!(kind(&got), right, "{h:e} {low:e}: {got:?}");
+        }
+    }
+}
+
+/// PF10961 (PR #1071): the two of the test above with both origins at 2^40. They cross where they
+/// stand, but the circle's centre is stored 3.1e-5 off the crossing, past the tolerance: the
+/// general route has the pair. Up to 2^31 the circle is given, on both walls to what it states.
+#[test]
+fn a_circle_whose_centre_is_stored_off_the_walls_is_not_given() {
+    let big = f64::from(1_u32 << 20);
+    let e = f64::from(1_u32 << 15).recip();
+    for (h, given) in [
+        (0.0, true),
+        (big, true),
+        (big * 2048.0, true),
+        (big * big, false),
+    ] {
+        let [post, cone] = post_and_cone((h, [-1.0, 1.0]), (h, 10.0 + e, 1.0, [-1.0, 1.0]));
+        for got in either_first(&post, &cone) {
+            match got {
+                Closed::Solved(Intersection::Pieces { curves, .. }) if given => {
+                    assert_eq!(curves.len(), 1, "{h:e}");
+                    let Curve::Circle(circle) = &curves[0].curve else {
+                        panic!("{h:e}: {:?}", curves[0].curve)
+                    };
+                    let (z, r) = (circle.frame().origin().z - h, circle.radius().mm());
+                    let off = ((r - (10.0 + e + z)) * core::f64::consts::FRAC_1_SQRT_2)
+                        .abs()
+                        .max((r - 10.0).abs());
+                    assert!(off <= curves[0].near.mm().max(1e-8), "{h:e}: {off:e}");
+                }
+                Closed::General if !given => {}
+                other => panic!("{h:e}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// PF10961 (PR #1071): walls all but parallel, whose crossing is far off in no known place. Apart by
+/// more than the tolerance at both ends of the heights they share, they meet nowhere; where the
+/// place of the crossing is not known to the tolerance and it may be on the walls, it is not lost.
+#[test]
+fn walls_all_but_parallel_are_apart_only_where_that_is_proved() {
+    for (gap, slope) in [(1.5e-5, 1e-13), (1.5e-5, -1e-13), (-1.5e-5, 1e-13)] {
+        let [post, cone] = post_and_cone((0.0, [0.0, 3.0]), (0.0, 10.0 + gap, slope, [0.0, 3.0]));
+        for got in either_first(&post, &cone) {
+            assert_eq!(kind(&got), Kind::Empty, "{gap:e} {slope:e}: {got:?}");
+        }
+    }
+    // a crossing 1e-4 above the cone's low end, the post's origin 2^30 below; the slope of 1e-3
+    // makes a height rounded there move the crossing by a thousand times as much as the walls
+    let h = f64::from(1_u32 << 30);
+    let [post, cone] = post_and_cone(
+        (-h - 0.3, [h - 200.0, h + 200.0]),
+        (0.0, 10.0, 1e-3, [-1e-4, 150.0]),
+    );
+    for got in either_first(&post, &cone) {
+        assert!(
+            matches!(kind(&got), Kind::General | Kind::Pieces(1, 0)),
+            "{got:?}"
+        );
+    }
+}

@@ -29,7 +29,7 @@
 
 use core::f64::consts::TAU;
 
-use scx_num::certified::gamma;
+use scx_num::certified::{above, gamma};
 use scx_num::eft::{two_prod, two_sum, two_sum_error};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -286,32 +286,41 @@ fn one_within(m1: &Meridian, m2: &Meridian, tol: f64) -> bool {
     matches!(meet(m1, m2, tol, tol, Depth::Reach), Some(Meet::Coincident))
 }
 
-/// Whether two lines stay more than `slack` apart over the heights both extents share, one on the
-/// same side of the other all along: their gap is linear in the height.
-fn clear(m1: &Meridian, m2: &Meridian, slack: f64) -> bool {
-    let (
-        Meridian::Line {
-            p: p1,
-            u: u1,
-            heights: h1,
-            ..
-        },
-        Meridian::Line {
-            p: p2,
-            u: u2,
-            heights: h2,
-            ..
-        },
-    ) = (*m1, *m2)
-    else {
+/// Whether two walls that are lines in the meridian plane are proved more than `slack` apart over
+/// the heights both extents share, one on the same side of the other all along: their gap is
+/// linear in the height, so its two ends tell. `b`'s place along `a`'s axis, the ends of the shared
+/// heights (each `moved` further either way, for the snap) and both radii there are enclosed from
+/// the numbers as stored: a height rounded to where the other wall's origin puts it may be the far
+/// side of a crossing. `false` for any other pair, and where it is not proved.
+fn clear(a: &Revolution, b: &Revolution, slack: f64, moved: f64) -> bool {
+    let line = |w: &Revolution| match w.form {
+        Form::Cylinder { r } => Some((r, 0.0)),
+        Form::Cone { r, k } => Some((r, k)),
+        _ => None,
+    };
+    let (Some((ra, ka)), Some((rb, kb))) = (line(a), line(b)) else {
         return false;
     };
-    let rho = |p: Point2, u: Vec2, h: f64| p.x + u.x * (h - p.y) / u.y;
-    let square = u1.y.abs().min(u2.y.abs());
-    let gaps =
-        [h1[0].max(h2[0]), h1[1].min(h2[1])].map(|h| (rho(p1, u1, h) - rho(p2, u2, h)) * square);
-    // (a gap that is not a number is neither)
-    gaps.iter().all(|&g| g > slack) || gaps.iter().all(|&g| g < -slack)
+    let (o, c, z) = (a.axes.o, b.axes.o, a.axes.z);
+    let up = Ivl::difference(c.x, o.x).times_point(z.x)
+        + Ivl::difference(c.y, o.y).times_point(z.y)
+        + Ivl::difference(c.z, o.z).times_point(z.z);
+    let dir = b.axes.z.dot(z).signum();
+    let mine = a.heights.map(Ivl::from);
+    let [p, q] = b.heights.map(|t| up + Ivl::from(dir * t));
+    let other = if dir < 0.0 { [q, p] } else { [p, q] };
+    let grown = Ivl::new(-moved, moved);
+    let low = Ivl::new(mine[0].lo.max(other[0].lo), mine[0].hi.max(other[0].hi)) + grown;
+    let high = Ivl::new(mine[1].lo.min(other[1].lo), mine[1].hi.min(other[1].hi)) + grown;
+    // square to the walls, by the smaller cosine
+    let square = 1.0 / fmath::hypot(1.0, ka.abs().max(kb.abs()));
+    let gaps = [low, high].map(|h| {
+        let of_a = Ivl::from(ra) + h.times_point(ka);
+        let of_b = Ivl::from(rb) + (h - up).times_point(dir * kb);
+        (of_a - of_b).times_point(square * (1.0 - 1e-12))
+    });
+    gaps.iter().all(|g| g.is_finite())
+        && (gaps.iter().all(|g| g.lo > slack) || gaps.iter().all(|g| g.hi < -slack))
 }
 
 /// Two lines: one over the heights both extents share, or crossing at a point.
@@ -1369,8 +1378,7 @@ impl OnAxis {
     /// rounding larger than that is told as any other distance. A touch's circle is not told yet
     /// (row PF10202).
     fn stands_off(&self, a: &Revolution, b: &Revolution, built: f64, tol: f64) -> Option<Length> {
-        let apart = b.axes.o - a.axes.o;
-        let local = f64::EPSILON * (apart.length() + a.reach + b.reach);
+        let local = placing(a, b);
         // The spacing of each coordinate, as far as it moves the axis square to itself.
         let (p, q, z) = (a.axes.o, b.axes.o, self.axis.z);
         let [x, y, w] =
@@ -1378,10 +1386,16 @@ impl OnAxis {
         let z = Vec3::new(z.x.abs(), z.y.abs(), z.z.abs());
         let square = Vec3::new(y * z.z + w * z.y, w * z.x + x * z.z, x * z.y + y * z.x);
         let least = tol / 1024.0;
-        let one = (2.0 * square.length() + 8.0 * local).min(least);
-        (self.off_wall > one || built > least)
-            .then(|| Length::from_mm(self.off_wall + built + 8.0 * local))
+        let one = (2.0 * square.length() + local).min(least);
+        (self.off_wall > one || built + local > least)
+            .then(|| Length::from_mm(self.off_wall + built + local))
     }
+}
+
+/// What placing `b` on `a`'s axis and reading both walls there rounds, at most: of the difference
+/// of the origins and the walls' own sizes, never of the origins.
+fn placing(a: &Revolution, b: &Revolution) -> f64 {
+    8.0 * f64::EPSILON * ((b.axes.o - a.axes.o).length() + a.reach + b.reach)
 }
 
 /// How far the stored `sum` stands off `o + d`, at most.
@@ -1635,6 +1649,25 @@ pub(super) fn coaxial_lens(
         Meet::Coincident => return revolved(a, b, &ra, &rb, tol, on.delta),
         Meet::Points(points) => points,
     };
+    // What the meridians do not tell: nothing where the walls are proved apart, else the general
+    // route's.
+    let unproved = || {
+        if clear(&ra, &rb, tol + on.delta, on.delta) {
+            Closed::Solved(Intersection::Empty)
+        } else {
+            Closed::General
+        }
+    };
+    // Walls whose places on one axis round by more than the tolerance (5.6e9 mm between the origins
+    // and in size, at 1e-5) are not read there. Two cylinders' radii do not depend on it.
+    let placing = placing(&ra, &rb);
+    let cylinders = matches!(
+        (ra.form, rb.form),
+        (Form::Cylinder { .. }, Form::Cylinder { .. })
+    );
+    if !cylinders && !above(tol, placing) {
+        return unproved();
+    }
     let axis = on.axis;
     let clip = Clip::new(pa, pb, tol);
     let mut raws = Vec::new();
@@ -1642,21 +1675,26 @@ pub(super) fn coaxial_lens(
     // How far the crossings' circles as stored stand off either meridian, at most: the radius and
     // height found, and what storing the centre and the radius rounds.
     let mut built = 0.0_f64;
+    // Whether two lines cross at a place not known to the tolerance, though it is near both.
+    let mut unplaced = false;
     for (q, contact) in points {
         let c = axis.o + axis.z * q.y;
         if contact == Transversal {
-            // Past the tolerance off a wall's meridian, or not bounded, it is no crossing of these
-            // walls. What the place itself rounds is told, however far out.
-            let off = ma.off(q).max(mb.off(q));
-            if off.is_nan() || off > tol {
-                // two walls all but parallel cross far away, in no bounded place
-                if clear(&ma, &mb, tol + on.delta) {
-                    continue;
-                }
-                return Closed::General;
-            }
+            // The circle as stored, with all its rounding, is within the tolerance of both
+            // meridians, or it is not given. What the snap moved the walls is not in this: it is
+            // allowed up to the tolerance by itself ([`shared`]), and [`OnAxis::stands_off`]
+            // states the two together, which may be more than the tolerance.
+            let offs = [ma.off(q), mb.off(q)];
             let stored = sum_error(axis.o, axis.z * q.y, c) + 4.0 * f64::EPSILON * q.x.abs();
-            built = built.max(off + stored);
+            // (each by itself: `f64::max` drops a NaN)
+            if !offs.iter().all(|&off| above(tol, off + stored + placing)) {
+                return unproved();
+            }
+            let off = offs[0].max(offs[1]) + stored;
+            built = built.max(off);
+            if let (Meridian::Line { u: u1, .. }, Meridian::Line { u: u2, .. }) = (ma, mb) {
+                unplaced |= !above(tol * cross(u1, u2).abs(), off + placing);
+            }
         }
         if q.x <= tol {
             touches.push(c);
@@ -1673,6 +1711,10 @@ pub(super) fn coaxial_lens(
     let (mut curves, mut out) = (Vec::new(), Vec::new());
     if clip.clip(raws, &mut curves, &mut out).is_none() {
         return Closed::General;
+    }
+    // Dropped as past an end, by a place that may be this side of it.
+    if unplaced && curves.is_empty() {
+        return unproved();
     }
     if let Some(stand) = on.stands_off(&ra, &rb, built, tol) {
         if !stand.mm().is_finite() {
