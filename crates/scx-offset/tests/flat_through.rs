@@ -449,13 +449,13 @@ fn no_offset_reports_more_work_than_its_limit() {
     // end shares what is left between pairs of faces.
     let pinned = [
         ("slot past a bore", "offset", 514, 0),
-        ("slot past a bore", "move", 786, 6),
+        ("slot past a bore", "move", 845, 6),
         ("pocket past a bore", "offset", 433, 20),
-        ("pocket past a bore", "move", 674, 0),
+        ("pocket past a bore", "move", 729, 0),
         ("slot over a bore", "offset", 329, 0),
-        ("slot over a bore", "move", 430, 0),
+        ("slot over a bore", "move", 489, 0),
         ("slot", "offset", 456, 0),
-        ("slot", "move", 126, 0),
+        ("slot", "move", 185, 0),
     ];
     assert_eq!(costs, pinned);
 }

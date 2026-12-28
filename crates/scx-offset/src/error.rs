@@ -1129,6 +1129,12 @@ impl OffsetError {
         }
     }
 
+    /// The offset's error for one of a reading that only spends and polls: the stop and the spent budget
+    /// as its own.
+    pub(crate) fn of_read(e: LocalError) -> Self {
+        Self::of_spent(e.kind()).unwrap_or(Self::Local(e))
+    }
+
     /// Whether this is a change of topology the join cannot follow: the routes that take
     /// another way past one ([`OffsetUnsupported::TopologyChanges`], or walls that touch)
     /// read it so.
