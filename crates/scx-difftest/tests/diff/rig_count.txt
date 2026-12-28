@@ -685,7 +685,7 @@ fillets/1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain input no res
 fillets/1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3 blend_dropping built pin=refused
 fillets/1207-fillet-bar-top-edge-after-boss-arc-round-r0-5 built rig rig=pass
 fillets/1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3 blend_dropping built pin=built
-fillets/1207-fillet-bar-top-edge-and-boss-arc-together built truth rig=pass
+fillets/1207-fillet-bar-top-edge-and-boss-arc-together built bounded rig=pass
 fillets/1207-fillet-bar-top-edge-and-boss-arc-together#3 blend_dropping built pin=built
 fillets/1207-fillet-box-end-edge-into-unblended-round built truth rig=pass
 fillets/1207-fillet-box-end-edge-into-unblended-round#3 blend_dropping built pin=built
@@ -2095,7 +2095,7 @@ ladder/07-fillets/011-chain-ending-at-corner built truth rig=pass
 ladder/07-fillets/011-chain-ending-at-corner#3 blend_dropping built pin=built
 ladder/07-fillets/012-variable-into-rounded-corner built truth rig=pass
 ladder/07-fillets/012-variable-into-rounded-corner#3 fillet_variable built pin=built
-ladder/07-fillets/013-corner-setback built truth rig=pass
+ladder/07-fillets/013-corner-setback built bounded rig=pass
 ladder/07-fillets/013-corner-setback#3 blend_setback built pin=built
 ladder/07-fillets/014-curved-edge-r2 built truth rig=pass
 ladder/07-fillets/014-curved-edge-r2#3 blend_dropping built pin=built

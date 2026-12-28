@@ -22,6 +22,8 @@
 //! refusal as correct, and one that takes a body or a refusal (`solid_or_refused`) a refusal
 //! saying its `refusal` words. [`TRUTHS`] has the volumes worked out here where a case names none;
 //! the calls of an [`AMBIGUOUS`] case, whose truth is of another operation, land `ambiguous`.
+//! A build inside a truth wider than 1e-4 lands `bounded`: it passed a coarse volume condition
+//! ([`crate::wide_truths`]).
 //!
 //! **The gate.** This is the progress count, not the step-9 gate: the test fails when a call
 //! lands worse than `fillets_count.txt` records (a built call no longer built, a truth met
@@ -84,6 +86,7 @@ use solidcore_ops as ops;
 #[cfg(scx_pin_recorder)]
 use crate::pin_cache::Enc;
 use crate::pin_cache::{self, Dec, Pins};
+use crate::wide_truths::DEFAULT_REL;
 
 mod deviation;
 mod forward;
@@ -95,8 +98,6 @@ mod wing;
 
 const BLESS: &str = "SCX_BLESS_FILLETS";
 const COUNTS: Counts = counts!("fillets");
-/// The rig's relative volume tolerance where a case names none.
-const DEFAULT_REL: f64 = 1e-3;
 /// The relative accuracy both sides' volumes are asked for.
 const ACCURACY: f64 = 1e-8;
 /// The work one scx blend may spend: deterministic, and far above what the built calls
@@ -643,7 +644,21 @@ const DIFFERS: [(&str, &str); 60] = [
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 138] = [
+const TRUTHS: [(&str, usize, f64, f64); 140] = [
+    // the cases' own closed forms, exact: they name no tolerance and the pin refuses both calls,
+    // so 1e-3 was all that judged them
+    (
+        "20515-chamfer-plate-end-top-and-bottom-d6-meeting-in-a-ridge",
+        3,
+        6_600.0,
+        ACCURACY,
+    ),
+    (
+        "20515-chamfer-pocket-floor-edges-beside-a-slot-d1-5",
+        7,
+        6_200.0,
+        ACCURACY,
+    ),
     (
         "21345-fillet-roof-slopes-with-a-0-016-strip-between-them-r2",
         5,
@@ -1218,6 +1233,8 @@ struct Call {
     /// The hand-derived volume (a value within its tolerance, or an interval), where the call
     /// is the case's last step and its one blend or makes its one result.
     truth: Option<Truth>,
+    /// Meeting the truth only bounds the result ([`crate::wide_truths`]).
+    bounds_only: bool,
     /// The case expects a refusal.
     refusal_expected: bool,
     /// The case takes a body or a refusal (`solid_or_refused`): the words a refusal it takes
@@ -1401,6 +1418,8 @@ enum Verdict {
     Ambiguous,
     /// A Sampled build that meets its truth or the pin's mass (`built sampled`).
     Sampled,
+    /// A build inside a truth too wide to call it right (`built bounded`, [`crate::wide_truths`]).
+    Bounded,
     Met,
 }
 
@@ -1417,6 +1436,7 @@ fn verdict(c: &Call, l: &Land) -> Verdict {
         Land::Built { volume, .. } => match (&c.truth, volume) {
             _ if c.refusal_expected => Verdict::Missed,
             (Some(Truth::Ambiguous(_)), _) => Verdict::Ambiguous,
+            (Some(t), Ok(v)) if t.met_by(*v) && c.bounds_only => Verdict::Bounded,
             (Some(t), Ok(v)) if t.met_by(*v) => Verdict::Met,
             (Some(_), _) => Verdict::Missed,
             (None, _) => Verdict::None,
@@ -1527,7 +1547,10 @@ fn judged(c: &Call, scx: &Land, pin: &Land) -> Verdict {
             .find(|(case, call, _)| *case == c.case && *call == c.index)
             .map(|&(.., v)| v),
     };
-    let met = c.truth.as_ref().map(|_| v == Verdict::Met);
+    let met = c
+        .truth
+        .as_ref()
+        .map(|_| matches!(v, Verdict::Met | Verdict::Bounded));
     if sampled::passes(met, volume.as_ref().ok().copied(), pin_volume) {
         Verdict::Sampled
     } else {
@@ -1581,6 +1604,7 @@ fn verdict_of(word: &str) -> Verdict {
         "MISSED" => Verdict::Missed,
         "sampled" => Verdict::Sampled,
         "ambiguous" => Verdict::Ambiguous,
+        "bounded" => Verdict::Bounded,
         _ => Verdict::None,
     }
 }
@@ -1589,7 +1613,7 @@ fn verdict_of(word: &str) -> Verdict {
 fn rank(cat: &str, v: Verdict) -> u8 {
     match (cat, v) {
         (_, Verdict::Met) => 6,
-        ("built" | "opened", Verdict::None | Verdict::Ambiguous) => 5,
+        ("built" | "opened", Verdict::None | Verdict::Ambiguous | Verdict::Bounded) => 5,
         ("built" | "opened", Verdict::Sampled) => 4,
         ("setback", _) => 4,
         ("unsupported", _) => 3,
@@ -1706,6 +1730,8 @@ fn calls_in(dir: &Path, want: impl Fn(&str) -> bool) -> Vec<Call> {
                 record: recs[rec].clone(),
                 trusted: case["bodies"][rec]["trusted"].as_bool().unwrap_or(true),
                 truth,
+                bounds_only: listed.is_none()
+                    && crate::wide_truths::only_bounds(&name, &e["volume_mm3"], &e["tolerance"]),
                 // a volume listed in TRUTHS replaces the case's expected refusal (row PF3326)
                 refusal_expected: refusal_expected && listed.is_none(),
                 refusal_accepted: refusal_accepted.clone(),
@@ -2571,6 +2597,7 @@ fn verdict_name(v: Verdict) -> &'static str {
         Verdict::None => "-",
         Verdict::Ambiguous => "ambiguous",
         Verdict::Sampled => "sampled",
+        Verdict::Bounded => "bounded",
     }
 }
 
@@ -2607,6 +2634,7 @@ fn scaled(c: &Call, s: f64) -> Call {
         truth: None,
         refusal_expected: c.refusal_expected,
         refusal_accepted: c.refusal_accepted.clone(),
+        bounds_only: c.bounds_only,
     }
 }
 

@@ -406,6 +406,10 @@ fn rig_cause(scx: &str) -> String {
     )
 }
 
+/// What a `bounded` landing says: the truth it met is too wide to call it right (docs/02
+/// section 3), nor does it say how near the other side is.
+const COARSE: &str = "passes a coarse volume condition";
+
 /// `t_rig`'s whole-case line: `<landing> rig=<status>`, the pin side SolidCraft's own rig run
 /// (`rig@8ddce901`): `pass` where the rig's answer met the case, `fail` or `unsupported`
 /// where it did not, `none` where the export holds no run.
@@ -417,6 +421,7 @@ fn rig_case(rest: &str) -> Judged {
     let (cat, verdict) = (w.next().unwrap_or(""), w.next().unwrap_or(""));
     let truth = match (cat, verdict) {
         (_, "truth") => "closed-form",
+        ("built", "bounded") => "bound",
         _ => "none",
     };
     let right = status == "pass";
@@ -427,6 +432,7 @@ fn rig_case(rest: &str) -> Judged {
         (_, "built", "unchecked") => {
             judged(Group::Undecided, &pin, truth, "no truth, no rig volume")
         }
+        (_, "built", "bounded") => judged(Group::Undecided, &pin, truth, COARSE),
         // off the rig's volume on purpose (ruled, docs/12): scx holds the volume it is allowed
         (_, "built", "allowed") => {
             let row = w.next().unwrap_or("");
@@ -519,6 +525,8 @@ fn booleans(rest: &str, pin_verdict: Option<&str>) -> Judged {
     let (cat, verdict) = (w.next().unwrap_or(""), w.next().unwrap_or(""));
     let truth = if verdict.starts_with("truth") {
         "closed-form"
+    } else if verdict.starts_with("bounded") {
+        "bound"
     } else {
         "none"
     };
@@ -539,6 +547,7 @@ fn booleans(rest: &str, pin_verdict: Option<&str>) -> Judged {
                 "pin misses the truth",
             ),
             "unchecked" => judged(Group::Undecided, pin, truth, "no truth, pin not measurable"),
+            "bounded" => judged(Group::Undecided, pin, truth, COARSE),
             _ => judged(Group::Same, pin, truth, ""),
         },
         ("built", _) => match verdict {
@@ -567,6 +576,7 @@ fn fillets(rest: &str, pin_verdict: Option<&str>) -> Judged {
     let truth = match verdict {
         "truth" | "MISSED" => "closed-form",
         "sampled" => "closed-form-or-pin",
+        "bounded" => "bound",
         _ => "none",
     };
     let pin_done = matches!(pin, "built" | "refused" | "failed");
@@ -587,6 +597,7 @@ fn fillets(rest: &str, pin_verdict: Option<&str>) -> Judged {
             ),
             "MISSED" => judged(Group::GapWrong, pin, truth, "misses the truth"),
             "-" if differs => judged(Group::Undecided, pin, truth, "volumes differ, no truth"),
+            "bounded" if differs => judged(Group::Undecided, pin, truth, COARSE),
             _ if differs && pin_verdict == Some("MISSED") => judged(
                 Group::ScxBetter,
                 "built MISSED",
@@ -953,6 +964,14 @@ mod tests {
             Group::ScxBetter
         );
         assert_eq!(
+            booleans("built bounded+pin pin=built", None).group,
+            Group::Same
+        );
+        assert_eq!(
+            booleans("built bounded pin=built", None).group,
+            Group::Undecided
+        );
+        assert_eq!(
             booleans("built unchecked pin=unsupported", None).group,
             Group::NotCompared
         );
@@ -970,6 +989,7 @@ mod tests {
     fn a_rig_case_lands_by_the_rig_run_and_the_truth() {
         assert_eq!(rig_case("built truth rig=pass").group, Group::Same);
         assert_eq!(rig_case("built truth rig=fail").group, Group::ScxBetter);
+        assert_eq!(rig_case("built bounded rig=pass").group, Group::Undecided);
         assert_eq!(
             rig_case("refused truth #3 shell X rig=pass").group,
             Group::Same
@@ -996,6 +1016,8 @@ mod tests {
     #[test]
     fn a_fillet_lands_by_both_sides_and_the_truth() {
         assert_eq!(fillets("built truth pin=built -", None).group, Group::Same);
+        let bounded = fillets("built bounded pin=built - differs=1e-3", None);
+        assert_eq!(bounded.group, Group::Undecided);
         // the pin refuses and a Sampled build meets its truth (a sampled verdict with no pin
         // volume can only be that)
         assert_eq!(

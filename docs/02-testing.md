@@ -78,6 +78,13 @@ deterministic; see 01 §9.1).
   run; a defect that matches no input fails (`tests/diff/pin_defects.rs`; 04, 11-27). Otherwise the
   fault is ours and is fixed. A pin defect may be fixed in scx as soon as it is found; scx does not
   reproduce a known wrong answer to keep agreement.
+- **A wide truth only bounds a result** (12-28). Where the volumes a case accepts span more than 1e-4
+  of the volume (twice a symmetric tolerance; 1e-3 is taken where a case names none), a body that
+  meets them lands `built bounded`: it passed a coarse volume condition and is not counted as right.
+  A tighter independent reference (`TRUTHS`, `RESULT_TRUTHS`) lifts that; the pin's volume is none.
+  The limit is a reason to look, and a narrower truth is no proof by itself. The cases that were wide
+  before are named in `tests/diff/wide_truths.txt` until each is looked at (PF11372); no new case is
+  added there.
 - **Bodies are compared by outcome**, through the pin-record converter, from the vertical slice
   (01 §10.2 steps 2 to 4) on:
   - topology up to isomorphism;
