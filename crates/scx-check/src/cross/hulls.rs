@@ -262,6 +262,7 @@ mod tests {
 
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
     use scx_num::vector3d::Point3;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
@@ -434,11 +435,15 @@ mod tests {
     fn drawn(row: &[[f64; 2]]) -> NurbsSurface<3> {
         let n = row.len();
         #[allow(clippy::cast_precision_loss)]
-        let inner = (1..n - 1).map(|i| i as f64 / (n - 1) as f64);
-        let u: Vec<f64> = [0.0, 0.0]
-            .into_iter()
-            .chain(inner)
-            .chain([1.0, 1.0])
+        let at: Vec<f64> = (0..n).map(|i| i as f64 / (n - 1) as f64).collect();
+        drawn_at(&at, row)
+    }
+
+    /// [`drawn`] with the points of `row` at the parameters `at`.
+    fn drawn_at(at: &[f64], row: &[[f64; 2]]) -> NurbsSurface<3> {
+        let n = row.len();
+        let u: Vec<f64> = (at.first().into_iter().chain(at).chain(at.last()))
+            .copied()
             .collect();
         let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         let points = row
@@ -494,6 +499,115 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A point whole periods away is read where the rounding of its move home puts it, on a short
+    /// span as much as the whole of it off: a wall within the reach of the point so read is not told
+    /// apart, and one is told apart where the move does not round, however short the span.
+    #[test]
+    fn a_wall_beside_a_point_read_past_a_short_span_is_not_told_apart() {
+        let square = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+        let (least, small) = (f64::EPSILON, f64::EPSILON.sqrt());
+        let far = 1_073_741_824.0; // 2^30 periods
+        // the short span's length, the periods, and the x the end of the box is read at
+        let cases = [
+            (least, 0.0, 1.0),
+            (small, 0.0, 1.0),
+            (small, 2.0, 1.0),
+            (least, 2.0, 0.0),
+            (least, far, 0.0),
+            (small, far, 0.0),
+        ];
+        let stop = Stop::new();
+        for (a, k, x) in cases {
+            // the short span last, and the same net backward with it first
+            let ends = [a, 0.25, 0.5, 1.0, 1.0 + a];
+            let mut back = ends.map(|t| -t);
+            back.reverse();
+            for (at, uv) in [
+                (ends, [k + 0.75, k + 1.0]),
+                (back, [-(k + 1.0), -(k + 0.75)]),
+            ] {
+                let forward = at == ends;
+                let end = if forward { uv[1] } else { uv[0] };
+                for axis in [ParamAxis::U, ParamAxis::V] {
+                    let n = drawn_at(&at, &square);
+                    let n = if axis == ParamAxis::U { n } else { n.swapped() };
+                    let ring = Surface::Nurbs(Arc::new(n.with_stated_period(axis).unwrap()));
+                    let (over, p) = match axis {
+                        ParamAxis::U => (
+                            Extent2d::from_bounds(uv[0], 0.0, uv[1], 1.0),
+                            Point2::new(end, 0.5),
+                        ),
+                        ParamAxis::V => (
+                            Extent2d::from_bounds(0.0, uv[0], 1.0, uv[1]),
+                            Point2::new(0.5, end),
+                        ),
+                    };
+                    let (over, read) = (over.unwrap(), ring.point(p));
+                    assert!(!forward || read == Point3::new(x, 10000.5, 0.0), "{read:?}");
+                    for off in [-6e-6, -1.6e-5] {
+                        let near = (read.x - off).abs() <= REACH;
+                        let b = wall(off);
+                        for ([s, t], [e, f]) in [
+                            ([&ring, &b], [over, whole()]),
+                            ([&b, &ring], [whole(), over]),
+                        ] {
+                            let mut budget = Budget::unlimited();
+                            let got =
+                                Pieces::default().apart([s, t], [e, f], REACH, &mut budget, &stop);
+                            let parted = got.unwrap_or_else(|e| panic!("{e:?}"));
+                            // backward the move may be exact and is not told from one that rounds
+                            let right = if forward || near {
+                                parted != near
+                            } else {
+                                true
+                            };
+                            assert!(right, "{a} {k} {axis:?} {forward} {off}: {parted}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The rows of a cut are paid for as they are read: a grant that ends inside them ends the ask
+    /// there, however long they are, and nothing of them is kept.
+    #[test]
+    fn a_grant_that_ends_inside_a_cuts_rows_ends_the_ask_there() {
+        let (long, square) = (
+            1000_u32,
+            [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+        );
+        let points = square
+            .iter()
+            .flat_map(|&[x, z]| (0..long).map(move |j| [x, f64::from(j), z]))
+            .collect();
+        let ends = |n: u32| {
+            let last = f64::from(n - 1);
+            let mut knots = vec![0.0];
+            knots.extend((0..n).map(|j| f64::from(j) / last));
+            knots.push(1.0);
+            KnotVector::new(1, knots).unwrap()
+        };
+        let net = Net::new(5, long as usize, points).unwrap();
+        let weights = Net::new(5, long as usize, vec![2.0; 5 * long as usize]).unwrap();
+        for weights in [None, Some(weights)] {
+            let n = NurbsSurface::new(ends(5), ends(long), net.clone(), weights).unwrap();
+            let ring = Surface::Nurbs(Arc::new(n.with_period(ParamAxis::U).unwrap()));
+            let uv = Extent2d::from_bounds(0.75, 0.0, 1.0, 0.0005).unwrap();
+            let (b, stop) = (wall(-1.0), Stop::new());
+            let mut pieces = Pieces::default();
+            let mut budget = Budget::new(3);
+            let got = pieces.apart([&ring, &b], [uv, whole()], REACH, &mut budget, &stop);
+            assert!(matches!(got, Err(Halt::Exhausted)), "{got:?}");
+            assert_eq!(budget.used(), 4);
+            // from the start again: sixteen blocks of the rows, a patch each and the one pair
+            let mut budget = Budget::unlimited();
+            let got = pieces.apart([&ring, &b], [uv, whole()], REACH, &mut budget, &stop);
+            assert!(matches!(got, Ok(true)), "{got:?}");
+            assert_eq!(budget.used(), 19);
         }
     }
 
