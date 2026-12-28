@@ -2165,44 +2165,76 @@ fn an_open_seam_is_not_crossed_in_its_gap() {
     }
 }
 
-/// Row PF11352: a seam is closed where its curve is periodic and its span is the period exactly,
-/// from any start; a span one step short is not, nor a NURBS curve that comes back to its start on
-/// clamped knots.
+/// Row PF11352, t2's trim (1372F): the unit circle from `2^44` on for a turn, whose end rounds to
+/// 6.28125 past its start: 0.0019 of it is open. The plane through the middle of that arc has the
+/// ends 0.00097 to either side, and neither is a crossing.
 #[test]
-fn a_seam_is_whole_by_its_period_alone() {
-    use core::f64::consts::{PI, TAU};
-    let circle = ring_lead(0, 0.0, [0.0, TAU]).0.seam;
-    for a in [0.0, -PI, PI, 0.6108652381980153, -2.5, 5.0] {
-        assert!(super::runs_whole(&circle, [a, a + TAU]), "{a}");
-        assert!(
-            !super::runs_whole(&circle, [a, (a + TAU).next_down()]),
-            "{a}"
-        );
-        assert!(!super::runs_whole(&circle, [a, a + PI]), "{a}");
+fn a_turn_told_far_from_zero_is_not_closed() {
+    use core::f64::consts::TAU;
+    let a = 17_592_186_044_416.0;
+    let (mut lead, flat, _) = ring_lead(0, 0.0, [a, a + TAU]);
+    assert!((lead.span[1] - lead.span[0] - 6.28125).abs() < 1e-12);
+    let [p, q] = lead.span.map(|t| lead.seam.point(t) - Point3::ORIGIN);
+    let e = (p + q) * (1.0 / (p + q).length());
+    lead.seed = Point2::new(e.x, e.y);
+    let (c, foot) = (e * 0.5, Point2::new(1.5 * e.x, 1.5 * e.y));
+    for d in [Vec3::new(-e.y, e.x, 0.0), Vec3::new(e.y, -e.x, 0.0)] {
+        for end in [p, q] {
+            assert!(((end - c).dot(d).abs() - 9.6765e-4).abs() < 1e-7);
+        }
+        assert!((p - c).dot(d) * (q - c).dot(d) < 0.0);
+        if let Some(met) = super::seam_met(&lead, &flat, 0.0, c, d, foot) {
+            let (x, _) = met.unwrap();
+            assert!((x - Point3::ORIGIN).dot(e) < 0.0, "{x:?}");
+        }
     }
-    let net = |knots: Vec<f64>, poles: &[[f64; 3]]| {
-        let kv = KnotVector::new(2, knots).unwrap();
-        Curve::Nurbs(Arc::new(
-            scx_nurbs::NurbsCurve::new(kv, poles.to_vec(), None).unwrap(),
-        ))
-    };
+}
+
+/// Row PF11352, t2's net (1372F): a square's quadratic, its control points repeated, on knots `2^40 +
+/// i` but for the eighth, `2^-10` later. Its ends stand 2.4e-4 apart, and the plane between them
+/// crosses it once, on the far side. A NURBS seam is read over its span alone, as it always was.
+#[test]
+fn a_nurbs_seam_is_not_read_round_its_joint() {
     let square = [
         [1.0, 0.0, 0.0],
         [0.0, 1.0, 0.0],
         [-1.0, 0.0, 0.0],
         [0.0, -1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
     ];
-    let round: Vec<_> = square.iter().chain(&square[..2]).copied().collect();
-    let uniform = net((0..9).map(f64::from).collect(), &round);
-    assert!(super::runs_whole(&uniform, [2.0, 6.0]));
-    assert!(!super::runs_whole(&uniform, [2.0, 5.0]));
-    let mut apart = round;
-    apart[5][2] = 1e-9;
-    let apart = net((0..9).map(f64::from).collect(), &apart);
-    assert!(!super::runs_whole(&apart, [2.0, 6.0]));
-    let back: Vec<_> = square.iter().chain(&square[..1]).copied().collect();
-    let clamped = net(vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0], &back);
-    assert!(!super::runs_whole(&clamped, [0.0, 3.0]));
+    let first = 1_099_511_627_776.0;
+    let mut knots: Vec<f64> = (0..9).map(|i| first + f64::from(i)).collect();
+    knots[7] += 1.0 / 1024.0;
+    let (mut lead, flat, _) = ring_lead(0, 0.0, [knots[2], knots[6]]);
+    let kv = KnotVector::new(2, knots).unwrap();
+    lead.seam = Curve::Nurbs(Arc::new(
+        scx_nurbs::NurbsCurve::new(kv, square.to_vec(), None).unwrap(),
+    ));
+    let [p, q] = lead.span.map(|t| lead.seam.point(t));
+    assert!((p.y - 0.5).abs() < 1e-12 && (q.y - 1.0 / (2.0 + 1.0 / 1024.0)).abs() < 1e-12);
+    let c = Vec3::new(0.0, 0.5 * (p.y + q.y), 0.0);
+    for d in [Vec3::Y, -Vec3::Y] {
+        let foot = Point2::new(0.6, 0.5);
+        let met = super::seam_met(&lead, &flat, 0.0, c, d, foot);
+        let (x, _) = met.unwrap().unwrap();
+        assert!(x.x < -0.49 && (x.y - c.y).abs() < 1e-3, "{x:?}");
+    }
+}
+
+/// Row PF11352: a circle's span is whole where its end is its start and the period exactly, from any
+/// start; a span one step short is not, nor any NURBS curve's.
+#[test]
+fn a_seam_is_whole_by_its_period_alone() {
+    use core::f64::consts::{PI, TAU};
+    let circle = ring_lead(0, 0.0, [0.0, TAU]).0.seam;
+    for a in [0.0, -PI, PI, 0.6108652381980153, -2.5, 5.0] {
+        let lost = super::whole_but(&circle, [a, a + TAU]).unwrap();
+        assert!(lost < 1e-15, "{a}: {lost}");
+        let short = [a, (a + TAU).next_down()];
+        assert!(super::whole_but(&circle, short).is_none(), "{a}");
+        assert!(super::whole_but(&circle, [a, a + PI]).is_none(), "{a}");
+    }
 }
 
 /// t2's reproducer (1218zzEH, row PF5695): the edge ends at an interior C0 knot of its stored

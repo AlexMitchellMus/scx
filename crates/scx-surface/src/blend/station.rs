@@ -1847,24 +1847,17 @@ fn seam_crossing(
 /// may be, is refused.
 const SEAM_OFF: f64 = 1e-5;
 
-/// Whether `span` is one whole period of `seam` (row `PF11352`): the curve says that it is periodic
-/// (a circle or an ellipse, or a NURBS curve on periodic knots whose control points repeat), and
-/// the span's end is its start and the period, the same number. A NURBS curve that only comes back
-/// to its start says nothing of it, so it is not known to be closed.
-fn runs_whole(seam: &scx_curve::Curve, [a, b]: [f64; 2]) -> bool {
-    if let ParamDomain::Periodic { period, .. } = seam.domain() {
-        return a + period == b;
-    }
-    let scx_curve::Curve::Nurbs(n) = seam else {
-        return false;
+/// How much of its period `span` leaves open on `seam`, in the curve's parameter (row `PF11352`):
+/// what is lost in rounding its start and the period to one number, where the span's end is that
+/// number, else `None`. Far from zero that is an arc, not a rounding (at `2^44` the end of a turn is
+/// 0.0019 short), so whoever asks measures it in space. Only a circle and an ellipse say that they
+/// are periodic: a NURBS curve is not known to be closed.
+fn whole_but(seam: &scx_curve::Curve, [a, b]: [f64; 2]) -> Option<f64> {
+    let ParamDomain::Periodic { period, .. } = seam.domain() else {
+        return None;
     };
-    let (over, p, points) = (n.domain(), n.degree(), n.points());
-    let again = |at: usize| {
-        points.get(..p) == points.get(at..) && n.weights().is_none_or(|w| w.get(..p) == w.get(at..))
-    };
-    n.knot_vector().is_periodic()
-        && points.len().checked_sub(p).is_some_and(again)
-        && (over.min(), over.max()) == (a, b)
+    let (end, lost) = scx_num::eft::two_sum(a, period);
+    (end == b).then_some(lost.abs())
 }
 
 /// The seam's point of [`seam_crossing`] and the seam's parameter there, its `uv` not read:
@@ -1963,19 +1956,22 @@ fn seam_met(
     // that very point (the station at a rim's own vertex, its rings' vertices beside it). The ends
     // read there are two roundings of zero: where each has the sign of the samples on its own side,
     // no interval holds the crossing, and the plane's other one, across the ring, was taken. The
-    // seam is closed by its period ([`runs_whole`]), never by how near its ends stand, and the
-    // end taken is itself on the plane to its reading's rounding
-    if n > 0 && runs_whole(&lead.seam, lead.span) {
+    // seam is closed by its period ([`whole_but`]), never by how near its ends stand, and both what
+    // the period lost and the end's own distance from the plane are within the rounding of the
+    // points in space, whatever the parameter's size, and within [`SEAM_OFF`]
+    if let Some(open) = whole_but(&lead.seam, lead.span).filter(|_| n > 0) {
         let ends = [a, b].map(|t| (t, g(t)));
         let [(_, (ga, ..)), (_, (gb, ..))] = ends;
         if (ga < 0.0) != (gb < 0.0) {
-            for (t, (off, dv, p)) in ends {
-                let sums = (size.x + c.x.abs()) * d.x.abs()
-                    + (size.y + c.y.abs()) * d.y.abs()
-                    + (size.z + c.z.abs()) * d.z.abs();
-                // the seam's own parameter, and the plane's direction over the reach to the seam
-                let turned = dv.abs() * t.abs() + (p - Point3::ORIGIN - c).length() * d.length();
-                if off.abs() <= 64.0 * f64::EPSILON * (sums + turned) {
+            let sums = (size.x + c.x.abs()) * d.x.abs()
+                + (size.y + c.y.abs()) * d.y.abs()
+                + (size.z + c.z.abs()) * d.z.abs();
+            for (t, (off, _, p)) in ends {
+                // the plane's direction turns over the reach to the seam
+                let turned = (p - Point3::ORIGIN - c).length() * d.length();
+                let within = SEAM_OFF.min(64.0 * f64::EPSILON * (sums + turned));
+                let gap = open * seam_jet(lead, t).d[0].length();
+                if gap <= within && off.abs() <= within {
                     take(t, t, p, p);
                 }
             }
