@@ -27,9 +27,25 @@ fn dot([x, y, z]: Vec3, [a, b, c]: Vec3) -> f64 {
     x * a + y * b + z * c
 }
 
-fn normal([a, b, c]: [Vec3; 3]) -> Vec3 {
-    let [x, y, z] = sub(b, a);
-    let [u, v, w] = sub(c, a);
+// The size of a face, as a power of two. Dividing by it is exact unless a
+// component is so much smaller than the largest that it leaves the normal
+// doubles. The products of a face of any size then stay in range.
+fn size([a, b, c]: [Vec3; 3]) -> f64 {
+    let max = [sub(b, a), sub(c, b), sub(a, c)]
+        .into_iter()
+        .flatten()
+        .map(f64::abs)
+        .fold(0., f64::max);
+    f64::from_bits(max.to_bits() & (0x7ff << 52)).max(f64::MIN_POSITIVE)
+}
+
+fn over(v: Vec3, size: f64) -> Vec3 {
+    v.map(|x| x / size)
+}
+
+fn normal([a, b, c]: [Vec3; 3], size: f64) -> Vec3 {
+    let [x, y, z] = over(sub(b, a), size);
+    let [u, v, w] = over(sub(c, a), size);
     [y * w - z * v, z * u - x * w, x * v - y * u]
 }
 

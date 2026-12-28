@@ -1,7 +1,7 @@
 // Written for solidcorex.
 //! Use field signs for projection and screening, with no distance assumption.
 use super::split::{Vertex, child_direction};
-use super::{MeshError, Pass, Result, Vec3, dot, norm, normal, sub, unit};
+use super::{MeshError, Pass, Result, Vec3, dot, norm, normal, size, sub, unit};
 
 fn offset([x, y, z]: Vec3, [a, b, c]: Vec3, t: f64) -> Vec3 {
     [x + t * a, y + t * b, z + t * c]
@@ -132,7 +132,9 @@ impl Pass<'_, '_> {
     }
 
     pub(super) fn accept(&mut self, before: [Vec3; 3], children: &[[Vertex; 3]]) -> Result<bool> {
-        let n = normal(before);
+        // One size for the face and its children, whose areas are compared.
+        let size = size(before);
+        let n = normal(before, size);
         let Some(axis) = unit(n) else {
             return Ok(false);
         };
@@ -140,7 +142,7 @@ impl Pass<'_, '_> {
         let mut count = 0;
         for tri in children {
             let after = tri.map(|v| v.p);
-            let m = normal(after);
+            let m = normal(after, size);
             let Some(dir) = child_direction(m, axis, norm(n)) else {
                 return Ok(false);
             };

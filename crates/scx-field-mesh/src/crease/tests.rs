@@ -113,6 +113,119 @@ fn ridge_and_valley_share_a_seam_between_the_two_planes() -> Result<(), MeshErro
     Ok(())
 }
 
+// A field at another size, with its readings multiplied as well.
+struct Resized<'a> {
+    field: &'a dyn Field,
+    size: f64,
+    reading: f64,
+}
+
+impl Field for Resized<'_> {
+    fn sample(&self, _: Vec3) -> Result<f64, Error> {
+        Err(Error::Defect)
+    }
+    fn sample_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<f64, Error> {
+        let p = p.map(|x| x / self.size);
+        Ok(self.reading * self.field.sample_with(p, budget, stop)?)
+    }
+}
+
+type Refine = fn(&dyn Field, &Mesh, f64, usize, &mut Budget, &Stop) -> Result<Mesh, MeshError>;
+
+// A power of two changes no bit of the coordinates or the readings, so the
+// result must be the same mesh times that power. Areas overflow or vanish
+// at both of these sizes.
+fn same_at_every_size(refine: Refine, field: &dyn Field, input: &Mesh, probe: f64) {
+    let power = |e: i32| f64::from_bits(u64::try_from(e + 1023).unwrap() << 52);
+    let run = |size: f64, reading: f64| {
+        let mut m = Mesh {
+            triangles: input.triangles.clone(),
+            ..Mesh::default()
+        };
+        m.vertices
+            .extend(input.vertices.iter().map(|p| p.map(|x| x * size)));
+        let field = Resized {
+            field,
+            size,
+            reading,
+        };
+        refine(
+            &field,
+            &m,
+            probe * size,
+            4096,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    let plain = run(1., 1.).unwrap();
+    assert!(plain.triangles.len() > input.triangles.len());
+    for (size, reading) in [
+        (1., power(-900)),
+        (1., power(900)),
+        (power(-600), 1.),
+        (power(600), 1.),
+    ] {
+        let m = run(size, reading).unwrap();
+        assert_eq!(m.triangles, plain.triangles, "{size:e} {reading:e}");
+        let scaled = plain.vertices.iter().map(|p| p.map(|x| x * size));
+        assert!(
+            m.vertices.iter().copied().eq(scaled),
+            "{size:e} {reading:e}"
+        );
+    }
+    // The least double cannot hold a difference of two readings. There is
+    // no direction then, and the preview comes back as it was.
+    let m = run(1., f64::from_bits(1)).unwrap();
+    assert_eq!(m.triangles, input.triangles);
+    assert!(matches!(
+        run(f64::from_bits(1), 1.),
+        Err(MeshError::InvalidInput)
+    ));
+}
+
+#[test]
+fn a_fold_is_the_same_at_every_size() {
+    for (apex, slope) in [(0.25, -0.5), (-0.25, 0.5)] {
+        let roof = Roof { apex, slope };
+        same_at_every_size(refine_with_budget, &roof, &roof.prism(), PROBE);
+    }
+}
+
+#[test]
+fn a_direction_is_a_unit_vector_or_none() -> Result<(), MeshError> {
+    use super::{Pass, Work, norm};
+    struct Plane(Vec3);
+    impl Field for Plane {
+        fn sample(&self, _: Vec3) -> Result<f64, Error> {
+            Err(Error::Defect)
+        }
+        fn sample_with(&self, p: Vec3, budget: &mut Budget, stop: &Stop) -> Result<f64, Error> {
+            charge(budget, stop, 1)?;
+            Ok(super::dot(self.0, p))
+        }
+    }
+    let least = f64::from_bits(1);
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    for (tilt, want) in [(1., [half, 0., half]), (0., [0., 0., 1.])] {
+        for (scale, found) in [(1., true), (1e300, true), (1e-300, true), (least, false)] {
+            // The step is 1, so the least double still has a reading.
+            let mut budget = Budget::unlimited();
+            let mut pass = Pass {
+                field: &Plane([tilt * scale, 0., scale]),
+                probe: 50.,
+                work: Work::Shared(&mut budget, &Stop::new()),
+            };
+            let n = pass.direction([0.; 3])?;
+            assert_eq!(n.is_some(), found, "{scale:e}");
+            if let Some(n) = n {
+                assert!(norm(super::sub(n, want)) < 1e-12, "{scale:e} {n:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn flat_roof_is_unchanged_but_overlapping_shells_are_rejected() -> Result<(), MeshError> {
     let roof = Roof {
@@ -243,7 +356,7 @@ fn a_two_cut_face_uses_the_diagonal_that_keeps_its_orientation() {
             let children = split::children(ids, ids.map(|i| face[i as usize]), &marks);
             assert_eq!(children.len(), 3);
             for tri in children {
-                let n = normal(tri.map(|v| v.p));
+                let n = normal(tri.map(|v| v.p), 1.);
                 assert!(unit(n).is_some_and(|[_, _, z]| z > 0.05));
             }
         }
@@ -277,7 +390,7 @@ fn all_cut_patterns_preserve_the_oriented_boundary() {
         assert_eq!(children.len(), marks.len() + 1);
         let mut actual = BTreeMap::new();
         for t in children {
-            assert!(super::normal(t.map(|v| v.p))[2] > 0.);
+            assert!(super::normal(t.map(|v| v.p), 1.)[2] > 0.);
             let [a, b, c] = t.map(|v| v.key);
             for (u, v) in [(a, b), (b, c), (c, a)] {
                 if actual.remove(&(v, u)).is_none() {

@@ -58,6 +58,7 @@ the probes cross two surfaces. It cannot recover a missing feature.
 Check self-contact independently after the pass. When exporting, repeat
 the checks on the serialized triangles because rounding can introduce
 a new contact or collapse a face.
+
 ## A fold across an existing preview
 
 Use `crease::refine_with_budget` on a closed, indexed preview with no
@@ -76,13 +77,15 @@ The probe distance controls both the central differences (one fiftieth
 of the distance) and sign checks at the centroid and near each side.
 Set it below the gap between nearby sheets. A split must keep the local
 orientation and the children together must have no more missed probes
-than the parent. A reversed probe disqualifies the split. Removing one
+than the parent. A reversed probe on a child disqualifies the split
+unless a smaller offset at the same place succeeds. Removing one
 point can change the neighboring triangulation, so recheck the two
 incident faces when they still have cuts. Each round that schedules more
 work removes at least one point. The final link and contact checks spend
 from the same work budget.
 
-This is a local fit. It cannot reconstruct an absent wall or distinguish
+This is a local fit, and not every solid comes out closer to its surface.
+It cannot reconstruct an absent wall or distinguish
 all sharp folds from tightly curved surfaces. Nearly opposed normals,
 folds close to an endpoint and ambiguous corners can leave the original
 chord in place. Check the serialized coordinates separately if export
