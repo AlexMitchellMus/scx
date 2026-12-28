@@ -174957,7 +174957,15 @@ One round alone was right, since then its mate is only carried. This is the pin'
 - `crease_turns` looks at the stop in its halvings too.
 - **Why the cost runs did not show it**: their cases run the operation alone and ask nothing of the body after.
 - Tests: scx-paths `coil_questions.rs` (no work on a coil's edges), scx-offset `thread_past_land.rs` (the rod: refused, or its volume).
-- Open: a cheap reading, one period of the screw for all its turns, by which these questions can have an answer beside a thread (PF11524); cost cases that ask them (PF11525). `convex_along` on every edge of that groove still costs 25e9.
+- Open then: a cheap reading by which these questions can have an answer beside a thread (PF11524), and cost cases that ask them (PF11525), next section.
+
+## PF11524 and PF11525 as built (12-28): a screw's sweep is read by closed forms, and what a finished body is asked has a corpus
+
+- **The reading** (`Screw::coefficients`, `Span::turn_series`). A point of a screw's sweep is a function of the turn times one of the generator's parameter in every term, so each Taylor coefficient is a product or two, where jets of order 9 in both variables took some forty products of 45 terms, nearly all of zeros. Those in the turn are closed forms: with `x = a (u - m)` and `q = 1 / (1 - i x)` on a span, `e^(i theta) = e^(i m) (2 q - 1)`, whose `n`-th coefficient is `2 e^(i m) (i a)^n q^(n + 1)`, and `theta' = 2 a Re q`. The generator is read to the order asked and no further. Nothing is shared from turn to turn, so the first and last spans are read as any other, by their own formula continued past their ends.
+- A normal's reading beside a net or a screw takes no second partials (`NetUse::read_at`).
+- **What it gives back**: `crease_turns`, `join`, `continuity` and `seam_stations` answer beside a screw's sweep again (PF11509's `but_screws` is gone).
+- **The corpus** (scx-difftest `t_asks`, `asks_count.txt`): six bodies, proved and sampled, each made alone and then asked `crease_turns`, `join` and `continuity` on its edges. The line holds the answers and the exact units of work, so a question that starts to read more shows in the count file; what a unit costs shows in the instructions of one case.
+- Tests: scx-surface `generator_pieces` (enclosures against the sweep's own points), scx-paths `coil_questions.rs` (a coil cut's long edges are creases that turn nowhere, within 4,000 units, and a set stop answers before the first sample).
 
 ## PF10596 as built (12-27, PR #918 by donmahallem and our own commit): a run of seams that runs down is joined
 
