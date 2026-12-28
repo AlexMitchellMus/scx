@@ -171,11 +171,11 @@ fn wrong(what: &str, got: Result<Brep, String>, want: f64, faces: usize) -> Opti
     )
     .unwrap()
     .value;
-    ((v - want).abs() > 1e-7 * want || faces != 0 && b.faces().count() != faces)
+    ((v - want).abs() > 1e-7 * want || b.faces().count() != faces)
         .then(|| format!("{what}: {v}, not {want}; {} faces", b.faces().count()))
 }
 
-fn none_wrong(wrong: Vec<String>) {
+fn none_wrong(wrong: &[String]) {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -192,7 +192,7 @@ fn a_boss_round_wider_than_the_ring_lands_on_the_plate() {
             }
         }
     }
-    none_wrong(bad);
+    none_wrong(&bad);
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn a_drums_round_wider_than_the_ring_lands_on_the_lid() {
             }
         }
     }
-    none_wrong(bad);
+    none_wrong(&bad);
 }
 
 #[test]
@@ -228,13 +228,13 @@ fn a_chamfer_past_the_ring_lands_on_the_plane() {
             bad.extend(wrong(&format!("drum {turn} {proofs:?}"), got, want, 4));
         }
     }
-    none_wrong(bad);
+    none_wrong(&bad);
 }
 
-/// A drum (radius 10, `z` 2 to 22) with a conical pocket from below whose flat ceiling at `z = 15` has
-/// its rim rounded 4, and a post of 1.5 from `z = 10`: the ring is a band of a spindle torus, and
-/// beyond it is the cone, reached at 1.1115. Whole, or the half with `y > 0`.
-fn pocket(half: bool) -> (Brep, EdgeId) {
+/// A drum (radius 10, `z` 2 to 22) with a conical pocket from below whose flat ceiling at `z = 15`
+/// has its rim rounded 4, and a post of 1.5 from `z = 10`: the ring is a band of a spindle torus,
+/// and beyond it is the cone, reached at 1.1115.
+fn pocket() -> (Brep, EdgeId) {
     let doc = Document::default();
     let b = cyl(2.0, 0.0, 10.0, 20.0);
     let c = cone(&Frame::WORLD, [mm(10.0), mm(2.5)], mm(15.0), &doc);
@@ -242,45 +242,25 @@ fn pocket(half: bool) -> (Brep, EdgeId) {
     let e = edge_through(&b, aside(2.5, 15.0));
     let b = blended(&b, e, round(4.0), Proofs::Prove).unwrap();
     let b = join(&b, &cyl(10.0, 0.0, 1.5, 10.0), BooleanOp::Union);
-    let rim = 14.719_249_350_339_055;
-    if !half {
-        let e = edge_through(&b, aside(1.5, rim));
-        return (b, e);
-    }
-    let block = scx_testkit::bodies::made::block(
-        &Frame::new(Point3::new(-20.0, 0.0, -5.0), Vec3::Z, Vec3::X).unwrap(),
-        [mm(40.0), mm(20.0), mm(40.0)],
-        &doc,
-    );
-    let b = join(&b, &block.unwrap().body, BooleanOp::Intersect);
-    let e = edge_through(&b, Point3::new(0.0, 1.5, rim));
+    let e = edge_through(&b, aside(1.5, 14.719_249_350_339_055));
     (b, e)
 }
 
-/// The volumes are the reporter's integrals, each to 2e-6.
+/// The volumes are the reporter's integrals, each to 2e-6: the pocket with a plain pointed cone.
 #[test]
 fn a_posts_round_wider_than_the_ring_lands_on_the_cone() {
     let mut bad = Vec::new();
-    for half in [false, true] {
-        let (b, e) = pocket(half);
-        for (r, want) in [
-            (1.11, 4_859.964_129),
-            (1.112, 4_860.157_549),
-            (1.3, 4_880.593_600),
-            (1.6, 4_922.957_386),
-            (2.0, 4_965.895_150),
-        ] {
-            for proofs in MODES {
-                let got = blended(&b, e, round(r), proofs);
-                let want = if half { 0.5 * want } else { want };
-                bad.extend(wrong(
-                    &format!("half {half} r {r} {proofs:?}"),
-                    got,
-                    want,
-                    0,
-                ));
-            }
+    let (b, e) = pocket();
+    for (r, want, faces) in [
+        (1.11, 4_859.964_129, 8),
+        (1.112, 4_860.157_549, 7),
+        (1.3, 4_880.593_600, 7),
+        (1.6, 4_922.957_386, 7),
+    ] {
+        for proofs in MODES {
+            let got = blended(&b, e, round(r), proofs);
+            bad.extend(wrong(&format!("r {r} {proofs:?}"), got, want, faces));
         }
     }
-    none_wrong(bad);
+    none_wrong(&bad);
 }

@@ -66,6 +66,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`drafted-notch-split-low-volume`](#drafted-notch-split-low-volume): a drafted extrusion whose notch splits the section in two is too small.
 - [`capsule-shell-bridges-split-dome`](#capsule-shell-bridges-split-dome): shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.
 - [`shell-walls-square-at-a-law-round`](#shell-walls-square-at-a-law-round): a shell open at a prism's rounded edge ends its walls square at a round given as a law, and runs them on to the same round given as one radius.
+- [`round-of-a-full-rim-past-an-earlier-rounds-ring`](#round-of-a-full-rim-past-an-earlier-rounds-ring): a second round of a full rim, or a chamfer, is refused where it outgrows the face an earlier round left there, though it fits beyond.
 - [`round-opening-turns-on-its-split`](#round-opening-turns-on-its-split): a block shelled open at a rounded edge is refused, or given one of two bodies, by where the round's face is split.
 - [`elliptic-round-opening-cut-square`](#elliptic-round-opening-cut-square): a thin shell open at a round held as a net that is not quite a cylinder has its walls cut square instead of run on to the round, so it is up to 8.2 per cent too small.
 - [`capsule-cut-flat-wall-stops-short`](#capsule-cut-flat-wall-stops-short): the wall under a dome cut off flat, both open, ends at the tangent circle for a low cut and at the outside for a high one.
@@ -867,6 +868,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: 124π for one face, for two, and for a dome split down to its base or through its top.
 - Evidence: `crates/scx-offset/tests/shell_open_smooth.rs`, `a_dome_in_two_faces_opens_as_one_does` and `a_dome_split_down_to_its_base_opens_as_one_does`; research 74 §90.
 - Seen: pin 6fc7c8262c and earlier. Fixed in the pin at #34154 (pin 0711cd35e3): split pieces of one open dome are joined for the shell, 124π for every split it tests (`a_capsule_open_at_a_split_dome_keeps_the_dome_up_to_the_inner_wall`).
+
+### `round-of-a-full-rim-past-an-earlier-rounds-ring`
+
+**A second round of a full rim is refused from the size at which it leaves an earlier round's face, though it fits on the plane beyond.**
+
+- Input (row `PF11236`, issue #2151): a plate of radius 20, `z` -5 to 0, a boss of radius 4 on it, 20 high, its foot rounded 4; a boss of radius 5 joined, which meets that round at `z = 4 - sqrt 7`; that circle rounded.
+- Truth, by Pappus: 7923.277664, 7932.888097 and 7949.483430 at 3.01, 3.2 and 3.5, a plain boss of 5 rounded at its foot.
+- solidcore: 7922.312018 at 2.99, right; `TooLarge` at 3.01, 3.2 and 3.5, naming 2.999. An equal chamfer is `TooLarge` at 2.8, which fits on the earlier round, and at 3.5. The cause was not traced.
+- scx: the truth at each; a chamfer of 3.5 gives 8140.044497, the distances run along the earlier round and on over the plate.
+- Evidence: `crates/scx-blend/tests/ring_rolled_over.rs`.
+- Seen: pin a892a8b7ea.
 
 ### `round-opening-turns-on-its-split`
 
