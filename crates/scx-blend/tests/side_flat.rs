@@ -213,7 +213,11 @@ fn a_round_between_two_falling_steps_is_refused() {
             assert!(
                 matches!(
                     got,
-                    Err(InsertError::Geom { .. } | InsertError::BesideOpening { .. })
+                    Err(InsertError::Geom { .. }
+                        | InsertError::BesideOpening {
+                            why: scx_blend::BesideWhy::NotBuilt,
+                            ..
+                        })
                 ),
                 "{name} {proofs:?}: {:?}",
                 got.map(|_| ())

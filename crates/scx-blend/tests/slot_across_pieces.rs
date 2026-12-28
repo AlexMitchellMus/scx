@@ -1416,3 +1416,388 @@ fn a_foot_round_ends_at_a_slot_in_the_plate_alone() {
         }
     }
 }
+
+/// `b` with its straight edge from `a` to `c` cut in `n` equal pieces.
+fn in_pieces(b: &Brep, a: [f64; 3], c: [f64; 3], n: u32) -> Brep {
+    let at = |i: f64| [0, 1, 2].map(|k| a[k] + (c[k] - a[k]) * i / f64::from(n));
+    (1..n).rev().fold(b.clone(), |b, i| {
+        // the piece not cut yet runs from `a` to the place `i + 1`
+        let e = edge_at(&b, at(0.5 * f64::from(i + 1)));
+        let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
+            b.edge(e).map(scx_brep::Edge::shape)
+        else {
+            panic!("no curve")
+        };
+        let [x, y, z] = at(f64::from(i));
+        let p = scx_num::vector3d::Point3::new(x, y, z);
+        let (from, to) = (curve.point(interval.min()), curve.point(interval.max()));
+        let t = interval.evaluate(p.distance(from) / to.distance(from));
+        with_cx(|cx| scx_local::split_edge(&b, e, t, cx).unwrap().done.body)
+    })
+}
+
+/// The window open at the wall's end, from y 14 on, 3 high over the foot.
+fn end_window() -> Brep {
+    block([0.0, 14.0, 7.0], [50.0, 6.0, 8.0])
+}
+
+/// The foot blend of 6 of the wall whose window is open at its end is refused, whatever else stands
+/// on the plate and however the window's borders are cut up: an end on its wall would leave out the
+/// strip over the ceiling, 4.69 mm3 of a round and 27 of a chamfer.
+fn end_window_refused(case: &str, body: &Brep) {
+    for round in [true, false] {
+        for proofs in MODES {
+            let got = blended(
+                body,
+                &[asked(edges_at(body, &[[20.0, -3.0, 12.0]]), round, 6.0)],
+                &Settings::new().with_proofs(proofs),
+            );
+            assert!(
+                matches!(got, Err(InsertError::BesideOpening { .. })),
+                "{case} {round} {proofs:?}: {:?} beside {}",
+                got.map(|d| vol(&d.done.body) - vol(body)),
+                34.0 * taken(round, 6.0, 6.0)[0]
+            );
+        }
+    }
+}
+
+/// A block farther on along the plate, its foot in line with the picked one, is no piece of the edge
+/// across the window.
+#[test]
+fn a_foot_in_line_past_the_wall_s_end_is_no_piece_across_the_window() {
+    let body = cut(&wall_on_plate(), &end_window());
+    end_window_refused("alone", &body);
+    let other = block([-5.0, 28.0, 12.0], [25.0, 6.0, 20.0]);
+    end_window_refused("a block ahead", &union(&body, &other));
+}
+
+/// A piece picked alone still ends on the window's wall where a block stands ahead in line with it.
+#[test]
+fn a_piece_alone_ends_on_the_window_s_wall_with_a_foot_in_line_ahead() {
+    let mid = cut(&wall_on_plate(), &block([0.0, -3.0, 7.0], [50.0, 6.0, 8.0]));
+    let body = union(&mid, &block([-5.0, 28.0, 12.0], [25.0, 6.0, 20.0]));
+    for round in [true, false] {
+        let truth = vol(&body) + 17.0 * taken(round, 6.0, 6.0)[0];
+        for done in built("block ahead", &body, &[[20.0, -11.5, 12.0]], round, 6.0) {
+            let v = vol(&done.done.body);
+            assert!((v - truth).abs() < 1e-5, "{round}: {v} vs {truth}");
+        }
+    }
+}
+
+/// A window open at the wall's end under a quarter arch: one rises from its jamb, level with it
+/// there, and looks back at the edge only farther on; one falls from over the blend to 2 over the
+/// foot at the wall's end.
+#[test]
+fn an_arch_over_an_open_window_is_its_ceiling() {
+    let q = core::f64::consts::FRAC_PI_2;
+    let line = crate::sc::line;
+    let rising = vec![
+        line([14.0, 7.0], [20.0, 7.0]),
+        line([20.0, 7.0], [20.0, 20.0]),
+        crate::sc::arc([20.0, 14.0], 6.0, q, q),
+        line([14.0, 14.0], [14.0, 7.0]),
+    ];
+    let falling = vec![
+        line([14.0, 7.0], [20.0, 7.0]),
+        line([20.0, 7.0], [20.0, 14.0]),
+        crate::sc::arc([14.0, 14.0], 6.0, 0.0, q),
+        line([14.0, 20.0], [14.0, 7.0]),
+    ];
+    let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    for (case, ring) in [("rising", rising), ("falling", falling)] {
+        let window = crate::sc::extrude_in(&f, ring, vec![], 0.0, 50.0);
+        end_window_refused(case, &cut(&wall_on_plate(), &window));
+    }
+}
+
+/// An arch that sags between its ends over an open window: its lowest point, 0.04 under the top of a
+/// blend of 6, lies between the places its border is read at. The strip over it is wider than the
+/// resolution, 0.00013 for a round. Raised to 0.02 over that top it is no ceiling, and the blend ends
+/// on the window's wall.
+#[test]
+fn an_arch_that_sags_between_its_ends_is_a_ceiling_at_its_lowest_point() {
+    let (a0, r) = (-0.48_f64, 5.0);
+    let mid = 14.0 - r * fmath::sin(a0);
+    let a1 = fmath::asin((20.0 - mid) / r);
+    let sagging = |bottom: f64| {
+        let centre = [mid, bottom + r];
+        let at = |a: f64| [mid + r * fmath::sin(a), bottom + r - r * fmath::cos(a)];
+        let line = crate::sc::line;
+        let ring = vec![
+            line([14.0, 7.0], [20.0, 7.0]),
+            line([20.0, 7.0], at(a1)),
+            crate::sc::arc(centre, r, a1 - core::f64::consts::FRAC_PI_2, a0 - a1),
+            line(at(a0), [14.0, 7.0]),
+        ];
+        let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        cut(
+            &wall_on_plate(),
+            &crate::sc::extrude_in(&f, ring, vec![], 0.0, 50.0),
+        )
+    };
+    end_window_refused("sagging", &sagging(17.96));
+    let clear = sagging(18.02);
+    for round in [true, false] {
+        let truth = vol(&clear) + 34.0 * taken(round, 6.0, 6.0)[0];
+        for done in built("clear", &clear, &[[20.0, -3.0, 12.0]], round, 6.0) {
+            let v = vol(&done.done.body);
+            assert!((v - truth).abs() < 1e-5, "{round}: {v} vs {truth}");
+        }
+    }
+}
+
+/// A flat ceiling so little under a round's top that the strip over it is thinner than the resolution
+/// is none: the round ends on the window's wall, sound. On that wall it lies at most ten resolutions
+/// under the top, for the strip's two edges there overlap in the next place under it; farther on only
+/// the strip's width counts. Lower, and under a chamfer, whose strip is as wide as it is high, it is
+/// refused.
+#[test]
+fn a_ceiling_a_hair_under_a_round_s_top_is_none() {
+    let foot = [[20.0, -3.0, 12.0]];
+    let window = |r: f64, d: f64, y: f64| block([0.0, 14.0, 7.0], [50.0, y, 5.0 + r - d]);
+    let refused = |case: &str, body: &Brep, round: bool, r: f64| {
+        for proofs in MODES {
+            let got = blended(
+                body,
+                &[asked(edges_at(body, &foot), round, r)],
+                &Settings::new().with_proofs(proofs),
+            );
+            assert!(
+                matches!(got, Err(InsertError::BesideOpening { .. })),
+                "{case} {round} {r} {proofs:?}: {:?}",
+                got.map(|d| vol(&d.done.body))
+            );
+        }
+    };
+    let right = |case: &str, body: &Brep, r: f64| {
+        let truth = vol(body) + 34.0 * taken(true, r, r)[0];
+        for done in built(case, body, &foot, true, r) {
+            let v = vol(&done.done.body);
+            assert!((v - truth).abs() < 1e-4, "{case} {r}: {v} vs {truth}");
+        }
+    };
+    for r in [0.5, 3.0, 10.0] {
+        // to the wall's end, and with a last jamb as thin as the resolution
+        for y in [6.0, 5.99999] {
+            for d in [1.1e-5, 5e-5, 9.5e-5, 1e-4] {
+                right(
+                    &format!("{d} {y}"),
+                    &cut(&wall_on_plate(), &window(r, d, y)),
+                    r,
+                );
+            }
+            for d in [1e-4 + 1e-14, 1.01e-4, 1e-3] {
+                let body = cut(&wall_on_plate(), &window(r, d, y));
+                refused(&format!("{d} {y}"), &body, true, r);
+            }
+        }
+        for d in [1.1e-5, 1e-4] {
+            let body = cut(&wall_on_plate(), &window(r, d, 6.0));
+            refused("chamfer", &body, false, r);
+        }
+    }
+    let stepped = |near: f64, far: f64| {
+        let part = cut(&wall_on_plate(), &window(3.0, near, 3.0));
+        cut(&part, &block([0.0, 17.0, 7.0], [50.0, 3.0, 8.0 - far]))
+    };
+    right("a lower one farther on, thin", &stepped(5e-5, 1e-3), 3.0);
+    refused(
+        "a lower one farther on, wide",
+        &stepped(5e-5, 0.01),
+        true,
+        3.0,
+    );
+    refused("a higher one farther on", &stepped(1e-3, 5e-5), true, 3.0);
+}
+
+/// A window's floor a millionth to a resolution over the foot moves the pieces' ends by as much, and
+/// what the rail leans by it is no height at the far piece's end: a round under the ceiling builds.
+#[test]
+fn a_floor_a_hair_over_the_foot_is_the_foot() {
+    let whole = wall_on_plate();
+    let at = foot_pieces(&[[-3.0, 3.0]]);
+    for z in [12.000001, 12.00001] {
+        let window = block([0.0, -3.0, z], [50.0, 6.0, 15.0 - z]);
+        let body = cut(&whole, &window);
+        let truth = vol(&body) + 34.0 * taken(true, 2.0, 2.0)[0];
+        for done in built("floor", &body, &at, true, 2.0) {
+            let v = vol(&done.done.body);
+            assert!((v - truth).abs() < 2e-5, "{z}: {v} vs {truth}");
+        }
+    }
+}
+
+/// A window that takes most of a boss's foot leads on round it, though its far jamb lies back of the
+/// near one: under its ceiling the piece left ends on its walls, and a blend higher than it is refused,
+/// never short by the strip over it.
+#[test]
+fn a_window_most_of_the_way_round_a_boss_is_one_opening() {
+    let whole = boss_on_disc(0.0, 0.0);
+    for x in [-16.0, -5.0, 5.0, 12.0] {
+        let window = block([x, -60.0, 12.0], [120.0, 120.0, 3.0]);
+        let body = cut(&whole, &window);
+        let foot = boss_foot_edges(&body);
+        for round in [true, false] {
+            for proofs in MODES {
+                let case = format!("{x} {round} {proofs:?}");
+                let settings = Settings::new().with_proofs(proofs);
+                let low = blended(&body, &[asked(foot.clone(), round, 2.5)], &settings).unwrap();
+                let first = blended(
+                    &whole,
+                    &[asked(boss_foot_edges(&whole), round, 2.5)],
+                    &settings,
+                );
+                let (v, truth) = (
+                    vol(&low.done.body),
+                    vol(&cut(&first.unwrap().done.body, &window)),
+                );
+                assert!((v - truth).abs() < 1e-5, "{case}: {v} vs {truth}");
+                let high = blended(&body, &[asked(foot.clone(), round, 6.0)], &settings);
+                assert!(
+                    high.is_err(),
+                    "{case}: {:?}",
+                    high.map(|d| vol(&d.done.body))
+                );
+            }
+        }
+    }
+}
+
+/// The window's upright border in 18 pieces is the same window.
+#[test]
+fn a_window_whose_border_is_cut_in_pieces_is_the_same_window() {
+    let body = cut(&wall_on_plate(), &end_window());
+    let pieces = in_pieces(&body, [20.0, 14.0, 12.0], [20.0, 14.0, 15.0], 18);
+    assert_eq!(pieces.edges().count(), body.edges().count() + 17);
+    end_window_refused("18 pieces", &pieces);
+}
+
+/// A piece picked alone would end on the window's wall, but where that wall's border is cut in pieces
+/// the ordinary blend does not run over the ceiling past them: refused by name, never a body with a
+/// part left out.
+#[test]
+fn a_piece_alone_at_a_border_cut_in_pieces_is_refused_by_its_name() {
+    let mid = cut(&wall_on_plate(), &block([0.0, -3.0, 7.0], [50.0, 6.0, 8.0]));
+    let body = in_pieces(&mid, [20.0, -3.0, 12.0], [20.0, -3.0, 15.0], 18);
+    for round in [true, false] {
+        for proofs in MODES {
+            let got = blended(
+                &body,
+                &[asked(edges_at(&body, &[[20.0, -11.5, 12.0]]), round, 6.0)],
+                &Settings::new().with_proofs(proofs),
+            );
+            assert!(
+                matches!(
+                    got,
+                    Err(InsertError::Geom {
+                        cause: scx_blend::GeomError::OverflowsSideEdge { .. },
+                        ..
+                    })
+                ),
+                "{round} {proofs:?}: {:?}",
+                got.map(|d| vol(&d.done.body))
+            );
+        }
+    }
+}
+
+/// Under a window's ceiling each piece ends on its own wall, though the wall across leans over the
+/// foot, where the body is that of the blend first and the window after it; and though the window is
+/// asked 1e-5 deep into the plate, a step as low as the resolution.
+#[test]
+fn pieces_under_a_ceiling_end_on_walls_that_lean_over_the_foot() {
+    let whole = wall_on_plate();
+    let point = window_from_front(&[[-3.0, 7.0], [3.0, 7.0], [-3.0, 17.0]]);
+    let walls_in = window_from_front(&[[-4.0, 7.0], [4.0, 7.0], [2.0, 15.0], [-2.0, 15.0]]);
+    let step = block([0.0, -3.0, 11.99999], [50.0, 6.0, 3.00001]);
+    for (case, window, gap, sizes) in [
+        ("point", &point, [-3.0, 0.0], &[1.5, 3.5][..]),
+        ("walls in", &walls_in, [-2.75, 2.75], &[1.5, 2.5]),
+        ("step", &step, [-3.0, 3.0], &[2.0]),
+    ] {
+        let body = cut(&whole, window);
+        for &r in sizes {
+            for round in [true, false] {
+                let truth = if case == "step" {
+                    // not by the cut after the blend, which keeps the step under the blend alone
+                    vol(&body) + 34.0 * taken(round, r, r)[0]
+                } else {
+                    let [first, _] = built(case, &whole, &[[20.0, 0.0, 12.0]], round, r);
+                    vol(&cut(&first.done.body, window))
+                };
+                for done in built(case, &body, &foot_pieces(&[gap]), round, r) {
+                    let v = vol(&done.done.body);
+                    assert!(
+                        (v - truth).abs() < 1e-5,
+                        "{case} {round} {r}: {v} vs {truth}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A wall that only touches a boss's foot opens nothing in it: where the plate ends in the plane
+/// tangent to the boss, at the foot's own seam or beside it, the blend runs round the whole foot and
+/// ends flush with that plane. At each height it is a disk less the cap past the wall: the mean of
+/// the whole disk and of the strip between two such walls.
+#[test]
+fn a_wall_that_touches_a_boss_at_its_foot_opens_nothing() {
+    let r0 = 3.0_f64;
+    for deg in [0.0_f64, 90.0, 180.0] {
+        let a = deg.to_radians();
+        let f = frame(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [fmath::cos(a), fmath::sin(a), 0.0],
+        );
+        let boss = with_cx(|cx| scx_make::cylinder(&f, mm(r0), mm(17.0), cx).unwrap().body);
+        let body = union(&block([-9.0, -6.0, -9.0], [12.0, 12.0, 9.0]), &boss);
+        let foot: Vec<EdgeId> = body
+            .edges()
+            .filter(|e| {
+                let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                let m = curve.point(interval.evaluate(0.5));
+                (fmath::hypot(m.x, m.y) - r0).abs() < 1e-6 && m.z.abs() < 1e-6
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        for (round, size) in [(false, 0.75), (true, 2.0)] {
+            // at each height the disk of radius r less the cap past the wall, over the boss's own disk
+            let n = 20_000;
+            let mut truth = 12.0 * 12.0 * 9.0 + 17.0 * core::f64::consts::PI * r0 * r0;
+            for i in 0..n {
+                let t = (f64::from(i) + 0.5) / f64::from(n) * core::f64::consts::FRAC_PI_2;
+                let (s, c) = (fmath::sin(t), fmath::cos(t));
+                // both sections by one angle, the height from the plate up
+                let (r, dz) = if round {
+                    (r0 + size - size * s, size * s)
+                } else {
+                    (r0 + size * c * c, size * 2.0 * s * c)
+                };
+                let strip = r0 * (r * r - r0 * r0).sqrt() + r * r * fmath::asin(r0 / r);
+                let area = 0.5 * core::f64::consts::PI * r * r + strip;
+                truth +=
+                    (area - core::f64::consts::PI * r0 * r0) * dz * core::f64::consts::FRAC_PI_2
+                        / f64::from(n);
+            }
+            // the whole foot, and each arc of it alone, which the blend follows round
+            let alone = foot.iter().map(|e| vec![*e]);
+            for picks in alone.chain([foot.clone()]) {
+                for proofs in MODES {
+                    let case = format!("{deg} {round} {proofs:?} {picks:?}");
+                    let settings = Settings::new().with_proofs(proofs);
+                    let done = blended(&body, &[asked(picks.clone(), round, size)], &settings)
+                        .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                    sound(&case, &done.done.body);
+                    let v = vol(&done.done.body);
+                    assert!((v - truth).abs() < 1e-5, "{case}: {v} vs {truth}");
+                }
+            }
+        }
+    }
+}
