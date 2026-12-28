@@ -149,6 +149,7 @@ mod foot;
 mod free_cap;
 mod full;
 pub mod full_exact;
+pub mod full_trace;
 mod gap_under;
 mod geom;
 mod groove_net;

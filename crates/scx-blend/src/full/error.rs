@@ -112,11 +112,13 @@ pub enum FullError {
         /// The face.
         face: FaceId,
     },
-    /// A side or the middle names more than one face: not built yet.
+    /// Several faces outside the supported case of a split wall.
     SeveralFaces {
         /// The first face past the one read.
         face: FaceId,
     },
+    /// The contacts of a split wall could not be followed.
+    Trace(crate::full_trace::Failure),
     /// A curve's extent was not read.
     Curve(CurveError),
     /// How deep a curved edge of a wall lies under the round could not be told.
@@ -161,6 +163,7 @@ impl FullError {
             | Self::NotFlat { .. }
             | Self::SeveralFaces { .. }
             | Self::Unread { .. } => ErrorKind::Unsupported,
+            Self::Trace(e) => e.kind(),
             Self::Curve(e) => e.kind(),
             Self::Blend(e) => e.kind(),
             Self::NotPlaced => ErrorKind::Defect,
@@ -262,10 +265,10 @@ impl fmt::Display for FullError {
             Self::NotFlat { .. } => {
                 write!(f, "this curved face does not admit a full round")
             }
-            Self::SeveralFaces { .. } => write!(
-                f,
-                "a round between three faces is built with one face to a side and in the middle"
-            ),
+            Self::SeveralFaces { .. } => {
+                write!(f, "these faces do not form a supported split wall")
+            }
+            Self::Trace(e) => write!(f, "the split wall could not be traced: {e}"),
             Self::Curve(e) => write!(f, "an edge's extent is not read: {e}"),
             Self::Blend(e) => write!(f, "the middle face's edges are not rounded: {e}"),
             Self::NotPlaced => write!(f, "a face made is of none of the edges asked"),
@@ -293,6 +296,7 @@ impl scx_brep::Located for FullError {
             | Self::NotFlat { face }
             | Self::SeveralFaces { face } => face.loci(),
             Self::Unread { edge } => edge.loci(),
+            Self::Trace(e) => e.loci(),
             Self::Blend(e) => e.loci(),
             Self::OtherDocument
             | Self::NoAsks
