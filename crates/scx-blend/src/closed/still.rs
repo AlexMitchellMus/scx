@@ -206,6 +206,7 @@ pub(super) fn turned(
         shape: Shape {
             rails,
             bound,
+            strays: 0.0,
             scale,
             round: Some(round),
             pole: Some(Pole {
@@ -395,6 +396,7 @@ pub(super) fn lune(
             shape: Shape {
                 rails: vec![Rail3::Curve(r0), Rail3::Curve(r1)],
                 bound: up(2.0 * bound + rounding(scale)),
+                strays: 0.0,
                 scale,
                 round: Some(round),
                 pole: None,
