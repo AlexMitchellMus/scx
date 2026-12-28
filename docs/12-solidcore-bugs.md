@@ -163,6 +163,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`ring-joined-on-its-seam-refused`](#ring-joined-on-its-seam-refused): a whole ring joined to an extrusion of its own profile circle, the extrusion's start rim on the ring's seam, is refused with an internal status.
 - [`thin-lens-of-parallel-cylinders-on-a-seam`](#thin-lens-of-parallel-cylinders-on-a-seam): the common part of two parallel cylinders 2e-5 deep in each other is refused or invalid where a seam stands in the lens.
 - [`bar-end-tilted-through-the-other-refused`](#bar-end-tilted-through-the-other-refused): the end of a round bar tilted until it cuts the other end is refused, and so is the way back from such a bar.
+- [`end-turned-past-the-other-end-refused`](#end-turned-past-the-other-end-refused): the top of a block or a prism turned or drafted past the edge of its foot is refused; only the angle at which they just meet is built.
 - [`creased-bar-turned-refused`](#creased-bar-turned-refused): a drafted (creased) bar turned 280 degrees about an axis beside it is refused with an internal status, though the pin's swept volume takes any body bounded by planes turned short of a whole turn.
 
 - [`draft-to-a-point-refused`](#draft-to-a-point-refused): round walls drafted until they meet in a point are refused, and so is a draft just short of it.
@@ -10363,3 +10364,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (a892a8b7ea, every fix on, run): at m = 0 it builds 2 (60 and 25.752220) and refuses 5, naming 2.99 for the chamfer. At -0.5 it refuses both sizes: `BlendFailed`, and `TooLarge` naming 0.99 for the chamfer of 5. At 0.3 it refuses both, `TooLarge`.
 - scx: 5 is right, slanted or not (PF11453; before, sides that narrow took too much without a word). Beside a slanted side the sizes that end between the step and the wall's far face are refused too (1.2 and 2.9 run).
 - Evidence: crates/scx-blend/tests/window_blend_ends.rs, `a_blend_beside_a_step_ends_on_the_plane_of_a_side_that_narrows`.
+
+### `end-turned-past-the-other-end-refused`
+
+**solidcore refuses to turn or draft one end of a prism past the edge of the other end; it builds the wedge only where the two just meet.**
+
+- Input: a block 10 x 10 x 10, its top turned (`transform_face`) or drafted (`draft`) about its edge at x = 0 by 45.01, 60 and 80 degrees; the same about a diagonal through one corner, and a hexagon 10 high of radius 5.
+- Truth: the area under the sloping line times the width, 500 cot(angle): 499.825 at 45.01 degrees, 288.675 at 60.
+- solidcore (pin 58b1877ee3, every fix on, run): right at 44.99 and at 45 degrees, `EdgeVanishes` from 45.01 on. About the diagonal it is right at 30 degrees, where no wall is reached, and ends in `Unsound` or `EdgeVanishes` from 40 on. The hexagon is right until a corner is reached and at the first exact touch, then `Unsound` or status 1001.
+- scx: builds all of them, Full clean, and names the walls used up.
+- Evidence: crates/scx-offset/tests/direct/steep.rs. Row: PF10840.

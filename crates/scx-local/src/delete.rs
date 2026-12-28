@@ -720,7 +720,7 @@ fn delete_ending(
             };
             match lost {
                 Some(stays) => Err(end_panels::stays(stays)),
-                None => Ok(ends.say(done, body, faces)),
+                None => ends.say(done, body, faces, cx.stop),
             }
         }
         Err(e) => Err(counted(budget, cx, |b, stop| {
