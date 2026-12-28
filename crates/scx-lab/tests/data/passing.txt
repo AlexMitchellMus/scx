@@ -17,7 +17,6 @@ doubt concave_square_loft seams_from_y_cw_nurbs
 doubt concave_square_loft seams_unsplit
 doubt concave_square_loft seams_unsplit_nurbs
 doubt groove_tip_in_sphere chamfer_runs_round_nurbs
-doubt post_in_walls feet_and_corners
 doubt ramp_pinched_round design
 doubt ramp_pinched_round design_nurbs
 doubt ramp_pinched_round r2
@@ -382,6 +381,11 @@ scx post_cross_cut_seam seam_260_nurbs
 scx post_cross_cut_seam seam_280
 scx post_cross_cut_seam seam_280_nurbs
 scx post_cross_cut_seam seam_90_nurbs
+scx post_in_walls corner_chamfer_past_the_post
+scx post_in_walls corner_over_a_low_post
+scx post_in_walls corner_past_the_post
+scx post_in_walls corner_past_the_post_nurbs
+scx post_in_walls feet_and_corners
 scx post_pushed_back beside_13_offset
 scx post_pushed_back beside_13_push
 scx post_pushed_back beside_21_push
