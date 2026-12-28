@@ -64,14 +64,30 @@ fn without(
     Ok(pieces)
 }
 
-/// Keep the scratch file on the same filesystem as the output for the final rename.
-fn scratch(out: &Path) -> Result<(PathBuf, fs::File), String> {
+/// A new scratch file in the output's folder, thus on the same filesystem, for the final rename.
+/// Its name is short and its own: the output's can be as long as a name can be. It is never the
+/// output's, which need not exist yet. When `private`, only its owner can read it, from the
+/// moment it is made (Unix): it gets every byte of the input.
+fn scratch(out: &Path, private: bool) -> Result<(PathBuf, fs::File), String> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
     for n in 0..100 {
-        let mut name = out.as_os_str().to_owned();
-        name.push(format!(".reduce-{}-{n}", std::process::id()));
-        let path = PathBuf::from(name);
+        let name = format!(".reduce-{}-{n}", std::process::id());
+        // Some filesystems do not tell upper from lower case.
+        if out
+            .file_name()
+            .is_some_and(|o| o.eq_ignore_ascii_case(&name))
+        {
+            continue;
+        }
+        let path = out.with_file_name(name);
         match options.open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
@@ -81,12 +97,56 @@ fn scratch(out: &Path) -> Result<(PathBuf, fs::File), String> {
     Err(format!("no free scratch file for {}", out.display()))
 }
 
+/// Gives `file`, which is about to become `out`, the rights `out` has, or narrower ones where the
+/// two have not the same group. A new output gets the rights of any new file there, which an
+/// empty one shows.
+#[cfg(unix)]
+fn share(file: &fs::File, out: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let failed = |e: std::io::Error| format!("{}: {e}", out.display());
+    // Of a link, the file it leads to: what that keeps private stays so.
+    let old = match fs::metadata(out) {
+        Ok(old) => Some(old).filter(fs::Metadata::is_file),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(failed(e)),
+    };
+    let mode = if let Some(old) = old {
+        let same_group = old.gid() == file.metadata().map_err(failed)?.gid();
+        kept(old.mode(), same_group)
+    } else {
+        let (path, empty) = scratch(out, false)?;
+        let mode = empty.metadata().map(|m| m.mode() & 0o777);
+        fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        mode.map_err(failed)?
+    };
+    file.set_permissions(fs::Permissions::from_mode(mode))
+        .map_err(failed)
+}
+
+/// Elsewhere a file has the rights its folder gives it.
+#[cfg(not(unix))]
+fn share(_file: &fs::File, _out: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// The rights of a file that replaces one with `mode`. In another group, those who were of the
+/// old group become others, and others can be of the new one: both get only what both had.
+#[cfg(unix)]
+fn kept(mode: u32, same_group: bool) -> u32 {
+    let mode = mode & 0o777;
+    if same_group {
+        return mode;
+    }
+    let both = (mode >> 3) & mode & 0o7;
+    (mode & 0o700) | (both << 3) | both
+}
+
 /// Leave out records, then tokens. Only the scratch file sees the rejected candidates.
 fn smaller(
     target: Target,
     mut text: String,
     path: &Path,
-    mut file: fs::File,
+    mut file: &fs::File,
 ) -> Result<(String, usize), String> {
     let mut replay = |t: &str| {
         file.rewind()
@@ -126,8 +186,10 @@ fn smaller(
 pub fn reduce(target: Target, file: &Path, out: &Path) -> Result<ExitCode, String> {
     let bytes = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
-    let (path, scratch) = scratch(out)?;
-    let result = smaller(target, text, &path, scratch).and_then(|(want, len)| {
+    let (path, scratch) = scratch(out, true)?;
+    let result = smaller(target, text, &path, &scratch).and_then(|(want, len)| {
+        share(&scratch, out)?;
+        drop(scratch);
         fs::rename(&path, out).map_err(|e| format!("{}: {e}", out.display()))?;
         println!("{want}: {len} bytes in {}", out.display());
         Ok(ExitCode::SUCCESS)
@@ -136,4 +198,46 @@ pub fn reduce(target: Target, file: &Path, out: &Path) -> Result<ExitCode, Strin
         let _ = fs::remove_file(&path);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An output that does not exist and has the name a scratch file would get is not created.
+    #[test]
+    fn the_scratch_file_is_never_the_output() {
+        let dir = std::env::temp_dir().join(format!("scx-fuzz-scratch-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let first = format!(".reduce-{}-0", std::process::id());
+        for name in [first.to_uppercase(), first] {
+            let out = dir.join(name);
+            let (path, _file) = scratch(&out, true).unwrap();
+            assert_eq!(path.parent(), out.parent());
+            assert!(!out.try_exists().unwrap());
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
+
+    /// It holds the whole input, which can be private in a folder others can read.
+    #[cfg(unix)]
+    #[test]
+    fn the_scratch_file_is_private_from_the_start() {
+        use std::os::unix::fs::MetadataExt;
+        let name = format!("scx-fuzz-private-{}", std::process::id());
+        let (path, file) = scratch(&std::env::temp_dir().join(name), true).unwrap();
+        let mode = file.metadata().unwrap().mode();
+        fs::remove_file(path).unwrap();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_one_gains_rights_from_a_change_of_group() {
+        assert_eq!(kept(0o100_640, true), 0o640);
+        assert_eq!(kept(0o100_640, false), 0o600);
+        assert_eq!(kept(0o100_664, false), 0o644);
+        assert_eq!(kept(0o100_604, false), 0o600);
+    }
 }

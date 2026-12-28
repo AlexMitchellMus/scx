@@ -65,7 +65,9 @@ repository can download it.
    `reduce` leaves out records, then tokens, while the finding keeps its name. It tries each
    candidate in a scratch file beside the output. It replaces the output only after the final
    replay gives the original finding or signal. If the input replays cleanly or replay fails to
-   start, it exits 2 and leaves the output alone.
+   start, it exits 2 and leaves the output alone. The scratch file is private to you (on Unix);
+   an output that exists keeps its rights or gets narrower ones. An output that is a link is
+   replaced by a file. A run that is killed can leave its scratch file, `.reduce-` and two numbers.
 2. Write the test in the reader's crate, not here: `crates/scx-p21/tests/` or
    `crates/scx-step/tests/`. Put a short text into the test itself. A file of its own goes to the
    crate's `tests/data/` with a row in its `NOTICE` that names the seed it was made from.

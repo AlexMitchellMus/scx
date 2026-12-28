@@ -250,21 +250,80 @@ fn a_reduced_input_keeps_its_finding() {
     }
 }
 
-/// The output can be the input itself, and is a file like any other new one: others may read it
-/// where the user's own settings say so.
+/// The output can be the input itself.
 #[test]
 fn an_input_is_reduced_in_place() {
     let dir = dir("reduce-in-place");
-    let (file, other) = (dir.join("input.step"), dir.join("other.step"));
-    for path in [&file, &other] {
-        std::fs::write(path, "ONE;RULE;TWO").unwrap();
-    }
+    let file = dir.join("input.step");
+    std::fs::write(&file, "ONE;RULE;TWO").unwrap();
     let name = file.to_str().unwrap();
     let out = scx_fuzz(&["reduce", "trap", name, name]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "RULE");
-    let rights = |path: &Path| std::fs::metadata(path).unwrap().permissions();
-    assert_eq!(rights(&file), rights(&other));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+}
+
+/// What its owner keeps private stays private, also through a link. A new output has the rights
+/// of any new file, whatever those of the input are.
+#[cfg(unix)]
+#[test]
+fn an_output_keeps_its_rights() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = dir("reduce-rights");
+    let rights = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let reduce = |file: &Path, small: &Path| {
+        let (file, small) = (file.to_str().unwrap(), small.to_str().unwrap());
+        let out = scx_fuzz(&["reduce", "trap", file, small]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert_eq!(std::fs::read_to_string(small).unwrap(), "RULE");
+    };
+    let (file, link, new) = (dir.join("in"), dir.join("link"), dir.join("new"));
+    for mode in [0o600, 0o644] {
+        std::fs::write(&file, "ONE;RULE;TWO").unwrap();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
+        reduce(&file, &file);
+        assert_eq!(rights(&file), mode);
+    }
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    reduce(&file, &link);
+    assert!(!link.is_symlink());
+    assert_eq!(rights(&link), 0o600);
+    reduce(&file, &new);
+    let any = dir.join("any");
+    std::fs::write(&any, "").unwrap();
+    assert_eq!(rights(&new), rights(&any));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+}
+
+/// An output whose name is as long as a name can be (255 bytes) leaves no room for a suffix.
+#[cfg(unix)]
+#[test]
+fn an_output_with_the_longest_name_is_written() {
+    let dir = dir("reduce-long-name");
+    let (file, small) = (dir.join("input.step"), dir.join("s".repeat(255)));
+    std::fs::write(&file, "ONE;RULE;TWO").unwrap();
+    let (file, small) = (file.to_str().unwrap(), small.to_str().unwrap());
+    let out = scx_fuzz(&["reduce", "trap", file, small]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(std::fs::read(small).unwrap(), b"RULE");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+}
+
+/// As above, for an input that replays cleanly: the earlier case stays.
+#[cfg(unix)]
+#[test]
+fn a_clean_replay_leaves_an_output_with_the_longest_name() {
+    let dir = dir("clean-long-name");
+    let (file, small) = (dir.join("input.step"), dir.join("s".repeat(255)));
+    std::fs::write(&file, "").unwrap();
+    std::fs::write(&small, "RULE").unwrap();
+    let (file, small) = (file.to_str().unwrap(), small.to_str().unwrap());
+    let out = scx_fuzz(&["reduce", "trap", file, small]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("no finding in this file"), "{said}");
+    assert_eq!(std::fs::read(small).unwrap(), b"RULE");
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
 }
 
