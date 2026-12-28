@@ -7,11 +7,10 @@
 //! boundary meets itself in the middle of an edge, though the volume is right and no two faces
 //! cross. So each such point is held against the other end as it is made: each of its edges'
 //! curves over the edge's own span, or a cap's plane. The blend goes on only where the point is
-//! shown farther off than the reach that makes two points one, by a distance no greater than the
-//! true one. Within the reach, on either side, it is refused, and so it is where no such distance is
-//! had: an end with no edges yet and no one plane cap, or a parabola or a net whose nearest place
-//! lies outside the edge's span and is itself too near. A curve that can't be inverted at all is
-//! that failure, not a pinch.
+//! shown farther off than the reach that makes two points one, every distance enclosed and its lower
+//! end taken. Within the reach, on either side, it is refused, and so it is where nothing is shown:
+//! an end with no edges yet and no one plane cap, or a place so far from the origin that rounding
+//! there is as wide as the reach.
 
 use std::collections::BTreeMap;
 
@@ -19,12 +18,11 @@ use scx_brep::{EdgeId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_num::invert::Inversion;
-use scx_num::vector3d::Point3;
+use scx_num::interval::Ivl;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use crate::corner::Cap;
-use crate::foot::Footless;
 use crate::geom::GeomError;
 use crate::insert::InsertError;
 use crate::{BlendFace, FaceEnd, Rib};
@@ -37,9 +35,9 @@ type ByEnd = BTreeMap<(VertexId, EdgeId), Option<usize>>;
 /// # Errors
 ///
 /// [`GeomError::Crossing`] of such a face, naming the edge whose cuts meet, or of one not shown to
-/// be none; [`InsertError::Foot`] of a curve that can't be inverted; a spent budget or a stop.
-// perf: PF10625: nothing for a face with no end cut by several; else a unit for each such end, each
-// cap once, each point where two cuts meet and each edge of the other end, with that edge's inversion
+/// be none; a spent budget or a stop.
+// perf: PF10625: a unit for each face, and where an end is cut by several each cap once, each point
+// where two cuts meet, and each piece of the other end's edges looked at, with the knots in it
 pub(crate) fn none_pinched(
     all: &[Vec<BlendFace>],
     caps: &[Cap],
@@ -51,12 +49,12 @@ pub(crate) fn none_pinched(
     for (chain, faces) in all.iter().enumerate() {
         for face in faces {
             stop.check()?;
+            budget.charge(1)?;
             let [a, b] = face.ends();
             for (near, far) in [(a, b), (b, a)] {
                 let FaceEnd::Cuts { edges, cuts, .. } = near else {
                     continue;
                 };
-                budget.charge(1)?;
                 if capped.is_none() && matches!(far, FaceEnd::Corner { .. }) {
                     let ends = caps.iter().map(|c| (c.vertex, c.edge));
                     capped = Some(by_end(ends, budget, stop)?);
@@ -76,8 +74,8 @@ pub(crate) fn none_pinched(
                     budget.charge(1)?;
                     let p = met(before, after);
                     let clear = match cap {
-                        Some(cap) => off_plane(p, &cap.plane, reach),
-                        None => off_ribs(p, far, reach, budget, stop)?,
+                        Some(cap) => off_plane(&p, &cap.plane, reach),
+                        None => off_ribs(&p, far, reach, budget, stop)?,
                     };
                     if !clear {
                         return Err(InsertError::Geom {
@@ -135,30 +133,46 @@ fn one_of(
     Ok(one)
 }
 
+/// Where two cuts meet: the point read there, and what the curve's true one lies off it.
+struct Met {
+    at: Point3,
+    off: Vec3<Ivl>,
+}
+
 /// Where two cuts that follow each other meet: the end of one nearest an end of the other.
-fn met(before: &Rib, after: &Rib) -> Point3 {
-    let ends = |r: &Rib| [r.over().min(), r.over().max()].map(|t| r.curve().point(t));
+fn met(before: &Rib, after: &Rib) -> Met {
+    let ends = |r: &Rib| [r.over().min(), r.over().max()].map(|t| (t, r.curve().point(t)));
     let ([p, q], next) = (ends(before), ends(after));
     let off = |p: Point3| {
-        let [a, b] = next.map(|x| (x - p).length());
+        let [a, b] = next.map(|(_, x)| (x - p).length());
         a.min(b)
     };
-    if off(p) <= off(q) { p } else { q }
+    let (t, at) = if off(p.1) <= off(q.1) { p } else { q };
+    Met {
+        at,
+        off: before.curve().point_about(Ivl::from(t), at),
+    }
 }
 
 /// Whether `p` is shown farther than `reach` from the plane that holds the whole of a capped end.
-fn off_plane(p: Point3, cap: &Surface, reach: f64) -> bool {
+fn off_plane(p: &Met, cap: &Surface, reach: f64) -> bool {
     let Surface::Plane(cap) = cap else {
         return false;
     };
-    let f = cap.frame();
-    let off = (p - f.origin()).dot(f.z().as_vec()).abs();
-    off.is_finite() && off > reach
+    let (o, n) = (cap.frame().origin(), cap.frame().z().as_vec());
+    let n = Vec3::new(Ivl::from(n.x), Ivl::from(n.y), Ivl::from(n.z));
+    // the difference first: far from the origin the two products alone round by more than the reach
+    let from = Vec3::new(
+        Ivl::difference(p.at.x, o.x),
+        Ivl::difference(p.at.y, o.y),
+        Ivl::difference(p.at.z, o.z),
+    );
+    ((from + p.off).dot(n) / n.norm()).mig() > reach
 }
 
 /// Whether `p` is shown farther than `reach` from every edge of the end `far`; not where it has none.
 fn off_ribs(
-    p: Point3,
+    p: &Met,
     far: &FaceEnd,
     reach: f64,
     budget: &mut Budget,
@@ -174,64 +188,69 @@ fn off_ribs(
     Ok(k > 0)
 }
 
-/// Whether `p` is shown farther than `reach` from `curve` over `over`.
-///
-/// The nearest place of the whole curve is no farther than that of its piece, so it settles every
-/// kind where it is far enough. Where it lies outside the piece and is not, the piece's own nearest
-/// place is had for a line, a circle and an ellipse; for the others the nearer end only says how near
-/// the piece comes at least ([`Curve::foot_within`], row `PF1492`), and nothing is shown.
+/// The knots of a net read between two looks at the budget and the stop.
+const BLOCK: usize = 32;
+
+/// The pieces of one edge looked at before its distance is given up as not shown. A piece as long as
+/// it is far off is clear, so a point just past the reach takes a few for each halving.
+const PIECES: u32 = 4096;
+
+/// Whether `p` is shown farther than `reach` from `curve` over `over`: the span is halved until the
+/// box of every piece, enclosed, is that far off. Not where a place is met that is within the reach,
+/// nor where the pieces run out first.
 fn off_curve(
-    p: Point3,
+    p: &Met,
     curve: &Curve,
     over: &Extent1d,
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, Footless> {
-    stop.check().map_err(|_| Footless::Stopped)?;
-    budget.charge(1).map_err(Footless::Exhausted)?;
-    let nearest = crate::foot::on_curve(curve.invert_within(p, Some(over), budget, stop))?;
-    let off = nearest.foot().distance;
-    if shown(off, short_by(p, curve, off, budget)?, reach) {
-        return Ok(true);
-    }
-    match (curve, nearest) {
-        (Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_), Inversion::Outside(_)) => {
-            let foot = curve.foot_within_metered(over, p, nearest, budget, stop);
-            Ok(shown(crate::foot::on_curve(foot)?.distance, 0.0, reach))
-        }
-        _ => Ok(false),
-    }
-}
-
-/// Whether a distance `off`, at most `gap` more than the least, is past `reach`.
-fn shown(off: f64, gap: f64, reach: f64) -> bool {
-    off.is_finite() && off - gap > reach
-}
-
-/// How much farther than the nearest place the foot of `p` on `curve`, `off` away, may be: what
-/// [`Curve::invert_within`] states for a net (`1e-12` of its size and the distance, `1e-9` for a
-/// polyline's segments, no less than 32 ulps of the largest coordinate), the size read off all its
-/// points; none for the closed forms.
-fn short_by(p: Point3, curve: &Curve, off: f64, budget: &mut Budget) -> Result<f64, Footless> {
-    let Curve::Nurbs(net) = curve else {
-        return Ok(0.0);
+) -> Result<bool, InsertError> {
+    let knots: &[f64] = match curve {
+        Curve::Nurbs(net) => net.knots(),
+        _ => &[],
     };
-    budget
-        .charge(net.points().len() as u64)
-        .map_err(Footless::Exhausted)?;
-    let q = [p.x, p.y, p.z];
-    let mut scale = q.iter().fold(0.0_f64, |m, c| m.max(c.abs()));
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for point in net.points() {
-        for ((c, lo), hi) in point.iter().zip(&mut lo).zip(&mut hi) {
-            (*lo, *hi) = (lo.min(*c), hi.max(*c));
-            scale = scale.max(c.abs());
+    let (mut from, last) = (over.min(), over.max());
+    let mut left = PIECES;
+    let mut pieces = Vec::new();
+    // a net a block of knots at a time, the rest in one
+    while from < last {
+        let next = knots.partition_point(|k| *k <= from).saturating_add(BLOCK);
+        let to = knots.get(next).map_or(last, |k| k.min(last));
+        pieces.push((from, to));
+        while let Some((a, b)) = pieces.pop() {
+            stop.check()?;
+            let inside = knots.partition_point(|k| *k < b) - knots.partition_point(|k| *k <= a);
+            budget.charge(1 + inside as u64)?;
+            if apart(p, curve, a, b).lo > reach {
+                continue;
+            }
+            let middle = 0.5 * (a + b);
+            left = left.saturating_sub(1);
+            if left == 0
+                || middle <= a
+                || middle >= b
+                || apart(p, curve, middle, middle).hi <= reach
+            {
+                return Ok(false);
+            }
+            pieces.extend([(middle, b), (a, middle)]);
         }
+        from = to;
     }
-    let across: f64 = lo.iter().zip(&hi).map(|(l, h)| (h - l) * (h - l)).sum();
-    let part = if net.degree() == 1 { 1e-9 } else { 1e-12 };
-    Ok((part * (across.sqrt() + off)).max(32.0 * f64::EPSILON * scale))
+    Ok(over.min() < last)
+}
+
+/// The distances from `p` to the places of `curve` over `[a, b]`, enclosed.
+fn apart(p: &Met, curve: &Curve, a: f64, b: f64) -> Ivl {
+    let to = match curve {
+        Curve::Nurbs(_) if a < b => {
+            let at = Point3::new(Ivl::from(p.at.x), Ivl::from(p.at.y), Ivl::from(p.at.z));
+            curve.enclose_over(a, b) - at
+        }
+        _ => curve.point_about(Ivl::new(a, b), p.at),
+    };
+    (to - p.off).norm()
 }
 
 /// The `k`th edge the end `end` is closed by, as made; none at a corner.
@@ -257,20 +276,25 @@ fn rib_at(end: &FaceEnd, k: usize) -> Option<&Rib> {
 
 #[cfg(test)]
 mod tests {
-    use scx_curve::Parabola;
+    use scx_curve::{Circle, Line, Parabola};
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::Plane;
 
     use super::*;
 
     const REACH: f64 = 1e-5;
 
-    fn parabola() -> Curve {
-        let focal = Length::from_mm(1e-10);
-        Curve::Parabola(Parabola::new(Frame::WORLD, focal, Sense::Forward).unwrap())
+    fn at(x: f64, y: f64, z: f64) -> Met {
+        let zero = Ivl::from(0.0);
+        Met {
+            at: Point3::new(x, y, z),
+            off: Vec3::new(zero, zero, zero),
+        }
     }
 
-    fn asked(p: Point3, curve: &Curve, over: [f64; 2], limit: u64) -> Result<bool, Footless> {
+    fn asked(p: &Met, curve: &Curve, over: [f64; 2], limit: u64) -> Result<bool, InsertError> {
         let over = Extent1d::new(over[0], over[1]).unwrap();
         off_curve(
             p,
@@ -282,47 +306,136 @@ mod tests {
         )
     }
 
-    /// The nearest place of the whole parabola lies outside the span, 0.0075 from the span's nearer
-    /// end and within the reach of its middle: the end's distance shows nothing. Farther off, the
-    /// whole curve's distance does.
-    #[test]
-    fn an_open_conic_s_nearer_end_shows_no_distance() {
-        let (c, over) = (parabola(), [5000.0, 15000.0]);
-        let p = Point3::new(0.01, -1e-8, 0.0);
-        let span = Extent1d::new(over[0], over[1]).unwrap();
-        let told = c.foot_within(&span, p, c.invert(p, Some(&span)).unwrap());
-        assert!((c.point(1e4) - p).length() < REACH);
-        assert!(told.distance > 0.007, "{told:?}");
-        assert_eq!(asked(p, &c, over, 100), Ok(false));
-        let high = Point3::new(0.01, -1e-8, 1.0);
-        assert_eq!(asked(high, &c, over, 100), Ok(true));
+    fn parabola() -> Curve {
+        let focal = Length::from_mm(1e-10);
+        Curve::Parabola(Parabola::new(Frame::WORLD, focal, Sense::Forward).unwrap())
     }
 
+    /// The nearest place of the whole parabola lies outside the span, whose nearer end is 0.0075
+    /// off, and its middle is within the reach.
     #[test]
-    fn only_a_finite_distance_past_the_reach_and_its_gap_shows() {
-        for (off, gap, is) in [
-            (2e-5, 0.0, true),
-            (2e-5, 1.5e-5, false),
-            (REACH, 0.0, false),
-            (f64::INFINITY, 0.0, false),
-            (f64::NAN, 0.0, false),
-            (1.0, f64::NAN, false),
-        ] {
-            assert_eq!(shown(off, gap, REACH), is, "{off} {gap}");
+    fn an_open_conic_is_read_over_its_span() {
+        let (c, over) = (parabola(), [5000.0, 15000.0]);
+        assert_eq!(asked(&at(0.01, -1e-8, 0.0), &c, over, 10_000), Ok(false));
+        assert_eq!(asked(&at(0.01, -1e-8, 1.0), &c, over, 10_000), Ok(true));
+        assert_eq!(asked(&at(0.01, -1e-8, 1.2e-5), &c, over, 10_000), Ok(true));
+    }
+
+    /// `p` on a line, on a circle and within the reach of a plane, each so far out that a rounded
+    /// distance is past the reach; the same near the origin, and points truly past it.
+    #[test]
+    fn rounding_far_out_shows_no_distance() {
+        let x = |s: f64| Vec3::new(s, 0.0, 0.0);
+        for (b, near) in [(2.0, true), (scx_num::fmath::powi(2.0, 38), false)] {
+            let line = Curve::Line(Line::new(Point3::new(b, 0.0, 0.0), x(-1.0)).unwrap());
+            let span = [b - 1.0, b + 1.0];
+            assert_eq!(asked(&at(1.2e-5, 0.0, 0.0), &line, span, 999), Ok(false));
+            assert_eq!(asked(&at(0.0, 0.0, 1.2e-5), &line, span, 999), Ok(true));
+
+            let frame = Frame::new(
+                Point3::new(b, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            );
+            let circle = Circle::new(frame.unwrap(), Length::from_mm(b), Sense::Forward);
+            let (circle, span) = (Curve::Circle(circle.unwrap()), [3.0, 3.2]);
+            assert_eq!(asked(&at(0.0, 0.0, 0.0), &circle, span, 9999), Ok(false));
+            assert_eq!(asked(&at(-1.2e-5, 0.0, 0.0), &circle, span, 9999), Ok(near));
+            assert_eq!(asked(&at(-1.0, 0.0, 0.0), &circle, span, 9999), Ok(true));
+        }
+        for (d, near) in [(1.0, true), (scx_num::fmath::powi(2.0, 36), false)] {
+            let frame = Frame::new(
+                Point3::new(d, -d, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            );
+            let cap = Surface::Plane(Plane::new(frame.unwrap()));
+            assert!(!off_plane(&at(-5e-5, 6e-5, 0.0), &cap, REACH));
+            assert_eq!(off_plane(&at(0.0, 2e-5, 0.0), &cap, REACH), near);
+            assert!(off_plane(&at(0.0, 1.0, 0.0), &cap, REACH));
         }
     }
 
-    /// A short grant and a stop end the search as themselves, not as a pinch.
+    /// What the point itself is rounded by counts too.
     #[test]
-    fn a_short_grant_and_a_stop_are_not_a_pinch() {
-        let (c, p) = (parabola(), Point3::new(0.0, 0.0, 1.0));
-        assert!(matches!(asked(p, &c, [0.0, 1.0], 0), Err(Footless::Exhausted(x)) if x.limit == 0));
-        assert_eq!(asked(p, &c, [0.0, 1.0], 1), Ok(true));
-        let stop = Stop::new();
-        stop.set();
-        let over = Extent1d::new(0.0, 1.0).unwrap();
-        let stopped = off_curve(p, &c, &over, REACH, &mut Budget::new(9), &stop);
-        assert_eq!(stopped, Err(Footless::Stopped));
+    fn the_meeting_point_s_own_rounding_is_taken_off() {
+        let mut p = at(0.0, 0.0, 1.2e-5);
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let line = Curve::Line(Line::new(origin, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        assert_eq!(asked(&p, &line, [-1.0, 1.0], 999), Ok(true));
+        p.off.z = Ivl::new(-3e-6, 3e-6);
+        assert_eq!(asked(&p, &line, [-1.0, 1.0], 999), Ok(false));
+    }
+
+    /// A net of many spans in a line, `degree` 1 or 3.
+    fn dense(degree: usize, spans: u32) -> Curve {
+        let mut knots = vec![0.0; degree];
+        knots.extend((0..=spans).map(f64::from));
+        knots.extend(vec![f64::from(spans); degree]);
+        let points: Vec<[f64; 3]> = (0..spans + degree as u32)
+            .map(|k| [f64::from(k), 0.0, 0.0])
+            .collect();
+        let knots = KnotVector::new(degree, knots).unwrap();
+        Curve::Nurbs(std::sync::Arc::new(
+            NurbsCurve::new(knots, points, None).unwrap(),
+        ))
+    }
+
+    /// Every knot of a net is paid for as it is read, a grant or a stop ends the scan in it, and
+    /// nothing is read on none.
+    #[test]
+    fn a_dense_net_is_read_in_paid_blocks() {
+        for degree in [1, 3] {
+            let net = dense(degree, 1000);
+            let over = Extent1d::new(0.0, 1000.0).unwrap();
+            let (far, go) = (at(500.0, 0.0, 9e3), Stop::new());
+            let mut paid = Budget::new(5000);
+            let all = off_curve(&far, &net, &over, REACH, &mut paid, &go);
+            assert_eq!(all, Ok(true));
+            assert!((990..1100).contains(&paid.used()), "{}", paid.used());
+            for limit in [0, 1, 500, paid.used() - 1] {
+                let mut short = Budget::new(limit);
+                let got = off_curve(&far, &net, &over, REACH, &mut short, &go);
+                assert!(matches!(got, Err(InsertError::Exhausted(x)) if x.limit == limit));
+                assert!(short.used() <= limit + BLOCK as u64 + 1);
+            }
+            assert_eq!(
+                asked(&at(500.5, 0.0, 1.2e-5), &net, [0.0, 1000.0], 5000),
+                Ok(true)
+            );
+            assert_eq!(
+                asked(&at(500.5, 0.0, 0.8e-5), &net, [0.0, 1000.0], 5000),
+                Ok(false)
+            );
+        }
+    }
+
+    #[test]
+    fn a_stop_set_in_the_scan_of_a_dense_net_ends_it() {
+        let net = dense(3, 200_000);
+        let over = Extent1d::new(0.0, 200_000.0).unwrap();
+        let (stop, mut whole) = (Stop::new(), Budget::unlimited());
+        let far = at(0.0, 0.0, 9e6);
+        off_curve(&far, &net, &over, REACH, &mut whole, &stop).unwrap();
+        std::thread::scope(|s| {
+            let (net, over, stop) = (&net, &over, &stop);
+            let scan = s.spawn(move || {
+                // the scan again and again, so that the stop comes in one
+                loop {
+                    let mut budget = Budget::unlimited();
+                    let far = at(0.0, 0.0, 9e6);
+                    let got = off_curve(&far, net, over, REACH, &mut budget, stop);
+                    if got != Ok(true) {
+                        return (got, budget.used());
+                    }
+                }
+            });
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            stop.set();
+            let (got, used) = scan.join().unwrap();
+            assert_eq!(got, Err(InsertError::Stopped));
+            assert!(used < whole.used(), "{used}");
+        });
     }
 
     /// The caps are looked through once, whichever is the one asked for, the last included.
