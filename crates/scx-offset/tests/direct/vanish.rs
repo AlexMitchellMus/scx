@@ -4743,3 +4743,100 @@ fn shelf_at_the_modelling_zone_matches_a_fresh_cut() {
         }
     }
 }
+
+/// A block of side 10 with a bar through its walls at `y = 0` and `y = 10`, or its wall at
+/// `y = 10` alone, and the floor of the block. The underside of the bar starts at `(4.5, 0.5)`
+/// in x and z and rises by `(c, s)` over `long`; its thickness is 1.5.
+fn block_over_a_shelf(
+    [c, s]: [f64; 2],
+    long: f64,
+    through: bool,
+    cx: &mut Cx<'_>,
+) -> (Brep, FaceId) {
+    let block = scx_make::block(&frame(0., 0., 0.), [mm(10.); 3], cx)
+        .unwrap()
+        .body;
+    let from = if through { -2. } else { 4.5 };
+    let at = Frame::new(
+        Point3::new(4.5, from, 0.5),
+        Vec3::new(-s, 0., c),
+        Vec3::new(c, 0., s),
+    )
+    .unwrap();
+    let bar = scx_make::block(&at, [mm(long), mm(12. - from), mm(1.5)], cx)
+        .unwrap()
+        .body;
+    let body = scx_boolean::boolean(&block, &bar, scx_boolean::BooleanOp::Union, cx)
+        .unwrap()
+        .body
+        .compact()
+        .0;
+    let floor = body
+        .faces()
+        .find(
+            |f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z < -0.99999999),
+        )
+        .unwrap()
+        .id();
+    (body, floor)
+}
+
+/// A floor that stops the resolution short of a shelf's tip leaves a real gap, and one that passes
+/// it by no more leaves a film beside it: neither is a wall that stands next to the floor. The
+/// floor is 100 mm2 at every height. The offset past the tip by exactly the resolution and the move
+/// that stops so far short of it are refused (row `PF10945`), so each is asked where it builds.
+#[test]
+fn a_floor_the_resolution_from_a_shelfs_tip_is_built() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (sn, cs) = scx_num::fmath::sin_cos(0.2);
+    let (b, floor) = block_over_a_shelf([cs, sn], 7., true, cx);
+    let whole = valid(&b, cx);
+    let zone = b.resolution().zone().mm();
+    let mut built = |by: f64, moves: bool| {
+        let depth = 0.5 + by;
+        let (body, changes) = if moves {
+            let r = direct::move_faces(&b, &[floor], Motion::Offset(mm(-depth)), cx).unwrap();
+            (r.body.clone(), r.changes.clone())
+        } else {
+            let asks = [(floor, mm(-depth))];
+            let r = scx_offset::offset_faces(&b, &asks, scx_offset::Join::Extend, cx).unwrap();
+            (r.body.clone(), r.changes.clone())
+        };
+        let want = whole - 100. * depth;
+        assert!((valid(&body, cx) - want).abs() < 1e-7, "{by} {moves}");
+        assert_eq!(changes.faces.kept(floor).len(), 1, "{by} {moves}");
+    };
+    for (by, moves) in [(-zone, false), (zone, true)] {
+        built(by, moves);
+    }
+    for by in [-1e-3, -2. * zone, 0., 2. * zone, 1e-3] {
+        built(by, false);
+        built(by, true);
+    }
+}
+
+/// The floor stands the resolution past the far end of a shelf. A tool that starts from there has
+/// a cap within reach of that end's corner. The next offset goes on all the same, and so does one
+/// of the resolution itself, too thin for a tool.
+#[test]
+fn a_floor_goes_on_from_the_resolution_past_a_shelfs_far_end() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, floor) = block_over_a_shelf([12. / 13., 5. / 13.], 3.5, false, cx);
+    let whole = valid(&b, cx);
+    let zone = b.resolution().zone().mm();
+    let depth = 0.5 + 3.5 * 5. / 13. + zone;
+    let mut offset = |b: &Brep, face: FaceId, by: f64, want: f64| {
+        let asks = [(face, mm(-by))];
+        let r = scx_offset::offset_faces(b, &asks, scx_offset::Join::Extend, cx).unwrap();
+        assert!((valid(&r.body, cx) - want).abs() < 1e-7, "{by}");
+        (r.body.clone(), r.changes.faces.kept(face)[0])
+    };
+    let (first, next) = offset(&b, floor, depth, whole - 100. * depth);
+    for on in [zone, 2e-4, 0.015] {
+        offset(&first, next, on, whole - 100. * (depth + on));
+    }
+}

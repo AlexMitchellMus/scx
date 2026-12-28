@@ -1176,10 +1176,10 @@ fn gated(
     // rule as for other known changes of topology, before building.
     if planar
         && asks.len() == 1
-        && let Some(id) = crate::direct::shoulder::at_shelf(body, asks, cx, &mut budget)?
+        && let Some(shelf) = crate::direct::shoulder::at_shelf(body, asks, cx, &mut budget)?
     {
         let changes = OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
-            faces: vec![id],
+            faces: vec![shelf.end],
             cause: None,
         });
         return resolve(body, asks, changes, &mut budget, cx).map(Gated::unpassed);

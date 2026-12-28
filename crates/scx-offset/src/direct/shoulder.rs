@@ -21,6 +21,7 @@ use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
+use scx_num::tol::rounding_of_copies;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_num::{budget::Budget, extent3d::Extent3d, units::Length};
 use scx_planar::{CurveRegion, Region};
@@ -48,20 +49,40 @@ pub(super) type Piece = (Curve, Extent1d);
 /// Read the finite edges on the stationary wall. In the wall's plane,
 /// project the nearer end of the shelf edge onto the picked rim. Only
 /// an interior point witnesses contact, never an infinite extension.
+///
+/// A gap of exactly the resolution is one, so an end that stops that far
+/// short of a shelf has not reached it. Every shelf is read, not the
+/// first one found alone: one the end just touches or passes by a film
+/// says nothing of the next.
 pub(crate) fn at_shelf(
     b: &Brep,
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<Option<FaceId>, OffsetError> {
+) -> Result<Option<Reached>, OffsetError> {
     super::end::scan(cx, budget, |tick| reached(b, asks, tick))
+}
+
+/// What rounding can add to the distance of two places by `p`.
+fn rounding_at(p: Point3) -> f64 {
+    2. * rounding_of_copies(p.x.abs().max(p.y.abs()).max(p.z.abs())).mm()
+}
+
+/// The end that reaches a shelf ([`at_shelf`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Reached {
+    pub(crate) end: FaceId,
+    /// It passes a shelf by more than the resolution, or stops at its
+    /// tip. Where it passes none by more, what stands beside the shelf
+    /// is a strip no higher than the resolution.
+    pub(crate) clear: bool,
 }
 
 fn reached(
     b: &Brep,
     asks: &[(FaceId, Length)],
     tick: &mut dyn FnMut() -> Option<()>,
-) -> Option<FaceId> {
+) -> Option<Reached> {
     let zone = b.resolution().zone().mm();
     let eps = 64. * f64::EPSILON;
     if !matches!(asks.len(), 1 | 2)
@@ -71,7 +92,7 @@ fn reached(
     {
         return None;
     }
-    let reaches = |&(id, d): &(FaceId, Length)| -> Option<FaceId> {
+    let reaches = |&(id, d): &(FaceId, Length)| -> Option<Reached> {
         let end = b.face(id)?;
         let (_, out) = outward_plane(end)?;
         if end.loops().count() != 1 {
@@ -83,7 +104,7 @@ fn reached(
                 .find(|f| f.face != u.face().id())
                 .map(|f| f.face)
         };
-        let mut met = false;
+        let (mut met, mut clear) = (false, false);
         for rim in end.uses() {
             tick()?;
             let wall = b.face(other(rim)?)?;
@@ -91,7 +112,7 @@ fn reached(
             if normal.dot(out).abs() > eps {
                 return None;
             }
-            if met || asks.iter().any(|a| a.0 == wall.id()) {
+            if clear || asks.iter().any(|a| a.0 == wall.id()) {
                 continue;
             }
             let a = rim.start().point();
@@ -108,10 +129,14 @@ fn reached(
                 // rim may still have a distinct tip a zone ahead, e.g.
                 // after scaling. A tip already sewn into the rim is
                 // excluded by the interior station check below.
-                if first <= 0. || first > -d.mm() + zone || (h - k).abs() <= zone {
+                let near = if h < k { left } else { right };
+                // How far the end goes past the tip, and what the
+                // rounding of the two points may add to that.
+                let past = -d.mm() - first;
+                let rounding = rounding_at(a).max(rounding_at(near));
+                if first <= 0. || past < -rounding || (h - k).abs() <= zone {
                     continue;
                 }
-                let near = if h < k { left } else { right };
                 let station = (near - a).dot(along);
                 if station <= zone || station >= span.length() - zone {
                     continue;
@@ -140,20 +165,27 @@ fn reached(
                     }
                 }
                 let (_, n) = outward_plane(b.face(next)?)?;
-                if n.dot(out) > eps
-                    && n.cross(out).length() > eps
-                    && side.lp().record().is_outer(wall.surface()) == Some(true)
-                {
+                if n.dot(out) <= eps || n.cross(out).length() <= eps {
+                    continue;
+                }
+                // Which loop is the outer one is read round the loop.
+                for _ in side.lp().uses() {
+                    tick()?;
+                }
+                if side.lp().record().is_outer(wall.surface()) == Some(true) {
                     met = true;
-                    break;
+                    clear |= past <= rounding || past > zone + rounding;
+                    if clear {
+                        break;
+                    }
                 }
             }
         }
-        met.then_some(id)
+        met.then_some(Reached { end: id, clear })
     };
     let mut ends = asks.iter().filter_map(reaches);
-    let id = ends.next()?;
-    (ends.next().is_none() && crate::planar::takes_counted(b, asks, tick)).then_some(id)
+    let one = ends.next()?;
+    (ends.next().is_none() && crate::planar::takes_counted(b, asks, tick)).then_some(one)
 }
 
 /// Where one pick is the end and the other the wall that bounds both
@@ -167,7 +199,7 @@ pub(crate) fn pull_pair(
 ) -> Result<Option<Done<crate::Offset>>, OffsetError> {
     let [a, z] = asks else { return Ok(None) };
     let mut budget = cx.budget();
-    let Some(id) = at_shelf(b, asks, cx, &mut budget)? else {
+    let Some(Reached { end: id, .. }) = at_shelf(b, asks, cx, &mut budget)? else {
         cx.scratch.note_unreported(budget.used());
         return Ok(None);
     };
@@ -1088,6 +1120,11 @@ pub(super) fn move_end(
 /// Look for a sloping face at the joint. At the far limit the slope
 /// itself borders the end, at the other tip of one of those spans.
 /// A bevel elsewhere on the rim must keep its own construction.
+///
+/// Where an edge at the joint or the tip rises from the end by no more
+/// than the resolution, its other corner is within reach of the tool's
+/// own cap, and a Boolean can't tell the two apart. That rim is left to
+/// the other routes.
 fn split_shelf(
     b: &Brep,
     end: Face<'_>,
@@ -1095,6 +1132,7 @@ fn split_shelf(
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<()> {
     let eps = 64. * f64::EPSILON;
+    let film = b.resolution().zone().mm() + rounding_at(end.uses().next()?.start().point());
     let other = |u: Use<'_>| {
         let f = u.edge().fins().find(|f| f.face != u.face().id())?;
         b.face(f.face)
@@ -1124,11 +1162,16 @@ fn split_shelf(
                 if slant.id() == end.id() {
                     continue;
                 }
+                let ends = edge.edge().ends();
+                if (ends.contains(&joint) || ends.contains(&tip))
+                    && (edge.start().point() - edge.end().point()).dot(out).abs() <= film
+                {
+                    return None;
+                }
                 let (_, slope) = outward_plane(slant)?;
                 if slope.dot(out) <= eps || slope.cross(out).length() <= eps {
                     continue;
                 }
-                let ends = edge.edge().ends();
                 at_joint |= ends.contains(&joint);
                 if ends.contains(&tip) {
                     tips.insert(slant.id());
@@ -1140,7 +1183,8 @@ fn split_shelf(
 }
 
 /// Resume the sweep of a split rim in either direction, up to the
-/// next parallel level. The ordinary step rules own that level.
+/// next parallel level. The ordinary step rules own that level, and a
+/// sweep of no more than the resolution, too thin a tool to be made.
 pub(crate) fn across_shelf(
     b: &Brep,
     asks: &[(FaceId, Length)],
@@ -1155,16 +1199,17 @@ pub(crate) fn across_shelf(
     };
     let zone = b.resolution().zone().mm();
     let distance = d.mm();
-    if !distance.is_finite() || distance.abs() <= zone || end.loops().count() != 1 {
+    let thin = |p: Point3| distance.abs() <= zone + rounding_at(p);
+    if !distance.is_finite()
+        || end.loops().count() != 1
+        || end.uses().next().is_none_or(|u| thin(u.start().point()))
+    {
         return Ok(None);
     }
     let mut budget = cx.budget();
-    // An unfinished probe picked no construction. Leave the spent
-    // work on the caller's meter, and always propagate a stop.
-    match super::end::scan(cx, &mut budget, |tick| split_shelf(b, end, out, tick)) {
-        Ok(Some(())) => {}
-        Ok(None) | Err(OffsetError::Exhausted) => return Ok(None),
-        Err(e) => return Err(e),
+    // A search cut short has not found that there is no shelf.
+    if super::end::scan(cx, &mut budget, |tick| split_shelf(b, end, out, tick))?.is_none() {
+        return Ok(None);
     }
     let planar = super::end::scan(cx, &mut budget, |tick| {
         crate::planar::takes_counted(b, asks, tick).then_some(())
@@ -1175,8 +1220,11 @@ pub(crate) fn across_shelf(
     {
         return Ok(None);
     }
-    let outline = super::end::scan(cx, &mut budget, |tick| straight_spans(b, end, out, tick))?
-        .ok_or_else(|| super::topology(&[id]))?;
+    let Some(outline) =
+        super::end::scan(cx, &mut budget, |tick| straight_spans(b, end, out, tick))?
+    else {
+        return Ok(None);
+    };
     let mut made = advance_in(
         b,
         (id, &own_faces(b, end)),
@@ -1302,11 +1350,10 @@ fn a_declined_shelf_probe_counts_its_walk_and_obeys_a_stop() {
     );
     assert_eq!(pc.charged(), budget.used() + 4);
     let mut limited = PlainCx::with_budget(1);
-    assert!(
-        across_shelf(&body, &asks, &mut limited.cx(&doc))
-            .unwrap()
-            .is_none()
-    );
+    assert!(matches!(
+        across_shelf(&body, &asks, &mut limited.cx(&doc)),
+        Err(OffsetError::Exhausted)
+    ));
     assert_eq!(limited.charged(), 2);
     // On a hit the final planar scan visits six faces and twelve edges.
     // The last edge must not be read for free, nor must exhaustion look

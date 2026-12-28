@@ -1858,8 +1858,11 @@ fn without_corners(
     // One whose walls lean runs them on into the stock, as the face
     // offset does. A square end that reaches a sloping shelf also needs
     // the offset join: the part of its wall beside the shelf can stand.
+    // Past the shelf by no more than the resolution that part is a film,
+    // which the sweep below leaves out.
     if let Some(asks) = levels(body, faces, request)
-        && (pull::leans(body, &asks) || shoulder::at_shelf(body, &asks, cx, remaining)?.is_some())
+        && (pull::leans(body, &asks)
+            || shoulder::at_shelf(body, &asks, cx, remaining)?.is_some_and(|s| s.clear))
     {
         let prior = remaining.used();
         let made: Done<Moved> = stage(
