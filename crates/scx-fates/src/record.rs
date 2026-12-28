@@ -5,7 +5,7 @@
 //! - **What is stored.** The ids the start body held, by kind, as tables by id; then each step:
 //!   its [`Changes`] (every list as the operation returned it, ids only) and its [`Roles`] when
 //!   it has them. Ids are never positions: a face is the number it has in its body, as in the
-//!   body record, so a stored step can be read against any body whose ids are those.
+//!   body record. The caller pairs the records by document, body and revision.
 //! - **What is not.** The heirs of each step ([`Step::new`] finds them again), the history's
 //!   last body ([`History::push`] finds it again) and the bodies themselves. Nothing derived.
 //! - **Reading checks everything.** Every list the `Changes` documents as sorted must be, a
@@ -116,6 +116,10 @@ impl History {
     /// The history a binary record holds. A start table over `limits` is refused before
     /// anything is allocated.
     ///
+    /// The record does not identify a body. Pair it with the right revision before
+    /// following a reference. [`History::check_head`] compares only live IDs, which
+    /// can match across unrelated bodies or when a move was left out.
+    ///
     /// # Errors
     ///
     /// [`LoadError::Read`] when the bytes are not a canonical history record,
@@ -127,7 +131,8 @@ impl History {
         Ok(h)
     }
 
-    /// The history a text record holds.
+    /// The history a text record holds. As with [`History::from_bytes`], the caller
+    /// must pair the records. [`History::check_head`] compares only live IDs.
     ///
     /// # Errors
     ///

@@ -89,8 +89,10 @@ impl History {
         Ok(())
     }
 
-    /// Checks that `body` holds exactly the faces, edges and vertices the history's last
-    /// body does: the certificate that the steps pushed are the edits that made `body`.
+    /// Checks that `body` and the history's last body have the same live face, edge
+    /// and vertex IDs. IDs have meaning within one line of descent. Unrelated bodies
+    /// can match, and a missing edit that only moved geometry can go undetected.
+    /// The caller must pair the body with its history before following a reference.
     ///
     /// # Errors
     ///
