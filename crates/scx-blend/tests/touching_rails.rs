@@ -679,10 +679,10 @@ fn row_of_feet(feet: &[RowFoot], turns: &[&[usize]]) -> (Brep, f64) {
         };
         body = with_cx(|cx| boolean(&body, &bar, op, cx)).unwrap().body;
         let (area, moment) = if f.flat {
-            (f.r * f.r / 2.0, f.r.powi(3) / 6.0)
+            (f.r * f.r / 2.0, f.r * f.r * f.r / 6.0)
         } else {
             let k = PI / 4.0;
-            (f.r * f.r * (1.0 - k), f.r.powi(3) * (5.0 / 6.0 - k))
+            (f.r * f.r * (1.0 - k), f.r * f.r * f.r * (5.0 / 6.0 - k))
         };
         let ring = 2.0 * PI * (f.wall * area + moment);
         let disc = PI * f.wall * f.wall;
