@@ -2972,9 +2972,11 @@ impl CornerCut {
     }
 }
 
-/// Choose the extra band and fold checks for a straight groove flank in a plane
-/// through the screw axis. The distance between two nonparallel lines is their
-/// separation along their common unit normal. Parallel lines share a plane.
+/// Choose the extra band and fold checks for a straight groove wall in a plane
+/// through the screw axis: a flank, or a floor or crest that runs along the axis.
+/// Read from the ends of the stretch the sweep carries: each lies within the zone
+/// of the plane through the axis and the end further from it. (The common normal
+/// of the two lines says nothing of a wall along the axis: it is rounding there.)
 /// This is only a choice of proof, never a claim of coincidence. A twisted
 /// section's skew sides and a coil's curved profile keep their usual checks.
 fn meridian_flank(surface: &Surface, zone: f64) -> bool {
@@ -2992,8 +2994,10 @@ fn meridian_flank(surface: &Surface, zone: f64) -> bool {
     let Generator::Line { origin, direction } = sweep.generator() else {
         return false;
     };
-    let across = screw.axis().as_vec().cross(direction);
-    (origin - screw.origin()).dot(across).abs() <= zone * across.length()
+    let (axis, range) = (screw.axis().as_vec(), sweep.range());
+    let [p, q] =
+        [range.min(), range.max()].map(|t| axis.cross(origin + direction * t - screw.origin()));
+    p.cross(q).length() <= zone * p.length().max(q.length())
 }
 
 /// How many parts [`Surface::normal_over`] cuts `uv` into on a screw sweep or a net, one for any
