@@ -9862,3 +9862,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 58b1877ee3, every fix on, run): 1 and 4.9999 are right. 5 fails (status 1001, a step of the fillet), 5.000001 and 5.0001 are `TooLarge` with size 0.
 - scx: 5 is the ball; 5.0001 is `TooLarge` naming 5.
 - Evidence: crates/scx-blend/tests/ball_filled.rs. Row: PF9849.
+
+### `strip-crossed-inside-by-two-end-walls`
+
+**Two blocks whose end walls cross inside a strip are refused, by the order of the operands and the angle.**
+
+- Input: two 20 mm cubes, one standing on the other and turned into it by an angle about a shared edge. And a block 2 mm (or 0.02 mm) deep in the cube's top, its end wall the same small distance inside the cube's at its foot and outside it at the cube's top.
+- Truth: the cubes share 8000 tan(angle / 2). The end walls cross half way up a strip and part by less than the resolution, so what goes beside the crossing is at most the strip's area times 1e-5.
+- solidcore (58b1877ee3): refuses all six results at 1e-5, 1e-3 and 1.4e-3 rad, four at 1e-6 and at 1e-4, and one at 3e-4 and at 7e-4. At 1e-6 the upper cube less the lower is off by 4e-3 mm3 (the whole common part) and the common part with the upper cube first is empty. From 2e-3 up all are right. The sunk block is refused in all six with its wall 9e-6 or 1.9e-5 inside at the foot and as much outside at the top, and in part at 4e-6. With the foot 9e-6 outside and the top 1e-6 inside, 2 mm deep, the block less the cube and the common part taken with the block first are off by 1.6e-4 mm3.
+- scx: the cubes are right from 1e-6 up, and what goes is named and recorded (row PF9846, outside PR #967).
+- Evidence: crates/scx-boolean/tests/hinged_blocks.rs.
