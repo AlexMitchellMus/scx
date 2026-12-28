@@ -292,7 +292,8 @@ fn metered_thicken(
     // The pin tests a closed sheet's room before an inward thicken (`thicken_closed`'s
     // `bare_room`, `NoRoom`); here the room is read only on the refusal path, so no thicken
     // that builds pays for it. Argument refusals, a round join, a defect, and running out
-    // keep their own names.
+    // keep their own names, and so does a sheet that is not one piece facing one way: it has no
+    // one inside to read the room of.
     match made {
         Err(e)
             if !matches!(
@@ -301,7 +302,14 @@ fn metered_thicken(
                     | OffsetError::OtherDocument
                     | OffsetError::NotSheet
                     | OffsetError::SideOnPlane { .. }
-                    | OffsetError::Unsupported(OffsetUnsupported::Join { .. })
+                    | OffsetError::Unsupported(
+                        OffsetUnsupported::Join { .. }
+                            | OffsetUnsupported::Sheet(
+                                SheetWhy::Pieces { .. }
+                                    | SheetWhy::FacingApart { .. }
+                                    | SheetWhy::NotOrientable { .. }
+                            )
+                    )
             ) && !matches!(
                 e.kind(),
                 ErrorKind::Cancelled | ErrorKind::Exhausted | ErrorKind::Defect
@@ -388,10 +396,11 @@ struct Parts {
     fronts_out: bool,
 }
 
-/// The shells of a sheet (its faces in one piece, facing one way) whose record already tells the
+/// The shells of a sheet whose record already tells the
 /// space it encloses from the outside: a solid with its material taken out, say. `None` for a sheet
 /// with one shell round both sides of its faces, an open one or a closed one as the makers of
-/// closed sheets write it.
+/// closed sheets write it. Read off one face: the sheet's faces are in one piece and face one way
+/// ([`one_way`]), or a defect or a wrong side is told.
 fn parts_space(body: &Brep) -> Result<Option<Parts>, OffsetError> {
     let [front, back] = body.faces().next().ok_or_else(defect)?.record().sides;
     if front == back {
