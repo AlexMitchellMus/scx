@@ -2996,26 +2996,58 @@ fn meridian_flank(surface: &Surface, zone: f64) -> bool {
     (origin - screw.origin()).dot(across).abs() <= zone * across.length()
 }
 
+/// How many parts [`Surface::normal_over`] cuts `uv` into on a screw sweep or a net, one for any
+/// other surface: the units its enclosure is charged.
+fn normal_parts(surface: &Surface, uv: Extent2d) -> u64 {
+    use scx_surface::{Definition, Motion};
+
+    let parts = match surface {
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Sweep(sweep) => match sweep.motion() {
+                Motion::Screw(screw) => {
+                    let (lo, hi) = (uv.min().x, uv.max().x);
+                    let inside = screw.stations().iter().filter(|&&t| lo < t && t < hi);
+                    1 + inside.count()
+                }
+                _ => 1,
+            },
+            _ => 1,
+        },
+        _ => surface.jet_parts(uv, usize::MAX).unwrap_or(1),
+    };
+    parts as u64
+}
+
 /// An edge of a screw cut can have no readable middle tangent at a seam (#742).
 /// Over both complete pcurves, bound the sine between the surface normals from
 /// below. This rules out a tangency only: the pair still has to pass the search.
-fn transverse_screw_edge(edge: Edge<'_>) -> bool {
+/// One unit of `budget` for each part of either face its normal is enclosed on.
+fn transverse_screw_edge(edge: Edge<'_>, budget: &mut Budget, stop: &Stop) -> Result<bool, Halt> {
+    stop.check().map_err(|_| Halt::Cancelled)?;
     let mut uses = edge.uses();
     let (Some(a), Some(b), None) = (uses.next(), uses.next(), uses.next()) else {
-        return false;
+        return Ok(false);
     };
-    let [Some(x), Some(y)] = [a, b].map(|u| {
+    let boxes = [a, b].map(|u| {
         let UseGeom::Pcurve { curve, interval } = u.geom() else {
             return None;
         };
         let p = curve.point_over(Ivl::new(interval.min(), interval.max()));
-        let uv = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?;
-        u.face().surface().normal_over(uv)
-    }) else {
-        return false;
+        Some((
+            u.face().surface(),
+            Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?,
+        ))
+    });
+    let [Some(x), Some(y)] = boxes else {
+        return Ok(false);
+    };
+    let units = normal_parts(x.0, x.1).saturating_add(normal_parts(y.0, y.1));
+    budget.charge(units).map_err(|_| Halt::Exhausted)?;
+    let [Some(x), Some(y)] = [x, y].map(|(s, uv)| s.normal_over(uv)) else {
+        return Ok(false);
     };
     let product = x.norm() * y.norm();
-    product.is_finite() && x.cross(y).norm().lo > (Ivl::from(crate::TIED) * product).hi
+    Ok(product.is_finite() && x.cross(y).norm().lo > (Ivl::from(crate::TIED) * product).hi)
 }
 
 /// The pair `(a, b)`, `a` the lower id; with `touch`, whether their shells touch too.
@@ -3163,10 +3195,11 @@ fn pair<'n, 'b: 'n>(
                     tied = tied.or(Some(e));
                     continue;
                 }
-                if let Err(h) = spend(budget, stop) {
-                    return halt(h, open, out);
-                }
-                if transverse_screw_edge(edge) {
+                let transverse = match transverse_screw_edge(edge, budget, stop) {
+                    Ok(t) => t,
+                    Err(h) => return halt(h, open, out),
+                };
+                if transverse {
                     // Keep the conservative slow-edge search. Transversality does
                     // not say which way the trims leave or exclude another crossing.
                     slow = true;
