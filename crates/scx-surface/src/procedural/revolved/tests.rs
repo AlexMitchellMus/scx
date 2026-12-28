@@ -1204,7 +1204,7 @@ fn a_poles_rounding_does_not_stop_the_continuation() {
         b.domain().y_min() < 0.0
     };
     assert!(grown(0.0) && grown(4.0e-15) && grown(-4.0e-15));
-    assert!(!grown(-0.01));
+    assert!(!grown(-1.0e-11) && !grown(-0.01));
 }
 
 /// Row PF5101: a torus's image over a turn that starts beside a quarter has a span as short as
