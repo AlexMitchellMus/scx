@@ -205,7 +205,14 @@ fn out_is_the_side_the_faces_look_to() {
 fn faces_that_look_different_ways_are_named() {
     let bore = cylinder([20.0, 15.0, -1.0], [0.0, 0.0, 1.0], 5.0, SIZE[2] + 2.0);
     let sheet = hollowed(&cut(&block([0.0; 3], SIZE), &bore));
-    for how in [both(1.5), Thicken::Out(mm(1.5)), Thicken::In(mm(1.5))] {
+    // also by more than the inside has room for: no one side of it is "in"
+    for how in [
+        both(1.5),
+        Thicken::Out(mm(1.5)),
+        Thicken::In(mm(1.5)),
+        Thicken::In(mm(20.0)),
+        both(20.0),
+    ] {
         let e = refusal(&sheet, how, Join::Extend, Proofs::Sample);
         assert!(
             matches!(
@@ -214,6 +221,41 @@ fn faces_that_look_different_ways_are_named() {
             ),
             "{e:?}"
         );
+    }
+}
+
+/// A thickened closed sheet with its own material taken out is two closed sheets, one in the
+/// other. The first face by id is one of the inner sheet's or of the outer one's, by which layer
+/// the thicken kept.
+#[test]
+fn one_closed_sheet_in_another_is_two_pieces() {
+    let sheet = hollowed(&block([0.0; 3], SIZE));
+    for (kept, outer_first) in [(Thicken::Out(mm(1.5)), false), (Thicken::In(mm(1.5)), true)] {
+        let made = with_cx(|cx| thicken(&sheet, kept, Join::Extend, cx)).unwrap();
+        let nested = hollowed(&made.body);
+        let first = nested.faces().next().unwrap();
+        let sides = [FaceSide::Front, FaceSide::Back];
+        let beside_outside = sides.map(|s| first.shell(s).region().is_outside());
+        assert_eq!(beside_outside.contains(&true), outer_first);
+        for how in [
+            Thicken::Out(mm(1.5)),
+            Thicken::In(mm(1.5)),
+            Thicken::In(mm(20.0)),
+            both(20.0),
+        ] {
+            for proofs in BOTH {
+                let e = refusal(&nested, how, Join::Extend, proofs);
+                assert!(
+                    matches!(
+                        e,
+                        OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Pieces {
+                            count: 2
+                        }))
+                    ),
+                    "{kept:?}, then {how:?} {proofs:?}: {e:?}"
+                );
+            }
+        }
     }
 }
 
@@ -255,7 +297,7 @@ fn other_sheets_keep_their_answers() {
         e,
         OffsetError::Unsupported(OffsetUnsupported::Join { .. })
     ));
-    // a wall as thin as the resolution is no wall, closed sheet or open
+    // a wall thinner than the resolution is no wall, closed sheet or open
     let faces = six(0.0, true);
     for b in [&sheet, &faces[0]] {
         let e = refusal(b, Thicken::Out(mm(1e-6)), Join::Extend, Proofs::Sample);
