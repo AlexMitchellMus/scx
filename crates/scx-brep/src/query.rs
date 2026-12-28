@@ -38,8 +38,37 @@ impl LoopRecord {
     /// turn (research 80, EC2). Each call encloses the loop afresh.
     #[must_use]
     pub fn is_outer(&self, surface: &Surface) -> Option<bool> {
+        match self.is_outer_paid(surface, |_| Ok::<_, Infallible>(())) {
+            Ok(outer) => outer,
+            Err(never) => match never {},
+        }
+    }
+
+    /// [`LoopRecord::is_outer`], with `each` asked before every enclosure of a part of a curved pcurve
+    /// (its box, and its area at every refinement), for a caller that pays for the read, bounds it or may
+    /// stop it: a thin loop is refined through more than a hundred parts for each piece. `each` is told what
+    /// the part comes to against one on a single knot span, by the knots it holds. What is not
+    /// asked for goes with the loop's uses and stored poles alone: a few passes over them.
+    ///
+    /// # Errors
+    ///
+    /// `each`'s, at once.
+    pub fn is_outer_paid<E>(
+        &self,
+        surface: &Surface,
+        mut each: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Option<bool>, E> {
         let sides = [ShellId::from_raw(0); 2]; // unread by the area
-        FaceRecord::new(surface.clone(), sides, vec![self.clone()]).is_bounded_region()
+        let face = FaceRecord::new(surface.clone(), sides, vec![self.clone()]);
+        let mut ended = None;
+        let outer = crate::boundary::is_bounded(&face, &mut |work| match each(work) {
+            Ok(()) => true,
+            Err(e) => {
+                ended = Some(e);
+                false
+            }
+        });
+        ended.map_or(Ok(outer), Err)
     }
 }
 
