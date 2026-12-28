@@ -596,14 +596,24 @@ const CONTROLS: usize = 64;
 /// ([`Meridian::new`]), and they may pass the axis where the curve itself does not.
 ///
 /// An end that is a pole stands off the axis by a rounding, on either side of it (row PF10695), so
-/// an end control alone may pass it, under two conditions. By no more than the rounding of a point
-/// placed from the axis's; and no farther from the axis than half of what [`Meridian::new`] takes
-/// for a pole, about the same axis it reads. The first is the larger far from the origin: 4e-6 mm
-/// for a net of 10 mm at `2^30`, where the pole test takes 1e-8. With the second the offset reads
-/// the end as a pole, or refuses for another reason: it puts that end of the offset on the axis, and how
-/// far the net's own points there are from the axis is in the bound ([`normals`], `Off::moved`).
+/// an end control alone may pass it, under two conditions.
 ///
-/// The work charged is one unit for every [`CONTROLS`] read.
+/// - It passes the axis by no more than the rounding of a point placed from the axis's. Far from the
+///   origin that is more than [`Meridian::new`] takes for a pole: 4e-6 mm for a net of 10 mm at
+///   `2^30`, against 1e-8.
+/// - It is an end [`Meridian::new`] takes for a pole, with half its allowance. What is tested there
+///   is not the control but the point the curve is evaluated to at the end, which far from the origin is
+///   off the control by the rounding of the product by its weight and of the division. So both are
+///   held to it, the point as the offset will compute it ([`end_slope`]), about the axis it will read. An
+///   end that may not pass is not continued.
+///
+/// Where the meridian meets the axis square at such an end, the offset has a pole there: the end is
+/// put on the axis, and how far the net's own points there are from it is in the bound
+/// ([`normals`], `Off::moved`). An apex, which does not meet it square, goes the way of every apex: its
+/// offset is cut where it crosses the axis, refused, or left off it as a rim (module docs, "A rim").
+///
+/// The work charged is one unit for every [`CONTROLS`] read, and as many again to read the end's
+/// point where a control has passed the axis within the first condition.
 fn on_its_side(
     made: &NurbsRevolution,
     source: &NurbsRevolution,
@@ -637,9 +647,38 @@ fn on_its_side(
     }
     let rounding = gamma(32) * (source.centre.to_vec().length() + from_source);
     let pole = 0.5 * PLANE * from_own;
-    Ok([low, high]
-        .iter()
-        .all(|&(out, radius)| out <= rounding && radius <= pole))
+    let near = |(out, radius): (f64, f64)| out <= rounding && radius <= pole;
+    if !(near(low) && near(high)) {
+        return Ok(false);
+    }
+    let ends = [(low, Approach::Above), (high, Approach::Below)];
+    if ends.iter().all(|((out, _), _)| *out == 0.0) {
+        return Ok(true);
+    }
+    for _ in points.chunks(CONTROLS) {
+        stop.check().map_err(|_| Halted::Stopped)?;
+        budget.charge(1).map_err(|_| Halted::Exhausted)?;
+    }
+    let Ok(r) = made.revolution() else {
+        return Ok(false);
+    };
+    let range = r.profile.range;
+    Ok(ends.into_iter().all(|((out, _), side)| {
+        let s = match side {
+            Approach::Above => range.min(),
+            Approach::Below => range.max(),
+        };
+        out == 0.0
+            || r.radial(end_slope(&r.profile, s, side).0 - r.origin)
+                .length()
+                <= pole
+    }))
+}
+
+/// A generator's point and first derivative at `s` in `f64`, the span at a break picked by `side`.
+fn end_slope(profile: &Profile, s: f64, side: Approach) -> (Point3, Vec3) {
+    let g = profile.point_on(D1::u(s), s, side);
+    (g.map(|c| c.v), g.map(|c| c.du).to_vec())
 }
 
 /// Why [`reach`] ended before it was done.
@@ -1158,8 +1197,7 @@ impl<'a> Meridian<'a> {
     /// The generator's point and first derivative at `s` in `f64`, the span at a break picked
     /// by `side`.
     fn slope(&self, s: f64, side: Approach) -> (Point3, Vec3) {
-        let g = self.profile.point_on(D1::u(s), s, side);
-        (g.map(|c| c.v), g.map(|c| c.du).to_vec())
+        end_slope(self.profile, s, side)
     }
 
     /// The pole the offset has at `s`, if `s` is an end on the axis.

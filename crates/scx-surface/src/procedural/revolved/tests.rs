@@ -1147,6 +1147,59 @@ fn a_meridian_is_continued_up_to_its_offsets_fold_whichever_way_the_net_runs() {
     );
 }
 
+/// A whole turn about the line through `(x, y)` along z of the meridian with the controls `(r, z,
+/// weight)`, one within 1e-7 of the axis a pole: one point in every row. And the least `v` of what its
+/// meridian is continued to by 0.5 below, for an offset by 0.5.
+fn continued_below((x, y): (f64, f64), meridian: &[(f64, f64, f64)], knots: Vec<f64>) -> f64 {
+    let turn = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 0.0),
+        (-1.0, -1.0),
+        (0.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ];
+    let mut points = Vec::new();
+    let mut weights = Vec::new();
+    for (i, (c, s)) in turn.into_iter().enumerate() {
+        for &(r, z, v) in meridian {
+            // a pole is one point in every row
+            let (c, s) = if r.abs() < 1e-7 { (1.0, 0.0) } else { (c, s) };
+            points.push([x + r * c, y + r * s, z]);
+            weights.push(if i % 2 == 1 { v * FRAC_1_SQRT_2 } else { v });
+        }
+    }
+    let quarters = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+    let n = NurbsSurface::new(
+        KnotVector::new(2, quarters).unwrap(),
+        KnotVector::new(2, knots).unwrap(),
+        Net::new(9, meridian.len(), points).unwrap(),
+        Some(Net::new(9, meridian.len(), weights).unwrap()),
+    )
+    .unwrap();
+    let margins = SideMargins {
+        v_min: 0.5,
+        ..SideMargins::default()
+    };
+    let (base, ..) = continued_along_meridian(
+        &Arc::new(n.clone()),
+        n.domain(),
+        (margins, [false; 4]),
+        0.5,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let Surface::Nurbs(b) = base else {
+        unreachable!()
+    };
+    b.domain().y_min()
+}
+
 /// Row PF10695: a ball's cap, whose pole stands off the axis by a rounding on one side or the
 /// other. Its meridian is continued past the rim either way; with the last control 1e-11 or a
 /// hundredth past the axis it is not. Nor is it where a rounding far from the origin is more than
@@ -1154,55 +1207,9 @@ fn a_meridian_is_continued_up_to_its_offsets_fold_whichever_way_the_net_runs() {
 #[test]
 fn a_poles_rounding_does_not_stop_the_continuation() {
     let grown = |far: f64, pole: f64| {
-        let w = FRAC_1_SQRT_2;
-        let turn = [
-            (1.0, 0.0),
-            (1.0, 1.0),
-            (0.0, 1.0),
-            (-1.0, 1.0),
-            (-1.0, 0.0),
-            (-1.0, -1.0),
-            (0.0, -1.0),
-            (1.0, -1.0),
-            (1.0, 0.0),
-        ];
-        let meridian = [(5.0, 0.0, 1.0), (5.0, 5.0, w), (pole, 5.0, 1.0)];
-        let mut points = Vec::new();
-        let mut weights = Vec::new();
-        for (i, (c, s)) in turn.into_iter().enumerate() {
-            for (r, z, v) in meridian {
-                // a pole is one point in every row
-                let (c, s) = if r.abs() < 1e-7 { (1.0, 0.0) } else { (c, s) };
-                points.push([far + r * c, r * s, z]);
-                weights.push(if i % 2 == 1 { v * w } else { v });
-            }
-        }
-        let quarters = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
-        let n = NurbsSurface::new(
-            KnotVector::new(2, quarters).unwrap(),
-            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
-            Net::new(9, 3, points).unwrap(),
-            Some(Net::new(9, 3, weights).unwrap()),
-        )
-        .unwrap();
-        let margins = SideMargins {
-            v_min: 0.5,
-            ..SideMargins::default()
-        };
-        let (base, ..) = continued_along_meridian(
-            &Arc::new(n.clone()),
-            n.domain(),
-            (margins, [false; 4]),
-            0.5,
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        )
-        .unwrap()
-        .unwrap();
-        let Surface::Nurbs(b) = base else {
-            unreachable!()
-        };
-        b.domain().y_min() < 0.0
+        let meridian = [(5.0, 0.0, 1.0), (5.0, 5.0, FRAC_1_SQRT_2), (pole, 5.0, 1.0)];
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        continued_below((far, 0.0), &meridian, knots) < 0.0
     };
     assert!(grown(0.0, 0.0) && grown(0.0, 4.0e-15) && grown(0.0, -4.0e-15));
     assert!(!grown(0.0, -1.0e-11) && !grown(0.0, -0.01));
@@ -1210,6 +1217,27 @@ fn a_poles_rounding_does_not_stop_the_continuation() {
     let far = f64::from(1 << 22);
     let least = far - far.next_down();
     assert!(grown(far, 0.0) && grown(far, -least) && !grown(far, -20.0 * least));
+}
+
+/// Row PF10695: the last control 1e-10 past the axis, which the offset would take for a pole, at
+/// `y = 1.01e8`, where the next number is 1.5e-8 on. With a weight whose product and quotient do not give
+/// `y` back the end of the curve is evaluated that far off the axis, and the offset takes it for no
+/// pole: not continued. With the weight 1 the end is the control, and the meridian is continued.
+#[test]
+fn a_pole_the_weights_put_off_the_axis_is_not_continued() {
+    let grown = |weight: f64| {
+        let meridian = [
+            (5.0, -0.5, 1.0),
+            (5.0, -0.25, 1.0),
+            (5.0, 0.0, 1.0),
+            (5.0, 4.9, FRAC_1_SQRT_2),
+            (-1.0e-10, 5.0, weight),
+        ];
+        let knots = vec![-1.0, -1.0, -1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        continued_below((0.0, 1.01e8), &meridian, knots) < -1.0
+    };
+    assert!(grown(1.0));
+    assert!(!grown(1.359_999_999_999_999_9));
 }
 
 /// Row PF10695: the walk over a continued meridian's controls is paid and can be stopped, whether
@@ -1243,7 +1271,8 @@ fn the_walk_over_a_continued_meridian_is_paid_and_stopped() {
     let end = Some((count - 1, -1.0e-14));
     for (made, taken, blocks) in [
         (wall(None), true, 16),
-        (wall(end), true, 16),
+        // and the end's point read
+        (wall(end), true, 32),
         (wall(Some((count - 1, -1.0))), false, 16),
         (wall(Some((900, -1.0e-14))), false, 15),
     ] {
