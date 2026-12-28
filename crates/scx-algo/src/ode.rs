@@ -388,9 +388,10 @@ impl<const N: usize> OdeIntegrator<N> {
 /// and their derivatives `dydx`, retried smaller until its embedded error estimate,
 /// relative to `scale` (each component floored at `EFF_ZERO`), is within `accuracy`.
 ///
-/// Refuses values, derivatives or a scale that are not finite (an integrand failure for
-/// the first two, as upstream), a NaN accuracy or controls that are not finite, and an
-/// accuracy below the rounding of the estimate (`InvalidInput`, "unachievable accuracy").
+/// Refuses values or derivatives that are not finite (an integrand failure, as upstream), a
+/// scale with a NaN (an infinite scale is accepted), a NaN accuracy or controls that are not
+/// finite, and an accuracy below the rounding of the estimate (`InvalidInput`, "unachievable
+/// accuracy").
 /// The integrand's errors are returned unchanged.
 pub fn step<const N: usize, E, F>(
     y: &[f64; N],
@@ -791,7 +792,7 @@ pub const DIVIDED_DIFFERENCE_5: [f64; 6] = [
     -4_096_000.0 / 47817.0,
 ];
 /// The error of the fifth-order Cash–Karp weights on `s^5` over `[0, 1]`:
-/// `37/378 (3/10)^5 + 250/621 (3/5)^5 + 125/594 + 512/1771 (7/8)^5 - 1/6`.
+/// `250/621 (3/10)^5 + 125/594 (3/5)^5 + 512/1771 (7/8)^5 - 1/6`.
 pub const FIFTH_ORDER_ERROR_ON_S5: f64 = -1.0 / 960.0;
 
 /// Not upstream: the error of a quadrature step's fifth-order value from its samples
