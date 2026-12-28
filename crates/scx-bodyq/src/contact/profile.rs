@@ -23,6 +23,7 @@
 //! the nearest points run along, the rim of a countersink's seat, would close only as cells
 //! shrink along the edge.
 
+use core::convert::Infallible;
 use std::collections::BTreeMap;
 
 use scx_brep::{Face, FaceId, UseGeom, UvSide};
@@ -553,9 +554,18 @@ fn pair_gap(x: Turn<'_>, bx: &Extent3d, y: Turn<'_>, by: &Extent3d) -> Option<f6
 #[derive(Default)]
 pub(super) struct Discs {
     own: [BTreeMap<FaceId, Option<(Point3, f64)>>; 2],
-    /// How near and how far each disc's centre comes to a face of the other body ([`face_reach`]).
-    reach: [BTreeMap<(FaceId, FaceId), (f64, f64)>; 2],
+    /// How near and how far each disc's centre comes to a face of the other body
+    /// ([`reach_within`]).
+    reach: [Reaches; 2],
 }
+
+/// By the disc's face and the other body's; `None` for a boundary left unread.
+type Reaches = BTreeMap<(FaceId, FaceId), Option<(f64, f64)>>;
+
+/// The most that is read of a face's trims for [`Discs::gap`], a unit a use and one a knot of a
+/// spline: the containment of the disc's centre can't be stopped, so a longer boundary is left to
+/// the other bounds.
+const MOST_READ: u64 = 1024;
 
 impl Discs {
     /// A lower bound on the distance between a cell `a` of a plane face of the first body and one
@@ -569,7 +579,8 @@ impl Discs {
     // and all of the other face's once for each pair of faces where the first has a disc
     ///
     /// # Errors
-    /// The budget's and the stop's, before the edges are read: nothing is kept then.
+    /// The budget's and the stop's, asked before each edge is read: of the walk they end nothing
+    /// is kept, and a budget that runs out is charged at most one unit past its limit.
     pub(super) fn gap(
         &mut self,
         a: &Part<'_>,
@@ -577,6 +588,20 @@ impl Discs {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<f64>, BodyqError> {
+        self.gap_by(a, b, &mut |units| {
+            stop.check()?;
+            Ok(budget.charge(units.min(budget.remaining().saturating_add(1)))?)
+        })
+    }
+
+    /// [`Discs::gap`], told by `ask` how many units it reads next, or 0 where it only offers to
+    /// stop; its error ends the read.
+    fn gap_by<E>(
+        &mut self,
+        a: &Part<'_>,
+        b: &Part<'_>,
+        ask: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<f64>, E> {
         let plane = |p: &Part<'_>| match p {
             Part::Cell(c) => {
                 matches!(c.face.surface(), Surface::Plane(_)) && c.side != UvSide::Inside
@@ -596,7 +621,7 @@ impl Discs {
             let held = if let Some(&d) = own.get(&id) {
                 d
             } else {
-                let d = disc_within(cap.face, budget, stop)?;
+                let d = disc_by(cap.face, ask)?;
                 own.insert(id, d);
                 d
             };
@@ -619,11 +644,12 @@ impl Discs {
             let trims = if let Some(&t) = reach.get(&pair) {
                 t
             } else {
-                stop.check()?;
-                budget.charge(rim.loops().map(|l| l.len() as u64).sum())?;
-                let t = face_reach(rim, w);
+                let t = reach_within(rim, w, ask)?;
                 reach.insert(pair, t);
                 t
+            };
+            let Some(trims) = trims else {
+                continue;
             };
             let (near, far) = span_within(uv, Some(trims), w);
             let mag = c.to_vec().max_dimension() + o.to_vec().max_dimension() + r;
@@ -634,27 +660,32 @@ impl Discs {
     }
 }
 
-/// [`disc`], a unit an edge read and the stop asked at each, up to the first that is no circle.
-fn disc_within(
+/// [`face_reach`], `ask` told of each read before it. `None` where the boundary takes more than
+/// [`MOST_READ`].
+fn reach_within<E>(
     face: Face<'_>,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<(Point3, f64)>, BodyqError> {
+    w: Point2,
+    ask: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<(f64, f64)>, E> {
+    let cost = |u: scx_brep::Use<'_>| match u.geom() {
+        UseGeom::Pcurve { curve, .. } => match curve {
+            Curve2::Nurbs(n) => n.knots().len() as u64,
+            // (its curve in space may be a spline of any length)
+            Curve2::OnChart(_) => MOST_READ + 1,
+            _ => 1,
+        },
+        UseGeom::Point(_) => 1,
+    };
+    ask(0)?;
+    let mut all = 0_u64;
     for u in face.uses() {
-        stop.check()?;
-        budget.charge(1)?;
-        let round = matches!(
-            u.edge().shape(),
-            scx_brep::EdgeShape::Curve {
-                curve: Curve::Circle(_),
-                ..
-            }
-        );
-        if !round {
+        all = all.saturating_add(cost(u));
+        if all > MOST_READ {
+            ask(1)?;
             return Ok(None);
         }
     }
-    Ok(disc(face))
+    reach_by(face, w, &mut |u| ask(u.map_or(0, cost))).map(Some)
 }
 
 /// The larger of two optional bounds.
@@ -730,6 +761,16 @@ fn tube(part: &Part<'_>) -> Option<Tube> {
 /// rod is bounded at once so; its own cells part from the other's wall only as small as the root of the gap,
 /// and all along the rim there (row PF8118).
 fn disc(face: Face<'_>) -> Option<(Point3, f64)> {
+    let Ok(d) = disc_by(face, &mut |_| Ok::<_, Infallible>(()));
+    d
+}
+
+/// [`disc`], a unit asked of `ask` before each edge is read, up to the first that is no circle, and
+/// 0 before each is read again for the radius.
+fn disc_by<E>(
+    face: Face<'_>,
+    ask: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<(Point3, f64)>, E> {
     let circle = |u: scx_brep::Use<'_>| match u.edge().shape() {
         scx_brep::EdgeShape::Curve {
             curve: Curve::Circle(k),
@@ -739,22 +780,30 @@ fn disc(face: Face<'_>) -> Option<(Point3, f64)> {
     };
     let mut widest: Option<(Point3, f64)> = None;
     for u in face.uses() {
-        let k = circle(u)?;
+        ask(1)?;
+        let Some(k) = circle(u) else {
+            return Ok(None);
+        };
         if widest.is_none_or(|w| k.1 > w.1) {
             widest = Some(k);
         }
     }
-    let (c, mut r) = widest?;
+    let Some((c, mut r)) = widest else {
+        return Ok(None);
+    };
     for u in face.uses() {
-        let (o, k) = circle(u)?;
+        ask(0)?;
+        let (Some((o, k)), Some(gap)) = (circle(u), proved_gap(u)) else {
+            return Ok(None);
+        };
         let off = if o == c {
             0.0
         } else {
             (o - c).length() + ROUND * (o.to_vec().max_dimension() + c.to_vec().max_dimension())
         };
-        r = r.max((off + k + proved_gap(u)?) * (1.0 + ROUND));
+        r = r.max((off + k + gap) * (1.0 + ROUND));
     }
-    Some((c, r))
+    Ok(Some((c, r)))
 }
 
 /// Every point within `r` of the segment between `ends`.
@@ -1067,9 +1116,19 @@ fn span_within(uv: Extent2d, trims: Option<(f64, f64)>, w: Point2) -> (f64, f64)
 /// segment by its two ends ([`line_end`]), another curve's by its box over its interval. `(0, inf)` when a use
 /// gives no finite answer.
 fn face_reach(face: Face<'_>, w: Point2) -> (f64, f64) {
-    let off = face.contains_uv(w) == Some(UvSide::Outside);
+    let Ok(reach) = reach_by(face, w, &mut |_| Ok::<_, Infallible>(()));
+    reach
+}
+
+/// [`face_reach`], each use named to `ask` before it is read, and none before `w` is placed.
+fn reach_by<E>(
+    face: Face<'_>,
+    w: Point2,
+    ask: &mut impl FnMut(Option<scx_brep::Use<'_>>) -> Result<(), E>,
+) -> Result<(f64, f64), E> {
     let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
     for u in face.uses() {
+        ask(Some(u))?;
         let (near, far) = match u.geom() {
             UseGeom::Point(p) => {
                 let d = norm(w.x - p.x, w.y - p.y);
@@ -1108,18 +1167,20 @@ fn face_reach(face: Face<'_>, w: Point2) -> (f64, f64) {
         };
         let slack = u.bound().map_or(0.0, |r| r.acc.length().mm());
         if !(near.is_finite() && far.is_finite() && slack.is_finite()) {
-            return (0.0, f64::INFINITY);
+            return Ok((0.0, f64::INFINITY));
         }
         least = least.min(near - slack);
         most = most.max(far + slack);
     }
     if !(least.is_finite() && most > 0.0) {
-        return (0.0, f64::INFINITY);
+        return Ok((0.0, f64::INFINITY));
     }
+    ask(None)?;
+    let off = face.contains_uv(w) == Some(UvSide::Outside);
     // the rounding of the distances above, in the uv's own lengths
     let round = 16.0 * ROUND * (w.x.abs() + w.y.abs() + most);
     let floor = if off { (least - round).max(0.0) } else { 0.0 };
-    (floor, most + round)
+    Ok((floor, most + round))
 }
 
 /// The point of `k` at `t`, and how far from it, in both axes together, the true one may stand (no
@@ -2007,16 +2068,78 @@ mod tests {
             assert_eq!(again.unwrap(), told);
             for grant in 0..discs {
                 let mut kept = Discs::default();
-                let short = kept.gap(&p, &q, &mut Budget::new(grant), &Stop::new());
+                let mut few = Budget::new(grant);
+                let short = kept.gap(&p, &q, &mut few, &Stop::new());
                 assert!(short.is_err(), "{grant}: {short:?}");
+                assert_eq!(few.used(), grant + 1);
                 let again = kept.gap(&p, &q, &mut Budget::unlimited(), &Stop::new());
                 assert_eq!(again.unwrap(), told, "{grant}");
             }
-            let stop = Stop::new();
-            stop.set();
-            let mut budget = Budget::unlimited();
-            assert!(Discs::default().gap(&p, &q, &mut budget, &stop).is_err());
-            assert_eq!(budget.used(), 0);
+            // a stop set at any ask ends the read there: in the first pass over the circles, in the
+            // second (which pays nothing), and in the other face's trims
+            let stopped = |at: usize| {
+                let (stop, mut kept) = (Stop::new(), Discs::default());
+                let (mut asks, mut paid) = (0, 0);
+                let got = kept.gap_by(&p, &q, &mut |units| {
+                    if asks == at {
+                        stop.set();
+                    }
+                    stop.check()?;
+                    (asks, paid) = (asks + 1, paid + units);
+                    Ok::<_, scx_num::budget::Stopped>(())
+                });
+                (got, asks, paid, kept)
+            };
+            let (whole, asks, paid, _) = stopped(usize::MAX);
+            assert_eq!((whole, paid), (Ok(told), discs));
+            assert!(asks as u64 > discs);
+            for at in 0..asks {
+                let (got, asked, paid, mut kept) = stopped(at);
+                assert!(
+                    got.is_err() && asked == at && paid <= discs,
+                    "{at}: {got:?}"
+                );
+                let again = kept.gap(&p, &q, &mut Budget::unlimited(), &Stop::new());
+                assert_eq!(again.unwrap(), told, "{at}");
+            }
+            if core::ptr::eq(b, &raw const two) {
+                // 40 circles read, then 20 again; nothing is kept of them, nor of 20 trims after both
+                let (_, _, paid, kept) = stopped(60);
+                assert_eq!((paid, kept.own[0].len()), (40, 0));
+                let (_, _, paid, kept) = stopped(101);
+                assert_eq!((paid, kept.own[0].len(), kept.reach[0].len()), (60, 1, 0));
+            }
+        }
+    }
+
+    /// A boundary of more than [`MOST_READ`] is not read for the disc of a cap beside it: one unit
+    /// tells so, and is kept.
+    #[test]
+    fn a_long_boundary_is_left_to_the_other_bounds() {
+        use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
+        let doc = Document::default();
+        let many = |n: u32| {
+            let at = |k: u32| {
+                let t = core::f64::consts::TAU * f64::from(k % n) / f64::from(n);
+                Point2::new(10.0 * fmath::cos(t), 10.0 * fmath::sin(t))
+            };
+            let sides = (0..n).map(|k| Segment::line(at(k), at(k + 1))).collect();
+            let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+            let over = Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+            extrude(&region, &Frame::WORLD, over, &doc).unwrap().body
+        };
+        for (n, read) in [(1024, true), (1025, false)] {
+            let body = many(n);
+            let top = body.faces().find(|f| f.uses().count() == n as usize);
+            let mut paid = 0;
+            let reach = reach_within(top.unwrap(), Point2::new(20.0, 0.0), &mut |units| {
+                paid += units;
+                Ok::<_, Infallible>(())
+            });
+            let Ok(reach) = reach;
+            assert_eq!(reach.is_some(), read);
+            assert_eq!(paid, if read { u64::from(n) } else { 1 });
+            assert!(reach.is_none_or(|(near, _)| (near - 10.0).abs() < 1e-9));
         }
     }
 

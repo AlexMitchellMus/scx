@@ -222,12 +222,12 @@ fn a_pin_or_a_web_that_reaches_the_other_wall_is_never_clean() {
     });
 }
 
-/// A pin with one resolution of play, at home and 1e5 out, where a coordinate holds 1.5e-11. The
-/// bodies touch by the resolution's own measure (the play is stored 3.8e-16 under it), and Prove says so or leaves it
-/// open. Sample decides by the nearest pair it finds, whose rounding out there is more than what is left to tell: it may
-/// call them apart, never proved.
+/// A pin with a nominal play of 1e-5, at home and 1e5 out, where a coordinate holds 1.5e-11. The stored radii, 10 and
+/// 10 - 1e-5, give a gap about 3.79e-16 below one zone, so the bodies touch. Prove says so or leaves it open. Sample
+/// decides by the nearest pair it finds, whose rounding out there is more than what is left to tell: it may call them
+/// apart, never proved.
 #[test]
-fn a_pin_with_one_resolution_of_play_is_never_proved_clear() {
+fn a_pin_a_rounding_under_one_resolution_of_play_is_never_proved_clear() {
     modes(|mode, cx| {
         for (o, home) in [([0.; 3], true), ([1e5, -1e5, 1e5], false)] {
             let at = |dz: f64| frame([o[0], o[1], o[2] + dz], Z, [1., 0., 0.]);
