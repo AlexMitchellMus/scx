@@ -285,9 +285,9 @@ impl ParamDomain {
     }
 
     /// The range `[lo, hi]` of a periodic direction moved by whole periods into the one
-    /// from its `base`: the whole period when the range spans one or starts too far out for its
-    /// turns to be counted (`2^51` periods from the base), else the range shifted,
-    /// split in two where it runs over the period's end, each end rounded outward and kept
+    /// from its `base`: the whole period when the range spans one, starts too far out for its
+    /// turns to be counted (`2^51` periods from the base) or cannot be moved without an
+    /// overflow, else the range shifted, split in two where it runs over the period's end, each end rounded outward and kept
     /// within the period. `None` for a direction that is not periodic, a range already in
     /// the period, or one not finite.
     ///
@@ -313,6 +313,10 @@ impl ParamDomain {
             shift(lo, k, period, f64::next_down),
             shift(hi, k, period, f64::next_up),
         );
+        // The product of the turns can overflow near the largest number: no part is told.
+        if !(a.is_finite() && b.is_finite()) {
+            return Some(vec![(base, end)]);
+        }
         let a = a.clamp(base, end);
         Some(if b <= end {
             vec![(a, b.max(a))]
@@ -447,6 +451,17 @@ impl UvDomain {
 mod tests {
     use super::*;
     use scx_base::hash::Rng;
+
+    /// A range whose turns' product overflows is the whole period, not parts that are no numbers.
+    #[test]
+    fn a_range_that_cannot_be_moved_is_the_whole_period() {
+        let base = 6.813256966046479e307;
+        let period = 6.813257022491014e307 - base;
+        let d = ParamDomain::periodic(period, base).unwrap();
+        let (lo, hi) = (-1.116367435597192e308, -1.1163674327749654e308);
+        assert!(hi - lo < period && !(d.turns(lo).unwrap() * period).is_finite());
+        assert_eq!(d.wrapped(lo, hi), Some(vec![(base, base + period)]));
+    }
 
     /// A parameter moved back lies in the range [`ParamDomain::wrapped`] moves about it, at a
     /// period with no exact double and up to `2^36 + 1` turns away.
