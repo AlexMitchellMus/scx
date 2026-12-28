@@ -1859,7 +1859,8 @@ pub enum NotHonoured {
     /// Or a lone blend passes a wall's foot that runs along it at a slant, which no one section
     /// ends on, or a foot its typed angle does not end at, or one picked together with an edge
     /// that shares a corner with it, or in a request where one pick's cut reaches another's that
-    /// would keep its foot, or that foot (row `PF7858`).
+    /// would keep its foot, or that foot (row `PF7858`). Or a round of a request of several gives its
+    /// outer far edge up to another pick there, or runs along a tangent chain (row `PF7336`).
     EdgeRolledPast,
     /// The pick (a round asked to end at `vertex` on the tangent plane of the face its wall
     /// stands on, `SurfaceExtension::Tangent`) ends there on that face carried on instead, as

@@ -22,6 +22,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Scope, check};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -166,7 +167,8 @@ fn a_port_cuts_the_floor_the_wall_or_the_rim_of_a_housing() {
 }
 
 /// Below the wall's thickness a flat strip is left beside each round or chamfer; at the wall's
-/// thickness they end at its inner face and the strips are gone; past it there is no such round.
+/// thickness they end at its inner face and the strips are gone; past it each round keeps the wall's inner
+/// edge (PF7336): its ball stands `sqrt(r^2 - (r - 2)^2)` along the port's face, not `r`.
 #[test]
 fn a_port_s_edges_are_finished_up_to_the_wall_s_thickness() {
     for (sill, finish, counts) in [
@@ -184,11 +186,12 @@ fn a_port_s_edges_are_finished_up_to_the_wall_s_thickness() {
         is(&done, want, counts, &what);
     }
     let b = housing(5.0);
-    let past = finished(&b, uprights(&b, 8.0), Finish::Round(2.5));
-    assert!(
-        matches!(past, Err(InsertError::TooLarge { .. })),
-        "{past:?}"
-    );
+    let past = finished(&b, uprights(&b, 8.0), Finish::Round(2.5)).unwrap();
+    let under = |u: f64| 0.5 * (u * (6.25 - u * u).sqrt() + 6.25 * fmath::asin(u / 2.5));
+    let section = 2.0 * 6.0_f64.sqrt() - (under(2.5) - under(0.5));
+    let (volume, height) = left(5.0);
+    let want = volume - 2.0 * height * section;
+    assert!((vol(&past) - want).abs() < 1e-6, "{} {want}", vol(&past));
 }
 
 /// A fault of ours (row `PF10427`): with the sill within the floor, both edges finished by exactly

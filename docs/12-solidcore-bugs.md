@@ -40,6 +40,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`threaded-bore-shelled-heavy-at-the-groove-s-ends`](#threaded-bore-shelled-heavy-at-the-groove-s-ends): a closed shell of a block with a threaded bore holds a little too much at the groove's two ends, more the thicker the wall.
 - [`pin-short-wall-all-on-nets-shelled-thin`](#pin-short-wall-all-on-nets-shelled-thin): a plate with a slot run into a hole, every face on its net, shelled past the distance where the short wall between them closes, comes out with too little wall and is called valid.
 - [`pin-long-loft-s-inner-wall-fitted-coarse`](#pin-long-loft-s-inner-wall-fitted-coarse): the shell of a pipe lofted through many circles has an inner wall fitted to a ten-thousandth of the wall instead of the resolution, and too much volume.
+- [`far-edge-kept-only-when-picked-alone`](#far-edge-kept-only-when-picked-alone): a round wider than its face keeps the face's far edge only where one edge is picked; any second pick cuts it off.
 - [`pin-torus-box-corner-folded-round`](#pin-torus-box-corner-folded-round): every edge of a torus cut by a box rounded past the size where the ball folds at the corner gives corner rounds that cross themselves, passed as sound.
 - [`pin-torus-box-one-curve-folded-patch`](#pin-torus-box-one-curve-folded-patch): one upright edge and one cut curve of a torus cut by a box, rounded 0.75 or 1 in one blend, meet in a corner patch that turns over against both rounds, passed as sound.
 - [`oblong-pyramid-apex-filled`](#oblong-pyramid-apex-filled): four equal rounds at the apex of a pyramid on an oblong base get a fill, not the two balls and the ridge's round a rolling ball leaves.
@@ -7387,6 +7388,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (ba1011fe0d, 12-08; the test's record): refuses (`TrimLeaks`).
 - scx: builds as above since PF6231 (12-21); refused (`EndFaces`, a crossing on the step edge's continuation) before.
 - Row: none (the case is not a user design; the chamfer of 1 and the rounds still refuse in both).
+
+### `far-edge-kept-only-when-picked-alone`
+
+**solidcore keeps a face's far edge beside a round wider than the face only where one edge is picked: any second pick, however far away, cuts the far edge off.**
+
+- Input (row PF7336, scx-blend's `far_edge_in_a_request`): a bar 3 x 20 x 40, a top edge rounded 5 across the 3 wide top, `EdgeOverflow::KeepEdges`, alone and with the opposite bottom edge rounded 1.
+- Truth: adding a pick elsewhere does not change the first round (Brett's decision D123, 12-23). The kept section is `3 sqrt(21) - C` = 3.839309 mm2 and the rolled one `15 - C` = 5.091582, `C` = 9.908418 the integral of `sqrt(25 - u^2)` from -5 to -2.
+- solidcore (pin 1551075095, every fix on): 76.786185 mm3 taken alone (kept), 106.123680 with the second round, whose own share is 4.292037: the first now takes 101.831644 (rolled past). `solidcore-ops` `blend.rs` reads `edges.len() == 1`, and says so in a comment.
+- scx: 81.078222 with the second round (PF7336); before, as solidcore. The outside corner of a 40 x 40 x 3 plate rounded 5 takes 298.956891 (solidcore 395.410753), the inside corner of an L of it 161.760222 (215.579109).
+- Row: PF7336.
 
 ### `pin-keep-edges-spindle-rolls-past`
 

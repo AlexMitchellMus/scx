@@ -998,9 +998,14 @@ pub enum NamedFit {
     Estimated,
 }
 
-/// What a lone convex round does where the ball runs past the far edge of a face beside its
-/// edge (row `PF3892`, the pin's `EdgeOverflow`, #30567; [`crate::blend_with`]'s module
-/// `outline`). An outer far edge is kept only in a request of one edge, as the pin's; a wall's
+/// What a convex round does where the ball runs past the far edge of a face beside its edge (row
+/// `PF3892`, the pin's `EdgeOverflow`, #30567; [`crate::blend_with`]'s module `outline`). Whether a round
+/// keeps an outer far edge is read as if its edge were picked alone, whatever else is picked and in which
+/// order (row `PF7336`, Brett D123; the pin keeps it only in a request of one, docs/12
+/// `far-edge-kept-only-when-picked-alone`). It is given up where it is picked itself, where a round that
+/// cannot keep it rolls over it, where the round is mitred at a face's concave corner with one that keeps
+/// none, and where a corner style, a setback or a swept turn is asked by name at a corner with another
+/// pick; along a tangent chain rounds roll past still. A wall's
 /// foot (row `PF7858`) in a request of several too, by each blend that shares no corner with
 /// another picked edge and by the rounds that meet at a corner of a low top (rows `PF9559`, `PF9560`),
 /// and rolled past with a warning by any other that does; by all of the request's
@@ -1043,8 +1048,8 @@ pub enum EdgeOverflow {
     /// A ball's round in a ring groove keeps its torus, cut at the flat faces past the groove's
     /// rim, up to the size that reaches a corner of that rim (row `PF6362`).
     RollPast,
-    /// [`Self::KeepEdges`] as a request of several edges reads it: a face's far edge is rolled
-    /// past, as such a request always does (row `PF3892`), but the rim of a ring groove a ball
+    /// [`Self::KeepEdges`] as a request of several edges reads it: the rounds that keep an outer far edge
+    /// are cut first (row `PF7336`) and any other is rolled past, but the rim of a ring groove a ball
     /// sits in is still kept. The rim's own policy, whatever else the request holds and
     /// however a seam splits its circle (row `PF6362`). The blend sets it; not for callers.
     #[doc(hidden)]
@@ -1054,6 +1059,11 @@ pub enum EdgeOverflow {
     /// blend sets it; not for callers.
     #[doc(hidden)]
     FeetDecided,
+    /// [`Self::FeetDecided`] for rounds that together take a face whole ([`crate::blend_full`]): that face
+    /// owes no far edge on any route, the parts a route makes of the body included, so none is read or
+    /// kept (row `PF7336`). The blend sets it; not for callers.
+    #[doc(hidden)]
+    NoFarEdge,
 }
 
 /// What a blend does with an asked edge that a round of the same request wider than its

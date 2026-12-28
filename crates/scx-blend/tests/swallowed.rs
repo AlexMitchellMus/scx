@@ -370,18 +370,26 @@ fn a_swallowed_edge_is_read_on_nets_as_on_planes() {
 }
 
 /// The pin's `a_strip_with_opposite_spans_picked_is_refused_whole`: one cut over both picks takes
-/// both unpicked spans too.
+/// both unpicked spans too. Rolled past only: each round alone keeps the unpicked span across the strip
+/// (PF7336), and picked together they leave what both leave.
 #[test]
 fn a_strip_with_opposite_spans_picked_is_refused() {
     let b = split_strip([8.0, 12.0], [8.0, 12.0]);
     let mut picks = [[0.2, 20.0, 5.0], [0.0, 19.8, 15.0]];
+    let took = |o: &Brep| vol(&b) - vol(o);
+    let alone = picks.map(|p| round_at(&b, &[p], 1.0).unwrap());
+    let both = with_cx(|cx| {
+        let [x, y] = &alone;
+        scx_boolean::boolean(x, y, scx_boolean::BooleanOp::Intersect, cx).unwrap()
+    });
     for _ in 0..2 {
-        let refused = round_at(&b, &picks, 1.0);
-        assert!(
-            refused.is_err(),
-            "built, took {}",
-            vol(&b) - vol(&refused.unwrap())
-        );
+        let past = rounds(&b, &picks.map(|p| (p, 1.0)), EdgeOverflow::RollPast);
+        assert!(past.is_err(), "built, took {}", took(&past.unwrap()));
+        let kept = round_at(&b, &picks, 1.0).unwrap();
+        // 8 long each: between the strip's face, the wall and the arc about (0.6, 19)
+        let by_hand = 8.0 * (0.04 - 0.5 * (fmath::asin(0.6) - 0.6));
+        assert!((took(&kept) - 2.0 * by_hand).abs() < 1e-9);
+        assert!((took(&kept) - took(&both.body)).abs() < 1e-9);
         picks.reverse();
     }
 }

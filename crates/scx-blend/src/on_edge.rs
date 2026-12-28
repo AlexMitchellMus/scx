@@ -221,7 +221,7 @@ pub(crate) fn folds(c: Point2, f: Point2, q: Point2, r: f64, tol: f64) -> bool {
 /// # Errors
 ///
 /// [`Halt`] where the budget runs out or the call is stopped.
-fn outward_at(
+pub(crate) fn outward_at(
     body: &Brep,
     f: FaceId,
     q: Point3,

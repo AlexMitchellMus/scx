@@ -35,7 +35,7 @@
 1207-fillet-straight-edge-ending-on-boss#3 built truth pin=built -
 1213-round-end-circle-of-bent-tube#3 built sampled pin=built owed=TraceAtSeam
 12342-round-wall-and-ledge-edges-r2-5#0 built sampled pin=built owed=RailBand
-12342-round-wall-and-ledge-edges-r5-refused#0 built truth pin=built -
+12342-round-wall-and-ledge-edges-r5-refused#0 built truth pin=built - differs=1e-2
 12342-round-wall-edge-r5-past-the-wall-refused#0 built truth pin=built -
 1262-fillet-boss-bottom-arc#3 built truth pin=built -
 1390-chamfer-hole-rim-touching-bottom#3 refused truth pin=refused blend_face_closes_to_point

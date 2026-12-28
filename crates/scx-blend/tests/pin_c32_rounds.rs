@@ -168,14 +168,16 @@ fn summed_in(n: u32, (a, b): (f64, f64), f: impl Fn(f64) -> f64) -> f64 {
 /// the ledge past it and the block add 1600, 300 and 4096. Each of the block's four uprights, 16
 /// long, takes `(1 - pi/4) 25` a unit of length, and so does the ledge's edge over its 5. The
 /// fin's edge, 15 long above the ledge, is trimmed at its crease with x = -10: it takes 20 less
-/// the integral of `sqrt(25 - t^2)` from 1 to 5, a unit of length.
+/// the integral of `sqrt(25 - t^2)` from 1 to 5, a unit of length. That round is wider than the fin's end,
+/// 4, and keeps its far edge beside the other picks as alone (PF7336), where solidcore rolls past it: the ball
+/// stands `sqrt(24)` along the other face, not 5, and takes `4 (5 - sqrt(24))` less.
 #[test]
 fn a_full_round_with_overflowing_uprights_rounds_every_edge() {
     let under = |u: f64| u / 2.0 * (25.0 - u * u).sqrt() + 12.5 * fmath::asin(u / 5.0);
     let square = (1.0 - FRAC_PI_4) * 25.0;
     let whole = 35_000.0 + 9500.0 * PI / 3.0 + 1600.0 + 300.0 + 4096.0;
     let on_block = 4.0 * 16.0 * square;
-    let fin = 15.0 * (20.0 - (under(5.0) - under(1.0)));
+    let fin = 15.0 * (4.0 * 24.0_f64.sqrt() - (under(5.0) - under(1.0)));
     let posts =
         [[-40.0, -30.0], [40.0, -30.0], [40.0, 30.0], [-40.0, 30.0]].map(|[x, y]| [x, y, 5.0]);
     let mut rims = Vec::new();
@@ -554,7 +556,9 @@ fn both_rounds_of_a_low_step_are_whole_beside_a_hole() {
 /// solidcore's #37358: the rounds of two upright edges that share no face, on a block `length` x
 /// `width` x 20, each running past its faces. Each leaves, at `y` from the front, the block up to
 /// its own circle; past the radius where the two circles meet inside the block, what is left is
-/// what both leave. solidcore refuses those.
+/// what both leave. solidcore refuses those. A round wider than the faces `width` wide alone keeps their far
+/// edge (PF7336, where solidcore rolls past): its ball stands `sqrt(r^2 - (r - width)^2)` in along `length`. Where
+/// that is past the block too, no ball holds an edge and it rolls past both.
 #[test]
 fn rounds_of_opposite_edges_that_run_into_each_other_are_right_or_refused() {
     let mut wrong = Wrong::default();
@@ -571,9 +575,11 @@ fn rounds_of_opposite_edges_that_run_into_each_other_are_right_or_refused() {
         let edges = edges_at(&b, &[[length, 0.0, 10.0], [0.0, width, 10.0]]);
         for &r in radii {
             // how far from its own side a corner's circle stands at `t` from the corner's end
+            let kept = (r * r - (r - width.min(r)) * (r - width.min(r))).sqrt();
+            let deep = if kept <= length { kept } else { r };
             let reach = |t: f64| {
                 if t < r {
-                    r - (r * r - (r - t) * (r - t)).sqrt()
+                    (deep - (r * r - (r - t) * (r - t)).sqrt()).max(0.0)
                 } else {
                     0.0
                 }
@@ -1867,7 +1873,8 @@ fn rounds_as_wide_as_a_square_part_leave_the_lens() {
 /// solidcore's #37296, a size table (row `PF9074`): a plate `2 r` thick, all its edges and a fin's
 /// upright rounded `r`, the fin 4 thick, so that past 4 its round runs over the fin's thickness.
 /// The plate is its mid-plane's rectangle swelled by `r`; the fin's round takes 15 times the
-/// corner outside its circle, cut off at the fin's far side.
+/// corner outside its circle, cut off at the fin's far side. Past 4 it keeps that far edge beside the other
+/// picks as alone (PF7336), where solidcore rolls past it: the ball's depth is `sqrt(r^2 - (r - 4)^2)`, not `r`.
 #[test]
 fn a_full_round_beside_a_fin_rounds_it_at_every_size() {
     let mut wrong = Wrong::default();
@@ -1883,7 +1890,11 @@ fn a_full_round_beside_a_fin_rounds_it_at_every_size() {
         let (l, w) = (80.0 - t, 60.0 - t);
         let plate = l * w * t + (l + w) * PI * r * r + 4.0 / 3.0 * PI * r * r * r;
         let wide = r.min(4.0);
-        let fin = 15.0 * summed(0.0, wide, |x| r - (r * r - (r - x) * (r - x)).sqrt());
+        let fin = 15.0
+            * summed(0.0, wide, |x| {
+                let deep = (r * r - (r - wide) * (r - wide)).sqrt();
+                deep - (r * r - (r - x) * (r - x)).sqrt()
+            });
         let want = plate + 1600.0 + 300.0 - fin;
         let mut picks = vec![[-6.0, 10.0, t + 12.0]];
         for (x, y) in [(-40.0, -30.0), (40.0, -30.0), (40.0, 30.0), (-40.0, 30.0)] {

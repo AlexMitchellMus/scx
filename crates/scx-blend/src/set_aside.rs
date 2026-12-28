@@ -112,8 +112,22 @@ pub(crate) fn cut(
     tool: &Brep,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<NoItems>>, BooleanError> {
+    cut_of(body, &|e| e == edge, tool, cx)
+}
+
+/// [`cut`] from the solid the `picked` edges are on.
+///
+/// # Errors
+///
+/// The Boolean's.
+pub(crate) fn cut_of(
+    body: &Brep,
+    picked: &impl Fn(EdgeId) -> bool,
+    tool: &Brep,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<NoItems>>, BooleanError> {
     let op = BooleanOp::Subtract;
-    let parts = match in_the_way(body, &|e| e == edge, &[tool], cx)? {
+    let parts = match in_the_way(body, picked, &[tool], cx)? {
         Way::Clear => return boolean(body, tool, op, cx).map(Some),
         Way::Held => return Ok(None),
         Way::Aside(parts) => parts,

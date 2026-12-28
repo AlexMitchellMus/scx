@@ -13,7 +13,7 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, Size, blend_with};
 use scx_brep::op::WarningKind;
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Scope};
@@ -86,9 +86,36 @@ fn rounded_top([l, w, h]: [f64; 3], r: f64) -> f64 {
     l * w * (h - r).max(0.0) + long * short * (r - low) + 2.0 * (long + short) * root + 4.0 * square
 }
 
+/// The volume of a block `h` high whose four top edges are rounded by `r > h`, each round keeping the foot
+/// below it (PF7336): `u` over the balls' centres a side stands `m - sqrt(r^2 - u^2)` in, `m` its value at the foot.
+fn kept_top([l, w, h]: [f64; 3], r: f64) -> f64 {
+    let low = r - h;
+    let m = (r * r - low * low).sqrt();
+    let root = PI * r * r / 4.0 - 0.5 * (low * m + r * r * fmath::asin(low / r));
+    let inset = m * h - root;
+    let square =
+        (m * m + r * r) * h - 2.0 * m * root - (fmath::powi(r, 3) - fmath::powi(low, 3)) / 3.0;
+    l * w * h - 2.0 * (l + w) * inset + 4.0 * square
+}
+
+/// The edges rounded by `r`, past any far edge.
+fn rolled(b: &Brep, edges: &[scx_brep::EdgeId], r: f64) -> Result<Brep, InsertError> {
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let past = BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
+    with_cx(|cx| blend_with(b, &[ask], &past, cx)).map(|d| d.done.body)
+}
+
 /// The top edges of a block blended at the size that takes the top whole, a part per billion and
 /// a few resolutions under it: a ridge (30 x 20) or an apex (30 x 30). Chamfers of `s` keep
-/// `L W H - s^2 (L + W) + 4 s^3 / 3`, rounds [`rounded_top`].
+/// `L W H - s^2 (L + W) + 4 s^3 / 3`, rounds [`rounded_top`]. Rounds wider than the block is high are asked to roll
+/// past its foot; keeping it, as asked by nothing, they leave [`kept_top`].
 #[test]
 fn blends_that_take_a_top_whole_build_its_ridge_or_apex() {
     let mut cases = Cases::default();
@@ -115,8 +142,13 @@ fn blends_that_take_a_top_whole_build_its_ridge_or_apex() {
             let made = if chamfered {
                 chamfer(&b, &top, size)
             } else {
-                round(&b, &top, size)
+                rolled(&b, &top, size)
             };
+            if !chamfered && size > h {
+                let by = 1e-8 + 1e-12 * l * w;
+                let what = format!("kept {dims:?} off {off:e}");
+                cases.built(&what, round(&b, &top, size), kept_top(dims, size), by);
+            }
             let kind = if chamfered { "chamfer" } else { "round" };
             // built at the limit, a radius within the resolution of it is off by that much
             let by = 1e-8 + off.abs() * (l + w) * 2.0 * s / want;
