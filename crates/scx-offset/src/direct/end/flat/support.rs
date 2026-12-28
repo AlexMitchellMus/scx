@@ -266,9 +266,11 @@ impl Wall {
     /// Whether what stands past the plane `side`, `left` high, is known to be thinner than
     /// `zone`. What is exactly as high stays. `left` encloses the height of the numbers as
     /// stored, and the plane asked for was rounded when it was stored: a height of `zone` can
-    /// read an ulp less. So the roundoff of the points the height is read from, along the
-    /// plane's normal, counts for what stays: a turn and a shift round each coordinate six
-    /// times, by half an ulp. How far the points lie along the plane does not matter.
+    /// read an ulp less. So a pad for the roundoff of the points the height is read from counts
+    /// for what stays. It is a cautious choice, six half ulps of each coordinate's share along
+    /// the normal, and no bound for any chain of moves: the final coordinates do not show what
+    /// was rounded before it cancelled. A shift in a coordinate the normal has no part in adds
+    /// nothing; on a turned plane a shift along the plane can widen the pad.
     pub(super) fn thinner(&self, left: Ivl, (q, n): Side, caps: [Side; 2], zone: f64) -> bool {
         let size = |x: Point3| (n.x * x.x).abs() + (n.y * x.y).abs() + (n.z * x.z).abs();
         let points = [self.o, q, caps[0].0, caps[1].0];
