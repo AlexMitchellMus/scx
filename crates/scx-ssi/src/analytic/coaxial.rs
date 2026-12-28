@@ -30,9 +30,11 @@
 use core::f64::consts::TAU;
 
 use scx_num::certified::gamma;
+use scx_num::eft::{two_prod, two_sum, two_sum_error};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -42,6 +44,10 @@ use super::Contact::{self, Tangent, Transversal};
 use super::clip::{Axes, Clip, Part, Raw, Shape, step_bounds};
 use super::overlap::{Map1, Span1, apart_angle, lifts, rectangles, spans};
 use super::{Intersection, Places, ThinLens};
+
+/// The reference radius, in mm, from which a cone's meridian starts at its extent instead
+/// ([`Revolution::start`]): about a kilometre. A sum under it loses less than 2.4e-10 of a radius.
+const FAR_REFERENCE: f64 = 1_048_576.0;
 
 /// A surface of revolution's form, in its own axes (z times the sense).
 #[derive(Clone, Copy, Debug)]
@@ -127,6 +133,29 @@ impl Revolution {
         })
     }
 
+    /// The point `(rho, height)` a cone's meridian is read from: where its reference radius `r`
+    /// is, but the narrow end of its extent where `r` is large ([`FAR_REFERENCE`]). A flat cone
+    /// far from its reference circle has walls of ordinary size, and a crossing there read from
+    /// that circle is `r` less a number as large: at 1e11 it was 3.6e-5 off. The radius at the end
+    /// is formed without that loss.
+    fn start(&self, r: f64, k: f64) -> [f64; 2] {
+        if r < FAR_REFERENCE {
+            return [r, 0.0];
+        }
+        let rho = |h: f64| {
+            let (fall, lost) = two_prod(k, h);
+            let (sum, rest) = two_sum(r, fall);
+            [sum + (rest + lost), h]
+        };
+        let [p, q] = self.heights.map(rho);
+        let narrow = if q[0].abs() < p[0].abs() { q } else { p };
+        if narrow[0].abs() < r {
+            narrow
+        } else {
+            [r, 0.0]
+        }
+    }
+
     /// Its meridian in an axis's half-plane, its own axis at height `h0` there and running
     /// `dir` (`+-1`) times that axis.
     fn meridian(&self, h0: f64, dir: f64) -> Meridian {
@@ -143,8 +172,9 @@ impl Revolution {
                 // rho = r + k dir (h - h0), run towards rho growing.
                 let ks = k * dir;
                 let n = fmath::hypot(1.0, ks);
+                let [rho, h] = self.start(r, k);
                 Meridian::Line {
-                    p: Point2::new(r, h0),
+                    p: Point2::new(rho, h0 + dir * h),
                     u: Vec2::new(ks.abs() / n, ks.signum() / n),
                     apex: Some(Point2::new(0.0, h0 - r / ks)),
                     heights,
@@ -178,6 +208,28 @@ enum Meridian {
     /// The circle about `c` of radius `r`: a ball's (`contact` false) or a torus's tube
     /// (`contact` true, module docs).
     Circle { c: Point2, r: f64, contact: bool },
+}
+
+impl Meridian {
+    /// How far the point `q` stands off it, at most, with what storing it rounds: not a number
+    /// where that is not bounded.
+    fn off(&self, q: Point2) -> f64 {
+        let from = |p: Point2| [Ivl::difference(q.x, p.x), Ivl::difference(q.y, p.y)];
+        let size = |p: Point2| p.x.abs() + p.y.abs();
+        match *self {
+            Self::Line { p, u, .. } => {
+                let [x, y] = from(p);
+                // `u` is a unit vector to a few roundings, which count over the length from `p`
+                (y.times_point(u.x) - x.times_point(u.y)).mag()
+                    + 8.0 * f64::EPSILON * (x.mag() + y.mag())
+                    + f64::EPSILON * size(p)
+            }
+            Self::Circle { c, r, .. } => {
+                let [x, y] = from(c);
+                ((x.square() + y.square()).sqrt() - Ivl::from(r)).mag() + f64::EPSILON * size(c)
+            }
+        }
+    }
 }
 
 /// Where two meridians meet.
@@ -232,6 +284,34 @@ fn meet(m1: &Meridian, m2: &Meridian, tol: f64, slack: f64, depth: Depth) -> Opt
 fn one_within(m1: &Meridian, m2: &Meridian, tol: f64) -> bool {
     // Only coincidence is asked: no lens is read, so its depth rule is immaterial.
     matches!(meet(m1, m2, tol, tol, Depth::Reach), Some(Meet::Coincident))
+}
+
+/// Whether two lines stay more than `slack` apart over the heights both extents share, one on the
+/// same side of the other all along: their gap is linear in the height.
+fn clear(m1: &Meridian, m2: &Meridian, slack: f64) -> bool {
+    let (
+        Meridian::Line {
+            p: p1,
+            u: u1,
+            heights: h1,
+            ..
+        },
+        Meridian::Line {
+            p: p2,
+            u: u2,
+            heights: h2,
+            ..
+        },
+    ) = (*m1, *m2)
+    else {
+        return false;
+    };
+    let rho = |p: Point2, u: Vec2, h: f64| p.x + u.x * (h - p.y) / u.y;
+    let square = u1.y.abs().min(u2.y.abs());
+    let gaps =
+        [h1[0].max(h2[0]), h1[1].min(h2[1])].map(|h| (rho(p1, u1, h) - rho(p2, u2, h)) * square);
+    // (a gap that is not a number is neither)
+    gaps.iter().all(|&g| g > slack) || gaps.iter().all(|&g| g < -slack)
 }
 
 /// Two lines: one over the heights both extents share, or crossing at a point.
@@ -1273,6 +1353,45 @@ struct OnAxis {
     wall: f64,
     /// How far the snap moves a point of `b`, at most.
     delta: f64,
+    /// How far a circle read on the shared axis may stand from `b`'s own surface, at most, over
+    /// its extent grown by the tolerance ([`Clip`] keeps a circle so far past it).
+    off_wall: f64,
+}
+
+impl OnAxis {
+    /// How far a transversal circle read on the shared axis stands off either wall as stored, at
+    /// most: what the snap moved `b`, and `built`, how far the circle as stored stands off the
+    /// meridians. The snap is read of the difference of the two origins, never of the origins: far
+    /// along the axis these are large, and take no part in how far apart the axes are.
+    ///
+    /// `None` where the axes are one: the snap is no more than what storing the origins and the
+    /// axis rounds square to it, and both it and `built` a thousandth of the tolerance at most. A
+    /// rounding larger than that is told as any other distance. A touch's circle is not told yet
+    /// (row PF10202).
+    fn stands_off(&self, a: &Revolution, b: &Revolution, built: f64, tol: f64) -> Option<Length> {
+        let apart = b.axes.o - a.axes.o;
+        let local = f64::EPSILON * (apart.length() + a.reach + b.reach);
+        // The spacing of each coordinate, as far as it moves the axis square to itself.
+        let (p, q, z) = (a.axes.o, b.axes.o, self.axis.z);
+        let [x, y, w] =
+            [(p.x, q.x), (p.y, q.y), (p.z, q.z)].map(|(p, q)| f64::EPSILON * (p.abs() + q.abs()));
+        let z = Vec3::new(z.x.abs(), z.y.abs(), z.z.abs());
+        let square = Vec3::new(y * z.z + w * z.y, w * z.x + x * z.z, x * z.y + y * z.x);
+        let least = tol / 1024.0;
+        let one = (2.0 * square.length() + 8.0 * local).min(least);
+        (self.off_wall > one || built > least)
+            .then(|| Length::from_mm(self.off_wall + built + 8.0 * local))
+    }
+}
+
+/// How far the stored `sum` stands off `o + d`, at most.
+fn sum_error(o: Point3, d: Vec3, sum: Point3) -> f64 {
+    let lost = Vec3::new(
+        two_sum_error(o.x, d.x, sum.x),
+        two_sum_error(o.y, d.y, sum.y),
+        two_sum_error(o.z, d.z, sum.z),
+    );
+    lost.length() + f64::EPSILON * d.length()
 }
 
 /// Where a sphere's centre sits on an axis: its height and its distance off.
@@ -1381,6 +1500,7 @@ fn shared(a: &Revolution, b: &Revolution, tol: f64) -> Option<OnAxis> {
                 meridians: [a.meridian(0.0, 1.0), b.meridian(h, dir)],
                 wall,
                 delta,
+                off_wall: wall.max(off + tilt * (b.reach + tol)),
             };
             // One wall, its radii's difference in it; any other pair is read as before. The snap
             // slides `b`'s wall along the axis too: by the tilt times the radius at the rims, and
@@ -1407,6 +1527,9 @@ fn shared(a: &Revolution, b: &Revolution, tol: f64) -> Option<OnAxis> {
         meridians: [ma, mb],
         wall: delta,
         delta,
+        // a ball moved onto the axis, and its circle by as much again in the seam's plane
+        // ([`ball_meridian`])
+        off_wall: 2.0 * delta,
     })
 }
 
@@ -1516,8 +1639,25 @@ pub(super) fn coaxial_lens(
     let clip = Clip::new(pa, pb, tol);
     let mut raws = Vec::new();
     let mut touches = Vec::new();
+    // How far the crossings' circles as stored stand off either meridian, at most: the radius and
+    // height found, and what storing the centre and the radius rounds.
+    let mut built = 0.0_f64;
     for (q, contact) in points {
         let c = axis.o + axis.z * q.y;
+        if contact == Transversal {
+            // Past the tolerance off a wall's meridian, or not bounded, it is no crossing of these
+            // walls. What the place itself rounds is told, however far out.
+            let off = ma.off(q).max(mb.off(q));
+            if off.is_nan() || off > tol {
+                // two walls all but parallel cross far away, in no bounded place
+                if clear(&ma, &mb, tol + on.delta) {
+                    continue;
+                }
+                return Closed::General;
+            }
+            let stored = sum_error(axis.o, axis.z * q.y, c) + 4.0 * f64::EPSILON * q.x.abs();
+            built = built.max(off + stored);
+        }
         if q.x <= tol {
             touches.push(c);
         } else {
@@ -1533,6 +1673,15 @@ pub(super) fn coaxial_lens(
     let (mut curves, mut out) = (Vec::new(), Vec::new());
     if clip.clip(raws, &mut curves, &mut out).is_none() {
         return Closed::General;
+    }
+    if let Some(stand) = on.stands_off(&ra, &rb, built, tol) {
+        if !stand.mm().is_finite() {
+            return Closed::General;
+        }
+        for c in curves.iter_mut().filter(|c| c.contact == Transversal) {
+            c.near = stand;
+            c.on_surfaces = Some(stand);
+        }
     }
     for p in touches {
         clip.point(p, Tangent, &mut out);

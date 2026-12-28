@@ -5,6 +5,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use scx_curve::Curve;
+use scx_num::eft::{two_prod, two_sum};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -530,5 +532,232 @@ fn a_flat_cone_near_a_cylinders_end_is_not_told_apart() {
     for (s, se, t, te) in [(&a, &ae, &b, &be), (&b, &be, &a, &ae)] {
         let got = kind(&intersect(s, se, t, te, [Accuracy::ZERO; 2], res));
         assert!(got != Kind::Empty, "{got:?}");
+    }
+}
+
+/// PF10961 (PR #1071): a post of radius 10 whose axis stands `d` off the axis of the wall it
+/// crosses, a cone of 45 degrees (`rho + h = 26.25`) or a ball of radius 12. The crossing rises
+/// and falls round the axis, and the circle given for it is off one of the walls: it states at
+/// least how far, and no more than the offset asks for. How far out the two stand, along their
+/// axis or square to it, changes nothing: a rounding of the place that is not theirs is not in it.
+/// Two axes that are one give a circle that states nothing.
+///
+/// The distances are read of the circle's centre and radius from the walls' origins, whose
+/// differences are exact: no place of a point enters them.
+#[test]
+fn a_circle_of_two_axes_that_differ_states_how_far_it_stands_off_the_walls() {
+    let turn = core::f64::consts::TAU;
+    let t = Accuracy::new(mm(1e-7)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let unit = |v: Vec3| v * (1.0 / v.length());
+    let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
+    let lean = (
+        unit(Vec3::new(1.0, 2.0, 3.0)),
+        unit(Vec3::new(3.0, 0.0, -1.0)),
+    );
+    let far = f64::from(1_u32 << 31);
+    let at = Point3::new;
+    // the axis, the seams' direction and the wall's origin; whether the post is shifted along the
+    // seam or square to it
+    let places = [
+        ((z, x), at(0.0, 0.0, 0.0)),
+        ((z, x), at(1e5, -7e4, 3e4)),
+        ((z, x), at(0.0, far, 0.0)),
+        ((y, x), at(0.0, far, 0.0)),
+        ((y, x), at(50.0, far, 0.0)),
+        ((y, x), at(-0.3, -far, 7.1)),
+        (lean, at(0.0, 0.0, 0.0)),
+        (lean, at(1e5, -7e4, 3e4)),
+        (lean, Point3::ORIGIN + lean.0 * far),
+    ];
+    for ((z, x), o) in places {
+        let round = f64::EPSILON * o.to_vec().length();
+        for (d, along) in [0.0, 1e-9, 1e-7, 4e-6, 9e-6]
+            .into_iter()
+            .flat_map(|d| [(d, true), (d, false)])
+        {
+            let from = o + if along { x } else { z.cross(x) } * d;
+            let post = Cylinder::new(Frame::new(from, z, x).unwrap(), mm(10.0), Sense::Forward);
+            let post = Surface::Cylinder(post.unwrap());
+            let pe = ext([0.0, turn * 10.0], [0.0, 17.0]);
+            let foot = Frame::new(o, z, x).unwrap();
+            let half = -core::f64::consts::FRAC_PI_4;
+            let cone = Cone::new(foot, mm(26.25), half, Sense::Forward).unwrap();
+            let ball = Sphere::new(foot, mm(12.0), Sense::Forward).unwrap();
+            let walls = [
+                (Surface::Cone(cone), ext([0.0, 1.0], [0.0, 17.0]), 1.0),
+                (Surface::Sphere(ball), ext([0.0, 1.0], [0.0, 1.0]), 2.0),
+            ];
+            // how far the axes stand apart as stored
+            let apart = z.cross(from - o).length();
+            for (wall, we, most) in &walls {
+                for (a, ae, b, be) in [(&post, &pe, wall, we), (wall, we, &post, &pe)] {
+                    let tag = format!("{o:?} {z:?} {d:e} {along} {most}");
+                    let Closed::Solved(Intersection::Pieces { curves, .. }) =
+                        intersect(a, ae, b, be, [t, t], res)
+                    else {
+                        panic!("{tag}: no circle")
+                    };
+                    assert!(!curves.is_empty(), "{tag}");
+                    for c in &curves {
+                        let Curve::Circle(k) = &c.curve else {
+                            panic!("{tag}: {:?}", c.curve)
+                        };
+                        let (f, r) = (k.frame(), k.radius().mm());
+                        let off = |i: u32| {
+                            let s = turn * f64::from(i) / 64.0;
+                            let round =
+                                f.x().as_vec() * fmath::cos(s) + f.y().as_vec() * fmath::sin(s);
+                            let p = |c: Point3| (f.origin() - c) + round * r;
+                            let split = |w: Vec3| {
+                                let h = w.dot(z);
+                                (h, (w - z * h).length())
+                            };
+                            let (h, rho) = split(p(o));
+                            let wall = if *most > 1.0 {
+                                p(o).length() - 12.0
+                            } else {
+                                (rho + h - 26.25) * core::f64::consts::FRAC_1_SQRT_2
+                            };
+                            wall.abs().max((split(p(from)).1 - 10.0).abs())
+                        };
+                        let off = (0..64).map(off).fold(0.0, f64::max);
+                        let near = c.near.mm();
+                        if near == 0.0 {
+                            assert_eq!(c.on_surfaces, None, "{tag}");
+                            // at most the spacing of the place, as of any closed form
+                            assert!(off <= round.min(1e-8) + 1e-13, "{tag}: {off:e}");
+                        } else {
+                            assert_eq!(c.on_surfaces, Some(c.near), "{tag}");
+                            assert!(off <= near + 1e-13, "{tag}: {off:e} past {near:e}");
+                            assert!(apart > 0.0 || round > 1e-8, "{tag}: {near:e}");
+                            assert!(near <= most * apart + round + 1e-12, "{tag}: {near:e}");
+                        }
+                        // the whole numbers of these heights are stored as they are
+                        if *most == 1.0 && z == Vec3::Y {
+                            assert!((near - d).abs() <= 1e-3 * d, "{tag}: {near:e}");
+                        }
+                        // so is the offset along X of a pair 2^31 out along Y
+                        if *most == 1.0 && z == Vec3::Z && o.y > 1e9 && along && d > 1e-8 {
+                            assert!((near - d).abs() <= 1e-3 * d, "{tag}: {near:e}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// PF10961 (PR #1071): a cone all but flat (a slope of 10000), its reference radius from 30 up to
+/// 1e11 while the piece of it asked about has radii from 1 to 22, against a ball of radius 12 or a
+/// post of radius 10 that stands `d` off its axis. The circle's radius is no reference radius less
+/// a number as large: the circle stands on both walls to within what it states, and to within 1e-8
+/// where it states nothing. Read from the reference circle it was 3.6e-5 off the ball at 1e11.
+#[test]
+fn a_circle_on_a_flat_cone_far_from_its_reference_circle_is_on_both_walls() {
+    let turn = core::f64::consts::TAU;
+    let t = Accuracy::new(mm(1e-7)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let half = fmath::atan(-10000.0);
+    let k = -fmath::tan(half);
+    for r in [30.0, 1e5, 1e9, 1e11] {
+        let cone = Cone::new(up([0.0; 3]), mm(r), half, Sense::Forward).unwrap();
+        let cone = Surface::Cone(cone);
+        let ce = ext([0.0, 1.0], [(r - 22.0) / k, (r - 1.0) / k]);
+        for d in [0.0, 1e-9, 1e-7] {
+            let h = (r - 10.0) / k - 1.0;
+            let ball = Sphere::new(up([d, 0.0, h]), mm(12.0), Sense::Forward).unwrap();
+            let post = Cylinder::new(up([d, 0.0, h]), mm(10.0), Sense::Forward).unwrap();
+            let others = [
+                (Surface::Sphere(ball), ext([0.0, 1.0], [0.0, 1.0]), true),
+                (
+                    Surface::Cylinder(post),
+                    ext([0.0, turn * 10.0], [0.0, 2.0]),
+                    false,
+                ),
+            ];
+            for (wall, we, is_ball) in &others {
+                for (a, ae, b, be) in [(&cone, &ce, wall, we), (wall, we, &cone, &ce)] {
+                    let tag = format!("{r:e} {d:e} {is_ball}");
+                    let Closed::Solved(Intersection::Pieces { curves, .. }) =
+                        intersect(a, ae, b, be, [t, t], res)
+                    else {
+                        panic!("{tag}: no circle")
+                    };
+                    assert!(!curves.is_empty(), "{tag}");
+                    for c in &curves {
+                        let Curve::Circle(circle) = &c.curve else {
+                            panic!("{tag}: {:?}", c.curve)
+                        };
+                        let (o, radius) = (circle.frame().origin(), circle.radius().mm());
+                        // the axes are parallel: the circle is farthest off a wall at +X or -X
+                        let on_x = [o.x + radius, o.x - radius];
+                        let other = on_x.map(|x| {
+                            if *is_ball {
+                                fmath::hypot(x - d, o.z - h) - 12.0
+                            } else {
+                                (x - d).abs() - 10.0
+                            }
+                        });
+                        // the cone's own radius at that height, its products and sums exact
+                        let (fall, lost) = two_prod(-k, o.z);
+                        let (rho, rest) = two_sum(r, fall);
+                        let on_cone =
+                            on_x.map(|x| ((x.abs() - rho) - (rest + lost)) / fmath::hypot(1.0, k));
+                        let off = other
+                            .into_iter()
+                            .chain(on_cone)
+                            .fold(0.0, |m: f64, x| m.max(x.abs()));
+                        let near = c.near.mm();
+                        let stated = if near == 0.0 {
+                            assert_eq!(c.on_surfaces, None, "{tag}");
+                            1e-8
+                        } else {
+                            assert_eq!(c.on_surfaces, Some(c.near), "{tag}");
+                            near
+                        };
+                        assert!(off <= stated + 1e-13, "{tag}: {off:e} past {near:e}");
+                        assert!(near <= 2.0 * d + 1e-7, "{tag}: {near:e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// PF10961 (PR #1071): a post of radius 10 through the top of a ball so large that its own radius
+/// rounds. The circle states how far it may stand off the ball; where that is past the tolerance it
+/// is not given, and the general route has the pair.
+#[test]
+fn a_circle_on_a_ball_too_large_to_place_it_is_left_to_the_general_route() {
+    let turn = core::f64::consts::TAU;
+    let t = Accuracy::new(mm(1e-7)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let post = Cylinder::new(up([0.0, 0.0, -1.0]), mm(10.0), Sense::Forward).unwrap();
+    let post = Surface::Cylinder(post);
+    let pe = ext([0.0, turn * 10.0], [0.0, 2.0]);
+    for (r, given) in [(1e3, true), (1e9, true), (1e12, false)] {
+        let ball = Sphere::new(up([0.0, 0.0, -r]), mm(r), Sense::Forward).unwrap();
+        let ball = Surface::Sphere(ball);
+        let be = ext([0.0, 1.0], [0.0, 1.0]);
+        for (a, ae, b, be) in [(&post, &pe, &ball, &be), (&ball, &be, &post, &pe)] {
+            match intersect(a, ae, b, be, [t, t], res) {
+                Closed::Solved(Intersection::Pieces { curves, .. }) if given => {
+                    assert!(!curves.is_empty(), "{r:e}");
+                    for c in &curves {
+                        let Curve::Circle(circle) = &c.curve else {
+                            panic!("{r:e}: {:?}", c.curve)
+                        };
+                        // how far the ball's top falls at the post's wall, less the circle's height
+                        let fall = 100.0 / (r + (r * r - 100.0).sqrt());
+                        let off = (circle.frame().origin().z + fall).abs();
+                        assert_eq!(circle.radius().mm(), 10.0, "{r:e}");
+                        assert!(off <= c.near.mm().max(1e-8), "{r:e}: {off:e}");
+                    }
+                }
+                Closed::General if !given => {}
+                other => panic!("{r:e}: {other:?}"),
+            }
+        }
     }
 }

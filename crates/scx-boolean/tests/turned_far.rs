@@ -7,6 +7,8 @@
 //!   `R^3 (2 pi / 3 - 8 / 9)`. A cut of them builds where they stand off the touch by no more than
 //!   the ball's radius rounds; past that it is refused by name (rows PF10301, PF10309).
 //! - Two bars of radius `r` whose axes cross square: `16 r^3 / 3` (Steinmetz).
+//!
+//! And a post and a cone whose axes stand less than the resolution apart (row PF10961).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -14,8 +16,9 @@ use core::f64::consts::PI;
 
 use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
-use scx_brep::{Brep, Document, Entity, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, Entity, FaceId};
 use scx_check::{Finding, Findings};
+use scx_curve::Curve;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim};
@@ -24,6 +27,7 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_testkit::bodies::made;
 
 /// A place turned by a 3-4-5 and a 5-12-13 angle, or upright.
@@ -576,6 +580,100 @@ fn a_block_with_a_side_through_the_touch_or_clear_of_it_is_cut_as_stored() {
             for (op, want) in [(BooleanOp::Intersect, common), (BooleanOp::Union, join)] {
                 let what = format!("{gap} {op:?} {proofs:?}");
                 assert_eq!(built(pair, op, proofs, want, &what), "", "{what}");
+            }
+        }
+    }
+}
+
+/// PF10961 (PR #1071): what a post of radius 10 whose axis stands `d` off a cone's shares with it,
+/// and what the cone leaves of it: near and 1e5 out, upright and turned, and 2^28 and 2^31 up
+/// their axes, where the places' own spacing, up to 4.8e-7, says nothing of how far the axes stand
+/// apart. Their walls cross in a ring that rises and falls by `d` times the cone's slope; up to
+/// the resolution it is built as a circle, and its edge states how far that stands off the walls.
+/// The common volume is `V0 - pi r s d^2 / 2` for the slope `s` in height per radius, the rest of
+/// order `d^4`.
+#[test]
+fn a_post_beside_a_cones_axis_states_how_far_its_rim_stands_off() {
+    let doc = Document::default();
+    let v0 = PI * (100.0 * 16.25 + 0.25 * (100.0 + 92.5 + 9.25 * 9.25));
+    let high = |e: u32| {
+        let o = Point3::new(0.0, 0.0, f64::from(1_u32 << e));
+        Frame::from_axes(o, Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap()
+    };
+    // each place, whether the post is moved along the seams or square to them, how far apart the
+    // numbers square to the axis are, and 32 of those along it
+    for (name, at, seam, slack, up) in [
+        ("near", place(false, 0.0), false, 1e-13, 0.0),
+        ("near turned", place(true, 0.0), true, 1e-13, 0.0),
+        ("far", place(false, 1e5), false, 1e-10, 0.0),
+        ("far turned", place(true, 1e5), true, 1e-10, 0.0),
+        ("high", high(28), true, 1e-13, 2e-6),
+        ("higher", high(31), false, 1e-13, 1.6e-5),
+    ] {
+        let axes = |o: [f64; 3]| {
+            let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+            frame(&at, o, z, x)
+        };
+        // The cone reaches below the post's bottom: their flats are not in one plane.
+        let cone = made::cone(
+            &axes([0.0, 0.0, -1.0]),
+            [mm(27.25), mm(9.25)],
+            mm(18.0),
+            &doc,
+        );
+        let cone = cone.unwrap().body;
+        for d in [0.0, 1e-7, 4e-6, 7e-6, 9e-6] {
+            let (dx, dy) = if seam { (d, 0.0) } else { (0.0, d) };
+            let post = made::cylinder(&axes([dx, dy, 0.0]), mm(10.0), mm(17.0), &doc);
+            let post = post.unwrap().body;
+            let common = v0 - 5.0 * PI * d * d;
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for (op, want) in [
+                    (BooleanOp::Intersect, common),
+                    (BooleanOp::Subtract, 1700.0 * PI - common),
+                ] {
+                    let what = format!("{name} {d:e} {op:?} {proofs:?}");
+                    let (body, _, found) = result([&post, &cone], op, proofs, want, &what);
+                    assert!(found.is_clean(), "{what}: {found:?}");
+                    let rims: Vec<_> = (body.edges())
+                        .filter(|e| {
+                            let on = |cone: bool| {
+                                e.fins()
+                                    .any(|f| match body.face(f.face).unwrap().surface() {
+                                        Surface::Cone(_) => cone,
+                                        Surface::Cylinder(_) => !cone,
+                                        _ => false,
+                                    })
+                            };
+                            on(true) && on(false)
+                        })
+                        .collect();
+                    assert!(!rims.is_empty(), "{what}");
+                    for e in rims {
+                        let EdgeShape::Curve {
+                            curve: Curve::Circle(k),
+                            ..
+                        } = e.shape()
+                        else {
+                            panic!("{what}: a rim that is no circle")
+                        };
+                        // read from its centre: a point's own place is rounded far out
+                        let (c, r) = (at.to_local(k.frame().origin()), k.radius().mm());
+                        let mut off = 0.0_f64;
+                        for i in 0..64 {
+                            let t = 2.0 * PI * f64::from(i) / 64.0;
+                            let (x, y) = (c.x + r * fmath::cos(t), c.y + r * fmath::sin(t));
+                            let wall = fmath::hypot(x - dx, y - dy) - 10.0;
+                            let slope = fmath::hypot(x, y) + c.z - 26.25;
+                            off = off.max(wall.abs()).max(slope.abs() * 0.5_f64.sqrt());
+                        }
+                        let said = e.accuracy().map_or(0.0, |a| a.acc.length().mm());
+                        assert!(off <= said + slack, "{what}: {off:e} off, {said:e} stated");
+                        assert!(off >= 0.7 * d - slack, "{what}: {off:e} off");
+                        // the build adds the spacing of its places, 32 of them
+                        assert!(said <= 1e-5 + up, "{what}: {said:e} stated");
+                    }
+                }
             }
         }
     }

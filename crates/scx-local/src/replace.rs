@@ -3092,8 +3092,9 @@ pub(crate) struct Sampled {
     curves: Vec<(Arc<NurbsCurve<3>>, Taken)>,
     /// The edges whose new curve is one of `curves` (or joined from them), with its record.
     edges: BTreeMap<EdgeId, Taken>,
-    /// The edges on the closed form's line of a touch that stands off its walls
-    /// ([`IntersectionCurve::near`]): each records how far, read of its stored line ([`line_off`]).
+    /// The edges on the closed form's line of a touch, or circle of a crossing, that stands off its
+    /// walls ([`IntersectionCurve::near`]): each records how far, read of its stored curve
+    /// ([`line_off`]).
     touches: BTreeSet<EdgeId>,
     /// The marks of decided sections with no branch: what they decided (that the surfaces
     /// do not cross there) is on no edge, so the operation's result records it.
@@ -5273,7 +5274,7 @@ impl Work<'_, '_> {
             // farther off than a trace may be, is traced: a crossing's edges here record only
             // what is traced.
             Closed::Solved(Intersection::Pieces { curves, points })
-                if touch || curves.iter().all(|c| self.direct_section(c, [&sa, &sb])) =>
+                if touch || self.crossings_hold(&curves, [&sa, &sb])? =>
             {
                 let only_points = curves.is_empty() && !points.is_empty();
                 Ok(NewCurve::Pieces(curves, only_points))
@@ -5283,26 +5284,30 @@ impl Work<'_, '_> {
         }
     }
 
-    /// Two surfaces of revolution can count as coaxial for the section
-    /// but not for lifting its circle onto both walls. A crossing that
-    /// misses either wall must be traced, just like a declared near pair.
-    /// Leave touches and chart cuts to their usual readers.
-    fn direct_section(&self, piece: &IntersectionCurve, walls: [&Surface; 2]) -> bool {
-        if piece.near != Length::ZERO {
-            return false;
+    /// Whether `curves` can be the section as they stand: each on both walls, or a circle that two
+    /// walls of revolution on nearly one axis cross near and not in, its edge recording how far it
+    /// stands off `walls` ([`Sampled::touches`]). One farther off than a fitted curve may stand is
+    /// not: the crossing rises and falls round the axis, and is traced.
+    // perf: one certified curve-surface gap per wall of each such circle, and again of the run its
+    // edge keeps.
+    fn crossings_hold(
+        &mut self,
+        curves: &[IntersectionCurve],
+        walls: [&Surface; 2],
+    ) -> Result<bool, LocalError> {
+        for c in curves.iter().filter(|c| c.near != Length::ZERO) {
+            let circle = c.contact == analytic::Contact::Transversal
+                && matches!(c.curve, Curve::Circle(_))
+                && c.on_surfaces == Some(c.near);
+            if !circle
+                || self.sampled.is_none()
+                || c.near > self.res.approx()
+                || line_off((&c.curve, c.span), &walls, self.res, self.budget, self.stop)?.is_none()
+            {
+                return Ok(false);
+            }
         }
-        if piece.contact != analytic::Contact::Transversal
-            || !matches!(piece.curve, Curve::Circle(_))
-            || walls.iter().any(|s| matches!(s, Surface::Plane(_)))
-        {
-            return true;
-        }
-        !walls.into_iter().any(|s| {
-            matches!(
-                pcurve_standing(&piece.curve, s, piece.span, self.res),
-                Err(PcurveError::Inexact { .. } | PcurveError::NotOnSurface { .. })
-            )
-        })
+        Ok(true)
     }
 
     /// Whether a closed form's curve is a touch read no farther off its walls than a fitted

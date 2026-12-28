@@ -506,6 +506,53 @@ pub(crate) enum Dangling {
     Refused,
 }
 
+/// How many sections [`far_faces`] pays for at once.
+const FAR_BLOCK: usize = 64;
+
+/// The faces of `a`, then of `b`, with a section that stands more than `half` (half the
+/// coincidence) off one of its two walls and stands for their crossing: a side of one of them
+/// ([`FaceFace::far_sides`]), or the circle of two walls of revolution on nearly one axis, which
+/// states how far it stands off them (its `near_faces`, row PF10961). No other near section
+/// is read: a touch's line and a crossing's other curves keep the caller's proofs.
+///
+/// The stop is asked at each, and every full block of [`FAR_BLOCK`] is paid for before it is read.
+// perf: what is left over, fewer than one block, is read unpaid: a look at each.
+fn far_faces(
+    ff: &FaceFace,
+    half: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[BTreeSet<FaceId>; 2], BooleanError> {
+    let circle = |s: &crate::faceface::Section| {
+        s.contact == Contact::Transversal
+            && s.near_faces
+            && s.near > half
+            && matches!(s.curve, Curve::Circle(_))
+    };
+    let mut far = [BTreeSet::new(), BTreeSet::new()];
+    let mut left = ff.far_sides.len() + ff.sections.len();
+    // a side's faces, or a section whose predicate is asked once it is paid for
+    let sides = ff.far_sides.iter().map(|&faces| Ok(faces));
+    let sections = ff.sections.iter().map(Err);
+    for (i, entry) in sides.chain(sections).enumerate() {
+        stop.check()?;
+        if i % FAR_BLOCK == 0 && left >= FAR_BLOCK {
+            budget.charge(FAR_BLOCK as u64)?;
+            left -= FAR_BLOCK;
+        }
+        let faces = match entry {
+            Ok(faces) => Some(faces),
+            Err(section) => circle(section).then_some(section.faces),
+        };
+        if let Some([a, b]) = faces {
+            let [of_a, of_b] = &mut far;
+            of_a.insert(a);
+            of_b.insert(b);
+        }
+    }
+    Ok(far)
+}
+
 /// Stage 5 over `ops`, from stages 1 to 4; the dangling cuts of `a`'s faces as `dangling`
 /// says (`b`'s are always dropped: no result keeps `b`'s faces as traced here with a slit).
 #[expect(
@@ -526,7 +573,7 @@ pub(crate) fn imprint(
     b.dangling = dangling;
     b.opened.clone_from(&ff.opened);
     b.crossed.clone_from(&ff.crossed);
-    b.far_sides.clone_from(&ff.far_sides);
+    b.far_faces = far_faces(ff, doc.resolution().approx(), budget, stop)?;
     b.walls = Some(&ff.crossings);
     b.at.reserve(found.points.len());
     b.vertices(found)?;
@@ -851,9 +898,9 @@ struct Build<'a> {
     /// The pairs of leaning cylinders kept as their crossing ([`FaceFace::crossed`]), `a`'s
     /// face first: [`Build::crevice_walls`] reads them as it reads [`Self::opened`].
     crossed: BTreeSet<[FaceId; 2]>,
-    /// The pairs a side of one stands for the section of past half the coincidence off the
-    /// other ([`FaceFace::far_sides`]), `a`'s face first: [`Build::fit_proofs`] reads them.
-    far_sides: Vec<[FaceId; 2]>,
+    /// `a`'s faces, then `b`'s, with a section that stands past half the coincidence off a wall
+    /// ([`far_faces`]): [`Build::fit_proofs`] asks for them.
+    far_faces: [BTreeSet<FaceId>; 2],
     /// The walls decided to cross in two lines: [`Build::lens_apart`] reads the curves they close on.
     walls: Option<&'a OwnCrossings>,
     /// The folds of the decision site `WallsOrder`'s sampled arm ([`Build::paired`]): its
@@ -890,7 +937,7 @@ impl<'a> Build<'a> {
             dropped: BTreeSet::new(),
             opened: BTreeSet::new(),
             crossed: BTreeSet::new(),
-            far_sides: Vec::new(),
+            far_faces: [BTreeSet::new(), BTreeSet::new()],
             walls: None,
             decided: Vec::new(),
         }
@@ -2221,18 +2268,19 @@ impl Build<'_> {
     }
 
     /// How the pcurves fitted on `operand`'s face `f` are proved: the caller's way, but whole where
-    /// a side of the other operand's face stands for their section past half the coincidence off
-    /// `f`. A fit made on its samples states twice the farthest it saw, which for such an edge is
-    /// more than the sum it is held to ([`certified`]; row PF7452: a loft's circle 1e-5 off a
-    /// cone, its fit within 2.5e-5 stated 4.3e-5 and the cone refused).
+    /// a section of `f` stands past half the coincidence off a wall ([`far_faces`]). A fit made on
+    /// its samples states twice the farthest it saw, which for such an edge is more than the sum it
+    /// is held to ([`certified`]; row PF7452: a loft's circle 1e-5 off a cone, its fit within
+    /// 2.5e-5 stated 4.3e-5 and the cone refused).
     // perf: those faces' fits pay their spans' proofs under Sample too.
     fn fit_proofs(&self, operand: scx_brep::Operand, f: FaceId) -> Proofs {
-        let first = operand == Side::A.operand();
-        let far = self
-            .far_sides
-            .iter()
-            .any(|&[a, b]| f == if first { a } else { b });
-        if far { Proofs::Prove } else { self.proofs }
+        let [a, b] = &self.far_faces;
+        let of = if operand == Side::A.operand() { a } else { b };
+        if of.contains(&f) {
+            Proofs::Prove
+        } else {
+            self.proofs
+        }
     }
 
     /// `write`'s loops of `operand`'s face `f` on `surface`. An edge the writer finds off the
@@ -5892,6 +5940,9 @@ mod pole_pass;
 
 #[cfg(test)]
 mod left_off_tests;
+
+#[cfg(test)]
+mod far_faces_tests;
 
 #[cfg(test)]
 mod raised_tests;
