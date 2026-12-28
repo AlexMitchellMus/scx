@@ -91,7 +91,12 @@ impl PlanFile<'_> {
     /// untouched XML. Selection supports specified measurements with local
     /// characteristic items, methods and fixtures. A characteristic group
     /// can stay only if all its members are selected. External rule documents
-    /// remain the caller's responsibility. This never updates signatures.
+    /// remain the caller's responsibility.
+    ///
+    /// This never updates signatures. A change is refused where the root has a `Signature`
+    /// child in QIF's own namespace. No other is recognized: one in the XML signature
+    /// namespace, or deeper in the document, is written as it was and no longer fits what it
+    /// signed. Look for those yourself before an edit.
     ///
     /// The text has no byte order mark, and its XML declaration is the source's: store it in
     /// the encoding that names. The document and the plan keep their identifiers (`QPId`,

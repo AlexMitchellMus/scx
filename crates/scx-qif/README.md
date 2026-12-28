@@ -67,6 +67,10 @@ numeric links and rules for choosing measurement equipment. Rule references
 still name the supplied documents. No rule is evaluated and no document is fetched.
 A selection that would keep a link to something left out is refused.
 
+A change is refused where the root has a `Signature` child in QIF's own namespace. Other
+signatures, such as one in the XML signature namespace, are not recognized: they are written
+as they were and no longer fit. Look for those yourself before an edit.
+
 The document and the plan keep their identifiers through an edit. Results that name the
 plan would find the edited one, so give both new identifiers before you use it beside the
 original.

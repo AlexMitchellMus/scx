@@ -219,8 +219,8 @@ impl RuleReference {
 /// # Errors
 ///
 /// [`ReadError`] for an unreadable plan document, a repeated local number,
-/// invalid identifier, ambiguous field or a link of the plan with an assembly path, which
-/// QIF gives none there. This is not schema validation.
+/// invalid identifier, ambiguous field, or a link of an action or method to a characteristic,
+/// method or resource with an assembly path, which QIF gives none there. This is not schema validation.
 pub fn plan_file<'a>(text: &'a str, options: &ReadOptions) -> Result<PlanFile<'a>, ReadError> {
     if text.len() > options.limits.bytes {
         return Err(ReadError::Xml {
