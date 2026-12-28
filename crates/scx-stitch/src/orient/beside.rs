@@ -42,7 +42,7 @@ use scx_num::units::Resolution;
 
 use super::fill::{connected, is_sheet};
 use super::loose::{Loose, box_floor, place_of};
-use super::{Plan, Unit, finish_defect, label, lost, pay, pay_face, unit_alone};
+use super::{Plan, Unit, finish_defect, label, lost, paid_box, pay, pay_face, unit_alone};
 use crate::error::{NestingPending, StitchError, StitchUnsupported, too_large};
 use crate::report::Left;
 use crate::stitch::Build;
@@ -178,7 +178,9 @@ fn solid_part<'a>(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Cow<'a, Brep>, StitchError> {
-    pay(solid.faces().len(), budget, cx.stop)?;
+    // every slot, one of a face long gone too: the walks pass it, and the table below has a place
+    // for it
+    pay(solid.face_slots(), budget, cx.stop)?;
     if solid.faces().all(|f| two_sided(&f)) {
         return Ok(Cow::Borrowed(solid));
     }
@@ -213,8 +215,7 @@ fn solid_part<'a>(
 fn box_of(b: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Option<Extent3d>, StitchError> {
     let mut bx: Option<Extent3d> = None;
     for f in b.faces() {
-        pay_face(f.record(), budget, stop)?;
-        let Some(own) = f.bounding_box() else {
+        let Some(own) = paid_box(f, budget, stop)? else {
             return Ok(None);
         };
         bx = Some(bx.map_or(own, |b| b.union(own)));
@@ -398,8 +399,7 @@ impl Build<'_> {
             let mut corners = Vec::new();
             for &(f, _) in &u.faces {
                 let face = body.face(f).ok_or_else(lost)?;
-                pay_face(face.record(), budget, stop)?;
-                let own = face.bounding_box().ok_or_else(|| self.face_query(f))?;
+                let own = paid_box(face, budget, stop)?.ok_or_else(|| self.face_query(f))?;
                 bx = Some(bx.map_or(own, |b| b.union(own)));
                 for use_ in face.record().loops.iter().flat_map(|l| &l.uses) {
                     corners.extend(body.edge(use_.edge).ok_or_else(lost)?.ends());
@@ -733,12 +733,21 @@ fn nesting((operand, at): (scx_brep::Operand, Entity), why: NestingPending) -> S
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
+    use std::sync::Arc;
+
+    use super::super::ask_box;
     use super::*;
-    use scx_brep::{EdgeGeom, EdgeId, EdgeUse, FaceRecord, LoopRecord, UseGeom, VertexRecord};
+    use scx_brep::op::PlainCx;
+    use scx_brep::{
+        Document, EdgeGeom, EdgeId, EdgeUse, FaceRecord, LoopRecord, UseGeom, VertexRecord,
+    };
+    use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
+    use scx_num::extent1d::Extent1d;
     use scx_num::frame::{Frame, Sense};
     use scx_num::vector2d::Point2;
-    use scx_num::vector3d::Point3;
-    use scx_surface::{Plane, Surface};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::{Extrusion, Plane, Procedural, Surface};
 
     /// Every walk here goes by [`step`] and [`pay`]: each asks the stop, then pays.
     #[test]
@@ -821,6 +830,209 @@ mod tests {
             Err(StitchError::Cancelled)
         ));
         assert_eq!(budget.used(), 0);
+    }
+
+    /// A side of a sheet: its curve in uv, in space, and its ends.
+    type Side = (Curve2, Curve, [Point3; 2]);
+
+    /// A body of one sheet over `surface`, its one loop the `sides` in turn: each with its curve in
+    /// uv and in space over `0..1`, from the first end to the second.
+    fn sheet(surface: Surface, sides: Vec<Side>) -> Brep {
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let mut d = Draft::new();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let at: Vec<VertexId> = sides
+            .iter()
+            .map(|(_, _, [p, _])| d.add_vertex(VertexRecord::new(*p)).unwrap())
+            .collect();
+        let mut uses = Vec::new();
+        for (k, (pcurve, curve, _)) in sides.into_iter().enumerate() {
+            let shape = EdgeShape::Curve {
+                curve,
+                interval: over,
+            };
+            let ends = [at[k], at[(k + 1) % at.len()]];
+            let e = d.add_edge(EdgeGeom::new(shape, ends)).unwrap();
+            let on = UseGeom::Pcurve {
+                curve: pcurve,
+                interval: over,
+            };
+            uses.push(EdgeUse::new(e, Sense::Forward, on));
+        }
+        d.add_face(FaceRecord::new(
+            surface,
+            [shell; 2],
+            vec![LoopRecord::new(uses)],
+        ))
+        .unwrap();
+        d.finish(&Document::default()).unwrap().0
+    }
+
+    fn spline<const D: usize>(degree: usize, points: Vec<[f64; D]>) -> Arc<NurbsCurve<D>> {
+        let spans = points.len() - degree;
+        let inner = (1..spans).map(|k| k as f64 / spans as f64);
+        let ends = |x: f64| core::iter::repeat_n(x, degree + 1);
+        let knots = ends(0.0).chain(inner).chain(ends(1.0)).collect();
+        let knots = KnotVector::new(degree, knots).unwrap();
+        Arc::new(NurbsCurve::new(knots, points, None).unwrap())
+    }
+
+    /// A strip `4e-5` wide on a plane between two waves of three cubics, eight uses in all: the sign
+    /// of its area takes thousands of parts of them.
+    fn thin_wave() -> Brep {
+        let side = |points: Vec<[f64; 2]>| {
+            let up = points.iter().map(|&[x, y]| [x, y, 0.0]).collect::<Vec<_>>();
+            let ends = [up[0], up[up.len() - 1]].map(|[x, y, z]| Point3::new(x, y, z));
+            let degree = points.len() - 1;
+            let on = Curve2::Nurbs(spline(degree, points));
+            (on, Curve::Nurbs(spline(degree, up)), ends)
+        };
+        let gap = 4e-5;
+        let piece = |k: u32, up: f64| {
+            let x = 600.0 * f64::from(k);
+            vec![
+                [x, up],
+                [x + 200.0, up + 200.0],
+                [x + 400.0, up - 200.0],
+                [x + 600.0, up],
+            ]
+        };
+        let mut sides: Vec<_> = (0..3).map(|k| side(piece(k, 0.0))).collect();
+        sides.push(side(vec![[1800.0, 0.0], [1800.0, gap]]));
+        sides.extend((0..3).rev().map(|k| {
+            let mut back = piece(k, gap);
+            back.reverse();
+            side(back)
+        }));
+        sides.push(side(vec![[0.0, gap], [0.0, 0.0]]));
+        sheet(Surface::Plane(Plane::new(Frame::WORLD)), sides)
+    }
+
+    /// A square of four lines on a line of 400 spans drawn along `y`: the surface holds what the
+    /// outline doesn't show.
+    fn drawn_square() -> Brep {
+        let line = (0..=400_u32).map(|k| [2.0 + f64::from(k) / 400.0, 0.0, 0.0]);
+        let line = Curve::Nurbs(spline(1, line.collect()));
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        let drawn = Extrusion::new(&line, unit, Vec3::Y, unit).unwrap();
+        let drawn = Surface::Procedural(Arc::new(Procedural::new(drawn).unwrap()));
+        let at = [[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]];
+        let sides = (0..4).map(|k| {
+            let ends = [at[k], at[(k + 1) % 4]];
+            let up = ends.map(|[u, v]| [2.0 + u, v, 0.0]);
+            (
+                Curve2::Nurbs(spline(1, ends.to_vec())),
+                Curve::Nurbs(spline(1, up.to_vec())),
+                up.map(|[x, y, z]| Point3::new(x, y, z)),
+            )
+        });
+        sheet(drawn, sides.collect())
+    }
+
+    /// What makes a sheet, the least asked past its outline, and the least number of charges.
+    type Cold = (fn() -> Brep, usize, usize);
+
+    /// The box of a face nothing has read before is paid for as it is made, however few uses the
+    /// face has: a thin strip's area part by part, and all a drawn surface holds before it is read.
+    /// Whatever charge a grant ends or a stop is set at, no more is asked; the next read, and one
+    /// of a box at hand, is asked the whole again.
+    #[test]
+    fn a_box_is_paid_for_before_it_is_made() {
+        // the charges of one read, and whether it ended by the stop set at the `halt`th
+        let read = |b: &Brep, halt: usize| {
+            let (stop, mut asked) = (Stop::new(), Vec::new());
+            let mut budget = Budget::unlimited();
+            let got = ask_box(b.faces().next().unwrap(), &mut |n| {
+                asked.push(n);
+                if asked.len() == halt {
+                    stop.set();
+                }
+                pay(n, &mut budget, &stop)
+            });
+            let ended = matches!(got, Err(StitchError::Cancelled));
+            assert!(ended || got.unwrap().is_some());
+            (asked, ended)
+        };
+        let cases: [Cold; 2] = [(thin_wave, 3000, 1000), (drawn_square, 800, 1)];
+        for (make, least, charges) in cases {
+            let cold = make();
+            let (asked, ended) = read(&cold, 0);
+            let whole: usize = asked.iter().sum();
+            let mut outline = Budget::unlimited();
+            let face = cold.faces().next().unwrap();
+            pay_face(face.record(), &mut outline, &Stop::new()).unwrap();
+            let outline = usize::try_from(outline.used()).unwrap();
+            assert!(!ended && whole >= outline + least, "{whole} {outline}");
+            assert!(asked.len() > charges);
+            // at hand it costs the same
+            assert_eq!(read(&cold, 0).0.iter().sum::<usize>(), whole);
+
+            let n = asked.len();
+            for halt in [1, n / 2, n - 1, n] {
+                let b = make();
+                assert_eq!(read(&b, halt), (asked[..halt].to_vec(), true));
+                let (again, ended) = read(&b, 0);
+                assert!(!ended && again.iter().sum::<usize>() == whole);
+                // a boundary not read to its end is not kept
+                assert!(charges == 1 || again == asked);
+            }
+            let whole = whole as u64;
+            for limit in [outline as u64, whole / 2, whole - 1] {
+                let b = make();
+                let f = b.faces().next().unwrap();
+                let used = out_of(limit, |g| paid_box(f, g, &Stop::new()).map(drop));
+                assert!(used <= whole, "{used} {whole}");
+            }
+            let b = make();
+            let f = b.faces().next().unwrap();
+            let got = paid_box(f, &mut Budget::new(whole), &Stop::new());
+            assert!(got.unwrap().is_some());
+        }
+    }
+
+    /// A curve behind a chart is counted with an outline, as a pcurve of its own is.
+    #[test]
+    fn a_chart_s_curve_is_paid_for() {
+        let points = (0..50_u32).map(|k| [f64::from(k), 0.0, 0.0]).collect();
+        let chart = Chart::new(Frame::WORLD, Sense::Forward, ChartKind::Plane).unwrap();
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let ends = [Point2::ORIGIN, Point2::new(49.0, 0.0)];
+        let on = OnChart::new(Curve::Nurbs(spline(1, points)), chart, over, ends).unwrap();
+        let on = UseGeom::Pcurve {
+            curve: Curve2::OnChart(Arc::new(on)),
+            interval: over,
+        };
+        let on = EdgeUse::new(EdgeId::from_raw(0), Sense::Forward, on);
+        let face = FaceRecord::new(
+            Surface::Plane(Plane::new(Frame::WORLD)),
+            [ShellId::from_raw(0); 2],
+            vec![LoopRecord::new(vec![on])],
+        );
+        let mut budget = Budget::unlimited();
+        pay_face(&face, &mut budget, &Stop::new()).unwrap();
+        assert_eq!(budget.used(), 1 + 2 + 50);
+    }
+
+    /// A body of one sheet left of 1000, its face the last made: the table of all it ever had is
+    /// paid for before it is made, not the one face that is left.
+    #[test]
+    fn a_table_over_removed_faces_is_paid_for_first() {
+        let one = drawn_square();
+        let mut d = one.edit();
+        let first = one.faces().next().unwrap();
+        for _ in 0..1000 {
+            let last = d.faces().next().unwrap().id();
+            d.add_face(first.record().clone()).unwrap();
+            d.remove_face(last).unwrap();
+        }
+        let doc = Document::default();
+        let (body, _) = d.finish(&doc).unwrap();
+        assert_eq!((body.faces().len(), body.face_slots()), (1, 1001));
+        let mut own = PlainCx::new();
+        let cx = own.cx(&doc);
+        let run = |b: &mut Budget| solid_part(&body, b, &cx).map(drop);
+        assert_eq!(out_of(500, run), 1001);
+        assert_eq!(out_of(1001, run), 1002);
     }
 
     /// The inmost of a chain in any order; none where two lie in neither, or each in the other.

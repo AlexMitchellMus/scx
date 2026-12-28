@@ -57,10 +57,10 @@ use scx_algo::box_tree::BoxTree;
 use scx_bodyq::{BodyqError, BodyqUnsupported};
 use scx_brep::op::{Cx, Scratch};
 use scx_brep::{
-    Brep, Changes, Document, Draft, Drafting, EdgeId, EdgeShape, Entity, FaceId, FaceRecord,
+    Brep, Changes, Document, Draft, Drafting, EdgeId, EdgeShape, Entity, Face, FaceId, FaceRecord,
     Operand, RegionId, ReverseError, ShellId, ShellRecord, TransformError, Use, UseGeom, VertexId,
 };
-use scx_curve::Curve2;
+use scx_curve::{Curve, Curve2};
 use scx_mass::{MassError, MassUnsupported, Sign, solid_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{DecisionSite, Owed};
@@ -137,7 +137,7 @@ impl Build<'_> {
     ) -> Result<(Brep, Changes), StitchError> {
         let doc = *cx.doc;
         self.nothing_loose()?;
-        let units = self.units(self.draft.faces().map(scx_brep::Face::id), left)?;
+        let units = self.units(self.draft.faces().map(Face::id), left)?;
         let mut trial = self.draft.clone();
         let plan = Plan::trivial(units.len());
         let made = label(&mut trial, &units, &plan, BTreeSet::new())?;
@@ -305,8 +305,7 @@ impl Build<'_> {
             let mut bx: Option<Extent3d> = None;
             for &(f, _) in &u.faces {
                 let face = body.face(f).ok_or_else(lost)?;
-                pay_face(face.record(), budget, stop)?;
-                let fb = face.bounding_box().ok_or_else(|| self.face_query(f))?;
+                let fb = paid_box(face, budget, stop)?.ok_or_else(|| self.face_query(f))?;
                 bx = Some(bx.map_or(fb, |b| b.union(fb)));
             }
             boxes.push(bx.ok_or_else(lost)?);
@@ -461,7 +460,7 @@ impl Build<'_> {
         let faces: BTreeSet<FaceId> = d
             .faces()
             .filter(|f| sheet(f.record().sides))
-            .map(scx_brep::Face::id)
+            .map(Face::id)
             .collect();
         // Whether each face faces apart from its set's least face.
         let mut apart: BTreeMap<FaceId, bool> = BTreeMap::new();
@@ -662,27 +661,69 @@ fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), StitchError> {
     Ok(budget.charge(u64::try_from(n).unwrap_or(u64::MAX))?)
 }
 
-/// What a face costs to read whole (its box, which is grown by every record on its outline; its
-/// vertices) or to copy, paid before it is: its outline, loop by loop, and the nets behind it.
+/// What a face costs to copy, or to read the vertices of, paid before it is: its outline, loop by
+/// loop, and the nets and curves behind it.
 fn pay_face(rec: &FaceRecord, budget: &mut Budget, stop: &Stop) -> Result<(), StitchError> {
+    ask_face(rec, &mut |n| pay(n, budget, stop))
+}
+
+fn ask_face(
+    rec: &FaceRecord,
+    ask: &mut dyn FnMut(usize) -> Result<(), StitchError>,
+) -> Result<(), StitchError> {
     let net = match &rec.surface {
         Surface::Nurbs(n) => n.points().points().len(),
         _ => 0,
     };
-    pay(net.saturating_add(1), budget, stop)?;
+    ask(net.saturating_add(1))?;
     for l in &rec.loops {
-        pay(l.uses.len().saturating_add(1), budget, stop)?;
+        ask(l.uses.len().saturating_add(1))?;
         for u in &l.uses {
-            if let UseGeom::Pcurve {
-                curve: Curve2::Nurbs(n),
-                ..
-            } = &u.geom
-            {
-                pay(n.points().len(), budget, stop)?;
+            let points = match &u.geom {
+                UseGeom::Pcurve {
+                    curve: Curve2::Nurbs(n),
+                    ..
+                } => n.points().len(),
+                UseGeom::Pcurve {
+                    curve: Curve2::OnChart(c),
+                    ..
+                } => match c.curve() {
+                    Curve::Nurbs(n) => n.points().len(),
+                    _ => 0,
+                },
+                _ => 0,
+            };
+            if points > 0 {
+                ask(points)?;
             }
         }
     }
     Ok(())
+}
+
+/// The box of `face`, each part of the work paid for before it is done: its outline as
+/// [`pay_face`] has it, its boundary in uv part by part ([`Face::uv_box_by`]), then what its
+/// surface holds to be read over that ([`Surface::box_work`]). One read before costs the same.
+fn paid_box(
+    face: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent3d>, StitchError> {
+    ask_box(face, &mut |n| pay(n, budget, stop))
+}
+
+fn ask_box(
+    face: Face<'_>,
+    ask: &mut dyn FnMut(usize) -> Result<(), StitchError>,
+) -> Result<Option<Extent3d>, StitchError> {
+    ask_face(face.record(), ask)?;
+    let uv = face.uv_box_by(|n| ask(usize::try_from(n).unwrap_or(usize::MAX)))?;
+    let Some(uv) = uv else { return Ok(None) };
+    let held = face.surface().box_work(uv);
+    if held > 0 {
+        ask(held)?;
+    }
+    Ok(face.bounding_box())
 }
 
 /// The trial body's unit `k` alone, its material on its outward side: a body for
