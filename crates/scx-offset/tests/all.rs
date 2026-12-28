@@ -26,6 +26,7 @@ mod chamfer_bend_offset;
 mod chamfer_run_on;
 mod chamfered_tray_floor;
 mod chamfers_consumed;
+mod clipped_caps;
 mod closed_chain;
 mod closed_shell_no_cavity;
 mod closes_between_moved;
