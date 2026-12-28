@@ -24,7 +24,8 @@
 //!   it; the new edge is the circle moved so;
 //! - a ruling of a cylinder: the ruling turned `by/r` about the axis, its wall the plane
 //!   through the axis and the new ruling (a turn of a full period or more wraps the face onto
-//!   itself and is refused);
+//!   itself and is refused; of a sheet of several faces round the axis, one past the room its
+//!   other side leaves, [`round`]);
 //! - a parallel of a cone: the circle moved `by` along the generators (its height changes by
 //!   `by/√(1 + k²)`, `k` the slope), its wall the plane square to the axis there;
 //! - any circle on a sphere: the circle whose polar angle about its own axis through the
@@ -186,6 +187,7 @@ mod curved;
 mod each_other;
 mod mate_net;
 mod own_face;
+mod round;
 
 use each_other::{STRAIGHT, crosses_nothing_now};
 
@@ -242,8 +244,8 @@ pub enum ExtendRefusal {
     /// would reach the apex, a pole or the axis.
     PastCentre(EdgeId),
     /// The face would wrap round its surface onto itself: the edge would turn a whole turn
-    /// or more round the axis or the tube, or a neighbour carried round its circle would
-    /// close on itself.
+    /// or more round the axis or the tube, a neighbour carried round its circle would close on
+    /// itself, or the edge would come round to another face of the sheet on the same surface.
     Wraps(EdgeId),
     /// The neighbour, followed forward from its end, never meets the moved edge's wall
     /// within the work box (it runs along the picked edge's line, or turns away).
@@ -653,7 +655,7 @@ pub fn mate_sheet_edge(
             x.d = x.d.max(dist);
         }
         x.corners = x.corners()?;
-        x.plan(BTreeSet::from([edge]))?
+        x.plan(BTreeSet::from([edge]), cx.settings.proofs)?
     };
     let calls = x.work.calls;
     let owed = x.take_owed();
@@ -885,6 +887,11 @@ struct Turn {
     /// curve.
     base: Point3,
     side: Vec3,
+    /// The axis, a unit; the direction from it to the curve as it stood; and the angle turned
+    /// about it, below nought clockwise.
+    axis: Vec3,
+    from: Vec3,
+    by: f64,
 }
 
 /// How a moved edge's curve runs against the old one's.
@@ -1081,7 +1088,7 @@ impl Grow<'_, '_> {
         Ok(out)
     }
 
-    fn plan(&mut self, mut picked: BTreeSet<EdgeId>) -> Result<Plan, LocalError> {
+    fn plan(&mut self, mut picked: BTreeSet<EdgeId>, proofs: Proofs) -> Result<Plan, LocalError> {
         let body = self.work.body;
         // The sides that run on free past a corner (the pin's `grown`, `runs_free`): their
         // vertex stays, so it takes no closure; an edge is added along the side instead.
@@ -1213,6 +1220,7 @@ impl Grow<'_, '_> {
         if self.mating.is_none() && self.measure == Measure::AtMiddle {
             self.meet_corners(&picked, &mut moved)?;
         }
+        self.room_round(&moved, proofs)?;
         // The vertices.
         let mut ends: BTreeSet<VertexId> = BTreeSet::new();
         for &e in &picked {
@@ -1629,6 +1637,9 @@ impl Grow<'_, '_> {
                             .map_err(|_| ExtendUnsupported::Curve(e))?,
                         base,
                         side: radial2,
+                        axis,
+                        from: radial,
+                        by: phi,
                     }),
                 })
             }
@@ -1778,6 +1789,9 @@ impl Grow<'_, '_> {
                 rot,
                 base,
                 side: r2,
+                axis,
+                from: rm,
+                by: phi,
             }),
         })
     }
@@ -3040,7 +3054,7 @@ impl Grow<'_, '_> {
         } else if rows || nurbs_and_planes(sheet) || one_procedural(sheet) {
             self.nurbs(picked, how)
         } else {
-            self.plan(picked.clone())
+            self.plan(picked.clone(), proofs)
         }
     }
 
