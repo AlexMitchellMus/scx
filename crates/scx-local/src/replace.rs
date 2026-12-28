@@ -185,6 +185,7 @@ mod split;
 mod step;
 mod touch;
 mod turned;
+mod turned_arc;
 #[cfg(test)]
 mod turned_over_tests;
 use ends_short::OnRun;
@@ -5963,6 +5964,8 @@ impl Work<'_, '_> {
                     };
                     let picked = c.picks().map(|ps| {
                         ps.try_pick(id, |ps| {
+                            let own = self.this_side(ps, &fins, old)?;
+                            let ps = own.as_deref().unwrap_or(ps);
                             let pick = |work: &mut Self, ps: &[IntersectionCurve]| {
                                 let near = nearest_piece_toward(
                                     ps,
@@ -6639,6 +6642,19 @@ impl Work<'_, '_> {
             }
             best
         };
+        // A crossing past the axis of a thread's screw is no corner of its groove.
+        if tied.len() > 1
+            && let Some((_, faces)) = corner
+        {
+            let mut own = Vec::with_capacity(tied.len());
+            for (_, p, _) in &tied {
+                own.push(!self.past_axis(&faces, old, *p)?);
+            }
+            if own.contains(&true) {
+                let mut own = own.into_iter();
+                tied.retain(|_| own.next().unwrap_or(true));
+            }
+        }
         // perf: the corner's path is proved only where a choice is to be made, and another crossing
         // than the one chosen without it is nearer to where the moves point.
         if tied.len() > 1
@@ -7108,17 +7124,28 @@ impl Work<'_, '_> {
     }
 
     /// The signed new run of open edge `e` on its new `curve`, of period `per`, whose new ends
-    /// are at the parameters `now` ([`Work::passed_ends`]).
+    /// are at the parameters `now` ([`Work::passed_ends`]), and whether the way of both ends is
+    /// known, whole turns too ([`turned_arc`]).
     fn signed_run(
         &mut self,
         e: EdgeId,
         (curve, per): (&Curve, f64),
         now: [f64; 2],
-    ) -> Result<f64, LocalError> {
+    ) -> Result<(f64, bool), LocalError> {
         let half = |d: f64| {
             let d = d.rem_euclid(per);
             if d > 0.5 * per { d - per } else { d }
         };
+        // The way each end went, where that is known, in whole turns too.
+        if matches!(curve, Curve::Circle(_))
+            && let Some([was, run]) = self.run_round(e, now.map(|t| curve.point(t)))?
+            && was != 0.0
+        {
+            let run = run * was.signum();
+            // the ends' places tell it but for whole turns
+            let ends = (now[1] - now[0]).rem_euclid(per);
+            return Ok((ends + ((run - ends) / per).round() * per, true));
+        }
         let [v0, v1] = self.body.edge(e).ok_or_else(|| absent(e.into()))?.ends();
         let mut foot = |v: VertexId| -> Result<f64, LocalError> {
             let p = self.body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
@@ -7130,7 +7157,8 @@ impl Work<'_, '_> {
         };
         let s0 = foot(v0)?;
         let s1 = s0 + (foot(v1)? - s0).rem_euclid(per);
-        Ok((s1 - s0) + half(now[1] - s1) - half(now[0] - s0))
+        let run = (s1 - s0) + half(now[1] - s1) - half(now[0] - s0);
+        Ok((run, false))
     }
 
     /// The signed new run of each open arc of the new `edges` on a periodic curve, and the
@@ -7143,6 +7171,8 @@ impl Work<'_, '_> {
     ) -> Result<SignedRuns, LocalError> {
         let body = self.body;
         let mut runs = SignedRuns::default();
+        // the arcs whose ends' ways are known, with the period of each
+        let mut told = BTreeMap::new();
         for (&e, (curve, ivl)) in edges {
             let Some(per) = curve.domain().period() else {
                 continue;
@@ -7151,14 +7181,28 @@ impl Work<'_, '_> {
             if v0 == v1 {
                 continue;
             }
-            let run = self.signed_run(e, (curve, per), [ivl.min(), ivl.max()])?;
-            if run < 0.0 {
-                runs.passed.push(e);
+            let (run, known) = self.signed_run(e, (curve, per), [ivl.min(), ivl.max()])?;
+            if known {
+                told.insert(e, (run, per));
             }
             let speed = curve.jet::<1>(ivl.min(), Approach::Above).d[0].length();
             runs.open.insert(e, (run, speed));
             if let Curve::Circle(c) = curve {
                 runs.circles.insert(e, (run * c.radius().mm(), *c));
+            }
+        }
+        for (e, run) in self.beside_seams(&told, &runs.circles)? {
+            if let Some((r, _)) = runs.open.get_mut(&e) {
+                *r = run;
+            }
+            if let Some((length, c)) = runs.circles.get_mut(&e) {
+                *length = run * c.radius().mm();
+            }
+        }
+        for (e, (run, _)) in &runs.open {
+            // an arc known to go more than once round laps itself
+            if *run < 0.0 || told.get(e).is_some_and(|(_, per)| run > per) {
+                runs.passed.push(*e);
             }
         }
         Ok(runs)

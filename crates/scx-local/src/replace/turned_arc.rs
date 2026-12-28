@@ -1,0 +1,682 @@
+// Written for solidcorex. Apache-2.0.
+//! The new run of an edge whose ends the move carries far round (row `PF10146`).
+//!
+//! A thread's groove ends on a flat top. The flat cuts the groove's floor and the bore along arcs of
+//! circles and its two flanks along short curves between them. A top moved up by half the pitch
+//! goes round the groove by half a turn, and the ends of all four with it, and of the helices
+//! that come up to it: each edge still runs on from its first corner to its second, but the way
+//! from the one to the other points elsewhere. Read by the chord, or by each end's move as less
+//! than half a turn, its ends have passed each other.
+//!
+//! - **An edge of a cylinder** goes round the axis by what its pcurve does. A corner on a flank
+//!   goes round by what the flank's own parameter tells: a screw's sweep is the generator turned by
+//!   the angle of `u`, which counts whole turns, and a flank moved along its normal is a sweep of the
+//!   moved generator by the same screw. The new run round is the old one and the second end's
+//!   way less the first's ([`Work::run_round`]), and the edge runs on where that goes the way it did.
+//! - **Any other edge** of a flank runs along the cross product of their normals, the same
+//!   way about on the new faces as on the old: where that points on from the first new end to the
+//!   second, at both, the edge still runs that way ([`Work::still_runs`]).
+//!
+//! A seam cuts a rim in two arcs, and its end stays while the groove's corners may go past it
+//! more than once, round the whole rim. Which turn the seam's end is counted on is free: it moves
+//! as much run from the one arc to the other ([`Work::beside_seams`]).
+//!
+//! A flank's straight generator, run on far enough, passes through the axis, and its sweep beyond
+//! is the flank of another thread, half a turn on. The moved groove's top and floor may meet that
+//! sheet nearer the old corner than its own. A place there is told by the same parameter: it went
+//! round by half a turn and more against the generator that carries it, and is no corner
+//! ([`Work::past_axis`], [`Work::this_side`]).
+//!
+//! **Which flanks tell it** ([`turned`]). A screw's sweep in general does not: a straight line that
+//! passes beside the axis turns by nearly half a turn from its one end to its other and is on one
+//! sheet, and the same surface may be charted a turn off, its generator a pitch lower. What is
+//! asked, and proved to the tolerance at the very two places compared:
+//!
+//! - the old generator lies in one plane through the axis, as a thread's flank does, its stored
+//!   points and its place there; the corner is on one side of the axis, which is this side;
+//! - both screws are about the one axis, and their pitches part by less than the tolerance over
+//!   all the turns told;
+//! - the new generator is the old one moved by the face's own distance along its normal at the same
+//!   `(u, v)`, as an offset flank is made: so the two count their turns from one place. Both are
+//!   read at the old corner's turn, and the screw's one rigid motion carries them to the others;
+//! - the new place's `(u, v)` is on the old generator's side or past the axis, and so is the moved
+//!   point there, each by more than the place's own slack.
+//!
+//! Any other flank, and any place in doubt, tells nothing: it is read as if there were no screw.
+//! So is a corner whose flanks do not agree.
+//!
+//! Any other edge, and a corner on no screw's sweep, is read as it was: by the chord and by each
+//! end's move as less than half a turn.
+
+use core::f64::consts::{FRAC_PI_2, TAU};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
+use scx_curve::{Circle, Curve};
+use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
+use scx_num::fmath;
+use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs::Approach;
+use scx_ssi::analytic::IntersectionCurve;
+use scx_surface::{
+    Cylinder, Definition, Generator, Motion, Screw, Surface, Sweep, as_screw_within,
+};
+
+use super::{SIDES, Work, absent, turn};
+use crate::error::LocalError;
+
+/// The screw a surface is the sweep of.
+fn screw(s: &Surface) -> Option<&Screw> {
+    let Surface::Procedural(p) = s else {
+        return None;
+    };
+    match p.definition() {
+        Definition::Sweep(s) => match s.motion() {
+            Motion::Screw(screw) => Some(screw),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A thread's flank as its screw tells it.
+#[derive(Debug, Clone)]
+pub(super) struct Flank {
+    /// The sweep, with no radial law and a pitch.
+    surface: Surface,
+    /// The unit direction square to the axis of the half-plane the generator lies in where the
+    /// screw has not turned; `None` where it lies in no plane through the axis.
+    half: Option<Vec3>,
+}
+
+impl Flank {
+    /// `s` as a thread's flank ([`as_screw_within`]), its generator's stored points read once: within
+    /// `tol` of a plane through the axis or not. What is read is paid for before it is.
+    fn of(
+        s: &Surface,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, LocalError> {
+        let Some((surface, _)) = as_screw_within(s, budget, stop)? else {
+            return Ok(None);
+        };
+        let stored = match sweep(&surface).map(Sweep::generator) {
+            Some(Generator::Nurbs(n)) => n.points().len(),
+            _ => 1,
+        };
+        turn(stored, budget, stop)?;
+        Ok(Self::read(surface, tol))
+    }
+
+    /// [`Flank::of`] of a screw's sweep.
+    fn read(surface: Surface, tol: f64) -> Option<Self> {
+        let own = screw(&surface).filter(|m| m.pitch() != 0.0)?;
+        let (o, z) = (own.origin(), own.axis().as_vec());
+        let out = |p: Point3| {
+            let w = p - o;
+            w - z * w.dot(z)
+        };
+        let controls: Vec<Vec3> = match sweep(&surface)?.generator() {
+            Generator::Line { origin, direction } => {
+                let over = sweep(&surface)?.range();
+                [over.min(), over.max()]
+                    .map(|t| out(origin + direction * t))
+                    .to_vec()
+            }
+            // a conic lies in the plane of its centre and two of its points
+            Generator::Conic { origin, a, b } => {
+                vec![out(origin), out(origin + a), out(origin + b)]
+            }
+            Generator::Nurbs(n) => (n.points().iter())
+                .map(|&p| out(Point3::from_array(p)))
+                .collect(),
+            Generator::Meridian { radial, .. } => vec![radial.as_vec()],
+            _ => return None,
+        };
+        let far = (controls.iter().copied()).max_by(|a, b| a.length().total_cmp(&b.length()));
+        let half = (far.and_then(Vec3::normalized).map(UnitVec3::as_vec)).filter(|e| {
+            let aside = z.cross(*e);
+            controls.iter().all(|r| r.dot(aside).abs() <= tol)
+        });
+        Some(Self { surface, half })
+    }
+}
+
+/// The sweep a surface is by its definition.
+fn sweep(s: &Surface) -> Option<&Sweep> {
+    let Surface::Procedural(p) = s else {
+        return None;
+    };
+    match p.definition() {
+        Definition::Sweep(s) => Some(s),
+        _ => None,
+    }
+}
+
+/// The circle an edge runs on.
+fn circle(e: Edge<'_>) -> Option<&Circle> {
+    match e.shape() {
+        EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        } => Some(c),
+        _ => None,
+    }
+}
+
+/// Whether two circles, one to `tol`, run the same way about; `None` for two that are not one.
+fn same_circle(a: &Circle, b: &Circle, tol: f64) -> Option<bool> {
+    let (f, g, r) = (a.frame(), b.frame(), a.radius().mm());
+    let (z, w) = (f.z().as_vec(), g.z().as_vec());
+    let one = f.origin().distance(g.origin()) <= tol
+        && (r - b.radius().mm()).abs() <= tol
+        && z.cross(w).length() * r <= tol;
+    // which way a circle runs is its frame's turn and its own sense
+    one.then(|| (z.dot(w) > 0.0) == (a.sense() == b.sense()))
+}
+
+/// How a flank turns between two of its places ([`turned`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Turned {
+    /// The way round, whole turns counted.
+    way: f64,
+    /// Whether the second place is past the axis from the first on the generator.
+    past_axis: bool,
+}
+
+impl Turned {
+    /// What the flanks of one corner tell together: `None` where two of them do not agree.
+    fn agreed(told: &[Self]) -> Option<Self> {
+        let (&first, rest) = told.split_first()?;
+        let same =
+            |t: &Self| t.past_axis == first.past_axis && (t.way - first.way).abs() <= FRAC_PI_2;
+        rest.iter().all(same).then_some(first)
+    }
+}
+
+/// How the flank `was`, moved by `by` along its normal to `now`, turns about the axis through `o`
+/// along `k` between the corner `old` and the place `to`, whose feet on the one and the other are
+/// `feet`, each with its distance; `None` wherever that is not proved (module docs, **Which
+/// flanks tell it**).
+fn turned(
+    [was, now]: [&Flank; 2],
+    by: f64,
+    (o, k): (Point3, Vec3),
+    [old, to]: [Point3; 2],
+    [(from, off), (at, miss)]: [(Point2, f64); 2],
+    tol: f64,
+) -> Option<Turned> {
+    let (sa, sb) = (screw(&was.surface)?, screw(&now.surface)?);
+    let half = was.half?;
+    // each about the axis over the way between the places; with it which way about it its turn is
+    let far = old.distance(o).max(to.distance(o));
+    let about = |s: &Screw| {
+        let (w, z) = (s.origin() - o, s.axis().as_vec());
+        let off = (w - k * w.dot(k)).length();
+        let lean = k.cross(z).length() * far.max(w.length());
+        (off <= tol && lean <= tol).then(|| z.dot(k).signum())
+    };
+    let (za, zb) = (about(sa)?, about(sb)?);
+    let (first, last) = (sa.turn_at(from.x), sb.turn_at(at.x));
+    // of one pitch over all the turns there are to count, to the first place and to the last
+    let turns = first.abs().max(last.abs()) / TAU + 1.0;
+    if za != zb || (sa.pitch() - sb.pitch()).abs() * turns > tol {
+        return None;
+    }
+    // The feet are the places' own, not the next turn's.
+    let near = tol.max(sa.pitch().abs() / 16.0);
+    if !(off <= near && miss <= near) {
+        return None;
+    }
+    // How far out along the half-plane the old generator's point at `v` is, and the new one's: the
+    // same place moved by `by`, or the two are not charted alike. Both are read at the old corner's
+    // own turn: the one rigid motion carries them to every other.
+    let z = sa.axis().as_vec();
+    let (sin, cos) = fmath::sin_cos(first);
+    let e = half * cos + z.cross(half) * sin;
+    let out = |v: f64| {
+        let uv = Point2::new(from.x, v);
+        let (p, q) = (was.surface.point(uv), now.surface.point(uv));
+        let moved = p + was.surface.normal(uv, SIDES)?.as_vec() * by;
+        let aside = (p - sa.origin()).dot(z.cross(e)).abs();
+        (moved.distance(q) <= tol && aside <= tol)
+            .then(|| [(p - sa.origin()).dot(e), (q - sa.origin()).dot(e)])
+    };
+    let ([was_out, _], [there, moved]) = (out(from.y)?, out(at.y)?);
+    if was_out.abs() <= near {
+        return None;
+    }
+    let side = was_out.signum();
+    let past_axis = match [there * side, moved * side] {
+        [a, b] if a > near && b > near => false,
+        [a, b] if a < -near && b < -near => true,
+        _ => return None,
+    };
+    let by = last * zb - first * za;
+    let square = |p: Point3| {
+        let w = p - o;
+        w - k * w.dot(k)
+    };
+    let (a, b) = (square(old), square(to));
+    // but for whole turns
+    let seen = fmath::atan2(a.cross(b).dot(k), a.dot(b));
+    // the generator's own point went round by the rest: a small part of a turn, or half a turn
+    // or so where the place is one the generator has past the axis
+    let way = seen + ((by - seen) / TAU).round() * TAU;
+    let across = (way - by).abs() >= FRAC_PI_2;
+    (across == past_axis).then_some(Turned { way, past_axis })
+}
+
+/// The two arcs of one rim that meet at `v`, the end of a cylinder's own seam, in the order
+/// the rim's other face goes along them ([`Work::beside_seams`]).
+fn rim_at(
+    body: &Brep,
+    v: VertexId,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[EdgeId; 2]>, LocalError> {
+    let mut seam = None;
+    let mut rest = Vec::new();
+    for e in (body.vertex(v).ok_or_else(|| absent(v.into()))?).edges() {
+        turn(1, budget, stop)?;
+        let mut on = e.fins();
+        let (Some(f), Some(g), None) = (on.next(), on.next(), on.next()) else {
+            return Ok(None);
+        };
+        if f.face == g.face {
+            if seam.replace(f.face).is_some() {
+                return Ok(None);
+            }
+        } else {
+            rest.push((e, [f, g]));
+        }
+    }
+    let Some(wall) = seam else {
+        return Ok(None);
+    };
+    if !matches!(
+        body.face(wall).map(scx_brep::Face::surface),
+        Some(Surface::Cylinder(_))
+    ) {
+        return Ok(None);
+    }
+    // the edges of the wall here, each with its fin on the other face
+    let on_wall: Vec<_> = (rest.iter())
+        .filter_map(|(e, fins)| match fins {
+            [f, g] if f.face == wall => Some((*e, *g)),
+            [f, g] if g.face == wall => Some((*e, *f)),
+            _ => None,
+        })
+        .collect();
+    let &[(a, on_a), (b, on_b)] = on_wall.as_slice() else {
+        return Ok(None);
+    };
+    let of_top = (rest.iter()).filter(|(_, fins)| fins.iter().any(|x| x.face == on_a.face));
+    if on_a.face != on_b.face || of_top.count() != 2 {
+        return Ok(None);
+    }
+    let (Some(ca), Some(cb)) = (circle(a), circle(b)) else {
+        return Ok(None);
+    };
+    // both the same way about the one circle as the other face goes along them
+    let way = same_circle(ca, cb, tol);
+    if way != Some(on_a.sense == on_b.sense) {
+        return Ok(None);
+    }
+    let starts = |e: Edge<'_>, sense: Sense| {
+        let [from, to] = e.ends();
+        (if sense == Sense::Forward { from } else { to }) == v
+    };
+    Ok(match (starts(a, on_a.sense), starts(b, on_b.sense)) {
+        (false, true) => Some([a.id(), b.id()]),
+        (true, false) => Some([b.id(), a.id()]),
+        _ => None,
+    })
+}
+
+impl Work<'_, '_> {
+    /// The runs of the two arcs of a rim either side of a seam's end, for each such pair among
+    /// `told`, the arcs whose runs are known in whole turns, each with its period: the end counted
+    /// on the turn where neither arc is passed, else on the one where the least is. What the two run
+    /// together is the rim's, and stays. Only the ends of `told` are looked at.
+    ///
+    /// The two are parts of that rim, one after the other: both between the seam's own cylinder and
+    /// one other face, which has no other edge at the seam's end; that face's outline comes up
+    /// to it by the one and goes on by the other, the same way about one circle; and their new
+    /// curves, `circles`, are one circle again. An arc beside two such ends is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// Where the budget runs out or the stop is set.
+    pub(super) fn beside_seams(
+        &mut self,
+        told: &BTreeMap<EdgeId, (f64, f64)>,
+        circles: &BTreeMap<EdgeId, (f64, Circle)>,
+    ) -> Result<Vec<(EdgeId, f64)>, LocalError> {
+        let body = self.body;
+        let mut seen: BTreeSet<VertexId> = BTreeSet::new();
+        let mut pairs: Vec<[EdgeId; 2]> = Vec::new();
+        for &e in told.keys() {
+            turn(1, self.budget, self.stop)?;
+            for v in body.edge(e).ok_or_else(|| absent(e.into()))?.ends() {
+                if seen.insert(v)
+                    && let Some(pair) = rim_at(body, v, self.tol, self.budget, self.stop)?
+                    && pair.iter().all(|e| told.contains_key(e))
+                {
+                    pairs.push(pair);
+                }
+            }
+        }
+        let mut uses: BTreeMap<EdgeId, usize> = BTreeMap::new();
+        for e in pairs.iter().flatten() {
+            *uses.entry(*e).or_default() += 1;
+        }
+        let mut out = Vec::new();
+        for [a, b] in pairs {
+            let (Some(&(ra, per)), Some(&(rb, other))) = (told.get(&a), told.get(&b)) else {
+                continue;
+            };
+            let one_circle = match (circles.get(&a), circles.get(&b)) {
+                (Some((_, a)), Some((_, b))) => same_circle(a, b, self.tol).is_some(),
+                _ => false,
+            };
+            let alone = [a, b].iter().all(|e| uses.get(e) == Some(&1));
+            if !(alone && one_circle && per.total_cmp(&other).is_eq()) {
+                continue;
+            }
+            let (mut one, total) = (ra.rem_euclid(per), ra + rb);
+            // the seam's end is in the groove's mouth: past the nearer of its two sides
+            if total < one && per - one < one - total {
+                one -= per;
+            }
+            out.extend([(a, one), (b, total - one)]);
+        }
+        Ok(out)
+    }
+
+    /// The face `f`, before the move or after (`moved`), as a thread's flank, its own sweep or the one
+    /// a net is read as. Each surface is read once and paid for by what is stored of it, whether it
+    /// is one or not, and found again by where it is kept.
+    ///
+    /// # Errors
+    ///
+    /// Where the budget runs out or the stop is set.
+    fn flank(&mut self, f: FaceId, moved: bool) -> Result<Option<Arc<Flank>>, LocalError> {
+        turn(1, self.budget, self.stop)?;
+        let s = if moved {
+            self.surface(f)
+        } else {
+            self.body.face(f).map(scx_brep::Face::surface)
+        };
+        let (at, s) = match s {
+            Some(s @ Surface::Procedural(p)) => (Arc::as_ptr(p).addr(), s.clone()),
+            Some(s @ Surface::Nurbs(n)) => (Arc::as_ptr(n).addr(), s.clone()),
+            _ => return Ok(None),
+        };
+        if let Some((_, read)) = self.moves.flanks.get(&at) {
+            return Ok(read.clone());
+        }
+        let read = Flank::of(&s, self.tol, self.budget, self.stop)?.map(Arc::new);
+        // the surface is kept with it, so no other one comes to be there
+        self.moves.flanks.insert(at, (s, read.clone()));
+        Ok(read)
+    }
+
+    /// The cylinder the edge `e` lies on, one of its faces', before and after, where they have one
+    /// axis to the tolerance, and how far the edge goes round it in radians, right-handed about the
+    /// axis: what its pcurve there does, whole turns and all.
+    fn on_cylinder(&self, e: EdgeId) -> Result<Option<(Cylinder, f64)>, LocalError> {
+        let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        for u in edge.uses().take(2) {
+            let face = u.face();
+            let (Surface::Cylinder(old), Some(Surface::Cylinder(new))) =
+                (face.surface(), self.surface(face.id()))
+            else {
+                continue;
+            };
+            let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                continue;
+            };
+            let (a, b) = (old.frame(), new.frame());
+            let (k, w) = (a.z().as_vec(), b.origin() - a.origin());
+            let off = (w - k * w.dot(k)).length();
+            // over as far as the body reaches from the axis's point
+            let far = w.length() + edge.start().point().distance(a.origin());
+            let lean = k.cross(b.z().as_vec()).length() * far;
+            if off <= self.tol && lean <= self.tol && k.dot(b.z().as_vec()) > 0.0 {
+                let angle = |t| old.to_step(curve.point(t)).x;
+                let round = angle(interval.max()) - angle(interval.min());
+                return Ok(Some((*old, round)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// How the flank `f` turns about the axis through `o` along `k` between its place `old` and the
+    /// place `to` on its new surface; `None` where it does not tell ([`turned`]), and where how
+    /// far the faces move is not known.
+    fn turned_on(
+        &mut self,
+        f: FaceId,
+        axis: (Point3, Vec3),
+        [old, to]: [Point3; 2],
+    ) -> Result<Option<Turned>, LocalError> {
+        if self.moves.along.is_empty() {
+            return Ok(None);
+        }
+        let by = self.moves.along.get(&f).copied().unwrap_or(0.0);
+        let (Some(was), Some(now)) = (self.flank(f, false)?, self.flank(f, true)?) else {
+            return Ok(None);
+        };
+        if was.half.is_none() {
+            return Ok(None);
+        }
+        let feet = [self.foot(&was.surface, old)?, self.foot(&now.surface, to)?];
+        Ok(turned([&was, &now], by, axis, [old, to], feet, self.tol))
+    }
+
+    /// Whether the place `p`, met for a corner of the faces `faces` that was at `old`, is on a
+    /// flank past its screw's axis: a straight generator run on far enough passes through the axis,
+    /// and its sweep beyond is another thread's, half a turn on. No groove reaches there.
+    ///
+    /// # Errors
+    ///
+    /// Where the budget runs out or the stop is set.
+    pub(super) fn past_axis(
+        &mut self,
+        faces: &[FaceId],
+        old: Point3,
+        p: Point3,
+    ) -> Result<bool, LocalError> {
+        let mut told = Vec::new();
+        for &f in faces {
+            let Some(now) = self.flank(f, true)? else {
+                continue;
+            };
+            let Some(axis) = screw(&now.surface).map(|s| (s.origin(), s.axis().as_vec())) else {
+                continue;
+            };
+            told.extend(self.turned_on(f, axis, [old, p])?);
+        }
+        Ok(Turned::agreed(&told).is_some_and(|t| t.past_axis))
+    }
+
+    /// Of the sections `ps` of the faces `fins`, for an edge that ended at `old`, those with an end
+    /// that is not past the axis of a flank among them ([`Work::past_axis`]); `None` where that is
+    /// all of them or none.
+    ///
+    /// # Errors
+    ///
+    /// Where the budget runs out or the stop is set.
+    pub(super) fn this_side(
+        &mut self,
+        ps: &[IntersectionCurve],
+        fins: &[FaceId],
+        old: Point3,
+    ) -> Result<Option<Vec<IntersectionCurve>>, LocalError> {
+        if ps.len() < 2 {
+            return Ok(None);
+        }
+        let mut kept = Vec::with_capacity(ps.len());
+        for p in ps {
+            let ParamDomain::Bounded(over) = p.curve.domain() else {
+                return Ok(None);
+            };
+            turn(1, self.budget, self.stop)?;
+            let [a, b] = [over.min(), over.max()].map(|t| p.curve.point(t));
+            if !(self.past_axis(fins, old, a)? && self.past_axis(fins, old, b)?) {
+                kept.push(p.clone());
+            }
+        }
+        Ok((!kept.is_empty() && kept.len() < ps.len()).then_some(kept))
+    }
+
+    /// The way round the axis of `about` the corner `v` goes to its new place `to`, in radians,
+    /// right-handed about it, whole turns counted: known on a screw's sweep about that axis
+    /// (module docs), and at the end of the cylinder's own seam, which stays where it is.
+    /// With it whether a screw told it.
+    fn end_turned(
+        &mut self,
+        v: VertexId,
+        about: &Cylinder,
+        to: Point3,
+    ) -> Result<Option<(f64, bool)>, LocalError> {
+        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let old = vx.point();
+        let (o, k) = (about.frame().origin(), about.frame().z().as_vec());
+        let mut faces: BTreeSet<FaceId> = BTreeSet::new();
+        let mut on_seam = false;
+        for e in vx.edges() {
+            turn(1, self.budget, self.stop)?;
+            let around = self.around(e.id())?;
+            on_seam |= matches!(around.as_slice(), &[f, g] if f == g
+                && matches!(self.body.face(f).map(scx_brep::Face::surface), Some(Surface::Cylinder(c)) if c == about));
+            faces.extend(around);
+        }
+        let mut told = Vec::new();
+        for f in faces {
+            told.extend(self.turned_on(f, (o, k), [old, to])?);
+        }
+        if !told.is_empty() {
+            let t = Turned::agreed(&told).filter(|t| !t.past_axis);
+            return Ok(t.map(|t| (t.way, true)));
+        }
+        let across = |p: Point3| {
+            let w = p - o;
+            w - k * w.dot(k)
+        };
+        let (a, b) = (across(old), across(to));
+        let seen = fmath::atan2(a.cross(b).dot(k), a.dot(b));
+        Ok((on_seam && seen.abs() < FRAC_PI_2).then_some((seen, false)))
+    }
+
+    /// How far the edge `e` of a cylinder goes round it, in radians, and how far it does with its
+    /// ends moved to `ends`: the other way about where they have passed each other. `None` for an
+    /// edge of no cylinder that keeps its axis, or where the way of an end is not known.
+    ///
+    /// # Errors
+    ///
+    /// Where the budget runs out or the stop is set.
+    pub(super) fn run_round(
+        &mut self,
+        e: EdgeId,
+        ends: [Point3; 2],
+    ) -> Result<Option<[f64; 2]>, LocalError> {
+        let Some((about, old)) = self.on_cylinder(e)? else {
+            return Ok(None);
+        };
+        let [v0, v1] = self.body.edge(e).ok_or_else(|| absent(e.into()))?.ends();
+        let (Some((a, s)), Some((b, t))) = (
+            self.end_turned(v0, &about, ends[0])?,
+            self.end_turned(v1, &about, ends[1])?,
+        ) else {
+            return Ok(None);
+        };
+        // on a body with no screw there every edge is read as before
+        Ok((s || t).then_some([old, old + b - a]))
+    }
+
+    /// Whether the edge `e` between the faces `pair`, moved to the ends `ends`, still runs on from
+    /// the first to the second (module docs). `false` where that is not told.
+    ///
+    /// # Errors
+    ///
+    /// Where the budget runs out or the stop is set.
+    pub(super) fn still_runs(
+        &mut self,
+        e: EdgeId,
+        pair: [FaceId; 2],
+        ends: [Point3; 2],
+    ) -> Result<bool, LocalError> {
+        if let Some([was, now]) = self.run_round(e, ends)? {
+            // a run round shorter than the tolerance is no way to go
+            let least = self.tol / ends[0].distance(ends[1]).max(self.tol);
+            if was.abs() > least {
+                return Ok(now * was.signum() > least);
+            }
+        }
+        let mut flank = false;
+        for f in pair {
+            flank |= self.flank(f, false)?.is_some_and(|x| x.half.is_some())
+                && self.flank(f, true)?.is_some();
+        }
+        if !flank {
+            return Ok(false);
+        }
+        let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(false);
+        };
+        let (at, way) = (
+            curve.point(interval.min()),
+            curve.jet::<1>(interval.min(), Approach::Above).d[0],
+        );
+        let olds = pair.map(|f| self.body.face(f).map(|f| f.surface().clone()));
+        let [Some(oa), Some(ob)] = olds else {
+            return Ok(false);
+        };
+        let Some(was) = self.meets_along(&oa, &ob, at)? else {
+            return Ok(false);
+        };
+        let sense = was.dot(way);
+        let (na, nb) = (
+            self.surface_of(pair[0])?.clone(),
+            self.surface_of(pair[1])?.clone(),
+        );
+        let on = ends[1] - ends[0];
+        for p in ends {
+            let Some(now) = self.meets_along(&na, &nb, p)? else {
+                return Ok(false);
+            };
+            // a NaN tells nothing
+            let ahead = now.dot(on) * sense > 0.0;
+            if !ahead {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The direction two surfaces meet along at `p`: the cross product of their normals there.
+    fn meets_along(
+        &mut self,
+        a: &Surface,
+        b: &Surface,
+        p: Point3,
+    ) -> Result<Option<Vec3>, LocalError> {
+        let (ua, _) = self.foot(a, p)?;
+        let (ub, _) = self.foot(b, p)?;
+        Ok(a.normal(ua, SIDES)
+            .zip(b.normal(ub, SIDES))
+            .map(|(m, n): (UnitVec3, UnitVec3)| m.as_vec().cross(n.as_vec())))
+    }
+}
+
+#[cfg(test)]
+mod tests;

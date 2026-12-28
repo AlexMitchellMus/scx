@@ -66,6 +66,7 @@ mod folding_form_wall;
 mod form_box_shell;
 mod gone_by_its_own_walls;
 mod gone_whole;
+mod groove_through_top;
 mod half_ball_poles;
 mod holed_block_reblend;
 mod holed_plate;

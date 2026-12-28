@@ -842,6 +842,15 @@ impl Work<'_, '_> {
             if w == a {
                 continue;
             }
+            // Ends carried round together stand the other way about and have not passed.
+            if !closed
+                && far.is_none()
+                && changed.contains(&e)
+                && !matches!(curve, Curve::Line(_))
+                && self.still_runs(e, [w, a], [p0, p1])?
+            {
+                continue;
+            }
             // An arc a hair long is held as a line.
             if self.stage == Stage::Final
                 && far.is_none()

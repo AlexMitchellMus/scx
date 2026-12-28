@@ -36,7 +36,7 @@
 // The notch at 1e-5 leaves a wall as thick as the resolution along a line; scx closes it there, with a
 // warning (PF8251).
 
-describe("acid_3_padded_block", "Acid test 3: a padded block, drilled, notched 1e-5 from a corner, shelled closed, its outline rounded. Fails today: final, at the shell (PF9743)");
+describe("acid_3_padded_block", "Acid test 3: a padded block, drilled, notched 1e-5 from a corner, shelled closed, its outline rounded. Fails today: final, at the shell (PF11003)");
 
 let drilled = choice("drilled", "yes", ["yes", "no", "slot"]);
 let threaded = choice("threaded", "no", ["no", "yes"]);      // with the bores
@@ -101,6 +101,9 @@ if wall > 0.0 {
     } else if threaded == "yes" && notch == 0.0 && wall == 0.1 {
         truth = 1922.097;
         expect(out, #{ check: "clean", solids: 1, volume: [truth, 0.001] });
+    } else if threaded == "yes" && notch == 0.0 && wall == 1.2 {
+        truth = 22438.606;    // drilled_shell's, less the groove's 57.666 of the block, and the grown groove's 184.378 out of the void
+        expect(out, #{ check: "clean", solids: 1, volume: [truth, 0.01] });
     } else {
         truth = 0.0;    // not derived
         expect(out, #{ check: "clean", solids: 1 });
