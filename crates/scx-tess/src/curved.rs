@@ -8391,6 +8391,7 @@ mod tests {
                 rules.zone,
                 None,
                 None,
+                None,
                 false,
                 &mut Budget::unlimited(),
                 &Stop::new(),

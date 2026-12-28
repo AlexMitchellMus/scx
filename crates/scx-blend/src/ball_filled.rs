@@ -41,7 +41,7 @@ use scx_brep::op::{Cx, Done, Removal, Removed, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, Entity, FaceId, FaceSide, Origin, RegionId, VertexId};
 use scx_make::{Turn, revolve, sphere};
 use scx_num::budget::{Budget, Stop};
-use scx_num::expansion::Expansion;
+use scx_num::expansion::{Expansion, difference3, dot3, vec3};
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
@@ -793,17 +793,17 @@ impl Cap {
     /// exactly 0, however far off the body stands; only the length of a stored normal that is not 1
     /// adds to them, in proportion to `c`.
     fn high(&self, r: f64) -> Ivl {
-        let normal = Expansion::vector(self.out);
-        let past = Expansion::dot(&Expansion::between(self.on, self.centre), &normal);
+        let normal = vec3(self.out);
+        let past = dot3(&difference3(self.centre, self.on), &normal);
         let sum = Expansion::of(self.radius).sub(&Expansion::of(2.0 * r));
         let sum = sum.sub(&past).enclosure();
         // `past` is `|n| c`, and `c = past - past (|n|^2 - 1) / (|n| (|n| + 1))`
-        let long = Expansion::dot(&normal, &normal).sub(&Expansion::of(1.0));
+        let long = dot3(&normal, &normal).sub(&Expansion::of(1.0));
         if long.sign() == 0 || past.sign() == 0 {
             return sum;
         }
         let one = Ivl::from(1.0);
-        let length = Expansion::dot(&normal, &normal).enclosure().sqrt();
+        let length = dot3(&normal, &normal).enclosure().sqrt();
         sum + past.enclosure() * long.enclosure() / (length * (length + one))
     }
 
