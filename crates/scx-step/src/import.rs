@@ -158,10 +158,54 @@ impl fmt::Display for Blocked {
     }
 }
 
+/// Why a local basis cannot be converted to a rectangular net on the same parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LocalSplineFault {
+    /// A form, degree or boundary condition outside the supported open linear case.
+    Unsupported,
+    /// The grid or the work of expanding the terms exceeds the import limit.
+    Size,
+    /// The knot pointers, multiplicities, domain or lists disagree.
+    Support,
+    /// The scale factors do not form a partition of unity.
+    Scaling,
+    /// The denominator is not strictly positive.
+    Weight,
+    /// The exact arithmetic or the bound on conversion rounding did not succeed.
+    Rounding,
+}
+
+impl fmt::Display for LocalSplineFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unsupported => "expected an open degree-one patch with explicit local products",
+            Self::Size => "common knot grid or expansion too large",
+            Self::Support => "inconsistent local supports, parameter domain or lists",
+            Self::Scaling => "scaled local functions do not form a partition of unity",
+            Self::Weight => "expected positive weights and denominator",
+            Self::Rounding => "cannot bound the change of parameter map within the allowance",
+        })
+    }
+}
+
 /// Why a body is not built. Nothing of it is kept.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum BuildError {
+    /// A locally refined patch that cannot safely be read as an ordinary spline.
+    LocalSpline {
+        /// The face using the patch.
+        face: u64,
+        /// The patch.
+        surface: u64,
+        /// The STEP entity type, including whether the patch is rational.
+        entity_name: &'static str,
+        /// The file's local spline type.
+        form: String,
+        /// Why the conversion stopped.
+        cause: LocalSplineFault,
+    },
     /// The body uses a kind a later task reads.
     Pending {
         /// The entity that uses it (curve, surface, face or edge).
@@ -368,7 +412,11 @@ impl BuildError {
     #[must_use]
     pub fn kind(&self) -> ErrorKind {
         match self {
-            Self::Pending { .. } => ErrorKind::Unsupported,
+            Self::LocalSpline {
+                cause: LocalSplineFault::Unsupported | LocalSplineFault::Size,
+                ..
+            }
+            | Self::Pending { .. } => ErrorKind::Unsupported,
             Self::Malformed(e) => e.kind(),
             Self::Geometry { cause, .. } => match cause {
                 GeomCause::Surface(e) => e.kind(),
@@ -379,7 +427,8 @@ impl BuildError {
                 | GeomCause::OffCurve
                 | GeomCause::Unbounded => ErrorKind::Refused,
             },
-            Self::Degenerate { .. }
+            Self::LocalSpline { .. }
+            | Self::Degenerate { .. }
             | Self::NotOrientable { .. }
             | Self::Flat { .. }
             | Self::EitherHalf { .. }
@@ -414,6 +463,7 @@ impl BuildError {
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
+            Self::LocalSpline { .. } => "step_local_spline",
             Self::Pending { waits, .. } => waits.name(),
             Self::Malformed(e) => e.name(),
             Self::Geometry { .. } => "step_bad_geometry",
@@ -463,6 +513,16 @@ impl fmt::Display for BuildError {
                     ", and no flat, cylinder or cone settles which are wrong ({name})"
                 )
             }
+            Self::LocalSpline {
+                face,
+                surface,
+                entity_name,
+                form,
+                cause,
+            } => write!(
+                f,
+                "face #{face}, {entity_name} #{surface} ({form}): {cause}"
+            ),
             Self::Pending { entity, waits } => {
                 write!(f, "#{entity} needs {}, not built yet", waits.name())
             }
@@ -868,6 +928,18 @@ impl fmt::Display for Apart {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Note {
+    /// The parameter map was expanded onto a rectangular knot grid. The local basis
+    /// and its editable degrees of freedom have been lost, even on a recognized plane.
+    LocalRefinementLost {
+        /// The face.
+        face: u64,
+        /// The locally refined surface in the file.
+        surface: u64,
+        /// The common grid dimensions in u and v.
+        grid: [usize; 2],
+        /// Bound in mm on the change due to conversion rounding, before recognition.
+        moved: f64,
+    },
     /// The face's `same_sense` disagreed with its loops (its outer loop runs clockwise about
     /// the normal it names): the loops are kept and the normal taken from them. Or its loop
     /// passes both poles of its surface, and the faces beside it show that its bound is written
@@ -1604,7 +1676,8 @@ impl scx_brep::Located for BuildError {
             Self::Stitch(c0) => c0.loci(),
             Self::Mass { cause, .. } => cause.loci(),
             Self::Tree { cause, .. } => cause.loci(),
-            Self::Pending { .. }
+            Self::LocalSpline { .. }
+            | Self::Pending { .. }
             | Self::Malformed(..)
             | Self::Geometry { .. }
             | Self::Degenerate { .. }
