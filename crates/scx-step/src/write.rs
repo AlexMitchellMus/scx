@@ -477,8 +477,9 @@ pub struct Part<'a> {
     /// The part number (`PRODUCT.id`), written as given; empty: none. A part number is also
     /// written as a `part_number` property of the definition, which tells a reader it was
     /// given, not made from the name (the pin's `solidcore_step::write::product`).
-    /// Parts with the same nonempty number must have different revisions. For multiple
-    /// placements of one revision, use several [`Child`] entries for one part.
+    /// Each part is a `PRODUCT` of its own, also where two have one number; two with one number
+    /// and one revision are written and listed ([`Omitted::SameRevision`]). A part placed several
+    /// times is one part with several [`Child`] entries.
     pub part_number: &'a str,
     /// The revision (`PRODUCT_DEFINITION_FORMATION.id`), written as given; empty: none.
     pub revision: &'a str,
@@ -515,7 +516,8 @@ pub struct Part<'a> {
 impl<'a> From<&'a crate::Part> for Part<'a> {
     /// Borrow the product fields of a read part. The writer uses `Part` for an empty or
     /// whitespace-only name and writes the other product fields as given, including empty
-    /// strings. The caller supplies the bodies, children, attributes and PMI separately.
+    /// strings. The caller supplies everything else: the bodies, construction geometry, curves,
+    /// children, attributes and PMI.
     fn from(part: &'a crate::Part) -> Self {
         Self {
             name: &part.name,
@@ -646,7 +648,8 @@ pub struct Plan {
 }
 
 /// What was left out and which written records depart from schema rules, with the cause. A
-/// caller that counts what is missing leaves [`Omitted::Rule`] out: that record is in the file.
+/// caller that counts what is missing leaves [`Omitted::Rule`] and [`Omitted::SameRevision`] out:
+/// what they name is in the file.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 #[allow(clippy::large_enum_variant)] // one a part or item left out, which is rare
@@ -806,6 +809,13 @@ pub enum Omitted {
         /// What it lacks ([`PmiCause::GeneralPlaces`]).
         cause: PmiCause,
     },
+    /// The part has the part number and the revision (`PRODUCT_DEFINITION_FORMATION.id`) of
+    /// another. Both are in the file as given, each under a `PRODUCT` of its own, also with
+    /// [`OnUnwritable::Refuse`]; a receiver that goes by the two may take one for the other.
+    SameRevision {
+        /// The first part with that number and revision.
+        first: usize,
+    },
     /// A value of a part's meshes ([`Written::mesh_validation`]): rounding may take it further off
     /// than the accuracy asked, or than a reader compares it by. That is the area of triangles so
     /// thin that their sides say nothing of it, and a centre by such areas. The rest is written.
@@ -896,20 +906,23 @@ fn product_name(p: &Part<'_>) -> String {
     }
 }
 
-/// A formation id must be unique within its product (`PRODUCT_DEFINITION_FORMATION.UR1`).
-/// A supplied part number identifies the product in this list. Unnumbered parts are independent.
-/// Count a part once however many times the assembly places it.
-fn check_formations(parts: &[Part<'_>], reach: &[bool]) -> Result<(), WriteError> {
+/// The parts with the number and the revision of one before them. The file keeps the schema's
+/// rule (`PRODUCT_DEFINITION_FORMATION.UR1`, one id under one product), as each part has a product
+/// of its own. Files give this too, such as one formation with two definitions, each a part when
+/// read, so it refuses nothing.
+fn same_revisions(parts: &[Part<'_>], order: &[usize]) -> Vec<(usize, Omitted)> {
     let mut seen = BTreeMap::new();
-    for (part, (p, &used)) in parts.iter().zip(reach).enumerate() {
-        if used
-            && !p.part_number.is_empty()
-            && let Some(first) = seen.insert((p.part_number, p.revision), part)
-        {
-            return Err(WriteError::DuplicateFormation { part, first });
+    let mut out = Vec::new();
+    for &part in order {
+        let Some(p) = parts.get(part).filter(|p| !p.part_number.is_empty()) else {
+            continue;
+        };
+        let first = *seen.entry((p.part_number, p.revision)).or_insert(part);
+        if first != part {
+            out.push((part, Omitted::SameRevision { first }));
         }
     }
-    Ok(())
+    out
 }
 
 /// The parts the root reaches, in index order; `Err` for a bad child or a cycle.
@@ -1133,8 +1146,7 @@ fn first_of_each(written: &[(FaceId, u64)], asked: bool) -> BTreeMap<FaceId, u64
 ///
 /// # Errors
 ///
-/// [`WriteError`]: nothing to write, a bad child or a cycle, a repeated revision of the same
-/// numbered product ([`WriteError::DuplicateFormation`]), a body the file has no form for
+/// [`WriteError`]: nothing to write, a bad child or a cycle, a body the file has no form for
 /// (a procedural surface, a shell of wires), a faulty or over-budget scan, an instance the
 /// exchange structure refuses, only
 /// with [`OnUnwritable::Refuse`] a scan, PMI record or piece of drawn PMI that does not write, or
@@ -1313,7 +1325,6 @@ fn instances(
         reach = placed;
     }
     laid.refused(refuse)?;
-    check_formations(parts, &reach)?;
     let order: Vec<usize> = (0..parts.len())
         .filter(|&i| reach.get(i).copied().unwrap_or(false))
         .collect();
@@ -1369,7 +1380,7 @@ fn instances(
             }
         }
     }
-    let mut omitted = Vec::new();
+    let mut omitted = same_revisions(parts, &order);
     for (part, fault) in attributes::faults(parts, &order) {
         if opts.unwritable == OnUnwritable::Refuse {
             return Err(fault.error(part));

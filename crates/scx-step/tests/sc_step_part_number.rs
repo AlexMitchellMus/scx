@@ -24,9 +24,10 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::exchange::Param;
 use scx_p21::{Exchange, parse};
 use scx_step::write::{
-    Body, Child, FileNames, Part, WriteError, WriteOptions, plan, plan_files, write, write_files,
+    Body, Child, FileNames, Omitted, Part, WriteOptions, plan, plan_files, write, write_files,
 };
 use scx_step::{ReadOptions, import, read};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
@@ -408,40 +409,140 @@ fn supplied_text_is_neither_trimmed_nor_interpreted_as_a_default() {
     assert_eq!(p.description, "Shop's\tcopy");
 }
 
+/// Two parts with one number and one revision each keep a product of their own, so the file keeps
+/// the rule on formations (UR1). They are written as before, also strictly, and listed.
 #[test]
-fn duplicate_formations_are_refused_per_product_before_any_file_is_written() {
+fn two_parts_with_one_number_and_revision_are_written_and_listed() {
     let b = block();
     let mut parts = [
         pair(),
         one_part("Left", "A", "1", &b),
         one_part("Right", "A", "1", &b),
     ];
-    parts[2].definition_id = Some("another view");
+    let listed = [(2, Omitted::SameRevision { first: 1 })];
     let names = FileNames::of_parts("pair.step", &parts);
-    let error = WriteError::DuplicateFormation { part: 2, first: 1 };
-    assert!(
-        error
-            .to_string()
-            .contains("PRODUCT_DEFINITION_FORMATION.id")
-    );
     for opts in [
         WriteOptions::default(),
         WriteOptions::default().refusing_unwritable(),
     ] {
         run(|cx| {
-            assert_eq!(plan(&parts, 0, &opts, cx).unwrap_err(), error);
-            assert_eq!(write(&parts, 0, &opts, cx).unwrap_err(), error);
-            assert_eq!(plan_files(&parts, 0, &names, &opts, cx).unwrap_err(), error);
-            assert_eq!(
-                write_files(&parts, 0, &names, &opts, cx).unwrap_err(),
-                error
-            );
+            assert_eq!(plan(&parts, 0, &opts, cx).unwrap().omitted, listed);
+            let written = write(&parts, 0, &opts, cx).unwrap();
+            assert_eq!(written.omitted, listed);
+            let ex = exchange(&written.into_parts().0.text);
+            let of = |id: u64, at: usize| ex.get(id).unwrap().params()[at].as_ref_id().unwrap();
+            let formations: Vec<u64> = ex
+                .instances()
+                .filter(|(_, e)| e.name() == "PRODUCT_DEFINITION_FORMATION")
+                .map(|(id, _)| id)
+                .collect();
+            let products: BTreeSet<u64> = formations.iter().map(|&f| of(f, 2)).collect();
+            assert_eq!((formations.len(), products.len()), (3, 3));
+            // In several files the structure has all the parts, and lists it once.
+            let planned = plan_files(&parts, 0, &names, &opts, cx).unwrap();
+            assert_eq!(planned.structure.omitted, listed);
+            assert!(planned.parts.iter().all(|p| p.plan.omitted.is_empty()));
+            let files = write_files(&parts, 0, &names, &opts, cx).unwrap();
+            assert_eq!(files.structure.omitted, listed);
         });
     }
-    // Two placements of part 1, with the duplicate outside the tree, need one formation.
+    let omitted = |parts: &[Part<'_>]| {
+        run(|cx| plan(parts, 0, &WriteOptions::default(), cx))
+            .unwrap()
+            .omitted
+    };
+    // Two placements of part 1, the other part outside the tree.
     parts[0].children[1].part = 1;
-    assert_eq!(read_ids(&exchange(&text_of(&parts, 0))).len(), 2);
+    assert_eq!(omitted(&parts), []);
+    // Another revision, and no number at all.
     parts[0].children[1].part = 2;
     parts[2].revision = "2";
-    assert_eq!(read_ids(&exchange(&text_of(&parts, 0))).len(), 3);
+    assert_eq!(omitted(&parts), []);
+    parts[1].part_number = "";
+    parts[2] = parts[1].clone();
+    assert_eq!(omitted(&parts), []);
+}
+
+/// One formation with two definitions is good STEP. Read, each definition is a part with the same
+/// number and revision, and the file has to write again.
+#[test]
+fn two_definitions_of_one_formation_write_again() {
+    let b = block();
+    let parts = [
+        pair(),
+        Part {
+            definition_id: Some("V"),
+            ..one_part("Plate", "A", "1", &b)
+        },
+        Part {
+            definition_id: Some("V2"),
+            ..one_part("Plate", "A", "1", &b)
+        },
+    ];
+    // The second definition is put on the first one's formation.
+    let mut formation: Option<String> = None;
+    let mut text = String::new();
+    for line in text_of(&parts, 0).lines() {
+        if let Some((head, rest)) = line.split_once("PRODUCT_DEFINITION('V") {
+            let mut fields: Vec<&str> = rest.split(',').collect();
+            let own = fields[2].to_owned();
+            fields[2] = formation.get_or_insert(own);
+            writeln!(text, "{head}PRODUCT_DEFINITION('V{}", fields.join(",")).unwrap();
+        } else {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    let read_parts = |text: &str| {
+        let parts = read(&exchange(text), &ReadOptions::default()).unwrap();
+        parts.products.parts
+    };
+    let ids = |parts: &[scx_step::Part]| -> BTreeSet<[String; 3]> {
+        let of = |p: &scx_step::Part| [&p.part_number, &p.revision, &p.id].map(Clone::clone);
+        parts
+            .iter()
+            .map(of)
+            .filter(|[number, ..]| !number.is_empty())
+            .collect()
+    };
+    let expected: BTreeSet<_> = [["A", "1", "V"], ["A", "1", "V2"]]
+        .map(|p| p.map(str::to_owned))
+        .into();
+    let read = read_parts(&text);
+    assert_eq!(ids(&read), expected);
+    let plates = read.iter().filter(|p| p.part_number == "A").map(|p| Part {
+        bodies: vec![Body::new("Plate", &b)],
+        ..Part::from(p)
+    });
+    let edited: Vec<Part<'_>> = std::iter::once(pair()).chain(plates).collect();
+    assert_eq!(ids(&read_parts(&text_of(&edited, 0))), expected);
+}
+
+/// In several files the structure and the part's own file say the same of a part.
+#[test]
+fn the_structure_and_the_parts_file_both_keep_the_definition() {
+    let b = block();
+    let parts = [
+        pair(),
+        Part {
+            definition_id: Some("V"),
+            formation_description: Some("lot 7"),
+            definition_description: Some("as machined"),
+            ..one_part("Left", "A", "1", &b)
+        },
+        one_part("Right", "B", "1", &b),
+    ];
+    let names = FileNames::of_parts("pair.step", &parts);
+    let files = run(|cx| write_files(&parts, 0, &names, &WriteOptions::default(), cx)).unwrap();
+    let own = files.parts.into_iter().next().unwrap().written;
+    for written in [files.structure, own] {
+        let ex = exchange(&written.into_parts().0.text);
+        let read = read(&ex, &ReadOptions::default()).unwrap();
+        let mut parts = read.products.parts.iter();
+        let part = parts.find(|p| p.part_number == "A").unwrap();
+        assert_eq!(
+            [&part.id, &part.formation_description, &part.description],
+            ["V", "lot 7", "as machined"]
+        );
+    }
 }

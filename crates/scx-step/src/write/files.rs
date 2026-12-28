@@ -403,8 +403,6 @@ impl<'a, 'b> Split<'a, 'b> {
             return Err(WriteError::Nothing);
         }
         let reach = reached(parts, root)?;
-        // The structure file contains all the products. Check it before writing any part file.
-        super::check_formations(parts, &reach)?;
         let mut taken = Taken::default();
         let mut plain = |from: &str, name: &str| is_file(name) && taken.insert(from, name);
         if !plain("", &names.structure) {
