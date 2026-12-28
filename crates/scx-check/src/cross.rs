@@ -1215,6 +1215,8 @@ pub(crate) fn run_pairs_capped(
         budget.record(spent);
         creases = creases.saturating_sub(crease - out.asked.crease);
         result?;
+        // A band ends at a set flag as at a spent grant: no answer is made of it.
+        stop.check().map_err(|_| CheckError::Cancelled)?;
         // A charge that fails is recorded, so it leaves more used than the grant holds.
         let mut short = out.asked.short || sub.used() > grant.units;
         let allowed = out.asked.allowed;

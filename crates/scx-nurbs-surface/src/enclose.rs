@@ -1229,7 +1229,8 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
     /// The first partial of the piece along `across` over the box `uv`, enclosed with the
     /// surface's travel along the other direction taken out before the quotient; `None`
     /// where that takes nothing out (a polynomial surface, whose partial has no quotient, and
-    /// an expansion one point wide along the other direction or not taken about the middle).
+    /// an expansion one point wide along the other direction or not taken about the middle),
+    /// and at `N = 0`, whose expansion does not hold the first partial across a point.
     /// One point wide along `across` alone (a round's rim) the travel is there all the same.
     ///
     /// With `x` the other direction and `y` this one, both from the expansion's point, the
@@ -1242,9 +1243,9 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
     /// quotient is taken of `B = A - t x w`, a polynomial whose partials at the point are
     /// `H^(i,j) - i t w^(i-1,j)`, `i` to one past the degree, each formed in intervals.
     ///
-    /// `t` is the double nearest the partial along `x` at the point, `H / w` there by the
-    /// enclosures' middles. The result holds the partial for every `t`: a poor one leaves
-    /// more of the travel in and only widens it.
+    /// `t` is an estimate of the partial along `x` at the point: `H / w` there, each read at
+    /// the middle of its interval. No bound on it is needed: the result holds the partial for
+    /// every `t`, and a poor one leaves more of the travel in and only widens it.
     ///
     /// Neither this nor [`Expansion::partials_over`]'s entry lies inside the other in general
     /// (a wide box over weights that vary along `x`), so a caller meets the two.
@@ -1258,7 +1259,7 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
         } else {
             flat_u
         };
-        if !self.surface.is_rational() || !self.add_back || still {
+        if N == 0 || !self.surface.is_rational() || !self.add_back || still {
             return Ok(None);
         }
         // `S - o` is 0 at the point, so its partial there is `H / w` alone.

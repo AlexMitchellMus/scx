@@ -2174,3 +2174,34 @@ fn a_polynomial_net_has_no_travel_to_take_out() {
         assert_eq!(e.partial_less_travel(across, uv).unwrap(), None);
     }
 }
+
+/// `S = (2 u / (1 + u), v, 0)`. An expansion of order 0 one point wide across holds no first
+/// partial there, so it has none to give; one of order 1 holds the truth, 1 along `v` and 8/9
+/// along `u` at `u = 1/2`.
+#[test]
+fn an_order_zero_expansion_has_no_partial_across() {
+    let ends = vec![0.0, 0.0, 1.0, 1.0];
+    let s = build(&SurfaceData {
+        degrees: (1, 1),
+        knots_u: ends.clone(),
+        knots_v: ends,
+        points: vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ],
+        weights: Some(vec![1.0, 1.0, 2.0, 2.0]),
+    });
+    let (all, half) = (Ivl::new(0.0, 1.0), Ivl::from(0.5));
+    for (across, uv, entry, want) in [
+        (ParamAxis::V, [all, half], 1, 1.0),
+        (ParamAxis::U, [half, all], 0, 8.0 / 9.0),
+    ] {
+        let e = s.expansion::<0>([1, 1], uv, About::Middle).unwrap();
+        assert_eq!(e.partial_less_travel(across, uv).unwrap(), None);
+        let e = s.expansion::<1>([1, 1], uv, About::Middle).unwrap();
+        let got = e.partial_less_travel(across, uv).unwrap().unwrap()[entry];
+        assert!(got.lo <= want && want <= got.hi, "{across:?}: {got:?}");
+    }
+}

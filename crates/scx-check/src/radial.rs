@@ -79,7 +79,6 @@
 //! [`Why::Tangent`] when the edge has three or more fins; a two-fin edge folded that way is
 //! the contact classifier's (`CF3`, [`Undecided::FacesTangent`]), not this pass's.
 
-use core::cell::OnceCell;
 use core::f64::consts::TAU;
 
 use scx_brep::{Brep, Edge, EdgeShape, Fin, UseGeom};
@@ -155,9 +154,6 @@ struct Leg<'a> {
     /// Whether the use runs along a stalled side of its surface, whose normal is read as
     /// the limit across it ([`leg_normal`]).
     stalled: bool,
-    /// The lower bound of the chart's normal's length at the middle ([`Normal::Chart`];
-    /// `0` where it is not read there), found when first asked.
-    middle: OnceCell<f64>,
     /// The use's reach: how far its pcurve's image may lie from the edge's curve at the same
     /// parameter (the gaps pass proves it within that, [`crate::gaps`]).
     lift: f64,
@@ -274,7 +270,6 @@ impl<'a> Edgewise<'a> {
                 spread,
                 leave,
                 stalled,
-                middle: OnceCell::new(),
                 lift: reach_mm(u.bound(), zone),
             });
         }
@@ -408,9 +403,10 @@ impl<'a> Edgewise<'a> {
     }
 
     /// The certificate over the whole interval for the pairs `ask` (indices into
-    /// [`Edgewise::pairs`]), one unit of `budget` per fin enclosure; pieces in order from
-    /// the start, so the answer is the same on every run.
-    pub(crate) fn certify(&self, ask: &[usize], budget: &mut Budget) -> Verdict {
+    /// [`Edgewise::pairs`]), one unit of `budget` per fin enclosure, read or not; pieces in
+    /// order from the start, so the answer is the same on every run. A set `stop` ends it at
+    /// the next piece as a spent budget does, for the caller to tell from it.
+    pub(crate) fn certify(&self, ask: &[usize], budget: &mut Budget, stop: &Stop) -> Verdict {
         if ask.is_empty() {
             return Verdict::Kept;
         }
@@ -454,7 +450,13 @@ impl<'a> Edgewise<'a> {
         // Per pair, the stretches from each end that its first-order term proves (see
         // [`Edgewise::tie_stretch`]), found when the pair first fails a piece.
         let mut ties: Vec<Option<[f64; 2]>> = vec![None; self.pairs.len()];
+        // Per leg, the lower bound of its chart's normal's length at the edge's middle
+        // ([`Edgewise::excused`]), read and paid for when first asked.
+        let mut middles: Vec<Option<f64>> = vec![None; self.legs.len()];
         while let Some((a, b, todo, misses)) = stack.pop() {
+            if stop.is_set() {
+                return open(a, b, Why::Exhausted);
+            }
             if a == b {
                 if let Some(v) = self.kink(a, &todo, budget) {
                     return v;
@@ -504,8 +506,10 @@ impl<'a> Edgewise<'a> {
             }
             let mid = 0.5 * (a + b);
             let halves = a < mid && mid < b && b - a > floor;
-            if self.excused(&at, &left, !halves) {
-                continue;
+            match self.excused(&at, &left, !halves, &mut middles, budget) {
+                Some(true) => continue,
+                Some(false) => {}
+                None => return open(a, b, Why::Exhausted),
             }
             if self.at_vertex(a, b) {
                 continue;
@@ -935,31 +939,44 @@ impl<'a> Edgewise<'a> {
     /// one scale. A ball's normal read about its axis ([`Normal::Scaled`]) is never
     /// degenerate, `|sense (p - o)| = r` at every point, so it excuses nothing; its
     /// direction is decided or the piece is halved (pole-defect-review-1 F1).
-    fn excused(&self, at: &Leaves, left: &[usize], floor: bool) -> bool {
+    ///
+    /// A leg's middle (`0` where its chart's normal is not read there) is read once a
+    /// certificate, for one unit, and kept in `middles`; `None` where `budget` does not hold it.
+    fn excused(
+        &self,
+        at: &Leaves,
+        left: &[usize],
+        floor: bool,
+        middles: &mut [Option<f64>],
+        budget: &mut Budget,
+    ) -> Option<bool> {
         if length_hi(at.t) <= SMALL * self.speed {
-            return true;
+            return Some(true);
         }
         let mid = 0.5 * (self.lo + self.hi);
-        left.iter()
-            .filter_map(|&k| self.pairs.get(k))
-            .flat_map(|p| [p.a, p.b])
-            .any(|i| {
-                let (Some(leg), Some(Some(n))) = (
-                    self.legs.get(i),
-                    at.normals.get(i).map(|n| n.and_then(Normal::chart)),
-                ) else {
-                    return false;
-                };
-                if floor && holds_zero(n) {
-                    return true;
-                }
-                let m = *leg.middle.get_or_init(|| {
-                    leg_normal(leg, mid, mid)
-                        .and_then(Normal::chart)
-                        .map_or(0.0, length_lo)
-                });
-                length_hi(n) <= SMALL * m
-            })
+        for i in (left.iter().filter_map(|&k| self.pairs.get(k))).flat_map(|p| [p.a, p.b]) {
+            let (Some(leg), Some(Some(n))) = (
+                self.legs.get(i),
+                at.normals.get(i).map(|n| n.and_then(Normal::chart)),
+            ) else {
+                continue;
+            };
+            if floor && holds_zero(n) {
+                return Some(true);
+            }
+            let slot = middles.get_mut(i)?;
+            let m = if let Some(m) = *slot {
+                m
+            } else {
+                budget.charge(1).ok()?;
+                let own = leg_normal(leg, mid, mid).and_then(Normal::chart);
+                *slot.insert(own.map_or(0.0, length_lo))
+            };
+            if length_hi(n) <= SMALL * m {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 
     /// Whether pair `k` keeps its order along the whole edge in closed form: both fins lie
@@ -1444,7 +1461,9 @@ pub(crate) fn run(
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let share = budget.remaining() / (n - i) as u64;
         let mut sub = Budget::new(share);
-        one(edge, zone, contact, scope, proofs, &mut sub, &mut out);
+        one(edge, zone, contact, scope, proofs, &mut sub, stop, &mut out);
+        // The certificate ends at a set flag as at a spent share: no answer is made of it.
+        stop.check().map_err(|_| CheckError::Cancelled)?;
         out.short |= sub.used() > share;
         // A share is at most what is left, so this charge fits.
         budget.record(sub.used().min(share));
@@ -1495,6 +1514,7 @@ fn one(
     scope: Scope,
     proofs: Proofs,
     budget: &mut Budget,
+    stop: &Stop,
     out: &mut Found,
 ) {
     let id = edge.id();
@@ -1510,7 +1530,7 @@ fn one(
         });
         return;
     };
-    settle(&w, edge, zone, contact, scope, proofs, budget, out);
+    settle(&w, edge, zone, contact, scope, proofs, budget, stop, out);
 }
 
 /// The rest of [`one`], for the edge as `w` reads it.
@@ -1522,6 +1542,7 @@ fn settle(
     scope: Scope,
     proofs: Proofs,
     budget: &mut Budget,
+    stop: &Stop,
     out: &mut Found,
 ) {
     let id = edge.id();
@@ -1620,7 +1641,7 @@ fn settle(
             &mut *budget,
             (w, ask.as_slice()),
             |_, _| Ok(scope == Scope::Feature),
-            |budget, (w, ask)| Ok(w.certify(ask, budget)),
+            |budget, (w, ask)| Ok(w.certify(ask, budget, stop)),
             |_, lic, (w, ask)| crate::sampled::radial_order_at_point(lic, w, ask),
         )
         .unwrap_or_else(|never: core::convert::Infallible| match never {})
@@ -1663,7 +1684,7 @@ mod tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use scx_brep::Document;
-    use scx_num::budget::Budget;
+    use scx_num::budget::{Budget, Stop};
     use scx_num::interval::Ivl;
     use scx_testkit::bodies::{Kind, generate};
 
@@ -1712,6 +1733,7 @@ mod tests {
                 Scope::Full,
                 proofs,
                 &mut budget,
+                &Stop::new(),
                 &mut out,
             );
             let found = (out.list.iter()).any(|f| matches!(f, Finding::RadialOrder { .. }));
@@ -1825,6 +1847,7 @@ mod tests {
                 Scope::Full,
                 Proofs::Prove,
                 &mut budget,
+                &Stop::new(),
                 &mut out,
             );
             let found = (out.list.iter()).any(|f| matches!(f, Finding::RadialOrder { .. }));
@@ -1950,6 +1973,7 @@ mod tests {
                 Scope::Full,
                 Proofs::Prove,
                 &mut budget,
+                &Stop::new(),
                 &mut out,
             );
             let found = (out.list.iter()).any(|f| matches!(f, Finding::RadialOrder { .. }));
@@ -2311,7 +2335,7 @@ mod tests {
     /// any limit the orders are the whole answer or are told short.
     #[test]
     fn a_share_spent_as_a_swap_is_narrowed_is_told() {
-        use super::{Finding, Proofs, Scope, Stop, Undecided, run};
+        use super::{Finding, Proofs, Scope, Undecided, run};
         let b = kinked::finish(generate(Kind::Block, 0, 1).unwrap().draft);
         let edge = b.edges().find(|e| e.fins().len() == 2).unwrap().id();
         let (k, a, kink) = (110.0, 0.6, None);
@@ -2370,7 +2394,7 @@ mod tests {
         w.pairs[0].theta = -w.pairs[0].theta;
         let ask = |limit: u64| {
             let mut budget = Budget::new(limit);
-            let Verdict::Open { why, .. } = w.certify(&[0], &mut budget) else {
+            let Verdict::Open { why, .. } = w.certify(&[0], &mut budget, &Stop::new()) else {
                 panic!("decided");
             };
             (why, budget.used())
@@ -2437,6 +2461,114 @@ mod tests {
         let rim = Extent2d::from_bounds(0.0, 1.0, 1.0, 1.0).unwrap();
         let own = round.normal_over(rim).unwrap();
         assert!(own.z.lo < 0.0 && own.z.hi > 0.0, "{own:?}");
+    }
+
+    /// An edge of a block, one use straight along a net of 4,096 spans in the other face's own
+    /// plane, the faces folded on each other so that no piece is decided. Every read is paid for
+    /// before it is made, a leg's middle and a read that gives no normal too: a short grant ends
+    /// the certificate within a piece of it, a set flag before the first.
+    #[test]
+    fn a_dense_nets_certificate_ends_with_its_grant_and_its_flag() {
+        use super::{Verdict, Why};
+        use scx_curve::{Curve2, Line2};
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use scx_surface::Surface;
+        const SPANS: usize = 4096;
+        let body = kinked::finish(generate(Kind::Block, 0, 1).unwrap().draft);
+        let edge = body.edges().find(|e| e.fins().len() == 2).unwrap();
+        let mut w = Edgewise::new(edge, body.resolution().zone().mm()).unwrap();
+        let (lo, hi) = (w.lo, w.hi);
+        let (from, to) = (w.curve.point(lo), w.curve.point(hi));
+        // `far` is the weight on the strip's far side: 1e-20 beside 1 is lost in the rounding, so
+        // no box that reaches that side has a normal.
+        let strip = |side: scx_num::vector3d::Vec3, far: f64| -> Surface {
+            let at = |k: usize| k as f64 / SPANS as f64;
+            let mut knots = vec![0.0];
+            knots.extend((0..=SPANS).map(at));
+            knots.push(1.0);
+            let points = (0..=SPANS)
+                .flat_map(|k| {
+                    let p = from + (to - from) * at(k);
+                    [p, p + side].map(|p| [p.x, p.y, p.z])
+                })
+                .collect();
+            let weights = (0..=SPANS).flat_map(|_| [1.0, far]).collect();
+            let net = NurbsSurface::new(
+                KnotVector::new(1, knots).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(SPANS + 1, 2, points).unwrap(),
+                Some(Net::new(SPANS + 1, 2, weights).unwrap()),
+            );
+            Arc::new(net.unwrap()).into()
+        };
+        let along = |v0: f64, v1: f64| {
+            let d = Vec2::new(1.0 / (hi - lo), (v1 - v0) / (hi - lo));
+            Curve2::Line(Line2::new(Point2::new(-lo * d.x, v0 - lo * d.y), d).unwrap())
+        };
+        let (straight, slant) = (along(0.0, 0.0), along(1.0, 0.1));
+        let all = &mut Budget::unlimited();
+        let leaving = |w: &Edgewise<'_>, i: usize, budget: &mut Budget| {
+            let p = w.enclose(lo, hi, &[0], budget).ok().unwrap().p[i];
+            scx_num::vector3d::Vec3::new(p.x.mid(), p.y.mid(), p.z.mid())
+        };
+        let own = leaving(&w, 1, all);
+        let side = own * (1.0 / own.length());
+        // the use leaves the edge to the side the other does, whichever way its sense runs
+        let toward = if w.legs[0].sense.lo * w.legs[1].sense.lo > 0.0 {
+            side
+        } else {
+            -side
+        };
+        let mut sheets = [strip(toward, 0.5), strip(toward, 1e-20)];
+        w.legs[0].stalled = false;
+        w.legs[0].pc = &straight;
+        w.pairs[0].spread = 4.0;
+        {
+            let mut trial = Edgewise::new(edge, body.resolution().zone().mm()).unwrap();
+            trial.legs[0].surface = &sheets[0];
+            trial.legs[0].pc = &straight;
+            if leaving(&trial, 0, all).dot(own) < 0.0 {
+                sheets = [strip(-toward, 0.5), strip(-toward, 1e-20)];
+            }
+        }
+        let (run, set) = (Stop::new(), Stop::new());
+        set.set();
+        for (sheet, pc, ends) in [
+            (&sheets[0], &straight, Why::Precision),
+            (&sheets[1], &slant, Why::Enclosure),
+        ] {
+            w.legs[0].surface = sheet;
+            w.legs[0].pc = pc;
+            let ask = |limit: u64, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                let Verdict::Open { why, .. } = w.certify(&[0], &mut budget, stop) else {
+                    panic!("decided");
+                };
+                (why, budget.used())
+            };
+            let (why, used) = ask(1 << 40, &run);
+            assert_eq!(why, ends);
+            assert!(used >= 8, "{used}");
+            for limit in [0, 1, 3, used / 2] {
+                let (why, spent) = ask(limit, &run);
+                assert_eq!(why, Why::Exhausted, "grant {limit} of {used}");
+                assert!(limit < spent && spent <= limit + 8, "{spent} of {limit}");
+            }
+            assert_eq!(ask(1 << 40, &set), (Why::Exhausted, 0));
+        }
+        // each leg's middle: one unit, once a certificate, and none read past the grant
+        w.legs[0].surface = &sheets[0];
+        w.legs[0].pc = &straight;
+        let at = w.enclose(lo, hi, &[0], all).ok().unwrap();
+        let mut read = vec![None; w.legs.len()];
+        let mut ask = |budget: &mut Budget| w.excused(&at, &[0], false, &mut read, budget);
+        assert_eq!(ask(&mut Budget::new(0)), None);
+        let mut grant = Budget::new(2);
+        for _ in 0..2 {
+            assert_eq!(ask(&mut grant), Some(false));
+            assert_eq!(grant.used(), 2);
+        }
     }
 
     #[test]
