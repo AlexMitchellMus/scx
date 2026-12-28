@@ -175042,6 +175042,22 @@ line with a flat triangle and past its end is at its distance, where both copies
 
 One piece alone, 10,272 answers of our own tables: 6,777 right, 391 wrong as before, 3,104 refused; main before it: 5,399 right, 1,618 wrong, 2,687 refused, and 568 ended the process. The decision holds on the lines through the section's corners, not on all of the section between them. Open: PF10666, PF10689, PF10722.
 
+## PF11234 as built (2026-12-28): a span with no float on a moved copy is in its volume's enclosure (PR #2150, on PR #1365)
+
+`scx-mass/src/breaks.rs`, `enclose.rs`. On the copy `m` of a closed net a knot `k` is the float of `k + m period`. Two knots a few floats apart become one there, and no cell reads the surface between them: where a wall stands over them, the range missed the volume.
+
+- `lost_spans_within` lists the spans that have no float of their own on a copy. The walk takes a copy more each way than the lines' own.
+- `Slits::lost` bounds how far the surface moves over such a span, its area, and the speed along it, by the span's own formula on the net's own copy. A strip that passes the line has that step, and `seams` adds the area times the reach. A cell over such a line counts as stuck, so `floored` ends the run.
+- `Walls` holds them, listed once for a face when its slits are read: the walk is paid, hears a stop, and ends at 2^20 of them. Every other place looks them up by bisection, and knots that share a float are one line there, passed by a search (`places`): 100,000 knots on one float of the copy 2^30 cost a cell some searches. The formulas of the lost spans on a line are paid before they are read, in a cell as in `seams`; a line with more than 128 lost spans has no bound (`MAX_LOST_PARTS`). With more, or with such short spans on copies that cannot be told apart (64 periods and more), nothing bounds the lines and the range has no end.
+
+The bound is the area of the wall times the reach, either way: which part of the wall lies in the face, and to which side it looks, is not asked. So the range is wide, and the sign of such a body is not told. Narrower without a new assumption: the range of the integrand over the span, zero with it, in place of area times reach. Open.
+
+Screw strips with a tent that ends in a wall over a span of 1 to 1e10 floats, at a knot or at the cut, 0 to 0.5 high, on the copies -40 to 2^20, asked 1e-3 and 1e-6: 809 enclosures. Counted 12-28 on earlier texts of both, PF11011 alone (25d2d5c423) against the first with the spans (2f0b4f0103): the base misses the volume in 84; with the spans none. The author read 502 STEP files: 38 have a closed net, and the nearest two knots of one are a quarter of the period apart.
+- Where the wall is 1e-9 high or none, nothing changes. At 1e-6 nothing changes at an asked 1e-3.
+- 58 ranges that were right and reached their width end at the floor: walls of 1e-3 asked 1e-3, now up to 2.6e-3 wide, and walls of 1e-6 asked 1e-6, now 1.8e-6. The volume is 8 to 12.
+- The sign is lost for 24 bodies, all with a wall 0.5 high, and all among those whose volume the base missed.
+- On the net's own copy such a body still goes to the cell cap, as on the base (4.5 s, paid by the cell).
+
 ## PF11011 as built (2026-12-28): the slit of a closed net is in its volume's enclosure (PR #1365, on PR #1040, issue #953; with PR #1068, PF10924)
 
 `scx-mass/src/enclose.rs`, `breaks.rs`. The two end rows of a closed net may stand a little apart (up to the tolerance of its closing). The volume behind that slit was in no range: a tube whose net is open by 1e-9 stated a range that misses its volume.
