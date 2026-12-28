@@ -909,6 +909,61 @@ fn unequal_rounds_on_an_eccentric_bore_at_fixed_seams() {
     }
 }
 
+/// The narrow place is 0.1 wide, and the disc's round of 0.5 takes all of the bore's round of 0.05
+/// there and runs out on the bore's wall below it: no ridge between the two at that place. Then a wall
+/// as thick as the wider round, which touches the bore's rim, on a disc that leans too.
+#[test]
+fn a_round_that_takes_the_other_rims_round_at_the_narrow_place() {
+    let lean = Frame::new(
+        Point3::new(120.0, -45.0, 33.0),
+        Vec3::new(0.3, -0.5, 0.8),
+        Vec3::new(1.0, 0.2, 0.1),
+    )
+    .unwrap();
+    for (place, d, radii) in [
+        (Frame::WORLD, 9.9, [0.5, 0.05]),
+        (Frame::WORLD, 9.5, [0.5, 0.3]),
+        (lean, 9.5, [0.5, 0.3]),
+    ] {
+        let want = unequal_volume(d, radii);
+        let z = Vec3::from(place.z());
+        // the disc's round starts at the narrow place, at the wide end and beside neither
+        for (outer, inner) in [(0.0, 0.0), (180.0, 0.0), (180.0, 90.0), (37.0, 37.0)] {
+            let post = |x: f64, r: f64, low: f64, high: f64, seam: f64| {
+                let f = Frame::new(place.origin() + z * low, z, Vec3::from(place.x())).unwrap();
+                part(&f, &[Side::Post([x, 0.0], r)], high - low, seam)
+            };
+            let b = cut(
+                &post(0.0, 15.0, 0.0, HIGH, outer),
+                &post(d, 5.0, -1.0, 7.0, inner),
+            );
+            let edges = rim(&b, place.origin() + z * HIGH, z);
+            assert_eq!(edges.len(), 2);
+            let of = |radius: f64| {
+                let is = |&&e: &&EdgeId| {
+                    matches!(b.edge(e).unwrap().shape(), EdgeShape::Curve {
+                        curve: scx_curve::Curve::Circle(c),
+                        ..
+                    } if (c.radius().mm() - radius).abs() < 1e-9)
+                };
+                *edges.iter().find(is).unwrap()
+            };
+            let asks = [(15.0, radii[0]), (5.0, radii[1])].map(|(r, size)| scx_blend::BlendAsk {
+                edges: vec![of(r)],
+                size: Size::Radius(mm(size)),
+                section: Section::Circle,
+            });
+            for proofs in BOTH {
+                let case = format!("offset {d}, {radii:?}, seams {outer}/{inner}, {proofs:?}");
+                let out = asked(proofs, &b, &asks).unwrap_or_else(|e| panic!("{case}: {e}"));
+                sound(&case, &out);
+                let got = vol(&out);
+                assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
+            }
+        }
+    }
+}
+
 /// Such a pair of rounds beside what they don't reach: a floor or a step under the rounds, another
 /// hole in the top, a cavity, on a disc that leans and stands far off. They take off what they do
 /// of the plain disc, wherever the seams are. With a floor above the round's foot they don't.
