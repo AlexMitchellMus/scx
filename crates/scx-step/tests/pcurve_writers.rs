@@ -187,18 +187,21 @@ fn pcurves_by_writer() {
     let read = import(&file.exchange, &opts, cx).unwrap();
     assert!(read.unbuilt.is_empty());
     assert_eq!(read.built.len(), 1);
-    for (name, body) in [
-        ("thread", &thread.body),
-        ("blend", &round.done.body),
-        ("sweep", &twisted.body),
-        ("loft", &barrel.body),
-        ("lid", &lid.body),
-        ("STEP", &read.built[0].body),
+    for (name, body, undecided) in [
+        ("thread", &thread.body, 4),
+        ("blend", &round.done.body, 1),
+        ("sweep", &twisted.body, 0),
+        ("loft", &barrel.body, 0),
+        ("lid", &lid.body, 8),
+        ("STEP", &read.built[0].body, 1),
     ] {
         let s = survey(body);
         eprintln!("{name}: {s:?}");
         assert!(s.unmarked > 0);
         assert!(s.missing.len() <= 2, "{s:?}");
+        // A miss that the proof no longer settles must not pass as fixed: no more undecided
+        // than the report counts.
+        assert!(s.undecided.len() <= undecided, "{name}: {s:?}");
         // Allow the two uses on the axis to be fixed independently. Any other
         // confirmed miss needs an entry in the report.
         for &(id, _, _) in &s.missing {
