@@ -79,6 +79,7 @@ use core::f64::consts::{PI, TAU};
 
 use scx_algo::bernstein::{RootLimits, bernstein_roots};
 use scx_curve::Curve;
+use scx_num::binomial::binomials;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Proofs, Unproved};
 use scx_num::extent1d::Extent1d;
@@ -3225,29 +3226,6 @@ fn wrap(x: f64, period: Option<f64>, lo: f64, hi: f64) -> Option<f64> {
 /// 8, its turning points 9.
 const MAX: usize = 9;
 
-/// `C(n, k)` for `n <= MAX` (Pascal's triangle, exact).
-const BINOMIAL: [[f64; MAX + 1]; MAX + 1] = [
-    [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 3.0, 3.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 4.0, 6.0, 4.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 5.0, 10.0, 10.0, 5.0, 1.0, 0.0, 0.0, 0.0, 0.0],
-    [1.0, 6.0, 15.0, 20.0, 15.0, 6.0, 1.0, 0.0, 0.0, 0.0],
-    [1.0, 7.0, 21.0, 35.0, 35.0, 21.0, 7.0, 1.0, 0.0, 0.0],
-    [1.0, 8.0, 28.0, 56.0, 70.0, 56.0, 28.0, 8.0, 1.0, 0.0],
-    [1.0, 9.0, 36.0, 84.0, 126.0, 126.0, 84.0, 36.0, 9.0, 1.0],
-];
-
-/// `C(n, k)`, zero past the table.
-fn binomial(n: usize, k: usize) -> f64 {
-    BINOMIAL
-        .get(n)
-        .and_then(|row| row.get(k))
-        .copied()
-        .unwrap_or(0.0)
-}
-
 /// A polynomial of degree `n <= 9` on `[0, 1]` in Bernstein form.
 #[derive(Clone, Copy, Debug)]
 struct Bern {
@@ -3274,16 +3252,23 @@ impl Bern {
 
     fn mul(&self, o: &Self) -> Self {
         let n = self.n + o.n;
+        debug_assert!(n <= MAX, "a product of degree {n}");
         let mut c = [0.0; MAX + 1];
-        for (i, a) in self.coefficients().iter().enumerate() {
-            for (j, b) in o.coefficients().iter().enumerate() {
+        // perf: a row at a time; a lookup a term made a circle against a torus 3% dearer.
+        for (i, (a, ca)) in self
+            .coefficients()
+            .iter()
+            .zip(binomials(self.n))
+            .enumerate()
+        {
+            for (j, (b, cb)) in o.coefficients().iter().zip(binomials(o.n)).enumerate() {
                 if let Some(x) = c.get_mut(i + j) {
-                    *x += binomial(self.n, i) * binomial(o.n, j) * a * b;
+                    *x += ca * cb * a * b;
                 }
             }
         }
-        for (k, x) in c.iter_mut().enumerate().take(n + 1) {
-            *x /= binomial(n, k);
+        for (x, ck) in c.iter_mut().zip(binomials(n)) {
+            *x /= ck;
         }
         Self { c, n }
     }
