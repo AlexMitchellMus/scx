@@ -80,14 +80,9 @@ pub(super) fn read(
     }
     let sides = [a.face, b.face];
     one_solid(body, [a.face, b.face, middle])?;
-    // a panel the middle does not meet is looked for around it: two more outlines
     let corner = |wall: &Flat, other: &Flat, budget: &mut Budget| {
         let edges = rims.get(&wall.face).cloned().unwrap_or_default();
-        if edges.is_empty() {
-            outlines(body, middle, budget, stop)?;
-            outlines(body, wall.face, budget, stop)?;
-        }
-        Corner::on(body, &top, wall, other, edges)
+        Corner::on(body, [&top, wall, other], edges, budget, stop)
     };
     let ca = corner(&a, &b, budget)?;
     let cb = corner(&b, &a, budget)?;

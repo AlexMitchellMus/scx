@@ -9,8 +9,8 @@
 //! [`trace`] reads the same [`FullAsk`] as [`crate::blend_full`]. It returns the
 //! contacts at the reported stations. Chord tests choose where to look next.
 //! They give no bound between stations and cannot certify a fitted envelope.
-//! A translated section can be recognized independently from the supports: how far each may
-//! leave the translation, and how far that can move the ball between them. Only in that case
+//! A translated section can be recognized independently from the stored supports: how far each
+//! leaves the first ball moved along, and how far that can move the ball between them. Only in that case
 //! are there constant-radius edge asks for [`crate::blend`].
 
 use core::fmt;
@@ -150,7 +150,8 @@ pub struct Trace {
     /// An edge ask for a translated section: over the whole strip the ball's centre, radius
     /// and feet stay within the resolution of the first station's, by a bound and not by the
     /// stations. `None` also where the bound is too weak to tell, as between supports that
-    /// are nearly tangent and not quite straight. This describes the supports only.
+    /// are nearly tangent and not quite straight, or a ball that a cylinder nearly fits. This
+    /// describes the supports only.
     /// The builder must still check wall reach, trim the ends and consume the middle.
     pub rounds: Option<Vec<BlendAsk>>,
 }
@@ -465,13 +466,12 @@ impl<'a> Strip<'a> {
     // Equal radii at a few stations cannot establish this. In particular the
     // radius law and the extra construction range of a wedge belong to its
     // own builder. The numbers of a turned part are rounded, so a support may
-    // leave the translation by a tenth of the resolution over the strip. How far each
-    // does is returned: what that does to the ball is for [`Strays::carry`].
-    fn translated(&self, work: &mut Work<'_>) -> Result<Option<Strays>, Failure> {
+    // leave the translation by a tenth of the resolution over the strip. What that
+    // does to the ball is for [`Strip::stays`].
+    fn translated(&self, work: &mut Work<'_>) -> Result<bool, Failure> {
         let [p, q] = self.ends;
         let long = (q - p).length();
         let stray = STRAY * self.zone;
-        let mut most = Strays::default();
         for group in self.sides {
             let mut first = None;
             for &id in group {
@@ -481,134 +481,252 @@ impl<'a> Strip<'a> {
                 let runs = match surface {
                     Surface::Plane(s) => s.frame().z().as_vec().dot(self.along).abs(),
                     Surface::Cylinder(c) => c.frame().z().as_vec().cross(self.along).length(),
-                    _ => return Ok(None),
+                    _ => return Ok(false),
                 };
-                let first = first.get_or_insert(surface);
-                let on = on_support(first, face, stray, work)?;
-                let Some(own) = on.filter(|_| runs * long <= stray) else {
-                    return Ok(None);
-                };
-                most.off = most.off.max(own.off + runs * long);
-                most.turn = most.turn.max(own.turn + runs);
+                if runs * long > stray
+                    || !on_support(first.get_or_insert(surface), face, stray, work)?
+                {
+                    return Ok(false);
+                }
             }
         }
-        Ok(Some(most))
+        Ok(true)
     }
 
-    /// How sharply support `side` curves about `centre`, across the run: one over the
-    /// distance from its axis.
-    fn curves(&self, side: usize, centre: Point3) -> f64 {
-        let first = self.sides.get(side).and_then(|g| g.first());
-        match first
-            .and_then(|&f| self.body.face(f))
-            .map(scx_brep::Face::surface)
-        {
-            Some(Surface::Cylinder(c)) => {
-                let axis = c.frame().z().as_vec();
-                1.0 / (centre - c.frame().origin()).cross(axis).length()
+    /// The support of `id` with its normal out of the material, where it is flat or round.
+    fn support(&self, id: FaceId) -> Option<Support> {
+        let (front, _) = material(self.body, id)?;
+        let out = if front { -1.0 } else { 1.0 };
+        match self.body.face(id)?.surface() {
+            Surface::Plane(s) => Some(Support::Flat {
+                at: s.frame().origin(),
+                out: Vec3::from(s.normal(Point2::new(0.0, 0.0))) * out,
+            }),
+            Surface::Cylinder(c) => {
+                let (at, axis) = (c.frame().origin(), c.frame().z().as_vec());
+                let uv = Point2::new(0.0, 0.0);
+                let radial = across(c.point(uv) - at, axis);
+                let turned = Vec3::from(c.normal(uv)).dot(radial) < 0.0;
+                Some(Support::Round {
+                    at,
+                    axis,
+                    radius: c.radius().mm(),
+                    out: if turned { -out } else { out },
+                })
             }
-            _ => 0.0,
+            _ => None,
         }
     }
-}
 
-/// The most any support of a strip leaves the first of its group, and that the translation:
-/// a distance, mm, and a turn of its normal.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Strays {
-    off: f64,
-    turn: f64,
-}
-
-impl Strays {
-    /// Whether the ball of `at` between supports that stray no farther than this keeps its
-    /// centre, its radius and its feet within `zone` along the whole strip. `curves` is how
-    /// sharply each support curves about the centre.
+    /// Whether the ball of the first station `from`, moved straight along the strip, keeps its
+    /// centre, its radius and its feet within the resolution of the ball between the supports,
+    /// whichever stored support of each side is under it. Read off the supports alone: trims
+    /// and their accuracy do not enter. No where that is not shown.
     ///
-    /// With `n` the unit normals at the three feet, the centre moves by `s` where
-    /// `(n1 - n3).s`, `(n2 - n3).s` and `along.s` answer what the three distances change by.
-    /// The inverse of that system, `k`, grows as the normals come together. Where the system
-    /// itself changes by a part `q` of no more than a half within twice the first step of the
-    /// centre, the step of the unchanged one contracts there, so the moved centre is no
-    /// farther than the first step over `1 - q`.
-    fn carry(self, at: &Station, along: Vec3, curves: [f64; 3], zone: f64) -> bool {
-        let r = at.radius.mm();
-        // any two supports of a group: twice what each leaves the first by. A distance is
-        // read at the centre, the turn of a flat support about its foot shortens it
-        let off = 2.0 * self.off;
-        let curve = curves.into_iter().fold(0.0, f64::max);
-        let turn = 2.0 * self.turn + off * curve;
-        let distance = off + r * turn * turn;
-        let [x, y, z] = at.contacts.map(|foot| (at.centre - foot) * (1.0 / r));
+    /// Let `c` be the moved centre, `s` the signed radius and `n` the normals at the first
+    /// station. Every support's signed distance at `c` is `s` to within `e` (`Support::off`).
+    /// The centre sought solves `d1 - d3 = 0`, `d2 - d3 = 0` in the plane across, with the rows
+    /// `n1 - n3`, `n2 - n3` and the run. `k` bounds the inverse of these, so the first step of
+    /// the simplified Newton iteration is at most `2 k e`. Over the ball of twice that about
+    /// `c`, at any place of the run, no normal differs from `n` by more than `t`
+    /// (`Support::turn`). So the iteration contracts by `q = 2 k t`, and for `q` up to a half
+    /// it stays in that ball: the centre is within the first step over `1 - q`.
+    fn stays(&self, from: &Station, work: &mut Work<'_>) -> Result<bool, Failure> {
+        let [p, q] = self.ends;
+        let centre = from.centre;
+        let run = self.along * (q - p).dot(self.along);
+        let radius = from.radius.mm();
+        let signed = if from.bend == Bend::Convex {
+            -radius
+        } else {
+            radius
+        };
+        let mut firsts = [Vec3::ZERO; 3];
+        // what the station's own feet are off by
+        let mut feet = 0.0_f64;
+        for ((first, id), foot) in firsts.iter_mut().zip(from.faces).zip(from.contacts) {
+            work.step()?;
+            let Some(normal) = self.support(id).and_then(|s| s.normal(centre)) else {
+                return Ok(false);
+            };
+            *first = normal;
+            feet = feet.max((centre - normal * signed - foot).length());
+        }
+        let [x, y, z] = firsts;
         let (u, v) = (x - z, y - z);
-        let det = u.dot(v.cross(along)).abs();
-        let k = (u.length() + v.length()) / det;
-        let step = 2.0 * k * distance;
-        let q = 2.0 * k * (turn + 2.0 * step * curve);
-        let centre = step / (1.0 - q);
-        let radius = centre + distance;
-        let foot = centre + radius + r * (turn + centre * curve);
-        // NaN is no
-        q <= 0.5 && foot <= zone
+        let det = u.dot(v.cross(self.along)).abs() - ROUNDS;
+        let k = (u.length() + v.length() + ROUNDS) / det;
+        // not a number is no, here and below
+        if !(det > 0.0 && k.is_finite()) {
+            return Ok(false);
+        }
+        let mut off = 0.0_f64;
+        for &id in self.sides.into_iter().flatten() {
+            work.step()?;
+            let Some(support) = self.support(id) else {
+                return Ok(false);
+            };
+            off = off.max(support.off(centre, run, signed));
+        }
+        let step = 2.0 * k * off;
+        let mut turn = 0.0_f64;
+        for (group, normal) in self.sides.into_iter().zip(firsts) {
+            for &id in group {
+                work.step()?;
+                let Some(own) = self
+                    .support(id)
+                    .and_then(|s| s.turn(centre, run, 2.0 * step, normal))
+                else {
+                    return Ok(false);
+                };
+                turn = turn.max(own);
+            }
+        }
+        let q = 2.0 * k * turn;
+        let moved = step / (1.0 - q);
+        // each distance changes by no more than the centre moves
+        let grown = off + moved;
+        let foot = feet + moved + grown + radius * turn;
+        Ok(q <= 0.5 && foot <= self.zone)
     }
 }
 
-/// The greatest of `measure` over `points`, each paid for and polled at.
-fn furthest(
-    points: impl Iterator<Item = Point3>,
+/// What rounding can make of a few products and sums of numbers of size one. An estimate with
+/// room to spare, sixty-four units in the last place, and no enclosure.
+const ROUNDS: f64 = 64.0 * f64::EPSILON;
+
+/// The part of `v` square to `axis`.
+fn across(v: Vec3, axis: Vec3) -> Vec3 {
+    v - axis * v.dot(axis)
+}
+
+/// The most the direction of a vector of length `long` turns, as the length of the difference
+/// of the unit vectors, where the vector changes by up to `by`: `2 by / (|v| + |w|)`. `None`
+/// where it can vanish.
+fn unit_turn(long: f64, by: f64) -> Option<f64> {
+    (by < long).then(|| 2.0 * by / (2.0 * long - by))
+}
+
+/// A stored support, whole and untrimmed, with its side: `out` is out of the material.
+#[derive(Debug, Clone, Copy)]
+enum Support {
+    Flat {
+        at: Point3,
+        out: Vec3,
+    },
+    /// `out` is one where the material is inside the cylinder, and minus one outside it.
+    Round {
+        at: Point3,
+        axis: Vec3,
+        radius: f64,
+        out: f64,
+    },
+}
+
+impl Support {
+    /// The normal out of the material at the place under `p`.
+    fn normal(&self, p: Point3) -> Option<Vec3> {
+        match *self {
+            Self::Flat { out, .. } => Some(out),
+            Self::Round { at, axis, out, .. } => across(p - at, axis)
+                .normalized()
+                .map(|n| Vec3::from(n) * out),
+        }
+    }
+
+    /// The most the signed distance leaves `signed` on the way from `p` along `run`, with what
+    /// rounding adds.
+    fn off(&self, p: Point3, run: Vec3, signed: f64) -> f64 {
+        match *self {
+            // affine along the way: the ends have the most
+            Self::Flat { at, out } => {
+                let d = |c: Point3| ((c - at).dot(out) - signed).abs();
+                let size = (p - Point3::ORIGIN).length() + (at - Point3::ORIGIN).length();
+                d(p).max(d(p + run)) + ROUNDS * (size + run.length() + signed.abs())
+            }
+            // the vector from the axis is affine, so its length leaves that at `p` by no more
+            // than the vector does at the far end
+            Self::Round {
+                at,
+                axis,
+                radius,
+                out,
+            } => {
+                let long = across(p - at, axis).length();
+                let size = (p - Point3::ORIGIN).length() + (at - Point3::ORIGIN).length();
+                ((long - radius) * out - signed).abs()
+                    + across(run, axis).length()
+                    + ROUNDS * (size + run.length() + radius + signed.abs())
+            }
+        }
+    }
+
+    /// The most the normal differs from `normal` over the balls of radius `ball` about the way
+    /// from `p` along `run`. `None` where such a ball can reach the axis.
+    fn turn(&self, p: Point3, run: Vec3, ball: f64, normal: Vec3) -> Option<f64> {
+        let own = (self.normal(p)? - normal).length() + ROUNDS;
+        match *self {
+            Self::Flat { .. } => Some(own),
+            Self::Round { at, axis, .. } => {
+                let size = (p - at).length() + run.length();
+                let by = ball + across(run, axis).length() + ROUNDS * size;
+                Some(own + unit_turn(across(p - at, axis).length(), by)?)
+            }
+        }
+    }
+}
+
+/// The greatest of `measure` over `items`, each paid for and polled at before it is measured.
+fn furthest<T>(
+    items: impl Iterator<Item = T>,
     work: &mut Work<'_>,
-    measure: impl Fn(Point3) -> f64,
+    measure: impl Fn(T) -> f64,
 ) -> Result<f64, Failure> {
     let mut most = 0.0_f64;
-    for p in points {
+    for item in items {
         work.step()?;
-        most = most.max(measure(p));
+        most = most.max(measure(item));
     }
     Ok(most)
 }
 
-/// How far `face` leaves `support`, where that is no more than `stray`. A flat face lies on it
-/// where its corners do. Corners do not settle a cylinder, so there the axes and the radii are
-/// compared.
+/// Whether the corners of `face` lie on `support` within `stray`, and for a cylinder its axis
+/// beside them and its radius. The accuracy of the corners is in this, and a curved trim can
+/// reach farther than they do: it tells where a face belongs, and is no bound on its surface.
 fn on_support(
     support: &Surface,
     face: scx_brep::Face<'_>,
     stray: f64,
     work: &mut Work<'_>,
-) -> Result<Option<Strays>, Failure> {
-    let corners = face
-        .uses()
-        .flat_map(|u| [u.edge().start().point(), u.edge().end().point()]);
-    let own = match (support, face.surface()) {
-        (Surface::Plane(s), Surface::Plane(c)) => {
+) -> Result<bool, Failure> {
+    let corners = |e: scx_brep::Edge<'_>| [e.start().point(), e.end().point()];
+    let edges = face.uses().map(scx_brep::Use::edge);
+    match (support, face.surface()) {
+        (Surface::Plane(s), Surface::Plane(_)) => {
             let (at, n) = (s.frame().origin(), s.frame().z().as_vec());
-            let off = furthest(corners, work, |p| (p - at).dot(n).abs())?;
-            if off > stray {
-                return Ok(None);
-            }
-            let turn = c.frame().z().as_vec().cross(n).length();
-            Strays { off, turn }
+            let height = |p: Point3| (p - at).dot(n).abs();
+            let off = furthest(edges, work, |e| {
+                let [a, b] = corners(e).map(height);
+                a.max(b)
+            })?;
+            Ok(off <= stray)
         }
         (Surface::Cylinder(s), Surface::Cylinder(c)) => {
             let (at, axis) = (s.frame().origin(), s.frame().z().as_vec());
             let (from, own) = (c.frame().origin(), c.frame().z().as_vec());
             // over the face's own stretch of its axis
-            let apart = furthest(corners, work, |p| {
-                (from + own * (p - from).dot(own) - at).cross(axis).length()
+            let beside = |p: Point3| {
+                let on = from + own * (p - from).dot(own);
+                (on - at).cross(axis).length()
+            };
+            let apart = furthest(edges, work, |e| {
+                let [a, b] = corners(e).map(beside);
+                a.max(b)
             })?;
-            let radii = (s.radius().mm() - c.radius().mm()).abs();
-            if radii > stray || apart > stray {
-                return Ok(None);
-            }
-            // its normal turns with the axis: [`Strays::carry`]
-            Strays {
-                off: apart + radii,
-                turn: 0.0,
-            }
+            Ok(apart <= stray && (s.radius().mm() - c.radius().mm()).abs() <= stray)
         }
-        _ => return Ok(None),
-    };
-    Ok(Some(own))
+        _ => Ok(false),
+    }
 }
 
 /// Whether the strip of `ask` is one section carried along straight: what [`trace`] checks of
@@ -623,8 +741,7 @@ pub(crate) fn one_section(
     let [a, b] = &ask.sides;
     let mut work = Work { budget, stop };
     let faces = [a.as_slice(), b.as_slice(), ask.middle.as_slice()];
-    let strays = Strip::read(body, faces, &mut work)?.translated(&mut work)?;
-    Ok(strays.is_some())
+    Strip::read(body, faces, &mut work)?.translated(&mut work)
 }
 
 /// Trace the ball between the two sides and the middle of [`FullAsk`].
@@ -652,10 +769,7 @@ pub fn trace(
     if a.bend != b.bend {
         return Err(Failure::Ambiguous);
     }
-    let curves = [0, 1, 2].map(|side| strip.curves(side, a.centre));
-    let translated = strip
-        .translated(&mut work)?
-        .is_some_and(|strays| strays.carry(&a, strip.along, curves, strip.zone));
+    let translated = strip.translated(&mut work)? && strip.stays(&a, &mut work)?;
     let rounds = translated.then(|| {
         vec![BlendAsk {
             edges: strip.rims.iter().flatten().copied().collect(),
@@ -711,39 +825,86 @@ pub fn trace(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use scx_num::fmath;
 
-    /// A stop set while the corners of a long outline are read ends the reading at the next one,
-    /// and a grant that covers part of them is spent there.
+    /// A stop set while a long outline is read ends the reading before the next edge is measured,
+    /// and a grant that covers part of it is spent there.
     #[test]
-    fn a_long_outline_is_polled_and_paid_corner_by_corner() {
+    fn a_long_outline_is_polled_and_paid_edge_by_edge() {
         let stop = Stop::new();
-        let mut read = 0;
-        let points = (0..100_000).map(|n| {
-            read = n;
-            if n == 1000 {
-                stop.set();
-            }
-            Point3::new(f64::from(n), 0.0, 0.0)
-        });
         let mut budget = Budget::unlimited();
         let mut work = Work {
             budget: &mut budget,
             stop: &stop,
         };
-        let got = furthest(points, &mut work, |p| p.x);
+        let got = furthest(0..100_000, &mut work, |n| {
+            assert!(n <= 1000, "measured after the stop");
+            if n == 1000 {
+                stop.set();
+            }
+            f64::from(n)
+        });
         assert_eq!(got, Err(Failure::Stopped));
-        assert_eq!((read, budget.used()), (1000, 1000));
+        assert_eq!(budget.used(), 1001);
 
         let free = Stop::new();
         for (limit, full) in [(99, false), (100, true)] {
-            let points = (0..100).map(|n| Point3::new(f64::from(n), 0.0, 0.0));
             let mut budget = Budget::new(limit);
             let mut work = Work {
                 budget: &mut budget,
                 stop: &free,
             };
-            let got = furthest(points, &mut work, |p| p.x);
+            let got = furthest(0..100, &mut work, |n| {
+                assert!(u64::try_from(n).unwrap() < limit, "measured unpaid");
+                f64::from(n)
+            });
             assert_eq!(got.is_ok(), full, "{got:?}");
         }
+    }
+
+    /// A unit vector moved by a fifth across turns by more than a fifth, as it gets shorter, and
+    /// one that can vanish has no bound.
+    #[test]
+    fn a_direction_turns_by_more_than_its_first_curvature_says() {
+        let bound = unit_turn(1.0, 0.2).unwrap();
+        for i in 0..360 {
+            let t = f64::from(i).to_radians();
+            let (x, y) = (1.0 + 0.2 * fmath::cos(t), 0.2 * fmath::sin(t));
+            let long = (x * x + y * y).sqrt();
+            let turned = ((x / long - 1.0) * (x / long - 1.0) + y * y / (long * long)).sqrt();
+            assert!(turned <= bound, "{i}: {turned} over {bound}");
+        }
+        assert!(bound > 0.201_02 && bound < 0.23);
+        assert_eq!(unit_turn(1.0, 1.0), None);
+        assert_eq!(unit_turn(0.0, 0.0), None);
+    }
+
+    /// Along a cylinder that stands square to the run its normal has no bound near the axis,
+    /// and beside it one that holds at both ends of the run.
+    #[test]
+    fn a_leaning_axis_counts_at_both_ends_of_the_run() {
+        let lean = 1e-3;
+        let axis = Vec3::from(Vec3::new(lean, 0.0, 1.0).normalized().unwrap());
+        let s = Support::Round {
+            at: Point3::ORIGIN,
+            axis,
+            radius: 3.0,
+            out: 1.0,
+        };
+        let run = Vec3::new(0.0, 0.0, 50.0);
+        let p = Point3::new(2.0, 0.0, 0.0);
+        let n = s.normal(p).unwrap();
+        let bound = s.turn(p, run, 0.1, n).unwrap();
+        let off = s.off(p, run, -1.0);
+        for i in 0..=50 {
+            let c = p + run * (f64::from(i) / 50.0);
+            for side in [Vec3::X, Vec3::Y, -Vec3::X, -Vec3::Y] {
+                let turned = (s.normal(c + side * 0.1).unwrap() - n).length();
+                assert!(turned <= bound, "{i}: {turned} over {bound}");
+            }
+            let distance = across(c - Point3::ORIGIN, axis).length() - 3.0;
+            assert!((distance + 1.0).abs() <= off, "{i}: {distance}");
+        }
+        assert_eq!(s.turn(p, run, 1.96, n), None);
     }
 }

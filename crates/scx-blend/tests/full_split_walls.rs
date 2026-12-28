@@ -19,12 +19,17 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
+use scx_num::frame::Frame;
 use scx_num::math::Affine;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Plane, Surface};
+use scx_planar::{Segment, Sense};
+use scx_surface::{Cylinder, Plane, Surface};
 
 use crate::sc::b3::{
-    block, cut, cylinder, edge_near, extrude_on, frame, full_clean, p3, polygon, vol, with_cx,
+    block, cut, cylinder, edge_near, extrude_on, frame, full_clean, p3, polygon, union, vol,
+    with_cx,
 };
 
 /// What the round between walls 10 apart takes or adds over 40.
@@ -358,4 +363,161 @@ fn every_short_grant_on_a_small_strip_is_told() {
     assert_eq!(e.kind(), ErrorKind::Cancelled);
     let e = trace(&s, &ask, &mut Budget::unlimited(), &set).unwrap_err();
     assert_eq!(e, Failure::Stopped);
+}
+
+/// `b` with the plane of `face` moved out by `by`, its corners and edges where they were.
+fn offset_plane(b: &Brep, face: FaceId, by: f64) -> Brep {
+    let (doc, mut draft) = (Document::default(), b.clone().into_draft());
+    let g = draft.face_mut(face).unwrap();
+    let Surface::Plane(p) = &g.surface else {
+        panic!("a plane")
+    };
+    let f = *p.frame();
+    let at = f.origin() + f.z().as_vec() * by;
+    g.surface = Surface::Plane(Plane::new(
+        Frame::new(at, f.z().into(), f.x().into()).unwrap(),
+    ));
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The walls of a low roof in two panels each, the plane of the second 2^-29 beside the first
+/// while its corners lie on that: 1.9e-9 between walls falling by a 64th is 1.5e-5 of the
+/// radius, so no constant one is offered, whichever panel is named first. Where the planes are
+/// the same one is.
+#[test]
+fn a_step_between_the_planes_counts_and_not_the_corners() {
+    let step = 1.0 / f64::from(1 << 29);
+    let (b, whole) = low_roof(1.0 / 64.0, 0.0);
+    let ids = [whole.sides[0][0], whole.sides[1][0], whole.middle[0]];
+    let cut = [across(30.0)];
+    let (s, mut ask) = split(&b, ids, [&cut, &cut]);
+    let far = |f: &FaceId| {
+        let uses = s.face(*f).unwrap().uses();
+        uses.map(|u| u.edge().start().point().x).fold(0.0, f64::max) > 31.0
+    };
+    for side in &mut ask.sides {
+        side.sort_by_key(far);
+        assert_eq!(side.len(), 2);
+    }
+    let mut stepped = s.clone();
+    for side in &ask.sides {
+        stepped = offset_plane(&stepped, side[1], step);
+    }
+    let mut other = ask.clone();
+    for side in &mut other.sides {
+        side.reverse();
+    }
+    for ask in [&ask, &other] {
+        for (b, offered) in [(&s, true), (&stepped, false)] {
+            let t = trace(b, ask, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            assert_eq!(t.rounds.is_some(), offered);
+        }
+    }
+}
+
+/// The same between a flat top and two round walls that the ball nearly fits, whose axes lean
+/// down along the run: by 4.7e-10 over it the ball stays in place, by 6e-8 it changes by 5e-5.
+#[test]
+fn leaning_cylinders_are_read_through_the_contacts() {
+    // the ball of 40 touches the walls of radius 50 at `lean` to each side
+    let lean = 0.05;
+    let (side, low) = (10.0 * fmath::sin(lean), -40.0 - 10.0 * fmath::cos(lean));
+    let edge = (2500.0 - low * low).sqrt() - side;
+    let foot = low + (2500.0 - (8.0 + side) * (8.0 + side)).sqrt();
+    let p = |y: f64, z: f64| Point2::new(y, z);
+    let outline = vec![
+        Segment::line(p(-8.0, -5.0), p(8.0, -5.0)),
+        Segment::line(p(8.0, -5.0), p(8.0, foot)),
+        Segment::arc(p(-side, low), p(8.0, foot), p(edge, 0.0), Sense::Forward),
+        Segment::line(p(edge, 0.0), p(-edge, 0.0)),
+        Segment::arc(p(side, low), p(-edge, 0.0), p(-8.0, foot), Sense::Forward),
+        Segment::line(p(-8.0, foot), p(-8.0, -5.0)),
+    ];
+    let along = frame(Point3::ORIGIN, Vec3::X, Vec3::Y);
+    let b = extrude_on(&along, outline, Vec::new(), 0.0, 60.0);
+    let rims = [-edge, edge].map(|y| b.edge(edge_near(&b, p3(30.0, y, 0.0), 1e-6)).unwrap());
+    let on = |k: usize| rims[k].fins().map(|f| f.face);
+    let middle = on(0).find(|f| on(1).any(|g| g == *f)).unwrap();
+    let [left, right] = [0, 1].map(|k| on(k).find(|f| *f != middle).unwrap());
+    let ask = FullAsk {
+        sides: [vec![left], vec![right]],
+        middle: vec![middle],
+    };
+    for (power, offered) in [(None, true), (Some(31), true), (Some(24), false)] {
+        let (doc, mut draft) = (Document::default(), b.clone().into_draft());
+        let by = power.map_or(0.0, |n| 1.0 / f64::from(1_u32 << n));
+        for face in ask.sides.iter().flatten() {
+            let g = draft.face_mut(*face).unwrap();
+            let Surface::Cylinder(c) = &g.surface else {
+                panic!("a cylinder")
+            };
+            let (f, radius) = (*c.frame(), c.radius());
+            assert!(
+                f.origin().x.abs() < 1e-12,
+                "the axis is held where the run starts"
+            );
+            let axis = Vec3::from(f.z());
+            let lean = axis - Vec3::Z * (axis.x.signum() * by / 60.0);
+            let moved = Frame::new(f.origin(), lean, f.x().into()).unwrap();
+            g.surface = Surface::Cylinder(Cylinder::new(moved, radius, c.sense()).unwrap());
+        }
+        let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let mut other = ask.clone();
+        other.sides.swap(0, 1);
+        for ask in [&ask, &other] {
+            let t = trace(&body, ask, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            let ends = [&t.stations[0], t.stations.last().unwrap()].map(|s| s.radius.mm());
+            // it is 40 at the end where the axes are held, whichever comes first
+            assert!((ends[0].max(ends[1]) - 40.0).abs() < 1e-8, "{ends:?}");
+            let grown = by / (1.0 - fmath::cos(0.05));
+            assert!(
+                ((ends[1] - ends[0]).abs() - grown).abs() < 1e-5,
+                "{by:e}: {ends:?}"
+            );
+            assert_eq!(t.rounds.is_some(), offered, "{by:e}");
+        }
+    }
+}
+
+/// A wall the middle does not meet is looked for around it, and its outline is paid for first,
+/// however long: here the end of a slab with a saw's teeth, under a rib.
+#[test]
+fn a_wall_that_is_not_met_is_paid_for() {
+    let free = Stop::new();
+    let cost = |teeth: u32| {
+        let mut saw = vec![[20.0, 0.0], [-20.0, 0.0]];
+        for k in 0..teeth {
+            let x = |k: f64| -20.0 + 40.0 * k / f64::from(teeth);
+            saw.push([x(f64::from(k)), -5.0]);
+            saw.push([x(f64::from(k) + 0.5), -4.0]);
+        }
+        saw.push([20.0, -5.0]);
+        // drawn in x and z, along -y
+        let on = frame(Point3::ORIGIN, -Vec3::Y, Vec3::X);
+        let slab = extrude_on(&on, polygon(&saw), Vec::new(), -30.0, 30.0);
+        let b = union(&slab, &block([-20.0, -5.0, 0.0], [20.0, 5.0, 20.0]));
+        let [wall, _, middle] = faces(&b, 20.0);
+        let end = b.edge(edge_near(&b, p3(0.0, -30.0, 0.0), 1e-6)).unwrap();
+        let uses = |f: FaceId| b.face(f).unwrap().uses().count();
+        let end = end.fins().map(|f| f.face).max_by_key(|f| uses(*f)).unwrap();
+        let ask = FullAsk {
+            sides: [vec![end], vec![wall]],
+            middle: vec![middle],
+        };
+        let e = within(&b, &ask, u64::MAX, &free).unwrap_err();
+        assert!(
+            matches!(e, FullError::Apart { face } if face == end),
+            "{e:?}"
+        );
+        let kind = |limit: u64| within(&b, &ask, limit, &free).unwrap_err().kind();
+        let need = needed(|limit| kind(limit) != ErrorKind::Exhausted);
+        assert!(need > uses(end) as u64, "{need}");
+        for limit in need.saturating_sub(20)..need {
+            assert_eq!(kind(limit), ErrorKind::Exhausted, "{limit} of {need}");
+        }
+        (need, uses(end) as u64)
+    };
+    let ((few, short), (many, long)) = (cost(10), cost(1000));
+    assert!(long > 2000);
+    assert_eq!(many - few, long - short);
 }

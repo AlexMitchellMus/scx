@@ -480,8 +480,8 @@ impl Full {
         let top = Flat::read(body, middle)?;
         let walls = [Flat::read(body, sides[0])?, Flat::read(body, sides[1])?];
         let [a, b] = [
-            Corner::read(body, &top, &walls[0], &walls[1])?,
-            Corner::read(body, &top, &walls[1], &walls[0])?,
+            Corner::read(body, &top, &walls[0], &walls[1], budget, stop)?,
+            Corner::read(body, &top, &walls[1], &walls[0], budget, stop)?,
         ];
         let turn = a.along.cross(b.along);
         let angle = fmath::atan2(turn.length(), a.along.dot(b.along).abs());
@@ -774,23 +774,31 @@ struct Corner {
 
 impl Corner {
     /// The corner between the middle face `top` and `wall`; `other` is the wall across.
-    fn read(body: &Brep, top: &Flat, wall: &Flat, other: &Flat) -> Result<Self, FullError> {
-        Self::on(body, top, wall, other, shared(body, top.face, wall.face))
+    fn read(
+        body: &Brep,
+        top: &Flat,
+        wall: &Flat,
+        other: &Flat,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, FullError> {
+        let edges = shared(body, top.face, wall.face);
+        Self::on(body, [top, wall, other], edges, budget, stop)
     }
 
     /// [`Corner::read`] with the `edges` the two faces share, ascending, known already.
     fn on(
         body: &Brep,
-        top: &Flat,
-        wall: &Flat,
-        other: &Flat,
+        [top, wall, other]: [&Flat; 3],
         edges: Vec<EdgeId>,
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Self, FullError> {
         let face = wall.face;
         let turn = top.out.cross(wall.out);
         let Some(first) = edges.first().and_then(|&e| body.edge(e)) else {
             return Err(match turn.normalized() {
-                Some(along) => between(body, top, wall, other, along.into()),
+                Some(along) => between(body, [top, wall, other], along.into(), budget, stop)?,
                 None => FullError::Apart { face },
             });
         };
@@ -1557,18 +1565,23 @@ fn halves(lo: f64, hi: f64) -> Option<[[f64; 2]; 2]> {
 /// Why the middle face `top` and `wall` share no edge: a face between the two, such as a
 /// chamfer or a round, that borders the middle along the line of their planes (`along`) and the
 /// wall too, or nothing that joins them. `other` is the wall across.
-fn between(body: &Brep, top: &Flat, wall: &Flat, other: &Flat, along: Vec3) -> FullError {
+///
+/// Both outlines are paid for before they are read, a stretch at a time.
+fn between(
+    body: &Brep,
+    [top, wall, other]: [&Flat; 3],
+    along: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<FullError, FullError> {
     let zone = body.resolution().zone().mm();
-    let next: BTreeSet<FaceId> = body
-        .face(wall.face)
+    let mut next = BTreeSet::new();
+    for edge in outlines(body, wall.face, budget, stop)?.iter().flatten() {
+        next.extend(across(edge, wall.face));
+    }
+    let found = outlines(body, top.face, budget, stop)?
         .into_iter()
-        .flat_map(Face::uses)
-        .filter_map(|u| across(&u.edge(), wall.face))
-        .collect();
-    body.face(top.face)
-        .into_iter()
-        .flat_map(Face::uses)
-        .map(scx_brep::Use::edge)
+        .flatten()
         .filter(|e| {
             let run = e.end().point() - e.start().point();
             run.length() > zone && run.cross(along).length() <= zone
@@ -1578,7 +1591,8 @@ fn between(body: &Brep, top: &Flat, wall: &Flat, other: &Flat, along: Vec3) -> F
         .min()
         .map_or(FullError::Apart { face: wall.face }, |face| {
             FullError::Between { face }
-        })
+        });
+    Ok(found)
 }
 
 #[cfg(test)]
