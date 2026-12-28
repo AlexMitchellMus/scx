@@ -7438,6 +7438,18 @@ fn collapse_runs(
             if !through::stands(work, &spokes, t, cand)? {
                 return Err(e);
             }
+        } else if let [cand] = &found[..]
+            // Of one that closes alone it is asked whether it is found to run through such a place
+            // (row PF10921): the other pair may have offered its nearest place only.
+            && k == 4
+            && end.is_none()
+            && riders.is_empty()
+            && carried.is_empty()
+            && slides.is_empty()
+            && let Some(&[t, _]) = cand.edges.first().map(|e| &e.runs)
+            && through::crosses(work, (&runs[..], &spokes[..], &corners), 1 - t, cand)?
+        {
+            return Err(refuse());
         }
     }
     if !slides.is_empty() {

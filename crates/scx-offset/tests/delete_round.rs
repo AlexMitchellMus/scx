@@ -5,7 +5,7 @@ use scx_brep::{
     Brep, Document, FaceId,
     op::{Cx, PlainCx, Scratch},
 };
-use scx_local::{LocalError, LocalRefusal, Motion, ReplaceRefusal};
+use scx_local::{DeleteRefusal, LocalError, LocalRefusal, Motion, ReplaceRefusal};
 use scx_num::{
     budget::{Budget, Stop},
     frame::Frame,
@@ -105,13 +105,15 @@ fn only_one_pair_of_opposite_faces_has_to_close() {
     }
 }
 
-/// The part of two discs of radius 10, 16 apart, between `y = -1.6` and `y = -1`, whose two ends
-/// lean in on each other and meet over the line `y = at`; the face at `y = -1` with it.
-fn lens(at: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+/// The part between `y = -1.6` and `y = -1` of two discs of radius 10, 16 apart, or of the one
+/// right of a flat wall at `x = 8`. Its two ends lean in on each other and meet over the line
+/// `y = at`. With it the face at `y = -1`.
+fn sliver(flat: bool, at: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    let left = if flat { 8. } else { 5. };
     let points: Vec<Point3> = [-1., 1.]
         .iter()
         .flat_map(|side| {
-            [(5., -1.6), (11., -1.6), (11., -1.), (5., -1.)]
+            [(left, -1.6), (11., -1.6), (11., -1.), (left, -1.)]
                 .map(|(x, y)| Point3::new(x, y, side * (at - y)))
         })
         .collect();
@@ -125,7 +127,7 @@ fn lens(at: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
     ]
     .map(|l| l.to_vec());
     let mut body = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
-    for x in [0., 16.] {
+    for &x in if flat { &[0.][..] } else { &[0., 16.] } {
         let bar = scx_make::cylinder(&frame(x, 0., -20.), mm(10.), mm(40.), cx)
             .unwrap()
             .body;
@@ -141,6 +143,18 @@ fn lens(at: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
     (body, top)
 }
 
+/// The volume of the sliver with a flat wall run on up to `y = at`: the ends' distance
+/// `2 (at - y)` over the width `s - 8`, `s = sqrt(100 - y^2)`.
+fn right_of_eight(at: f64) -> f64 {
+    let part = |y: f64| {
+        let s = (100. - y * y).sqrt();
+        let width = 0.5 * (y * s + 100. * scx_num::fmath::asin(y / 10.)) - 8. * y;
+        let moment = -s * s * s / 3. - 4. * y * y;
+        2. * (at * width - moment)
+    };
+    part(at) - part(-1.6)
+}
+
 /// The two walls meet at `y = 6` and `y = -6`. The nearer place, `-6`, lies past the far ends of
 /// the short arcs, which says nothing of the other. Ends that meet below `y = 6` close the body.
 /// Ends that meet above it do so only past the walls' ridge, where each end's boundary has
@@ -151,29 +165,51 @@ fn a_pair_that_closes_past_the_other_ones_ridge_does_not_stand_in_for_it() {
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&doc);
     for at in [0., 2.5, 5.9] {
-        let (body, top) = lens(at, cx);
+        let (body, top) = sliver(false, at, cx);
         let back = scx_local::delete_faces(&body, &[top], cx).unwrap().body;
-        // The ends' distance `2 (at - y)` over the discs' common width `2 s - 16`,
-        // `s = sqrt(100 - y^2)`.
-        let part = |y: f64| {
-            let s = (100. - y * y).sqrt();
-            let width = y * s + 100. * scx_num::fmath::asin(y / 10.) - 16. * y;
-            let moment = -2. / 3. * s * s * s - 8. * y * y;
-            2. * (at * width - moment)
-        };
-        let want = part(at) - part(-1.6);
+        // The discs' common width is twice the one right of `x = 8`.
+        let want = 2. * right_of_eight(at);
         let got = valid(&back, cx);
         assert!((got - want).abs() < 1e-8 * want, "{at}: {got} {want}");
         assert_eq!(back.faces().len(), 5, "{at}");
     }
     for at in [6.1, 8., 26.] {
-        let (body, top) = lens(at, cx);
+        let (body, top) = sliver(false, at, cx);
         let got = scx_local::delete_faces(&body, &[top], cx).map(|d| d.body.faces().len());
         assert!(
             matches!(
                 got,
                 Err(LocalError::Refused(LocalRefusal::Replace(
                     ReplaceRefusal::EndsPassed { .. }
+                )))
+            ),
+            "{at}: {got:?}"
+        );
+    }
+}
+
+/// Beside a flat wall it is that wall's straight edges the nearer place, `y = -6`, lies past: the
+/// walls give no closure at all, and the ends' was taken with nothing said (row PF10921).
+#[test]
+fn a_closure_alone_does_not_run_through_the_other_pairs_ridge() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for at in [0., 2.5, 5.9] {
+        let (body, top) = sliver(true, at, cx);
+        let back = scx_local::delete_faces(&body, &[top], cx).unwrap().body;
+        let (got, want) = (valid(&back, cx), right_of_eight(at));
+        assert!((got - want).abs() < 1e-8 * want, "{at}: {got} {want}");
+        assert_eq!(back.faces().len(), 5, "{at}");
+    }
+    for at in [6.1, 8., 26.] {
+        let (body, top) = sliver(true, at, cx);
+        let got = scx_local::delete_faces(&body, &[top], cx).map(|d| d.body.faces().len());
+        assert!(
+            matches!(
+                got,
+                Err(LocalError::Refused(LocalRefusal::Delete(
+                    DeleteRefusal::GapDoesNotClose { .. }
                 )))
             ),
             "{at}: {got:?}"

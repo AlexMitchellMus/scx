@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Whether the closure of one pair of a gap of four stands short of the other pair's ridge
-//! (row PF10880).
+//! (rows PF10880, PF10921).
 //!
 //! Runs `t` and `t + 2` meet where the spokes on each side of run `t + 1` meet each other, and
 //! again on each side of run `t + 3`. Where both spokes run on beyond such a place in the closure
@@ -10,16 +10,21 @@
 //! span: no surface is asked. A spoke lies along its surface only to the tolerance, and one that
 //! meets it at a grazing angle passes through the surface far from where it passes through the
 //! other spoke. What is not shown clear is not cleared.
+//!
+//! [`crosses`] asks the other way, of a closure nothing else speaks against: it is refused where a
+//! crossing is found inside both trims. It looks for one over the whole trim, and finding none says
+//! nothing.
 
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::SurfaceError;
+use scx_surface::{Contact, CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
 
-use super::{Candidate, EdgeId, VertexId, nth};
+use super::{Candidate, EdgeId, Run, VertexId, nth};
 use crate::error::{LocalDefect, LocalError};
 use crate::replace::{Work, absent};
 
@@ -55,6 +60,13 @@ fn size(c: &Curve) -> usize {
     match c {
         Curve::Nurbs(n) => 1 + n.points().len() / 16,
         _ => 1,
+    }
+}
+
+impl End {
+    /// Whether the place `p` stands here, to the reach.
+    fn holds(&self, p: Point3) -> bool {
+        p.distance(self.at) <= self.reach || p.distance(self.tip) <= self.reach
     }
 }
 
@@ -265,6 +277,106 @@ pub(super) fn stands(
     Ok(true)
 }
 
+/// The corners of the box that holds the box `corners` and `c` over `span`; `None` where the curve
+/// has no finite box.
+fn grown(corners: &[Point3; 8], c: &Curve, span: Extent1d) -> Option<[Point3; 8]> {
+    let [low, .., high] = *corners;
+    let p = c.enclose_over(span.min(), span.max());
+    let lo = Point3::new(low.x.min(p.x.lo), low.y.min(p.y.lo), low.z.min(p.z.lo));
+    let hi = Point3::new(high.x.max(p.x.hi), high.y.max(p.y.hi), high.z.max(p.z.hi));
+    if ![p.x, p.y, p.z]
+        .iter()
+        .all(|p| p.lo.is_finite() && p.hi.is_finite())
+    {
+        return None;
+    }
+    let mut out = [lo; 8];
+    for (i, c) in out.iter_mut().enumerate() {
+        *c = Point3::new(
+            if i & 1 == 0 { lo.x } else { hi.x },
+            if i & 2 == 0 { lo.y } else { hi.y },
+            if i & 4 == 0 { lo.z } else { hi.z },
+        );
+    }
+    Some(out)
+}
+
+/// Whether a crossing of the trims `a` and `b` is found inside both, away from their ends: where `a`
+/// passes through `s`, the surface `b` runs along, within the tolerance of `b`. `false` says
+/// nothing.
+fn meet_inside(
+    work: &mut Work<'_, '_>,
+    a: &Trim<'_>,
+    s: &Surface,
+    b: &Trim<'_>,
+    corners: &[Point3; 8],
+) -> Result<bool, LocalError> {
+    pay(work, size(a.curve))?;
+    let Some(corners) = grown(corners, a.curve, a.span) else {
+        return Ok(false);
+    };
+    let se = work.extent(s, &corners)?;
+    pay(work, 1)?;
+    work.calls += 1;
+    let hits = match intersect_curve(a.curve, &a.span, s, &se, work.res, work.budget, work.stop) {
+        Ok(hits) => hits,
+        // not supported, or left undecided
+        Err(e) if e.kind() == ErrorKind::Unsupported => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    for hit in hits {
+        pay(work, size(b.curve))?;
+        let CurveSurfaceHit::Point {
+            point: p,
+            contact: Contact::Crossing,
+            ..
+        } = hit
+        else {
+            continue;
+        };
+        if a.ends.iter().chain(&b.ends).any(|x| x.holds(p)) {
+            continue;
+        }
+        let foot = work
+            .feet
+            .invert(b.curve, p, Some(&b.span), work.budget, work.stop)
+            .and_then(|i| {
+                b.curve
+                    .foot_within_metered(&b.span, p, i, work.budget, work.stop)
+            });
+        match foot {
+            Ok(foot) if foot.distance <= work.tol => return Ok(true),
+            Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => return Err(e.into()),
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Ok(false)
+}
+
+/// A gap of four: its runs, their spokes, and the corners of the work box.
+type Gap<'a> = (&'a [Run], &'a [(EdgeId, Curve)], &'a [Point3; 8]);
+
+/// Whether the closure `cand` of one pair of runs is found to run through a place where the other
+/// pair, runs `t` and `t + 2`, meets. `false` says nothing.
+// perf: two spokes met with a surface over their trims, and a foot a place, once for each closure
+// of an ordinary gap of four that stands alone.
+pub(super) fn crosses(
+    work: &mut Work<'_, '_>,
+    (runs, spokes, corners): Gap<'_>,
+    t: usize,
+    cand: &Candidate,
+) -> Result<bool, LocalError> {
+    for (i, far, also) in places(t) {
+        let s = work.surface_of(nth(runs, far)?.face)?.clone();
+        let a = Trim::of(work, cand, nth(spokes, i)?.0)?;
+        let b = Trim::of(work, cand, nth(spokes, also)?.0)?;
+        if meet_inside(work, &a, &s, &b, corners)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -275,10 +387,9 @@ mod tests {
     use scx_brep::{Brep, Document};
     use scx_curve::Line;
     use scx_num::budget::{Budget, Stop};
-    use scx_num::error::ErrorKind;
     use scx_num::frame::Frame;
     use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_surface::{Plane, Surface};
+    use scx_surface::Plane;
 
     use super::super::{Distances, planning};
     use super::*;
@@ -593,6 +704,46 @@ mod tests {
         for (b, ends, steps) in [(&beside, [2, 3], 1), (&joined, [1, 2], 2)] {
             let (a, b) = (bench.trim(&c, [0, 1]), bench.trim(b, ends));
             every_step(&bench, steps, true, |w| clear(w, &a, &b));
+        }
+    }
+
+    /// Far along a curve of uneven speed too. Not where one trim stops short, ends on the other,
+    /// shares its end or runs along the far surface.
+    #[test]
+    fn a_crossing_is_found_only_inside_both_trims() {
+        let bench = Bench::new();
+        let s = slope();
+        let found = |a: &(Curve, Extent1d), b: &(Curve, Extent1d), ends| {
+            let (a, b) = (bench.trim(a, [0, 1]), bench.trim(b, ends));
+            bench.run(&mut Budget::unlimited(), &Stop::new(), |w| {
+                meet_inside(w, &a, &s, &b, &corners()).unwrap()
+            })
+        };
+        let long = line(at(9.0, 1.5), at(10.2, 0.3));
+        let short = line(at(9.0, 1.5), at(9.9, 0.6));
+        for a in both_ways(&quarter(), [0.000_06, 0.05]) {
+            assert!(found(&a, &long, [2, 3]));
+            assert!(!found(&a, &short, [2, 3]));
+        }
+        let b = line(at(10.0, 0.5), at(9.0, 1.5));
+        assert!(!found(&line(at(0.0, 0.5), at(10.0, 0.5)), &b, [1, 2]));
+        assert!(!found(&line(at(0.0, 0.5), at(12.0, 0.5)), &b, [2, 3]));
+        assert!(!found(&line(at(8.0, 2.5), at(10.0, 0.5)), &long, [2, 3]));
+    }
+
+    /// A miss is paid for as well.
+    #[test]
+    fn a_search_for_a_crossing_runs_out_or_stops_at_any_step() {
+        let bench = Bench::new();
+        let s = slope();
+        let c = (quarter(), Extent1d::new(0.000_01, 0.05).unwrap());
+        let missing = line(at(0.0, 0.0), at(1.0, 0.0));
+        let b = line(at(9.0, 1.5), at(9.9, 0.6));
+        for (a, steps) in [(&c, 4), (&missing, 2)] {
+            let (a, b) = (bench.trim(a, [0, 1]), bench.trim(&b, [2, 3]));
+            every_step(&bench, steps, false, |w| {
+                meet_inside(w, &a, &s, &b, &corners())
+            });
         }
     }
 }
