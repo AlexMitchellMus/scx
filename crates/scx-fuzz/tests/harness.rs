@@ -263,11 +263,11 @@ fn an_input_is_reduced_in_place() {
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
 }
 
-/// What its owner keeps private stays private, also through a link. A new output has the rights
-/// of any new file, whatever those of the input are.
+/// An output that exists stays its owner's alone, also through a link, whose own file is left as
+/// it was. A new output has the rights of any new file, whatever those of the input are.
 #[cfg(unix)]
 #[test]
-fn an_output_keeps_its_rights() {
+fn an_output_gives_no_one_new_rights() {
     use std::os::unix::fs::PermissionsExt;
     let dir = dir("reduce-rights");
     let rights = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
@@ -278,22 +278,52 @@ fn an_output_keeps_its_rights() {
         assert_eq!(std::fs::read_to_string(small).unwrap(), "RULE");
     };
     let (file, link, new) = (dir.join("in"), dir.join("link"), dir.join("new"));
-    for mode in [0o600, 0o644] {
+    for mode in [0o600, 0o640, 0o644] {
         std::fs::write(&file, "ONE;RULE;TWO").unwrap();
         std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
         reduce(&file, &file);
-        assert_eq!(rights(&file), mode);
+        assert_eq!(rights(&file), 0o600, "{mode:o}");
     }
-    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+    std::fs::write(&file, "ONE;RULE;TWO").unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o644)).unwrap();
     std::os::unix::fs::symlink(&file, &link).unwrap();
     reduce(&file, &link);
     assert!(!link.is_symlink());
     assert_eq!(rights(&link), 0o600);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "ONE;RULE;TWO");
+    assert_eq!(rights(&file), 0o644);
     reduce(&file, &new);
     let any = dir.join("any");
     std::fs::write(&any, "").unwrap();
     assert_eq!(rights(&new), rights(&any));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+}
+
+/// With an access list the group's part of the mode is the list's mask: 0640 here, though the
+/// group may do nothing. A copy of that mode let the group read the case.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_access_list_s_mask_is_not_the_group_s_right() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = dir("reduce-access-list");
+    let file = dir.join("input.step");
+    std::fs::write(&file, "ONE;RULE;TWO").unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+    let mode = || std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+    let set = Command::new("setfacl")
+        .args(["-m", "g::---,m::r--"])
+        .arg(&file)
+        .output();
+    if !set.is_ok_and(|o| o.status.success()) {
+        eprintln!("passed over: no setfacl, or no access lists on this file system");
+        return;
+    }
+    assert_eq!(mode(), 0o640);
+    let name = file.to_str().unwrap();
+    let out = scx_fuzz(&["reduce", "trap", name, name]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "RULE");
+    assert_eq!(mode(), 0o600);
 }
 
 /// An output whose name is as long as a name can be (255 bytes) leaves no room for a suffix.

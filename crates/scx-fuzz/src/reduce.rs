@@ -97,22 +97,45 @@ fn scratch(out: &Path, private: bool) -> Result<(PathBuf, fs::File), String> {
     Err(format!("no free scratch file for {}", out.display()))
 }
 
-/// Gives `file`, which is about to become `out`, the rights `out` has, or narrower ones where the
-/// two have not the same group. A new output gets the rights of any new file there, which an
-/// empty one shows.
+/// The mode for `file` to replace `out` with, when `out` is there. Of a link, the file it leads to
+/// counts: what that keeps private stays so.
+#[cfg(unix)]
+fn instead(file: &fs::File, out: &Path) -> Result<Option<u32>, String> {
+    use std::os::unix::fs::MetadataExt;
+    let failed = |e: std::io::Error| format!("{}: {e}", out.display());
+    let old = match fs::metadata(out) {
+        Ok(old) if old.is_file() => old,
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(failed(e)),
+    };
+    let same_owner = old.uid() == file.metadata().map_err(failed)?.uid();
+    kept(old.mode(), same_owner)
+        .map(Some)
+        .ok_or_else(|| format!("{}: belongs to another user", out.display()))
+}
+
+#[cfg(not(unix))]
+fn instead(_file: &fs::File, _out: &Path) -> Result<Option<u32>, String> {
+    Ok(None)
+}
+
+/// The mode of a file that replaces one with `mode`: its owner's rights to read and write, and
+/// none for others. With an access list the group's part of a mode is the list's mask, so it does
+/// not say what the group could do. No mode is as narrow when the owner is another.
+#[cfg(unix)]
+fn kept(mode: u32, same_owner: bool) -> Option<u32> {
+    same_owner.then_some(mode & 0o600)
+}
+
+/// Gives `file`, which is about to become `out`, the rights [`instead`] says. A new output gets
+/// the rights of any new file there, which an empty one shows.
 #[cfg(unix)]
 fn share(file: &fs::File, out: &Path) -> Result<(), String> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let failed = |e: std::io::Error| format!("{}: {e}", out.display());
-    // Of a link, the file it leads to: what that keeps private stays so.
-    let old = match fs::metadata(out) {
-        Ok(old) => Some(old).filter(fs::Metadata::is_file),
-        Err(e) if e.kind() == ErrorKind::NotFound => None,
-        Err(e) => return Err(failed(e)),
-    };
-    let mode = if let Some(old) = old {
-        let same_group = old.gid() == file.metadata().map_err(failed)?.gid();
-        kept(old.mode(), same_group)
+    let mode = if let Some(mode) = instead(file, out)? {
+        mode
     } else {
         let (path, empty) = scratch(out, false)?;
         let mode = empty.metadata().map(|m| m.mode() & 0o777);
@@ -127,18 +150,6 @@ fn share(file: &fs::File, out: &Path) -> Result<(), String> {
 #[cfg(not(unix))]
 fn share(_file: &fs::File, _out: &Path) -> Result<(), String> {
     Ok(())
-}
-
-/// The rights of a file that replaces one with `mode`. In another group, those who were of the
-/// old group become others, and others can be of the new one: both get only what both had.
-#[cfg(unix)]
-fn kept(mode: u32, same_group: bool) -> u32 {
-    let mode = mode & 0o777;
-    if same_group {
-        return mode;
-    }
-    let both = (mode >> 3) & mode & 0o7;
-    (mode & 0o700) | (both << 3) | both
 }
 
 /// Leave out records, then tokens. Only the scratch file sees the rejected candidates.
@@ -187,7 +198,9 @@ pub fn reduce(target: Target, file: &Path, out: &Path) -> Result<ExitCode, Strin
     let bytes = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
     let (path, scratch) = scratch(out, true)?;
-    let result = smaller(target, text, &path, &scratch).and_then(|(want, len)| {
+    // Asked first too: a refusal does not wait for the last replay.
+    let done = instead(&scratch, out).and_then(|_| smaller(target, text, &path, &scratch));
+    let result = done.and_then(|(want, len)| {
         share(&scratch, out)?;
         drop(scratch);
         fs::rename(&path, out).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -234,10 +247,11 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn no_one_gains_rights_from_a_change_of_group() {
-        assert_eq!(kept(0o100_640, true), 0o640);
-        assert_eq!(kept(0o100_640, false), 0o600);
-        assert_eq!(kept(0o100_664, false), 0o644);
-        assert_eq!(kept(0o100_604, false), 0o600);
+    fn no_one_gains_rights_to_an_output() {
+        assert_eq!(kept(0o100_600, true), Some(0o600));
+        assert_eq!(kept(0o100_664, true), Some(0o600));
+        assert_eq!(kept(0o100_755, true), Some(0o600));
+        assert_eq!(kept(0o100_440, true), Some(0o400));
+        assert_eq!(kept(0o100_644, false), None);
     }
 }
