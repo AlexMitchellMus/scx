@@ -150,11 +150,7 @@ fn moving_one_end_off_a_partial_land_keeps_the_opposite_trim() {
                     assert!((valid(&done.body, cx) - want).abs() < 1e-7);
                 }
                 Err(e) => {
-                    assert_eq!(
-                        e.kind(),
-                        scx_num::error::ErrorKind::Exhausted,
-                        "{grant}: {e:?}"
-                    );
+                    assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant}: {e:?}");
                     assert!(grant < 16 * work);
                 }
             }
@@ -1260,7 +1256,7 @@ fn flat_bevels_run_out_on_their_far_rails() {
     }
 }
 
-fn stock_of([x, y, z]: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>) -> Brep {
+fn block_at([x, y, z]: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>) -> Brep {
     scx_make::block(&frame(x, y, z), size.map(mm), cx)
         .unwrap()
         .body
@@ -1354,7 +1350,7 @@ fn a_pocket_under_the_end_of_a_bevel_goes_on_under_the_wall() {
     let doc = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&doc);
-    let pocket = stock_of([8.5, 5., 7.], [5., 10., 2.5], cx);
+    let pocket = block_at([8.5, 5., 7.], [5., 10., 2.5], cx);
     let b = bevelled(1., &pocket, cx);
     for depth in [1., 1.001, 1.4] {
         let taken = (1.5 - depth) * 5. * 2.5;
@@ -1368,7 +1364,7 @@ fn a_slot_that_cuts_the_far_rail_leaves_one_bevel() {
     let doc = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&doc);
-    let slot = stock_of([-20., -2., 9.5], [40., 5., 5.], cx);
+    let slot = block_at([-20., -2., 9.5], [40., 5., 5.], cx);
     let b = bevelled(1., &slot, cx);
     for depth in [1., 1.001, 1.4] {
         used_up(&b, depth, (400. - 5. * 0.5) * (20. - depth), cx);
@@ -1382,7 +1378,7 @@ fn both_halves_of_a_bevel_as_wide_as_the_zone_go_together() {
     let doc = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&doc);
-    let slot = stock_of([-20., -2., 8.], [40., 5., 5.], cx);
+    let slot = block_at([-20., -2., 8.], [40., 5., 5.], cx);
     let b = bevelled(1., &slot, cx);
     for turn in [0., 0.4, 1.234, 2.5] {
         let map = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 1.1), turn).unwrap();
@@ -1426,7 +1422,7 @@ fn a_bevel_that_ends_just_short_of_a_wall_is_passed() {
                 .body
         };
         let walls = [Vec3::new(-1., 0., 0.12), Vec3::new(0., -1., 0.2)];
-        let mut b = stock_of([-15.; 3], [50.; 3], cx);
+        let mut b = block_at([-15.; 3], [50.; 3], cx);
         b = past(&b, Point3::ORIGIN, -Vec3::Z, cx);
         for n in walls {
             b = past(&b, Point3::ORIGIN, n, cx);
@@ -1525,14 +1521,14 @@ fn a_solid_in_the_corner_a_bevel_left_is_not_in_the_way() {
     let cx = &mut pc.cx(&doc);
     let sizes = [0.3, 0.2, 0.3];
     let own = 0.3 * 0.2 * 0.3;
-    let slot = stock_of([-20., -2., 9.5], [40., 5., 5.], cx);
-    let past = stock_of([30.; 3], [1.; 3], cx);
+    let slot = block_at([-20., -2., 9.5], [40., 5., 5.], cx);
+    let past = block_at([30.; 3], [1.; 3], cx);
     for (cut, slotted, left) in [
         (&past, false, 400. * 18.6),
         (&slot, true, (400. - 5. * 0.5) * 18.6),
     ] {
         for (s, clear) in [(9.8, false), (9.52, false), (10.3, true)] {
-            let small = stock_of([s, -5., s], sizes, cx);
+            let small = block_at([s, -5., s], sizes, cx);
             let b = bevelled(1., cut, cx);
             let b = scx_boolean::boolean(&b, &small, scx_boolean::BooleanOp::Union, cx)
                 .unwrap()
@@ -1570,7 +1566,7 @@ fn a_bevel_used_up_is_on_one_budget() {
     let b = {
         let mut pc = PlainCx::new();
         let cx = &mut pc.cx(&doc);
-        let slot = stock_of([-20., -2., 9.5], [40., 5., 5.], cx);
+        let slot = block_at([-20., -2., 9.5], [40., 5., 5.], cx);
         bevelled(1., &slot, cx)
     };
     let [cap, _] = cap_and_land(&b);

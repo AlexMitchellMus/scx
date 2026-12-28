@@ -200,6 +200,7 @@ fn rolled(
         at: [r.v0, r.v0],
         turned: [false; 2],
         open: [None; 2],
+        split: [None; 2],
         arcs: r.arcs,
         closed: None,
     };
