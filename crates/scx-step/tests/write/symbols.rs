@@ -222,7 +222,7 @@ fn the_nist_files_have_no_symbol() {
 
 /// A file with faces `f0` and `f1`, an aspect #90001 of the first, a group #90004 of that and of
 /// an aspect without items, and `more`.
-fn file_with(more: &str) -> (Exchange, u64, [u64; 2]) {
+pub(super) fn file_with(more: &str) -> (Exchange, u64, [u64; 2]) {
     let (bodies, _) = every_kind();
     let text = export(&bodies, Pmi::default()).unwrap().into_parts().0.text;
     let ex = parse(&text).unwrap().exchange;
@@ -638,7 +638,7 @@ fn a_letter_beside_a_group_is_no_weld_sign() {
 
 /// A reading fixture, independent of the writer. Two explicitly named faces, the upper
 /// limit before the lower, a method and the original note. See research 100, issue 938.
-const SURFACES: &str = r"
+pub(super) const SURFACES: &str = r"
 #90011=DESCRIPTIVE_REPRESENTATION_ITEM('','SRFMRR\\w\\w\\wTURN\\w0.8 / Ra 0.8');
 #90100=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MICRO.,.METRE.));
 #90101=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));
@@ -663,6 +663,15 @@ const SURFACES: &str = r"
 #90125=DESCRIPTIVE_REPRESENTATION_ITEM('scale','HRC');
 #90126=DESCRIPTIVE_REPRESENTATION_ITEM('method','Rockwell');
 ";
+
+/// The one parameter of a texture.
+fn parameter(kind: &scx_step::pmi::surface::Kind) -> &scx_step::pmi::surface::Texture {
+    let scx_step::pmi::surface::Kind::Texture(all) = kind else {
+        panic!()
+    };
+    let [one] = &all[..] else { panic!() };
+    one
+}
 
 #[test]
 fn texture_and_hardness_keep_their_own_faces_units_and_text() {
@@ -701,14 +710,13 @@ fn texture_and_hardness_keep_their_own_faces_units_and_text() {
     assert_eq!(t.method.as_deref(), Some("stylus"));
     assert_eq!(t.standard.as_deref(), Some("ISO 21920-1"));
     assert_eq!(t.edition.as_deref(), Some("2021"));
+    let [said] = &t.text[..] else { panic!() };
     assert_eq!(
-        t.text,
-        [(90104, r"SRFMRR\w\w\wTURN\w0.8 / Ra 0.8".to_owned())]
+        (said.source, &said.name[..], &said.text[..]),
+        (90104, "", r"SRFMRR\w\w\wTURN\w0.8 / Ra 0.8")
     );
     assert!(t.findings.is_empty(), "{:?}", t.findings);
-    let Requirement::Texture(range) = &t.kind else {
-        panic!()
-    };
+    let range = parameter(&t.kind);
     assert_eq!(range.parameter.as_deref(), Some("Ra"));
     let (lo, hi) = (range.lower.unwrap(), range.upper.unwrap());
     assert_eq!(
@@ -737,16 +745,14 @@ fn texture_and_hardness_keep_their_own_faces_units_and_text() {
     let now = &next[0].requirement;
     assert_eq!(now.text, t.text);
     assert_eq!(now.findings, [Finding::Disagreement(90104)]);
-    let Requirement::Texture(range) = &now.kind else {
-        panic!()
-    };
+    let range = parameter(&now.kind);
     assert_eq!(range.lower, Some(lo));
     close(range.upper.unwrap().mm, 0.001, 1e-16);
 }
 
 #[test]
 fn an_unreadable_member_and_a_unitless_symbol_leave_the_typed_limits_intact() {
-    use scx_step::pmi::surface::{Finding, Kind as Requirement};
+    use scx_step::pmi::surface::Finding;
 
     let input = SURFACES.replace("#90113,#90114", "$,#90114");
     let read = read_pmi(&file_with(&input).0);
@@ -757,9 +763,7 @@ fn an_unreadable_member_and_a_unitless_symbol_leave_the_typed_limits_intact() {
         data.findings,
         [Finding::Unread(90108), Finding::NotCompared(90104)]
     );
-    let Requirement::Texture(range) = &data.kind else {
-        panic!()
-    };
+    let range = parameter(&data.kind);
     close(range.lower.unwrap().mm, 0.0004, 1e-16);
     close(range.upper.unwrap().mm, 0.0008, 1e-16);
 }
@@ -835,7 +839,11 @@ fn a_hardness_unit_names_the_scale_without_converting_the_number() {
     };
     assert_eq!((h.value, h.scale.as_deref()), (Some(60.0), Some("HRC")));
     assert_eq!(h.unit, Some((90127, "HRC".to_owned())));
-    assert_eq!(data.text, [(90125, "60 HV".to_owned())]);
+    let [said] = &data.text[..] else { panic!() };
+    assert_eq!(
+        (said.source, &said.name[..], &said.text[..]),
+        (90125, "text", "60 HV")
+    );
     assert_eq!(data.findings, [Finding::Disagreement(90125)]);
 }
 

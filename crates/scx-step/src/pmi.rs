@@ -266,6 +266,9 @@ pub enum Skip {
     /// A text note past the lines and characters read of a file, which count each time several
     /// notes share them.
     TooManyNotes,
+    /// A surface requirement past the items and characters read of a file for them, which count
+    /// each time several requirements share them.
+    TooManySurfaces,
     /// A general tolerance past the values read of a file, which count each time several parts
     /// share them.
     TooManyTolerances,

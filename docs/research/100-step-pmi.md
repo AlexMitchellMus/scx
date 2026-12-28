@@ -1291,8 +1291,23 @@ writes (`tests/write/placements.rs`).
 
 [Issue 938](https://github.com/tangency-labs/scx/issues/938) covers reading the
 values beside a symbol. The [AP242 schemas](https://www.mbx-if.org/home/mbx/resources/express-schemas/)
-name the two representation types. The item names below describe the small example
-we can read. They do not establish an exchange convention for writing.
+name the two representation types and give their items by rules of their own
+([the long form](https://github.com/usnistgov/UUID/blob/aedcd2202684429c3330e29e53d964cc54f1186e/ap242_schema/mim_lf.exp),
+`hardness_representation` WR1 to WR5, `surface_texture_representation` WR1 to WR4). Both that form
+and the small example below it are read. Neither establishes an exchange convention for writing.
+
+**The schema's form.** A texture has one description, `measuring method`, and one or more measures
+or `VALUE_RANGE`s. That a measure's name is the parameter's is not in the rules; the public
+implementation of the module has it so
+([`Surface_texture_parameter`](https://github.com/math85360/jsdai/blob/master/xim-library/xim/express/surface_conditions_xim.exp)).
+Read are the parameters that are lengths (`Ra`, `Rz`, `Rsm` and the like), each once, a measure as
+a value and a range as its two limits. A hardness has `hardness` (a measure or a range) and
+`depth`, `measuring method` and `measuring position`. It has no item for the scale: that is the
+name of the number's context dependent unit, with the load and the dwell time where they are
+written there (`HV30/20`). Everything else is named in the findings: a ratio, a parameter without
+a standard name, a machining allowance, a `measuring direction`.
+
+**The example's form.** One texture parameter, with its name and limits in items of their own.
 
 [`SURFACES` in the symbol tests](../../crates/scx-step/tests/write/symbols.rs)
 adds these records to two faces of one part. Each `surface_condition` property
@@ -1308,19 +1323,29 @@ The descriptive items name the `parameter`, `measuring method` or `method`,
 `indication standard`, `edition` and `scale`. The length items say `lower limit`,
 `upper limit`, `value` or `depth`. The reader keeps their numbers and unit ids.
 The limits in #90100 (micrometres) give 0.0004 and 0.0008 mm. The depth in
-#90101 (millimetres) gives 0.30 mm. The `hardness` number stays 60. A context
-dependent unit can also name its scale. An unfamiliar scale stays with the
-number and is flagged.
+#90101 (millimetres) gives 0.30 mm. The `hardness` number stays 60. An unfamiliar
+scale stays with the number and is flagged.
 
-The separate semantic text #90104 names A's aspect. Changing only #90109 to
+**Texts and values.** The separate semantic text #90104 names A's aspect. Changing only #90109 to
 1.0 µm in the input gives 0.001 mm and leaves B alone. The indication still
-says Ra 0.8, so the reader keeps it and reports the disagreement. A comparison
-requires an identifiable parameter and unit or a hardness number and scale.
-For a unitless SRF symbol the reader compares profile heights in micrometres
-only when the stated standard is ISO 21920-1 or ISO 1302. Other indications
-remain visible as text. Text alone supplies no values.
+says Ra 0.8, so the reader keeps it and reports the disagreement. Text alone supplies no values.
+- A text agrees only if every line of it is understood and is one of the values. Otherwise it is
+  `NotCompared`, or `Disagreement` where a line contradicts.
+- For a unitless SRF symbol heights are compared in micrometres, and only when the stated standard
+  is ISO 21920-1 or ISO 1302. One value is the upper limit, two are both. What the symbol says
+  besides (the lay, the cut-off, the count, the allowance, the process) is not compared.
+- A hardness text is compared by number, scale, load and dwell time. One that says less than the
+  scale does can contradict, but not agree.
+- A note that agrees with one requirement of its feature is not held against another of it.
+- A note on the same faces by another shape aspect is looked at too. It is added only where it
+  contradicts.
+- Two requirements on the same faces, by the same method and of the same quantity (a parameter; a
+  scale at a depth and position), that give different values name each other's link. Each one is
+  compared with the 16 before it.
+
 The tests also break B's face link. Its observation stays in `unbound_surfaces`
-with the reason in `skipped`, keyed by #90121.
+with the reason in `skipped`, keyed by #90121. So does a requirement of the whole part, which is on
+no named face (`NotFaces`).
 
 Until a public mapping is verified, STEP export lists each omitted
 `Record::Surface` with `PmiCause::SurfaceMapping` or refuses it in strict mode.
