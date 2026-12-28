@@ -1615,8 +1615,8 @@ mod tests {
                 [k, k.next_up()]
             });
             let knots = [0.0, 0.0].into_iter().chain(inner).chain([1.0, 1.0]);
-            let u = scx_nurbs::KnotVector::new(1, knots.collect()).unwrap();
-            let v = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let u = KnotVector::new(1, knots.collect()).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
             let rows = 2 * pairs + 2;
             let x = |i: u32| if i == 0 || i + 1 == rows { 0.0 } else { 1.0 };
             let points = (0..rows).flat_map(|i| [[x(i), 0.0, 0.0], [x(i), 0.0, 1.0]]);
