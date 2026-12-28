@@ -175700,8 +175700,8 @@ line with a flat triangle and past its end is at its distance, where both copies
 - **The rule** (scx-blend, `insert.rs`). The loops of a support are joined at every vertex that four rail ends of the insert share, whatever the curves are. A middle foot whose seam lies at one contact and whose rail is split at the other is covered too.
 - **One foot after the other.** The second foot's rail started on the vertex the first left and kept one of its own at the same place, a finding of the full check. A rail end takes the old vertex of another loop where the two coincide at the body's resolution (`insert/old_ends.rs`). A foot that reaches the seam of a bare post or bore is the same case.
   - Which vertex is settled over all supports of the end before the draft is changed. Two within reach refuse the blend (`blend_rail_end`), and so does an edge that would be left with both ends at one vertex. Every support then reads the vertex kept.
-  - The curve ends at it are measured from it, and its record is raised to cover the farthest. One that cannot be measured refuses the blend.
-  - The walks are paid for in blocks of 64 uses with a look at the stop, the joining of the loops too.
+  - The curve ends at it are measured from it, and its record is raised to cover the farthest. Failure to measure an end that is moved refuses the blend, before anything is rewritten. An end that stood there already and cannot be measured is skipped.
+  - The walks are paid for in blocks of 64 uses with a look at the stop. Joining two loops lists every use of the face, so the whole face is read and that work paid for before the first loop is changed: a short grant or a stop leaves both loops as they were.
 - Seams stay where they are.
 - Debts: with both seams at the contact the body owes `RailMeetings` there, as the search takes a meeting at two rail ends without proving it the only one.
 - Tests: scx-blend `touching_rails.rs`, `insert/old_ends.rs`.

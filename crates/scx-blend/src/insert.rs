@@ -26355,36 +26355,8 @@ impl Insert<'_> {
     /// `face`'s two loops through `v`, where two blends' rails meet (row `LP1-NG7`), made
     /// one: the first walked from `v` back to it, then the second.
     fn pinch(&mut self, face: FaceId, v: VertexId, budget: &mut Budget) -> Result<(), InsertError> {
-        let bad = InsertError::Loop { face };
         let mut pay = old_ends::paying(budget, self.stop);
-        let rec = self.draft.face(face).ok_or_else(|| bad.clone())?;
-        let mut through: Vec<(usize, usize)> = Vec::with_capacity(2);
-        for (l, uses) in rec.record().loops.iter().map(|l| &l.uses).enumerate() {
-            for (k, u) in uses.iter().enumerate() {
-                old_ends::step(k, uses.len(), &mut pay)?;
-                let e = self.draft.edge(u.edge);
-                if e.is_some_and(|e| e.geometry().start(u.sense) == v) {
-                    through.push((l, k));
-                    break;
-                }
-            }
-            if through.len() == 2 {
-                break;
-            }
-        }
-        let &[(la, ka), (lb, kb)] = through.as_slice() else {
-            return Ok(());
-        };
-        self.draft
-            .edit_face(face, |rec| {
-                let mut b = rec.loops.remove(lb).uses;
-                b.rotate_left(kb);
-                if let Some(a) = rec.loops.get_mut(la) {
-                    a.uses.rotate_left(ka);
-                    a.uses.extend(b);
-                }
-            })
-            .ok_or(bad)
+        old_ends::join_loops(self.draft, face, v, &mut pay)
     }
 
     /// Row `PF2639`: the reach of rail `r` of face `f` (of chain `chain`) at spine parameter

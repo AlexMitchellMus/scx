@@ -143,6 +143,56 @@ fn recipients(
     Ok(into)
 }
 
+/// The first two loops of `face` with a use that starts at `v`, made one in the first's place:
+/// the first walked from `v` back to it, then the second. A face with one such loop, or none, is
+/// left as it is. All of it is paid for before the face is written: a use each to look for `v`,
+/// then two for the fins [`Draft::edit_face`] lists before and after.
+///
+/// # Errors
+///
+/// The face unchanged, where the grant is short or the stop is set.
+// perf: every use of the face is read, past the second loop too, and listed twice where two loops
+// are joined. `face_mut` would list none, but drops what the face holds of its other loops
+pub(super) fn join_loops(
+    draft: &mut Draft,
+    face: FaceId,
+    v: VertexId,
+    pay: &mut Pay<'_>,
+) -> Result<(), InsertError> {
+    let bad = InsertError::Loop { face };
+    let rec = draft.face(face).ok_or_else(|| bad.clone())?;
+    let mut through: Vec<(usize, usize)> = Vec::with_capacity(2);
+    let mut all = 0;
+    for (l, uses) in rec.record().loops.iter().map(|l| &l.uses).enumerate() {
+        all += uses.len() as u64;
+        let mut first = None;
+        for (k, u) in uses.iter().enumerate() {
+            step(k, uses.len(), pay)?;
+            let e = draft
+                .edge(u.edge)
+                .filter(|_| first.is_none() && through.len() < 2);
+            if e.is_some_and(|e| e.geometry().start(u.sense) == v) {
+                first = Some((l, k));
+            }
+        }
+        through.extend(first);
+    }
+    let &[(la, ka), (lb, kb)] = through.as_slice() else {
+        return Ok(());
+    };
+    pay(2 * all)?;
+    draft
+        .edit_face(face, |rec| {
+            let mut b = rec.loops.remove(lb).uses;
+            b.rotate_left(kb);
+            if let Some(a) = rec.loops.get_mut(la) {
+                a.uses.rotate_left(ka);
+                a.uses.extend(b);
+            }
+        })
+        .ok_or(bad)
+}
+
 /// Rail end `end` cannot be made the old vertex `old`.
 fn refused(draft: &Draft, end: VertexId, old: VertexId) -> InsertError {
     match draft.vertex(end).map(Vertex::point) {
@@ -252,7 +302,7 @@ impl Insert<'_> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
-    use super::{BLOCK, Ends, InsertError, paying, recipients};
+    use super::{BLOCK, Ends, InsertError, join_loops, paying, recipients};
     use scx_brep::{
         Brep, Document, Draft, EdgeGeom, EdgeShape, EdgeUse, FaceId, LoopRecord, VertexId,
         VertexRecord,
@@ -399,6 +449,71 @@ mod tests {
             let (got, used) = ask(u64::MAX, after);
             assert!(matches!(got, Err(InsertError::Stopped)), "{after}: {got:?}");
             assert!(used <= (after * BLOCK) as u64, "{after}: {used}");
+        }
+    }
+
+    /// Two loops that both start at the vertex, with long tails, are paid for to their ends before
+    /// they are joined: a short grant, and a stop set part of the way through a tail or after
+    /// it, leave both as they were.
+    #[test]
+    fn two_long_loops_are_paid_for_before_they_are_joined() {
+        let (old, [f, _]) = cube();
+        let like = old.face(f).unwrap().record().loops[0].uses[0].clone();
+        let [v, w] = old.edge(like.edge).unwrap().ends();
+        let n = 40 * BLOCK;
+        let mut start = old.edit();
+        start.face_mut(f).unwrap().loops.clear();
+        // each loop: a use at `v`, then uses of an edge of its own at `w`
+        for at in 0..2 {
+            ring(&mut start, f, v, true, &like);
+            ring(&mut start, f, w, true, &like);
+            let loops = &mut start.face_mut(f).unwrap().loops;
+            let tail = loops.pop().unwrap().uses[0].clone();
+            loops[at].uses.resize(n, tail);
+        }
+        let read = |d: &Draft| -> Vec<Vec<scx_brep::EdgeId>> {
+            let loops = &d.face(f).unwrap().record().loops;
+            (loops.iter())
+                .map(|l| l.uses.iter().map(|u| u.edge).collect())
+                .collect()
+        };
+        let before = read(&start);
+        let ask = |limit: u64, stop_after: usize| {
+            let mut d = start.clone();
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let mut paid = 0;
+            let mut pay = paying(&mut budget, &stop);
+            let got = join_loops(&mut d, f, v, &mut |units| {
+                pay(units)?;
+                paid += 1;
+                if paid == stop_after {
+                    stop.set();
+                }
+                Ok(())
+            });
+            drop(pay);
+            (got, budget.used(), read(&d))
+        };
+        // each use read once, and listed twice by the edit
+        let whole = 3 * 2 * n as u64;
+        let (got, used, after) = ask(whole, usize::MAX);
+        got.unwrap();
+        assert_eq!(used, whole);
+        assert_eq!(after, [before.concat()]);
+        // two blocks reach both starts; 2 n reads all, and leaves nothing for the edit
+        for limit in [0, 128, n as u64 + 64, 2 * n as u64, whole - 1] {
+            let (got, _, after) = ask(limit, usize::MAX);
+            assert!(matches!(got, Err(InsertError::Exhausted(_))), "{limit}");
+            assert_eq!(after, before, "{limit}");
+        }
+        for blocks in [1, 20, 41, 60, 80] {
+            let (got, used, after) = ask(u64::MAX, blocks);
+            assert!(
+                matches!(got, Err(InsertError::Stopped)),
+                "{blocks}: {got:?}"
+            );
+            assert_eq!(used, (blocks * BLOCK) as u64);
+            assert_eq!(after, before, "{blocks}");
         }
     }
 }
