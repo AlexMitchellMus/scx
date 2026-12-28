@@ -25934,6 +25934,7 @@ impl Insert<'_> {
                         (r.curve().point(t), r.face()),
                         true,
                         self.end_reach(chain, f, (j, r), t, is_piece),
+                        budget,
                     )?;
                     if let Some(owed) = e.owed {
                         self.owe(id, 0.0, owed);
