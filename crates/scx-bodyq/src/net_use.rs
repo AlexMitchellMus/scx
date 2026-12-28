@@ -59,6 +59,7 @@
 //! coordinate is a run whose control points were rounded: its box holds both sides of a line there.
 
 use scx_curve::Curve2;
+use scx_num::budget::{Budget, Stop};
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
@@ -69,6 +70,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{CopySpan, ParamAxis};
 
 use crate::along::{Ask, N, Num, Span, Tm};
+use crate::error::BodyqError;
 use crate::form::Form;
 use crate::section_rates;
 
@@ -307,7 +309,19 @@ impl<'a> NetUse<'a> {
     /// to their rounding. A crossing the ends do not show (the pcurve turning back within a
     /// piece) is left to the halving, as is a coordinate the pcurve holds exactly. Bisection
     /// on the floats decides only where to cut: every part is still enclosed.
-    pub(crate) fn crossings(&self, pieces: &[(f64, f64)]) -> Vec<f64> {
+    ///
+    /// The lines of a screw's stored stations are read where they are stored, a unit each and a look
+    /// at the stop before it ([`each_line`]).
+    ///
+    /// # Errors
+    ///
+    /// `budget`'s and `stop`'s.
+    pub(crate) fn crossings(
+        &self,
+        pieces: &[(f64, f64)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<f64>, BodyqError> {
         let coords = |t: f64| {
             let p = self.pcurve.jet_over::<f64, 1>(t, Approach::Above).point;
             [p.x, p.y]
@@ -324,7 +338,9 @@ impl<'a> NetUse<'a> {
                     continue;
                 }
                 let (min, max) = if a < b { (a, b) } else { (b, a) };
-                for line in self.net.lines(axis, min, max) {
+                let stored = self.net.stored(axis);
+                let lines = self.net.lines(axis, min, max);
+                each_line(lines.iter().copied(), stored, budget, stop, |line| {
                     let below = a < line;
                     let (mut l, mut h) = (lo, hi);
                     loop {
@@ -340,10 +356,10 @@ impl<'a> NetUse<'a> {
                     }
                     out.push(l);
                     out.push(h);
-                }
+                })?;
             }
         }
-        out
+        Ok(out)
     }
 
     /// The net's point and partials at the pcurve's point at `t`, and the pcurve's
@@ -960,3 +976,57 @@ fn v3(p: [Ivl; 3]) -> Vec3<Ivl> {
 #[cfg(test)]
 #[path = "net_use_tests.rs"]
 mod tests;
+
+/// Calls `cut` with each of `lines`, increasing, once however often it is there. A `stored` list is
+/// paid for as it is walked: the stop is looked at and a unit charged before each.
+fn each_line(
+    lines: impl IntoIterator<Item = f64>,
+    stored: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut cut: impl FnMut(f64),
+) -> Result<(), BodyqError> {
+    let mut last = f64::NEG_INFINITY;
+    for line in lines {
+        if stored {
+            stop.check()?;
+            budget.charge(1)?;
+        }
+        if line > last {
+            last = line;
+            cut(line);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod each_line_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// A screw's long list is paid for and the stop looked at line by line: a stop set in the middle
+    /// ends it there, and so does a grant that is short; a repeated line is cut at once and paid for
+    /// each time.
+    #[test]
+    fn a_long_list_is_left_where_it_is_stopped() {
+        let lines = || (0..5000_u32).map(|k| f64::from(k / 2));
+        let walk = |stored: bool, limit: u64, at: Option<usize>| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let mut cuts = Vec::new();
+            let watched = lines().enumerate().inspect(|(i, _)| {
+                if Some(*i) == at {
+                    stop.set();
+                }
+            });
+            let listed = watched.map(|(_, line)| line);
+            let made = each_line(listed, stored, &mut budget, &stop, |l| cuts.push(l));
+            (made.is_ok(), cuts.len(), budget.used())
+        };
+        assert_eq!(walk(true, 5000, None), (true, 2500, 5000));
+        assert_eq!(walk(true, 5000, Some(1000)), (false, 500, 1000));
+        assert_eq!(walk(true, 100, None), (false, 50, 101));
+        assert_eq!(walk(false, 0, None), (true, 2500, 0));
+    }
+}

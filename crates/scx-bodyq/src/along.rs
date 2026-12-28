@@ -749,10 +749,16 @@ impl<'a> Edge<'a> {
     /// [`Edge::pieces`] cut at `sides`' pcurve knots as well, so that no piece's model of a
     /// face read through its use straddles one, and then where each pcurve crosses a knot
     /// line of its net ([`NetUse::crossings`]), so that a piece's box lies in one cell of it.
+    ///
+    /// # Errors
+    ///
+    /// `budget`'s and `stop`'s, which the crossings of a screw's stations are charged to.
     pub(crate) fn pieces_with<'s, 'b: 's>(
         &self,
         sides: impl IntoIterator<Item = &'s Side<'b>> + Clone,
-    ) -> Vec<(f64, f64)> {
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<(f64, f64)>, BodyqError> {
         let mut cuts: Vec<f64> = self.pieces().iter().map(|&(lo, _)| lo).collect();
         for s in sides.clone() {
             cuts.extend(s.knots(self.lo, self.hi));
@@ -764,7 +770,7 @@ impl<'a> Edge<'a> {
         for s in sides {
             if let Side::Net(n) = s {
                 cuts.extend(
-                    n.crossings(&spans)
+                    n.crossings(&spans, budget, stop)?
                         .into_iter()
                         .filter(|&t| t > self.lo && t < self.hi),
                 );
@@ -772,7 +778,7 @@ impl<'a> Edge<'a> {
         }
         cuts.sort_by(f64::total_cmp);
         cuts.dedup();
-        windows(&cuts)
+        Ok(windows(&cuts))
     }
 
     /// The curve's point and derivative over `[lo, hi]` as Taylor models in
@@ -1777,7 +1783,7 @@ impl Claim {
             }));
         }
         let ask = self.ask();
-        let pieces = edge.pieces_with(sides);
+        let pieces = edge.pieces_with(sides, budget, stop)?;
         let [a, b] = sides;
         // the curve's models only where a side reads the curve's point (PF2648)
         let curve = a.reads_curve() || b.reads_curve();

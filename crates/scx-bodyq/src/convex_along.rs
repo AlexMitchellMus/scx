@@ -200,7 +200,7 @@ pub fn convex_along(
             Normal::Field(_) => None,
         })
         .collect();
-    let first = run.pieces_with(uses);
+    let first = run.pieces_with(uses, budget, stop)?;
     let mut stack: Vec<(f64, f64, u8)> = first
         .into_iter()
         .rev()
@@ -343,7 +343,7 @@ pub fn descent_along(
         Normal::Field(_) => Vec::new(),
     };
     let mut stack: Vec<(f64, f64, u8)> = run
-        .pieces_with(uses)
+        .pieces_with(uses, budget, stop)?
         .into_iter()
         .rev()
         .map(|(lo, hi)| (lo, hi, 0))
