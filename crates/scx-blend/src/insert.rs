@@ -12004,7 +12004,7 @@ fn ties(
 
 /// What [`bands_before`] found of the asked chamfers' bands.
 enum Before {
-    /// No two bands overlap, or none is read: the blend goes on.
+    /// No overlap that stops the blend, including two rims the crease trim cuts together.
     Clear,
     /// Bands overlap: the refusal naming their fit.
     Refused(InsertError),
@@ -12035,8 +12035,8 @@ struct Tie {
 /// cross as [`crossing_bands`] pairs them are tied, `A ∩ B`, not refused. Where the bands
 /// overlap, the overlap is read again without the carried edges: what still overlaps is
 /// refused, naming its own fit (not the tied pair's); else the tie is built
-/// ([`blend_tied`]) from the same plan that decided it, so no overlapping chamfers reach a
-/// joint build unrefused.
+/// ([`blend_tied`]) from the same plan that decided it. On a disc and an eccentric bore,
+/// two full chamfers can instead return to the flat and meet along a ridge (#649).
 fn bands_before(
     body: &Brep,
     asks: &[BlendAsk],
@@ -12076,7 +12076,17 @@ fn bands_before(
         }
     };
     let (chamfers, every) = chamfered_edges(body, asks, budget, cx.stop)?;
-    if chamfer_bands_fit(body, asks, &chamfers, every, budget, cx.stop)?.is_none() {
+    let Some((_, _, site)) = chamfer_bands_fit(body, asks, &chamfers, every, budget, cx.stop)?
+    else {
+        return Ok(Before::Clear);
+    };
+    // The first contact of the bands sizes a refusal only if the two cuts cannot
+    // continue past it. Let the crease trim cut the cones against each other.
+    if opts.taken_whole == TakenWhole::Carry
+        && every
+        && chords.len() == 2
+        && crate::crease::chamfer_rims_meet(body, asks, site.face, budget, cx)?
+    {
         return Ok(Before::Clear);
     }
     let refused = |e: Option<InsertError>| e.map_or(Before::Clear, Before::Refused);

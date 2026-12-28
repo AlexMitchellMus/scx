@@ -1188,3 +1188,154 @@ fn ends_beside_one_another_on_one_wall() {
         assert!((vol(&b) - vol(&got) - gone).abs() < 1e-6, "{proofs:?}");
     }
 }
+
+/// Both cones meet first on the line of centres. Above it the two points in each
+/// horizontal section must lie on the shared edge, even where a seam divides it.
+fn check_chamfer_ridge(body: &Brep, d: f64, case: &str) {
+    use scx_num::budget::{Budget, Stop};
+    use scx_surface::Surface;
+
+    let ridge: Vec<_> = body
+        .edges()
+        .filter_map(|edge| {
+            let [a, b] = body.edge_face_pair(edge.id())?;
+            if a == b
+                || ![a, b]
+                    .iter()
+                    .all(|&id| matches!(body.face(id).unwrap().surface(), Surface::Cone(_)))
+            {
+                return None;
+            }
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                return None;
+            };
+            Some((curve, interval))
+        })
+        .collect();
+    let on_ridge = |p: Point3| {
+        let gap = ridge
+            .iter()
+            .map(|(curve, interval)| {
+                let inv = curve
+                    .invert_within(p, Some(interval), &mut Budget::unlimited(), &Stop::new())
+                    .unwrap();
+                curve.foot_within(interval, p, inv).distance
+            })
+            .fold(f64::INFINITY, f64::min);
+        assert!(gap < 1e-5, "{case}: ridge misses {p:?} by {gap}");
+    };
+    on_ridge(Point3::new(14.95, 0., 4.55));
+    for w in [0.25, 0.5] {
+        let (a, b) = (15. - w, 5. + w);
+        let x = (a * a - b * b + d * d) / (2. * d);
+        let y = (a * a - x * x).sqrt();
+        for v in [-y, y] {
+            on_ridge(Point3::new(x, v, 4.5 + w));
+        }
+    }
+}
+
+/// A sampled decision stays on the body even after a full check (research 105,
+/// §5.2). Rebuild under Prove and require exactly the same geometry and topology,
+/// down to each oriented use and its pcurve. The proof records differ by design.
+fn same_chamfer_cut(sample: &Brep, proved: &Brep, case: &str) {
+    let [a, b] = [sample, proved].map(|body| {
+        let regions = body
+            .regions()
+            .map(|r| (r.id(), r.record()))
+            .collect::<Vec<_>>();
+        let shells = body
+            .shells()
+            .map(|s| (s.id(), s.record()))
+            .collect::<Vec<_>>();
+        let points = body
+            .vertices()
+            .map(|v| (v.id(), v.point()))
+            .collect::<Vec<_>>();
+        let edges = body
+            .edges()
+            .map(|e| (e.id(), e.ends(), e.shape()))
+            .collect::<Vec<_>>();
+        let faces = body
+            .faces()
+            .map(|f| {
+                let loops = f
+                    .loops()
+                    .map(|l| {
+                        l.uses()
+                            .map(|u| (u.edge().id(), u.sense(), &u.record().geom))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>();
+                (f.id(), f.record().sides, f.surface(), loops)
+            })
+            .collect::<Vec<_>>();
+        (regions, shells, points, edges, faces)
+    });
+    assert_eq!(a, b, "{case}");
+}
+
+/// #649. With two 0.5 mm chamfers the section at height 4.5 + w is the disc of
+/// radius 15-w less its overlap with the bore of radius 5+w. Subtracting the whole
+/// bore past w = 0.05 would count the crossing twice.
+#[test]
+fn the_two_chamfers_on_an_eccentric_bore_meet_on_the_same_ridge_at_every_seam() {
+    let d = 9.9;
+    let ask = Blend {
+        size: 0.5,
+        round: false,
+    };
+    let area = |w: f64| {
+        let a = 15. - w;
+        0.5 * TAU * a * a - lens_of([a, 5. + w], d)
+    };
+    let want = volume_of(area, HIGH, ask);
+    assert!((want - 3_126.694_245_189).abs() < 1e-6, "{want}");
+    let cylinder = |x, z, r, h, direction| {
+        let frame = Frame::new(Point3::new(x, 0., z), Vec3::Z, direction).unwrap();
+        with_cx(|cx| scx_make::cylinder(&frame, mm(r), mm(h), cx).unwrap().body)
+    };
+    let (s, c) = fmath::sin_cos(37_f64.to_radians());
+    let (x, y, skew) = (Vec3::X, Vec3::Y, Vec3::new(c, s, 0.));
+    // The seven original seam pairs, outer first, with exact axial directions.
+    for (outer, inner) in [
+        (-x, -x),
+        (-x, x),
+        (x, -x),
+        (x, x),
+        (skew, skew),
+        (y, y),
+        (x, y),
+    ] {
+        let b = cut(
+            &cylinder(0., 0., 15., 5., outer),
+            &cylinder(d, -1., 5., 7., inner),
+        );
+        let edges = rim(&b, Point3::new(0., 0., HIGH), Vec3::Z);
+        assert_eq!(edges.len(), 2);
+        let [sample, proved] = BOTH.map(|proofs| {
+            let case = format!("chamfers, seams {outer:?}/{inner:?}, {proofs:?}");
+            let out = made_by(proofs, &b, &edges, ask).unwrap_or_else(|e| panic!("{case}: {e}"));
+            // Check even the Sample result under Prove.
+            let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full).unwrap());
+            assert_eq!(report.class, scx_check::Class::Solid, "{case}");
+            assert!(
+                report.is_clean() && !report.ran_short(),
+                "{case}: {report:?}"
+            );
+            if proofs == Proofs::Sample {
+                // Every unchecked entry must be an actual sampled decision.
+                assert_eq!(report.unchecked, scx_brep::op::decided(&out), "{case}");
+            } else {
+                assert!(report.is_proved(), "{case}: {report:?}");
+            }
+            let solids = out.regions().filter(|r| r.is_solid()).count();
+            assert_eq!(solids, 1, "{case}");
+            let got = vol(&out);
+            assert!((got - want).abs() < 1e-5, "{case}: {got} vs {want}");
+            check_chamfer_ridge(&out, d, &case);
+            out
+        });
+        same_chamfer_cut(&sample, &proved, &format!("seams {outer:?}/{inner:?}"));
+    }
+}
