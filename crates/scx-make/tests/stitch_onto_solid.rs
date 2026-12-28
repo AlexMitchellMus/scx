@@ -1647,6 +1647,9 @@ fn with_piece(at: &At, solid: &Brep, p: &[[f64; 3]]) -> Brep {
     })
 }
 
+/// A lone vertex or a wire's two ends, whether it is in the cavity, and why it is refused.
+type LoosePiece<'a> = (&'a [[f64; 3]], bool, Option<NestingPending>);
+
 /// A lone vertex or a short wire beside a cube of 10 with a cube of 4 in its middle, all given as
 /// loose faces: in the cavity it stands in the cavity's region, outside it stays in the outside;
 /// in the wall it is buried; on a face of either cube, or through one, it is not decided.
@@ -1663,8 +1666,7 @@ fn a_loose_piece_is_told_by_the_cavity_it_is_in() {
         let far = at.block([-40.0, 0.0, 0.0], [10.0; 3]);
         let mut loose = at.six([0.0; 3], [10.0; 3]);
         loose.extend(at.six([3.0; 3], [4.0; 3]));
-        // (the piece, whether in the cavity, why refused)
-        let cases: [(&[[f64; 3]], bool, Option<NestingPending>); 9] = [
+        let cases: [LoosePiece<'_>; 9] = [
             (&[[5.0, 5.0, 5.0]], true, None),
             (&[[4.0, 5.0, 5.0], [6.0, 5.5, 5.0]], true, None),
             (&[[20.0, 5.0, 5.0]], false, None),
