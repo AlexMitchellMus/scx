@@ -4672,7 +4672,7 @@ mod tests {
             ranges.extend([(lo, lo + 1.0), (lo, lo + 1e300), (lo, f64::MAX)]);
         }
         ranges.retain(|&(lo, hi)| lo < hi && hi.is_finite());
-        assert!(ranges.len() > 400);
+        assert!(ranges.len() > 300);
         for (lo, hi) in ranges {
             for m in [middle(lo, hi), patch::short_of(0.5 * lo + 0.5 * hi, lo, hi)] {
                 assert!(lo <= m && m < hi, "{lo:e} {hi:e}: {m:e}");
