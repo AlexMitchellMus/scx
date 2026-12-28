@@ -1229,16 +1229,21 @@ impl Offset {
         }
     }
 
+    /// `uv` in the base's own parameters.
+    pub(crate) fn on_base(&self, uv: Extent2d) -> Option<Extent2d> {
+        let (lo, hi) = (uv.min(), uv.max());
+        let [fu, fv] = self.flip;
+        let on = |f: bool, a: f64, b: f64| if f { (-b, -a) } else { (a, b) };
+        let ((u0, u1), (v0, v1)) = (on(fu, lo.x, hi.x), on(fv, lo.y, hi.y));
+        Extent2d::from_bounds(u0, v0, u1, v1)
+    }
+
     /// A certified box of the offset over `uv`: its base's box there ([`Surface::box_over`])
     /// moved by the distance along the base's unit normal, enclosed over the same box
     /// ([`Surface::normal_over`]; any direction where that has none or holds zero), and placed.
     /// Read from the definition alone, never from the fitted net.
     pub(crate) fn moved_box(&self, uv: Extent2d) -> Option<Extent3d> {
-        let (lo, hi) = (uv.min(), uv.max());
-        let [fu, fv] = self.flip;
-        let on = |f: bool, a: f64, b: f64| if f { (-b, -a) } else { (a, b) };
-        let ((u0, u1), (v0, v1)) = (on(fu, lo.x, hi.x), on(fv, lo.y, hi.y));
-        let over = Extent2d::from_bounds(u0, v0, u1, v1)?;
+        let over = self.on_base(uv)?;
         let b = self.base.box_over(over)?;
         let n = self
             .base

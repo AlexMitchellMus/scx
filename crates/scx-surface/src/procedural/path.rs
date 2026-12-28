@@ -345,6 +345,11 @@ impl PathMotion {
         self.res
     }
 
+    /// How many pieces the path has.
+    pub(crate) fn pieces(&self) -> usize {
+        self.legs.len()
+    }
+
     /// Whether `u` runs against the path: `u = -a` once the surface is reversed in `u`.
     #[must_use]
     pub const fn flipped(&self) -> bool {

@@ -65,21 +65,16 @@ fn knots_of(on: &UseGeom) -> usize {
     }
 }
 
-fn poles(s: &Surface) -> usize {
-    match s {
-        Surface::Nurbs(n) => n.points().points().len(),
-        _ => 0,
-    }
-}
-
 fn tick(budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
     pay(1, budget, stop)
 }
 
 impl<'a> Faces<'a> {
     /// The boxes are filled on first read, from every use, edge and vertex of the body and the
-    /// knots and poles under them. All of that is asked of `pay` before it is read, face by face,
-    /// and asked the same where the boxes are at hand already.
+    /// knots and poles under them, a procedural surface's net and definition included
+    /// ([`Surface::box_work`]). All of that is asked of `pay` before it is read, face by face,
+    /// and asked the same where the boxes are at hand already. One surface's box is one call: a
+    /// stop set while it runs is seen at the next request.
     ///
     /// # Errors
     ///
@@ -90,7 +85,9 @@ impl<'a> Faces<'a> {
             pay(1 + f.loops().len())?;
             let uses: usize = f.loops().map(Loop::len).sum();
             pay(uses)?;
-            pay(poles(f.surface()) + f.uses().map(|u| knots_of(u.geom())).sum::<usize>())?;
+            pay(f.uses().map(|u| knots_of(u.geom())).sum())?;
+            // Over which part of the surface is told by the trims alone.
+            pay(f.uv_box().map_or(0, |uv| f.surface().box_work(uv)))?;
             let _filled = f.surface_box();
             read += 1 + uses;
         }

@@ -71,6 +71,27 @@ impl Surface {
         self.box_in_parts(uv, 1, 1)
     }
 
+    /// How much stored data [`Self::box_over`] reads over `uv`, for a caller that pays for the
+    /// call before it makes it: the numbers held (knots, control points, path pieces, stations)
+    /// under the surface, each as often as the box evaluates what holds it, up to a fixed factor
+    /// for the degree and the bisections. A net counts once. A definition counts for every part it
+    /// is enclosed over, with the generator, path or base under it, a base's own definition too.
+    ///
+    /// 0 for an analytic kind, whose box is a fixed number of closed forms however wide `uv` is
+    /// (over two turns are one), and where the box is `None` before anything is read.
+    #[must_use]
+    pub fn box_work(&self, uv: Extent2d) -> usize {
+        match self {
+            Self::Plane(_)
+            | Self::Cylinder(_)
+            | Self::Cone(_)
+            | Self::Sphere(_)
+            | Self::Torus(_) => 0,
+            Self::Nurbs(n) => numbers(n),
+            Self::Procedural(p) => procedural_work(p, uv),
+        }
+    }
+
     /// [`Self::box_over`] with each arc in `per_arc` parts and a cone's height in `height`.
     fn box_in_parts(&self, uv: Extent2d, per_arc: usize, height: usize) -> Option<Extent3d> {
         let u = (uv.min().x, uv.max().x);
@@ -1785,6 +1806,65 @@ fn map_parts<T>(
 /// The box of an interval point, `None` when a bound is not finite.
 fn ivl_box(p: Point3<Ivl>) -> Option<Extent3d> {
     Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)
+}
+
+/// How many knots and control points a net holds.
+fn numbers(n: &NurbsSurface<3>) -> usize {
+    let knots = |axis| n.knot_vector(axis).knots().len();
+    knots(ParamAxis::U) + knots(ParamAxis::V) + n.points().points().len()
+}
+
+/// [`Surface::box_work`] of [`procedural`].
+fn procedural_work(p: &Procedural, uv: Extent2d) -> usize {
+    let on_net = p.proved_net_over(&uv).map(|(n, _)| numbers(n));
+    if let (Some(net), Some(_)) = (on_net, p.exact_net()) {
+        return net;
+    }
+    if on_net.is_none()
+        && let Some(at) = off_period(p.domain(), uv)
+    {
+        let part = |e| Some(procedural_work(p, e));
+        return over_parts(at, part, usize::saturating_add).unwrap_or(0);
+    }
+    let (cu, cv) = p.cuts(PER_ARC);
+    let count = |(lo, hi), cut| parts((lo, hi), cut).map_or(0, |all| all.len());
+    let evals = count((uv.min().x, uv.max().x), cu) * count((uv.min().y, uv.max().y), cv);
+    let mut work = evals.saturating_mul(definition_numbers(p));
+    if let (None, Definition::Offset(o)) = (on_net, p.definition()) {
+        // The base's box, and its normal's.
+        let base = o.on_base(uv).map_or(0, |b| o.base().box_work(b));
+        work = work.saturating_add(base.saturating_mul(2));
+    }
+    work.saturating_add(on_net.unwrap_or(0))
+}
+
+/// How many stored numbers one evaluation of the definition over a box may read, at least 1.
+fn definition_numbers(p: &Procedural) -> usize {
+    let generator = |g: Generator| match g {
+        Generator::Line { .. } | Generator::Conic { .. } => 1,
+        Generator::Nurbs(n) => n.knots().len() + n.points().len(),
+        Generator::Meridian { source, .. } => source.knots().len() + source.points().len(),
+    };
+    let base = |s: &Surface| match s {
+        Surface::Nurbs(n) => numbers(n),
+        Surface::Procedural(p) => definition_numbers(p),
+        _ => 1,
+    };
+    match p.definition() {
+        Definition::Revolution(r) => generator(r.generator()),
+        Definition::Extrusion(e) => generator(e.generator()),
+        Definition::DraftWall(w) => generator(w.generator()),
+        Definition::Sweep(s) => {
+            let along = match s.motion() {
+                Motion::Path(m) => m.pieces(),
+                Motion::Screw(m) => m.stations().len() + m.law().map_or(0, |l| l.angles().len()),
+            };
+            generator(s.generator()) + along
+        }
+        Definition::InVolume(v) => base(v.base()),
+        Definition::Offset(o) => base(o.base()),
+        Definition::Blend(b) => numbers(b.net()),
+    }
 }
 
 /// A procedural surface's box: inside its net's box, the net's box (its control points
@@ -4025,5 +4105,65 @@ mod tests {
         }
         assert_eq!(checked, 2 * 3 * 161);
         assert!(refused > 0, "some boxes refused");
+    }
+
+    /// What a box reads under a definition is counted with it: the generator, the stations, the
+    /// base of an offset and what that is made of in turn. An analytic kind holds none of it.
+    #[test]
+    fn a_box_s_work_counts_what_the_definition_reads() {
+        use crate::{Extrusion, Offset, Screw, Sweep};
+        use scx_curve::Curve;
+        use scx_num::budget::Stop;
+        use scx_num::extent1d::Extent1d;
+        use scx_nurbs::NurbsCurve;
+        let ext = |a, b| Extent1d::new(a, b).unwrap();
+        let made = |d: Definition| Surface::Procedural(Arc::new(Procedural::new(d).unwrap()));
+        let net = |s: &Surface| match s {
+            Surface::Procedural(p) => numbers(p.net()),
+            _ => 0,
+        };
+        let line = |spans: u32| {
+            let at = |k: u32| f64::from(k) / f64::from(spans);
+            let knots = [vec![0.0], (0..=spans).map(at).collect(), vec![1.0]].concat();
+            let points = (0..=spans).map(|k| [2.0 + at(k), 0.0, 0.0]).collect();
+            let c = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+            Curve::Nurbs(Arc::new(c))
+        };
+        let uv = Extent2d::from_bounds(0.25, 0.25, 0.75, 0.75).unwrap();
+        let mut last = [0; 3];
+        for spans in [4, 40] {
+            // knots and points
+            let held = 2 * spans as usize + 4;
+            let g = line(spans);
+            let flat = Extrusion::new(&g, ext(0.0, 1.0), Vec3::Y, ext(0.0, 1.0)).unwrap();
+            let flat = made(flat.into());
+            assert!(flat.box_work(uv) >= net(&flat) + held);
+            let screw = Screw::new(
+                Point3::ORIGIN,
+                Vec3::Z,
+                3.0,
+                ext(0.0, 1.0),
+                None,
+                scx_num::units::Resolution::DEFAULT,
+            )
+            .unwrap();
+            let coil = made(Sweep::new(&g, ext(0.0, 1.0), screw).unwrap().into());
+            assert!(coil.box_work(uv) >= net(&coil) + held);
+            let (mut budget, go) = (Budget::unlimited(), Stop::new());
+            let off = Offset::new(flat.clone(), mm(0.5), uv, 1e-6, &mut budget, &go).unwrap();
+            let off = made(Definition::Offset(off));
+            assert!(off.box_work(uv) >= net(&off) + held);
+            // Past its net the base's own box is read too.
+            let past = Extent2d::from_bounds(0.1, 0.25, 0.75, 0.75).unwrap();
+            assert!(off.box_work(past) >= 2 * flat.box_work(past) + held);
+            let now = [&flat, &coil, &off].map(|s| s.box_work(uv));
+            // 72 more knots and points, each read at least once.
+            let grown = now.iter().zip(last).all(|(n, l)| *n >= l + 72);
+            assert!(spans == 4 || grown, "{last:?} {now:?}");
+            last = now;
+        }
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let ball = Surface::Sphere(Sphere::new(frame, mm(1.0), Sense::Forward).unwrap());
+        assert_eq!(ball.box_work(uv), 0);
     }
 }
