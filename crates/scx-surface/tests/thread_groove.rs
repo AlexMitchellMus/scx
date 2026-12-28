@@ -13,7 +13,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::one_to_one::Halted;
 use scx_surface::{
     Generator, Motion, OverRadii, Procedural, Screw, ScrewLine, Surface, Sweep, ThreadGroove,
-    screw_line,
+    net_screw, net_screw_cost, screw_line,
 };
 
 /// The M6x1 groove: its floor's radius, half its floor's width.
@@ -265,4 +265,31 @@ fn a_question_ends_with_its_budget_and_its_stop() {
     stop.set();
     let stopped = ask(&mut Budget::unlimited(), &stop);
     assert!(matches!(stopped, Err(Halted::Stopped)), "{stopped:?}");
+}
+
+/// Only a net laid out as a screw's is paid for by its points; any other is turned away at a look.
+#[test]
+fn a_net_that_is_no_screw_s_costs_no_reading() {
+    let screw = Screw::stationed(
+        Point3::ORIGIN,
+        Vec3::Z.normalized().unwrap(),
+        1.0,
+        None,
+        (0..=15).map(|i| TAU * f64::from(i) / 10.0).collect(),
+    )
+    .unwrap();
+    let line = Generator::Line {
+        origin: Point3::new(3.0, 0.0, 0.0),
+        direction: Vec3::new(-0.7, 0.0, 0.0),
+    };
+    let range = Extent1d::new(0.0, 1.0).unwrap();
+    let sweep = Sweep::from_generator(&line, range, Motion::Screw(screw)).unwrap();
+    let made = Procedural::new(scx_surface::Definition::Sweep(sweep)).unwrap();
+    let net = made.net();
+    // 16 stations, 15 rows between them, two points each
+    assert_eq!(net_screw_cost(net), 62);
+    assert!(net_screw(net).is_some());
+    let other = net.swapped();
+    assert_eq!(net_screw_cost(&other), 1);
+    assert!(net_screw(&other).is_none());
 }

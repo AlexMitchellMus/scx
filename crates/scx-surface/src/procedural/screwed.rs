@@ -116,16 +116,10 @@ pub struct NetScrew {
 /// net built of the definition found and compared with `n`; nothing is fitted or sampled.
 #[must_use]
 pub fn net_screw(n: &NurbsSurface<3>) -> Option<NetScrew> {
-    if n.degree(ParamAxis::U) != 2 {
-        return None;
-    }
+    let stations = laid_out(n)?;
     let weights = n.weights()?;
     let pts = n.points();
     let (rows, cols) = (pts.nrows(), pts.ncols());
-    if rows < 5 || rows % 2 == 0 || cols < 2 {
-        return None;
-    }
-    let stations = stations_of(n.knots(ParamAxis::U), (rows - 1) / 2)?;
     let at = |i: usize, j: usize| pts.get(i, j).map(|p| Point3::from_array(*p));
     let wt = |i: usize, j: usize| weights.get(i, j).copied();
     let size = pts
@@ -200,6 +194,27 @@ pub fn net_screw(n: &NurbsSurface<3>) -> Option<NetScrew> {
         surface: Surface::Procedural(Arc::new(built)),
         gap,
     })
+}
+
+/// The stations of a net laid out as a screw sweep's: its degree, weights, rows and knots, no
+/// point read; `None` for a net that is none by these.
+fn laid_out(n: &NurbsSurface<3>) -> Option<Vec<f64>> {
+    let (rows, cols) = (n.points().nrows(), n.points().ncols());
+    if n.degree(ParamAxis::U) != 2 || n.weights().is_none() {
+        return None;
+    }
+    if rows < 5 || rows % 2 == 0 || cols < 2 {
+        return None;
+    }
+    stations_of(n.knots(ParamAxis::U), (rows - 1) / 2)
+}
+
+/// What [`net_screw`] costs on `n`, in control points read: all of them for a net laid out as a
+/// screw sweep's, whether it proves one or not, and 1 for any other, which is turned away by
+/// its degree, weights, rows and knots.
+#[must_use]
+pub fn net_screw_cost(n: &NurbsSurface<3>) -> u64 {
+    laid_out(n).map_or(1, |_| n.points().points().len() as u64)
 }
 
 /// The stations of a screw net's `u` knots: the ends three times, every station inside twice,

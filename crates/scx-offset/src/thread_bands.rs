@@ -59,7 +59,9 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_surface::one_to_one::Halted;
-use scx_surface::{OverRadii, ScrewLine, Surface, ThreadGroove, as_screw, screw_line};
+use scx_surface::{
+    OverRadii, ScrewLine, Surface, ThreadGroove, as_screw, net_screw_cost, screw_line,
+};
 
 use crate::error::OffsetError;
 
@@ -164,11 +166,11 @@ struct Gaps {
 }
 
 impl Flank {
-    /// The flank `face` is, or `None`. A net is read by building one like it, paid for by its
-    /// points whether it proves a screw's or not.
+    /// The flank `face` is, or `None`. A net laid out as a screw's is read by building one like it,
+    /// paid for by its points whether it proves one or not ([`net_screw_cost`]).
     fn of(face: Face<'_>, groove: Groove, work: &mut Work<'_>) -> Result<Option<Self>, Halted> {
         work.pay(match face.surface() {
-            Surface::Nurbs(n) => n.points().points().len() as u64,
+            Surface::Nurbs(n) => net_screw_cost(n),
             Surface::Procedural(_) => 1,
             _ => return Ok(None),
         })?;
@@ -277,7 +279,7 @@ fn beside(
 /// # Errors
 ///
 /// [`OffsetError::Stopped`], and [`OffsetError::Exhausted`] where `work`'s budget runs out: a unit
-/// for each face and each use of a flank's edges, one for each point of a net read, and those of
+/// for each face and each use of a flank's edges, one for each point of a net laid out as a screw's, and those of
 /// [`ThreadGroove`]'s questions.
 pub(crate) fn turns(
     body: &Brep,
