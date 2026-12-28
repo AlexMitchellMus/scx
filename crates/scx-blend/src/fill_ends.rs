@@ -61,8 +61,9 @@ const MARGIN: f64 = 10.0;
 /// The limit is where the clearance is gone. It is the flat's length at size 0 and was read at the
 /// size asked; where it would be gone if it closed evenly between them, as it does in a flat
 /// wall, the ends are solved once more, and the limit is estimated off the parabola through the
-/// three. The size named is smaller, that estimate less [`MARGIN`], and the caller builds it before
-/// it names it ([`crate::NamedFit`]).
+/// three. The size named is smaller, that estimate less [`MARGIN`]: under
+/// [`crate::NamedFit::Built`] the caller builds it before it names it, under
+/// [`crate::NamedFit::Estimated`] it is named as it is, not built.
 ///
 /// # Errors
 ///
@@ -82,7 +83,7 @@ pub(crate) fn meeting(
     cx: &Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
     let mut met = None;
-    for flat in flats(plan, all, budget, cx.stop)? {
+    for flat in flats(plan, all, None, budget, cx.stop)? {
         let Some((least, length)) = clearance(body, all, &flat, budget, cx.stop)? else {
             continue;
         };
@@ -147,13 +148,9 @@ fn solved_at(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<f64>, InsertError> {
-    let mut asks = asks.to_vec();
-    for a in &mut asks {
-        let Some(size) = corner::scaled_size(&a.size, by) else {
-            return Ok(None);
-        };
-        a.size = size;
-    }
+    let Some(asks) = scaled(asks, by, &mut Meter::new(budget, cx.stop))? else {
+        return Ok(None);
+    };
     let tolerance = cx.doc.resolution().approx();
     let Some(res) = Resolution::new(res) else {
         return Ok(None);
@@ -189,12 +186,16 @@ fn solved_at(
             Err(cause) => return ended(InsertError::Geom { chain, cause }),
         }
     }
-    for vertex in ends {
-        let solved = if corner::plane_chamfers(&all, vertex) {
-            corner::apex(body, &mut all, vertex, reach.mm(), res)
+    let at = both_ends(&all, ends, &mut Meter::new(budget, cx.stop))?;
+    for (vertex, at) in ends.into_iter().zip(&at) {
+        let reach = reach.mm();
+        let solved = if corner::are_plane(&all, at) {
+            corner::apex_of_ends(body, &mut all, vertex, at, reach, res)
         } else {
             let stop = cx.stop;
-            crate::turn::curved_apex(body, &plan, &mut all, vertex, reach.mm(), res, budget, stop)
+            crate::turn::curved_apex_of_ends(
+                body, &plan, &mut all, vertex, at, reach, res, budget, stop,
+            )
         };
         match solved {
             Ok(()) => {}
@@ -203,14 +204,65 @@ fn solved_at(
             Err(_) => return Ok(None),
         }
     }
-    // only the two corners are solved, so no other flat has both its ends
-    for flat in flats(&plan, &all, budget, cx.stop)? {
-        if flat.ends == ends {
-            let read = clearance(body, &all, &flat, budget, cx.stop)?;
-            return Ok(read.map(|(least, _)| least));
+    let found = flats(&plan, &all, Some(ends), budget, cx.stop)?;
+    let Some(flat) = found.first() else {
+        return Ok(None);
+    };
+    let read = clearance(body, &all, flat, budget, cx.stop)?;
+    Ok(read.map(|(least, _)| least))
+}
+
+/// `asks` at `by` their size; `None` where one has no one scale. All are scaled before any pick is
+/// copied, and each ask and each pick is paid for.
+fn scaled(
+    asks: &[BlendAsk],
+    by: f64,
+    meter: &mut Meter<'_>,
+) -> Result<Option<Vec<BlendAsk>>, InsertError> {
+    let mut out = Vec::new();
+    for a in asks {
+        meter.item()?;
+        let Some(size) = corner::scaled_size(&a.size, by) else {
+            return Ok(None);
+        };
+        out.push(BlendAsk {
+            edges: Vec::new(),
+            size,
+            section: a.section,
+        });
+    }
+    for (a, to) in asks.iter().zip(&mut out) {
+        for &e in &a.edges {
+            meter.item()?;
+            to.edges.push(e);
         }
     }
-    Ok(None)
+    Ok(Some(out))
+}
+
+/// The ends left to the corner solve at each of `vertices` ([`corner::ends_at`]), in one pass.
+fn both_ends(
+    all: &[Vec<BlendFace>],
+    vertices: [VertexId; 2],
+    meter: &mut Meter<'_>,
+) -> Result<[Vec<corner::At>; 2], InsertError> {
+    let mut out = [Vec::new(), Vec::new()];
+    for (c, faces) in all.iter().enumerate() {
+        for (r, f) in faces.iter().enumerate() {
+            meter.item()?;
+            for (k, end) in f.ends.iter().enumerate() {
+                let FaceEnd::Corner { vertex } = end else {
+                    continue;
+                };
+                for (at, v) in out.iter_mut().zip(vertices) {
+                    if *vertex == v {
+                        at.push((c, r, k));
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// A spent budget or a stop as itself; any other refusal as no reading.
@@ -263,10 +315,11 @@ struct Flat {
 }
 
 /// Every plane bevel of `all` mitred at both its ends at corners of both convexities, followed over
-/// the joins of its pieces.
+/// the joins of its pieces; of `only`, given the corners of one, that one alone.
 fn flats(
     plan: &Plan,
     all: &[Vec<BlendFace>],
+    only: Option<[VertexId; 2]>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Flat>, InsertError> {
@@ -336,12 +389,16 @@ fn flats(
         // found from both its ends: kept from the lesser
         if let Some((to, last, leaves)) = end
             && from < to
+            && only.is_none_or(|ends| ends == [from, to])
         {
             out.push(Flat {
                 ends: [from, to],
                 first,
                 mitres: [(first, k), (last, leaves)],
             });
+            if only.is_some() {
+                break;
+            }
         }
     }
     Ok(out)
@@ -516,61 +573,159 @@ mod tests {
         (body, edges)
     }
 
+    /// The window's edges, all to be chamfered `d`.
+    fn ask(edges: Vec<EdgeId>, d: f64) -> BlendAsk {
+        BlendAsk {
+            edges,
+            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+            section: Section::Chord,
+        }
+    }
+
+    /// The reach of a corner's ends and the resolution they are solved to, as the blend's.
+    fn reaches(cx: &Cx<'_>) -> [Length; 2] {
+        let tolerance = cx.doc.resolution().approx();
+        [tolerance * 4.0, tolerance * 2.0]
+    }
+
+    /// The plan of `asks` and its faces, their corners not solved.
+    fn traced(body: &Brep, asks: &[BlendAsk], cx: &Cx<'_>) -> (Plan, Vec<Vec<BlendFace>>) {
+        let (clear, opts) = (Stop::new(), BlendOptions::default());
+        let mut free = Budget::unlimited();
+        let tolerance = cx.doc.resolution().approx();
+        let plan = crate::plan::plan(body, asks, tolerance, &mut free, &clear).unwrap();
+        let nets = NetPlan {
+            stations: &[],
+            turned: &[],
+            proofs: cx.settings.proofs,
+            balls: &[],
+            small_turns: opts.small_turns,
+        };
+        let all = (0..plan.chains().len())
+            .map(|c| {
+                crate::geom::chain_faces(
+                    body, &plan, c, tolerance, opts.fit, nets, &mut free, &clear,
+                )
+                .unwrap()
+                .0
+            })
+            .collect();
+        (plan, all)
+    }
+
+    /// `all` with every corner of `plan` solved.
+    fn solve(body: &Brep, plan: &Plan, all: &mut [Vec<BlendFace>], cx: &Cx<'_>) {
+        let [reach, res] = reaches(cx).map(Length::mm);
+        let res = Resolution::new(Length::from_mm(res)).unwrap();
+        for c in plan.corners() {
+            corner::apex(body, all, c.vertex(), reach, res).unwrap();
+        }
+    }
+
     /// [`meeting`] on the window chamfered `d`, its corners solved, under `limit` units; with the
     /// units used.
     fn met(d: f64, limit: u64, stop: &Stop) -> (Result<Option<InsertError>, InsertError>, u64) {
         let (body, edges) = window();
-        let asks = [BlendAsk {
-            edges,
-            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
-            section: Section::Chord,
-        }];
-        let (clear, opts) = (Stop::new(), BlendOptions::default());
-        let mut free = Budget::unlimited();
+        let (asks, opts) = ([ask(edges, d)], BlendOptions::default());
         with(stop, |cx| {
-            let tolerance = cx.doc.resolution().approx();
-            let plan = crate::plan::plan(&body, &asks, tolerance, &mut free, &clear).unwrap();
-            let nets = NetPlan {
-                stations: &[],
-                turned: &[],
-                proofs: cx.settings.proofs,
-                balls: &[],
-                small_turns: opts.small_turns,
-            };
-            let mut all: Vec<Vec<BlendFace>> = (0..plan.chains().len())
-                .map(|c| {
-                    crate::geom::chain_faces(
-                        &body, &plan, c, tolerance, opts.fit, nets, &mut free, &clear,
-                    )
-                    .unwrap()
-                    .0
-                })
-                .collect();
-            let reach = tolerance * 4.0;
-            let res = tolerance * 2.0;
-            for c in plan.corners() {
-                corner::apex(
-                    &body,
-                    &mut all,
-                    c.vertex(),
-                    reach.mm(),
-                    Resolution::new(res).unwrap(),
-                )
-                .unwrap();
-            }
+            let (plan, mut all) = traced(&body, &asks, cx);
+            solve(&body, &plan, &mut all, cx);
             let mut budget = Budget::new(limit);
-            let out = meeting(
-                &body,
-                &plan,
-                &asks,
-                &all,
-                &opts,
-                [reach, res],
-                &mut budget,
-                cx,
-            );
+            let to = reaches(cx);
+            let out = meeting(&body, &plan, &asks, &all, &opts, to, &mut budget, cx);
             (out, budget.used())
         })
+    }
+
+    /// The second reading alone: what it reads, that a grant spent anywhere in it ends it, and that
+    /// a request of many picks is paid for, and a stop heard, before the request is copied.
+    #[test]
+    fn the_second_reading_pays_for_its_preparation() {
+        let (body, edges) = window();
+        let opts = BlendOptions::default();
+        let clear = Stop::new();
+        let one = [ask(edges.clone(), 1.0)];
+        let ends = with(&clear, |cx| {
+            let (plan, mut all) = traced(&body, &one, cx);
+            solve(&body, &plan, &mut all, cx);
+            let found = flats(&plan, &all, None, &mut Budget::unlimited(), &clear).unwrap();
+            // the eight rims' bevels end at the same corners; one of the four through the wall
+            assert_eq!(found.len(), 12);
+            let mut ends = found.iter().map(|f| f.ends);
+            ends.find(|e| {
+                let [p, q] = e.map(|v| body.vertex(v).unwrap().point());
+                (p.y - q.y).abs() > 1.0
+            })
+            .unwrap()
+        });
+        let read = |asks: &[BlendAsk], limit: u64, stop: &Stop| {
+            with(stop, |cx| {
+                let mut budget = Budget::new(limit);
+                let to = reaches(cx);
+                let out = solved_at(&body, asks, &opts, ends, 0.9, to, &mut budget, cx);
+                (out, budget.used())
+            })
+        };
+        // the wall is 3 thick and each end 1.5 of the size deep
+        let (out, used) = read(&one, u64::MAX, &clear);
+        let least = out.unwrap().unwrap();
+        assert!((least - 0.3).abs() < 1e-9, "{least}");
+        for k in 0..32 {
+            let limit = used * k / 32;
+            let (out, _) = read(&one, limit, &clear);
+            assert!(
+                matches!(&out, Err(e) if e.kind() == ErrorKind::Exhausted),
+                "{limit} of {used}: {out:?}"
+            );
+        }
+        // the copy of 10,000 picks takes 157 units: a grant of 100 ends inside it
+        let many = [ask(
+            edges.iter().copied().cycle().take(10_000).collect(),
+            1.0,
+        )];
+        let (out, used) = read(&many, 100, &clear);
+        assert!(matches!(out, Err(InsertError::Exhausted(_))), "{out:?}");
+        assert_eq!(used, 101);
+        let stop = Stop::new();
+        stop.set();
+        let (out, used) = read(&many, u64::MAX, &stop);
+        assert!(matches!(out, Err(InsertError::Stopped)), "{out:?}");
+        assert_eq!(used, 0);
+    }
+
+    /// Among 10,000 other faces both corners' ends are found in one paid pass, as
+    /// [`corner::ends_at`] finds each.
+    #[test]
+    fn both_corners_ends_are_found_in_one_paid_pass() {
+        let (body, edges) = window();
+        let clear = Stop::new();
+        with(&clear, |cx| {
+            let (plan, mut all) = traced(&body, &[ask(edges, 0.9)], cx);
+            let ends = [0, 1].map(|k| plan.corners()[k].vertex());
+            let mut other = all[0][0].clone();
+            for end in &mut other.ends {
+                *end = FaceEnd::Corner {
+                    vertex: plan.corners()[2].vertex(),
+                };
+            }
+            let faces = all.iter().map(Vec::len).sum::<usize>() + 10_000;
+            all.push(vec![other; 10_000]);
+            let mut budget = Budget::unlimited();
+            let at = both_ends(&all, ends, &mut Meter::new(&mut budget, &clear)).unwrap();
+            for (at, v) in at.iter().zip(ends) {
+                assert_eq!(at.len(), 3);
+                assert_eq!(*at, corner::ends_at(&all, v));
+            }
+            let used = u64::try_from(faces.div_ceil(64)).unwrap();
+            assert_eq!(budget.used(), used);
+            let mut short = Budget::new(used - 1);
+            let out = both_ends(&all, ends, &mut Meter::new(&mut short, &clear));
+            assert!(matches!(out, Err(InsertError::Exhausted(_))));
+            let stop = Stop::new();
+            stop.set();
+            let out = both_ends(&all, ends, &mut Meter::new(&mut budget, &stop));
+            assert!(matches!(out, Err(InsertError::Stopped)));
+        });
     }
 
     /// Where the ends keep clear, where they meet, and past that, where they are solved once more:

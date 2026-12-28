@@ -7306,7 +7306,24 @@ pub(crate) fn curved_apex(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), CornerError> {
-    let &[x0, x1, x2] = crate::corner::ends_at(all, v).as_slice() else {
+    let at = crate::corner::ends_at(all, v);
+    curved_apex_of_ends(body, plan, all, v, &at, reach, res, budget, stop)
+}
+
+/// [`curved_apex`] of the ends `at` at `v`, found already.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn curved_apex_of_ends(
+    body: &Brep,
+    plan: &Plan,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    at: &[At],
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), CornerError> {
+    let &[x0, x1, x2] = at else {
         return Err(CornerError::Faces);
     };
     let at = [x0, x1, x2];
