@@ -5270,16 +5270,21 @@ fn on_face(
     // perf: one closed-form root pair per tangent hit of a line on a sphere; for a cylinder,
     // the root pair, and once per edge-face pair with a tangent hit, the pair accuracy and one
     // plane section per plane face of the edge.
-    let planes_cross = if let (Curve::Line(_), Surface::Cylinder(k)) = (curve, fc.surface())
-        && hits.iter().any(|h| {
-            matches!(
-                h,
-                CurveSurfaceHit::Point {
-                    contact: HitContact::Tangent,
-                    ..
-                }
-            )
-        }) {
+    let line_touches = matches!(
+        (curve, fc.surface()),
+        (Curve::Line(_), Surface::Cylinder(_))
+    ) && hits.iter().any(|h| {
+        matches!(
+            h,
+            CurveSurfaceHit::Point {
+                contact: HitContact::Tangent,
+                ..
+            }
+        )
+    });
+    let planes_cross = if let Surface::Cylinder(k) = fc.surface()
+        && line_touches
+    {
         let mut all = true;
         for fin in ed.fins() {
             let Some(g) = ops.of(side).face(fin.face) else {
@@ -5319,12 +5324,10 @@ fn on_face(
     // branches pass farther apart there than the reach, so the seam is cut where each crosses it.
     // Read as one touch it ran on uncut through the piece the other body takes away.
     // perf: once per seam of a cylinder with a touch on another: arithmetic on the two frames.
-    let seam_wall = match (curve, fc.surface()) {
-        (Curve::Line(_), Surface::Cylinder(_)) => {
-            let mut walls = ed.fins().map(|x| ops.of(side).face(x.face));
-            let one = walls.next().flatten();
-            one.filter(|g| walls.all(|w| w.is_some_and(|w| w.id() == g.id())))
-        }
+    // A seam has two fins, both of its one face; an open edge has one. No radial list is walked.
+    let mut fins = ed.fins();
+    let seam_wall = match (line_touches, fins.len(), fins.next(), fins.next()) {
+        (true, 2, Some(x), Some(y)) if x.face == y.face => ops.of(side).face(x.face),
         _ => None,
     };
     let seam_crossed = |t: f64| {
