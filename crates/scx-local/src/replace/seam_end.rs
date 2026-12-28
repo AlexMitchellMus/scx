@@ -1085,7 +1085,7 @@ impl Work<'_, '_> {
     ) -> Result<Option<Taken>, LocalError> {
         let (own, run) = match (edges.get(&edge.id()), curves.get(&edge.id()), edge.shape()) {
             (Some((c, ivl)), ..) => (c, Some([ivl.min(), ivl.max()])),
-            (None, Some(NewCurve::Seam(c)), _) => (c, None),
+            (None, Some(NewCurve::Seam(c) | NewCurve::Carried(c, _)), _) => (c, None),
             (None, None, EdgeShape::Curve { curve, .. }) => (curve, None),
             _ => return Ok(None),
         };
