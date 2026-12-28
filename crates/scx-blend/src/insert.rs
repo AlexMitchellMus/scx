@@ -22809,7 +22809,7 @@ impl Insert<'_> {
         let mut rails: Vec<Rails> = Vec::with_capacity(all.len());
         // rails of two blends meeting at a point on one support (row LP1-NG7): each is
         // split there, at one vertex, and the support's loops through it become one
-        let knots = self.touch_knots(all, budget)?;
+        let mut knots = self.touch_knots(all, budget)?;
         // the crest ends facing each other along their supports' one edge (row PF4802, the
         // pin's #32020 `facing_end`): each end's vertex, the edge and the vertex it meets
         let facing = facing_crests(self.body, all);
@@ -23917,8 +23917,6 @@ impl Insert<'_> {
         touched.sort_unstable();
         touched.dedup();
         touched.retain(|f| !self.gone.contains(f));
-        let mut pinched: Vec<(FaceId, VertexId)> =
-            knots.iter().map(|k| (k.support, k.vertex)).collect();
         // Two blends' rails can also meet at a vertex both have already, and then neither is
         // split there and no knot says so (#641): two closed rails that both start at the
         // contact, or one that starts where two pieces of the other join. A loop passes a vertex
@@ -23935,7 +23933,18 @@ impl Insert<'_> {
                 }
             }
         }
+        // or a vertex the body had, as where the other foot was rounded before
+        let ends: Vec<(FaceId, VertexId)> = met.keys().copied().collect();
+        let kept = self.ends_at_old_vertices(&ends, budget)?;
+        for k in &mut knots {
+            if let Some(&(_, keep)) = kept.iter().find(|x| x.0.1 == k.vertex) {
+                k.vertex = keep;
+            }
+        }
+        let mut pinched: Vec<(FaceId, VertexId)> =
+            knots.iter().map(|k| (k.support, k.vertex)).collect();
         pinched.extend(met.into_iter().filter(|m| m.1 >= 4).map(|m| m.0));
+        pinched.extend(kept.iter().map(|&((face, _), keep)| (face, keep)));
         pinched.sort_unstable();
         pinched.dedup();
         for (face, v) in pinched {
@@ -26309,6 +26318,66 @@ impl Insert<'_> {
             }
             _ => Ok(()),
         }
+    }
+
+    /// The rail ends of `ends`, each with its support, that stand on a vertex the body had on
+    /// another loop of that support, within the coincidence at its resolution: each made that
+    /// vertex, and named with it (#641). One foot was rounded before, its rail starting at the
+    /// contact, and the other foot's rail starts there too: left two, the body has two vertices
+    /// at one place. [`Insert::touch_edges_across`] takes the touches inside both edges.
+    // perf: one distance per rail end and old vertex of its support, where that has more than
+    // one loop
+    fn ends_at_old_vertices(
+        &mut self,
+        ends: &[(FaceId, VertexId)],
+        budget: &mut Budget,
+    ) -> Result<Vec<((FaceId, VertexId), VertexId)>, InsertError> {
+        let res = self.body.resolution();
+        let mut found: Vec<((FaceId, VertexId), VertexId)> = Vec::new();
+        for &(face, v) in ends {
+            let Some(rec) = self.draft.face(face).map(|f| f.record().clone()) else {
+                continue;
+            };
+            if rec.loops.len() < 2 || self.body.vertex(v).is_some() {
+                continue;
+            }
+            // merged already, by its other support
+            if found.iter().any(|x| x.0.1 == v) {
+                continue;
+            }
+            let Some(p) = self.draft.vertex(v).map(scx_brep::Vertex::point) else {
+                continue;
+            };
+            let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
+            let loops: Vec<Vec<VertexId>> = self
+                .use_ends(&rec)
+                .into_iter()
+                .map(|l| l.into_iter().flatten().flatten().collect())
+                .collect();
+            let mut best: Option<(f64, VertexId)> = None;
+            for l in loops.iter().filter(|l| !l.contains(&v)) {
+                budget.charge(l.len() as u64)?;
+                for &w in l {
+                    let Some(old) = self.body.vertex(w) else {
+                        continue;
+                    };
+                    let gap = (old.point() - p).length();
+                    let own = old.accuracy().map_or(Accuracy::ZERO, |a| a.acc);
+                    if scx_num::tol::within_coincidence_tol(res, gap, Accuracy::ZERO, own, size)
+                        && best.is_none_or(|(g, _)| gap < g)
+                    {
+                        best = Some((gap, w));
+                    }
+                }
+            }
+            if let Some((_, w)) = best {
+                self.merge_vertex(v, w)?;
+                // the rail's end covered once the edges are in
+                self.joined_ends.push(w);
+                found.push(((face, v), w));
+            }
+        }
+        Ok(found)
     }
 
     /// `face`'s two loops through `v`, where two blends' rails meet (row `LP1-NG7`), made
