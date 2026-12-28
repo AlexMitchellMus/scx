@@ -1041,6 +1041,14 @@ mod tests {
         assert!(most_lines > 12, "{most_lines}");
         assert_eq!(walk(Dir::U, (f64::NAN, 1.0), 9), Some(Vec::new()));
         assert_eq!(walk(Dir::U, (0.0, f64::NAN), 9), Some(Vec::new()));
+        // One count of copies for both: where one copy can't be told from the next neither walks,
+        // and a column has the one span.
+        let far = 9_007_199_254_740_992.0;
+        assert_eq!(net_lines(&s, Dir::U, (far, far + 2.0), Lines::Inner), None);
+        assert_eq!(walk(Dir::U, (far, far + 2.0), 9), Some(Vec::new()));
+        // What the poll says ends the walk before a line is kept.
+        let halted = inner_lines_within(&s, Dir::U, (-2.25, 40.0), 1000, || Err("spent"));
+        assert_eq!(halted, Err("spent"));
     }
 
     /// The last spans of a closed net whose period, `4 h` more than `2^40`, rounds to `2^40`: a
