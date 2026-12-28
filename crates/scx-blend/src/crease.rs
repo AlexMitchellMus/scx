@@ -1278,6 +1278,7 @@ fn walled_off(
     cx: &Cx<'_>,
 ) -> Result<Option<Overflow>, InsertError> {
     let joins = sides::plain_joins(plan, budget, cx.stop)?;
+    let blended = Blended::of(plan, budget, cx.stop)?;
     let mut flats = Flats::default();
     for (chain, planned) in plan.chains().iter().enumerate() {
         let Some(ask) = asks.get(planned.ask()) else {
@@ -1309,7 +1310,7 @@ fn walled_off(
             if r.turned.is_none_or(|t| t.whole) {
                 continue;
             }
-            let face = match fill_walls(body, plan, &r, &joins, tol) {
+            let face = match fill_walls(body, (plan, &blended), &r, &joins, tol) {
                 // the face the rail runs off: the plane whose rims the walls stand on
                 Fill::Walls(walls) => r.faces.iter().copied().find(|f| {
                     walls.iter().any(|w| {
@@ -1326,7 +1327,9 @@ fn walled_off(
                 Fill::Crossed(f) => Some(f),
                 Fill::Unread => None,
             };
-            if let Some(face) = face {
+            if let Some(face) = face
+                && !only_touches(body, &blended, &r, tol, budget, cx)?
+            {
                 return Ok(Some(Overflow::Off { chain, edge, face }));
             }
         }
@@ -2706,6 +2709,12 @@ fn cut_rounds(
     } else {
         BTreeSet::new()
     };
+    // read by the concave rounds alone ([`fill_walls`])
+    let blended = if fill {
+        Blended::of(plan, budget, cx.stop)?
+    } else {
+        Blended::default()
+    };
     let mut walls_of: Vec<Vec<FillWall>> = Vec::new();
     let zone = cx.doc.resolution().zone().mm();
     // the edges of the rounds a floor's one wall trims at both ends too ([`floor_wall`])
@@ -2799,7 +2808,7 @@ fn cut_rounds(
             // pin's #28050); otherwise not: its region's checks (`strayed`) read what a
             // Boolean took away
             let walls = if fill && r.turned.is_some() {
-                match fill_walls(body, plan, &r, &joins, tol) {
+                match fill_walls(body, (plan, &blended), &r, &joins, tol) {
                     Fill::Walls(w) => w,
                     Fill::Unread | Fill::Crossed(_) => return Err(refuse(RollWhy::Concave)),
                 }
@@ -12126,7 +12135,13 @@ enum RimWall {
 /// The pin decides per rail end where its trace leaves the face, and tries the trimmed
 /// round first, then (on any failure) the untrimmed one; here the walls are read from the
 /// face's own edges up front and the trimmed round is the only one taken (no retry).
-fn fill_walls(body: &Brep, plan: &Plan, r: &Round, joins: &BTreeSet<VertexId>, tol: f64) -> Fill {
+fn fill_walls(
+    body: &Brep,
+    (plan, blended): (&Plan, &Blended),
+    r: &Round,
+    joins: &BTreeSet<VertexId>,
+    tol: f64,
+) -> Fill {
     let Some(t) = r.turned else {
         return Fill::Unread;
     };
@@ -12153,7 +12168,7 @@ fn fill_walls(body: &Brep, plan: &Plan, r: &Round, joins: &BTreeSet<VertexId>, t
             unread = true;
             continue;
         };
-        let (swath, ends_read) = ends_run_out(body, plan, *f, r, &t, swath);
+        let (swath, ends_read) = ends_run_out(body, blended, *f, r, &t, swath);
         let mut reached: Vec<(EdgeId, FillWall, EndsRound)> = Vec::new();
         for u in face.uses() {
             let e = u.record().edge;
@@ -12204,6 +12219,67 @@ fn fill_walls(body: &Brep, plan: &Plan, r: &Round, joins: &BTreeSet<VertexId>, t
         None if t.whole => Fill::Unread,
         _ => Fill::Walls(walls),
     }
+}
+
+/// Row `PF11330`: whether the turned round `r` is past no rim of its flat faces by the resolution or
+/// more ([`Swath::clears`]): the document's own, not `tol`, by which the swath is grown. A rail that touches one at the most stays on its face, and the touch is the insert's
+/// to make (`Insert::touches_at_ends`, row `PF11009`), for an arc of a ring as for a whole one. The
+/// ring kept behind such a wall would be cut along no width. `false` where a rim or an end is not read.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn only_touches(
+    body: &Brep,
+    blended: &Blended,
+    r: &Round,
+    tol: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let Some(t) = r.turned else {
+        return Ok(false);
+    };
+    for (f, foot) in r.faces.iter().zip(&r.feet) {
+        let Some(face) = body.face(*f) else {
+            return Ok(false);
+        };
+        let Surface::Plane(p) = face.surface() else {
+            continue;
+        };
+        if Vec3::from(p.frame().z()).cross(t.axis).length() > crate::fill_past_rim::SQUARE {
+            continue;
+        }
+        let rail = r.start + *foot;
+        let centre = t.centre + t.axis * (rail - t.centre).dot(t.axis);
+        let sweep = (!t.whole).then_some(t.sweep);
+        let Some(swath) = Swath::new(centre, t.axis, (r.start, rail), sweep, tol) else {
+            return Ok(false);
+        };
+        // the walk of the face's rims in `ends_run_out`, which a whole ring has none of
+        if !t.whole {
+            for _ in face.uses() {
+                crate::insert::spend(budget, cx.stop)?;
+            }
+        }
+        let (swath, true) = ends_run_out(body, blended, *f, r, &t, swath) else {
+            return Ok(false);
+        };
+        let radii = [r.start, rail].map(|p| (p - centre).length());
+        for u in face.uses() {
+            crate::insert::spend(budget, cx.stop)?;
+            let e = u.record().edge;
+            if e == r.edge || !t.whole && at_ends(body, r, e) {
+                continue;
+            }
+            let rim = body.edge(e).and_then(|x| rim_trace(x, &swath, t.axis));
+            if !rim.is_some_and(|x| swath.clears(&x, radii, zone)) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// The walls of the rims of the flat face `f` a turned round reaches (`reached`), each with what
@@ -12331,6 +12407,40 @@ fn at_ends(body: &Brep, r: &Round, e: EdgeId) -> bool {
         .is_some_and(|x| x.ends().iter().any(|v| r.ends.contains(v)))
 }
 
+/// What a plan blends, looked up by every rim of a round's face ([`ends_run_out`]): read off the plan
+/// once, or each rim searches every chain.
+#[derive(Default)]
+struct Blended {
+    edges: BTreeSet<EdgeId>,
+    /// The vertices where a chain runs on smoothly into the next.
+    smooth: BTreeSet<VertexId>,
+}
+
+impl Blended {
+    /// Each edge and each corner of `plan` is paid for as it is read.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    fn of(plan: &Plan, budget: &mut Budget, stop: &Stop) -> Result<Self, InsertError> {
+        let mut edges = BTreeSet::new();
+        for l in plan.chains().iter().flat_map(|p| p.chain().links()) {
+            for e in l.pieces().iter() {
+                crate::insert::spend(budget, stop)?;
+                edges.insert(e);
+            }
+        }
+        let mut smooth = BTreeSet::new();
+        for c in plan.corners() {
+            crate::insert::spend(budget, stop)?;
+            if matches!(c.kind(), CornerKind::Join(_)) {
+                smooth.insert(c.vertex());
+            }
+        }
+        Ok(Self { edges, smooth })
+    }
+}
+
 /// `swath` on `f` run on past each end of the arc to the face's own rim there, continued
 /// ([`Swath::run_out`]): the end's cut leaves the round whole up to it, over a part of the face
 /// past the sweep where the rim leans out. `false` where an end's rim is not a line read from
@@ -12339,7 +12449,7 @@ fn at_ends(body: &Brep, r: &Round, e: EdgeId) -> bool {
 /// the ray.
 fn ends_run_out(
     body: &Brep,
-    plan: &Plan,
+    blended: &Blended,
     f: FaceId,
     r: &Round,
     t: &Turned,
@@ -12348,22 +12458,14 @@ fn ends_run_out(
     if t.whole {
         return (swath, true);
     }
-    let blended = |e: EdgeId| {
-        plan.chains()
-            .iter()
-            .any(|p| p.chain().links().iter().any(|l| l.covers(e)))
-    };
     let mut read = true;
     let uses = body.face(f).into_iter().flat_map(scx_brep::Face::uses);
     for edge in uses.filter_map(|u| body.edge(u.record().edge)) {
         if edge.id() == r.edge {
             continue;
         }
-        if blended(edge.id()) {
-            let turns = |v: &VertexId| {
-                plan.corner(*v)
-                    .is_none_or(|c| !matches!(c.kind(), CornerKind::Join(_)))
-            };
+        if blended.edges.contains(&edge.id()) {
+            let turns = |v: &VertexId| !blended.smooth.contains(v);
             read &= !r.ends.iter().any(|v| edge.ends().contains(v) && turns(v));
             continue;
         }
@@ -12398,12 +12500,17 @@ fn ends_run_out(
 /// Whether the rim `e`, a line or a circle in the plane of `swath` (square to `axis`), stays outside
 /// it.
 fn rim_clear(e: scx_brep::Edge<'_>, swath: &Swath, axis: Vec3) -> bool {
+    rim_trace(e, swath, axis).is_some_and(|t| matches!(swath.met(&t), Rim::Clear))
+}
+
+/// The rim `e` in the plane of `swath` (square to `axis`); `None` for any but a line or a circle in it.
+fn rim_trace(e: scx_brep::Edge<'_>, swath: &Swath, axis: Vec3) -> Option<Trace> {
     let EdgeShape::Curve { curve, interval } = e.shape() else {
-        return false;
+        return None;
     };
     let ends = [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
     let [a, _, b] = ends;
-    let trace = match curve {
+    match curve {
         Curve::Line(_) => swath.line(a, b),
         Curve::Circle(c)
             if Vec3::from(c.frame().z()).cross(axis).length() <= crate::fill_past_rim::SQUARE =>
@@ -12412,8 +12519,7 @@ fn rim_clear(e: scx_brep::Edge<'_>, swath: &Swath, axis: Vec3) -> bool {
             Some(swath.circle((c.frame().origin(), c.radius().mm()), ends, closed))
         }
         _ => None,
-    };
-    trace.is_some_and(|t| matches!(swath.met(&t), Rim::Clear))
+    }
 }
 
 /// What the edge `e` of the round's face `f` is to the round over `swath` ([`fill_walls`]);
@@ -14400,6 +14506,206 @@ mod tests {
         let (a, b) = ends(2.05);
         let shared = |s: EndSection| EndSection { shares: true, ..s };
         assert!(full_round_halves(&shared(a), &shared(b), Vec3::Y, gap));
+    }
+
+    /// Row `PF11330`: the route of a foot in two arcs, asked where it is decided. The boss has radius 10
+    /// and the foot is rounded 2 and `past`: the ring passes the plate's side, straight or with a vertex
+    /// where it is nearest, or the rim of a hole of radius 0.1, whole or cut there, by `past`. Within the
+    /// resolution it is the insert's; from exactly the resolution on it is the crease trim's, as it was.
+    #[test]
+    fn an_arc_goes_to_the_crease_trim_from_the_resolution_on() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let post = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::Y).unwrap();
+        let post = scx_testkit::bodies::made::cylinder(&post, mm(10.0), mm(20.0), &doc);
+        let post = post.unwrap().body;
+        // a bare vertex on the edge of the top that passes `p`
+        let pricked = |b: &Brep, p: Point3| {
+            let (e, t) = (b.edges())
+                .find_map(|e| {
+                    let EdgeShape::Curve { curve, interval } = e.shape() else {
+                        return None;
+                    };
+                    let foot = curve
+                        .invert_within(p, Some(interval), &mut Budget::unlimited(), &Stop::new())
+                        .ok()?;
+                    let foot = curve.foot_within(interval, p, foot);
+                    (foot.distance < 1e-9).then_some((e.id(), foot.at))
+                })
+                .unwrap();
+            let mut plain = scx_brep::op::PlainCx::new();
+            let done = scx_local::split_edge(b, e, t, &mut plain.cx(&doc));
+            done.unwrap().done.body
+        };
+        let near = Point3::new(0.0, -12.0, 0.0);
+        let bare = |side: f64| {
+            let plate = cuboid([-30.0, side, -10.0], [60.0, 30.0 - side, 10.0]);
+            let done = boolean(
+                &plate,
+                &post,
+                BooleanOp::Union,
+                &mut scx_brep::op::PlainCx::new().cx(&doc),
+            );
+            pricked(&done.unwrap().body, Point3::new(0.0, -10.0, 0.0))
+        };
+        // its seam at the far side
+        let drill = Frame::new(Point3::new(0.0, -12.1, -20.0), Vec3::Z, -Vec3::Y).unwrap();
+        let drill = scx_testkit::bodies::made::cylinder(&drill, mm(0.1), mm(30.0), &doc);
+        let holed = minus(&bare(-30.0), &drill.unwrap().body).0;
+        let side = bare(-12.0);
+        let bodies = [
+            ("a cut side", pricked(&side, near)),
+            ("a side", side),
+            ("a cut hole", pricked(&holed, near)),
+            ("a hole", holed),
+        ];
+        for (what, body) in &bodies {
+            let feet: Vec<EdgeId> = (body.edges())
+                .filter(|e| match e.shape() {
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(c),
+                        interval,
+                    } => c.radius().mm() == 10.0 && curve_z(e, interval.mid()).abs() < 1e-9,
+                    _ => false,
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            assert_eq!(feet.len(), 2, "{what}");
+            for (past, crease) in [
+                (0.0, false),
+                (4e-6, false),
+                (6e-6, false),
+                (9.9999e-6, false),
+                (1e-5, true),
+                (1.0001e-5, true),
+                (2e-5, true),
+            ] {
+                let asks = [BlendAsk {
+                    edges: feet.clone(),
+                    size: Size::Radius(mm(2.0 + past)),
+                    section: Section::Circle,
+                }];
+                let approx = doc.resolution().approx();
+                let budget = &mut Budget::unlimited();
+                let plan = crate::plan::plan(body, &asks, approx, budget, &Stop::new()).unwrap();
+                let mut plain = scx_brep::op::PlainCx::new();
+                let cx = plain.cx(&doc);
+                let got = walled_off(body, &plan, &asks, approx.mm(), budget, &cx).unwrap();
+                assert_eq!(got.is_some(), crease, "{what}, past by {past:e}");
+                let stop = Stop::new();
+                stop.set();
+                let settings = Settings::new();
+                let mut scratch = Scratch::new();
+                let stopped = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let got = walled_off(body, &plan, &asks, approx.mm(), budget, &stopped);
+                assert!(matches!(got, Err(InsertError::Stopped)), "{what}");
+            }
+        }
+    }
+
+    /// Row `PF11330`: what the rims of a round's face are looked up in is read off the plan once, each edge
+    /// and corner paid for and the stop polled, however many of either have nothing to do with the round.
+    /// The foot in two arcs just touches the plate's side; the posts beside it, each with its four
+    /// top edges blended, are rims of the same face, all of them misses.
+    #[test]
+    fn blends_that_have_nothing_to_do_with_a_round_are_paid_for_once() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let mut used = Vec::new();
+        for posts in [2_u32, 4, 8] {
+            let mut body = cuboid([-30.0, -12.0, -10.0], [100.0, 60.0, 10.0]);
+            let boss = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::Y).unwrap();
+            let boss = scx_testkit::bodies::made::cylinder(&boss, mm(10.0), mm(20.0), &doc);
+            let mut tools = vec![boss.unwrap().body];
+            tools.extend(
+                (0..posts).map(|k| cuboid([20.0 + 6.0 * f64::from(k), 0.0, 0.0], [3.0, 3.0, 5.0])),
+            );
+            for tool in &tools {
+                let mut plain = scx_brep::op::PlainCx::new();
+                let done = boolean(&body, tool, BooleanOp::Union, &mut plain.cx(&doc));
+                body = done.unwrap().body;
+            }
+            let foot = |b: &Brep| -> Vec<EdgeId> {
+                (b.edges())
+                    .filter(|e| match e.shape() {
+                        EdgeShape::Curve {
+                            curve: Curve::Circle(_),
+                            interval,
+                        } => curve_z(e, interval.mid()).abs() < 1e-9,
+                        _ => false,
+                    })
+                    .map(scx_brep::Edge::id)
+                    .collect()
+            };
+            let [ring] = foot(&body)[..] else {
+                panic!("one ring")
+            };
+            let EdgeShape::Curve { interval, .. } = body.edge(ring).unwrap().shape() else {
+                panic!("a circle")
+            };
+            let middle = interval.mid();
+            let mut plain = scx_brep::op::PlainCx::new();
+            let done = scx_local::split_edge(&body, ring, middle, &mut plain.cx(&doc));
+            let body = done.unwrap().done.body;
+            let tops: Vec<EdgeId> = (body.edges())
+                .filter(|e| {
+                    e.ends()
+                        .iter()
+                        .all(|v| (body.vertex(*v).unwrap().point().z - 5.0).abs() < 1e-9)
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            assert_eq!(tops.len(), 4 * posts as usize);
+            let ask = |edges, r| BlendAsk {
+                edges,
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            let asks = [ask(foot(&body), 2.0), ask(tops, 0.5)];
+            let approx = doc.resolution().approx();
+            let budget = &mut Budget::unlimited();
+            let plan = crate::plan::plan(&body, &asks, approx, budget, &Stop::new()).unwrap();
+            let entries = 2 + 4 * u64::from(posts) + plan.corners().len() as u64;
+            let mut budget = Budget::unlimited();
+            let all = Blended::of(&plan, &mut budget, &Stop::new()).unwrap();
+            assert_eq!(all.edges.len(), 2 + 4 * posts as usize);
+            assert_eq!(budget.used(), entries);
+            for grant in 0..entries {
+                let short = Blended::of(&plan, &mut Budget::new(grant), &Stop::new());
+                assert!(matches!(short, Err(InsertError::Exhausted(_))), "{grant}");
+            }
+            let stop = Stop::new();
+            stop.set();
+            let stopped = Blended::of(&plan, &mut Budget::unlimited(), &stop);
+            assert!(matches!(stopped, Err(InsertError::Stopped)));
+            // the whole decision: a touch, each rim of the face a miss up to the last
+            let route = |budget: &mut Budget| {
+                let mut plain = scx_brep::op::PlainCx::new();
+                walled_off(&body, &plan, &asks, approx.mm(), budget, &plain.cx(&doc))
+            };
+            let mut budget = Budget::unlimited();
+            assert!(route(&mut budget).unwrap().is_none());
+            let whole = budget.used();
+            for grant in [0, whole / 2, whole - 1] {
+                // by its kind: a section read short says so as the plan's error
+                let short = route(&mut Budget::new(grant)).map_err(|e| e.kind());
+                assert!(
+                    matches!(short, Err(ErrorKind::Exhausted)),
+                    "{grant}: {short:?}"
+                );
+            }
+            used.push(whole);
+        }
+        // so much a post
+        assert_eq!(used[2] - used[1], 2 * (used[1] - used[0]), "{used:?}");
+    }
+
+    /// The height of the edge `e` at `t`.
+    fn curve_z(e: &scx_brep::Edge<'_>, t: f64) -> f64 {
+        match e.shape() {
+            EdgeShape::Curve { curve, .. } => curve.point(t).z,
+            EdgeShape::Collapsed => f64::NAN,
+        }
     }
 
     /// A block of `size` with its least corner at `lo`.
