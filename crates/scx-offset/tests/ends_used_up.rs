@@ -302,7 +302,7 @@ fn an_end_used_up_costs_what_it_reports() {
     });
     assert_eq!(
         costs,
-        [("move", 889, 6), ("replace", 889, 6), ("offset", 992, 6)]
+        [("move", 894, 6), ("replace", 894, 6), ("offset", 992, 6)]
     );
 }
 

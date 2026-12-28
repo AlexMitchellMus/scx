@@ -30,6 +30,18 @@ fn round_points(n: usize, r: f64) -> Vec<(f64, f64)> {
     (0..n).map(at).map(|(s, c)| (r * c, r * s)).collect()
 }
 
+/// The unit circle in `n` cubics, from `first` of them on.
+fn round_cubics(n: usize, first: usize) -> Vec<Segment> {
+    let turn = core::f64::consts::TAU / n as f64;
+    let reach = 4.0 / 3.0 * tan(turn / 4.0);
+    let at = |k: usize, along: f64| {
+        let (s, c) = sin_cos((k % n) as f64 * turn);
+        Point2::new(c - s * along, s + c * along)
+    };
+    let piece = |k| Segment::cubic(at(k, 0.0), at(k, reach), at(k + 1, -reach), at(k + 1, 0.0));
+    (first..first + n).map(piece).collect()
+}
+
 /// A block x -20 to 0, y -20 to 0, z 0 to 17, less a notch of the convex `section` (x, z) along its lower
 /// edge at x = 0, up to the plane y = 0.05 x; and that end.
 fn notched(section: &[(f64, f64)], cx: &mut Cx<'_>) -> (Brep, FaceId) {
@@ -89,14 +101,7 @@ fn a_dense_trim_far_off_is_paid_for_by_its_pieces() {
     let (body, end) = notched(&CORNER, cx);
     let bare = paid(|m| used_up(&body, end, m), 100);
     let n = 200;
-    let turn = core::f64::consts::TAU / n as f64;
-    let reach = 4.0 / 3.0 * tan(turn / 4.0);
-    let at = |k: usize, along: f64| {
-        let (s, c) = sin_cos((k % n) as f64 * turn);
-        Point2::new(c - s * along, s + c * along)
-    };
-    let piece = |k| Segment::cubic(at(k, 0.0), at(k, reach), at(k + 1, -reach), at(k + 1, 0.0));
-    let drawn = Region::new((0..n).map(piece).collect(), vec![], doc.resolution()).unwrap();
+    let drawn = Region::new(round_cubics(n, 0), vec![], doc.resolution()).unwrap();
     let place = Frame::new(Point3::new(-12.0, 0.0, 8.0), -Vec3::Y, Vec3::X).unwrap();
     let span = Span::new(Length::from_mm(-1.0), Length::from_mm(3.0));
     let tool = extrude_joined(&drawn, &[vec![true; n]], &place, span, cx).unwrap();
@@ -105,6 +110,57 @@ fn a_dense_trim_far_off_is_paid_for_by_its_pieces() {
         .body;
     let dense = paid(|m| used_up(&body, end, m), 700) - bare;
     assert!((200..4_000).contains(&dense), "{dense}");
+}
+
+/// A disc of 200 cubics, one curve, whose flat top is a net that ends 1e-7 short of the disc at x = 1: that place
+/// comes late on the curve, so to ask how far the face runs on past the net reads nearly all of the trim. The first reading
+/// of its plane tells that. What the net is off the plane is worked out from there, by the net's four points alone, each
+/// paid for before it is read.
+#[test]
+fn how_far_a_net_runs_on_is_read_once() {
+    let doc = Document::default();
+    let cx = &mut PlainCx::new();
+    let cx = &mut cx.cx(&doc);
+    let n = 200;
+    let drawn = Region::new(round_cubics(n, 10), vec![], doc.resolution()).unwrap();
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+    let disc = extrude_joined(&drawn, &[vec![true; n]], &Frame::WORLD, span, cx).unwrap();
+    let is_top = |f: &Face<'_>| f.outward_flat().is_some_and(|(_, n)| n.z > 0.99);
+    let top = disc.body.faces().find(is_top).unwrap().id();
+    let (low, end) = (-2.0, 1.0 - 1e-7);
+    let points = [[low, low], [low, 2.0], [end, low], [end, 2.0]].map(|[x, y]| [x, y, 1.0]);
+    let knots = |a, b| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+    let net = Net::new(2, 2, points.to_vec()).unwrap();
+    let net = NurbsSurface::new(knots(low, end), knots(low, 2.0), net, None).unwrap();
+    let mut draft = disc.body.edit();
+    draft.face_mut(top).unwrap().surface = net.into();
+    let (body, _) = draft.finish(&doc).unwrap();
+    let top = body.face(top).unwrap();
+    let mut walk = 0;
+    let Ok(_) = top.uv_reach_by(|n| {
+        walk += n;
+        Ok::<_, core::convert::Infallible>(())
+    });
+    assert!(walk > 500, "{walk}");
+
+    let (mut free, stop) = (Budget::unlimited(), Stop::new());
+    let first = flat(top, &mut Meter::new(&mut free, &stop)).unwrap();
+    let (on, past) = first.unwrap();
+    assert!(past > 0.0 && top.net_cover_past().is_some_and(|(_, p)| p == past));
+    assert_eq!(paid(|m| face_off(top.surface(), (on, past), m), 1), 4);
+    // The way past that is handed in is the one that counts, not the face's own.
+    let tilted = (
+        on.0,
+        Vec3::new(1e-9, 0.0, 1.0).normalized().unwrap().as_vec(),
+    );
+    let mut off = |past| {
+        let meter = &mut Meter::new(&mut free, &stop);
+        face_off(top.surface(), (tilted, past), meter)
+            .unwrap()
+            .unwrap()
+    };
+    let (none, three) = (off(0.0), off(3.0));
+    assert!(none > 1e-9 && (three / none - 7.0).abs() < 1e-9);
 }
 
 /// A notch whose wall is 60 flats: each pair of planes is paid for, and the stop asked, before it is met.

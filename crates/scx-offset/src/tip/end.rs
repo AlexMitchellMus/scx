@@ -30,7 +30,7 @@
 //! body stands in the end's way, and the other routes have it.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Closure, Cx, Done, Mm, UsedUp};
@@ -125,6 +125,8 @@ struct Space {
 struct Side {
     wall: FaceId,
     plane: (Point3, Vec3),
+    /// How far the face runs on past its net ([`Flat`]).
+    past: f64,
     held: bool,
 }
 
@@ -141,7 +143,7 @@ impl Space {
         if face.loops().len() != 1 {
             return Ok(None);
         }
-        let Some((at, n)) = flat(face, meter)? else {
+        let Some(((at, n), past)) = flat(face, meter)? else {
             return Ok(None);
         };
         let n = n * d.signum();
@@ -175,6 +177,7 @@ impl Space {
         }
         let held = sides.iter().filter(|s| s.held).map(|s| s.wall).collect();
         let (walls, planes): (Vec<_>, Vec<_>) = sides.iter().map(|s| (s.wall, s.plane)).unzip();
+        let pasts: BTreeMap<FaceId, f64> = sides.iter().map(|s| (s.wall, s.past)).collect();
         let Some(tip) = Tip::among(corners, (at, n), walls, planes, tol, meter)? else {
             return Ok(None);
         };
@@ -197,17 +200,15 @@ impl Space {
         };
         let mut off = Vec::with_capacity(tip.walls.len());
         for (&f, &on) in tip.walls.iter().zip(&tip.planes) {
-            let Some(o) = body
-                .face(f)
-                .map(|f| face_off(f, on, meter))
-                .transpose()?
-                .flatten()
-            else {
+            let Some((wall, &past)) = body.face(f).zip(pasts.get(&f)) else {
+                return Ok(None);
+            };
+            let Some(o) = face_off(wall.surface(), (on, past), meter)? else {
                 return Ok(None);
             };
             off.push(o);
         }
-        let Some(own) = face_off(face, (at, n), meter)? else {
+        let Some(own) = face_off(face.surface(), ((at, n), past), meter)? else {
             return Ok(None);
         };
         if !ends_by(&tip, (&off, own), (d.abs(), gone), zone, meter)? {
@@ -269,7 +270,7 @@ impl Space {
                 Some(f) => flat(f, meter)?,
                 None => None,
             };
-            let Some((_, n)) = plane else {
+            let Some(((_, n), _)) = plane else {
                 return Ok(false);
             };
             normals.push(n);
@@ -351,14 +352,17 @@ impl Space {
     }
 }
 
+/// A flat face's outward plane, and how far the face runs on past its net ([`Face::outward_flat_past`]).
+type Flat = ((Point3, Vec3), f64);
+
 /// The outward plane of `f`, a net paid for by its points.
-fn flat(f: Face<'_>, meter: &mut Meter<'_>) -> Result<Option<(Point3, Vec3)>, LocalError> {
+fn flat(f: Face<'_>, meter: &mut Meter<'_>) -> Result<Option<Flat>, LocalError> {
     let points = match f.surface() {
         Surface::Nurbs(net) => net.points().points().len(),
         _ => 0,
     };
     meter.spend(1 + points)?;
-    Ok(f.outward_flat())
+    Ok(f.outward_flat_past().map(|(at, n, past)| ((at, n), past)))
 }
 
 /// Corners, and beside each the neighbour of the side from there to the next.
@@ -428,7 +432,7 @@ fn side(
         Some(f) => flat(f, meter)?,
         None => None,
     };
-    let Some((q, m)) = plane else {
+    let Some(((q, m), past)) = plane else {
         return Ok(None);
     };
     meter.spend(corners.len())?;
@@ -441,6 +445,7 @@ fn side(
     Ok((under != over).then(|| Side {
         wall,
         plane: (q, if under { m } else { -m }),
+        past,
         // Under its neighbour the edge is convex, and an end going out runs that neighbour on.
         held: over == out,
     }))
@@ -473,21 +478,19 @@ fn closes(corners: &[Point3], sides: &[Side], way: Vec3, tol: f64) -> bool {
 /// end closes, and a bound this near the furthest corner found is as good as any.
 const LEVEL: f64 = 1e-3;
 
-/// How far the flat face `f` may stand off the plane `(at, n)` read of it ([`Face::outward_flat`]), over its own
-/// parameters and where it runs on past them ([`Face::net_cover_past`]): the furthest of a net's control points, in
-/// intervals. `None` where that is not known.
+/// How far a flat face on `surface` may stand off the plane read of it, over its own parameters and where it runs on
+/// past them: the furthest of a net's control points, in intervals. `None` where that is not known.
+///
+/// How far it runs on is taken from the first reading: to ask the face again walks its loops, unpaid.
 fn face_off(
-    f: Face<'_>,
-    on: (Point3, Vec3),
+    surface: &Surface,
+    (on, past): Flat,
     meter: &mut Meter<'_>,
 ) -> Result<Option<f64>, LocalError> {
-    let net = match f.surface() {
+    let net = match surface {
         Surface::Plane(_) => return Ok(Some(0.0)),
         Surface::Nurbs(net) => net,
         _ => return Ok(None),
-    };
-    let Some((_, past)) = f.net_cover_past() else {
-        return Ok(None);
     };
     let off = net_off(net, on, meter)?;
     // The points' heights are twice this apart at most.
