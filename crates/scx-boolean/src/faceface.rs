@@ -14129,7 +14129,7 @@ fn seam_inside(
             crossings.seam_past(ops, (side, ed), (l, *interval), face, reach, budget, stop)?;
         return Ok(match past {
             Some(SeamPast::Clear) => true,
-            Some(SeamPast::Cuts { shared: true, .. }) => false,
+            Some(SeamPast::Cuts { shared: true, .. }) | None => false,
             Some(SeamPast::Cuts { at, .. }) => at
                 .map_or_else(
                     || proved_cylinder_crossings(l, *interval, k, t.mid(), reach),
@@ -14139,7 +14139,6 @@ fn seam_inside(
                     let slack = reach / l.direction().length();
                     a - slack <= t.min() && t.max() <= b + slack
                 }),
-            None => false,
         });
     }
     let Curve::Circle(c) = e else {

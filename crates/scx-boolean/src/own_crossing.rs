@@ -440,7 +440,7 @@ impl OwnCrossings {
                             stop.check()?;
                             budget.charge(face.uses().count() as u64)?;
                             let body = ops.of(side);
-                            let own = face.uses().map(|u| u.edge()).filter(|&e| {
+                            let own = face.uses().map(scx_brep::Use::edge).filter(|&e| {
                                 matches!(
                                     e.shape(),
                                     EdgeShape::Curve {
@@ -449,7 +449,7 @@ impl OwnCrossings {
                                     }
                                 ) && crate::ball_ring::seam_surface(body, e).is_some()
                             });
-                            let own: BTreeSet<EdgeId> = own.map(|e| e.id()).collect();
+                            let own: BTreeSet<EdgeId> = own.map(Edge::id).collect();
                             out.seams
                                 .insert((side, face.id()), own.into_iter().collect());
                         }
@@ -1888,7 +1888,7 @@ fn placed((l, span): (&Line, Extent1d), [t0, t1]: [f64; 2], reach: f64) -> bool 
     let by_an_end = [t0, t1]
         .iter()
         .any(|t| (t - lo).abs() <= slack || (t - hi).abs() <= slack);
-    !by_an_end && !(t0 < lo && t1 > hi)
+    !(by_an_end || t0 < lo && t1 > hi)
 }
 
 /// Whether the line `l` over `span` is within `reach` of the wall `other` at both ends of that wall, which its own
