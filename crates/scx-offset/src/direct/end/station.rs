@@ -221,7 +221,7 @@ fn near_end(
     let length = (t.max() - t.min()).next_up();
     for (at_max, _) in [false, true].into_iter().zip(ends).filter(|(_, at)| *at) {
         let end = if at_max { t.max() } else { t.min() };
-        let reach = (curve.point(end).distance(q) + band + acc) * OUT;
+        let reach = (off_end(curve, end, q)? + band + acc) * OUT;
         let half = reach / (2. * least);
         // asin x is at most x / sqrt(1 - x x).
         let turn = if half < 0.5 {
@@ -303,6 +303,19 @@ pub(super) fn recut(
         ..made.report
     };
     Ok(Some(made))
+}
+
+/// At most how far the point of the conic `curve` at `end` stands from `q`. Enclosed from `q`:
+/// the point as rounded can be `q` itself where the conic's is not, once the centre cancels.
+fn off_end(curve: &scx_curve::Curve, end: f64, q: scx_num::vector3d::Point3) -> Option<f64> {
+    use scx_num::vector3d::Vec3;
+    let at = scx_num::extent1d::Extent1d::point(end)?;
+    let mut sum = 0_f64;
+    for n in [Vec3::X, Vec3::Y, Vec3::Z] {
+        let held = scx_curve::circle_gap::conic_range(curve, at, q, n)?.holds;
+        sum = (sum + held.lo.abs().max(held.hi.abs())).next_up();
+    }
+    sum.is_finite().then_some(sum)
 }
 
 #[cfg(test)]
@@ -410,5 +423,34 @@ mod tests {
         };
         assert!(at(off));
         assert!(!at(c.point(0.)));
+    }
+
+    /// The rounded products of the conic's end cancel its centre, so the end as rounded is the
+    /// vertex itself. The conic's own end is 5e-15 off it at R = 100, and the crossing is within
+    /// the contact distance of the vertex by 1e-15 only.
+    #[test]
+    fn a_vertex_is_as_far_off_its_curve_as_the_conic_is() {
+        let q = Point3::ORIGIN;
+        for r in [100., 1_000_000.] {
+            let hint = Vec3::new(0.6, 0.8, 0.);
+            let f = Frame::new(Point3::new(-0.6 * r, -0.8 * r, 0.), Vec3::Z, hint).unwrap();
+            let c = scx_curve::Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+            let u = -c.frame().y().as_vec();
+            let c = Curve::Circle(c);
+            assert_eq!(c.point(0.), q);
+            assert!(super::off_end(&c, 0., q).unwrap() > 0.);
+            let n = u * 0.5 + Vec3::Z * 0.75_f64.sqrt();
+            let t = Extent1d::new(-1., 0.).unwrap();
+            for (d, near) in [(BAND - r * 1e-17, true), (BAND * 1.01, false)] {
+                let p = q + u * d;
+                let far = p.x.abs().max(p.y.abs()).max(p.z.abs());
+                let acc = scx_num::tol::rounding_of_copies(far).mm();
+                let stored = Frame::new(p, n, Vec3::Z).unwrap().z().as_vec();
+                for n in [n, stored] {
+                    let read = near_end(&c, t, [false, true], q, (p, n), [BAND, acc]);
+                    assert_eq!(read, Some(near), "{r} {d}");
+                }
+            }
+        }
     }
 }
