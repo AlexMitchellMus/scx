@@ -452,11 +452,9 @@ impl Full {
             Corner::read(body, &top, &walls[0], &walls[1])?,
             Corner::read(body, &top, &walls[1], &walls[0])?,
         ];
-        // along the round, and across it from side A's edge to side B's
-        let along = a.along;
-        let angle = fmath::atan2(along.cross(b.along).length(), along.dot(b.along).abs());
-        let [from, to] = extent(body, middle, |p| (p - a.at).dot(along));
-        if fmath::sin(angle) * (to - from) > STRAY * zone {
+        let turn = a.along.cross(b.along);
+        let angle = fmath::atan2(turn.length(), a.along.dot(b.along).abs());
+        if full_exact::drift(body, middle, [a.along, b.along]) > STRAY * zone {
             let plan = exact_plan(body, faces, FullError::Wedge { angle }, budget, stop)?;
             let [first, second] = plan.rounds.as_slice() else {
                 return Err(FullError::NotPlaced);
@@ -474,6 +472,19 @@ impl Full {
                 contacts: Contacts::Flat(contacts),
             });
         }
+        // along the round, midway between the two edges so that the walls' order does not
+        // matter, and across it from side A's edge to side B's
+        let along = if turn == Vec3::ZERO {
+            a.along
+        } else {
+            let other = if a.along.dot(b.along) < 0.0 {
+                -b.along
+            } else {
+                b.along
+            };
+            (a.along + other).normalized().map_or(a.along, Vec3::from)
+        };
+        let [from, to] = extent(body, middle, |p| (p - a.at).dot(along));
         let gap = b.at - a.at;
         let square = top.out.cross(along);
         let across = if gap.dot(square) < 0.0 {
@@ -567,7 +578,7 @@ fn exact_plan(
             pay(1 + outline.uses().len(), budget, stop)?;
         }
     }
-    full_exact::plan(body, faces.sides, faces.middle).map_err(|why| match why {
+    full_exact::read(body, faces.sides, faces.middle, Some(true)).map_err(|why| match why {
         Refusal::Face(face) => FullError::Apart { face },
         Refusal::Step => FullError::Step,
         Refusal::TooShort {
@@ -663,7 +674,7 @@ fn across(edge: &Edge<'_>, face: FaceId) -> Option<FaceId> {
 }
 
 /// The least and the greatest of `measure` over the vertices of `face`.
-fn extent(body: &Brep, face: FaceId, measure: impl Fn(Point3) -> f64) -> [f64; 2] {
+pub(crate) fn extent(body: &Brep, face: FaceId, measure: impl Fn(Point3) -> f64) -> [f64; 2] {
     body.face(face)
         .into_iter()
         .flat_map(Face::uses)

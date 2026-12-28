@@ -12,12 +12,16 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_blend::{BlendedFull, FullAsk, FullError, blend_full};
+use scx_blend::{BlendAsk, BlendedFull, EdgeLaw, FullAsk, FullError, Size, blend_full};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
+use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
+use scx_surface::blend::{LawRound, Measure, Section};
 
 use crate::sc::b3::{
     block, cut, cylinder, edge_near, extrude_on, frame, full_clean, mm, p3, plane_xy, polygon, vol,
@@ -312,4 +316,121 @@ fn a_ring_bored_off_centre_or_leaning_is_refused() {
             assert!(matches!(e, FullError::NotFlat { .. }), "{off:?}: {e:?}");
         }
     }
+}
+
+/// Two walls whose edges have unlike lengths along each other, the one straight and the other
+/// leaning in by `d` over 60, are parallel or a wedge whichever is named first: at `d` a hair
+/// under a tenth of the resolution, where their own spreads fall on either side of it, and at
+/// a control to each side.
+#[test]
+fn the_walls_order_does_not_choose_between_parallel_and_wedge() {
+    for (d, laws) in [
+        (9e-7, false),
+        (9.999_999_98e-7, true),
+        (1.1e-6, true),
+        (-9e-7, false),
+        (-1.1e-6, true),
+    ] {
+        let ends = [[[0.0, 20.0], [0.0, 0.0]], [[60.0, 20.0 - d], [60.0, 0.0]]];
+        let (body, (walls, middle)) = wedge(ends, false);
+        let both = [walls, [walls[1], walls[0]]].map(|w| run(&body, w, middle).unwrap());
+        let volumes = both.each_ref().map(|out| {
+            full_clean(&out.done.body, &format!("{d:e}"));
+            assert!(out.done.body.face(middle).is_none(), "{d:e}");
+            vol(&out.done.body)
+        });
+        assert!((volumes[0] - volumes[1]).abs() < 1e-9, "{d:e}: {volumes:?}");
+        let ranges = both.each_ref().map(|out| {
+            let ranges = [out.radii[0], out.construction_radii[0]];
+            ranges.map(|r| r.map(scx_num::units::Length::mm))
+        });
+        for (x, y) in ranges[0].iter().flatten().zip(ranges[1].iter().flatten()) {
+            assert!((x - y).abs() < 1e-12, "{d:e}: {ranges:?}");
+        }
+        for ranges in ranges {
+            let [[least, most], _] = ranges;
+            assert_eq!(least < most, laws, "{d:e}: {ranges:?}");
+        }
+    }
+}
+
+/// A round along one ordinary edge whose radius rises by one resolution, either way: each rail
+/// ends where the ball of the end's radius touches, not half the rise beside it.
+#[test]
+fn a_radius_that_rises_by_the_resolution_ends_on_both_rails() {
+    let b = block([0.0; 3], [40.0, 20.0, 10.0]);
+    let edge = b.edge(edge_near(&b, p3(20.0, 0.0, 10.0), 1e-6)).unwrap();
+    for radii in [[3.0, 3.000_01], [3.000_01, 3.0]] {
+        let at = [edge.start(), edge.end()];
+        let from = usize::from(at[0].point().x > 1.0);
+        let law = EdgeLaw::new(
+            Measure::Radius,
+            LawRound::RollingBall,
+            &radii.map(mm),
+            at[from].id(),
+        )
+        .unwrap();
+        let ask = BlendAsk {
+            edges: vec![edge.id()],
+            size: Size::law(law),
+            section: Section::Circle,
+        };
+        let out = with_cx(|cx| scx_blend::blend(&b, &[ask], cx)).unwrap();
+        let body = &out.done.body;
+        full_clean(body, "a small rise");
+        for (x, r) in [0.0, 40.0].into_iter().zip(radii) {
+            // the ball of an end touches the walls 7.5e-7 along from its centre, its radius
+            // times the slope: within the resolution of the end, and the radius is read across
+            for foot in [p3(x, r, 10.0), p3(x, 0.0, 10.0 - r)] {
+                let off = body
+                    .vertices()
+                    .map(|v| v.point() - foot)
+                    .min_by(|a, b| a.length().total_cmp(&b.length()))
+                    .unwrap();
+                assert!(off.x.abs() < 1e-6, "{radii:?}: {off:?} from {foot:?}");
+                let across = off.y.abs().max(off.z.abs());
+                assert!(across < 1e-9, "{radii:?}: {off:?} from {foot:?}");
+            }
+        }
+    }
+}
+
+/// The joining of a ring's rails at two seams is paid for: a spent budget and a stop end the
+/// round as what they are, at any point of it.
+#[test]
+fn a_ring_with_its_seams_apart_ends_on_a_short_grant_and_a_stop() {
+    let (body, (walls, middle)) = ring([14.0, 18.0], false, 1.0, [0.0; 2]);
+    let ask = FullAsk {
+        sides: walls.map(|w| vec![w]),
+        middle: vec![middle],
+    };
+    let within = |limit: u64, stop: &Stop| {
+        let (doc, settings) = (Document::default(), Settings::new().with_budget(limit));
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        blend_full(&body, std::slice::from_ref(&ask), &mut cx)
+    };
+    let free = Stop::new();
+    // the least grant that builds it
+    let (mut short, mut enough) = (0, 1_u64 << 40);
+    while enough - short > 1 {
+        let limit = u64::midpoint(short, enough);
+        match within(limit, &free) {
+            Ok(_) => enough = limit,
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+                short = limit;
+            }
+        }
+    }
+    full_clean(&within(enough, &free).unwrap().done.body, "just enough");
+    for k in 0..64 {
+        let limit = short * k / 64;
+        let e = within(limit, &free).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+    }
+    let set = Stop::new();
+    set.set();
+    let e = within(u64::MAX, &set).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Cancelled);
 }

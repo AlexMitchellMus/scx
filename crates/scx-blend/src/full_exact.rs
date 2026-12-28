@@ -15,7 +15,7 @@ use scx_surface::Surface;
 use scx_surface::blend::{LawRound, Measure, Section};
 
 use crate::between::material;
-use crate::full::STRAY;
+use crate::full::{STRAY, extent};
 use crate::{BlendAsk, EdgeLaw, Size, radius_supported};
 
 /// One middle face, bounded by two walls and either two plane ends or no ends.
@@ -78,6 +78,30 @@ fn plane(body: &Brep, face: FaceId) -> Result<Vec3, Refusal> {
 /// Read a complete annulus or a straight-sided wedge. Each side is one wall. A caller
 /// can dispatch [`Refusal::Other`] to the ordinary parallel or traced construction.
 pub fn plan(body: &Brep, walls: [FaceId; 2], middle: FaceId) -> Result<Plan, Refusal> {
+    read(body, walls, middle, None)
+}
+
+/// How much the middle face's width changes over it between walls along `along`, two unit
+/// directions: the sine of their angle times the longer of the face's two spreads, along the
+/// one and along the other. The same for the walls in either order.
+pub(crate) fn drift(body: &Brep, middle: FaceId, along: [Vec3; 2]) -> f64 {
+    let [u, v] = along;
+    let spread = |d: Vec3| {
+        let [from, to] = extent(body, middle, |p| (p - Point3::ORIGIN).dot(d));
+        to - from
+    };
+    u.cross(v).length() * spread(u).max(spread(v))
+}
+
+/// [`plan`], where the caller may have decided already that the walls run together
+/// ([`drift`]): that is not asked again, so the last bits of a second reading cannot answer
+/// otherwise.
+pub(crate) fn read(
+    body: &Brep,
+    walls: [FaceId; 2],
+    middle: FaceId,
+    together: Option<bool>,
+) -> Result<Plan, Refusal> {
     let [a, b] = walls;
     if a == b || a == middle || b == middle {
         return Err(Refusal::Other);
@@ -97,7 +121,7 @@ pub fn plan(body: &Brep, walls: [FaceId; 2], middle: FaceId) -> Result<Plan, Ref
         .count();
     match count {
         2 => ring(body, walls, edges, normal),
-        4 => wedge(body, walls, edges, middle, normal),
+        4 => wedge(body, walls, edges, (middle, normal), together),
         _ => Err(Refusal::Other),
     }
 }
@@ -219,13 +243,13 @@ fn wedge(
     body: &Brep,
     walls: [FaceId; 2],
     edges: [Edge<'_>; 2],
-    middle: FaceId,
-    normal: Vec3,
+    (middle, normal): (FaceId, Vec3),
+    together: Option<bool>,
 ) -> Result<Plan, Refusal> {
     let zone = body.resolution().zone().mm();
     let [a, b] = edges;
     let [na, nb] = [plane(body, walls[0])?, plane(body, walls[1])?];
-    // no two corners of the middle are farther apart along the round
+    // no two corners of the middle are farther apart, along the round or across it
     let corners = edges.map(|e| [e.start().point(), e.end().point()]);
     let length = corners
         .iter()
@@ -234,8 +258,14 @@ fn wedge(
         .fold(0.0, f64::max);
     if !edges.into_iter().all(line)
         || na.dot(normal).abs().max(nb.dot(normal).abs()) * length > zone
-        || na.cross(nb).length() * length <= STRAY * zone
     {
+        return Err(Refusal::Other);
+    }
+    let together = together.unwrap_or_else(|| {
+        let along = [na, nb].map(|n| normal.cross(n).normalized().map(Vec3::from));
+        matches!(along, [Some(u), Some(v)] if drift(body, middle, [u, v]) > STRAY * zone)
+    });
+    if !together || na.cross(nb) == Vec3::ZERO {
         return Err(Refusal::Other);
     }
     let [pa, pb] = edges.map(|e| e.start().point());

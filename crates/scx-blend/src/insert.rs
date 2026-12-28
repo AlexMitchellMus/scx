@@ -37880,18 +37880,19 @@ impl Insert<'_> {
                 if !((pa - pb).length() <= self.reach + more) {
                     // Two new rails can meet all the way round with their vertices far
                     // apart. Split each at the other seam, without moving either seam.
-                    if pair.iter().all(|e| new_edges.contains(e))
-                        && rims.iter().all(|r| {
-                            matches!(
-                                r,
-                                Some(EdgeShape::Curve {
-                                    curve: Curve::Circle(_),
-                                    ..
-                                })
-                            )
-                        })
-                    {
-                        let rails = outlives(pair, new_edges);
+                    let circles = rims.iter().all(|r| {
+                        matches!(
+                            r,
+                            Some(EdgeShape::Curve {
+                                curve: Curve::Circle(_),
+                                ..
+                            })
+                        )
+                    });
+                    if circles && both_listed(pair, new_edges, budget, self.stop)? {
+                        // of two new edges the first made is kept ([`outlives`])
+                        let [p, q] = pair;
+                        let rails = [p.min(q), p.max(q)];
                         self.arc_ring(face, Some(rails), corners, touched, new_edges, budget)?;
                         continue;
                     }
@@ -38035,7 +38036,8 @@ impl Insert<'_> {
                     .map_err(|_| InsertError::Ring { face })?;
                 self.merge_vertex(mid, v)?;
                 pieces.push((ring::Piece { edge, nth: nth + 1 }, piece));
-                if new_edges.contains(&edge) {
+                // both rails are new, of a rail and an old side only the rail
+                if rails.is_some() || replace.contains(&edge) {
                     new_edges.push(piece);
                 } else {
                     self.pieces.push((edge, piece));
@@ -38047,12 +38049,21 @@ impl Insert<'_> {
             .remove_face(face)
             .ok_or(InsertError::Loop { face })?;
         self.gone.push(face);
+        let mut replaced = Vec::new();
         for [n, o] in taken.pairs {
             let (gone, keep) = (made(n), made(o));
             let beside = self.merge_edge(face, gone, keep, budget)?;
             touched.extend(beside);
-            new_edges.retain(|&e| e != gone);
-            new_edges.push(keep);
+            if rails.is_some() {
+                // `keep` is new and listed already
+                replaced.push(gone);
+            } else {
+                new_edges.retain(|&e| e != gone);
+                new_edges.push(keep);
+            }
+        }
+        if rails.is_some() {
+            unlist(new_edges, replaced, budget, self.stop)?;
         }
         Ok(())
     }
@@ -40912,6 +40923,55 @@ fn outlives([p, q]: [EdgeId; 2], new_edges: &[EdgeId]) -> [EdgeId; 2] {
     if rank(q) < rank(p) { [q, p] } else { [p, q] }
 }
 
+/// How many entries of a list are read for one look at the budget and the stop.
+const LISTED: usize = 256;
+
+/// Looks whether to stop, and charges for a stretch of a list about to be read.
+fn read_on(entries: usize, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    budget.charge(u64::try_from(entries).unwrap_or(u64::MAX))?;
+    Ok(())
+}
+
+/// Whether both of `pair` are in `list`, read once and no farther than the second of them.
+fn both_listed<T: Copy + PartialEq>(
+    [p, q]: [T; 2],
+    list: &[T],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let mut found = [false; 2];
+    for part in list.chunks(LISTED) {
+        read_on(part.len(), budget, stop)?;
+        for e in part {
+            found = [found[0] || *e == p, found[1] || *e == q];
+        }
+        if found == [true; 2] {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Takes `gone` out of `list` in one pass, the order of the rest kept.
+fn unlist<T: Copy + Ord>(
+    list: &mut Vec<T>,
+    mut gone: Vec<T>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    read_on(gone.len(), budget, stop)?;
+    gone.sort_unstable();
+    let mut left = Vec::with_capacity(list.len());
+    for part in list.chunks(LISTED) {
+        read_on(part.len(), budget, stop)?;
+        let stays = |e: &&T| gone.binary_search(e).is_err();
+        left.extend(part.iter().filter(stays));
+    }
+    *list = left;
+    Ok(())
+}
+
 /// Whether edge `x` of `draft` still ends at corner `o` with its other end, another vertex,
 /// within `reach` of it: a piece [`Insert::reend`] trimmed for `o` to re-end (row PF3451)
 /// that `o` never re-ended, as short as a collapse (row PF3533).
@@ -41313,6 +41373,79 @@ impl scx_brep::Located for SwallowedWhy {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use core::f64::consts::PI;
+
+    /// The two rails of a ring in the list of all new edges (row PF11268): found where they are
+    /// last of many, a miss read to the end, each entry paid for, every short grant and a stop
+    /// an end of its own.
+    #[test]
+    fn two_rails_are_found_in_a_long_list_that_is_paid_for() {
+        use super::{InsertError, LISTED, both_listed, unlist};
+        use scx_num::budget::{Budget, Stop};
+        let free = Stop::new();
+        let list: Vec<u32> = (0..100_000).collect();
+        let all = list.len() as u64;
+        let ask = |pair: [u32; 2], limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            (both_listed(pair, &list, &mut budget, stop), budget.used())
+        };
+        assert_eq!(ask([99_998, 99_999], all, &free), (Ok(true), all));
+        assert_eq!(ask([99_999, 99_998], all, &free), (Ok(true), all));
+        // one is there and the other is not: known at the end only
+        assert_eq!(ask([99_999, 100_000], all, &free), (Ok(false), all));
+        // two at the start are not looked for any farther
+        assert_eq!(ask([0, 1], all, &free), (Ok(true), LISTED as u64));
+        for limit in [0, 1, LISTED as u64, all - 1] {
+            for pair in [[99_998, 99_999], [99_999, 100_000]] {
+                let (got, _) = ask(pair, limit, &free);
+                assert!(matches!(got, Err(InsertError::Exhausted(_))), "{limit}");
+            }
+        }
+        let set = Stop::new();
+        set.set();
+        assert_eq!(ask([0, 1], all, &set).0, Err(InsertError::Stopped));
+
+        let mut left = list.clone();
+        let mut budget = Budget::new(all + 2);
+        unlist(&mut left, vec![99_999, 7], &mut budget, &free).unwrap();
+        assert_eq!(budget.used(), all + 2);
+        assert_eq!(left.len(), list.len() - 2);
+        assert!(left.is_sorted() && !left.contains(&7) && !left.contains(&99_999));
+        // a list that is not read through stays as it was
+        for limit in [0, 2, all + 1] {
+            let mut kept = list.clone();
+            let got = unlist(&mut kept, vec![99_999, 7], &mut Budget::new(limit), &free);
+            assert!(matches!(got, Err(InsertError::Exhausted(_))), "{limit}");
+            assert_eq!(kept, list);
+        }
+        let got = unlist(&mut left, vec![1], &mut Budget::unlimited(), &set);
+        assert_eq!(got, Err(InsertError::Stopped));
+    }
+
+    /// A stop that comes while the list is read ends the reading at the next stretch.
+    #[test]
+    fn a_stop_inside_a_long_list_ends_the_reading() {
+        use super::{InsertError, LISTED, both_listed};
+        use scx_num::budget::{Budget, Stop};
+        #[derive(Clone, Copy)]
+        struct Seen<'a>(u32, &'a Stop);
+        impl PartialEq for Seen<'_> {
+            fn eq(&self, other: &Self) -> bool {
+                if self.0 == 1000 {
+                    self.1.set();
+                }
+                self.0 == other.0
+            }
+        }
+        let late = Stop::new();
+        let list: Vec<_> = (0..100_000).map(|n| Seen(n, &late)).collect();
+        let pair = [99_998, 99_999].map(|n| Seen(n, &late));
+        let mut budget = Budget::unlimited();
+        let got = both_listed(pair, &list, &mut budget, &late);
+        assert_eq!(got, Err(InsertError::Stopped));
+        // the stretch with the thousandth entry is the fourth
+        assert_eq!(budget.used(), 4 * LISTED as u64);
+        assert!(late.is_set());
+    }
 
     /// `body` with `edge` stored the other way: its curve, its ends and its uses.
     fn stored_the_other_way(body: &Brep, edge: scx_brep::EdgeId, doc: scx_brep::Document) -> Brep {
