@@ -25,6 +25,7 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Proofs, Recorded};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath::{cos, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -464,6 +465,54 @@ fn a_sheet_edge_and_both_ends_join_at_the_gap_limit() {
             }
         }
     }
+}
+
+/// Two sheets whose facing sides have a vertex half way, 1e-4 apart within 1e-4: rounding puts
+/// each of the three pairs of vertices on its own side of the limit. The middle one is the end of
+/// both edges, and stays one vertex where either joins (#2386): no sheet hangs on by a point.
+#[test]
+fn a_vertex_between_two_sides_at_the_gap_limit_joins_with_either() {
+    let gap = 1e-4;
+    let sheet = |at: &At, o: [f64; 3], c: &[[f64; 2]]| {
+        let c: Vec<Point2> = c.iter().map(|&p| Point2::from(p)).collect();
+        let ring = (0..c.len())
+            .map(|i| Segment::line(c[i], c[(i + 1) % c.len()]))
+            .collect();
+        let r = Region::new(ring, vec![], doc().resolution()).unwrap();
+        let f = at.frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        scx_make::sheet(&[r], &f, &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body
+    };
+    let mut parts = 0;
+    for k in 0..12 {
+        let t = 0.37 * f64::from(k);
+        let at = At::new(
+            [7.3 * t, -3.1 * t, 11.9 * t],
+            Vec3::new(sin(t), 0.4 * cos(t), 1.0 + 0.1 * t),
+            Vec3::new(1.0, 0.2 * t, -0.3 * t),
+        );
+        let a = [[0.0, 0.0], [2.0, 0.0], [2.0, 0.5], [2.0, 1.0], [0.0, 1.0]];
+        let b = [[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0], [0.0, 0.5]];
+        let a = sheet(&at, [0.0; 3], &a);
+        let b = sheet(&at, [2.0 + gap, 0.0, 0.0], &b);
+        for sheets in [[&a, &b], [&b, &a]] {
+            let d = doc();
+            let mut plain = PlainCx::new();
+            let cx = &mut plain.cx(&d);
+            let done = stitch_within(&sheets, Length::from_mm(gap), Want::Sheets, cx).unwrap();
+            let found = scx_check::check(&done.done.body, cx, Scope::Full).unwrap();
+            assert!(found.is_proved(), "placement {k}: {found:?}");
+            let (sides, ends) = (done.report.joined.len(), done.report.identified.len());
+            assert_eq!(
+                ends,
+                if sides == 0 { 0 } else { sides + 1 },
+                "placement {k}"
+            );
+            parts += usize::from(sides == 1);
+        }
+    }
+    assert!(parts > 0, "no placement joins one side of the two");
 }
 
 /// The cap stands 1e-4 off the cube: beyond coincidence, so it is left open; within a gap that
