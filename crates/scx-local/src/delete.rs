@@ -146,6 +146,7 @@ pub(crate) mod extended;
 mod flat;
 mod frustum;
 mod held;
+mod interrupted;
 mod lens;
 mod lone;
 pub use lone::one_band_alone;
@@ -1522,6 +1523,13 @@ struct Plan {
     touched: BTreeSet<FaceId>,
     /// Gap edges kept: each becomes the seam between two neighbours on one surface.
     kept: BTreeSet<EdgeId>,
+    /// Existing dividers continued to the rim, not requested fusions.
+    dividers: BTreeSet<EdgeId>,
+    /// The wall patches along the part of an interrupted rim that stands which lie wholly outside
+    /// the present piece's fill, seen from the axis ([`interrupted`]).
+    beside: BTreeSet<FaceId>,
+    /// A sheet's neighbours whose loops run against the cap's ([`interrupted::orient`]).
+    sheet_turn: BTreeSet<FaceId>,
     /// Edges the heal may join across though no closure moved them (a fused pair's spokes).
     open: BTreeSet<EdgeId>,
     /// Faces that meet a gap only at a ridge junction (their two ridge edges slide along the
@@ -1663,7 +1671,19 @@ fn plan(
     cx: &mut Cx<'_>,
 ) -> Result<Plan, LocalError> {
     let body = work.body;
-    let bounds = bounds(work, gone)?;
+    let (mut bounds, round) = bounds(work, gone)?;
+    let sheet_turn = if rebuild == Rebuild::Extend
+        && loops.is_empty()
+        && round
+        && bounds
+            .first()
+            .and_then(|b| body.face(b.face))
+            .is_some_and(|f| f.record().sides[0] == f.record().sides[1])
+    {
+        interrupted::orient(work, gone, &mut bounds)?.unwrap_or_default()
+    } else {
+        BTreeSet::new()
+    };
     if bounds.is_empty() {
         return Err(DeleteRefusal::NoNeighbours.into());
     }
@@ -1676,7 +1696,10 @@ fn plan(
     let mut by_piece: BTreeMap<usize, Vec<Vec<Bound>>> = BTreeMap::new();
     // The cycles capped, each with how: by a plane, or on its deleted face's own surface.
     let mut capped_cycles: BTreeMap<(usize, usize), Rebuild> = BTreeMap::new();
-    let mut plan = Plan::default();
+    let mut plan = Plan {
+        sheet_turn,
+        ..Plan::default()
+    };
     for (c, r) in cycles.into_iter().zip(rebuilds) {
         let first = c.first().copied().ok_or(LocalDefect::Boundary)?;
         let g = gap_face(body, gone, first)?;
@@ -1708,6 +1731,7 @@ fn plan(
         work.held = Held::of(body, &faces);
         let held = work.held;
         let caps = plan.caps.len();
+        plan.beside.clear();
         let of = |want: Option<Rebuild>| -> Vec<Vec<Bound>> {
             cycles
                 .iter()
@@ -1772,13 +1796,22 @@ fn plan(
             }
         };
         // A cycle on its deleted face's own surface adds that face's box to the others'.
-        let added = match own {
+        let mut added = match own {
             Some(o) if !rest.is_empty() => {
                 Reach::whole(added.parts.iter().fold(o, |a, b| a.union(*b)))
             }
             _ => added,
         };
         let cap = plan.caps.len() > caps;
+        // Between flat faces alone no such rim is missing, and nothing is paid for it.
+        if !cap
+            && round
+            && to_cap.is_empty()
+            && to_own.is_empty()
+            && !faces.iter().any(|f| plan.opened.contains(f))
+        {
+            interrupted::rim(work, &faces, &to_run, &mut plan, &mut added)?;
+        }
         let mut hull = *nth(&added.parts, 0)?;
         for p in &added.parts {
             hull = hull.union(*p);
@@ -1825,11 +1858,12 @@ fn plan(
         // a neighbour's plane at the patch's height) overlap by twice it; a true overlap
         // under four zones (rounding room) is below the resolution.
         let touch = -4.0 * work.res.zone().mm();
-        let ridges = &plan.ridges;
+        let (ridges, beside) = (&plan.ridges, &plan.beside);
         let others = || {
             body.faces().filter(|f| {
                 !gone.contains(&f.id())
                     && !neighbours.contains(&f.id())
+                    && !beside.contains(&f.id())
                     && !ridges.contains(&f.id())
             })
         };
@@ -4431,7 +4465,7 @@ fn box_corners(b: &Extent3d) -> Vec<Point3> {
 }
 
 /// The neighbours' uses of gap edges, by neighbour, loop and position.
-fn bounds(work: &Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Vec<Bound>, LocalError> {
+fn bounds(work: &Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<(Vec<Bound>, bool), LocalError> {
     let body = work.body;
     let mut neighbours = BTreeSet::new();
     for &g in gone {
@@ -4452,8 +4486,10 @@ fn bounds(work: &Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Vec<Bound>, Lo
         }
     }
     let mut out = Vec::new();
+    let mut round = false;
     for &n in &neighbours {
         let face = body.face(n).ok_or_else(|| absent(n.into()))?;
+        round |= matches!(face.surface(), Surface::Cylinder(_) | Surface::Cone(_));
         let flip = out_reversed(body, n)?;
         for (lp, l) in face.record().loops.iter().enumerate() {
             for (pos, u) in l.uses.iter().enumerate() {
@@ -4473,7 +4509,7 @@ fn bounds(work: &Work<'_, '_>, gone: &BTreeSet<FaceId>) -> Result<Vec<Bound>, Lo
             }
         }
     }
-    Ok(out)
+    Ok((out, round))
 }
 
 /// At first contact the circular rim of a taper and its wall trim
@@ -6885,8 +6921,20 @@ fn ring_fuse(
 /// which then holds the second face's edges within the tolerance over the whole span.
 fn one_surface(work: &Work<'_, '_>, fa: FaceId, fb: FaceId) -> Result<bool, LocalError> {
     let face = |f: FaceId| work.body.face(f).ok_or_else(|| absent(f.into()));
-    let (a, b) = (face(fa)?.surface(), face(fb)?.surface());
-    Ok(match (a, b) {
+    let (a, b) = (face(fa)?, face(fb)?);
+    Ok(same_surface(a.surface(), b.surface(), work.tol, || {
+        Some([a.bounding_box()?, b.bounding_box()?])
+    }))
+}
+
+/// [`one_surface`] of two surfaces, `boxes` those of the two faces: read for two cones alone.
+fn same_surface(
+    a: &Surface,
+    b: &Surface,
+    tol: f64,
+    boxes: impl FnOnce() -> Option<[Extent3d; 2]>,
+) -> bool {
+    match (a, b) {
         (Surface::Plane(p), Surface::Plane(q)) => one_plane(p, q),
         (Surface::Cylinder(p), Surface::Cylinder(q)) => {
             p.radius().mm() == q.radius().mm()
@@ -6895,12 +6943,12 @@ fn one_surface(work: &Work<'_, '_>, fa: FaceId, fb: FaceId) -> Result<bool, Loca
         }
         (Surface::Cone(p), Surface::Cone(q)) => {
             let Some(flip) = on_axis(p.frame(), q.frame()) else {
-                return Ok(false);
+                return false;
             };
             // The normal points away from the axis in one sense and toward it in the other,
             // whichever way the frame's z runs, as a cylinder's does.
             if q.sense() != p.sense() {
-                return Ok(false);
+                return false;
             }
             let slope = if flip {
                 -q.slope_along_z()
@@ -6908,8 +6956,8 @@ fn one_surface(work: &Work<'_, '_>, fa: FaceId, fb: FaceId) -> Result<bool, Loca
                 q.slope_along_z()
             };
             // The heights both faces reach along the first frame's z: their boxes' corners.
-            let (Some(ba), Some(bb)) = (face(fa)?.bounding_box(), face(fb)?.bounding_box()) else {
-                return Ok(false);
+            let Some([ba, bb]) = boxes() else {
+                return false;
             };
             let bx = ba.union(bb);
             let (o, z) = (p.frame().origin(), *p.frame().z());
@@ -6926,18 +6974,18 @@ fn one_surface(work: &Work<'_, '_>, fa: FaceId, fb: FaceId) -> Result<bool, Loca
             }
             // Rounded heights only widen or shift the span by an ulp of the box; the margin
             // keeps it a superset.
-            let m = work.tol + 1e-9 * (span[0].abs() + span[1].abs());
+            let m = tol + 1e-9 * (span[0].abs() + span[1].abs());
             cones_within(
                 p,
                 q.radius().mm(),
                 slope,
                 q.frame().origin(),
                 [span[0] - m, span[1] + m],
-                work.tol,
+                tol,
             )
         }
         _ => false,
-    })
+    }
 }
 
 /// Whether planes `p` and `q` are one, exactly on their stored numbers: equal normals and
@@ -7427,6 +7475,11 @@ fn collapse(
         .into());
     };
     let k = runs.len();
+    if given.0.is_empty()
+        && let Some(patch) = interrupted::close(work, faces, &runs, plan)?
+    {
+        return Ok(patch);
+    }
     // a round narrowing to nothing at both ends closes along the neighbours' meeting, its
     // tips kept (the pin's `lens_plan`, tried first as the pin tries it)
     if k == 2
@@ -12701,7 +12754,7 @@ fn apply(
         // The edits run the way out; a face with its material in front takes each run of
         // new uses backwards and reversed. Each run stands for a block of uses taken out
         // around its position, so it lands in place either way.
-        let flip = out_reversed(body, *face)?;
+        let flip = out_reversed(body, *face)? || plan.sheet_turn.contains(face);
         draft
             .edit_face(*face, |r| {
                 for (lp, ed) in eds {
@@ -12753,7 +12806,7 @@ fn apply(
     }
     for NewLoop { face, first, uses } in &plan.loops {
         let mut run = uses.clone();
-        if out_reversed(body, *face)? {
+        if out_reversed(body, *face)? || plan.sheet_turn.contains(face) {
             run.reverse();
             for (_, sense) in &mut run {
                 *sense = sense.reversed();
@@ -12989,6 +13042,7 @@ fn apply(
         .map(scx_brep::Edge::id)
         .filter(|e| !open.contains(e) && !edges.contains(e))
         .collect();
+    protected.extend(&plan.dividers);
     for &i in &plan.splits {
         protected.insert(*nth(&new_ids, i)?);
     }
