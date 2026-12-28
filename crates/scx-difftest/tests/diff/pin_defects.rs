@@ -1372,7 +1372,7 @@ pub fn pe_add_interval() -> PinDefect<Span, SpanAdded> {
         let extent = crate::facade::x::pe([min, max, period], full);
         let z = scx_num::tol::scaled_zero([period]);
         // on the period, which a negative one runs down
-        let inside = |v: f64| period.min(0.0) - z <= v && v <= period.max(0.0) + z;
+        let inside = |v: f64| v.is_finite() && period.min(0.0) - z <= v && v <= period.max(0.0) + z;
         // taken whole at once, by the pin too
         let all = from.abs() <= z && (to - period).abs() <= z;
         (!full && !extent.is_empty() && !all && inside(x) && inside(y))
