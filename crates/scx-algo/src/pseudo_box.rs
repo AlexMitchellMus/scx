@@ -199,6 +199,11 @@ pub enum Projection {
     },
     /// `SM_PT_ROTATION`: about the axis (`point`, `axis`) into the plane spanned by `axis`
     /// and `x_axis`.
+    ///
+    /// The meaning is open until a first caller shows it. It can be a turn, which keeps the
+    /// distance from the axis, or the orthogonal projection onto that plane, as in
+    /// [`rotate_project_to_plane`](scx_num::vector3d::Vec3::rotate_project_to_plane). The two
+    /// keep the height along the axis, and [`PseudoBox::are_project_disjoint`] uses only that.
     Rotation {
         /// A point of the rotation axis.
         point: Point3,
