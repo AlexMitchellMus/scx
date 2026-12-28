@@ -199,7 +199,8 @@ fn spaced_points(n: usize) -> Accumulator<Obj> {
     acc
 }
 
-/// A range over all the held points takes them all in, for any number of points.
+/// A range over all the held points takes them all in, for any number of points
+/// (`bug:ranges-stay-apart-from-a-hundred-on`).
 #[test]
 fn a_range_takes_in_every_point_that_it_covers_however_many_are_held() {
     for n in [1, 98, 99, 100, 250] {
