@@ -13446,6 +13446,74 @@ mod tests {
         assert!(!is(&arc(2.1, 1.0, 1.0 + TAU), same));
     }
 
+    /// The rail of a disc's round, half a millimetre in, touches the rim of a hole whose wall is that
+    /// thick, to the tolerance. The search over the flat pays a unit a use, here with the hole's
+    /// rim cut into 40 arcs, and polls the stop.
+    #[test]
+    fn a_rail_that_touches_a_dense_rim_names_its_walls_and_pays_a_use() {
+        let mm = Length::from_mm;
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        for (off, touches) in [(9.5, true), (9.5 - 1e-6, true), (9.4, false), (9.6, false)] {
+            let mut post = |x: f64, z: f64, r: f64, h: f64| {
+                let f = Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+                scx_make::cylinder(&f, mm(r), mm(h), &mut cx).unwrap().body
+            };
+            let (disc, hole) = (post(0.0, 0.0, 15.0, 5.0), post(off, -1.0, 5.0, 7.0));
+            let bored = boolean(&disc, &hole, BooleanOp::Subtract, &mut cx)
+                .unwrap()
+                .body;
+            let circle = |r: f64| {
+                let at_top = |e: &scx_brep::Edge<'_>| match e.shape() {
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(c),
+                        ..
+                    } => c.frame().origin().z == 5.0 && c.radius() == mm(r),
+                    _ => false,
+                };
+                bored.edges().find(at_top).unwrap()
+            };
+            let (outer, inner) = (circle(15.0).id(), circle(5.0));
+            let EdgeShape::Curve { interval, .. } = inner.shape() else {
+                unreachable!()
+            };
+            let mut draft = bored.edit();
+            for k in (1..40).rev() {
+                let t = interval.min() + interval.length() * f64::from(k) / 40.0;
+                draft.split_edge(inner.id(), t).unwrap();
+            }
+            let body = draft.finish(&doc).unwrap().0;
+            let ask = BlendAsk {
+                edges: vec![outer],
+                size: Size::Radius(mm(0.5)),
+                section: Section::Circle,
+            };
+            let (nets, mut flats) = (Nets::default(), Flats::default());
+            let mut free = Budget::unlimited();
+            let r = section(
+                &body, 0, 0, &ask, outer, true, &nets, &mut flats, &mut free, &cx,
+            )
+            .unwrap()
+            .unwrap();
+            let tol = body.resolution().approx().mm();
+            let mut free = Budget::unlimited();
+            let walls = touched_walls(&body, &r, tol, &mut free, &stop).unwrap();
+            assert_eq!(!walls.is_empty(), touches, "{off}");
+            // the disc's rim and the 40 arcs; the disc's other face is no flat
+            assert_eq!(free.used(), 41, "{off}");
+            assert!(touched_walls(&body, &r, tol, &mut Budget::new(41), &stop).is_ok());
+            let short = touched_walls(&body, &r, tol, &mut Budget::new(40), &stop);
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+            let set = Stop::new();
+            set.set();
+            let mut free = Budget::unlimited();
+            let stopped = touched_walls(&body, &r, tol, &mut free, &set);
+            assert_eq!(stopped, Err(InsertError::Stopped));
+            assert_eq!(free.used(), 0);
+        }
+    }
+
     /// Every use of both walls is paid for and polls the stop, the rims and seams passed over among
     /// them, though a circle's heights cost nothing (row `PF9841`): on a disc with a blind hole 3
     /// deep, both top rims whole, the disc's lower one in 20 arcs. A round of 1 clears both floors;

@@ -732,6 +732,56 @@ fn the_two_rounds_on_an_eccentric_bore_do_not_depend_on_the_seams() {
     }
 }
 
+/// The same on a disc that leans and stands far off, its seams beside the places the rails cross
+/// and well away from them: there a rail's turn and its circle's axis carry the last digits of the
+/// frame. And a wall as thick as the round, or up to the resolution thicker, where each rail comes up
+/// to the other rim and touches it.
+#[test]
+fn the_two_rounds_on_an_eccentric_bore_on_a_leaning_disc() {
+    let at = Point3::new(120.0, -45.0, 33.0);
+    let place = Frame::new(at, Vec3::new(0.3, -0.5, 0.8), Vec3::new(1.0, 0.2, 0.1)).unwrap();
+    let (z, size) = (Vec3::from(place.z()), 0.5);
+    let ask = Blend { size, round: true };
+    let far = [(180.0, 90.0), (270.0, 180.0), (123.4, 200.0), (12.0, 100.0)];
+    for d in [9.4, 9.49, 9.5 - 1e-5, 9.5 - 1e-6, 9.5] {
+        let left = |w: f64| {
+            let a = 15.0 - w;
+            0.5 * TAU * a * a - lens_of([a, 5.0 + w], d)
+        };
+        let want = volume_of(left, HIGH, ask);
+        // where the rails cross, as angles about the two axes
+        let (a, b) = (15.0 - size, 5.0 + size);
+        let x = (d * d + a * a - b * b) / (2.0 * d);
+        let (u, v) = (
+            fmath::acos(x / a).to_degrees(),
+            fmath::acos((x - d) / b).to_degrees(),
+        );
+        let hair = 1e-6_f64.to_degrees();
+        let beside = [(u, v), (u + hair, -v), (-u, v - hair)];
+        for (outer, inner) in far.into_iter().chain(beside) {
+            let post = |x: f64, r: f64, low: f64, high: f64, seam: f64| {
+                let foot = place.origin() + z * low;
+                let f = Frame::new(foot, z, Vec3::from(place.x())).unwrap();
+                part(&f, &[Side::Post([x, 0.0], r)], high - low, seam)
+            };
+            let b = cut(
+                &post(0.0, 15.0, 0.0, HIGH, outer),
+                &post(d, 5.0, -1.0, 7.0, inner),
+            );
+            let edges = rim(&b, at + z * HIGH, z);
+            assert_eq!(edges.len(), 2);
+            for proofs in BOTH {
+                let case = format!("offset {d}, seams {outer}/{inner}, {proofs:?}");
+                let out =
+                    made_by(proofs, &b, &edges, ask).unwrap_or_else(|e| panic!("{case}: {e}"));
+                sound(&case, &out);
+                let got = vol(&out);
+                assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
+            }
+        }
+    }
+}
+
 /// Such a pair of rounds beside what they don't reach: a floor or a step under the rounds, another
 /// hole in the top, a cavity, on a disc that leans and stands far off. They take off what they do
 /// of the plain disc, wherever the seams are. With a floor above the round's foot they don't.

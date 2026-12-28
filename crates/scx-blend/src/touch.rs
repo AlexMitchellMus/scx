@@ -2258,6 +2258,33 @@ mod tests {
         }
     }
 
+    /// A turn from a start past zero may be a hair short of `TAU`, and a turned body's circle may
+    /// lean off its flat by a rounding: still whole circles. A lean of more than the reach is not.
+    #[test]
+    fn whole_circles_cross_though_their_turns_and_axes_are_rounded() {
+        use core::f64::consts::TAU;
+
+        let circle = |x, r, lean| {
+            let f = Frame::new(p(x, 0.0), Vec3::new(lean, 0.0, 1.0), Vec3::Y).unwrap();
+            Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let from = (1..1000)
+            .map(|k| f64::from(k) * 0.01)
+            .find(|t| (t + TAU) - t < TAU)
+            .expect("a start whose turn rounds down");
+        let hole = rail(circle(9.4, 5.5, 0.0), 0.3, 0.3 + TAU);
+        let plane = Plane::new(Frame::WORLD);
+        let found = |lo: f64, hi: f64, lean: f64| {
+            let disc = rail(circle(0.0, 14.5, lean), lo, hi);
+            let (s, t) = (Sampled::of([0; 3], &disc), Sampled::of([1, 0, 0], &hole));
+            whole_crossing(&s, &t, &plane, REACH).is_some()
+        };
+        assert!(found(from, from + TAU, 0.0));
+        assert!(found(from, from + TAU, 1e-16));
+        assert!(!found(from, from + TAU - 1e-9, 0.0));
+        assert!(!found(from, from + TAU, 0.1));
+    }
+
     /// Row `PF7677`: a rail bulging `d` past a straight one crosses it at `y = +-sqrt(R^2 -
     /// (R - d)^2)`. The two crossings are found with either rail given as a net's, to the
     /// answer of the line and the circle, and a search stopped by its budget is no "no crossing".
