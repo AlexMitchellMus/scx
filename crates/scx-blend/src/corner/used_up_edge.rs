@@ -658,11 +658,16 @@ pub(crate) fn mitres(
 ) -> Result<(BTreeMap<VertexId, Vec<EdgeId>>, u64), InsertError> {
     let began = budget.used();
     let found = direct(cx, budget, |budget, stop| {
-        let (mitres, _) = parted(used, budget, stop)?;
-        if mitres.is_empty() {
+        let mut walls = BTreeMap::new();
+        for u in used {
+            paid(budget, stop)?;
+            if u.past == Past::Mitre {
+                walls.insert(u.wall, u.vertex);
+            }
+        }
+        if walls.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let walls = mitres.into_iter().map(|u| (u.wall, u.vertex)).collect();
         let made = first.changes.edges.created.iter();
         from_walls(&first.body, made, &walls, budget, stop)
     })?;
