@@ -879,7 +879,9 @@ fn a_round_past_a_long_slanted_strip_rolls_onto_the_rim_part_way() {
 /// What the ball leaves is 113.407258, by hand in the section: it touches the top's line and the
 /// round of 4 from inside, so its centre is 2 under the top and 2 from that round's centre
 /// `(4, -1)`, and it takes what lies between the old outline and its circle, from its touch on
-/// the round to the sharp edge. Building it is row `PF11327`.
+/// the round to the wall at x = 1.5. The new arc ends on that wall, 0.153 under the top: short of
+/// x = 4 - sqrt 3 = 2.268, where the circle touches the top's line carried on. Building it
+/// is row `PF11327`.
 #[test]
 fn a_round_off_a_sharp_face_and_a_smooth_one_does_not_cut_the_smooth_one_s_round() {
     for turned in [false, true] {

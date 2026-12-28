@@ -218,6 +218,7 @@ use crate::{
 
 mod nets;
 mod own_seam;
+mod passed;
 pub(crate) use lone::{Lone, Under};
 pub(crate) use nets::Nets;
 mod rings;
@@ -2843,10 +2844,12 @@ fn cut_rounds(
     }
     // a face a round is off that runs on smoothly into the next face is rolled over there,
     // not cut at a crease
+    let mut asked = passed::Asked::new(body, plan.corners(), &rounds, tol, budget, cx.stop)?;
     for o in plan.overflows() {
-        if let Overflow::Off { edge, face, .. } = o
-            && let Some(x) = smooth_edge(body, plan, *face, *edge, budget, cx)?
-        {
+        let Overflow::Off { edge, face, .. } = o else {
+            continue;
+        };
+        if let Some(x) = asked.named(*face, *edge, budget, cx.stop)? {
             // a face beyond that does not carry the ball (row `PF80`): no ball of the size.
             // A wall runs on into its own cylinder continued, which carries the ball: it is
             // the rollover's
@@ -2861,19 +2864,9 @@ fn cut_rounds(
                 _ => RollWhy::Rollover { edge: x },
             }));
         }
-        // row PF11284: the plan names one face. The round may be off its other one too, over a
-        // smooth edge there, and the region cuts the face beyond as if it were not in its way
-        if let Overflow::Off { edge, face, .. } = o {
-            for r in rounds.iter().filter(|r| r.edge == *edge) {
-                for (k, &other) in r.faces.iter().enumerate() {
-                    if other == *face || r.walls.get(k).is_none_or(Option::is_some) {
-                        continue;
-                    }
-                    if let Some(x) = passes_smooth(body, plan, (r, k, other), tol, budget, cx)? {
-                        return Err(refuse(RollWhy::Rollover { edge: x }));
-                    }
-                }
-            }
+        // nor is the round's other face, over a smooth edge its foot passes (row PF11284)
+        if let Some(x) = asked.other(*face, *edge, budget, cx.stop)? {
+            return Err(refuse(RollWhy::Rollover { edge: x }));
         }
     }
     // a face a round is off whose other edge another chain rounds: the two rounds may meet
@@ -5830,188 +5823,6 @@ fn rail(
 /// The least sine of the angle between two faces' normals across an edge that is not
 /// smooth.
 pub(crate) const SMOOTH: f64 = 1e-6;
-
-/// An edge of `face` other than `rounded` across which the face runs on smoothly into the
-/// next (normals parallel at the edge's middle, the faces continuing each other). An edge at
-/// an end of `rounded` where it runs on tangentially into an edge not asked
-/// ([`EndKind::AtSmooth`]) is not one: the round is cut there by its section through that
-/// vertex ([`section_cut`]), the pin's section end in a cliff overflow, where the pin rolls
-/// nothing over (#2406), so nothing of the face past that edge is reached. Nor is an edge at
-/// a plain join of `rounded`'s chain (every edge not asked there smooth): the face past it is
-/// the next link's support, cut by that link's own region (row `PF1299`, #10843: a plate's
-/// whole top outline rounded past its thickness, its side walls running on into the corners'
-/// cylinder walls). Nor is an edge at an end of `rounded` on its end faces
-/// ([`EndKind::OnEndFace`]): the face past it is the end face, which the end's cut reaches
-/// (row `PF1854`, #10843: the plate's side top edge rounded alone past the thickness, its
-/// side wall running on into the corners' cylinders, its end faces).
-fn smooth_edges(
-    body: &Brep,
-    plan: &Plan,
-    face: FaceId,
-    rounded: EdgeId,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<Vec<EdgeId>, InsertError> {
-    let Some(f) = body.face(face) else {
-        return Ok(Vec::new());
-    };
-    let section_ends: Vec<VertexId> = body.edge(rounded).map_or_else(Vec::new, |e| {
-        [e.start().id(), e.end().id()]
-            .into_iter()
-            .filter(|v| {
-                matches!(
-                    plan.corner(*v).map(crate::Corner::kind),
-                    Some(
-                        CornerKind::End(EndKind::AtSmooth { .. } | EndKind::OnEndFace)
-                            | CornerKind::Join(crate::JoinKind::Plain)
-                    )
-                )
-            })
-            .collect()
-    });
-    let mut es: Vec<EdgeId> = f.uses().map(|u| u.record().edge).collect();
-    es.sort_unstable();
-    es.dedup();
-    let mut out = Vec::new();
-    for x in es {
-        if x == rounded {
-            continue;
-        }
-        let at_section = body.edge(x).is_some_and(|e| {
-            section_ends.contains(&e.start().id()) || section_ends.contains(&e.end().id())
-        });
-        if at_section {
-            continue;
-        }
-        let Some(EdgeShape::Curve { interval, .. }) = body.edge(x).map(scx_brep::Edge::shape)
-        else {
-            continue;
-        };
-        budget.charge(1)?;
-        let Ok(rd) = read(body, x, interval.mid(), budget, cx.stop) else {
-            continue;
-        };
-        let [n0, n1] = rd.n;
-        let [b0, b1] = rd.into;
-        if n0.cross(n1).length() <= SMOOTH * n0.length() * n1.length() && b0.dot(b1) <= 0.0 {
-            out.push(x);
-        }
-    }
-    Ok(out)
-}
-
-/// The first of [`smooth_edges`].
-fn smooth_edge(
-    body: &Brep,
-    plan: &Plan,
-    face: FaceId,
-    rounded: EdgeId,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<Option<EdgeId>, InsertError> {
-    let all = smooth_edges(body, plan, face, rounded, budget, cx)?;
-    Ok(all.first().copied())
-}
-
-/// Row `PF11284`: the smooth edge the round `r`'s foot on its support `k`, the face `face`, passes
-/// onto a face that leaves the support's surface; `None` where it passes none. A flat face split
-/// into several is one plane, so the region is right over all of it: the faces past a passed edge
-/// between two planes are read as the support's own.
-///
-/// # Errors
-///
-/// A spent budget or a stop.
-fn passes_smooth(
-    body: &Brep,
-    plan: &Plan,
-    (r, k, face): (&Round, usize, FaceId),
-    tol: f64,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<Option<EdgeId>, InsertError> {
-    let plane = |f: FaceId| {
-        body.face(f)
-            .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
-    };
-    let mut on = vec![face];
-    let mut next = 0;
-    while let Some(&f) = on.get(next) {
-        next += 1;
-        for x in smooth_edges(body, plan, f, r.edge, budget, cx)? {
-            if !foot_passes(body, r, k, x, tol, budget, cx)? {
-                continue;
-            }
-            for beyond in body.edge_faces(x) {
-                if !(plane(f) && plane(beyond)) {
-                    if beyond != f {
-                        return Ok(Some(x));
-                    }
-                } else if !on.contains(&beyond) {
-                    on.push(beyond);
-                }
-            }
-        }
-    }
-    Ok(None)
-}
-
-/// Row `PF11284`: whether the round `r`'s foot on its support `k` passes the face's edge `x`: some
-/// of `x` lies between the rounded edge and the foot, beside the edge's own length. A turned round
-/// has the pin's own answer ([`Round::off`]). Both reaches are read outward by [`scx_curve::AxialRange`],
-/// so a passed edge is not missed; one that cannot be read counts as passed.
-///
-/// # Errors
-///
-/// A spent budget or a stop.
-fn foot_passes(
-    body: &Brep,
-    r: &Round,
-    k: usize,
-    x: EdgeId,
-    tol: f64,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<bool, InsertError> {
-    if r.turned.is_some() {
-        return Ok(r.off.get(k).copied().unwrap_or(true));
-    }
-    let (Some(&foot), Some(e), Some(edge)) = (r.feet.get(k), body.edge(r.edge), body.edge(x))
-    else {
-        return Ok(true);
-    };
-    let length = (e.end().point() - e.start().point()).length();
-    // a law's foot is farthest where the law is largest
-    let scale = match &r.taper {
-        Some(Taper::Cone { grow, .. }) => (1.0 + grow * length).max(1.0),
-        Some(Taper::Net { law, r0, .. }) => {
-            let high = law.range(0.0, length).map_or(f64::INFINITY, |l| l.hi);
-            (high / r0).max(1.0)
-        }
-        None => 1.0,
-    };
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return Ok(false);
-    };
-    let mut reach = |along: Vec3| -> Result<Option<[f64; 2]>, InsertError> {
-        let range = along.normalized().and_then(|u| {
-            let mut range = scx_curve::AxialRange::new(r.start, u, 0.25 * tol)?;
-            range.add(curve, *interval)?;
-            Some(range)
-        });
-        match range {
-            Some(range) => range.outward(budget, cx.stop).or_else(|e| match e {
-                scx_curve::CurveError::Exhausted(x) => Err(x.into()),
-                scx_curve::CurveError::Stopped => Err(InsertError::Stopped),
-                _ => Ok(None),
-            }),
-            None => Ok(None),
-        }
-    };
-    let (Some([near, _]), Some([from, to])) = (reach(foot)?, reach(r.dir)?) else {
-        return Ok(true);
-    };
-    Ok(near < foot.length() * scale - tol && from < length - tol && to > tol)
-}
 
 /// Whether the straight round `r` of one size ends at `v` on a planar wall its edge runs into with both its
 /// rails coming to the wall's plane: each on its face, that face's boundary included, or carried on
