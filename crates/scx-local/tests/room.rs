@@ -71,11 +71,33 @@ fn chained(maps: usize) -> Procedural {
     let mut all = half.clone();
     all.push(VolumeMap::Chain(MapChain::new(half)));
     let map = VolumeMap::Chain(MapChain::new(all));
-    let over = Extent2d::from_bounds(-0.5, -0.5, 1.5, 1.5).unwrap();
     let (mut budget, go) = (Budget::unlimited(), Stop::new());
     let base = Surface::Plane(Plane::new(at(1.0)));
-    let made = InVolume::new(base, map, over, 1e-7, &mut budget, &go).unwrap();
+    let made = InVolume::new(base, map, wide(), 1e-7, &mut budget, &go).unwrap();
     Procedural::new(Definition::InVolume(made)).unwrap()
+}
+
+/// The plane `z = 1` under `levels` small twists about z, each an in-volume surface on the one
+/// before: the outermost fitted over `over` alone, the others over more than the cube's top.
+fn stacked(levels: usize, over: Extent2d) -> Procedural {
+    let at = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+    let twist = VolumeMap::Twist(Twist::new(at(0.0), mm(1e6)).unwrap());
+    let mut base = Surface::Plane(Plane::new(at(1.0)));
+    let mut top = None;
+    for level in 1..=levels {
+        let over = if level == levels { over } else { wide() };
+        let (mut budget, go) = (Budget::unlimited(), Stop::new());
+        let made = InVolume::new(base, twist.clone(), over, 1e-7, &mut budget, &go).unwrap();
+        let made = Procedural::new(Definition::InVolume(made)).unwrap();
+        base = Surface::Procedural(Arc::new(made.clone()));
+        top = Some(made);
+    }
+    top.unwrap()
+}
+
+/// More than a unit square, on every side.
+fn wide() -> Extent2d {
+    Extent2d::from_bounds(-0.5, -0.5, 1.5, 1.5).unwrap()
 }
 
 /// A unit cube with its top on `top`, trimmed by four straight edges, with no box read yet.
@@ -166,4 +188,27 @@ fn a_long_chain_of_maps_is_paid_for_before_the_box() {
     let net = knots(ParamAxis::U) + knots(ParamAxis::V) + n.points().points().len();
     // The maps, the two chains and the plane.
     paid_first(cube(top), net + 16 * (MAPS + 2 + 1));
+}
+
+/// A face past the fit of its surface, which stands on 80 others: the box reads the definition
+/// alone, a point of it going through them all.
+#[test]
+fn a_stack_of_bases_past_its_fit_is_paid_for_before_the_box() {
+    const LEVELS: usize = 80;
+    let mut b = cube(stacked(LEVELS, wide()));
+    let id = (b.faces())
+        .find(|f| matches!(f.surface(), Surface::Procedural(_)))
+        .unwrap()
+        .id();
+    // The same surface at the same parameters, its net over the middle of the face only.
+    let middle = Extent2d::from_bounds(0.25, 0.25, 0.75, 0.75).unwrap();
+    let narrow = stacked(LEVELS, middle);
+    let mut d = b.edit();
+    d.face_mut(id).unwrap().surface = Surface::Procedural(Arc::new(narrow));
+    b = d.finish(&doc()).map_err(|u| u.cause).unwrap().0;
+    let uv = b.face(id).unwrap().uv_box().unwrap();
+    assert!(uv.min().x < 0.25 && uv.max().x > 0.75);
+    b.shed_cells();
+    // The twists and the plane.
+    paid_first(b, 16 * (LEVELS + 1));
 }

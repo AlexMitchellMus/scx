@@ -4221,4 +4221,75 @@ mod tests {
         let turn = scx_num::math::Affine::translation(Vec3::new(1.0, 2.0, 3.0));
         assert_eq!(each(&off.transformed(&turn).unwrap().0), 1 + 126);
     }
+
+    /// A box past the fit is priced without going to the bases, however many lie under one
+    /// another: a refusal, a grant one short or a stop there has visited none of them. Only the
+    /// box itself does.
+    #[test]
+    fn a_box_past_the_fit_is_priced_without_a_visit_to_the_bases() {
+        use crate::procedural::base::visits;
+        use crate::{Extrusion, InVolume, Offset, Twist, VolumeMap};
+        use scx_curve::{Curve, Line};
+        use scx_num::budget::Stop;
+        use scx_num::domain::ParamDomain;
+        use scx_num::extent1d::Extent1d;
+        const LEVELS: usize = 40;
+        const EVALS: usize = PER_ARC * PER_ARC;
+        let ext = |a, b| Extent1d::new(a, b).unwrap();
+        let made = |d: Definition| Surface::Procedural(Arc::new(Procedural::new(d).unwrap()));
+        let world = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let twist = VolumeMap::Twist(Twist::new(world, mm(1e6)).unwrap());
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let up = Vec3::new(0.0, 1.0, 1.0);
+        let wall = Extrusion::new(&line, ext(0.0, 3.0), up, ext(0.0, 2.0)).unwrap();
+        let fit = Extent2d::from_bounds(0.5, 0.5, 1.0, 1.0).unwrap();
+        let mut s = made(wall.into());
+        let _built = visits::take();
+        for _ in 0..LEVELS {
+            let (mut budget, go) = (Budget::unlimited(), Stop::new());
+            let v = InVolume::new(s, twist.clone(), fit, 1e-3, &mut budget, &go).unwrap();
+            s = made(Definition::InVolume(v));
+            // Its own base alone, however deep.
+            assert_eq!(visits::take()[0], 1);
+        }
+        let (mut budget, go) = (Budget::unlimited(), Stop::new());
+        let off = Offset::new(s.clone(), mm(0.1), fit, 1e-3, &mut budget, &go).unwrap();
+        let off = made(Definition::Offset(off));
+
+        let past = Extent2d::from_bounds(0.25, 0.25, 1.25, 1.25).unwrap();
+        // The bases' lists, and the wall's line.
+        let each = LEVELS + 1;
+        // Past an offset's net its base's box and normal are read as well.
+        for (s, price) in [(&s, EVALS * each), (&off, EVALS * each * 3)] {
+            let _before = visits::take();
+            assert_eq!(s.box_work(past), price);
+            let (mut short, stop) = (Budget::new(price as u64 - 1), Stop::new());
+            assert!(short.charge(s.box_work(past) as u64).is_err());
+            stop.set();
+            assert!(s.box_work(past) == price && stop.is_set());
+            assert_eq!(visits::take(), [0, 0]);
+            assert!(s.box_over(past).is_some());
+            let [domains, points] = visits::take();
+            assert!(domains == 0 && points >= EVALS * LEVELS, "{points}");
+        }
+
+        // The domain kept is the surface's own way round.
+        let both = |s: &Surface| {
+            let d = s.domain();
+            [d.u, d.v]
+        };
+        let to =
+            |u: (f64, f64), v: (f64, f64)| [u, v].map(|(a, b)| ParamDomain::Bounded(ext(a, b)));
+        for s in [&s, &off] {
+            assert_eq!(both(s), to((0.0, 3.0), (0.0, 2.0)));
+            let (u, _) = s.reversed(ParamAxis::U);
+            assert_eq!(both(&u), to((-3.0, 0.0), (0.0, 2.0)));
+            let (uv, _) = u.reversed(ParamAxis::V);
+            assert_eq!(both(&uv), to((-3.0, 0.0), (-2.0, 0.0)));
+            let turn = scx_num::math::Affine::translation(Vec3::new(1.0, 2.0, 3.0));
+            assert_eq!(both(&uv.transformed(&turn).unwrap().0), both(&uv));
+            let (back, _) = uv.reversed(ParamAxis::U);
+            assert_eq!(both(&back), to((0.0, 3.0), (-2.0, 0.0)));
+        }
+    }
 }
