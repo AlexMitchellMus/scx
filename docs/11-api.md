@@ -39,7 +39,7 @@ is resolved by running `cargo xtask api` on the merged tree, not by hand.
 
 ## Depending on the kernel
 
-The kernel's crates are not on crates.io (`publish = false`); [Releases](16-releases.md) says what is planned. `scx-cadir-model` is the exception: it is on [crates.io](https://crates.io/crates/scx-cadir-model). Depend on them from the repository by name,
+The kernel's crates are not on crates.io (`publish = false`); [Releases](16-releases.md) says what is planned. `scx-cadir-model` is the exception: it is on [crates.io](https://crates.io/crates/scx-cadir-model). Depend on the others from the repository by name,
 for example `scx-brep = { git = "https://github.com/tangency-labs/scx" }`. Take only the crates you
 need: a crate pulls in only the crates below it ([01 §1.4](01-architecture.md#14-choosing-a-subset)).
 
