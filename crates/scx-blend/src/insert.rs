@@ -847,15 +847,18 @@ fn end_met(
 type Along = ([[f64; 2]; 2], f64);
 
 /// Row `PF11330`: the stretch and gap of a meeting at one place (`along`, `gap`) of an open rail and an
-/// edge (each curve with its range, the rail's first) where the rail is proved within `reach` of the
-/// edge from there to an end of its own, further from the place than that: a rail that ends past the
-/// edge, by less than the reach, comes in over it a little on (0.014, for a ring of 12 past a line by
-/// 8e-6), and that is where the next arc goes on, no way out of the face. `None` where it is not so,
-/// and where the rail is on one side of the edge both ways from the place: that is a touch.
+/// edge (each curve with its range, the rail's first) where the rail is proved less than `zone`, the
+/// resolution, from the edge all the way from there to an end of its own, further from the place than
+/// `reach`, within which the end is met already: a rail that ends past the edge by less than the
+/// resolution comes in over it a little on (0.014, for a ring of 12 past a line by 8e-6), and that is
+/// where the next arc goes on, no way out of the face. `None` where it is not so: exactly the
+/// resolution is apart (D190), and `reach` is wider than it. `None` too where the rail is on one side
+/// of the edge both ways from the place, as at a touch; that is read at two places and only passes a
+/// touch by, the bound alone is what the stretch rests on.
 fn run_to_end(
     on: [(&Curve, Extent1d); 2],
     (along, gap): Along,
-    reach: f64,
+    [reach, zone]: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Along>, InsertError> {
@@ -881,7 +884,7 @@ fn run_to_end(
             }
         };
         // half way first: nearly every rail is off the edge there
-        if off(0.5 * (r + end))?.is_none_or(|(by, _)| by.length() > reach) {
+        if off(0.5 * (r + end))?.is_none_or(|(by, _)| by.length() >= zone) {
             continue;
         }
         let Some((by, foot)) = off(end)? else {
@@ -891,7 +894,7 @@ fn run_to_end(
         let p = rail.point(end);
         let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
         // an end on the edge itself is a meeting of its own
-        if last > reach || last <= rounding_of_copies(size).mm() {
+        if last >= zone || last <= rounding_of_copies(size).mm() {
             continue;
         }
         let beyond = (2.0 * r - end).clamp(ri.min(), ri.max());
@@ -903,7 +906,8 @@ fn run_to_end(
         let Some(piece) = Extent1d::new(r.min(end), r.max(end)) else {
             continue;
         };
-        if gap_within((edge, &ei), (rail, &piece), [reach; 2], budget, stop)? != Some(true) {
+        let under = [zone.next_down(); 2];
+        if gap_within((edge, &ei), (rail, &piece), under, budget, stop)? != Some(true) {
             continue;
         }
         let over = if k == 0 {
@@ -27241,7 +27245,7 @@ impl Insert<'_> {
                             && let Some(run) = run_to_end(
                                 [(&rc, ri), (&ec, ei)],
                                 (along, gap),
-                                reach,
+                                [reach, res.zone().mm()],
                                 budget,
                                 self.stop,
                             )?
@@ -47384,6 +47388,54 @@ mod end_touch_tests {
                 .unwrap();
                 assert_eq!(got.len(), 1, "{order:?} {turn:?}");
                 assert_eq!(got[0].of.len(), 4, "{order:?} {turn:?}");
+            }
+        }
+    }
+
+    /// Row `PF11330`: a rail that crosses an edge and ends past it is on it up to that end only where it is
+    /// proved less than the resolution off all the way. The rail is `(t, a t + b t (1 - t), 0)` for `t`
+    /// from -1 to 1 and the edge the x axis; at -1 it is on the other side. A hump of 1.55e-5 between
+    /// two ends that are close is off, though within the insert's reach of 2e-5; so is a rail whose end is
+    /// off by exactly the resolution. Gone either way, and with the edge gone either way.
+    #[test]
+    fn a_rail_runs_to_its_end_only_under_the_resolution_all_the_way() {
+        const ZONE: f64 = 1e-5;
+        for (a, b, runs) in [
+            (1e-6, 6e-5, false),
+            (1e-6, 3e-5, true),
+            // furthest off at the end itself
+            (8e-6, 1.5e-6, true),
+            (ZONE, 1.5e-6, false),
+            (1.2e-5, 1.5e-6, false),
+        ] {
+            for (back, turned) in [(false, false), (true, false), (false, true), (true, true)] {
+                let mut poles = vec![[-1.0, -a - 2.0 * b, 0.0], [0.0, b, 0.0], [1.0, a, 0.0]];
+                if back {
+                    poles.reverse();
+                }
+                let knots = KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+                let rail = Curve::Nurbs(NurbsCurve::new(knots, poles, None).unwrap().into());
+                let way = if turned { -Vec3::X } else { Vec3::X };
+                let edge = Curve::Line(Line::new(Point3::ORIGIN, way).unwrap());
+                let (ri, ei) = (
+                    Extent1d::new(-1.0, 1.0).unwrap(),
+                    Extent1d::new(-2.0, 2.0).unwrap(),
+                );
+                let got = run_to_end(
+                    [(&rail, ri), (&edge, ei)],
+                    ([[0.0; 2]; 2], 0.0),
+                    [2.0 * ZONE, ZONE],
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                let case = format!("{a:e} {b:e}, back {back}, turned {turned}: {got:?}");
+                assert_eq!(got.is_some(), runs, "{case}");
+                if let Some(([on_rail, _], gap)) = got {
+                    let want = if back { [-1.0, 0.0] } else { [0.0, 1.0] };
+                    assert_eq!(on_rail, want, "{case}");
+                    assert!((gap - a).abs() < 1e-12, "{case}");
+                }
             }
         }
     }
