@@ -20,7 +20,7 @@
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
-use scx_check::{Scope, check};
+use scx_check::{Finding, Scope, check};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -320,4 +320,81 @@ fn a_seam_over_the_neck_of_two_bars_is_cut_at_both_crossings() {
     bars_are_right(5.0, 1e-6, [3.0 * quarter, quarter]);
     bars_are_right(5.0, 1e-6, [0.6131, 0.0]);
     bars_are_right(5.0, 1e-6, [0.6131, 2.0 * quarter]);
+}
+
+/// The common part of two bars of radii `ra` and `rb` square to each other, the second `d` higher: over each height
+/// a rectangle as wide as the two chords, summed over 4000 heights by `z = r_a sin t`.
+fn crossed(ra: f64, rb: f64, d: f64) -> f64 {
+    let n = 4000;
+    let step = core::f64::consts::PI / f64::from(n);
+    let at = |i: i32| {
+        let (s, c) = fmath::sin_cos((f64::from(i) + 0.5) * step - core::f64::consts::FRAC_PI_2);
+        let z = ra * s - d;
+        4.0 * (ra * c) * (ra * c) * ((rb - z) * (rb + z)).max(0.0).sqrt()
+    };
+    (0..n).map(at).sum::<f64>() * step
+}
+
+/// Row `PF9974`: two bars whose radii and axes are each 1e-6 apart touch at one neck and pass each other 9e-3 apart at the
+/// other, and their section is given as two ellipses that cross at both. So a seam by either neck is read against
+/// ellipses that cross there. Read against the walls, one on the second neck cleared the section, and the common
+/// part and the join were refused for the corner missing there. A bar less the other is two ends that meet in the two
+/// corners, which the full check says.
+#[test]
+fn a_seam_by_a_neck_of_bars_that_touch_at_one_is_read_as_their_section_is_given() {
+    let quarter = core::f64::consts::FRAC_PI_2;
+    let (r, d) = (5.0, 1e-6);
+    let whole = |r: f64| 6.0 * core::f64::consts::PI * r * r * 5.0;
+    // The first bar's seam at the lower neck, the second's at the upper; one of them beside its neck; and one off both.
+    // Which neck the walls touch at turns with the wider bar. A pair whose seam runs by the touch is refused by name
+    // at most other places, before this reading as after it, and is not asked here.
+    let necks = [3.0 * quarter, 0.0];
+    let wide = [
+        necks,
+        [3.0 * quarter, 2e-4],
+        [quarter, 2.0 * quarter - 2e-4],
+    ];
+    let slim = [necks, [3.0 * quarter + 2e-4, 0.0], [0.6131, 2e-4]];
+    for (wider, places) in [(1e-6, wide), (-1e-6, slim)] {
+        let common = crossed(r, r + wider, d);
+        for seams in places {
+            let a = bar(r, Vec3::X, Vec3::Y, 0.0, seams[0]);
+            let start = Point3::new(0.0, -15.0, d);
+            let (s, c) = fmath::sin_cos(seams[1]);
+            let frame = Frame::new(start, Vec3::Y, Vec3::Z * c + Vec3::X * s).unwrap();
+            let mm = Length::from_mm;
+            let b = cylinder(&frame, mm(r + wider), mm(30.0), &Document::default());
+            let b = b.unwrap().body;
+            for (first, x, y) in [(r, &a, &b), (r + wider, &b, &a)] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    for (op, want) in [
+                        (BooleanOp::Intersect, common),
+                        (BooleanOp::Union, whole(r) + whole(r + wider) - common),
+                        (BooleanOp::Subtract, whole(first) - common),
+                    ] {
+                        let what =
+                            format!("{wider:e}, seams {seams:?}, {first}, {op:?}, {proofs:?}");
+                        let body = with(proofs, |cx| boolean(x, y, op, cx))
+                            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                            .body;
+                        let found =
+                            with(Proofs::Prove, |cx| check(&body, cx, Scope::Full)).unwrap();
+                        if op == BooleanOp::Subtract {
+                            let pinched =
+                                |f: &Finding| matches!(f, Finding::VertexNotManifold { .. });
+                            assert_eq!(found.list.len(), 2, "{what}: {found:?}");
+                            assert!(found.list.iter().all(pinched), "{what}: {found:?}");
+                        } else {
+                            assert!(found.is_clean(), "{what}: {found:?}");
+                        }
+                        let mut budget = Budget::unlimited();
+                        let to = RelAccuracy::new(1e-9).unwrap();
+                        let v = volume(&body, to, &mut Scratch::new(), &mut budget, &Stop::new());
+                        let v = v.unwrap_or_else(|e| panic!("{what}: {e:?}")).value;
+                        assert!((v - want).abs() < 1e-7 * want, "{what}: {v} against {want}");
+                    }
+                }
+            }
+        }
+    }
 }

@@ -2543,6 +2543,44 @@ mod tests {
         assert_eq!(ask(0.0, 8e-5), None);
     }
 
+    /// Row `PF10947`: which seams the section crosses on both sides of a neck, for bars of radius 5 square to each other
+    /// with their axes `d` apart. At the top the first bar's wall is inside the second's, and every seam of it meets
+    /// both branches; underneath it is outside, and only a seam farther than `w = sqrt(2 r d)` from the neck meets the
+    /// section. The second bar's the other way round.
+    #[test]
+    fn a_seam_is_crossed_on_both_sides_of_a_neck_or_not_at_all() {
+        let r = 5.0_f64;
+        for d in [1e-6, 1e-5] {
+            let bar = |y: f64, axis: Vec3| {
+                let frame = Frame::new(Point3::new(0.0, y, 0.0), axis, Vec3::Y).unwrap();
+                Cylinder::new(frame, Length::from_mm(r), Sense::Forward).unwrap()
+            };
+            let (a, b) = (bar(0.0, Vec3::Z), bar(d, Vec3::X));
+            let w = (2.0 * r * d).sqrt();
+            for (own, other, at, inside_on_top) in [(&a, &b, 0.0, true), (&b, &a, d, false)] {
+                for top in [true, false] {
+                    for out in [-2.0, -1.1, -0.9, -0.5, 0.0, 0.5, 0.9, 1.1, 2.0] {
+                        let across = out * w;
+                        let up = ((r - across) * (r + across)).sqrt();
+                        let height = at + if top { up } else { -up };
+                        let (from, axis) = if inside_on_top {
+                            (Point3::new(across, height, 0.0), Vec3::Z)
+                        } else {
+                            (Point3::new(0.0, height, across), Vec3::X)
+                        };
+                        let (l, span) = (Line::new(from, axis), Extent1d::new(-10.0, 10.0));
+                        let necks = Some(Necks::Branches);
+                        let got =
+                            generator_past(own, (&l.unwrap(), span.unwrap()), (other, necks), 1e-5);
+                        let cut = matches!(got, Some(SeamPast::Cuts { parted: true, .. }));
+                        let want = top == inside_on_top || out.abs() > 1.0;
+                        assert_eq!(cut, want, "{d:e}, {inside_on_top}, {top}, {out}: {got:?}");
+                    }
+                }
+            }
+        }
+    }
+
     /// A round of tube radius 1 about a ring of radius 4, whose heights at `v` of 0, 1/4, 1/2 and
     /// 3/4 are 0, 1, 0 and -1, beside the wall of radius 5 or 3 that ends at its middle's level.
     #[test]
