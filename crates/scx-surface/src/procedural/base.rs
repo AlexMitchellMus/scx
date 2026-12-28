@@ -20,6 +20,7 @@ use core::marker::PhantomData;
 use scx_curve::arcs::Arcs;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::math::{Affine, Vec3};
 use scx_num::ring::Ring;
@@ -98,6 +99,14 @@ pub(crate) fn placed<T: Ring>(a: &Affine, p: Point3<T>) -> Point3<T> {
         l(t.y) + p.x * l(x.y) + p.y * l(y.y) + p.z * l(z.y),
         l(t.z) + p.x * l(x.z) + p.y * l(y.z) + p.z * l(z.z),
     )
+}
+
+/// The box of the base's parameters that `uv` is, each direction negated where `flip`.
+pub(crate) fn unflipped(uv: Extent2d, [fu, fv]: [bool; 2]) -> Option<Extent2d> {
+    let (lo, hi) = (uv.min(), uv.max());
+    let on = |f: bool, a: f64, b: f64| if f { (-b, -a) } else { (a, b) };
+    let ((u0, u1), (v0, v1)) = (on(fu, lo.x, hi.x), on(fv, lo.y, hi.y));
+    Extent2d::from_bounds(u0, v0, u1, v1)
 }
 
 /// `(t', side')` for a direction read against the base's where `flip`: `-t`, the side turned.

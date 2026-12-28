@@ -11684,9 +11684,13 @@ fn runs_out_first(
             .iter()
             .any(|(_, r)| matches!(r, CornerRoute::Unsupported { .. }))
         || matches!(plan.corners(), [c] if c.kind() == CornerKind::Join(JoinKind::Cliff))
-        || refuse_corners(body, plan, asks, opts, routes).is_err()
     {
         return Ok(false);
+    }
+    match refuse_corners(body, plan, asks, opts, routes, budget, cx.stop) {
+        Ok(()) => {}
+        Err(halt @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(halt),
+        Err(_) => return Ok(false),
     }
     // the first overflow the analytic roll does not pass over: a leave past its end face here
     let mut first = None;
@@ -19183,7 +19187,15 @@ fn once(
             // these ends are the crease trim's; every other corner of the plan keeps its own
             // answer, a refusal first
             let ends: Vec<VertexId> = pasts.iter().map(|p| p.vertex).collect();
-            refuse_corners(body, plan, asks, opts, &with_ends_cut(routes, &ends))?;
+            refuse_corners(
+                body,
+                plan,
+                asks,
+                opts,
+                &with_ends_cut(routes, &ends),
+                budget,
+                cx.stop,
+            )?;
             let o = first.overflow;
             let made =
                 crate::crease::crease_stopped(body, plan, asks, o, (&stops, &floors), budget, cx)?;
@@ -19191,7 +19203,7 @@ fn once(
             return Ok(made);
         }
     }
-    refuse_corners(body, plan, asks, opts, routes)?;
+    refuse_corners(body, plan, asks, opts, routes, budget, cx.stop)?;
     // a rim's blend that stops on the floor past a short face (rows PF7856, PF8766): the crease trim
     // alone cuts its section there, so no other route is asked; a plan it is not for is refused
     // by the foot's name
@@ -19443,8 +19455,10 @@ fn once(
     let pieces: Vec<crate::saddle_mitre::Piece> = routes
         .iter()
         .filter(|(_, r)| *r == CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart)))
-        .filter_map(|(v, _)| crate::saddle_mitre::mitred(body, plan, *v))
-        .collect();
+        .filter_map(|(v, _)| {
+            crate::saddle_mitre::mitred(body, plan, *v, budget, cx.stop).transpose()
+        })
+        .collect::<Result<_, _>>()?;
     let made = if pieces.is_empty() {
         made
     } else {
@@ -20274,7 +20288,8 @@ fn once_routed(
             // saddle vertex (row PF5184)
             (CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart)), _) => {
                 budget.charge(1)?;
-                caps.extend(crate::free_cap::apart_caps(body, plan, *v).ok_or(refused)?);
+                let apart = crate::free_cap::apart_caps(body, plan, *v, budget, cx.stop)?;
+                caps.extend(apart.ok_or(refused)?);
                 shapes.push((*v, CornerShape::SeparateEnds));
             }
             _ => {}
@@ -20851,19 +20866,26 @@ fn refuse_corners(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     routes: &[(VertexId, CornerRoute)],
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(), InsertError> {
     // two rounds, chords or chamfers that would end apart but for their size (rows BL38c,
     // PT8): the first such corner refuses naming the least fit over all of them, the pin's
     // `Limited` across its pairs (row PT36), so the named size clears every corner
-    let apart_fits = || {
-        plan.corners()
-            .iter()
-            .zip(routes)
-            .filter_map(|(c, (v, r))| apart_fit(body, plan, asks, c, *v, r))
+    let least_fit = |budget: &mut Budget| -> Result<Option<(EdgeId, f64)>, Halt> {
+        let mut least: Option<(EdgeId, f64)> = None;
+        for (c, (v, r)) in plan.corners().iter().zip(routes) {
+            if let Some(fit) = apart_fit(body, plan, asks, c, (*v, r), budget, stop)?
+                && least.is_none_or(|(_, x)| fit.1.total_cmp(&x).is_lt())
+            {
+                least = Some(fit);
+            }
+        }
+        Ok(least)
     };
     for (c, (vertex, route)) in plan.corners().iter().zip(routes) {
-        if apart_fit(body, plan, asks, c, *vertex, route).is_some()
-            && let Some((edge, fits)) = apart_fits().min_by(|a, b| a.1.total_cmp(&b.1))
+        if apart_fit(body, plan, asks, c, (*vertex, route), budget, stop)?.is_some()
+            && let Some((edge, fits)) = least_fit(budget)?
         {
             return Err(InsertError::too_large(edge, fits));
         }
@@ -20965,9 +20987,10 @@ fn apart_fit(
     plan: &Plan,
     asks: &[BlendAsk],
     c: &crate::Corner,
-    vertex: VertexId,
-    route: &CornerRoute,
-) -> Option<(EdgeId, f64)> {
+    (vertex, route): (VertexId, &CornerRoute),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(EdgeId, f64)>, Halt> {
     let crowded = match route {
         CornerRoute::ViaSetback {
             why: SetbackWhy::Crowded,
@@ -20980,16 +21003,18 @@ fn apart_fit(
         _ => false,
     };
     if !crowded {
-        return None;
+        return Ok(None);
     }
-    let (edge, k) = crate::free_cap::two_caps_room(body, plan, vertex)?;
-    let fits = corner::planned_of(plan, edge)
-        .and_then(|p| asks.get(p.ask()))
-        .and_then(|a| corner::scaled_size(&a.size, k))?;
-    // a fit within the resolution builds nothing the body can hold (the pin's
-    // `check_resolution`): no size is named
-    let fits = fits.scale().mm();
-    (fits > body.resolution().approx().mm()).then_some((edge, fits))
+    let room = crate::free_cap::two_caps_room(body, plan, vertex, budget, stop)?;
+    Ok(room.and_then(|(edge, k)| {
+        let fits = corner::planned_of(plan, edge)
+            .and_then(|p| asks.get(p.ask()))
+            .and_then(|a| corner::scaled_size(&a.size, k))?;
+        // a fit within the resolution builds nothing the body can hold (the pin's
+        // `check_resolution`): no size is named
+        let fits = fits.scale().mm();
+        (fits > body.resolution().approx().mm()).then_some((edge, fits))
+    }))
 }
 
 /// An end cut by one face alone at a vertex of three other edges (row `PT15g`,

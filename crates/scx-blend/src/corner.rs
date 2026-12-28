@@ -2230,7 +2230,9 @@ fn auto_route(
                         why: SetbackWhy::Crowded,
                         ..
                     } if blended.iter().all(|&e| ball_round(plan, asks, e))
-                        && crate::free_cap::two_caps(body, plan, v).is_some() =>
+                        && crate::free_cap::two_caps(body, plan, v, budget, stop)
+                            .map_err(halted)?
+                            .is_some() =>
                     {
                         CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart))
                     }
@@ -3419,14 +3421,14 @@ fn chord_corner(
     } else if corner.kind() == CornerKind::Turn
         && corner.others().len() >= 2
         && !law
-        && crate::free_cap::two_caps(body, plan, v).is_some()
+        && crate::free_cap::two_caps(body, plan, v, budget, stop)?.is_some()
     {
         // two chords or chamfers that end apart, each on its own free cap (row `BL38b`'s
         // separate ends, for chords: row `PT8`)
         CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart))
     } else if event == CornerEvent::Apex
         && !law
-        && crate::saddle_mitre::mitred(body, plan, v).is_some()
+        && crate::saddle_mitre::mitred(body, plan, v, budget, stop)?.is_some()
     {
         // three concave chords or chamfers at a saddle vertex, each ending apart on its free
         // cap, mitred over the corner their caps face (rows PF5183, PF5184, D58)
@@ -5021,7 +5023,7 @@ const APEX: f64 = 1e-9;
 
 /// The cap where the round of `e` ends at the smooth vertex `v` (row `BL10`), read off the
 /// body before anything is written.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Cap {
     pub(crate) vertex: VertexId,
     /// The round's edge.
@@ -5081,8 +5083,9 @@ pub(crate) enum CapOn {
     /// The plane through the vertex with this unit normal, on the side the edge runs out: a
     /// curved end face's tangent plane, no face of the body
     /// ([`crate::free_cap::on_tangent_plane`], row `PF6378`), or the plane of the two rails'
-    /// supports' side edges (`side_lines` of [`crate::free_cap`], row `PF6385`). A straight
-    /// edge's only.
+    /// supports' side edges (`side_lines` of [`crate::free_cap`], row `PF6385`). A curved
+    /// edge's too where a support is split at the vertex (row `PF10878`): its rails may then meet the
+    /// plane more than once, which its caller asks of them ([`crate::free_cap::on_tangent_plane`]).
     Tangent(Vec3),
 }
 
@@ -5106,7 +5109,7 @@ pub(crate) fn runout_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Op
     // the ledge there, its class read from the end's geometry before any end face's cut;
     // one of that class whose cap is not proved has no cap here, and the trace refuses it
     // by its end face (`geom`'s run-out end, `GeomError::EndPlane`)
-    match crate::free_cap::on_tangent_plane(body, plan, v, e) {
+    match crate::free_cap::on_tangent_plane(plan, v, e) {
         Ok(Some(cap)) => return Some(cap),
         Err(_) => return None,
         Ok(None) => {}
@@ -6418,6 +6421,14 @@ pub(crate) fn cap_by(
                 // not in the plane: it bends off it, to the side a leaning edge leaves to
                 // ([`bends_off`]), and the spoke is the plane's section as for a lean
                 None if bends_off(nc, nt, nside, m) => SpokeKind::Lean,
+                // on a ledge's plane, a support that runs on past the vertex, its edge there level
+                // with the plane but away from the round (a wall over a hollow floor, row PF9720):
+                // whichever way that edge bends, the plane cuts the support in a new line on the
+                // round's side. This is the edge's direction at the vertex alone: whether it comes
+                // back over the line farther on is for the caller's proof of the cap
+                None if matches!(cap_on, CapOn::Tangent(_)) && tau.dot(w) < -LEAN * d => {
+                    SpokeKind::Lean
+                }
                 None => return None,
             }
         // At a step the end wall may run straight away from the foot.
