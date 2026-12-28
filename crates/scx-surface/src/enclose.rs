@@ -4423,7 +4423,7 @@ mod tests {
     fn a_definition_the_patches_do_not_bound_has_no_count() {
         use crate::frames::{Path, Piece};
         use crate::procedural::WholeBox;
-        use crate::{Offset, PathMotion, Sweep, Twist};
+        use crate::{MapChain, Offset, PathMotion, Sweep, Twist};
         use scx_curve::{Curve, Line};
         use scx_num::budget::Stop;
         use scx_num::extent1d::Extent1d;
@@ -4459,8 +4459,8 @@ mod tests {
         let own = once.along_patches(wide, 1024).unwrap();
         assert_eq!(once.along_patches(wide, own), Some(own));
         assert_eq!(once.along_patches(wide, own - 1), None);
-        let there_and_back = (0..64).flat_map(|_| [twist(1e6), twist(-1e6)]);
-        let chained = carried(&plane, VolumeMap::Chain(there_and_back.collect()));
+        let there_and_back: Vec<_> = (0..64).flat_map(|_| [twist(1e6), twist(-1e6)]).collect();
+        let chained = carried(&plane, VolumeMap::Chain(MapChain::new(there_and_back)));
         let narrow = uv(0.2, 0.2, 0.3, 0.3);
         none(&chained, narrow);
         none(&carried(&once, twist(1e6)), narrow);
