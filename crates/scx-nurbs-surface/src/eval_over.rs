@@ -20,7 +20,8 @@ impl<const D: usize> NurbsSurface<D> {
     /// point parameter. In `f64` the arithmetic of [`NurbsSurface::point`] (its bits where it
     /// succeeds, the non-finite values themselves where it fails); in an interval an enclosure
     /// of `S` over the box `u × v`, the end pieces continued outside the domain (taken into
-    /// it by whole periods along a direction the surface repeats in). A parameter
+    /// it by whole periods along a direction the surface repeats in, a point to where
+    /// [`NurbsSurface::home`] reads it). A parameter
     /// that is not finite gives [`Ranged::undefined`] in every coordinate.
     #[must_use]
     pub fn point_over<T: Ranged>(&self, uv: [T; 2], side: [Approach; 2]) -> [T; D] {
@@ -78,8 +79,12 @@ impl<const D: usize> NurbsSurface<D> {
 
     /// The pieces of `axis` that `t` meets ([`pieces`]), `t` first taken into the domain by
     /// whole periods where the surface repeats along `axis` (a range across the domain's end
-    /// in two parts). `None` for a range too many periods out for its copy to be told
-    /// ([`NurbsSurface::copies_met`]).
+    /// in two parts). A point is read at [`NurbsSurface::home`]. A range that
+    /// [`NurbsSurface::read_in_place`] tells is read as it is, the last knot itself too; any other
+    /// holds the home of each of its points, and the exact copy of each that lies in the domain,
+    /// but for a rounding at the domain's ends, where `side` picks the end. `None` for a range too
+    /// many periods out for its copy to be told ([`NurbsSurface::copies_met`]), or so far from the
+    /// domain that a difference, or its turns' product, overflows.
     fn parts<T: Ranged>(&self, axis: ParamAxis, t: T, side: Approach) -> Option<Vec<(usize, T)>> {
         let kv = self.knot_vector(axis);
         if self.period(axis).is_none() {
@@ -98,9 +103,7 @@ impl<const D: usize> NurbsSurface<D> {
         // place it stands for: undefined, as `NurbsSurface::own_parts` has it.
         self.copies_met(axis, lo, lo)?;
         let domain = self.param_domain(axis);
-        let Some(wrapped) = domain.wrapped(lo, hi) else {
-            return pieces(kv, t, side);
-        };
+        let wrapped = domain.wrapped(lo, hi);
         // `t` itself is moved, not its range alone: a ring with derivatives keeps them. By
         // the copies `wrapped` took its parts from (PF2736 review: a floor of its own was a
         // copy off where the quotient rounds, and the parts then met no moved range).
@@ -112,19 +115,39 @@ impl<const D: usize> NurbsSurface<D> {
         // The part on the knots is read as it is (row PF9314): moved by a period that does not
         // meet the last knot, it misses the last spans.
         if !self.period_meets_knots(axis) && lo <= b && a <= hi {
-            out.extend(pieces(kv, t.clip(a, b), side)?);
+            add(&mut out, pieces(kv, t.clip(a, b), side)?);
         }
+        let at = |x: f64| at_value(t, lo, x);
         if hi - lo >= p {
-            let whole = moved(turns).join(moved(turns + 1.0)).clip(a, b);
-            out.extend(pieces(kv, whole, side)?);
+            add(&mut out, pieces(kv, at(a).join(at(b)), side)?);
             return Some(out);
         }
-        for (k, (a, b)) in [turns, turns + 1.0].into_iter().zip(wrapped) {
-            let part = moved(k);
-            let (lo, hi) = part.ends();
-            if lo <= b && a <= hi {
-                out.extend(pieces(kv, part.clip(a, b), side)?);
+        if let Some(wrapped) = wrapped {
+            for (k, (a, b)) in [turns, turns + 1.0].into_iter().zip(wrapped) {
+                // The turns' product overflows near the largest number: no copy is told.
+                if a.is_nan() || b.is_nan() {
+                    return None;
+                }
+                let part = moved(k);
+                let (lo, hi) = part.ends();
+                if lo <= b && a <= hi {
+                    add(&mut out, pieces(kv, part.clip(a, b), side)?);
+                }
             }
+        } else {
+            // On the domain as `a + p` rounds, which can be past the last knot.
+            add(&mut out, pieces(kv, t, side)?);
+        }
+        // A point is read at `home`, a rounding off its exact copy: on a short span far from it,
+        // and past a cut that `a + p` rounds. `home` keeps the order on one copy, so what it
+        // reads lies between the ends' own places, over the cut where the way between is a period
+        // short.
+        let [from, to] = [lo, hi].map(|x| self.home(axis, x, side).0);
+        if from <= to && to - from >= (hi - lo) - 0.5 * p {
+            add(&mut out, pieces(kv, at(from).join(at(to)), side)?);
+        } else {
+            add(&mut out, pieces(kv, at(from).join(at(b)), side)?);
+            add(&mut out, pieces(kv, at(a).join(at(to)), side)?);
         }
         Some(out)
     }
@@ -280,6 +303,22 @@ fn pieces<T: Ranged>(kv: &KnotVector, u: T, side: Approach) -> Option<Vec<(usize
         out.push((span, u.clip(a, b)));
     }
     Some(out)
+}
+
+/// The pieces `more` added to `out`, one that touches a piece on the same span joined to it: a
+/// range read twice, a rounding apart, is evaluated once.
+fn add<T: Ranged>(out: &mut Vec<(usize, T)>, more: Vec<(usize, T)>) {
+    for (span, u) in more {
+        let (lo, hi) = u.ends();
+        let touching = out.iter_mut().find(|(on, x)| {
+            let (from, to) = x.ends();
+            *on == span && from <= hi && lo <= to
+        });
+        match touching {
+            Some((_, x)) => *x = x.join(u),
+            None => out.push((span, u)),
+        }
+    }
 }
 
 fn join<T: Ranged, const D: usize>(mut a: [T; D], b: [T; D]) -> [T; D] {
@@ -500,6 +539,107 @@ mod tests {
         for start in [2.0 * furthest, -2.0 * furthest, 1e6 * furthest] {
             let got = over(start, start + start.abs() * 1e-15);
             assert!(got.iter().all(|g| g.lo == f64::NEG_INFINITY), "{got:?}");
+        }
+    }
+
+    /// A range holds each of its points as they are read, on spans so short that the rounding of
+    /// the way home tells: far out, a few periods out, from the last knot of a period that
+    /// rounds, up to a rounding past that knot, and a rounding below the first knot. The ends of
+    /// the net are a gap apart that a period allows, so its two ends are told from one another.
+    #[test]
+    fn a_range_holds_its_points_where_home_reads_them() {
+        let closed = |[a, x, y, z, b]: [f64; 5]| {
+            let u = KnotVector::new(1, vec![a, a, x, y, z, b, b]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let ring = [
+                [5.0, 0.0],
+                [-1.0, 4.0],
+                [-5.0, -3.0],
+                [2.0, -6.0],
+                [5.0 - 5e-10, 0.0],
+            ];
+            let points = ring
+                .iter()
+                .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]))
+                .collect();
+            let net = NurbsSurface::new(u, v, Net::new(5, 2, points).unwrap(), None).unwrap();
+            net.with_period(crate::ParamAxis::U).unwrap()
+        };
+        let far = [
+            -4.681857408788136,
+            -4.608069121185949,
+            -4.549859623825209,
+            -4.5389113038572155,
+            -4.502946453127319,
+        ];
+        let near = [
+            -4.671272696514247,
+            -4.6712280301085904,
+            -4.523564073976463,
+            -4.4821860247052,
+            -4.176994149659653,
+        ];
+        let last: [f64; 5] = [
+            -0.00016373359670540755,
+            -0.00016373359670540752,
+            0.1335662214871981,
+            2.569600048728698,
+            2.9467720674350284,
+        ];
+        let past: [f64; 5] = [-2.0427810260254615, -1.5, -0.5, 0.25, 0.5076369681463155];
+        let first = [
+            -0.00023294970499730216,
+            0.497682756419484,
+            0.6943398227732612,
+            0.7032277836208255,
+            2.1956732826309535,
+        ];
+        for (knots, lo, hi) in [
+            (far, 89443981868677.3, 89443981868677.36),
+            (near, -94.48973904460058, -94.13568967719577),
+            (last, last[4], last[4].next_up()),
+            (past, -1.0, past[4].next_up()),
+            (first, -0.0002329497049973206, -0.00023294970499732054),
+        ] {
+            let s = closed(knots);
+            for side in SIDES {
+                let over = |u: Ivl| s.point_over([u, Ivl::from(0.5)], side);
+                let range = over(Ivl::new(lo, hi));
+                assert!(range.iter().all(|x| x.is_finite()), "{lo}: {range:?}");
+                for t in [lo, hi] {
+                    for (r, p) in range.iter().zip(over(Ivl::from(t))) {
+                        assert!(r.lo <= p.hi && p.lo <= r.hi, "{t}: {r:?} {p:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A range whose turns' product overflows, on a domain near the largest number, is undefined:
+    /// moved by such a product it meets no span, and the places of its two ends alone do not hold
+    /// the value at `x`.
+    #[test]
+    fn a_range_moved_by_an_overflowing_product_is_undefined() {
+        let [a, mid, b] = [
+            6.813256966046479e307,
+            6.813256994268746e307,
+            6.813257022491014e307,
+        ];
+        let u = KnotVector::new(1, vec![a, a, mid, b, b]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = [0.0, 1.0, 0.0]
+            .into_iter()
+            .flat_map(|x| [0.0, 1.0].map(|z| [x, 0.0, z]))
+            .collect();
+        let net = NurbsSurface::new(u, v, Net::new(3, 2, points).unwrap(), None).unwrap();
+        let s = net.with_period(crate::ParamAxis::U).unwrap();
+        let (lo, hi) = (-1.116367435597192e308, -1.1163674299527386e308);
+        let x = -1.1163674327749654e308;
+        for side in SIDES {
+            assert_eq!(s.point_over([x, 0.5], side)[0], 1.0);
+            for g in s.point_over([Ivl::new(lo, hi), Ivl::from(0.5)], side) {
+                assert!(g.lo == f64::NEG_INFINITY && g.hi == f64::INFINITY, "{g:?}");
+            }
         }
     }
 }
