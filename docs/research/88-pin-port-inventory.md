@@ -176388,3 +176388,13 @@ A bar's wall moved sideways past the narrow end of a bevel that stays (`direct/e
 - solidcore (pin e5dbdcde30, every fix on): builds up to the bevel's end and refuses past it (`bug:wall-moved-past-its-bevels-end-refused`).
 - Tests: `scx-offset/tests/direct/rim.rs` (two of the author's; the foot and the spire; a hair short on both seams; unlike seams; what is left of the bevel; a wall moved along itself by 2^40), `eccentric.rs` (the width against measured rulings; one plane stored two ways, at both ends), `scx-boolean/tests/bevel_past_wall.rs`, and `geom.rs` for the count of branches.
 - sampled: none. retries: none. slow-downs: none in Booleans with net sections, by instructions; a move of this kind takes about a second under Prove.
+
+## PF10879 as built (12-28): a law's round along a chain goes on past the far edge of its flat face
+
+- **The case.** A plate's front top line and its two arcs, rounded by a law that is wider in the middle than the top is deep (5). The ball rolls on the top's plane carried on, and the back wall cuts the round. scx answered two defects (`blend_rib`, `blend_corner_solve`); the pin fails too.
+- **How a constant round decides.** The crease trim cuts it with regions of one size along each edge. A law has no such region over the links of a chain, and the plan reads no overflow where the rail is off its face at a joint.
+- **Cure** (scx-blend, `past_opening/past_side.rs`). Decided before anything is built, from the ball's feet: between flat faces, or beside a cylinder square to the flat one, a foot is at the law's setback from the edge. Where one is over the plane past a straight edge of the flat face, a column is stood there, filled behind the round's faces, the asks are blended on the filled part, and the column is cut away again.
+- It holds from 1e-6 past the edge on; no width near 5 is told apart. The same route takes a single edge that a law cuts at its breaks (radii of 10.5 and 12 on a top 10 deep), convex and concave.
+- **One expectation changed.** `sc_variable` held the pin's refusal of a straight law 2 - 40 - 2 on a 10 x 20 x 30 box's edge, too large for the faces. It builds now, on the integral of the balls inside the box's section to 1e-4, as 2 to 50 in one piece did before.
+- **Refused by name**: feet past the edge along an arc; a pass on a flat face written as a net, by more than the resolution; a law too steep for a ball to roll (`geom_rolling_ball_law`).
+- Tests: scx-blend `law_chain`; case lab `variable_fillets`, two points. Sampled: the column's extent. Retries: none. Slow-downs: a law on a chain has 65 points of each edge read; past the edge, about six Booleans a column and a second plan.
