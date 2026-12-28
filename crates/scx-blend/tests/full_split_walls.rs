@@ -162,22 +162,176 @@ fn an_opening_does_not_count_wherever_it_lies() {
     }
 }
 
-/// Every panel is asked for its own depth, also where a split and no edge of the wall ends it.
+/// Split a wall along z = height + slope * x.
+fn along(height: f64, slope: f64) -> Surface {
+    Surface::Plane(Plane::new(frame(
+        p3(0.0, 0.0, height),
+        Vec3::new(-slope, 0.0, 1.0),
+        Vec3::Y,
+    )))
+}
+
+/// The ball touches 5 down from the rim. Follow the same wall past a level
+/// or slanting split, also when the split is the very line of contact.
 #[test]
-fn each_panel_must_reach_the_contact() {
-    let step = cut(&body(false).0, &block([5.0, -6.0, -1.0], [21.0, 6.0, 16.0]));
-    let cuts = [across(5.0)];
-    let (s, ask) = split(&step, faces(&step, 20.0), [&cuts, &cuts]);
+fn the_contact_can_be_on_the_panel_below_the_rim() {
+    for groove in [false, true] {
+        let (b, z) = body(groove);
+        let ids = faces(&b, z);
+        let plain = FullAsk {
+            sides: [vec![ids[0]], vec![ids[1]]],
+            middle: vec![ids[2]],
+        };
+        let whole = run(&b, &plain).unwrap();
+        let added = vol(&whole.done.body) - vol(&b);
+        assert!((added - if groove { ROUND } else { -ROUND }).abs() < 1e-6);
+        let down = if groove { 1.0 } else { -1.0 };
+        for (depth, slope) in [(2.0, 0.0), (2.0, 0.05), (5.0, 0.0)] {
+            let cuts = [along(z + down * depth, slope)];
+            let (s, ask) = split(&b, ids, [&cuts, &[]]);
+            assert_eq!(ask.sides[0].len(), 2);
+            let mut other = ask.clone();
+            other.sides[0].reverse();
+            other.sides.swap(0, 1);
+            let rim = s.edge(edge_near(&s, p3(0.0, -5.0, z), 1e-6)).unwrap();
+            let at_rim = rim.fins().find(|f| f.face != ids[2]).unwrap().face;
+            for pick in [&ask, &other] {
+                let out = run(&s, pick).unwrap();
+                full_clean(&out.done.body, "wall under the split");
+                assert!(out.done.body.face(ids[2]).is_none());
+                assert_eq!(out.radii, whole.radii);
+                assert!(out.made.iter().any(|m| m.between() == [at_rim, ids[2]]));
+                assert!((vol(&out.done.body) - vol(&whole.done.body)).abs() < 1e-6);
+            }
+        }
+        let cuts = [along(z + down, 0.0), along(z + 3.0 * down, 0.025)];
+        let (s, ask) = split(&b, ids, [&cuts, &[along(z + 5.0 * down, 0.0)]]);
+        assert_eq!(ask.sides.each_ref().map(Vec::len), [3, 2]);
+        built(
+            &turned(&s, 1e4),
+            &ask,
+            added,
+            "both walls, turned and far out",
+        );
+    }
+}
+
+/// A split from z = 14 to z = 16 crosses the rail at x = 0. Its
+/// surviving half still divides the flat wall below the round.
+#[test]
+fn the_part_of_a_slant_below_the_contact_stays() {
     let (b, z) = body(false);
-    let level = Surface::Plane(Plane::new(frame(p3(0.0, 0.0, 18.0), Vec3::Z, Vec3::X)));
-    let (t, high) = split(&b, faces(&b, z), [&[level], &[]]);
-    for (b, ask, depth) in [(&s, &ask, 4.0), (&t, &high, 2.0)] {
-        let e = run(b, ask).unwrap_err();
-        let FullError::TooShort { face, reaches, .. } = e else {
+    let (s, ask) = split(&b, faces(&b, z), [&[along(15.0, 0.05)], &[]]);
+    let out = run(&s, &ask).unwrap();
+    let done = &out.done.body;
+    full_clean(done, "a split through the contact");
+    assert!((vol(done) - vol(&b) + ROUND).abs() < 1e-6);
+    let edge = done
+        .edge(edge_near(done, p3(-10.0, -5.0, 14.5), 1e-6))
+        .unwrap();
+    assert!(
+        edge.fins()
+            .all(|f| matches!(done.face(f.face).unwrap().surface(), Surface::Plane(_)))
+    );
+}
+
+/// A ledge 4 down remains a stop even if part of the wall is much deeper.
+#[test]
+fn a_part_of_the_wall_is_too_short() {
+    let step = cut(&body(false).0, &block([5.0, -6.0, -1.0], [21.0, 6.0, 16.0]));
+    for plane in [across(5.0), along(18.0, 0.0)] {
+        let cuts = [plane];
+        let (s, ask) = split(&step, faces(&step, 20.0), [&cuts, &cuts]);
+        let e = run(&s, &ask).unwrap_err();
+        let FullError::TooShort {
+            face,
+            reaches,
+            needed,
+            ..
+        } = e
+        else {
             panic!("{e:?}")
         };
         assert!(ask.sides.iter().flatten().any(|f| *f == face));
-        assert!((reaches.mm() - depth).abs() < 1e-9, "{reaches:?}");
+        assert!((reaches.mm() - 4.0).abs() < 1e-9, "{reaches:?}");
+        assert!((needed.mm() - 5.0).abs() < 1e-9);
+    }
+}
+
+/// A slot cut through the whole length of a wall separates two panels
+/// of the same plane. The ball cannot cross the missing millimetre.
+#[test]
+fn the_contact_cannot_cross_a_slot_in_the_wall() {
+    let slot = block([-21.0, -6.0, 17.0], [21.0, -4.0, 18.0]);
+    let b = cut(&body(false).0, &slot);
+    let [top, right, middle] = faces(&b, 20.0);
+    let foot = b.edge(edge_near(&b, p3(0.0, -5.0, 0.0), 1e-6)).unwrap();
+    let low = foot
+        .fins()
+        .map(|fin| fin.face)
+        .find(|&f| {
+            b.face(f)
+                .unwrap()
+                .uses()
+                .any(|u| u.edge().start().point().z > 1.0)
+        })
+        .unwrap();
+    let ask = FullAsk {
+        sides: [vec![top, low], vec![right]],
+        middle: vec![middle],
+    };
+    let e = run(&b, &ask).unwrap_err();
+    assert!(
+        matches!(e, FullError::TooShort { face, reaches, .. }
+            if face == top && (reaches.mm() - 2.0).abs() < 1e-9),
+        "{e:?}"
+    );
+}
+
+/// Leave a strip out between two named panels, or name the lower one over
+/// just the first part of the run. Neither may carry the line of contact.
+#[test]
+fn a_gap_or_a_partial_continuation_does_not_count_as_wall() {
+    let (b, z) = body(false);
+    let ids = faces(&b, z);
+    let (s, mut ask) = split(&b, ids, [&[along(18.0, 0.0), along(17.0, 0.0)], &[]]);
+    let height = |f: &FaceId| {
+        s.face(*f)
+            .unwrap()
+            .uses()
+            .map(|u| u.edge().start().point().z)
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    ask.sides[0].sort_by(|a, b| height(b).total_cmp(&height(a)));
+    assert_eq!(ask.sides[0].len(), 3);
+    ask.sides[0].remove(1);
+    let top = ask.sides[0][0];
+    assert!(matches!(run(&s, &ask), Err(FullError::TooShort { face, .. }) if face == top));
+    let (s, mut ask) = split(&b, ids, [&[along(18.0, 0.0)], &[]]);
+    let low = ask.sides[0]
+        .iter()
+        .copied()
+        .find(|&f| {
+            s.face(f)
+                .unwrap()
+                .uses()
+                .all(|u| u.edge().start().point().z < 19.0)
+        })
+        .unwrap();
+    let plane = across(7.0);
+    let parts = with_cx(|cx| split_faces(&s, &[low], &[Tool::Surface(&plane)], cx)).unwrap();
+    let pieces = parts.changes.faces.kept(low);
+    assert_eq!(pieces.len(), 2);
+    ask.sides[0].retain(|&f| f != low);
+    for piece in pieces {
+        let mut partial = ask.clone();
+        partial.sides[0].push(piece);
+        let e = run(&parts.body, &partial).unwrap_err();
+        assert!(
+            matches!(e, FullError::TooShort { face, reaches, .. }
+                if partial.sides[0].contains(&face) && (reaches.mm() - 2.0).abs() < 1e-9),
+            "{e:?}"
+        );
     }
 }
 

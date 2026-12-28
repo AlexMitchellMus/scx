@@ -53,9 +53,10 @@
 //! **Split walls.** For one ask on a straight strip with a single flat middle,
 //! square walls on either side may each be split into faces of the same plane.
 //! The joins and the ends are read as [`crate::full_trace::trace`] reads them, and the
-//! width determines the radius. Each wall piece must pass the same reach check as an
-//! unsplit wall: one that ends at a slanting split above the contact is too short,
-//! whatever its neighbour has below it.
+//! width determines the radius. Where a straight split ends a panel at or above the
+//! contact, name the continuation in the same side. Only panels joined across their
+//! shared edges count. The whole outer edge must leave room for the contact, as on
+//! the unsplit wall. A ledge under just part of the run still cuts the round short.
 //!
 //! Other wedges and rings ([`FullError::Wedge`], [`FullError::Ring`]), other curved faces
 //! ([`FullError::NotFlat`]) and several faces outside that case
@@ -234,8 +235,8 @@ pub fn blend_full(
         |budget, cx| match (asks, named(body, asks, budget, cx.stop)) {
             (_, Ok(faces)) => rounded(body, &faces, budget, cx),
             ([ask], Err(e @ FullError::SeveralFaces { .. })) => {
-                let round = split::read(body, ask, e, budget, cx.stop)?;
-                build(body, vec![round], budget, cx)
+                let (round, walls) = split::read(body, ask, e, budget, cx)?;
+                build(body, vec![round], walls, budget, cx)
             }
             (_, Err(e)) => Err(e),
         },
@@ -354,13 +355,14 @@ fn rounded(
         rounds.push(Full::read(body, *faces, budget, cx.stop)?);
     }
     shared_walls(body, &rounds, budget, cx.stop)?;
-    build(body, rounds, budget, cx)
+    build(body, rounds, None, budget, cx)
 }
 
 /// Build the edge rounds once, after all wall checks.
 fn build(
     body: &Brep,
     mut rounds: Vec<Full>,
+    walls: Option<split::Walls>,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<BlendedFull, FullError> {
@@ -381,7 +383,10 @@ fn build(
         ..BlendOptions::default()
     };
     let blended = cx
-        .metered(budget, |cx| blend_with(body, &edges, &past, cx))
+        .metered(budget, |cx| match walls {
+            Some(walls) => walls.blend(&edges, &past, cx),
+            None => blend_with(body, &edges, &past, cx),
+        })
         .map_err(FullError::blend)?;
     if let Some(left) = rounds.iter().find(|r| stays(&blended, r.faces.middle)) {
         return Err(FullError::MiddleStays {
