@@ -2399,23 +2399,29 @@ fn strayed(
         let (h, r) = split(t);
         fmath::hypot(h - h0, r - r0)
     };
-    // the pieces' far ends, read off the knots as they are asked for
-    let ends = || {
-        let breaks = n.knot_vector().breakpoints_from(over.min());
-        (breaks.map(|(k, _)| k).skip_while(|&k| k <= over.min()))
-            .take_while(|&k| k < over.max())
-            .chain([over.max()])
-    };
-    let first = core::iter::once(over.min());
-    let mut seen = most_seen(first.chain(ends()), seen_at, budget, stop)?;
+    // the pieces' ends, read off the knots as they are asked for
+    let breaks = n.knot_vector().breakpoints_from(over.min());
+    let ends = core::iter::once(over.min())
+        .chain(
+            (breaks.map(|(k, _)| k).skip_while(|&k| k <= over.min()))
+                .take_while(|&k| k < over.max()),
+        )
+        .chain([over.max()]);
+    let mut seen = most_seen(ends, seen_at, budget, stop)?;
     let price = (n.degree() as u64 + 1).pow(2);
     let mut most = 0.0_f64;
-    let mut from = over.min();
+    // from the last piece to the first: a half's point raises `seen`, which says how close the next
+    // piece's hull must come, so the bound is the one of this order
+    let breaks = n.knot_vector().breakpoints_down_from(over.max());
+    let starts = (breaks.map(|(k, _)| k).skip_while(|&k| k >= over.max()))
+        .take_while(|&k| k > over.min())
+        .chain([over.min()]);
+    let mut to = over.max();
     // the halves of one piece still to be read: no more than `STRAY_HALVINGS` and one
     let mut halves: Vec<(f64, f64, u32)> = Vec::new();
-    for to in ends() {
+    for from in starts {
         halves.push((from, to, 0));
-        from = to;
+        to = from;
         while let Some((a, b, depth)) = halves.pop() {
             budget.charge(price)?;
             stop.check()?;
@@ -3937,6 +3943,49 @@ mod tests {
         let got = most_seen(ends.map(f64::from), seen_at, &mut some, &stop);
         assert!(matches!(got, Err(TraceError::Stopped)));
         assert_eq!((read, some.used()), (7, 8));
+    }
+
+    /// Row PF11237, t2's case (1370Q): two quarter turns of radius 1, their middle poles `a` and
+    /// `b` high, the rest flat. A quarter's hull is `H / sqrt 2` high, and `H s / (1 + s)` once halved
+    /// (`s = sqrt 1/2`). The last is read first: the lower one last, both are halved; the higher one
+    /// last, its middle's point lets the other's whole hull stand.
+    #[test]
+    fn the_stray_reads_its_pieces_from_the_last() {
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let high = 5e-6;
+        let off = |[a, b]: [f64; 2]| {
+            let knots = vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
+            let poles = vec![
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, a],
+                [0.0, 1.0, 0.0],
+                [-1.0, 1.0, b],
+                [-1.0, 0.0, 0.0],
+            ];
+            let kv = KnotVector::new(2, knots).unwrap();
+            let c = NurbsCurve::<3>::new(kv, poles, Some(vec![1.0, s, 1.0, s, 1.0])).unwrap();
+            let c = Curve::Nurbs(Arc::new(c));
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            let axis = (Point3::ORIGIN, Vec3::Z);
+            strayed(
+                &c,
+                axis,
+                (over, 0.5),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let halved = high * s / (1.0 + s);
+        let whole = 0.8 * high * s;
+        for (heights, want) in [([high, 0.8 * high], halved), ([0.8 * high, high], whole)] {
+            let got = off(heights);
+            assert!(
+                (got - want).abs() < 1e-6 * want,
+                "{heights:?}: {got}, not {want}"
+            );
+        }
     }
 
     /// A foot on the edge out of a join is on the face; one a little more than the edge's
