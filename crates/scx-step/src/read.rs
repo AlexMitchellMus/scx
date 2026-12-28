@@ -57,6 +57,9 @@ pub struct ReadOptions {
     pub proved_to: ProvedTo,
     /// What a surface model of closed shells is read as ([`ClosedModels`], PF7473).
     pub closed_models: ClosedModels,
+    /// Optional lower limit on the total samples imported from point clouds in one file.
+    /// The default is [the reader's limit](tessellated::MAX_CLOUD_POINTS).
+    pub max_scan_points: Option<usize>,
 }
 
 /// What a `SHELL_BASED_SURFACE_MODEL` whose shells are all `CLOSED_SHELL`s is read as, where
@@ -111,6 +114,14 @@ pub enum ProvedTo {
 }
 
 impl ReadOptions {
+    /// Limit [import](crate::import) to `max_points` across all clouds. One that
+    /// does not fit gives [`TooMany`](tessellated::TessellatedError::TooMany).
+    #[must_use]
+    pub const fn limiting_scan_points(mut self, max_points: usize) -> Self {
+        self.max_scan_points = Some(max_points);
+        self
+    }
+
     /// These options, assuming `units` where a context names none.
     #[must_use]
     pub const fn assuming_units(mut self, units: Units) -> Self {

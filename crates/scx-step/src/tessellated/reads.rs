@@ -33,7 +33,7 @@ pub fn read(
     if listed.is_empty() {
         return Vec::new();
     }
-    Reads::new(ex, doc, stop, &presentation(ex)).of(listed)
+    Reads::new(ex, doc, stop, &presentation(ex), None).of(listed)
 }
 
 /// The items of a file read so far, with one budget.
@@ -55,6 +55,7 @@ impl<'a> Reads<'a> {
         doc: &'a Document,
         stop: &'a Stop,
         look: &'a Presentation,
+        max_scan_points: Option<usize>,
     ) -> Self {
         let Presentation {
             styles,
@@ -80,7 +81,7 @@ impl<'a> Reads<'a> {
             ex,
             doc,
             stop,
-            reader: Reader::styled(ex, styles.collect()),
+            reader: Reader::styled(ex, styles.collect(), max_scan_points),
             layers: on,
             invisible,
             kept: BTreeMap::new(),

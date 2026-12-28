@@ -16,6 +16,7 @@ use super::ids::Target;
 use super::drawn::{DrawnCause, Piece};
 use super::mesh::MeshCause;
 use super::nets::{NetPlace, NewItem, Unnamed};
+use super::scan::ScanCause;
 use crate::pmi::{Contradiction, Item, On, Record, ToleranceKind, Unit};
 
 /// A curve or surface kind that has no form in the file.
@@ -1102,6 +1103,13 @@ pub enum WriteError {
         /// The part whose file it is; `None` for the structure file.
         part: Option<usize>,
     },
+    /// A scan that does not write.
+    Scan {
+        /// Its index in [the scans](crate::write::WriteOptions::scans).
+        scan: usize,
+        /// Why.
+        cause: ScanCause,
+    },
     /// A mesh ([`WriteOptions::meshes`](crate::write::WriteOptions::meshes)) that does not
     /// write; nothing of the file is written.
     Mesh {
@@ -1244,6 +1252,7 @@ impl WriteError {
             Self::Composite { cause } => cause.kind(),
             Self::Exchange(e) | Self::Construction { error: e, .. } => e.kind(),
             Self::Mesh { cause, .. } => cause.kind(),
+            Self::Scan { cause, .. } => cause.kind(),
             Self::Cancelled => ErrorKind::Cancelled,
         }
     }
@@ -1266,6 +1275,7 @@ impl WriteError {
             Self::Body { cause, .. } => cause.name(),
             Self::Exchange(e) => e.name(),
             Self::Mesh { cause, .. } => cause.name(),
+            Self::Scan { cause, .. } => cause.name(),
             Self::Attribute { cause, .. } => cause.name(),
             Self::Cancelled => "step_write_cancelled",
             Self::Pmi { cause, .. } => cause.name(),
@@ -1394,6 +1404,7 @@ impl fmt::Display for WriteError {
                 write!(f, "body {body} of part {part}: {cause}")
             }
             Self::Exchange(_) => f.write_str("the exchange structure refused an instance"),
+            Self::Scan { scan, .. } => write!(f, "scan {scan} does not write"),
             Self::Mesh { mesh, .. } => write!(f, "mesh {mesh} does not write"),
             Self::Attribute { part, name, .. } => {
                 write!(f, "attribute `{name}` of part {part} does not write")
@@ -1445,6 +1456,7 @@ impl std::error::Error for WriteError {
             Self::Attribute { cause, .. } => Some(cause),
             Self::Pmi { cause, .. } => Some(cause),
             Self::Mesh { cause, .. } => Some(cause),
+            Self::Scan { cause, .. } => Some(cause),
             Self::Id { cause, .. } => Some(cause),
             Self::Net { cause, .. } => Some(cause),
             Self::Composite { cause } => Some(cause),
@@ -1609,6 +1621,7 @@ impl scx_brep::Located for WriteError {
             Self::Drawn { cause, .. } => cause.loci(),
             Self::Nothing
             | Self::ConstructionLimit { .. }
+            | Self::Scan { .. }
             | Self::OccurrenceStyle { .. }
             | Self::BadReference { .. }
             | Self::ChildDensity { .. }

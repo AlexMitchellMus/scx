@@ -67,6 +67,8 @@ mod occurrence_styles;
 mod pmi;
 #[path = "x/same_file.rs"]
 mod same_file;
+#[path = "write/scans.rs"]
+mod scans;
 #[path = "write/shared_plate.rs"]
 mod shared_plate;
 #[path = "write/symbols.rs"]

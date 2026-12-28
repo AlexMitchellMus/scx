@@ -19,6 +19,7 @@ use super::ids::{Share, share};
 use super::mesh::Mesh;
 use super::nets::{self, Given};
 use super::pmi::first;
+use super::scan::{self, Scan};
 use super::{
     Element, IdPlace, Ids, Need, Omitted, OnUnwritable, Part, Plan, WriteError, WriteOptions,
     Written, plan_with, product_name, r, reached, refs, s, write_with,
@@ -244,6 +245,7 @@ pub struct PartPlan {
 ///
 /// So is a mesh ([`WriteOptions::meshes`]). It is in the file of its part, or in the structure file
 /// where the part has none, and each file has the limits of [`write()`] for its own meshes.
+/// Scans follow the same parts, with one point budget across all the files.
 /// A net of unused records ([`WriteOptions::nets`]) goes into one file: that of the part all its
 /// anchors are of, else the structure file. That one lists a net on items of several files, which
 /// none can have.
@@ -367,6 +369,9 @@ struct Split<'a, 'b> {
     /// Those of each part's file, by their indices in `meshes`; at `None` those of the structure
     /// file: of a part with no file, or of no part.
     drawn: BTreeMap<Option<usize>, Vec<usize>>,
+    scans: &'b [Scan],
+    /// Original scan indices in each file.
+    clouds: BTreeMap<Option<usize>, Vec<usize>>,
     /// The parts with a file, and its name.
     external: BTreeMap<usize, &'b str>,
     /// How many views of those with components are left out: their files lack the components.
@@ -441,6 +446,11 @@ impl<'a, 'b> Split<'a, 'b> {
             let file = Some(m.part).filter(|pi| external.contains_key(pi));
             drawn.entry(file).or_default().push(k);
         }
+        let mut clouds = BTreeMap::<_, Vec<usize>>::new();
+        for (part, indices) in scan::check(opts, &reach)? {
+            let file = Some(part).filter(|pi| external.contains_key(pi));
+            clouds.entry(file).or_default().extend(indices);
+        }
         let of_mesh = |mesh: usize| Some(opts.meshes.get(mesh)?.part);
         let (shared_nets, nets) = nets::share(&opts.nets, &own, &drawn, of_mesh);
         Ok(Self {
@@ -458,12 +468,16 @@ impl<'a, 'b> Split<'a, 'b> {
                 face_names: opts.face_names.clone(),
                 occurrence_styles: Vec::new(),
                 meshes: Vec::new(),
+                scans: Vec::new(),
+                max_scan_points: opts.max_scan_points,
                 ids: Ids::default(),
                 drawn: opts.drawn.clone(),
                 nets: Vec::new(),
             },
             occurrence_styles: &opts.occurrence_styles,
             meshes: &opts.meshes,
+            scans: &opts.scans,
+            clouds,
             drawn,
             external,
             views,
@@ -483,6 +497,7 @@ impl<'a, 'b> Split<'a, 'b> {
                 None => Some(&self.shared),
             },
             meshes: self.drawn.get(&file).map_or(&[], Vec::as_slice),
+            scans: self.clouds.get(&file).map_or(&[], Vec::as_slice),
         }
     }
 
@@ -496,7 +511,9 @@ impl<'a, 'b> Split<'a, 'b> {
         let ids = held.ids.map_or_else(Ids::default, |s| s.ids.clone());
         let meshes = held.meshes.iter().filter_map(|&k| self.meshes.get(k));
         let own = self.opts.clone().named(name).identifying(ids);
+        let scans = held.scans.iter().filter_map(|&k| self.scans.get(k));
         own.with_meshes(meshes.cloned())
+            .with_scans(scans.cloned(), self.opts.max_scan_points)
     }
 
     /// The part `pi` alone, as its file `name` has it, and that file's options.
@@ -512,6 +529,9 @@ impl<'a, 'b> Split<'a, 'b> {
         }
         for m in &mut own.meshes {
             m.part = 0;
+        }
+        for s in &mut own.scans {
+            s.part = 0;
         }
         own.drawn.retain(|d| d.part == pi);
         for d in &mut own.drawn {
@@ -565,6 +585,7 @@ struct Held<'s> {
     ids: Option<&'s Share>,
     /// The place of each mesh.
     meshes: &'s [usize],
+    scans: &'s [usize],
 }
 
 impl Held<'_> {
@@ -576,9 +597,16 @@ impl Held<'_> {
         self.meshes.get(k).copied().unwrap_or(k)
     }
 
+    fn scan(&self, k: usize) -> usize {
+        self.scans.get(k).copied().unwrap_or(k)
+    }
+
     /// Puts all that is said of the file in place.
     fn place_all(&self, w: &mut Written) {
         self.place(&mut w.needing, &mut w.omitted);
+        for (k, _) in &mut w.scans {
+            *k = self.scan(*k);
+        }
         for (k, _) in &mut w.meshes {
             *k = self.mesh(*k);
         }
@@ -586,13 +614,16 @@ impl Held<'_> {
 
     fn place(&self, needing: &mut [Need], omitted: &mut [(usize, Omitted)]) {
         for n in needing {
-            if let Element::Id { at } = &mut n.element {
-                *at = self.id(*at);
+            match &mut n.element {
+                Element::Id { at } => *at = self.id(*at),
+                Element::Scan { scan } => *scan = self.scan(*scan),
+                _ => {}
             }
         }
         for (_, o) in omitted {
             match o {
                 Omitted::Id { at, .. } => *at = self.id(*at),
+                Omitted::Scan { scan, .. } => *scan = self.scan(*scan),
                 Omitted::Mesh { mesh, .. }
                 | Omitted::MeshValue {
                     mesh: Some(mesh), ..
@@ -607,6 +638,10 @@ impl Held<'_> {
         match e {
             WriteError::Id { at, cause } => WriteError::Id {
                 at: self.id(at),
+                cause,
+            },
+            WriteError::Scan { scan, cause } => WriteError::Scan {
+                scan: self.scan(scan),
                 cause,
             },
             WriteError::Mesh { mesh, cause } => WriteError::Mesh {

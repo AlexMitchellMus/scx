@@ -37,6 +37,8 @@
 //!   alone or beside the exact bodies they are of and tied to them. None is written unless
 //!   asked for. With validation properties the file states how many triangles a part's have,
 //!   their area with its centroid and their box ([`MeshValidation`]).
+//! - **Scans.** [Plain point clouds](WriteOptions::with_scans) follow their part's
+//!   placements. Their coordinates stay local. They need AP242 edition 2 or later.
 //! - **Composite parts.** [`write_composite`] takes the layers of the parts beside them: laminate
 //!   tables, plies, cores, materials and fibre directions ([`composite`]).
 //!
@@ -76,6 +78,7 @@ mod mesh;
 mod nets;
 mod pmi;
 mod provenance;
+mod scan;
 mod style;
 mod topology;
 mod validation;
@@ -113,6 +116,7 @@ pub use ids::{Identifier, Ids, PRACTICE, Target};
 pub use mesh::{Mesh, MeshCause, MeshFace};
 pub use nets::{KeptNets, NetPlace, NewItem, Unnamed, WrittenNet, WrittenNets};
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
+pub use scan::{Scan, ScanCause};
 pub use style::{BadColour, Colour, OccurrenceStyle, StyleFault, style};
 pub use topology::{Layout, Piece, layout, sheet};
 pub use validation::Validation;
@@ -144,7 +148,8 @@ pub enum ContextUncertainty {
 /// ([`IdCause`]); about a net of unused records that does not write or
 /// loses what named it ([`NetCause`]); about a user attribute that does not write ([`AttributeCause`]); about a mesh
 /// of a body that meets a limit of the file ([`Omitted::Mesh`]); and about a piece of drawn PMI
-/// ([`drawn::DrawnCause`]). A fault in a body or a mesh refuses the file in either case.
+/// ([`drawn::DrawnCause`]). A scan left out of edition 1 is reported in [`Omitted::Scan`].
+/// A fault in a body, mesh or scan refuses the file in either case.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OnUnwritable {
@@ -157,10 +162,10 @@ pub enum OnUnwritable {
     /// the file asks for [`Refuse`](Self::Refuse).
     #[default]
     LeaveOut,
-    /// Refuse the whole file with the first such record, mesh, piece of drawn PMI, identifier, net or
+    /// Refuse the whole file with the first such record, mesh, scan, piece of drawn PMI, identifier, net or
     /// attribute, also a record that writes but does not keep a rule of the schema
     /// ([`Omitted::Rule`]), and a record's check that the edition named does not hold though the
-    /// record itself does ([`WriteError::Pmi`], [`WriteError::Mesh`], [`WriteError::Drawn`],
+    /// record itself does ([`WriteError::Pmi`], [`WriteError::Mesh`], [`WriteError::Scan`], [`WriteError::Drawn`],
     /// [`WriteError::Id`], [`WriteError::Net`], [`WriteError::Attribute`]); and also with a dimensioning standard that
     /// has no text of its own ([`WriteError::Standard`]).
     Refuse,
@@ -200,6 +205,11 @@ pub struct WriteOptions {
     /// triangles and faces of all of them have a limit together, taken in this order: a mesh of a
     /// body that is past it is left out and listed ([`Omitted::Mesh`]).
     pub meshes: Vec<Mesh>,
+    /// Plain scans attached to parts, empty by default.
+    pub scans: Vec<Scan>,
+    /// Total samples allowed across all scans, initially zero. The reader's
+    /// [limit](crate::tessellated::MAX_CLOUD_POINTS) also applies.
+    pub max_scan_points: usize,
     /// The persistent identifiers the file carries, none by default. They need edition 4 of
     /// AP242, so with one handed in that writes and no [`edition`](Self::edition) named the file
     /// is in that one. One that does not write, or that the edition named does not hold, is left out and
@@ -247,6 +257,8 @@ impl Default for WriteOptions {
             face_names: Vec::new(),
             occurrence_styles: Vec::new(),
             meshes: Vec::new(),
+            scans: Vec::new(),
+            max_scan_points: 0,
             ids: Ids::default(),
             drawn: Vec::new(),
             nets: Vec::new(),
@@ -277,7 +289,7 @@ impl WriteOptions {
         self
     }
 
-    /// These options with the file refused where a PMI record, a mesh, an identifier, a net or a
+    /// These options with the file refused where a PMI record, a mesh, a scan, an identifier, a net or a
     /// user attribute does not write, or the edition named does not hold a record's check
     /// ([`OnUnwritable::Refuse`]). A
     /// figure that could not be measured is still only reported ([`Written::omitted`]).
@@ -308,6 +320,17 @@ impl WriteOptions {
     #[must_use]
     pub fn with_meshes(mut self, meshes: impl IntoIterator<Item = Mesh>) -> Self {
         self.meshes.extend(meshes);
+        self
+    }
+
+    /// Add `scans` and set the budget for all scans together to `max_points`.
+    /// A shared scan counts once, however many times its part is placed.
+    /// Edition 1 leaves each out with a report. It refuses the write in strict mode
+    /// or if no other geometry would remain.
+    #[must_use]
+    pub fn with_scans(mut self, scans: impl IntoIterator<Item = Scan>, max_points: usize) -> Self {
+        self.scans.extend(scans);
+        self.max_scan_points = max_points;
         self
     }
 
@@ -534,6 +557,8 @@ pub struct Written {
     /// Each mesh written, by its index in [`WriteOptions::meshes`], and its
     /// `TESSELLATED_SOLID` or `TESSELLATED_SHELL`.
     pub meshes: Vec<(usize, u64)>,
+    /// Each scan by its index in [`WriteOptions::scans`] and its `POINT_CLOUD_DATASET`.
+    pub scans: Vec<(usize, u64)>,
     /// The edges, vertices and procedural faces (their nets' gaps, PF1477) written whose
     /// accuracy is worse than the resolution.
     pub accuracies: Vec<EntityAccuracy>,
@@ -543,7 +568,8 @@ pub struct Written {
     pub mesh_validation: Vec<MeshValidation>,
     /// What was left out and which written records depart from schema rules, each with the
     /// index of its part and why. The user attributes of all parts come first. Then, for a part,
-    /// its meshes ([`Omitted::Mesh`]), then that none of its PMI is ([`Omitted::WholePmi`]), then each
+    /// its scans and meshes ([`Omitted::Scan`], [`Omitted::Mesh`]), then that none of its PMI is
+    /// ([`Omitted::WholePmi`]), then each
     /// record in the order the writer comes to them (datums, dimensions, datum targets,
     /// tolerances), the sets of datum targets that got smaller, the records in the file that do
     /// not keep a rule of the schema ([`Omitted::Rule`]), the modifiers their records are written
@@ -681,6 +707,13 @@ pub enum Omitted {
     WholePmi {
         /// How many records it was given.
         records: usize,
+    },
+    /// A scan the named edition cannot hold.
+    Scan {
+        /// Its index in [the scans](WriteOptions::scans).
+        scan: usize,
+        /// Why.
+        cause: ScanCause,
     },
     /// A mesh of a body ([`Mesh::body`]) that meets a limit of the file
     /// ([`MeshCause::TooFar`], [`MeshCause::TooMany`]). The body is in the file.
@@ -1059,8 +1092,9 @@ fn first_of_each(written: &[(FaceId, u64)], asked: bool) -> BTreeMap<FaceId, u64
 /// # Errors
 ///
 /// [`WriteError`]: nothing to write, a bad child or a cycle, a body the file has no form for
-/// (a procedural surface, a shell of wires), an instance the exchange structure refuses, only
-/// with [`OnUnwritable::Refuse`] a PMI record or a piece of drawn PMI that does not write, or
+/// (a procedural surface, a shell of wires), a faulty or over-budget scan, an instance the
+/// exchange structure refuses, only
+/// with [`OnUnwritable::Refuse`] a scan, PMI record or piece of drawn PMI that does not write, or
 /// `cx.stop` set before the last part and its validation properties were done.
 pub fn write(
     parts: &[Part<'_>],
@@ -1240,19 +1274,30 @@ fn instances(
         .filter(|&i| reach.get(i).copied().unwrap_or(false))
         .collect();
     let drawn = mesh::check(&opts.meshes, parts, &reach, opts.unwritable)?;
+    let scans = scan::check(opts, &reach)?;
     let has_construction = order
         .iter()
         .filter_map(|&i| parts.get(i))
         .any(|p| !p.construction.is_empty());
-    if !has_construction
+    let no_other_geometry = !has_construction
+        && external.is_empty()
+        && drawn.kept.is_empty()
         && !order
             .iter()
             .filter_map(|&i| parts.get(i))
-            .any(|p| !p.curves.is_empty() || p.bodies.iter().any(|b| b.body.faces().len() > 0))
-        && external.is_empty()
-        && drawn.kept.is_empty()
-    {
+            .any(|p| !p.curves.is_empty() || p.bodies.iter().any(|b| b.body.faces().len() > 0));
+    if no_other_geometry && scans.is_empty() {
         return Err(WriteError::Nothing);
+    }
+    let scan_edition = ScanCause::Edition { first: scan::FIRST };
+    if (refuse || no_other_geometry)
+        && opts.edition == EditionChoice::Named(Ap242Edition::First)
+        && let Some(&scan) = scans.values().flatten().min()
+    {
+        return Err(WriteError::Scan {
+            scan,
+            cause: scan_edition,
+        });
     }
     // A material's density is refused before anything is written (the pin's
     // `ExportError::Material`).
@@ -1318,6 +1363,9 @@ fn instances(
         }
     };
     let mut needs = Needs::default();
+    for &scan in scans.values().flatten() {
+        needs.add(Element::Scan { scan }, scan::FIRST);
+    }
     let mut held: BTreeMap<usize, pmi::Held<'_>> = BTreeMap::new();
     for &pi in &order {
         if let Some(p) = parts.get(pi) {
@@ -1507,6 +1555,7 @@ fn instances(
         edges: vec![Vec::new(); n],
         vertices: vec![Vec::new(); n],
         meshes: Vec::new(),
+        scans: Vec::new(),
         accuracies: Vec::new(),
         validation: Vec::new(),
         mesh_validation: Vec::new(),
@@ -1747,6 +1796,22 @@ fn instances(
         // Only body representations can be named by the body's items and their PMI.
         let [solid, sheet, _] = reps;
         let reps = [solid, sheet];
+        if let Some(indices) = scans.get(&pi) {
+            if taken.holds(scan::FIRST) {
+                out.scans
+                    .extend(scan::write(&mut w, &opts.scans, indices, &name, srep, ctx)?);
+            } else {
+                out.omitted.extend(indices.iter().map(|&scan| {
+                    (
+                        pi,
+                        Omitted::Scan {
+                            scan,
+                            cause: scan_edition,
+                        },
+                    )
+                }));
+            }
+        }
         let meshes = mesh::write(
             &mut w,
             &opts.meshes,
@@ -2188,7 +2253,7 @@ fn instances(
         Element::Net { at } => !nets.holds(at),
         // A check is asked for only where the record is in the file. An identifier that is left
         // out asked for no edition, or for one the file is not in.
-        Element::Check { .. } | Element::Id { .. } => false,
+        Element::Check { .. } | Element::Id { .. } | Element::Scan { .. } => false,
     });
     Ok((out, w))
 }
