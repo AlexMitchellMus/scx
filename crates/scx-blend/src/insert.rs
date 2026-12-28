@@ -12405,10 +12405,13 @@ fn clear_of_walls(
     let stop = cx.stop;
     let before = budget.used();
     // each chain's walls, of the body given
-    let mut asked: Vec<(&crate::plan::Planned, BTreeSet<FaceId>)> = Vec::new();
+    let mut asked: Vec<(usize, &crate::plan::Planned, BTreeSet<FaceId>)> = Vec::new();
     let mut left = None;
-    for one in plan.chains().iter().filter(|c| chord_ask(asks, c.ask())) {
+    for (i, one) in plan.chains().iter().enumerate() {
         spend(budget, stop)?;
+        if !chord_ask(asks, one.ask()) {
+            continue;
+        }
         let mut walls = BTreeSet::new();
         for run in one.trace().into_iter().flat_map(crate::Trace::runs) {
             spend(budget, stop)?;
@@ -12425,7 +12428,7 @@ fn clear_of_walls(
             }
         }
         if !walls.is_empty() || one.chain().is_closed() {
-            asked.push((one, walls));
+            asked.push((i, one, walls));
         }
     }
     if asked.is_empty() {
@@ -12436,8 +12439,18 @@ fn clear_of_walls(
     let kept = (made.done.changes.faces).kept_index(|_| spend(budget, stop))?;
     // the made faces are left out: their crossings of each other are the room check's
     let mine: BTreeSet<FaceId> = made.made.iter().map(MadeFace::face).collect();
+    // the chain that runs over each edge: a face is asked for its own chain's walls, not for
+    // those another chain of the ask was held at (its own supports among them). A face whose
+    // edge no chain runs over is asked for every chain's
+    let mut over: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for (i, one) in plan.chains().iter().enumerate() {
+        for l in one.chain().links() {
+            spend(budget, stop)?;
+            over.extend(l.pieces().iter().map(|e| (e, i)));
+        }
+    }
     let mut pairs: Vec<(FaceId, FaceId)> = Vec::new();
-    for (one, walls) in asked {
+    for (i, one, walls) in asked {
         let mut here: BTreeSet<FaceId> = BTreeSet::new();
         for w in walls {
             spend(budget, stop)?;
@@ -12456,6 +12469,9 @@ fn clear_of_walls(
         }
         for m in made.made.iter().filter(|m| m.ask() == one.ask()) {
             spend(budget, stop)?;
+            if over.get(&m.edge()).is_some_and(|&c| c != i) {
+                continue;
+            }
             let Some(bx) = out.face(m.face()).and_then(scx_brep::Face::bounding_box) else {
                 continue;
             };
