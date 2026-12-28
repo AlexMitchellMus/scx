@@ -21,8 +21,10 @@ use scx_blend::{
     BlendAsk, BlendEnd, Blended, EdgeExtension, EndAt, EndChoice, EndStyle, EndsNow, EndsShown,
     FlatEnd, SquareEnd,
 };
-use scx_brep::{Entity, FaceSide, Origins};
+use scx_brep::{Changes, Entity, FaceSide, KeptIndex, Origins};
+use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Vec3;
+use std::collections::btree_map::Entry;
 
 /// The flat ends of the blend `c` of `body`.
 pub(super) fn of(body: &Brep, c: &Carried, cx: &Cx<'_>) -> Result<Vec<FlatEnd>, OffsetError> {
@@ -511,109 +513,188 @@ fn options() -> scx_blend::BlendOptions {
 }
 
 /// The faces at the corners of `end` that are not the blend's own: what it stands on, and what the
-/// blend stopped at.
-fn around(body: &Brep, end: &SquareEnd) -> BTreeSet<FaceId> {
-    let uses = body
-        .face(end.face)
+/// blend stopped at. One unit an edge and a fin looked at.
+fn around(
+    body: &Brep,
+    end: &SquareEnd,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<FaceId>, OffsetError> {
+    let mut out = BTreeSet::new();
+    let uses = body.face(end.face).into_iter();
+    for u in uses.flat_map(scx_brep::Face::uses) {
+        for v in [u.edge().start(), u.edge().end()] {
+            for e in v.edges() {
+                looked(budget, 1, stop)?;
+                for fin in e.fins() {
+                    looked(budget, 1, stop)?;
+                    if fin.face != end.blend && end.faces().all(|x| x != fin.face) {
+                        out.insert(fin.face);
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `work` units of a walk, and the stop.
+fn looked(budget: &mut Budget, work: usize, stop: &Stop) -> Result<(), OffsetError> {
+    stop.check().map_err(|_| OffsetError::Stopped)?;
+    (budget.charge(work as u64)).map_err(|_| OffsetError::Exhausted)
+}
+
+/// Which old end is which new one, from the new ends each old one may be, with what they share with
+/// it: the one that shares the most. None where two share as much, and none for a new end that is the
+/// best of two old ones: nothing tells which it is.
+fn decided<S: Ord + Copy>(may_be: &[Vec<(usize, S)>]) -> Vec<Option<usize>> {
+    let best = |of: &Vec<(usize, S)>| {
+        let most = of.iter().map(|&(_, s)| s).max()?;
+        let mut at = of.iter().filter(|&&(_, s)| s == most);
+        match (at.next(), at.next()) {
+            (Some(&(n, _)), None) => Some(n),
+            _ => None,
+        }
+    };
+    let chosen: Vec<Option<usize>> = may_be.iter().map(best).collect();
+    let mut claims: BTreeMap<usize, usize> = BTreeMap::new();
+    for &n in chosen.iter().flatten() {
+        *claims.entry(n).or_default() += 1;
+    }
+    chosen
         .into_iter()
-        .flat_map(scx_brep::Face::uses);
-    uses.flat_map(|u| [u.edge().start(), u.edge().end()])
-        .flat_map(|v| v.edges().flat_map(|e| e.fins().map(|n| n.face)))
-        .filter(|f| *f != end.blend && end.faces().all(|x| x != *f))
+        .map(|n| n.filter(|n| claims.get(n) == Some(&1)))
         .collect()
 }
 
 /// Names each square end of `out`, and its edges, for the one it was on `body`: that of the same
 /// blend made again, facing the same way, and where two do, the one at the same stop, or with the most
-/// of its faces around it. Gives the square ends of the blends made again, which are no blends themselves.
+/// of its faces around it ([`decided`]). Gives the square ends of the blends made again, which are no
+/// blends themselves.
 ///
 /// # Errors
 ///
 /// [`BlendWhy::FoldsBack`] for a blend made again whose new end leaves a face folded back on itself.
+/// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`]: every walk is on the operation's budget,
+/// the changes read once.
 pub(super) fn name_square<K>(
     body: &Brep,
     carried: &[Carried],
     new: &[(FaceId, Vec<FaceId>)],
     out: &mut Done<K>,
-    cx: &Cx<'_>,
+    (budget, stop): (&mut Budget, &Stop),
 ) -> Result<BTreeSet<FaceId>, OffsetError> {
     let made: Vec<FaceId> = new.iter().map(|(f, _)| *f).collect();
-    let now =
-        scx_blend::square_ends_of(&out.body, &made, &mut cx.budget(), cx.stop).map_err(spent)?;
+    let now = scx_blend::square_ends_of(&out.body, &made, budget, stop).map_err(spent)?;
+    if now.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let index = (out.changes.faces).kept_index(|n| looked(budget, n, stop))?;
+    let mut beside: BTreeMap<usize, BTreeSet<FaceId>> = BTreeMap::new();
+    let mut olds: Vec<SquareEnd> = Vec::new();
+    let mut may_be: Vec<Vec<(usize, (usize, usize))>> = Vec::new();
     for c in carried {
-        let was = square(body, c, cx)?;
-        let ours = |end: &&SquareEnd| {
-            new.iter()
-                .any(|(f, of)| *f == end.blend && of.contains(&c.face))
-        };
-        if (now.iter().filter(ours)).any(|end| scx_blend::folds_back(&out.body, end)) {
-            return Err(unsupported(c.face, BlendWhy::FoldsBack));
+        let ours: Vec<(usize, &SquareEnd)> = (now.iter().enumerate())
+            .filter(|(_, end)| {
+                new.iter()
+                    .any(|(f, of)| *f == end.blend && of.contains(&c.face))
+            })
+            .collect();
+        for (_, end) in &ours {
+            if scx_blend::folds_back(&out.body, end, budget, stop).map_err(spent)? {
+                return Err(unsupported(c.face, BlendWhy::FoldsBack));
+            }
         }
+        if c.supports[0] == c.supports[1] {
+            continue;
+        }
+        let was = scx_blend::square_ends(body, c.face, c.supports, budget, stop).map_err(spent)?;
         for old in was {
-            let mut on: Vec<&SquareEnd> = now
-                .iter()
-                .filter(ours)
-                .filter(|n| n.away.dot(old.away) > 0.0)
+            if olds.iter().any(|o| o.face == old.face) {
+                continue;
+            }
+            let on: Vec<(usize, &SquareEnd)> = (ours.iter().copied())
+                .filter(|(_, n)| n.away.dot(old.away) > 0.0)
                 .collect();
-            if on.len() > 1 {
+            let mut shared = Vec::new();
+            if let &[(i, _)] = on.as_slice() {
+                shared.push((i, (0, 0)));
+            } else if !on.is_empty() {
                 // both ends of a wide round on a long arc lean the same way, at different walls
-                let now_on = |f: &FaceId| out.changes.faces.kept(*f);
-                let by: BTreeSet<FaceId> = around(body, &old).iter().flat_map(now_on).collect();
-                let on_it: BTreeSet<FaceId> = old.supports.iter().flat_map(now_on).collect();
-                // the stop tells before the supports, which the two may share
-                let shared = |n: &SquareEnd| {
-                    let at = around(&out.body, n);
+                let at_old = around(body, &old, budget, stop)?;
+                let by: BTreeSet<FaceId> = at_old.iter().flat_map(|&f| index.of(f)).collect();
+                let on_it: BTreeSet<FaceId> =
+                    (old.supports.iter()).flat_map(|&f| index.of(f)).collect();
+                for (i, n) in on {
+                    if let Entry::Vacant(at) = beside.entry(i) {
+                        at.insert(around(&out.body, n, budget, stop)?);
+                    }
+                    let Some(at) = beside.get(&i) else { continue };
+                    looked(budget, at.len(), stop)?;
                     let both = at.intersection(&by);
+                    // the stop tells before the supports, which the two may share
                     let stops = both
                         .clone()
                         .filter(|f| !on_it.contains(*f) && !n.supports.contains(*f));
-                    (stops.count(), both.count())
-                };
-                let most = on.iter().map(|n| shared(n)).max();
-                on.retain(|n| Some(shared(n)) == most);
-            }
-            let &[end] = on.as_slice() else {
-                continue;
-            };
-            let edges = same_edges(body, out, (&old, end));
-            let faces = &mut out.changes.faces;
-            let last = old.over.zip(end.over);
-            for (from, to) in std::iter::once((old.face, end.face)).chain(last) {
-                if let Some((_, origins)) = faces.created.iter_mut().find(|(f, _)| *f == to) {
-                    *origins = Origins::new(vec![Origin::Face(from)]);
+                    shared.push((i, (stops.count(), both.count())));
                 }
-                faces.split.retain_mut(|split| {
-                    if split.from != from {
-                        split.pieces.retain(|&f| f != to);
-                    }
-                    split.pieces.len() >= 2
-                });
             }
-            for (e, origins) in &mut out.changes.edges.created {
-                if let Some(&(_, from)) = edges.iter().find(|(x, _)| x == e) {
-                    *origins = Origins::new(vec![Origin::Edge(from)]);
+            olds.push(old);
+            may_be.push(shared);
+        }
+    }
+    // every match before any name is written: the names are read from the changes
+    let mut named = Vec::new();
+    for (old, to) in olds.iter().zip(decided(&may_be)) {
+        if let Some(end) = to.and_then(|i| now.get(i)) {
+            let edges = same_edges((body, old), (&out.body, end), &index, (&mut *budget, stop))?;
+            named.push((old, end, edges));
+        }
+    }
+    for (old, end, edges) in named {
+        let faces = &mut out.changes.faces;
+        let last = old.over.zip(end.over);
+        for (from, to) in std::iter::once((old.face, end.face)).chain(last) {
+            if let Some((_, origins)) = faces.created.iter_mut().find(|(f, _)| *f == to) {
+                *origins = Origins::new(vec![Origin::Face(from)]);
+            }
+            faces.split.retain_mut(|split| {
+                if split.from != from {
+                    split.pieces.retain(|&f| f != to);
                 }
+                split.pieces.len() >= 2
+            });
+        }
+        for (e, origins) in &mut out.changes.edges.created {
+            if let Some(&(_, from)) = edges.iter().find(|(x, _)| x == e) {
+                *origins = Origins::new(vec![Origin::Edge(from)]);
             }
         }
     }
     Ok(now.iter().flat_map(SquareEnd::faces).collect())
 }
 
-/// The edges of the square end `now` of `out`, its last piece's among them, each with the edge of
-/// `old` on `body` it is: with the blend, or with what the same face became, where one edge alone is.
-fn same_edges<K>(
-    body: &Brep,
-    out: &Done<K>,
-    (old, now): (&SquareEnd, &SquareEnd),
-) -> Vec<(EdgeId, EdgeId)> {
-    let beside = |b: &Brep, end: FaceId| -> Vec<(EdgeId, FaceId)> {
-        let uses = b.face(end).into_iter().flat_map(scx_brep::Face::uses);
-        uses.flat_map(|u| {
+/// The edges of the square end `now`, its last piece's among them, each with the edge of `old` it is:
+/// with the blend, or with what the same face became (`index`), where one edge alone is.
+fn same_edges(
+    (body, old): (&Brep, &SquareEnd),
+    (after, now): (&Brep, &SquareEnd),
+    index: &KeptIndex<FaceId>,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Vec<(EdgeId, EdgeId)>, OffsetError> {
+    let mut beside = |b: &Brep, end: FaceId| -> Result<Vec<(EdgeId, FaceId)>, OffsetError> {
+        let mut out = Vec::new();
+        for u in b.face(end).into_iter().flat_map(scx_brep::Face::uses) {
             let e = u.edge();
-            e.fins().map(|n| (e.id(), n.face)).collect::<Vec<_>>()
-        })
-        .filter(|&(_, f)| f != end)
-        .collect()
+            looked(budget, 1, stop)?;
+            for fin in e.fins() {
+                looked(budget, 1, stop)?;
+                if fin.face != end {
+                    out.push((e.id(), fin.face));
+                }
+            }
+        }
+        Ok(out)
     };
     // the blend's own faces, told by their place in it and not by a name
     let own = |end: &SquareEnd, f: FaceId| -> Option<usize> {
@@ -621,14 +702,13 @@ fn same_edges<K>(
             .iter()
             .position(|&x| x == Some(f))
     };
-    let mut out_of = Vec::new();
+    let mut out_of: Vec<(EdgeId, EdgeId)> = Vec::new();
     let last = old.over.zip(now.over);
     for (from, to) in std::iter::once((old.face, now.face)).chain(last) {
-        let was = beside(body, from);
-        for (e, g) in beside(&out.body, to) {
+        let was = beside(body, from)?;
+        for (e, g) in beside(after, to)? {
             let mut same = was.iter().filter(|&&(_, h)| {
-                own(now, g) == own(old, h)
-                    && (own(now, g).is_some() || out.changes.faces.kept(h).contains(&g))
+                own(now, g) == own(old, h) && (own(now, g).is_some() || index.of(h).any(|x| x == g))
             });
             if let (Some(&(o, _)), None) = (same.next(), same.next())
                 && !out_of.iter().any(|&(x, _)| x == e)
@@ -637,5 +717,107 @@ fn same_edges<K>(
             }
         }
     }
-    out_of
+    Ok(out_of)
+}
+
+/// Whether a blend made again of `asks` passed the face it ought to stop at and took the edge beyond
+/// it too, one that was sharp on `body` beside it: the asked edge, and that one on the body `moved`.
+/// The two follow each other on a support with the stop's edge between them. All of the two is gone
+/// from the support then, and the support is still there: a round that takes a whole narrow face
+/// passes its far edge, and is meant to.
+///
+/// `before` leads from `body` to `moved`, and `after` is the blend, `made` its faces.
+pub(super) fn onto_next<K>(
+    (body, carried): (&Brep, &[Carried]),
+    (moved, before): (&Brep, &Changes),
+    asks: &[BlendAsk],
+    (after, made): (&Done<K>, &[(FaceId, Vec<FaceId>)]),
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Option<(EdgeId, EdgeId)>, OffsetError> {
+    let asked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let mut next = Vec::new();
+    for e in asked.iter().filter_map(|&e| moved.edge(e)) {
+        let on: BTreeSet<FaceId> = e.fins().map(|n| n.face).collect();
+        for v in [e.start(), e.end()] {
+            for s in v.edges() {
+                looked(budget, 1, stop)?;
+                if asked.contains(&s.id()) {
+                    continue;
+                }
+                let far = if s.start().id() == v.id() {
+                    s.end()
+                } else {
+                    s.start()
+                };
+                for f in s.fins().map(|n| n.face).filter(|f| on.contains(f)) {
+                    for n in far.edges() {
+                        looked(budget, 1 + n.fins().len(), stop)?;
+                        let beyond = n.id() != s.id()
+                            && !asked.contains(&n.id())
+                            && n.fins().any(|x| x.face == f)
+                            && !n.fins().any(|x| x.face != f && on.contains(&x.face));
+                        if beyond {
+                            next.push((e.id(), s.id(), n.id(), f));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if next.is_empty() {
+        return Ok(None);
+    }
+    let faces = (after.changes.faces).kept_index(|n| looked(budget, n, stop))?;
+    let edges = (after.changes.edges).kept_index(|n| looked(budget, n, stop))?;
+    let blends: BTreeSet<FaceId> = made.iter().map(|(f, _)| *f).collect();
+    // nothing of the edge `x` is left on the support `f`: a rail of the blend is none of it
+    let mut gone = |x: EdgeId, f: FaceId| -> Result<bool, OffsetError> {
+        for e in edges.of(x).filter_map(|x| after.body.edge(x)) {
+            looked(budget, 1 + e.fins().len(), stop)?;
+            let on = e.fins().any(|n| faces.of(f).any(|g| g == n.face));
+            if on && !e.fins().any(|n| blends.contains(&n.face)) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    let mut passed = Vec::new();
+    for (e, s, n, f) in next {
+        let stays = faces.of(f).any(|g| after.body.face(g).is_some());
+        if stays && gone(s, f)? && gone(n, f)? {
+            passed.push((e, n));
+        }
+    }
+    if passed.is_empty() {
+        return Ok(None);
+    }
+    // an edge the blends had taken already on `body` is theirs
+    let was = (before.edges).kept_index(|n| looked(budget, n, stop))?;
+    let taken: BTreeSet<FaceId> = carried.iter().map(|c| c.face).collect();
+    let mut sharp = BTreeSet::new();
+    for e in body.edges() {
+        looked(budget, 1 + e.fins().len(), stop)?;
+        if !e.fins().any(|n| taken.contains(&n.face)) {
+            sharp.extend(was.of(e.id()));
+        }
+    }
+    Ok(passed.into_iter().find(|(_, n)| sharp.contains(n)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decided;
+
+    /// Two old ends whose best new end is the same one: neither is named, whichever comes first, and a
+    /// third keeps its own. Two that share as much are none either.
+    #[test]
+    fn a_new_end_two_old_ones_claim_is_left_unnamed() {
+        let both = [vec![(0, 3), (1, 1)], vec![(0, 2), (1, 1)], vec![(2, 1)]];
+        assert_eq!(decided(&both), [None, None, Some(2)]);
+        let turned = [both[2].clone(), both[1].clone(), both[0].clone()];
+        assert_eq!(decided(&turned), [Some(2), None, None]);
+        let tie = [vec![(0, 2), (1, 2)], vec![(1, 5), (0, 2)]];
+        assert_eq!(decided(&tie), [None, Some(1)]);
+        assert_eq!(decided::<u8>(&[vec![]]), [None]);
+    }
 }

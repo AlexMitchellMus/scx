@@ -326,3 +326,66 @@ fn a_turn_that_would_fold_the_wall_back_is_refused() {
     let built = turn(1e-4, cx).unwrap();
     valid(&built, cx);
 }
+
+/// Two arcs of a drum's foot with a stop between them that reaches 0.125 into the drum, one wall
+/// turned by a hair. Made again, a round of 0.8 on either arc passes in front of the stop and takes the
+/// other arc too, which nobody picked: refused by name. Smaller rounds end at the stop, and so do
+/// wider ones.
+#[test]
+fn a_turn_whose_round_would_pass_the_stop_onto_the_next_arc_is_refused() {
+    use scx_brep::op::{NoTrace, Proofs, Settings};
+    use scx_offset::{BlendWhy, OffsetError, OffsetUnsupported};
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        let (doc, stop, mut s) = (Document::default(), Stop::new(), Scratch::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut s, &stop, &NoTrace);
+        let stock = blank(0.12, cx);
+        for right in [true, false] {
+            let arc = stock
+                .edges()
+                .find(|e| {
+                    let EdgeShape::Curve { curve, interval } = e.shape() else {
+                        return false;
+                    };
+                    let p = curve.point(interval.mid());
+                    matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
+                        && p.z < -5.
+                        && p.y > 5.
+                        && (p.x > 0.) == right
+                })
+                .unwrap();
+            let wall = arc
+                .fins()
+                .map(|f| f.face)
+                .find(|f| matches!(stock.face(*f).unwrap().surface(), Surface::Cylinder(_)))
+                .unwrap();
+            for (r, passes) in [(0.49, false), (0.8, true), (1.5, false)] {
+                let ask = BlendAsk {
+                    edges: vec![arc.id()],
+                    size: Size::Radius(mm(r)),
+                    section: Section::Circle,
+                };
+                let b = scx_blend::blend(&stock, &[ask], cx).unwrap().done.body;
+                let by = Motion::Rotate {
+                    point: Point3::ORIGIN,
+                    axis: Vec3::X.normalized().unwrap(),
+                    angle: 0.008,
+                };
+                let turned = direct::move_faces(&b, &[wall], by, cx);
+                if passes {
+                    let why = turned.map(|_| ()).unwrap_err();
+                    let named = matches!(
+                        why,
+                        OffsetError::Unsupported(OffsetUnsupported::Blend {
+                            why: BlendWhy::RunsOn { .. },
+                            ..
+                        })
+                    );
+                    assert!(named, "{right} {r} {proofs:?} {why:?}");
+                } else {
+                    valid(&turned.unwrap().body, cx);
+                }
+            }
+        }
+    }
+}

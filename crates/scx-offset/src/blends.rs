@@ -3849,10 +3849,24 @@ fn rebuild<K>(
             let of = edges.iter().filter_map(|e| owners.get(e)).flatten();
             new.push((*f, of.copied().collect()));
         }
+        let next = flat_end::onto_next(
+            (body, carried),
+            (&moved, &changes),
+            &blend_asks,
+            (&done, &new),
+            (&mut budget, cx.stop),
+        )?;
+        if let Some((asked, edge)) = next {
+            let whose = owners.get(&asked).or_else(|| stretched.get(&asked));
+            let whose = whose.and_then(|of| of.first().copied());
+            if let Some(face) = whose.or_else(|| carried.first().map(|c| c.face)) {
+                return Err(unsupported(face, BlendWhy::RunsOn { edge }));
+            }
+        }
         let mut out = Done::new(moved, changes, report).then(done.kind());
         // first, so that a flat end stands as its own in the check of the cuts
         flat_end::name(body, carried, &new, &mut out, cx)?;
-        let ends = flat_end::name_square(body, carried, &new, &mut out, cx)?;
+        let ends = flat_end::name_square(body, carried, &new, &mut out, (&mut budget, cx.stop))?;
         let before = budget.used();
         let held = cuts::held(
             body,

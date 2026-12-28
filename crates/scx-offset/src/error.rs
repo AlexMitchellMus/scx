@@ -522,6 +522,9 @@ pub enum BlendWhy {
     /// the blend made again would round past that stretch, onto an edge that was never
     /// picked. Where the cut is made, the blend goes back on its own stretch and ends against
     /// the sharp edge with a flat end wall.
+    ///
+    /// Also where the blend made again passes a narrow stop at its end and takes the sharp edge
+    /// beyond it, `edge` (row `PF10396`).
     RunsOn {
         /// The edge of the offset body the round would run on along.
         edge: EdgeId,

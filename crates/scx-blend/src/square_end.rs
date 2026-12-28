@@ -47,7 +47,7 @@ use std::collections::BTreeSet;
 
 use scx_bodyq::BodyqError;
 use scx_brep::{Brep, EdgeShape, FaceId, VertexId};
-use scx_curve::Inversion;
+use scx_curve::{Curve, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -173,13 +173,14 @@ fn paid(budget: &mut Budget, stop: &Stop, work: u64) -> Result<(), BodyqError> {
     Ok(budget.charge(work)?)
 }
 
-/// Whether the edge `e` is between the faces `a` and `b`. One unit a fin.
+/// Whether the edge `e` is between the faces `a` and `b`. One unit for the edge and one a fin.
 fn between(
     e: scx_brep::Edge<'_>,
     [a, b]: [FaceId; 2],
     step: &mut Step<'_>,
 ) -> Result<bool, BodyqError> {
     let mut on = [false; 2];
+    step(1)?;
     for fin in e.fins() {
         step(1)?;
         on = [on[0] || fin.face == a, on[1] || fin.face == b];
@@ -190,7 +191,7 @@ fn between(
     Ok(false)
 }
 
-/// Whether `a` and `b` meet in an edge at `v`. One unit a fin looked at.
+/// Whether `a` and `b` meet in an edge at `v`. One unit an edge and a fin looked at, a wire too.
 fn meet_at(
     v: scx_brep::Vertex<'_>,
     on: [FaceId; 2],
@@ -206,7 +207,7 @@ fn meet_at(
 
 /// Whether the blend of `end` runs on under the stop `cuts`: whether its edge on the stop leads from
 /// its foot on the end to its rail on the support `own`. Read from the feet on, so the rest of the
-/// blend's rim costs nothing. One unit an edge of the end and one a fin looked at, misses too.
+/// blend's rim costs nothing. One unit an edge and a fin looked at, misses too.
 fn runs_under(
     body: &Brep,
     end: &SquareEnd,
@@ -325,53 +326,111 @@ fn stops_at(
     Ok(found)
 }
 
-/// Whether a support of the blend folds back along `end`: whether, from the tip, a side of the end and
-/// another edge of the support it stands on run one on the other, within the resolution. The blend then
-/// took the end's side off the support and left the edge it lies on whole, so the support's outline
-/// goes out and back along it, and bounds nothing there.
-#[must_use]
-pub fn folds_back(body: &Brep, end: &SquareEnd) -> bool {
-    let tol = body.resolution().approx().mm();
+/// Whether a support of the blend is seen to fold back along `end`: from the tip, a side of the end and
+/// another edge of the support it stands on run one on the other. The blend then took the end's side
+/// off the support and left the edge it lies on whole, so the support's outline goes out and back
+/// along it, and bounds nothing there.
+///
+/// A screen to refuse by: the middle and the far end of the shorter edge are held to half the
+/// resolution of the longer. That is no proof that they overlap all along.
+///
+/// # Errors
+///
+/// [`BodyqError::Exhausted`] and [`BodyqError::Cancelled`]. One unit an edge and a fin looked at at the
+/// tip, and for each of the two feet the control points of both edges' curves.
+pub fn folds_back(
+    body: &Brep,
+    end: &SquareEnd,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    folds(body, end, &mut |work| paid(budget, stop, work))
+}
+
+/// [`folds_back`], paid by `step`.
+fn folds(body: &Brep, end: &SquareEnd, step: &mut Step<'_>) -> Result<bool, BodyqError> {
     let Some(tip) = body.vertex(end.tip) else {
-        return false;
+        return Ok(false);
     };
-    let on = |e: scx_brep::Edge<'_>, f: FaceId| e.fins().any(|n| n.face == f);
-    let long = |e: scx_brep::Edge<'_>| e.start().point().distance(e.end().point());
-    // the middle and the far end of `short`, on `other`
-    let lies = |short: scx_brep::Edge<'_>, other: scx_brep::Edge<'_>| {
-        let (
-            EdgeShape::Curve { curve, interval },
-            EdgeShape::Curve {
-                curve: c,
-                interval: i,
-            },
-        ) = (short.shape(), other.shape())
-        else {
-            return false;
-        };
-        let far = if short.start().id() == end.tip {
-            interval.max()
+    // each edge at the tip on a support: which, and whether the end is on it too
+    let mut sides = Vec::new();
+    let mut others = Vec::new();
+    for e in tip.edges() {
+        step(1)?;
+        let (mut on, mut of_end) = (Vec::new(), false);
+        for fin in e.fins() {
+            step(1)?;
+            of_end |= fin.face == end.face;
+            if end.supports.contains(&fin.face) {
+                on.push(fin.face);
+            }
+        }
+        if of_end {
+            sides.push((e, on));
         } else {
-            interval.min()
-        };
-        [interval.mid(), far].into_iter().all(|t| {
-            matches!(
-                c.invert(curve.point(t), Some(i)),
-                Ok(Inversion::Inside(foot)) if foot.distance <= tol
-            )
-        })
+            others.push((e, on));
+        }
+    }
+    let long = |e: scx_brep::Edge<'_>| e.start().point().distance(e.end().point());
+    for (side, on) in &sides {
+        for (other, at) in &others {
+            step(1)?;
+            if !on.iter().any(|f| at.contains(f)) {
+                continue;
+            }
+            let (short, whole) = if long(*side) <= long(*other) {
+                (*side, *other)
+            } else {
+                (*other, *side)
+            };
+            if lies_on(body, short, whole, end.tip, step)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the middle of `short` and its end away from `tip` are on `whole`, to half the resolution.
+fn lies_on(
+    body: &Brep,
+    short: scx_brep::Edge<'_>,
+    whole: scx_brep::Edge<'_>,
+    tip: VertexId,
+    step: &mut Step<'_>,
+) -> Result<bool, BodyqError> {
+    let (
+        EdgeShape::Curve { curve, interval },
+        EdgeShape::Curve {
+            curve: along,
+            interval: over,
+        },
+    ) = (short.shape(), whole.shape())
+    else {
+        return Ok(false);
     };
-    tip.edges().filter(|&e| on(e, end.face)).any(|side| {
-        tip.edges()
-            .filter(|&e| !on(e, end.face) && end.supports.iter().any(|&f| on(side, f) && on(e, f)))
-            .any(|e| {
-                if long(side) <= long(e) {
-                    lies(side, e)
-                } else {
-                    lies(e, side)
-                }
-            })
-    })
+    // a look at a net's curve walks its spans
+    let price = |c: &Curve| match c {
+        Curve::Nurbs(net) => net.points().len() as u64,
+        _ => 1,
+    };
+    let tol = body.resolution().approx().mm();
+    let far = if short.start().id() == tip {
+        interval.max()
+    } else {
+        interval.min()
+    };
+    for t in [interval.mid(), far] {
+        step(price(curve) + price(along))?;
+        let on = matches!(
+            along.invert(curve.point(t), Some(over)),
+            Ok(Inversion::Inside(foot)) if foot.distance <= tol
+        );
+        if !on {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The square ends of whichever blends are among `faces`, that stand on none of `faces` themselves:
@@ -1000,6 +1059,37 @@ mod tests {
         let on = (side(100), side(50));
         let cost = ends_early(|step| runs_under(&b, &rim, on, step), false);
         assert!(cost < 40, "{cost}");
+    }
+
+    /// The screen for a support that folds back pays for each edge and fin at the tip, a miss as well.
+    #[test]
+    fn the_screen_for_a_fold_is_paid_and_stopped() {
+        let n = 60;
+        let mut at = vec![[0.0, 0.0, 30.0]];
+        at.extend((0..n).map(|i| {
+            let (s, c) =
+                scx_num::fmath::sin_cos(core::f64::consts::TAU * f64::from(i) / f64::from(n));
+            [50.0 * c, 50.0 * s, 0.0]
+        }));
+        let n = at.len() - 1;
+        let next = |i: usize| i % n + 1;
+        let mut rings: Vec<Vec<usize>> = (1..=n).map(|i| vec![0, i, next(i)]).collect();
+        rings.push((1..=n).rev().collect());
+        let b = solid(&at, &rings);
+        let side = |i: usize| face(&b, &[at[0], at[i], at[next(i)]]);
+        let tip = b.vertices().find(|v| v.point().z > 20.0).unwrap().id();
+        let end = SquareEnd {
+            face: side(1),
+            blend: side(30),
+            supports: [side(2), side(n)],
+            tip,
+            at: Point3::ORIGIN,
+            away: Vec3::Z,
+            setbacks: [1.0; 2],
+            over: None,
+        };
+        let cost = ends_early(|step| super::folds(&b, &end, step), false);
+        assert!(cost >= 3 * n as u64, "{cost}");
     }
 
     /// The limit is what an edge gains on the flat over its own length. The same small angle counts on
