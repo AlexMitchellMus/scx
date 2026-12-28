@@ -560,6 +560,19 @@ fn bosses() -> Vec<Case> {
     all
 }
 
+/// The [`bosses`] with a bar too thin for a cavity over the pocket's far side, 1 past its edge. Its
+/// underside is a wall of the pocket's in the plane of the top, one face with the top's piece over
+/// the pocket (row `PF11361`), and needs its thickness above itself alone: the boss keeps its column.
+fn bosses_and_bar() -> Vec<Case> {
+    let mut all = bosses();
+    for case in &mut all {
+        let bar = block([21.0, 16.0, TOP], [2.0, 4.0, HIGH]);
+        case.body = union(&case.body, &bar);
+        case.name = format!("{}, a bar over its far side", case.name);
+    }
+    all
+}
+
 /// The area of the disc of radius `r` about `(c, c)` in the quadrant `x <= t, y <= t`.
 fn corner_bite(r: f64, c: f64, t: f64) -> f64 {
     let n = 400_000;
@@ -876,6 +889,12 @@ fn a_closed_piece_that_leans_is_refused_by_name() {
 fn a_boss_past_a_pockets_corner_keeps_its_column_above_the_top() {
     shells(&bosses(), Proofs::Prove);
     shells(&bosses(), Proofs::Sample);
+}
+
+#[test]
+fn a_boss_keeps_its_column_beside_a_bar_over_the_pocket() {
+    shells(&bosses_and_bar(), Proofs::Prove);
+    shells(&bosses_and_bar(), Proofs::Sample);
 }
 
 /// The slot's material alone, a step where the pad's side stood on its round end's axis, its walls

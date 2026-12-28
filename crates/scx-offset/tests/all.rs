@@ -99,6 +99,7 @@ mod moved_round;
 mod moved_round_mitre;
 mod near_records;
 mod net_cap_on_its_ends;
+mod notch_wall_on_cap;
 mod nurbs_revolution_route;
 mod off_tangent_round;
 mod offset_apex;

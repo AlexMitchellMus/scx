@@ -56,7 +56,10 @@
 //! corner of the pocket: the mitre, longer than the wall, runs on past the cap into whatever of `A`
 //! stands beside it (a boss's column). And a pad's side cut by a slot's round end would pass the
 //! tangent edge from the end onto the flat wall. A closed flat cap that no wall leans past stays
-//! ([`resting`]). No wall comes out thinner for it: let a point of `A`'s inset outside the grown
+//! ([`resting`]). A cap may be one face with walls of the pocket in its plane
+//! (row `PF11361`, [`came_of`]). Where it stays, each of those has its thickness taken off as a
+//! closed piece of a side has ([`Piece::wall`]), and nothing is taken over the rest of the cap; where
+//! no such prism is made for one, the whole face moves. No wall comes out thinner for it: let a point of `A`'s inset outside the grown
 //! lump be nearer than the wall `t` to `B`. Its nearest point is on no closed cap, such a cap
 //! being `A`'s boundary, which the inset is `t` from; so it is on a pocket's wall, on an open
 //! cap, or on a join of these, and the way to it crosses the plane of a cap that stayed, so that
@@ -723,6 +726,7 @@ fn split(
         Ok::<_, Unsplit>((walls, budget.used()))
     })?;
     // From here on the faces are the filled body's.
+    let asked = opened;
     let opened = &sides.open;
     let filled: Done<Offset> = filled.kind();
     // perf: per pocket a deletion, an offset and a Boolean, one Boolean for the pockets'
@@ -776,6 +780,7 @@ fn split(
         stop,
     };
     let mouths = mouths(&filled.body, &sides, work)?;
+    let filled_body = filled.body.clone();
     let mut made = filled.then(inner);
     if let Some(l) = landed
         .iter()
@@ -807,7 +812,45 @@ fn split(
     let mut in_bands = false;
     for &lump in &lumps {
         let (b, _) = material.body.part(&[lump], cx.doc).map_err(parted)?;
-        let stay = resting(&b, &material.changes, opened, out, cx)?;
+        let mut stay = resting(&b, &material.changes, opened, out, cx)?;
+        // A cap that stays and is one face with walls of the pocket: those get their own thickness.
+        // perf: for each such wall the reading of its edges, a prism, an offset and a Boolean.
+        let mut backs = Vec::new();
+        for f in stay.clone() {
+            let of: Vec<FaceId> = came_of(&material.changes, f)
+                .filter_map(|o| match o {
+                    Origin::Operand(_, Entity::Face(x)) => Some(x),
+                    _ => None,
+                })
+                .collect();
+            if of.is_empty() {
+                continue;
+            }
+            let work = &mut CapWork {
+                budget: &mut *look,
+                stop,
+            };
+            let from = (&filled_body, &sides);
+            let read = if join == Join::Extend {
+                (of.iter())
+                    .map(|&x| {
+                        let piece =
+                            Piece::read(body, x, asked, &BTreeSet::new(), from, wall, work)?;
+                        piece.wall(from, wall, work, cx)
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            } else {
+                Err(Unsplit::NoFeature)
+            };
+            match read {
+                Ok(prisms) => backs.extend(prisms),
+                // Not one a prism is made for: the whole face moves, as any other cap does.
+                Err(Unsplit::Named(_) | Unsplit::NoFeature) => {
+                    stay.remove(&f);
+                }
+                Err(e) => return Err(e),
+            }
+        }
         let b_asks: Vec<(FaceId, Length)> = b
             .faces()
             .map(Face::id)
@@ -846,6 +889,12 @@ fn split(
             made.report.extend(grown.report);
             Ok::<_, Unsplit>(made.then(less.kind()))
         };
+        for back in backs {
+            made.report.extend(back.report);
+            let less = solid_boolean(&made.body, &back.body, BooleanOp::Subtract, cx)
+                .map_err(OffsetError::Boolean)?;
+            made = made.then(less.kind());
+        }
         let Some(Turns::Meet { flanks, bands }) = read else {
             made = take_off(made, &b_asks, look, cx)?;
             continue;
@@ -1250,6 +1299,24 @@ impl<'a> Piece<'a> {
     }
 }
 
+/// What the face `f` of the pockets' material came of, by its changes `made`: the filled body's faces
+/// ([`Origin::Face`], itself where it kept its id) and the body's ([`Origin::Operand`]). A wall of a
+/// pocket and a cap in one plane are one face there, which keeps the cap's id and has no origins:
+/// what it took in is in the merges alone.
+fn came_of(made: &Changes, f: FaceId) -> impl Iterator<Item = Origin> {
+    let faces = &made.faces;
+    let origins = faces.origins(f);
+    let kept = origins.is_none().then_some(Origin::Face(f));
+    let of = origins.into_iter().flat_map(|o| o.iter()).copied();
+    let first = faces.merged.partition_point(|m| m.survivor < f);
+    let merges = faces.merged.iter().skip(first);
+    let taken = merges.take_while(move |m| m.survivor == f).flat_map(|m| {
+        let absorbed = m.absorbed.iter().map(|&x| Origin::Face(x));
+        absorbed.chain(m.taken.iter().copied())
+    });
+    kept.into_iter().chain(of).chain(taken)
+}
+
 /// The caps of the lump `b` that stay where they are while its other faces move out by the wall
 /// (module docs, **Caps**): each flat face that `made`, the changes of the filled body less the
 /// body, took from the filled body and that no pocket wall leans past. The cap of an open face
@@ -1262,18 +1329,17 @@ fn resting(
     cx: &Cx<'_>,
 ) -> Result<BTreeSet<FaceId>, OffsetError> {
     let zone = b.resolution().zone().mm();
-    let from = |f: FaceId| made.faces.origins(f).into_iter().flat_map(|o| o.iter());
-    let own = |f: FaceId| from(f).any(|o| matches!(o, Origin::Operand(..)));
-    let open = |f: FaceId| {
-        opened.contains(&f) || from(f).any(|o| matches!(o, Origin::Face(x) if opened.contains(x)))
-    };
+    let own = |f: FaceId| came_of(made, f).any(|o| matches!(o, Origin::Operand(..)));
+    let open =
+        |f: FaceId| came_of(made, f).any(|o| matches!(o, Origin::Face(x) if opened.contains(&x)));
     let mut walls = Walls::new(b, own, open);
     let mut work = CapWork {
         budget: &mut cx.budget(),
         stop: cx.stop,
     };
     let mut stay = BTreeSet::new();
-    for cap in b.faces().filter(|f| !own(f.id())) {
+    let cap = |f: FaceId| came_of(made, f).any(|o| matches!(o, Origin::Face(_)));
+    for cap in b.faces().filter(|f| cap(f.id())) {
         let Some(plane) = outward_plane(cap) else {
             continue;
         };
@@ -1357,18 +1423,14 @@ fn under_opening(
     if mouths.is_empty() {
         return Ok(None);
     }
-    // The filled body's faces that the moved caps are of; one that kept its face's id has no origin.
+    // The filled body's faces that the moved caps are of.
     let mut moved = BTreeSet::new();
     for &(f, _) in asks {
         pay(work, 1)?;
-        let Some(from) = made.faces.origins(f) else {
-            moved.insert(f);
-            continue;
-        };
-        for o in from {
+        for o in came_of(made, f) {
             pay(work, 1)?;
             if let Origin::Face(x) = o {
-                moved.insert(*x);
+                moved.insert(x);
             }
         }
     }
@@ -1392,12 +1454,7 @@ fn under_opening(
     for f in b.faces() {
         pay(work, 1)?;
         let mut own = false;
-        for o in made
-            .faces
-            .origins(f.id())
-            .into_iter()
-            .flat_map(|o| o.iter())
-        {
+        for o in came_of(made, f.id()) {
             pay(work, 1)?;
             own |= matches!(o, Origin::Operand(..));
         }
@@ -2153,6 +2210,68 @@ mod tests {
         let x = (c * c + r * r - s * s) / (2.0 * c);
         let cap = |r: f64, x: f64| r * r * fmath::acos(x / r) - x * (r * r - x * x).sqrt();
         cap(r, x) + cap(s, c - x)
+    }
+
+    /// Row PF11361: a pocket that runs in under a bar on the block's top. In its material the bar's
+    /// underside and the top beside it are one face, a wall and a cap, by either record the Boolean
+    /// gives it: the top's own face where the pocket takes all of it, with the underside in the
+    /// merges alone, or a new one that names both. It stays, with the underside known.
+    #[test]
+    fn a_cap_that_is_one_face_with_a_pockets_wall_is_known_as_both() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        for (low, wide, kept) in [(-1.0, 22.0, true), (3.0, 8.0, false)] {
+            let mut made = |at: [f64; 3], size: [f64; 3]| {
+                let at = Frame::new(at.into(), Vec3::Z, Vec3::X).unwrap();
+                scx_make::block(&at, size.map(mm), cx).unwrap().body
+            };
+            let blk = made([0.0; 3], [20.0, 20.0, 10.0]);
+            let bar = made([0.0, 8.0, 10.0], [20.0, 4.0, 3.0]);
+            let tool = made([low, low, 4.0], [wide, 10.0 - low, 6.0]);
+            let a = boolean(&blk, &bar, BooleanOp::Union, cx).unwrap().body;
+            let body = boolean(&a, &tool, BooleanOp::Subtract, cx).unwrap().body;
+            let lump = boolean(&a, &body, BooleanOp::Subtract, cx).unwrap();
+            let up = |f: &Face<'_>| outward_plane(*f).is_some_and(|(_, n)| n.dot(Vec3::Z) > 0.5);
+            let mut tops = lump.body.faces().filter(up).map(Face::id);
+            let (top, None) = (tops.next().unwrap(), tops.next()) else {
+                panic!("one top");
+            };
+            assert_eq!(lump.changes.faces.origins(top).is_none(), kept, "{low}");
+            let of: Vec<Origin> = came_of(&lump.changes, top).collect();
+            let under = |x: FaceId| {
+                let (at, n) = outward_plane(body.face(x).unwrap()).unwrap();
+                n.dot(Vec3::Z) < -0.5 && (at.z - 10.0).abs() < 1e-9
+            };
+            let walls = (of.iter())
+                .filter(|o| matches!(o, Origin::Operand(_, Entity::Face(x)) if under(*x)));
+            assert_eq!(walls.count(), 1, "{low}: {of:?}");
+            assert!(of.iter().any(|o| matches!(o, Origin::Face(_))), "{of:?}");
+            let shut = BTreeSet::new();
+            let stay = resting(&lump.body, &lump.changes, &shut, mm(1.0), cx).unwrap();
+            assert!(stay.contains(&top), "{low}");
+            // an opening in the plane of the underside is named by either record too, where the
+            // face moves
+            let across = of.iter().find_map(|o| match o {
+                Origin::Face(x) => Some(*x),
+                _ => None,
+            });
+            let across = across.unwrap();
+            let mouth = Mouth {
+                face: across,
+                on: lump.body.face(top).unwrap().surface().clone(),
+                past: vec![(across, None)],
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let work = &mut CapWork {
+                budget: &mut budget,
+                stop: &stop,
+            };
+            let asks = [(top, mm(1.0))];
+            let grown = (&lump.body, asks.as_slice(), &lump.body);
+            let named = under_opening(&[mouth], &lump.changes, grown, work).unwrap();
+            assert_eq!(named, Some(across), "{low}");
+        }
     }
 
     /// Row PF10155: a round pocket that widens downwards at 45 degrees, its rim 0.1 from the foot
