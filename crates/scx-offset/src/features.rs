@@ -157,16 +157,17 @@ use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems, boolean};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Origin, PartError, RegionId,
-    UvSide,
+    Brep, Changes, Document, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Origin, PartError,
+    RegionId, UvSide,
 };
 use scx_local::{LocalDefect, LocalError};
 use scx_make::{ExtrudeFaces, Made, MakeError, Span, extrude};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::eft::{two_prod, two_sum};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
@@ -175,7 +176,7 @@ use scx_planar::Region;
 use scx_surface::{Surface, same_surface};
 
 use crate::caps::{Walls, Work as CapWork};
-use crate::consumed::extent_from;
+use crate::consumed::{extent_by, extent_from};
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported, ShellWhy};
 use crate::join::{
     Join, Offset, counted, offset_body_by, offset_faces_opened, plane_loops_reading,
@@ -1014,9 +1015,12 @@ fn behind(
     )?
     .map_err(OffsetError::Boolean)?;
     let zone = body.resolution().zone().mm();
-    let lumps: Vec<RegionId> = more.body.lumps().collect();
+    let lumps = lumps_of(&more.body, &mut CapWork { budget, stop })?;
+    if lumps.is_empty() {
+        return Ok(made);
+    }
     let mut backed = Vec::new();
-    for &(_, face) in unbacked.iter().filter(|_| !lumps.is_empty()) {
+    for &(_, face) in unbacked {
         let work = &mut CapWork { budget, stop };
         let named = || Unsplit::Named(ShellWhy::WallInCap { face });
         let x = body.face(face).ok_or_else(named)?;
@@ -1025,40 +1029,97 @@ fn behind(
         backed.push((face, plane, bounds.ok_or_else(named)?));
     }
     let mut takes = Vec::new();
-    for lump in lumps {
-        let work = &mut CapWork { budget, stop };
-        pay(work, 1)?;
-        let (part, _) = more.body.part(&[lump], cx.doc).map_err(parted)?;
-        let (mut take, mut open) = (false, None);
-        for (face, plane, bounds) in &backed {
-            match walled(&part, *plane, bounds, (wall, zone), budget, cx)? {
-                Some(true) => {
-                    take = true;
-                    break;
+    each_piece(
+        &more.body,
+        &lumps,
+        (cx.doc, stop),
+        budget,
+        |part, budget| {
+            let mut open = None;
+            for (face, plane, bounds) in &backed {
+                match walled(&part, *plane, bounds, (wall, zone), budget, cx)? {
+                    Some(true) => {
+                        takes.push(part);
+                        return Ok(());
+                    }
+                    Some(false) => {}
+                    None => open = Some(*face),
                 }
-                Some(false) => {}
-                None => open = Some(*face),
             }
-        }
-        match open {
-            _ if take => takes.push(part),
-            Some(face) => return Err(Unsplit::Named(ShellWhy::WallInCap { face })),
-            None => {}
+            match open {
+                Some(face) => Err(Unsplit::Named(ShellWhy::WallInCap { face })),
+                None => Ok(()),
+            }
+        },
+    )?;
+    less_pieces(
+        made,
+        grown.report.then(more.report.kind()),
+        &takes,
+        budget,
+        cx,
+    )
+}
+
+/// The lumps of `body`, each region paid for before it is looked at.
+fn lumps_of(body: &Brep, work: &mut CapWork<'_>) -> Result<Vec<RegionId>, OffsetError> {
+    let mut lumps = Vec::new();
+    for r in body.regions() {
+        pay(work, 1)?;
+        if r.is_solid() && !r.is_outside() {
+            lumps.push(r.id());
         }
     }
-    let mut made = made;
-    if !takes.is_empty() {
-        made.report.extend(on_balance(grown.report));
+    Ok(lumps)
+}
+
+/// Gives `see` each of the `lumps` of `body` as a body of its own. [`Brep::part`] goes through all of
+/// `body` for each, so that is what each is paid for with, before it is made, with a look at the stop.
+fn each_piece(
+    body: &Brep,
+    lumps: &[RegionId],
+    (doc, stop): (&Document, &Stop),
+    budget: &mut Budget,
+    mut see: impl FnMut(Brep, &mut Budget) -> Result<(), Unsplit>,
+) -> Result<(), Unsplit> {
+    let all = body.faces().len() + body.edges().len() + body.vertices().len();
+    let all = u64::try_from(all).unwrap_or(u64::MAX);
+    for &lump in lumps {
+        pay(&mut CapWork { budget, stop }, all)?;
+        let (part, _) = body.part(&[lump], doc).map_err(parted)?;
+        see(part, budget)?;
     }
+    Ok(())
+}
+
+/// The cavity `made` less the pieces `takes`. What the steps that gave the pieces `said` is the
+/// cavity's too then, once however many there are, its work being on the balance (row `PF3482`); the
+/// faces they used up are not the cavity's.
+fn less_pieces(
+    mut made: Done<Offset>,
+    said: Report<Offset>,
+    takes: &[Brep],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, Unsplit> {
+    if takes.is_empty() {
+        return Ok(made);
+    }
+    let closed = Vec::new();
+    (made.report).extend(Report {
+        closed,
+        ..on_balance(said)
+    });
     for part in takes {
-        made = less_on(made, &part, budget, cx)?;
+        made = less_on(made, part, budget, cx)?;
     }
     Ok(made)
 }
 
 /// Whether the solid `part` is in the wall `t` behind the flat face `x` (a point `at` and the normal
 /// `n`) within `bounds`: `Some(true)` where all of it is, `Some(false)` where none is, to `zone`, and
-/// `None` where it is both or is not told.
+/// `None` where it is both or is not told. Every height is enclosed ([`reach`]), so where on its own
+/// plane or axis a wall is stored changes no answer but to `None`.
 fn walled(
     part: &Brep,
     (at, n): (Point3, Vec3),
@@ -1074,7 +1135,7 @@ fn walled(
         };
         let mut all = [f64::INFINITY, f64::NEG_INFINITY];
         for f in part.faces() {
-            let Some([lo, hi]) = span_of(f, from, u, work)? else {
+            let Some([lo, hi]) = reach(f, from, u, work)? else {
                 return Ok(None);
             };
             all = [all[0].min(lo), all[1].max(hi)];
@@ -1110,7 +1171,14 @@ fn walled(
     }
     // perf: a cylinder and at most two Booleans, once for each piece beside a round neighbour.
     for (o, z, r, lo, hi) in round {
-        let Some(frame) = crate::terms::frame_along(o + z * (lo - t), z) else {
+        let foot = o + z * (lo - t);
+        // The foot as stored is on the axis to far less than the zone, and the tool, with `t` to
+        // spare at each end, runs past the piece.
+        let beside = off_axis(foot, o, z).hi;
+        let under = height(foot, o, z);
+        let placed =
+            beside <= zone / 1024.0 && under.lo >= lo - 1.5 * t && under.hi <= lo - 0.5 * t;
+        let Some(frame) = crate::terms::frame_along(foot, z).filter(|_| placed) else {
             return Ok(None);
         };
         let mm = Length::from_mm;
@@ -1360,9 +1428,14 @@ fn span_of(
     u: Vec3,
     work: &mut CapWork<'_>,
 ) -> Result<Option<[f64; 2]>, OffsetError> {
-    let read = f.loops().map(|l| l.uses().len()).sum::<usize>() + net_of(f.surface());
-    pay(work, u64::try_from(read).unwrap_or(u64::MAX))?;
+    pay_for(f, work)?;
     Ok(extent_from(f, from, u).map(|(lo, hi)| [lo, hi]))
+}
+
+/// Pays for one reading of the edges and control points of `f`.
+fn pay_for(f: Face<'_>, work: &mut CapWork<'_>) -> Result<(), OffsetError> {
+    let read = f.loops().map(|l| l.uses().len()).sum::<usize>() + net_of(f.surface());
+    pay(work, u64::try_from(read).unwrap_or(u64::MAX))
 }
 
 impl<'a> Piece<'a> {
@@ -1635,9 +1708,17 @@ fn resting(
         };
         // An open face's cap: only a step's, the one open face there is.
         if open(cap.id()) {
+            if several {
+                continue;
+            }
             let mut past = false;
-            for w in b.faces().filter(|f| !several && own(f.id())) {
-                past = past || span_of(w, plane.0, plane.1, work)?.is_some_and(|[_, m]| m > zone);
+            for w in b.faces() {
+                pay(work, 1)?;
+                past = own(w.id())
+                    && span_of(w, plane.0, plane.1, work)?.is_some_and(|[_, m]| m > zone);
+                if past {
+                    break;
+                }
             }
             if !past {
                 continue;
@@ -1712,17 +1793,14 @@ fn bounds(
         let at = edge.start().point();
         if let Some((_, m)) = outward_plane(beside) {
             let out = m * away;
-            let within = span_of(x, at, out, work)?.is_some_and(|[_, most]| most <= zone);
+            let within = reach(x, at, out, work)?.is_some_and(|[_, most]| most <= zone);
             if !within {
                 return Ok(None);
             }
             found.push(Bound::Flat { at, out, most });
         } else if let Surface::Cylinder(c) = beside.surface() {
             let (o, z, r) = (c.frame().origin(), c.frame().z().as_vec(), c.radius().mm());
-            let off = |p: Point3| {
-                let d = p - o;
-                (d - z * d.dot(z)).length()
-            };
+            let off = |p: Point3| off_axis(p, o, z).hi;
             let square = z.cross(n).length() <= EFF_ZERO_RAD;
             let one = about.is_none_or(|(q, s)| off(q) <= zone && (s - r).abs() <= zone);
             let mut inside = true;
@@ -1748,11 +1826,67 @@ fn bounds(
 }
 
 /// Whether the normal of the cylindrical `face` about the axis through `o` along `z`, out of the
-/// material, points away from the axis.
+/// material, points away from the axis. `None` where rounding leaves that open.
 fn turned_out(face: Face<'_>, o: Point3, z: Vec3) -> Option<bool> {
     let (p, m) = crate::regions::outward(face)?;
-    let d = p - o;
-    Some((d - z * d.dot(z)).dot(m) > 0.0)
+    let (d, z, m) = (
+        p.map(Ivl::from) - o.map(Ivl::from),
+        z.map(Ivl::from),
+        m.map(Ivl::from),
+    );
+    let out = d.dot(m) - d.dot(z) * z.dot(m) / z.dot(z);
+    (out.lo > 0.0 || out.hi < 0.0).then_some(out.lo > 0.0)
+}
+
+/// An enclosure of the length of `v`.
+fn size(v: Vec3<Ivl>) -> Ivl {
+    (v.x.square() + v.y.square() + v.z.square()).sqrt()
+}
+
+/// An enclosure of how far `p` is from the axis through `o` along `z`.
+fn off_axis(p: Point3, o: Point3, z: Vec3) -> Ivl {
+    let z = z.map(Ivl::from);
+    size((p.map(Ivl::from) - o.map(Ivl::from)).cross(z)) / size(z)
+}
+
+/// An enclosure of the height of `p` over the plane through `from` square to `u`, as those are
+/// stored. The differences, the products and the sum of the three products are kept with their
+/// rounding errors, so a `from` far off along the plane costs nothing: what cancels does so exactly.
+fn height(p: Point3, from: Point3, u: Vec3) -> Ivl {
+    // more than the errors two products below the normal range can lose
+    const LOST: f64 = 1e-290;
+    let mut rest = Ivl::new(-LOST, LOST);
+    let mut sum = 0.0;
+    for (p, o, u) in [(p.x, from.x, u.x), (p.y, from.y, u.y), (p.z, from.z, u.z)] {
+        let (d, d_off) = two_sum(p, -o);
+        let (part, part_off) = two_prod(d, u);
+        let (next, sum_off) = two_sum(sum, part);
+        sum = next;
+        rest = rest + Ivl::from(d_off) * Ivl::from(u) + part_off.into() + sum_off.into();
+    }
+    (Ivl::from(sum) + rest) / size(u.map(Ivl::from))
+}
+
+/// Bounds on the [`height`] of every point of `f`, rounded outward, paid for as [`span_of`]. `None`
+/// where the face is of a kind not read, or a height is not finite.
+fn reach(
+    f: Face<'_>,
+    from: Point3,
+    u: Vec3,
+    work: &mut CapWork<'_>,
+) -> Result<Option<[f64; 2]>, OffsetError> {
+    pay_for(f, work)?;
+    // A circle's two turning terms are a dot, a product and a unit vector each: under 32 roundings.
+    let rough = 32.0 * f64::EPSILON;
+    let mut read = true;
+    let found = extent_by(f, u, rough, |p| {
+        let h = height(p, from, u);
+        read &= h.is_finite();
+        let mid = h.mid();
+        (mid, round_up((h.hi - mid).max(mid - h.lo)))
+    });
+    let found = found.map(|(lo, hi)| [round_down(lo), round_up(hi)]);
+    Ok(found.filter(|[lo, hi]| read && lo.is_finite() && hi.is_finite()))
 }
 
 /// An open face of the filled body with the edges a cap may grow past, under it.
@@ -2373,7 +2507,7 @@ pub(crate) fn convex_without(
     body: &Brep,
     gone: &BTreeSet<FaceId>,
     budget: &mut Budget,
-    stop: &scx_num::budget::Stop,
+    stop: &Stop,
 ) -> Result<bool, OffsetError> {
     // The outside and the solid, a shell each.
     let ordinary = body.regions().len() == 2
@@ -2457,10 +2591,8 @@ mod tests {
     use std::slice;
 
     use scx_boolean::BooleanError;
-    use scx_brep::Document;
     use scx_brep::op::{NoTrace, PlainCx, Proofs, Scratch, Settings};
     use scx_mass::{RelAccuracy, volume};
-    use scx_num::budget::Stop;
     use scx_num::fmath;
     use scx_num::frame::Frame;
     use scx_num::vector3d::{Point3, Vec3};
@@ -3098,8 +3230,9 @@ mod tests {
     }
 
     /// Row PF11361: the records of a lump's faces, the walls behind a pocket's walls in a cap and the
-    /// second growth are on the shell's one balance: a grant that lasts for the one wall and not for
-    /// the other ends as spent, with what it did kept, and so does a wall no prism is made for.
+    /// second growth are on the shell's one balance. Of the grants under what the shell takes, six are
+    /// tried, from none to one short: each ends as spent, with more than itself counted. The exact
+    /// grant is enough and counts the same. Which step a grant ends in is not looked at here.
     #[test]
     fn the_walls_in_a_cap_are_on_one_balance() {
         let doc = Document::default();
@@ -3116,7 +3249,9 @@ mod tests {
             };
             let (made, all) = ask(u64::MAX);
             assert!(matches!(made, Ok(true)), "{made:?}");
-            assert_eq!(ask(all).1, all);
+            let (exact, spent) = ask(all);
+            assert!(matches!(exact, Ok(true)), "{exact:?}");
+            assert_eq!(spent, all);
             for limit in [0, 1, all / 4, all / 2, all - all / 8, all - 1] {
                 let (short, spent) = ask(limit);
                 assert!(
@@ -3186,6 +3321,192 @@ mod tests {
             ([0.0, 0.0, 0.0], [2.0, 2.0, 1.0], None),
         ] {
             assert_eq!(ask(&disc, at, size), Some(told), "{at:?}");
+        }
+    }
+
+    /// The same wall, stored anywhere on its own plane, side or axis, tells a piece alike; where the
+    /// axis itself is lost to rounding, nothing is told.
+    #[test]
+    fn a_piece_is_told_alike_however_far_off_its_wall_is_stored() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let far = 1_099_511_627_776.0;
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        let (n, s) = (Vec3::new(half, half, 0.0), Vec3::new(half, -half, 0.0));
+        let flat = |out: Vec3, at: Point3, most: f64| Bound::Flat { at, out, most };
+        let o = Point3::ORIGIN;
+        let mut ask = |at: Point3, bounds: &[Bound], from: [f64; 3], size: [f64; 3]| {
+            let frame = Frame::new(from.into(), Vec3::Z, Vec3::X).unwrap();
+            let part = scx_make::block(&frame, size.map(mm), cx).unwrap().body;
+            let budget = &mut Budget::unlimited();
+            walled(&part, (at, n), bounds, (1.0, 1e-5), budget, cx)
+                .ok()
+                .unwrap()
+        };
+        // a square wall behind x + y = 0, and a piece 2e-5 to 6e-5 behind it
+        let h = 1.0 / 65_536.0;
+        let thin = ([-3.0 * h, -3.0 * h, 0.0], [2.0 * h, 2.0 * h, 1.0]);
+        for d in [0.0, far, -far] {
+            let along = Point3::new(d, -d, 0.0);
+            let square = [
+                flat(s, o, 2.0),
+                flat(-s, o, 2.0),
+                flat(Vec3::Z, along, 2.0),
+                flat(-Vec3::Z, along, 1.0),
+            ];
+            assert_eq!(ask(along, &square, thin.0, thin.1), Some(true), "{d}");
+            // clear of it, before the wall and past its thickness, and over its plane
+            let clear = [
+                ([0.5, 0.5, 0.0], Some(false)),
+                ([-1.5, -1.5, 0.0], Some(false)),
+            ];
+            for (from, told) in clear.into_iter().chain([([-0.25, -0.25, 0.0], None)]) {
+                assert_eq!(
+                    ask(along, &square, from, [0.5, 0.5, 1.0]),
+                    told,
+                    "{d} {from:?}"
+                );
+            }
+            // a side of the same plane, that has the piece within it or past it by as little
+            for (out, told) in [(n, true), (-n, false)] {
+                let side = [flat(out, along, 0.0)];
+                assert_eq!(ask(o, &side, thin.0, thin.1), Some(told), "{d}");
+            }
+            // a round about z, stored far along its axis
+            let at = Point3::new(-0.25, -0.25, d);
+            for (r, told) in [(0.5, Some(true)), (0.1, None)] {
+                let round = [Bound::Round { at, z: Vec3::Z, r }];
+                let part = ([-0.25, -0.25, 0.0], [0.2, 0.2, 1.0]);
+                assert_eq!(ask(o, &round, part.0, part.1), told, "{d} {r}");
+            }
+        }
+        // an oblique axis: near it is read, far along it its place is lost
+        let z = Vec3::new(1.0, 2.0, 3.0) * (1.0 / 14.0_f64.sqrt());
+        for (d, told) in [(0.0, Some(true)), (far, None), (-far, None)] {
+            let round = [Bound::Round {
+                at: o + z * d,
+                z,
+                r: 5.0,
+            }];
+            assert_eq!(
+                ask(o, &round, [-0.5, -0.5, 0.0], [0.25, 0.25, 0.25]),
+                told,
+                "{d}"
+            );
+        }
+    }
+
+    /// Three blocks apart, as one body.
+    fn three(cx: &mut Cx<'_>) -> Brep {
+        let mut block = |x: f64| {
+            let at = Frame::new([x, 0.0, 0.0].into(), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&at, [1.0; 3].map(mm), cx).unwrap().body
+        };
+        let [a, b, c] = [0.0, 3.0, 6.0].map(&mut block);
+        let two = boolean(&a, &b, BooleanOp::Union, cx).unwrap().body;
+        boolean(&two, &c, BooleanOp::Union, cx).unwrap().body
+    }
+
+    /// The pieces a wall may take are listed and made one by one, each paid for by the whole body
+    /// before it is made: every short grant ends as spent with the pieces it paid for seen, and a
+    /// stop asked for at the first piece leaves the second unmade.
+    #[test]
+    fn each_piece_is_paid_for_by_the_body_it_is_cut_from() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let body = three(&mut plain.cx(&doc));
+        let all = body.faces().len() + body.edges().len() + body.vertices().len();
+        let (all, regions) = (all as u64, body.regions().len() as u64);
+        let ask = |limit: u64, halt: Option<usize>| {
+            let (stop, budget) = (Stop::new(), &mut Budget::new(limit));
+            let mut seen = 0;
+            let lumps = lumps_of(
+                &body,
+                &mut CapWork {
+                    budget,
+                    stop: &stop,
+                },
+            );
+            let made = lumps.map_err(Unsplit::from).and_then(|lumps| {
+                each_piece(&body, &lumps, (&doc, &stop), budget, |part, _| {
+                    assert_eq!(part.faces().len(), 6);
+                    seen += 1;
+                    if halt == Some(seen) {
+                        stop.set();
+                    }
+                    Ok(())
+                })
+            });
+            (made, seen, budget.used())
+        };
+        let whole = regions + 3 * all;
+        assert!(matches!(ask(whole, None), (Ok(()), 3, used) if used == whole));
+        for limit in 0..whole {
+            let (short, seen, spent) = ask(limit, None);
+            assert!(
+                matches!(short, Err(Unsplit::Step(OffsetError::Exhausted))),
+                "{limit}"
+            );
+            assert_eq!(seen as u64, limit.saturating_sub(regions) / all, "{limit}");
+            assert!(spent > limit, "{limit}: {spent}");
+        }
+        let (stopped, seen, spent) = ask(u64::MAX, Some(1));
+        assert!(matches!(stopped, Err(Unsplit::Step(OffsetError::Stopped))));
+        assert_eq!((seen, spent), (1, regions + all));
+    }
+
+    /// Row PF3482: what the second growth and the intersection say is in the cavity's report once,
+    /// with two pieces taken as with one, and not at all with none; their work is not added again.
+    #[test]
+    fn what_the_steps_behind_a_wall_say_is_said_once() {
+        use scx_brep::op::{Raise, Warning, WarningKind};
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let body = three(cx);
+        let mut takes = Vec::new();
+        let lumps: Vec<RegionId> = body.lumps().collect();
+        for lump in &lumps[..2] {
+            takes.push(body.part(&[*lump], &doc).unwrap().0);
+        }
+        let mut faces = body.faces().map(|f| Entity::Face(f.id()));
+        let mut step = |work: u64| {
+            let warning = Warning {
+                entity: faces.next().unwrap(),
+                kind: WarningKind::Coincident,
+            };
+            let raise = Raise {
+                entity: faces.next().unwrap(),
+                before: scx_num::units::Accuracy::ZERO,
+                after: scx_num::units::Accuracy::ZERO,
+            };
+            Report::<Offset>::new(vec![warning], Vec::new(), vec![raise], work)
+        };
+        let (grown, more) = (step(1_000_000), step(2_000_000));
+        let said = grown.clone().then(more.clone());
+        assert_eq!((said.warnings.len(), said.raised.len()), (2, 2));
+        for count in 0..=2 {
+            let made = Done::new(body.clone(), Changes::default(), Report::empty(7));
+            let budget = &mut Budget::unlimited();
+            let left = less_pieces(made, said.clone(), &takes[..count], budget, cx)
+                .ok()
+                .unwrap();
+            assert_eq!(left.body.lumps().count(), 3 - count);
+            let times = usize::from(count > 0);
+            let Report {
+                warnings,
+                raised,
+                work,
+                ..
+            } = left.report;
+            for w in &said.warnings {
+                assert_eq!(warnings.iter().filter(|x| *x == w).count(), times);
+            }
+            for r in &said.raised {
+                assert_eq!(raised.iter().filter(|x| *x == r).count(), times);
+            }
+            assert_eq!(work, 7);
         }
     }
 

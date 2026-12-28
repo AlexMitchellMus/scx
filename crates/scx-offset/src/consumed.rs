@@ -107,8 +107,21 @@ pub(crate) fn extent(face: Face<'_>, u: Vec3) -> Option<(f64, f64)> {
 /// [`extent`] measured from the point `from`: the bounds of `u · (q - from)`, rounded at the
 /// size of the face and its distance from `from`, not at its distance from the origin.
 pub(crate) fn extent_from(face: Face<'_>, from: Point3, u: Vec3) -> Option<(f64, f64)> {
+    extent_by(face, u, 0.0, |p| (u.dot(p - from), 0.0))
+}
+
+/// The bounds of [`extent_from`] with the height of a point along `u` as `height` reads it: a value
+/// and how far off it may be. `rough` is what is given for the rounding of the rest, relative to the
+/// size of what is added to a height: a radius, or a net's run past its end.
+pub(crate) fn extent_by(
+    face: Face<'_>,
+    u: Vec3,
+    rough: f64,
+    mut height: impl FnMut(Point3) -> (f64, f64),
+) -> Option<(f64, f64)> {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    let mut take = |m: f64, r: f64| {
+    let mut take = |(m, off): (f64, f64), size: f64| {
+        let r = (off + size) * (1.0 + rough);
         lo = lo.min(m - r);
         hi = hi.max(m + r);
     };
@@ -116,28 +129,28 @@ pub(crate) fn extent_from(face: Face<'_>, from: Point3, u: Vec3) -> Option<(f64,
         Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) => {
             for e in face.uses().map(scx_brep::Use::edge) {
                 match e.shape() {
-                    EdgeShape::Collapsed => take(u.dot(e.start().point() - from), 0.0),
+                    EdgeShape::Collapsed => take(height(e.start().point()), 0.0),
                     EdgeShape::Curve { curve, interval } => match curve {
                         Curve::Line(_) => {
-                            take(u.dot(e.start().point() - from), 0.0);
-                            take(u.dot(e.end().point() - from), 0.0);
+                            take(height(e.start().point()), 0.0);
+                            take(height(e.end().point()), 0.0);
                         }
                         Curve::Circle(c) => {
                             let (fx, fy) = (c.frame().x().as_vec(), c.frame().y().as_vec());
                             let (r, s) = (c.radius().mm(), c.sense().sign());
-                            let o = u.dot(c.frame().origin() - from);
+                            let (o, off) = height(c.frame().origin());
                             for (m, h) in
                                 conic_reach(o, r * fx.dot(u), r * s * fy.dot(u), *interval)
                             {
-                                take(m, h);
+                                take((m, off), h + rough * r);
                             }
                         }
                         Curve::Ellipse(c) => {
                             let (fx, fy) = (c.frame().x().as_vec(), c.frame().y().as_vec());
                             let (a, b) = (c.semi_x().mm(), c.semi_y().mm() * c.sense().sign());
-                            let o = u.dot(c.frame().origin() - from);
+                            let (o, off) = height(c.frame().origin());
                             for (m, h) in conic_reach(o, a * fx.dot(u), b * fy.dot(u), *interval) {
-                                take(m, h);
+                                take((m, off), h + rough * (a.abs() + b.abs()));
                             }
                         }
                         _ => return None,
@@ -145,7 +158,7 @@ pub(crate) fn extent_from(face: Face<'_>, from: Point3, u: Vec3) -> Option<(f64,
                 }
             }
         }
-        Surface::Sphere(s) => take(u.dot(s.frame().origin() - from), s.radius().mm()),
+        Surface::Sphere(s) => take(height(s.frame().origin()), s.radius().mm()),
         Surface::Nurbs(s) => {
             let positive = s
                 .weights()
@@ -155,7 +168,7 @@ pub(crate) fn extent_from(face: Face<'_>, from: Point3, u: Vec3) -> Option<(f64,
             }
             let (uv, pad) = net_cover(face, s)?;
             for p in net_hull(s, uv, 1)? {
-                take(u.dot(p - from), pad * u.length());
+                take(height(p), pad * u.length());
             }
         }
         _ => return None,
