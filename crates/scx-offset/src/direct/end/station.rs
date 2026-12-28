@@ -46,13 +46,20 @@ fn interior(
                 let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
                     return None;
                 };
-                let flat = e.fins().all(|u| {
-                    b.face(u.face)
-                        .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+                let mut planes = e.fins().filter_map(|u| match b.face(u.face)?.surface() {
+                    Surface::Plane(p) => Some(p.frame().z().as_vec()),
+                    _ => None,
                 });
+                let sides = planes.next().zip(planes.next());
                 match curve {
-                    scx_curve::Curve::Line(l) if flat => chords.push(l.direction()),
-                    scx_curve::Curve::Line(l) => ruling = Some(l.direction()),
+                    scx_curve::Curve::Line(l) => {
+                        let away = if e.start().id() == v.id() { 1. } else { -1. };
+                        let l = l.direction() * away;
+                        match sides {
+                            Some((f, g)) => chords.push((l, [f, g])),
+                            None => ruling = Some(l),
+                        }
+                    }
                     _ => {
                         if near_end(curve, *interval, q, (p, n), contact, acc)? {
                             return None;
@@ -61,25 +68,38 @@ fn interior(
                     }
                 }
             }
-            for l in &chords {
+            for (l, sides) in &chords {
                 let rate = l.dot(n);
-                if rate == 0. || h.abs() <= contact * rate.abs() + acc {
+                if rate == 0. {
                     return None;
                 }
-                // A corner the cut takes away leaves the short chord on the
-                // target itself, from the other plane to the ruling. Both
-                // its ends move as the target is put back, and that joins
-                // them within the intersection tolerance.
-                if (h < 0.) != behind {
-                    let a = ruling?;
-                    let along = a.dot(n);
-                    if along == 0. {
-                        return None;
-                    }
-                    let one = *l / rate - a / along;
-                    if (h.abs() - acc) * one.length() <= band {
-                        return None;
-                    }
+                // Running from the target, the chord does not meet it here.
+                if rate * h > 0. {
+                    continue;
+                }
+                if h.abs() <= contact * rate.abs() + acc {
+                    return None;
+                }
+                let a = ruling?;
+                let along = a.dot(n);
+                if along == 0. {
+                    return None;
+                }
+                let least = if (h < 0.) == behind {
+                    // The corner stays, and the short chord with it. Where
+                    // the two planes meet runs from its other end, and has
+                    // to pass the corner clear of the arc there.
+                    let end = sides.iter().find(|m| m.dot(a).abs() > 0.5)?;
+                    1. / n.cross(*end).length()
+                } else {
+                    // The cut takes the corner away and leaves the short
+                    // chord on the target itself, up to the ruling. Both
+                    // its ends move as the target is put back, and that
+                    // joins them within the intersection tolerance.
+                    (*l / rate - a / along).length()
+                };
+                if (h.abs() - acc) * least <= band {
+                    return None;
                 }
             }
             let chord = !chords.is_empty();
