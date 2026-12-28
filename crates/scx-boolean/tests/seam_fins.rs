@@ -7,8 +7,8 @@
 //! `-1e-5` (sunk by the zone) to `1e-5` (apart by it). The control is the same cube with its
 //! face `y = 5 + e`, the same distance off the wall, a quarter turn from the seam.
 //!
-//! The wall and the face touch along a line (12-12 depth ruling: a lens proved under the
-//! zone is a touch; sunk by the zone they cross and are one solid, row PF6252), and that line is the only link between the two solids. So the union is
+//! The wall and the face touch along a line (12-12 depth ruling: a lens no deeper than the
+//! zone is a touch), and that line is the only link between the two solids. So the union is
 //! two solids meeting at one edge of four fins (D5, PF3404). That body is valid under the
 //! contract a D5 body carries (`Contacts::Radial`) and not under `Contacts::Refused`. The
 //! review that filed PF3552 checked it under `Refused` alone.
@@ -115,27 +115,16 @@ fn a_block_touching_a_cylinder_along_its_seam_builds_as_off_the_seam() {
             };
             let control = union(c, d, doc, &format!("control e {e:e} {order}"));
             let tag = format!("e {e:e} {order}: seam {seam:?} control {control:?}");
-            // Two solids meeting at one edge of four fins, on the seam as off it; sunk by the
-            // zone they cross: one solid (row PF6252).
-            let [solids, four] = if e <= -1e-5 { [1.0, 0.0] } else { [2.0, 1.0] };
-            assert_eq!([seam[0], seam[4]], [solids, four], "{tag}");
-            // Beside the touch the seam's edge is the one more edge. Where they cross, the block
-            // takes the seam's middle: two pieces of it, each ending on an arc it splits.
-            let [edges, vertices] = if solids == 1.0 {
-                [3.0, 2.0]
-            } else {
-                [1.0, 0.0]
-            };
+            // Two solids meeting at one edge of four fins, on the seam as off it.
+            assert_eq!(seam[0], 2.0, "{tag}");
+            assert_eq!(seam[4], 1.0, "{tag}");
             assert_eq!(
-                [seam[0], seam[1], seam[4]],
-                [control[0], control[1], control[4]],
+                [seam[0], seam[1], seam[3], seam[4]],
+                [control[0], control[1], control[3], control[4]],
                 "{tag}"
             );
-            assert_eq!(
-                [seam[2], seam[3]],
-                [control[2] + edges, control[3] + vertices],
-                "{tag}"
-            );
+            // The seam's edge is the one more edge.
+            assert_eq!(seam[2], control[2] + 1.0, "{tag}");
             for v in [seam[5], control[5]] {
                 assert!(
                     (v - exact).abs() <= 1e-9 * exact,

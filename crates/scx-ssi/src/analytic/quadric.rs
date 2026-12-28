@@ -63,14 +63,12 @@ use core::f64::consts::FRAC_PI_2;
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Surface};
 
 use super::Contact::{Tangent, Transversal};
-use super::band::Sections;
 use super::clip::{Clip, Raw, Shape};
 use super::coaxial::{Depth, Form, Meet, Revolution, circles};
 use super::crossing;
@@ -85,14 +83,14 @@ pub(super) fn pair(
     [ra, rb]: [&Revolution; 2],
     clip: &Clip<'_>,
     tol: f64,
-    zones: super::coaxial::Zones,
+    zone: f64,
     lens: ThinLens,
 ) -> Closed<Intersection> {
-    if let Some(answer) = parallel([a, b], ra, rb, clip, tol, zones.zone, lens) {
+    if let Some(answer) = parallel([a, b], ra, rb, clip, tol, zone) {
         return answer;
     }
     if lens == ThinLens::Touch
-        && let Some(answer) = leaning_touch(ra, rb, clip, tol, zones.zone)
+        && let Some(answer) = leaning_touch(ra, rb, clip, tol)
     {
         return answer;
     }
@@ -108,7 +106,7 @@ pub(super) fn pair(
     if let Some(answer) = super::touch::touch(ra, rb, clip, tol) {
         return answer;
     }
-    if let Some(answer) = super::mirrored::opposite(ra, rb, clip, tol, zones.touch) {
+    if let Some(answer) = super::mirrored::opposite(ra, rb, clip, tol) {
         return answer;
     }
     match (a, b) {
@@ -139,77 +137,15 @@ pub(super) fn pair(
 pub(super) struct Parallel {
     /// The radii, `a`'s then `b`'s.
     pub(super) r: [f64; 2],
-    /// The tilt's reach: the farthest the axes' angle moves a point of `b`'s wall off the section over
-    /// the heights both extents share (over `b`'s whole extent where they share none).
+    /// The tilt's reach: the farthest the axes' angle moves a point of `b`'s extent.
     pub(super) delta: f64,
-    /// `b`'s centre in `a`'s axes, halfway up the heights both extents share (at `b`'s origin where they
-    /// share none, or the axes are one direction): the one section every reading of the two walls is
-    /// off, wherever along its axis either wall is stored from.
+    /// `b`'s centre in `a`'s axes.
     pub(super) c: Point2,
-    /// How far rounding may have put `c`, and the centres at the shared heights' ends, off: the
-    /// projections' share of the distance between the stored origins, and of the heights where the
-    /// axes lean.
-    off: f64,
     /// How the two circles meet.
     pub(super) meet: Option<Meet>,
     /// How deep a lens between them may be and still read as one touch: the document's
     /// zone, and the rounding of `c`.
     pub(super) depth: Depth,
-    /// The heights both extents share. `None` where they share none.
-    shared: Option<Shared>,
-    /// The two axes are one direction as stored ([`same_axis`]): one section all along.
-    one: bool,
-}
-
-/// Whether two stored axes are one direction or opposite ones, bit for bit. No lean is small enough to
-/// be let by for its size: beside a small crossing angle it moves the crossing many times as far, and
-/// how long the walls' unused parts are says nothing of that.
-fn same_axis(za: Vec3, zb: Vec3) -> bool {
-    za == zb || za == -zb
-}
-
-/// The heights the extents of two cylinders on nearly parallel axes share, in the first's axes,
-/// and the second's centre in the first's sections there (row PF9413).
-#[derive(Clone, Copy, Debug)]
-struct Shared {
-    /// The lowest and the highest, out to where the second's leaning rims reach.
-    heights: [f64; 2],
-    /// The centre at each.
-    ends: [Point2; 2],
-    /// How much wider than its radius the second is in the first's sections.
-    wider: f64,
-}
-
-impl Shared {
-    /// How far from the section halfway up the second's wall is moved at most, at either end.
-    fn reach(&self) -> f64 {
-        let [p, q] = self.ends;
-        0.5 * (q - p).length() + self.wider
-    }
-
-    /// The second's centre halfway between.
-    fn middle(&self) -> Point2 {
-        let [p, q] = self.ends;
-        p + (q - p) * 0.5
-    }
-
-    fn of(ra: &Revolution, rb: &Revolution, r2: f64) -> Option<Self> {
-        let [x, y, hb] = ra.axes.local(rb.axes.o);
-        let [dx, dy, cos] = ra.axes.local_vec(rb.axes.z);
-        let sin = fmath::hypot(dx, dy);
-        let [b0, b1] = rb.heights.map(|t| hb + t * cos);
-        let low = ra.heights[0].max(b0.min(b1) - r2 * sin);
-        let high = ra.heights[1].min(b0.max(b1) + r2 * sin);
-        let centre = |h: f64| {
-            let t = (h - hb) / cos;
-            Point2::new(x + dx * t, y + dy * t)
-        };
-        (low <= high).then(|| Self {
-            heights: [low, high],
-            ends: [low, high].map(centre),
-            wider: r2 * sin * sin / (cos.abs() * (1.0 + cos.abs())),
-        })
-    }
 }
 
 impl Parallel {
@@ -222,39 +158,33 @@ impl Parallel {
         };
         let (za, zb) = (ra.axes.z, rb.axes.z);
         let dir = zb.dot(za).signum();
-        let lean = (zb - za * dir).length();
-        let whole = lean * rb.reach;
-        if whole > tol {
+        let delta = (zb - za * dir).length() * rb.reach;
+        if delta > tol {
             return None;
         }
-        let shared = Shared::of(ra, rb, r2);
-        let one = same_axis(za, zb);
-        // Off the section the wall moves out by what its centre does and its cut's widening, and along the
-        // axis by the lean over its radius.
-        let delta = shared.as_ref().map_or(whole, |s| s.reach().max(lean * r2));
         let [x, y, _] = ra.axes.local(rb.axes.o);
-        let c = match &shared {
-            Some(s) if !one => s.middle(),
-            _ => Point2::new(x, y),
-        };
+        let c = Point2::new(x, y);
         // `c` is `b`'s origin less `a`'s (each coordinate rounded by a unit in the last place
         // of the difference `v`) dotted with `a`'s x and y (three more units of `|v|`), axes
         // unit and square within a few units ([`Frame`](scx_num::frame::Frame)): within
         // `gamma(8) |v|` of the true offset square to `a`'s axis, `v`'s run along the axis
-        // included. The depth is read in the section the pair's touch and crossings are placed
-        // in: the tilt's change of it over the shared heights is [`parallel`]'s to ask, not added
-        // here (a tilt's reach bounds it loosely, by `b`'s whole extent, and would read a lean
-        // of 1e-6 under a 3e-6 lens as crossing).
+        // included. The depth is read in `a`'s cross-section through `b`'s origin, as the
+        // pair's touch and crossings are placed: the tilt's change of it over the extents
+        // (up to `delta`) is the leaning readings' (`leaning_touch`), not added here (a
+        // tilt's reach bounds it loosely, by `b`'s whole extent, and would read a lean of
+        // 1e-6 under a 3e-6 lens as crossing).
+        //
+        // A lens under the zone by less than the rounding of copies at the walls' coordinates is a
+        // crossing, as a node's lens is (`section`): every later reading of the pair, off its rims, seams and
+        // caps, rounds as much. Read as a touch here it was as deep as the zone there (PF7777: a rod at
+        // 1300 mm sunk by 1e-5 as written, 2e-13 less as stored).
+        let far = |r: &Revolution| (r.axes.o - Point3::ORIGIN).length() + r.reach;
         let moved = gamma(8) * (rb.axes.o - ra.axes.o).length();
-        let depth = Depth::walls(zone, [ra, rb], moved);
-        // Up a leaning axis a centre is the origin's and the lean's part of the height, each axis's
-        // coordinates rounded and its frame square to a few units besides: of the origins' distance and
-        // of the height.
-        let up_to = match &shared {
-            Some(s) if !one => s.heights[0].abs().max(s.heights[1].abs()),
-            _ => 0.0,
+        let depth = Depth::Zone {
+            zone,
+            moved,
+            copies: scx_num::tol::rounding_of_copies(far(ra).max(far(rb))).mm(),
         };
-        let off = 2.0 * moved + gamma(16) * up_to;
         let meet = circles(Point2::ORIGIN, r1, c, r2, tol, tol + delta, depth);
         // Two crossings only of a lens deeper than `c` was read to: else its lines may be one, and it is
         // neither a touch nor a crossing here.
@@ -267,162 +197,9 @@ impl Parallel {
             r: [r1, r2],
             delta,
             c,
-            off,
             meet,
             depth,
-            shared,
-            one,
         })
-    }
-
-    /// Whether the crossings `at` of the section stand for the walls' crossings over the heights both
-    /// extents share, or the pair leans too far to be read as parallel (row PF9413). Axes of one
-    /// direction have one section all along. Else each crossing is one ruling where no shared height has
-    /// the crossing farther off it than the tolerance ([`stands`]), or it is no place but a band
-    /// (PF670, [`super::band::banded`]): there the walls are one surface over a strip wider than the
-    /// tolerance at every shared height, between its bounds, and the crossing is in it at each. `None`
-    /// where one is neither; else which are rulings.
-    pub(super) fn lines_stand(
-        &self,
-        ra: &Revolution,
-        rb: &Revolution,
-        at: &[Point2],
-        tol: f64,
-    ) -> Option<Vec<bool>> {
-        let (false, Some(s)) = (self.one, self.shared) else {
-            return Some(vec![true; at.len()]);
-        };
-        let [r1, r2] = self.r;
-        let mut band = None;
-        at.iter()
-            .map(|&x| {
-                if stands((ra, r1), (rb, r2), x, s.heights, tol) {
-                    return Some(true);
-                }
-                band.get_or_insert_with(|| {
-                    super::band::banded((ra, r1), (rb, r2), self.sections(), at, tol, self.delta)
-                })
-                .contains(&x)
-                .then_some(false)
-            })
-            .collect()
-    }
-
-    /// The sections the bands about the crossings are read in ([`super::band`]).
-    pub(super) fn sections(&self) -> Sections {
-        let (ends, bow) = match self.shared {
-            Some(s) if !self.one => {
-                let run = (s.ends[1] - s.ends[0]).length();
-                (s.ends, s.wider + run * run / (4.0 * self.r[1]))
-            }
-            _ => ([self.c; 2], 0.0),
-        };
-        Sections {
-            c: self.c,
-            ends,
-            bow,
-            heights: self.shared.filter(|_| !self.one).map(|s| s.heights),
-            off: self.off,
-        }
-    }
-
-    /// How deep the lens between the walls is at the deepest over the heights both extents share: `None`
-    /// where they share none.
-    pub(super) fn deepest(&self) -> Option<f64> {
-        self.shared.map(|s| deepest(self.r, s.ends) + s.wider)
-    }
-}
-
-/// Whether the ruling of `a` through `q`, a crossing of the walls' circles, stands for the walls'
-/// crossing at every one of the `heights`: the crossing, on `a`'s wall, is nowhere farther than `tol`
-/// from it (row PF9413): the rulings of `a` that far to either side stand one outside `b` and one inside
-/// it all along ([`sides`]).
-///
-/// perf: four interval values of the parabola per crossing of two cylinders that lean.
-fn stands(
-    a: (&Revolution, f64),
-    b: (&Revolution, f64),
-    q: Point2,
-    heights: [f64; 2],
-    tol: f64,
-) -> bool {
-    let outside = sides(a, b, heights);
-    let (at, slack) = (fmath::atan2(q.y, q.x), tol / a.1);
-    matches!(
-        (outside(at - slack), outside(at + slack)),
-        (Some(p), Some(n)) if p != n
-    )
-}
-
-/// Whether the ruling of `a` at an angle about its axis stands outside `b` at every one of the
-/// `heights`, or inside it at every one: `None` where neither is proved.
-///
-/// Off a ruling's point at height `h`, `b`'s axis (through `o` along `d`) is square to it by
-/// `|(p + h z - o) x d|`, and `|..|^2 - r_b^2 |d|^2` is a parabola in `h`, opening upwards: its most is
-/// at an end, and its least no lower than the lesser end by `|z x d|^2 L^2 / 4`, `L` the run of the
-/// heights. All of it in intervals and in space, so `b`'s oblique section is its own ellipse and
-/// the rounding is counted.
-pub(super) fn sides(
-    (ra, r1): (&Revolution, f64),
-    (rb, r2): (&Revolution, f64),
-    [low, high]: [f64; 2],
-) -> impl Fn(f64) -> Option<bool> {
-    let iv = Ivl::from;
-    let dot = |p: Vec3<Ivl>, q: Vec3<Ivl>| p.x * q.x + p.y * q.y + p.z * q.z;
-    let (oa, ob) = (ra.axes.o, rb.axes.o);
-    let from = Vec3::new(
-        Ivl::difference(oa.x, ob.x),
-        Ivl::difference(oa.y, ob.y),
-        Ivl::difference(oa.z, ob.z),
-    );
-    let [x, y, z, d] = [ra.axes.x, ra.axes.y, ra.axes.z, rb.axes.z].map(|v| v.map(iv));
-    let off = move |w: Vec3<Ivl>| {
-        let c = w.cross(d);
-        dot(c, c)
-    };
-    let wall = iv(r2) * iv(r2) * dot(d, d);
-    let run = iv(high) - iv(low);
-    let sag = off(z) * run * run * iv(0.25);
-    move |u: f64| {
-        let (sin, cos) = fmath::sin_cos(u);
-        let [sin, cos] = [sin, cos].map(|w| Ivl::outward_ulp(w, w) * iv(r1));
-        let foot = from + x.map(|k| k * cos) + y.map(|k| k * sin);
-        let [g0, g1] = [low, high].map(|h| off(foot + z.map(|k| k * iv(h))) - wall);
-        if (g0.pointwise_min(g1) - sag).lo > 0.0 {
-            Some(true)
-        } else if g0.hi < 0.0 && g1.hi < 0.0 {
-            Some(false)
-        } else {
-            None
-        }
-    }
-}
-
-/// The least and the largest distance from the origin along the chord `p` to `q`.
-fn reach_of([p, q]: [Point2; 2]) -> [f64; 2] {
-    let (way, from) = (q - p, p.to_vec());
-    let ww = way.dot(way);
-    let k = if ww > 0.0 {
-        (-from.dot(way) / ww).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    [
-        (from + way * k).length(),
-        from.length().max(q.to_vec().length()),
-    ]
-}
-
-/// How deep the walls of two circles of radii `r` overlap at the deepest, the second's centre
-/// running along the chord `cs`: from outside where the centres pass nearest, one in the other
-/// where they stand farthest apart, whichever of the two touches the pair is nearer to.
-fn deepest([r1, r2]: [f64; 2], cs: [Point2; 2]) -> f64 {
-    let [near, far] = reach_of(cs);
-    let (out, inn) = (r1 + r2, (r1 - r2).abs());
-    if (near - out).abs() <= (far - inn).abs() {
-        out - near
-    } else {
-        far - inn
     }
 }
 
@@ -444,23 +221,14 @@ fn parallel(
     clip: &Clip<'_>,
     tol: f64,
     zone: f64,
-    lens: ThinLens,
 ) -> Option<Closed<Intersection>> {
-    let pair = Parallel::of(ra, rb, tol, zone)?;
-    let rulings = match &pair.meet {
-        Some(Meet::Points(points)) => pair.lines_stand(ra, rb, &crossings_of(points), tol)?,
-        _ => Vec::new(),
-    };
-    let sections = pair.sections();
     let Parallel {
         r: [r1, r2],
         delta,
         c,
         meet,
-        depth,
-        shared,
         ..
-    } = pair;
+    } = Parallel::of(ra, rb, tol, zone)?;
     let za = ra.axes.z;
     let Some(Meet::Points(points)) = meet else {
         // Between the tolerance and its slack, or one cylinder within the tolerance but off
@@ -476,15 +244,7 @@ fn parallel(
     let banded = if crossings.is_empty() {
         None
     } else {
-        super::band::bands(
-            (a, ra, r1),
-            (b, rb, r2),
-            sections,
-            &crossings,
-            clip,
-            tol,
-            delta,
-        )
+        super::band::bands((a, ra, r1), (b, rb, r2), c, &crossings, clip, tol, delta)
     };
     // A touch read where the walls part or overlap by up to the tolerance lies midway across
     // that gap, off each wall by up to half of it: carried as the line's `near` with the tilt
@@ -501,41 +261,12 @@ fn parallel(
                 .max(((q - c).length() - r2).abs());
             (off > rounding).then_some(off + delta + rounding)
         });
-    // A touch in that section stands for the pair only where the lens is proved under the zone at its deepest
-    // over the heights both extents share too (row PF9413). Walls that lean 5e-7 and overlap by 1.1
-    // zones at one end of a height of 6 do so by 0.8 at the other, and by less than the zone in the
-    // middle, where the section is. A union keeps a lens under the zone too where the axes lean too far to be parallel
-    // ([`ThinLens::Cross`]), which the longer of the two tells. Such a pair is the leaning readings'
-    // and the general method's, as one whose crossings run is ([`Parallel::lines_stand`]).
-    if let Some(s) = shared
-        && crossings.is_empty()
-        && !points.is_empty()
-    {
-        let size = r1 + r2 + c.to_vec().length();
-        let deep = deepest([r1, r2], s.ends) + s.wider;
-        let leans = (rb.axes.z - za * rb.axes.z.dot(za).signum()).length() * ra.reach > tol;
-        if !depth.under(deep, size, tol) && deep > 0.0
-            || lens != ThinLens::Touch && leans && deep > gamma(8) * size
-        {
-            return None;
-        }
-    }
     let mut found = Found::default();
     let mut k = 0;
     for (q, contact) in points {
         let plain = if contact == Transversal {
             k += 1;
-            let i = k - 1;
-            let (plain, off) = banded.as_ref().map_or((true, false), |bd| {
-                (bd.plain.contains(&i), bd.off.contains(&i))
-            });
-            // A crossing that is no ruling is its band or nothing, never a line: with no band made of it
-            // the pair is the general method's (review 1342R).
-            let ruling = rulings.get(i).copied().unwrap_or(false);
-            if plain && !ruling {
-                return None;
-            }
-            plain || off && ruling
+            banded.as_ref().is_none_or(|bd| bd.plain.contains(&(k - 1)))
         } else {
             true
         };
@@ -596,10 +327,8 @@ fn parallel(
 /// chord's sag from the touch points' path (the angle between the ends' directions, `dt`,
 /// giving `r_a dt^2 / 8`, and `|c|`'s bow from its chord, `|c1 - c0|^2 / (8 min |c|)`), `e`
 /// and the rounding: carried as the line's `near`. `None` for every other pair, and where the
-/// gap passes the tolerance at some height or the lens is not proved thinner than `zone` (the document's, as
-/// [`parallel`]'s is: whether the axes lean past the tolerance is no reason for another) at its
-/// deepest ([`Depth`], as [`parallel`]'s is; row PF9413): the walls cross there, and the lens is the
-/// general method's.
+/// lens or the gap passes the tolerance at some height (the walls cross there: the general
+/// method's).
 ///
 /// perf: a dozen products per pair of cylinders whose axes are not parallel.
 fn leaning_touch(
@@ -607,7 +336,6 @@ fn leaning_touch(
     rb: &Revolution,
     clip: &Clip<'_>,
     tol: f64,
-    zone: f64,
 ) -> Option<Closed<Intersection>> {
     let (Form::Cylinder { r: r1 }, Form::Cylinder { r: r2 }) = (ra.form, rb.form) else {
         return None;
@@ -660,8 +388,7 @@ fn leaning_touch(
         return None;
     }
     let (most, least) = (r1 + r2 - dmin, r1 + r2 - dmax);
-    let deep = Depth::walls(zone, [ra, rb], 0.0);
-    if !deep.under(most + e + rounding, 0.0, tol) || least - e - rounding < -tol {
+    if most + e + rounding > tol || least - e - rounding < -tol {
         return None;
     }
     // The touch point at each end, midway across the walls' gap along the line of centres.
@@ -881,7 +608,7 @@ fn equal_slopes(
     let n = normal / length;
     let p0 = ra.axes.o + n * (rhs / length);
     let mut found = Found::default();
-    if section::cone(cone, ae, n, p0, tol, Depth::Reach, &mut found).is_none()
+    if section::cone(cone, ae, n, p0, tol, &mut found).is_none()
         || !found.touches.is_empty()
         || found.raws.iter().any(|r| r.contact == Tangent)
     {
@@ -1181,7 +908,7 @@ fn miller_goldman(
         let p0 = o - n * (h / ml);
         let solved = match a {
             Surface::Cylinder(k) => section::cylinder_exact(k, ae, n, p0, tol, &mut found),
-            Surface::Cone(k) => section::cone(k, ae, n, p0, tol, Depth::Reach, &mut found),
+            Surface::Cone(k) => section::cone(k, ae, n, p0, tol, &mut found),
             _ => None,
         };
         if solved.is_none() {

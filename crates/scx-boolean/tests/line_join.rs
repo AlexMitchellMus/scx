@@ -125,14 +125,14 @@ fn exact(g: f64) -> f64 {
     6000.0 + core::f64::consts::PI * R * R * H - segment * H
 }
 
-/// Overlaps under the resolution (a line touch by the 12-12 depth ruling; from the resolution on
-/// the two cross, row PF6252, `zone_depth.rs`), exact touches and gaps under it, the cylinder free beside the face: the line is
+/// Overlaps up to the resolution (inside the coincidence, a line touch by the 12-12 depth
+/// ruling), exact touches and gaps under it, the cylinder free beside the face: the line is
 /// the sole link between the two, so two solids sharing its edge of four fins (D5, PF3404),
 /// nothing removed, the summed volume within the shared lens, in both orders.
 #[test]
 fn a_free_cylinder_within_the_resolution_of_a_face_shares_its_line() {
     let doc = Document::default();
-    for g in [-9.99e-6, -5e-6, -1e-6, -1e-9, 0.0, 1e-9, 1e-6, 5e-6, 9e-6] {
+    for g in [-1e-5, -5e-6, -1e-6, -1e-9, 0.0, 1e-9, 1e-6, 5e-6, 9e-6] {
         let (a, b) = cylplane(g, doc);
         for (x, y, order) in [(&a, &b, "a b"), (&b, &a, "b a")] {
             let what = format!("g {g:e} {order}");
@@ -2001,8 +2001,7 @@ impl Placed {
     }
 }
 
-/// The cylinder beside the block's face, off it by the resolution or into it by a hair less (from
-/// the resolution on it crosses, row PF6252), and two
+/// The cylinder beside the block's face at gaps of the resolution either way, and two
 /// cylinders side by side the resolution apart, offset along their axes, turned and moved far
 /// off as in the axis frame: two solids sharing the line's edge of four fins (D5), in both
 /// orders. Far off the contact line stands the resolution plus the copy's rounding (1.6e-11)
@@ -2012,7 +2011,7 @@ impl Placed {
 #[test]
 fn line_contacts_the_resolution_off_share_their_line_far_off() {
     for place in [Placed::AXES, Placed::far()] {
-        for g in [-9.99e-6, 1e-5] {
+        for g in [-1e-5, 1e-5] {
             let block = place.block([-10.0, -10.0, -10.0], [10.0, 20.0, 30.0]);
             let c = place.cylinder([5.0 + g, 0.0, 0.0], R, H);
             for (x, y, order) in [(&block, &c, "a b"), (&c, &block, "b a")] {

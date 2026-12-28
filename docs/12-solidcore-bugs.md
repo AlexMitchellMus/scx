@@ -664,8 +664,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Why one solid: the exact union is one at any depth above zero. Two solids that touch are allowed only where the depth is under the resolution by more than the rounding the depth rule allows for (PF6232; 1.6e-14 here), so that the answer does not hang on the last bit of a coordinate, which moving or turning the part changes. A depth at the resolution is a crossing. This one is not told from it; it is not over it. At 5e-6 two solids are right, and scx gives them in both forms.
 - Truth, to 50 digits: one solid. `h = sqrt(d (2 r - d))`, `phi = 2 asin(h / r)`, the segment `r^2 phi / 2 - (r - d) h` = 1.788854e-7. Volume `16000 + pi r^2 L` less L segments, 23634.070142856635. Area `4800 + 2 pi r L + 2 pi r^2` less the top's strip `2 h L`, the rod's `r phi L` and a segment at each end, 7003.788073667566.
 - solidcore (pin d917cbe37f, the record): two solids, volume 23634.070148223196, area 7005.398042820036, those of the two bodies apart. Its test asks for the two solids, as a touch up to the contact tolerance. The recorded volume is off by the lens alone, 5.4e-6; the area shows it, by 1.61. The box's top and the rod's wall are left crossing, which scx's Full check cannot settle at this depth.
-- scx: one solid that passes the Full check from both forms (PF6252 for the analytic one), area 7003.788074025 from the nets: the two end segments, thinner than the resolution, are left in. Before PF6252 the analytic bodies gave the pin's two solids, their faces 4 and 7 undecided as crossing 1.0e-5 deep. Then, the same rod and box made in 15 poses (moved, turned and tipped, the seam in three places): sunk 1e-5, the analytic form gave two solids with two undecided pairs in all 15, the nets one solid in all 15, clean in 12 and with undecided pairs, no finding, in 3. Sunk 5e-6 and 9.99e-6 both forms gave two clean solids, sunk 1.001e-5 one.
-- Row: PF6252 (done). Evidence: `crates/scx-difftest/tests/diff/t_booleans.rs` `a_rod_sunk_just_under_the_zone_is_one_solid_in_both_forms`, scx-boolean `zone_depth.rs`.
+- scx: from two analytic bodies the same two solids, their faces 4 and 7 undecided as crossing 1.0e-5 deep (Full check). From their nets one solid that passes the Full check, area 7003.788074025: the two end segments, thinner than the resolution, are left in. The net form follows the depth rule; the analytic plane and cylinder do not yet. The same rod and box made in 15 poses (moved, turned and tipped, the seam in three places): sunk 1e-5, the analytic form gives two solids with two undecided pairs in all 15, the nets one solid in all 15, clean in 12 and with undecided pairs, no finding, in 3. Sunk 5e-6 and 9.99e-6 both forms give two clean solids, sunk 1.001e-5 one.
+- Row: PF6252, for the analytic form. Evidence: `crates/scx-difftest/tests/diff/t_booleans.rs` `a_rod_sunk_just_under_the_zone_is_one_solid_on_nets`.
 
 ### `rejoined-bore-rims-left-in-pieces`
 
@@ -5919,17 +5919,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: the common part empty, named and recorded with a bound over the lens in both orders, every seam on the grid; the differences the operands (research 88, "PF4035 as built").
 - Evidence: research 88, "PF4035 as built".
 - Seen: pin 1dd23931a8.
-
-### `leaning-cylinders-lens-past-the-resolution-by-order`
-
-**Two cylinders leaning a hair that overlap by the resolution or a little more: refused in one order, too little area in the other.**
-
-- Input: A, radius 12.5 on the z axis over z 0..6; B, radius 12.5 (or 5), over 40 along `(sin 5e-7, 0, cos 5e-7)` from 17 below A's foot, the overlap `d` at A's foot and `d - 3e-6` at its top.
-- Truth: a crossing lens (row `PF9413`), narrowing with the height. Its walls' area, `8 k (d0^1.5 - d1^1.5) / (3 * 5e-7)` with `k^2 = 2 r s / (r + s)`, is 0.247 mm2 at `d` 1e-5 and 0.365 at 2e-5, and comes off the union.
-- solidcore (0b976da3bc, release probe): at `d` 1e-5 and 1.0001e-5 A ∪ B `NotSolid`, B ∪ A built 0.021 mm2 short, the lens as wide all along; at 1.1e-5 `NotSolid` both; at 2e-5 A ∪ B 0.088 short and B ∪ A 0.015. A ∩ B `ResultBoundsNoMaterial`, B ∩ A empty up to 1.01e-5.
-- scx gave B ∪ A as solidcore does until PF9413; now both orders are the truth's.
-- Row: PF9413. Evidence: crates/scx-boolean/tests/zone_depth.rs.
-- Seen: pin 0b976da3bc.
 
 ### `sweep-overlaps-itself`
 

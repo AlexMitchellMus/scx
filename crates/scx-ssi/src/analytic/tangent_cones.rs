@@ -60,7 +60,7 @@ use scx_surface::{Closed, Surface};
 use super::Contact::Tangent;
 use super::Intersection;
 use super::clip::Clip;
-use super::coaxial::{Depth, Form, Revolution};
+use super::coaxial::{Form, Revolution};
 use super::generator::{Degree, rest_spans};
 use super::section::{self, Found};
 
@@ -89,7 +89,7 @@ pub(super) fn shared(
     if !spans.is_empty() {
         // The rest crosses inside both extents: `a`'s section by its plane (on `b'` too, so
         // within the move of `b`), from the generator, where the surfaces are tangent, on.
-        if section::cone(cone, ae, g.plane, g.meet, tol, Depth::Reach, &mut found).is_none() {
+        if section::cone(cone, ae, g.plane, g.meet, tol, &mut found).is_none() {
             return Closed::General;
         }
         found.branches.push(g.meet);

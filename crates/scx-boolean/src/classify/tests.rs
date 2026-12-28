@@ -5,24 +5,17 @@
 //! [`turned_box_far`] likewise for a cylinder or cone against a plane, by its angles.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
-use scx_brep::{Document, EdgeShape};
-use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
 use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface};
-use scx_testkit::bodies::made;
 
 use super::{
-    Class, Turned, ball_gap, bent_gap, exact_side, far_from, piece_reach, plane_far, radii,
-    seam_side, strip_gap, turned_box_far,
+    Turned, ball_gap, bent_gap, far_from, piece_reach, plane_far, radii, strip_gap, turned_box_far,
 };
-use crate::geom::{Operands, Side};
-use crate::seam_uses::SeamUses;
 
 fn corners(lo: [f64; 3], hi: [f64; 3]) -> [Point3; 8] {
     core::array::from_fn(|i| {
@@ -424,7 +417,7 @@ fn a_cones_strip_beside_its_tangent_plane_is_read_the_way_it_faces() {
         let cone = Cone::new(world(), Length::from_mm(1.0), angle, sense).unwrap();
         let s = Surface::Cone(cone);
         let mid = Point2::new(0.0, 0.5);
-        let n = s.normal(mid, [Approach::Above; 2]).unwrap();
+        let n = s.normal(mid, [scx_nurbs::Approach::Above; 2]).unwrap();
         for turn in [1.0, -1.0] {
             let along = Vec3::new(0.0, 1.0, 0.0);
             let plane = Plane::new(Frame::new(s.point(mid), n.as_vec() * turn, along).unwrap());
@@ -613,18 +606,18 @@ fn merged_vertices_match_the_point_list_in_any_order() {
 fn a_flat_and_a_ball_s_piece_are_as_far_apart_as_the_cap_is_deep_on_its_own_side_only() {
     use crate::{BooleanOp, boolean};
     let (r, depth) = (2.0, 1e-3);
-    let doc = Document::default();
+    let doc = scx_brep::Document::default();
     let mm = Length::from_mm;
-    let ball = made::sphere(&world(), mm(r), &doc).unwrap();
+    let ball = scx_testkit::bodies::made::sphere(&world(), mm(r), &doc).unwrap();
     // the block over the cut's plane, and under it
     let blocks = [(r - depth, 1.0), (depth - r - 6.0, -1.0)].map(|(z, side)| {
         let at = Frame::new(Point3::new(-3.0, -3.0, z), Vec3::Z, Vec3::X).unwrap();
-        let block = made::block(&at, [mm(6.0); 3], &doc);
+        let block = scx_testkit::bodies::made::block(&at, [mm(6.0); 3], &doc);
         (block.unwrap(), side)
     });
     let ops = [(BooleanOp::Intersect, true), (BooleanOp::Subtract, false)];
     for ((over, side), (op, strip)) in blocks.iter().flat_map(|b| ops.map(|o| (b, o))) {
-        let (set, stop) = (scx_brep::op::Settings::new(), Stop::new());
+        let (set, stop) = (scx_brep::op::Settings::new(), scx_num::budget::Stop::new());
         let mut scratch = scx_brep::op::Scratch::new();
         let mut cx = scx_brep::op::Cx::new(&doc, &set, &mut scratch, &stop, &scx_brep::op::NoTrace);
         let cut = boolean(&ball.body, &over.body, op, &mut cx).unwrap().body;
@@ -680,68 +673,5 @@ fn a_line_is_read_beside_a_point_however_far_its_parameter_starts() {
             assert!((near - least).abs() < 1e-14, "{say}");
             assert!((long - most).abs() < 1e-14, "{say}");
         }
-    }
-}
-
-/// PF9413 (review 1352W): a height tells the side of a wall at the wall's own seam, and is not asked at a
-/// slit or at any other edge. The side of row PF3648's body, a shaft of radius 10, has both: a seam to each of
-/// its two bands, and the line that joins them, used twice by the one face at one place. A ring has two seams.
-#[test]
-fn a_height_tells_the_side_at_a_seam_and_not_at_a_slit() {
-    let doc = Document::default();
-    let shaft = scx_record::decode(
-        include_bytes!("../../../scx-check/tests/data/pf3648_pocket_floor_slit.scxr"),
-        &doc,
-        scx_record::Limits::default(),
-    )
-    .unwrap();
-    let (big, small) = (Length::from_mm(10.0), Length::from_mm(3.0));
-    let ring = made::torus(&world(), big, small, &doc).unwrap().body;
-    // How far a point stands off the wall: off the shaft's, or, with the tube's radius, off the ring's.
-    let off = |q: Point3, tube: Option<f64>| {
-        let from = fmath::hypot(q.x, q.y) - 10.0;
-        tube.map_or(from, |r| fmath::hypot(from, q.z) - r)
-    };
-    for (body, tube, want) in [(&shaft, None, [2, 1]), (&ring, Some(3.0), [2, 0])] {
-        let ops = Operands { a: body, b: body };
-        let mut seams = SeamUses::new(ops);
-        let (mut closing, mut slits) = (0, 0);
-        for e in body.edges() {
-            let EdgeShape::Curve { curve, interval } = e.shape() else {
-                continue;
-            };
-            let faces: Vec<_> = e.fins().map(|f| f.face).collect();
-            let f = faces[0];
-            let one = faces.iter().all(|&g| g == f);
-            let on = curve.point(interval.mid());
-            let (mut budget, stop) = (Budget::new(1 << 20), Stop::new());
-            let wall = body.face(f).unwrap().surface();
-            let foot = wall.invert(on, None, None, &mut budget, &stop).unwrap();
-            let n = wall
-                .normal(foot.into_foot().at, [Approach::Above; 2])
-                .unwrap();
-            for h in [6e-6, -6e-6] {
-                let q = on + n.as_vec() * h;
-                let got = seam_side(ops, &mut seams, Side::A, q, f, e.id(), &mut budget, &stop);
-                let got = got.unwrap();
-                if !one || e.is_bare_slit() {
-                    assert_eq!(got, None, "{:?}", e.id());
-                } else {
-                    let inside = matches!(got, Some(Class::In(_)));
-                    assert!(
-                        got.is_some() && inside == (off(q, tube) < 0.0),
-                        "{got:?} {h}"
-                    );
-                }
-                if one {
-                    // The height alone would have told a side at the slit too.
-                    let told = exact_side(ops, Side::A, q, f, f, &mut budget, &stop).unwrap();
-                    assert!(told.is_some(), "{:?}", e.id());
-                }
-            }
-            closing += usize::from(one && !e.is_bare_slit());
-            slits += usize::from(e.is_bare_slit());
-        }
-        assert_eq!([closing, slits], want);
     }
 }

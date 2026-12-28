@@ -2316,10 +2316,6 @@ impl Build<'_> {
                 .fold(0.0, f64::max);
             let bound = Aim::bound_at(within, scale, surface, zone / 64.0);
             let straddles = |b: Bracket, at: f64| b.lower() <= at && b.upper() > at;
-            let finest = |b: Bracket| match bound {
-                Some(Aim::Bound { width, .. }) => b.upper() - b.lower() <= width,
-                _ => false,
-            };
             let (gap, carried) = match curve_surface_gap_then(
                 &curve,
                 &interval,
@@ -2345,12 +2341,6 @@ impl Build<'_> {
                     why: Short::Stopped,
                     ..
                 }) => return Err(BooleanError::Cancelled),
-                // Carried on to the width asked, and at the last cut floating point allows still
-                // on both sides of the coincidence (row PF6252).
-                Err(GapError::Undecided {
-                    reached,
-                    why: Short::Precision,
-                }) if straddles(reached, within) && finest(reached) => (Some(reached), true),
                 Err(GapError::Undecided { reached, .. }) => (Some(reached), false),
                 Err(_) => (None, false),
             };
@@ -2367,12 +2357,7 @@ impl Build<'_> {
             let Some(gap) = gap else {
                 return Err(refused);
             };
-            // A distance the search carried on to its own resolution and still cannot tell from the
-            // coincidence is recorded at its proved upper end, past the coincidence by no more
-            // than that resolution (row PF6252: the end arc of a rod sunk in a block as deep as
-            // the coincidence to 1e-14, which stood for a touch's line before).
-            let told_apart = !(carried && gap.lower() <= within);
-            if gap.upper().is_nan() || gap.upper() > within && told_apart {
+            if gap.upper().is_nan() || gap.upper() > within {
                 return Err(refused);
             }
             // more than the coincidence is given beside a merged end alone
@@ -2395,7 +2380,7 @@ impl Build<'_> {
             // off the plane it runs along).
             let held = carried && gap.lower() <= zone;
             let upper = if carried && !held {
-                (gap.upper() + zone / 64.0).min(within.max(gap.upper()))
+                (gap.upper() + zone / 64.0).min(within)
             } else {
                 gap.upper()
             };
@@ -3961,7 +3946,7 @@ impl Build<'_> {
                             if plane {
                                 self.lines_lens(x, r, n)
                             } else {
-                                self.lines_beside(x, r, n)
+                                None
                             }
                         },
                     ),
@@ -4515,40 +4500,6 @@ impl Build<'_> {
         } else {
             return None;
         };
-        self.side_of_line(x, r, [r_here, r_far], n)
-    }
-
-    /// As [`Self::lines_lens`], for two lines that share only this vertex and run one way from it,
-    /// side by side (within [`TIE`], so that no direction, curvature or chord orders them): a wall's
-    /// seam and a crossing parallel to it, put on one vertex at this end and on two at the other
-    /// (PF9413). Asked of curved walls only: a plane has no seam, and its walks stay as they are (PF6556).
-    // perf: as `lines_lens`, on a curved wall.
-    fn lines_beside(&self, x: &Half, r: &Half, n: Vec3) -> Option<bool> {
-        let (here, far) = (x.from, x.to);
-        let (r_here, r_far, r_to) = if r.from == here {
-            (r.start, r.end, r.to)
-        } else {
-            (r.end, r.start, r.from)
-        };
-        if x.edge == r.edge || here == far || r_to == here || r_to == far {
-            return None;
-        }
-        let (p, q) = (x.end - x.start, r_far - r_here);
-        let one_way = p.dot(q) > 0.0 && p.cross(q).length() < TIE * p.length() * q.length();
-        one_way
-            .then(|| self.side_of_line(x, r, [r_here, r_far], n))
-            .flatten()
-    }
-
-    /// Whether the line `x` stands counter-clockwise about `n` of the line `r` from `r_here` to
-    /// `r_far`, on one side of it all along ([`Self::lines_lens`]).
-    fn side_of_line(
-        &self,
-        x: &Half,
-        r: &Half,
-        [r_here, r_far]: [Point3; 2],
-        n: Vec3,
-    ) -> Option<bool> {
         let line = |e: EdgeId| {
             self.geometry(e).is_some_and(|g| {
                 matches!(

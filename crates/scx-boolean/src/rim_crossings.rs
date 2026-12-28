@@ -36,13 +36,12 @@ use core::f64::consts::{PI, TAU};
 use scx_brep::{Brep, Edge, EdgeShape, Face};
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
-use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{NetCrossing, Plane, Surface, SurfaceError};
+use scx_surface::{NetCrossing, Surface, SurfaceError};
 
 use crate::crescent;
 use crate::faceface::{LineDip, net_crossings};
@@ -110,49 +109,6 @@ fn on(interval: Extent1d, t: f64) -> Option<f64> {
     [t, t - TAU, t + TAU]
         .into_iter()
         .find(|&t| interval.min() < t && t < interval.max())
-}
-
-/// Where the circle `c` crosses the plane `p` either side of its deepest point `at`, as parameters
-/// inside `interval` (row PF6252). Each is proved within [`PLACED`] of the reach of its root, the
-/// plane passing from one side of the circle to the other within that, and the two are farther apart
-/// than `reach`. `None` where they are not, where rounding explains the dip, or where the circle
-/// passes the plane by less than `least`: that dip is a touch, though its wall cross the plane as deep
-/// as the zone farther on (a rod leaning over a block's top).
-// perf: six points of the circle per tangent hit.
-pub(crate) fn on_plane(
-    c: &Circle,
-    interval: Extent1d,
-    p: &Plane,
-    at: f64,
-    (least, reach): (f64, f64),
-) -> Option<[f64; 2]> {
-    let (n, o, r) = (p.frame().z().as_vec(), p.frame().origin(), c.radius().mm());
-    let off = |t: f64| (c.point(t) - o).dot(n);
-    // How far the plane is tilted out of the circle's own.
-    let tilt = c.frame().z().as_vec().cross(n).length();
-    let deep = off(at);
-    if deep.abs() < least {
-        return None;
-    }
-    // `r tilt (1 - cos h)` is the depth lost a turn `h` from the deepest point.
-    let sine = (0.5 * deep.abs() / (r * tilt)).sqrt();
-    if !matches!(sine.partial_cmp(&1.0), Some(core::cmp::Ordering::Less)) {
-        return None;
-    }
-    let half = 2.0 * fmath::asin(sine);
-    let size = c.frame().origin().to_vec().length() + o.to_vec().length() + r;
-    let slack = gamma(32) * size;
-    let step = PLACED * reach / r;
-    let past = |t: f64| off(t) * deep.signum();
-    let [lo, hi] = [at - half, at + half];
-    let crossed = past(at) > slack
-        && past(lo - step) < -slack
-        && past(lo + step) > slack
-        && past(hi - step) > slack
-        && past(hi + step) < -slack;
-    let apart = 2.0 * r * fmath::sin(half) > (1.0 + 2.0 * PLACED) * reach;
-    let inside = interval.min() < lo && hi < interval.max();
-    (crossed && apart && inside).then_some([lo, hi])
 }
 
 /// The circle `c`'s two crossings with `wall` about its parameter `at`, as parameters inside

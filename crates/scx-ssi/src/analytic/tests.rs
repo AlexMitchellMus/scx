@@ -1331,9 +1331,7 @@ fn a_cylinder_on_a_spindle_toruss_axis_meets_it_where_the_meridians_meet() {
             }
             // off the axis: not this route
             let (cyl, ce) = cylinder(small - big, 0.1);
-            assert!(
-                super::spindle::coaxial_cylinder(&part, &over, &cyl, &ce, 1e-6, 1e-6).is_none()
-            );
+            assert!(super::spindle::coaxial_cylinder(&part, &over, &cyl, &ce, 1e-6).is_none());
         }
     }
 }

@@ -69,15 +69,13 @@ fn asked(a: &Face, b: &Face, places: Places, acc: f64) -> Closed<Intersection> {
     let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
     let (rims, beyond) = (Rims::default(), Beyond::default());
     let lens = ThinLens::Touch;
-    let acc = Accuracy::new(Length::from_mm(acc)).unwrap();
     intersect_lens(
         &a.0,
         &a.1,
         &b.0,
         &b.1,
-        [acc; 2],
+        [Accuracy::new(Length::from_mm(acc)).unwrap(); 2],
         res,
-        scx_num::units::coincident(res, acc, acc),
         rims,
         lens,
         places,

@@ -413,16 +413,6 @@
 //! under the allowance is not refused for its net's (`band` module doc, "Framed sweeps", row
 //! `PF2580`), and its pair is refused as before only where a shared edge is left unbanded.
 //!
-//! **Loose records on exact walls** (row PF9413). The reach takes in the faces' accuracies, and those
-//! their edges' and vertices' records. Two cylinders beside a loose vertex (a screw's shank 2.1 zones
-//! off its hole, whose crossing ends 1.06 zones beside the hole's seam, on the seam's vertex) can be
-//! one band at that reach though they are two walls at the coincidence. The trace then answered a
-//! shared region, the pair was read as one surface, and the plate's rim inside the band was a crossing
-//! 0.585 mm deep where the walls stand 0.8 zone apart and never meet. Such a pair is asked its closed
-//! form at the coincidence, since the walls are exact: its crossings are where the walls cross, and
-//! their depth is held to the pair's reach as before. Walls that are a band at the coincidence
-//! too are traced as before.
-//!
 //! **Coincident surfaces** (two planes, two equal spheres, one cylinder): the faces cross
 //! where one face's boundary runs inside the other, so each face's edges that the pair does
 //! not share are scored against the other face's `sd`. Two faces of one surface whose
@@ -1674,7 +1664,6 @@ fn over_faces(
         be,
         acc,
         res,
-        coincident(res, acc[0], acc[1]),
         analytic::Rims::default(),
         analytic::ThinLens::Touch,
         analytic::Places::Stated,
@@ -3408,21 +3397,8 @@ fn pair<'n, 'b: 'n>(
         };
         match met {
             // Partly one surface (an extrusion partly in a plane): the traced answer reads
-            // its crossings and its coincidence together. Two cylinders that are so only at a
-            // reach a record widened (an edge or a vertex may be loose, the walls are exact) are
-            // asked at the coincidence itself (module doc, "Loose records on exact walls").
-            Closed::Solved(Intersection::Mixed { .. }) => {
-                let walls = |s: &Surface| matches!(s, Surface::Cylinder(_));
-                let own = (walls(a.surface()) && walls(&sb) && allowed > zone).then(|| {
-                    let exact = [Accuracy::ZERO; 2];
-                    over_faces(a.surface(), &ea, &sb, &eb_on, exact, res)
-                });
-                match own {
-                    Some(Closed::Solved(Intersection::Mixed { .. })) => None,
-                    Some(Closed::Solved(x)) => Some(x),
-                    _ => None,
-                }
-            }
+            // its crossings and its coincidence together.
+            Closed::Solved(Intersection::Mixed { .. }) => None,
             Closed::Solved(x) => Some(x),
             _ => None,
         }

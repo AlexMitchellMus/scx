@@ -540,10 +540,10 @@ fn two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching() {
 }
 
 /// A cylinder of radius 9 lying along x on a block's top face (z = 0), sunk `d` into it, joined.
-/// Under the resolution (1e-5) the overlap lies inside the coincidence: a line touch (12-12
+/// Up to the resolution (1e-5) the overlap lies inside the coincidence: a line touch (12-12
 /// depth ruling), the line the sole link between the free cylinder and the block, so two
 /// solids sharing its edge of four fins ([`at_line`], PF3404; one solid, the crevice closed,
-/// from PF2957 to PF3407). From it on (1e-5, row PF6252, and 2e-5) one solid, the exact union. The exact union is the two less the lens they share, a circular segment of depth
+/// from PF2957 to PF3407). Past it (2e-5) one solid, the exact union, as before. The exact union is the two less the lens they share, a circular segment of depth
 /// `d` over the length. Each with the cylinder's seam off the line (along +y) and on it
 /// (along -z, the pin's frame). Before PF2957 up to 1e-5 the top face was slit along the line
 /// (`BO31b`): two solids meeting at an edge of four fins (the pin builds two solids sharing
@@ -553,7 +553,7 @@ fn a_cylinder_sunk_a_hair_into_a_flat_face_joins_it() {
     let (r, len) = (9.0, 30.0);
     let whole = 40.0 * 40.0 * 10.0 + PI * r * r * len;
     let mut log = Log::default();
-    for (d, touch) in [(1e-6, true), (5e-6, true), (1e-5, false), (2e-5, false)] {
+    for (d, touch) in [(1e-6, true), (5e-6, true), (1e-5, true), (2e-5, false)] {
         let lens = (r * r * scx_num::fmath::acos((r - d) / r)
             - (r - d) * (2.0 * r * d - d * d).sqrt())
             * len;

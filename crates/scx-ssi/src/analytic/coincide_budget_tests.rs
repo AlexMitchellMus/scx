@@ -91,7 +91,6 @@ fn under(proofs: Proofs) -> (bool, bool) {
         &be,
         [acc, acc],
         res,
-        scx_num::units::coincident(res, acc, acc),
         Rims::default(),
         ThinLens::Touch,
         super::Places::AsStored,

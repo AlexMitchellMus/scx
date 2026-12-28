@@ -59,8 +59,7 @@ use scx_brep::{EdgeShape, Face, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
-use scx_num::frame::Sense;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::Accuracy;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Contact, Intersection};
@@ -132,57 +131,6 @@ impl Pinch {
             .copied()
             .unwrap_or(false)
     }
-}
-
-/// Whether what a plane cuts off a cylinder is a film of the result (row PF6252): the part of the
-/// round between the two walls, on the plane's side away from the axis, is solid, and neither what is
-/// past the round nor what is past the plane there is. It is a wall no thicker than the lens is deep:
-/// the overhang of a boss less its block, or what a rod sunk into a block shares with it. Such a wall
-/// as deep as the resolution to rounding is pinched with the thinner ones, and recorded, as a straight
-/// one is (PF8251): the pair is read to the reach. Everywhere else the lens is a void or lies inside
-/// the result, and is the faces' crossing from the resolution on.
-///
-/// Which side of the plane the axis is on is asked over the heights the two faces share, at both ends
-/// as the section asks the depth ([`analytic::axis_side`]). Where no one side is established there,
-/// nothing is exempt.
-///
-/// # Errors
-///
-/// [`BooleanDefect::Draft`] where a face is not its body's.
-pub(crate) fn films(
-    ops: Operands<'_>,
-    pinch: Pinch,
-    faces: [Face<'_>; 2],
-) -> Result<bool, BooleanError> {
-    let [fa, fb] = faces;
-    let (round, c, flat, p, sides) = match (fa.surface(), fb.surface()) {
-        (Surface::Cylinder(c), Surface::Plane(p)) => (fa, c, fb, p, [Side::A, Side::B]),
-        (Surface::Plane(p), Surface::Cylinder(c)) => (fb, c, fa, p, [Side::B, Side::A]),
-        _ => return Ok(false),
-    };
-    let [mine, theirs] = sides.map(|s| match s {
-        Side::A => Membership::A,
-        Side::B => Membership::B,
-    });
-    let (Some(ce), Some(pe)) = (round.uv_box(), flat.uv_box()) else {
-        return Ok(false);
-    };
-    // Read where the two faces meet: the cylinder's origin may lie far along a leaning axis, on the
-    // plane's other side.
-    let Some(above) = analytic::axis_side(c, &ce, p, &pe) else {
-        return Ok(false);
-    };
-    let [of_round, of_flat] = sides.map(|s| ops.of(s));
-    // The wall's normal is the radial direction in the cylinder's own sense, wherever along it.
-    let outward = c.sense() == Sense::Forward;
-    let inside = material_back(of_round, round.id())? == outward;
-    let past = material_back(of_flat, flat.id())? == above;
-    let cell = |in_round: bool, past_flat: bool| {
-        let (r, f) = (in_round == inside, past_flat == past);
-        let one = if r { mine } else { Membership::NONE };
-        pinch.solid(if f { one.union(theirs) } else { one })
-    };
-    Ok(cell(true, true) && !cell(false, true) && !cell(true, false))
 }
 
 /// The tangent contact of a closed-form answer: the middle of its first tangent curve, or its
@@ -719,7 +667,6 @@ pub(crate) fn open(
     uv: [&Extent2d; 2],
     over: &OverSeams<'_>,
     reach: Accuracy,
-    touch: Length,
     answer: Closed<Intersection>,
     budget: &mut Budget,
     stop: &Stop,
@@ -734,9 +681,7 @@ pub(crate) fn open(
         }
         // PF8231: the touch may stand past a seam of a face, on a piece beside this one.
         return Ok(
-            match open_past_seam(
-                ops, pinch, links, faces, uv, over, reach, touch, budget, stop,
-            )? {
+            match open_past_seam(ops, pinch, links, faces, uv, over, reach, budget, stop)? {
                 Some((mouth, crevice)) => (mouth, Answer::Opened { crevice }),
                 None => (answer, Answer::Given),
             },
@@ -748,14 +693,13 @@ pub(crate) fn open(
     // perf: only a pinched pair pays: the mouth's curves are cut, imprinted and proved as
     // any crossing's (a ball in a box less a hair, 7.0M to 14.5M instructions; the box less
     // its inscribed ball, six mouths, 11.8M to 42.3M; the pin 70.8M and 118.9M).
-    match analytic::opened_past(
+    match analytic::opened(
         fa.surface(),
         uv[0],
         fb.surface(),
         uv[1],
         [reach, reach],
         ops.a.resolution(),
-        touch,
     ) {
         Some(mouth)
             if !(kind == Pinched::Crevice
@@ -802,7 +746,6 @@ fn open_past_seam(
     uv: [&Extent2d; 2],
     over: &OverSeams<'_>,
     reach: Accuracy,
-    touch: Length,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Closed<Intersection>, bool)>, BooleanError> {
@@ -822,35 +765,20 @@ fn open_past_seam(
             let (Some(a), Some(b)) = (ops.a.face(*a), ops.b.face(*b)) else {
                 continue;
             };
-            // The rule the pair's own section is read by: a lens as deep as the zone is no touch
-            // over a seam either (row PF6252).
-            let own = analytic::intersect_lens(
-                a.surface(),
-                ua,
-                b.surface(),
-                ub,
-                [reach, reach],
-                res,
-                touch,
-                analytic::Rims::default(),
-                analytic::ThinLens::Touch,
-                analytic::Places::AsStored,
-                analytic::Beyond::default(),
-            );
+            let own = analytic::intersect(a.surface(), ua, b.surface(), ub, [reach, reach], res);
             if tangent_at(&own).is_none() {
                 continue;
             }
-            let pair = [a, b];
+            let touch = [a, b];
             // The touch's own pair, over the seams it has: an answer that is not empty asks for none.
             let (_, how) = open(
                 ops,
                 pinch,
                 links,
-                pair,
+                touch,
                 [ua, ub],
                 over,
                 reach,
-                touch,
                 own,
                 budget,
                 stop,
@@ -866,14 +794,13 @@ fn open_past_seam(
             if !one(fa, Side::A, a)? || !one(fb, Side::B, b)? {
                 continue;
             }
-            let mouth = analytic::opened_past(
+            let mouth = analytic::opened(
                 fa.surface(),
                 uv[0],
                 fb.surface(),
                 uv[1],
                 [reach, reach],
                 res,
-                touch,
             );
             if let Some(mouth) = mouth
                 && matches!(&mouth, Closed::Solved(Intersection::Pieces { curves, .. }) if !curves.is_empty())

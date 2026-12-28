@@ -182,16 +182,6 @@ impl Readings {
         .reading())
     }
 
-    /// The faces read so far that are cylinders, with the cylinder.
-    pub(crate) fn cylinders(&self) -> BTreeMap<(Side, FaceId), Surface> {
-        let read = |r: &Read| r.reading().map(|r| r.surface.clone());
-        self.0
-            .iter()
-            .filter_map(|(&at, r)| Some((at, read(r)?)))
-            .filter(|(_, s)| matches!(s, Surface::Cylinder(_)))
-            .collect()
-    }
-
     /// The ball or the torus `face`, a NURBS face, is, and how far off it the net may be, in mm.
     /// `None` for any other face, and where the operation promotes no geometry (row `PF6194`).
     ///

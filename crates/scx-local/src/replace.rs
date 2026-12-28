@@ -5036,7 +5036,6 @@ impl Work<'_, '_> {
             &eb,
             [Accuracy::ZERO; 2],
             self.res,
-            scx_num::units::coincident(self.res, Accuracy::ZERO, Accuracy::ZERO),
             analytic::Rims::default(),
             analytic::ThinLens::Touch,
             analytic::Places::AsStored,
