@@ -18,6 +18,7 @@ mesh does and does not show.
 - `panel::preview` for a known grid of straight through-holes.
 - `sections::preview` for a tube along a known open path.
 - `branch::mesh_with_budget` and `branch::fitted_with_budget`, for Boolean creases on shared vertices.
+- `branch::refined_with_budget` for an optional second grid pass after extra sign probes.
 - `Settings`: the cell size and the cell limit. `Coarsening`: the limits of an adaptive mesh.
 - `Mesh`, `AdaptiveMesh`, `BoundedMesh`.
 - `Mesh::is_closed_preview`, `Mesh::self_contact`, `Mesh::shell_orientations`.
@@ -170,6 +171,20 @@ Pass the fields in order, plus a postfix program of `branch::Op`. For example,
 `[Field(0), Field(1), Difference]` removes the negative part of field 1
 from the negative part of field 0. Use the same index each time a field
 recurs. The limits are 64 fields and 255 instructions.
+
+Use `branch::refined_with_budget` when a small component or a narrow connection
+could fall between grid points. Supply `branch::Refinement { max_probes, fit }`.
+For a single field, the extra probes look for a sign change inside a cell
+that contributed no triangles. For several fields they look for a sign change
+of one field along another field's sampled zero surface. A sign change can
+add planes across the entire grid so both sides of each shared face agree.
+
+`max_probes` limits extra sample calls during this search. Set it to zero to
+skip the search. When it runs out, extraction continues with the planes found
+so far. Inserting a plane can split distant cells too. Both passes spend the
+same work and cell budgets. Exhausting either limit aborts the operation.
+Set `fit` to true to project vertices on the final grid. These probes can miss
+features, and fitting can still introduce contacts.
 
 Each finest cell uses six tetrahedra. Inside one tetrahedron each field
 interpolates linearly. The other fields split its zero polygon into patches.
