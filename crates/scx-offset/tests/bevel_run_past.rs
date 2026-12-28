@@ -50,8 +50,11 @@ fn part(drop: f64, cut: Cut) -> Brep {
         [10.0 - RUN, 10.0],
         [-10.0, 10.0],
     ];
-    let q = |i: usize| Point2::new(p[i % 5][0], p[i % 5][1]);
-    let sides = (0..5).map(|i| Segment::line(q(i), q(i + 1))).collect();
+    let q = |&[x, z]: &[f64; 2]| Point2::new(x, z);
+    let next = p.iter().cycle().skip(1);
+    let sides = (p.iter().zip(next))
+        .map(|(a, b)| Segment::line(q(a), q(b)))
+        .collect();
     let region = Region::new(sides, vec![], doc.resolution()).unwrap();
     let f = Frame::new(Point3::ORIGIN, Vec3::new(0.0, -1.0, 0.0), Vec3::X).unwrap();
     let block = extrude(
