@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! A single end has cleared its conical land. Where the cylinder has
 //! one ruling seam, keep the entire opposite trim in the same chart.
-use super::{Brep, EPS, FaceId, FaceSide, Frame, Surface};
+use super::super::rim::{dot, exact, height};
+use super::{Brep, EPS, FaceId, FaceSide, Flat, Frame, Ivl, Surface, Vec3};
 use crate::{OffsetDefect, OffsetError};
 use scx_brep::{Draft, EdgeGeom, EdgeId, EdgeShape, VertexId, VertexRecord};
 use scx_curve::{Circle, Curve};
@@ -13,6 +14,9 @@ pub(super) struct Disk {
     pub cap: FaceId,
     pub bevel: FaceId,
     pub centre: Point3,
+    /// The plane the cap is asked to lie on, and the most the built one may stand off it.
+    pub to: Flat,
+    pub hair: f64,
 }
 
 pub(super) struct Cut {
@@ -35,7 +39,7 @@ impl Disk {
         let Surface::Cylinder(c) = wall.surface() else {
             return None;
         };
-        let (p, n) = super::outward_plane(cap)?;
+        let n = self.to.n;
         if wall.loops().len() != 1 {
             return None;
         }
@@ -92,7 +96,10 @@ impl Disk {
         if edge.accuracy().is_some() || dir.cross(n).length() > EPS * dir.length() {
             return None;
         }
-        let t = (self.centre - line.origin()).dot(n) / dir.dot(n);
+        // By an exact sum: the line may start, and the cap's plane be stored, any distance away.
+        // What cannot be placed to a hair is built anew by the general construction.
+        let t = height((line.origin(), n), self.centre, Vec3::ZERO) / dot(exact(dir), exact(n));
+        let t = t.mid();
         // At last contact the seam may already terminate on the new
         // circle. Intersect its supporting line, retaining the fixed end.
         let interval = if sense == Sense::Forward {
@@ -104,14 +111,27 @@ impl Disk {
             return None;
         }
         let at = line.point(t);
+        let off = (at - self.centre).length() - c.radius().mm();
+        let up = height((self.centre, n), at, Vec3::ZERO).mag();
+        if !(off.abs() <= self.hair && up <= self.hair) {
+            return None;
+        }
         let frame = Frame::new(self.centre, n, at - self.centre)?;
         let ring = Circle::new(frame, c.radius(), Sense::Forward).ok()?;
-        let lift = n * (self.centre - p).dot(n);
-        let surface = cap
-            .surface()
-            .transformed(&Affine::translation(lift))
-            .ok()?
-            .0;
+        let moved = Affine::translation(n * self.to.lift.mid());
+        let surface = cap.surface().transformed(&moved).ok()?.0;
+        let Surface::Plane(plane) = &surface else {
+            return None;
+        };
+        let stands = Flat {
+            p: plane.frame().origin(),
+            n,
+            lift: Ivl::from(0.),
+        };
+        let off = stands.off(self.centre, n, 2. * c.radius().mm());
+        if off.is_nan() || off > self.hair {
+            return None;
+        }
         Some(Cut {
             end: self,
             edges,
