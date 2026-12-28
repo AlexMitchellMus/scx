@@ -3,13 +3,130 @@
 
 #![allow(clippy::unwrap_used)]
 
-use scx_curve::{Curve, Line};
+use core::f64::consts::TAU;
+
+use scx_curve::{Circle, Curve, Line};
 use scx_num::extent1d::Extent1d;
-use scx_num::frame::Frame;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
-use super::{Read, joined};
-use crate::error::BooleanError;
+use super::{Joined, Read, joined};
+use crate::error::{BooleanError, BooleanRefusal};
+use crate::imprint_curves::CutRefusal;
+
+const ZONE: f64 = 1e-5;
+
+fn cut(curve: impl Into<Curve>, a: f64, b: f64) -> Read {
+    Read {
+        curve: curve.into(),
+        span: Extent1d::new(a, b).unwrap(),
+        closed: false,
+        atoms: Vec::new(),
+    }
+}
+
+/// The one pair of `cuts` in the plane through `(x, x, 1)`: how it joins, or `None` where
+/// it is drawn twice.
+fn pair(x: f64, cuts: &[Read; 2], what: &str) -> Option<Vec<Joined>> {
+    let plane = Frame::new(Point3::new(x, x, 1.0), Vec3::Z, Vec3::X).unwrap();
+    let ask = |cuts: &[Read]| match joined(cuts, &plane, ZONE, &mut || Ok(())) {
+        Ok(j) => Some(j),
+        Err(e) => {
+            let twice = BooleanRefusal::Cut(CutRefusal::Overlap([0, 1]));
+            assert_eq!(e, BooleanError::Refused(twice), "{what}");
+            None
+        }
+    };
+    ask(cuts)
+}
+
+/// Two arcs of a circle of ten resolutions that share `k` of it at one end and leave a gap of 0.6 at the
+/// other, which would take in an error of the angle. Told alike at the origin and 2^29 from it, where a
+/// point is rounded to a hundredth of the resolution, which reads 1.005 as less than one. With the
+/// circle turned in its plane too, and the second arc drawn from below.
+#[test]
+fn what_two_arcs_share_is_told_alike_far_from_the_origin() {
+    let r = 10.0 * ZONE;
+    for x in [0.0, f64::from(1 << 29)] {
+        for turn in [0.0, 0.7] {
+            let arc = |up: Vec3, a: f64, b: f64| {
+                let u = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+                let f = Frame::new(Point3::new(x + 0.5, x + 0.5, 1.0), up, u).unwrap();
+                let c = Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+                cut(Curve::Circle(c), a, b)
+            };
+            for (k, joins) in [(0.995, true), (1.005, false), (1.01, false)] {
+                for below in [false, true] {
+                    for swap in [false, true] {
+                        let what = format!("{x} {turn} {k} {below} {swap}");
+                        let second = if below {
+                            arc(-Vec3::Z, 0.06, TAU - 0.88)
+                        } else {
+                            arc(Vec3::Z, 0.88, TAU - 0.06)
+                        };
+                        let mut cuts = [arc(Vec3::Z, 0.0, 0.88 + 0.1 * k), second];
+                        if swap {
+                            cuts.reverse();
+                        }
+                        let made = pair(x, &cuts, &what);
+                        assert_eq!(made.is_some(), joins, "{what}");
+                        if let Some(j) = made {
+                            assert!(j.len() == 1 && j[0].told && j[0].at.len() == 2, "{what}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// So for a line in two pieces, whose lines start 2^29 from the origin with it; and a gap of 0.995 is
+/// joined, one of 1.005 is not.
+#[test]
+fn what_two_lines_share_is_told_alike_far_from_the_origin() {
+    for x in [0.0, f64::from(1 << 29)] {
+        for u in [Vec3::X, Vec3::new(0.6, 0.8, 0.0)] {
+            let from = Point3::new(x + 0.5, x + 0.5, 1.0);
+            let line = |a: f64, b: f64| cut(Curve::Line(Line::new(from, u).unwrap()), a, b);
+            for (k, joins, met) in [
+                (0.995, true, 1),
+                (1.005, false, 0),
+                (1.01, false, 0),
+                (-0.995, true, 1),
+                (-1.005, true, 0),
+            ] {
+                for swap in [false, true] {
+                    let mut cuts = [line(-1.0, 0.25 + k * ZONE), line(0.25, 1.0)];
+                    if swap {
+                        cuts.reverse();
+                    }
+                    let what = format!("{x} {u:?} {k} {swap}");
+                    let made = pair(x, &cuts, &what);
+                    assert_eq!(made.is_some(), joins, "{what}");
+                    assert_eq!(made.map_or(0, |j| j.len()), met, "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// Where the way along a line is itself so long that rounding hides the limit, the pair is not joined: a
+/// line that starts at the origin, parted 2^33 along it, has its ends to a tenth of the resolution.
+#[test]
+fn a_pair_that_rounding_leaves_in_doubt_is_refused() {
+    let far = 8_589_934_592.0;
+    let line = |a: f64, b: f64| {
+        cut(
+            Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap()),
+            a,
+            b,
+        )
+    };
+    let cuts = [line(far - 1.0, far + 0.9 * ZONE), line(far, far + 1.0)];
+    assert!(pair(0.0, &cuts, "in doubt").is_none());
+}
 
 /// 40 lines side by side, a millimetre apart, none near another: each is read once and each pair once,
 /// and the walk goes no step past the one it is stopped at.

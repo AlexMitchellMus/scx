@@ -9,6 +9,12 @@
 //! counts, at both ends of the two arcs: a tiny circle's pieces may join at one end and run over each
 //! other at the other, which the crossings of its atoms do not always tell.
 //!
+//! **Far from the origin** a point has lost the bits that tell a part of the resolution. So nothing here is
+//! read back from one: an angle is the parameter's, turned by its frame's own direction; an end is its
+//! curve's origin and the way from there, and two ends are compared by the difference of the origins and
+//! that of the ways. What rounding is left ([`Flat::rounds`]) counts as shared, or as a gap: a pair that it
+//! leaves in doubt is refused, not joined.
+//!
 //! **A join** is granted where an end of each lies within the resolution of the other's, whichever
 //! way each leaves it. Two arcs of circles that differ by more than the resolution and less than
 //! [`APART`] of it are granted none: neither is what they share told, nor are they two shapes.
@@ -18,11 +24,12 @@ use core::f64::consts::TAU;
 use scx_curve::Curve;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
 
 use super::{CutRefusal, Read};
 use crate::error::{BooleanError, BooleanRefusal};
-use crate::planar::{dist, local};
+use crate::planar::local;
 
 /// How many times the resolution two circles differ by, in centres and radii together, for their arcs to
 /// join. From here they lie within the resolution of each other only near where they touch or cross: of
@@ -41,33 +48,60 @@ pub(super) struct Joined {
 
 /// A cut in the plane.
 struct Flat {
+    /// Its line's origin, or its circle's centre.
+    from: Point3,
+    /// The way from there to its start and to its end.
+    ways: [Vec2; 2],
     /// Its start and its end.
     ends: [Point2; 2],
-    /// Its circle: the centre, the radius, the angle at which it starts counter-clockwise, and how far
-    /// it goes.
-    round: Option<(Point2, f64, f64, f64)>,
+    /// Its circle: the radius, the angle at which it starts counter-clockwise, and how far it goes.
+    round: Option<(f64, f64, f64)>,
+    /// The longest length its ways are reckoned from.
+    size: f64,
     closed: bool,
 }
 
-fn flat(c: &Read, frame: &Frame) -> Option<Flat> {
-    let [a, b] = [c.span.min(), c.span.max()].map(|t| local(frame, c.curve.point(t)).0);
-    let round = match &c.curve {
-        Curve::Line(_) => None,
-        Curve::Circle(k) => {
-            let f = k.frame();
-            let o = local(frame, f.origin()).0;
-            let ccw = (k.sense() == Sense::Reversed) == (f.z().dot(*frame.z()) < 0.0);
-            let first = if ccw { a } else { b } - o;
-            let from = fmath::atan2(first.y, first.x);
-            Some((o, k.radius().mm(), from, c.span.length().min(TAU)))
-        }
-        _ => return None,
-    };
-    Some(Flat {
-        ends: [a, b],
-        round,
-        closed: c.closed,
-    })
+/// The part of `v` in the plane of `frame`.
+fn in_plane(frame: &Frame, v: Vec3) -> Vec2 {
+    Vec2::new(v.dot(*frame.x()), v.dot(*frame.y()))
+}
+
+impl Flat {
+    fn of(c: &Read, frame: &Frame) -> Option<Self> {
+        let span = [c.span.min(), c.span.max()];
+        let far = span[0].abs().max(span[1].abs());
+        let (from, ways, round, size) = match &c.curve {
+            Curve::Line(l) => {
+                let along = in_plane(frame, l.direction());
+                let size = l.direction().length() * far;
+                (l.origin(), span.map(|t| along * t), None, size)
+            }
+            Curve::Circle(k) => {
+                let (f, r) = (k.frame(), k.radius().mm());
+                let x = in_plane(frame, *f.x());
+                let ccw = (k.sense() == Sense::Reversed) == (f.z().dot(*frame.z()) < 0.0);
+                let turn = if ccw { 1.0 } else { -1.0 };
+                let [a, b] = span.map(|t| fmath::atan2(x.y, x.x) + turn * t);
+                let way = |t: f64| Vec2::new(r * fmath::cos(t), r * fmath::sin(t));
+                let round = (r, if ccw { a } else { b }, c.span.length().min(TAU));
+                (f.origin(), [way(a), way(b)], Some(round), r * (TAU + far))
+            }
+            _ => return None,
+        };
+        Some(Self {
+            from,
+            ways,
+            ends: span.map(|t| local(frame, c.curve.point(t)).0),
+            round,
+            size,
+            closed: c.closed,
+        })
+    }
+
+    /// The most that rounding moves an end of this against one of `d`, `between` their origins.
+    fn rounds(&self, d: &Self, between: Vec2) -> f64 {
+        8.0 * f64::EPSILON * (self.size + d.size + between.length())
+    }
 }
 
 /// What two cuts share.
@@ -80,10 +114,12 @@ enum Shared {
     Other,
 }
 
-fn shared(c: &Flat, d: &Flat, zone: f64) -> Shared {
+/// What `c` and `d` share, `between` the way from `c`'s origin to `d`'s.
+fn shared(c: &Flat, d: &Flat, between: Vec2, zone: f64) -> Shared {
+    let rounds = c.rounds(d, between);
     match (c.round, d.round) {
-        (Some((o, r, from, la)), Some((q, s, at, lb))) => {
-            let apart = dist(o, q) + (r - s).abs();
+        (Some((r, from, la)), Some((s, at, lb))) => {
+            let apart = between.length() + (r - s).abs();
             if apart > zone {
                 return if apart > APART * zone {
                     Shared::Other
@@ -97,23 +133,34 @@ fn shared(c: &Flat, d: &Flat, zone: f64) -> Shared {
             let start = (at - from).rem_euclid(TAU);
             let along = |start: f64| {
                 let over = la.min(start + lb) - start.max(0.0);
-                (over * r.max(s) + 2.0 * apart).max(0.0)
+                (over * r.max(s) + 2.0 * (apart + rounds)).max(0.0)
             };
             Shared::Length((along(start) + along(start - TAU)).min(TAU * r.max(s)))
         }
         (None, None) => {
-            let [a, b] = c.ends;
-            let long = dist(a, b);
-            let u = (b - a) * (1.0 / long);
+            let whole = c.ways[1] - c.ways[0];
+            let long = whole.length();
+            let u = whole * (1.0 / long);
             // where `d`'s ends stand along `c`'s line, and off it
-            let [p, q] = d.ends.map(|p| ((p - a).dot(u), u.cross(p - a)));
+            let [p, q] = d.ways.map(|w| {
+                let w = between + (w - c.ways[0]);
+                (w.dot(u), u.cross(w))
+            });
             let (lo, hi) = (p.0.min(q.0).max(0.0), p.0.max(q.0).min(long));
-            if hi - lo <= zone {
-                return Shared::Length((hi - lo).max(0.0));
+            let length = hi - lo + 2.0 * rounds;
+            if length <= zone {
+                return Shared::Length(length.max(0.0));
             }
-            let off = |t: f64| p.1 + (q.1 - p.1) * (t - p.0) / (q.0 - p.0);
-            if off(lo).abs().max(off(hi).abs()) <= zone {
-                Shared::Length(hi - lo)
+            let off = |t: f64| {
+                let part = if p.0 == q.0 {
+                    0.0
+                } else {
+                    (t - p.0) / (q.0 - p.0)
+                };
+                p.1 + (q.1 - p.1) * part
+            };
+            if off(lo).abs().max(off(hi).abs()) <= zone + rounds {
+                Shared::Length(length)
             } else {
                 Shared::Other
             }
@@ -136,14 +183,15 @@ pub(super) fn joined(
     let mut flats = Vec::with_capacity(cuts.len());
     for c in cuts {
         pay()?;
-        flats.push(flat(c, frame));
+        flats.push(Flat::of(c, frame));
     }
     let mut out = Vec::new();
     for (i, c) in flats.iter().enumerate() {
         for (j, d) in flats.iter().enumerate().skip(i + 1) {
             pay()?;
             let (Some(c), Some(d)) = (c, d) else { continue };
-            let told = match shared(c, d, zone) {
+            let between = in_plane(frame, d.from - c.from);
+            let told = match shared(c, d, between, zone) {
                 Shared::Length(l) if l > zone => {
                     let twice = CutRefusal::Overlap([i, j]);
                     return Err(BooleanError::Refused(BooleanRefusal::Cut(twice)));
@@ -154,8 +202,9 @@ pub(super) fn joined(
             };
             let mut at = Vec::new();
             if !c.closed && !d.closed {
-                for p in c.ends {
-                    if d.ends.iter().any(|q| dist(p, *q) <= zone) {
+                let near = zone - c.rounds(d, between);
+                for (p, w) in c.ends.into_iter().zip(c.ways) {
+                    if d.ways.iter().any(|x| (between + (*x - w)).length() <= near) {
                         at.push(p);
                     }
                 }
