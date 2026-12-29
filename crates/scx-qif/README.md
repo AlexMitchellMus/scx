@@ -106,13 +106,23 @@ repeated number in a table that no link asks for, and a list's `n`, are not chec
 Malformed XML, text beside elements and the reader's limits still end the read. The
 application decides suitability.
 
-## Reports named by a simple study
+## Plans and reports named by a simple study
 
 `read::results` returns the `SimpleStudyResults` in `Results::studies`. For example,
 a study with `ResultsIds` 91 then 90 names the sets with those `ResultSet::id` values
 in that order, even when report 90 comes first in the file. If report 91 is removed,
 the first entry becomes `StudyInput::Missing(91)`, the second still names report 90,
 and a reported `PASS` stays `Status::Pass`.
+
+`Results::study_plans` lists the local `SimpleStudyPlan` records in file order.
+For example, plan 130 calls for three samples and plan 131 for five. A study
+reporting three samples with `StudyId` 131 has `plan` equal to
+`StudyPlanReference::Simple(131)`. The planned count stays five even if the study
+names only one report. The reader makes no judgement about the difference.
+
+An omitted `StudyId`, a missing target and a target of the wrong kind give
+distinct answers. An external link keeps both the document number and the
+plan number. None of these changes the reported count, status or inputs.
 
 `study.inputs.is_complete()` checks only that a nonempty list names its declared
 number of distinct local reports. Repeated entries keep their places. The study's

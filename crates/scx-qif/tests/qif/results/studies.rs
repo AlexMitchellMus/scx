@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! Which reports went into a simple statistical study (issue 2534).
+//! The reports and plan of a simple statistical study (issues 2534 and 2549).
 
 use super::{MM, OWN, STANDARD, all, characteristics, item, measured, read, results};
-use scx_qif::read::{Results, Skipped, Status, StudyInput, StudyInputs};
+use scx_qif::read::{Results, Skipped, Status, StudyInput, StudyInputs, StudyPlanReference};
 
 const BOTH: &str = r#"<ResultsIds n="2"><Id>91</Id><Id>90</Id></ResultsIds>"#;
 
@@ -329,6 +329,150 @@ fn a_number_inside_an_element_of_another_namespace_counts_as_for_devices() {
     );
     let r = results(xml.as_bytes()).unwrap();
     assert_eq!(entries(&r.studies[0].inputs), [StudyInput::Ambiguous(90)]);
+}
+
+const THREE: &str =
+    r#"<SimpleStudyPlan id="130"><NumberOfSamples>3</NumberOfSamples></SimpleStudyPlan>"#;
+const FIVE: &str =
+    r#"<SimpleStudyPlan id="131"><NumberOfSamples>5</NumberOfSamples></SimpleStudyPlan>"#;
+const PLAN_131: &str = "<StudyId>131</StudyId>";
+
+fn planned(plans: &[&str], link: &str) -> String {
+    let source = format!(r#"{link}<ResultsIds n="1"><Id>90</Id></ResultsIds>"#);
+    document(&[report(90, "0007", "0.060")], &[study(120, &source, "3")]).replace(
+        "<Statistics>",
+        &format!(
+            r#"<Statistics><StatisticalStudyPlans n="{}">{}</StatisticalStudyPlans>"#,
+            plans.len(),
+            plans.concat()
+        ),
+    )
+}
+
+fn check_report(r: &Results, plan: StudyPlanReference) {
+    let [s] = &r.studies[..] else { panic!("{r:?}") };
+    assert_eq!(s.id, 120);
+    assert_eq!(s.plan, plan);
+    assert_eq!(s.number_of_samples, Some(3));
+    assert_eq!(s.status, Some(Status::Pass));
+    assert_eq!(entries(&s.inputs), [StudyInput::ResultSet(90)]);
+    assert!(s.inputs.is_complete());
+    assert_eq!(r.sets[0].id, 90);
+    assert_eq!(r.sets[0].measurements[0].value, Some(0.060));
+}
+
+#[test]
+fn the_study_names_a_plan_by_id_even_when_the_other_count_matches() {
+    for (name, plans, link, expected, count) in [
+        ("study-plan", [THREE, FIVE], PLAN_131, 131, 5),
+        ("study-plan-reversed", [FIVE, THREE], PLAN_131, 131, 5),
+        (
+            "study-plan-changed",
+            [THREE, FIVE],
+            "<StudyId>130</StudyId>",
+            130,
+            3,
+        ),
+    ] {
+        let r = read(name, planned(&plans, link));
+        check_report(&r, StudyPlanReference::Simple(expected));
+        assert!(r.skipped.is_empty());
+        assert_eq!(r.study_plans.len(), 2);
+        let plan = r.study_plans.iter().find(|p| p.id == expected).unwrap();
+        assert_eq!(plan.number_of_samples, Some(count));
+    }
+}
+
+#[test]
+fn an_unavailable_plan_leaves_the_reported_data_intact() {
+    use StudyPlanReference::{Invalid, Missing, Omitted, WrongKind};
+    for (link, answer) in [
+        ("", Omitted),
+        (PLAN_131, Missing(131)),
+        ("<StudyId>90</StudyId>", WrongKind(90)),
+        ("<StudyId>120</StudyId>", WrongKind(120)),
+        ("<StudyId>0130</StudyId>", Invalid),
+        ("<StudyId>130</StudyId><StudyId>131</StudyId>", Invalid),
+        (r#"<StudyId xId="bad">130</StudyId>"#, Invalid),
+    ] {
+        let xml = planned(&[THREE], link);
+        check_report(&results(xml.as_bytes()).unwrap(), answer);
+    }
+}
+
+#[test]
+fn an_external_plan_does_not_select_the_local_one_with_the_same_number() {
+    let xml = planned(&[THREE, FIVE], r#"<StudyId xId="131">81</StudyId>"#).replace(
+        "</QPId>",
+        &format!(
+            r#"</QPId><ExternalQIFReferences n="1"><ExternalQIFDocument id="81">
+            <QPId>{}</QPId></ExternalQIFDocument></ExternalQIFReferences>"#,
+            super::PLAN
+        ),
+    );
+    let r = read("study-plan-external", xml);
+    check_report(
+        &r,
+        StudyPlanReference::External {
+            document: 81,
+            id: 131,
+        },
+    );
+}
+
+#[test]
+fn a_plan_can_be_shared_without_reports_and_cannot_stand_in_for_one() {
+    let both = format!(r#"{PLAN_131}<ResultsIds n="1"><Id>131</Id></ResultsIds>"#);
+    let xml = document(&[], &[study(120, PLAN_131, "3"), study(121, &both, "4")]).replace(
+        "<Statistics>",
+        &format!(r#"<Statistics><StatisticalStudyPlans n="1">{FIVE}</StatisticalStudyPlans>"#),
+    );
+    let r = results(xml.as_bytes()).unwrap();
+    assert!(r.sets.is_empty());
+    let [a, b] = &r.studies[..] else {
+        panic!("{r:?}")
+    };
+    assert_eq!(a.plan, StudyPlanReference::Simple(131));
+    assert_eq!(b.plan, a.plan);
+    assert_eq!(a.inputs, StudyInputs::Omitted);
+    assert_eq!(entries(&b.inputs), [StudyInput::WrongKind(131)]);
+    assert!(!b.inputs.is_complete());
+}
+
+#[test]
+fn a_plan_number_also_used_in_the_model_is_ambiguous() {
+    let xml = planned(&[FIVE], PLAN_131).replace(
+        "</QPId>",
+        r#"</QPId><Product><Part id="&#9;131 "/></Product>"#,
+    );
+    check_report(
+        &results(xml.as_bytes()).unwrap(),
+        StudyPlanReference::Ambiguous(131),
+    );
+    let clean = xml.replace("&#9;", "&#160;");
+    check_report(
+        &results(clean.as_bytes()).unwrap(),
+        StudyPlanReference::Simple(131),
+    );
+}
+
+#[test]
+fn an_unreadable_plan_count_is_never_filled_from_the_report() {
+    for field in [
+        "",
+        "<NumberOfSamples>0</NumberOfSamples>",
+        "<NumberOfSamples>3</NumberOfSamples><NumberOfSamples>5</NumberOfSamples>",
+    ] {
+        let plan = FIVE.replace("<NumberOfSamples>5</NumberOfSamples>", field);
+        let xml = planned(&[&plan], PLAN_131);
+        let r = results(xml.as_bytes()).unwrap();
+        check_report(&r, StudyPlanReference::Simple(131));
+        assert_eq!(r.study_plans[0].number_of_samples, None);
+        assert!(
+            matches!(&r.skipped[..], [Skipped::Part { set: None, name, of }]
+            if name == "SimpleStudyPlan/NumberOfSamples" && of == &[131])
+        );
+    }
 }
 
 /// The report's own number has to be the one a link asks for. With a no-break space beside it

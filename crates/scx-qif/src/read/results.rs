@@ -14,9 +14,9 @@
 //! what cannot be read never look alike.
 //!
 //! Device and process references are checked against this document's tables. The reader
-//! leaves out resource details, the model, plans, addresses of other documents, the number
+//! leaves out resource details, the model, measurement plans, addresses of other documents, the number
 //! of digits a value claims and elements of other namespaces. For a simple study it reads
-//! the reported status, sample count and links to this document's result sets.
+//! the plan and its sample count, the reported status and count, and links to result sets.
 
 mod resources;
 mod studies;
@@ -32,7 +32,7 @@ use crate::uuid::Uuid;
 
 pub use super::units::Quantity;
 pub use resources::{DeviceId, ProcessId, ResourceError, ResourceRole};
-pub use studies::{SimpleStudy, StudyInput, StudyInputs};
+pub use studies::{SimpleStudy, SimpleStudyPlan, StudyInput, StudyInputs, StudyPlanReference};
 
 /// A part that was measured (`ActualComponent`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +57,8 @@ pub struct Results {
     pub document: Uuid,
     /// Its result sets (`MeasurementResults`), such as one for each part measured.
     pub sets: Vec<ResultSet>,
+    /// Simple study plans in document order, including ones no result names.
+    pub study_plans: Vec<SimpleStudyPlan>,
     /// Simple statistical studies, in document order, even if a report is missing.
     pub studies: Vec<SimpleStudy>,
     /// The parts measured, those the document names.
@@ -237,7 +239,7 @@ pub enum Skipped {
         /// Its name (`MeasuredFeatures`), after the element it is in where that is read as a
         /// part of the same thing (`InspectionTraceability/InspectionEnd`, `Value/meanError`).
         name: String,
-        /// The measurements or, outside of a set, the parts or studies that have it, by their
+        /// The measurements or, outside of a set, the parts, plans or studies that have it, by their
         /// numbers; none for what the set or the results have themselves.
         of: Vec<u32>,
     },
@@ -407,7 +409,6 @@ const PASSED_OVER: &[&str] = &[
     "MeasuredFeatures",
     "MeasuredPointSets",
     "PointDeviations",
-    "StatisticalStudyPlans",
     "CorrectiveActionPlans",
     "ResultsQPIds",
     "ResultsFiles",
@@ -468,7 +469,8 @@ fn keep(parent: &str, name: &str) -> bool {
         "ManufacturingProcessTraceability" => false,
         device if resources::is_device(device) => false,
         "Characteristics" => matches!(name, "CharacteristicNominals" | "CharacteristicItems"),
-        "SimpleStudyResults" => true,
+        "SimpleStudyResults" | "SimpleStudyPlan" => true,
+        _ if parent.ends_with("StudyPlan") => false,
         _ if parent.ends_with("StudyResults") || parent.ends_with("StatsSummaries") => false,
         _ => !PASSED_OVER.contains(&parent),
     }
@@ -486,6 +488,7 @@ fn read(
             .ok_or_else(|| root.wrong(Malformed::Missing("QPId")))?
             .uuid()?,
         sets: Vec::new(),
+        study_plans: Vec::new(),
         studies: Vec::new(),
         components: Vec::new(),
         skipped: Vec::new(),

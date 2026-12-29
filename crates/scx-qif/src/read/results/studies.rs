@@ -1,7 +1,43 @@
 // Written for solidcorex. Apache-2.0.
-//! The reports named by a simple study (QIF 3.0 `QIFStatistics`, issue 2534).
+//! The plan and reports named by a simple study (QIF 3.0 `QIFStatistics`, issues 2534 and 2549).
 
 use super::{At, BTreeSet, Reader, ResourceError, Results, Skipped, Status, Unread};
+
+/// A `SimpleStudyPlan` in this document's `StatisticalStudyPlans`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SimpleStudyPlan {
+    /// The plan's local number.
+    pub id: u32,
+    /// The intended sample count. A missing or unreadable count is named in
+    /// [`Results::skipped`]. No result supplies a default.
+    pub number_of_samples: Option<u64>,
+}
+
+/// What a simple study's `StudyId` names. Only [`Self::Simple`] establishes a local link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StudyPlanReference {
+    /// No plan was specified.
+    Omitted,
+    /// The [`SimpleStudyPlan::id`] of a plan in [`Results::study_plans`].
+    Simple(u32),
+    /// No QIF element has this number.
+    Missing(u32),
+    /// The number belongs to something other than a simple plan in the study plan list.
+    WrongKind(u32),
+    /// A section passed over by the reader also uses this number.
+    Ambiguous(u32),
+    /// A reference into another document, left unresolved.
+    External {
+        /// Local number of the external document reference.
+        document: u32,
+        /// Number of the plan in that document (`xId`).
+        id: u32,
+    },
+    /// An unreadable or repeated `StudyId`.
+    Invalid,
+}
 
 /// A `SimpleStudyResults` in this document.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -10,6 +46,8 @@ pub struct SimpleStudy {
     /// The study result's own number, distinct from the plan's `StudyId`. Whether another
     /// element has it too is not checked.
     pub id: u32,
+    /// The associated study plan, independent of the measurement reports.
+    pub plan: StudyPlanReference,
     /// The reported evaluation, even when some of the inputs are unavailable.
     pub status: Option<Status>,
     /// The reported positive sample count, independent of the number of reports.
@@ -86,6 +124,24 @@ impl StudyInputs {
     }
 }
 
+fn samples(at: Option<At<'_, '_>>) -> Option<u64> {
+    at.and_then(|c| c.text().parse().ok()).filter(|n| *n > 0)
+}
+
+fn plan(plan: At<'_, '_>, number: u32, unread: &mut Unread) -> SimpleStudyPlan {
+    for field in plan.children().filter(|c| c.name() != "NumberOfSamples") {
+        unread.add(Some(plan.name()), field.name(), Some(number));
+    }
+    let count = samples(plan.only("NumberOfSamples").ok().flatten());
+    if count.is_none() {
+        unread.add(Some(plan.name()), "NumberOfSamples", Some(number));
+    }
+    SimpleStudyPlan {
+        id: number,
+        number_of_samples: count,
+    }
+}
+
 impl Reader<'_, '_> {
     /// The simple studies of the document `root`. No fault in a field or a
     /// link of one refuses the document.
@@ -96,6 +152,16 @@ impl Reader<'_, '_> {
             }
             for list in stats.children() {
                 match list.name() {
+                    "StatisticalStudyPlans" => {
+                        for entry in list.children() {
+                            match entry.number() {
+                                Some(number) if entry.name() == "SimpleStudyPlan" => {
+                                    out.study_plans.push(plan(entry, number, unread));
+                                }
+                                number => unread.add(Some(list.name()), entry.name(), number),
+                            }
+                        }
+                    }
                     "StatisticalStudiesResults" => {
                         for study in list.children() {
                             match study.number() {
@@ -127,7 +193,7 @@ impl Reader<'_, '_> {
         let mut inputs = StudyInputs::Omitted;
         for part in study.children() {
             match part.name() {
-                "Status" | "NumberOfSamples" => continue,
+                "Status" | "StudyId" | "NumberOfSamples" => continue,
                 "ResultsIds" if inputs == StudyInputs::Omitted => {
                     inputs = StudyInputs::ResultsIds {
                         declared: part.given("n").and_then(|n| n.parse().ok()),
@@ -149,17 +215,34 @@ impl Reader<'_, '_> {
             unread.add(Some(study.name()), part.name(), Some(number));
         }
         // Of two, which one is meant the document does not say.
-        let count = (study.only("NumberOfSamples").ok().flatten())
-            .and_then(|c| c.text().parse().ok())
-            .filter(|n| *n > 0);
+        let count = samples(study.only("NumberOfSamples").ok().flatten());
         if count.is_none() {
             unread.add(Some(study.name()), "NumberOfSamples", Some(number));
         }
         SimpleStudy {
             id: number,
+            plan: self.plan_reference(study),
             status: status(study.only("Status").ok().flatten(), number, skipped),
             number_of_samples: count,
             inputs,
+        }
+    }
+
+    fn plan_reference(&self, study: At<'_, '_>) -> StudyPlanReference {
+        let at = match study.only("StudyId") {
+            Ok(None) => return StudyPlanReference::Omitted,
+            Ok(Some(at)) => at,
+            Err(_) => return StudyPlanReference::Invalid,
+        };
+        match self.local(at, &self.resources.study_plans) {
+            Ok(number) => StudyPlanReference::Simple(number),
+            Err(ResourceError::Missing(number)) => StudyPlanReference::Missing(number),
+            Err(ResourceError::WrongKind(number)) => StudyPlanReference::WrongKind(number),
+            Err(ResourceError::Ambiguous(number)) => StudyPlanReference::Ambiguous(number),
+            Err(ResourceError::External { document, id }) => {
+                StudyPlanReference::External { document, id }
+            }
+            Err(_) => StudyPlanReference::Invalid,
         }
     }
 

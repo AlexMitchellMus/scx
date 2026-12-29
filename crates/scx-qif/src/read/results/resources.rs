@@ -103,7 +103,10 @@ pub(super) fn is_device(name: &str) -> bool {
 pub(super) fn is_exact(parent: &str, name: &str) -> bool {
     match parent {
         "MeasurementDeviceIds" | "ResultsIds" => name == "Id",
-        "StatisticalStudiesResults" | "SimpleStudyResults" => true,
+        "StatisticalStudiesResults"
+        | "StatisticalStudyPlans"
+        | "SimpleStudyResults"
+        | "SimpleStudyPlan" => true,
         "Status" => name == "StatsEvalStatusEnum",
         "MeasurementDevices" => is_device(name),
         "ManufacturingProcessTraceabilities" => name == "ManufacturingProcessTraceability",
@@ -120,7 +123,8 @@ impl Numbers {
     /// read from. A document without links takes none.
     pub(super) fn count(tree: &Tree<'_>, nodes: usize) -> Result<Self, ReadError> {
         let links = tree.exact().filter(|e| {
-            matches!(e.name(), "Id" | "ManufacturingProcessId") && e.given("xId").is_none()
+            matches!(e.name(), "Id" | "ManufacturingProcessId" | "StudyId")
+                && e.given("xId").is_none()
         });
         let mut found: BTreeMap<_, _> = links.filter_map(|e| Some((id(e.text())?, 0))).collect();
         if found.is_empty() {
@@ -160,6 +164,8 @@ pub(super) struct Tables {
     pub(super) reports: BTreeSet<u32>,
     /// The documents of `ExternalQIFReferences`, by the same rule.
     listed: BTreeSet<u32>,
+    /// The simple study plans, which a study names.
+    pub(super) study_plans: BTreeSet<u32>,
     numbers: Numbers,
     /// The bytes of the copies of permitted devices, counted apart from the reader's work so
     /// that they take no reading.
@@ -173,12 +179,15 @@ impl Tables {
                 .filter(move |e| e.name() == name)
                 .flat_map(At::children)
         };
-        let [resources, traceabilities, _] = SECTIONS;
+        let [resources, traceabilities, statistics] = SECTIONS;
         // Of the resources only `MeasurementDevices` is kept.
         let devices = section(resources).flat_map(At::children);
         let processes = section(traceabilities);
         let reports = section("Results")
             .filter(|e| e.name() == "MeasurementResultsSet")
+            .flat_map(At::children);
+        let study_plans = section(statistics)
+            .filter(|e| e.name() == "StatisticalStudyPlans")
             .flat_map(At::children);
         Self {
             devices: devices
@@ -195,6 +204,10 @@ impl Tables {
                 .collect(),
             listed: section("ExternalQIFReferences")
                 .filter_map(At::exact_number)
+                .collect(),
+            study_plans: study_plans
+                .filter(|e| e.name() == "SimpleStudyPlan")
+                .filter_map(At::number)
                 .collect(),
             numbers,
             copies: Work::new(most),
