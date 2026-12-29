@@ -163,6 +163,9 @@ pub(crate) fn run_out(
                     beyond.push(f.face);
                 }
             }
+            if beyond.len() > 1 {
+                return Ok(None);
+            }
         }
         // the one face beyond, standing square to `G` or leaning back over it: one
         // that bevels `G`'s edge there (another blend ending on `E`, built before) meets this
@@ -248,7 +251,7 @@ fn curved_normal(
 
 /// Whether the body goes on past the end face at its vertex `far`, a narrower end beside the
 /// blend: the face `f` beyond leaves it there on its outer side, `n`, along its edge on `g`.
-pub(crate) fn goes_on(body: &Brep, n: Vec3, f: FaceId, g: FaceId, far: VertexId) -> bool {
+fn goes_on(body: &Brep, n: Vec3, f: FaceId, g: FaceId, far: VertexId) -> bool {
     body.vertex(far).iter().flat_map(|v| v.edges()).any(|e| {
         let on = |x: FaceId| e.fins().any(|u| u.face == x);
         on(f) && on(g) && leaving(body, e.id(), far).is_some_and(|w| w.dot(n) > 0.0)

@@ -28,6 +28,10 @@
 //!   draws back behind it. Filled in is what lies between that face and the end face's plane carried on
 //!   down, as far as the blend reaches, so the edge ends where it did and the end face is deep enough.
 //!
+//! That piece and the rest of the face below are made one again after the cut: the edges and vertices the
+//! fill made on its own sides go, and none of the part's, there or elsewhere ([`pieces_joined`]). Where a line
+//! drawn across the face below runs under the fill, the end is refused ([`alone_below`]).
+//!
 //! The rest of the chain does not matter to the fill, so any the insert builds without the low end is
 //! built with it.
 //!
@@ -46,6 +50,8 @@
 //!
 //! The end face goes with the fill and comes back with the cut: the new face is told as made
 //! of the old one. Nothing here is sampled.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::{BooleanOp, Tool, split};
 use scx_brep::op::{Cx, Done, Report, settle};
@@ -66,12 +72,16 @@ use super::{
 };
 use crate::carry_on::{own, stops};
 use crate::corner::{CornerEvent, CornerRoute};
-use crate::crease::{NarrowEnd, Reach, beyond_refused, low_ends, narrow_ends};
+use crate::crease::{EndLinks, NarrowEnd, Reach, beyond_refused, low_ends, narrow_ends};
+use crate::flat::pay;
 use crate::insert::{Blended, InsertError, OverOpeningWhy};
 use crate::overflow::RollWhy;
 use crate::plan::{Earlier, Plan};
 use crate::set_aside::{Apart, apart};
 use crate::{Bend, BlendAsk, BlendOptions, CornerKind, JoinKind};
+
+mod clean;
+use clean::{alone_below, pieces_joined};
 
 /// What [`carried`] answers.
 pub(crate) enum Past {
@@ -105,20 +115,20 @@ pub(crate) fn carried(
     budget: &mut Budget,
 ) -> Result<Past, InsertError> {
     let given = past_trim(plan, routes);
-    let mut ends = Vec::new();
+    let (mut ends, links) = (Vec::new(), &mut EndLinks::default());
     if given {
-        ends = narrow_ends(body, plan, asks, Reach::Every, budget, cx)?;
+        ends = narrow_ends(body, plan, asks, Reach::Every, links, budget, cx)?;
     }
     if ends.is_empty()
         && one_pass(routes)
         && let Some(overflow) = crate::crease::leaves(body, plan, budget, cx.stop)?
     {
         if !given {
-            ends = narrow_ends(body, plan, asks, Reach::Every, budget, cx)?;
+            ends = narrow_ends(body, plan, asks, Reach::Every, links, budget, cx)?;
         }
         // an end capped past its own narrow face is read there
-        let capped: Vec<EdgeId> = ends.iter().map(|end| end.edge).collect();
-        let low = low_ends(body, plan, asks, budget, cx)?;
+        let capped: BTreeSet<EdgeId> = ends.iter().map(|end| end.edge).collect();
+        let low = low_ends(body, plan, asks, links, budget, cx)?;
         ends.extend(low.into_iter().filter(|end| !capped.contains(&end.edge)));
         // perf: PF12152: the trim's sections and cut planes, read here and again by the trim where
         // it has them
@@ -143,13 +153,27 @@ pub(crate) fn carried(
             face: end.face,
         });
     }
-    let asked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
-    if !ends.iter().all(|end| stands(body, end, &asked, cx)) {
-        return Ok(Past::Not);
+    let mut asked = BTreeSet::new();
+    for e in asks.iter().flat_map(|a| &a.edges) {
+        pay(1, budget, cx.stop)?;
+        asked.insert(*e);
+    }
+    for end in &ends {
+        if !stands(body, end, &asked, budget, cx)? {
+            return Ok(Past::Not);
+        }
     }
     let mark = cx.scratch.owed_mark();
     let mut meter = Meter::new(cx, budget.used(), false, None)?;
-    let done = on_fills(body, plan, asks, &ends, (opts, earlier), &mut meter, cx);
+    let done = on_fills(
+        body,
+        plan,
+        (asks, &asked),
+        &ends,
+        (opts, earlier),
+        &mut meter,
+        cx,
+    );
     budget.record(meter.used().saturating_sub(budget.used()));
     let mut done = match done? {
         Some(Some(done)) => done,
@@ -205,28 +229,47 @@ fn past_trim(plan: &Plan, routes: &[(VertexId, CornerRoute)]) -> bool {
 }
 
 /// Whether the fill is for `end` (module docs).
-fn stands(body: &Brep, end: &NarrowEnd, asked: &impl Fn(EdgeId) -> bool, cx: &Cx<'_>) -> bool {
+///
+/// # Errors
+///
+/// A spent budget or a stop: each edge read at the end face's corners is paid.
+fn stands(
+    body: &Brep,
+    end: &NarrowEnd,
+    asked: &BTreeSet<EdgeId>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
     let flat = |f: FaceId| {
         body.face(f)
             .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
     };
     let Some(face) = body.face(end.face) else {
-        return false;
+        return Ok(false);
     };
     if end.low.is_some() {
         // its edges are read as it is found
-        return end.sides.into_iter().chain([end.face]).all(flat);
+        return Ok(end.sides.into_iter().chain([end.face]).all(flat));
     }
-    end.even
-        && end.sides.into_iter().all(flat)
-        // the end face is made again as a plane
-        && (cx.promotes() || flat(end.face))
-        && face.loops().flat_map(scx_brep::Loop::uses).all(|u| {
-            u.edge().ends().into_iter().all(|v| {
-                body.vertex(v)
-                    .is_some_and(|x| x.edges().all(|e| e.id() == end.edge || !asked(e.id())))
-            })
-        })
+    // the end face is made again as a plane
+    if !(end.even && end.sides.into_iter().all(flat) && (cx.promotes() || flat(end.face))) {
+        return Ok(false);
+    }
+    for u in face.uses() {
+        pay(1, budget, cx.stop)?;
+        for v in u.edge().ends() {
+            let Some(x) = body.vertex(v) else {
+                return Ok(false);
+            };
+            for e in x.edges() {
+                pay(1, budget, cx.stop)?;
+                if e.id() != end.edge && asked.contains(&e.id()) {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Whether an arm of `body` stands in one of the crease trim's `tools` past a narrow end of `plan`
@@ -254,7 +297,8 @@ pub(crate) fn arm(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<bool, InsertError> {
-    let ends = narrow_ends(body, plan, asks, Reach::Every, budget, cx)?;
+    let links = &mut EndLinks::default();
+    let ends = narrow_ends(body, plan, asks, Reach::Every, links, budget, cx)?;
     if ends.is_empty() {
         return Ok(false);
     }
@@ -361,7 +405,7 @@ fn ahead(
 fn on_fills(
     body: &Brep,
     plan: &Plan,
-    asks: &[BlendAsk],
+    (asks, asked): (&[BlendAsk], &BTreeSet<EdgeId>),
     ends: &[NarrowEnd],
     how: (&BlendOptions, &[FaceId]),
     m: &mut Meter,
@@ -374,7 +418,7 @@ fn on_fills(
         };
         fills.push(fill);
     }
-    let picked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
+    let picked = |e: EdgeId| asked.contains(&e);
     let boxes: Vec<_> = fills.iter().map(Brep::bounding_box).collect();
     let set_aside = match apart(body, &picked, &boxes, cx) {
         Apart::Whole => None,
@@ -544,6 +588,16 @@ fn filled(
         if sides_clear(fill, at, end, &joined.body, m, cx)? != Some(true) {
             return Ok(None);
         }
+        if end.low.is_some()
+            && !alone_below(
+                &filled,
+                (end.face, at, end.normal),
+                &joined.changes,
+                &mut payer(m, cx),
+            )?
+        {
+            return Ok(None);
+        }
         before = Some(then(before, joined.changes, &joined.body));
         filled = joined.body;
     }
@@ -570,6 +624,18 @@ fn filled(
     };
     let changes = before.then(joins, &filled, |o| o);
     Ok(Some((filled, changes)))
+}
+
+/// The meter's payer ([`clean::Pay`]): the stop looked at, the work charged, and what is left answered.
+fn payer<'a>(
+    m: &'a mut Meter,
+    cx: &'a mut Cx<'_>,
+) -> impl FnMut(u64) -> Result<u64, InsertError> + 'a {
+    |work| {
+        cx.stop.check().map_err(|_| InsertError::Stopped)?;
+        m.charge(work, cx)?;
+        Ok(m.budget.remaining())
+    }
 }
 
 /// The asks blended on the part with `fills` at `ends`, which stand clear of it, the fills cut
@@ -614,7 +680,7 @@ fn built(
     let mut changes = before.then(done.changes, &done.body, |o| o);
     let mut out = done.body;
     // each end face that comes back, with the face it was
-    let mut back: Vec<(FaceId, FaceId)> = Vec::new();
+    let mut back: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     for (tool, end) in fills.iter().zip(ends) {
         let Some(cut) = m.op(&out, tool, BooleanOp::Subtract, cx)? else {
             return Ok(None);
@@ -625,24 +691,27 @@ fn built(
             .filter(|f| point(end).is_some_and(|at| lies_on(tool, f.id(), at, end.normal)))
             .map(scx_brep::Face::id)
             .collect();
+        let mut pieces = Vec::new();
         for (f, os) in &cut.changes.faces.created {
             let of_end = |o: &Origin| matches!(*o, Origin::Operand(k, Entity::Face(g)) if k == Operand::from_raw(1) && old.contains(&g));
             if os.iter().any(of_end) {
-                back.push((*f, end.face));
+                pieces.push(*f);
+                back.insert(*f, end.face);
             }
         }
         changes = changes.then(cut.changes, &cut.body, |o| o);
         out = cut.body;
         // the piece of the face below a low end, and that face, one again
         if let (Some([a, b]), Some(at)) = (end.low, point(end)) {
-            let sides = [(at + a, b), (at + b, a)].map(|(p, v)| (p, v.cross(end.out)));
-            let sides = sides.map(|(p, n)| (p, n / n.length()));
-            let near = body.resolution().approx().mm();
-            if let Some((whole, merges)) = super::caps_merged(&out, &sides, near, cx) {
+            let sides = [(at + a, b), (at + b, a)];
+            let doc = *cx.doc;
+            let pay = &mut payer(m, cx);
+            if let Some((whole, merges)) = pieces_joined(&out, &pieces, sides, &changes, doc, pay)?
+            {
                 crate::keep_features::carry_made(&mut made, &mut corners, &merges, &whole);
-                for (b, _) in &mut back {
-                    if let [one] = merges.faces.kept(*b)[..] {
-                        *b = one;
+                for f in pieces {
+                    if let ([one], Some(was)) = (&merges.faces.kept(f)[..], back.remove(&f)) {
+                        back.insert(*one, was);
                     }
                 }
                 changes = changes.then(merges, &whole, |o| o);
@@ -655,7 +724,7 @@ fn built(
     }
     let mut changes = own(changes, &made);
     for (f, os) in &mut changes.faces.created {
-        if let Some((_, was)) = back.iter().find(|(b, _)| b == f) {
+        if let Some(was) = back.get(f) {
             *os = Origins::new(vec![Origin::Face(*was)]);
         }
     }
@@ -803,7 +872,8 @@ mod tests {
             let budget = &mut Budget::unlimited();
             let tol = doc.resolution().approx();
             let plan = crate::plan::plan(&body, &asks, tol, budget, &Stop::new()).unwrap();
-            let ends = narrow_ends(&body, &plan, &asks, Reach::Every, budget, cx).unwrap();
+            let links = &mut EndLinks::default();
+            let ends = narrow_ends(&body, &plan, &asks, Reach::Every, links, budget, cx).unwrap();
             assert_eq!(ends.len(), 1);
             let end = ends[0];
             assert_eq!(end.cap.on.is_some(), past.len() == 3);

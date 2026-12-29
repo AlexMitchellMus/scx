@@ -198,6 +198,7 @@ use scx_surface::{Closest, Definition, ProceduralError, Surface, pcurve_of};
 
 mod clear;
 mod end_piece;
+mod end_reads;
 mod lone;
 mod tip;
 
@@ -231,6 +232,8 @@ pub(crate) use rings::{rims_touch, rings, rings_meet};
 mod square_rim;
 mod tied_end;
 pub(crate) use end_piece::past_its_piece;
+pub(crate) use end_reads::EndLinks;
+use end_reads::{along_line, below_corner, three_edges};
 pub(crate) use past_rims::plate;
 use square_rim::{SquareRim, square_rim};
 pub(crate) use tip::Tip;
@@ -1038,7 +1041,8 @@ pub(crate) fn narrow(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Overflow>, InsertError> {
-    let ends = narrow_ends(body, plan, asks, Reach::RunsOut, budget, cx)?;
+    let links = &mut EndLinks::default();
+    let ends = narrow_ends(body, plan, asks, Reach::RunsOut, links, budget, cx)?;
     Ok(ends.first().map(NarrowEnd::overflow))
 }
 
@@ -1100,6 +1104,7 @@ pub(crate) fn narrow_ends(
     plan: &Plan,
     asks: &[BlendAsk],
     reach: Reach,
+    links: &mut EndLinks,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Vec<NarrowEnd>, InsertError> {
@@ -1118,29 +1123,38 @@ pub(crate) fn narrow_ends(
                 CornerKind::End(EndKind::RunsOut | EndKind::OnEndFace)
             ),
         };
-        if !ends || plan.meets(*e, v) || plan.rolled_over().iter().any(|r| r.edge == *e) {
+        if !ends || plan.meets(*e, v) {
             continue;
         }
-        let mut es: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
-        es.sort_unstable();
-        es.dedup();
+        let paid = &mut |n| crate::flat::pay(n, budget, cx.stop);
+        // perf: PF12152: the edges at the end and at the ends of those, paid
+        let Some(es) = three_edges(body, v, paid)? else {
+            continue;
+        };
         let Some(g) = end_face(body, *e, &es) else {
             continue;
         };
         if !crate::narrow_end::runs_past(body, *e, v, g, tol) {
             continue;
         }
-        let Some((chain, ask)) = plan
-            .chains()
-            .iter()
-            .enumerate()
-            .find(|(_, p)| {
-                p.bend() == Bend::Convex && p.chain().links().iter().any(|l| l.covers(*e))
-            })
-            .map(|(k, p)| (k, p.ask()))
-        else {
+        let (chains, rolled) = links.of(plan, paid)?;
+        let Some(&chain) = chains.get(e).filter(|_| !rolled.contains(e)) else {
             continue;
         };
+        let Some(ask) = plan.chains().get(chain).map(crate::Planned::ask) else {
+            continue;
+        };
+        // what lies past the end face is read at the far ends of its edges here
+        for x in es.iter().filter(|x| *x != e).filter_map(|x| body.edge(*x)) {
+            for w in x.ends().into_iter().filter(|w| *w != v) {
+                for y in body.vertex(w).iter().flat_map(|w| w.edges()) {
+                    paid(1)?;
+                    for _ in y.fins() {
+                        paid(1)?;
+                    }
+                }
+            }
+        }
         let Some(asked) = asks.get(ask) else {
             continue;
         };
@@ -1216,6 +1230,7 @@ pub(crate) fn low_ends(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
+    links: &mut EndLinks,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Vec<NarrowEnd>, InsertError> {
@@ -1223,7 +1238,8 @@ pub(crate) fn low_ends(
     let (mut flats, nets) = (Flats::default(), Nets::default());
     let mut found = Vec::new();
     for c in plan.corners() {
-        budget.charge(1)?;
+        let paid = &mut |n| crate::flat::pay(n, budget, cx.stop);
+        paid(1)?;
         let v = c.vertex();
         let ([e], Some(vx)) = (c.blended(), body.vertex(v)) else {
             continue;
@@ -1235,15 +1251,17 @@ pub(crate) fn low_ends(
         {
             continue;
         }
-        let mut es: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
-        es.sort_unstable();
-        es.dedup();
+        let Some(es) = three_edges(body, v, paid)? else {
+            continue;
+        };
         let Some(end) = end_face(body, *e, &es) else {
             continue;
         };
-        let Some((chain, planned)) = plan.chains().iter().enumerate().find(|(_, p)| {
-            p.bend() == Bend::Convex && p.chain().links().iter().any(|l| l.covers(*e))
-        }) else {
+        let (chains, _) = links.of(plan, paid)?;
+        let Some((chain, planned)) = chains
+            .get(e)
+            .and_then(|&k| Some((k, plan.chains().get(k)?)))
+        else {
             continue;
         };
         let Some(asked) = asks.get(planned.ask()) else {
@@ -1284,43 +1302,27 @@ pub(crate) fn low_ends(
             if (rail - edge).dot(edge) < -tol * edge.length() {
                 continue;
             }
-            let mut below: Vec<FaceId> = body
-                .vertex(corner)
-                .iter()
-                .flat_map(|x| x.edges())
-                .flat_map(|x| x.fins().map(|u| u.face).collect::<Vec<_>>())
-                .filter(|f| *f != end && *f != side)
-                .collect();
-            below.sort_unstable();
-            below.dedup();
-            let [face] = below[..] else {
+            let paid = &mut |n| crate::flat::pay(n, budget, cx.stop);
+            let Some((face, [with_end, with_side])) =
+                below_corner(body, corner, [end, side], paid)?
+            else {
+                continue;
+            };
+            let Some(along) = along_line(body, with_end, corner, tol, paid)? else {
+                continue;
+            };
+            let Some(down) = along_line(body, with_side, corner, tol, paid)? else {
                 continue;
             };
             let Some(normal) = flats.outward(body, face, budget, cx)? else {
                 continue;
             };
-            if normal.dot(out) <= SMOOTH || crate::narrow_end::goes_on(body, n, face, side, corner)
-            {
+            // the face draws back: its edge with the side leaves the corner behind the end face
+            if normal.dot(out) <= SMOOTH || down.dot(n) > 0.0 {
                 continue;
             }
             // the piece of that face to fill over: half way from what the blend reaches to the two edges'
             // ends, so that nothing at those ends is touched
-            let far_of = |f: FaceId, g: FaceId| {
-                let x = body.vertex(corner)?.edges().find(|x| {
-                    let on = |f: FaceId| x.fins().any(|u| u.face == f);
-                    on(f) && on(g)
-                })?;
-                let EdgeShape::Curve { curve, interval } = x.shape() else {
-                    return None;
-                };
-                line_of(curve, *interval, tol)?;
-                let [a, b] = x.ends();
-                let p = body.vertex(if a == corner { b } else { a })?.point();
-                Some(p - q)
-            };
-            let (Some(along), Some(down)) = (far_of(end, face), far_of(side, face)) else {
-                continue;
-            };
             let half = |full: Vec3, least: f64| {
                 let long = full.length();
                 (least < long - tol).then(|| full * (f64::midpoint(least.max(0.0), long) / long))

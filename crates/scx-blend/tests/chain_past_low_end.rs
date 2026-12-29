@@ -21,9 +21,12 @@
 
 use std::f64::consts::{FRAC_PI_4, FRAC_PI_8};
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, Chamfer, InsertError, Size, blend_step, blend_with,
+};
+use scx_boolean::{Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_check::Scope;
 use scx_make::{Span, extrude, polyhedron};
 use scx_mass::{RelAccuracy, volume};
@@ -35,6 +38,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
+use scx_surface::{Plane, Surface};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -476,5 +480,112 @@ fn a_chain_is_rounded_onto_a_low_end_past_the_corners_radius() {
         rounds(&body, &picks, r, want, 1e-4, Proofs::Sample);
         picks.reverse();
         rounds(&body, &picks, r, want, 1e-4, Proofs::Sample);
+    }
+}
+
+/// `body` with its one face that holds `on` split by the plane through `at` square to `n`; the face's two
+/// parts.
+fn divided(body: &Brep, on: impl Fn(Point3) -> bool, at: Point3, n: Vec3) -> (Brep, [FaceId; 2]) {
+    let held = |b: &Brep| -> Vec<FaceId> {
+        b.faces()
+            .filter(|f| f.uses().all(|u| on(u.start().point())))
+            .map(scx_brep::Face::id)
+            .collect()
+    };
+    let [face] = held(body)[..] else {
+        panic!("one face")
+    };
+    let side = if n.x.abs() < 0.5 * n.length() {
+        Vec3::X
+    } else {
+        Vec3::Y
+    };
+    let by = Surface::Plane(Plane::new(Frame::new(at, n, side).unwrap()));
+    let out = within(Proofs::Prove, |cx| {
+        split_faces(body, &[face], &[Tool::Surface(&by)], cx)
+    })
+    .unwrap()
+    .body;
+    let [a, b] = held(&out)[..] else {
+        panic!("two parts")
+    };
+    (out, [a, b])
+}
+
+/// The chain of a plate with a corner of 4 rounded at 6.
+fn over(body: &Brep) -> Result<Blended, InsertError> {
+    let ask = asked(body, &chain(4.0), Size::Radius(mm(6.0)));
+    within(Proofs::Sample, |cx| {
+        blend_with(body, &[ask], &BlendOptions::default(), cx)
+    })
+}
+
+/// A line drawn across a face the round does not reach stays, at whatever height: level with the foot of
+/// what is filled in under the low end, and beside it. So does one across the slant itself, clear of the
+/// fill. Each part of the divided face is still itself.
+#[test]
+fn a_line_across_another_face_stays_where_it_is() {
+    let body = plate(4.0, true);
+    let whole = over(&body).unwrap().done.body;
+    let (want, faces) = (vol(&whole), whole.faces().count());
+    let back = |p: Point3| (p.y - Y).abs() < 1e-9;
+    let slant = |p: Point3| (p.x - p.z - X + LOW).abs() < 1e-9;
+    let mut cases: Vec<(Brep, [FaceId; 2])> = [5.9, 6.0, 6.1, 7.0]
+        .map(|z| divided(&body, back, Point3::new(0.0, Y, z), Vec3::Z))
+        .into();
+    cases.push(divided(&body, slant, Point3::new(X, 40.0, 0.0), Vec3::Y));
+    for (k, (body, parts)) in cases.into_iter().enumerate() {
+        let made = over(&body).unwrap_or_else(|e| panic!("{k}: {e}")).done;
+        assert_eq!(made.body.faces().count(), faces + 1, "{k}");
+        assert!((vol(&made.body) - want).abs() < 1e-6, "{k}");
+        let went = parts.map(|f| made.changes.faces.kept(f));
+        assert!(went.iter().all(|to| to.len() == 1), "{k}: {went:?}");
+        assert_ne!(went[0], went[1], "{k}");
+        if k < 4 {
+            assert_eq!(went, parts.map(|f| vec![f]), "{k}");
+        }
+        let full = within(Proofs::Sample, |cx| {
+            scx_check::check(&made.body, cx, Scope::Full)
+        });
+        assert!(full.unwrap().list.is_empty(), "{k}");
+    }
+}
+
+/// A line across the slant that the fill would cover in part would not come back whole: refused.
+#[test]
+fn a_line_under_the_fill_is_refused() {
+    let slant = |p: Point3| (p.x - p.z - X + LOW).abs() < 1e-9;
+    // from the far end of the strip's foot to the foot of the slant's edge on the cut
+    let (from, to) = (Point3::new(X, Y, LOW), Point3::new(X - LOW, CUT - LOW, 0.0));
+    let across = (to - from).cross(Vec3::new(1.0, 0.0, -1.0));
+    let (body, _) = divided(&plate(4.0, true), slant, from, across);
+    let e = over(&body).map(|m| vol(&m.done.body)).unwrap_err();
+    assert!(matches!(e, InsertError::Unrolled { .. }), "{e:?}");
+}
+
+/// Every part of the way is on the caller's balance, the last included. The operation is asked as a step:
+/// what `blend_with` reads after it only adds a notice, and is left out where the balance ends there.
+#[test]
+fn a_short_balance_ends_a_chain_onto_a_low_end() {
+    let body = plate(4.0, true);
+    let doc = Document::default();
+    let ask = [asked(&body, &chain(4.0), Size::Radius(mm(6.0)))];
+    let on = |grant: u64| {
+        let settings = Settings::new()
+            .with_proofs(Proofs::Sample)
+            .with_budget(grant);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend_step(&body, &ask, &BlendOptions::default(), cx).map(|m| m.done.report.work)
+    };
+    let work = on(u64::MAX).unwrap();
+    assert_eq!(on(work).unwrap(), work);
+    for grant in [work / 4, work / 2, work - 1] {
+        let e = on(grant).unwrap_err();
+        assert_eq!(
+            e.kind(),
+            scx_num::error::ErrorKind::Exhausted,
+            "{grant} of {work}: {e:?}"
+        );
     }
 }
