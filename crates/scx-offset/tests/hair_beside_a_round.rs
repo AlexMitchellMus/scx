@@ -1,0 +1,135 @@
+// Written for solidcorex. Apache-2.0.
+//! A cap beside a bevel, one corner of it round, moved in until the bevel is a hair wide, and then on past
+//! where the bevel closes (row `PF12182`). The hair is a face (D190), and the second move takes it as it
+//! takes a wide one.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
+use scx_check::{Class, Scope};
+use scx_local::Motion;
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::math::Affine;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, direct, offset_faces};
+use scx_surface::blend::Section;
+
+const LONG: f64 = 26.0;
+const WIDE: f64 = 17.0;
+const HIGH: f64 = 13.0;
+const ROUND: f64 = 2.5;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn with_cx<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let d = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+/// The block `LONG` by `WIDE` by `HIGH`, round along its upper far edge, its end at `x = LONG` bevelled
+/// `a` along the top and `b` down the end.
+fn part(a: f64, b: f64) -> Brep {
+    with_cx(Proofs::Prove, |cx| {
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let block = scx_make::block(&at, [LONG, WIDE, HIGH].map(mm), cx)
+            .unwrap()
+            .body;
+        let far = |p: Point3| p.y > WIDE - 0.1 && p.z > HIGH - 0.1;
+        let edge = |e: &scx_brep::Edge<'_>| far(e.start().point()) && far(e.end().point());
+        let ask = BlendAsk {
+            edges: vec![block.edges().find(edge).unwrap().id()],
+            size: Size::Radius(mm(ROUND)),
+            section: Section::Circle,
+        };
+        let round = blend_with(&block, &[ask], &BlendOptions::default(), cx).unwrap();
+        // A slab whose underside is the bevel's plane: `z` out of the bevel, `x` down it.
+        let out = Vec3::new(b, 0.0, a).normalized().unwrap().as_vec();
+        let down = Vec3::new(a, 0.0, -b).normalized().unwrap().as_vec();
+        let from = Point3::new(LONG - a, -40.0, HIGH) - down * 40.0;
+        let slab = Frame::new(from, out, down).unwrap();
+        let slab = scx_make::block(&slab, [mm(80.0), mm(97.0), mm(40.0)], cx).unwrap();
+        boolean(&round.done.body, &slab.body, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// The flat face square to `n` at `h` along it.
+fn cap(b: &Brep, n: Vec3, at: Point3) -> FaceId {
+    let is = |f: &scx_brep::Face<'_>| {
+        f.outward_flat()
+            .is_some_and(|(o, m)| m.dot(n) > 1.0 - 1e-12 && (o - at).dot(n).abs() < 1e-7)
+    };
+    b.faces().find(is).unwrap().id()
+}
+
+fn measured(b: &Brep) -> f64 {
+    let checked = with_cx(Proofs::Prove, |cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+    assert!(checked.is_clean() && checked.class == Class::Solid);
+    let (mut s, mut n) = (Scratch::new(), Budget::unlimited());
+    let rel = RelAccuracy::new(1e-12).unwrap();
+    volume(b, rel, &mut s, &mut n, &Stop::new()).unwrap().value
+}
+
+/// The body without its bevel, `long` from end to end: the section less what the round takes off it.
+fn bare(long: f64) -> f64 {
+    let corner = (1.0 - std::f64::consts::FRAC_PI_4) * ROUND * ROUND;
+    (WIDE * HIGH - corner) * long
+}
+
+fn turned(b: Brep, by: &Affine) -> Brep {
+    let (mut d, doc) = (b.into_draft(), Document::default());
+    d.transform(by, &doc).unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+#[test]
+fn a_bevel_left_a_hair_wide_closes_in_the_next_move() {
+    let same = Affine::from_axes(Vec3::X, Vec3::Y, Vec3::Z, Point3::ORIGIN);
+    let lean = Affine::rotation(Point3::ORIGIN, Vec3::new(0.4, 0.7, -0.9), 0.83).unwrap();
+    for (a, b) in [(1.0, 1.0), (3.0, 1.0), (1.0, 3.0), (3.0, 0.25)] {
+        for place in [same, lean] {
+            let start = turned(part(a, b), &place);
+            let n = place.apply_vec(Vec3::X);
+            let end = |x: f64| place.apply(Point3::new(x, 0.0, 0.0));
+            // How far the cap stops short of closing the bevel. The flattest bevel's width there is its own.
+            for short in [1.5e-5, 2e-5, 3e-5, 1e-4, 1e-3] {
+                let x = LONG - a + short;
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let name = format!("{a} by {b}, {short}, {proofs:?}");
+                    let offset = |b: &Brep, at: f64, by: f64| {
+                        let asks = [(cap(b, n, end(at)), mm(by))];
+                        with_cx(proofs, |cx| offset_faces(b, &asks, Join::Extend, cx))
+                            .unwrap_or_else(|e| panic!("{name}, by {by}: {e}"))
+                            .body
+                    };
+                    let first = offset(&start, LONG, short - a);
+                    assert_eq!(first.faces().len(), 8, "{name}");
+                    // What the hair takes off is under `short` squared over a slope of 1/3, for 17 mm.
+                    let off = measured(&first) - bare(x);
+                    assert!(off.abs() < 30.0 * short * short + 1e-8, "{name}: {off:e}");
+                    let on = offset(&first, x, -0.1);
+                    let moved = with_cx(proofs, |cx| {
+                        let motion = Motion::Offset(mm(-0.1));
+                        direct::move_faces(&first, &[cap(&first, n, end(x))], motion, cx)
+                    })
+                    .unwrap_or_else(|e| panic!("{name}, moved: {e}"));
+                    for made in [on, moved.body] {
+                        assert_eq!(made.faces().len(), 7, "{name}");
+                        let off = measured(&made) - bare(x - 0.1);
+                        assert!(off.abs() < 1e-8, "{name}: {off:e}");
+                    }
+                }
+            }
+        }
+    }
+}
