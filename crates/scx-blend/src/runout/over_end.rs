@@ -687,27 +687,34 @@ pub(crate) fn fit(
     // reaching that division's vertex on the end face already gives a ball of
     // the requested radius there, even if the march found no exit bracket.
     if let Some(walls) = crate::prismatic::sections(run.blend(), run.ruled())
-        && let Some(&wall) = walls.get(k)
         && let Some(foot) = st.feet().get(k)
     {
-        let splits = match crate::prismatic::divisions(body, support, wall, budget, stop) {
+        let splits = match crate::prismatic::divisions(body, support, &walls, k, &st, budget, stop)
+        {
             Ok(splits) => splits,
             Err(crate::TraceError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
             Err(crate::TraceError::Stopped) => return Err(Missed::Stopped),
             Err(_) => return Err(Missed::Unread),
         };
         let lift = |v: Vec3| Vec3::from_array(v.to_array().map(Ivl::from));
-        for split in splits {
+        for split in splits.iter().filter(|x| x.inward.is_some()) {
             let Some(upright) = body.edge(split.edge) else {
                 continue;
             };
             for w in [upright.start(), upright.end()] {
                 let gap =
                     (lift(foot.to_vec()) - lift(w.point().to_vec())).norm() + Ivl::from(st.bound());
-                if gap.hi <= body.resolution().zone().mm()
-                    && end.uses().any(|u| u.start().id() == w.id())
-                {
-                    return Ok(None);
+                if gap.hi > body.resolution().zone().mm() {
+                    continue;
+                }
+                for (i, u) in end.uses().enumerate() {
+                    if i % 64 == 0 {
+                        stop.check().map_err(|_| Missed::Stopped)?;
+                        budget.charge(1).map_err(Missed::Exhausted)?;
+                    }
+                    if u.start().id() == w.id() {
+                        return Ok(None);
+                    }
                 }
             }
         }

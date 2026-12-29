@@ -7,7 +7,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, InsertError, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Class, Scope};
@@ -16,9 +16,10 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
@@ -34,24 +35,19 @@ fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     ))
 }
 
-/// Same twelve arcs in either storage order. The order is checked on the actual
-/// incident faces after the extrusion, before the edge is rounded.
-fn corner(one: bool, reversed: bool) -> (Brep, EdgeId, bool) {
+/// The corner's twelve arcs at `scale` of its size.
+fn arcs(one: bool, scale: f64) -> Vec<Segment> {
     let polar = |deg: f64, r: f64| {
         let (s, c) = deg.to_radians().sin_cos();
-        Point2::new(r * c, r * s)
+        Point2::new(scale * r * c, scale * r * s)
     };
-    let rho = |deg: f64| {
-        let (s, c) = deg.to_radians().sin_cos();
-        1.0 / (c * c / 36.0 + s * s / 144.0).sqrt()
-    };
-    let r = rho(30.0);
+    let r = reach(30.0);
     let mut walls = Vec::new();
     for i in 0..6 {
         let angle = 60.0 * f64::from(i);
         let m = polar(angle + 90.0, 12.0);
         let split = if one && i == 4 { -5.0 } else { 0.0 };
-        let p = polar(angle + split, rho(split));
+        let p = polar(angle + split, reach(split));
         for (start, end) in [(polar(angle - 30.0, r), p), (p, polar(angle + 30.0, r))] {
             walls.push(Segment::Ellipse {
                 centre: Point2::ORIGIN,
@@ -63,6 +59,20 @@ fn corner(one: bool, reversed: bool) -> (Brep, EdgeId, bool) {
             });
         }
     }
+    walls
+}
+
+/// How far the corner's edges stand from its axis.
+fn reach(deg: f64) -> f64 {
+    let (s, c) = deg.to_radians().sin_cos();
+    1.0 / (c * c / 36.0 + s * s / 144.0).sqrt()
+}
+
+/// Same twelve arcs in either storage order. The order is checked on the actual
+/// incident faces after the extrusion, before the edge is rounded.
+fn corner(one: bool, reversed: bool) -> (Brep, EdgeId, bool) {
+    let r = reach(30.0);
+    let mut walls = arcs(one, 1.0);
     if reversed {
         walls.rotate_right(1);
     }
@@ -84,6 +94,41 @@ fn corner(one: bool, reversed: bool) -> (Brep, EdgeId, bool) {
     let first = body.edge(edge).unwrap().uses().next().unwrap().face();
     let left_first = first.uses().any(|u| u.start().point().x < -1.0);
     (body, edge, left_first)
+}
+
+/// The corner 10 high, its top smaller by `eps` of its size.
+fn tapered(eps: f64) -> Brep {
+    let section = |z: f64, scale: f64| {
+        let at = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        scx_make::loft::Section::new(at, arcs(false, scale))
+    };
+    let sections = [section(0.0, 1.0), section(10.0, 1.0 - eps)];
+    under(Proofs::Prove, |cx| {
+        scx_make::loft::loft_piecewise(&sections, cx)
+    })
+    .unwrap()
+    .body
+}
+
+fn volume_of(body: &Brep) -> f64 {
+    volume(
+        body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// `b` turned about `axis` at `at`.
+fn turned(b: &Brep, at: Point3, axis: Vec3, angle: f64) -> Brep {
+    let doc = Document::default();
+    let mut d = b.edit();
+    let turn = Affine::rotation(at, axis, angle).unwrap();
+    d.transform(&turn, &doc).unwrap();
+    d.finish(&doc).unwrap().0
 }
 
 /// Green's theorem in coordinates along the minor and major axes. At ellipse
@@ -139,15 +184,7 @@ fn check(body: &Brep, edge: EdgeId, one: bool, r: f64) {
         if r == 6.0 {
             assert_eq!(got.faces().count(), if one { 14 } else { 13 }, "{what}");
         }
-        let v = volume(
-            &got,
-            RelAccuracy::new(1e-10).unwrap(),
-            &mut Scratch::new(),
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        )
-        .unwrap()
-        .value;
+        let v = volume_of(&got);
         let want = expected(r);
         assert!(
             (v - want).abs() < 2e-6,
@@ -172,7 +209,102 @@ fn one_or_both_rails_end_at_the_rims_in_either_wall_order() {
 fn a_smooth_division_is_neither_a_crossing_nor_a_radius_limit() {
     let (b, e, _) = corner(false, false);
     // Both sides of the division, including the two radii that refute a 5.99 mm limit.
-    for r in [5.9999, 5.99999, 5.999999, 6.000001, 6.00001, 6.0001, 6.5] {
+    for r in [
+        5.9999, 5.99994, 5.99999, 5.999999, 6.000001, 6.00001, 6.00006, 6.0001, 6.5,
+    ] {
         check(&b, e, false, r);
+    }
+}
+
+/// A move rounds each control point of a wall by itself, so the rulings of a turned wall are
+/// parallel in all but their last digits.
+#[test]
+fn a_turned_corner_is_rounded_as_it_stands() {
+    for one in [false, true] {
+        let (b, e, _) = corner(one, false);
+        for (at, axis, angle) in [
+            (Point3::ORIGIN, Vec3::X, 0.6457718),
+            (
+                Point3::new(500.0, -300.0, 210.0),
+                Vec3::new(-0.7, 0.2, 0.4),
+                1.234,
+            ),
+        ] {
+            let b = turned(&b, at, axis, angle);
+            for r in [5.999999, 6.0, 6.000001] {
+                check(&b, e, one, r);
+            }
+        }
+    }
+}
+
+/// What the round reads to tell the divisions is part of its work, in every place that asks: one
+/// unit less than it took refuses it, and as much builds it with the same count.
+#[test]
+fn the_divisions_are_paid_for() {
+    let (b, e, _) = corner(true, false);
+    let ask = BlendAsk {
+        edges: vec![e],
+        size: Size::Radius(Length::from_mm(6.0)),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let within = |settings: Settings| {
+        let made = blend(
+            &b,
+            std::slice::from_ref(&ask),
+            &mut Cx::new(&doc, &settings, &mut Scratch::new(), &Stop::new(), &NoTrace),
+        );
+        made.map(|m| m.done.report.work)
+    };
+    let work = within(Settings::new()).unwrap();
+    assert_eq!(within(Settings::new().with_budget(work)).unwrap(), work);
+    for less in [1, work / 4, work / 2, 3 * work / 4] {
+        let short = within(Settings::new().with_budget(work - less));
+        assert!(
+            matches!(short, Err(InsertError::Exhausted(_))),
+            "{less} less than {work}: {short:?}"
+        );
+    }
+}
+
+/// A wall that really narrows upward, by `eps` of its size: its rail leaves the division. The body
+/// is the loft of two corners, so its section at each height is the corner's own, scaled. A size is
+/// refused or built right, and those a zone clear of the division are built.
+#[test]
+fn a_tapered_corner_is_not_read_as_an_extrusion() {
+    for eps in [1e-6, 3e-6] {
+        let b = tapered(eps);
+        let e = b
+            .edges()
+            .find(|e| {
+                let (p, q) = (e.start().point(), e.end().point());
+                let mid = p + (q - p) * 0.5;
+                (q - p).length() > 9.0 && mid.x.abs() < 1e-3 && mid.y < 0.0
+            })
+            .unwrap()
+            .id();
+        // Simpson's rule over the height
+        let want = |r: f64| {
+            let at = |t: f64| (1.0 - eps * t).powi(2) * expected(r / (1.0 - eps * t));
+            (at(0.0) + 4.0 * at(0.5) + at(1.0)) / 6.0
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for r in [5.9999, 5.999999, 6.0, 6.000001, 6.0001] {
+                let what = format!("eps {eps}, r {r}, {proofs:?}");
+                let ask = BlendAsk {
+                    edges: vec![e],
+                    size: Size::Radius(Length::from_mm(r)),
+                    section: Section::Circle,
+                };
+                match under(proofs, |cx| blend(&b, std::slice::from_ref(&ask), cx)) {
+                    Ok(made) => {
+                        let v = volume_of(&made.done.body);
+                        assert!((v - want(r)).abs() < 2e-6, "{what}: {v} {}", want(r));
+                    }
+                    Err(e) => assert!((r - 6.0).abs() < 1e-5, "{what}: {e}"),
+                }
+            }
+        }
     }
 }

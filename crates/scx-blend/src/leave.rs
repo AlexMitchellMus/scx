@@ -861,16 +861,21 @@ fn leave_read(
         .ok_or(TraceError::NotTwoFaces { edge: e })?;
     let mut candidates = candidates_beside(body, &run.along(body)?, face_id)?;
     // #2401: the foot of a constant section never crosses an upright of the
-    // extruded wall, even arbitrarily close to it. Testing the surface across
+    // extruded wall, even arbitrarily close to it, where that is proved over the
+    // wall's height ([`crate::prismatic::divisions`]). Testing the surface across
     // that smooth edge instead would ask for an isolated root of two tangent
     // surfaces. Keep the rims, including their common vertices with the upright.
     if candidates
         .iter()
         .any(|c| matches!(c.across, Across::Nurbs(_)))
         && let Some(walls) = crate::prismatic::sections(run.blend(), run.ruled())
-        && let Some(&wall) = walls.get(j)
+        && let Ok(st) = {
+            budget.charge(1)?;
+            run.blend()
+                .station_from(bracket[0], seed(run.spans(), bracket[0]))
+        }
     {
-        let divisions = crate::prismatic::divisions(body, face_id, wall, budget, stop)?;
+        let divisions = crate::prismatic::divisions(body, face_id, &walls, j, &st, budget, stop)?;
         candidates.retain(|c| !divisions.iter().any(|x| x.edge == c.edge));
     }
     // the face's own sharp seams, listed after its edges onto other faces (row PF1930)

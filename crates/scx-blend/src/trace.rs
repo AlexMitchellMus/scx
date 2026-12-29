@@ -8788,18 +8788,13 @@ fn run<R: Reach>(
             && let Some(walls) = crate::prismatic::sections(&tracer.blend, tracer.ruled)
         {
             let mut inward = tracer.inward;
-            for (k, ((face, wall), by)) in tracer
-                .faces
-                .into_iter()
-                .zip(walls)
-                .zip(&mut inward)
-                .enumerate()
-            {
-                let divisions = crate::prismatic::divisions(body, face, wall, budget, stop)?;
+            for (k, (face, by)) in tracer.faces.into_iter().zip(&mut inward).enumerate() {
+                let divisions =
+                    crate::prismatic::divisions(body, face, &walls, k, &first, budget, stop)?;
                 if let Some(step) = divisions
                     .iter()
                     .filter(|x| !rims.is_asked(x.edge))
-                    .find_map(|x| x.inward(body, &first, k))
+                    .find_map(|x| x.inward)
                 {
                     *by = step;
                 }
