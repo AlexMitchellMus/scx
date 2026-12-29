@@ -77,7 +77,7 @@ pub(crate) enum Wall {
 /// [`Wall::Clear`] for any other section (module docs).
 ///
 /// perf: one cut and an inversion a place met, for a held foot of a chamfer; none elsewhere. A wall
-/// that is no plane inverts both feet as well. Reading the wall's region is paid by its uses, filled or not ([`scx_brep::Face::read_region_within`]).
+/// that is no plane inverts both feet as well. Reading the wall's region is paid the same filled or not ([`scx_brep::Face::read_region_within`]).
 ///
 /// # Errors
 ///
@@ -275,29 +275,43 @@ fn moved(
 
 /// Whether `s` is known to have no step over `cell`, by its kind alone and with no gap read: an
 /// analytic kind has none anywhere. A net has none but at the cut of a direction it repeats in, where
-/// its ends may stand apart ([`Surface::step_over`]), so a cell that may reach one is refused however
-/// near they are; its knots inside are continuous. A blend is the net it is placed from, whatever its
-/// own domain says. A revolution or an extrusion steps only where its generator does, at the cut too.
-/// Of any other kind nothing is known.
+/// its ends may stand apart ([`Surface::step_over`]); its knots inside are continuous. A blend is the net
+/// it is placed from, whatever its own domain says. A revolution or an extrusion steps only where its
+/// generator does, at the cut too. Of any other kind nothing is known.
+///
+/// In a direction that repeats only a cell inside the surface's own copy, clear of both its ends, is
+/// told. On another copy a parameter is taken home by a remainder that rounds: over a long period two
+/// places of one cell, neither of them near the cut by their own numbers, may be read on its two sides
+/// (review 1378S). Inside its own copy a net reads a parameter as it is.
 fn unbroken(s: &Surface, cell: Extent2d) -> bool {
-    let domains = match (s, s.exact_net()) {
-        (_, Some(n)) => [ParamAxis::U, ParamAxis::V].map(|axis| n.param_domain(axis)),
-        (Surface::Procedural(p), None) => match p.definition() {
-            Definition::Revolution(_) | Definition::Extrusion(_) => [p.domain().u, p.domain().v],
-            _ => return false,
-        },
-        (_, None) => return true,
-    };
-    let clear = |d: ParamDomain, lo: f64, hi: f64| {
+    let (lo, hi) = (cell.min(), cell.max());
+    let inside = |d: ParamDomain, ends: Option<(f64, f64)>, lo: f64, hi: f64| {
         let ParamDomain::Periodic { period, base, .. } = d else {
             return true;
         };
-        // the cuts are the whole numbers of this, each end rounded outward
-        let turns = |x: f64| (Ivl::from(x) - Ivl::from(base)) / Ivl::from(period);
-        turns(hi).hi.floor() < turns(lo).lo.ceil()
+        // a net's last knot may stand a rounding off the base and the period
+        let last = base + period;
+        let (a, b) = ends.unwrap_or((base, last));
+        let off = 4.0 * f64::EPSILON * (a.abs() + b.abs());
+        a.max(base) + off < lo && hi < b.min(last) - off
     };
-    let (lo, hi, [u, v]) = (cell.min(), cell.max(), domains);
-    clear(u, lo.x, hi.x) && clear(v, lo.y, hi.y)
+    match (s, s.exact_net()) {
+        (_, Some(n)) => {
+            let own = |axis, lo, hi| {
+                let ends = n.knot_vector(axis).ends();
+                inside(n.param_domain(axis), Some(ends), lo, hi)
+            };
+            own(ParamAxis::U, lo.x, hi.x) && own(ParamAxis::V, lo.y, hi.y)
+        }
+        (Surface::Procedural(p), None) => match p.definition() {
+            Definition::Revolution(_) | Definition::Extrusion(_) => {
+                let d = p.domain();
+                inside(d.u, None, lo.x, hi.x) && inside(d.v, None, lo.y, hi.y)
+            }
+            _ => false,
+        },
+        (_, None) => true,
+    }
 }
 
 /// The uv cell about `uv` that holds the feet of every place on `s` within `off` of the one there:
@@ -479,9 +493,10 @@ mod tests {
     }
 
     /// A wall of degree one round a rectangle whose ends stand `2 d` apart at the cut of its period
-    /// (review 1377J).
-    fn stepped(d: f64) -> Surface {
-        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]).unwrap();
+    /// (review 1377J), over `period`: each side a length of 1 but the third.
+    fn stepped(d: f64, period: f64) -> Surface {
+        let knots = [0.0, 1.0, 2.0, period - 2.0, period - 1.0, period];
+        let u = KnotVector::new(1, [&[0.0], &knots[..], &[period]].concat()).unwrap();
         let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         let rows = [
             [0.0, d],
@@ -526,7 +541,7 @@ mod tests {
     #[test]
     fn a_place_met_beside_a_step_of_the_wall_is_not_told() {
         let d = 1e-8;
-        let s = stepped(d);
+        let s = stepped(d, 5.0);
         assert_eq!(across(&s, 2.0 * d, 2.0 * d), (1, None));
         assert_eq!(across(&s, 0.0, 0.0).0, 0, "through the step");
         // known well enough, or well clear of the cut, the place is told
@@ -536,16 +551,42 @@ mod tests {
         }
     }
 
-    /// The cut is where the kind has it, on every copy of the period. An extrusion's own domain says
-    /// it; a cylinder's turn has none.
+    /// Over a period of 2^30 two places before the cut, neither near a whole period by its own
+    /// number, are read on its two sides: the remainder of the nearer one rounds to the period. A
+    /// chord through it is not told; one on the net's own copy, clear of the cut, is.
+    #[test]
+    fn a_place_read_past_the_cut_by_rounding_is_not_told() {
+        let s = stepped(1e-8, f64::from(1_u32 << 30));
+        let y = |u: f64| s.point(Point2::new(u, 0.5)).y;
+        assert!(
+            y(-6e-8) < -1e-7 && y(-5e-8) == 1e-8,
+            "{} {}",
+            y(-6e-8),
+            y(-5e-8)
+        );
+        let told = |u: f64| {
+            let (mut budget, off) = (Budget::unlimited(), [1.1e-8, 64.0 * f64::EPSILON]);
+            let (at, way) = (Point2::new(u, 0.5), Vec3::new(0.2, 0.0, 0.0));
+            let got = moved(&s, at, way, off, &mut budget, &Stop::new());
+            got.unwrap().map(|t| t.2)
+        };
+        for u in [-5e-8, -6e-8, 0.0, -1e-4] {
+            assert_eq!(told(u), None, "{u}");
+        }
+        let cell = told(0.5).expect("clear of the cut");
+        assert!(cell.min().x > 0.4 && cell.max().x < 0.6, "{cell:?}");
+    }
+
+    /// The cut is where the kind has it, and no other copy of the period is told. An extrusion's own
+    /// domain says it; a cylinder's turn has none.
     #[test]
     fn a_cell_that_may_reach_a_cut_is_not_unbroken() {
         let cell = |u: f64| Extent2d::from_bounds(u - 0.01, 0.4, u + 0.01, 0.6).unwrap();
-        let s = stepped(1e-8);
-        for u in [0.0, 5.0, -5.0, 10.0, 0.01, 4.99] {
+        let s = stepped(1e-8, 5.0);
+        for u in [0.0, 5.0, -5.0, 10.0, 0.01, 4.99, 7.0, -0.5] {
             assert!(!unbroken(&s, cell(u)), "{u}");
         }
-        for u in [0.02, 1.0, 4.98, 7.0] {
+        for u in [0.02, 1.0, 4.98] {
             assert!(unbroken(&s, cell(u)), "{u}");
         }
         let oval = Ellipse::new(Frame::WORLD, mm(3.0), mm(2.0), Sense::Forward).unwrap();
@@ -553,7 +594,7 @@ mod tests {
         let up = Extent1d::new(0.0, 1.0).unwrap();
         let wall = Extrusion::new(&Curve::Ellipse(oval), turn, Vec3::Z, up).unwrap();
         let wall = Surface::Procedural(Arc::new(Procedural::new(wall).unwrap()));
-        for (u, want) in [(0.0, false), (1.0, false), (0.5, true)] {
+        for (u, want) in [(0.0, false), (1.0, false), (0.5, true), (1.5, false)] {
             assert_eq!(unbroken(&wall, cell(u)), want, "{u}");
         }
         let round = Cylinder::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
@@ -563,7 +604,7 @@ mod tests {
     /// A stop set before the partials are read ends there.
     #[test]
     fn a_place_met_is_not_priced_past_a_stop() {
-        let (s, stop) = (stepped(1e-8), Stop::new());
+        let (s, stop) = (stepped(1e-8, 5.0), Stop::new());
         stop.set();
         let got = moved(
             &s,
