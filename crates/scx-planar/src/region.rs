@@ -1481,8 +1481,7 @@ fn apart_at_equality(
     r: f64,
     error: &impl Fn(Point2, Vec2) -> f64,
 ) -> bool {
-    let of = |x: SegmentRef| loops.iter().find(|l| l.id == x.in_loop);
-    let (Some(la), Some(lb)) = (of(a), of(b)) else {
+    let (Some(la), Some(lb)) = (loop_of(loops, a.in_loop), loop_of(loops, b.in_loop)) else {
         return false;
     };
     let (Some(sa), Some(sb)) = (la.segments.get(a.segment), lb.segments.get(b.segment)) else {
@@ -1724,6 +1723,18 @@ fn worst_contact(found: Vec<(Contact, SegmentRef, SegmentRef)>) -> Result<(), Pl
     }
 }
 
+/// The loop `id` of `loops`: at its place where a region's loops stand, the outer one first; any
+/// other caller's by its id.
+fn loop_of(loops: &[Pending], id: LoopId) -> Option<&Pending> {
+    let place = match id {
+        LoopId::Outer => 0,
+        LoopId::Hole(i) => i + 1,
+    };
+    let own = |l: &&Pending| l.id == id;
+    let there = loops.get(place).filter(own);
+    there.or_else(|| loops.iter().find(own))
+}
+
 /// The joints two segments share as neighbours in one loop: `a`'s end where `b` starts, or
 /// `b`'s end where `a` starts (both, in a loop of two); for segments of two loops, the
 /// pinches both end at.
@@ -1741,14 +1752,7 @@ fn shared_joints(
         }
         return crate::pinch::shared(pinches, ga, gb);
     }
-    // Where a region's loops stand, the outer one first; any other caller's by its id.
-    let place = match ra.in_loop {
-        LoopId::Outer => 0,
-        LoopId::Hole(i) => i + 1,
-    };
-    let own = |l: &&Pending| l.id == ra.in_loop;
-    let there = loops.get(place).filter(own);
-    let Some(l) = there.or_else(|| loops.iter().find(own)) else {
+    let Some(l) = loop_of(loops, ra.in_loop) else {
         return Vec::new();
     };
     let n = l.segments.len();

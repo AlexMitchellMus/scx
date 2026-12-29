@@ -19,9 +19,9 @@
 //!   The pin refuses a touch there (`LoopCrossing::AtLoopVertex`).
 //! - **The walls** across the two edges have to part from the touch on: they leave the face on
 //!   opposite sides of it, or on one side with the material between them growing. Their surfaces
-//!   are then met over both faces, their whole meet cut where it leaves the zone about the face's
-//!   plane. A part of it past there, or a meet not decided,
-//!   leaves the face as it is, for the caller to refuse or cut.
+//!   are then met over both faces. A part of their meet on both that is not proved to stay whole
+//!   within the zone about the face's plane, or a meet not decided, leaves the face as it is, for
+//!   the caller to refuse or cut.
 
 use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,15 +77,30 @@ pub(crate) struct AtTouch {
 }
 
 impl AtTouch {
-    /// Whether `p` is within the touch.
+    /// Whether `p` is within the touch, by more than the error of its height: what is as deep as
+    /// `depth` is not.
     pub(crate) fn holds(&self, p: Point3) -> bool {
-        (p - self.at).dot(self.normal.as_vec()).abs() < self.depth
+        let n = self.normal.as_vec();
+        let size = |q: Point3| (q.x * n.x).abs() + (q.y * n.y).abs() + (q.z * n.z).abs();
+        let error = 8.0 * f64::EPSILON * (size(p) + size(self.at));
+        (p - self.at).dot(n).abs() + error < self.depth
     }
 
-    /// The two planes the touch lies between. A meet of the walls cut at both has no part that is
-    /// within the touch at one place and out of it at another.
-    pub(crate) fn ends(&self) -> [(Point3, UnitVec3); 2] {
-        [-self.depth, self.depth].map(|h| (self.at + self.normal.as_vec() * h, self.normal))
+    /// Whether all of `c` from `lo` to `hi` is within the touch: its lowest and its highest place
+    /// over the face are. `false` where those are not found.
+    ///
+    /// # Errors
+    ///
+    /// The stop flag and an exhausted budget.
+    pub(crate) fn holds_all(
+        &self,
+        c: &Curve,
+        (lo, hi): (f64, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, LocalError> {
+        let ends = c.ends_along_within(lo, hi, self.normal.as_vec(), budget, stop)?;
+        Ok(ends.is_some_and(|ends| ends.into_iter().all(|p| self.holds(p))))
     }
 }
 
@@ -115,10 +130,14 @@ pub(super) fn joined(
     if found.is_empty() {
         return Ok(None);
     }
-    // The body is copied, and gone over once more to finish it.
-    let size = units(body.edges().count());
-    pay(budget, cx.stop, size.saturating_mul(2))?;
+    // The body is copied, and gone over once more to finish it: every slot, empty ones too.
+    let edges = body.edge_slots();
+    let slots =
+        body.region_slots() + body.shell_slots() + body.face_slots() + edges + body.vertex_slots();
+    pay(budget, cx.stop, units(slots).saturating_mul(2))?;
     let mut draft = body.edit();
+    // Each touch splits two edges at most.
+    let size = units(edges + 2 * found.len());
     if !join(&mut draft, &found, size, budget, cx.stop)? {
         return Ok(None);
     }
@@ -493,7 +512,7 @@ fn on(c: &Curve, over: Extent1d, t: f64, zone: f64) -> Option<f64> {
 }
 
 /// Each touch of `found` made one vertex of both its loops; `false` where an edge does not split.
-/// `size` is how many edges the body has, which merging two vertices goes over.
+/// `size` is how many edge slots the body has at the most, which merging two vertices goes over.
 fn join(
     draft: &mut Draft,
     found: &[Touch],

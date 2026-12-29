@@ -168,3 +168,92 @@ fn touches_are_paid_for_by_the_holes_and_the_joins() {
         );
     }
 }
+
+/// A touch at the origin of a face square to Z, and one square to X and far out.
+fn exempt(c: &[[f64; 3]], over: (f64, f64)) -> bool {
+    let depth = 1e-5;
+    let answers = [false, true].map(|turned| {
+        let far = if turned { 1000.0 } else { 0.0 };
+        let place = |q: &[f64; 3]| {
+            if turned {
+                Point3::new(q[2], q[0] + far, q[1])
+            } else {
+                Point3::new(q[0], q[1], q[2])
+            }
+        };
+        let (at, up) = (place(&[0.0; 3]), if turned { Vec3::X } else { Vec3::Z });
+        let touch = AtTouch {
+            at,
+            normal: up.normalized().unwrap(),
+            depth,
+        };
+        let n = c.len();
+        let knots = [vec![0.0; n], vec![1.0; n]].concat();
+        let knots = scx_nurbs::KnotVector::new(n - 1, knots).unwrap();
+        let pts = c.iter().map(place).map(|p| [p.x, p.y, p.z]).collect();
+        let net = scx_nurbs::NurbsCurve::new(knots, pts, None).unwrap();
+        let c = Curve::Nurbs(std::sync::Arc::new(net));
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        touch.holds_all(&c, over, &mut budget, &stop).unwrap()
+    });
+    assert_eq!(answers[0], answers[1], "{c:?}");
+    answers[0]
+}
+
+/// A part of the walls' meet is within the touch only where all of it is, whatever its middle
+/// says: a line that leaves near its end, a cubic that leaves and comes back, and both the other
+/// way up and the other way round.
+#[test]
+fn a_meet_that_leaves_the_touch_anywhere_is_not_within_it() {
+    let line = |a: f64, b: f64| vec![[0.0, 0.0, a], [1.0, 0.0, b]];
+    let third = 1.0 / 3.0;
+    let cubic = |top: f64| {
+        vec![
+            [0.0, 0.0, 1e-6],
+            [third, third, top],
+            [2.0 * third, 2.0 * third, 0.0],
+            [1.0, 1.0, 0.0],
+        ]
+    };
+    for (what, c, within) in [
+        ("line inside", line(1e-6, 9e-6), true),
+        ("line out at its end", line(1e-6, 15e-6), false),
+        ("line further out", line(1e-6, 25e-6), false),
+        ("line to the limit", line(1e-6, 1e-5), false),
+        ("line through both limits", line(-15e-6, 15e-6), false),
+        ("cubic inside", cubic(15e-6), true),
+        ("cubic out and back", cubic(25e-6), false),
+    ] {
+        for down in [1.0, -1.0] {
+            let mut c: Vec<[f64; 3]> = c.iter().map(|&[x, y, z]| [x, y, down * z]).collect();
+            assert_eq!(exempt(&c, (0.0, 1.0)), within, "{what} {down}");
+            c.reverse();
+            assert_eq!(exempt(&c, (0.0, 1.0)), within, "{what} {down} back");
+        }
+    }
+    // the part of the first line before it leaves
+    assert!(exempt(&line(1e-6, 15e-6), (0.0, 0.6)));
+    assert!(!exempt(&line(1e-6, 15e-6), (0.6, 1.0)));
+}
+
+/// A body whose ids are mostly unused pays for their empty slots at the copy and the end, and at
+/// each merge for those of its edges.
+#[test]
+fn a_touch_on_a_sparse_body_pays_for_its_empty_slots() {
+    use scx_brep::EntityKind;
+    let doc = Document::default();
+    let full = drilled(3, |_| 0.0);
+    let (made, told) = drafted(&full, NEVER, u64::MAX);
+    made.unwrap();
+    let empty = 5000;
+    for (kind, times) in [(EntityKind::Vertex, 2), (EntityKind::Edge, 2 + 3)] {
+        let mut d = full.edit();
+        d.skip(kind, empty).unwrap();
+        let sparse = d.finish(&doc).unwrap().0;
+        let (made, more) = drafted(&sparse, NEVER, u64::MAX);
+        made.unwrap();
+        assert_eq!(more[1] - told[1], times * u64::from(empty), "{kind:?}");
+        let short = drafted(&sparse, NEVER, more[1] - 1).0.unwrap_err();
+        assert_eq!(short.kind(), ErrorKind::Exhausted);
+    }
+}

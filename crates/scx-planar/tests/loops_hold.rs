@@ -82,3 +82,51 @@ fn a_wall_far_out_is_read_by_its_own_place() {
         }
     }
 }
+
+/// Many holes, each exactly the resolution from the same edge: every pair is looked at again at
+/// equality and stays, for work that grows with the holes; one of them thinner is found.
+#[test]
+fn many_walls_at_the_resolution_stay_for_linear_work() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let error = |p: Point2, n: Vec2| 4.0 * f64::EPSILON * ((p.x * n.x).abs() + (p.y * n.y).abs());
+    let run = |n: u32, thin: Option<u32>| {
+        let long = 8.0 * f64::from(n);
+        let mut loops = vec![ring(
+            [[0.0, 0.0], [long, 0.0], [long, 10.0], [0.0, 10.0]],
+            false,
+        )];
+        for i in 0..n {
+            let (x, g) = (
+                8.0 * f64::from(i) + 2.0,
+                if thin == Some(i) { 9e-6 } else { 1e-5 },
+            );
+            loops.push(ring(
+                [[x, g], [x, 5.0], [x + 4.0, 5.0], [x + 4.0, g]],
+                false,
+            ));
+        }
+        let mut units = 0;
+        let done = loops_hold(loops, res, error, |k| {
+            units += k;
+            Ok::<(), Infallible>(())
+        });
+        let held = match done {
+            Ok(v) => v,
+            Err(never) => match never {},
+        };
+        (held, units)
+    };
+    let mut units = Vec::new();
+    for n in [64, 128, 256] {
+        let (held, spent) = run(n, None);
+        assert_eq!(held, Ok(()), "{n}");
+        units.push(spent);
+        let late = run(n, Some(n - 1)).0;
+        assert!(
+            matches!(late, Err(PlanarError::Touching { .. })),
+            "{n}: {late:?}"
+        );
+    }
+    assert!(units[1] * 10 < units[0] * 23, "{units:?}");
+    assert!(units[2] * 10 < units[1] * 23, "{units:?}");
+}
