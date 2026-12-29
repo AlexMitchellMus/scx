@@ -115,6 +115,15 @@ fn whole(
     (done.body, v, solids, said, (found.list, found.undecided))
 }
 
+/// Its faces, edges and vertices.
+fn counts(body: &Brep) -> [usize; 3] {
+    [
+        body.faces().count(),
+        body.edges().count(),
+        body.vertices().count(),
+    ]
+}
+
 /// Half way up both, where no rim cuts the lens: 5e-6 deep is a touch as 1e-7 is, though the rods lean by a
 /// degree only and the lens is some 70 times as long as wide. The join is two solids that share the point.
 #[test]
@@ -343,16 +352,52 @@ fn a_rod_that_is_a_net_is_joined_as_the_cylinder_is() {
                     let tag = format!(
                         "{tilt} deg, {deep:e} deep, {seams:?}, nets {nets:?}, {k} {proofs:?}"
                     );
-                    let (body, v, solids, _, (found, _)) =
+                    let (body, v, solids, _, (found, open)) =
                         self::whole(pair, BooleanOp::Union, proofs, &tag);
                     assert!((v - whole).abs() < 2e-6, "{tag}: {v}");
                     assert_eq!(solids, 1, "{tag}: {found:?}");
+                    // The four that were two solids have nothing found and nothing open.
+                    if nets == [false, true] {
+                        assert_eq!(counts(&body), [6, 13, 9], "{tag}");
+                        assert!(
+                            found.is_empty() && open.is_empty(),
+                            "{tag}: {found:?} {open:?}"
+                        );
+                    }
                     if tilt == 1.0 && !found.is_empty() {
                         turns_as_it_must(&body, &found, [5.0, 5.0], (tilt, deep), &tag);
                     } else {
                         assert!(found.is_empty(), "{tag}: {found:?}");
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Both rods as nets, exactly as deep as the resolution, the post's seam beside the touch: the section turns by
+/// 6.2e-5 mm at the lens's tips, more than the check asks for, and so does the curve traced. Its points stood up
+/// to 8.5e-7 mm off the section there, 1e-5 mm apart, and it turned by less. Open is only whether the seams cut at
+/// the resolution's depth lie on the other wall.
+#[test]
+fn a_section_of_two_nets_turns_as_the_walls_do() {
+    let whole = PI * 25.0 * (40.0 + 30.0);
+    let size = [[5.0, 40.0], [5.0, 30.0]];
+    let (radius, _) = tip([5.0, 5.0], 1.0, 1e-5);
+    assert!((radius / 6.171e-5 - 1.0).abs() < 1e-3, "{radius:e}");
+    for seams in [[5e-4, 0.0], [5e-4, 1.6]] {
+        let [post, rod] = &bodies_of(size, 1.0, 1e-5, 0.0, seams)
+            .map(|b| scx_bodyq::nurbs_twin(&b, &[]).unwrap().body);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (k, pair) in [[post, rod], [rod, post]].into_iter().enumerate() {
+                let tag = format!("{seams:?}, {k} {proofs:?}");
+                let (body, v, solids, _, (found, open)) =
+                    self::whole(pair, BooleanOp::Union, proofs, &tag);
+                assert!((v - whole).abs() < 2e-6, "{tag}: {v}");
+                assert_eq!((solids, counts(&body)), (1, [6, 13, 9]), "{tag}");
+                assert!(found.is_empty(), "{tag}: {found:?}");
+                let on_edge = |u: &Undecided| matches!(u, Undecided::EdgeOffFace { .. });
+                assert!(open.iter().all(on_edge), "{tag}: {open:?}");
             }
         }
     }
