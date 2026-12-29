@@ -35,7 +35,8 @@ The vertex `from` selects one end plane of the overlap. Distance along the paral
 axes from that plane to the ball centre, divided by the common height, gives the
 Bernstein parameter. Two to four values specify a linear, quadratic or cubic law.
 For example, `8, 8, 10, 10` mm over 30 mm gives 9 mm halfway up and zero slope at
-both ends. A constant radius keeps the analytic cylinders.
+both ends. A constant radius keeps the analytic cylinders. Spline copies of the
+bosses are read as their cylinders.
 
 Both rounds use that law. The walls must stand apart and end square to the axes.
 At a sloping part of the law the ball touches the round on a tilted circle.
@@ -43,6 +44,8 @@ The end planes trim the envelope, so the same polynomial must still give separat
 unfolded rounds a little beyond those cuts. `BetweenError::LawExtent` means that
 extension or the fold check failed. `BetweenError::RollsThroughAt` names a height
 in the overlap, measured from `from`, even for a single point of contact.
+What cuts a wall beside the round is no hindrance: the walls are read under the law's
+own contacts, height by height.
 
 ## Constant-radius rounds between spline walls
 
@@ -66,7 +69,8 @@ the operation bounds how far the lifts of the edge on the round and wall
 stray from the edge in space over its full height. `MadeBetween::contact_bound()`
 returns the sums of those bounds in wall order for these extruded profiles.
 If refinement cannot prove the contact, `BetweenError::Contact` names the
-wall and the required accuracy. A spent budget and a stop remain distinct.
+wall and the required accuracy. A ball that does not reach across the gap is
+`BetweenError::TooSmall`. A spent budget and a stop remain distinct.
 
 ## How it fits
 
