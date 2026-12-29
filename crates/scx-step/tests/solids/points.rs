@@ -537,3 +537,54 @@ fn a_split_is_stopped() {
         Err(WriteError::Cancelled)
     ));
 }
+
+/// The way of #40's x axis goes through both files: the root names an anchor of the other one, which
+/// names an anchor of the root again. Without the other file, or in a circle, only #40 is lost.
+#[test]
+fn a_direction_through_the_other_file_and_back_or_not_there() {
+    let records = "#40=BLOCK('away',#41,1.,2.,3.);
+#41=AXIS2_PLACEMENT_3D('',#43,#44,#91);
+#42=DIRECTION('',(0.,-3.,0.));
+#43=CARTESIAN_POINT('',(0.,0.,0.));
+#44=DIRECTION('',(0.,0.,1.));
+#100=BLOCK('here',#101,1.,2.,3.);
+#101=AXIS2_PLACEMENT_3D('',#43,$,$);";
+    let mut root = exchange(&part(Unit::Mm, "#40,#100", records).replace(
+        "ENDSEC;\nDATA;",
+        "ENDSEC;\nREFERENCE;#91=<part.stp#axis>;ENDSEC;\nDATA;",
+    ));
+    let mut other = member("<axis>=#7;", "");
+    other.reference = Some("#7=<root.stp#own>;".to_owned());
+    for (own, there) in [("#42", true), ("#42", false), ("#91", true)] {
+        root.anchor = Some(format!("<own>={own};"));
+        let mut files = BTreeMap::from([("root.stp", &root)]);
+        if there {
+            files.insert("part.stp", &other);
+        }
+        let delivery = Delivery::new("root.stp", files).unwrap();
+        let bound = delivery
+            .bind_points_and_directions(&mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        let got = built(&bound.exchange);
+        let least = |id| Some(corner(&got.built.iter().find(|b| b.entity == id)?.body));
+        assert_eq!(least(100), Some([0.; 3]));
+        if own == "#42" && there {
+            assert!(bound.findings.is_empty(), "{:?}", bound.findings);
+            assert_eq!(bound.exchange.get(91), root.get(42));
+            // x along -y and y along +x.
+            assert_eq!(least(40), Some([0., -1., 0.]));
+            continue;
+        }
+        let why = if there {
+            Link::Cycle
+        } else {
+            Link::MissingDocument("part.stp")
+        };
+        let [finding] = &bound.findings[..] else {
+            panic!("{:?}", bound.findings)
+        };
+        assert_eq!((finding.source, finding.problem), (91, Problem::Link(why)));
+        assert_eq!(least(40), None);
+        assert_eq!(got.read.skipped[0].entity, 40);
+    }
+}
