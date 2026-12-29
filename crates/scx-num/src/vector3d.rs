@@ -1253,6 +1253,23 @@ impl Vec3 {
 
     /// The plane uses the same products at z = 0, with its own error location.
     pub(crate) fn angle_between_for(self, o: Self, operation: &'static str) -> Result<f64> {
+        // The squares and products of two vectors whose squared lengths are below 2^500 fit.
+        const PLAIN: f64 = f64::from_bits((1023 + 500) << 52);
+        let squares = (self.length_squared(), o.length_squared());
+        // perf: ordinary vectors are told by their squares alone, and keep their products as they
+        // are (a component that is not finite leaves a square that is not in the range)
+        let plain = |square: f64| EFF_ZERO_SQ < square && square < PLAIN;
+        if plain(squares.0) && plain(squares.1) {
+            return Ok(self.angle_of_products(o, squares));
+        }
+        self.angle_at_any_size(o, operation)
+    }
+
+    /// [`Self::angle_between_for`] where a square may leave the range, or a vector have no
+    /// direction.
+    #[cold]
+    #[inline(never)]
+    fn angle_at_any_size(self, o: Self, operation: &'static str) -> Result<f64> {
         // |dot| and |cross| are at most 3ab, and (3 · 2^510)² fits.
         const LIMIT: f64 = f64::from_bits((1023 + 510) << 52);
         if !self.is_finite() || !o.is_finite() {
@@ -1276,34 +1293,51 @@ impl Vec3 {
         } else {
             (self, o)
         };
-        let (v1_len_sq, v2_len_sq) = (u.length_squared(), v.length_squared());
-        let dot_prep = u.dot(v);
+        Ok(u.angle_of_products(v, (u.length_squared(), v.length_squared())))
+    }
+
+    /// The angle to `o`, the two squared lengths given, which with the products are in range.
+    #[inline]
+    fn angle_of_products(self, o: Self, (v1_len_sq, v2_len_sq): (f64, f64)) -> f64 {
+        let dot_prep = self.dot(o);
         let dot_sign = if dot_prep < 0.0 { -1.0 } else { 1.0 };
         let dot_squared = (dot_prep * dot_prep) / v1_len_sq / v2_len_sq;
         let dot = dot_sign * sqrt(dot_squared);
 
         if dot_squared < 0.81 {
-            Ok(acos(dot))
-        } else {
-            let crs = u.cross(v);
-            let crs_norm = crs.length_squared();
-            let first = crs_norm / v1_len_sq;
-            let squared = first / v2_len_sq;
-            let mag = if crs_norm < f64::MIN_POSITIVE
-                || first < f64::MIN_POSITIVE
-                || squared < f64::MIN_POSITIVE
-            {
-                // A tiny sine can be representable even when its square is not.
-                // Bring both factors near one before forming the cross again.
-                let u = self * crate::dense::unit_scale(a);
-                let v = o * crate::dense::unit_scale(b);
-                let c = u.cross(v);
-                crate::fmath::hypot(crate::fmath::hypot(c.x, c.y), c.z) / u.length() / v.length()
-            } else {
-                sqrt(squared)
-            };
-            Ok(if dot < 0.0 { PI - asin(mag) } else { asin(mag) })
+            return acos(dot);
         }
+        let crs = self.cross(o);
+        let crs_norm = crs.length_squared();
+        let first = crs_norm / v1_len_sq;
+        let squared = first / v2_len_sq;
+        let mag = if crs_norm < f64::MIN_POSITIVE
+            || first < f64::MIN_POSITIVE
+            || squared < f64::MIN_POSITIVE
+        {
+            // perf: parallel vectors, about as long as a unit one or longer: no product of theirs
+            // is lost below the range
+            if crs == Self::ZERO && v1_len_sq > 0.25 && v2_len_sq > 0.25 {
+                0.0
+            } else {
+                self.tiny_sine(o)
+            }
+        } else {
+            sqrt(squared)
+        };
+        if dot < 0.0 { PI - asin(mag) } else { asin(mag) }
+    }
+
+    /// The sine of the angle to `o` where its square is below the range: a tiny sine can be
+    /// representable even when its square is not. Both factors are brought near one before the
+    /// cross is formed again.
+    #[cold]
+    #[inline(never)]
+    fn tiny_sine(self, o: Self) -> f64 {
+        let u = self * crate::dense::unit_scale(self.max_dimension());
+        let v = o * crate::dense::unit_scale(o.max_dimension());
+        let c = u.cross(v);
+        crate::fmath::hypot(crate::fmath::hypot(c.x, c.y), c.z) / u.length() / v.length()
     }
 
     /// Signed angle in radians about the unit normal `self`, from unit `start` to unit `end`.
@@ -1679,6 +1713,27 @@ mod tests {
             tiny
         );
         assert_eq!(Vec2::X.angle_between(Vec2::new(1.0, tiny)).unwrap(), tiny);
+    }
+
+    /// The short way for ordinary vectors ends at squared lengths of `2^500` and of the zero's square,
+    /// and for parallel ones at a quarter: the angle is the same on both sides of each, and that
+    /// of the same vectors a power of two longer.
+    #[test]
+    fn an_angle_is_the_same_on_both_sides_of_the_short_way() {
+        let pow = |e: i32| f64::from_bits(((1023 + e) as u64) << 52);
+        let one = Vec3::new(0.75, -0.5, 0.25);
+        let near = Vec3::new(0.75, -0.5, 0.25 + 1e-9);
+        for other in [one, -one, near, -near, Vec3::X, Vec3::new(0.5, 0.75, 0.001)] {
+            let want = one.angle_between(other).unwrap();
+            for i in [-38, -2, -1, 0, 1, 249, 250, 251, 505, 511, 900] {
+                for j in [-38, -1, 0, 249, 250, 251, 511, 900] {
+                    let got = (one * pow(i)).angle_between(other * pow(j)).unwrap();
+                    assert_eq!(got.to_bits(), want.to_bits(), "{other:?} 2^{i} 2^{j}");
+                }
+            }
+        }
+        assert_eq!(one.angle_between(one).unwrap(), 0.0);
+        assert_eq!(one.angle_between(-one).unwrap(), PI);
     }
 
     #[test]
