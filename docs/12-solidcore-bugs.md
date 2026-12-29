@@ -105,6 +105,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`strip-beside-a-flush-notch-shelled-refused`](#strip-beside-a-flush-notch-shelled-refused): a closed shell of a block with a notch a hair clear of its side is refused; scx builds it.
 - [`slot-loft-shell-tangent-corner-ends-refused`](#slot-loft-shell-tangent-corner-ends-refused): a slot lofted to a circle and shelled open at its bottom is built by solidcore with the right corners; scx refuses it by name, where it used to build the cavity's corners off the truth.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
+- [`spline-wall-chamfer-feet-at-the-tangent`](#spline-wall-chamfer-feet-at-the-tangent): an equal chamfer beside a wall drawn as a spline has its feet where the edge's tangents put them, not the asked distance along the wall (row `PF11504`).
 - [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback): where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead (scx carries it, row `PF3040`).
 - [`chamfer-on-a-spindle-round-by-straight-offsets`](#chamfer-on-a-spindle-round-by-straight-offsets): an equal chamfer at the foot of a post on a round that is a spindle band is set back further than asked, and is refused from a size that fits.
 - [`chamfer-across-g1-seam-creased`](#chamfer-across-g1-seam-creased): an equal chamfer round a hole rim that crosses G1 seams of its wall where the curvature jumps is built as pieces that crease, though the rim is smooth.
@@ -1204,6 +1205,16 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore (pin d917cbe37f): 40.0075 off with the ball's axis square to the top, 72.5172 with it leaning along (0.3, -0.4, 0.86); on the analytic faces 62.4549 for both. A round of 2 on the same nets is right, and so are a chamfer and a round of a bore's rim.
 - scx: 62.128811 on the nets as on the analytic faces, with geometry promotion on; `blend_unrolled` with it off. A rim that stays on the top still takes off too little on nets (row `PF8447`).
 
+### `spline-wall-chamfer-feet-at-the-tangent`
+
+**An equal chamfer beside a wall drawn as a spline has its feet where the edge's tangents put them, not the asked distance along the wall.**
+
+- Input (case lab `spline_rail`, #2392, row `PF11504`, pin 97225bb2a3, Sample): a rail 2 long whose crown is the natural cubic `y = 3 - s²/6 + s³/54`, `s = |x - 3|`, a slot 2 wide cut through it down to `h`, the two edges the slot leaves on the crown chamfered 0.1.
+- Truth (ruling D59: each foot 0.1 along its face's section, by arc length on the crown), the sections integrated without a kernel: 21.684422482 at `h` 0.5 (the crown meets the slot's wall) and 31.421491201 at 2.95 (it meets the slot's floor, 9.7 degrees from flat).
+- solidcore: 21.683878525 and 31.419813252, on the plain walls and on their NURBS forms alike. Its exact section takes circles and lines only; here it falls back to one offset, `0.1 tan(a/2)`, `a` the angle between the tangents at the edge, and the feet are where a circle of that radius touches both walls. The same integral with those feet gives 21.683878525609 and 31.419813251626. At 2.95 the foot stands 0.127 out along the crown and 0.109 along the floor.
+- scx: 21.684422482 and 31.421491201; under Prove it owes the proof of the length along the spline (`ChamferAlong`).
+- Seen: pin 97225bb2a3.
+
 ### `chamfer-section-chord-setback`
 
 **An equal chamfer between faces whose sections are circles stands its feet the straight distance from the edge, not the distance along each face (differs on purpose, ruling D59).**
@@ -1228,6 +1239,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - A chamfer beside a corner's round that ends on a cut (row `PF8623`, 12-25, case lab `angled_corner_block` point `side_chamfer_2_cut_chamfer_6`): the two breakout edges, between a bore of radius 9 and a round of radius 15, chamfered 2, the bore's rim then rounded 1. With each foot 2 along its face's section 71243.5898, with the straight distance 2 71243.4654: the height over the plan integrated without a kernel, the chamfer run on past its ends. scx builds 71243.589699, solidcore (d917cbe37f) 71243.465151, each its own law.
 - The rims of a window in a tube (rows `PF10809`, `PF10810`, 12-27, case lab `tube_window_seam` point `chamfer_convex`): a cylinder of radius 10 with a bore opening 5 degrees downwards and a window through its wall, only the window's convex edges chamfered 1. Truth (D59, by quadrature over height and radius outside both kernels) 3093.549997; solidcore (58b1877ee3) builds 3093.542063. The same quadrature with the chord gives 3093.542110, 4.7e-5 from solidcore's, so the chord is most of the difference and not shown to be all. With another bore, straight and of radius 7, solidcore builds 3005.852682, the quadrature's figure with the chord, and scx 3005.860414, the one with the arc. scx builds 3093.549986 on the tapered bore.
 - An edge between a bulging and a hollow wall (row `PF8943`, 12-25): both r 10 and square to each other, under a top that falls at slope 1 from 0.1 beside the edge. The body is 309.099250. A chamfer of 1 with each foot 1 along its wall leaves 304.143133, the height over the plan integrated without a kernel; solidcore leaves 304.139026, scx 304.143133 (`crates/scx-blend/tests/blend_end_over_two_faces.rs`).
+- The two lips of an eccentric seal groove (case lab `eccentric_seal_groove`, #2383, pin 97225bb2a3). Chamfer both lips 0.3 on the end face of a flange of radii 9 and 18, height 8. At depth `h` below the top the groove spans radii `12 ± w` about its own axis, with `w = sqrt(4 - h²)` down to depth 2. For the chamfer replace `w` from the top to depth `2 sin(t)` by the straight line from 2.3 to `2 cos(t)`. Subtract the integral of the overlap of the two annuli from `1944π` (four disc overlaps per section). This clips the chamfer at the bore and the outside wall too. At axis offsets 0.5, 2 and 4.5, D59 (`t = 0.3/2`) gives 5626.924141, 5642.126025 and 5725.866583 mm³. The chord (`t = 2 asin(0.3/4)`) gives 5626.918312, 5642.120965 and 5725.862266, solidcore's three answers.
 - Seen: pin a04dce878a.
 
 ### `chamfer-held-at-feet-short-on-a-round`
@@ -7439,6 +7451,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Seen: pin 64e7045992, 784a872481.
 - Pin d917cbe37f, as SolidCraft runs it: `narrow_chamfer` is refused (`BlendFailed`) on the plain faces read back from the record; on the native body it builds 4182.861763 as before. Trying again without the added crossings, as SolidCraft does, does not help. scx builds it. Its NURBS twin is as it was, 4182.792780.
 - Pin 0b976da3bc (case lab, 12-25): `narrow_chamfer` builds again on the body read back, 4182.861763; the twin 4182.792780.
+- At `eccentric_seal_groove` point `closed_chamfer` (#2383, pin 97225bb2a3, Sample), both 0.3 chamfers run all the way round. The pin moves from 5626.918312 to 5628.113266 mm³ on the NURBS input, with eight faces in both. The first is the chord result above (`chamfer-section-chord-setback`). At `t = 0.3/2` the area removed in each meridian is `2.3 sin(t) - 2t` per lip. The two sections mirror each other about radius 12, so D59 gives `1944π - 48π² - 48π (2.3 sin(t) - 2t)` = 5626.924141 mm³ in both representations. SCX gives 5626.924141 and 5626.924166.
 
 ### `top-between-curved-sides-rounded-past-its-width`
 
