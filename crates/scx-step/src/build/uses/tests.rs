@@ -15,6 +15,7 @@ use super::{ANY_BODY, TIMES_LISTED, bounded, count};
 use crate::build::voids::Voids;
 use crate::build::{MAX_BOUNDS, build, build_as_surfaces, build_closing_gaps, faces_of};
 use crate::import::{BuildError, Built, Waits};
+use crate::skeleton::REFS_AT_ONCE;
 use crate::{ImportedBody, ReadOptions};
 
 /// How the faces of a file come to share the edges of one loop.
@@ -588,6 +589,99 @@ fn a_surface_curve_pays_for_its_surface() {
         let used = work.used();
         assert!((times * net..(times + 1) * net).contains(&used), "{used}");
     }
+}
+
+impl Text {
+    /// Two loops of the same `n` edges, each to and fro between two points of z = 0 on a
+    /// `TRIMMED_CURVE` of its own line. The curves are written before the lines, so their numbers
+    /// come in one run and those of the lines in the next.
+    fn trimmed_twice(&mut self, n: usize) -> [u64; 2] {
+        let ends = ["0.,0.", "9.,0."].map(|at| {
+            let p = self.add(&format!("CARTESIAN_POINT('',({at},0.))"));
+            (p, self.add(&format!("VERTEX_POINT('',#{p})")))
+        });
+        let x = self.add("DIRECTION('',(1.,0.,0.))");
+        let along = self.add(&format!("VECTOR('',#{x},1.)"));
+        let from = self.last + n as u64;
+        let trims: Vec<u64> = (1..=n as u64)
+            .map(|k| {
+                self.add(&format!(
+                    "TRIMMED_CURVE('',#{},(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(9.)),.T.,\
+                     .PARAMETER.)",
+                    from + k
+                ))
+            })
+            .collect();
+        for _ in 0..n {
+            self.add(&format!("LINE('',#{},#{along})", ends[0].0));
+        }
+        let sides: Vec<u64> = trims
+            .iter()
+            .enumerate()
+            .map(|(k, on)| {
+                let e = self.add(&format!(
+                    "EDGE_CURVE('',#{},#{},#{on},.T.)",
+                    ends[0].1, ends[1].1
+                ));
+                let way = ["T", "F"][k % 2];
+                self.add(&format!("ORIENTED_EDGE('',*,*,#{e},.{way}.)"))
+            })
+            .collect();
+        [(); 2].map(|()| self.add(&format!("EDGE_LOOP('',({}))", ids(&sides))))
+    }
+}
+
+/// What reading a curve took is added to what is paid by itself: `N` curves, the numbers of each
+/// between those of the one before, add their `2 N` entities and go through none of the others.
+/// Another loop of the same curves adds none; it asks for each, a stop heard on the way.
+#[test]
+fn a_curve_adds_only_its_own_to_what_is_paid() {
+    const N: usize = 3_000;
+    let mut text = Text::default();
+    let (plane, _) = text.disc(3);
+    let [one, two] = text.trimmed_twice(N);
+    let ex = text.voids_of(plane, &[(one, plane), (two, plane)]);
+    let body = body_of(&ex);
+    let uses = count(&ex, faces_of(&body));
+    let run = |stop_at: Option<usize>| {
+        let (mut work, stop) = (Budget::unlimited(), Stop::new());
+        let mut voids = Voids::new(&ex, &body, 1e-7, &uses, (&mut work, &stop));
+        voids.seen.stop_at = stop_at;
+        let flat = voids.flat(&body).map(|flat| flat.len());
+        let seen = &voids.seen;
+        (flat, seen.curves.len(), seen.paid, seen.asked)
+    };
+    assert_eq!(run(None), (Ok(2), N, 2 * N, 2 * N));
+    // In the second loop every curve is known.
+    let (flat, read, _, asked) = run(Some(N + 10));
+    assert_eq!((flat, read), (Err(BuildError::Cancelled), N));
+    assert!(asked <= N + 10 + REFS_AT_ONCE, "{asked}");
+}
+
+/// A loop whose first end is off a plane is done with there: none of its curves is asked, however
+/// many planes it is held against.
+#[test]
+fn a_loop_off_a_plane_asks_for_none_of_its_curves() {
+    const N: usize = 2_000;
+    const PLANES: usize = 50;
+    let mut text = Text::default();
+    let (plane, _) = text.disc(3);
+    let [rim, _] = text.trimmed_twice(N);
+    let mut voids = vec![(rim, plane)];
+    for k in 1..=PLANES {
+        let origin = text.add(&format!("CARTESIAN_POINT('',(0.,0.,{k}.))"));
+        let axes = text.add(&format!("AXIS2_PLACEMENT_3D('',#{origin},$,$)"));
+        voids.push((rim, text.add(&format!("PLANE('',#{axes})"))));
+    }
+    let ex = text.voids_of(plane, &voids);
+    let body = body_of(&ex);
+    let uses = count(&ex, faces_of(&body));
+    let (mut work, stop) = (Budget::unlimited(), Stop::new());
+    let mut voids = Voids::new(&ex, &body, 1e-7, &uses, (&mut work, &stop));
+    // Past the uses the body may have no void is told flat.
+    let _ = voids.flat(&body);
+    assert_eq!((voids.seen.curves.len(), voids.seen.asked), (N, N));
+    assert!(voids.seen.held > 2 * N, "{}", voids.seen.held);
 }
 
 /// Four million uses out of a file of 2,000 edges are refused with no work by every way a body is

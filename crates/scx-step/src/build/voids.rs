@@ -98,8 +98,8 @@ pub(super) struct Voids<'a> {
     /// more than the body has.
     asked: usize,
     /// Charged one for each void and each face looked at, and one for each point read or held against
-    /// a plane; for a curve, one for each entity and each item listed that it is read from, and what
-    /// [`Curve::walk_hull`] takes.
+    /// a plane, and for each curve of a loop held against one; for a curve, one for each entity and
+    /// each item listed that it is read from, and what [`Curve::walk_hull`] takes.
     work: &'a mut Budget,
     stop: &'a Stop,
     /// What was done, for the tests.
@@ -121,6 +121,23 @@ pub(super) struct Seen {
     pub(super) points: usize,
     /// The points held against a plane.
     pub(super) held: usize,
+    /// The curves of loops asked against a plane, known from another loop or not.
+    pub(super) asked: usize,
+    /// The one of them at which a test has the stop set.
+    pub(super) stop_at: Option<usize>,
+    /// The entities added to those that are paid.
+    pub(super) paid: usize,
+}
+
+#[cfg(test)]
+impl Seen {
+    /// Counts one curve of a loop asked against a plane.
+    fn asks(&mut self, stop: &Stop) {
+        self.asked += 1;
+        if self.stop_at == Some(self.asked) {
+            stop.set();
+        }
+    }
 }
 
 impl<'a> Voids<'a> {
@@ -186,9 +203,18 @@ impl<'a> Voids<'a> {
     /// [`BuildError::Exhausted`] where the budget runs out, [`BuildError::Cancelled`] once the
     /// stop is set.
     fn charge(&mut self, points: usize) -> Result<()> {
-        self.stop.check().map_err(|_| BuildError::Cancelled)?;
+        self.poll()?;
         let points = u64::try_from(points).unwrap_or(u64::MAX);
         self.work.charge(points).map_err(BuildError::Exhausted)
+    }
+
+    /// Looks at the stop in a walk that is paid for already.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Cancelled`] once the stop is set.
+    fn poll(&self) -> Result<()> {
+        self.stop.check().map_err(|_| BuildError::Cancelled)
     }
 
     fn is_flat(&mut self, faces: &[FacePlan]) -> Result<bool> {
@@ -240,8 +266,19 @@ impl<'a> Voids<'a> {
         if let Some(outline) = self.outline(id)? {
             self.asked = self.asked.saturating_add(outline.sides);
             within = self.all_on(&outline.ends, 0.0, plane)?;
-            for &c in &outline.curves {
-                within = within && self.curve_in(c, plane)?;
+            // Those known from another loop cost no more than this: a block is paid before it is
+            // asked, and none is once one is off the plane.
+            let count = outline.curves.len();
+            for (k, &c) in outline.curves.iter().enumerate() {
+                if !within {
+                    break;
+                }
+                if k.is_multiple_of(REFS_AT_ONCE) {
+                    self.charge(REFS_AT_ONCE.min(count - k))?;
+                }
+                #[cfg(test)]
+                self.seen.asks(self.stop);
+                within = self.curve_in(c, plane)?;
             }
         }
         self.held.insert(key, within);
@@ -361,17 +398,50 @@ impl<'a> Voids<'a> {
         if seeds.is_empty() {
             return Ok(None);
         }
-        let outside = connected(&doubled, seeds);
-        for (k, distinct) in doubled.into_iter().enumerate() {
-            if outside.contains(&k) {
-                for (key, face) in distinct {
-                    if seen.insert(key) {
-                        keep.insert(face);
-                    }
+        for k in self.connected(&doubled, seeds)? {
+            for &(key, face) in doubled.get(k).into_iter().flatten() {
+                self.poll()?;
+                if seen.insert(key) {
+                    keep.insert(face);
                 }
             }
         }
         Ok(Some(keep))
+    }
+
+    /// The voids of `shells` outside the outer shell: those of `seeds`, and every void that
+    /// shares a whole side with one of them (the pin's `connected_exterior_shells`). Each triangle
+    /// is paid for when it is read, and gone through twice here at most.
+    fn connected(
+        &self,
+        shells: &[Vec<(TriangleKey, u64)>],
+        mut seeds: Vec<usize>,
+    ) -> Result<BTreeSet<usize>> {
+        let sides = |[a, b, c]: TriangleKey| -> [SideKey; 3] { [[a, b], [a, c], [b, c]] };
+        let mut on: BTreeMap<SideKey, Vec<usize>> = BTreeMap::new();
+        for (k, faces) in shells.iter().enumerate() {
+            for &(t, _) in faces {
+                self.poll()?;
+                for s in sides(t) {
+                    on.entry(s).or_default().push(k);
+                }
+            }
+        }
+        let mut chosen = BTreeSet::new();
+        while let Some(k) = seeds.pop() {
+            if !chosen.insert(k) {
+                continue;
+            }
+            for &(t, _) in shells.get(k).into_iter().flatten() {
+                self.poll()?;
+                for s in sides(t) {
+                    if let Some(next) = on.remove(&s) {
+                        seeds.extend(next);
+                    }
+                }
+            }
+        }
+        Ok(chosen)
     }
 
     /// The plane of the surface `id` where it is a `PLANE` (or a trimmed one): a point of it
@@ -581,14 +651,23 @@ impl<'a> Voids<'a> {
         if let Some(read) = self.curves.get(&id) {
             return Ok(read.clone());
         }
-        let mut from = self.pay(id)?;
+        let from = self.pay(id)?;
         #[cfg(test)]
         self.seen.curves.push(id);
         let read = self.reader.curve(id).ok();
         if read.is_some() {
             // What the reader fails on it reads again for the next curve that names it, so that is
-            // paid again.
-            self.paid.append(&mut from);
+            // paid again. One by one: what was paid before is not gone through.
+            for (k, id) in from.into_iter().enumerate() {
+                if k.is_multiple_of(REFS_AT_ONCE) {
+                    self.poll()?;
+                }
+                #[cfg(test)]
+                {
+                    self.seen.paid += 1;
+                }
+                self.paid.insert(id);
+            }
         }
         let made = read
             .and_then(|read| geom::edge_curve(&read).ok())
@@ -731,32 +810,4 @@ fn triangle_key(p: [Point3; 3]) -> TriangleKey {
     let mut key = p.map(|q| q.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() }));
     key.sort_unstable();
     key
-}
-
-/// The voids of `shells` outside the outer shell: those of `seeds`, and every void that
-/// shares a whole side with one of them (the pin's `connected_exterior_shells`).
-fn connected(shells: &[Vec<(TriangleKey, u64)>], mut seeds: Vec<usize>) -> BTreeSet<usize> {
-    let sides = |[a, b, c]: TriangleKey| -> [SideKey; 3] { [[a, b], [a, c], [b, c]] };
-    let mut on: BTreeMap<SideKey, Vec<usize>> = BTreeMap::new();
-    for (k, faces) in shells.iter().enumerate() {
-        for &(t, _) in faces {
-            for s in sides(t) {
-                on.entry(s).or_default().push(k);
-            }
-        }
-    }
-    let mut chosen = BTreeSet::new();
-    while let Some(k) = seeds.pop() {
-        if !chosen.insert(k) {
-            continue;
-        }
-        for &(t, _) in shells.get(k).into_iter().flatten() {
-            for s in sides(t) {
-                if let Some(next) = on.remove(&s) {
-                    seeds.extend(next);
-                }
-            }
-        }
-    }
-    chosen
 }
