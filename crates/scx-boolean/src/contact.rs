@@ -3031,7 +3031,7 @@ fn meet(
 /// Every stage that asks whether that vertex is on that edge reads this answer (the vertex
 /// test [`ve`], and [`boundary_near`] at a point that is the vertex), so none measures the
 /// pair again from a point of its own a rounding away.
-fn vertex_on_edge(
+pub(crate) fn vertex_on_edge(
     ops: Operands<'_>,
     side: Side,
     v: VertexId,
@@ -3698,7 +3698,7 @@ fn net_corners(
 /// The sphere `v` is a pole of, and its point: a collapsed edge ends there and every face
 /// about it is on that one sphere. `None` for any other vertex, a cone's apex and a torus's
 /// pole among them (not smooth).
-fn pole_of(body: &Brep, v: VertexId) -> Option<(&Sphere, Point3)> {
+pub(crate) fn pole_of(body: &Brep, v: VertexId) -> Option<(&Sphere, Point3)> {
     let vx = body.vertex(v)?;
     if !vx
         .edges()
@@ -5111,6 +5111,21 @@ fn on_face(
             .map(|met| (c, met)),
         _ => None,
     };
+    // PF11783: a seam whose whole stretch on a plane is as far from it as the reach, nearly, stands
+    // farther from the circle the ball and the plane cross in, by a second order in the reach. Its ends
+    // at the poles are asked by that circle ([`pole_apart`]), and so is the stretch between them. `surface`
+    // may be read off a net it stands up to `gap` from, by which it was found the farther. A stretch not
+    // proved clear stays.
+    // perf: the seam's surface for a circle that lies on a plane, and for a ball's a few exact sums.
+    if let (Curve::Circle(c), Surface::Plane(p)) = (curve, &*surface)
+        && let Some(Surface::Sphere(k)) = seam_surface(ops.of(side), ed)
+        && let Some(ring) = Ring::on_plane(k, p, reach, zone)
+    {
+        hits.retain(|h| {
+            !matches!(h, CurveSurfaceHit::Overlap { t }
+                if ring.clear_of_stretch(k, (c, *t), p, reach + gap))
+        });
+    }
     if let Some((c, met)) = met {
         let slack = reach / c.radius().mm();
         let dip = match met {

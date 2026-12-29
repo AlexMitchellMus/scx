@@ -86,7 +86,9 @@ use scx_surface::{
 use crate::ball_ring::{Ring, SeamAtPlane, passes_by, seam_at_plane, seam_dip, seam_surface};
 use crate::boolean::Interference;
 use crate::build::line_gap;
-use crate::contact::{ByPlace, On, Refusal, Span, Touched, lies_all_along, near_face};
+use crate::contact::{
+    ByPlace, On, Refusal, Span, Touched, lies_all_along, near_face, pole_of, vertex_on_edge,
+};
 use crate::coplanar_circles;
 use crate::enclosed;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
@@ -1454,7 +1456,11 @@ fn judge(
                     Some(of) if one_point => on_face(*of, p, read, budget, stop)?,
                     _ => p,
                 };
-                if !on_rim(ops, ix, side, nearest, on, acc_at(on), budget, stop)? {
+                let pole = match at {
+                    Some(q) => pole_off_edge(ops, q, (side, nearest), budget, stop)?,
+                    None => false,
+                };
+                if pole || !on_rim(ops, ix, side, nearest, on, acc_at(on), budget, stop)? {
                     if at.is_none()
                         && let Some(read) = read
                         && let Some(of) = faces.iter().find(|o| o.side == side)
@@ -3779,6 +3785,37 @@ fn only_ends_at(
         })
 }
 
+/// Whether the merged point `q` is a pole of the other side's ball that the pair's one verdict
+/// ([`vertex_on_edge`]) keeps apart from `side`'s edge `e`, though it may stand within the reach of it.
+///
+/// PF11783: a box's corner edge exactly the resolution beside a ball's pole crosses the ball `1e-14` farther
+/// from it than that. The two are two points, and the box's wall cuts the ball along the arc between
+/// them. Read again by its distance to the edge, the pole was on the edge and the arc ran along it.
+// perf: the vertex's faces for an end the merge does not hold on the edge; for a pole one foot more
+// and its closed forms.
+fn pole_off_edge(
+    ops: Operands<'_>,
+    q: &Point,
+    (side, e): (Side, EdgeId),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let other = side.other();
+    let [a, b] = &q.on;
+    let on = match other {
+        Side::A => a,
+        Side::B => b,
+    };
+    let pole = on.iter().find_map(|o| match *o {
+        On::Vertex(v) => pole_of(ops.of(other), v).map(|_| v),
+        On::Edge { .. } | On::Face { .. } => None,
+    });
+    let Some(v) = pole else {
+        return Ok(false);
+    };
+    Ok(!held_on(ops, q, side, e) && vertex_on_edge(ops, other, v, e, budget, stop)?.is_none())
+}
+
 /// Whether `p` is within coincidence of `side`'s edge `e` (as [`place`] reads a boundary).
 fn on_rim(
     ops: Operands<'_>,
@@ -4118,7 +4155,7 @@ fn across(
     // (each end at its merged point where it has one, as `judge` reads it)
     let [p, q] = [(t.min(), ends[0]), (t.max(), ends[1])]
         .map(|(end, at)| at.map_or_else(|| curve.point(end), |m| m.at));
-    for (start, to, at) in [(p, q, ends[1]), (q, p, ends[0])] {
+    for (start, to, from_at, at) in [(p, q, ends[0], ends[1]), (q, p, ends[1], ends[0])] {
         for of in faces {
             let place = place(ops, ix, *of, start, acc, Want::All, budget, stop)?;
             let Place::Boundary(edges) = place else {
@@ -4126,6 +4163,13 @@ fn across(
             };
             for (e, _) in edges {
                 if walls_cross(ops, ix, faces, from, (of.side, e), false) {
+                    continue;
+                }
+                let mut pole = false;
+                for q in [from_at, at].into_iter().flatten() {
+                    pole |= pole_off_edge(ops, q, (of.side, e), budget, stop)?;
+                }
+                if pole {
                     continue;
                 }
                 if at.is_some_and(|m| held_on(ops, m, of.side, e))
