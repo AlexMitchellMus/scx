@@ -7,12 +7,12 @@
 //! Trace each run on its own support, sharing the section at each change. The
 //! untouched parts of the cone are the lunes between its rail and the rim.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use scx_boolean::{BooleanError, Cut, imprint_curves};
-use scx_brep::op::{Cx, Done, Report, carried, settle};
+use scx_brep::op::{Cx, Done, Event, Report, carried, settle};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin};
 use scx_curve::{Circle, Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -125,7 +125,10 @@ fn rims(
         return Ok(None);
     };
     let mut picked = BTreeSet::new();
-    for e in &ask.edges {
+    for (i, e) in ask.edges.iter().enumerate() {
+        if i.is_multiple_of(128) {
+            stop.check()?;
+        }
         budget.charge(1)?;
         if !ring.contains(e) || !picked.insert(*e) {
             return Ok(None);
@@ -490,10 +493,17 @@ impl Pin {
         // the old junction, also when a seam cuts it into two pieces.
         let mut gone = vec![self.cone];
         for &e in &self.ring {
-            gone.extend(faces_of(&imprint.body, e));
+            cx.stop.check()?;
+            let beside = faces_of(&imprint.body, e);
+            budget.charge(1 + beside.len() as u64)?;
+            gone.extend(beside);
         }
         gone.sort_unstable();
         gone.dedup();
+        // the faces taken off, and a copy of the rest
+        cx.trace.event(Event::Phase("cone_post.copy"));
+        let size = pay_pass(&imprint.body, budget, cx.stop)?;
+        budget.charge(size)?;
         let open = imprint
             .body
             .without_faces(&gone, cx.doc)
@@ -512,25 +522,31 @@ impl Pin {
         budget.charge(done.report.work.saturating_sub(budget.used() - before))?;
         let mut stitched = done.changes;
         let mut made = Vec::new();
-        let mut origins = Vec::new();
+        let mut origins = BTreeMap::new();
+        // The faces of the result by the piece of the sheet each came from.
+        let mut now: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+        for (i, (face, from)) in stitched.faces.created.iter().enumerate() {
+            if i.is_multiple_of(128) {
+                cx.stop.check()?;
+            }
+            budget.charge(1 + from.as_slice().len() as u64)?;
+            for o in from {
+                if let Origin::Operand(op, Entity::Face(piece)) = *o
+                    && op == Operand::from_raw(1)
+                {
+                    now.entry(piece).or_default().push(*face);
+                }
+            }
+        }
         for (id, roll) in ids.into_iter().zip(band.rolls) {
             let Some(blend) = roll else {
-                origins.push((id, Origin::Face(self.cone)));
+                origins.insert(id, Origin::Face(self.cone));
                 continue;
             };
-            let piece = Origin::Operand(Operand::from_raw(1), Entity::Face(id));
-            let mut now = stitched
-                .faces
-                .created
-                .iter()
-                .filter(|(_, os)| os.contains(piece));
-            let Some(&(face, _)) = now.next() else {
+            let Some(&[face]) = now.get(&id).map(Vec::as_slice) else {
                 return Err(bad());
             };
-            if now.next().is_some() {
-                return Err(bad());
-            }
-            origins.push((id, Origin::Edge(self.edge)));
+            origins.insert(id, Origin::Edge(self.edge));
             made.push(MadeFace {
                 face,
                 edge: self.edge,
@@ -540,9 +556,13 @@ impl Pin {
             });
         }
         let mut out = done.body;
+        // What went is read off the body before and after, and the two histories are joined.
+        cx.trace.event(Event::Phase("cone_post.history"));
+        let after = pay_pass(&out, budget, cx.stop)?;
+        budget.charge(size + after)?;
         crate::crease_sheet::sewn_changes(
             &mut stitched,
-            |f| origins.iter().find(|(p, _)| *p == f).map(|(_, o)| *o),
+            |f| origins.get(&f).copied(),
             &imprint.body,
             &out,
         );
@@ -564,13 +584,36 @@ impl Pin {
     }
 }
 
+/// One unit for each face, vertex, edge and side of an edge of `body`, polling the stop: what one
+/// pass over all of it costs. The sum, for the passes after it.
+fn pay_pass(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<u64, InsertError> {
+    let before = budget.used();
+    budget.charge((body.faces().len() + body.vertices().len()) as u64)?;
+    for (i, e) in body.edges().enumerate() {
+        if i.is_multiple_of(128) {
+            stop.check()?;
+        }
+        budget.charge(1 + e.fins().count() as u64)?;
+    }
+    Ok(budget.used() - before)
+}
+
+/// What [`round`] made of an ask.
+pub(crate) enum Taken {
+    Built(Box<Blended>),
+    /// It is no pin on a post. The units that took to read, which the caller goes on without.
+    Declined(u64),
+}
+
 pub(crate) fn round(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
-) -> Result<Option<Blended>, InsertError> {
-    let [ask] = asks else { return Ok(None) };
+) -> Result<Taken, InsertError> {
+    let [ask] = asks else {
+        return Ok(Taken::Declined(0));
+    };
     // A pick spanning a seam reaches this route after the outer-edge and
     // wall-foot passes. It still asks to keep the rim of this one chain.
     if !matches!(
@@ -583,20 +626,17 @@ pub(crate) fn round(
         || !opts.edge_turns.is_empty()
         || opts.turn != crate::TurnChoice::default()
     {
-        return Ok(None);
+        return Ok(Taken::Declined(0));
     }
     let Some(found) = walls(body, ask) else {
-        return Ok(None);
+        return Ok(Taken::Declined(0));
     };
     let start = cx.scratch.charged();
     let mut budget = cx.budget();
     let pin = pin(body, ask, found, &mut budget, cx.stop);
     let built = match pin {
         Ok(Some(pin)) => pin.build(body, &mut budget, cx),
-        Ok(None) => {
-            cx.scratch.note_unreported(budget.used());
-            return Ok(None);
-        }
+        Ok(None) => return Ok(Taken::Declined(budget.used())),
         Err(e) => Err(e),
     };
     let noted = cx.scratch.charged().saturating_sub(start);
@@ -606,5 +646,143 @@ pub(crate) fn round(
     } else {
         cx.scratch.note_unreported(own);
     }
-    built.map(Some)
+    built.map(|made| Taken::Built(Box::new(made)))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::{PlainCx, Scratch, Settings, Trace};
+
+    /// The passes over the body that began.
+    #[derive(Default)]
+    struct Begun(std::sync::Mutex<Vec<&'static str>>);
+
+    impl Trace for Begun {
+        fn event(&self, event: Event) {
+            if let Event::Phase(name) = event
+                && name.starts_with("cone_post.")
+            {
+                self.0.lock().unwrap().push(name);
+            }
+        }
+    }
+
+    /// The post and pin of #1103, and the circle where they meet.
+    fn pinned() -> (Brep, BlendAsk) {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mm = Length::from_mm;
+        let at = Frame::new(Point3::new(9.0, 0.0, 25.0), Vec3::X, Vec3::Y).unwrap();
+        let rod = scx_make::cylinder(&at, mm(5.0), mm(20.0), &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        let ask = |edges, size| BlendAsk {
+            edges,
+            size,
+            section: Section::Circle,
+        };
+        let end = rod
+            .edges()
+            .find(|e| [e.start(), e.end()].iter().all(|v| v.point().x < 9.5))
+            .unwrap()
+            .id();
+        let mut point = ask(
+            vec![end],
+            crate::Size::Chamfer(crate::Chamfer::Equal(mm(5.0))),
+        );
+        point.section = Section::Chord;
+        let pin = crate::blend(&rod, &[point], &mut plain.cx(&doc))
+            .unwrap()
+            .done
+            .body;
+        let post = scx_make::cylinder(&Frame::WORLD, mm(10.0), mm(50.0), &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        let body = scx_boolean::boolean(
+            &post,
+            &pin,
+            scx_boolean::BooleanOp::Union,
+            &mut plain.cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let cone = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap();
+        let ring = cone
+            .uses()
+            .map(scx_brep::Use::edge)
+            .filter(|e| {
+                e.fins().any(|f| {
+                    matches!(body.face(f.face).unwrap().surface(), Surface::Cylinder(c)
+                    if (c.radius().mm() - 10.0).abs() < 1e-9)
+                })
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        (body, ask(ring, crate::Size::Radius(mm(3.0))))
+    }
+
+    /// A grant that ends inside the copy of the body or in the writing of its history is told as
+    /// spent there: no later pass begins.
+    #[test]
+    fn a_grant_may_end_in_the_copy_or_in_the_history() {
+        let (body, ask) = pinned();
+        let asks = [ask];
+        let opts = BlendOptions::default();
+        let run = |grant: u64| {
+            let doc = Document::default();
+            let settings = Settings::new().with_budget(grant);
+            let (mut scratch, stop, begun) = (Scratch::new(), Stop::new(), Begun::default());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &begun);
+            let got = round(&body, &asks, &opts, &mut cx);
+            (got, begun.0.into_inner().unwrap(), scratch.charged())
+        };
+        let (got, begun, whole) = run(u64::MAX / 4);
+        assert!(matches!(got, Ok(Taken::Built(_))));
+        assert_eq!(begun, ["cone_post.copy", "cone_post.history"]);
+        for k in 1..=2 {
+            // the least grant with which pass `k` begins
+            let (mut low, mut high) = (0, whole);
+            while high - low > 1 {
+                let middle = low.midpoint(high);
+                if run(middle).1.len() < k {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            for into in [0, 1, 20] {
+                let (got, begun, _) = run(high + into);
+                assert!(matches!(got, Err(InsertError::Exhausted(_))), "{k}, {into}");
+                assert_eq!(begun.len(), k, "{k}, {into}: {begun:?}");
+            }
+        }
+    }
+
+    /// One pass costs what the body holds, every shorter grant is told, and so is a stop.
+    #[test]
+    fn a_pass_is_paid_and_polled() {
+        let (body, ask) = pinned();
+        let stop = Stop::new();
+        let size = pay_pass(&body, &mut Budget::unlimited(), &stop).unwrap();
+        let fins: usize = body.edges().map(|e| e.fins().count()).sum();
+        let held = body.faces().len() + body.vertices().len() + body.edges().len() + fins;
+        assert_eq!(size, held as u64);
+        for grant in 0..size {
+            let got = pay_pass(&body, &mut Budget::new(grant), &stop);
+            assert!(matches!(got, Err(InsertError::Exhausted(_))), "{grant}");
+        }
+        stop.set();
+        let got = pay_pass(&body, &mut Budget::unlimited(), &stop);
+        assert!(matches!(got, Err(InsertError::Stopped)));
+        let found = walls(&body, &ask).unwrap();
+        let got = pin(&body, &ask, found, &mut Budget::unlimited(), &stop);
+        assert!(matches!(got, Err(InsertError::Stopped)));
+    }
 }

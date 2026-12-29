@@ -3006,20 +3006,23 @@ pub(crate) fn sewn_changes(
     result: &Brep,
 ) {
     of_the_body(stitched, piece_of);
+    let known: BTreeSet<FaceId> = stitched.faces.removed.iter().copied().collect();
     let mut faces: Vec<FaceId> = ib
         .faces()
         .map(scx_brep::Face::id)
-        .filter(|f| result.face(*f).is_none() && !stitched.faces.removed.contains(f))
+        .filter(|f| result.face(*f).is_none() && !known.contains(f))
         .collect();
+    let known: BTreeSet<EdgeId> = stitched.edges.removed.iter().copied().collect();
     let mut edges: Vec<EdgeId> = ib
         .edges()
         .map(scx_brep::Edge::id)
-        .filter(|e| result.edge(*e).is_none() && !stitched.edges.removed.contains(e))
+        .filter(|e| result.edge(*e).is_none() && !known.contains(e))
         .collect();
+    let known: BTreeSet<VertexId> = stitched.vertices.removed.iter().copied().collect();
     let mut vertices: Vec<VertexId> = ib
         .vertices()
         .map(scx_brep::Vertex::id)
-        .filter(|v| result.vertex(*v).is_none() && !stitched.vertices.removed.contains(v))
+        .filter(|v| result.vertex(*v).is_none() && !known.contains(v))
         .collect();
     stitched.faces.removed.append(&mut faces);
     stitched.edges.removed.append(&mut edges);

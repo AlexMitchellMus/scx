@@ -193,3 +193,76 @@ fn a_spent_budget_or_a_stop_ends_the_round_of_a_post() {
     let e = within(Settings::new(), true).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Cancelled, "{e}");
 }
+
+/// A cube of 0.3 beside the pin, no part of it: under the round, by its height above the pin's
+/// axis, it is in the way, over the round it stays a body of its own. At x = 10.65 the ball
+/// passes 5.96 above that axis.
+#[test]
+fn a_body_beside_the_pin_is_in_the_way_or_stays() {
+    for (z, stays) in [(27.5, false), (30.5, false), (34.0, true)] {
+        let cube = block([10.5, -0.15, z - 0.15], [10.8, 0.15, z + 0.15]);
+        let body = union(&joined(Vec3::X, Vec3::Y), &cube);
+        assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 2, "{z}");
+        let ask = round_ask(chain(&body, &[p3(10.0, 0.0, 26.0)]), 3.0);
+        match with_cx(|cx| blend(&body, &[ask], cx)) {
+            Ok(made) if stays => {
+                let out = &made.done.body;
+                assert_eq!(out.regions().filter(|r| r.is_solid()).count(), 2, "{z}");
+                close_abs(vol(out), 17161.300 + 0.027, 0.001, "beside");
+                let found = with_cx(|cx| scx_check::check(out, cx, Scope::Full)).unwrap();
+                assert!(found.is_clean(), "{z}: {found:?}");
+            }
+            Err(scx_blend::InsertError::InTheWay { .. }) if !stays => {}
+            got => panic!("{z}: {:?}", got.map(|m| vol(&m.done.body))),
+        }
+    }
+}
+
+/// The post with `n` shallow holes in its foot, away from the pin.
+fn pitted(n: u32) -> Brep {
+    let mut body = joined(Vec3::X, Vec3::Y);
+    for i in 0..n {
+        let [x, y] = [i % 8, i / 8].map(|k| 1.5 * f64::from(k) - 5.25);
+        let f = frame(p3(x, y, -1.0), Vec3::Z, Vec3::X);
+        let pit = with_cx(|cx| scx_make::cylinder(&f, mm(0.5), mm(2.0), cx))
+            .unwrap()
+            .body;
+        body = cut(&body, &pit);
+    }
+    body
+}
+
+/// Features that have nothing to do with the pin are paid for, at one price each, where the
+/// round is the pin's own (3) and where the pin declines late, its round staying on the cone
+/// (0.5). A call never spends more than its grant: what is too little says so, and what a
+/// decline read is not granted again to the round after it.
+#[test]
+fn what_else_the_post_holds_is_paid_for_once() {
+    for r in [3.0, 0.5] {
+        let work = |n: u32| {
+            let body = pitted(n);
+            let ask = [round_ask(chain(&body, &[p3(10.0, 0.0, 26.0)]), r)];
+            let within = |grant: Option<u64>| {
+                let settings = grant.map_or_else(Settings::new, |g| Settings::new().with_budget(g));
+                with_settings(&settings, |cx| blend(&body, &ask, cx)).map(|m| m.done.report.work)
+            };
+            let whole = within(None).unwrap();
+            // the last step spends a share of what is left, so it may take less of a tight grant
+            assert!(within(Some(whole)).unwrap() <= whole, "{r}, {n}");
+            // Between 1/25 and 1/16 the imprint calls a point undecided, not its grant spent.
+            for part in [0, 6, 12, 18, 23] {
+                let e = within(Some(whole * part / 24)).unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{r}, {n}, {part}: {e}");
+            }
+            if r < 1.0 && n == 0 {
+                let e = within(Some(whole - 1)).unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{e}");
+            }
+            whole
+        };
+        let [none, once, twice] = [0, 16, 32].map(work);
+        let (one, two) = (once - none, twice - once);
+        assert!(one >= 16 * 8, "{r}: {none} {once} {twice}");
+        assert!(two <= one + one / 2, "{r}: {none} {once} {twice}");
+    }
+}
