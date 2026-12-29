@@ -4,7 +4,7 @@
 //! side's axis), and what bounds it across the gap it shares with the other side.
 
 use core::f64::consts::TAU;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::closest_to_point;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, FaceSide, RegionId};
@@ -1279,13 +1279,17 @@ impl Read {
     ) -> Result<Option<End>, BetweenError> {
         let mut out = None;
         let mut floor = None;
+        // a rim in many edges asks the one face across them once
+        let mut flats = BTreeMap::new();
         for r in &self.rims {
             if (r.height - height).abs() > zone {
                 continue;
             }
             let flat = match &r.lid {
                 Some(lid) => Some(lid.faces_up),
-                None => level_face(body, r.across, seat),
+                None => *flats
+                    .entry(r.across)
+                    .or_insert_with(|| level_face(body, r.across, seat)),
             };
             // a floor faces into the gap's height, a boss's own end away from it
             let end = match flat {
@@ -1438,11 +1442,14 @@ pub(super) fn drawn_in<const N: usize>(
     height: f64,
 ) -> Vec<FaceId> {
     let zone = body.resolution().zone().mm();
-    reads
+    let across: BTreeSet<FaceId> = reads
         .iter()
         .flat_map(|r| &r.rims)
         .filter(|r| r.lid.is_none() && (r.height - height).abs() <= zone)
         .map(|r| r.across)
+        .collect();
+    across
+        .into_iter()
         .filter(|&f| level_face(body, f, seat).is_none())
         .collect()
 }

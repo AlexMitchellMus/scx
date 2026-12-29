@@ -106,7 +106,9 @@ pub enum BetweenError {
         /// [`Self::TooSmall`] names one.
         fits: Option<Length>,
     },
-    /// The varying ball leaves no material at this height, even if it does everywhere else.
+    /// The two rounds of a varying ball stand less than eight of the body's zones apart, or
+    /// cross, at this height, even if nowhere else. The least material a round leaves is
+    /// missing there; the balls need not touch.
     RollsThroughAt {
         /// The ask.
         ask: usize,
@@ -416,7 +418,8 @@ impl fmt::Display for BetweenError {
             ),
             Self::RollsThroughAt { ask, height } => write!(
                 f,
-                "the ball of ask {ask} rolls through the gap at height {} mm",
+                "the rounds of ask {ask} leave less than the required material between them at \
+                 height {} mm",
                 height.mm()
             ),
             Self::RollsThrough { asks, ask, fits } => {

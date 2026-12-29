@@ -4,12 +4,20 @@
 //! Station planes locate the centres. The circles of contact on the balls generally lie
 //! in different planes (see the station in the track module).
 
+use core::f64::consts::TAU;
+
 use scx_brep::Brep;
+use scx_curve::{Curve, enclosure_units};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::units::Length;
-use scx_num::vector3d::Point3;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{Law, LawRound, Measure};
 
 use super::track::root;
+use super::wall::Seat;
 use super::{BetweenAsk, BetweenError, LEAST_ZONES, Pair, Size};
 
 /// The radius for the initial wall read and, for a varying ball, the start of the law.
@@ -139,6 +147,144 @@ fn extrema(law: &Law, lo: f64, hi: f64) -> Vec<f64> {
         }
     }
     places
+}
+
+/// How many pieces an edge beside a round is read in before it counts as under it.
+const PIECES: usize = 4096;
+
+/// A wall that a varying ball rolls on, between the heights its law is placed on.
+pub(super) struct Rolled<'a, F> {
+    pub(super) law: &'a Law,
+    pub(super) heights: [f64; 2],
+    pub(super) seat: &'a Seat,
+    /// The wall's axis in the seat's plane, its radius, and the way along x to the other wall.
+    pub(super) centre: Point2,
+    pub(super) radius: f64,
+    pub(super) toward: f64,
+    /// The contacts in front and behind at a height, as directions from the axis.
+    pub(super) contacts: F,
+    pub(super) zone: f64,
+}
+
+/// A piece of an edge: its middle's place across the axis, how far it strays from there
+/// that way, and its heights.
+struct Piece {
+    middle: Vec2,
+    stray: f64,
+    heights: [f64; 2],
+}
+
+impl<F: Fn(f64) -> Option<[Vec2; 2]>> Rolled<'_, F> {
+    /// The heights at which an edge of the wall lies under the filling, or may: `None` is proved
+    /// over the whole edge, not at stations. The wall's contacts spread as the radius grows, so
+    /// over any stretch of heights they stand widest at an end or a stationary radius of the
+    /// law. A straight edge is a ruling and is judged once by that. Any other is halved until
+    /// each piece is clear of the widest contacts at its heights; one that is not at the size of
+    /// the zone, or in [`PIECES`], counts as under the filling.
+    pub(super) fn under(
+        &self,
+        curve: &Curve,
+        over: Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<[f64; 2]>, BetweenError> {
+        let (lo, hi) = (over.min(), over.max());
+        let mut pay = |units: u64| {
+            stop.check()?;
+            budget.charge(units).map_err(BetweenError::Exhausted)
+        };
+        pay(1)?;
+        // a hair within the slack of a zone
+        let line = curve.line_within_paid(over, self.zone / 64.0, || pay(1))?;
+        if line.is_some() {
+            return Ok(self.meets(&self.straight([lo, hi].map(|t| curve.point(t)))));
+        }
+        let units = enclosure_units(curve);
+        let mut pieces = vec![[lo, hi]];
+        let mut read = 0;
+        while let Some([a, b]) = pieces.pop() {
+            pay(units)?;
+            read += 1;
+            let piece = self.boxed(curve, [a, b]);
+            let Some(met) = self.meets(&piece) else {
+                continue;
+            };
+            let mid = f64::midpoint(a, b);
+            let whole = piece.stray <= self.zone || read >= PIECES || mid <= a || mid >= b;
+            // a point under it settles the edge
+            let point = || self.meets(&self.straight([curve.point(mid); 2]));
+            if let Some(met) = if whole { Some(met) } else { point() } {
+                return Ok(Some(met));
+            }
+            pieces.extend([[mid, b], [a, mid]]);
+        }
+        Ok(None)
+    }
+
+    /// The straight piece between two points.
+    fn straight(&self, ends: [Point3; 2]) -> Piece {
+        let [p, q] = ends.map(|p| self.across(p));
+        let [z, w] = ends.map(|p| self.seat.height(p));
+        Piece {
+            middle: (p + q) * 0.5,
+            stray: 0.5 * (q - p).length(),
+            heights: [z.min(w), z.max(w)],
+        }
+    }
+
+    /// The piece of `curve` over `[a, b]` by the box round it.
+    fn boxed(&self, curve: &Curve, [a, b]: [f64; 2]) -> Piece {
+        let near = curve.enclose_over(a, b);
+        let sides = [near.x, near.y, near.z];
+        let middle = Point3::from_array(sides.map(|s| f64::midpoint(s.lo, s.hi)));
+        let half = Vec3::from_array(sides.map(|s| 0.5 * (s.hi - s.lo)));
+        let along = |v: Vec3| half.x * v.x.abs() + half.y * v.y.abs() + half.z * v.z.abs();
+        let tall = along(self.seat.z);
+        let z = self.seat.height(middle);
+        Piece {
+            middle: self.across(middle),
+            stray: fmath::hypot(along(self.seat.x), along(self.seat.y)),
+            heights: [z - tall, z + tall],
+        }
+    }
+
+    /// A point's place across the axis, `x` towards the other wall.
+    fn across(&self, p: Point3) -> Vec2 {
+        let d = p - self.seat.origin;
+        let x = d.dot(self.seat.x) - self.centre.x;
+        Vec2::new(x * self.toward, d.dot(self.seat.y) - self.centre.y)
+    }
+
+    /// The heights of `piece` at which it may lie between the contacts.
+    fn meets(&self, piece: &Piece) -> Option<[f64; 2]> {
+        let [from, to] = piece.heights;
+        let [low, high] = self.heights;
+        if from > high + self.zone || to < low - self.zone {
+            return None;
+        }
+        let (from, to) = (from.max(low - self.zone), to.min(high + self.zone));
+        let met = Some([from, to]);
+        let off = piece.middle.length();
+        // not told: as wide as its distance from the axis, or no number at all
+        if !(piece.stray < off && from <= to) {
+            return met;
+        }
+        let half = fmath::asin(piece.stray / off) + self.zone / self.radius;
+        let at = fmath::atan2(piece.middle.y, piece.middle.x);
+        for z in extrema(self.law, from, to) {
+            let Some(contacts) = (self.contacts)(z) else {
+                return met;
+            };
+            let [front, behind] = contacts.map(|c| fmath::atan2(c.y, c.x * self.toward));
+            // round the far side as well
+            for turn in [0.0, TAU, -TAU] {
+                if at + turn - half <= front && at + turn + half >= behind {
+                    return met;
+                }
+            }
+        }
+        None
+    }
 }
 
 /// Cut a characteristic arc by a cap. Its middle may meet the plane on a ball

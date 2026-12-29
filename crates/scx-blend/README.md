@@ -43,7 +43,8 @@ At a sloping part of the law the ball touches the round on a tilted circle.
 The end planes trim the envelope, so the same polynomial must still give separate,
 unfolded rounds a little beyond those cuts. `BetweenError::LawExtent` means that
 extension or the fold check failed. `BetweenError::RollsThroughAt` names a height
-in the overlap, measured from `from`, even for a single point of contact.
+in the overlap, measured from `from`, where the two rounds leave less than the required
+material (eight zones) between them, even at a single height. They need not touch there.
 What cuts a wall beside the round is no hindrance: the walls are read under the law's
 own contacts, height by height.
 

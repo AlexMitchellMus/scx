@@ -18,7 +18,8 @@
 //! Walls that draw apart downwards are read upside down, so the saddle is always above.
 
 use core::f64::consts::PI;
-use std::collections::BTreeSet;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Origin, RegionId};
@@ -49,7 +50,8 @@ use super::{
 use super::{apart, height};
 use crate::MadeBlend;
 
-/// How many places an edge of a wall is read at to see whether it reaches under the filling.
+/// How many places an edge of a wall is read at to see whether it reaches under the filling of
+/// a ball that keeps its radius; under a law it is bounded instead ([`height::Rolled::under`]).
 /// One that does so between them is still met by the union ([`placed`]).
 const READ: usize = 129;
 
@@ -169,6 +171,26 @@ struct Wall<'a> {
 fn starts(body: &Brep, face: FaceId) -> Vec<Point3> {
     let uses = body.face(face).into_iter().flat_map(scx_brep::Face::uses);
     uses.map(|u| u.edge().start().point()).collect()
+}
+
+/// Pays a unit for every edge of `faces`' outlines, a loop at a time, before they are walked.
+fn outlines_paid(
+    body: &Brep,
+    faces: &[FaceId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BetweenError> {
+    for l in faces
+        .iter()
+        .filter_map(|&f| body.face(f))
+        .flat_map(scx_brep::Face::loops)
+    {
+        stop.check()?;
+        budget
+            .charge(l.uses().len() as u64)
+            .map_err(BetweenError::Exhausted)?;
+    }
+    Ok(())
 }
 
 /// The cylinder or cone `face` is on, and whether its normal points away from the axis.
@@ -360,14 +382,36 @@ impl Gap {
             beside: Vec::new(),
             cuts: Vec::new(),
         };
+        // a varying ball's strip is judged over its whole height, not at stations
+        let rolled = under.and_then(|(tracks, heights)| {
+            Some(height::Rolled {
+                law: tracks[0].law?,
+                heights,
+                seat: &self.seat,
+                centre,
+                radius: self.flanks.get(i)?.radius,
+                toward,
+                contacts: move |z: f64| {
+                    let strip = self.strip(tracks, i, z)?;
+                    Some(strip.contacts.map(|c| c - centre))
+                },
+                zone,
+            })
+        });
+        // whether a face across an edge is this wall's own surface, read once for all of them
+        let mut own = BTreeMap::new();
         let mut seen = BTreeSet::new();
         for &face in wall.faces {
             let Some(f) = body.face(face) else { continue };
             for edge in f.uses().map(scx_brep::Use::edge) {
+                // a unit an edge before it is looked at, whatever it turns out to be
+                stop.check()?;
+                budget.charge(1).map_err(BetweenError::Exhausted)?;
                 let two = edge.fins().len() == 2;
                 let other = edge
                     .fins()
                     .map(|x| x.face)
+                    .take(2)
                     .find(|x| *x != face)
                     .filter(|_| two);
                 // a seam, or an edge between two faces of this side
@@ -411,16 +455,22 @@ impl Gap {
                         continue;
                     }
                 }
-                stop.check()?;
                 if under.is_none() {
                     continue;
                 }
+                let mut span: Option<[f64; 2]> = None;
+                let stations = if let Some(rolled) = &rolled {
+                    span = rolled.under(curve, *interval, budget, stop)?;
+                    0
+                } else {
+                    READ
+                };
+                stop.check()?;
                 budget
-                    .charge(READ as u64)
+                    .charge(stations as u64)
                     .map_err(BetweenError::Exhausted)?;
                 let (lo, hi) = (interval.min(), interval.max());
-                let mut span: Option<[f64; 2]> = None;
-                for k in 0..READ {
+                for k in 0..stations {
                     let p = curve.point(lo + (hi - lo) * k as f64 / (READ - 1) as f64);
                     let z = self.seat.height(p);
                     let d = p - self.seat.origin;
@@ -438,11 +488,15 @@ impl Gap {
                     }
                 }
                 let Some(span) = span else { continue };
-                let own = |g: FaceId| {
-                    round_of(body, g)
-                        .is_some_and(|(r, _)| wall.round.same(&r, r.length(&starts(body, g)), tol))
-                };
-                let kind = if other.is_some_and(own) {
+                if let Some(g) = other
+                    && let Entry::Vacant(own) = own.entry(g)
+                {
+                    outlines_paid(body, &[g], budget, stop)?;
+                    own.insert(round_of(body, g).is_some_and(|(r, _)| {
+                        wall.round.same(&r, r.length(&starts(body, g)), tol)
+                    }));
+                }
+                let kind = if other.is_some_and(|g| own.get(&g) == Some(&true)) {
                     CutKind::Join
                 } else if matches!(curve, Curve::Line(_)) {
                     CutKind::Along
@@ -515,16 +569,7 @@ impl Gap {
         });
         let top = feet.fold(f64::NEG_INFINITY, f64::max);
         let [a, b] = &stretches;
-        let mut common: Vec<[f64; 2]> = Vec::new();
-        for s in a {
-            for t in b {
-                let both = [s[0].max(t[0]), s[1].min(t[1])];
-                // one that starts above the balls is no matter
-                if both[1] - both[0] > zone && (both[0] < top || common.is_empty()) {
-                    common.push(both);
-                }
-            }
-        }
+        let common = shared(a, b, top, zone);
         let all = [f64::NEG_INFINITY, f64::INFINITY];
         let cut = |over: [f64; 2]| reads.iter().find_map(|r| r.cut_over(over, zone));
         let least = LEAST_ZONES * zone;
@@ -819,6 +864,25 @@ impl Named {
     }
 }
 
+/// The stretches of heights in both lists, each of which rises: what ends first meets nothing
+/// further on in the other. One that starts above the balls, at `top`, counts only as the first.
+fn shared(a: &[[f64; 2]], b: &[[f64; 2]], top: f64, zone: f64) -> Vec<[f64; 2]> {
+    let mut out: Vec<[f64; 2]> = Vec::new();
+    let (mut a, mut b) = (a.iter().peekable(), b.iter().peekable());
+    while let (Some(s), Some(t)) = (a.peek(), b.peek()) {
+        let both = [s[0].max(t[0]), s[1].min(t[1])];
+        if both[1] - both[0] > zone && (both[0] < top || out.is_empty()) {
+            out.push(both);
+        }
+        if s[1] <= t[1] {
+            a.next();
+        } else {
+            b.next();
+        }
+    }
+    out
+}
+
 /// The rim that ends the stretch `levels` short of the heights a law is `placed` on.
 fn rim_inside(
     reads: &[Read; 2],
@@ -853,6 +917,10 @@ pub(super) fn fill(
 ) -> Result<Filled, BetweenError> {
     let zone = body.resolution().zone().mm();
     let [a, b] = sides;
+    let before = budget.used();
+    for side in sides {
+        outlines_paid(body, side, budget, cx.stop)?;
+    }
     let walls = [Wall::read(body, a)?, Wall::read(body, b)?];
     let [wall_a, wall_b] = &walls;
     if let Some(&edge) = shared_edges(body, a, b).first() {
@@ -867,7 +935,6 @@ pub(super) fn fill(
     let alike = near
         .iter()
         .all(|n| radius(asks, n.ask).to_bits() == size.to_bits());
-    let before = budget.used();
     let stands = |i: usize, budget: &mut Budget| {
         let side = if i == 0 { a } else { b };
         wall::axes(body, side, budget, cx.stop).map(Stands::Along)
@@ -1071,4 +1138,142 @@ pub(super) fn fill(
         made: out,
         warnings: united.report.warnings,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+
+    use super::*;
+
+    /// Two posts of 15 on a plate, 40 apart and 30 high, the top rim of the first in `n` edges.
+    fn posts(n: u32) -> (Brep, [FaceId; 2]) {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let mm = Length::from_mm;
+        let mut post = |x: f64, z: f64, r: f64, h: f64| {
+            let f = Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            scx_make::cylinder(&f, mm(r), mm(h), &mut cx).unwrap().body
+        };
+        let parts = [post(20.0, -5.0, 60.0, 5.0), post(0.0, 0.0, 15.0, 30.0)];
+        let last = post(40.0, 0.0, 15.0, 30.0);
+        let [plate, one] = parts;
+        let two = boolean(&plate, &one, BooleanOp::Union, &mut cx).unwrap();
+        let body = boolean(&two.body, &last, BooleanOp::Union, &mut cx)
+            .unwrap()
+            .body;
+        let circle = |x: f64, z: f64| {
+            let at = Point3::new(x, 0.0, z);
+            let on = |e: &scx_brep::Edge<'_>| match e.shape() {
+                EdgeShape::Curve { curve, .. } => match curve {
+                    Curve::Circle(c) => c.frame().origin().distance(at) < 1e-9,
+                    _ => false,
+                },
+                EdgeShape::Collapsed => false,
+            };
+            body.edges().find(on).unwrap()
+        };
+        let top = circle(0.0, 30.0);
+        let EdgeShape::Curve { interval, .. } = top.shape() else {
+            unreachable!()
+        };
+        let cuts: Vec<f64> = (1..n)
+            .map(|k| interval.min() + interval.length() * f64::from(k) / f64::from(n))
+            .collect();
+        let mut draft = body.edit();
+        draft.split_edge_at(top.id(), &cuts).unwrap();
+        let body = draft.finish(&doc).unwrap().0;
+        let wall = |x: f64| {
+            let on = |f: &scx_brep::Face<'_>| match f.surface() {
+                Surface::Cylinder(c) => {
+                    c.radius() == mm(15.0) && (c.frame().origin().x - x).abs() < 1e-9
+                }
+                _ => false,
+            };
+            body.faces().find(on).unwrap().id()
+        };
+        let ids = [wall(0.0), wall(40.0)];
+        (body, ids)
+    }
+
+    /// Every edge of a wall is paid for before it is looked at, though a circle's height costs
+    /// nothing: a grant one short of the outline ends at its last edge, and a stop at its first,
+    /// in the first reading and in the one under the balls.
+    #[test]
+    fn a_rim_in_many_circles_is_paid_for_and_polls_the_stop() {
+        let mut works = Vec::new();
+        for n in [64, 128, 256] {
+            let (body, [a, b]) = posts(n);
+            let (a, b) = ([a], [b]);
+            let walls = [&a, &b].map(|f| Wall::read(&body, f).unwrap());
+            let gap = Gap::read(&body, walls.each_ref()).unwrap();
+            let tracks = [gap.track(10.0); 2];
+            let all = [f64::NEG_INFINITY, f64::INFINITY];
+            for under in [None, Some((&tracks, all))] {
+                let read = |limit: u64, stop: &Stop| {
+                    let mut budget = Budget::new(limit);
+                    let read = gap.over(&body, (&walls[0], 0), under, &mut budget, stop);
+                    (read.map(|r| r.rims.len()), budget.used())
+                };
+                let (rims, used) = read(u64::MAX, &Stop::new());
+                assert!(rims.unwrap() >= if under.is_none() { 2 } else { 12 });
+                let uses = body.face(a[0]).unwrap().uses().count() as u64;
+                assert_eq!(used, uses);
+                let (short, used) = read(uses - 1, &Stop::new());
+                assert!(matches!(short, Err(BetweenError::Exhausted(_))));
+                assert_eq!(used, uses);
+                let stop = Stop::new();
+                stop.set();
+                let (stopped, used) = read(u64::MAX, &stop);
+                assert!(matches!(stopped, Err(BetweenError::Stopped)));
+                assert_eq!(used, 0);
+            }
+            works.push(body.face(a[0]).unwrap().uses().count());
+        }
+        assert_eq!(works[1] - works[0], 64);
+        assert_eq!(works[2] - works[1], 128);
+    }
+
+    /// The merge finds what every pair of stretches gives, in the same order.
+    #[test]
+    fn the_shared_heights_are_those_of_every_pair() {
+        let every = |a: &[[f64; 2]], b: &[[f64; 2]], top: f64| {
+            let mut out: Vec<[f64; 2]> = Vec::new();
+            for s in a {
+                for t in b {
+                    let both = [s[0].max(t[0]), s[1].min(t[1])];
+                    if both[1] - both[0] > 0.1 && (both[0] < top || out.is_empty()) {
+                        out.push(both);
+                    }
+                }
+            }
+            out
+        };
+        // steps of 1 to 7 from a fixed row of numbers, the last stretch open or not
+        let list = |mut k: u32, n: usize, open: bool| {
+            let mut z = 0.0;
+            let mut step = || {
+                k = (k * 75 + 74) % 65_537;
+                z += f64::from(k % 7 + 1);
+                z
+            };
+            let mut out: Vec<[f64; 2]> = (0..n).map(|_| [step(), step()]).collect();
+            if let (true, Some(last)) = (open, out.last_mut()) {
+                last[1] = f64::INFINITY;
+            }
+            out
+        };
+        for k in 0..200 {
+            let (n, m) = (k as usize % 9, k as usize % 7);
+            let (a, b) = (list(k + 1, n, k % 2 == 0), list(k + 300, m, k % 3 == 0));
+            for top in [f64::INFINITY, 12.0, -1.0] {
+                assert_eq!(shared(&a, &b, top, 0.1), every(&a, &b, top), "{k} {top}");
+            }
+        }
+    }
 }

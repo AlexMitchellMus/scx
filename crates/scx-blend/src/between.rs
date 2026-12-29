@@ -24,8 +24,9 @@
 //! at axial height `h`, a point `P` of the envelope satisfies both `|P - C|² = r²` and
 //! `(P - C) dot C' = -r r'`. The wall contacts lie at height `h`. The intervening arc
 //! can leave that plane. Its centre is `C - C' r r' / |C'|²`. The end planes trim this
-//! envelope, using the same polynomial past the ends where necessary. A roll-through
-//! names a height from the chosen end ([`BetweenError::RollsThroughAt`]).
+//! envelope, using the same polynomial past the ends where necessary. Where the rounds in
+//! front and behind leave less than the required material between them, the refusal names
+//! the height from the chosen end ([`BetweenError::RollsThroughAt`]).
 //!
 //! **Spline walls.** Both sides may be NURBS copies of straight bosses ([`spline`]).
 //! Two convex spline profiles extruded from the same floor to separate coplanar caps

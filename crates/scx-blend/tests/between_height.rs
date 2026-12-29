@@ -20,7 +20,8 @@ use scx_surface::blend::{LawRound, Measure, Size as DefSize, StationCache};
 use crate::between_faces::{ask, bosses, centre, refused, run, section_area, walls};
 use crate::between_tapered::{TURN, frustum};
 use crate::sc::b3::{
-    block, close, cut, extrude_on, full_clean, mm, p2, p3, plane_xy, polygon, shells, union, vol,
+    block, close, cut, cylinder, extrude_on, full_clean, mm, p2, p3, plane_xy, polygon, shells,
+    union, vol,
 };
 
 fn sides(body: &Brep, [a, b]: [f64; 2], d: f64) -> [Vec<FaceId>; 2] {
@@ -465,5 +466,70 @@ fn a_law_these_walls_do_not_take_is_named() {
         let values = [8.0, bad].map(scx_num::units::Length::from_mm);
         let made = EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &values, law.from());
         assert!(made.is_err(), "{bad}");
+    }
+}
+
+/// `b` with a notch over the heights 1 to 29 in the first wall's front, whose nearer side is
+/// the upright edge at `angle` from the line towards the second wall.
+fn sided_notch(b: &Brep, angle: f64) -> Brep {
+    let (c, s) = (fmath::cos(angle), fmath::sin(angle));
+    let on = |r: f64, w: f64| [r * c - w * s, r * s + w * c];
+    let outline = [on(14.0, 0.0), on(16.0, 0.0), on(16.0, 1.0), on(14.0, 1.0)];
+    let tool = extrude_on(&plane_xy(), polygon(&outline), Vec::new(), 1.0, 29.0);
+    cut(b, &tool)
+}
+
+/// A law whose widest contact lies between stations: `10 - 8 (t - 129/256)^2` over 30 mm peaks
+/// at 129/256 of the height. A cut that the contact passes by 0.00003 mm there alone is in the
+/// way, and one that stays as far beyond is not, whatever the shape of its edge, on the walls'
+/// own surfaces and on their spline copies.
+#[test]
+fn a_cut_is_judged_where_the_round_stands_widest() {
+    let peak = 129.0 / 256.0;
+    let least = 10.0 - 8.0 * peak * peak;
+    let law = [least, least + 8.0 * peak, least + 16.0 * peak - 8.0];
+    let turned = [law[2], law[1], law[0]];
+    let plain = bosses([15.0; 2], 40.0, [30.0; 2]);
+    let want = volume([15.0; 2], 40.0, 30.0, &law);
+    let widest = fmath::acos(20.0 / 25.0);
+    // a round hole into the wall at the height of the peak, whose edge is no line or circle
+    let drilled = |angle: f64| {
+        let turn = angle + fmath::asin(1.0 / 15.0);
+        let way = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+        let from = [way.x * 10.0, way.y * 10.0, 30.0 * peak];
+        cut(&plain, &cylinder(from, [way.x, way.y, 0.0], 1.0, 10.0))
+    };
+    for off in [-2e-6, 2e-6] {
+        for (what, b) in [
+            ("upright", sided_notch(&plain, widest + off)),
+            ("round", drilled(widest + off)),
+        ] {
+            // a copy with a hole of another shape is not read as its cylinder
+            let net = (what == "upright").then(|| nurbs_twin(&b, &[]).unwrap().body);
+            let named = sides(&b, [15.0; 2], 40.0);
+            for (copy, b) in [("plain", Some(&b)), ("copy", net.as_ref())] {
+                let Some(b) = b else { continue };
+                for (start, values) in [(0.0, &law), (30.0, &turned)] {
+                    let what = format!("{what} {copy} {off} from {start}");
+                    let request = varying(b, named.clone(), start, values);
+                    if off < 0.0 {
+                        let e = refused(b, &[request]);
+                        assert!(
+                            matches!(
+                                e,
+                                BetweenError::InTheWay { .. }
+                                    | BetweenError::WallCut { .. }
+                                    | BetweenError::EndNotSquare { .. }
+                            ),
+                            "{what}: {e:?}"
+                        );
+                        continue;
+                    }
+                    let out = run(b, &[request]).unwrap();
+                    full_clean(out.body(), &what);
+                    close(vol(out.body()) - vol(b), want, 1e-6, &what);
+                }
+            }
+        }
     }
 }
