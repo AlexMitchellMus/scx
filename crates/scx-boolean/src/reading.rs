@@ -388,7 +388,9 @@ impl Readings {
     /// general intersector is then asked. `beyond` as the closed form takes it, and `lens`
     /// and how their places are read for a ring torus against a cylinder (PF5039): a union
     /// keeps a thin lens between them as their crossing, on nets as on exact faces. Two
-    /// cylinders read off nets take it as one touch, where the numbers put them.
+    /// cylinders read off nets take it as one touch, where the numbers put them. `None` also where a
+    /// union's contact of a ring and a rod is not proved to be where the surfaces read have it
+    /// ([`crate::net_contact`]).
     ///
     /// # Errors
     ///
@@ -442,6 +444,20 @@ impl Readings {
         else {
             return Ok(None);
         };
+        // PF5039: a union shares the touch as a vertex, so the nets must hold it where it is told. The
+        // other operations leave the touch out, wherever along the rod it is.
+        if ring
+            && lens == scx_ssi::analytic::ThinLens::Cross
+            && let Intersection::Pieces { points, .. } = &met
+        {
+            let within = ops.a.resolution().zone().mm();
+            for q in points {
+                let read = [a.surface, b.surface];
+                if !crate::net_contact::placed(faces, read, q.point, within, budget, stop)? {
+                    return Ok(None);
+                }
+            }
+        }
         let sampled = ops.ring_rod_sampled(
             [a.surface, b.surface],
             [a.over, b.over],

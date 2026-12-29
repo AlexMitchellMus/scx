@@ -85,6 +85,7 @@ mod merge;
 mod mouth;
 mod nary;
 mod near_touch;
+mod net_contact;
 mod one_crossing;
 mod one_sphere;
 mod one_touch;

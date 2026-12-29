@@ -1098,8 +1098,8 @@ pub fn intersect_lens_under(
 
 /// Whether what [`intersect_lens`] answers for a ring torus and a cylinder, asked `how`, rests on
 /// places asked and not on a proof: a lens between them thinner than the resolution, or no deeper
-/// than the rounding of its place ([`Places::Rounded`]), was read as one touch, and whether a side of a face cuts it was asked at five
-/// places of it (`ring_rod.rs`, row PF5039). What is built on such an answer owes
+/// than the rounding of the walls' places along the way between them ([`Places::Rounded`]), was read as
+/// one touch, and whether a side of a face cuts it was asked at five places of it (`ring_rod.rs`, row PF5039). What is built on such an answer owes
 /// [`Owed::RingRodSide`](scx_num::cert::Owed::RingRodSide). False for any other pair.
 ///
 /// perf: the pair's closed form once more, for a ring torus and a cylinder alone.

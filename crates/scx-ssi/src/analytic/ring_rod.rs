@@ -32,8 +32,9 @@
 //! - walls that are nowhere in each other touch, for every caller, and nothing is owed;
 //! - walls in each other are one touch only where they are nowhere as deep as the resolution, less
 //!   what a copy of them may round, and only for a caller that leaves a lens out; or, for one that
-//!   asks for them as they were placed ([`Places::Rounded`](super::Places::Rounded)), where they are no deeper than the
-//!   rounding of the touch's own coordinates;
+//!   asks for them as they were placed ([`Places::Rounded`](super::Places::Rounded)), where they are no
+//!   deeper than the rounding of their coordinates along the way from one wall to the other. A pair
+//!   moved across that way keeps its dip to the last bit, however far;
 //! - anything else crosses.
 //!
 //! Two least places are two touches, each asked of the faces by itself, however little `f` rises
@@ -62,14 +63,13 @@ use scx_algo::polynomial::solve_quartic;
 use scx_num::certified::gamma;
 use scx_num::expansion::Expansion;
 use scx_num::fmath;
-use scx_num::tol::rounding_of_copies;
+use scx_num::tol::{rounding_along, rounding_of_copies};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Closed;
 
 use super::Contact::Tangent;
 use super::clip::Clip;
 use super::coaxial::{Form, Revolution};
-use super::nodal::size_of;
 use super::{Intersection, ThinLens};
 
 mod exact;
@@ -107,6 +107,18 @@ impl Gap<'_> {
         let n = w.normalized()?.as_vec();
         let l = q + n * self.r_t + self.d.cross(n) * aside;
         Some(self.ring.axes.point([l.x, l.y, l.z]))
+    }
+
+    /// How deep the rounding of the walls' stored places can set them in each other at `angle`: along
+    /// the way from one to the other alone ([`rounding_along`]). How far out the pair stands across
+    /// that way moves the place and not the gap.
+    fn rounding(&self, angle: f64) -> Option<f64> {
+        let n = self.way(angle).1;
+        let at = self.point(angle, 0.0)?;
+        let axes = &self.ring.axes;
+        let r = self.r_t + self.r_c;
+        let at = [at.x, at.y, at.z].map(|x| x.abs() + r);
+        Some(rounding_along(axes.x * n.x + axes.y * n.y + axes.z * n.z, at).mm())
     }
 
     /// The angles where `d` squared stops falling or rising, ascending in `[0, 2 pi)`.
@@ -241,10 +253,9 @@ pub(super) fn touch(
                 .mm()
                 .min(0.5 * zone)
         } else if clip.rounded() {
-            let at = (least.iter())
-                .filter_map(|l| gap.point(l.angle, 0.0))
-                .fold(0.0, |s: f64, q| s.max(size_of(q)));
-            rounding_of_copies(at + r_t.max(r_c)).mm().min(0.5 * zone)
+            (least.iter())
+                .filter_map(|l| gap.rounding(l.angle))
+                .fold(0.5 * zone, f64::min)
         } else {
             return None;
         };

@@ -317,6 +317,48 @@ fn a_rod_stored_far_along_its_axis_is_told_as_one_beside_the_ring() {
     }
 }
 
+/// Moved along the rod the pair keeps its dip to the last bit, so a union far out reads it as it does at
+/// the origin. Moved along the way between the walls the stored places round the dip itself, and one no
+/// deeper than that is the touch.
+#[test]
+fn a_union_far_out_reads_a_dip_as_at_the_origin() {
+    let how = (
+        ThinLens::Cross,
+        Places::Rounded {
+            capture: Length::from_mm(1e-5),
+        },
+    );
+    let touch = |ring: &Side, rod: &Side| {
+        let [one, two] = [asked(ring, rod, how), asked(rod, ring, how)];
+        assert_eq!(one.1, two.1);
+        let points = [&one.0, &two.0].map(|met| match met {
+            Closed::Solved(Intersection::Pieces { points, .. }) => points.len(),
+            Closed::General => 0,
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(points[0], points[1]);
+        (points[0], one.1)
+    };
+    for k in [0.0, 1e6, 1_073_741_824.0] {
+        let ring = ring_at(p(k, 0.0, 0.0));
+        for (deep, told) in [
+            (0.0, (1, false)),
+            (1e-9, (0, false)),
+            (1e-6, (0, false)),
+            (5e-6, (0, false)),
+        ] {
+            let rod = rod(p(k, BIG, RING + ROD - deep), X, [-40.0, 40.0]);
+            assert_eq!(touch(&ring, &rod), told, "{k} {deep}");
+        }
+        // Beside the ring's equator, the way between the walls along `x`: two steps of the doubles at 2^30.
+        let deep = 1.0 / 2_097_152.0;
+        let at = frame(p(k + BIG + RING + ROD - deep, 0.0, 0.0), Vec3::Y, X);
+        let rod = cylinder(at, ROD, Sense::Forward, TURN, [-40.0, 40.0]);
+        let told = if k > 1e9 { (1, true) } else { (0, false) };
+        assert_eq!(touch(&ring, &rod), told, "{k} beside");
+    }
+}
+
 /// A caller that asks for the walls as they were placed takes a dip no deeper than the rounding of
 /// the touch's coordinates as the touch, and owes that no side cuts it; a deeper one still crosses.
 #[test]

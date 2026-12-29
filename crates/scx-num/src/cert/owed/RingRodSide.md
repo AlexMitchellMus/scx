@@ -1,7 +1,7 @@
 A side of a face is not proved to stay clear of a thin lens between a ring torus and a cylinder
 (`scx_ssi` `analytic::ring_rod`, row PF5039). A cut or a common part reads a lens proved thinner than
-the resolution as one touch and leaves it out, and a union so one no deeper than the rounding of its
-place, if no side of either face cuts it. That is asked at
+the resolution as one touch and leaves it out, and a union so one no deeper than the rounding of the
+walls' places along the way between them, if no side of either face cuts it. That is asked at
 five places of the lens, its middle and the corners of its box: where they lie some within the faces
 and some past a side, the general intersector is asked. Where all five agree the answer stands and
 owes this: a side that runs between them would cut the lens, and one part of it would then be left out

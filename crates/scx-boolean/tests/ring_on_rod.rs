@@ -89,6 +89,21 @@ fn made([a, b]: [&Brep; 2], op: BooleanOp, proofs: Proofs, want: f64, tag: &str)
     done
 }
 
+/// The union is refused, and by the pair's name.
+fn refused([a, b]: [&Brep; 2], proofs: Proofs, tag: &str) {
+    let (doc, settings, stop) = (
+        Document::default(),
+        Settings::new().with_proofs(proofs),
+        Stop::new(),
+    );
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    match boolean(a, b, BooleanOp::Union, &mut cx) {
+        Ok(d) => panic!("{tag}: built, {} vertices", d.body.vertices().count()),
+        Err(e) => assert!(e.to_string().contains("were not intersected"), "{tag}: {e}"),
+    }
+}
+
 fn solids(b: &Brep) -> usize {
     b.regions().filter(|r| r.is_solid()).count()
 }
@@ -112,6 +127,12 @@ fn a_ring_against_a_rod_is_joined_at_its_touches_and_cut_nowhere() {
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let tag = format!("{kind} {proofs:?} y {y} up {up}");
                 for pair in [[ring, rod], [rod, ring]] {
+                    made(pair, BooleanOp::Intersect, proofs, 0.0, &tag);
+                    // Where along the tangent line two nets touch their rounding decides: no union.
+                    if kind == "nets" && y == 20.0 && n > 0 {
+                        refused(pair, proofs, &tag);
+                        continue;
+                    }
                     let join = made(pair, BooleanOp::Union, proofs, RING + ROD, &tag);
                     let pinched = |k: &WarningKind| matches!(k, WarningKind::Pinched { .. });
                     let said = join.report.warnings.iter().any(|w| pinched(&w.kind));
@@ -119,7 +140,6 @@ fn a_ring_against_a_rod_is_joined_at_its_touches_and_cut_nowhere() {
                     // Two rims of the rod, a seam and its two ends, the ring's one corner; each touch
                     // is a vertex of both.
                     assert_eq!(join.body.vertices().count(), 3 + n, "{tag}");
-                    made(pair, BooleanOp::Intersect, proofs, 0.0, &tag);
                 }
                 made([ring, rod], BooleanOp::Subtract, proofs, RING, &tag);
                 made([rod, ring], BooleanOp::Subtract, proofs, ROD, &tag);
@@ -194,6 +214,56 @@ fn a_rod_that_ends_between_two_near_contacts_keeps_its_own() {
             }
             made([&ring, &rod], BooleanOp::Subtract, proofs, RING, &tag);
             made([&rod, &ring], BooleanOp::Subtract, proofs, long, &tag);
+        }
+    }
+}
+
+/// Two nets along the tangent line: the ring and the rod read off them touch `5.5e-5` from the middle,
+/// where the exact pair touches. No union tells that place, also of a rod whose end parts the two.
+/// The exact ones hold it to the root of a rounding (`2e-7`), or the rod's end beside it.
+#[test]
+fn a_contact_of_nets_that_their_rounding_moves_is_refused() {
+    for (run, at) in [
+        ([-40.0, 40.0], 0.0),
+        ([-0.02, 40.0], 0.0),
+        ([3e-5, 40.0], 3e-5),
+    ] {
+        let [ring, rod] = placed([0.0, 20.0, 0.0], run);
+        let nets = [&ring, &rod].map(net);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let tag = format!("{proofs:?} {run:?}");
+            refused([&nets[0], &nets[1]], proofs, &tag);
+            refused([&nets[1], &nets[0]], proofs, &tag);
+            let want = RING + PI * 9.0 * (run[1] - run[0]);
+            for pair in [[&ring, &rod], [&rod, &ring]] {
+                let join = made(pair, BooleanOp::Union, proofs, want, &tag);
+                let on = Point3::new(at, 20.0, 5.0);
+                let there = (join.body.vertices())
+                    .filter(|v| (v.point() - on).length() < 1e-6)
+                    .count();
+                assert_eq!(there, 1, "{tag}");
+            }
+        }
+    }
+}
+
+/// A union keeps the crossing of a real dip wherever the pair stands: moved along the rod by `2^30` it
+/// is refused as at the origin, and the contact itself is built at both.
+#[test]
+fn a_union_far_out_keeps_a_dip_as_at_the_origin() {
+    for out in [0.0, 1_073_741_824.0] {
+        let tag = format!("out {out}");
+        let [ring, rod] = placed([out, 20.0, -1e-6], [-40.0, 40.0]);
+        refused([&ring, &rod], Proofs::Prove, &tag);
+        refused([&rod, &ring], Proofs::Prove, &tag);
+        let [ring, rod] = placed([out, 20.0, 0.0], [-40.0, 40.0]);
+        for pair in [[&ring, &rod], [&rod, &ring]] {
+            let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let join = boolean(pair[0], pair[1], BooleanOp::Union, &mut cx).unwrap();
+            assert_eq!(join.body.vertices().count(), 4, "{tag}");
+            assert!(!owes_side(&join), "{tag}");
         }
     }
 }
