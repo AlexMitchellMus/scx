@@ -195,14 +195,14 @@ pub(crate) fn join(
                         cause,
                     }
                 })?;
-            said = crate::insert::retold(said, &joined.changes, &joined.body);
+            said = crate::insert::retold(said, &body, &joined.changes, &joined.body);
             said.extend(joined.report.kind());
             changes = changes.then(joined.changes, &joined.body, |o| o);
             body = joined.body;
         }
     }
     // one raise of each entity, the joins' own among them
-    let said = crate::insert::retold(said, &Changes::default(), &body);
+    let said = crate::insert::retold(said, &body, &Changes::default(), &body);
     let report = crate::insert::reported(&body, 0).then(said);
     Ok(Blended::new(
         scx_brep::op::Done::new(body, changes, report),

@@ -6080,7 +6080,7 @@ fn seams_across(mut blended: Blended, cx: &mut Cx<'_>) -> Result<Blended, Insert
         ends: _,
     } = blended;
     // what the blend said is said of the body cut (an accuracy a join of fans raised, row PF11811)
-    let said = retold(done.report, &back, &body);
+    let said = retold(done.report, &done.body, &back, &body);
     let changes = done.changes.then(back, &body, |o| o);
     let report = reported(&body, 0).then(said);
     let mut done = Done::new(body, changes, report);
@@ -17922,49 +17922,79 @@ pub(crate) fn reported(body: &Brep, work: u64) -> Report<NoItems> {
 pub(crate) fn reported_again(body: &Brep, was: &Report<NoItems>, work: u64) -> Report<NoItems> {
     let told = |w: &&Warning| w.kind == WarningKind::AccuracyRaised;
     let warnings = was.warnings.iter().filter(told).copied().collect();
-    reported(body, work).then(Report::new(warnings, Vec::new(), was.raised.clone(), 0))
+    let raises = Report::new(warnings, Vec::new(), was.raised.clone(), 0);
+    reported(body, work).then(retold(raises, body, &Changes::default(), body))
 }
 
-/// `said`, the report of a body, told of the body `out` that `step` made of it: each warning and each raise on
-/// what its entity became ([`scx_brep::op::carried`]). Of one entity there is one raise, from the least accuracy
-/// before to what it has now. The Sampled warnings are left out: `out`'s own records give them ([`reported`]).
+/// `said`, the report of the body `from`, told of the body `out` that `step` made of it: each warning and each raise
+/// on what its entity became ([`scx_brep::op::carried`]). Of one entity there is one raise, from its own accuracy
+/// before it all to the one it has on `out`. One whose accuracy is no greater than before was not raised, whatever
+/// it took in: neither a raise nor the warning of one is said of it. The Sampled warnings are left out: `out`'s own
+/// records give them ([`reported`]).
 // perf: the few entries that are no Sampled ones, each looked up in what the step changed
-pub(crate) fn retold(said: Report<NoItems>, step: &Changes, out: &Brep) -> Report<NoItems> {
+pub(crate) fn retold(
+    said: Report<NoItems>,
+    from: &Brep,
+    step: &Changes,
+    out: &Brep,
+) -> Report<NoItems> {
     let on = |warnings: &[Warning]| scx_brep::op::carried(warnings, None, step, out);
+    // what an entity of a body has on record, exact where it has none; `None` where it is not in it
+    let has = |body: &Brep, entity: Entity| {
+        let record = match entity {
+            Entity::Vertex(v) => body.vertex(v)?.accuracy(),
+            Entity::Edge(e) => body.edge(e)?.accuracy(),
+            _ => return None,
+        };
+        Some(record.map_or(Accuracy::ZERO, |r| r.acc))
+    };
+    let mut landed: Vec<(Entity, scx_brep::op::Raise)> = Vec::new();
+    for &r in &said.raised {
+        let was = Warning {
+            entity: r.entity,
+            kind: WarningKind::AccuracyRaised,
+        };
+        landed.extend(on(&[was]).into_iter().map(|w| (w.entity, r)));
+    }
+    // an entity's own raises first, which say what it had before them
+    landed.sort_by_key(|(entity, r)| *entity != r.entity);
+    let mut raised: BTreeMap<Entity, scx_brep::op::Raise> = BTreeMap::new();
+    for (entity, r) in landed {
+        let own = entity == r.entity;
+        raised
+            .entry(entity)
+            .and_modify(|one| {
+                if own {
+                    one.after = r.after;
+                }
+            })
+            .or_insert_with(|| scx_brep::op::Raise {
+                entity,
+                before: if own {
+                    r.before
+                } else {
+                    has(from, entity).unwrap_or(r.before)
+                },
+                after: r.after,
+            });
+    }
+    for r in raised.values_mut() {
+        r.after = has(out, r.entity).unwrap_or(r.after);
+    }
+    let grew = |r: &scx_brep::op::Raise| r.after.length() > r.before.length();
+    let still = |w: &Warning| {
+        w.kind != WarningKind::AccuracyRaised || raised.get(&w.entity).is_none_or(grew)
+    };
     let kept: Vec<Warning> = said
         .warnings
         .iter()
         .filter(|w| !matches!(w.kind, WarningKind::Sampled { .. }))
         .copied()
         .collect();
-    let mut raised: BTreeMap<Entity, scx_brep::op::Raise> = BTreeMap::new();
-    for r in &said.raised {
-        let was = Warning {
-            entity: r.entity,
-            kind: WarningKind::AccuracyRaised,
-        };
-        for Warning { entity, .. } in on(&[was]) {
-            let has = match entity {
-                Entity::Vertex(v) => out.vertex(v).and_then(|v| v.accuracy().map(|a| a.acc)),
-                _ => None,
-            };
-            let one = raised
-                .entry(entity)
-                .or_insert(scx_brep::op::Raise { entity, ..*r });
-            if r.before.length() < one.before.length() {
-                one.before = r.before;
-            }
-            for after in has.into_iter().chain([r.after]) {
-                if after.length() > one.after.length() {
-                    one.after = after;
-                }
-            }
-        }
-    }
     let mut told = Report::new(
-        on(&kept),
+        on(&kept).into_iter().filter(still).collect(),
         Vec::new(),
-        raised.into_values().collect(),
+        raised.values().copied().filter(grew).collect(),
         said.work,
     );
     told.warnings.dedup();

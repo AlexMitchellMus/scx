@@ -32,20 +32,27 @@ fn cube(lo: [f64; 3]) -> Brep {
 const FIRST: Point3 = Point3::new(101.0, 1.0, 1.0);
 const BESIDE: Point3 = Point3::new(101.0, 1.01, 1.0);
 
+/// The cube with the corner [`BESIDE`], by its least corner.
+const BESIDE_CUBE: [f64; 3] = [100.0, 1.01, 0.0];
+/// A corner beside the first on the other side of it, nearer the cube there, and the least corner of its cube.
+const BETWEEN: Point3 = Point3::new(101.01, 0.999, 1.002);
+const BETWEEN_CUBE: [f64; 3] = [101.01, -0.001, 1.002];
+
 /// `body` with three unit cubes clear of it, their corners close together. The one at [`FIRST`] is exact. One
-/// 0.008 from it reaches the ends of its own edges, 0.016 from the first, by an accuracy of 0.01. The third, at
-/// [`BESIDE`], is exact, 0.01 from the first and out of reach of it as it is; its id is the lower.
-fn with_corners(body: &[&Brep]) -> (Brep, [VertexId; 2]) {
+/// 0.008 from it reaches the ends of its own edges, 0.016 from the first, by an accuracy of 0.01. The third is
+/// `cube_beside`, with its corner at `beside`, 0.01 or so from the first; its id is the lower. The ids are the first's
+/// and the third's.
+fn with_corners(body: &[&Brep], cube_beside: [f64; 3], beside: Point3) -> (Brep, [VertexId; 2]) {
     let doc = Document::default();
     let (first, wide) = (cube([100.0, 0.0, 0.0]), cube([101.016, 1.0, 1.0]));
-    let beside = cube([100.0, 1.01, 0.0]);
-    let all = [body, &[&beside, &first, &wide]].concat();
+    let third = cube(cube_beside);
+    let all = [body, &[&third, &first, &wide]].concat();
     let (all, _) = compound(&all, &doc).unwrap();
     let at = |p: Point3| {
         let mut near = all.vertices().filter(|v| v.point().distance(p) < 1e-9);
         near.next().unwrap().id()
     };
-    let ids = [at(FIRST), at(BESIDE)];
+    let ids = [at(FIRST), at(beside)];
     assert!(ids[1] < ids[0]);
     let mut draft = all.edit();
     let moved = draft
@@ -67,46 +74,78 @@ fn raised_to(body: &Brep, r: &Raise, v: VertexId, after: f64) -> bool {
 }
 
 /// The vertex raised by the first join is taken in by the vertex of the second: the one that is left has the
-/// raise, once, to what both joins need. What the blend had said before is said still, and all the work is counted.
+/// raise, once, to what it has: more than the first join needed, or less where it is nearer the ends it takes on.
+/// What the blend had said before is said still, and all the work is counted.
 #[test]
 fn a_raise_goes_on_to_the_vertex_a_later_join_keeps() {
     let doc = Document::default();
-    let (body, [_, beside]) = with_corners(&[]);
-    let edge = body.edges().next().unwrap().id();
-    let before = Warning {
-        entity: Entity::Edge(edge),
-        kind: WarningKind::PickNotHonoured {
-            why: NotHonoured::TakenByRound { by: None },
-        },
-    };
-    let blend = |body: Brep| {
+    for (lo, at, after) in [
+        (BESIDE_CUBE, BESIDE, fmath::hypot(0.016, 0.01)),
+        (
+            BETWEEN_CUBE,
+            BETWEEN,
+            fmath::hypot(0.01, fmath::hypot(0.001, 0.002)),
+        ),
+    ] {
+        let (body, [_, beside]) = with_corners(&[], lo, at);
+        let edge = body.edges().next().unwrap().id();
+        let before = Warning {
+            entity: Entity::Edge(edge),
+            kind: WarningKind::PickNotHonoured {
+                why: NotHonoured::TakenByRound { by: None },
+            },
+        };
         let report = Report::new(vec![before], Vec::new(), Vec::new(), 7);
         let done = Done::new(body, Changes::default(), report);
-        Blended::new(done, Vec::new(), Vec::new())
-    };
-    let join = |points: &[Point3]| {
-        let (cx, body) = (&mut PlainCx::new(), body.clone());
-        crate::blended_fans::join(Changes::default(), points, blend(body), &mut cx.cx(&doc))
-            .unwrap()
-            .done
-    };
-    let done = join(&[FIRST, BESIDE]);
-    let [r] = &done.report.raised[..] else {
-        panic!("{:?}", done.report.raised);
-    };
-    let after = fmath::hypot(0.016, 0.01);
-    assert!(raised_to(&done.body, r, beside, after), "{r:?}");
-    let mut said = vec![
-        before,
-        Warning {
-            entity: Entity::Vertex(beside),
-            kind: WarningKind::AccuracyRaised,
-        },
-    ];
-    said.sort();
-    assert_eq!(done.report.warnings, said);
-    // five units an edge taken on: three, and then the six the first has by then
-    assert_eq!(done.report.work, 7 + 15 + 30);
+        let blended = Blended::new(done, Vec::new(), Vec::new());
+        let cx = &mut PlainCx::new();
+        let points = [FIRST, at];
+        let done =
+            crate::blended_fans::join(Changes::default(), &points, blended, &mut cx.cx(&doc))
+                .unwrap()
+                .done;
+        let [r] = &done.report.raised[..] else {
+            panic!("{:?}", done.report.raised);
+        };
+        assert!(raised_to(&done.body, r, beside, after), "{r:?}");
+        let mut said = vec![
+            before,
+            Warning {
+                entity: Entity::Vertex(beside),
+                kind: WarningKind::AccuracyRaised,
+            },
+        ];
+        said.sort();
+        assert_eq!(done.report.warnings, said);
+        // five units an edge taken on: three, and then the six the first has by then
+        assert_eq!(done.report.work, 7 + 15 + 30);
+    }
+}
+
+/// A raised vertex taken in by one that reaches all its edges as it is: the one left has what it had, and neither a
+/// raise nor the warning of one is said of it.
+#[test]
+fn a_raise_ends_on_a_vertex_that_reached_as_far_before() {
+    let doc = Document::default();
+    let (body, [first, beside]) = with_corners(&[], BESIDE_CUBE, BESIDE);
+    let mut draft = body.edit();
+    let wide = Recorded::measured(mm(0.02)).map(std::sync::Arc::new);
+    draft.vertex_mut(beside).unwrap().accuracy = wide;
+    let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let by_it = Point3::new(101.008, 1.0, 1.0);
+    let mut near = body.vertices().filter(|v| v.point().distance(by_it) < 1e-9);
+    let other = near.next().unwrap().id();
+
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let one = scx_local::join_vertex_fans(&body, first, other, cx).unwrap();
+    assert_eq!((one.report.raised.len(), one.report.warnings.len()), (1, 1));
+    let two = scx_local::join_vertex_fans(&one.body, beside, first, cx).unwrap();
+    let told = super::retold(one.report.kind(), &one.body, &two.changes, &two.body);
+    let has = two.body.vertex(beside).unwrap().accuracy().unwrap().acc;
+    assert_eq!(has.length(), mm(0.02));
+    assert_eq!((told.raised, told.warnings), (Vec::new(), Vec::new()));
+    assert_eq!(told.work, 15);
 }
 
 /// A plate with a pin on its side and a hole beside the pin's seam: the edge of the hole on the pin, whose round
@@ -148,7 +187,7 @@ fn nearest(body: &Brep, p: Point3) -> EdgeId {
 fn a_raise_outlives_the_cut_of_a_seam_elsewhere() {
     let doc = Document::default();
     let (part, at) = beside_a_seam();
-    let (body, [first, _]) = with_corners(&[&part]);
+    let (body, [first, _]) = with_corners(&[&part], BESIDE_CUBE, BESIDE);
     let ask = BlendAsk {
         edges: vec![nearest(&body, at)],
         size: crate::Size::Radius(mm(0.5)),
