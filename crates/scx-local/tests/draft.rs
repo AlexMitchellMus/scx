@@ -1803,6 +1803,31 @@ fn a_cavity_inside_the_annulus_a_contracting_draft_takes_goes_with_it() {
     );
 }
 
+/// What the radial sweep's Boolean says reaches the caller (row `PF3482`): a square hollow whose
+/// one corner lies on the drafted wall, 9 from the axis at height 10, touches it there alone.
+#[test]
+fn a_contracting_draft_that_comes_to_touch_a_hollow_says_so() {
+    let pin =
+        scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc())).unwrap();
+    let turned = Vec3::new(-1.0, 1.0, 0.0);
+    let f = Frame::new(Point3::new(9.0, 0.0, 8.0), Vec3::Z, turned).unwrap();
+    let hollow = scx_make::block(&f, [mm(2.0); 3], &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let b = with_cx(|cx| boolean(&pin.body, &hollow, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let wall = |b: &Brep| {
+        b.faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id()
+    };
+    let lean = |b: &Brep| draft(b, &[wall(b)], &floor(), up(), fmath::atan(0.1)).unwrap();
+    common::pinched_at(&lean(&b), [9.0, 0.0, 10.0]);
+    assert!(common::pinches(&lean(&pin.body)).is_empty());
+}
+
 /// The cylinder r 10 on z = 0, cut at the plane through (0, 0, 50) tilted `tilt` about x (so
 /// its top is `z = 50 + y tan(tilt)`), and notched about (0, 10) from z = 40 up through the top
 /// by a cylinder r 1.2, or by a countersunk cone from r 1.2 at z 40 to r 3.2 at z 60

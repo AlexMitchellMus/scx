@@ -392,3 +392,49 @@ pub fn round_blend(r: f64, len: f64) -> (Surface, scx_num::extent2d::Extent2d) {
         dom,
     )
 }
+
+/// Where `done`'s report says the body touches itself at a point alone
+/// ([`Pinched`](scx_brep::op::WarningKind::Pinched)), each on a vertex the body has there.
+pub fn pinches<C>(done: &scx_brep::op::Done<C>) -> Vec<[f64; 3]> {
+    use scx_brep::Entity;
+    use scx_brep::op::{Mm, WarningKind};
+    let mut out = Vec::new();
+    for w in &done.report.warnings {
+        if let WarningKind::Pinched { at } = w.kind {
+            let Entity::Vertex(v) = w.entity else {
+                panic!("{w:?}")
+            };
+            let p = done.body.vertex(v).unwrap().point();
+            assert_eq!([p.x, p.y, p.z], at.map(Mm::mm));
+            out.push([p.x, p.y, p.z]);
+        }
+    }
+    out
+}
+
+/// `done` says one touch, at `p`.
+pub fn pinched_at<C>(done: &scx_brep::op::Done<C>, p: [f64; 3]) {
+    let said = pinches(done);
+    assert_eq!(said.len(), 1, "{said:?}, {:?}", done.report.warnings);
+    let off = (0..3)
+        .map(|i| (said[0][i] - p[i]).abs())
+        .fold(0.0, f64::max);
+    assert!(off <= 1e-6, "{said:?}");
+}
+
+/// How often `done`'s report says a film under the resolution was opened
+/// ([`FeatureRemoved`](scx_brep::op::WarningKind::FeatureRemoved)). The face it names is one of
+/// the Boolean's own, gone with the film, and not one of the result.
+pub fn films_opened<C>(done: &scx_brep::op::Done<C>) -> usize {
+    let how = scx_brep::op::Removal::Opened;
+    let named = scx_brep::op::WarningKind::FeatureRemoved { how };
+    let said = done.report.warnings.iter();
+    said.filter(|w| w.kind == named).count()
+}
+
+/// `done` opened one film: its body records it and its report says it once.
+pub fn film_opened<C>(done: &scx_brep::op::Done<C>) {
+    let kept: Vec<_> = done.body.removed().iter().map(|r| r.how).collect();
+    assert_eq!(kept, [scx_brep::op::Removal::Opened]);
+    assert_eq!(films_opened(done), 1, "{:?}", done.report.warnings);
+}

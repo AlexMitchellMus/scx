@@ -1439,6 +1439,23 @@ fn deleting_a_pocket_round_whose_sharp_corner_breaks_through_the_side() {
     );
 }
 
+/// What the wedge's Boolean says reaches the caller (row `PF3482`): a ball hollow under the wedge
+/// that takes the pocket's corner away reaches up to the wedge's floor, and the film between them,
+/// thinner than the resolution round the ball's top, is opened.
+#[test]
+fn a_wedge_that_opens_a_film_over_a_hollow_says_so() {
+    let (at, r) = ([1.9, 18.8], 0.05);
+    let f = Frame::new(Point3::new(at[0], at[1], 3.0 - r), Vec3::Z, Vec3::X).unwrap();
+    let ball = scx_make::sphere(&f, mm(r), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let plate = plate_with_a_pocket();
+    let hollow = combine(&plate, &ball, BooleanOp::Subtract);
+    let gone = |b: &Brep| delete(b, &[pocket_round(b, 3.0, 17.0)]).unwrap();
+    common::film_opened(&gone(&hollow));
+    assert_eq!(common::films_opened(&gone(&plate)), 0);
+}
+
 /// Pin #23071: the pocket's corner at (1, 1) made sharp stays inside the plate: the walls
 /// extend to it, and the plate loses the wedge, 2^2 - pi 2^2 / 4 over 1 deep.
 #[test]

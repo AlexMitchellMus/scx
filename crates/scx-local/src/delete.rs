@@ -1208,9 +1208,8 @@ fn delete_groups(
     facing: (Facing, Distances),
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Deleted>, bool), LocalError> {
-    let mut at = body.clone();
-    let mut changes: Option<scx_brep::Changes> = None;
-    let (mut raised, mut work, mut turned) = (Vec::new(), 0, false);
+    let mut made: Option<Done<Deleted>> = None;
+    let mut turned = false;
     let mut budget = cx.budget();
     // A face several groups grow is held to its reach over all of it, on the last body: each group
     // sees only what the ones before left, and two growths within a reach can pass it together.
@@ -1230,23 +1229,21 @@ fn delete_groups(
         .map(|(&f, &l)| (f, l))
         .collect();
     for g in groups {
+        let at = made.as_ref().map_or(body, |d| &d.body);
         // a face of a later group is untouched by the earlier ones, its id kept
         if g.iter().any(|&f| at.face(f).is_none()) {
             return Err(LocalDefect::Boundary.into());
         }
         let (done, t) = cx.metered(&mut budget, |cx| {
-            delete_facing(&at, g, &each, strict, rebuild, facing, cx)
+            delete_facing(at, g, &each, strict, rebuild, facing, cx)
         })?;
         turned |= t;
-        work += done.report.work;
-        raised.extend(done.report.raised);
-        changes = Some(match changes {
-            None => done.changes,
-            Some(c) => c.then(done.changes, &done.body, |o| o),
+        made = Some(match made {
+            None => done,
+            Some(was) => was.then(done),
         });
-        at = done.body;
     }
-    let changes = changes.ok_or(LocalDefect::Boundary)?;
+    let mut made = made.ok_or(LocalDefect::Boundary)?;
     if !shared.is_empty() {
         let gone: BTreeSet<FaceId> = groups.iter().flatten().copied().collect();
         let measured = shared
@@ -1262,20 +1259,14 @@ fn delete_groups(
         let before = budget.used();
         let mut whole = planning(body, res, &mut budget, cx.stop, facing.1);
         let filled = BTreeSet::new();
-        let held = spread::held_to(&mut whole, &grown, &filled, &gone, (&at, &changes));
-        work += whole.calls;
+        let on = (&made.body, &made.changes);
+        let held = spread::held_to(&mut whole, &grown, &filled, &gone, on);
+        made.report.work = made.report.work.saturating_add(whole.calls);
         cx.scratch
             .note_charged(budget.used().saturating_sub(before));
         held?;
     }
-    Ok((
-        Done::new(
-            at,
-            changes,
-            Report::new(Vec::new(), Vec::new(), raised, work),
-        ),
-        turned,
-    ))
+    Ok((made, turned))
 }
 
 /// The faces sharing an edge with `f`, less `f`.

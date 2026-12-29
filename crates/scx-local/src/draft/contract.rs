@@ -31,7 +31,7 @@
 //! [`replace_faces`]: crate::replace_faces
 
 use scx_boolean::{BooleanError, BooleanOp};
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_make::Turn;
@@ -633,11 +633,7 @@ pub(super) fn build(
         scx_brep::Entity::Edge(t) => rim_of(t),
         _ => Vec::new(),
     });
-    Ok(Done::new(
-        done.body,
-        changes,
-        Report::empty(done.report.work),
-    ))
+    Ok(Done::new(done.body, changes, done.report.kind()))
 }
 
 #[cfg(test)]
