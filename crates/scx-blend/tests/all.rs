@@ -165,6 +165,7 @@ mod damaged_corner;
 mod decided_marks;
 mod delete_chamfer;
 mod delete_corner_round;
+mod delete_inside_corner;
 mod delete_later_round;
 mod delete_picked_rounds;
 mod delete_tilted_rim;

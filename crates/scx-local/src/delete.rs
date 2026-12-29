@@ -26,6 +26,9 @@
 //!   Where a junction has two spokes that are one curve cut in two there, both held by its two
 //!   runs' surfaces (a round ends on the crease a wall stands on), it slides along that curve:
 //!   one spoke grows by what the other gives up ([`ridge`], PF9491).
+//! - **Arms** (`PF10639`). The rounds of one corner with the face between them: walls and ends take
+//!   turns round the gap. The walls meet at a point again, and their edges run from it out
+//!   through the ends ([`arms`]).
 //! - **Lens.** The cycle runs over two neighbours whose junctions' spokes are two edges of
 //!   one closed curve the deleted face cut short (a flat across a cylinder's rim): one spoke
 //!   runs on along the curve to the other's junction ([`lens`]).
@@ -142,6 +145,7 @@ use slide::{Slid, Slide};
 
 mod across_seam;
 mod apexes;
+mod arms;
 mod ball_gap;
 mod chord;
 mod cut_edges;
@@ -1550,6 +1554,9 @@ struct Plan {
     edits: BTreeMap<(FaceId, usize), LoopEdit>,
     /// Vertices merged, absorbed to survivor.
     merges: BTreeMap<VertexId, VertexId>,
+    /// How many closures [`collapse_runs`] began to write: a search that left this as it was left
+    /// the whole plan so.
+    written: usize,
     /// Survivors' new points.
     points: BTreeMap<VertexId, Point3>,
     /// Spokes' new curves, intervals and ends.
@@ -2060,7 +2067,7 @@ fn plan(
         if !added.tips.is_empty() {
             let mut clear = BTreeSet::new();
             for &f in &near {
-                if plane_apart(body, f, &faces, &added.tips, zone, work.tol)? {
+                if plane_apart(work, f, &faces, &added.tips, zone)? {
                     clear.insert(f);
                 }
             }
@@ -3964,36 +3971,50 @@ fn flat_apart(
 }
 
 /// Whether plane face `f` has the whole of a flat heal strictly on one side of its plane, by
-/// more than `tol`. The deleted faces (`gone`) and their neighbours are planes and the gap
+/// more than `tol`. The deleted faces' (`gone`) neighbours are planes and the gap
 /// closes to the points `tips` along lines ([`Reach::tips`]), so what the neighbours gain or
 /// lose is bounded by the deleted faces' edges and by segments between their ends and `tips`:
 /// all of it lies in the hull of those, and a hull is on one side of a plane where they are.
+/// A deleted face that is no plane may stand out past its edges' hull, so its own box is taken in.
 /// The deleted faces' vertices are held with their reaches, which an edge may end short by.
 /// They are boxed in the plane's own frame, its normal one of the axes. The gate's boxes are
 /// held in a frame of the deleted faces' and hold more: round a three-sided tip, turned to one
 /// of its walls, such a box has corners farther out than the tip's own (PF8309).
+// perf: PF10639: a unit for each edge, use and control point read, for every plane asked about.
 fn plane_apart(
-    body: &Brep,
+    work: &mut Work<'_, '_>,
     f: FaceId,
     gone: &[FaceId],
     tips: &[Point3],
     zone: f64,
-    tol: f64,
 ) -> Result<bool, LocalError> {
+    let (body, tol) = (work.body, work.tol);
+    pay(work, 1)?;
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
     if !matches!(face.surface(), Surface::Plane(_)) {
         return Ok(false);
     }
     let held = Held::of(body, &[f]);
+    pay(work, tips.len())?;
     let mut all = held.hull(tips.iter().copied()).ok_or(LocalDefect::NoBox)?;
     for &g in gone {
+        interrupted::pay_box(work, g)?;
         let g = body.face(g).ok_or_else(|| absent(g.into()))?;
         let uses: Vec<_> = g.uses().map(|u| u.record().clone()).collect();
         all = all.union(edges_box(body, held, &uses)?);
+        if !matches!(g.surface(), Surface::Plane(_)) {
+            // Its edges once more, and the net the box is read from.
+            interrupted::pay_box(work, g.id())?;
+            all = all.union(gap_box(body, held, g.id())?);
+        }
         // An edge may end off its vertex by both their reaches: a spoke grows from there.
         for v in g.uses().map(scx_brep::Use::start) {
             let reach = |a: Option<&Recorded>| a.map_or(0.0, |a| a.acc.length().mm());
-            let edges = v.edges().map(|e| reach(e.accuracy())).fold(0.0, f64::max);
+            let mut edges: f64 = 0.0;
+            for e in v.edges() {
+                interrupted::pay(work)?;
+                edges = edges.max(reach(e.accuracy()));
+            }
             let ball = held
                 .hull([v.point()])
                 .and_then(|b| b.expanded(reach(v.accuracy()) + edges));
@@ -5439,6 +5460,11 @@ fn close(
             faces: f,
             count,
         }))) if count >= 5 || count == 1 => {
+            // The rounds of one corner with the face between them ([`arms`]). Where the walls don't
+            // meet so, the closures below are asked as before.
+            if let Some(closed) = round_corner(work, faces, c, (reach, strict), plan)? {
+                return Ok(closed);
+            }
             // A cycle no exact closure takes, its count read from the topology alone: where
             // the neighbours are a prism round it, nothing closes it (PF1245).
             let neighbours: BTreeSet<FaceId> = c.iter().map(|b| b.face).collect();
@@ -7328,6 +7354,49 @@ fn runs_of(c: &[Bound]) -> Option<Vec<Run>> {
     Some(runs)
 }
 
+/// The closure of the cycle `c` where it runs round the rounds of one corner ([`arms`]); `None`
+/// where it does not or where its walls don't meet so, `plan` and the continued surfaces then as
+/// they were. Once a closure is found and being written, what stops it is the answer.
+fn round_corner(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    c: &[Bound],
+    given: (&BTreeMap<FaceId, Length>, bool),
+    plan: &mut Plan,
+) -> Result<Option<Reach>, LocalError> {
+    // Twice an arm's wall and end, for three arms at least.
+    if c.len() < 6 {
+        return Ok(None);
+    }
+    pay(work, c.len())?;
+    let Some(runs) = runs_of(c) else {
+        return Ok(None);
+    };
+    let Some(runs) = arms::order(work, faces, runs)? else {
+        return Ok(None);
+    };
+    // All that a search without an answer leaves behind: its neighbours' surfaces run on.
+    pay(work, runs.len())?;
+    let wide: Vec<(FaceId, Option<Surface>)> = runs
+        .iter()
+        .map(|r| (r.face, work.wide.get(&r.face).cloned()))
+        .collect();
+    let written = plan.written;
+    let runs = (runs, false, None);
+    match collapse_runs(work, faces, runs, given, &BTreeSet::new(), plan) {
+        Err(e) if e.refused() && plan.written == written => {
+            for (f, was) in wide {
+                match was {
+                    Some(s) => work.wide.insert(f, s),
+                    None => work.wide.remove(&f),
+                };
+            }
+            Ok(None)
+        }
+        closed => closed.map(Some),
+    }
+}
+
 /// Whether the cycle `c` is one circle about its cylinder neighbour's axis, exactly (centre
 /// on the axis line, plane square to it): the cylinder runs on past it without end.
 fn unbounded(body: &Brep, c: &[Bound]) -> Result<bool, LocalError> {
@@ -7772,7 +7841,18 @@ fn collapse_runs(
     let mut found: Vec<Candidate> = Vec::new();
     // Why the closure failed with a junction slid: said once the slide is held to be one.
     let mut failed: Option<LocalError> = None;
-    if stack {
+    let arms = k >= 6 && end.is_none() && !stack;
+    if arms {
+        // Walls and ends in turn round a corner ([`arms`], which alone sends so many here).
+        if riders.is_empty() && spokes.len() == k {
+            found.extend(meet(work, |work| {
+                arms::close(work, &runs, &spokes, &corners, &*plan)
+            })?);
+        }
+        if found.is_empty() {
+            return Err(refuse());
+        }
+    } else if stack {
         // Each stacked face is one surface with itself, and the caps are apart across the
         // stack: nothing meets; the stack fuses below ([`fuse_stack`]), on its spokes alone.
         if !riders.is_empty() || spokes.len() != k {
@@ -7985,6 +8065,7 @@ fn collapse_runs(
     };
 
     // Into the plan.
+    plan.written += 1;
     let mut patch = work
         .held
         .hull(cand.places.values().copied())
@@ -8083,15 +8164,16 @@ fn collapse_runs(
         patch = patch.union(gap_box(body, work.held, g)?);
     }
     // Planes alone, closing along lines: the hull of the deleted faces and the new points
-    // holds the heal ([`plane_apart`]). Not asked where a new edge ends at a kept junction,
-    // which is no new point: the boxes, which hold the edge itself, speak there.
+    // holds the heal ([`plane_apart`]), also with the rounds between [`arms`] deleted. Not asked
+    // where a new edge ends at a kept junction, which is no new point: the boxes, which hold the
+    // edge itself, speak there.
     let plane = |f: FaceId| {
         body.face(f)
             .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
     };
     let flat = kept == 0
         && runs.iter().all(|r| plane(r.face))
-        && faces.iter().all(|&g| plane(g))
+        && (arms || faces.iter().all(|&g| plane(g)))
         && grown.iter().all(|(_, c, ..)| matches!(c, Curve::Line(_)))
         && cand.edges.iter().all(|e| matches!(e.curve, Curve::Line(_)));
     let tips = if flat {

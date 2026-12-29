@@ -419,7 +419,7 @@ fn pay_curve(work: &mut Work<'_, '_>, shape: &EdgeShape) -> Result<(), LocalErro
 
 /// Pays for what a box of the face `f` made for the heal reads: each use, its edge's control
 /// points and those of the face's own surface.
-fn pay_box(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> {
+pub(super) fn pay_box(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> {
     let face = work.body.face(f).ok_or_else(|| absent(f.into()))?;
     for u in face.uses() {
         pay(work)?;
