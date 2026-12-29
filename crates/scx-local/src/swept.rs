@@ -139,7 +139,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
-use scx_num::tol::{coincidence_reach_3d, rounding_of_copies};
+use scx_num::tol::{coincidence_reach_3d, rounding_along};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -652,8 +652,8 @@ fn outward(body: &Brep, f: FaceId) -> Result<Option<Vec3>, LocalError> {
 /// None where a wall beside the face is no plane, or where the plane `at` does not surely stay short of a
 /// rail among them ([`is_rail`]): a round would be left there with nothing behind it. None either where one
 /// ends at `at`, to hardly more than the resolution ([`leaves_a_stub`]). A height at just the resolution, where only
-/// its rounding tells on which side, counts as within it, but not where the face behind the edge runs on level with
-/// `at` ([`goes_on_level`]): a next move goes past that one.
+/// the rounding of the body's places along the height tells on which side, counts as within it. Not so where the face
+/// behind the edge runs on level with `at` ([`goes_on_level`]): a next move goes past that one.
 fn far_edges(
     body: &Brep,
     pick: &Pick<'_>,
@@ -673,7 +673,12 @@ fn far_edges(
     };
     let zone = body.resolution().zone().mm();
     // Where a height at the resolution is told by its rounding only, the edge doesn't start on the way.
-    let sure = zone + rounding_of_copies(2.0 * largest_coordinate(body.bounding_box())).mm();
+    let z = pick.from.frame().z().as_vec();
+    let far_out = body.bounding_box().map_or([0.0; 3], |b| {
+        let (a, b) = (b.min(), b.max());
+        [(a.x, b.x), (a.y, b.y), (a.z, b.z)].map(|(a, b)| a.abs().max(b.abs()))
+    });
+    let sure = zone + 2.0 * rounding_along(z, far_out).mm();
     let beyond = pick.beyond(g, &mut Meter::new(walls, cx.stop))?;
     let mut before = BTreeSet::new();
     for &e in &beyond {
@@ -705,7 +710,6 @@ fn far_edges(
     }
     // A run that folds on past the plane ends in an edge that starts on the way. Beside a wall that does not open
     // on the way the cut's side stands on the wall itself, along what goes out through it too.
-    let z = pick.from.frame().z().as_vec();
     let opens = match (pick.out, outward(body, wall)?) {
         (Some(out), Some(off)) => out.dot(z) * off.dot(z) > EFF_ZERO_RAD,
         _ => true,
@@ -792,7 +796,7 @@ fn runs_out(
     [from, to]: [&Plane; 2],
     meter: &mut Meter<'_>,
 ) -> Result<Held, LocalError> {
-    let mut held = Held::new();
+    let held = Held::new();
     let z = from.frame().z().as_vec();
     let ways = ways(from, to);
     let (Some(face), [up], true) = (
@@ -817,7 +821,7 @@ fn runs_out(
         (Convexity::Convex, 1.0)
     };
     let bends = |e: Edge<'_>| convex_mid(body, e.id(), EFF_ZERO_RAD).is_ok_and(|c| c == corner);
-    let mut walls: BTreeMap<FaceId, Wall> = BTreeMap::new();
+    let mut asked = Asked::new();
     for lp in face.loops() {
         let edges: Vec<Edge<'_>> = lp.uses().map(Use::edge).collect();
         let n = edges.len();
@@ -875,25 +879,56 @@ fn runs_out(
                     let down = leans.cross(x.end().point() - x.start().point());
                     let down = down * down.dot(way);
                     if down.dot(off) * side > EFF_ZERO_RAD * down.length() && bends(x) && bends(e) {
-                        if held.contains_key(&x.id()) {
-                            continue;
-                        }
-                        let wall = match walls.entry(w) {
-                            Entry::Occupied(read) => read.into_mut(),
-                            Entry::Vacant(new) => new.insert(Wall::read(body, w, x, way, meter)?),
-                        };
-                        match wall.beside(body, x, leans, meter)? {
-                            Beyond::Beside => {}
-                            Beyond::Bar => {
-                                held.insert(x.id(), w);
-                            }
-                            Beyond::Untold => {
-                                return Err(MoveRefusal::PassesEnd { faces: vec![f] }.into());
-                            }
-                        }
+                        asked
+                            .entry(x.id())
+                            .or_insert_with(|| (x, leans, BTreeMap::new()))
+                            .2
+                            .insert(w, off);
                     }
                 }
             }
+        }
+    }
+    held_on(body, f, (way, &asked), meter)
+}
+
+/// The edges of a moved face to be told on: each with the way the face across it looks, and the walls it is in line
+/// with by the way each looks.
+type Asked<'a> = BTreeMap<EdgeId, (Edge<'a>, Vec3, BTreeMap<FaceId, Vec3>)>;
+
+/// The edges of `f` among `asked` whose side stays on a wall, and that wall. Every wall in line with an edge is asked
+/// what stands on it there ([`Wall::beside`]), as a bevel has a floor of a notch at each end: the walls have to agree,
+/// whatever edge the outline starts on. Where one is not told, or two differ, or a bar goes out through two that look
+/// different ways, the move is refused ([`MoveRefusal::PassesEnd`]).
+fn held_on(
+    body: &Brep,
+    f: FaceId,
+    (way, asked): (Vec3, &Asked<'_>),
+    meter: &mut Meter<'_>,
+) -> Result<Held, LocalError> {
+    let mut held = Held::new();
+    let mut walls: BTreeMap<FaceId, Wall> = BTreeMap::new();
+    for (&e, (x, leans, on)) in asked {
+        let mut first: Option<(Beyond, FaceId, Vec3)> = None;
+        for (&w, &off) in on {
+            let wall = match walls.entry(w) {
+                Entry::Occupied(read) => read.into_mut(),
+                Entry::Vacant(new) => new.insert(Wall::read(body, w, *x, way, meter)?),
+            };
+            let told = wall.beside(body, *x, *leans, meter)?;
+            let agree = match first {
+                None => true,
+                Some((was, _, looks)) => {
+                    was == told && (told == Beyond::Beside || same_way(looks, off))
+                }
+            };
+            if told == Beyond::Untold || !agree {
+                return Err(MoveRefusal::PassesEnd { faces: vec![f] }.into());
+            }
+            first.get_or_insert((told, w, off));
+        }
+        if let Some((Beyond::Bar, w, _)) = first {
+            held.insert(e, w);
         }
     }
     Ok(held)
@@ -1081,6 +1116,10 @@ impl Wall {
     /// its near one, looking the other way, which overhangs the wall. Where it bounds the wall over all of `x`, and
     /// nothing else does nearer than that, the bar goes out through the wall ([`Beyond::Bar`]). Where no face that
     /// looks back along the way and overhangs the wall bounds it over `x`, what stands there does not lean out.
+    ///
+    /// The faces do not say everything. The wall of a slot behind a bevel, undercut parallel to the bevel over all of
+    /// it, leaves between the two the very faces of a bar, and is read as one. A curved face across an edge is read by
+    /// its normal at the middle of the edge alone: one that overhangs only elsewhere is not seen.
     ///
     /// Each edge kept costs a unit, and one over `x` what the normal of a curved face across it costs.
     fn beside(
