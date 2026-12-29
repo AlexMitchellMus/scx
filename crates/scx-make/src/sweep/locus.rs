@@ -33,6 +33,7 @@ use scx_planar::Segment;
 use scx_planar::loop_corner::circles_cross;
 use scx_planar::sketch_geom::Circle;
 
+use crate::error::MakeError;
 use crate::frames::{G1_TANGENTS, Piece};
 
 /// How far past a side's end the locus may go on to leave the profile, in what the profile
@@ -43,6 +44,10 @@ const GOES_ON: f64 = 4.0;
 /// are opposite but for this (radians, the pin's `OPPOSED`): the joints of a smooth side may
 /// be out of tangent by as much.
 const OPPOSED: f64 = 1e-3;
+
+/// The most pairs of stretches two pieces are halved into to hold them apart ([`held_apart`]): a
+/// bound on work, not on the answer.
+const HALVINGS: usize = 4096;
 
 /// Two places of an outline nearer than this are one (mm, the pin's `NO_LENGTH`).
 const JOINED: f64 = 1e-9;
@@ -500,6 +505,194 @@ impl Mitre {
         self.ends_inside.is_none() && clear(a) && clear(b)
     }
 
+    /// The piece next to the corner on `side`.
+    fn piece(&self, side: Side) -> Option<&Step> {
+        let [before, after] = &self.locus.sides;
+        match side {
+            Side::Before => before.first(),
+            Side::After => after.first(),
+        }
+    }
+
+    /// How far along the piece next to the corner on `side`, a line carried on past its end by
+    /// `past`, what the cut leaves of it keeps to its own side, under a profile reaching `outer` to
+    /// the outside of the corner and `inner` to its inside.
+    ///
+    /// A point's own side is told by its levels, how far inside each of the two pieces it lies when
+    /// they are carried on along their lines and circles. A point `d >= 0` inside its own piece is there
+    /// where it is farther than `d` inside the other: the locus is where it is as far. One outside its
+    /// own piece is there where it is inside the other, or on its own side of the plane halving the
+    /// corner. A point of both pieces cannot be on both sides so told.
+    ///
+    /// Along the piece each level of the profile leaves the cut to its own side, and as the lines and
+    /// circles stand, over no more than half a turn, comes back at most once. So a place past the cut
+    /// where it is on its own side has it there all the way.
+    fn own_to(&self, side: Side, past: f64, (outer, inner): (f64, f64), zone: f64) -> Option<f64> {
+        let (a, b) = (self.piece(Side::Before)?, self.piece(Side::After)?);
+        let halving = (a.normals()[0] + b.normals()[0]).normalized()?.as_vec();
+        let (step, other) = match side {
+            Side::Before => (a, b),
+            Side::After => (b, a),
+        };
+        // the levels are the two pieces' own only where the cut stands on both
+        if self.locus.at(inner)?.0 != [0, 0] {
+            return Some(0.0);
+        }
+        let cut = self.taken(side, inner)?;
+        let own = halving.cross(step.ways[0]).signum();
+        let most = step.round.map_or(step.length + past, |r| {
+            step.length * (PI / r.turn.abs()).min(1.0)
+        });
+        let clear = 4.0 * zone;
+        // the level inside a circle seen from outside is least within a stretch of the profile, by no
+        // more than half its length for each point's own level and the other's
+        let bulges = other.round.is_some_and(|r| r.toward < 0.0);
+        let over = |from: f64, to: f64, left: &dyn Fn(f64, Vec2) -> f64, along: f64| {
+            let n = if bulges { SPLITS } else { 1 };
+            let part = (to - from) / f64::from(n);
+            let slack = if bulges { part } else { 0.0 };
+            (0..=n).all(|k| {
+                let d = from + part * f64::from(k);
+                left(d, step.place(along, d)) > clear + slack
+            })
+        };
+        let (mut held, mut both) = (0.0, false);
+        for k in 1..=PARTS {
+            let s = most * f64::from(k) / f64::from(PARTS);
+            let inside = s >= cut && over(0.0, inner, &|d, q| other.level(q) - d, s);
+            let beside = over(-outer, 0.0, &|_, q| other.level(q), s);
+            let before = [-outer, 0.0].iter().all(|&d| {
+                let q = step.place(s, d);
+                own * halving.cross(q) > clear
+            });
+            both |= before && beside;
+            if inside && (before || (both && beside)) {
+                held = s;
+            }
+        }
+        // (its last stretch may be no longer than a rounding)
+        let whole = step.length + if step.round.is_none() { past } else { 0.0 };
+        Some(if whole - held <= zone { whole } else { held })
+    }
+
+    /// Whether the two pieces next to the corner are shown to meet nowhere but on the cut, where
+    /// [`Self::apart`] does not say it: an arc that comes back over the plane, as of a half disc.
+    /// `outer` and `inner` are the profile's reach, `leads` how far the runs are swept straight on
+    /// past the corner and past the two pieces' far ends. `other` is the corner at which the same two
+    /// pieces meet again round a closed path, with the reach there.
+    ///
+    /// All of it is in the corner's plane: the profile is carried square to the path, so each piece
+    /// lies over its band there. What each cut leaves of the two on their own sides it parts
+    /// ([`Self::own_to`]). Every other two stretches of the two bands are held apart by the
+    /// distance between them ([`held_apart`]).
+    pub(super) fn meets_once(
+        &self,
+        reach: (f64, f64),
+        leads: [f64; 3],
+        other: Option<(&Self, (f64, f64))>,
+        zone: f64,
+        pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
+    ) -> Result<bool, MakeError> {
+        if self.ends_inside.is_some() || other.is_some_and(|(o, _)| o.ends_inside.is_some()) {
+            return Ok(false);
+        }
+        // four pieces to follow at most, each at so many places over so many levels
+        pay(4 * (PARTS * 2 * SPLITS) as usize)?;
+        let [near, before, after] = leads;
+        let (Some(a), Some(b)) = (
+            self.bands(Side::Before, (near, before), reach, other, zone),
+            self.bands(Side::After, (near, after), reach, other, zone),
+        ) else {
+            return Ok(false);
+        };
+        let (outer, inner) = reach;
+        for p in &a {
+            for q in &b {
+                let parted = p.own.iter().zip(q.own).any(|(&p, q)| p && q);
+                if !parted && !held_apart(p, q, (-outer, inner), zone, pay)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The piece on `side` and the straight runs on past its two ends, `near` and `far` long, in
+    /// stretches.
+    fn bands(
+        &self,
+        side: Side,
+        (near, far): (f64, f64),
+        reach: (f64, f64),
+        other: Option<(&Self, (f64, f64))>,
+        zone: f64,
+    ) -> Option<Vec<Band>> {
+        let step = *self.piece(side)?;
+        let length = step.length;
+        // into the other corner the piece runs out of this one
+        let back = match side {
+            Side::Before => Side::After,
+            Side::After => Side::Before,
+        };
+        let own = self.own_to(side, far, reach, zone)?;
+        // from the far end back
+        let from_far = match other {
+            Some((o, reach)) => {
+                if (o.piece(back)?.length - length).abs() > zone {
+                    return None;
+                }
+                Some(o.own_to(back, near, reach, zone)?)
+            }
+            None => None,
+        };
+        let back_to = from_far.map_or(f64::INFINITY, |s| length - s);
+        let mut at = [0.0, own.min(length), back_to.clamp(0.0, length), length];
+        at.sort_by(f64::total_cmp);
+        let mut out: Vec<Band> = at
+            .iter()
+            .zip(at.iter().skip(1))
+            .filter(|(s, t)| t > s)
+            .map(|(&from, &to)| Band {
+                step,
+                from,
+                to,
+                own: [to <= own, from >= back_to],
+            })
+            .collect();
+        // the run on past the corner lies outside it, up to the plane; an arc's past its far end is
+        // not told
+        let (way, line) = (step.ways[0], step.round.is_none());
+        let on = [
+            (
+                Step {
+                    from: step.from - way * near,
+                    to: step.from,
+                    ways: [way; 2],
+                    length: near,
+                    round: None,
+                    left: step.left,
+                },
+                [true, line && back_to <= -near],
+            ),
+            (
+                step.beyond(far),
+                [line && own >= length + far, other.is_some()],
+            ),
+        ];
+        // (a path that ends there goes on by nothing)
+        out.extend(
+            on.into_iter()
+                .filter(|(on, _)| on.length > 0.0)
+                .map(|(step, own)| Band {
+                    step,
+                    from: 0.0,
+                    to: step.length,
+                    own,
+                }),
+        );
+        Some(out)
+    }
+
     /// The outline of what the corner takes from the run along `side`, in the corner's frame
     /// ([`Corner::axes`]), counter-clockwise: everything nearer the other side, out to `outer`
     /// on the outside of the corner, where the run is swept on straight past it by `lead`. `None`
@@ -559,6 +752,82 @@ impl Mitre {
             Side::Before => joined(out.iter().rev().map(Segment::reversed).collect()),
         })
     }
+}
+
+/// At how many places along a piece it is asked whether it keeps to its own side of a corner.
+const PARTS: u32 = 64;
+
+/// Into how many parts the profile's levels are cut there beside an arc that bends away.
+const SPLITS: u32 = 16;
+
+/// A stretch of a [`Step`], and by corner whether it is on its own side there ([`Mitre::own_to`]).
+struct Band {
+    step: Step,
+    from: f64,
+    to: f64,
+    own: [bool; 2],
+}
+
+/// A part of a [`Band`]: from where to where along it, and between which levels.
+type Patch = [(f64, f64); 2];
+
+impl Band {
+    /// A disc that holds the part `p`: its middle, and how far that goes along the band and across.
+    fn disc(&self, [(s, t), (lo, hi)]: Patch) -> (Vec2, [f64; 2]) {
+        let grown = self.step.round.map_or(1.0, |r| {
+            [lo, hi]
+                .map(|d| (1.0 - r.toward * d / r.radius).abs())
+                .into_iter()
+                .fold(0.0, f64::max)
+        });
+        (
+            self.step.place(0.5 * (s + t), 0.5 * (lo + hi)),
+            [0.5 * (t - s) * grown, 0.5 * (hi - lo)],
+        )
+    }
+}
+
+/// Whether two bands between the `levels` are apart by more than the resolution, shown by discs about
+/// ever smaller parts of the two. No where they are not, or where that takes more than [`HALVINGS`].
+fn held_apart(
+    a: &Band,
+    b: &Band,
+    levels: (f64, f64),
+    zone: f64,
+    pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
+) -> Result<bool, MakeError> {
+    let clear = 4.0 * zone;
+    let mut left: Vec<[Patch; 2]> = vec![[[(a.from, a.to), levels], [(b.from, b.to), levels]]];
+    for _ in 0..HALVINGS {
+        let Some([p, q]) = left.pop() else {
+            return Ok(true);
+        };
+        pay(1)?;
+        let ((x, [ax, ay]), (y, [bx, by])) = (a.disc(p), b.disc(q));
+        let gap = (x - y).length();
+        if gap - ax - ay - bx - by > clear {
+            continue;
+        }
+        // (two points of the bands that near)
+        if gap.is_nan() || gap <= clear {
+            return Ok(false);
+        }
+        // the longest side of the two parts is halved
+        let halves = |(s, t): (f64, f64)| [(s, 0.5 * (s + t)), (0.5 * (s + t), t)];
+        let of = |[along, across]: Patch, by_length: bool| {
+            if by_length {
+                halves(along).map(|along| [along, across])
+            } else {
+                halves(across).map(|across| [along, across])
+            }
+        };
+        if ax.max(ay) >= bx.max(by) {
+            left.extend(of(p, ax >= ay).map(|p| [p, q]));
+        } else {
+            left.extend(of(q, bx >= by).map(|q| [p, q]));
+        }
+    }
+    Ok(false)
 }
 
 /// `segs` without those of no length, each starting where the one before it ends.
@@ -979,7 +1248,7 @@ mod tests {
     use scx_num::units::Resolution;
     use scx_num::vector3d::{Point3, UnitVec3};
 
-    use super::Corner;
+    use super::{Corner, HALVINGS, Mitre};
     use crate::frames::Piece;
 
     /// A line along `+x` into a right angle to the left, then an arc of radius 3 on by `degrees`,
@@ -1016,6 +1285,86 @@ mod tests {
             let mitre = c.unwrap().mitre(inner, [None, None], zone).unwrap();
             mitre.apart(1.0, inner, zone)
         })
+    }
+
+    /// The cut at a corner of `degrees` to the left at the origin between a line of `length` along
+    /// `+x` and an arc of `radius` turning `sweep` on to the left, the profile reaching 2 either way.
+    fn left_corner(length: f64, degrees: f64, (radius, sweep): (f64, f64)) -> Option<Mitre> {
+        let (sin, cos) = fmath::sin_cos(degrees * PI / 180.0);
+        let line = Piece::Line {
+            from: Point3::new(-length, 0.0, 0.0),
+            to: Point3::ORIGIN,
+        };
+        let arc = Piece::Arc {
+            centre: Point3::new(-sin * radius, cos * radius, 0.0),
+            axis: UnitVec3::Z,
+            start: Point3::ORIGIN,
+            angle: sweep,
+        };
+        let out = arc.tangents().unwrap().0;
+        let zone = Resolution::DEFAULT.zone().mm();
+        let ways = (UnitVec3::X, out);
+        let c = Corner::new(Point3::ORIGIN, ways, [line].iter(), [arc].iter(), zone)?;
+        c.mitre(2.0, [None, None], zone)
+    }
+
+    /// An arc that comes back over the plane halving the corner is apart from the line where it goes
+    /// by it farther off than the two bands are wide, or past its end; not where it runs into it, and
+    /// not where the bands overlap, though the middle lines stay apart. Half a circle
+    /// closed by its diameter is parted by the cuts at its two corners and the distance between them;
+    /// one so small that its bands touch, or a band turned aside there, is not.
+    #[test]
+    fn an_arc_that_comes_back_over_the_plane_is_apart_where_its_band_stays_clear() {
+        let zone = Resolution::DEFAULT.zone().mm();
+        let reach = (2.0, 2.0);
+        let once = |m: &Mitre, leads: [f64; 3], other: Option<&Mitre>| {
+            assert!(!m.apart(2.0, 2.0, zone));
+            let mut work = 0;
+            let other = other.map(|o| (o, reach));
+            let told = m.meets_once(reach, leads, other, zone, &mut |w| {
+                work += w;
+                Ok(())
+            });
+            assert!(work <= 16 * HALVINGS, "{work}");
+            told.unwrap()
+        };
+        // its highest place, `radius (1 - cos 30)` over the line, is where the line ends: 5.36, 4.05
+        // and 3.99
+        for (radius, clear) in [(40.0, true), (30.2, true), (29.8, false)] {
+            let m = left_corner(0.5 * radius, 150.0, (radius, 1.2)).unwrap();
+            assert_eq!(once(&m, [9.0, 0.0, 0.0], None), clear, "{radius}");
+        }
+        // an arc shorter than the profile is wide, all of it on its own side
+        let m = left_corner(20.0, 60.0, (3.0, 1.3)).unwrap();
+        assert!(once(&m, [1.3, 0.0, 0.0], None));
+        // it comes down through the line's way at 16 before the corner, on the line or past its end,
+        // or on the run swept on past that
+        for (length, past, clear) in [(20.0, 0.0, false), (11.0, 0.0, true), (11.0, 4.0, false)] {
+            let m = left_corner(length, 90.0, (8.0, 4.0)).unwrap();
+            assert_eq!(once(&m, [2.5, past, 0.0], None), clear, "{length} {past}");
+        }
+        // the half disc: its first corner, and its second in that corner's own axes
+        for (r, clear) in [(200.0, true), (8.0, true), (3.0, false)] {
+            let first = left_corner(2.0 * r, 90.0, (r, PI)).unwrap();
+            let o = Point3::ORIGIN;
+            let arc = Piece::Arc {
+                centre: Point3::new(0.0, r, 0.0),
+                axis: UnitVec3::Z,
+                start: Point3::new(0.0, 2.0 * r, 0.0),
+                angle: PI,
+            };
+            let line = Piece::Line {
+                from: o,
+                to: Point3::new(0.0, 2.0 * r, 0.0),
+            };
+            let ways = (UnitVec3::X, UnitVec3::Y);
+            let turned = Corner::new(o, ways, [arc].iter(), [line].iter(), zone);
+            let second = turned.unwrap().mitre(2.0, [None, None], zone).unwrap();
+            let leads = [2.5; 3];
+            assert_eq!(once(&first, leads, Some(&second)), clear, "{r}");
+            assert_eq!(once(&second, leads, Some(&first)), clear, "{r}");
+            assert!(!once(&first, leads, None), "{r}");
+        }
     }
 
     /// The locus of a line and an arc of radius `r` at a right angle is `d^2 / (2 sqrt(2) r)` off the

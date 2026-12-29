@@ -1869,14 +1869,19 @@ struct Located {
     /// The axis the path turns about there.
     axis: Vec3,
     mitre: locus::Mitre,
-    /// Whether the pieces either side are known to meet nowhere else ([`locus::Mitre::apart`]).
+    /// Whether the pieces either side are known to meet nowhere else ([`locus::Mitre::apart`],
+    /// [`locus::Mitre::meets_once`]).
     apart: bool,
+    /// The two pieces either side, and how far the runs are swept on past the corner and past the
+    /// far ends of the two.
+    beside: ([usize; 2], [f64; 3]),
     /// The frame of the outlines, `z` the corner's axis, and how high they stand along it.
     frame: Frame,
     height: f64,
     cuts: [Region; 2],
-    /// How far the profile reaches to the outside of the corner.
+    /// How far the profile reaches to the outside of the corner, and to its inside.
     outer: f64,
+    inner: f64,
 }
 
 impl Located {
@@ -2044,8 +2049,13 @@ fn located(
                 height: up + down + 2.0 * pad,
                 cuts,
                 outer,
+                inner,
                 axis,
                 apart,
+                beside: (
+                    [i.checked_sub(1).unwrap_or(pieces.len() - 1), i],
+                    [own, past[0], past[1]].map(|l| l.unwrap_or(0.0)),
+                ),
                 mitre,
             },
         );
@@ -2064,6 +2074,25 @@ fn located(
             .ends_inside
             .is_none_or(|e| ends.iter().any(|&(o, p)| o != k && p.distance(e) <= zone))
     });
+    // the pieces a corner's plane alone does not part, asked in the plane of the path
+    let by_pieces: BTreeMap<[usize; 2], usize> =
+        out.iter().map(|(&k, l)| (l.beside.0, k)).collect();
+    let mut once = Vec::new();
+    for (&k, l) in out.iter().filter(|(_, l)| !l.apart) {
+        let ([a, b], leads) = l.beside;
+        let other = by_pieces.get(&[b, a]).filter(|&&o| o != k);
+        let other = other.and_then(|o| out.get(o));
+        let other = other.map(|o| (&o.mitre, (o.outer, o.inner)));
+        let reach = (l.outer, l.inner);
+        if l.mitre.meets_once(reach, leads, other, zone, &mut pay)? {
+            once.push(k);
+        }
+    }
+    for k in once {
+        if let Some(l) = out.get_mut(&k) {
+            l.apart = true;
+        }
+    }
     Ok((out, on_plane))
 }
 
@@ -4994,9 +5023,14 @@ fn swept(
                 last.extend(&whole.end);
             }
         }
+        let mut told = BTreeSet::new();
         let outside = |i: usize| outside.get(i).map_or(&[][..], Vec::as_slice);
         for i in (0..n).filter(|&i| asked(i)) {
             let last = i.checked_sub(1).unwrap_or(n - 1);
+            // (round a closed path of two pieces both corners are between the same two)
+            if !told.insert((last.min(i), last.max(i))) {
+                continue;
+            }
             let of = (outside(last), outside(i));
             let met = crossing::Back::neighbours(&whole.body, (last, i), of, asks, cx.stop)?;
             if let Asked::Meet(_) = met {
