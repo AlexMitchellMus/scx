@@ -1203,13 +1203,31 @@ impl Offset {
 
     /// The point and first partials at `uv` read from `side`, enclosed (row `PF2951`): each
     /// interval holds the exact value, so its far end's distance from any reading bounds that
-    /// reading's error, rounding included. Each direction is read over the one-unit box on
-    /// its side of `uv` (inward at the net's edge): a box ending on a knot line holds its own
-    /// side's partials there ([`NurbsSurface::partials_over`]), so a break reads one piece.
-    /// Unplaced or placed alike (the placement is in the enclosure).
+    /// reading's error, rounding included. A direction is read at `uv` itself inside a span of a
+    /// net base, else over the one-unit box on its side of `uv` (inward at the net's edge): a box
+    /// ending on a knot line holds its own side's partials there
+    /// ([`NurbsSurface::partials_over`]), so a break reads one piece. Unplaced or placed alike
+    /// (the placement is in the enclosure).
     #[must_use]
     pub fn partials_enclosed(&self, uv: Point2, side: [Approach; 2]) -> SurfaceJet<[Ivl; 3], 1> {
-        let one = |t: f64, side: Approach, (lo, hi): (f64, f64)| {
+        // perf: off every knot of a net one piece holds the point, whose own enclosure lies in the
+        // one-unit box's and takes no Taylor sum over the box (PF12031).
+        let inside = |axis: ParamAxis, t: f64, flip: bool| {
+            let Surface::Nurbs(n) = &self.base else {
+                return false;
+            };
+            let t = if flip { -t } else { t };
+            let (knots, (lo, hi)) = (n.knots(axis), n.knot_vector(axis).ends());
+            let next = knots.partition_point(|&k| k < t);
+            self.poles.factors.is_empty()
+                && lo < t
+                && t < hi
+                && knots.get(next).is_some_and(|&k| k > t)
+        };
+        let one = |t: f64, side: Approach, (lo, hi): (f64, f64), inside: bool| {
+            if inside {
+                return Ivl::from(t);
+            }
             let above = match side {
                 Approach::Above => t < hi,
                 Approach::Below => t <= lo,
@@ -1221,9 +1239,20 @@ impl Offset {
             }
         };
         let (o, [su, sv]) = (self.over, side);
-        let u = one(uv.x, su, (o.x_min(), o.x_max()));
-        let v = one(uv.y, sv, (o.y_min(), o.y_max()));
-        BoxJet::partials(&self.def().jet::<3, 3, 2>(u, v))
+        let [fu, fv] = self.flip;
+        let u = one(
+            uv.x,
+            su,
+            (o.x_min(), o.x_max()),
+            inside(ParamAxis::U, uv.x, fu),
+        );
+        let v = one(
+            uv.y,
+            sv,
+            (o.y_min(), o.y_max()),
+            inside(ParamAxis::V, uv.y, fv),
+        );
+        BoxJet::partials(&self.def().jet::<2, 3, 2>(u, v))
     }
 
     /// A certified bound of the net's gap from the definition at the same parameters, over the
