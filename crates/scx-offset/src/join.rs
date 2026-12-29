@@ -712,14 +712,16 @@ fn looked(
     // A flat face that closes between others moved with it is taken out where it does, and the
     // move made in steps (row `PF10121`, `crate::between`). Read before the lens, whose deletion on
     // the body as given is no place such a move goes through.
+    let mut hairs = Vec::new();
     if join == Join::Extend && matches!(offsetting, Offsetting::Faces) {
         let (read, before) = (budget.used(), cx.scratch.charged());
-        let walked = crate::between::staged(body, own, asks, budget, cx);
+        let walked = crate::between::staged(body, own, asks, &mut hairs, budget, cx);
         // what it read by itself is noted as its steps' work is
         let noted = cx.scratch.charged() - before;
         cx.scratch
             .note_charged((budget.used() - read).saturating_sub(noted));
         if let Some(done) = walked? {
+            held(&hairs, asks, &done, budget, cx)?;
             return settled(done, budget).map(Gated::unpassed);
         }
     }
@@ -733,8 +735,23 @@ fn looked(
         |cx| joined_whole(body, own, asks, offsetting, join, cx),
         |g| Some(&g.done.report),
     )??;
+    held(&hairs, asks, &done, budget, cx)?;
     let done = settled(done, budget)?;
     Ok(Gated { done, passed })
+}
+
+/// [`crate::between::hairs_held`] on what was made, noted as the steps' work is; a refusal is noted by [`joined`].
+fn held(
+    hairs: &[FaceId],
+    asks: &[(FaceId, Length)],
+    made: &Done<Offset>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
+    let before = budget.used();
+    let read = crate::between::hairs_held(hairs, asks, made, budget, cx.stop);
+    cx.scratch.note_charged(budget.used() - before);
+    read.map(drop)
 }
 
 /// [`joined`] in one move: nothing closes on the way that the steps of `crate::between` take out.
@@ -937,7 +954,11 @@ fn resolved(
                     one_go(&pre.body, &rest, (rounds, since), offsetting, cx)?
                         .after(|done| pre.then(done))
                 };
-                made.done.report.closed = crate::used_up::closures(body, asks, &made.done);
+                let mut budget = cx.budget();
+                let (done, stop) = (&made.done, cx.stop);
+                let closed = crate::used_up::closures(body, asks, done, &mut budget, stop);
+                cx.scratch.note_unreported(budget.used());
+                made.done.report.closed = closed?;
                 made
             }
         };
@@ -2090,10 +2111,11 @@ fn solid(
 ) -> Result<Done<Offset>, OffsetError> {
     cx.metered(budget, |cx| gate(&mut brep, cx))?;
     within(budget)?;
-    let mut report = Report::empty(budget.used());
+    let mut report = Report::empty(0);
     report.warnings = warnings;
     let mut done = Done::new(brep, changes, report);
-    done.report.closed = crate::used_up::closures(body, asks, &done);
+    done.report.closed = crate::used_up::closures(body, asks, &done, budget, cx.stop)?;
+    done.report = done.report.plus_work(budget.used());
     Ok(done)
 }
 
