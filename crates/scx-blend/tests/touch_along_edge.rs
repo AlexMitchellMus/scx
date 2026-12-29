@@ -9,7 +9,8 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
-    clippy::panic
+    clippy::panic,
+    clippy::cast_precision_loss
 )]
 
 use core::f64::consts::PI;
@@ -18,7 +19,8 @@ use crate::sc::b3::{
     block, chamfer, close, edge_at, edges_at, fillet, full_clean, p3, round_ask, union, vol,
 };
 use scx_brep::{Brep, EdgeShape};
-use scx_num::vector3d::Point3;
+use scx_num::math::Affine;
+use scx_num::vector3d::{Point3, Vec3};
 
 const REL: f64 = 1e-9;
 
@@ -149,4 +151,37 @@ fn pockets_and_feet_that_touch_are_blended() {
     let posts = union(&blocks, &block([-5.0, -5.0, -4.0], [25.0, 25.0, 0.0]));
     let got = fillet(&posts, &foot, 1.0).unwrap();
     holds(&got, 5600.0 + 10.0 * ROUND, 9.0, "a post's foot");
+}
+
+/// Neither the split nor the join depends on how the body stands. The joined edge is the one it
+/// was, by its name, whichever block is rounded and in whichever order the two are asked.
+#[test]
+fn a_turned_body_keeps_its_shared_edge() {
+    let straight = union(&near(), &far(0.0, 10.0));
+    let line = edge_at(&straight, p3(10.0, 10.0, 5.0));
+    let tops = edges_at(&straight, &[TOP[0], p3(15.0, 10.0, 10.0)]);
+    for (at, axis, angle) in [
+        (Point3::ORIGIN, Vec3::X, 0.0),
+        (Point3::ORIGIN, Vec3::X, 0.645_771_8),
+        (p3(500.0, -300.0, 210.0), Vec3::new(-0.7, 0.2, 0.4), 1.234),
+    ] {
+        let turn = Affine::rotation(at, axis, angle).unwrap();
+        let body = crate::sc::b5::moved(&straight, &turn);
+        for picks in [vec![0], vec![1], vec![0, 1], vec![1, 0]] {
+            let what = format!("turned by {angle}, picks {picks:?}");
+            let asks: Vec<_> = (picks.iter().map(|&i| round_ask(vec![tops[i]], 1.0))).collect();
+            let got = crate::sc::b3::blend(&body, &asks).unwrap();
+            holds(&got, 2000.0 - 10.0 * picks.len() as f64 * ROUND, 9.0, &what);
+            assert_eq!(got.edge(line).unwrap().fins().len(), 4, "{what}");
+        }
+    }
+}
+
+/// A convex edge of one post and a concave one of the other ask for the shared edge to be split
+/// both ways: it is left whole, and the round that cannot be read there is refused.
+#[test]
+fn a_top_and_the_other_foot_leave_the_shared_edge_whole() {
+    let posts = union(&near(), &far(0.0, 10.0));
+    let posts = union(&posts, &block([-5.0, -5.0, -4.0], [25.0, 25.0, 0.0]));
+    assert!(fillet(&posts, &[TOP[0], p3(15.0, 10.0, 0.0)], 1.0).is_err());
 }

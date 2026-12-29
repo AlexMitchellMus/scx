@@ -6021,10 +6021,13 @@ pub(crate) fn blend_as(
     // an asked edge's end where the body touches itself, split by its fans first and joined
     // again after (row `PF1564`, the pin's `SplitBlendedVertexFans`)
     let split = crate::blended_fans::split(body, asks, cx)?;
-    let on = split.as_ref().map(|s| s.body.clone());
+    let (on, parted) = match split {
+        None => (None, None),
+        Some(s) => (Some(s.body), Some((s.changes, s.points, s.touches))),
+    };
     let body = on.as_ref().unwrap_or(body);
     let blended = blend_asked(body, asks, opts, earlier, cx);
-    let blended = match split {
+    let blended = match parted {
         None => blended,
         Some(s) => blended.and_then(|done| crate::blended_fans::join(s, done, cx)),
     };

@@ -366,7 +366,7 @@ fn one_shell(draft: &mut Draft, edge: EdgeId) -> Result<(), LocalError> {
         let faces: Vec<FaceId> = draft
             .faces()
             .filter(|f| f.record().sides.contains(&gone))
-            .map(|f| f.id())
+            .map(scx_brep::Face::id)
             .collect();
         for f in faces {
             for s in &mut draft.face_mut(f).ok_or_else(|| absent(f))?.sides {

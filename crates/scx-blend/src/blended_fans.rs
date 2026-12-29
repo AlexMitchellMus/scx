@@ -125,6 +125,8 @@ fn touching(
                 .or_insert_with(|| side.map(|s| (v, s)));
         }
     }
+    // perf: a read edge's faces and their bend, at a touch alone
+    cx.scratch.note_charged(budget.used());
     Ok((out.into_iter())
         .filter_map(|(e, at)| Some((e, at?)))
         .collect())
@@ -262,7 +264,7 @@ fn now(e: EdgeId, changes: &Changes, body: &Brep) -> Vec<EdgeId> {
 ///
 /// [`InsertError::Fans`] where a join is refused.
 pub(crate) fn join(
-    split: Split,
+    (before, points, touches): (Changes, Vec<Point3>, Vec<Touch>),
     blended: Blended,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
@@ -272,12 +274,6 @@ pub(crate) fn join(
         corners,
         ends: _,
     } = blended;
-    let Split {
-        changes: before,
-        points,
-        touches,
-        ..
-    } = split;
     let corners = crate::made_corner::traced(corners, &before);
     let mut body = done.body;
     let touches: Vec<(VertexId, Vec<EdgeId>)> = (touches.iter())
