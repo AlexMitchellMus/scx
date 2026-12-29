@@ -1,15 +1,16 @@
 // Written for solidcorex. Apache-2.0.
 //! A full round must consume every patch of the selected middle (issue 669).
 
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use core::f64::consts::FRAC_PI_2;
 
-use scx_blend::{BlendedFull, FullAsk, FullError, blend_full};
+use scx_blend::{BlendedFull, FullAsk, FullError, InsertError, blend_full};
 use scx_boolean::{Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
 use scx_num::vector3d::Vec3;
 use scx_surface::{Plane, Surface};
 
@@ -273,17 +274,116 @@ fn a_patch_left_out_inside_the_strip_is_not_taken_unasked() {
         })
         .collect();
     assert_eq!(inner.len(), 2);
+    // whether the half lies past the cut at 40
+    let past = |f: FaceId| {
+        s.face(f).unwrap().uses().any(|u| match u.edge().shape() {
+            EdgeShape::Curve { curve, interval } => curve.point(interval.mid()).x > 40.5,
+            EdgeShape::Collapsed => false,
+        })
+    };
     for face in inner {
         let mut less = ask.clone();
         less.middle.retain(|&f| f != face);
         for _ in 0..2 {
+            // the one past the cut is met by the edge builder before
             match run(&s, &less) {
                 Err(FullError::MiddleStays { face: told }) => assert_eq!(told, face),
-                // the edge builder may turn the disc's edge down before
-                Err(FullError::Blend(_)) => {}
+                Err(FullError::Blend(why))
+                    if past(face) && matches!(*why, InsertError::TooLarge { .. }) => {}
                 other => panic!("{face:?}: {:?}", other.map(|o| vol(&o.done.body))),
             }
             less.middle.reverse();
         }
     }
+}
+
+/// `ask` on `limit` units, and what the scratch says was charged.
+fn granted(b: &Brep, ask: &FullAsk, limit: u64) -> (Result<BlendedFull, FullError>, u64) {
+    let settings = Settings::new().with_budget(limit);
+    let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend_full(b, std::slice::from_ref(ask), &mut cx);
+    (out, scratch.charged())
+}
+
+/// Leaves out of the middle its panel at the end `x` of the strip.
+fn without_end(b: &Brep, ask: &FullAsk, x: f64) -> (FullAsk, FaceId) {
+    let at = |f: &FaceId| {
+        let mut uses = b.face(*f).unwrap().uses();
+        uses.any(|u| (u.edge().start().point().x - x).abs() < 1e-9)
+    };
+    let mut less = ask.clone();
+    let end = ask.middle.iter().copied().find(at).unwrap();
+    less.middle.retain(|&f| f != end);
+    (less, end)
+}
+
+/// The panel at one end of the strip is not named: the round stops at it and it stays. What is
+/// read of it after the round is built is in the report and in the scratch, and every short grant is
+/// told.
+#[test]
+fn a_panel_left_out_at_the_end_stays_and_its_last_look_is_reported() {
+    for groove in [false, true] {
+        let (b, plain) = shape(groove);
+        let (s, ask) = split(&b, &plain, &[across(-12.0), across(0.0)]);
+        for (x, long) in [(20.0, 20.0), (-20.0, 32.0)] {
+            let (less, end) = without_end(&s, &ask, x);
+            let (out, charged) = granted(&s, &less, u64::MAX);
+            let out = out.unwrap();
+            full_clean(&out.done.body, "an end left out");
+            assert!(out.done.body.face(end).is_some());
+            // a half disc of 5 for a flat 10 wide
+            let taken = (vol(&s) - vol(&out.done.body)).abs();
+            let want = (50.0 - 12.5 * core::f64::consts::PI) * long;
+            assert!((taken - want).abs() < 1e-6, "{groove} {x}: {taken} {want}");
+            // the edge builder charges a few units it does not report, as for one face named
+            let (t, ask) = split(&b, &plain, &[across(if x > 0.0 { 0.0 } else { -12.0 })]);
+            let (one, once) = granted(&t, &without_end(&t, &ask, x).0, u64::MAX);
+            let own = once - one.unwrap().done.report.work;
+            assert_eq!(out.done.report.work + own, charged, "{groove} {x}");
+            // the edge builder asks for more than it charges in the end
+            let kind = |limit| granted(&s, &less, limit).0.err().map(|e| e.kind());
+            let (mut short, mut need) = (0, 1 << 20);
+            while need - short > 1 {
+                let limit = u64::midpoint(short, need);
+                *(if kind(limit).is_none() {
+                    &mut need
+                } else {
+                    &mut short
+                }) = limit;
+            }
+            assert!(charged <= need, "{groove} {x}: {charged} {need}");
+            for limit in (0..need).step_by(7).chain([need - 1]) {
+                let told = Some(ErrorKind::Exhausted);
+                assert_eq!(kind(limit), told, "{groove} {x}: {limit} of {need}");
+            }
+        }
+    }
+}
+
+/// Twice the dividers are twice the reading, and edges elsewhere on the part are not read again
+/// for each.
+#[test]
+fn many_dividers_are_read_in_proportion() {
+    let work = |pits: u32, dividers: u32| {
+        let mut b = shape(false).0;
+        for i in 0..pits {
+            let x = -19.0 + 38.0 * f64::from(i) / f64::from(pits);
+            b = cut(&b, &block([x, -1.0, -1.0], [x + 1.0, 1.0, 2.0]));
+        }
+        let plain = between(&b, 20.0);
+        let place = |i: u32| -19.0 + 19.0 * f64::from(i) / f64::from(dividers);
+        let cuts: Vec<_> = (0..=dividers).map(|i| across(place(i))).collect();
+        let (s, ask) = split(&b, &plain, &cuts);
+        let (less, end) = without_end(&s, &ask, 20.0);
+        let out = run(&s, &less).unwrap();
+        assert!(out.done.body.face(end).is_some());
+        out.done.report.work
+    };
+    let [few, many] = [0, 6].map(|pits| {
+        let [a, b, c] = [8, 16, 32].map(|n| work(pits, n));
+        assert!(a < b && b < c && 4 * (c - b) <= 9 * (b - a), "{a} {b} {c}");
+        c - b
+    });
+    assert!(many <= few + few / 10, "{many} {few}");
 }

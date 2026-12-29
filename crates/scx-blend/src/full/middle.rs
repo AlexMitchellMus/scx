@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, FaceId, Refusal, UvSide};
+use scx_brep::{Brep, EdgeId, EntityChanges, FaceId, UvSide};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -64,26 +64,14 @@ pub(super) fn round(
     // A cut may reach a wall or an end, or end inside the middle at another cut.
     // Restore only the vertices the removed dividers left on the rim. A true
     // corner or a branch still there must stay. A joined edge keeps an input id.
-    let ends: BTreeSet<_> = merged
-        .changes
-        .edges
-        .removed
-        .iter()
-        .filter_map(|&e| body.edge(e))
-        .flat_map(scx_brep::Edge::ends)
-        .collect();
-    let mut draft = merged.body.edit();
-    for vertex in ends {
+    let mut ends = BTreeSet::new();
+    for &e in &merged.changes.edges.removed {
         pay(1, budget, cx.stop)?;
-        if draft.vertex(vertex).is_some() {
-            match draft.join_edges_at_anew(vertex, cx.doc) {
-                Ok(_) | Err(Refusal::NotACandidate | Refusal::Left(_)) => {}
-                Err(Refusal::Exhausted(x)) => return Err(FullError::Exhausted(x)),
-                Err(Refusal::Stopped) => return Err(FullError::Stopped),
-                Err(_) => return Err(FullError::NotPlaced),
-            }
-        }
+        ends.extend(body.edge(e).into_iter().flat_map(scx_brep::Edge::ends));
     }
+    let mut draft = merged.body.edit();
+    let _joined = draft.join_edges_among_anew(&ends, cx.doc, |n| pay(n, budget, cx.stop))?;
+    pay(merged.body.edges().len(), budget, cx.stop)?;
     let (whole, joins) = draft.finish(cx.doc).map_err(|_| FullError::NotPlaced)?;
     let changes = merged.changes.then(joins, &whole, |o| o);
     let faces = Named { sides, middle };
@@ -91,14 +79,30 @@ pub(super) fn round(
     let beside = left_out(&whole, faces, budget, cx.stop)?;
     let mut result = build_on(&whole, vec![round], None, Some(&panels), budget, cx)?;
     // One left out inside the strip is no opening: the round would take it unasked.
-    for face in beside {
-        pay(1, budget, cx.stop)?;
-        if result.done.changes.faces.kept(face).is_empty() {
-            return Err(FullError::MiddleStays { face });
-        }
+    if !beside.is_empty() {
+        let before = budget.used();
+        all_stay(&result.done.changes.faces, beside, budget, cx.stop)?;
+        result.book(budget.used() - before, cx);
     }
     result.done.changes = changes.then(result.done.changes, &result.done.body, |o| o);
     Ok(result)
+}
+
+/// That each of `beside` is still there after `changes`.
+fn all_stay(
+    changes: &EntityChanges<FaceId>,
+    beside: BTreeSet<FaceId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), FullError> {
+    let kept = changes.kept_index(|n| pay(n, budget, stop))?;
+    for face in beside {
+        pay(1, budget, stop)?;
+        if kept.of(face).next().is_none() {
+            return Err(FullError::MiddleStays { face });
+        }
+    }
+    Ok(())
 }
 
 /// The faces beside the joined middle that run on in its plane and were not named.
@@ -110,25 +114,28 @@ fn left_out(
 ) -> Result<BTreeSet<FaceId>, FullError> {
     let zone = whole.resolution().zone().mm();
     let top = Flat::read(whole, faces.middle)?;
+    let mut seen = BTreeSet::new();
     let mut out = BTreeSet::new();
     for edge in outlines(whole, faces.middle, budget, stop)?
         .into_iter()
         .flatten()
     {
-        let at = edge.start().point();
-        let Some(next) = across(&edge, faces.middle).filter(|f| !faces.sides.contains(f)) else {
+        // a neighbour is read once, however many edges it has along the middle
+        let Some(next) = across(&edge, faces.middle).filter(|&f| seen.insert(f)) else {
             continue;
         };
-        pay(
-            whole.face(next).map_or(0, |f| f.uses().count()),
-            budget,
-            stop,
-        )?;
-        let [low, high] = extent(whole, next, |p| (p - at).dot(top.out));
-        if low >= -zone
-            && high <= zone
-            && Flat::read(whole, next)
+        if faces.sides.contains(&next)
+            || !Flat::read(whole, next)
                 .is_ok_and(|f| f.out.dot(top.out) > 0.0 && f.out.cross(top.out).length() <= SMOOTH)
+        {
+            continue;
+        }
+        let at = edge.start().point();
+        let level = |p: Point3| (p - at).dot(top.out).abs() <= zone;
+        if outlines(whole, next, budget, stop)?
+            .into_iter()
+            .flatten()
+            .all(|e| level(e.start().point()) && level(e.end().point()))
         {
             out.insert(next);
         }
@@ -223,5 +230,157 @@ impl Panels<'_> {
             }
         }
         boundary.ok_or(FullError::NotPlaced)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+mod tests {
+    use super::*;
+    use scx_boolean::{Tool, split_faces};
+    use scx_brep::op::PlainCx;
+    use scx_brep::{Document, EdgeShape};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+    use scx_planar::{Region, Segment};
+    use scx_surface::Plane;
+    use scx_testkit::bodies::{Kind, generate, made};
+
+    /// A bar 20 long, 10 wide and 10 high, its top cut across at each of `cuts`.
+    fn bar(cuts: &[f64]) -> Brep {
+        let doc = Document::default();
+        let corners =
+            [[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [0.0, 10.0]].map(|[x, y]| Point2::new(x, y));
+        let sides = (0..4).map(|i| Segment::line(corners[i], corners[(i + 1) % 4]));
+        let region = Region::new(sides.collect(), Vec::new(), doc.resolution()).unwrap();
+        let span = made::Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+        let block = made::extrude(&region, &Frame::WORLD, span, &doc);
+        let block = block.unwrap().body;
+        let top = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.edge().start().point().z > 9.0);
+        let top = block.faces().find(top).unwrap().id();
+        let plane = |&x: &f64| {
+            let frame = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::X, Vec3::Y);
+            Surface::Plane(Plane::new(frame.unwrap()))
+        };
+        let cuts: Vec<Surface> = cuts.iter().map(plane).collect();
+        let tools: Vec<Tool<'_>> = cuts.iter().map(Tool::Surface).collect();
+        let mut plain = PlainCx::new();
+        let cut = split_faces(&block, &[top], &tools, &mut plain.cx(&doc));
+        cut.unwrap().body
+    }
+
+    /// The side face of the bar at `y`.
+    fn side(body: &Brep, y: f64) -> FaceId {
+        let on = |f: &scx_brep::Face<'_>| {
+            f.uses()
+                .all(|u| (u.edge().start().point().y - y).abs() < 1e-9)
+        };
+        body.faces().find(on).unwrap().id()
+    }
+
+    /// All that is paid for a round beside a panel left out is noted as charged, the last look
+    /// after it is built too.
+    #[test]
+    fn what_a_split_middle_pays_is_noted() {
+        let doc = Document::default();
+        let body = bar(&[4.0, 8.0]);
+        let named = |f: &scx_brep::Face<'_>| {
+            let mut ends = f.uses().map(|u| u.edge().start().point());
+            ends.all(|p| p.z > 9.0 && p.x < 8.0 + 1e-9)
+        };
+        let middle: Vec<FaceId> = body.faces().filter(named).map(scx_brep::Face::id).collect();
+        assert_eq!(middle.len(), 2);
+        let ask = FullAsk {
+            sides: [0.0, 10.0].map(|y| vec![side(&body, y)]),
+            middle,
+        };
+        let (mut plain, mut budget) = (PlainCx::new(), Budget::unlimited());
+        let done = round(
+            &body,
+            &ask,
+            FullError::NotPlaced,
+            &mut budget,
+            &mut plain.cx(&doc),
+        );
+        assert_eq!(done.unwrap().made.len(), 2);
+        assert_eq!(plain.charged(), budget.used());
+    }
+
+    /// A panel left out that has `pieces` edges along the middle is read once, not for each.
+    #[test]
+    fn a_neighbour_of_many_edges_is_read_once() {
+        let doc = Document::default();
+        let read = |pieces: u32| {
+            let mut body = bar(&[8.0]);
+            let across = |b: &Brep, y: f64| {
+                let on = |e: &scx_brep::Edge<'_>| {
+                    let ends = [e.start().point(), e.end().point()];
+                    ends.iter().all(|p| (p.x - 8.0).abs() < 1e-9 && p.z > 9.0)
+                        && (ends[0].y - y) * (ends[1].y - y) < 0.0
+                };
+                b.edges().find(on).unwrap().id()
+            };
+            for i in 1..pieces {
+                let y = 10.0 * f64::from(i) / f64::from(pieces);
+                let id = across(&body, y);
+                let e = body.edge(id).unwrap();
+                let EdgeShape::Curve { interval, .. } = e.shape() else {
+                    panic!("a curve")
+                };
+                let [from, to] = [e.start(), e.end()].map(|v| v.point().y);
+                let t = interval.min() + interval.length() * (y - from) / (to - from);
+                let mut draft = body.edit();
+                draft.split_edge(id, t).unwrap();
+                body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            }
+            let ends = body.edge(across(&body, 0.1)).unwrap();
+            let [middle, beside] = ends.fins().map(|f| f.face).collect::<Vec<_>>()[..] else {
+                panic!("two faces")
+            };
+            let faces = Named {
+                sides: [0.0, 10.0].map(|y| side(&body, y)),
+                middle,
+            };
+            let mut budget = Budget::unlimited();
+            let found = left_out(&body, faces, &mut budget, &Stop::new()).unwrap();
+            assert_eq!(found, BTreeSet::from([beside]));
+            let used = budget.used();
+            for limit in 0..used {
+                let short = left_out(&body, faces, &mut Budget::new(limit), &Stop::new());
+                assert!(matches!(short, Err(FullError::Exhausted(_))), "{limit}");
+            }
+            used
+        };
+        // an outline and four uses each, and the pieces: twice, for the two sides of them
+        assert_eq!([1, 16, 32].map(read), [10, 40, 72]);
+    }
+
+    /// The last look, after the round is built: a face gone is told, and a short grant and a stop
+    /// that come only then are too.
+    #[test]
+    fn a_grant_or_a_stop_that_ends_after_the_round_is_told() {
+        let body = generate(Kind::Block, 1, 1).unwrap().draft;
+        let ids: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        let mut changes = EntityChanges::default();
+        changes.removed.push(ids[0]);
+        let look = |faces: &[FaceId], limit, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let beside = faces.iter().copied().collect();
+            all_stay(&changes, beside, &mut budget, stop).map(|()| budget.used())
+        };
+        let free = Stop::new();
+        let used = look(&ids[1..], u64::MAX, &free).unwrap();
+        assert_eq!(used, ids.len() as u64);
+        assert_eq!(look(&ids[1..], used, &free), Ok(used));
+        for limit in 0..used {
+            let e = look(&ids[1..], limit, &free).unwrap_err();
+            assert!(matches!(e, FullError::Exhausted(_)), "{limit}: {e:?}");
+        }
+        let gone = FullError::MiddleStays { face: ids[0] };
+        assert_eq!(look(&ids, u64::MAX, &free), Err(gone));
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(look(&ids, u64::MAX, &stop), Err(FullError::Stopped));
     }
 }

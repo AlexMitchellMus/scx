@@ -228,6 +228,14 @@ impl MadeFull {
     }
 }
 
+impl BlendedFull {
+    /// Books `units` paid after the rounds were built, which [`build_on`] has not.
+    fn book(&mut self, units: u64, cx: &mut Cx<'_>) {
+        cx.scratch.note_charged(units);
+        self.done.report.work += units;
+    }
+}
+
 /// `body` with the middle face of each of `asks` replaced by the round of the ball that touches
 /// it and both its walls (the module docs), within `cx.doc`'s resolution.
 ///
