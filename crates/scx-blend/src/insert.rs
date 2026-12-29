@@ -22997,6 +22997,16 @@ struct Extension {
     both: bool,
 }
 
+/// What a new vertex is not taken for, however near ([`Insert::vertex_within`]).
+#[derive(Debug, Clone, Copy, Default)]
+struct NotOne {
+    /// The other end of a rail that never leaves the reach of its ends (row PF4846).
+    other_end: Option<VertexId>,
+    /// How a rail that is a whole rim runs on at its one vertex: another rim's, a foot of its own
+    /// along it ([`ring::one_foot`], row PF11782).
+    rim: Option<Vec3>,
+}
+
 /// A vertex made at an old vertex's corner, and the supports of the rails that end at it.
 struct NewVertex {
     at: VertexId,
@@ -23319,6 +23329,9 @@ struct Insert<'a> {
     /// The vertices made where a seam leaves the strip inside a rail (row `PF7074`): no other
     /// point is taken for one of them, however near.
     exit_verts: BTreeSet<VertexId>,
+    /// The vertices of the rails that are whole rims, each with its face and how the rim runs on there
+    /// (row PF11782).
+    rims: BTreeMap<VertexId, (FaceId, Vec3)>,
     /// Row `PF10807`: the vertices an opened line parted ([`taken`]).
     opened: Partners,
     /// The retries the edges made took on the way: a spoke traced by the general intersector
@@ -24271,6 +24284,7 @@ impl<'a> Insert<'a> {
             leave_ends: Vec::new(),
             seams_ended: Vec::new(),
             exit_verts: BTreeSet::new(),
+            rims: BTreeMap::new(),
             opened: partners(plan.opened()),
             retried: Vec::new(),
             stood: Vec::new(),
@@ -24733,7 +24747,7 @@ impl Insert<'_> {
                                     crest.point,
                                     Some(crest.support),
                                     Reach::Wide(crest.reach.min(self.reach)),
-                                    None,
+                                    NotOne::default(),
                                     budget,
                                 )?;
                                 if let Some(n) = self.verts.iter_mut().find(|n| n.id == q)
@@ -26477,6 +26491,14 @@ impl Insert<'_> {
                 cuts.sort_by(|a, b| a.0.t.total_cmp(&b.0.t));
                 // row PF2639: each end and cut of the rail is told apart from other new
                 // vertices by its run's bound there, not by the worst span of any run
+                let rim = closed
+                    .then(|| r.curve().tangent_dir(over.min(), Approach::Above))
+                    .flatten()
+                    .map(Vec3::from);
+                let own = NotOne {
+                    rim,
+                    other_end: None,
+                };
                 let first =
                     match self.valley_vertex(chain, f, 0, r.curve().point(over.min()), budget)? {
                         Some(id) => id,
@@ -26487,10 +26509,13 @@ impl Insert<'_> {
                             ends[0],
                             r.curve().point(over.min()),
                             self.end_reach(chain, f, (j, r), over.min(), is_piece),
-                            None,
+                            own,
                             budget,
                         )?,
                     };
+                if let Some(way) = rim {
+                    self.rims.entry(first).or_insert_with(|| (r.face(), way));
+                }
                 let mut inner = Vec::with_capacity(cuts.len());
                 for (cut, v, seam, owed) in cuts {
                     let Cut { t, gap, proved, .. } = cut;
@@ -26585,7 +26610,10 @@ impl Insert<'_> {
                             ends[1],
                             r.curve().point(over.max()),
                             self.end_reach(chain, f, (j, r), over.max(), is_piece),
-                            apart,
+                            NotOne {
+                                other_end: apart,
+                                rim: None,
+                            },
                             budget,
                         )?,
                     };
@@ -28760,7 +28788,7 @@ impl Insert<'_> {
         at: VertexId,
         p: Point3,
         reach: Reach,
-        apart: Option<VertexId>,
+        apart: NotOne,
         budget: &mut Budget,
     ) -> Result<VertexId, InsertError> {
         let face = f.rails().get(j).map(FaceRail::face);
@@ -32432,7 +32460,14 @@ impl Insert<'_> {
         face: Option<FaceId>,
         budget: &mut Budget,
     ) -> Result<VertexId, InsertError> {
-        self.vertex_within(at, p, face, Reach::Wide(self.reach), None, budget)
+        self.vertex_within(
+            at,
+            p,
+            face,
+            Reach::Wide(self.reach),
+            NotOne::default(),
+            budget,
+        )
     }
 
     /// [`Self::vertex_at`] telling points apart within `reach`. A new vertex `apart` from
@@ -32444,7 +32479,7 @@ impl Insert<'_> {
         p: Point3,
         face: Option<FaceId>,
         reach: Reach,
-        apart: Option<VertexId>,
+        apart: NotOne,
         budget: &mut Budget,
     ) -> Result<VertexId, InsertError> {
         let whole = self.reach;
@@ -32474,8 +32509,17 @@ impl Insert<'_> {
             [at, across],
             &self.opened,
             |id| self.exit_verts.contains(&id),
-            apart,
-            |n| Some((n.point - p).length()).filter(|&d| within(n, d)),
+            apart.other_end,
+            |n| {
+                let d = Some((n.point - p).length()).filter(|&d| within(n, d))?;
+                let other = apart.rim.and_then(|way| {
+                    let &(on, its) = self.rims.get(&n.id)?;
+                    (n.at != at && Some(on) == face).then_some([Some(way), Some(its)])
+                });
+                other
+                    .is_none_or(|ways| ring::one_foot([p, n.point], ways, whole, self.res))
+                    .then_some(d)
+            },
             |work| {
                 stop.check().map_err(|_| InsertError::Stopped)?;
                 Ok(budget.charge(work as u64)?)
@@ -32547,7 +32591,7 @@ impl Insert<'_> {
         if own {
             self.exit_vertex(at, p, face)
         } else {
-            self.vertex_within(at, p, Some(face), reach, None, budget)
+            self.vertex_within(at, p, Some(face), reach, NotOne::default(), budget)
         }
     }
 
@@ -39298,7 +39342,15 @@ impl Insert<'_> {
                     ] => not_told(ca, cb, self.reach),
                     _ => 0.0,
                 };
-                if !((pa - pb).length() <= self.reach + more) {
+                let ways = [(a, rims[0]), (b, rims[1])].map(|(v, rim)| match rim {
+                    Some(EdgeShape::Curve { curve, interval }) => {
+                        ring::ways_of(&[(curve, *interval, [v, v])])
+                            .remove(&v)
+                            .flatten()
+                    }
+                    _ => None,
+                });
+                if !ring::one_foot([pa, pb], ways, self.reach + more, self.res) {
                     self.arc_ring(face, corners, touched, new_edges, &mut made, budget)?;
                     // Already proved a ring of no width. If the pieces did not match,
                     // leaving the face standing is not an option.

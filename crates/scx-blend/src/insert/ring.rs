@@ -12,12 +12,14 @@ use scx_brep::{Draft, EdgeId, EdgeShape, FaceId, FaceRecord, LoopRecord, VertexI
 use scx_curve::circle_gap::circle_on_arc;
 use scx_curve::{Circle, Curve, Inversion};
 use scx_num::budget::{Budget, Stop};
+use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::Resolution;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::pcurve_of;
 
 use super::{InsertError, along_within, inside, invert_on, not_told, round_holds, same_circle};
@@ -391,6 +393,12 @@ impl<'a> RingReader<'a> {
         self.pay(arcs, budget)?;
         let mut merges = Vec::new();
         let mut olds = ends_of(old);
+        // read as the sides came: a merge moves no curve
+        let ways = [&*new, &*old].map(|side| {
+            let side: Vec<_> = side.iter().map(|x| (x.curve, x.over, x.ends)).collect();
+            ways_of(&side)
+        });
+        let [news_way, olds_way] = ways;
         for v in ends_of(new) {
             if olds.binary_search(&v).is_ok() {
                 continue;
@@ -401,7 +409,12 @@ impl<'a> RingReader<'a> {
             let mut one = None;
             for &w in &olds {
                 self.pay(1, budget)?;
-                if self.point(w).is_some_and(|p| (p - at).length() <= within) {
+                let ways =
+                    [(&news_way, v), (&olds_way, w)].map(|(x, v)| x.get(&v).copied().flatten());
+                if self
+                    .point(w)
+                    .is_some_and(|p| one_foot([at, p], ways, within, self.res))
+                {
                     one = Some(w);
                     break;
                 }
@@ -607,6 +620,57 @@ fn one_axis(a: &Circle, b: &Circle) -> bool {
         && (p - q).cross(z).length() <= rounding_of_copies(far).mm()
 }
 
+/// Which way a rim runs on through each of its vertices, a unit vector; `None` where it turns there.
+/// The rim's edges are given by their curves, runs and ends.
+pub(super) fn ways_of(
+    side: &[(&Curve, Extent1d, [VertexId; 2])],
+) -> BTreeMap<VertexId, Option<Vec3>> {
+    let mut ways: BTreeMap<VertexId, Option<Vec3>> = BTreeMap::new();
+    for (curve, over, ends) in side {
+        let at = [(over.min(), Approach::Above), (over.max(), Approach::Below)];
+        for (&v, (t, from)) in ends.iter().zip(at) {
+            let way = curve.tangent_dir(t, from).map(Vec3::from);
+            ways.entry(v)
+                .and_modify(|had| {
+                    *had = had
+                        .filter(|a| way.is_some_and(|b| a.is_parallel_to(b, PARALLEL_ANGLE_RAD)));
+                })
+                .or_insert(way);
+        }
+    }
+    ways
+}
+
+/// Whether the feet `at` of two seams on a ring's two rims are one point of the one rim that is left
+/// (row `PF11782`), `ways` how each rim runs on there ([`ways_of`]), the rims one `within` that.
+///
+/// The rims are one within the reach, which is more than the resolution: across the rim the feet may be
+/// the ring's width apart and are one point still. Along it they are two places as any two are, the
+/// resolution or more apart, and only two nearer than that are one. One vertex for both ends a seam
+/// beside the ruling its wall closes on, and a wall closes on no more than the resolution. What the
+/// rounding of the stored coordinates may take off counts for two: an edge that much short of the
+/// resolution still stands. At a corner of either rim there is no along: one ball says.
+pub(super) fn one_foot(
+    at: [Point3; 2],
+    ways: [Option<Vec3>; 2],
+    within: f64,
+    res: Resolution,
+) -> bool {
+    let [p, q] = at;
+    let apart = q - p;
+    let [Some(a), Some(b)] = ways else {
+        return apart.length() <= within;
+    };
+    let far = [p.x, p.y, p.z, q.x, q.y, q.z]
+        .into_iter()
+        .fold(0.0, |far: f64, x| far.max(x.abs()));
+    let least = res.zone().mm() - rounding_of_copies(far).mm();
+    [a, b].iter().any(|way| {
+        let along = apart.dot(*way);
+        along.abs() < least && (apart - *way * along).length() <= within
+    })
+}
+
 /// The ends of `side`, each once.
 fn ends_of(side: &[Arc<'_>]) -> Vec<VertexId> {
     let mut ends: Vec<VertexId> = side.iter().flat_map(|x| x.ends).collect();
@@ -648,7 +712,6 @@ pub(super) mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector2d::{Point2, Vec2};
-    use scx_num::vector3d::Vec3;
     use scx_surface::{Plane, Surface, Torus};
 
     use super::*;
@@ -928,5 +991,69 @@ pub(super) mod tests {
                 assert_eq!(taken.pairs.len(), 2, "{new} {clear}");
             }
         }
+    }
+
+    /// Row `PF11782`: along the rim two feet are two from the resolution on, the resolution itself and
+    /// what rounding takes off it included; across it the ring's width says nothing. At a corner there is
+    /// no along.
+    #[test]
+    fn two_feet_are_told_apart_along_the_rim_alone() {
+        let res = Resolution::default();
+        let x = Some(Vec3::new(1.0, 0.0, 0.0));
+        let feet = |far: f64, along: f64, across: f64, ways| {
+            let p = Point3::new(far, 0.0, 0.0);
+            !one_foot([p, Point3::new(far + along, across, 0.0)], ways, 2e-5, res)
+        };
+        for (along, two) in [
+            (0.0, false),
+            (9.9e-6, false),
+            (1e-5, true),
+            (1.1e-5, true),
+            (2e-5, true),
+        ] {
+            for along in [along, -along] {
+                for across in [0.0, 1.9e-5] {
+                    assert_eq!(feet(0.0, along, across, [x; 2]), two, "{along} {across}");
+                }
+                assert!(!feet(0.0, along, 0.0, [x, None]), "{along}");
+                // the sum there is rounded to steps of 1.5e-11
+                assert_eq!(feet(1e5, along, 0.0, [x; 2]), two, "{along} far out");
+            }
+        }
+    }
+
+    /// Two edges that run on through a vertex, whichever way each is stored, give the rim its way
+    /// there; two that turn give none.
+    #[test]
+    fn a_rim_has_no_way_at_a_corner() {
+        let mut draft = Draft::new();
+        let mut vertex = |x: f64, y: f64| {
+            let p = Point3::new(x, y, 0.0);
+            draft.add_vertex(VertexRecord::new(p)).unwrap()
+        };
+        let [a, b, c, d] = [
+            vertex(0.0, 0.0),
+            vertex(1.0, 0.0),
+            vertex(2.0, 0.0),
+            vertex(2.0, 1.0),
+        ];
+        let line = |from: [f64; 2], way: [f64; 2]| {
+            let at = Point3::new(from[0], from[1], 0.0);
+            Curve::Line(Line::new(at, Vec3::new(way[0], way[1], 0.0)).unwrap())
+        };
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let curves = [
+            line([0.0, 0.0], [1.0, 0.0]),
+            line([2.0, 0.0], [-1.0, 0.0]),
+            line([2.0, 0.0], [0.0, 1.0]),
+        ];
+        let side = [
+            (&curves[0], over, [a, b]),
+            (&curves[1], over, [c, b]),
+            (&curves[2], over, [c, d]),
+        ];
+        let ways = ways_of(&side);
+        assert!(ways[&b].is_some_and(|w| w.x.abs() == 1.0));
+        assert_eq!(ways[&c], None);
     }
 }
