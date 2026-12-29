@@ -178292,3 +178292,10 @@ place of the floor) and what the order of the parts can change.
 - The lists of ends are read once, each entry paid for with the stop asked, repeats too, and so is the walk that looks for the tip; an empty tip costs nothing. A face named as start and as far cap is refused (`StartIsFar`). `StraightWall::planes` refuses the sizes `straight_wall` refuses, but knows no resolution: there a size need only be above nothing.
 - Tests: scx-prismatic `straight_wall.rs`: ribs leaning by 0, 5, 30, 60, 80 and 89 degrees either way onto a slab, a slope, a round and two solids, and between two walls under a roof; webs leaning across their thickness; plain and drafted by 2 degrees either way; both proof modes; moved, turned and on NURBS images; volumes from the sizes.
 - sampled: none new. retries: none. slow-downs: the lists and the prism's faces are charged to the operation's one grant, so its counted work is higher by their number; the edges' lineage is carried only for a prism with a tip.
+
+## PF11642 as built (2026-12-29), part 1: an offset's move with its end
+
+Written from the maths for a sketch's Offset; solidcore's own source was read for the question alone.
+
+- **Moved end** (`scx_curve::offset_moved_end`). `moved_end_bound` bounds, at every parameter, how far the offset of a Bezier piece moves when its first or last control point goes to a new place: the shift's share, and the turn of the normal from the sine of the tangent's turn. Outward rounded from the exact difference of the two places. The piece, before and after, has to run on with its offset (`offset::hermite`'s proof, asked for a speed above zero), else it is refused by name; so is a move that is not small beside the piece, and a piece of a degree above 28, which the proof has no whole weights for, before any point is read.
+- Tests: scx-curve `tests/moved_end.rs` (closed forms, 900 moves against a dense walk of both offsets). sampled: none. retries: none. slow-downs: none (a new call).
