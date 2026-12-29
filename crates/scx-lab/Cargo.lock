@@ -407,6 +407,7 @@ dependencies = [
  "scx-record",
  "scx-ssi",
  "scx-step",
+ "scx-stitch",
  "scx-surface",
  "scx-taper",
 ]

@@ -510,6 +510,10 @@ scx step_edge_pocket one_span
 scx step_edge_pocket slot
 scx tapered_stadium fillet1_raised_1e_3_nurbs
 scx tapered_stadium pieces
+scx thicken_crossed_ribs crossed
+scx thicken_crossed_ribs crossed_nurbs
+scx thicken_floor_with_rib tee
+scx thicken_floor_with_rib tee_nurbs
 scx tilted_notch design
 scx tilted_notch other_lean
 scx torus_box_corner fold_15_75_r_1_5
