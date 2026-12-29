@@ -573,6 +573,32 @@ fn a_bar_round_a_half_disc_keeps_what_lies_inside_its_corners() {
     right(&half_disc(30.0), true, Shape::Bar(-4.0, 14.0, 3.0));
 }
 
+/// A half disc of radius 1 under a bar 0.4 to either side has one plan at every height, whichever
+/// piece the sweep starts at. Outside, half a disc of radius 1.4 over a strip of 2.8 by 0.4; inside,
+/// what a disc of radius 0.6 has past `y = 0.4` is left out. Cut on the planes it came to 4.015670
+/// at height 1 and to 200 times 4.011060 at 200, the end of a cutting box left in the body.
+#[test]
+fn a_bar_round_a_small_half_disc_has_one_plan_at_every_height() {
+    let left = 0.36 * fmath::acos(2.0 / 3.0) - 0.4 * 0.2_f64.sqrt();
+    let plan = FRAC_PI_2 * 1.96 + 2.8 * 0.4 - left;
+    let mut from_the_arc = half_disc(1.0);
+    from_the_arc.rotate_left(2);
+    for path in [half_disc(1.0), from_the_arc] {
+        for height in [1.0, 200.0] {
+            for proofs in MODES {
+                let b = built(&path, true, Shape::Bar(-0.4, 0.4, height), proofs).unwrap();
+                assert_eq!(b.found, "", "{proofs:?} {path:?} {height}");
+                let off = (b.volume / height - plan).abs();
+                assert!(
+                    off < 1e-9 * plan,
+                    "{proofs:?} {path:?} {height}: {}",
+                    b.volume
+                );
+            }
+        }
+    }
+}
+
 /// A round profile outside the path that only touches it: the plane is exact there, and the
 /// rounding of its reach, some 1e-15 inside, is no ground to refuse the corner.
 #[test]
