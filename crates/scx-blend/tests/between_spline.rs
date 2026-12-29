@@ -10,7 +10,7 @@ use scx_base::error::ErrorKind;
 use scx_blend::{BetweenError, MadeBlend, blend_between};
 use scx_bodyq::{nurbs_twin, nurbs_twin_of};
 use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId, Located};
+use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_num::vector3d::Vec3;
@@ -193,16 +193,18 @@ fn both_actual_contacts_between_the_ends_are_inside_the_reported_bounds() {
 }
 
 #[test]
-fn failed_refinement_names_the_wall_and_the_allowance() {
+fn a_ball_that_does_not_reach_across_is_too_small() {
+    // the walls stand 4.5 apart at y = 0
     let (b, ids) = profiles();
-    let e = refused(&b, &[ask(ids.map(|id| vec![id]), 1.0)]);
-    let BetweenError::Contact { face, limit } = e else {
-        panic!("{e:?}")
-    };
-    assert!(ids.contains(&face));
-    assert_eq!(limit, b.resolution().approx());
-    assert_eq!(e.loci(), face.loci());
-    assert!(e.to_string().contains("contact"));
+    for r in [1.0, 2.249] {
+        for ids in [ids, [ids[1], ids[0]]] {
+            let e = refused(&b, &[ask(ids.map(|id| vec![id]), r)]);
+            let BetweenError::TooSmall { ask: 0, gap, .. } = e else {
+                panic!("{r}: {e:?}")
+            };
+            assert!((gap.mm() - 4.5).abs() < 1e-9, "{gap:?}");
+        }
+    }
 }
 
 #[test]
@@ -220,4 +222,35 @@ fn proof_shares_the_operations_budget_and_stop() {
     assert_eq!(within(&stop), ErrorKind::Exhausted);
     stop.set();
     assert_eq!(within(&stop), ErrorKind::Cancelled);
+}
+
+/// The ball touches at `(g(y), y)` and stands at `(0, y + g g')` with the radius
+/// `g sqrt(1 + g'^2)`: it closes the gap where that height is more than the radius.
+#[test]
+fn the_same_walls_over_the_sizes_they_take() {
+    let (b, ids) = profiles();
+    let g = |y: f64| 2.25 + 7.0 * y * y / 72.0 + fmath::powi(y, 4) / 5184.0;
+    let slope = |y: f64| 7.0 * y / 36.0 + fmath::powi(y, 3) / 1296.0;
+    for y in [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 8.9] {
+        let r = g(y) * fmath::hypot(1.0, slope(y));
+        let deep = y + g(y) * slope(y);
+        let request = ask(ids.map(|id| vec![id]), r);
+        if deep <= r {
+            let e = refused(&b, &[request]);
+            assert!(matches!(e, BetweenError::RollsThrough { .. }), "{y}: {e:?}");
+            continue;
+        }
+        let out = run(&b, &[request]).unwrap();
+        full_clean(out.body(), "a size");
+        // over a quarter: under the wall, and the triangle to the centre less the ball's sector
+        let under = 2.25 * y + 7.0 * fmath::powi(y, 3) / 216.0 + fmath::powi(y, 5) / 25920.0;
+        let angle = fmath::atan2(1.0, slope(y));
+        let area = under + 0.5 * g(y) * (deep - y) - 0.5 * r * r * angle;
+        close(
+            vol(out.body()) - vol(&b),
+            120.0 * area,
+            1e-6,
+            &format!("{y}"),
+        );
+    }
 }

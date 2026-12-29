@@ -11,6 +11,7 @@ use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Hull3d;
 use scx_num::frame::Sense;
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
@@ -195,6 +196,47 @@ fn crossing(
     Err(contact(a.face.id(), cx))
 }
 
+/// The distance between the two walls, where a chord square to both is found within them. Each
+/// wall is convex towards the other, so it lies behind its tangent at the chord's end: the two
+/// parallel tangents hold the walls apart by the chord's whole length.
+fn across(
+    [a, b]: &[WallFace<'_>; 2],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<f64>, BetweenError> {
+    let mid = |w: &WallFace<'_>| w.rim.domain().mid();
+    let (mut u, mut v) = (mid(a), mid(b));
+    for _ in 0..32 {
+        cx.stop.check()?;
+        budget.charge(2).map_err(BetweenError::Exhausted)?;
+        let at = |w: &WallFace<'_>, t| w.rim.derivs::<3>(t, Approach::Above).ok();
+        let (Some(p), Some(q)) = (at(a, u), at(b, v)) else {
+            return Ok(None);
+        };
+        let ([p, d, dd], [q, e, ee]) = (p.map(Vec3::from_array), q.map(Vec3::from_array));
+        let chord = q - p;
+        // both vanish where the chord is square to the walls
+        let (f, g) = (chord.dot(d), chord.dot(e));
+        let long = chord.length();
+        if f.abs() <= 1e-12 * long * d.length() && g.abs() <= 1e-12 * long * e.length() {
+            return Ok(Some(long));
+        }
+        let (fu, fv) = (chord.dot(dd) - d.dot(d), e.dot(d));
+        let (gu, gv) = (-d.dot(e), chord.dot(ee) + e.dot(e));
+        let det = fu * gv - fv * gu;
+        let within = |w: &WallFace<'_>, t: f64, change: f64| {
+            let domain = w.rim.domain();
+            t + change.clamp((domain.min() - t) * 0.5, (domain.max() - t) * 0.5)
+        };
+        let (du, dv) = ((fv * g - gv * f) / det, (gu * f - fu * g) / det);
+        if !du.is_finite() || !dv.is_finite() {
+            return Ok(None);
+        }
+        (u, v) = (within(a, u, du), within(b, v, dv));
+    }
+    Ok(None)
+}
+
 /// The portion added is inside the hull of the trimmed rims and the two
 /// minor arcs. Each arc lies inside the triangle of its endpoints and the
 /// intersection of their tangents. Refuse even a possible obstruction.
@@ -286,17 +328,17 @@ pub(super) fn fill(
         .as_vec();
     let x = y.cross(a.up);
     let at = a.at(span.min());
-    let across = |p: &[f64; 3]| (Point3::from_array(*p) - at).dot(x);
+    let along_x = |p: &[f64; 3]| (Point3::from_array(*p) - at).dot(x);
     let gap_width = b
         .rim
         .points()
         .iter()
-        .map(across)
+        .map(along_x)
         .fold(f64::INFINITY, f64::min)
         - a.rim
             .points()
             .iter()
-            .map(across)
+            .map(along_x)
             .fold(f64::NEG_INFINITY, f64::max);
     if a.ends[0] != b.ends[0]
         || a.ends[1] == b.ends[1]
@@ -318,6 +360,16 @@ pub(super) fn fill(
         cx.stop,
     )?;
     let r = radius(asks, ask);
+    // no centre is as far from both walls as a ball that does not reach across
+    if let Some(gap) = across(&walls, budget, cx)?
+        && 2.0 * r <= gap
+    {
+        return Err(BetweenError::TooSmall {
+            ask,
+            gap: Length::from_mm(gap),
+            fits: None,
+        });
+    }
     let rounds = [
         crossing(&walls, r, 0.8, budget, cx)?,
         crossing(&walls, r, 0.2, budget, cx)?,
