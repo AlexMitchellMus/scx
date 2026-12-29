@@ -5329,11 +5329,34 @@ fn on_face(
         None
     };
     let clear = past == Some(SeamPast::Clear);
+    // PF10947: `seam_past` leaves walls that lean by no more than a hundredth to what is read of them here. Such a seam
+    // over the neck of the section is cut too where each branch crosses it, farther apart than the reach.
+    // perf: once per seam of a cylinder with a touch on another that leans so little: arithmetic on the two frames.
+    // A seam has two fins, both of its one face; an open edge has one. No radial list is walked.
+    let mut fins = ed.fins();
+    let slight_wall = match (line_touches, fins.len(), fins.next(), fins.next()) {
+        (true, 2, Some(x), Some(y)) if x.face == y.face => (ops.of(side).face(x.face))
+            .filter(|g| crate::own_crossing::lean_slightly(g.surface(), fc.surface())),
+        _ => None,
+    };
+    let seam_crossed = |t: f64| {
+        slight_wall
+            .and_then(|g| Some((g.surface(), g.uv_box()?)))
+            .is_some_and(|(wall, over)| {
+                scx_ssi::analytic::seam_crossed(
+                    (wall, &over),
+                    (fc.surface(), &uv_box),
+                    [acc, face_acc].map(Option::unwrap_or_default),
+                    ops.a.resolution(),
+                    curve.point(t),
+                )
+            })
+    };
     let cylinder_crossings = |t: f64| -> Option<[f64; 2]> {
         let (Curve::Line(l), Surface::Cylinder(k)) = (curve, fc.surface()) else {
             return None;
         };
-        if !planes_cross && !matches!(past, Some(SeamPast::Cuts { .. })) {
+        if !planes_cross && !matches!(past, Some(SeamPast::Cuts { .. })) && !seam_crossed(t) {
             return None;
         }
         if let Some(SeamPast::Cuts { at: Some(at), .. }) = past {

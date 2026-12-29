@@ -652,3 +652,40 @@ fn two_seams_that_cross_the_section_at_one_point_are_cut_there() {
         }
     }
 }
+
+/// PF9974: two rods of radius 2, 20 long, across each other at half a degree, the second a hair higher, both seams on
+/// top. The first's seam dips through the second between two crossings, 0.23 mm out at 1e-6, and is cut at both. Read
+/// as one touch the cut was refused, `the pcurve writer refused a traced loop`. The volume of what is left of the
+/// first is the integral of the two walls' strips over the height.
+#[test]
+fn a_seam_over_the_neck_of_rods_at_half_a_degree_is_cut_at_both_crossings() {
+    let mm = Length::from_mm;
+    let rod = |along: Vec3, z: f64| {
+        let start = Point3::new(0.0, 0.0, z) - along * 10.0;
+        let frame = Frame::new(start, along, Vec3::Z).unwrap();
+        let made = cylinder(&frame, mm(2.0), mm(20.0), &Document::default());
+        made.unwrap().body
+    };
+    let (s, c) = fmath::sin_cos(0.5_f64.to_radians());
+    let a = rod(Vec3::X, 0.0);
+    for (e, want) in [
+        (1e-6, 3.574_193_3),
+        (2.5e-6, 3.574_193_3),
+        (9e-6, 3.574_193_7),
+    ] {
+        let b = rod(Vec3::new(c, s, 0.0), e);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("{e:e} higher, {proofs:?}");
+            let body = with(proofs, |cx| boolean(&a, &b, BooleanOp::Subtract, cx))
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                .body;
+            let found = with(Proofs::Prove, |cx| check(&body, cx, Scope::Full)).unwrap();
+            assert!(found.is_clean(), "{what}: {found:?}");
+            let mut budget = Budget::unlimited();
+            let to = RelAccuracy::new(1e-9).unwrap();
+            let v = volume(&body, to, &mut Scratch::new(), &mut budget, &Stop::new());
+            let v = v.unwrap_or_else(|e| panic!("{what}: {e:?}")).value;
+            assert!((v - want).abs() < 2e-7, "{what}: {v} against {want}");
+        }
+    }
+}

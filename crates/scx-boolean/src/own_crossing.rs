@@ -2056,6 +2056,16 @@ fn far_along(span: Extent1d) -> f64 {
     span.min().abs().max(span.max().abs())
 }
 
+/// Whether `x` and `y` are cylinders that lean to each other by no more than [`NEARLY_ALONG`], whose seams
+/// [`OwnCrossings::seam_past`] does not read.
+pub(crate) fn lean_slightly(x: &Surface, y: &Surface) -> bool {
+    let (Surface::Cylinder(x), Surface::Cylinder(y)) = (x, y) else {
+        return false;
+    };
+    let [z, w] = [x, y].map(|c| c.frame().z().as_vec());
+    z.cross(w).length() <= NEARLY_ALONG
+}
+
 /// Whether `x` and `y` are cylinders on nearly one axis: the axes lean to each other by no more than
 /// [`NEARLY_ALONG`], each wall's origin inside the other. Two that lie side by side, or that graze from
 /// outside, are none.
