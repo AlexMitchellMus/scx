@@ -15,7 +15,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, EdgeLaw, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -25,7 +25,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::Section;
+use scx_surface::blend::{LawRound, Measure, Section};
 use scx_testkit::bodies::made;
 
 const HIGH: f64 = 6.0;
@@ -143,17 +143,19 @@ fn uprights(b: &Brep, opening: Opening) -> Vec<EdgeId> {
         Opening::Pocket => HALF,
         Opening::Hole => (R * R - IN * IN).sqrt(),
     };
-    let on = |y: f64| {
-        let e = b.edges().find(|e| {
-            let EdgeShape::Curve { curve, interval } = e.shape() else {
-                return false;
-            };
-            let p = curve.point(interval.mid());
-            p.x.abs() < 1e-7 && (p.y - y).abs() < 1e-7
-        });
-        e.unwrap_or_else(|| panic!("no edge at y = {y}")).id()
-    };
-    vec![on(8.0 - half), on(8.0 + half)]
+    vec![upright(b, 8.0 - half), upright(b, 8.0 + half)]
+}
+
+/// The edge of the opening at the block's side at `y`.
+fn upright(b: &Brep, y: f64) -> EdgeId {
+    let e = b.edges().find(|e| {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return false;
+        };
+        let p = curve.point(interval.mid());
+        p.x.abs() < 1e-7 && (p.y - y).abs() < 1e-7
+    });
+    e.unwrap_or_else(|| panic!("no edge at y = {y}")).id()
 }
 
 /// Simpson's rule on 2 `n` steps.
@@ -391,6 +393,77 @@ fn a_blend_in_a_round_post_ends_under_its_plate() {
             assert!(
                 took[0] > 1.0 && (took[0] - took[1]).abs() < 1e-5,
                 "{kind:?} {proofs:?} nets {nets}: {took:?}"
+            );
+        }
+    }
+}
+
+/// The edges of a pocket 4 wide, its mouth 2 wider on each side over the last 2, rounded by a radius
+/// that grows upward: at the mouth's foot the rail is still inside the mouth, and growing on it
+/// leaves the mouth under the plate. The round takes what it takes with no plate, and the plate stays
+/// whole. One that grows too little for that ends in the mouth. As stored, and as nets that aren't read as
+/// planes: there the round was cut on the mouth carried on, 0.0068 mm3 up into the plate.
+#[test]
+fn a_round_that_grows_out_of_its_mouth_ends_under_the_plate() {
+    let foot = HIGH - 2.0;
+    let pocket = |plate: bool| {
+        with(Proofs::Prove, |cx| {
+            let mut b = block([0.0; 3], [12.0, 16.0, HIGH], cx);
+            for tool in [
+                wedge([HALF, HALF], [-1.0, HIGH + 1.0], cx),
+                wedge([HALF, HALF + 2.0], [foot, HIGH], cx),
+            ] {
+                b = boolean(&b, &tool, BooleanOp::Subtract, cx).unwrap().body;
+            }
+            if !plate {
+                return b;
+            }
+            let top = block([-3.0, 0.0, HIGH], [15.0, 16.0, 3.0], cx);
+            let clear = block([-9.0, 8.0 - HALF - 2.0, HIGH - 1.0], [13.0, 8.0, 5.0], cx);
+            let top = boolean(&top, &clear, BooleanOp::Subtract, cx).unwrap().body;
+            boolean(&b, &top, BooleanOp::Union, cx).unwrap().body
+        })
+    };
+    for (low, high) in [(0.35, 1.95), (0.9, 1.7)] {
+        for (proofs, nets) in [
+            (Proofs::Prove, false),
+            (Proofs::Sample, false),
+            (Proofs::Prove, true),
+            (Proofs::Sample, true),
+        ] {
+            let took = [false, true].map(|plate| {
+                let mut b = pocket(plate);
+                if nets {
+                    b = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+                }
+                let name = format!("{low} to {high}, plate {plate}, {proofs:?}, nets {nets}");
+                let mut out = b.clone();
+                for k in 0..2 {
+                    let edge = upright(&out, 8.0 + [-HALF, HALF][k]);
+                    let low_end = |b: &Brep| {
+                        let e = b.edge(edge).unwrap();
+                        let mut ends = [e.start(), e.end()].into_iter();
+                        ends.find(|v| v.point().z < 1.0).unwrap().id()
+                    };
+                    let from = low_end(&out);
+                    let (at, round) = ([mm(low), mm(high)], LawRound::RollingBall);
+                    let law = EdgeLaw::new(Measure::Radius, round, &at, from).unwrap();
+                    let ask = BlendAsk {
+                        edges: vec![edge],
+                        size: Size::law(law),
+                        section: Section::Circle,
+                    };
+                    out = reading(proofs, !nets, |cx| blend(&out, &[ask], cx))
+                        .unwrap_or_else(|e| panic!("{name}: {e}"))
+                        .done
+                        .body;
+                }
+                crate::sc::sound(&name, &out);
+                vol(&b) - vol(&out)
+            });
+            assert!(
+                took[0] > 0.5 && (took[0] - took[1]).abs() < 1e-5,
+                "{low} to {high}, {proofs:?}, nets {nets}: {took:?}"
             );
         }
     }

@@ -768,7 +768,18 @@ fn tool(
     let mut cut = (w, rounds);
     for (v, t) in [(v0, ts), (v1, te)] {
         let on = [(s0, r0.curve().point(t)), (s1, r1.curve().point(t))];
-        match ceiling::past_support(body, edge, v, on, &cut.0, tol, budget, cx)? {
+        let grows = match run.blend().size() {
+            scx_surface::blend::Size::Law(law) if law.varies() => {
+                let long = body
+                    .edge(edge)
+                    .map_or(0.0, |e| (e.end().point() - e.start().point()).length());
+                // the law's parameter runs evenly along a straight edge, the only kind asked
+                let step = (te - ts) / long * if v == v0 { -1.0 } else { 1.0 };
+                ceiling::Grows::With(law, t, step)
+            }
+            _ => ceiling::Grows::No,
+        };
+        match ceiling::past_support(body, edge, v, (on, grows), &cut.0, tol, budget, cx)? {
             Ok(Some(past)) => {
                 let Some(c) = under(cut, past, (face.surface(), beside), budget, cx)? else {
                     return Ok(None);

@@ -11975,6 +11975,38 @@ pub(crate) fn apex_axis(c: &scx_surface::Cone) -> Option<(Point3, Vec3, f64)> {
     Some((apex, unit(mid - apex)?, k.abs()))
 }
 
+/// The corners of the triangle [`cone_region`] sweeps, from the edge's start, and how far it backs
+/// off both supports; `cone` is the round's cone's apex and axis ([`apex_axis`]). `None` where the
+/// round has no section there.
+fn cone_corners(r: &Round, (apex, w): (Point3, Vec3)) -> Option<(f64, [Vec3; 3])> {
+    let [fa, fb] = r.feet;
+    let (sa, sb) = (fa.length(), fb.length());
+    let (ua, ub) = (unit(fa)?, unit(fb)?);
+    // the corner point stays on the apex's far side along the cone's axis (a steep law leans
+    // the axis towards the corner): within half the way there
+    let base = (r.start - apex).dot(w);
+    let lean = (ua + ub).dot(w);
+    let mut e = 0.05 * sa.max(sb);
+    if lean > 0.0 {
+        e = e.min(0.5 * base / lean);
+    }
+    let tri = [
+        (ua + ub) * -e,
+        ua * (sa * (1.0 + e / sb)) - ub * e,
+        ub * (sb * (1.0 + e / sa)) - ua * e,
+    ];
+    (e > 0.0).then_some((e, tri))
+}
+
+/// How far along the edge the line [`cone_region`] sweeps its corner `w` along, growing by `grow`,
+/// meets the plane through `at` with the normal `normal`: `None` where the line runs along the plane
+/// or meets it only past the apex.
+fn cone_meets(r: &Round, (w, grow): (Vec3, f64), (at, normal): (Point3, Vec3)) -> Option<f64> {
+    let den = (r.dir + w * grow).dot(normal);
+    let x = (at - (r.start + w)).dot(normal) / den;
+    (den.abs() > 1e-9 && x.is_finite() && r.scale(x) > 0.0).then_some(x)
+}
+
 /// A linear law's round's region (row `PF1092`, [`Taper`]): in each section square to the
 /// edge, the triangle of a point just outside the corner (back off both supports by a
 /// twentieth of the section's size, as [`region`]'s slab) and the two points where the
@@ -11994,44 +12026,23 @@ fn cone_region(
     cx: &mut Cx<'_>,
 ) -> Result<Check<(Brep, FaceId)>, CreaseError> {
     let doc = cx.doc;
-    let [fa, fb] = r.feet;
-    let (sa, sb) = (fa.length(), fb.length());
-    let (Some(ua), Some(ub)) = (unit(fa), unit(fb)) else {
+    let [Some(ua), Some(_)] = r.feet.map(unit) else {
         return Ok(Err(RollWhy::Section));
     };
-    if !(sa > 0.0 && sb > 0.0) {
-        return Ok(Err(RollWhy::Section));
-    }
     let Some((apex, w, k)) = apex_axis(cone) else {
         return Ok(Err(RollWhy::NotExact));
     };
-    // the corner point stays on the apex's far side along the cone's axis (a steep law leans
-    // the axis towards the corner): within half the way there
-    let base = (r.start - apex).dot(w);
-    let lean = (ua + ub).dot(w);
-    let mut e = 0.05 * sa.max(sb);
-    if lean > 0.0 {
-        e = e.min(0.5 * base / lean);
-    }
-    if e.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+    let Some((e, tri)) = cone_corners(r, (apex, w)) else {
         return Ok(Err(RollWhy::Section));
-    }
-    let tri = [
-        (ua + ub) * -e,
-        ua * (sa * (1.0 + e / sb)) - ub * e,
-        ub * (sb * (1.0 + e / sa)) - ua * e,
-    ];
+    };
     // each corner's line along the edge, from the start, and where each end plane cuts it
     let mut corners = Vec::with_capacity(6);
     for c in cuts {
         for w in tri {
-            let (o, d) = (r.start + w, r.dir + w * grow);
-            let den = d.dot(c.normal);
-            let x = (c.at - o).dot(c.normal) / den;
-            if !(den.abs() > 1e-9 && x.is_finite() && r.scale(x) > 0.0) {
+            let Some(x) = cone_meets(r, (w, grow), (c.at, c.normal)) else {
                 return Ok(Err(RollWhy::Short { edge: r.edge }));
-            }
-            corners.push(o + d * x);
+            };
+            corners.push(r.start + w + (r.dir + w * grow) * x);
         }
     }
     // the start cut keeps what is past it along the edge, the end cut what is before it
