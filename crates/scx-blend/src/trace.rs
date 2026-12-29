@@ -91,6 +91,10 @@ const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 /// not proved inside: a search for the first point outside, not a retry (the span stands).
 const CELL_DEPTH: u32 = 3;
 
+/// How many halvings deeper a cell is read that a boundary edge of the face passes through or
+/// touches where its two ends do not tell of it ([`Tracer::rim_between`], row PF11161).
+const RIM_DEPTH: u32 = 6;
+
 /// How many feet the Sample arm of the exit search reads a span at ([`Tracer::sampled_exit`],
 /// row PF4301): its quarters and its end.
 const EXIT_SAMPLES: u32 = 4;
@@ -18391,7 +18395,8 @@ impl<'a> Tracer<'a> {
         if self.exits.is_some() {
             self.sampled_exit(j, ends, over, end, track, budget, stop)
         } else {
-            self.first_exit(j, ends, over, end, CELL_DEPTH, track, budget, stop)
+            let depth = CELL_DEPTH + RIM_DEPTH;
+            self.first_exit(j, ends, over, end, depth, track, budget, stop)
         }
     }
 
@@ -18440,7 +18445,7 @@ impl<'a> Tracer<'a> {
         // depth: a bracket halved from a foot read on the interpolant ended on a graze where
         // the rail runs along a boundary edge (a round's rail on an earlier round's rim),
         // 0.07 mm before the end face's corner it leaves by
-        let depth = CELL_DEPTH.saturating_sub(EXIT_SAMPLES.ilog2());
+        let depth = CELL_DEPTH.saturating_sub(EXIT_SAMPLES.ilog2()) + RIM_DEPTH;
         let mut rims = None;
         let mut end = Some(end);
         let mut prev = from;
@@ -18538,7 +18543,8 @@ impl<'a> Tracer<'a> {
 
     /// The first point of `from..to` (along the march) where rail `j` is proved outside its
     /// face, bracketed from the last foot `track` read on the face ([`Track`]); `end` is the
-    /// station at `to` where known.
+    /// station at `to` where known. `depth` counts down the halvings: the last [`RIM_DEPTH`] of
+    /// them only for a near cell a boundary edge passes through unseen ([`Self::rim_between`]).
     #[allow(clippy::too_many_arguments)]
     fn first_exit(
         &self,
@@ -18580,11 +18586,15 @@ impl<'a> Tracer<'a> {
                 self.bracket(j, a, b, track.inside, out, at, budget, stop)
                     .map(Some)
             }
-            UvSide::Outside if depth == 0 => {
+            UvSide::Outside if depth <= RIM_DEPTH => {
                 track.hold(to, end);
                 Ok(None)
             }
-            UvSide::Near if depth == 0 => {
+            UvSide::Near
+                if depth == 0
+                    || (depth <= RIM_DEPTH
+                        && !self.rim_between(j, [a, b], [from, to], budget, stop)?) =>
+            {
                 if end.t() == to && self.point_side(j, uv(&end))? == UvSide::Outside {
                     if self.held_on_face(j, &end, budget, stop)? {
                         track.hold(to, end);
@@ -18610,6 +18620,84 @@ impl<'a> Tracer<'a> {
                 self.first_exit(j, ends, [m, to], end, depth - 1, track, budget, stop)
             }
         }
+    }
+
+    /// Whether a boundary edge of rail `j`'s face, not the blended one, may be crossed in
+    /// `from..to` without the feet at its two ends telling so (row PF11161): a hole whose rim the
+    /// rail enters and leaves between them, or one it enters before the edge it leaves the
+    /// face by. A back edge blended by exactly the wall's height beside a bore was marched in one
+    /// span each way, the bore between two feet on the face.
+    ///
+    /// Told from the rail's chord against each edge's curve, grown by the rail's sag and the
+    /// tolerance. An edge the rail runs along (both feet on it within the tolerance) is passed
+    /// over, and where the far foot is off the face one edge is the exit's own. It only decides how
+    /// deep the search reads: what it misses is read as on the face.
+    ///
+    /// perf: three surface points and a box against each boundary edge's cached one for a near cell
+    /// at the cell depth; curves are read only where the boxes meet.
+    fn rim_between(
+        &self,
+        j: usize,
+        [a, b]: [&RailKnot; 2],
+        [from, to]: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, TraceError> {
+        let (Some(s), Some(&face)) = (self.blend.supports().get(j), self.faces.get(j)) else {
+            return Ok(false);
+        };
+        if self.on_throughout(j) {
+            return Ok(false);
+        }
+        let uv = |t: f64| {
+            let [p, q] = RailKnot::between(a, b, t);
+            if j == 0 { p } else { q }
+        };
+        let [p, m, q] = [from, 0.5 * (from + to), to].map(|t| s.surface().point(uv(t)));
+        let reach = 2.0 * m.distance(p + (q - p) * 0.5) + self.tol;
+        let Some(cell) = Extent3d::hull([p, m, q]).and_then(|h| h.expanded(reach)) else {
+            return Ok(false);
+        };
+        let meets = |e: &scx_brep::Edge<'_>| {
+            !self.edge.covers(e.id())
+                && e.bounding_box().is_none_or(|b| !b.are_disjoint(&cell, 0.0))
+        };
+        if !(self.face(j)?.uses()).any(|u| meets(&u.edge())) {
+            return Ok(false);
+        }
+        let (Ok(chord), Some(whole)) = (scx_curve::Line::through(p, q), Extent1d::new(0.0, 1.0))
+        else {
+            return Ok(false);
+        };
+        let chord = Curve::Line(chord);
+        // a face whose edges cannot all be read has none told
+        let cands = match crate::leave::candidates_within(self.body, face, budget, stop) {
+            Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+            list => list.unwrap_or_default(),
+        };
+        let exits = usize::from(self.point_side(j, uv(to))? == UvSide::Outside);
+        let mut met = 0;
+        for c in cands.iter().filter(|c| !self.edge.covers(c.edge)) {
+            let Some(over) = Extent1d::new(c.interval[0], c.interval[1]) else {
+                continue;
+            };
+            let gap = Length::from_mm(reach + c.accuracy);
+            let apart = chord.proved_apart_within(whole, c.curve, over, gap, budget, stop);
+            match apart {
+                Ok(false) => {}
+                Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(TraceError::Stopped),
+                Ok(true) | Err(_) => continue,
+            }
+            if self.near_edge(c, p, budget, stop)? && self.near_edge(c, q, budget, stop)? {
+                continue;
+            }
+            met += 1;
+            if met > exits {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether a leg's limit is no end of the rail: the edge is closed and the leg ends at

@@ -1271,3 +1271,58 @@ fn a_piece_whose_blend_just_reaches_the_walls_end_is_built() {
     };
     assert_eq!(fits.mm(), 10.0);
 }
+
+/// The back edge, whole, blended by exactly the wall's height beside the bore, or beside a closed hole
+/// anywhere along it, is built as a hair's breadth less is (row `PF11161`): the rail on the top is told
+/// to cross the opening wherever the march's stations fall. Volumes as above.
+#[test]
+fn a_back_edge_blended_by_the_walls_height_is_built_beside_an_opening() {
+    let back = [5.0, -6.0, 20.0];
+    let bored = bored_block(12.0);
+    let holed = |x: f64| {
+        let slab = block([-20.0, -15.0, 0.0], [40.0, 30.0, 10.0]);
+        let post = block([-5.0, -6.0, 10.0], [15.0, 12.0, 10.0]);
+        let hole = with_cx(|cx| {
+            scx_make::cylinder(
+                &frame([x, 3.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                mm(1.5),
+                mm(20.0),
+                cx,
+            )
+            .unwrap()
+            .body
+        });
+        cut(&union(&slab, &post), &hole)
+    };
+    let built = |case: &str, body: &Brep, round: bool, size: f64, truth: f64| {
+        for proofs in MODES {
+            let case = format!("{case} {round} {size} {proofs:?}");
+            let done = blended(body, &[back], round, size, proofs)
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &done.done.body);
+            let is = vol(&done.done.body);
+            assert!((is - truth).abs() < 2e-6, "{case}: {is}, not {truth}");
+        }
+    };
+    built("bored", &bored, false, 9.99, 12_941.052_341);
+    built("bored", &bored, false, 10.0, 12_939.582_960);
+    built("bored", &bored, true, 10.0, 13_366.336_689);
+    let twin = scx_bodyq::nurbs_twin(&bored, &[]).unwrap().body;
+    built("nets", &twin, false, 10.0, 12_939.582_960);
+    for x in [-2.0, 0.0, 2.5, 5.0, 7.0] {
+        built(
+            &format!("hole at {x}"),
+            &holed(x),
+            false,
+            10.0,
+            12_986.540_073,
+        );
+        built(
+            &format!("hole at {x}"),
+            &holed(x),
+            true,
+            10.0,
+            13_407.965_891,
+        );
+    }
+}
