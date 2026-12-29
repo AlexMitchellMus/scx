@@ -4762,6 +4762,23 @@ fn spliced(
     let mut shifted = false;
     // The uses of collapsed edges among the twins.
     let mut poles: BTreeSet<At> = BTreeSet::new();
+    // Two pieces that keep the seam between them do not run on into each other at the pole it ends
+    // at: the loop comes to the pole along the seam's one use, passes every piece round it and
+    // leaves by the other.
+    let parted: BTreeSet<(FaceId, FaceId, VertexId)> = by_edge
+        .iter()
+        .filter(|&(&e, _)| net && !is_collapsed(m, e))
+        .filter_map(|(&e, at)| {
+            let &[p, q] = at.as_slice() else {
+                return None;
+            };
+            let mid = |a: At| record(a).and_then(|u| use_mid(&u.geom));
+            let apart = mid(p)?.distance(mid(q)?) > SAME_UV;
+            (apart && p.0 != q.0).then_some((p.0, q.0, m.draft.edge(e)?.geometry().ends))
+        })
+        .flat_map(|(f, g, ends)| ends.map(|v| [(f, g, v), (g, f, v)]))
+        .flatten()
+        .collect();
     for (&e, at) in &by_edge {
         let (Some(&p), Some(&q), 2) = (at.first(), at.get(1), at.len()) else {
             continue;
@@ -4793,6 +4810,12 @@ fn spliced(
             .edge(e)
             .is_some_and(|v| matches!(v.shape(), Some(EdgeShape::Collapsed)))
         {
+            let at = m.draft.edge(e).map(|v| v.geometry().ends[0]);
+            if at.is_some_and(|v| parted.contains(&(p.0, q.0, v))) {
+                // each piece passes the pole by itself, and the passes in a row are one (below)
+                shifted = true;
+                continue;
+            }
             poles.insert(p);
             poles.insert(q);
             shifted = true;

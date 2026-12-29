@@ -143,6 +143,26 @@ fn sectors_of_other_widths_and_overlaps_join_too() {
     }
 }
 
+/// Two sectors that overlap at both ends make the whole disc: the ball's face goes round, and keeps
+/// one seam.
+#[test]
+fn sectors_that_close_the_disc_keep_the_ball_s_seam() {
+    for proofs in BOTH {
+        for from in [-100.0, -20.0, 0.0, 40.0] {
+            let [a, b] = [from, from + 180.0].map(|f| sector(f, 200.0, proofs));
+            for (order, x, y) in [("a, b", &a, &b), ("b, a", &b, &a)] {
+                let what = format!("whole from {from}, {order}, {proofs:?}");
+                let made = with(proofs, |cx| boolean(x, y, BooleanOp::Union, cx));
+                assert_body(
+                    &what,
+                    &made.unwrap_or_else(|e| panic!("{what}: {e}")).body,
+                    360.0,
+                );
+            }
+        }
+    }
+}
+
 /// A rod bent round the axis: a torus's wall, which closes both ways. Overlapping lengths of it make
 /// one length wherever its seam along the bend lies.
 #[test]
