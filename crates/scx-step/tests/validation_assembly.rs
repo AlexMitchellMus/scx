@@ -9,6 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use scx_brep::Brep;
 use scx_mass::RelAccuracy;
@@ -2305,27 +2306,11 @@ fn through_a_map(
     digits: Digits,
     by: impl Fn([f64; 3]) -> [f64; 3],
 ) -> [Outcome; 2] {
-    let cube = block_at([far, 0.0, 0.0], [10.0; 3]);
-    let part = Part {
-        name: "cube",
-        bodies: vec![Body::new("cube", &cube)],
-        ..Part::default()
-    };
-    let text = file(&[part], &WriteOptions::default());
-    let line = |has: &str| text.lines().find(|l| l.contains(has)).unwrap();
-    let id = |line: &str| line.split_once('=').unwrap().0.to_owned();
-    let (solid, context) = (
-        id(line("=MANIFOLD_SOLID_BREP(")),
-        id(line("GEOMETRIC_REPRESENTATION_CONTEXT")),
-    );
-    let lists = |l: &&str| l.contains("SHAPE_REPRESENTATION(") && l.contains(&solid);
-    let list = text.lines().find(lists).unwrap();
     let items = if maps == Maps::Copies {
         "#9000,#9100"
     } else {
         "#9000"
     };
-
     let turn = frame([0.0; 3], TURN[0], TURN[1]).to_affine();
     let write = |v: Vec3| {
         let each = |x: f64| digits.of(x).unwrap_or_else(|| format!("{x:?}"));
@@ -2356,24 +2341,57 @@ fn through_a_map(
     };
     let mut data = format!(
         "#9004=CARTESIAN_POINT('',(0.,0.,0.));\n#9005=DIRECTION('',({z}));\n\
-         #9006=DIRECTION('',({x}));\n#9008=SHAPE_REPRESENTATION('',({solid}),{context});\n\
-         #9009=SHAPE_REPRESENTATION('',(#9100),{context});\n"
+         #9006=DIRECTION('',({x}));\n#9008=SHAPE_REPRESENTATION('',(SOLID),CONTEXT);\n\
+         #9009=SHAPE_REPRESENTATION('',(#9100),CONTEXT);\n"
     );
     data += &item(9000, if maps == Maps::Twice { 9009 } else { 9008 }, 0.0);
     data += &item(9100, 9008, if maps == Maps::Copies { 50.0 } else { 0.0 });
 
-    // Where the cubes are.
     let places = match maps {
         Maps::Target => vec![turn],
         Maps::Origin => vec![turn.inverse().unwrap()],
         Maps::Twice => vec![turn * turn],
         Maps::Copies => vec![turn, at([0.0, 50.0, 0.0]).to_affine() * turn],
     };
-    let around = |map: &Affine| {
+    let truth: Vec<_> = places
+        .iter()
+        .map(|map| move |p: [f64; 3]| map.apply(Point3::from_array(p)).to_array())
+        .collect();
+    put_by_maps([far, 0.0, 0.0], items, &data, &truth, by)
+}
+
+/// A cube of 10 mm with its least corner at `least`, which the mapped items `items` of `data` put into
+/// the part, where SOLID is the cube and CONTEXT its context: the outcomes for the centre and the box
+/// of all copies, where `truth` puts them and `by` from there, and the way out from the origin.
+fn put_by_maps(
+    least: [f64; 3],
+    items: &str,
+    data: &str,
+    truth: &[impl Fn([f64; 3]) -> [f64; 3]],
+    by: impl Fn([f64; 3]) -> [f64; 3],
+) -> [Outcome; 2] {
+    let cube = block_at(least, [10.0; 3]);
+    let part = Part {
+        name: "cube",
+        bodies: vec![Body::new("cube", &cube)],
+        ..Part::default()
+    };
+    let text = file(&[part], &WriteOptions::default());
+    let line = |has: &str| text.lines().find(|l| l.contains(has)).unwrap();
+    let id = |line: &str| line.split_once('=').unwrap().0.to_owned();
+    let (solid, context) = (
+        id(line("=MANIFOLD_SOLID_BREP(")),
+        id(line("GEOMETRIC_REPRESENTATION_CONTEXT")),
+    );
+    let lists = |l: &&str| l.contains("SHAPE_REPRESENTATION(") && l.contains(&solid);
+    let list = text.lines().find(lists).unwrap();
+    let data = data.replace("SOLID", &solid).replace("CONTEXT", &context);
+    let around = |map: &dyn Fn([f64; 3]) -> [f64; 3]| {
+        let [x, y, z] = least;
         (0..8)
             .map(|k| {
-                let [x, y, z] = [k & 1, k >> 1 & 1, k >> 2].map(|k| 10.0 * f64::from(k));
-                map.apply(Point3::new(far + x, y, z)).to_array()
+                let by = [k & 1, k >> 1 & 1, k >> 2].map(|k| 10.0 * f64::from(k));
+                map([x + by[0], y + by[1], z + by[2]])
             })
             .collect::<Vec<_>>()
     };
@@ -2387,7 +2405,7 @@ fn through_a_map(
         };
         [end(f64::min), end(f64::max)]
     };
-    let all: Vec<[f64; 3]> = places.iter().flat_map(around).collect();
+    let all: Vec<[f64; 3]> = truth.iter().flat_map(|map| around(map)).collect();
     let centre = [0, 1, 2].map(|i| all.iter().map(|p| p[i]).sum::<f64>() / all.len() as f64);
     let long = centre.iter().map(|x| x * x).sum::<f64>().sqrt();
     let off = by(centre.map(|x| x / long));
@@ -2404,15 +2422,19 @@ fn through_a_map(
     let [stated] = points(&ex, "centroid")[..] else {
         panic!("one centre")
     };
-    let stated = format!("({})", stated.map(real).join(","));
+    let is_stated = |list: &str| {
+        let numbers = list.trim_end_matches([')', ';']).split(',');
+        let at: Vec<f64> = numbers.filter_map(|x| x.parse().ok()).collect();
+        at.len() == 3 && at.iter().zip(stated).all(|(a, b)| (a - b).abs() < 1e-9)
+    };
     let mut centres = 0;
     let lines = text.lines().map(|l| {
-        let (head, _) = l.split_once(",(").unwrap_or((l, ""));
+        let (head, numbers) = l.split_once(",(").unwrap_or((l, ""));
         if l == list {
             l.replacen(&solid, items, 1)
         } else if l.contains("'bounding box corner point'") {
             format!("{head},{});", point(ends.next().unwrap()))
-        } else if l.contains("CARTESIAN_POINT('centre point'") && l.contains(&stated) {
+        } else if l.contains("CARTESIAN_POINT('centre point'") && is_stated(numbers) {
             centres += 1;
             format!("{head},{});", point(centre))
         } else {
@@ -2426,7 +2448,7 @@ fn through_a_map(
 
     // The caller's side: each copy is a body of its own, measured where it is.
     let tree = &read.import.read.products;
-    assert_eq!(tree.placed.len(), places.len());
+    assert_eq!(tree.placed.len(), truth.len());
     let first = read.import.built.len();
     let mut own = Vec::new();
     for (k, p) in tree.placed.iter().enumerate() {
@@ -2440,7 +2462,8 @@ fn through_a_map(
         let mut m = read.measured[&of];
         let [x, y, z] = m.centroid;
         m.centroid = map.apply(Point3::new(x, y, z)).to_array();
-        let [low, high] = box_of(around(map)).map(|[x, y, z]| Point3::new(x, y, z));
+        let [low, high] = box_of(around(&|p| map.apply(Point3::from_array(p)).to_array()))
+            .map(|[x, y, z]| Point3::new(x, y, z));
         own.push((first + k, m, Extent3d::spanning(low, high).unwrap()));
         let body = Some(first + k);
         read.parts[p.instance]
@@ -2458,6 +2481,104 @@ fn through_a_map(
         };
         only
     })
+}
+
+/// What a chain of mapped items puts a point at that is `p` in the innermost: along X `k` times, turned
+/// to `outer`, along X 1/`k` times, turned to `inner` about (0, 60, 80).
+fn chain_puts(k: f64, [outer, inner]: [[f64; 3]; 2], p: [f64; 3]) -> [f64; 3] {
+    let turn = |origin: [f64; 3], z: [f64; 3]| {
+        let along = Vec3::new(z[0], z[1], z[2]).normalized().unwrap();
+        let x = (Vec3::X - *along * along.x).to_array();
+        frame(origin, z, x).to_affine()
+    };
+    let p = turn([0.0, -60.0, -80.0], inner).apply(Point3::from_array(p));
+    let p = turn([0.0; 3], outer).apply(Point3::new(p.x / k, p.y, p.z));
+    [k * p.x, p.y, p.z]
+}
+
+/// Mapped items in each other, the outermost and the third of which stretch along X, `k` times and 1/`k`
+/// times. As the file has them the two undo each other. The exact directions, which are
+/// written so with one decimal, leave a turn between the two, and what is in it is off by 73 mm where
+/// `k` is 1000. The right centre and box are not compared, of a body and of two copies; they
+/// differed. With all digits they match, and what is 3 mm off differs.
+#[test]
+fn stretches_that_cancel_leave_open_what_is_turned_between_them() {
+    let v = (1.0 - 0.04_f64 * 0.04).sqrt();
+    let (sin, cos) = (scx_num::fmath::sin(0.03), scx_num::fmath::cos(0.03));
+    let exact = [
+        [0.04, 0.6 * v, 0.8 * v],
+        [0.0, 0.6 * cos + 0.8 * sin, 0.8 * cos - 0.6 * sin],
+    ];
+    let of = |k: f64, digits: Digits, copies: bool, by: f64| {
+        let write = |v: [f64; 3]| {
+            v.map(|x| digits.of(x).unwrap_or_else(|| format!("{x:?}")))
+                .join(",")
+        };
+        let mut data = "#9900=AXIS2_PLACEMENT_3D('',#9901,$,$);\n\
+             #9901=CARTESIAN_POINT('',(0.,0.,0.));\n#9902=DIRECTION('',(1.,0.,0.));\n\
+             #9903=CARTESIAN_POINT('',(0.,-60.,-80.));\n#9904=CARTESIAN_POINT('',(0.,50.,0.));\n"
+            .to_owned();
+        let stretch = |id: u32, at: u32, k: f64| {
+            format!(
+                "#{id}=CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM('','',$,$,#{at},{k:?},$,1.,1.);\n"
+            )
+        };
+        let turned = |id: u32, at: u32, z: [f64; 3]| {
+            format!(
+                "#{id}=AXIS2_PLACEMENT_3D('',#{at},#{0},#9902);\n#{0}=DIRECTION('',({1}));\n",
+                id + 1,
+                write(z)
+            )
+        };
+        data += &stretch(9910, 9901, k);
+        data += &stretch(9912, 9904, k);
+        data += &turned(9920, 9901, exact[0]);
+        data += &stretch(9930, 9901, 1.0 / k);
+        data += &turned(9940, 9903, exact[1]);
+        // Each level lists the next, the last one the cube; the copy shares all but the first.
+        for (id, target) in [(9000, 9910), (9100, 9920), (9200, 9930), (9300, 9940)] {
+            let next = id + 100;
+            let next = if id == 9300 {
+                "SOLID".to_owned()
+            } else {
+                format!("#{next}")
+            };
+            write!(
+                data,
+                "#{id}=MAPPED_ITEM('',#{0},#{target});\n#{0}=REPRESENTATION_MAP(#9900,#{1});\n\
+                 #{1}=SHAPE_REPRESENTATION('',({next}),CONTEXT);\n",
+                id + 1,
+                id + 2
+            )
+            .unwrap();
+        }
+        data += "#9050=MAPPED_ITEM('',#9001,#9912);\n";
+        let truth = |y: f64| {
+            move |p: [f64; 3]| {
+                let [px, py, pz] = chain_puts(k, exact, p);
+                [px, py + y, pz]
+            }
+        };
+        let (items, truth) = if copies {
+            ("#9000,#9050", vec![truth(0.0), truth(50.0)])
+        } else {
+            ("#9000", vec![truth(0.0)])
+        };
+        put_by_maps([-5.0, -5.0, 95.0], items, &data, &truth, |_| [0.0, by, 0.0])
+    };
+    let why = Why::FewDigits;
+    for copies in [false, true] {
+        for k in [1.0, 100.0, 1000.0, 10_000.0] {
+            let [centre, around] = of(k, Digits::Decimals(1), copies, 0.0);
+            assert_eq!(centre, Outcome::NotChecked { why }, "{k} {copies}");
+            assert_eq!(around, Outcome::NotChecked { why }, "{k} {copies}");
+        }
+        // What no digits allow, with nothing stretched.
+        assert!(differ(of(1.0, Digits::Decimals(1), copies, 200.0)));
+        let all = |by| of(1.0, Digits::All, copies, by);
+        assert_eq!(all(0.0), [Outcome::Matches; 2], "{copies}");
+        assert!(differ(all(3.0)), "{copies}");
+    }
 }
 
 /// `by` mm round the z axis from the way out.

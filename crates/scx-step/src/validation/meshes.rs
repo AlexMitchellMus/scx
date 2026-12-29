@@ -592,6 +592,8 @@ impl<'a> Meshes<'a> {
         let (within, uncertain) = mesh.turned;
         let distorted = p.turned.distorts(uncertain);
         let sheared = uneven * p.turned.sheared();
+        // Those of the mesh's own places, in the part's frame.
+        let own = |local: &Affine| as_read.digits.moved(local, &p.through);
         // Those of the mapped items for what is in the box about all, in the part's frame.
         let digits = |hull: Hull3d, own: Digits| match hull.finish() {
             Some(all) => {
@@ -608,7 +610,7 @@ impl<'a> Meshes<'a> {
                 moved: origin + axes * read + placed,
                 turn: (axes + sheared + within) * scale(&Affine::IDENTITY),
                 distorted,
-                digits: digits(as_read.hull, as_read.digits),
+                digits: digits(as_read.hull, own(&Affine::IDENTITY)),
                 ..as_read
             });
         }
@@ -624,7 +626,7 @@ impl<'a> Meshes<'a> {
         sizes.turn = (axes + sheared + applied + scale(&local) * within)
             * scale(&local.inverse().ok_or(unread)?);
         sizes.distorted = distorted;
-        sizes.digits = digits(sizes.hull, as_read.digits.moved(&local));
+        sizes.digits = digits(sizes.hull, own(&local));
         let [each, ends] = mesh.off.map(|off| scale(&local) * off + LOST);
         sizes.ends = ends;
         sizes.each = applied * read + 8.0 * f64::EPSILON * moved + each;

@@ -415,7 +415,9 @@ impl<'a> Reader<'a> {
         });
         let all = of.reduce(|sum, one| sum.beside(&one));
         // The numbers of the places are those of this item alone.
-        all.map_or(Digits::NONE, |all| all.moved(&Affine::IDENTITY))
+        all.map_or(Digits::NONE, |all| {
+            all.moved(&Affine::IDENTITY, &Through::default())
+        })
     }
 
     /// How far the `positions` of `pieces`, each of its list, may be from what the file states

@@ -475,6 +475,9 @@ pub(crate) struct Turn {
     /// Its number among the places something is reached through: what has the same one is turned as one.
     /// `None` for another, which nothing else is known to share.
     place: Option<usize>,
+    /// How much further its turn may take what is in it, for each millimetre from its origin in the
+    /// outermost frame, than there: 1 where all maps scale all ways alike. It is made of the maps one by one ([`Level`]).
+    carry: f64,
 }
 
 /// Which of the places some things stand in may be turned by the digits its axes are written with.
@@ -515,14 +518,17 @@ pub(crate) fn alike(map: &Affine) -> Option<f64> {
     (all && square(ax, ay) && square(ay, az) && square(az, ax)).then_some(scale)
 }
 
-/// At most how much longer a way before `map` can be after it than one as long: 1 where it scales all
-/// ways alike.
-fn uneven(map: &Affine) -> f64 {
-    if alike(map).is_some() {
-        return 1.0;
-    }
-    map.inverse()
-        .map_or(f64::INFINITY, |back| scale(map) * scale(&back))
+/// At most how much longer `map` makes a vector. It is just that where the map scales all ways alike,
+/// and where the images of the axes are square to each other.
+fn stretch(map: &Affine) -> f64 {
+    alike(map).unwrap_or_else(|| {
+        let axes = [map.x_axis(), map.y_axis(), map.z_axis()];
+        // The most a row of the map's transpose times the map adds up to: no less than its largest
+        // eigenvalue, which is the square of what is asked.
+        let rows = axes.map(|a| known(axes.iter().map(|b| a.dot(*b).abs()).sum()));
+        let most = rows.into_iter().fold(0.0, f64::max).sqrt();
+        most.min(known(scale(map)))
+    })
 }
 
 /// The mapped items a body or a mesh is reached through, by what the digits of their placements leave
@@ -530,24 +536,48 @@ fn uneven(map: &Affine) -> f64 {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Through(Option<Arc<Level>>);
 
+/// One of them. The exact places differ from those that are read by a sum with a term for each: the
+/// exact ones around it, the difference it makes itself, and those in it as they are read. So each turns
+/// what is read, about its own origin, and that difference goes out through the maps around it one by
+/// one. Their product does not say how far: one map may stretch what the next makes small again, and a
+/// turn between the two is stretched all the same.
 #[derive(Debug, PartialEq)]
 struct Level {
     turn: Turn,
+    /// [`stretch`] of its map times that of each around it.
+    stretch: f64,
     above: Through,
+}
+
+/// How much further than its image by `all` a vector may be after maps that stretch it by no more than
+/// `stretch`, one by one, and that `all` is the product of.
+fn carry(stretch: f64, all: &Affine) -> f64 {
+    let back = all
+        .inverse()
+        .map_or(f64::INFINITY, |back| self::stretch(&back));
+    known(stretch * back).max(1.0)
 }
 
 impl Through {
     /// These and `turn` within them, number `place`, `out` being the map from the frame around it to
     /// that of the part.
     pub(crate) fn and(&self, turn: &Turn, place: usize, out: Affine) -> Self {
+        let stretch = times(self.stretch(), stretch(&turn.map));
         Self(Some(Arc::new(Level {
             turn: Turn {
                 out,
                 place: Some(place),
+                carry: carry(stretch, &(out * turn.map)),
                 ..*turn
             },
+            stretch,
             above: self.clone(),
         })))
+    }
+
+    /// At most how much longer a vector is after all of their maps, one by one.
+    pub(crate) fn stretch(&self) -> f64 {
+        self.0.as_ref().map_or(1.0, |level| level.stretch)
     }
 
     /// Whether there are any.
@@ -578,9 +608,8 @@ impl<'a> Places<'a> {
     pub(crate) fn add(&mut self, through: &'a Through) {
         self.first.get_or_insert(through);
         for turn in through.turns() {
-            let by = uneven(&turn.out) * uneven(&turn.map);
             let Written { turn: a, open, .. } = turn.written;
-            let by = [a, open].map(|a| if a > 0.0 { known(a * by) } else { 0.0 });
+            let by = [a, open].map(|a| times(a, turn.carry));
             self.about.push((self.count, turn.centre(), by));
             self.rounded |= turn.written.rounded;
         }
@@ -742,10 +771,10 @@ impl Digits {
         }
     }
 
-    /// These in the frame `map` puts the thing in.
-    pub(crate) fn moved(&self, map: &Affine) -> Self {
+    /// These of what `through` puts in the frame around it, by `map` in all.
+    pub(crate) fn moved(&self, map: &Affine, through: &Through) -> Self {
         let even = alike(map);
-        let by = even.unwrap_or_else(|| scale(map));
+        let by = stretch(map).max(through.stretch());
         Self {
             turn: known(self.turn * by),
             open: known(self.open * by),
@@ -761,12 +790,13 @@ impl Digits {
 
 impl Turn {
     /// That of a place that puts things by `map`.
-    pub(crate) const fn of(written: Written, map: Affine) -> Self {
+    pub(crate) fn of(written: Written, map: Affine) -> Self {
         Self {
             written,
             map,
             out: Affine::IDENTITY,
             place: None,
+            carry: carry(stretch(&map), &map),
         }
     }
 
@@ -792,10 +822,9 @@ impl Turn {
     /// How far what is no more than `half` mm from `at` may go by the turn: by [`Written::turn`] and by
     /// [`Written::open`].
     fn charge(&self, at: [f64; 3], half: f64) -> [f64; 2] {
-        let far = (vec(at) - self.centre()).length() + half;
-        let far = far * uneven(&self.out) * uneven(&self.map);
+        let far = ((vec(at) - self.centre()).length() + half) * self.carry;
         let Written { turn, open, .. } = self.written;
-        [turn, open].map(|turn| if turn > 0.0 { known(turn * far) } else { 0.0 })
+        [turn, open].map(|turn| times(turn, far))
     }
 
     /// Whether `stated` is as far from the origin of the place as `found`, to `slack` mm. Whatever its
@@ -1565,5 +1594,216 @@ mod tests {
             }
         }
         assert!(looked_at > 2_000, "{looked_at}");
+    }
+
+    /// An operator that scales along X alone, `k` times.
+    fn along_x(k: f64) -> Made {
+        Made::operator(&Operator {
+            axis1: None,
+            axis2: None,
+            axis3: None,
+            origin: [0.0; 3],
+            scale: Some(k),
+            scale2: Some(1.0),
+            scale3: Some(1.0),
+        })
+        .unwrap()
+    }
+
+    /// What may be off in one place is stretched by each map around it, also where their product stretches
+    /// nothing. Along X `k` times, turned, along X 1/`k` times, turned: where the digits put the point
+    /// it is at the origin of the outer turn, and the inner one, about an origin 100 mm off, moves it
+    /// from there by 3 mm. The outer turn tips that along X, and it grows with `k`.
+    #[test]
+    fn what_one_map_stretches_and_another_makes_small_again_is_charged_with_each() {
+        let (sin, cos) = (sin(0.03), cos(0.03));
+        let v = (1.0 - 0.04_f64 * 0.04).sqrt();
+        let outer = [0.04, 0.6 * v, 0.8 * v];
+        let inner = [0.0, 0.6 * cos + 0.8 * sin, 0.8 * cos - 0.6 * sin];
+        let written = [0.0, 0.6, 0.8];
+        for z in [outer, inner] {
+            assert_eq!(z.map(|x| Digits::Decimals(1).of(x)), written);
+        }
+        let place = |z, origin| {
+            let (axis, ref_direction) = (Some(z), Some([1.0, 0.0, 0.0]));
+            Made::placement(&Placement {
+                origin,
+                axis,
+                ref_direction,
+            })
+            .unwrap()
+        };
+        let chain = |k: f64, [outer, inner]: [[f64; 3]; 2]| {
+            let there = [0.0, -60.0, -80.0];
+            [
+                along_x(k),
+                place(outer, [0.0; 3]),
+                along_x(1.0 / k),
+                place(inner, there),
+            ]
+        };
+        let through = |chain: &[Made]| {
+            let (mut out, mut all) = (Affine::IDENTITY, Through::default());
+            for (place, to) in (1..).zip(chain) {
+                all = all.and(&Turn::of(Written::of(to, None), to.map), place, out);
+                out = out * to.map;
+            }
+            (all, out)
+        };
+        let at = Point3::new(0.0, 0.0, 100.0);
+        let none = Through::default();
+        let mut before = 0.0;
+        for (k, apart) in [
+            (1.0, 2.999_89),
+            (100.0, 7.931_72),
+            (1000.0, 73.490_31),
+            (10_000.0, 734.297_05),
+        ] {
+            let (all, map) = through(&chain(k, [written; 2]));
+            let (_, exact) = through(&chain(k, [outer, inner]));
+            let found = map.apply(at);
+            assert!(norm(found.to_array()) < 1e-9, "{k}: {found:?}");
+            let off = (exact.apply(at) - found).length();
+            assert!((off - apart).abs() < 1e-4, "{k}: {off}");
+
+            let said = super::Digits::of(&all, found.to_array(), 0.0);
+            assert_eq!(said.turns, Turns::Several);
+            assert!(
+                said.open >= off && said.open > 9.9 * before,
+                "{k}: {said:?}"
+            );
+            before = said.open;
+            // Something 5 mm from there in all, and a copy: no less.
+            let around = super::Digits::of(&all, found.to_array(), 5.0);
+            assert!(around.open > said.open);
+            let mut places = Places::default();
+            places.add(&all);
+            places.add(&none);
+            assert!(places.around().digits(found.to_array(), 0.0).open >= said.open);
+        }
+        // With nothing stretched, or all alike, it is the sum of the two turns, as before.
+        let plain = |k: f64, scale: [f64; 2]| {
+            let [_, outer, _, inner] = chain(1.0, [written; 2]);
+            let even = |k: f64| {
+                Made::operator(&Operator {
+                    axis1: None,
+                    axis2: None,
+                    axis3: None,
+                    origin: [0.0; 3],
+                    scale: Some(k),
+                    scale2: None,
+                    scale3: None,
+                })
+                .unwrap()
+            };
+            let (all, map) = through(&[even(scale[0]), outer, even(scale[1]), inner]);
+            let found = map.apply(at).to_array();
+            (super::Digits::of(&all, found, 0.0).open - 13.480_94 * k).abs()
+        };
+        assert!(plain(1.0, [1.0, 1.0]) < 1e-4);
+        assert!(plain(1.0, [1000.0, 0.001]) < 1e-4);
+        assert!(plain(3.0, [3.0, 1.0]) < 1e-3);
+    }
+
+    /// The same for chains of any kind: turns between maps that stretch one way up to 1000 times and
+    /// maps that undo it, about origins that are often where the point is read. No point is further
+    /// off than is said, and many are further than their turns alone make of it.
+    #[test]
+    fn a_chain_whose_stretches_cancel_is_off_by_no_more_than_is_said() {
+        let mut draw = Rng::new(1_195_002);
+        let (mut looked_at, mut further) = (0, 0);
+        for k in 0..20_000_usize {
+            let mut one = || draw.next_signed_unit();
+            let digits = Digits::Decimals(2 + k % 4);
+            // The innermost first.
+            let start = [(); 3].map(|()| 100.0 * one());
+            let (mut exact, mut read) = (Point3::from_array(start), Point3::from_array(start));
+            let mut maps = Vec::new();
+            let mut undo: Vec<[f64; 3]> = Vec::new();
+            for level in 0..4 + k % 4 {
+                let to = if level % 2 == 1 {
+                    let scales = if let Some(scales) = undo.pop() {
+                        scales.map(|s| 1.0 / s)
+                    } else {
+                        let s = [(); 3].map(|()| scx_num::fmath::powf(10.0, 3.0 * one()));
+                        undo.push(s);
+                        s
+                    };
+                    let [x, y, z] = scales.map(Some);
+                    let to = Made::operator(&Operator {
+                        axis1: None,
+                        axis2: None,
+                        axis3: None,
+                        origin: [0.0; 3],
+                        scale: x,
+                        scale2: y,
+                        scale3: z,
+                    });
+                    let to = to.unwrap();
+                    exact = to.map.apply(exact);
+                    (to, None)
+                } else {
+                    let mut direction = || vec([one(), one(), one()]).normalized().map(|v| *v);
+                    let (Some(z), Some(x)) = (direction(), direction()) else {
+                        break;
+                    };
+                    // What is placed is turned about a point near where it is read, or anywhere.
+                    let about = if one() > 0.0 {
+                        read.to_array()
+                    } else {
+                        [(); 3].map(|()| 100.0 * one())
+                    };
+                    let origin = [(); 3].map(|()| 100.0 * one());
+                    let made = |of: &dyn Fn(f64) -> f64| {
+                        Made::placement(&Placement {
+                            origin,
+                            axis: Some(z.to_array().map(of)),
+                            ref_direction: Some(x.to_array().map(of)),
+                        })
+                    };
+                    let from = Made::placement(&Placement {
+                        origin: about,
+                        axis: None,
+                        ref_direction: None,
+                    });
+                    let (Some(true_to), Some(to), Some(from)) =
+                        (made(&|x| x), made(&|x| digits.of(x)), from)
+                    else {
+                        break;
+                    };
+                    let back = from.map.inverse().unwrap();
+                    exact = true_to.map.apply(back.apply(exact));
+                    (to, Some(from))
+                };
+                let (to, from) = to;
+                let back = from
+                    .as_ref()
+                    .map_or(Affine::IDENTITY, |f| f.map.inverse().unwrap());
+                let map = to.map * back;
+                read = map.apply(read);
+                maps.push((Written::of(&to, from.as_ref()), map));
+            }
+            let (mut all, mut out) = (Through::default(), Affine::IDENTITY);
+            for (place, (written, map)) in (1..).zip(maps.iter().rev()) {
+                all = all.and(&Turn::of(*written, *map), place, out);
+                out = out * *map;
+            }
+            // Directions nearly along each other say nothing.
+            if maps.iter().any(|(written, _)| written.open > 0.5) {
+                continue;
+            }
+            let said = super::Digits::of(&all, read.to_array(), 0.0).open;
+            let off = (exact - read).length();
+            assert!(
+                off <= said * (1.0 + 1e-9) + 1e-9 * all.stretch(),
+                "{k}: {off} {said}"
+            );
+            let turns = all.turns();
+            let alone =
+                turns.map(|t| t.written.open * (vec(read.to_array()) - t.centre()).length());
+            looked_at += 1;
+            further += usize::from(off > alone.sum::<f64>());
+        }
+        assert!(looked_at > 10_000 && further > 100, "{looked_at} {further}");
     }
 }

@@ -2384,3 +2384,96 @@ fn a_mesh_far_out_has_the_digits_of_its_place() {
     assert_eq!(beside([0.0; 2]), [Outcome::Matches; 2]);
     assert!(beside([0.0, 0.1]).into_iter().all(differs));
 }
+
+/// The operator #`id` that stretches X `K` times.
+fn along<const K: u32>(id: u64) -> String {
+    stretched_along(id, f64::from(K))
+}
+
+/// The operator #`id` that stretches X 1/`K` times.
+fn back_along<const K: u32>(id: u64) -> String {
+    stretched_along(id, 1.0 / f64::from(K))
+}
+
+fn stretched_along(id: u64, k: f64) -> String {
+    let name = "CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM";
+    format!(
+        "#{id}={name}('','',$,$,#{0},{1},$,1.,1.);\n#{0}=CARTESIAN_POINT('',(0.,0.,0.));\n",
+        id + 1,
+        real(k)
+    )
+}
+
+/// A mesh in mapped items whose stretches cancel is off by what is turned between them, times each
+/// of the stretches around it: that of the exact directions, which are written so with one decimal,
+/// was said to differ. So it is where the inner turn is a placement of the mesh's own. With nothing
+/// stretched and 200 mm off it differs.
+#[test]
+fn a_mesh_between_stretches_that_cancel_is_not_compared() {
+    const Z: [f64; 3] = [0.0, 0.6, 0.8];
+    let outer: Target = |id| axes(id, [0.0; 3], [Some(Z), Some([1.0, 0.0, 0.0])]);
+    let inner: Target = |id| axes(id, [0.0, -60.0, -80.0], [Some(Z), Some([1.0, 0.0, 0.0])]);
+    let v = (1.0 - 0.04_f64 * 0.04).sqrt();
+    let (sin, cos) = (scx_num::fmath::sin(0.03), scx_num::fmath::cos(0.03));
+    let turn = |origin: [f64; 3], z: [f64; 3]| {
+        let along = Vec3::new(z[0], z[1], z[2]).normalized().unwrap();
+        let x = (Vec3::X - *along * along.x).to_array();
+        frame(origin, z, x).to_affine()
+    };
+    let there = turn(
+        [0.0, -60.0, -80.0],
+        [0.0, 0.6 * cos + 0.8 * sin, 0.8 * cos - 0.6 * sin],
+    );
+    let tipped = turn([0.0; 3], [0.04, 0.6 * v, 0.8 * v]);
+    let exact = |k: f64| {
+        let p = there.apply(Point3::new(0.0, 0.0, 100.0));
+        let p = tipped.apply(Point3::new(p.x / k, p.y, p.z));
+        [k * p.x, p.y, p.z]
+    };
+    // Small, so that its own size, stretched, does not make up for what is left out.
+    let points = [
+        [0.01, 0.0, 100.0],
+        [-0.01, 0.01, 100.0],
+        [0.0, -0.01, 100.0],
+    ];
+    let chains: [(f64, [Target; 2]); 4] = [
+        (1.0, [along::<1>, back_along::<1>]),
+        (100.0, [along::<100>, back_along::<100>]),
+        (1000.0, [along::<1000>, back_along::<1000>]),
+        (10_000.0, [along::<10_000>, back_along::<10_000>]),
+    ];
+    for (k, [wide, narrow]) in chains {
+        let mapped = chained(&points, &[wide, outer, narrow, inner]);
+        // The set #54 of the triangle #59, put by a placement of its own.
+        let own = chained(&points, &[wide, outer, narrow]);
+        let start = own.find("#54=").unwrap();
+        let end = start + own[start..].find('\n').unwrap() + 1;
+        let face = own
+            .lines()
+            .find(|l| l.contains("TRIANGULATED_FACE("))
+            .unwrap();
+        let list = face
+            .split_once("('',")
+            .unwrap()
+            .1
+            .split_once(',')
+            .unwrap()
+            .0;
+        let own = format!(
+            "{}{}#59=TRIANGULATED_SURFACE_SET('',{list},3,(),(),((1,2,3)));\n{}{}",
+            &own[..start],
+            put(54, 900, 59),
+            inner(900),
+            &own[end..]
+        );
+        for data in [mapped, own] {
+            let of = |at| to_within(&data, &centre("surface", at), false, 0.01);
+            assert_eq!(of(exact(k)), not(Why::FewDigits), "{k}");
+            assert_eq!(of([0.0; 3]), Outcome::Matches, "{k}");
+            if k < 2.0 {
+                let far = of([0.0, 200.0, 0.0]);
+                assert!(matches!(far, Outcome::Differs { .. }), "{far:?}");
+            }
+        }
+    }
+}
