@@ -238,16 +238,32 @@ impl FaceRecord {
         }
         let tol = extent_tol(loose);
         let mut out: Option<Extent2d> = None;
-        for u in self.loops.iter().flat_map(|l| &l.uses) {
-            let Some(e) = (match &u.geom {
-                UseGeom::Pcurve { curve, interval } => {
-                    curve.extent_over_within(interval.min(), interval.max(), tol, budget, stop)?
-                }
-                UseGeom::Point(p) => Extent2d::from_bounds(p.x, p.y, p.x, p.y),
-            }) else {
-                return Ok(None);
-            };
-            out = Some(out.map_or(e, |o| o.union(e)));
+        for (lp, l) in self.loops.iter().enumerate() {
+            // A loop whose box lies within the extent found so far cannot widen it: a hole, once
+            // the outline is read.
+            // perf: a box test for each such hole, in place of a search along each of its pcurves
+            // (#2478).
+            if out
+                .zip(b.loop_box(lp))
+                .is_some_and(|(o, bx)| o.union(bx) == o)
+            {
+                continue;
+            }
+            for u in &l.uses {
+                let Some(e) = (match &u.geom {
+                    UseGeom::Pcurve { curve, interval } => curve.extent_over_within(
+                        interval.min(),
+                        interval.max(),
+                        tol,
+                        budget,
+                        stop,
+                    )?,
+                    UseGeom::Point(p) => Extent2d::from_bounds(p.x, p.y, p.x, p.y),
+                }) else {
+                    return Ok(None);
+                };
+                out = Some(out.map_or(e, |o| o.union(e)));
+            }
         }
         Ok(out.and_then(|o| o.intersect(loose)))
     }

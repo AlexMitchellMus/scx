@@ -463,33 +463,9 @@ fn record_decided(draft: &mut Draft, basis: Basis, edges: &[EdgeId], apart: &BTr
 type Shared = BTreeMap<(EdgeId, usize), (EdgeId, bool)>;
 
 /// A traced cycle: its loop as written alone, whether it runs counter-clockwise in uv
-/// (proved), and it alone as a face (for its point test).
-type Ring = (Cycle, bool, FaceRecord);
-
-/// A cycle of a face, written alone.
-enum Cycle {
-    /// Traced, and its pcurves written afresh.
-    Traced(ExactLoop),
-    /// A hole of a plane face that nothing reached ([`kept_holes`]): its record as the
-    /// operand has it.
-    Kept(LoopRecord),
-}
-
-impl Cycle {
-    const fn record(&self) -> &LoopRecord {
-        match self {
-            Self::Traced(l) => l.record(),
-            Self::Kept(l) => l,
-        }
-    }
-
-    fn into_record(self) -> LoopRecord {
-        match self {
-            Self::Traced(l) => l.into_record(),
-            Self::Kept(l) => l,
-        }
-    }
-}
+/// (proved), and it alone as a face (for its point test). A hole that nothing reached
+/// ([`kept_holes`]) is its record as the operand has it.
+type Ring = (ExactLoop, bool, FaceRecord);
 
 /// A face's boundary in the draft, as [`Build::trace`] takes it.
 struct Boundary {
@@ -497,7 +473,7 @@ struct Boundary {
     uses: Vec<(EdgeId, Sense)>,
     of: Vec<usize>,
     /// The loops kept as they are, by index, ascending.
-    kept: Vec<(usize, LoopRecord)>,
+    kept: Vec<(usize, ExactLoop)>,
 }
 
 /// One piece of an operand edge in the draft.
@@ -3906,11 +3882,11 @@ impl Build<'_> {
                     BooleanUnsupported::LoopSense { operand, face: f },
                 ))?
             };
-            placed.push((place, (Cycle::Traced(lr), outer, rec)));
+            placed.push((place, (lr, outer, rec)));
         }
         for (i, l) in kept {
-            let rec = FaceRecord::new(surface.clone(), sides, vec![l.clone()]);
-            placed.push((i, (Cycle::Kept(l), false, rec)));
+            let rec = FaceRecord::new(surface.clone(), sides, vec![l.record().clone()]);
+            placed.push((i, (l, false, rec)));
         }
         placed.sort_by_key(|(place, _)| *place);
         let rings: Vec<Ring> = placed.into_iter().map(|(_, ring)| ring).collect();
@@ -4000,7 +3976,7 @@ impl Build<'_> {
             holes.entry(around).or_default().push(i);
         }
         // Each cycle is in one piece, as its outer loop or a hole: each loop is taken once.
-        let mut loops: Vec<Option<Cycle>> = rings.into_iter().map(|r| Some(r.0)).collect();
+        let mut loops: Vec<Option<ExactLoop>> = rings.into_iter().map(|r| Some(r.0)).collect();
         let mut take = |i: usize| {
             loops
                 .get_mut(i)
@@ -4016,22 +3992,12 @@ impl Build<'_> {
                 continue;
             }
             // Each cycle was written alone above; the piece's loops are those, placed.
-            let seq: Vec<Cycle> = core::iter::once(outer)
+            let seq: Vec<ExactLoop> = core::iter::once(outer)
                 .chain(inner)
                 .map(&mut take)
                 .collect::<Result<_, _>>()?;
-            // A plane has no period to move a loop by, and only a plane's loops are kept.
-            let lr = if matches!(surface, Surface::Plane(_)) {
-                seq.into_iter().map(Cycle::into_record).collect()
-            } else {
-                let traced = seq.into_iter().map(|c| match c {
-                    Cycle::Traced(l) => Ok(l),
-                    Cycle::Kept(_) => Err(trace_err()),
-                });
-                let traced = traced.collect::<Result<_, _>>()?;
-                scx_brep::pcurve::placed(surface, traced)
-                    .map_err(|e| loops_error(&e, operand, f))?
-            };
+            let lr =
+                scx_brep::pcurve::placed(surface, seq).map_err(|e| loops_error(&e, operand, f))?;
             pieces.push((lr, keeps));
         }
         Ok(pieces)
@@ -4865,8 +4831,8 @@ impl Build<'_> {
 /// a face with no cut, and it is a hole still. Which piece it is a hole of is asked as of any other ([`Build::trace`]). That it runs as a hole does is not
 /// asked again: no body finishes with a later loop that does not (`LoopOrientation`).
 ///
-/// Of a plane alone: on a surface with a period a loop may be moved by one to lie beside the
-/// piece it goes to, and one that runs round the surface is no hole.
+/// One that winds round the surface (a wall's other rim, a hole round a pole) is no hole of its
+/// chart and is traced ([`ExactLoop::kept`]).
 ///
 /// # Errors
 ///
@@ -4882,9 +4848,9 @@ fn kept_holes(
     pinches: &BTreeSet<VertexId>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<BTreeMap<usize, LoopRecord>, BooleanError> {
+) -> Result<BTreeMap<usize, ExactLoop>, BooleanError> {
     let mut kept = BTreeMap::new();
-    if !matches!(surface, Surface::Plane(_)) || loops.len() < 2 {
+    if loops.len() < 2 {
         return Ok(kept);
     }
     let mut visited = 0_usize;
@@ -4917,8 +4883,10 @@ fn kept_holes(
             }
             uses.push(restricted(p, *s, u));
         }
-        if !uses.is_empty() && uses.len() == l.len() {
-            kept.insert(i, LoopRecord::new(uses));
+        if uses.len() == l.len()
+            && let Some(l) = ExactLoop::kept(surface, LoopRecord::new(uses))
+        {
+            kept.insert(i, l);
         }
     }
     Ok(kept)

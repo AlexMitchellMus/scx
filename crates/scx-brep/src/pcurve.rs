@@ -5196,6 +5196,36 @@ pub struct ExactLoop {
 }
 
 impl ExactLoop {
+    /// `record`, a loop of a face on `surface`, as it is: what a hole that nothing changed gives
+    /// [`placed`] in place of its uses written afresh. `None` where the loop winds round the surface,
+    /// each use's end beside the start of the next but one of them a whole period away, or has a
+    /// collapsed use at a point.
+    #[must_use]
+    pub fn kept(surface: &Surface, record: LoopRecord) -> Option<Self> {
+        let domain = surface.domain();
+        let periods = [domain.u.period(), domain.v.period()];
+        let ends = (record.uses.iter())
+            .map(|u| match &u.geom {
+                UseGeom::Pcurve { curve, interval } => Some(use_ends(curve, *interval, u.sense)),
+                UseGeom::Point(_) => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut sum = Vec2::ZERO;
+        for ([start, end], [next, _]) in ends.iter().zip(ends.iter().cycle().skip(1)) {
+            if whole(*next - *end, periods) != [0.0, 0.0] {
+                return None;
+            }
+            sum += Vec2::new(start.x, start.y);
+        }
+        let n = ends.len();
+        (n > 0).then(|| Self {
+            centre: Point2::new(sum.x / n as f64, sum.y / n as f64),
+            projected: vec![false; n],
+            proofs: vec![None; n],
+            record,
+        })
+    }
+
     /// The loop as written alone: a face's only loop.
     #[must_use]
     pub const fn record(&self) -> &LoopRecord {

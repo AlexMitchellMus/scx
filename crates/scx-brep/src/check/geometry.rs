@@ -428,7 +428,15 @@ fn face_check(
         }
     };
     let mut rings: Vec<Vec<Point2>> = Vec::with_capacity(face.loops.len());
+    let has_pole = poles(surface).iter().any(Option::is_some);
     for (lp, l) in face.loops.iter().enumerate() {
+        // Where the whole loop lies, if the face's cells tell: off a pole, none of its uses is
+        // asked about that pole ([`use_check`]).
+        // perf: a box of the surface for each loop an edit kept, in place of a search along each of
+        // its uses; none on a surface with no pole (#2478).
+        let around = has_pole
+            .then(|| surface.box_over_whole_arcs(face.cells.loop_box(lp)?))
+            .flatten();
         let mut joints: Vec<Joint> = Vec::with_capacity(l.uses.len());
         // The loop's samples in its own direction, each use's last left to the next.
         let mut ring: Vec<Point2> = Vec::with_capacity(l.uses.len() * SEGMENTS);
@@ -437,7 +445,7 @@ fn face_check(
             let Some(edge) = t.edges.get(u.edge) else {
                 continue;
             };
-            let joint = use_check(t, res, id, face, u, edge, &mut ring)?;
+            let joint = use_check(t, res, id, face, u, edge, around, &mut ring)?;
             has_area |= matches!(edge.shape, EdgeShape::Curve { .. });
             grow(joint.start);
             joints.push(joint);
@@ -1740,10 +1748,12 @@ pub(crate) fn one_use(
     edge: &EdgeGeom,
 ) -> Result<(), GeometryCause> {
     let mut ring = Vec::with_capacity(SEGMENTS);
-    use_check(t, res, id, face, u, edge, &mut ring).map(|_| ())
+    use_check(t, res, id, face, u, edge, None, &mut ring).map(|_| ())
 }
 
-/// One use's checks; pushes its samples onto `ring` and gives its joint.
+/// One use's checks; pushes its samples onto `ring` and gives its joint. `around` is a box that holds
+/// the use's lift, where one is known ([`pole_checks`]).
+#[allow(clippy::too_many_arguments)]
 fn use_check(
     t: &Tables,
     res: Resolution,
@@ -1751,6 +1761,7 @@ fn use_check(
     face: &FaceRecord,
     u: &EdgeUse,
     edge: &EdgeGeom,
+    around: Option<Extent3d>,
     ring: &mut Vec<Point2>,
 ) -> Result<Joint, GeometryCause> {
     let surface = &face.surface;
@@ -1875,21 +1886,8 @@ fn use_check(
         });
     }
     if matches!(edge.shape, EdgeShape::Curve { .. }) {
-        // One whole-arcs box of the use, for every pole it is asked against (PF4907).
-        let whole = OnceCell::new();
-        for p in poles(surface).into_iter().flatten() {
-            pole_check(
-                surface,
-                p,
-                rb + re,
-                res.zone().mm(),
-                curve,
-                &ts,
-                &uvs,
-                &whole,
-                cause,
-            )?;
-        }
+        let within = (rb + re, res.zone().mm());
+        pole_checks(surface, around, within, curve, &ts, &uvs, cause)?;
     }
     match u.sense {
         Sense::Forward => ring.extend(uvs.iter().take(SEGMENTS)),
@@ -1939,6 +1937,29 @@ pub(crate) fn dog_legs(
         );
         matches!(r, Err(GeometryCause::DogLeg { .. }))
     })
+}
+
+/// [`pole_check`] of a use at each pole of `surface`, but one farther from `around`, a box that holds
+/// the use's lift, than either tolerance: no sample is at that pole and the use passes it nowhere,
+/// so the rules hold.
+fn pole_checks(
+    surface: &Surface,
+    around: Option<Extent3d>,
+    (tol, zone): (f64, f64),
+    curve: &Curve2,
+    ts: &[f64; SEGMENTS + 1],
+    uvs: &[Point2; SEGMENTS + 1],
+    cause: impl Fn(f64) -> (FaceId, EdgeId, Sense, f64),
+) -> Result<(), GeometryCause> {
+    // One whole-arcs box of the use, for every pole it is asked against (PF4907).
+    let whole = OnceCell::new();
+    for p in poles(surface).into_iter().flatten() {
+        if around.is_some_and(|b| clear_of(&b, p.point, tol.max(zone))) {
+            continue;
+        }
+        pole_check(surface, p, tol, zone, curve, ts, uvs, &whole, &cause)?;
+    }
+    Ok(())
 }
 
 /// The pole rules for one pcurve of an edge with a curve. A sample is at the pole when it
@@ -2045,6 +2066,24 @@ fn pole_check(
     Ok(())
 }
 
+/// Whether all of `bx` is farther than `by` from `p`: the squared distance rounded down, against
+/// the square of `by` rounded up.
+fn clear_of(bx: &Extent3d, p: Point3, by: f64) -> bool {
+    let gap = |lo: f64, hi: f64, x: f64| {
+        let below = Ivl::from(lo) - Ivl::from(x);
+        let above = Ivl::from(x) - Ivl::from(hi);
+        Ivl::from(below.lo.max(above.lo).max(0.0))
+    };
+    let (lo, hi) = (bx.min(), bx.max());
+    let [dx, dy, dz] = [
+        gap(lo.x, hi.x, p.x),
+        gap(lo.y, hi.y, p.y),
+        gap(lo.z, hi.z, p.z),
+    ];
+    let by = Ivl::from(by);
+    (dx * dx + dy * dy + dz * dz).lo > (by * by).hi
+}
+
 /// Where the lift of `curve` over `[a, b]` comes within `zone` of the pole at `pole`, or
 /// `None` where it is proved not to: a piece of the parameter range is clear where the box
 /// holding the surface over the pcurve's enclosure there ([`Surface::box_over`] of
@@ -2088,24 +2127,10 @@ fn pole_pass(
     b: f64,
     whole: &OnceCell<Option<Extent3d>>,
 ) -> Option<f64> {
+    #[cfg(test)]
+    tests::search();
     let near = |t: f64| dist(surface.point(curve.point(t)), pole) <= zone;
-    // The squared distance from the pole to `bx`, rounded down, against `zone`'s squared,
-    // rounded up.
-    let clear = |bx: &Extent3d| {
-        let gap = |lo: f64, hi: f64, x: f64| {
-            let below = Ivl::from(lo) - Ivl::from(x);
-            let above = Ivl::from(x) - Ivl::from(hi);
-            Ivl::from(below.lo.max(above.lo).max(0.0))
-        };
-        let (lo, hi) = (bx.min(), bx.max());
-        let [dx, dy, dz] = [
-            gap(lo.x, hi.x, pole.x),
-            gap(lo.y, hi.y, pole.y),
-            gap(lo.z, hi.z, pole.z),
-        ];
-        let z = Ivl::from(zone);
-        (dx * dx + dy * dy + dz * dz).lo > (z * z).hi
-    };
+    let clear = |bx: &Extent3d| clear_of(bx, pole, zone);
     // The surface's box over the centred form's uv on `[lo, hi]` about `mid`: the uv at
     // `mid` plus the derivative's enclosure over the piece times `[lo - mid, hi - mid]`,
     // every step rounded outward.
@@ -2199,6 +2224,87 @@ mod tests {
 
     fn sphere() -> Surface {
         Surface::Sphere(Sphere::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap())
+    }
+
+    /// The threads that asked [`pole_pass`], once for each time.
+    static SEARCHED: std::sync::Mutex<Vec<std::thread::ThreadId>> = std::sync::Mutex::new(vec![]);
+
+    /// Notes one search.
+    pub(super) fn search() {
+        SEARCHED.lock().unwrap().push(std::thread::current().id());
+    }
+
+    /// How many searches this thread has made.
+    fn searched() -> usize {
+        let me = std::thread::current().id();
+        SEARCHED
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|t| **t == me)
+            .count()
+    }
+
+    /// The rectangle in the chart from `lo` to `hi`, clockwise: a hole.
+    fn rectangle((x, y): (f64, f64), (right, top): (f64, f64)) -> LoopRecord {
+        let corners = [(x, y), (x, top), (right, top), (right, y)];
+        let ways = [
+            (0.0, top - y),
+            (right - x, 0.0),
+            (0.0, y - top),
+            (x - right, 0.0),
+        ];
+        let uses = corners.into_iter().zip(ways).zip(0..).map(|((o, d), id)| {
+            let geom = UseGeom::Pcurve {
+                curve: uv_line(o, d),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            EdgeUse::new(EdgeId::from_raw(id), Sense::Forward, geom)
+        });
+        LoopRecord::new(uses.collect())
+    }
+
+    /// A hole an edit of the face left as it was has its box from the face before, with nothing
+    /// evaluated. Off both poles of a ball, that box answers for each of its uses, and no search is
+    /// made; with no box, or one that reaches a pole, the searches are made, and say the same (#2478).
+    #[test]
+    fn the_uses_of_a_kept_hole_off_the_poles_are_not_searched() {
+        let s = sphere();
+        let sides = [crate::ShellId::from_raw(0); 2];
+        let [mid, high] = [
+            rectangle((1.0, 0.1), (1.2, 0.3)),
+            rectangle((0.5, 1.3), (4.5, 1.5706)),
+        ];
+        let outline = |x: f64| rectangle((x, 0.0), (x + 0.1, 0.1));
+        let was = FaceRecord::new(
+            s.clone(),
+            sides,
+            vec![outline(4.8), mid.clone(), high.clone()],
+        );
+        assert!(was.cells.loop_box(1).is_none(), "nothing has been read");
+        let _ = was.is_bounded_region();
+        let mut now = FaceRecord::new(s.clone(), sides, vec![outline(5.0), mid, high]);
+        now.cells = crate::cells::FaceCells::seeded(&was, &now);
+        assert!(now.cells.loop_box(0).is_none(), "a loop the edit made");
+        let searches = |lp: usize, around: Option<Extent3d>| {
+            let before = searched();
+            for u in &now.loops[lp].uses {
+                let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    unreachable!()
+                };
+                let ts = params(*interval);
+                let uvs = ts.map(|t| curve.point(t));
+                let cause = |at| (FaceId::from_raw(0), u.edge, u.sense, at);
+                pole_checks(&s, around, (2e-5, 1e-5), curve, &ts, &uvs, cause).unwrap();
+            }
+            searched() - before
+        };
+        let around = |lp| s.box_over_whole_arcs(now.cells.loop_box(lp).unwrap());
+        // four uses, two poles; a parallel is told by its height
+        assert_eq!((searches(1, None), searches(1, around(1))), (4, 0));
+        // the box of the hole most of the way round the north pole holds it, and is clear of the south one
+        assert_eq!((searches(2, None), searches(2, around(2))), (4, 2));
+        assert!(!now.cells.has_boundary(), "nothing was filled");
     }
 
     fn uv_line(o: (f64, f64), d: (f64, f64)) -> Curve2 {

@@ -311,6 +311,12 @@ struct Kept {
 pub(crate) struct RunBox(pub(crate) Option<Extent3d>);
 
 impl Seed {
+    /// [`Boundary::loop_box`] of a loop the edit kept.
+    pub(crate) fn loop_box(&self, lp: usize) -> Option<Extent2d> {
+        let kept = self.loops.get(lp)?.as_ref()?;
+        kept.pieces.iter().map(|p| p.bx).reduce(Extent2d::union)
+    }
+
     /// The seed of `rec`, a write of `was` whose boundary is `b`; `bx` the run parts of
     /// `was`'s surface box, where `rec` has the same surface. `None` when no loop is kept.
     pub(crate) fn of_boundary(
@@ -587,6 +593,13 @@ impl Boundary {
     /// [`Boundary::uv_box`] before it is cut to the surface's domain ([`within_domain`]).
     pub(crate) fn uncut_box(&self, rec: &FaceRecord) -> Option<Extent2d> {
         uncut(self.tree.as_ref()?, self.decided, window(&rec.surface))
+    }
+
+    /// A box holding every pcurve of loop `lp`, as drawn; `None` for one of points alone.
+    pub(crate) fn loop_box(&self, lp: usize) -> Option<Extent2d> {
+        let t = self.tree.as_ref()?;
+        let i = t.runs.binary_search_by_key(&lp, |r| r.lp as usize).ok()?;
+        Some(t.nodes.get(t.runs.get(i)?.root as usize)?.bx)
     }
 
     /// Each run's loop index and its pieces' boxes, the runs in loop order.
