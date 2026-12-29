@@ -824,7 +824,10 @@ impl Work<'_, '_> {
             } else {
                 x.start()
             };
-            let end = vertices.get(&end.id()).copied().unwrap_or(end.point());
+            let end = vertices
+                .get(&end.id())
+                .copied()
+                .unwrap_or_else(|| end.point());
             let rim = rim.as_vec();
             let on = to.dot(rim);
             let past = (end - from).dot(rim) * on.signum() - on.abs();

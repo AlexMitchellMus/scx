@@ -10,7 +10,7 @@
 //! each such step has too.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use scx_blend::{BlendAsk, BlendOptions, Section, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
@@ -22,7 +22,7 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, direct, offset_faces};
-use scx_surface::{Plane, Surface};
+use scx_surface::{Plane, Surface, blend::Section};
 
 fn with<R>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let (doc, set) = (Document::default(), Settings::new().with_proofs(proofs));
