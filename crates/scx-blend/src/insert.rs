@@ -1749,6 +1749,7 @@ pub enum InsertError {
     /// into the edge's other piece, which was not picked (row `PF8589`). Only the picked
     /// piece may be blended (Brett D133); between planes the blend ends square at the pick's end
     /// ([`crate::carry_on`]), and elsewhere, as here, no such end is built.
+    /// So is a blend whose end no wall gives, which would run on over that piece (row `PF12205`).
     RunsIntoUnpicked {
         /// The picked edge.
         edge: EdgeId,

@@ -509,6 +509,30 @@ fn a_blend_past_the_arc_it_ends_on_is_refused_as_too_large() {
     }
 }
 
+/// The same chamfer of 10 on plates so short that the arc reaches past their far side, `x = 10/3`: what it
+/// would take is in two pieces there, one away from the picked edge, and at 10/3 they only meet along a
+/// line. It is refused (at 2.5 it took 20.863438521, only 19.546302594 of it at the edge). At 3.34 the
+/// arc stops short of the far side, and it takes `50 a - 5 (125/12 + R^2 asin(5 / R))`, `a = 3.34 + 25/12`.
+#[test]
+fn a_chamfer_the_arc_cuts_in_two_is_refused() {
+    for proofs in BOTH {
+        for to in [2.5, 3.3, 10.0 / 3.0] {
+            let r = blended(&plate(to), &[[0.5 * to, 0.0, 0.0]], true, 10.0, proofs);
+            let what = format!("to {to}, {proofs:?}");
+            assert!(
+                matches!(r, Err(InsertError::TooLarge { .. })),
+                "{what}: {r:?}"
+            );
+        }
+        let b = plate(3.34);
+        let r = blended(&b, &[[1.67, 0.0, 0.0]], true, 10.0, proofs);
+        let half = 25.0 / 12.0 * 5.0 + ARC_R * ARC_R * fmath::asin(5.0 / ARC_R);
+        let want = 50.0 * (3.34 - ARC_X) - 5.0 * half;
+        assert!((want - 46.561_736_112).abs() < 1e-8, "{want}");
+        took(&format!("to 3.34, {proofs:?}"), &b, r, want, 7);
+    }
+}
+
 /// The plate a metre long, and short ones whose far side `x = to` cuts the arc's cylinder (its far
 /// side at x = 3.33): where the blend still meets the cylinder inside the plate it is as before
 /// (the pin's volumes, 5 to 3.5 and 2 to 2.5), where it does not it is refused naming a size

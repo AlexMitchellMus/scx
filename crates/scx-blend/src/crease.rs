@@ -4074,6 +4074,19 @@ fn taken(
             {
                 return Err(refuse(RollWhy::Cap { vertex: v }));
             }
+            // nor may it take a piece of the edge past the end that nobody picked, though that piece
+            // lies on the edge's own faces (rows PF12205, PF12131)
+            // perf: on a region run on past its end only: each edge of the part held against the pick's line
+            if ran_on.is_some()
+                && let Some((unpicked, wall)) =
+                    ran_into(body, step, r, asks, (&pasts, tol), &done, budget, cx.stop)?
+            {
+                return Err(InsertError::RunsIntoUnpicked {
+                    edge: r.edge,
+                    unpicked,
+                    wall,
+                });
+            }
             // a region run off a face across its cliff that changed a face farther off: the
             // roll's refusal (row BL16-rest)
             let cliffs = cliffs_of.get(i).copied().unwrap_or([None; 2]);
@@ -9528,6 +9541,75 @@ fn ran_past(
     changed_off(body, step, &ok, changes)
 }
 
+/// The piece past an end of the straight round `r` that nobody picked and its region took too, and
+/// the end's face: `r`'s region was run on through that end (`pasts`, each the end's face and
+/// vertex), and the step `done` did not leave the piece as it was. `step` as [`ran_past`]'s; lengths
+/// within `tol` are none.
+///
+/// Such a piece is a straight edge of `body` on the picked one's line. It lies on the edge's own
+/// faces, or on ones across the opening's wall, which [`ran_past`] lets the region change.
+///
+/// # Errors
+///
+/// A spent budget or a stop: every pick and every edge is paid for before it is read.
+#[allow(clippy::too_many_arguments)]
+fn ran_into(
+    body: &Brep,
+    (at, so_far): (&Brep, Option<&Changes>),
+    r: &Round,
+    asks: &[BlendAsk],
+    (pasts, tol): (&[Option<(FaceId, VertexId)>; 2], f64),
+    done: &Done<NoItems>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(EdgeId, FaceId)>, InsertError> {
+    if r.turned.is_some() {
+        return Ok(None);
+    }
+    let mut ends = Vec::new();
+    for &(wall, v) in pasts.iter().flatten() {
+        // out of the round
+        let (d, _, _) = at_end(r, v);
+        if let (Some(v), Some(d)) = (body.vertex(v), unit(d)) {
+            ends.push((v.point(), -d, wall));
+        }
+    }
+    let mut pay = || {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)
+    };
+    let mut picked = BTreeSet::new();
+    for &e in asks.iter().flat_map(|a| &a.edges) {
+        pay()?;
+        picked.insert(e);
+    }
+    let kept = |b: &Brep, e: EdgeId| b.edge(e).map(|x| [x.start().point(), x.end().point()]);
+    for x in body.edges() {
+        pay()?;
+        let (a, b) = (x.start().point(), x.end().point());
+        let past = |(from, out, _): &&(Point3, Vec3, FaceId)| {
+            [a - *from, b - *from]
+                .iter()
+                .all(|w| w.dot(*out) > tol && w.cross(*out).length() <= tol)
+        };
+        let Some(&(_, _, wall)) = ends.iter().find(past) else {
+            continue;
+        };
+        let straight = match x.shape() {
+            EdgeShape::Curve { curve, interval } => line_of(curve, *interval, tol).is_some(),
+            EdgeShape::Collapsed => false,
+        };
+        if !straight || picked.contains(&x.id()) {
+            continue;
+        }
+        let now = so_far.map_or_else(|| vec![x.id()], |c| c.edges.kept(x.id()));
+        if now.is_empty() || now.iter().any(|&e| kept(at, e) != kept(&done.body, e)) {
+            return Ok(Some((x.id(), wall)));
+        }
+    }
+    Ok(None)
+}
+
 /// The faces of `body` [`ran_past`] lets `r`'s region change; `None` where nothing is run
 /// past (`pasts` empty: no check).
 fn past_ok(
@@ -11240,8 +11322,10 @@ fn end_walls(
     cuts: &[Cut; 2],
     mut w: Brep,
     body: &Brep,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Check<Brep>, CreaseError> {
+    let mut walled = None;
     for (c, (far, v)) in cuts.iter().zip(cuts.iter().rev().zip(r.ends)) {
         let Some(e) = c.end_wall.filter(|e| e.foot().is_none()) else {
             continue;
@@ -11249,6 +11333,7 @@ fn end_walls(
         if !e.holds(far.at, far.normal) {
             return Ok(Err(RollWhy::Crowded { vertex: v }));
         }
+        walled = Some(v);
         let Some(b) = w.bounding_box() else {
             return Ok(Err(RollWhy::Section));
         };
@@ -11312,7 +11397,48 @@ fn end_walls(
             .map_err(CreaseError::Boolean)?
             .body;
     }
+    if let Some(vertex) = walled
+        && !in_one_piece(&w, budget, cx.stop)?
+    {
+        return Ok(Err(RollWhy::Cap { vertex }));
+    }
     Ok(Ok(w))
+}
+
+/// Whether the solid `w` holds together: its faces are joined over edges of two uses. One of two
+/// pieces does not, nor one whose pieces only meet along a line. A region whose end's wall reaches
+/// through to its other end between the blend's feet comes apart so, and the piece away from the
+/// picked edge is no part of the blend (row `PF12130`).
+fn in_one_piece(w: &Brep, budget: &mut Budget, stop: &Stop) -> Result<bool, CreaseError> {
+    let mut pay = || {
+        stop.check().map_err(|_| CreaseError::Stopped)?;
+        budget.charge(1).map_err(CreaseError::Exhausted)
+    };
+    let mut beside: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+    for e in w.edges() {
+        pay()?;
+        let mut fins = e.fins().map(|f| f.face);
+        if let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) {
+            beside.entry(a).or_default().push(b);
+            beside.entry(b).or_default().push(a);
+        }
+    }
+    let mut reached: BTreeSet<FaceId> = BTreeSet::new();
+    let mut next: Vec<FaceId> = w
+        .faces()
+        .next()
+        .map(scx_brep::Face::id)
+        .into_iter()
+        .collect();
+    while let Some(f) = next.pop() {
+        if reached.insert(f) {
+            for &g in beside.get(&f).into_iter().flatten() {
+                pay()?;
+                next.push(g);
+            }
+        }
+    }
+    Ok(!reached.is_empty() && reached.len() == w.faces().len())
 }
 
 /// `r`'s region between `cuts` and the face of it on the round, or the check that refuses.
@@ -11354,7 +11480,7 @@ fn region(
             }
             // a net of one size on a curved end face (row PF5189): its round is the region's
             // one procedural face, as [`crate::crease_net::net_region`] finds it
-            let w = match end_walls(r, cuts, w, body, cx)? {
+            let w = match end_walls(r, cuts, w, body, budget, cx)? {
                 Ok(w) => w,
                 Err(why) => return Ok(Err(why)),
             };
@@ -11522,7 +11648,7 @@ fn region(
         .map_err(CreaseError::Boolean)?
         .body;
     // an end on a curved end face ([`end_wall`])
-    w = match end_walls(r, cuts, w, body, cx)? {
+    w = match end_walls(r, cuts, w, body, budget, cx)? {
         Ok(w) => w,
         Err(why) => return Ok(Err(why)),
     };
