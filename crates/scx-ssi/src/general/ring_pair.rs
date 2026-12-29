@@ -96,6 +96,7 @@
 //! ends of the range of `s`, which the range of `|t|` gives (`Ring::least_sine`, from these
 //! expressions with their rounding taken off, not from the points).
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::exact_sum::TripleProducts;
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
@@ -668,6 +669,8 @@ pub(super) fn closed(
     be: &Extent2d,
     stored: f64,
     bar: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Traced>, SsiError> {
     let Some(mut ring) = Ring::of(a, b, stored, bar) else {
         return Ok(None);
@@ -709,7 +712,7 @@ pub(super) fn closed(
         }
     }
     ring.nodes.clone_from(&nodes);
-    traced(&ring, cuts, &nodes, &[], [ae, be], [a, b])
+    traced(&ring, cuts, &nodes, &[], [ae, be], [a, b], budget, stop)
 }
 
 #[cfg(test)]

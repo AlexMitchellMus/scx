@@ -77,6 +77,7 @@
 //! = beta r |sin u sin v|` and `G_vv = -T` on the curve, which bound `v'` and `v''`, and
 //! `|p''| <= r |v''| + r v'^2 + 2 r |v'| + rho`.
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -650,6 +651,8 @@ pub(super) fn closed(
     be: &Extent2d,
     zone: f64,
     bar: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Traced>, SsiError> {
     let Some((pair, families, far)) = taken(a, ae, b, be, zone, bar) else {
         return Ok(None);
@@ -669,7 +672,7 @@ pub(super) fn closed(
         };
         cuts.push((vec![seg], Some([at, at + 1])));
     }
-    traced(&pair, cuts, &ends, &[], [ae, be], [a, b])
+    traced(&pair, cuts, &ends, &[], [ae, be], [a, b], budget, stop)
 }
 
 #[cfg(test)]

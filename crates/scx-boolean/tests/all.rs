@@ -77,6 +77,7 @@ mod flush_joins;
 mod given;
 mod graze_side;
 mod grazing_cap;
+mod groove_contact;
 mod hair_slope_wedge;
 mod hair_through;
 mod half_balls;

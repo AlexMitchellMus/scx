@@ -226,6 +226,7 @@
 //! by the parameter, so the turning points (where `w`'s root is a square root of the
 //! angle) need no other chart.
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -1865,6 +1866,8 @@ pub(super) fn closed(
     be: &Extent2d,
     (tol, stored): (f64, f64),
     bar: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Traced>, SsiError> {
     // A touch within this gap of its level (a node of parallel axes: [`Pair::is_node`]) puts
     // the curve within a quarter of the bar of the node (`sqrt((2 r + gap) gap)`); a wider one
@@ -1963,7 +1966,7 @@ pub(super) fn closed(
         .iter()
         .map(|&(dl, _)| p.at(p.beta + dl, Way::side(0.0)))
         .collect();
-    traced(&cx, cuts, &node_pts, &touches, ext, [a, b])
+    traced(&cx, cuts, &node_pts, &touches, ext, [a, b], budget, stop)
 }
 
 /// How far the places of `a` and `b` may be rounded in the numbers they are given in: a place
