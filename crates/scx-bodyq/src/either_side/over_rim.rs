@@ -833,7 +833,7 @@ mod tests {
             assert!(blocks.windows(2).all(|w| w[0][1] == w[1][0]));
             assert!(blocks.iter().all(|[a, b]| a < b));
         }
-        // the boxes joined hold every place of the curve, and its derivative
+        // the boxes joined meet the interval of each place read of the curve
         let curve = long(3_000, None);
         let side = side(&curve, vertex());
         let go = Stop::new();

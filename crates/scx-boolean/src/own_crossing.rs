@@ -728,7 +728,8 @@ impl OwnCrossings {
     /// place by `p`: two seams at one angle beside the walls' common normal meet on a branch of the section. Each is
     /// apart from the other's wall but for its own crossings ([`Self::pierced`]), and where those are within `reach`
     /// of each other and of `p`, the two seams and the section meet in one point, which is on both.
-    // perf: a map lookup each, two crossings at most each, only for a seam beside what bounds a wall it is apart from.
+    // perf: two crossings at most each, but `pierced` looks through every wall noted for the seam, uncharged: a long
+    // rod across N cutters can cost N of those looks a seam. Only for a seam beside what bounds a wall it is apart from.
     pub(crate) fn cross_at_one(
         &self,
         ops: Operands<'_>,
