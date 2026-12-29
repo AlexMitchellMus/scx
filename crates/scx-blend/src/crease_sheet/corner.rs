@@ -9,6 +9,7 @@ use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::frame::Frame;
+use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 use scx_surface::blend::{Section, Size};
 
@@ -98,6 +99,41 @@ impl Across {
             }
         }
         Ok(found)
+    }
+
+    /// Whether the arc about `centre` between its feet `p` and `q` is out of the body: each part
+    /// of it past the end's plane, or in the bore the rail ran onto. Beside a bore the ball's foot
+    /// on the cone comes near the cone's tip before the whole arc is past the plane, and no net
+    /// is certified there. Read at points of the arc: this sizes the net only, and the split
+    /// still has to cut away its end section.
+    fn arc_out(
+        self,
+        body: &Brep,
+        (cut, inner): (&EndCut, Option<Point3>),
+        centre: Point3,
+        [p, q]: [Point3; 2],
+    ) -> bool {
+        const PARTS: u32 = 16;
+        if cut.arc_past(centre, [p, q]) {
+            return true;
+        }
+        let Some(Surface::Cylinder(c)) = body.face(self.wall).map(scx_brep::Face::surface) else {
+            return false;
+        };
+        let axis = c.frame().z().as_vec();
+        let off = |x: Point3| (x - c.frame().origin()).project_to_plane(axis).length();
+        // a bore: the picked edge's middle, on the body, is outside the cylinder
+        let bore = inner.is_some_and(|m| off(m) > c.radius().mm());
+        let (a, b) = (p - centre, q - centre);
+        let r = 0.5 * (a.length() + b.length());
+        bore && (0..=PARTS).all(|i| {
+            let t = f64::from(i) / f64::from(PARTS);
+            let Some(way) = (a * (1.0 - t) + b * t).normalized() else {
+                return false;
+            };
+            let x = centre + way.as_vec() * r;
+            cut.past(x, x) || off(x) < c.radius().mm()
+        })
     }
 
     /// Size the sheet at a cylindrical end by the tangent plane at its
@@ -222,7 +258,15 @@ pub(super) fn run_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Run>, InsertError> {
-    let on = past(body, [run, run], (end, &cut), piece, tol, budget, stop)?;
+    let on = past(
+        body,
+        [run, run],
+        (end, &cut, Some(across)),
+        piece,
+        tol,
+        budget,
+        stop,
+    )?;
     // At the other end the last rail can finish right on the cylinder.
     // Leave room to section it there too, clear of the net's last corner.
     let other = 1 - end;
@@ -230,7 +274,7 @@ pub(super) fn run_on(
         && let Some(longer) = past(
             body,
             [on.as_ref().unwrap_or(run), run],
-            (other, &cut),
+            (other, &cut, None),
             piece,
             tol,
             budget,
@@ -245,7 +289,7 @@ pub(super) fn run_on(
 fn past(
     body: &Brep,
     [run, traced]: [&Run; 2],
-    (end, cut): (usize, &EndCut),
+    (end, cut, beside): (usize, &EndCut, Option<Across>),
     piece: &mut super::Piece,
     tol: f64,
     budget: &mut Budget,
@@ -254,6 +298,7 @@ fn past(
     let Some(to) = piece.over.get_mut(end) else {
         return Ok(None);
     };
+    let inner = body.edge(run.lead()).and_then(Edge::middle);
     let mut reached = |r: &Run, budget: &mut Budget| -> Result<bool, InsertError> {
         let mut spans = r.spans().iter();
         let lower = end == 0;
@@ -274,7 +319,11 @@ fn past(
                 continue;
             };
             *to = t;
-            if cut.arc_past(st.centre(), st.feet()) {
+            let out = match beside {
+                Some(c) => c.arc_out(body, (cut, inner), st.centre(), st.feet()),
+                None => cut.arc_past(st.centre(), st.feet()),
+            };
+            if out {
                 return Ok(true);
             }
         }
