@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! Wedges of one turned body that close it, each made by its own `revolve`, joined (row `PF11801`).
+//! Wedges of one turned body that close it, each made by its own `revolve`, joined (rows `PF11801`,
+//! `PF11845`).
 //! Each turn starts its surfaces' angle at its own first side, so the pieces of one ball share no
 //! uv. Where they covered the whole ball the joined face was left without a seam and refused,
 //! `pcurve_loop_winds`.
@@ -284,5 +285,203 @@ fn halves_of_other_turned_bodies_join() {
         ("ring", ring()),
     ] {
         assert_closes(what, &section, UPRIGHT, &halves, false);
+    }
+}
+
+/// The ball's upper and lower half, cut at the height 0, or those of the ball with a hollow of
+/// radius 3.
+fn half_balls(hollow: bool) -> [Section; 2] {
+    let up = if hollow {
+        vec![
+            Segment::line(p(3.0, 0.0), p(5.0, 0.0)),
+            arc(0.0, p(5.0, 0.0), p(0.0, 5.0)),
+            Segment::line(p(0.0, 5.0), p(0.0, 3.0)),
+            Segment::arc(p(0.0, 0.0), p(0.0, 3.0), p(3.0, 0.0), Sense::Reversed),
+        ]
+    } else {
+        vec![
+            Segment::line(p(0.0, 0.0), p(5.0, 0.0)),
+            arc(0.0, p(5.0, 0.0), p(0.0, 5.0)),
+            Segment::line(p(0.0, 5.0), p(0.0, 0.0)),
+        ]
+    };
+    let low = if hollow {
+        vec![
+            arc(0.0, p(0.0, -5.0), p(5.0, 0.0)),
+            Segment::line(p(5.0, 0.0), p(3.0, 0.0)),
+            Segment::arc(p(0.0, 0.0), p(3.0, 0.0), p(0.0, -3.0), Sense::Reversed),
+            Segment::line(p(0.0, -3.0), p(0.0, -5.0)),
+        ]
+    } else {
+        vec![
+            arc(0.0, p(0.0, -5.0), p(5.0, 0.0)),
+            Segment::line(p(5.0, 0.0), p(0.0, 0.0)),
+            Segment::line(p(0.0, 0.0), p(0.0, -5.0)),
+        ]
+    };
+    let holds = if hollow { 98.0 / 3.0 } else { 125.0 / 3.0 };
+    [Section(up, holds), Section(low, holds)]
+}
+
+/// Four quarters of a ball, the upper two from 0 and 180 degrees, the lower two `turn` on.
+fn quarters(on: Place, turn: f64, hollow: bool) -> [Brep; 4] {
+    let [up, low] = half_balls(hollow);
+    [
+        wedge(&up, on, (0.0, 180.0), false),
+        wedge(&up, on, (180.0, 180.0), false),
+        wedge(&low, on, (turn, 180.0), false),
+        wedge(&low, on, (turn + 180.0, 180.0), false),
+    ]
+}
+
+/// The orders that were refused: the upper half's seam ends where a lower quarter joins on under
+/// it, and hung there (`the result's draft did not close`), or was carried on into the last join
+/// (`a piece could not be placed`); and two that built.
+const ORDERS: [[usize; 4]; 7] = [
+    [0, 1, 2, 3],
+    [0, 2, 1, 3],
+    [1, 2, 3, 0],
+    [2, 3, 1, 0],
+    [2, 1, 3, 0],
+    [3, 1, 0, 2],
+    [0, 3, 1, 2],
+];
+
+/// PF11845: a ball from four quarters, the lower two turned against the upper two.
+#[test]
+fn four_quarters_of_a_ball_join_whatever_the_order() {
+    let leaning = Vec3::new(1.0, 2.0, 2.0) / 3.0;
+    let across = Vec3::new(2.0, 1.0, -2.0) / 3.0;
+    let far = Place(Point3::new(1000.0, 700.0, -300.0), leaning, across);
+    for (on, turn) in [(UPRIGHT, 90.0), (UPRIGHT, 37.0), (far, 90.0)] {
+        let parts = quarters(on, turn, false);
+        for order in ORDERS {
+            for proofs in BOTH {
+                let what = format!("turned {turn} {order:?} {proofs:?}");
+                let body = joined(&what, &order.map(|i| &parts[i]), proofs);
+                assert_body(&what, &body, 500.0 * PI / 3.0);
+                let [solids, faces, ..] = counts(&body);
+                assert_eq!([solids, faces], [1, 1], "{what}");
+            }
+        }
+    }
+}
+
+/// The same with a hollow in the middle: two faces, each with a seam of its own.
+#[test]
+fn four_quarters_of_a_hollow_ball_join() {
+    let parts = quarters(UPRIGHT, 90.0, true);
+    for order in ORDERS {
+        let what = format!("hollow {order:?}");
+        let body = joined(&what, &order.map(|i| &parts[i]), Proofs::Sample);
+        assert_body(&what, &body, 392.0 * PI / 3.0);
+        assert_eq!(counts(&body)[..2], [1, 2], "{what}");
+    }
+}
+
+/// Three of the quarters: the joined face holds the upper pole and passes the lower on its
+/// boundary, its seam from the one to that boundary.
+#[test]
+fn three_quarters_of_a_ball_are_one_body() {
+    let parts = quarters(UPRIGHT, 90.0, false);
+    for order in [[0, 1, 2], [0, 2, 1], [2, 3, 1], [3, 1, 2]] {
+        for proofs in BOTH {
+            let what = format!("three {order:?} {proofs:?}");
+            let body = joined(&what, &order.map(|i| &parts[i]), proofs);
+            assert_body(&what, &body, 125.0 * PI);
+        }
+    }
+}
+
+/// Quarters that lie over each other by 20 and by 10 degrees: two pieces that do not meet there
+/// share the pole's edge.
+#[test]
+fn quarters_of_a_ball_that_overlap_join() {
+    let [up, low] = half_balls(false);
+    let first = wedge(&up, UPRIGHT, (0.0, 200.0), false);
+    for (above, below) in [(180.0, 180.0), (200.0, 190.0)] {
+        let parts = [
+            first.clone(),
+            wedge(&up, UPRIGHT, (180.0, above), false),
+            wedge(&low, UPRIGHT, (90.0, below), false),
+            wedge(&low, UPRIGHT, (270.0, 180.0), false),
+        ];
+        for order in [[0, 1, 2, 3], [3, 2, 0, 1], [2, 3, 1, 0]] {
+            for proofs in BOTH {
+                let what = format!("overlapping {above} {below} {order:?} {proofs:?}");
+                let body = joined(&what, &order.map(|i| &parts[i]), proofs);
+                assert_body(&what, &body, 500.0 * PI / 3.0);
+            }
+        }
+    }
+}
+
+/// The whole upper half, a lower quarter on it, and an upper quarter that lies in the first: its cut
+/// parts the seam into edges between pieces, which are all in one frame then.
+#[test]
+fn a_quarter_that_lies_in_the_body_leaves_it_as_it_was() {
+    let [up, low] = half_balls(false);
+    let half = wedge(&up, UPRIGHT, (0.0, 360.0), false);
+    let under = wedge(&low, UPRIGHT, (270.0, 180.0), false);
+    let within = wedge(&up, UPRIGHT, (90.0, 180.0), false);
+    for order in [[&half, &under, &within], [&half, &within, &under]] {
+        for proofs in BOTH {
+            let body = joined("a quarter within", &order, proofs);
+            assert_body("a quarter within", &body, 125.0 * PI);
+        }
+    }
+}
+
+/// The ball's seam turns along the quarters' equator; the ball is cut across it and joined again.
+#[test]
+fn a_ball_joined_from_quarters_is_cut_and_joined_again() {
+    let parts = quarters(UPRIGHT, 90.0, false);
+    let at = [p(0.0, -9.0), p(9.0, -9.0), p(9.0, 9.0), p(0.0, 9.0)];
+    let sides: Vec<Segment> = (0..4)
+        .map(|i| Segment::line(at[i], at[(i + 1) % 4]))
+        .collect();
+    let slab = Section(sides, 0.0);
+    let whole = joined("quarters", &parts.each_ref(), Proofs::Sample);
+    for from in [0.0, 45.0, 90.0, 200.0] {
+        let what = format!("cut at {from}");
+        let tool = wedge(&slab, UPRIGHT, (from, 180.0), false);
+        let cut = [BooleanOp::Intersect, BooleanOp::Subtract]
+            .map(|which| op(&what, &whole, &tool, which, Proofs::Sample));
+        for part in &cut {
+            assert_body(&what, part, 250.0 * PI / 3.0);
+        }
+        let again = joined(&what, &[&cut[0], &cut[1]], Proofs::Sample);
+        assert_body(&what, &again, 500.0 * PI / 3.0);
+    }
+}
+
+/// Five pieces, an upper half of three and a lower half of two: a face passes both poles on its
+/// boundaries before the last pieces close it, or one of its seams ends inside it.
+#[test]
+fn five_pieces_of_a_ball_join() {
+    let [up, low] = half_balls(false);
+    for (above, below, orders) in [
+        (
+            [(0.0, 120.0), (120.0, 120.0), (240.0, 120.0)],
+            [(60.0, 180.0), (240.0, 180.0)],
+            [[2, 1, 0, 4, 3], [2, 3, 1, 4, 0], [4, 0, 1, 2, 3]],
+        ),
+        (
+            [(0.0, 90.0), (90.0, 90.0), (180.0, 180.0)],
+            [(45.0, 180.0), (225.0, 180.0)],
+            [[0, 2, 3, 1, 4], [2, 3, 0, 1, 4], [3, 2, 0, 4, 1]],
+        ),
+    ] {
+        let mut parts: Vec<Brep> = Vec::new();
+        parts.extend(above.map(|at| wedge(&up, UPRIGHT, at, false)));
+        parts.extend(below.map(|at| wedge(&low, UPRIGHT, at, false)));
+        for order in orders {
+            for proofs in BOTH {
+                let what = format!("five {above:?} {order:?} {proofs:?}");
+                let body = joined(&what, &order.map(|i| &parts[i]), proofs);
+                assert_body(&what, &body, 500.0 * PI / 3.0);
+                assert_eq!(counts(&body)[..2], [1, 1], "{what}");
+            }
+        }
     }
 }

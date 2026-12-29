@@ -45,7 +45,18 @@ fn ask(
 ) -> Result<Option<BTreeSet<EdgeId>>, BooleanError> {
     let at = |e: EdgeId| ends.get(e.index()).copied();
     let all = ids(0..ends.len());
-    preferred(first, &all, at, POLES, &mut Pace::new(budget, stop))
+    let asked = Asked {
+        before: first,
+        all: &all,
+        own: &BTreeSet::new(),
+    };
+    let pace = &mut Pace::new(budget, stop);
+    asked.run(
+        at,
+        &BTreeSet::from([POLES[0]]),
+        &BTreeSet::from([POLES[1]]),
+        pace,
+    )
 }
 
 /// A path of `n` among `2n` edges costs a fixed number of steps an edge, at `n` and at `2n`.
@@ -57,8 +68,9 @@ fn a_run_of_many_edges_is_paid_by_the_edge() {
         assert_eq!(got, Some(ids(0..n)));
         budget.used()
     });
-    // the preferred look at nothing takes 1; then 2n edges laid out, seen from both ends, n back
-    assert_eq!(used, [7001, 14001]);
+    // the look at none first takes 1; then 2n edges laid out, 2n vertices come to, the edges seen
+    // from each of those but the last, n back
+    assert_eq!(used, [8999, 17999]);
 }
 
 /// The preferred edges join the poles: taken, though another run is as short and comes first.
@@ -112,7 +124,16 @@ fn a_late_stop_ends_the_search_within_a_block() {
             ends.get(e.index()).copied()
         };
         let all = ids(0..ends.len());
-        let got = run(&all, end, POLES, &mut Pace::new(&mut budget, &stop));
+        let goals = BTreeSet::from([POLES[1]]);
+        let pace = &mut Pace::new(&mut budget, &stop);
+        let got = run(
+            &all,
+            &BTreeSet::new(),
+            end,
+            &BTreeSet::from([POLES[0]]),
+            &goals,
+            pace,
+        );
         assert_eq!(got.unwrap_err().kind(), ErrorKind::Cancelled);
         assert_eq!(seen.load(Relaxed), if at == 100 { 1024 } else { at });
         assert_eq!(budget.used(), (at as u64).next_multiple_of(1024));
@@ -157,4 +178,33 @@ fn the_groups_uses_are_paid_before_they_are_read() {
     let (got, seen, used) = read(5000, u64::MAX, 3000);
     assert_eq!(got.err().unwrap().kind(), ErrorKind::Cancelled);
     assert_eq!((seen, used), (3007, 47));
+}
+
+/// A seam that is there is kept as far as it goes, though another way is shorter, and left where it
+/// does not lead to a goal.
+#[test]
+fn a_run_keeps_to_the_seam_that_is_there() {
+    let n = 6;
+    let mut ends = meridians(n);
+    // straight from pole to pole, and an edge hanging at the first
+    ends.extend([POLES, [POLES[0], v(90)]]);
+    let all = ids(0..ends.len());
+    let ask = |own: &BTreeSet<EdgeId>| {
+        let mut budget = Budget::unlimited();
+        let (stop, goals) = (Stop::new(), BTreeSet::from([POLES[1]]));
+        let at = |e: EdgeId| ends.get(e.index()).copied();
+        run(
+            &all,
+            own,
+            at,
+            &BTreeSet::from([POLES[0]]),
+            &goals,
+            &mut Pace::new(&mut budget, &stop),
+        )
+        .unwrap()
+    };
+    assert_eq!(ask(&BTreeSet::new()), Some(ids(12..13)));
+    assert_eq!(ask(&ids(n..2 * n)), Some(ids(n..2 * n)));
+    assert_eq!(ask(&ids(n..2 * n - 1)), Some(ids(12..13)));
+    assert_eq!(ask(&ids(13..14)), Some(ids(12..13)));
 }
