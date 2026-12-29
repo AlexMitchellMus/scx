@@ -32,6 +32,9 @@
 //!   analytic neighbours (a ring round's rails): they close to one closed edge, the closed
 //!   piece of the neighbours' closed-form section nearest the gap, and the two cycles'
 //!   vertices merge on it, each carrying at most one spoke (a seam) along.
+//! - **Each cycle by itself** (`PF11984`). A hole's wall under its chamfer or countersink, whose
+//!   cone comes to its point before the face the wall ended on: the two never meet. The cone runs
+//!   on to its point and the flat face covers its loop ([`apexes`]).
 //! - **Split ring** (`CO34b`). A ring round split by seams into `n >= 2` faces: two cycles of
 //!   `n` edges each, on two distinct analytic neighbours, whose vertices the round's cross
 //!   edges pair one to one. The neighbours close to the same closed piece of their section
@@ -136,6 +139,7 @@ pub(crate) use held::Held;
 use slide::{Slid, Slide};
 
 mod across_seam;
+mod apexes;
 mod ball_gap;
 mod chord;
 mod cut_edges;
@@ -5300,6 +5304,11 @@ fn close(
     {
         return Ok(Reach::whole(patch));
     }
+    // Neighbours that never meet as a cone between them ends at its point first: each cycle
+    // closes by itself ([`apexes`]).
+    if let Some(reach) = apexes::close(work, faces, cycles, limits, plan, cx)? {
+        return Ok(reach);
+    }
     if let [c0, c1] = cycles
         && let ([b0], [b1]) = (&c0[..], &c1[..])
         && b0.face != b1.face
@@ -6027,6 +6036,7 @@ fn ring(
     }
     plan.points.insert(keep, p);
     let idx = plan.edges.len();
+    let new_edge = curve.clone();
     plan.edges.push((curve, ivl, [keep, keep]));
     if let Some(r) = &record {
         plan.records.insert(idx, Arc::clone(r));
@@ -6038,6 +6048,12 @@ fn ring(
             on,
             pcurve: Arc::new(pc),
         });
+    }
+    for (x, r) in b.iter().zip(rest) {
+        if r.is_empty() && eats_flat(work, x, &new_edge)? {
+            plan.apart.insert(x.face, None);
+            plan.bands.insert(x.face);
+        }
     }
     for ((x, r), sense) in b.iter().zip(rest).zip([s0, s1]) {
         plan.touched.insert(x.face);
@@ -6053,6 +6069,39 @@ fn ring(
             .push((Ins::New(idx), sense));
     }
     Ok(added)
+}
+
+/// Whether the flat face of `b` gives way to the new circle `curve`: a hole that widens or an
+/// outline that shrinks, so that it may run into the face's other loops, or out over them (a
+/// boss's chamfer run down past the sides of the plate it stands on, row `PF11984`). Only for a
+/// face whose loops can be read, as [`bounds_region`] reads them.
+fn eats_flat(work: &mut Work<'_, '_>, b: &Bound, curve: &Curve) -> Result<bool, LocalError> {
+    let rail = bound_use(work.body, b)?.edge;
+    let edge = work.body.edge(rail).ok_or_else(|| absent(rail.into()))?;
+    let (
+        Curve::Circle(new),
+        EdgeShape::Curve {
+            curve: Curve::Circle(old),
+            ..
+        },
+    ) = (curve, edge.shape())
+    else {
+        return Ok(false);
+    };
+    let more = new.radius().mm() - old.radius().mm();
+    let face = work
+        .body
+        .face(b.face)
+        .ok_or_else(|| absent(b.face.into()))?;
+    if !matches!(face.surface(), Surface::Plane(_))
+        || more.abs() <= work.tol
+        || outer_loop(work.body, *b)? == (more > 0.0)
+    {
+        return Ok(false);
+    }
+    // perf: the face's loops read here, and once more on the result ([`bounds_region`])
+    pay(work, face.record().loops.iter().map(|l| l.uses.len()).sum())?;
+    Ok(crate::loops::plane_region_loops(face, work.tol).is_some())
 }
 
 /// A ring closed to `curve` (over one turn `ivl` from the first cycle's point) cut at its

@@ -22,6 +22,7 @@ mod delete_off_a_cube;
 mod delete_reach;
 mod delete_rim;
 mod delete_tip_beside;
+mod delete_wall_under_cone;
 mod dome;
 mod draft;
 mod draft_roof;
