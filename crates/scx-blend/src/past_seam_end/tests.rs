@@ -546,19 +546,115 @@ fn a_use_told_to_run_along_a_foot_by_three_places_is_a_sample() {
     }
 }
 
+/// A stretch of a flat face whose feet are root two apart, read without rounding.
+fn stretch(station: [f64; 2], v: [f64; 2], ends: [f64; 2]) -> Reach {
+    Reach {
+        station,
+        v,
+        ends,
+        at: [None; 2],
+        slack: 0.0,
+        chord: 2.0_f64.sqrt(),
+        off: 0.0,
+    }
+}
+
+/// t2's 1395P: two straight pieces of a foot four zones apart, the seam crossed between them. Far off in
+/// z their ends' rounding is over the gap, and it stays a gap: the stretch beside them is asked.
+#[test]
+fn a_gap_in_a_foot_is_not_closed_by_rounding() {
+    let made = on_flat(Some(0.2), false).unwrap();
+    let mut sheet = flat_sheet(&made);
+    sheet.chart = along_x();
+    let Chart::Flat(f) = &sheet.chart else {
+        panic!("not flat");
+    };
+    let seam = diagonal(3.0 * 2.0_f64.sqrt() + 5e-5);
+    for z in [0.0, 8_589_934_592.0] {
+        let piece = |ends: [f64; 2]| {
+            Some(Reach {
+                slack: f.slack(z + 2.0, 1.0),
+                ..stretch(ends, [1.0, 1.0], ends)
+            })
+        };
+        let reach = [piece([-1.0, -2e-5]), piece([2e-5, 1.0]), None];
+        let covered = covered_by(&reach, 1, &Stop::new()).unwrap();
+        assert_eq!(covered.len(), 2, "{z}: {covered:?}");
+        assert!(covered[0][1] <= -2e-5 && covered[1][0] >= 2e-5);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let of = (&seam, 1, ZONE);
+        let shown = sheet.shown((&reach, &covered), of, &mut budget, &stop);
+        assert_eq!(shown.unwrap(), [true, true, false], "{z}");
+    }
+}
+
+/// t2's 1395P: a boundary that leans off a foot by `q`, on a chord of 100000 mm, stands within a share of
+/// 1e-9 of it five zones off. The crossing one along the foot is on the part at no lean alone.
+#[test]
+fn a_boundary_that_leaves_a_foot_is_told_by_its_distance() {
+    let made = on_flat(Some(0.2), false).unwrap();
+    let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let size = [4.0, 1e5, 1.0].map(Length::from_mm);
+    let block = made::block(&at, size, &Document::default()).unwrap().body;
+    let low = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z.abs() < 1e-9);
+    let face = block.faces().find(low).unwrap();
+    // the corner at the top's start, wherever the block is drawn from
+    let corner = (face.uses())
+        .map(|u| u.start().point())
+        .min_by(|a, b| (a.x - a.y).total_cmp(&(b.x - b.y)))
+        .unwrap();
+    for (q, off, inside) in [
+        (0.0, 0.0, true),
+        (5e-5, 5.0000002e-5, false),
+        (1.5e-4, 1.49999993e-4, false),
+    ] {
+        let h = 1.0 / f64::sqrt(1.0 + q * q);
+        let run = Vec3::new(h, q * h, 0.0);
+        let left = Vec3::new(-q * h, h, 0.0);
+        let feet = [Vec3::Z - left, Vec3::Z + left].map(|f| f * 5e4);
+        let sheet = Sheet {
+            face,
+            blend: flat_sheet(&made).blend,
+            chart: Chart::Flat(Flat {
+                t: 0.0,
+                on: corner - feet[1],
+                run,
+                feet,
+            }),
+        };
+        let crossing = corner + run;
+        // the boundary is straight up from the foot's place there, near enough
+        assert!((crossing.y - corner.y - off).abs() < 1e-9, "{q}");
+        let down = run - left - Vec3::Z;
+        let dir = down * (1.0 / down.length());
+        let up = (left + Vec3::Z) * 0.5_f64.sqrt();
+        let into = (run * 2.0_f64.sqrt() + up) * (-1.0 / 3.0_f64.sqrt());
+        let seam = Seam {
+            line: Line::new(crossing - dir, dir).unwrap(),
+            into,
+            length: 1.0 + 5e-5,
+            ..seam(Vec3::X)
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let reach = sheet.reaches(&mut budget, &stop).unwrap().unwrap();
+        let covered = covered_by(&reach, 1, &stop).unwrap();
+        assert_eq!(covered.len(), usize::from(inside), "{q}: {covered:?}");
+        let got = sheet.passes_inside((&seam, 1), &covered, &mut budget, &stop);
+        assert_eq!(got.unwrap(), inside, "{q}");
+    }
+}
+
 /// A trim that turns back comes to every station between its ends and to no other that is sure: the
 /// stretches are joined where their ends touch within their rounding, and rounded inward.
 #[test]
 fn only_the_stations_between_a_trims_ends_are_covered() {
     let foot = |station, ends| {
         Some(Reach {
-            station,
-            v: [1.0, 1.0],
-            ends,
             slack: 1e-12,
+            ..stretch(station, [1.0, 1.0], ends)
         })
     };
-    let reach = [
+    let mut reach = [
         foot([-1.0, 3.0], [0.0, 1.0]),
         foot([1.0, 2.0], [1.0 + 1e-13, 2.0]),
         None,
@@ -567,8 +663,22 @@ fn only_the_stations_between_a_trims_ends_are_covered() {
         foot([5.0, 6.0], [5.0, 5.0]),
     ];
     let covered = covered_by(&reach, 1, &Stop::new()).unwrap();
-    let want = [[1e-12, 2.0 - 1e-12], [2.0 + 1e-9 + 1e-12, 3.0 - 1e-12]];
+    // that the rounding may bridge a gap does not close it
+    let last = [2.0 + 1e-9 + 1e-12, 3.0 - 1e-12];
+    let want = [
+        [1e-12, 1.0 - 1e-12],
+        [1.0 + 1e-13 + 1e-12, 2.0 - 1e-12],
+        last,
+    ];
     assert_eq!(covered, want);
+    // one vertex does, and no farther than the rounding
+    let any = cornered(None);
+    let v: Vec<_> = any.vertices().map(|v| Some(v.id())).take(4).collect();
+    for (r, at) in [(0, [v[0], v[1]]), (1, [v[1], v[2]]), (3, [v[2], v[3]])] {
+        reach[r].as_mut().unwrap().at = at;
+    }
+    let covered = covered_by(&reach, 1, &Stop::new()).unwrap();
+    assert_eq!(covered, [[1e-12, 2.0 - 1e-12], last]);
     assert!(covered_by(&reach, 0, &Stop::new()).unwrap().is_empty());
     let stop = Stop::new();
     stop.set();
@@ -589,14 +699,7 @@ fn a_foot_in_many_pieces_is_read_in_line_with_their_number() {
     let read = |n: u32, grant: u64| {
         let at = |i: u32| -1.0 - f64::from(n - i);
         let mut reach: Vec<Option<Reach>> = Vec::new();
-        let piece = |a: f64, v: [f64; 2]| {
-            Some(Reach {
-                station: [a, a + 0.5],
-                v,
-                ends: [a, a + 0.5],
-                slack: 0.0,
-            })
-        };
+        let piece = |a: f64, v: [f64; 2]| Some(stretch([a, a + 0.5], v, [a, a + 0.5]));
         for i in 0..n {
             reach.push(piece(at(i), [1.0, 1.0]));
             reach.push(piece(at(i) + 0.5, [0.4, 0.6]));
@@ -763,12 +866,7 @@ fn a_trim_past_the_line_between_two_places_is_not_clear() {
     for (most, clear) in [(1e-4, false), (-1e-4, true)] {
         let x = |t: f64| most - 0.5 * (t - 1.0 / 32.0) * (t - 1.0 / 32.0);
         assert!((0..=PARTS).all(|i| x(f64::from(i) / f64::from(PARTS)) < 0.0));
-        let reach = Reach {
-            station: [x(1.0), most],
-            v: [0.4, 0.6],
-            ends: [x(1.0), x(0.0)],
-            slack: 0.0,
-        };
+        let reach = stretch([x(1.0), most], [0.4, 0.6], [x(1.0), x(0.0)]);
         assert_eq!(sheet.cleared(Some(&reach), (&seam, 1, ZONE), &[]), clear);
         // where the foot is on the part as far as past the line there is nothing to read
         let covered = [[x(1.0) - 1.0, most + 1.0]];
@@ -780,14 +878,9 @@ fn a_trim_past_the_line_between_two_places_is_not_clear() {
     // clear where the foot stands on the part there, not where only the foot carried on comes to it,
     // however near the part ends
     let seam = diagonal(3.0 * 2.0_f64.sqrt() + 5e-5);
-    let reach = Reach {
-        station: [0.02, 0.12],
-        v: [0.4, 0.6],
-        ends: [0.02, 0.12],
-        slack: 0.0,
-    };
+    let reach = stretch([0.02, 0.12], [0.4, 0.6], [0.02, 0.12]);
     for (covered, clear) in [
-        (vec![[-1.0, 0.0]], true),
+        (vec![[-1.0, 1e-12]], true),
         (vec![[-1.0, -1e-12]], false),
         (vec![[-1.0, -0.9 * ZONE]], false),
         (vec![[-1.0, -1.1 * ZONE]], false),

@@ -39,7 +39,7 @@ use std::collections::btree_map::Entry;
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Scratch, owe_on_face};
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::circle_gap::distance_range;
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
@@ -67,7 +67,12 @@ const PLACED: u32 = 52;
 /// The points of a net read between two looks at the stop.
 const POLL: usize = 64;
 
-/// The share of the chord from which a boundary runs along the foot.
+/// How near (mm) to a flat chamfer's foot a boundary stands on it: a thousandth of the zone, and over
+/// what the foot itself is settled to.
+const ON: f64 = 1e-8;
+
+/// The share of the chord from which a net's boundary runs along the foot. Of a net alone, whose debt is
+/// owed whatever it tells: a share says nothing of a distance.
 const ON_FOOT: f64 = 1.0 - 1e-9;
 
 /// The mean rate between two parts under which the least one between them may be below zero.
@@ -129,9 +134,8 @@ impl Seam {
 /// A foot past a seam's line.
 #[derive(Debug, Clone, Copy)]
 struct Past {
-    /// Its station and the share of the chord toward it.
+    /// Its station.
     station: f64,
-    share: f64,
     /// How far past the line it stands.
     by: f64,
     /// The most the face can stand off there: each of the two feet, on the wall carried on and on the
@@ -239,8 +243,14 @@ struct Reach {
     /// The stations of its two ends, in order: the stretch, being one piece, comes to every one between
     /// them, wherever it turns back.
     ends: [f64; 2],
+    /// The vertices it ends at, in the same order.
+    at: [Option<VertexId>; 2],
     /// How far the ends' stations may be off by their rounding.
     slack: f64,
+    /// The chord's length, and how far (mm) the places the shares are read at may be off by their rounding:
+    /// without bound for a kind whose terms are not bounded here.
+    chord: f64,
+    off: f64,
 }
 
 /// What each use of a flat face's boundary reaches, where that is known, and the stations one foot stands
@@ -252,9 +262,10 @@ type Reached<'r> = (&'r [Option<Reach>], &'r [[f64; 2]]);
 type OnWall = (Vec<bool>, Vec<[f64; 2]>, bool);
 
 impl Reach {
-    /// Whether the stretch runs along the foot on support `k`.
+    /// Whether the whole stretch is shown to run along the foot on support `k`, by its distance.
     fn along(&self, k: usize) -> bool {
-        self.least(k) > ON_FOOT
+        let far = (1.0 - self.least(k)).abs().max((1.0 - self.most(k)).abs());
+        far * self.chord + self.off <= ON
     }
 
     /// The least share of the chord toward support `k`'s foot.
@@ -344,31 +355,67 @@ fn covered_by(
     let mut on = Vec::new();
     for r in reach {
         stop.check().map_err(|_| InsertError::Stopped)?;
-        on.extend((r.as_ref().filter(|r| r.along(k))).map(|r| (r.ends, r.slack)));
+        on.extend((r.as_ref().filter(|r| r.along(k))).map(|r| Stretch {
+            ends: [r.ends[0] + r.slack, r.ends[1] - r.slack],
+            slack: r.slack,
+            at: r.at,
+        }));
     }
     Ok(joined(on))
 }
 
-/// `stretches`, each with its ends' rounding, in order and joined where they touch within it, so a
-/// station is in the last that starts below it or in none. Their ends are rounded inward.
-fn joined(mut stretches: Vec<([f64; 2], f64)>) -> Vec<[f64; 2]> {
-    stretches.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
-    // each end with its own rounding
-    let mut out: Vec<[(f64, f64); 2]> = Vec::new();
-    for ([a, b], e) in stretches {
-        match out.last_mut() {
-            Some([_, last]) if a - e <= last.0 + last.1 => {
-                if b > last.0 {
-                    *last = (b, e);
-                }
-            }
-            _ => out.push([(a, e), (b, e)]),
+/// Stations a foot stands on the part at.
+#[derive(Debug, Clone, Copy)]
+struct Stretch {
+    /// The first and the last that are sure: its ends, rounded inward by `slack`.
+    ends: [f64; 2],
+    slack: f64,
+    /// The vertex it ends at, at each.
+    at: [Option<VertexId>; 2],
+}
+
+impl Stretch {
+    /// From `a` to `b` in either order, sure as they are and of no known vertex.
+    fn plain([a, b]: [f64; 2]) -> Self {
+        Self {
+            ends: [a.min(b), a.max(b)],
+            slack: 0.0,
+            at: [None; 2],
         }
     }
-    (out.into_iter())
-        .map(|[(a, ea), (b, eb)]| [a + ea, b - eb])
-        .filter(|[a, b]| a <= b)
-        .collect()
+}
+
+/// `stretches` in order, one where they overlap, so a station is in the last that starts below it or in
+/// none. Two that only may touch, by their ends' rounding, are one where they end at one vertex, which
+/// joins them; else what is between them is not covered.
+fn joined(mut stretches: Vec<Stretch>) -> Vec<[f64; 2]> {
+    stretches.retain(|s| s.ends[0] <= s.ends[1]);
+    stretches.sort_by(|a, b| a.ends[0].total_cmp(&b.ends[0]));
+    let mut out: Vec<Stretch> = Vec::new();
+    for s in stretches {
+        let last = out.last_mut().filter(|last| {
+            let gap = s.ends[0] - last.ends[1];
+            // rounded inward each by its slack, and off by as much again
+            let may_touch = gap <= 2.0 * (s.slack + last.slack);
+            gap <= 0.0 || (may_touch && s.at[0].is_some() && s.at[0] == last.at[1])
+        });
+        match last {
+            Some(last) => {
+                if s.ends[1] > last.ends[1] {
+                    last.ends[1] = s.ends[1];
+                    last.at[1] = s.at[1];
+                    last.slack = s.slack;
+                }
+            }
+            None => out.push(s),
+        }
+    }
+    out.into_iter().map(|s| s.ends).collect()
+}
+
+/// The sizes of `v`'s coordinates, added.
+fn added(v: Vec3) -> f64 {
+    v.x.abs() + v.y.abs() + v.z.abs()
 }
 
 impl Flat {
@@ -416,11 +463,17 @@ impl Flat {
             .map(|b| Cow::Owned(b.narrowing_as(blend)))
     }
 
-    /// How far the stations of `points` may be off, each a difference from this one's point along the run.
-    fn rounding(&self, points: [Point3; 2]) -> f64 {
-        let size = |p: Point3| p.x.abs() + p.y.abs() + p.z.abs();
-        let far = size(self.on) + points.into_iter().map(size).fold(0.0, f64::max);
-        16.0 * f64::EPSILON * (far / self.run.length() + self.t.abs())
+    /// How far (mm) a place read against the feet may be off by its rounding, no coordinates of it adding
+    /// up to more than `size`.
+    fn blur(&self, size: f64) -> f64 {
+        let own = self.on - Point3::ORIGIN;
+        let far: f64 = [own, self.feet[0], self.feet[1]].map(added).iter().sum();
+        8.0 * f64::EPSILON * (far + size)
+    }
+
+    /// How far the station `s` of such a place may be off.
+    fn slack(&self, size: f64, s: f64) -> f64 {
+        self.blur(size) / self.run.length() + 8.0 * f64::EPSILON * (self.t.abs() + s.abs())
     }
 
     /// The edge's point at `station`.
@@ -511,6 +564,19 @@ impl<'a> Sheet<'a> {
         (p.station, if k == 0 { 1.0 - p.v } else { p.v })
     }
 
+    /// Whether the boundary at `at` stands on the foot on support `k`, as near as it is read.
+    fn stands(&self, at: Place<'a>, k: usize) -> bool {
+        let share = self.read(at, k).1;
+        match &self.chart {
+            Chart::Net { .. } => share > ON_FOOT,
+            Chart::Flat(f) => {
+                let q = self.face.surface().point(at.0.uv_at(at.1));
+                let chord = (f.feet[1] - f.feet[0]).length();
+                (1.0 - share).abs() * chord <= ON + f.blur(added(q - Point3::ORIGIN))
+            }
+        }
+    }
+
     /// The point where the face's stations are at `run` and `share` of the way to support `k`'s foot.
     fn point(&self, run: f64, share: f64, k: usize) -> Point3 {
         let v = if k == 0 { 1.0 - share } else { share };
@@ -548,6 +614,9 @@ impl<'a> Sheet<'a> {
                 continue;
             };
             let of = [(f.on, f.run), (f.on + f.feet[0], across)];
+            let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+            let size = |p: Point3| added(p - Point3::ORIGIN);
+            let mut far = size(ends[0]).max(size(ends[1]));
             let ranges = if let Curve::Nurbs(c) = curve {
                 // a net's curve keeps within its points, whose weights are above zero; they may reach
                 // farther than it does
@@ -555,6 +624,7 @@ impl<'a> Sheet<'a> {
                 for some in c.points().chunks(POLL) {
                     pay(some.len() as u64, budget, stop)?;
                     for p in some {
+                        far = far.max(size(Point3::from(*p)));
                         for (r, (o, n)) in ranges.iter_mut().zip(of) {
                             let d = (Point3::from(*p) - o).dot(n);
                             *r = (r.0.min(d), r.1.max(d));
@@ -566,16 +636,19 @@ impl<'a> Sheet<'a> {
                 let [s, v] = of.map(|(o, n)| distance_range(curve, *interval, o, n));
                 s.zip(v).map(|(s, v)| [s, v])
             };
-            let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+            // a conic is no line, and its centre may be far off
+            let straight = matches!(curve, Curve::Line(_) | Curve::Nurbs(_));
+            let at = [u.edge().start().id(), u.edge().end().id()].map(Some);
             let reach = ranges.map(|[(a, b), (v, w)]| {
                 let [s, e] = ends.map(|p| f.t + (p - f.on).dot(f.run) / rate);
                 Reach {
                     station: [f.t + a / rate, f.t + b / rate],
                     v: [v / wide, w / wide],
                     ends: [s.min(e), s.max(e)],
-                    slack: f
-                        .rounding(ends)
-                        .max(f64::EPSILON * 16.0 * s.abs().max(e.abs())),
+                    at: if s <= e { at } else { [at[1], at[0]] },
+                    slack: f.slack(far, s.abs().max(e.abs())),
+                    chord: wide.sqrt(),
+                    off: if straight { f.blur(far) } else { f64::INFINITY },
                 }
             });
             out.push(reach);
@@ -603,7 +676,8 @@ impl<'a> Sheet<'a> {
     /// Whether the foot on support `k`, on a flat face, comes to the line of `seam` on the part and on the
     /// seam itself: it has passed the seam inside the part, and keeps to the first wall from there on, past
     /// the seam's end too (row `PF11946`). It is on the part at a station of its own edge, or where the
-    /// face's boundary, leaving that edge, still stands on the foot.
+    /// face's boundary, leaving that edge, comes as near to the crossing itself as [`ON`], a distance in
+    /// which both its station and its place on the chord are held.
     fn passes_inside(
         &self,
         (seam, k): (&Seam, usize),
@@ -624,9 +698,16 @@ impl<'a> Sheet<'a> {
         if !(0.0..=seam.length).contains(&at) {
             return Ok(false);
         }
-        let i = covered.partition_point(|c| c[0] <= over);
+        let crossing = f.from(over) + *held;
+        // the crossing's own rounding, more the flatter the foot comes to the line
+        let line = added(seam.line.origin() - Point3::ORIGIN);
+        let size = added(crossing - Point3::ORIGIN) + line;
+        let flat = (a - b).abs() / f.run.length();
+        let off = f.blur(size) * (1.0 + 1.0 / flat) * (1.0 + over.abs());
+        let round = off / f.run.length();
+        let i = covered.partition_point(|c| c[0] <= over - round);
         let last = i.checked_sub(1).and_then(|i| covered.get(i));
-        if last.is_some_and(|c| over <= c[1]) {
+        if last.is_some_and(|c| over + round <= c[1]) {
             return Ok(true);
         }
         for u in self.face.loops().flat_map(scx_brep::Loop::uses) {
@@ -635,8 +716,9 @@ impl<'a> Sheet<'a> {
                 continue;
             };
             let [mut a, mut b] = [interval.min(), interval.max()];
-            let [(s, x), (e, y)] = [a, b].map(|t| self.read((u, t), k));
-            if x.max(y) <= ON_FOOT || (s <= over) == (e <= over) {
+            let [s, e] = [a, b].map(|t| self.read((u, t), k).0);
+            let leaves = self.stands((u, a), k) || self.stands((u, b), k);
+            if !leaves || (s <= over) == (e <= over) {
                 continue;
             }
             pay(u64::from(PLACED), budget, stop)?;
@@ -648,7 +730,12 @@ impl<'a> Sheet<'a> {
                     b = mid;
                 }
             }
-            if self.read((u, a), k).1 > ON_FOOT {
+            // the halving bounds the parameter, not how far that is along an uneven curve
+            let near = |t: f64| {
+                let q = self.face.surface().point(u.uv_at(t));
+                q.distance(crossing) + off <= ON
+            };
+            if near(a) || near(b) {
                 return Ok(true);
             }
         }
@@ -904,12 +991,7 @@ impl<'a> Sheet<'a> {
             Size::Chords(_) => share * 2.0 * left,
             _ => f64::INFINITY,
         };
-        Ok(Some(Past {
-            station,
-            share,
-            by,
-            most,
-        }))
+        Ok(Some(Past { station, by, most }))
     }
 
     /// [`Self::past`] where the foot is not on the part: `covered` are the stations it is at.
@@ -951,10 +1033,10 @@ impl<'a> Sheet<'a> {
     ) -> Result<OnWall, InsertError> {
         let mut clear = Vec::new();
         let mut guessed = false;
-        let mut covered: Vec<([f64; 2], f64)> = Vec::new();
+        let mut covered: Vec<Stretch> = Vec::new();
         for &c in flat.iter().flat_map(|f| f.1) {
             pay(0, budget, stop)?;
-            covered.push((c, 0.0));
+            covered.push(Stretch::plain(c));
         }
         let mut known = flat.iter().flat_map(|f| f.0);
         for l in self.face.loops() {
@@ -975,11 +1057,10 @@ impl<'a> Sheet<'a> {
                 let along = |j: usize| {
                     [ends[0], interval.mid(), ends[1]]
                         .iter()
-                        .all(|&t| self.read((u, t), j).1 > ON_FOOT)
+                        .all(|&t| self.stands((u, t), j))
                 };
                 if along(k) {
-                    let [a, b] = ends.map(|t| self.read((u, t), k).0);
-                    covered.push(([a.min(b), a.max(b)], 0.0));
+                    covered.push(Stretch::plain(ends.map(|t| self.read((u, t), k).0)));
                     guessed = true;
                     uses.push((true, None));
                 } else if along(1 - k) {
@@ -988,7 +1069,7 @@ impl<'a> Sheet<'a> {
                 } else {
                     let mut says = None;
                     for t in ends {
-                        if self.read((u, t), k).1 > ON_FOOT {
+                        if self.stands((u, t), k) {
                             let p = self.past((u, t), (seam, k, zone), budget, stop)?;
                             says = both(says, Some(p.is_some_and(|p| p.by > zone)));
                         }
@@ -1049,7 +1130,7 @@ impl<'a> Sheet<'a> {
                     (interval.min() + part * f64::from(i)).min(interval.max()),
                 );
                 let p = self.open(at, of, &covered, budget, stop)?;
-                let Some(p) = p.filter(|p| p.share <= ON_FOOT) else {
+                let Some(p) = p.filter(|_| !self.stands(at, k)) else {
                     continue;
                 };
                 if p.most > zone {
