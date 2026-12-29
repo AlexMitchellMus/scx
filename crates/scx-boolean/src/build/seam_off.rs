@@ -53,8 +53,7 @@ use scx_brep::op::{Raise, Trace, Warning};
 use std::collections::BTreeMap;
 
 use scx_brep::seam::{SeamError, SeamRoom, Turned, lift_seam_fitting, or_left, seam_room_in_draft};
-use scx_brep::{Document, Draft, EdgeId, EdgeShape, Entity, FaceId, VertexId};
-use scx_brep::{Document, EdgeId, EdgeShape, Entity, FaceId, Refusal, VertexId};
+use scx_brep::{Document, Draft, EdgeId, EdgeShape, Entity, FaceId, Refusal, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::consts::PARALLEL_ANGLE_RAD;

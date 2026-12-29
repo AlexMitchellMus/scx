@@ -9,6 +9,7 @@ mod behaviour;
 mod chart_trims;
 mod closure;
 mod coil_wire;
+mod collapsed_ends;
 mod enclosure;
 mod faces;
 mod faceted;
