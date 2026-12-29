@@ -270,6 +270,39 @@ fn a_cone_keeps_every_face_that_reads() {
     every_choice(&cone.unwrap().body, PI * 8. * (36. + 18. + 9.) / 3.);
 }
 
+/// A solid with a cavity that loses faces of one shell comes in as a sheet of all the others,
+/// also where the other shell is whole and closed: that shell alone is not the solid of the file.
+/// The outer one would have the cavity filled, and the cavity's bounds no material.
+#[test]
+fn a_solid_with_a_cavity_that_loses_faces_is_a_sheet() {
+    let (outer, cavity) = (block([0.; 3], [8.; 3]), block([2.; 3], [4.; 3]));
+    let body = run(|cx| boolean(&outer, &cavity, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let s = solid(&body);
+    let r = read_in(&s.file.text, &ReadOptions::default(), Proofs::Prove);
+    let whole = &r.built[0];
+    close(measure(&whole.body).0, 512. - 64., 1e-9);
+    let size = areas(whole);
+    // The cavity's faces are 4 by 4, the outer ones 8 by 8.
+    let (inner, outer): (Vec<_>, Vec<_>) =
+        s.faces.iter().copied().partition(|(f, _)| size[f] < 40.);
+    assert_eq!((inner.len(), outer.len()), (6, 6));
+    for lost in [&inner[..], &outer[..], &inner[..1], &outer[..1]] {
+        let mut file = File {
+            text: s.file.text.clone(),
+            next: s.file.next,
+        };
+        for &(_, surface) in lost {
+            file.set(surface, BAD);
+        }
+        let bad = lost.iter().map(|&(face, _)| face).collect();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            all_but(&file.text, whole, &bad, &kept(), proofs);
+        }
+    }
+}
+
 /// However a surface is bad, its face alone is lost.
 #[test]
 fn every_kind_of_bad_surface_costs_its_face_alone() {
@@ -320,7 +353,7 @@ fn a_bad_pcurve_beside_good_faces_costs_nothing() {
             stray = stray.replace(&format!("PCURVE('',#{surface},"), "PCURVE('',#999998,");
         }
         // The first pcurve of one edge alone, which is the one its curve prefers.
-        let (one, _) = s.pcurves[0].into();
+        let one = s.pcurves[0][0];
         let mut single = File {
             text: s.file.text.clone(),
             next: s.file.next,
