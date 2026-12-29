@@ -671,6 +671,54 @@ fn a_spline_whose_points_go_back_one_by_one_is_read_in_parts() {
     assert!(few > 0 && many <= 4 * few + 100, "{few}, {many}");
 }
 
+/// A spline that two fixes closed up waits while arcs with a point on it go back one a round, each
+/// by one fix: it is not read whole each time. Once nothing else has to go back, its fixes do.
+#[test]
+fn a_spline_broken_by_two_fixes_waits_unread() {
+    let used = |n: usize| {
+        let mut sys = WireSystem::default();
+        let ([_, first, _], _) = flattened(&mut sys, 0.0);
+        let (mut last, mut last_at) = (first, p(0.0, 0.0, 0.0));
+        let mut ends = Vec::new();
+        for k in 1..=n {
+            let z = 9.0 * k as f64;
+            let was = [p(-5.0, 0.0, z), p(0.0, 5.0, z), p(5.0, 0.0, z)];
+            let [_, top, end] = arc(&mut sys, was[0], was[1], was[2]);
+            // With its top where it was, the arc is flat.
+            let (top_at, end_at) = (p(0.0, 6.0, z), p(5.0, 10.0, z));
+            con(&mut sys, WireKind::Fix { at: top_at }, &[top]);
+            con(&mut sys, WireKind::Fix { at: end_at }, &[end]);
+            let value = len(top_at, last_at);
+            con(&mut sys, WireKind::Distance { value }, &[top, last]);
+            (last, last_at) = (end, end_at);
+            ends.push(end);
+        }
+        let first = sys.points.len();
+        sys.points.extend([p(-50.0, 0.0, 0.0), p(-40.0, 0.0, 0.0)]);
+        let at = p(-45.0, 0.0, 0.0);
+        for slot in [first, first + 1] {
+            con(&mut sys, WireKind::Fix { at }, &[slot]);
+        }
+        for end in ends {
+            let slot = sys.points.len();
+            sys.points.push(sys.points[end]);
+            con(&mut sys, WireKind::Coincident, &[end, slot]);
+        }
+        sys.curves.push(WireCurve {
+            first,
+            len: n + 2,
+            shape: CurveShape::Through,
+        });
+        let mut budget = Budget::new(super::WIRE_WORK);
+        let s = solve_wires(&sys, None, false, &mut budget, &Stop::default()).expect("runs");
+        assert!(!s.report.ok);
+        assert_eq!(s.points, sys.points, "{n} arcs");
+        budget.used()
+    };
+    let (few, many) = (used(100), used(400));
+    assert!(few > 0 && many <= 4 * few + 100, "{few}, {many}");
+}
+
 /// The join that closed a line up is named, also where its points are solved with a group. One
 /// that already held is not: it moved its points by a rounding at most.
 #[test]
@@ -686,10 +734,11 @@ fn a_join_solved_with_a_group_is_named_when_it_breaks_a_curve() {
     assert_eq!(s.points, sys.points);
 }
 
-/// Two arcs are flattened by one shared point, the second with the help of a fix it would stand
-/// without. Both are judged as they were placed, so the fix goes back whichever is listed first.
+/// Two arcs are flattened by one shared point, the second with the help of a fix. The point has
+/// to go back for the first arc's sake, and the second stands then, so its fix holds whichever is
+/// listed first.
 #[test]
-fn the_order_of_the_curves_changes_nothing() {
+fn only_what_has_to_goes_back_in_any_order_of_the_curves() {
     for second_first in [false, true] {
         let mut sys = WireSystem::default();
         let [a, m, b] = arc(
@@ -709,19 +758,15 @@ fn the_order_of_the_curves_changes_nothing() {
         let want = vec![
             con(&mut sys, WireKind::PointOnLine, &[m, a, b]),
             con(&mut sys, WireKind::Coincident, &[m, n]),
-            con(
-                &mut sys,
-                WireKind::Fix {
-                    at: p(5.0, -20.0, 0.0),
-                },
-                &[d],
-            ),
         ];
+        let at = p(5.0, -20.0, 0.0);
+        con(&mut sys, WireKind::Fix { at }, &[d]);
         if second_first {
             sys.curves.reverse();
         }
         let s = solve(&sys, None);
         assert_eq!(failing(&s), want, "second first: {second_first}");
+        sys.points[d] = at;
         assert_eq!(s.points, sys.points, "second first: {second_first}");
     }
 }

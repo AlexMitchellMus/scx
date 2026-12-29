@@ -164,6 +164,23 @@ impl Uses {
     }
 }
 
+/// The classes to blame for a broken curve, each after its cause: the group that solved it, or
+/// itself where none did.
+type Blamed<'a> = BTreeSet<(Result<&'a usize, usize>, usize)>;
+
+/// A curve that several causes broke.
+struct Waiting<'a> {
+    /// Those that have not gone back.
+    by: Blamed<'a>,
+    /// Whether a point of it has gone back since it was read.
+    changed: bool,
+}
+
+/// Whether there is more than one cause.
+fn several(by: &Blamed<'_>) -> bool {
+    by.first().map(|(cause, _)| cause) != by.last().map(|(cause, _)| cause)
+}
+
 /// Every point where its class goes, but for the classes `rolled` leaves where they were.
 ///
 /// A curve that can no longer be built through its moved points (an arc's points now in a
@@ -171,11 +188,15 @@ impl Uses {
 /// fails: the group that solved the point, and the joins and fixes it didn't meet
 /// ([`to_blame`]). The rest stay placed. The curves are judged in rounds, all of one round as
 /// the points then stand, so their order changes nothing; from the second round on they are
-/// those with a point that went back.
+/// those with a point that went back and those still broken.
 ///
-/// The points read are added to `work`. They are linear in the curves' lengths, however many
-/// rounds there are: a curve that stood is read again only beside a point that went back, and
-/// one that broke is read whole, at most twice more, as all that moved it has gone back then.
+/// Where a curve broke by one cause alone, a group or a class no group solved, that goes back
+/// whatever else does. A round with such causes puts back only them: a curve broken by several
+/// may stand without one of these. Only where there are none does all that is blamed go back.
+///
+/// The points read are added to `work`. A curve that stood is read again only beside a point
+/// that went back, and one that several causes broke only once one of them is left, or none of
+/// the curves has a single cause: so long curves are not read whole each round.
 ///
 /// # Errors
 ///
@@ -196,8 +217,8 @@ pub(super) fn place(
             _ => *at,
         })
         .collect();
-    // The classes that moved a point to a place out of the space, or one of a curve that can't
-    // be built.
+    // The classes that go back whatever else does: those that moved a point to a place out of
+    // the space, and the one cause of a curve that can't be built.
     let mut at_fault: BTreeSet<usize> = (placed.iter().zip(was).zip(classes.of))
         .filter(|((to, at), _)| !in_range(**to) && !same(**to, **at))
         .map(|(_, c)| *c)
@@ -205,6 +226,10 @@ pub(super) fn place(
     let mut seen = rolled.back.len();
     // The curves to judge: whole, or one that stood beside the point of it that went back.
     let mut open: Vec<(usize, Option<usize>)> = (0..sys.curves.len()).map(|i| (i, None)).collect();
+    // The classes of one group go back together.
+    let cause = |c: usize| (classes.group_of.get(&c).ok_or(c), c);
+    // The curves that several causes broke.
+    let mut waiting: BTreeMap<usize, Waiting<'_>> = BTreeMap::new();
     let mut uses = None;
     loop {
         let mut broken = Vec::new();
@@ -225,8 +250,20 @@ pub(super) fn place(
             ) else {
                 continue;
             };
+            let mut whole = beside.is_none();
+            if let (Some(w), Some(s)) = (waiting.get_mut(&i), beside) {
+                if let Some(c) = classes.of.get(s) {
+                    w.by.remove(&cause(*c));
+                }
+                w.changed = true;
+                if several(&w.by) {
+                    continue;
+                }
+                waiting.remove(&i);
+                whole = true;
+            }
             let read = match beside {
-                Some(s) if w.shape != CurveShape::Arc => {
+                Some(s) if !whole && w.shape != CurveShape::Arc => {
                     let k = s.saturating_sub(w.first);
                     let end = k.saturating_add(2).min(fit.len());
                     fit.get(k.saturating_sub(1)..end).unwrap_or(fit)
@@ -235,7 +272,7 @@ pub(super) fn place(
             };
             *work += read.len() as f64;
             if rebuilds(w, read) {
-                if beside.is_none() {
+                if whole {
                     judged = Some(i);
                 }
                 continue;
@@ -246,8 +283,29 @@ pub(super) fn place(
                 .filter(|((to, at), c)| to != at && !rolled.is_back(**c))
                 .map(|((to, at), c)| (*c, off(*to, *at)))
                 .collect();
-            if !moved.is_empty() {
-                at_fault.extend(to_blame(&moved));
+            let by: BTreeSet<_> = to_blame(&moved).map(cause).collect();
+            if several(&by) {
+                let changed = false;
+                waiting.insert(i, Waiting { by, changed });
+            } else if !by.is_empty() {
+                at_fault.extend(by.into_iter().map(|(_, c)| c));
+                broken.push(i);
+            }
+        }
+        if at_fault.is_empty() {
+            // Some may stand by now.
+            open.extend(
+                waiting
+                    .iter()
+                    .filter(|(_, w)| w.changed)
+                    .map(|(i, _)| (*i, None)),
+            );
+            if !open.is_empty() {
+                waiting.retain(|_, w| !w.changed);
+                continue;
+            }
+            for (i, w) in core::mem::take(&mut waiting) {
+                at_fault.extend(w.by.into_iter().map(|(_, c)| c));
                 broken.push(i);
             }
         }
