@@ -178114,3 +178114,11 @@ A lug 15 by 12 by 10 with a bore of radius 2.5 along it, both edges of its end r
 - **Table** (own integral, 1e-4 mm3; upright, leaning and far from the origin; Prove and Sample): 916 calls, five holes and several at once, thicknesses 10 and 7.3, radii from 1e-5 below half to 3e-6 past it. 350 that main refuses are right, all 520 that main builds right are as before. A square, a blind and a notched opening build at 5 too; those have no reference of their own, their volumes run on from 4.99.
 - **Left**: at 3e-6 past half the thickness with a hole at the wall's lower edge the call is refused (five places of six), by the Boolean.
 - Tests: scx-blend `full_round_hole.rs`, `crease.rs`; scx-boolean `build.rs`. sampled: none new. retries: none. slow-downs: none.
+
+## PF11214 as built (12-29, PR #2502 by maxwxyz, part of #2064): an arc of a drum's rim rounded over a dimple or a hole
+
+- **The fault.** A round along a whole rim keeps a dimple or a hole that lies wholly under it (PF1076). Along part of a rim, a quarter drum's, the same round was refused.
+- **Built.** `Along::Arc` and `Band::rim_arc` (`keep_features.rs`): the mouth must lie between the edge's height and the contact's, and on the arc's side of the plane through its two end rulings, clear of both ends by the resolution. Convex rounds of one size on a cylinder only.
+- **Table** (reference: the plain part rounded, then cut; 1e-3 mm3; quarter, half and three quarters; upright, leaning and far; Prove and Sample): of 840 calls 256 that main refuses are right and all 404 that main builds right are as before. 180 are refused on both.
+- **Left, refused as on main:** a contact that crosses the mouth (12 to 14.76 on the reported drum), so #2064 stays open; a mouth over an end of the arc; two dimples side by side; a boss; and a dimple that the drum's seam runs through, at 15, on a whole rim as well.
+- Tests: scx-blend `keep_features.rs` and its corpus. sampled: none new. retries: none. slow-downs: none.
