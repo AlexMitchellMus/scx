@@ -8,20 +8,24 @@
 //! the edge begins a part of its own that stands on the edge: the rib.
 //!
 //! **The body.** Each part is taken out of the sheet with the sheet's ids, thickened as it would be
-//! alone ([`crate::thicken`]), and joined to the others by one union each. So no material is
+//! alone ([`crate::thicken`]), and joined to those before it by one union. So no material is
 //! counted twice and no face is left inside.
 //!
 //! **Why nothing is left open** where the wall reaches the same distance `h` to both sides. The end
 //! wall of a part at the edge is swept by the part's normals there, so each point of it is within
 //! `h` of the edge itself. The edge lies on the part that goes through, so the nearest point `q` of
-//! that part is within `h` too, and unless `q` is on that part's open rim the line to it is square
-//! to the part: the point is in its wall. That uses the distance to the edge, not the tangent plane
+//! that part is within `h` too. Where `q` is inside a smooth stretch of that part, the line to it is
+//! square to the part there: the point is in its wall. At a sharp crease or a vertex there is no one
+//! normal, and this says nothing of a point whose nearest is there; nor of one whose nearest is on
+//! the open rim. That uses the distance to the edge, not the tangent plane
 //! there, so it holds at any lean, for a curved floor on its hollow side as on the other, and
 //! for a rib that bends beside the edge. Nearer to the floor's rim than `h` the rib may stand out
 //! over it, as the same parts thickened by hand and joined do.
 //!
-//! **Why the order does not matter.** The body is the union of the parts' solids, and each of those
-//! is fixed by the sheet alone: nothing of one part is read to make another. So where two pairs
+//! **The order.** The body meant is the union of the parts' solids, and each of those is fixed by the
+//! sheet alone: nothing of one part is read to make another, and that union has no order. The unions
+//! made are one after another, each to the tolerances of a Boolean, so two orders of the parts may
+//! differ by as much as those allow. So where two pairs
 //! run on through one edge, two ribs that cross, straight or at a slant, it need not be said which
 //! goes through.
 //!
@@ -39,7 +43,10 @@ use scx_base::union_find;
 use scx_bodyq::{AtEdge, BodyqError, Partner, partners};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, Mm, Raise, Report, Warning, WarningKind, carried};
-use scx_brep::{Brep, Changes, Edge, EdgeShape, Entity, FaceId, Operand, Origin, UseGeom, Voids};
+use scx_brep::{
+    Brep, Changes, Draft, Edge, EdgeShape, Entity, EntityChanges, EntityKind, FaceId, Operand,
+    Origin, RegionId, ShellRecord, UseGeom, Voids,
+};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 
@@ -58,29 +65,44 @@ fn sheet(why: SheetWhy) -> OffsetError {
     OffsetError::Unsupported(OffsetUnsupported::Sheet(why))
 }
 
+/// Polls the stop, then charges `n` units for what is walked or copied next.
+fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
+    stop.check().map_err(|_| OffsetError::Stopped)?;
+    let n = u64::try_from(n).unwrap_or(u64::MAX);
+    budget.charge(n).map_err(|_| OffsetError::Exhausted)
+}
+
+/// `f` on what is left of `budget`; `nested` gains what it noted on the scratch itself, however it
+/// ends.
+fn nested_in<R>(
+    budget: &mut Budget,
+    nested: &mut u64,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Cx<'_>) -> R,
+) -> R {
+    let before = budget.used();
+    let made = cx.metered(budget, f);
+    *nested += budget.used().saturating_sub(before);
+    made
+}
+
 /// Whether three or more face uses meet in the edge: not one collapsed to a point.
-fn shared(e: &Edge<'_>) -> bool {
+pub(crate) fn shared(e: &Edge<'_>) -> bool {
     e.fins().len() > 2 && matches!(e.shape(), EdgeShape::Curve { .. })
 }
 
-/// Whether the sheet has an edge of three or more faces.
-pub(crate) fn any(body: &Brep) -> bool {
-    body.edges().any(|e| shared(&e))
-}
-
 /// The thicken of a sheet with an edge of three or more faces (module docs), its arguments
-/// passed.
+/// passed, on the operation's `budget`; `nested` gains the work of the thickens and unions metered
+/// on it, which noted their own.
 pub(crate) fn thickened(
     body: &Brep,
     how: Thicken,
     join: Join,
+    budget: &mut Budget,
+    nested: &mut u64,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Thickened>, OffsetError> {
-    let mut budget = cx.budget();
-    let split = parts(body, &mut budget, cx.stop);
-    let read = budget.used();
-    cx.scratch.note_charged(read);
-    let split = split?;
+    let split = parts(body, budget, cx.stop)?;
     let reach = match how {
         Thicken::Both { out, inside } if out == inside => out.mm(),
         _ => {
@@ -90,27 +112,29 @@ pub(crate) fn thickened(
         }
     };
     let mark = cx.scratch.owed_mark();
-    let all: BTreeSet<FaceId> = body.faces().map(scx_brep::Face::id).collect();
     let mut made: Option<Done<Thickened>> = None;
     for part in &split {
-        let others: BTreeSet<FaceId> = all.difference(part).copied().collect();
-        let mut draft = body.edit();
-        draft
-            .remove_faces(&others, &BTreeSet::new(), &BTreeSet::new(), Voids::Joined)
-            .map_err(|_| defect())?;
-        let (alone, taken) = draft
-            .finish(cx.doc)
-            .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
-        let mut next = cx.metered(&mut budget, |cx| thicken(&alone, how, join, cx))?;
-        next.changes = taken.then(next.changes, &next.body, |o| o);
         made = Some(match made {
-            None => next,
-            Some(so_far) => joined(so_far, next, &mut budget, cx)?,
+            None => {
+                let (alone, taken) = without_others(body, part, budget, cx)?;
+                let mut first = nested_in(budget, nested, cx, |cx| thicken(&alone, how, join, cx))?;
+                pay(entries(&taken) + entries(&first.changes), budget, cx.stop)?;
+                first.changes = taken.then(first.changes, &first.body, |o| o);
+                first
+            }
+            Some(so_far) => {
+                // its history starts from the sheet: every id in it is the sheet's
+                let alone = copied(body, part, budget, cx)?;
+                let next = nested_in(budget, nested, cx, |cx| thicken(&alone, how, join, cx))?;
+                joined(so_far, next, budget, nested, cx)?
+            }
         });
     }
     let mut made = made.ok_or_else(defect)?;
+    let left = Left::of(&made.changes, budget, cx.stop)?;
+    pay(body.face_slots(), budget, cx.stop)?;
     for part in &split {
-        if gone(part, &made.changes)
+        if part.iter().all(|&f| !left.has(f))
             && let Some(&face) = part.first()
         {
             made.report.warnings.push(Warning {
@@ -121,9 +145,100 @@ pub(crate) fn thickened(
             });
         }
     }
-    made.report = made.report.plus_work(read);
+    made.report = made.report.plus_work(budget.used().saturating_sub(*nested));
     made.settle(cx.scratch, mark);
     Ok(made)
+}
+
+/// The ids ever given of the kinds a part is taken out by.
+fn slots(body: &Brep) -> usize {
+    body.face_slots() + body.edge_slots() + body.vertex_slots()
+}
+
+/// The first part: the sheet itself without its other faces, with that edit.
+fn without_others(
+    body: &Brep,
+    part: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(Brep, Changes), OffsetError> {
+    pay(slots(body), budget, cx.stop)?;
+    let mut others = BTreeSet::new();
+    for f in body.faces() {
+        pay(1 + f.uses().count(), budget, cx.stop)?;
+        if !part.contains(&f.id()) {
+            others.insert(f.id());
+        }
+    }
+    let mut draft = body.edit();
+    draft
+        .remove_faces(&others, &BTreeSet::new(), &BTreeSet::new(), Voids::Joined)
+        .map_err(|_| defect())?;
+    draft
+        .finish(cx.doc)
+        .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))
+}
+
+/// Another part: its faces with their edges and vertices and nothing else of the sheet, each at
+/// the sheet's id, so that a refusal names what the caller gave. The ids the sheet gave to others
+/// stay unused, those past the part's last too. What the sheet's record says of the whole, the
+/// features left out of it and its notes, is with the first part.
+fn copied(
+    body: &Brep,
+    part: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Brep, OffsetError> {
+    /// Leaves the ids of `kind` from `next` up to `to` unused.
+    fn up_to(d: &mut Draft, kind: EntityKind, next: usize, to: usize) -> Result<(), OffsetError> {
+        let count = u32::try_from(to.saturating_sub(next)).map_err(|_| defect())?;
+        d.skip(kind, count).map_err(|_| defect())
+    }
+    pay(slots(body), budget, cx.stop)?;
+    let (mut edges, mut vertices) = (BTreeSet::new(), BTreeSet::new());
+    for &f in part {
+        let f = body.face(f).ok_or_else(defect)?;
+        pay(1 + f.uses().count(), budget, cx.stop)?;
+        edges.extend(f.uses().map(|u| u.edge().id()));
+    }
+    let mut draft = Draft::new();
+    for &e in &edges {
+        pay(1, budget, cx.stop)?;
+        vertices.extend(body.edge(e).ok_or_else(defect)?.ends());
+    }
+    let mut next = 0;
+    for &v in &vertices {
+        pay(1, budget, cx.stop)?;
+        let rec = body.vertex(v).ok_or_else(defect)?.record().clone();
+        up_to(&mut draft, EntityKind::Vertex, next, v.index())?;
+        draft.add_vertex(rec).map_err(|_| defect())?;
+        next = v.index() + 1;
+    }
+    up_to(&mut draft, EntityKind::Vertex, next, body.vertex_slots())?;
+    next = 0;
+    for &e in &edges {
+        let rec = body.edge(e).ok_or_else(defect)?.geometry().clone();
+        up_to(&mut draft, EntityKind::Edge, next, e.index())?;
+        draft.add_edge(rec).map_err(|_| defect())?;
+        next = e.index() + 1;
+    }
+    up_to(&mut draft, EntityKind::Edge, next, body.edge_slots())?;
+    let shell = draft
+        .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+        .map_err(|_| defect())?;
+    next = 0;
+    for &f in part {
+        let mut rec = body.face(f).ok_or_else(defect)?.record().clone();
+        rec.sides = [shell; 2];
+        up_to(&mut draft, EntityKind::Face, next, f.index())?;
+        draft.add_face(rec).map_err(|_| defect())?;
+        next = f.index() + 1;
+    }
+    up_to(&mut draft, EntityKind::Face, next, body.face_slots())?;
+    let (alone, _) = draft
+        .finish(cx.doc)
+        .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
+    Ok(alone)
 }
 
 /// The sheet's parts (module docs), each by its faces, in the order of their lowest face.
@@ -132,11 +247,16 @@ fn parts(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<BTreeSet<FaceId>>, OffsetError> {
-    let many: Vec<Edge<'_>> = body.edges().filter(shared).collect();
+    pay(body.face_slots() + body.edge_slots(), budget, stop)?;
+    let mut many: Vec<Edge<'_>> = Vec::new();
     // Part sets, and the sheet's pieces, which every edge joins.
     let mut of: Vec<usize> = (0..body.face_slots()).collect();
     let mut whole = of.clone();
     for e in body.edges() {
+        pay(e.fins().len(), budget, stop)?;
+        if shared(&e) {
+            many.push(e);
+        }
         let fins: Vec<usize> = e.fins().map(|f| f.face.index()).collect();
         for pair in fins.windows(2) {
             if let &[a, b] = pair {
@@ -164,9 +284,9 @@ fn parts(
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return Err(defect());
         };
-        let uses: Vec<_> = e.uses().collect();
-        let on: Vec<AtEdge<'_>> = uses
-            .iter()
+        pay(e.fins().len(), budget, stop)?;
+        let on: Vec<AtEdge<'_>> = e
+            .uses()
             .map(|u| AtEdge {
                 face: u.face().id(),
                 surface: u.face().surface(),
@@ -177,15 +297,16 @@ fn parts(
                 sense: u.sense(),
             })
             .collect();
-        let mut mine = Budget::new(each);
+        let mut mine = Budget::new(each.min(budget.remaining()));
         let read = partners(curve, *interval, &on, &mut mine, stop);
+        // a stop is told before a budget that ran out by the last unit asked for
+        if matches!(read, Err(BodyqError::Cancelled)) {
+            return Err(OffsetError::Stopped);
+        }
         budget
             .charge(mine.used())
             .map_err(|_| OffsetError::Exhausted)?;
-        let read = read.map_err(|e| match e {
-            BodyqError::Cancelled => OffsetError::Stopped,
-            _ => defect(),
-        })?;
+        let read = read.map_err(|_| defect())?;
         if read.contains(&Partner::Unclear) {
             return Err(refused(SharedWhy::Unclear));
         }
@@ -234,15 +355,17 @@ fn joined(
     a: Done<Thickened>,
     b: Done<Thickened>,
     budget: &mut Budget,
+    nested: &mut u64,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Thickened>, OffsetError> {
-    let both = cx
-        .metered(budget, |cx| boolean(&a.body, &b.body, BooleanOp::Union, cx))
-        .map_err(|e: BooleanError| match e.kind() {
-            ErrorKind::Cancelled => OffsetError::Stopped,
-            ErrorKind::Exhausted => OffsetError::Exhausted,
-            _ => OffsetError::Boolean(e),
-        })?;
+    let union = |cx: &mut Cx<'_>| boolean(&a.body, &b.body, BooleanOp::Union, cx);
+    let both = nested_in(budget, nested, cx, union).map_err(|e: BooleanError| match e.kind() {
+        ErrorKind::Cancelled => OffsetError::Stopped,
+        ErrorKind::Exhausted => OffsetError::Exhausted,
+        _ => OffsetError::Boolean(e),
+    })?;
+    let read = entries(&a.changes) + entries(&b.changes) + entries(&both.changes);
+    pay(read, budget, cx.stop)?;
     let on_body = |of: Report<Thickened>, from| {
         let raised = of.raised.iter().flat_map(|r| {
             // a raise goes where its entity went, as a warning on it does
@@ -273,14 +396,138 @@ fn joined(
     Ok(done)
 }
 
-/// Whether no face of the body comes from a face of `part`, on either side of the sheet.
-fn gone(part: &BTreeSet<FaceId>, changes: &Changes) -> bool {
-    let from = |o: &Origin| match o {
-        Origin::Face(f) | Origin::Offset(Entity::Face(f)) => part.contains(f),
-        _ => false,
-    };
-    let faces = &changes.faces;
-    part.iter().all(|&f| faces.kept(f).is_empty())
-        && !faces.created.iter().any(|(_, o)| o.iter().any(from))
-        && !faces.merged.iter().any(|m| m.taken.iter().any(from))
+/// How many entries `changes` lists: what composing it with another reads.
+fn entries(changes: &Changes) -> usize {
+    fn of<I>(k: &EntityChanges<I>) -> usize {
+        let listed = k.replaced.len() + k.created.len() + k.merged.len();
+        listed + k.coincident.len() + k.removed.len() + k.split.len()
+    }
+    of(&changes.faces) + of(&changes.edges) + of(&changes.vertices)
+}
+
+/// The sheet's faces that still have a face on the body, on either side of the sheet: read off the
+/// history once for every part.
+struct Left {
+    /// Gone from their own ids.
+    removed: BTreeSet<FaceId>,
+    /// Named as where a face of the body came from, or taken into one.
+    named: BTreeSet<FaceId>,
+}
+
+impl Left {
+    fn of(changes: &Changes, budget: &mut Budget, stop: &Stop) -> Result<Self, OffsetError> {
+        let faces = &changes.faces;
+        let mut named = BTreeSet::new();
+        let mut name = |list: &[Origin]| {
+            pay(1 + list.len(), budget, stop)?;
+            named.extend(list.iter().filter_map(|o| match *o {
+                Origin::Face(f) | Origin::Offset(Entity::Face(f)) => Some(f),
+                _ => None,
+            }));
+            Ok::<_, OffsetError>(())
+        };
+        for (_, from) in &faces.created {
+            name(from.as_slice())?;
+        }
+        for m in &faces.merged {
+            name(&m.taken)?;
+        }
+        for m in &faces.merged {
+            pay(m.absorbed.len(), budget, stop)?;
+            named.extend(m.absorbed.iter().copied());
+        }
+        pay(faces.split.len() + faces.removed.len(), budget, stop)?;
+        named.extend(faces.split.iter().map(|s| s.from));
+        let removed = faces.removed.iter().copied().collect();
+        Ok(Self { removed, named })
+    }
+
+    fn has(&self, f: FaceId) -> bool {
+        !self.removed.contains(&f) || self.named.contains(&f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    /// Two halves of a floor and a rib on their joint, as one sheet.
+    fn tee(doc: scx_brep::Document) -> Brep {
+        let square = |z: Vec3, x: Vec3| {
+            let at =
+                [(0.0, 0.0), (9.0, 0.0), (9.0, 9.0), (0.0, 9.0)].map(|(x, y)| Point2::new(x, y));
+            let next = at.iter().cycle().skip(1);
+            let sides = at.iter().zip(next);
+            let sides = sides.map(|(a, b)| scx_planar::Segment::line(*a, *b));
+            let region = scx_planar::Region::new(sides.collect(), vec![], doc.resolution());
+            let on = Frame::new(Point3::ORIGIN, z, x).unwrap();
+            let mut cx = PlainCx::new();
+            (scx_make::sheet(&[region.unwrap()], &on, &mut cx.cx(&doc)).unwrap()).body
+        };
+        // each has a side on the y axis from 0 to 9
+        let halves = [
+            square(Vec3::Z, Vec3::X),
+            square(Vec3::Z, Vec3::Y),
+            square(Vec3::X, Vec3::Y),
+        ];
+        let halves: Vec<&Brep> = halves.iter().collect();
+        let mut cx = PlainCx::new();
+        let made = scx_stitch::stitch(&halves, scx_stitch::Want::Sheets, &mut cx.cx(&doc));
+        made.unwrap().done.body
+    }
+
+    /// Every step asks for the stop, and for its units before it copies: a stop set or a grant
+    /// spent after the steps before it ends the operation there.
+    #[test]
+    fn every_step_asks_for_its_units_and_the_stop() {
+        let doc = scx_brep::Document::default();
+        let sheet = tee(doc);
+        let mut plain = PlainCx::new();
+        let mut run = plain.cx(&doc);
+        let mut free = Budget::unlimited();
+        let split = parts(&sheet, &mut free, run.stop).unwrap();
+        let [floor, rib] = split.as_slice() else {
+            panic!("{split:?}")
+        };
+        let (alone, taken) = without_others(&sheet, floor, &mut free, &run).unwrap();
+        assert_eq!(alone.faces().len(), 2);
+        assert_eq!(taken.faces.removed.len(), 1);
+        // the rib alone, every id the sheet's
+        let before = free.used();
+        let stands = copied(&sheet, rib, &mut free, &run).unwrap();
+        let ids = |b: &Brep| b.edges().map(|e| (e.id(), e.ends())).collect::<Vec<_>>();
+        assert!(
+            stands
+                .faces()
+                .map(scx_brep::Face::id)
+                .eq(rib.iter().copied())
+        );
+        assert!(ids(&stands).iter().all(|e| ids(&sheet).contains(e)));
+        assert_eq!((ids(&stands).len(), slots(&stands)), (4, slots(&sheet)));
+        for grant in [0, 1, free.used() - before - 1] {
+            let mut short = Budget::new(grant);
+            let e = copied(&sheet, rib, &mut short, &run).unwrap_err();
+            assert_eq!(e, OffsetError::Exhausted, "{grant}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        run.stop = &stop;
+        let ends = [
+            parts(&sheet, &mut free, &stop).err(),
+            without_others(&sheet, floor, &mut free, &run).err(),
+            copied(&sheet, rib, &mut free, &run).err(),
+            Left::of(&taken, &mut free, &stop).err(),
+        ];
+        // told before a grant that is spent too
+        let spent = parts(&sheet, &mut Budget::new(0), &stop).err();
+        assert!(
+            ends.iter().all(|e| *e == Some(OffsetError::Stopped)),
+            "{ends:?}"
+        );
+        assert_eq!(spent, Some(OffsetError::Stopped));
+    }
 }

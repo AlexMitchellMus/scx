@@ -38,7 +38,7 @@ use scx_bodyq::{AtEdge, BodyqError, Partner, partners};
 use scx_brep::{Draft, EdgeShape, FaceId, UseGeom};
 use scx_num::budget::{Budget, Stop};
 
-use crate::edges::{on_share, share};
+use crate::edges::share;
 use crate::error::{StitchDefect, StitchError};
 use crate::stitch::Build;
 
@@ -192,7 +192,8 @@ impl Build<'_> {
             else {
                 continue;
             };
-            let mut mine = Budget::new(each);
+            budget.charge(uses.len() as u64)?;
+            let mut mine = Budget::new(each.min(budget.remaining()));
             let images: Vec<_> = uses
                 .iter()
                 .map(|u| match u.geom() {
@@ -210,13 +211,13 @@ impl Build<'_> {
                     sense: u.sense(),
                 })
                 .collect();
-            let partners = on_share(&mut mine, budget, |m| {
-                partners(curve, *interval, &on, m, stop)
-            })?
-            .map_err(|e| match e {
-                BodyqError::Cancelled => StitchError::Cancelled,
-                _ => lost(),
-            })?;
+            let read = partners(curve, *interval, &on, &mut mine, stop);
+            // a stop is told before a budget that ran out by the last unit asked for
+            if matches!(read, Err(BodyqError::Cancelled)) {
+                return Err(StitchError::Cancelled);
+            }
+            budget.charge(mine.used())?;
+            let partners = read.map_err(|_| lost())?;
             for (i, of) in partners.iter().enumerate() {
                 let &Partner::One(j) = of else {
                     continue;

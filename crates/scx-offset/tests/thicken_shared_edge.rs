@@ -8,10 +8,12 @@
 
 use core::f64::consts::PI;
 
-use scx_brep::op::{Done, Mm, Proofs, WarningKind};
-use scx_brep::{Brep, Entity, FaceId, Origin};
+use scx_brep::op::{Cx, Done, Mm, NoTrace, Proofs, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, Entity, FaceId, Origin};
 use scx_check::{Class, Scope, check};
 use scx_make::Bound;
+use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{asin, cos, sin};
 use scx_num::frame::Sense;
@@ -460,6 +462,113 @@ fn a_film_thinner_than_the_resolution_goes() {
                     assert_eq!(b.faces().len(), faces, "{by}");
                 }
                 assert_eq!(inside(&done).len(), usize::from(says && !stays), "{by}");
+            }
+        }
+    }
+}
+
+/// `sheet` thickened by 1 to each side on `grant` units, with what a caller's meter reads after it.
+fn granted(sheet: &Brep, grant: u64) -> (Result<Done<Thickened>, OffsetError>, u64) {
+    let (doc, settings) = (Document::default(), Settings::new().with_budget(grant));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let made = thicken(sheet, both(1.0), Join::Extend, &mut cx);
+    (made, scratch.charged())
+}
+
+/// Two ribs side by side on a floor: three parts, so a second one is taken out after a union.
+fn two_ribs() -> Brep {
+    let (y, z) = ([0.0, 30.0, 0.0], [0.0, 0.0, 20.0]);
+    let floor = |x: f64, w: f64| rect([x, 0.0, 0.0], [w, 0.0, 0.0], y);
+    stitched(&[
+        floor(-20.0, 10.0),
+        floor(-10.0, 20.0),
+        floor(10.0, 10.0),
+        rect([-10.0, 0.0, 0.0], y, z),
+        rect([10.0, 0.0, 0.0], y, z),
+    ])
+}
+
+#[test]
+fn a_caller_is_told_the_work_and_a_grant_that_ends_ends_it() {
+    let sheet = two_ribs();
+    // three strips above and below, the ends and the long sides 4, each rib's sides and top 3
+    right(&[("two ribs", two_ribs(), 2400.0 + 2.0 * 1140.0, 16)]);
+    let (whole, told) = granted(&sheet, u64::MAX);
+    assert!(whole.is_ok() && told > 100, "{told}");
+    let mut ended = 0;
+    for part in 0..=40 {
+        let grant = told * part / 40;
+        let (made, spent) = granted(&sheet, grant);
+        match made {
+            Ok(done) => assert_eq!(done.body.faces().len(), 16, "{grant}"),
+            // an edge's share that is spent leaves its pairs open
+            Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Shared {
+                why: SharedWhy::Unclear,
+                ..
+            }))) => ended += 1,
+            Err(e) if e.kind() == ErrorKind::Exhausted => ended += 1,
+            Err(e) => panic!("{grant} of {told}: {e:?}"),
+        }
+        // no more is done than was granted, but for the step that was refused
+        assert!(spent <= grant + told / 10, "{grant} of {told}: {spent}");
+    }
+    assert!(ended > 20, "{ended}");
+}
+
+#[test]
+fn a_part_that_does_not_thicken_names_the_sheets_own_face() {
+    // the rib bends by a quarter turn tighter than the wall
+    let x = [1.0, 0.0, 0.0];
+    let turn = [PI / 2.0, PI];
+    let tight = arc([0.5, 30.0, 0.0], [0.0, -1.0, 0.0], x, 0.5, turn, 30.0);
+    let mut all = floor();
+    all.push(tight);
+    let sheet = stitched(&all);
+    let round = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+    let rib = sheet.faces().find(round).unwrap().id();
+    for proofs in BOTH {
+        let said = made(&sheet, both(1.0), proofs).unwrap_err();
+        let named = format!("{said:?}");
+        assert!(named.contains(&format!("{rib:?}")), "{rib:?}: {named}");
+    }
+}
+
+/// Many sheets on one edge: whatever is granted, the search for those that run on ends with it.
+#[test]
+fn a_fan_of_many_sheets_ends_with_its_grant() {
+    let y = [0.0, 30.0, 0.0];
+    let fan: Vec<Brep> = (0..40)
+        .map(|k| {
+            let a = (4.0 * f64::from(k)).to_radians();
+            rect([0.0; 3], y, [20.0 * cos(a), 0.0, 20.0 * sin(a)])
+        })
+        .collect();
+    let sheet = stitched(&fan);
+    let (made, told) = granted(&sheet, u64::MAX);
+    let refused = |e: &OffsetError, right: SharedWhy| {
+        matches!(e, OffsetError::Unsupported(OffsetUnsupported::Sheet(
+            SheetWhy::Shared { why, .. })) if *why == right)
+    };
+    assert!(refused(&made.unwrap_err(), SharedWhy::NoneRunsOn));
+    // a unit and a proof at the least for each of the 780 pairs
+    assert!(told > 1560, "{told}");
+    let grant = told / 2;
+    let (made, spent) = granted(&sheet, grant);
+    let e = made.unwrap_err();
+    assert!(refused(&e, SharedWhy::Unclear), "{e:?}");
+    assert!(spent <= grant + 2, "{grant}: {spent}");
+    // the stitch asks the same: a grant that ends there gives a body or says so, and no more
+    let refs: Vec<&Brep> = fan.iter().collect();
+    for part in 0..=10 {
+        let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
+        let settings = Settings::new().with_budget(told * part / 2);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        match stitch(&refs, Want::Sheets, &mut cx) {
+            Ok(s) => assert_eq!(s.done.body.faces().len(), 40),
+            Err(e) => {
+                let ended = matches!(e, scx_stitch::StitchError::Exhausted { .. });
+                assert!(ended, "{part}: {e:?}");
             }
         }
     }
