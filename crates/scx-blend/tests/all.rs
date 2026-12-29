@@ -507,6 +507,7 @@ mod rolled_corner_on_cylinder;
 mod rolled_sections;
 mod rolling_ball_saddle;
 mod roof_cap;
+mod round_chain_over_step;
 mod round_end_near_tangent;
 mod round_end_on_slant_face;
 mod round_end_on_tangent_edge;
