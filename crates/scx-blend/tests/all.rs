@@ -209,6 +209,7 @@ mod far_bore_rim;
 mod far_box;
 mod far_crown;
 mod far_edge_in_a_request;
+mod far_net;
 mod far_notch_volume;
 mod far_tangent_mitre;
 mod feet_that_overlap;
