@@ -517,7 +517,7 @@ struct Pieces {
 }
 
 /// Whether `o` is a seam of a face: both its sides are that face.
-fn own_seam(body: &Brep, o: EdgeId) -> bool {
+pub(crate) fn own_seam(body: &Brep, o: EdgeId) -> bool {
     body.edge(o).is_some_and(|x| {
         let of: Vec<FaceId> = x.fins().map(|f| f.face).collect();
         matches!(of[..], [a, b] if a == b)

@@ -6859,17 +6859,26 @@ pub(crate) fn blend_whole(
     if let Some(off) = crate::seam_pieces::off_near_ends(body, asks, opts, cx)? {
         return blend_off(off, opts, 0, earlier, cx);
     }
-    // a closed face's own seam that cuts off a piece of the chain no longer than the blend
-    // reaches: turned clear first (pin #19691)
-    if let Some(off) = crate::seam_pieces::off_short_pieces(body, asks, opts, cx) {
-        return blend_off(off, opts, 0, earlier, cx);
+    // a closed face's own seam that cuts off a piece of the chain that the blend is estimated to
+    // take back: turned clear first (pin #19691)
+    let mut budget = cx.budget();
+    let off = crate::seam_pieces::off_short_pieces(body, asks, opts, &mut budget, cx);
+    let spent = budget.used();
+    match off {
+        Ok(Some(off)) => after_spending(spent, cx, |cx| blend_off(off, opts, 0, earlier, cx)),
+        Ok(None) => after_spending(spent, cx, |cx| {
+            blend_supported(body, asks, opts, earlier, cx)
+        }),
+        Err(e) => {
+            cx.scratch.note_unreported(spent);
+            Err(e)
+        }
     }
-    blend_supported(body, asks, opts, earlier, cx)
 }
 
 /// [`blend_clean`] past its seam turns: a support split or a corner's split out first, or a
 /// crowded end's seam turned, where one applies; else [`blend_placed`].
-fn blend_supported(
+pub(crate) fn blend_supported(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -34494,6 +34503,40 @@ impl Insert<'_> {
         budget: &mut Budget,
     ) -> Result<Vec<Cut>, InsertError> {
         let mut cuts = Vec::new();
+        for (seam, at, found) in self.steps_passed(v, r, facing, budget)? {
+            // read over the whole strip already (row PF11507)
+            if self.exits.holds(seam, at) {
+                continue;
+            }
+            cuts.push(found.ok_or(InsertError::Trim {
+                edge: seam,
+                vertex: at,
+            })?);
+        }
+        Ok(cuts)
+    }
+
+    /// [`Self::steps_passed`] with no crest end met.
+    fn steps_crossed(
+        &self,
+        v: VertexId,
+        r: &FaceRail,
+        budget: &mut Budget,
+    ) -> Result<Vec<(EdgeId, VertexId, Option<Cut>)>, InsertError> {
+        self.steps_passed(v, r, &[], budget)
+    }
+
+    /// Each seam of the support of `r` that the side edge at corner `v` is continued across on its
+    /// way to the end of `r` ([`Self::seam_steps_to`]), its vertex there, and where `r` crosses it:
+    /// `None` where it does not.
+    fn steps_passed(
+        &self,
+        v: VertexId,
+        r: &FaceRail,
+        facing: &[FacingCrest],
+        budget: &mut Budget,
+    ) -> Result<Vec<(EdgeId, VertexId, Option<Cut>)>, InsertError> {
+        let mut cuts = Vec::new();
         let (Some(corner), Some(at)) = (
             self.plan.corner(v),
             self.draft.vertex(v).map(scx_brep::Vertex::point),
@@ -34508,6 +34551,7 @@ impl Insert<'_> {
             b
         };
         for &x in corner.others() {
+            spend(budget, self.stop)?;
             if !self
                 .draft
                 .edge(x)
@@ -34553,21 +34597,22 @@ impl Insert<'_> {
                 if met && found.is_none_or(|(t, _)| r.curve().point(t).distance(q) <= self.reach) {
                     continue;
                 }
-                let (t, gap) = found.ok_or_else(|| InsertError::Trim {
-                    edge: seam.id(),
-                    vertex: s.at,
-                })?;
+                let Some((t, gap)) = found else {
+                    cuts.push((seam.id(), s.at, None));
+                    continue;
+                };
                 let places = r
                     .curve()
                     .proved_places(over, &curve, interval, self.reach, self.stop)?;
                 let proved =
                     matches!(places.as_deref(), Some([p]) if p.at[0].contains_value(t, 0.0));
-                cuts.push(Cut {
+                let cut = Cut {
                     t,
                     gap,
                     proved,
                     beside_end: false,
-                });
+                };
+                cuts.push((seam.id(), s.at, Some(cut)));
             }
         }
         Ok(cuts)
@@ -43961,10 +44006,17 @@ mod tests {
             matches!(&off, Err(e @ InsertError::Flatten { .. }) if e.kind() == ErrorKind::Defect),
             "{off:?}"
         );
-        // the corner on the edited wall: rounds of 2.9 and 3.5 in a slot 6 wide. The second is
-        // unsupported, which with planes alone is no candidate
-        let trim = run(10.0, 2.9, &free, &go);
-        assert!(matches!(trim, Err(InsertError::Trim { .. })), "{trim:?}");
+        // the corner on the edited wall: rounds of 2.9 and 3.5 in a slot 6 wide. The first builds
+        // over the wall's seam under an upright (row PF11507). The second is unsupported, which
+        // with planes alone is no candidate
+        let near = run(10.0, 2.9, &free, &go).unwrap().unwrap().done.body;
+        let (doc, mut scratch) = (Document::default(), Scratch::new());
+        let cx = &mut Cx::new(&doc, &free, &mut scratch, &go, &NoTrace);
+        let found = scx_check::check(&near, cx, scx_check::Scope::Full).unwrap();
+        assert!(
+            found.list.is_empty() && found.undecided.is_empty(),
+            "{found:?}"
+        );
         let plan = run(10.0, 3.5, &free, &go);
         assert!(
             matches!(&plan, Err(e @ InsertError::Plan(_)) if e.kind() == ErrorKind::Unsupported),

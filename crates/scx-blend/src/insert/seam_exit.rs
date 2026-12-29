@@ -383,11 +383,7 @@ impl Insert<'_> {
                     None => self.beside_pair(got, v),
                 };
                 for x in others {
-                    if self.rolls.removes(x)
-                        || self.rolls.sliver_reend(x, v).is_some()
-                        || self.back_over(x, v).is_some()
-                        || self.rolled_past(v, x).is_some()
-                    {
+                    if self.ended_apart(x, v) {
                         continue;
                     }
                     let Some((face, run)) = self.seam_run(x, v, &mut seams, budget)? else {
@@ -402,7 +398,58 @@ impl Insert<'_> {
                     }
                 }
             }
+            for (x, w) in self.passed_seams(got, budget)? {
+                if out.holds(x, w) || self.ended_apart(x, w) {
+                    continue;
+                }
+                let Some((face, run)) = self.seam_run(x, w, &mut seams, budget)? else {
+                    continue;
+                };
+                spend(budget, self.stop)?;
+                let strip = strip
+                    .get_or_init(|| self.strip(all, chain, turns.get_or_init(|| self.turns(all))));
+                if let Some(exit) = self.seam_exit(strip, (x, w), face, &run, budget)? {
+                    out.read.push((x, w));
+                    out.exits.push(exit);
+                }
+            }
             self.crossed_exits((chain, got), &mut out, &mut seams, budget)?;
+        }
+        Ok(out)
+    }
+
+    /// Whether a roll takes the edge `x` or ends it anew at `v`: it has no exit of its own there.
+    fn ended_apart(&self, x: EdgeId, v: VertexId) -> bool {
+        self.rolls.removes(x)
+            || self.rolls.sliver_reend(x, v).is_some()
+            || self.back_over(x, v).is_some()
+            || self.rolled_past(v, x).is_some()
+    }
+
+    /// The seams that end inside the strip of `got` beside a corner, not on the chain: a rail's end
+    /// at the corner lies past the seam's vertex on the side edge ([`Insert::seam_steps_to`]), and
+    /// the rail does not cross the seam on its way there (row `PF11507`: a post's seam under the
+    /// round of a slot's upright, along it). It leaves the strip across a rail further along.
+    fn passed_seams(
+        &self,
+        got: &[BlendFace],
+        budget: &mut Budget,
+    ) -> Result<Vec<(EdgeId, VertexId)>, InsertError> {
+        let mut out = Vec::new();
+        for f in got {
+            spend(budget, self.stop)?;
+            let Some(ends) = self.old_ends(f).filter(|e| e[0] != e[1]) else {
+                continue;
+            };
+            for r in f.rails().iter().filter(|r| !r.is_pole()) {
+                for v in ends {
+                    for (seam, at, found) in self.steps_crossed(v, r, budget)? {
+                        if found.is_none() {
+                            out.push((seam, at));
+                        }
+                    }
+                }
+            }
         }
         Ok(out)
     }

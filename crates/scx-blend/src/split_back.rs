@@ -501,7 +501,8 @@ impl scx_brep::Located for BackError {
 mod floor;
 mod zone;
 
-pub(crate) use floor::floor_splits;
+pub(crate) use floor::{Meter, floor_splits};
+pub(crate) use zone::{BLOCK, in_blocks};
 
 #[cfg(test)]
 mod tests;

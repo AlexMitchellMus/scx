@@ -51,7 +51,7 @@ s7-all-subtract-2-cubes 1086
 s7-all-union-3-cubes 916
 s7-all-union-chain-3-spheres 73
 s7-all-union-chain-5-boxes 1996
-s7-blend-box-edge 72
+s7-blend-box-edge 90
 # PF9840: 55 before; the lists walked for a ring between two rims are paid for, a face that is none too
 s7-blend-cylinder-rim 74
 s7-boolean-union-3-spheres-folded 73

@@ -62,3 +62,13 @@ point slot_mouth_chamfer_nurbs
   expect truth 5819.897066 tol 0.00001 bug pin-chamfer-volume-changes-over-nurbs
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
   equivalence required the slot's walls and the post are one point set in both forms, so the chamfered mouth is one solid, 5819.897066
+
+point slot_mouth_chamfer_nurbs_seam_beside_corner
+  note slot_mouth_chamfer_nurbs with the seam on the floor's arc, 7.5 degrees short of its corner (PF11507, Brett's report): the same solid, truth=5819.897066 tol=1e-5 (D59). The seam stays where it is and the chamfer runs across it. The pin builds 5806.8146 as at every seam (docs/12 pin-chamfer-volume-changes-over-nurbs).
+  mode sample
+  param blend chamfer
+  param nurbs on
+  param r 2.2
+  param seam 10.0
+  pin {"area":1931.329161094088,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":5806.814640482543}
+  expect truth 5819.897066 tol 0.00001 bug pin-chamfer-volume-changes-over-nurbs

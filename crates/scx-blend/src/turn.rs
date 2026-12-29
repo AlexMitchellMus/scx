@@ -36,6 +36,7 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion, Line};
+use scx_local::Halted;
 use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs, Reads, Recorded};
 use scx_num::domain::ParamDomain;
@@ -67,6 +68,7 @@ use crate::geom::GeomError;
 use crate::pole_fault::over_pole;
 use crate::retried::Retried;
 use crate::rib_march::Miss;
+use crate::split_back::{BLOCK, Meter};
 use crate::{BlendFace, Corner, FaceEnd, FaceRail, Plan, Rib, Run, SideGap};
 
 mod closing;
@@ -2987,6 +2989,135 @@ fn net_feet(
         *slot = i.into_foot().at;
     }
     Ok(Some(uv))
+}
+
+/// The foot on face `faces[0]` of the one ball of radius `r` that touches all three `faces`, from the
+/// ball over the first point of `near` toward the second ([`rail_x::ball_on`]); `rounds` are points
+/// inside the two rounds that hold it, the first between `faces[0]` and `faces[1]`. An estimate, with no
+/// certificate: a net that lies in one plane within `tol` is read as that plane, since the ball may
+/// touch it past the net's end, and its contacts are read to `tol`, as a foot on a net settles no
+/// nearer than about 1e-8. `None` too beside a procedural surface, whose copy into the solve's frame
+/// has no known cost.
+///
+/// # Errors
+///
+/// Those of [`rail_x::ball_on`]; a spent budget and a stop ([`flattened`]).
+pub(crate) fn ball_foot(
+    body: &Brep,
+    faces: [FaceId; 3],
+    (r, tol): (f64, f64),
+    near: (Point3, Point3),
+    rounds: [Point3; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, CornerError> {
+    let surface = |f| Ok::<_, CornerError>(body.face(f).ok_or(CornerError::Faces)?.surface());
+    let s = [surface(faces[0])?, surface(faces[1])?, surface(faces[2])?];
+    let on = flattened(s, tol, &mut Meter::new(budget, stop)).map_err(|h| match h {
+        Halted::Exhausted(x) => CornerError::Exhausted(x),
+        Halted::Stopped => CornerError::Stopped,
+    })?;
+    let Some([s0, s1, s2]) = &on else {
+        return Ok(None);
+    };
+    rail_x::ball_on([s0, s1, s2], s0, (r, tol), near, rounds, budget, stop)
+}
+
+/// The surfaces `s` for [`ball_foot`], a net within `tol` of one plane as that plane; `None` where one is
+/// procedural. A net that stays one is paid for here as often as [`rail_x::ball_on`] copies it into its
+/// frame, the shared support, the first, twice.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn flattened(
+    s: [&Surface; 3],
+    tol: f64,
+    m: &mut Meter<'_>,
+) -> Result<Option<[Surface; 3]>, Halted> {
+    let mut on = s.map(Clone::clone);
+    for (slot, copies) in on.iter_mut().zip([2, 1, 1]) {
+        let net = match slot {
+            Surface::Nurbs(net) => Arc::clone(net),
+            Surface::Procedural(_) => return Ok(None),
+            _ => continue,
+        };
+        let plane =
+            flat_net(&net, tol, m)?.and_then(|(o, n)| Frame::new(o, n, n.any_perp().as_vec()));
+        match plane {
+            Some(at) => *slot = Surface::Plane(Plane::new(at)),
+            None => m.step(copies * net.points().points().len() as u64)?,
+        }
+    }
+    Ok(Some(on))
+}
+
+/// A point and the unit normal of a plane every control point of `net` lies within `tol` of, its weights
+/// positive: square to the control point farthest from their middle and the one farthest from that line.
+/// Each pass is paid block by block before it is read, so a net on no plane costs what one on a plane
+/// does at most.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn flat_net(
+    net: &NurbsSurface<3>,
+    tol: f64,
+    m: &mut Meter<'_>,
+) -> Result<Option<(Point3, Vec3)>, Halted> {
+    /// Whether `holds` of each of `all`, paid.
+    fn each<T>(
+        all: &[T],
+        m: &mut Meter<'_>,
+        mut holds: impl FnMut(&T) -> bool,
+    ) -> Result<bool, Halted> {
+        for block in all.chunks(BLOCK) {
+            m.step(block.len() as u64)?;
+            if !block.iter().all(&mut holds) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    if let Some(w) = net.weights()
+        && !each(w.points(), m, |w| w.is_finite() && *w > 0.0)?
+    {
+        return Ok(None);
+    }
+    let points = net.points().points();
+    #[allow(clippy::cast_precision_loss)]
+    let count = points.len() as f64;
+    let at = |p: &[f64; 3]| Vec3::new(p[0], p[1], p[2]);
+    let mut middle = Vec3::new(0.0, 0.0, 0.0);
+    if !each(points, m, |p| {
+        middle += at(p) / count;
+        p.iter().all(|x| x.is_finite())
+    })? {
+        return Ok(None);
+    }
+    let mut far = (0.0, Vec3::new(0.0, 0.0, 0.0));
+    each(points, m, |p| {
+        let d = at(p) - middle;
+        if d.length() >= far.0 {
+            far = (d.length(), d);
+        }
+        true
+    })?;
+    let mut wide = (0.0, Vec3::new(0.0, 0.0, 0.0));
+    each(points, m, |p| {
+        let d = at(p) - middle;
+        let off = far.1.cross(d).length();
+        if off >= wide.0 {
+            wide = (off, d);
+        }
+        true
+    })?;
+    let Some(n) = far.1.cross(wide.1).normalized() else {
+        return Ok(None);
+    };
+    let n = n.as_vec();
+    let flat = each(points, m, |p| (at(p) - middle).dot(n).abs() <= tol)?;
+    Ok(flat.then_some((Point3::ORIGIN + middle, n)))
 }
 
 /// The pin's crossing X of the shared rails, with its feet on the two nets: the foot on the
@@ -7764,6 +7895,66 @@ mod tests {
     use super::Spines;
 
     const R: f64 = 0.5;
+
+    /// Review 1385U: a strip of 4,000 spans, flat but for one control point at its far end, is read to that
+    /// end to say it is on no plane, and is paid for with its copies block by block: a short grant and a
+    /// stop inside the walk end it there. Without the dent it is the plane it lies in.
+    #[test]
+    fn a_long_net_is_paid_for_whether_or_not_it_is_flat() {
+        use crate::split_back::Meter;
+        use scx_local::Halted;
+
+        let long = 4000_u32;
+        let knots = |n: u32| {
+            let mut k = vec![0.0; 2];
+            k.extend((1..n).map(f64::from));
+            k.extend([f64::from(n); 2]);
+            scx_nurbs::KnotVector::new(1, k).unwrap()
+        };
+        let strip = |dent: f64| {
+            let mut rows: Vec<[f64; 3]> = (0..3)
+                .flat_map(|i| (0..=long).map(move |j| [f64::from(i), 0.01 * f64::from(j), 2.0]))
+                .collect();
+            // the middle row's last but one
+            rows[2 * long as usize] = [1.0, 0.01 * f64::from(long - 1), 2.0 + dent];
+            let net = scx_nurbs_surface::Net::new(3, long as usize + 1, rows).unwrap();
+            let s = scx_nurbs_surface::NurbsSurface::new(knots(2), knots(long), net, None);
+            Surface::Nurbs(std::sync::Arc::new(s.unwrap()))
+        };
+        let other = Surface::Plane(d_top().2);
+        let poles = 3 * (u64::from(long) + 1);
+        for (dent, flat, all) in [(0.0, true, 4 * poles), (0.1, false, 5 * poles)] {
+            let s = strip(dent);
+            let run = |grant: u64, halt: u64| {
+                let (mut budget, stop) = (Budget::new(grant), Stop::new());
+                let mut m = Meter::new(&mut budget, &stop);
+                m.halt = halt;
+                let on = super::flattened([&s, &other, &other], 1e-5, &mut m);
+                (on, budget.used())
+            };
+            let (on, used) = run(u64::MAX, u64::MAX);
+            let [first, _, _] = on.unwrap().unwrap();
+            assert!(used >= all, "{used}");
+            match &first {
+                Surface::Plane(p) => {
+                    assert!(flat);
+                    assert!((p.frame().z().z.abs() - 1.0).abs() < 1e-12);
+                    assert!((p.frame().origin().z - 2.0).abs() < 1e-9);
+                }
+                _ => assert!(!flat),
+            }
+            for at in [1, 700, poles, used / 2, used - 1] {
+                let (short, _) = run(at, u64::MAX);
+                assert!(matches!(short, Err(Halted::Exhausted(_))), "{at} of {used}");
+                let (halted, spent) = run(u64::MAX, at);
+                // the last of a net that is none is its copies' price
+                if at + 64 < used {
+                    assert!(matches!(halted, Err(Halted::Stopped)), "{at} of {used}");
+                    assert!(spent <= at + 64, "{spent} for {at}");
+                }
+            }
+        }
+    }
 
     /// The rounds of a D-shaped top at `z = 10`: the flat side along `y = 0`, the arc of
     /// radius 5 about `(0, 3)`, meeting at `(4, 0, 10)`; both rounds of radius `R`.
