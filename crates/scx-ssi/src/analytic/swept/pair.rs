@@ -482,8 +482,8 @@ pub(in super::super) fn pair(
 /// A plane curve in the `x, y` plane, one of two that [`sections`] meets.
 pub(in super::super) struct Section {
     pub(in super::super) curve: NurbsCurve<3>,
-    /// The stretch of it that counts, and its period where it is closed and the stretch may run
-    /// over its seam.
+    /// The stretch of it that counts, from a place in its own domain, and its period where it is
+    /// closed and the stretch may run over its seam.
     pub(in super::super) window: [f64; 2],
     pub(in super::super) period: Option<f64>,
 }
@@ -545,7 +545,7 @@ pub(in super::super) fn sections(
     let meets = view.meets(&a, &b)?;
     let met = view.once(&a, &b, meets)?;
     // Two that stay two are a lens not proved thinner than the zone; here it is to be proved no
-    // thinner. Every lens has a side on either curve, so the one curve's stretches tell of all.
+    // thinner, by the slack more in what is read. Every lens has a side on either curve, so the one curve's stretches tell of all.
     if met.len() > 1 {
         let at = |i: usize| -> Option<Vec<f64>> {
             met.iter().map(|(m, _)| m.meet.at.get(i).copied()).collect()
@@ -561,74 +561,152 @@ pub(in super::super) fn sections(
 /// less than two thirds of it, and it is as good as found where its distance is, to the rounding.
 const NARROWINGS: usize = 40;
 
+/// The most places of a stretch that are tried for a proof: one that is far enough by the distance
+/// found and not by the proof is hardly so, and the next is deeper.
+const PROOFS: usize = 4;
+
 /// Whether on every stretch of `a` between two of its places `at`, in its own domain, that follow one
-/// another in its window, a point is proved `by` or more away from all of `b`. `None` where a
-/// distance is not told.
-// perf: one certified distance for a stretch that is plainly that far off at its middle; the corners
-// and some 80 more for one that is hardly or not.
+/// another in its window, a point is proved `by` or more away from all of `b` ([`clear`]). `None`
+/// where a distance is not told. A closed `a`'s window starts in its own domain.
+///
+/// The distance to the foot an inversion finds is one that is attained: it says where to look, and
+/// proves nothing. `by` holds the slack of what is read.
+// perf: one distance and one proof for a stretch that is plainly that far off at its middle; the
+// corners and some 80 distances more for one that is hardly or not.
 fn parted(a: &Wall, b: &Wall, mut at: Vec<f64>, by: f64) -> Option<bool> {
     let (lo, hi) = a.sw.profile.knot_vector().ends();
     let [p0, p1] = a.window;
-    if let Some(l) = a.period {
-        // in the window's own period, and round to the first again where it holds a whole one
-        let coarse = 4.0 * f64::EPSILON * (p0.abs().max(p1.abs()) + hi.abs().max(lo.abs()));
-        for t in &mut at {
-            *t += l * ((p0 - coarse - *t) / l).ceil();
-        }
-        at.sort_by(f64::total_cmp);
-        if p1 - p0 >= l - coarse {
-            at.push(at.first()? + l);
-        }
-    } else {
-        at.sort_by(f64::total_cmp);
+    // those before the window's start are past the seam
+    at.sort_by(|x, y| (*x < p0).cmp(&(*y < p0)).then(x.total_cmp(y)));
+    // round to the first again only where the window is a whole period long
+    if a.period.is_some_and(|l| p1 - p0 >= l) {
+        at.push(*at.first()?);
     }
-    let own = |t: f64| match a.period {
-        Some(l) => (t - l * ((t - lo) / l).floor()).clamp(lo, hi),
-        None => t,
-    };
     let other = Curve::Nurbs(Arc::new(b.sw.profile.clone()));
     // over all of a closed curve, which can only bring it nearer
-    let over = match b.period {
-        Some(_) => None,
-        None => Some(Extent1d::new(b.window[0], b.window[1])?),
+    let (from, to) = b.sw.profile.knot_vector().ends();
+    let over = if b.period.is_some() {
+        [from, to]
+    } else {
+        b.window
+    };
+    let domain = Extent1d::new(over[0], over[1])?;
+    let point = |t: f64| -> Option<Vec3> {
+        let read = a.read(t, Approach::Above);
+        Some(read.or_else(|| a.read(t, Approach::Below))?[0])
     };
     let off = |t: f64| -> Option<f64> {
-        let [p, _] = a
-            .read(own(t), Approach::Above)
-            .or_else(|| a.read(own(t), Approach::Below))?;
+        let p = point(t)?;
         let (mut budget, stop) = (Budget::new(DISTANCE), Stop::new());
-        let found = other.invert_within(pt([p.x, p.y, p.z]), over.as_ref(), &mut budget, &stop);
+        let found = other.invert_within(pt([p.x, p.y, p.z]), Some(&domain), &mut budget, &stop);
         Some(found.ok()?.foot().distance)
     };
     for (&s, &t) in at.iter().zip(at.iter().skip(1)) {
-        if off(0.5 * (s + t))? >= by {
-            continue;
-        }
-        let copies = a.period.map_or_else(
-            || vec![0.0],
-            |l| {
-                let from = ((s - lo) / l).floor();
-                vec![from * l, (from + 1.0) * l]
-            },
-        );
-        let corners = a.sw.profile.knots().iter();
-        let mut far = false;
-        for k in corners.flat_map(|&k| copies.iter().map(move |c| k + c)) {
-            far = far || (k > s && k < t && off(k)? >= by);
-        }
-        let (mut x, mut y) = (s, t);
-        for _ in 0..NARROWINGS {
-            if far || y <= x {
-                break;
+        // the stretch in the curve's own domain, in two over the seam; none between one place and
+        // itself
+        let parts = if s < t {
+            vec![[s, t]]
+        } else if s > t {
+            vec![[s, hi], [lo, t]]
+        } else {
+            return Some(false);
+        };
+        let mut proofs = 0;
+        let mut far = |t: f64, off: f64| -> Option<bool> {
+            if off < by || proofs == PROOFS {
+                return Some(false);
             }
-            let (p, q) = (x + (y - x) / 3.0, y - (y - x) / 3.0);
-            let (m, n) = (off(p)?, off(q)?);
-            far = m.max(n) >= by;
-            if m < n { x = p } else { y = q }
+            proofs += 1;
+            clear(point(t)?, b, over, by)
+        };
+        let mut proved = false;
+        for &[x, y] in &parts {
+            let knots = a.sw.profile.knots().iter().copied();
+            for k in core::iter::once(0.5 * (x + y)).chain(knots) {
+                proved = proved || (k > x && k < y && far(k, off(k)?)?);
+            }
+            let (mut x, mut y) = (x, y);
+            for _ in 0..NARROWINGS {
+                let (p, q) = (x + (y - x) / 3.0, y - (y - x) / 3.0);
+                if proved || p <= x || q <= p || q >= y {
+                    break;
+                }
+                let (m, n) = (off(p)?, off(q)?);
+                if m < n {
+                    proved = far(q, n)?;
+                    x = p;
+                } else {
+                    proved = far(p, m)?;
+                    y = q;
+                }
+            }
         }
-        if !far {
+        if !proved {
             return Some(false);
         }
+    }
+    Some(true)
+}
+
+/// Whether the point `p` is proved `by` or more away from the profile of `b` over `[s0, s1]` of its
+/// own domain: the profile in its spans, halved until the hull of each part's points is that far off
+/// along one direction, rounded outward. Not proved is not nearer. `None` where a part is not read.
+// perf: a few parts for each halving about the foot, and one or two for a span plainly farther off;
+// HALVINGS at most.
+fn clear(p: Vec3, b: &Wall, [s0, s1]: [f64; 2], by: f64) -> Option<bool> {
+    let whole = |range: [f64; 2]| {
+        b.piece(Cut {
+            range,
+            ends: [false; 2],
+        })
+    };
+    let mut todo = Vec::new();
+    let mut at = s0;
+    let inside = b.sw.profile.knots().iter().copied();
+    for k in inside.filter(|&k| k > s0 && k < s1).chain([s1]) {
+        if k > at {
+            todo.push(whole([at, k])?);
+            at = k;
+        }
+    }
+    // for a direction whose length rounds
+    let by = by * (1.0 + 8.0 * f64::EPSILON);
+    let off = |x: &Piece| {
+        let along = |d: Vec3| {
+            let Some(d) = d.normalized().map(Vec3::from) else {
+                return false;
+            };
+            let gap = |q: &Vec3| {
+                let on = |a: f64, b: f64, d: f64| (Ivl::from(a) - Ivl::from(b)) * Ivl::from(d);
+                (on(q.x, p.x, d.x) + on(q.y, p.y, d.y) + on(q.z, p.z, d.z)).lo
+            };
+            x.hull.iter().all(|q| gap(q) >= by)
+        };
+        // across its chord either way, to its middle, and to the nearest of its points
+        let across = match (x.hull.first(), x.hull.last()) {
+            (Some(&s), Some(&t)) => (t - s).cross(b.up),
+            _ => Vec3::ZERO,
+        };
+        let middle = x.hull.iter().fold(Vec3::ZERO, |m, &q| m + (q - p));
+        let near = x.hull.iter().map(|&q| q - p);
+        let near = near.min_by(|s, t| s.length().total_cmp(&t.length()));
+        [across, -across, middle, near.unwrap_or(Vec3::ZERO)]
+            .into_iter()
+            .any(along)
+    };
+    let mut halvings = 0;
+    while let Some(x) = todo.pop() {
+        if off(&x) {
+            continue;
+        }
+        halvings += 1;
+        if halvings > HALVINGS {
+            return Some(false);
+        }
+        let Some(halves) = b.halves(&x) else {
+            return Some(false);
+        };
+        todo.extend(halves);
     }
     Some(true)
 }

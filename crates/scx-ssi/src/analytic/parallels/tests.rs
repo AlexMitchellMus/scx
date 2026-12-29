@@ -75,6 +75,16 @@ fn beside(x: f64, r: f64) -> (Surface, Extent2d) {
 /// The curves of the pair both ways round, each held to both surfaces and to the cross product of
 /// their normals.
 fn circles(a: (&Surface, &Extent2d), b: (&Surface, &Extent2d)) -> Vec<IntersectionCurve> {
+    circles_on(a, b, a.0)
+}
+
+/// As [`circles`], those of `a` held to `alike` in its place: the same surface, with the same normal,
+/// where a point of `a` cannot be read to the rounding from a parameter that is a number.
+fn circles_on(
+    a: (&Surface, &Extent2d),
+    b: (&Surface, &Extent2d),
+    alike: &Surface,
+) -> Vec<IntersectionCurve> {
     let foot = |s: &Surface, p: Point3| {
         s.invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
             .unwrap()
@@ -82,7 +92,7 @@ fn circles(a: (&Surface, &Extent2d), b: (&Surface, &Extent2d)) -> Vec<Intersecti
             .at
     };
     let mut out = Vec::new();
-    for ((a, ae), (b, be)) in [(b, a), (a, b)] {
+    for ((a, ae), (b, be), on) in [(b, a, [b.0, alike]), (a, b, [alike, b.0])] {
         let (curves, points) = match meet(a, ae, b, be, TOL, TOL) {
             Some(Intersection::Pieces { curves, points }) => (curves, points),
             Some(Intersection::Empty) => (Vec::new(), Vec::new()),
@@ -100,7 +110,7 @@ fn circles(a: (&Surface, &Extent2d), b: (&Surface, &Extent2d)) -> Vec<Intersecti
                 let t = c.span.min() + f * c.span.length();
                 let p = c.curve.point(t);
                 let mut normals = Vec::new();
-                for s in [a, b] {
+                for s in on {
                     let uv = foot(s, p);
                     assert!((s.point(uv) - p).length() < off, "{c:?} at {t}");
                     normals.push(s.normal(uv, [Approach::Above; 2]).unwrap().as_vec());
@@ -367,19 +377,161 @@ fn a_window_along_the_section_may_be_periods_off_too() {
     }
 }
 
-/// Where an extent's ends round by more than the tolerance allows on the circle, or it leaves a turn
-/// that does not repeat, no part of a circle is told.
+/// Where the periods taken off an extent leave more of an end open than the tolerance allows on the
+/// circle, or it leaves a turn that does not repeat, no part of a circle is told.
 #[test]
 fn a_turn_whose_ends_are_not_told_is_left() {
-    let ring = ring_at([25.0, 0.0], 0.0);
     let (s, e) = bar(25.0);
-    let far = extent([1e12, 1e12 + 0.25], [0.0, 1.0]);
-    assert!(meet(&ring, &far, &s, &e, TOL, TOL).is_none());
+    // The turn over [0.1, 1.2]: its length is no number, and is off by more each time round.
+    let net = turn_over([0.1, 1.2], 0.25);
+    let l = net.period(ParamAxis::U).unwrap();
+    let ring = Surface::Nurbs(Arc::new(net));
+    let part = |k: f64| {
+        let from = 0.1 + k * l;
+        meet(
+            &ring,
+            &extent([from, from + 0.5], [0.0, 1.0]),
+            &s,
+            &e,
+            TOL,
+            TOL,
+        )
+    };
+    assert!(part(3.0).is_some());
+    assert!(part(1e12).is_none());
     let marks = [0.0, 0.25, 0.5, 0.75, 1.0];
     assert!(Held::of([0.5, 1.5], &marks, None).is_none());
     assert!(Held::of([0.5, 0.5], &marks, Some(1.0)).is_none());
     let held = Held::of([3.0, 4.0], &marks, Some(1.0)).unwrap();
     assert!(held.whole && held.steps.len() == 9);
+}
+
+/// The net of the elliptic ring at 20 degrees that repeats, its turn laid over `[lo, hi]` with the
+/// last quarter in the share `g` of it, every pole and weight as it is.
+fn turn_over([lo, hi]: [f64; 2], g: f64) -> scx_nurbs_surface::NurbsSurface<3> {
+    let Surface::Procedural(p) = ring_at([25.0, 0.0], 20.0) else {
+        panic!("a record")
+    };
+    let net = p.to_nurbs(&all()).unwrap();
+    let old = net.knot_vector(ParamAxis::U);
+    let at = |t: f64| {
+        let t = if (t - 0.75).abs() < 1e-9 { 1.0 - g } else { t };
+        if t >= 1.0 { hi } else { lo + t * (hi - lo) }
+    };
+    let knots = old.knots().iter().map(|&t| at(t)).collect();
+    let knots = KnotVector::new(old.degree(), knots).unwrap();
+    let net = net.laid(ParamAxis::U, knots, 1).unwrap();
+    net.with_period(ParamAxis::U).unwrap()
+}
+
+/// A quarter of the ring in a stretch of its parameter no longer than a few roundings far out: a
+/// window that stops short of it holds three quarters, and one that holds it alone holds a quarter,
+/// however many periods off, on the net and on it with its directions swapped, both ways round.
+#[test]
+fn a_quarter_in_a_short_stretch_is_not_taken_for_none() {
+    let (s, e) = bar(25.0);
+    for g in [0.25, 1.0 / 1_073_741_824.0, 1.0 / 2_147_483_648.0] {
+        let net = turn_over([0.0, 1.0], g);
+        for swapped in [false, true] {
+            let made = |net: &scx_nurbs_surface::NurbsSurface<3>| {
+                let net = if swapped { net.swapped() } else { net.clone() };
+                Surface::Nurbs(Arc::new(net))
+            };
+            // One rounding of a parameter in the short stretch is 5e-6 mm along the circle.
+            let (ring, even) = (made(&net), made(&turn_over([0.0, 1.0], 0.25)));
+            for k in [-1_048_576.0, -3.0, 0.0, 1.0, 1_048_576.0] {
+                for ([t0, t1], turn, middle) in [
+                    ([0.0, 1.0 - g], 270.0, 155.0),
+                    ([1.0 - g, 1.0], 90.0, 335.0),
+                    // over the seam, the short quarter and the first
+                    ([1.0 - g, 1.25], 180.0, 20.0),
+                    ([0.0, 1.0], 360.0, 0.0),
+                    ([1.0 - g, 2.0 - g], 360.0, 0.0),
+                ] {
+                    let (turned, along) = ([t0 + k, t1 + k], [0.0, 1.0]);
+                    let on = if swapped {
+                        extent(along, turned)
+                    } else {
+                        extent(turned, along)
+                    };
+                    let what = format!("{g:e}, swapped {swapped}, {k} turns, {t0}..{t1}");
+                    let found = told(&circles_on((&ring, &on), (&s, &e), &even));
+                    assert_eq!(found.len(), 2, "{what}: {found:?}");
+                    for ([z, _, long, mid], at) in found.into_iter().zip([-14.0, 14.0]) {
+                        assert!((z - at).abs() < 1e-9, "{what}: {z}");
+                        assert!((long.to_degrees() - turn).abs() < 1e-7, "{what}: {long}");
+                        let off = (mid - middle + 180.0).rem_euclid(360.0) - 180.0;
+                        assert!(turn == 360.0 || off.abs() < 1e-7, "{what}: {mid}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A window whose end is so little short of a seam that the turn before rounds it onto the domain's
+/// end is told from the seam, on either parameter: a face's extent is rounded outward.
+#[test]
+fn a_window_from_a_hair_before_the_seam_is_told() {
+    let (s, e) = bar(25.0);
+    let ring = Surface::Nurbs(Arc::new(turn_over([0.0, 1.0], 0.25)));
+    let hair = 2e-300;
+    let whole = [-hair, 1.0_f64.next_up()];
+    for (on, turn) in [
+        (extent(whole, [0.0, 1.0]), 360.0),
+        (extent([-hair, 0.5], [0.0, 1.0]), 180.0),
+        (extent([-1.0, -hair], [0.0, 1.0]), 360.0),
+        (extent([-0.5, -hair], [0.0, 1.0]), 180.0),
+    ] {
+        let found = told(&circles((&ring, &on), (&s, &e)));
+        assert_eq!(found.len(), 2, "{on:?}: {found:?}");
+        for [_, _, long, _] in found {
+            assert!((long.to_degrees() - turn).abs() < 1e-7, "{on:?}: {long}");
+        }
+    }
+    let Surface::Procedural(p) = ring_at([25.0, 0.0], 0.0) else {
+        panic!("a record")
+    };
+    let net = p.to_nurbs(&all()).unwrap();
+    let ring = Surface::Nurbs(Arc::new(net.with_period(ParamAxis::V).unwrap()));
+    let on = extent([0.0, 1.0], whole);
+    assert_eq!(circles((&ring, &on), (&s, &e)).len(), 2);
+}
+
+/// The bar's place in a short stretch of the section's own parameter: a window that stops before it
+/// does not hold it, however many periods off.
+#[test]
+fn a_tip_in_a_short_stretch_of_the_section_is_held_by_its_own_window_alone() {
+    let (s, e) = bar(25.0);
+    let g = 1.0 / 1024.0;
+    let Surface::Procedural(p) = ring_at([25.0, 0.0], 0.0) else {
+        panic!("a record")
+    };
+    let net = p.to_nurbs(&all()).unwrap();
+    // the section's lower outer quarter, from the tip to the outer end, in the last `g`
+    let old = net.knot_vector(ParamAxis::V);
+    let at = |t: &f64| {
+        if (*t - 0.75).abs() < 1e-9 {
+            1.0 - g
+        } else {
+            *t
+        }
+    };
+    let knots = KnotVector::new(old.degree(), old.knots().iter().map(at).collect()).unwrap();
+    let net = net.laid(ParamAxis::V, knots, 1).unwrap();
+    let ring = Surface::Nurbs(Arc::new(net.with_period(ParamAxis::V).unwrap()));
+    for k in [0.0, 5.0, 1_073_741_824.0] {
+        for ([v0, v1], n) in [
+            ([0.0, 1.0], 2),
+            ([1.0 - 0.5 * g, 1.125], 0),
+            ([1.0 - 0.5 * g, 1.5], 1),
+            ([0.5, 1.0], 1),
+        ] {
+            let on = extent([0.0, 1.0], [v0 + k, v1 + k]);
+            let found = circles((&ring, &on), (&s, &e));
+            assert_eq!(found.len(), n, "{v0}..{v1} and {k}: {found:?}");
+        }
+    }
 }
 
 /// The farthest any point of `c` stands from either surface.

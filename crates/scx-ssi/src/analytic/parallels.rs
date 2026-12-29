@@ -35,16 +35,18 @@
 //! **What it costs** is not on the caller's meter, as for every closed form. A net is read whole to
 //! prove it a revolution, and copied first where it turns along `v`. The plane problem has its own
 //! caps (its pairs of spans and its halvings); its meetings are sorted, and each lens between two
-//! asks certified distances of a point from a curve, one where it is plainly deep. Each circle reads
+//! asks distances of a point from a curve and proves one from the curve's hulls. Each circle reads
 //! the surface at every quarter or knot of the turn and between them.
 //!
 //! `None` (the general method's, as before) for a generator in no half-plane of the axis, meridians
 //! that meet on the axis or run together, an extent whose turn is not told (past the end of one that
-//! does not repeat, or so far out that its ends round by more than a quarter of the tolerance), and
+//! does not repeat, or so many periods out that what is left of its ends is open by more than a quarter of the
+//! tolerance on the circle), and
 //! what the plane problem leaves undecided.
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_num::eft::{two_prod, two_sum};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -60,7 +62,7 @@ use super::coaxial::{self, Form};
 use super::swept::pair::{Section, sections};
 use super::{Contact, Intersection};
 
-/// The rounding of a parameter relative to its size, for the sums that carry it into one period.
+/// The rounding of a parameter relative to its size, in its own domain.
 const STORED: f64 = 4.0 * f64::EPSILON;
 
 /// The rounding of a coordinate relative to its size, for the few operations that place a
@@ -79,7 +81,8 @@ struct Turned<'a> {
     axis: Vec3,
     /// The meridian in space, in the parameter that does not turn.
     meridian: NurbsCurve<3>,
-    /// That parameter's window, and its period where it has one.
+    /// That parameter's window, from where it starts in its own domain, and its period where it has
+    /// one.
     window: [f64; 2],
     period: Option<f64>,
     /// The parameter that turns, and what of the turn the extent holds.
@@ -87,17 +90,14 @@ struct Turned<'a> {
     held: Held,
     /// How far the surface stands from the revolution of the meridian.
     gap: f64,
+    /// The pair's tolerance.
+    tol: f64,
 }
 
 impl<'a> Turned<'a> {
-    /// `s` over `e`, `None` where it is no revolution by its definition or its net, or its extent
-    /// does not place the ends of its turn to a quarter of `tol`.
+    /// `s` over `e`, `None` where it is no revolution by its definition or its net, or where `e` is
+    /// not carried into its own domain.
     fn of(s: &'a Surface, e: &Extent2d, tol: f64) -> Option<Self> {
-        let placed = |held: Held, centre: Point3, meridian: &NurbsCurve<3>| {
-            let far = |&p: &[f64; 3]| (Point3::from_array(p) - centre).length();
-            let reach = meridian.points().iter().map(far).fold(0.0, f64::max);
-            (held.loose * TAU * reach <= 0.25 * tol).then_some(held)
-        };
         let (u, v) = ([e.min().x, e.max().x], [e.min().y, e.max().y]);
         match s {
             Surface::Procedural(p) => {
@@ -111,10 +111,11 @@ impl<'a> Turned<'a> {
                     surface: s,
                     centre: r.origin(),
                     axis: r.axis().as_vec(),
-                    held: placed(held, r.origin(), &meridian)?,
+                    held,
+                    window: own_window(v, &meridian, p.domain().v.period())?,
                     meridian,
-                    window: v,
                     period: p.domain().v.period(),
+                    tol,
                     turn: ParamAxis::U,
                     gap: 0.0,
                 })
@@ -131,10 +132,11 @@ impl<'a> Turned<'a> {
                     surface: s,
                     centre: r.centre,
                     axis: r.axis,
-                    held: placed(held, r.centre, &r.meridian)?,
+                    held,
+                    window: own_window(window, &r.meridian, n.period(across))?,
                     meridian: r.meridian,
-                    window,
                     period: n.period(across),
+                    tol,
                     turn: r.turn,
                     gap: r.gap,
                 })
@@ -175,14 +177,24 @@ impl<'a> Turned<'a> {
     /// The angles about `on` the extent reaches on the parallel of `p`: from where the window
     /// starts, all the way round where it holds a whole turn, else step by step to where it ends.
     /// `None` where the steps do not all go one way round, or are not told to be less than a half
-    /// turn, or do not come to a whole turn where the window holds one.
+    /// turn, or do not come to a whole turn where the window holds one, and where an end of the
+    /// window is not told to a quarter of the tolerance on the circle. A knot span may turn by a
+    /// quarter however short it is, so what an end leaves open is read off the surface about it.
     // perf: a surface point at each quarter or knot the window holds and between them, for each
     // circle; not on the caller's meter (module docs).
     fn angles(&self, p: f64, on: &Axes) -> Option<[f64; 2]> {
         // An angle rounds as its place does, over its distance from the axis.
         let stored = ROUNDING * (self.centre.to_vec().length() + self.reach());
+        let place = |t: f64| self.surface.point(self.uv(t, p));
+        // The turn runs one way, so an end is between what is read on either side of it.
+        for &(t, by) in &self.held.ends {
+            let [s0, s1] = self.held.beside(t, by);
+            if by > 0.0 && (place(s0) - place(s1)).length() > 0.25 * self.tol {
+                return None;
+            }
+        }
         let mut at = self.held.steps.iter().map(|&t| {
-            let [x, y, _] = on.local(self.surface.point(self.uv(t, p)));
+            let [x, y, _] = on.local(place(t));
             (fmath::atan2(y, x), stored / fmath::hypot(x, y))
         });
         let (first, mut loose) = at.next()?;
@@ -213,15 +225,116 @@ impl<'a> Turned<'a> {
     }
 }
 
+/// A window carried back to the own domain of a parameter that repeats.
+struct Carried {
+    /// Its ends there, the second after the seam where `over`, and how far off each may be.
+    ends: [(f64, f64); 2],
+    over: bool,
+    /// Whether it is as long as the period.
+    whole: bool,
+}
+
+/// `[t0, t1]` in the domain `[lo, hi]` of a parameter with the period `l`. `t0`, `t1` and `l` are
+/// taken as the numbers they are: the window is whole by its own width alone, and what is left of an
+/// end when the periods are taken off it is that end's exact remainder, or its error is told. A knot
+/// span may be as short as a rounding far out and still hold a quarter of a circle.
+fn carried([t0, t1]: [f64; 2], [lo, hi]: [f64; 2], l: f64) -> Option<Carried> {
+    let (width, under) = two_sum(t1, -t0);
+    if !(width > 0.0 && width.is_finite() && l > 0.0) {
+        return None;
+    }
+    let whole = width > l || (width.to_bits() == l.to_bits() && under >= 0.0);
+    // The domain's length and the period may be two numbers, a rounding apart: told each time round.
+    let (length, rest) = two_sum(hi, -lo);
+    let uneven = (length - l).abs() + rest.abs();
+    let own = |t: f64| -> Option<(f64, f64, f64)> {
+        let mut k = ((t - lo) / l).floor();
+        let mut past = false;
+        // a quotient that rounds onto a whole number names the turn beside
+        for _ in 0..4 {
+            let (whole_turns, low) = two_prod(k, l);
+            let (r, e0) = two_sum(t, -whole_turns);
+            let (r, e1) = two_sum(r, -low);
+            let off = e0.abs() + e1.abs() + k.abs() * uneven;
+            if r >= hi {
+                past = true;
+                k += 1.0;
+            } else if r >= lo {
+                return Some((k, r, off));
+            } else if past {
+                // Before this turn's start, and in the turn before it rounds to the end: a hair
+                // short of the seam, so on it, by what is short.
+                return Some((k, lo, (lo - r) + off));
+            } else {
+                k -= 1.0;
+            }
+        }
+        None
+    };
+    let (k0, from, off) = own(t0)?;
+    let start = (from, off);
+    if whole {
+        return Some(Carried {
+            ends: [start, start],
+            over: true,
+            whole,
+        });
+    }
+    let (k1, to, off) = own(t1)?;
+    // how many seams it passes, a whole number
+    let turns = k1 - k0;
+    let next = (turns - 1.0).abs() < 0.5;
+    if next && to <= lo {
+        return Some(Carried {
+            ends: [start, (hi, off)],
+            over: false,
+            whole,
+        });
+    }
+    let over = next;
+    let ordered = if over {
+        to < from
+    } else {
+        turns == 0.0 && to > from
+    };
+    ordered.then_some(Carried {
+        ends: [start, (to, off)],
+        over,
+        whole,
+    })
+}
+
+/// The window of a meridian, carried back so that it starts in the meridian's own domain; it may run
+/// on into the next copy. `None` where it leaves a domain with no period, or the periods taken off
+/// leave more open than a parameter's rounding there.
+fn own_window(window: [f64; 2], c: &NurbsCurve<3>, period: Option<f64>) -> Option<[f64; 2]> {
+    let Some(l) = period else {
+        return Some(window);
+    };
+    let (lo, hi) = c.knot_vector().ends();
+    let carried = carried(window, [lo, hi], l)?;
+    let [(from, o0), (to, o1)] = carried.ends;
+    let slack = STORED * (lo.abs() + hi.abs());
+    let to = match (carried.whole, carried.over) {
+        (true, _) => from + l,
+        (false, true) => hi + (to - lo),
+        (false, false) => to,
+    };
+    (o0.max(o1) <= slack).then_some([from, to])
+}
+
 /// What a window holds of a turn.
 struct Held {
     /// The places in the turn's own domain its angle is read at, in order: the window's start, the
     /// marks it passes, the middles between, and its end; over the seam where it runs over it.
     steps: Vec<f64>,
-    /// Whether it holds a whole turn, to the rounding of its ends.
+    /// Whether it holds a whole turn.
     whole: bool,
-    /// The rounding of its ends, as a share of the turn.
-    loose: f64,
+    /// Its ends there, and how far off each may be.
+    ends: [(f64, f64); 2],
+    /// The turn's own domain, and whether it repeats.
+    domain: [f64; 2],
+    repeats: bool,
 }
 
 impl Held {
@@ -231,27 +344,44 @@ impl Held {
     /// `None` for no window, and for one that leaves a domain with no period.
     fn of([t0, t1]: [f64; 2], marks: &[f64], period: Option<f64>) -> Option<Self> {
         let (&lo, &hi) = marks.first().zip(marks.last())?;
-        let width = t1 - t0;
-        if !(width > 0.0 && width.is_finite()) {
-            return None;
-        }
+        let over = |ends: [f64; 2]| through(ends, marks.iter().copied());
         let Some(l) = period else {
-            return (t0 >= lo && t1 <= hi).then(|| Self {
-                steps: through([t0, t1], marks.iter().copied()),
+            return (t1 > t0 && t0 >= lo && t1 <= hi).then(|| Self {
+                steps: over([t0, t1]),
                 whole: false,
-                loose: STORED * t0.abs().max(t1.abs()) / (hi - lo),
+                ends: [(t0, 0.0), (t1, 0.0)],
+                domain: [lo, hi],
+                repeats: false,
             });
         };
-        let ulp = STORED * (t0.abs().max(t1.abs()) + lo.abs().max(hi.abs()));
-        let from = (t0 - l * ((t0 - lo) / l).floor()).clamp(lo, hi);
-        let whole = width >= l - ulp;
-        let to = from + if whole { l } else { width };
-        let copies = marks.iter().copied().chain(marks.iter().map(|&t| t + l));
-        let own = |t: f64| if t > hi { (t - l).max(lo) } else { t };
+        let carried = carried([t0, t1], [lo, hi], l)?;
+        let [(from, _), (to, _)] = carried.ends;
+        let steps = if carried.over {
+            // the seam once, as the end of the first part
+            let mut steps = over([from, hi]);
+            if to > lo {
+                steps.extend(over([lo, to]).into_iter().skip(1));
+            }
+            steps
+        } else {
+            over([from, to])
+        };
         Some(Self {
-            steps: through([from, to], copies).into_iter().map(own).collect(),
-            whole,
-            loose: ulp / l,
+            steps,
+            whole: carried.whole,
+            ends: carried.ends,
+            domain: [lo, hi],
+            repeats: true,
+        })
+    }
+
+    /// The places `by` before and after `t`, over the seam where the turn repeats.
+    fn beside(&self, t: f64, by: f64) -> [f64; 2] {
+        let [lo, hi] = self.domain;
+        [t - by, t + by].map(|t| match self.repeats {
+            true if t < lo => (hi - (lo - t)).max(lo),
+            true if t > hi => (lo + (t - hi)).min(hi),
+            _ => t.clamp(lo, hi),
         })
     }
 }
