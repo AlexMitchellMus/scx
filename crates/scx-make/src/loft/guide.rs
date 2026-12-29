@@ -180,6 +180,22 @@ pub trait Guides {
         false
     }
 
+    /// Refuses a loft that the guide does not make between the wires at `places`, in order, each the
+    /// span and the share of it: asked of the last ones, whose skin every rail is held to. Never by
+    /// default.
+    ///
+    /// # Errors
+    ///
+    /// The guide's own.
+    fn between(
+        &self,
+        _places: &[(usize, f64)],
+        _budget: &mut Budget,
+        _stop: &Stop,
+    ) -> Result<(), LoftError> {
+        Ok(())
+    }
+
     /// The rails held through a section's point farther than the resolution from where they
     /// meet it ([`LoftCertificate::held`]); none by default.
     fn held(&self) -> Vec<RailHeld> {
@@ -1951,6 +1967,7 @@ pub(super) fn rounds(
             return Err(past_cap(&spans, wide, tol, wires.len()));
         }
         if failing.is_empty() {
+            guides.between(&places, budget, stop)?;
             return Ok(Rounds {
                 skinned,
                 wires: wires.len(),

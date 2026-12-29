@@ -382,6 +382,14 @@ pub enum LoftRefusal {
         /// Between which sections (`span` and `span + 1`).
         span: usize,
     },
+    /// The one rail of a loft comes to the loft's middle between two sections. The rail sizes the section
+    /// about that middle, so it would shrink to almost nothing there (PF11666).
+    RailMeetsMiddle {
+        /// Between which sections (`span` and `span + 1`).
+        span: usize,
+        /// The loft's middle there, in space.
+        place: Point3,
+    },
     /// Three or more rails along one line at a station: no plane to fit them in.
     RailsInLine {
         /// Between which sections.
@@ -934,6 +942,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::EndNoDerivative { .. }) => "loft_end_no_derivative",
             Self::Refused(LoftRefusal::RailsMeet { .. }) => "loft_rails_meet",
             Self::Refused(LoftRefusal::Shrinks { .. }) => "loft_station_shrinks",
+            Self::Refused(LoftRefusal::RailMeetsMiddle { .. }) => "loft_rail_meets_middle",
             Self::Refused(LoftRefusal::RailsInLine { .. }) => "loft_rails_in_line",
             Self::Refused(LoftRefusal::RailsTooClose { .. }) => "loft_rails_too_close",
             Self::Refused(LoftRefusal::StationFolds { .. }) => "loft_station_folds",
@@ -1208,6 +1217,18 @@ impl fmt::Display for LoftError {
             ),
             Self::Refused(LoftRefusal::RailsMeet { section }) => {
                 write!(f, "two rails meet section {section} at one point")
+            }
+            Self::Refused(LoftRefusal::RailMeetsMiddle { span, place }) => {
+                f.write_str("the rail comes to the middle of the loft ")?;
+                match span.checked_add(1) {
+                    Some(next) => write!(f, "between sections {span} and {next}")?,
+                    None => write!(f, "after section {span}")?,
+                }
+                write!(
+                    f,
+                    ", near ({}, {}, {}): its section would shrink to almost nothing there",
+                    place.x, place.y, place.z
+                )
             }
             Self::Refused(LoftRefusal::Shrinks { span }) => write!(
                 f,
@@ -1597,7 +1618,10 @@ impl core::error::Error for LoftError {
 impl scx_brep::Located for LoftError {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::Refused(LoftRefusal::PassesThrough { place, .. }) => place.loci(),
+            Self::Refused(
+                LoftRefusal::PassesThrough { place, .. }
+                | LoftRefusal::RailMeetsMiddle { place, .. },
+            ) => place.loci(),
             _ => Vec::new(),
         }
     }

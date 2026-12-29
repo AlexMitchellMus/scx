@@ -920,6 +920,113 @@ fn a_quarter_bend_along_one_rail_is_the_pipe_from_any_sections_and_side() {
     }
 }
 
+/// Circles of radius 5 at the ends of a quarter bend of radius 20, and a rail from the outermost point of the
+/// one to that of the other. The rail sizes the section about the loft's middle, on the bend: where the
+/// rail crosses that, the section has no size (PF11666). It was built, narrowed to a point twice.
+///
+/// The rail is a Bezier curve; on the diagonal the ones of three points are at the radius given, the cubics
+/// go inside in their first half only. One that crosses is refused, naming a place where it does, for both
+/// fits, both ways round and at two tolerances. One that stays outside, by a tenth or more, is built, and
+/// scaled it has the volume by hand: `pi (r - 20)^2` round the bend, `r` the rail's radius at each angle.
+#[test]
+fn a_rail_across_the_middle_of_its_loft_is_refused() {
+    let ring = |a: f64| {
+        let ring = Segment::circle(Point2::new(0.0, 0.0), 5.0, Sense::Forward);
+        standing(20.0 * fmath::cos(a), 20.0 * fmath::sin(a), a, vec![ring])
+    };
+    let by = |m: f64| {
+        let k = 0.5 * (4.0 * m * core::f64::consts::FRAC_1_SQRT_2 - 25.0);
+        vec![[25.0, 0.0, 0.0], [k, k, 0.0], [0.0, 25.0, 0.0]]
+    };
+    let half = |a: [f64; 2], b: [f64; 2]| {
+        let [a, b] = [a, b].map(|[x, y]| [x, y, 0.0]);
+        vec![[25.0, 0.0, 0.0], a, b, [0.0, 25.0, 0.0]]
+    };
+    let straight = vec![[25.0, 0.0, 0.0], [0.0, 25.0, 0.0]];
+    for (what, points, crosses) in [
+        ("straight", straight, true),
+        ("18.5", by(18.5), true),
+        ("19.5", by(19.5), true),
+        ("19.9", by(19.9), true),
+        ("20.1", by(20.1), false),
+        ("21", by(21.0), false),
+        ("25", by(25.0), false),
+        ("half, across", half([13.0, 8.0], [20.0, 22.0]), true),
+        ("half, clear", half([15.0, 7.0], [20.0, 24.0]), false),
+    ] {
+        for back in [false, true] {
+            let mut sections = vec![ring(0.0), ring(PI / 2.0)];
+            let mut points = points.clone();
+            if back {
+                sections.reverse();
+                points.reverse();
+            }
+            let degree = points.len() - 1;
+            let mut knots = vec![0.0; degree + 1];
+            knots.extend(vec![1.0; degree + 1]);
+            let rail = NurbsCurve::new(KnotVector::new(degree, knots).unwrap(), points, None);
+            let rail = rail.unwrap();
+            // The rail's angle round the bend and how far it is outside it.
+            let at = |i: u32| {
+                let p = rail.point(f64::from(i) / 2e4, Approach::Above).unwrap();
+                (
+                    fmath::atan2(p[1], p[0]),
+                    (p[0] * p[0] + p[1] * p[1]).sqrt() - 20.0,
+                )
+            };
+            let steps: Vec<[(f64, f64); 2]> = (0..20_000).map(|i| [at(i), at(i + 1)]).collect();
+            let zeros: Vec<f64> = steps
+                .iter()
+                .filter(|[a, b]| (a.1 > 0.0) != (b.1 > 0.0))
+                .map(|[a, _]| a.0)
+                .collect();
+            assert_eq!(!zeros.is_empty(), crosses, "{what}");
+            let right: f64 = steps
+                .iter()
+                .map(|[a, b]| 10.0 * PI * (b.0 - a.0).abs() * (a.1 * a.1 + b.1 * b.1))
+                .sum();
+            for (fit, tol) in [
+                (RailFit::Scale, 4e-3),
+                (RailFit::Scale, 1e-3),
+                (RailFit::Stretch, 4e-3),
+            ] {
+                let what = format!("{what}, {fit:?} {tol}, back {back}");
+                let made = loft_rails(
+                    &sections,
+                    &Loft::new(),
+                    core::slice::from_ref(&rail),
+                    fit,
+                    Accuracy::new(Length::from_mm(tol)).unwrap(),
+                    &mut PlainCx::new().cx(&Document::with_resolution(
+                        Resolution::new(Length::from_mm(1e-5)).unwrap(),
+                    )),
+                );
+                match made {
+                    Err(MakeError::Loft(LoftError::Refused(LoftRefusal::RailMeetsMiddle {
+                        span,
+                        place,
+                    }))) => {
+                        assert!(crosses && span == 0, "{what}: {place:?}");
+                        let near = |&a: &f64| {
+                            let on = Point3::new(20.0 * fmath::cos(a), 20.0 * fmath::sin(a), 0.0);
+                            on.distance(place) < 5e-3
+                        };
+                        assert!(zeros.iter().any(near), "{what}: {place:?} for {zeros:?}");
+                    }
+                    Err(e) => panic!("{what}: {e}"),
+                    Ok(made) => {
+                        assert!(!crosses, "{what}: built");
+                        let v = volume(&made);
+                        if fit == RailFit::Scale {
+                            assert!((v - right).abs() < 3e-3 * right, "{what}: {v} for {right}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Bars 12 deep, 10, 10 and 20 wide, at 0, 45 and 90 degrees round a bend of radius 40, along a rail
 /// round the middle of their outer side, that leave the first one free, square, or drafted.
 ///
