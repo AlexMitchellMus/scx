@@ -8,7 +8,7 @@
 //! counted. The start has 8 faces and 17 edges, 11 corners: three edges at each but the ridge's far end, where
 //! four meet. No corner reaches another before the cap is where the bevels end, so that is what
 //! each such step has too.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
@@ -195,7 +195,8 @@ fn a_strip_that_runs_out_ends_in_the_corner_that_stood_still() {
                 let n = Vec3::new(1.0, lean, 0.0).normalized().unwrap().as_vec();
                 let on = Frame::new(Point3::new(9.000_01, 0.0, 0.0), n, Vec3::Z).unwrap();
                 let to = [(cap(&body, &same), Surface::Plane(Plane::new(on)))];
-                direct::replace_faces(&body, &to, cx).unwrap().body
+                let made = direct::replace_faces(&body, &to, cx);
+                made.unwrap_or_else(|e| panic!("{lean}: {e}")).body
             });
             // Up to x = 9: 18 of 400, and 1 of 20 by 20 to 17. Past it 20 high, over y from -10 to 7, and
             // `1e-5 - lean y` thick.

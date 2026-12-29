@@ -785,6 +785,10 @@ fn in_turn<K>(
         match replace_step(on, &[(*f, to.clone())], cx) {
             Ok(done) => {
                 cx.scratch.note_unreported(done.report.work);
+                let later = with.iter().skip(i + 1).map(|w| w.0);
+                if later.into_iter().any(|g| left_a_hair(on, g, &done)) {
+                    return Ok(Swept::Unread);
+                }
                 so_far = Some(done.body);
             }
             Err(e) if matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => {
@@ -811,6 +815,23 @@ fn in_turn<K>(
         return Ok(Swept::Unread);
     }
     sound(body, made, stands.past(), with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
+}
+
+/// Whether the step `done` leaves an edge of the face `g` of `on` no longer than the section tolerance: of a
+/// face still to move the step leaves a hair there, and the space swept from that is not the one the two moves
+/// sweep together (row PF11477).
+fn left_a_hair<K>(on: &Brep, g: FaceId, done: &Done<K>) -> bool {
+    let tol = on.resolution().xsect().mm();
+    let long = |e: scx_brep::Edge<'_>| e.start().point().distance(e.end().point()) > tol;
+    on.face(g).into_iter().flat_map(Face::uses).any(|u| {
+        long(u.edge())
+            && done
+                .changes
+                .edges
+                .kept(u.edge().id())
+                .into_iter()
+                .any(|e| done.body.edge(e).is_some_and(|e| !long(e)))
+    })
 }
 
 /// The faces of `body` that `near` takes and that the `space` in the box `room`, swept by the face

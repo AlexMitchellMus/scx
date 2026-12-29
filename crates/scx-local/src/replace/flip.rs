@@ -774,28 +774,38 @@ impl Work<'_, '_> {
             .map(|i| (if sweep > 0. { c.clone() } else { c.reversed() }, i)))
     }
 
-    /// Whether `still`, the corner of the short edge `e` that stood still, is within the resolution
-    /// of an edge that runs past it from the moved corner `v`, now at `p`, along one of the two flat
+    /// Whether the moved corner `v` of the short edge `e`, now at `p`, is within the resolution of an
+    /// edge that runs past it from `still`, the corner that stood still, along one of the two flat
     /// faces `sides` of `e`. The face is thinner than the resolution there and goes (D190), so its
-    /// two edges end in the still corner, though `e` itself is longer. That corner is then within the
-    /// resolution of every plane that met at `v`. `vertices` are the new places.
+    /// two edges end in the still corner, though `e` itself is longer. Only where that corner is
+    /// within the resolution of every plane that meets at `v`. `vertices` are the new places.
     fn beside_a_rim(
         &self,
         e: EdgeId,
         sides: [FaceId; 2],
         (v, p): (VertexId, Point3),
-        still: Point3,
+        still: VertexId,
         vertices: &BTreeMap<VertexId, Point3>,
     ) -> Result<bool, LocalError> {
         let zone = self.res.zone().mm();
-        let to = still - p;
+        let vertex = |v: VertexId| self.body.vertex(v).ok_or_else(|| absent(v.into()));
+        let (moved, still) = (vertex(v)?, vertex(still)?);
+        let from = still.point();
+        for f in moved.edges().flat_map(|x| x.fins().map(|f| f.face)) {
+            let Some((at, n)) = plane(self.surface_of(f)?) else {
+                return Ok(false);
+            };
+            if (from - at).dot(n).abs() > zone {
+                return Ok(false);
+            }
+        }
+        let to = p - from;
         let size = [
-            p.x.abs().max(still.x.abs()),
-            p.y.abs().max(still.y.abs()),
-            p.z.abs().max(still.z.abs()),
+            p.x.abs().max(from.x.abs()),
+            p.y.abs().max(from.y.abs()),
+            p.z.abs().max(from.z.abs()),
         ];
-        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
-        for x in vx.edges().filter(|x| x.id() != e) {
+        for x in still.edges().filter(|x| x.id() != e) {
             let faces: Vec<FaceId> = x.fins().map(|f| f.face).collect();
             let [f, g] = faces[..] else { continue };
             if !sides.contains(&f) && !sides.contains(&g) {
@@ -809,7 +819,7 @@ impl Work<'_, '_> {
             let Some(rim) = n.cross(m).normalized() else {
                 continue;
             };
-            let end = if x.start().id() == v {
+            let end = if x.start().id() == still.id() {
                 x.end()
             } else {
                 x.start()
@@ -817,7 +827,7 @@ impl Work<'_, '_> {
             let end = vertices.get(&end.id()).copied().unwrap_or(end.point());
             let rim = rim.as_vec();
             let on = to.dot(rim);
-            let past = (end - p).dot(rim) * on.signum() - on.abs();
+            let past = (end - from).dot(rim) * on.signum() - on.abs();
             let off = to - rim * on;
             // What stands exactly the resolution off stays.
             let thin = off == Vec3::ZERO
@@ -950,7 +960,7 @@ impl Work<'_, '_> {
             if !closed && !crossed {
                 let Some(still) = &far else { continue };
                 let moved = if still.id() == v0 { (v1, p1) } else { (v0, p0) };
-                if !self.beside_a_rim(e, [w, a], moved, still.point(), vertices)? {
+                if !self.beside_a_rim(e, [w, a], moved, still.id(), vertices)? {
                     continue;
                 }
                 closed = true;
