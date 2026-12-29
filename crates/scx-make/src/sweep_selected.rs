@@ -83,7 +83,7 @@ use scx_surface::{
 mod meridian;
 mod one_way;
 
-use one_way::{Work, one_way};
+use one_way::{Flat, Spline, Work, clear_of_turn_axis, one_way};
 
 use crate::MakeError;
 use crate::revolve::{Turn, revolve};
@@ -1285,7 +1285,7 @@ fn axes_meet(c: Point3, z: Vec3, origin: Point3, axis: Vec3, zone: f64) -> Optio
 /// A curve whose form lies within the zone of one plane square to the axis turns in that
 /// plane: its wall is that plane (the pin's `flat_wall`, a curve turned in a plane square to
 /// the axis, as [`turned_surface`] makes a circle's), built where its Bezier pieces prove it
-/// farther than the zone from the axis ([`clear_of_centre`]) and its distance from the axis
+/// farther than the zone from the axis ([`clear_of_turn_axis`]) and its distance from the axis
 /// proved monotone ([`one_way`]: each circle about the axis meets it once within the
 /// zone, so the wall does not cross itself; the pin's `flat_wall` takes any flat wall
 /// unchecked), refused where a point of it is proved within the zone. A line and a circular arc
@@ -1334,28 +1334,36 @@ fn revolved(
             if !positive {
                 return Err(off());
             }
-            // An ellipse is read about its own centre: far out its control points are rounded,
-            // and a short arc's chord would lean.
-            let near = match curve {
-                Curve::Ellipse(c) => {
-                    let from = c.frame().origin();
-                    let (moved, shift) = curve
-                        .transformed(&Affine::translation(Point3::ORIGIN - from))
-                        .map_err(MakeError::from)?;
-                    let over = shift.extent(interval).ok_or_else(off)?;
-                    Some((moved.nurbs_over(over).map_err(|_| off())?, from))
-                }
-                _ => None,
+            // A stored spline is read as it is stored, over the edge's own range: the form cut to
+            // it is rounded. A conic is read about its own origin: far out its control points are
+            // rounded, and a short arc's chord would lean.
+            let conic = match curve {
+                Curve::Nurbs(_) => None,
+                _ => Some(conic_about_itself(curve, interval)?.ok_or_else(off)?),
             };
-            let (form, from) = near.unwrap_or((form, Point3::ORIGIN));
-            return match clear_of_centre(&form, centre - (from - Point3::ORIGIN), zone, &mut work)?
-            {
+            let flat = match (curve, &conic) {
+                (Curve::Nurbs(c), _) => Flat {
+                    form: c,
+                    range: [interval.min(), interval.max()],
+                    from: Point3::ORIGIN,
+                    loose: [0.0; 2],
+                },
+                (_, Some((form, from, loose))) => Flat {
+                    form,
+                    range: [form.domain().min(), form.domain().max()],
+                    from: *from,
+                    loose: *loose,
+                },
+                (_, None) => return Err(off()),
+            };
+            let Some(spline) = Spline::new(&flat, origin, axis, zone, &mut work)? else {
+                return Err(off());
+            };
+            return match clear_of_turn_axis(&spline, &mut work)? {
                 // One to one: each circle about the axis met once within the zone, so the
                 // curve and its turned copy keep apart and the wall is the plane's region
                 // between them.
-                AxisSide::Clear if !one_way(&form, from, origin, axis, zone, &mut work)? => {
-                    Err(off())
-                }
+                AxisSide::Clear if !one_way(spline, &mut work)? => Err(off()),
                 AxisSide::Clear => Frame::new(centre, axis, radial)
                     .map(|f| Surface::Plane(Plane::new(f)).into())
                     .ok_or(SweepSolidError::Defect {
@@ -1555,87 +1563,43 @@ fn square_level(
         .then_some(h)
 }
 
-/// How the curve `form` (positive weights, its control points within the zone of the plane
-/// square to the axis through `centre`, the axis's point there) lies against the axis: the
-/// pin's `check_curve_sweep` (a crossing of the axis refused), here proved on its hull. Its
-/// Bezier pieces are halved by de Casteljau's algorithm until each is decided. This is a
-/// search refined by a stated rule, not a retry: a piece whose control points all lie
-/// farther than the zone from `centre` along the direction from `centre` to their mean is
-/// clear (the piece lies in their hull, on the far side of the line square to that direction
-/// at the zone); a piece no wider than the zone that is not clear is decided by its end
-/// points, which are the curve's: one within the zone of the axis meets it, otherwise it is
-/// undecided. Halving shrinks every piece below the zone, so the search ends; each
-/// piece is paid to `work` before it is read, and past its halvings the curve is undecided.
-fn clear_of_centre(
-    form: &scx_nurbs::NurbsCurve<3>,
-    centre: Point3,
-    zone: f64,
-    work: &mut Work<'_>,
-) -> Result<AxisSide, SweepSolidError> {
-    work.read(form.points().len())?;
-    // about the centre before the spans are made, so a far one costs them no digits
-    let local = scx_nurbs::NurbsCurve::new(
-        form.knot_vector().clone(),
-        form.points()
-            .iter()
-            .map(|&[x, y, z]| (Point3::new(x, y, z) - centre).to_array())
-            .collect(),
-        form.weights().map(<[f64]>::to_vec),
-    );
-    let Some(spans) = local.ok().and_then(|c| scx_nurbs::bezier::bezier_spans(&c)) else {
-        return Ok(AxisSide::Undecided);
+/// The form of the conic `curve` over `interval` about its own origin, that origin, and how far
+/// its control points and weights may be off ([`Flat::loose`]). `None` where it has no form.
+fn conic_about_itself(
+    curve: &Curve,
+    interval: Extent1d,
+) -> Result<Option<(scx_nurbs::NurbsCurve<3>, Point3, [f64; 2])>, SweepSolidError> {
+    // A conic's size where its control points are rounded relative to it and not to themselves,
+    // with the angles they are taken at.
+    let turn = 1.0 + interval.min().abs().max(interval.max().abs());
+    let (from, size) = match curve {
+        Curve::Circle(c) => (c.frame().origin(), 2.0 * c.radius().mm() * turn),
+        Curve::Ellipse(c) => (
+            c.frame().origin(),
+            (c.semi_x().mm() + c.semi_y().mm()) * turn,
+        ),
+        Curve::Parabola(c) => (c.frame().origin(), 0.0),
+        Curve::Hyperbola(c) => (c.frame().origin(), 0.0),
+        _ => return Ok(None),
     };
-    let centre = Point3::ORIGIN;
-    let point = |h: &[f64; 4]| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
-    let mut pieces: Vec<Vec<[f64; 4]>> = spans
-        .into_iter()
-        .map(|span| span.iter().map(|&(q, w)| [q[0], q[1], q[2], w]).collect())
-        .collect();
-    while let Some(pts) = pieces.pop() {
-        work.read(1)?;
-        let n = pts.len() as f64;
-        let mean = pts
-            .iter()
-            .fold(Vec3::ZERO, |m, h| m + (point(h) - centre) * (1.0 / n));
-        let clear = mean.normalized().is_some_and(|d| {
-            let d = d.as_vec();
-            pts.iter().all(|h| (point(h) - centre).dot(d) > zone)
-        });
-        if clear {
-            continue;
-        }
-        let wide = pts
-            .iter()
-            .flat_map(|a| pts.iter().map(move |b| (point(a) - point(b)).length()))
-            .fold(0.0_f64, f64::max);
-        if !wide.is_finite() {
-            return Ok(AxisSide::Undecided);
-        }
-        if wide <= zone {
-            let (Some(first), Some(last)) = (pts.first(), pts.last()) else {
-                return Ok(AxisSide::Undecided);
-            };
-            return Ok(
-                if [first, last]
-                    .iter()
-                    .any(|h| (point(h) - centre).length() <= zone)
-                {
-                    AxisSide::Meets
-                } else {
-                    AxisSide::Undecided
-                },
-            );
-        }
-        if !work.split() {
-            return Ok(AxisSide::Undecided);
-        }
-        let Ok((left, right)) = scx_nurbs::bezier::split(&pts, 0.5) else {
-            return Ok(AxisSide::Undecided);
-        };
-        pieces.push(right);
-        pieces.push(left);
-    }
-    Ok(AxisSide::Clear)
+    let (moved, shift) = curve
+        .transformed(&Affine::translation(Point3::ORIGIN - from))
+        .map_err(MakeError::from)?;
+    let Some(form) = shift
+        .extent(interval)
+        .and_then(|over| moved.nurbs_over(over).ok())
+    else {
+        return Ok(None);
+    };
+    let size = form
+        .points()
+        .iter()
+        .map(|&[x, y, z]| Vec3::new(x, y, z).length())
+        .fold(size, f64::max);
+    // A control point is two products of a size, a function of the parameter and a unit
+    // direction, a weight one such function: each within 64 roundings with room to spare.
+    let part = scx_num::certified::gamma(64);
+    Ok(Some((form, from, [part * size, part])))
 }
 
 /// Whether a point lies inside an edge, farther than the zone from both ends: `depth` is how
@@ -3303,13 +3267,35 @@ mod tests {
         assert!(!simple_across(&looped, Vec3::Z, false));
     }
 
-    /// [`one_way`] about the upright line through `at`, and the units it spent.
-    fn told(form: &scx_nurbs::NurbsCurve<3>, at: [f64; 2]) -> (bool, u64) {
-        let (mut budget, stop) = (Budget::unlimited(), scx_num::budget::Stop::new());
+    /// The part `range` of a stored spline, read about the upright line through `at`.
+    fn read(
+        form: &scx_nurbs::NurbsCurve<3>,
+        range: [f64; 2],
+        at: [f64; 2],
+        work: &mut Work<'_>,
+    ) -> Result<Spline, SweepSolidError> {
+        let flat = Flat {
+            form,
+            range,
+            from: Point3::ORIGIN,
+            loose: [0.0; 2],
+        };
         let origin = Point3::new(at[0], at[1], 0.0);
+        Ok(Spline::new(&flat, origin, Vec3::Z, 1e-5, work)?.unwrap())
+    }
+
+    /// [`one_way`] over `range` about the upright line through `at`, and the units it spent.
+    fn told_over(form: &scx_nurbs::NurbsCurve<3>, range: [f64; 2], at: [f64; 2]) -> (bool, u64) {
+        let (mut budget, stop) = (Budget::unlimited(), scx_num::budget::Stop::new());
         let mut work = Work::new(&mut budget, &stop);
-        let way = one_way(form, Point3::ORIGIN, origin, Vec3::Z, 1e-5, &mut work).unwrap();
+        let spline = read(form, range, at, &mut work).unwrap();
+        let way = one_way(spline, &mut work).unwrap();
         (way, budget.used())
+    }
+
+    fn told(form: &scx_nurbs::NurbsCurve<3>, at: [f64; 2]) -> (bool, u64) {
+        let over = form.domain();
+        told_over(form, [over.min(), over.max()], at)
     }
 
     /// A curve in the plane `z = 0`.
@@ -3404,6 +3390,120 @@ mod tests {
         assert!(told(&twice, [400_000.0, -300_000.0]).0);
     }
 
+    /// An edge on a part of a spline is judged from the spline's own control points. Cut to the
+    /// edge's range their rounding far out hides the way back: at `x = 2^38` the first point of
+    /// the cut at .75 lands on the next control point's `x`, 1.5e-5 off.
+    #[test]
+    fn a_part_of_a_spline_is_read_from_its_stored_points() {
+        for (far, by) in [
+            (0.0, 6.103_515_625e-5),
+            (274_877_906_944.0, 6.103_515_625e-5),
+            (0.0, 2.384_185_791_015_625e-7),
+            (1_073_741_824.0, 2.384_185_791_015_625e-7),
+        ] {
+            let form = flat_form(
+                &[0.0, 0.0, 1.0, 2.0, 2.0],
+                1,
+                &[[far + by, 0.0], [far, 0.001], [far + 1.0, 0.002]],
+                None,
+            );
+            for (start, want) in [
+                (0.0, false),
+                (0.25, false),
+                (0.625, false),
+                (0.75, false),
+                (1.0, true),
+                (1.5, true),
+            ] {
+                let said = told_over(&form, [start, 2.0], [far - 10.0, 0.0]).0;
+                assert_eq!(said, want, "{far} {by} {start}");
+                assert_eq!(
+                    turns_back(&form, [start, 2.0], [far - 10.0, 0.0]),
+                    !want,
+                    "{far} {by} {start}"
+                );
+            }
+        }
+        // an edge that starts a hair before a knot keeps its direction there: a quarter of a
+        // circle, going on tangent to it
+        let h = 0.5_f64.sqrt();
+        for far in [0.0, 1_073_741_824.0] {
+            let form = flat_form(
+                &[0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 3.0],
+                2,
+                &[
+                    [2.0, 0.0],
+                    [2.0, 2.0],
+                    [0.0, 2.0],
+                    [-2.0, 2.0],
+                    [-2.0, 0.0],
+                    [-2.0, -2.0],
+                    [-3.0, -3.0],
+                ]
+                .map(|[x, y]| [x + far, y + far]),
+                Some(&[1.0, h, 1.0, h, 1.0, 1.0, 1.0]),
+            );
+            for start in [1.0_f64.next_down(), 1.0 - 1e-12, 1.0 - 1e-8, 1.0 - 1e-6] {
+                for (end, right) in [(3.0, 0.5), (1.5, 0.5), (3.0, -0.5)] {
+                    let said = told_over(&form, [start, end], [far + right, far]).0;
+                    assert_eq!(said, right > 0.0, "{far} {start} {end} {right}");
+                }
+            }
+        }
+        // the way to the axis is read off the same points: the edge ends 9e-6 or 1.1e-5 from it
+        let far = 1_073_741_824.0;
+        let form = flat_form(
+            &[0.0, 0.0, 4.0, 4.0],
+            1,
+            &[[far, 0.0], [far + 4.0, 0.0]],
+            None,
+        );
+        for (gap, want) in [(9e-6, AxisSide::Meets), (1.1e-5, AxisSide::Clear)] {
+            let (mut budget, stop) = (Budget::unlimited(), scx_num::budget::Stop::new());
+            let mut work = Work::new(&mut budget, &stop);
+            let spline = read(&form, [1.0 + gap, 3.0], [far + 1.0, 0.0], &mut work).unwrap();
+            assert_eq!(
+                clear_of_turn_axis(&spline, &mut work).unwrap(),
+                want,
+                "{gap}"
+            );
+        }
+    }
+
+    /// Whether the wall of the spline's part `range`, turned about the upright line through
+    /// `at`, is refused as an edge that turns back.
+    fn turns_back(form: &scx_nurbs::NurbsCurve<3>, [a, b]: [f64; 2], at: [f64; 2]) -> bool {
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        let doc = scx_brep::Document::default();
+        let (mut scratch, stop, settings) = (
+            Scratch::new(),
+            scx_num::budget::Stop::new(),
+            Settings::new(),
+        );
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let some = crate::block(&frame, [Length::from_mm(1.0); 3], &mut cx).unwrap();
+        // named in a refusal only
+        let edge = some.body.edges().next().unwrap().id();
+        let curve = Curve::Nurbs(Arc::new(form.clone()));
+        let ends = [curve.point(a), curve.point(b)];
+        let made = turned_surface(
+            edge,
+            &curve,
+            Extent1d::new(a, b).unwrap(),
+            ends,
+            Point3::new(at[0], at[1], 0.0),
+            Vec3::Z,
+            &cx,
+            &mut Budget::unlimited(),
+        );
+        match made {
+            Ok(made) => made.turns_back,
+            Err(SweepSolidError::Unsupported(SweepSolidUnsupported::TurnedEdge { .. })) => true,
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+
     /// Where a curve stands still (its first two control points are one) it has no direction to
     /// ask for, and is told by the stretches beside it. A straight one that goes in for hardly
     /// more than the zone before its foot has a direction all along: it is refused, however
@@ -3444,19 +3544,15 @@ mod tests {
         let run = |limit: u64, stop: &Stop, clear: bool| {
             let mut budget = Budget::new(limit);
             let mut work = Work::new(&mut budget, stop);
-            let made = if clear {
-                clear_of_centre(&long, Point3::ORIGIN, 1e-5, &mut work)
-                    .map(|s| s == AxisSide::Clear)
-            } else {
-                one_way(
-                    &long,
-                    Point3::ORIGIN,
-                    Point3::ORIGIN,
-                    Vec3::Z,
-                    1e-5,
-                    &mut work,
-                )
-            };
+            let made = read(&long, [0.0, f64::from(count - 1)], [0.0, 0.0], &mut work).and_then(
+                |spline| {
+                    if clear {
+                        clear_of_turn_axis(&spline, &mut work).map(|s| s == AxisSide::Clear)
+                    } else {
+                        one_way(spline, &mut work)
+                    }
+                },
+            );
             (made.map_err(|e| e.kind()), budget.used())
         };
         for clear in [true, false] {

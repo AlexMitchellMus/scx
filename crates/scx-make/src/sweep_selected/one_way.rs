@@ -15,10 +15,13 @@
 //!
 //! **The proof.** The curve is read over a stretch `[a, b]` of one knot span by its Bezier
 //! coefficients there, each the polar form of the stored control points at `a` and `b`, in
-//! intervals: nothing is carried from one halving to the next. The points are taken less the
-//! curve's first one, so a short curve far from the axis keeps its chord, and crossed with the
-//! axis, which takes off their height. With `X / W` the curve so, `C` the axis,
-//! `Y = X - W C` and `V = X' W - X W'`:
+//! intervals: nothing is carried from one halving to the next. An edge on a part of a longer
+//! spline is read the same way, its end spans from the edge's own parameters on: a cut
+//! spline's control points are rounded, and that rounding would be lost ([`Flat`]). The points
+//! are taken less the first one, so a short curve far from the axis keeps its chord, and
+//! crossed with the axis, which takes off their height. With `X / W` the curve so, `C` the
+//! axis, `Y = X - W C` and `V = X' W - X W'` (`X'` and `W'` by the derivative's own control
+//! points):
 //!
 //! - `r^2 - |C|^2 = (X . X - 2 W X . C) / W^2`, within the ratios of its coefficients (positive
 //!   weights). Taken less `|C|^2` it keeps its digits however far the axis is.
@@ -41,6 +44,8 @@ use scx_nurbs::bezier::binomial;
 use crate::MakeError;
 use crate::sweep_solid::SweepSolidError;
 
+use super::AxisSide;
+
 /// How closely a stretch's distances are read, as a part of the zone.
 const SLACK: f64 = 1.0 / 1024.0;
 
@@ -48,7 +53,7 @@ const SLACK: f64 = 1.0 / 1024.0;
 /// zone.
 const STILL: f64 = 1.0 / 65536.0;
 
-/// The work of the proofs about one flat curve ([`one_way`], [`super::clear_of_centre`]), on
+/// The work of the proofs about one flat curve ([`one_way`], [`clear_of_turn_axis`]), on
 /// the budget all walls of the operation share.
 pub(super) struct Work<'a> {
     budget: &'a mut Budget,
@@ -102,17 +107,7 @@ fn square(a: &Triple) -> Ivl {
     a.iter().fold(Ivl::from(0.0), |sum, x| sum + x.square())
 }
 
-/// `(p - q) x a`, `a` as it is given.
-fn across(p: [f64; 3], q: [f64; 3], a: Vec3) -> Triple {
-    let ([px, py, pz], [qx, qy, qz]) = (p, q);
-    let d = [
-        Ivl::difference(px, qx),
-        Ivl::difference(py, qy),
-        Ivl::difference(pz, qz),
-    ];
-    crossed(&d, a)
-}
-
+/// `d x a`, `a` as it is given.
 fn crossed(&[x, y, z]: &Triple, a: Vec3) -> Triple {
     [
         y.times_point(a.z) - z.times_point(a.y),
@@ -121,10 +116,25 @@ fn crossed(&[x, y, z]: &Triple, a: Vec3) -> Triple {
     ]
 }
 
-/// The curve about its first control point, crossed with the axis, the farther end last.
-struct Spline {
+/// An edge's curve in a plane square to the axis, as it is stored.
+pub(super) struct Flat<'a> {
+    pub(super) form: &'a NurbsCurve<3>,
+    /// The part of the form's domain the edge runs over.
+    pub(super) range: [f64; 2],
+    /// The control points are given about this point.
+    pub(super) from: Point3,
+    /// How far each coordinate of a control point may be off, and each weight as a part of
+    /// itself: 0 for a stored spline, whose control points are the curve.
+    pub(super) loose: [f64; 2],
+}
+
+/// The spans of the curve the edge runs over, about their first control point, crossed with
+/// the axis.
+pub(super) struct Spline {
     degree: usize,
     knots: Vec<f64>,
+    /// The edge's part of them.
+    range: [f64; 2],
     /// Each control point times its weight, and the weight.
     points: Vec<(Triple, Ivl)>,
     /// Whether each control point is the same as the next.
@@ -167,6 +177,21 @@ struct AtEnds {
     fold: bool,
 }
 
+/// No two points of the stretch with these control points are farther apart: twice the farthest
+/// of them from the first.
+fn long(cut: &[(Triple, Ivl)]) -> Option<f64> {
+    let at = |(x, w): &(Triple, Ivl)| x.map(|x| x / *w);
+    let [a, b, c] = at(cut.first()?);
+    Some(
+        cut.iter()
+            .map(|q| {
+                let [x, y, z] = at(q);
+                2.0 * square(&[x - a, y - b, z - c]).sqrt().hi
+            })
+            .fold(0.0_f64, f64::max),
+    )
+}
+
 /// The factors `C(p, i) C(q, j) / C(p + q, i + j)`.
 fn factors(p: usize, q: usize) -> Option<Vec<Vec<Ivl>>> {
     (0..=p)
@@ -194,42 +219,66 @@ fn product<A, B>(a: &[A], b: &[B], by: &[Vec<Ivl>], of: impl Fn(&A, &B) -> Ivl) 
 }
 
 impl Spline {
-    /// `None` for a curve not clamped, of degree 0, with a weight not positive, of so high a
-    /// degree that a binomial coefficient is not exact, or whose ends' distances from the
-    /// axis are not told apart (a closed one's are the same). `from` is added to the control
-    /// points: they are given about it.
-    fn new(
-        form: &NurbsCurve<3>,
-        from: Point3,
+    /// Pays for the control points first. `None` for a curve of degree 0, with a weight not
+    /// positive in a span the edge runs over, of so high a degree that a binomial coefficient
+    /// is not exact, or for a range past the curve's domain.
+    pub(super) fn new(
+        flat: &Flat<'_>,
         origin: Point3,
         axis: Vec3,
         zone: f64,
-    ) -> Option<Self> {
+        work: &mut Work<'_>,
+    ) -> Result<Option<Self>, SweepSolidError> {
+        work.read(flat.form.points().len())?;
+        Ok(Self::read(flat, origin, axis, zone))
+    }
+
+    fn read(flat: &Flat<'_>, origin: Point3, axis: Vec3, zone: f64) -> Option<Self> {
+        let (form, [lo, hi], from) = (flat.form, flat.range, flat.from);
         let p = form.degree();
-        if p == 0 || !form.knot_vector().is_clamped() {
+        let count = form.points().len();
+        let u = form.knots();
+        let within = lo < hi && *u.get(p)? <= lo && hi <= *u.get(count)?;
+        if p == 0 || !within {
             return None;
         }
-        let base = *form.points().first()?;
-        let mut points: Vec<(Triple, Ivl)> = form
-            .points()
+        // the first and the last span the edge runs over
+        let spans = |k: &usize| u.get(*k).zip(u.get(k + 1)).is_some_and(|(a, b)| a < b);
+        let first = (p..count)
+            .filter(spans)
+            .find(|&k| u.get(k + 1).is_some_and(|&b| lo < b))?;
+        let last = (first..count)
+            .filter(spans)
+            .find(|&k| u.get(k + 1).is_some_and(|&b| hi <= b))?;
+        let stored = form.points().get(first - p..=last)?;
+        let knots = u.get(first - p..=last + p + 1)?.to_vec();
+        let base = *stored.first()?;
+        let [off, part] = flat.loose;
+        let about = |x: Ivl, e: f64| {
+            if e > 0.0 { x + Ivl::new(-e, e) } else { x }
+        };
+        let points: Vec<(Triple, Ivl)> = stored
             .iter()
-            .enumerate()
-            .map(|(i, &q)| {
+            .zip(first - p..)
+            .map(|(&[x, y, z], i)| {
                 let w = form
                     .weights()
                     .and_then(|w| w.get(i).copied())
                     .unwrap_or(1.0);
-                (
-                    across(q, base, axis).map(|x| x.times_point(w)),
-                    Ivl::from(w),
-                )
+                let w = about(Ivl::from(w), part * w.abs());
+                let [bx, by, bz] = base;
+                let d = [
+                    about(Ivl::difference(x, bx), off),
+                    about(Ivl::difference(y, by), off),
+                    about(Ivl::difference(z, bz), off),
+                ];
+                (crossed(&d, axis).map(|x| x * w), w)
             })
             .collect();
         if !points.iter().all(|(_, w)| w.lo > 0.0) {
             return None;
         }
-        let stored = form.points();
-        let mut twins: Vec<bool> = stored
+        let twins: Vec<bool> = stored
             .iter()
             .zip(stored.iter().skip(1))
             .map(|(p, q)| p == q)
@@ -245,25 +294,11 @@ impl Spline {
             ],
             axis,
         );
-        let mut knots = form.knots().to_vec();
-        let (x, w) = points.last()?;
-        let last = x.map(|c| c / *w);
-        // the curve starts at 0: `r^2` of its last point less that of its first
-        let gain = square(&last) - Ivl::from(2.0) * dot(&last, &centre);
-        if gain.hi < 0.0 {
-            points.reverse();
-            twins.reverse();
-            knots.reverse();
-            for k in &mut knots {
-                *k = -*k;
-            }
-        } else if gain.lo <= 0.0 || !gain.is_finite() {
-            return None;
-        }
         let length = square(&[axis.x, axis.y, axis.z].map(Ivl::from)).sqrt();
         Some(Self {
             degree: p,
             knots,
+            range: [lo, hi],
             points,
             twins,
             centre,
@@ -275,11 +310,68 @@ impl Spline {
         })
     }
 
-    /// The polar form over the span from knot `k`: at `b` for `high` of its arguments, at `a`
-    /// for the others (de Boor's scheme).
-    fn polar(&self, k: usize, a: f64, b: f64, high: usize) -> Option<(Triple, Ivl)> {
-        let p = self.degree;
-        let mut d = self.points.get(k.checked_sub(p)?..=k)?.to_vec();
+    /// The edge's part of the span from knot `k`, `None` where it has none.
+    fn part(&self, k: usize) -> Option<(f64, f64)> {
+        let (&lo, &hi) = self.knots.get(k).zip(self.knots.get(k + 1))?;
+        let [from, to] = self.range;
+        let (a, b) = (lo.max(from), hi.min(to));
+        (a < b).then_some((a, b))
+    }
+
+    /// `r^2 - |C|^2` at the edge's two ends.
+    fn ends(&self) -> Option<[Ivl; 2]> {
+        let last = self.points.len().checked_sub(1)?;
+        let at = |k: usize, high: usize| {
+            let (a, b) = self.part(k)?;
+            let d = self.points.get(k.checked_sub(self.degree)?..=k)?;
+            let (x, w) = self.polar(d.to_vec(), k, [a, b], high)?;
+            let x = x.map(|x| x / w);
+            let f = square(&x) - Ivl::from(2.0) * dot(&x, &self.centre);
+            f.is_finite().then_some(f)
+        };
+        Some([at(self.degree, 0)?, at(last, self.degree)?])
+    }
+
+    /// The same edge run the other way.
+    fn reversed(mut self) -> Self {
+        self.points.reverse();
+        self.twins.reverse();
+        self.knots.reverse();
+        for k in &mut self.knots {
+            *k = -*k;
+        }
+        let [a, b] = self.range;
+        self.range = [-b, -a];
+        self
+    }
+
+    /// The control points of the stretch `[a, b]` of the span from knot `k`.
+    fn cut(&self, k: usize, a: f64, b: f64) -> Option<Vec<(Triple, Ivl)>> {
+        let d = self.points.get(k.checked_sub(self.degree)?..=k)?;
+        (0..=self.degree)
+            .map(|high| self.polar(d.to_vec(), k, [a, b], high))
+            .collect()
+    }
+
+    /// The control points of a stretch, times their weights, from the axis.
+    fn about_axis(&self, cut: &[(Triple, Ivl)]) -> Vec<Triple> {
+        let [cx, cy, cz] = self.centre;
+        cut.iter()
+            .map(|&([x, y, z], w)| [x - cx * w, y - cy * w, z - cz * w])
+            .collect()
+    }
+
+    /// The polar form over the span from knot `k` of the control points `d`, one more than its
+    /// degree: at `b` for `high` of its arguments, at `a` for the others (de Boor's scheme). The
+    /// curve's own, or its derivative's, which has the curve's knots but the first and the last.
+    fn polar(
+        &self,
+        mut d: Vec<(Triple, Ivl)>,
+        k: usize,
+        [a, b]: [f64; 2],
+        high: usize,
+    ) -> Option<(Triple, Ivl)> {
+        let p = d.len().checked_sub(1)?;
         for r in 1..=p {
             let t = if r <= high { b } else { a };
             for j in (r..=p).rev() {
@@ -297,6 +389,35 @@ impl Spline {
         d.last().copied()
     }
 
+    /// The differences of neighbouring control points of the stretch `[a, b]` of the span from
+    /// knot `k`: `b - a` times the polar form of the derivative (without its factor `p`), so a
+    /// stretch however short, as where an edge starts a hair before a knot, keeps its
+    /// direction, which the difference of two rounded points would lose.
+    fn steps(&self, k: usize, [a, b]: [f64; 2]) -> Option<Vec<(Triple, Ivl)>> {
+        let p = self.degree;
+        let from = k.checked_sub(p)?;
+        let held = self.points.get(from..=k)?;
+        let d: Vec<(Triple, Ivl)> = held
+            .iter()
+            .zip(held.iter().skip(1))
+            .zip(from..)
+            .map(|((&([x, y, z], v), &([l, m, n], w)), j)| {
+                let wide = Ivl::difference(*self.knots.get(j + p + 1)?, *self.knots.get(j + 1)?);
+                Some((
+                    [(l - x) / wide, (m - y) / wide, (n - z) / wide],
+                    (w - v) / wide,
+                ))
+            })
+            .collect::<Option<_>>()?;
+        let long = Ivl::difference(b, a);
+        (0..p)
+            .map(|high| {
+                let (x, w) = self.polar(d.clone(), k, [a, b], high)?;
+                Some((x.map(|x| x * long), w * long))
+            })
+            .collect()
+    }
+
     /// The distance from the axis where its square is `f` more than `|C|^2`.
     fn distance(&self, f: f64) -> Ivl {
         (Ivl::from(f) + self.centre_sq).sqrt()
@@ -311,27 +432,11 @@ impl Spline {
     /// nothing.
     fn stretch(&self, k: usize, a: f64, b: f64) -> Option<Stretch> {
         let p = self.degree;
-        let c: Vec<(Triple, Ivl)> = (0..=p)
-            .map(|high| self.polar(k, a, b, high))
-            .collect::<Option<_>>()?;
+        let c = self.cut(k, a, b)?;
         let x: Vec<Triple> = c.iter().map(|(x, _)| *x).collect();
         let w: Vec<Ivl> = c.iter().map(|(_, w)| *w).collect();
-        let minus = |[a, b, c]: Triple, [d, e, f]: Triple| [a - d, b - e, c - f];
-        let times = |a: &Triple, b: Ivl| a.map(|x| x * b);
-        let y: Vec<Triple> = c
-            .iter()
-            .map(|(x, w)| minus(*x, times(&self.centre, *w)))
-            .collect();
-        let dx: Vec<Triple> = x
-            .iter()
-            .zip(x.iter().skip(1))
-            .map(|(p, q)| minus(*q, *p))
-            .collect();
-        let dw: Vec<Ivl> = w
-            .iter()
-            .zip(w.iter().skip(1))
-            .map(|(p, q)| *q - *p)
-            .collect();
+        let y = self.about_axis(&c);
+        let (dx, dw): (Vec<Triple>, Vec<Ivl>) = self.steps(k, [a, b])?.into_iter().unzip();
 
         // r^2 - |C|^2, by the ratios of its coefficients
         let xx = product(&x, &x, &self.even, dot);
@@ -388,13 +493,7 @@ impl Spline {
         #[allow(clippy::cast_precision_loss)]
         let back = Ivl::from(-least_n) * Ivl::from(2.0 * p as f64)
             / (Ivl::from(least_w) * Ivl::from(least_w) * Ivl::from(least_w));
-        let at = |(x, w): &(Triple, Ivl)| x.map(|x| x / *w);
-        let start = at(c.first()?);
-        // twice the farthest control point from the first
-        let long = c
-            .iter()
-            .map(|q| 2.0 * square(&minus(at(q), start)).sqrt().hi)
-            .fold(0.0_f64, f64::max);
+        let long = long(&c)?;
         let told = hull.is_finite()
             && back.is_finite()
             && long.is_finite()
@@ -415,33 +514,73 @@ impl Spline {
     }
 }
 
-/// Whether the curve `form` (its control points about `from`, in a plane square to the unit
-/// `axis` through `origin`) is proved to run one way from the axis (module docs). `false`
-/// says that it turns back or that it is not told.
-pub(super) fn one_way(
-    form: &NurbsCurve<3>,
-    from: Point3,
-    origin: Point3,
-    axis: Vec3,
-    zone: f64,
+/// How the edge lies against the axis: clear of it where the squared distance is proved past the
+/// zone's by the ratios of its coefficients, stretch by stretch, halved until it is; meeting it
+/// where an end of a stretch is proved within the zone. A stretch far shorter than the zone
+/// that is neither is not decided.
+pub(super) fn clear_of_turn_axis(
+    spline: &Spline,
     work: &mut Work<'_>,
-) -> Result<bool, SweepSolidError> {
-    work.read(form.points().len())?;
-    let Some(spline) = Spline::new(form, from, origin, axis, zone) else {
+) -> Result<AxisSide, SweepSolidError> {
+    let p = spline.degree;
+    let zone_sq = spline.zone.square();
+    let mut side = AxisSide::Clear;
+    for k in p..spline.points.len() {
+        let mut stretches: Vec<(f64, f64)> = spline.part(k).into_iter().collect();
+        while let Some((a, b)) = stretches.pop() {
+            work.read(p + 1)?;
+            let Some(cut) = spline.cut(k, a, b) else {
+                return Ok(AxisSide::Undecided);
+            };
+            let y = spline.about_axis(&cut);
+            let w: Vec<Ivl> = cut.iter().map(|(_, w)| *w).collect();
+            let r: Vec<Ivl> = product(&y, &y, &spline.even, dot)
+                .iter()
+                .zip(product(&w, &w, &spline.even, |v, w| *v * *w))
+                .map(|(r, w)| if w.lo > 0.0 { *r / w } else { Ivl::whole() })
+                .collect();
+            if r.iter().all(|r| r.lo > zone_sq.hi) {
+                continue;
+            }
+            if [r.first(), r.last()]
+                .into_iter()
+                .flatten()
+                .any(|r| r.hi <= zone_sq.lo)
+            {
+                return Ok(AxisSide::Meets);
+            }
+            let middle = a + 0.5 * (b - a);
+            let short = long(&cut).is_none_or(|l| l.is_nan() || l <= SLACK * spline.zone.lo);
+            if short || middle <= a || b <= middle || !work.split() {
+                // another stretch may still be proved to meet the axis
+                side = AxisSide::Undecided;
+                continue;
+            }
+            stretches.push((middle, b));
+            stretches.push((a, middle));
+        }
+    }
+    Ok(side)
+}
+
+/// Whether the edge is proved to run one way from the axis (module docs). `false` says that it
+/// turns back or that it is not told, as where its ends' distances are not told apart (a closed
+/// one's are the same).
+pub(super) fn one_way(spline: Spline, work: &mut Work<'_>) -> Result<bool, SweepSolidError> {
+    // the ends' two readings
+    work.read(2 * (spline.degree + 1))?;
+    let Some([start, stop]) = spline.ends() else {
+        return Ok(false);
+    };
+    let (spline, first, last) = if (stop - start).lo > 0.0 {
+        (spline, start, stop)
+    } else if (stop - start).hi < 0.0 {
+        (spline.reversed(), stop, start)
+    } else {
         return Ok(false);
     };
     let p = spline.degree;
     let zone = spline.zone;
-    // the first and the last control point are the curve's ends
-    let end = |c: Option<&(Triple, Ivl)>| {
-        let (x, w) = c?;
-        let x = x.map(|x| x / *w);
-        let f = square(&x) - Ivl::from(2.0) * dot(&x, &spline.centre);
-        f.is_finite().then_some(f)
-    };
-    let (Some(first), Some(last)) = (end(spline.points.first()), end(spline.points.last())) else {
-        return Ok(false);
-    };
     // the ends' distances differ by the zone, or `g` passes it at some place met below
     let wide = zone * (Ivl::from(2.0) * spline.distance(first.hi) + zone);
     let mut on = (last - first).lo >= wide.hi;
@@ -450,12 +589,9 @@ pub(super) fn one_way(
     // the length left for the stretches about points without speed
     let mut spare = zone.lo / 64.0;
     for k in p..spline.points.len() {
-        let (Some(&lo), Some(&hi)) = (spline.knots.get(k), spline.knots.get(k + 1)) else {
-            return Ok(false);
-        };
-        if lo >= hi {
+        let Some((lo, hi)) = spline.part(k) else {
             continue;
-        }
+        };
         let twins = spline.twins.get(k - p..k);
         let twins = twins.is_some_and(|t| t.contains(&true));
         // with whether a longer stretch around it is proved to move
