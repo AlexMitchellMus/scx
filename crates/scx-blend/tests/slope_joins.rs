@@ -16,14 +16,16 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
-use scx_make::block;
+use scx_make::{Span, block};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment, Sense};
 use scx_surface::blend::Section;
 
 fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
@@ -224,6 +226,16 @@ fn ridge_line_ellipse_mitre() {
     });
 }
 
+/// `body` without what stands over the plane through `at` with the outward normal `n`.
+fn less(body: &Brep, at: Point3, n: Vec3, cx: &mut Cx<'_>) -> Brep {
+    let x = Vec3::X - n * n.x;
+    let x = x * (1.0 / x.length());
+    let from = at - x * 200.0 - n.cross(x) * 200.0;
+    let over = Frame::new(from, n, x).unwrap();
+    let tool = block(&over, [mm(400.0); 3], cx).unwrap().body;
+    boolean(body, &tool, BooleanOp::Subtract, cx).unwrap().body
+}
+
 /// A wedge 20 long under a slope of `angle` degrees turned `skew` about z, its wall leaning
 /// `lean` degrees to the floor, the corner between the two rounded by `r`: the body and a point
 /// of each of its slope's edges round that corner.
@@ -232,15 +244,6 @@ fn leaning([angle, skew, lean]: [f64; 3], r: f64) -> (Brep, [Point3; 3]) {
     let n = Vec3::new(sa * sk, sa * ck, ca);
     // the point of the slope over (x, z)
     let on = |x: f64, z: f64| Point3::new(x, 20.0 - (x * n.x + z * n.z) / n.y, z);
-    // what stands over the plane through `at` with the outward normal `n` goes
-    let less = |body: &Brep, at: Point3, n: Vec3, cx: &mut Cx<'_>| {
-        let x = Vec3::X - n * n.x;
-        let x = x * (1.0 / x.length());
-        let from = at - x * 200.0 - n.cross(x) * 200.0;
-        let over = Frame::new(from, n, x).unwrap();
-        let tool = block(&over, [mm(400.0); 3], cx).unwrap().body;
-        boolean(body, &tool, BooleanOp::Subtract, cx).unwrap().body
-    };
     let body = under(Proofs::Prove, |cx| {
         let at = Frame::new(Point3::new(-80.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
         let slab = block(&at, [mm(100.0), mm(90.0), mm(90.0)], cx)
@@ -332,4 +335,141 @@ fn clean(body: &Brep, want: f64, proofs: Proofs, what: &str) {
     .unwrap()
     .value;
     assert!((v - want).abs() <= 1e-4, "{what} {proofs:?}: {v} vs {want}");
+}
+
+/// A side of a column's section: a line of a length, or an arc of a radius that turns by degrees
+/// (left, out of the material, or right, into it), each running on smoothly from the last.
+#[derive(Clone, Copy)]
+enum Side {
+    Line(f64),
+    Arc(f64, f64),
+}
+
+/// The column over the section that starts at the origin along x, has `sides` and is closed by
+/// lines over `back`, under a slope of 45 degrees that falls 25 degrees off x and stands 20 high
+/// over the origin: the body and the middle of each side's edge on the slope.
+fn column(sides: &[Side], back: &[[f64; 2]]) -> (Brep, Vec<Point3>) {
+    let (sk, ck) = 25.0_f64.to_radians().sin_cos();
+    let on = |q: Point2| Point3::new(q.x, q.y, 20.0 - q.x * ck - q.y * sk);
+    let (mut at, mut head) = (Point2::new(0.0, 0.0), 0.0_f64);
+    let (mut section, mut middles) = (Vec::new(), Vec::new());
+    for side in sides {
+        let (s, c) = head.to_radians().sin_cos();
+        let end = match *side {
+            Side::Line(l) => {
+                let along = |l: f64| Point2::new(at.x + l * c, at.y + l * s);
+                section.push(Segment::line(at, along(l)));
+                middles.push(on(along(0.5 * l)));
+                along(l)
+            }
+            Side::Arc(r, turn) => {
+                let k = r * turn.signum();
+                let o = Point2::new(at.x - k * s, at.y + k * c);
+                let round = |by: f64| {
+                    let (s, c) = (head + by).to_radians().sin_cos();
+                    Point2::new(o.x + k * s, o.y - k * c)
+                };
+                let sense = [Sense::Reversed, Sense::Forward][usize::from(turn > 0.0)];
+                section.push(Segment::arc(o, at, round(turn), sense));
+                middles.push(on(round(0.5 * turn)));
+                let end = round(turn);
+                head += turn;
+                end
+            }
+        };
+        at = end;
+    }
+    if !back.is_empty() {
+        for q in back.iter().chain(&[[0.0, 0.0]]) {
+            let to = Point2::new(q[0], q[1]);
+            section.push(Segment::line(at, to));
+            at = to;
+        }
+    }
+    let region = Region::new(section, Vec::new(), Document::default().resolution()).unwrap();
+    let body = under(Proofs::Prove, |cx| {
+        let span = Span::new(mm(-80.0), mm(80.0));
+        let bar = scx_make::extrude(&region, &Frame::WORLD, span, cx)
+            .unwrap()
+            .body;
+        let n = Vec3::new(ck, sk, 1.0) * FRAC_1_SQRT_2;
+        less(&bar, Point3::new(0.0, 0.0, 20.0), n, cx)
+    });
+    (body, middles)
+}
+
+/// The slope's ellipse beside another ellipse, of a smaller arc or of one that turns the other
+/// way, and two of them closed on themselves by lines. The first two volumes are solidcore's.
+/// It refuses the third, which is the rolling ball's own integral, apart from both kernels.
+#[test]
+fn an_ellipse_beside_an_ellipse_and_in_a_ring() {
+    use Side::{Arc, Line};
+    let compound = [Line(10.0), Arc(5.0, 45.0), Arc(2.5, 45.0), Line(10.0)];
+    let ess = [Line(8.0), Arc(4.0, 60.0), Arc(3.0, -60.0), Line(8.0)];
+    let ring = [Line(10.0), Arc(4.0, 180.0), Line(10.0), Arc(4.0, 180.0)];
+    for (what, sides, back, r, want) in [
+        ("compound", compound, &[[0.0, 14.0]][..], 2.0, 17322.845678),
+        (
+            "ess",
+            ess,
+            &[[22.0, 25.0], [0.0, 25.0]][..],
+            3.2,
+            43363.416396,
+        ),
+        ("ring", ring, &[][..], 3.8, 11976.529925),
+    ] {
+        let (body, middles) = column(&sides, back);
+        let edges: Vec<_> = middles.iter().map(|q| near(&body, *q)).collect();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            clean(&rounded(&body, &edges, r, proofs), want, proofs, what);
+        }
+    }
+}
+
+/// Both walls change at one vertex, along lines that no one ball meets together: the wall goes over
+/// into its round corner, and the slope into a bend of radius 6 whose line leaves that vertex 60
+/// degrees off level. Two ellipses meet there. The volume is the ball's integral; solidcore
+/// refuses this size.
+#[test]
+fn two_ellipses_where_both_walls_change() {
+    let (sf, cf) = 60.0_f64.to_radians().sin_cos();
+    let n = Vec3::new(0.0, FRAC_1_SQRT_2, FRAC_1_SQRT_2);
+    let bend = Vec3::new(cf, -sf * FRAC_1_SQRT_2, sf * FRAC_1_SQRT_2);
+    let up = bend.cross(n);
+    let up = up * up.z.signum();
+    let turned = |a: f64| {
+        let (s, c) = a.to_radians().sin_cos();
+        n * c + up * s
+    };
+    let v = Point3::new(0.0, 15.0, 5.0);
+    let crease = v + up * (6.0 * 20.0_f64.to_radians().tan());
+    let body = under(Proofs::Prove, |cx| {
+        let slab = block(&Frame::WORLD, [mm(20.0); 3], cx).unwrap().body;
+        less(&slope(&slab, 1.0, cx), crease, turned(40.0), cx)
+    });
+    let first = near(&body, crease + bend * 6.0);
+    let body = rounded(&body, &[first], 6.0, Proofs::Prove);
+    let corner = near(&body, Point3::new(0.0, 10.0, 0.0));
+    let body = rounded(&body, &[corner], 5.0, Proofs::Prove);
+    // the bend's edges on the wall x = 0, the corner's on the slope, and the floor's
+    let wall = |q: Point3| q - bend * (q.x / bend.x);
+    let along = Vec3::X.cross(turned(40.0));
+    let along = along * (along.z.signum() / along.length());
+    let axis = v - n * 6.0;
+    let k = 5.0 - 5.0 * FRAC_1_SQRT_2;
+    let edges = [
+        wall(axis + turned(40.0) * 6.0) + along,
+        wall(axis + turned(20.0) * 6.0),
+        Point3::new(k, 20.0 - k, k),
+        Point3::new(12.0, 20.0, 0.0),
+    ]
+    .map(|q| near(&body, q));
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        clean(
+            &rounded(&body, &edges, 2.0, proofs),
+            3648.838558,
+            proofs,
+            "both walls",
+        );
+    }
 }
