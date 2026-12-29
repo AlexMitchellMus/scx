@@ -190,3 +190,90 @@ fn a_bevel_left_a_hair_wide_opens_again_as_the_cap_moves_back() {
     }
     assert!(bad.is_empty(), "{bad:#?}");
 }
+
+/// The cube of 20 about the origin, its half `y > 0` higher by `step`, less all that is above the planes `off`,
+/// each given by its outward normal and a point on it.
+fn cube_cut(step: f64, off: &[(Vec3, Point3)]) -> Brep {
+    with_cx(Proofs::Prove, |cx| {
+        let boxed = |low: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>| {
+            let [x, y, z] = low;
+            let at = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&at, size.map(mm), cx).unwrap().body
+        };
+        let mut body = boxed([-10.0; 3], [20.0, 20.0, 20.0 + step], cx);
+        if step > 0.0 {
+            let over = boxed([-20.0, -20.0, 10.0], [40.0, 20.0, 20.0], cx);
+            body = boolean(&body, &over, BooleanOp::Subtract, cx).unwrap().body;
+        }
+        for &(n, p) in off {
+            let out = n.normalized().unwrap().as_vec();
+            let along = Vec3::Y.cross(out);
+            let from = p - along * 40.0 - Vec3::Y * 40.0;
+            let slab = Frame::new(from, out, along).unwrap();
+            let slab = scx_make::block(&slab, [80.0, 80.0, 40.0].map(mm), cx).unwrap();
+            body = boolean(&body, &slab.body, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+        }
+        body
+    })
+}
+
+/// `b` with its face square to `n` at `at` moved out by `by`, by the plain move.
+fn moved(b: &Brep, n: Vec3, at: Point3, by: f64, proofs: Proofs) -> Brep {
+    let f = cap(b, n, at);
+    with_cx(proofs, |cx| {
+        direct::move_faces(b, &[f], Motion::Offset(mm(by)), cx)
+    })
+    .unwrap_or_else(|e| panic!("by {by}, {proofs:?}: {e}"))
+    .body
+}
+
+/// A cap below a bevel over two heights, moved in to `1e-5` past where the bevel leaves the lower one, and then
+/// on, twice (row `PF12106`): it is past the lower height's end and goes on up to the bevel.
+#[test]
+fn a_cap_a_hair_past_a_bevels_foot_goes_on_under_its_higher_part() {
+    let bevel = (Vec3::new(3.0, 0.0, 1.0), Point3::new(9.0, 0.0, 10.0));
+    let lean = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 1.1), 1.234).unwrap();
+    let same = Affine::from_axes(Vec3::X, Vec3::Y, Vec3::Z, Point3::ORIGIN);
+    // The two halves up to z = 10, and what stands over that under z = 12 and the bevel.
+    let want = |x: f64| {
+        let left = (9.0 - x).clamp(0.0, 2.0 / 3.0);
+        let bevelled = 1.5 * (4.0 / 9.0 - left * left);
+        let level = x.min(9.0 - 2.0 / 3.0) + 10.0;
+        400.0 * (x + 10.0) + 10.0 * (2.0 * level + bevelled)
+    };
+    for place in [same, lean] {
+        let start = turned(cube_cut(2.0, &[bevel]), &place);
+        let n = place.apply_vec(Vec3::X);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (mut body, mut x) = (start.clone(), 10.0);
+            for by in [-1.0 - 1e-5, -0.1, -0.7] {
+                body = moved(&body, n, place.apply(Point3::new(x, 0.0, 0.0)), by, proofs);
+                x += by;
+                let off = measured(&body) - want(x);
+                assert!(off.abs() < 1e-7, "{proofs:?}, to {x}: {off:e}");
+            }
+        }
+    }
+}
+
+/// A turned cube bevelled above and below its cap. The cap moves in past the lower bevel and stops `1e-5` short of
+/// closing the upper one; back where it began it has the upper one alone, for the lower was used up.
+#[test]
+fn a_turned_cap_moves_back_out_from_a_hair_short_of_its_bevels_end() {
+    let upper = (Vec3::new(1.0, 0.0, 1.0), Point3::new(9.0, 0.0, 10.0));
+    let lower = (Vec3::new(1.0, 0.0, -1.0), Point3::new(9.3, 0.0, -10.0));
+    let lean = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 1.1), 1.234).unwrap();
+    let start = turned(cube_cut(0.0, &[upper, lower]), &lean);
+    let n = lean.apply_vec(Vec3::X);
+    let end = |x: f64| lean.apply(Point3::new(x, 0.0, 0.0));
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let by = 1e-5 - 1.0;
+        let first = moved(&start, n, end(10.0), by, proofs);
+        let back = moved(&first, n, end(10.0 + by), -by, proofs);
+        assert_eq!(back.faces().len(), 7, "{proofs:?}");
+        let off = measured(&back) - (8000.0 - 10.0);
+        assert!(off.abs() < 1e-7, "{proofs:?}: {off:e}");
+    }
+}
