@@ -26,13 +26,16 @@ places (D190). What is thinner than that is thin, and exactly the resolution sta
 | 1, 4 | `geom.rs:186`, the planes read by `scx-ssi` `analytic/section.rs:390` at the reach | the two flats are one place |
 | 1, 4 | `guard.rs:477`, `:479` | the slab between them is held to the same reach, but with four times the rounding added: `ThinnerThanResolution` |
 | 1 | `scx-brep` `check/geometry.rs:396` | behind that refusal stands the next: the slab's short edges are exactly the resolution long, and an edge is refused at `<=`: `ShorterThanResolution` |
+| 1 | `scx-check` `gaps.rs:1586` | and behind that the Full check: an edge whose extent is `<=` its reach is a `DegenerateEdge` |
 | 4 | `interference.rs:223` | the search cannot say, so the intersection is asked, and its refusal comes back |
 | 2, 3 | `scx-ssi` `analytic/coaxial.rs:490` | the walls cross, the lens and the groove are built with the right volume |
 | 2, 3 | `scx-check` `clearance.rs:248` | the lens's edges are apart by exactly the allowance, so the Full check leaves `EdgesWithinCoincidence` (row 2) and `EdgeAlongChain` (row 3) undecided |
 
-Rows 2 and 3 have nothing to change in `scx-boolean`. Row 1 needs `scx-brep` as well. A block made 0.00001 by 10 by 10
-is refused on its own today, and one a last bit thicker is built at the origin but not 810 mm along x, where the edge
-measures 0.000009999999974752.
+Rows 2 and 3 have nothing to change in `scx-boolean`. Row 1 needs `scx-brep` and `scx-check` as well. A block made
+0.00001 by 10 by 10 is refused on its own today, and one a last bit thicker is built at the origin but not 810 mm along x,
+where the edge measures 0.000009999999974752. The rounding to allow is that of the edge's parameters and not only of its
+points: the slab's edge from -0.00001 to 0 lies at the origin, runs over the last bit of a parameter near 10, and measures
+0.00000999999999962.
 
 ## Thin or not
 
