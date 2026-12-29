@@ -8,9 +8,9 @@
 //! face covers the loop it loses. Between two cones, each has its own point.
 //!
 //! **What is decided, not tried**, before the plan is touched:
-//! - each cycle is a whole hole loop of a plane, or one closed circle on a cone that is a hole's,
-//!   its outward side towards its axis, narrowing into the gap. A boss's cone run to its point
-//!   would hang loose;
+//! - each cycle is a whole hole loop of a plane, or a circle on a cone that is a hole's, its outward
+//!   side towards its axis, narrowing into the gap; whole, or in arcs on one cone or on several
+//!   whose points lie within the tolerance of the first one's ([`pieces`]). A boss's cone run to its point would hang loose;
 //! - the closures keep clear of each other. What a cone adds lies in the hull of its rim and its
 //!   point. That hull stands behind each plane, on the material's side, and two cones are parted by
 //!   the plane square to one's axis at its point; each by more than the tolerance.
@@ -18,7 +18,9 @@
 //! A cone that reaches the plane before its point meets it, and is the ring's ([`super::ring`]).
 //! Other faces in the way are the gate's to name, as for every closure.
 
-use std::collections::BTreeMap;
+mod pieces;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{EdgeShape, FaceId};
@@ -60,10 +62,29 @@ impl Tip {
     }
 }
 
-/// The hull the cycle `c` closes in where it is one closed circle round a hole's cone, narrowing
-/// into the gap.
-fn tip(work: &Work<'_, '_>, c: &[Bound]) -> Result<Option<Tip>, LocalError> {
-    let [b] = c else { return Ok(None) };
+/// The hulls the cycle `c` closes in where each of its bounds is a circle of a hole's cone, or an arc
+/// of one, and every cone's point lies within the tolerance of the first one's; none otherwise.
+fn tips_of(work: &mut Work<'_, '_>, c: &[Bound]) -> Result<Vec<Tip>, LocalError> {
+    let mut out: Vec<Tip> = Vec::new();
+    for b in c {
+        super::pay(work, 1)?;
+        match tip(work, b)? {
+            Some(t)
+                if out
+                    .first()
+                    .is_none_or(|f| f.apex.distance(t.apex) <= work.tol) =>
+            {
+                out.push(t);
+            }
+            _ => return Ok(Vec::new()),
+        }
+    }
+    Ok(out)
+}
+
+/// The hull the bound `b` closes in where it is a circle round a hole's cone, narrowing into the
+/// gap, or an arc of it.
+fn tip(work: &Work<'_, '_>, b: &Bound) -> Result<Option<Tip>, LocalError> {
     let face = work
         .body
         .face(b.face)
@@ -150,10 +171,11 @@ pub(super) fn close(
         return Ok(None);
     }
     let (mut tips, mut planes) = (Vec::new(), Vec::new());
-    for c in cycles {
+    for (i, c) in cycles.iter().enumerate() {
         super::pay(work, c.len())?;
-        if let Some(t) = tip(work, c)? {
-            tips.push((c, t));
+        let own = tips_of(work, c)?;
+        if !own.is_empty() {
+            tips.extend(own.into_iter().map(|t| (i, t)));
         } else if !paid_uses(work, c)? {
             return Ok(None);
         } else if let Some(p) = hole_in_plane(work, c)? {
@@ -166,24 +188,38 @@ pub(super) fn close(
         return Ok(None);
     }
     let tol = work.tol;
-    for (i, (_, t)) in tips.iter().enumerate() {
+    for (i, (c, t)) in tips.iter().enumerate() {
         for (_, (p, out)) in &planes {
             super::pay(work, 1)?;
             if t.past(*p, *out) >= -tol {
                 return Ok(None);
             }
         }
-        for (_, o) in tips.iter().skip(i + 1) {
+        for (d, o) in tips.iter().skip(i + 1) {
             super::pay(work, 1)?;
-            if !(t.parts(o, tol) || o.parts(t, tol)) {
+            // The arcs of one rim close together.
+            if c != d && !(t.parts(o, tol) || o.parts(t, tol)) {
                 return Ok(None);
             }
         }
     }
+    super::pay(work, faces.len())?;
+    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
     let mut patch: Option<Extent3d> = None;
-    for (k, (c, _)) in tips.iter().enumerate() {
-        let Some(run) = extended::pole(work, faces, c, limits, plan, cx)? else {
-            if k == 0 {
+    // The arcs of one rim stand together.
+    let mut closed: Option<usize> = None;
+    for (i, t) in &tips {
+        if closed == Some(*i) {
+            continue;
+        }
+        let c = nth(cycles, *i)?;
+        // A whole cone's seam may be a curve of another kind than a line.
+        let run = match pieces::close(work, (faces, &gone), c, t.apex, limits, plan)? {
+            None if c.len() == 1 => extended::pole(work, faces, c, limits, plan, cx)?,
+            run => run,
+        };
+        let Some(run) = run else {
+            if closed.is_none() {
                 return Ok(None);
             }
             return Err(DeleteRefusal::GapDoesNotClose {
@@ -192,6 +228,7 @@ pub(super) fn close(
             }
             .into());
         };
+        closed = Some(*i);
         for p in run.parts {
             patch = Some(patch.map_or(p, |x| x.union(p)));
         }

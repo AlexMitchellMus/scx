@@ -11,13 +11,14 @@
 use crate::common;
 
 use core::f64::consts::PI;
+use std::collections::BTreeSet;
 
 use common::{doc, mm, with_cx};
 use scx_bodyq::nurbs_twin_of;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, EdgeShape, FaceId};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Scope, Undecided};
 use scx_curve::Curve;
 use scx_local::{
     DeleteRefusal, DeleteUnsupported, LocalCause, LocalDefect, LocalError, LocalRefusal, NoClosure,
@@ -31,6 +32,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{Region, Segment};
+use scx_ssi::SsiError;
 use scx_surface::Surface;
 
 fn vol(b: &Brep) -> f64 {
@@ -962,6 +964,178 @@ fn nurbs_twins_heal_the_same_or_are_refused() {
             Err(e) => {
                 println!("{name}: {e:?}");
                 assert!(!heals, "{name}: {e:?}");
+            }
+        }
+    }
+}
+
+/// `b` with its faces of the kinds `on` takes cut by the upright planes through the axis at
+/// `angles`, in degrees.
+fn cut_up(b: &Brep, on: fn(&Surface) -> bool, angles: &[f64], at: At) -> Brep {
+    let mut b = b.clone();
+    for a in angles {
+        let faces: Vec<FaceId> = b
+            .faces()
+            .filter(|f| on(f.surface()))
+            .map(scx_brep::Face::id)
+            .collect();
+        let a = a.to_radians();
+        let o = Point3::new(at.out, at.out, at.out);
+        let f = Frame::new(o, Vec3::new(-a.sin(), a.cos(), 0.0), UP).unwrap();
+        let across = Surface::Plane(scx_surface::Plane::new(f));
+        let tools = [scx_boolean::Tool::Surface(&across)];
+        b = with_cx(|cx| scx_boolean::split_faces(&b, &faces, &tools, cx))
+            .unwrap()
+            .body;
+    }
+    b
+}
+
+/// The wall, the cone or both in halves and in smaller pieces, as other systems write them: the
+/// cone's pieces run on to its point or out through the underside, each as wide as it was.
+#[test]
+fn a_hole_in_pieces_heals_as_a_whole_one() {
+    let wall: fn(&Surface) -> bool = |s| matches!(s, Surface::Cylinder(_));
+    let cone: fn(&Surface) -> bool = |s| matches!(s, Surface::Cone(_));
+    let round: fn(&Surface) -> bool = |s| matches!(s, Surface::Cylinder(_) | Surface::Cone(_));
+    let turned_to = |scale: f64, out: f64, seam: f64| At { scale, out, seam };
+    for (r, c) in [(2.0, 0.5), (3.0, 4.0), (7.0, 1.5), (9.0, 2.0)] {
+        for t in [6.5, 13.0, 25.0] {
+            for on in [wall, cone, round] {
+                // The cone's pieces, its seam at an angle of its own or on a cut.
+                for (cuts, at, pieces) in [
+                    (&[][..], turned_to(1.0, 0.0, 35.128), 1),
+                    (&[0.0], HERE, 2),
+                    (&[0.0], turned_to(1.0, 0.0, 35.128), 3),
+                    (&[90.0], turned_to(1.0, 1e5, 0.0), 3),
+                    (&[0.0], turned_to(0.01, 0.0, 0.0), 2),
+                    (&[0.0], turned_to(1000.0, 0.0, 0.0), 2),
+                    (&[0.0, 90.0], HERE, 4),
+                    (&[0.0, 10.0], HERE, 4),
+                    (&[0.0, 90.0], turned_to(1.0, 0.0, 35.128), 5),
+                ] {
+                    let b = cut_up(&cut(t, &chamfered(t, r, c), at), on, cuts, at);
+                    let whole = !on(&Surface::Cone(first_cone(&b)));
+                    let n = if whole { 1 } else { pieces };
+                    let why = format!("r {r} c {c} t {t} cuts {cuts:?} {at:?} pieces {n}");
+                    let made = del(&b, &walls(&b, r * at.scale))
+                        .unwrap_or_else(|e| panic!("{why}: {e:?}"));
+                    let want = (1200.0 * t - pit(t, r + c)) * at.scale.powi(3);
+                    assert!((vol(&made) - want).abs() < 1e-9 * want, "{why}");
+                    // Each piece keeps its rim, its side and its end at the point or below.
+                    let (faces, edges) = (made.faces().len(), made.edges().len());
+                    assert_eq!((faces, edges), (6 + n, 12 + 3 * n), "{why}");
+                    let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap());
+                    assert!(report.list.is_empty(), "{why}: {report:?}");
+                    // From four on there are pieces that meet in the point alone, where there is
+                    // one: that pair is beyond the check, and nothing else may be.
+                    assert!(n >= 4 || report.is_clean(), "{why}: {report:?}");
+                    let known = |u: &Undecided| meet_in_the_point_alone(&made, u);
+                    assert!(report.undecided.iter().all(known), "{why}: {report:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Whether `u` is of two pieces of a cone the intersector left unresolved, which share no edge and
+/// one vertex, at the cone's point.
+fn meet_in_the_point_alone(b: &Brep, u: &Undecided) -> bool {
+    let Undecided::SsiRefused {
+        a,
+        b: other,
+        cause: SsiError::Unresolved { .. },
+    } = u
+    else {
+        return false;
+    };
+    let [f, g] = [a, other].map(|f| b.face(*f).unwrap());
+    let (Surface::Cone(c), Surface::Cone(_)) = (f.surface(), g.surface()) else {
+        return false;
+    };
+    let edges =
+        |f: scx_brep::Face<'_>| -> BTreeSet<_> { f.uses().map(|u| u.edge().id()).collect() };
+    let ends =
+        |f: scx_brep::Face<'_>| -> BTreeSet<_> { f.uses().map(|u| u.start().id()).collect() };
+    let met: Vec<_> = ends(f).intersection(&ends(g)).copied().collect();
+    let tol = b.resolution().xsect().mm();
+    edges(f).is_disjoint(&edges(g))
+        && matches!(met[..], [v] if b.vertex(v).unwrap().point().distance(c.pole().point) <= tol)
+}
+
+/// A cone face of `b`.
+fn first_cone(b: &Brep) -> scx_surface::Cone {
+    b.faces()
+        .find_map(|f| match f.surface() {
+            Surface::Cone(c) => Some(*c),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// Both ends chamfered and in halves, and the grants a deletion in pieces takes.
+#[test]
+fn a_hole_in_halves_chamfered_at_both_ends_heals_on_its_grant() {
+    let outline = [
+        [0.0, -1.0],
+        [8.0, -1.0],
+        [6.0, 1.0],
+        [6.0, 29.0],
+        [8.0, 31.0],
+        [0.0, 31.0],
+    ];
+    let round: fn(&Surface) -> bool = |s| matches!(s, Surface::Cylinder(_) | Surface::Cone(_));
+    let b = cut_up(&cut(30.0, &outline, HERE), round, &[0.0], HERE);
+    let gone = walls(&b, 6.0);
+    assert_eq!(gone.len(), 2);
+    let run = |limit: u64| {
+        let mut budget = Budget::new(limit);
+        let out = with_cx(|cx| cx.metered(&mut budget, |cx| delete_faces(&b, &gone, cx)));
+        (out.map(|d| d.body), budget.used())
+    };
+    let (out, full) = run(u64::MAX);
+    holds(
+        &out.unwrap(),
+        36000.0 - 2.0 * pit(30.0, 7.0),
+        1e-9,
+        "both ends",
+    );
+    for limit in (0..full).step_by(usize::try_from(full / 200 + 1).unwrap()) {
+        let e = run(limit).0.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {full}: {e}");
+    }
+}
+
+/// A boss with its wall and its chamfer in pieces: the chamfer runs down to the plate as a whole
+/// one's does. One whose cone would hang loose over the plate, or run
+/// past the plate's side, is refused.
+#[test]
+fn a_boss_in_pieces_is_right_or_refused() {
+    let round: fn(&Surface) -> bool = |s| matches!(s, Surface::Cylinder(_) | Surface::Cone(_));
+    let loose = [
+        [0.0, 10.0],
+        [3.0, 10.0],
+        [3.0, 30.0],
+        [5.0, 32.0],
+        [0.0, 32.0],
+    ];
+    let loose = both(&plate(20.0, HERE), &turned(&loose, HERE), BooleanOp::Union);
+    for (name, b, r, want) in [
+        ("fits", bossed(4.0), 4.0, Some(24000.0 + skirt(4.0))),
+        ("past the side", bossed(10.0), 10.0, None),
+        ("loose", loose, 3.0, None),
+    ] {
+        for cuts in [&[0.0][..], &[40.0], &[0.0, 90.0], &[0.0, 17.0, 94.0]] {
+            let b = cut_up(&b, round, cuts, HERE);
+            let made = del(&b, &walls(&b, r));
+            let why = format!("{name} {cuts:?}");
+            match (made, want) {
+                (Ok(m), Some(want)) => holds(&m, want, 1e-9, &why),
+                (made, want) => {
+                    let e = made.map(|m| vol(&m)).unwrap_err();
+                    let refused = matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported);
+                    assert!(want.is_none() && refused, "{why}: {e:?}");
+                }
             }
         }
     }
