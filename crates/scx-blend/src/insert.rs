@@ -9061,9 +9061,16 @@ fn pinched_wall_in_turns(
         // the tongue of no width each pinch leaves the wall between the two turns' cuts,
         // closed ([`crate::pinched_wall::closed_at_pinch`])
         let (mut out, mut changes) = (done.body, done.changes);
+        // of its own, as each turn's is
+        let mut closing = cx.budget();
         for p in &pinches {
-            if let Some((closed, more)) = crate::pinched_wall::closed_at_pinch(&out, p.at, *cx.doc)
-            {
+            let mut halt = Ok(());
+            let closed = crate::pinched_wall::closed_at_pinch(&out, p.at, *cx.doc, &mut || {
+                halt = ring::pay(1, &mut closing, cx.stop);
+                halt.is_ok().then_some(())
+            });
+            halt?;
+            if let Some((closed, more)) = closed {
                 changes = changes.then(more, &closed, |o| o);
                 out = closed;
             }
@@ -9073,7 +9080,7 @@ fn pinched_wall_in_turns(
             cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
         }
         let _ = record_owed(&mut out, cx.scratch, mark);
-        let report = reported(&out, done.report.work);
+        let report = reported(&out, done.report.work + closing.used());
         return Ok(Some(Ok(Blended::new(
             Done::new(out, changes, report),
             made,
@@ -21761,7 +21768,7 @@ fn once_routed(
     ins.place_short_seam_holes()?;
     let mut turned = Vec::with_capacity(panels.len());
     for panel in &panels {
-        turned.push(ins.split_panel(panel, *cx.doc)?);
+        turned.push(ins.split_panel(panel, *cx.doc, budget)?);
     }
     let continued = core::mem::take(&mut ins.continued);
     let rail_ends = core::mem::take(&mut ins.rail_ends);
@@ -29400,8 +29407,8 @@ impl Insert<'_> {
         let [(lo, w_lo), (hi, w_hi)] = self.crossed_at_two(crease, ends, v, budget)?;
         let (cut_lo, kept) = (self.draft.split_edge(crease, lo)).map_err(|_| trim(crease))?;
         let (cut_hi, tail) = (self.draft.split_edge(kept, hi)).map_err(|_| trim(crease))?;
-        self.merge_vertex(cut_lo, w_lo)?;
-        self.merge_vertex(cut_hi, w_hi)?;
+        self.merge_vertex(cut_lo, w_lo, budget)?;
+        self.merge_vertex(cut_hi, w_hi, budget)?;
         self.drop_edge(crease)?;
         self.drop_edge(tail)?;
         for k in 0..self.crossed.len() {
@@ -29540,8 +29547,8 @@ impl Insert<'_> {
             .draft
             .split_edge(middle, hi)
             .map_err(|_| trim.clone())?;
-        self.merge_vertex(cut_lo, w_lo)?;
-        self.merge_vertex(cut_hi, w_hi)?;
+        self.merge_vertex(cut_lo, w_lo, budget)?;
+        self.merge_vertex(cut_hi, w_hi, budget)?;
         let faces: Vec<FaceId> = self
             .draft
             .edge(middle)
@@ -33332,7 +33339,7 @@ impl Insert<'_> {
         }
         let (seam, t) = found.ok_or_else(|| bad.clone())?;
         let (at, piece) = self.draft.split_edge(seam, t).map_err(|_| bad.clone())?;
-        self.merge_vertex(at, l)?;
+        self.merge_vertex(at, l, budget)?;
         // the piece from `S` to `L` goes, from every loop that runs it
         let gone = if self.draft.edge(seam).is_some_and(|e| e.ends().contains(&s)) {
             seam
@@ -37104,7 +37111,7 @@ impl Insert<'_> {
             turns.push(a);
             if a != b {
                 let [keep, gone] = self.survivor([a, b], corners);
-                self.merge_vertex(gone, keep)?;
+                self.merge_vertex(gone, keep, budget)?;
                 for v in turns.iter_mut().filter(|v| **v == gone) {
                     *v = keep;
                 }
@@ -37934,7 +37941,7 @@ impl Insert<'_> {
         }
         self.draft.remove_edge(q);
         new_edges.retain(|e| *e != q);
-        self.merge_vertex(v, far)?;
+        self.merge_vertex(v, far, budget)?;
         let edge = self.draft.edge_mut(m).ok_or_else(bad)?;
         edge.shape = EdgeShape::Curve {
             curve,
@@ -38254,7 +38261,7 @@ impl Insert<'_> {
             }
         }
         self.cut_pairs(&mut asked, budget)?;
-        let pieces = self.rest_cut(asked, corners, rails)?;
+        let pieces = self.rest_cut(asked, corners, rails, budget)?;
         new_edges.extend(&pieces);
         Ok((out, pieces))
     }
@@ -38469,6 +38476,7 @@ impl Insert<'_> {
         asked: RestCuts,
         corners: &[VertexId],
         rails: &[(EdgeId, EdgeId)],
+        budget: &mut Budget,
     ) -> Result<Vec<EdgeId>, InsertError> {
         let zone = self.body.resolution().zone().mm();
         let RestCuts {
@@ -38480,7 +38488,7 @@ impl Insert<'_> {
         } = asked;
         let mut into: BTreeMap<VertexId, VertexId> = BTreeMap::new();
         for [a, b] in joins {
-            self.rest_join([a, b], corners, &mut into)?;
+            self.rest_join([a, b], corners, &mut into, budget)?;
         }
         for (&e, on) in &mut cuts {
             let Some(curve) = self.rest_edge(e).map(|x| x.curve) else {
@@ -38492,7 +38500,7 @@ impl Insert<'_> {
                 if let Some(&(u, w)) = kept.last()
                     && (curve.point(t) - curve.point(u)).length() <= zone
                 {
-                    self.rest_join([v, w], corners, &mut into)?;
+                    self.rest_join([v, w], corners, &mut into, budget)?;
                     continue;
                 }
                 kept.push((t, v));
@@ -38509,7 +38517,7 @@ impl Insert<'_> {
                     scx_brep::SplitError::Full(_) => InsertError::Full,
                     _ => InsertError::Trim { edge: e, vertex: v },
                 })?;
-                self.merge_vertex(mid, v)?;
+                self.merge_vertex(mid, v, budget)?;
                 self.cover_ends(v);
                 from.entry(e).or_default().push(piece);
                 if rails.iter().any(|(r, _)| *r == e) {
@@ -38547,6 +38555,7 @@ impl Insert<'_> {
         pair: [VertexId; 2],
         corners: &[VertexId],
         into: &mut BTreeMap<VertexId, VertexId>,
+        budget: &mut Budget,
     ) -> Result<(), InsertError> {
         let [a, b] = pair.map(|v| joined_into(into, v));
         let linked = |ends: [VertexId; 2]| ends == [a, b] || ends == [b, a];
@@ -38566,7 +38575,7 @@ impl Insert<'_> {
         } else {
             (a, b)
         };
-        self.merge_vertex(gone, keep)?;
+        self.merge_vertex(gone, keep, budget)?;
         into.insert(gone, keep);
         self.cover_ends(keep);
         Ok(())
@@ -39309,7 +39318,7 @@ impl Insert<'_> {
                 }
                 let [keep, gone] = self.survivor_paid([a, b], corners, budget)?;
                 self.pay_merge(budget)?;
-                self.merge_vertex(gone, keep)?;
+                self.merge_vertex(gone, keep, budget)?;
                 left = keep;
             }
             let [keep, gone] = outlives(pair, &news);
@@ -39409,7 +39418,7 @@ impl Insert<'_> {
         };
         for [keep, gone] in taken.merges {
             self.pay_merge(budget)?;
-            self.merge_vertex(gone, keep)?;
+            self.merge_vertex(gone, keep, budget)?;
         }
         // from the far end, so an edge keeps the piece at its start
         let mut pieces: BTreeMap<ring::Piece, EdgeId> = BTreeMap::new();
@@ -39421,7 +39430,7 @@ impl Insert<'_> {
                     .split_edge(edge, t)
                     .map_err(|_| InsertError::Ring { face })?;
                 self.pay_merge(budget)?;
-                self.merge_vertex(mid, v)?;
+                self.merge_vertex(mid, v, budget)?;
                 pieces.insert(ring::Piece { edge, nth: nth + 1 }, piece);
                 if made.contains(&edge) {
                     new_edges.push(piece);
@@ -39932,7 +39941,13 @@ impl Insert<'_> {
     }
 
     /// Merges vertex `gone` into `keep`: every edge ending at `gone` ends at `keep`.
-    fn merge_vertex(&mut self, gone: VertexId, keep: VertexId) -> Result<(), InsertError> {
+    /// The merge is paid for, a unit for the vertex and for each run of a crossing read there.
+    fn merge_vertex(
+        &mut self,
+        gone: VertexId,
+        keep: VertexId,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
         let edges: Vec<EdgeId> = self
             .draft
             .vertex(gone)
@@ -39952,9 +39967,9 @@ impl Insert<'_> {
             }
         }
         self.pass_on(gone, keep);
-        self.draft
-            .merge_vertex(gone, keep)
-            .ok_or(InsertError::Rib { vertex: gone })?;
+        let stop = self.stop;
+        let one = (self.draft).merge_vertices(&[gone], keep, &mut || ring::pay(1, budget, stop))?;
+        one.ok_or(InsertError::Rib { vertex: gone })?;
         Ok(())
     }
 
@@ -50284,6 +50299,53 @@ mod ring_rim_tests {
         draft.add_edge(EdgeGeom::new(shape, [from, end])).unwrap()
     }
 
+    /// #652: a merge pays for the runs of crossings it reads: the vertex, each run it brings, and the
+    /// thousand of the one that stays where one it brings is of its point. A unit short is an
+    /// exhausted budget and a stop is a stop, both lists as they were.
+    #[test]
+    fn a_merge_pays_for_the_runs_at_its_vertices() {
+        let at = Point3::new(1.0, 2.0, 3.0);
+        let wall = |x: f64, r: f64| {
+            let f = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap()
+        };
+        let runs = |of: Point3, from: u32, n: u32| {
+            let run = |i: u32| {
+                let walls = [wall(0.0, 5.0), wall(f64::from(i), 4.0)];
+                scx_brep::CrossingRun::new(of, walls, Length::from_mm(1e-4)).unwrap()
+            };
+            (from..from + n).map(run).collect()
+        };
+        let aside = at + Vec3::Z;
+        for (of, brought, units, left) in [(at, 1, 1002, 1001), (aside, 500, 501, 1000)] {
+            let mut draft = Draft::new();
+            let [keep, gone] = [runs(at, 0, 1000), runs(of, 5000, brought)].map(|list| {
+                let mut rec = VertexRecord::new(at);
+                rec.set_crossing_runs(list);
+                draft.add_vertex(rec).unwrap()
+            });
+            let (free, set) = (Stop::new(), Stop::new());
+            set.set();
+            for (limit, stop) in [(units - 1, &free), (units, &set), (units, &free)] {
+                let mut budget = Budget::new(limit);
+                let got = over(&mut draft, stop, |ins| {
+                    ins.merge_vertex(gone, keep, &mut budget)
+                });
+                let runs = draft.vertex(keep).unwrap().crossing_runs().len();
+                if limit < units {
+                    assert!(matches!(got, Err(InsertError::Exhausted(_))), "{got:?}");
+                } else if stop.is_set() {
+                    assert_eq!(got, Err(InsertError::Stopped));
+                } else {
+                    assert_eq!((got, budget.used(), runs), (Ok(()), units, left));
+                    assert!(draft.vertex(gone).is_none());
+                    continue;
+                }
+                assert!(runs == 1000 && draft.vertex(gone).is_some());
+            }
+        }
+    }
+
     /// The vertex left of a ring's two records the ring's width where that is past what any vertex
     /// is allowed, whichever of the two is left, and nothing where it is not. An end whose distance
     /// is not bounded is no ground for the two to be one.
@@ -50307,7 +50369,8 @@ mod ring_rim_tests {
                         .ends_at(&BTreeSet::from([gone]), &mut Budget::unlimited())
                         .unwrap();
                     assert_eq!(ends.len(), 3, "both ends of its rim, and its seam's start");
-                    ins.merge_vertex(gone, keep).unwrap();
+                    ins.merge_vertex(gone, keep, &mut Budget::unlimited())
+                        .unwrap();
                     ins.cover_moved(keep, &ends).unwrap();
                 });
                 let what = format!("{width} inner left {inner_left}");

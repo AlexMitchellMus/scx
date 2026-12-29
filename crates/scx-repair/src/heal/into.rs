@@ -194,8 +194,8 @@ pub fn squeezed_into(
             }),
         );
     }
+    let (squeezed, changes) = state.apply(*cx.doc, clusters.len(), &mut budget)?;
     let work = budget.used();
-    let (squeezed, changes) = state.apply(*cx.doc)?;
     Ok(Done::new(
         squeezed,
         changes,

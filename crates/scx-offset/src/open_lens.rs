@@ -56,7 +56,7 @@ use std::collections::BTreeSet;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, LoopRecord, PcurveWriteError, VertexId};
 use scx_curve::Curve;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -515,7 +515,8 @@ fn turn_from(t: f64, from: f64, turn: f64) -> f64 {
 /// [`OffsetUnsupported::TopologyChanges`] naming a parting lens's three faces where its
 /// shape is not one this rewires (the face-by-face offset refuses it so too);
 /// [`OffsetDefect::Pcurve`] or [`OffsetDefect::Finish`] where the rewired faces' pcurves or
-/// the body cannot be written.
+/// the body cannot be written; [`OffsetError::Exhausted`] and [`OffsetError::Stopped`] in the
+/// merge of a lens's ends.
 pub(crate) fn rewired(
     body: &Brep,
     open: &BTreeSet<FaceId>,
@@ -532,15 +533,21 @@ pub(crate) fn rewired(
     let tol = body.resolution().zone().mm();
     let mut draft = body.edit();
     let mut changed: BTreeSet<EdgeId> = BTreeSet::new();
+    let mut budget = cx.budget();
     for lens in &found {
-        changed.extend(rewire(&mut draft, body, lens, tol).ok_or_else(|| {
+        let mut halt = Ok(());
+        let made = rewire(&mut draft, body, lens, tol, &mut || {
+            halt = look(&mut budget, cx.stop);
+            halt.is_ok().then_some(())
+        });
+        halt?;
+        changed.extend(made.ok_or_else(|| {
             OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
                 faces: vec![lens.open, lens.round, lens.column],
                 cause: None,
             })
         })?);
     }
-    let mut budget = cx.budget();
     for lens in &found {
         for f in [lens.open, lens.round, lens.column] {
             write_rewired(&mut draft, f, &changed, cx, &mut budget).ok_or_else(|| {
@@ -555,6 +562,12 @@ pub(crate) fn rewired(
         .finish(cx.doc)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
     Ok(Some(made))
+}
+
+/// One unit, after a look at the stop.
+fn look(budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
+    stop.check().map_err(|_| OffsetError::Stopped)?;
+    budget.charge(1).map_err(|_| OffsetError::Exhausted)
 }
 
 /// Writes the pcurves of rewired face `f`: exact where every use has one. A use with none
@@ -707,8 +720,14 @@ impl Chain {
 
 /// One lens rewired in `draft` (module docs), with the two edges whose curves it changed (the
 /// line run on, the column's last edge run round); `None` where its shape is not one this
-/// builds.
-fn rewire(draft: &mut scx_brep::Draft, body: &Brep, lens: &Lens, tol: f64) -> Option<[EdgeId; 2]> {
+/// builds. `look` is asked before the vertex merged and before each run of a crossing read there.
+fn rewire(
+    draft: &mut scx_brep::Draft,
+    body: &Brep,
+    lens: &Lens,
+    tol: f64,
+    look: &mut impl FnMut() -> Option<()>,
+) -> Option<[EdgeId; 2]> {
     let [a, b] = lens.ends;
     let Chain {
         tangent: [la, lb],
@@ -849,7 +868,7 @@ fn rewire(draft: &mut scx_brep::Draft, body: &Brep, lens: &Lens, tol: f64) -> Op
     })?;
     draft.remove_edge(e)?;
     draft.merge_edge(lb, la)?;
-    draft.merge_vertex(b, a)?;
+    (draft.merge_vertices(&[b], a, &mut || look().ok_or(())).ok())??;
     Some([la, last])
 }
 

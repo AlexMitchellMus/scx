@@ -856,6 +856,73 @@ fn many_vertices_merged_into_one_read_its_runs_once() {
     }
 }
 
+/// #652: vertices merged into several, the pairs in any order: each survivor's runs are read once,
+/// and one that is absorbed in its turn hands on what it was given. A pair whose survivor is gone by
+/// then is no merge, and nothing is merged.
+#[test]
+fn pairs_merged_into_several_read_each_ones_runs_once() {
+    use scx_num::units::Length;
+    let wall = |x: u32, r: f64| {
+        let f = Frame::new(Point3::new(f64::from(x), 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        scx_surface::Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap()
+    };
+    let at = Point3::new(1.0, 2.0, 3.0);
+    let run = |i| {
+        let walls = [wall(0, 5.0), wall(i, 4.0)];
+        CrossingRun::new(at, walls, Length::from_mm(1e-4)).unwrap()
+    };
+    let mut d = Draft::new();
+    let mut vertex = |runs: std::ops::Range<u32>| {
+        let mut rec = VertexRecord::new(at);
+        rec.set_crossing_runs(runs.map(run).collect());
+        d.add_vertex(rec).unwrap()
+    };
+    let (a, b) = (vertex(0..50), vertex(100..150));
+    let mut pairs: Vec<_> = (0..20)
+        .map(|i| (vertex(200 + i..201 + i), if i % 2 == 0 { a } else { b }))
+        .collect();
+    let numbers = |d: &Draft, v| {
+        let runs = d.vertex(v).unwrap().crossing_runs().to_vec();
+        (0..300)
+            .filter(|&i| runs.contains(&run(i)))
+            .collect::<Vec<_>>()
+    };
+    let own = |from: u32, odd: u32| {
+        let brought = (0..10).map(|i| 200 + 2 * i + odd);
+        (from..from + 50).chain(brought).collect::<Vec<_>>()
+    };
+    let merged = |d: &mut Draft, pairs: &[_]| {
+        let mut n = 0;
+        let got = d.merge_vertex_pairs(pairs, &mut || {
+            n += 1;
+            Ok::<(), ()>(())
+        });
+        (got.unwrap(), n)
+    };
+    let mut two = d.clone();
+    assert_eq!(merged(&mut two, &pairs), (Some(()), 20 + 20 + 2 * 50));
+    assert_eq!(
+        (numbers(&two, a), numbers(&two, b)),
+        (own(0, 0), own(100, 1))
+    );
+
+    // `a` into `b` last: the 60 it has by then are read
+    pairs.push((a, b));
+    let mut one = d.clone();
+    let looks = 20 + 20 + 2 * 50 + 1 + 60;
+    assert_eq!(merged(&mut one, &pairs), (Some(()), looks));
+    assert_eq!(one.vertices().count(), 1);
+    let mut all = own(0, 0);
+    all.extend(own(100, 1));
+    all.sort_unstable();
+    assert_eq!(numbers(&one, b), all);
+
+    // `a` into `b` first: no vertex takes the others in
+    pairs.rotate_right(1);
+    assert_eq!(merged(&mut d, &pairs).0, None);
+    assert_eq!((d.vertices().count(), numbers(&d, a).len()), (22, 50));
+}
+
 /// PF6251: a contact is an edge's while both its walls are at it. Noted between two surfaces, it
 /// goes where one of them is replaced, and the body owes the feature's figure; another face's
 /// surface is nothing to it. A move of the whole body in the same draft, before that edit or after

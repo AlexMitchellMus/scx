@@ -584,6 +584,70 @@ fn the_budget_and_stop_end_a_heal_typed() {
     );
 }
 
+/// #652: a roof whose top is a square of 1e-4 mm heals to the pyramid, three of its corners merged
+/// into the fourth. The runs of crossings those four carry are read on the budget: the list of the one
+/// that stays once, however many bring it a run and only where one does, and each run that is brought.
+#[test]
+fn the_runs_at_healed_corners_are_paid_for() {
+    let at = |x: f64, y: f64| Point3::new(0.5 * (A + x * DELTA), 0.5 * (A + y * DELTA), H);
+    let pts = [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(A, 0.0, 0.0),
+        Point3::new(A, A, 0.0),
+        Point3::new(0.0, A, 0.0),
+        at(-1.0, -1.0),
+        at(1.0, -1.0),
+        at(1.0, 1.0),
+        at(-1.0, 1.0),
+    ];
+    let mut rings = vec![vec![0, 3, 2, 1], vec![4, 5, 6, 7]];
+    rings.extend((0..4).map(|k| vec![k, (k + 1) % 4, 4 + (k + 1) % 4, 4 + k]));
+    let mut w = Widen::default();
+    for k in 0..4 {
+        w.vertices.insert(4 + k, 2.0 * DELTA);
+        w.edges.insert((k, 4 + k), DELTA);
+    }
+    let b = polyhedron(&pts, &rings, &w);
+    let plain = run_heal(&b, OnItemFailure::Stop, u64::MAX).unwrap();
+    assert_eq!(counts(&plain.body), (5, 8, 5));
+    let [one] = &plain.changes.vertices.merged[..] else {
+        panic!("one corner stays")
+    };
+    assert_eq!(one.absorbed.len(), 3);
+    let place = plain.body.vertex(one.survivor).unwrap().point();
+    let aside = Point3::new(1.0, 2.0, 3.0);
+
+    let run = |at, i: u32| {
+        let wall = |x: f64, r: f64| {
+            let f = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            scx_surface::Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap()
+        };
+        let walls = [wall(0.0, 5.0), wall(f64::from(i), 4.0)];
+        scx_brep::CrossingRun::new(at, walls, Length::from_mm(1e-4)).unwrap()
+    };
+    for (at, each, more, left) in [
+        (place, 1, 3 + 1000, 1003),
+        (aside, 1, 3, 1000),
+        (aside, 500, 1500, 1000),
+    ] {
+        let mut d = b.edit();
+        let old = (0..1000).map(|i| run(aside, 10_000 + i)).collect();
+        d.vertex_mut(one.survivor).unwrap().set_crossing_runs(old);
+        for (&v, i) in one.absorbed.iter().zip(0..) {
+            let runs = (0..each).map(|k| run(at, i * each + k)).collect();
+            d.vertex_mut(v).unwrap().set_crossing_runs(runs);
+        }
+        let b = d.finish(&Document::default()).unwrap().0;
+        let done = run_heal(&b, OnItemFailure::Stop, u64::MAX).unwrap();
+        let runs = done.body.vertex(one.survivor).unwrap().crossing_runs();
+        assert_eq!(runs.len(), left);
+        assert_eq!(done.report.work, plain.report.work + more);
+        assert!(run_heal(&b, OnItemFailure::Stop, done.report.work).is_ok());
+        let short = run_heal(&b, OnItemFailure::Stop, done.report.work - 1);
+        assert!(matches!(short, Err(RepairError::Exhausted { .. })));
+    }
+}
+
 #[test]
 fn a_body_of_another_document_is_refused() {
     let b = hip_roof(DELTA, 2.0 * DELTA, DELTA);

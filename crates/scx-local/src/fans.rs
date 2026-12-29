@@ -224,13 +224,12 @@ pub fn join_vertex_fans(
             geom.ends = to;
         }
     }
-    draft
-        .merge_vertex(other, survivor)
-        .ok_or_else(|| absent(other.into()))?;
+    let mut budget = cx.budget();
+    crate::merge::pairs(&mut draft, &[(other, survivor)], &mut budget, cx.stop)?;
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(|u| LocalError::Defect(LocalDefect::Finish(u.cause)))?;
-    Ok(Done::new(out, changes, Report::empty(0)))
+    Ok(Done::new(out, changes, Report::empty(budget.used())))
 }
 
 /// The entity a draft or body read does not hold.

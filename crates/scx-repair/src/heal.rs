@@ -225,7 +225,7 @@ pub fn heal(
         if state.targets.is_empty() && state.reshaped.is_empty() && state.collapsed.is_empty() {
             (body.clone(), Changes::default())
         } else {
-            state.apply(*cx.doc)?
+            state.apply(*cx.doc, items.len(), &mut budget)?
         };
     // Last, as the pin's heal: wide accuracies tightened to what the healed body needs.
     let (healed, changes) = match crate::tighten::tighten_wide(&healed, &mut budget, cx)? {
@@ -1072,8 +1072,15 @@ impl<'a> State<'a> {
         }
     }
 
-    /// The body with the done items' edits, finished.
-    fn apply(self, doc: scx_brep::Document) -> Result<(Brep, Changes), RepairError> {
+    /// The body with the done items' edits, finished. The merges are paid for, a unit for each
+    /// vertex and for each run of a crossing read there; a budget that ends there ends in the
+    /// last of the `items`.
+    fn apply(
+        self,
+        doc: scx_brep::Document,
+        items: usize,
+        budget: &mut Budget,
+    ) -> Result<(Brep, Changes), RepairError> {
         let defect = || RepairError::Defect(RepairDefect::Draft);
         let interval = unit().ok_or_else(defect)?;
         let mut d = self.body.edit();
@@ -1200,11 +1207,16 @@ impl<'a> State<'a> {
                 g.ends = g.ends.map(|end| if end == v { s } else { end });
             }
         }
-        for (&v, &s) in &self.merged {
-            if v != s {
-                d.merge_vertex(v, s).ok_or_else(defect)?;
-            }
-        }
+        let merges = self.merged.iter().map(|(&v, &s)| (v, s));
+        let merges: Vec<_> = merges.filter(|(v, s)| v != s).collect();
+        let (item, work) = (items.saturating_sub(1), budget.used());
+        let one = d.merge_vertex_pairs(&merges, &mut || {
+            self.stop.check().map_err(|_| RepairError::Cancelled)?;
+            budget
+                .charge(1)
+                .map_err(|_| RepairError::Exhausted { item, work })
+        })?;
+        one.ok_or_else(defect)?;
         d.finish(&doc)
             .map_err(|u| RepairError::Defect(RepairDefect::Finish(Box::new(u.cause))))
     }

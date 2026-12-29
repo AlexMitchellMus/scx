@@ -28,7 +28,7 @@ mod transform;
 
 pub(crate) use heal::{joined_bound, joined_geom, larger};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_curve::Curve;
@@ -916,43 +916,84 @@ impl Draft {
         survivor: VertexId,
         look: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<Option<Vec<VertexRecord>>, E> {
-        let Some(kept) = self.t.vertices.get(survivor) else {
+        if self.t.vertices.get(survivor).is_none() {
             return Ok(None);
-        };
-        let mut seen = BTreeSet::from([survivor]);
-        let mut more = Vec::new();
-        for &v in absorbed {
+        }
+        self.absorb(absorbed.iter().map(|&v| (v, survivor)), look)
+    }
+
+    /// Merges each pair's first vertex into its second, in order, as [`Draft::merge_vertex`] does
+    /// one: for an operation whose merges have several survivors. `None`, and nothing merged, when
+    /// a vertex of a pair is not live by its turn, or a pair names one vertex twice. A survivor may
+    /// itself be absorbed by a later pair.
+    ///
+    /// `look` is asked as in [`Draft::merge_vertices`]. Each survivor's own runs are read once,
+    /// however many pairs name it and in whatever order, and not at all where none brings it one.
+    ///
+    /// # Errors
+    ///
+    /// What `look` answers; nothing is merged then.
+    pub fn merge_vertex_pairs<E>(
+        &mut self,
+        pairs: &[(VertexId, VertexId)],
+        look: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<()>, E> {
+        Ok(self.absorb(pairs.iter().copied(), look)?.map(|_| ()))
+    }
+
+    /// The merges of [`Draft::merge_vertices`] and [`Draft::merge_vertex_pairs`]: all is read
+    /// before anything is changed.
+    fn absorb<E>(
+        &mut self,
+        pairs: impl Iterator<Item = (VertexId, VertexId)> + Clone,
+        look: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<Vec<VertexRecord>>, E> {
+        use std::collections::btree_map::Entry;
+        let mut gone = BTreeSet::new();
+        // the lists that grow, each of a survivor
+        let mut lists: BTreeMap<VertexId, CrossingRuns> = BTreeMap::new();
+        for (v, survivor) in pairs.clone() {
             look()?;
-            let (Some(rec), true) = (self.t.vertices.get(v), seen.insert(v)) else {
+            let (Some(rec), Some(kept)) = (self.t.vertices.get(v), self.t.vertices.get(survivor))
+            else {
                 return Ok(None);
             };
+            if v == survivor || gone.contains(&survivor) || !gone.insert(v) {
+                return Ok(None);
+            }
+            // a survivor absorbed in its turn brings what the pairs before gave it
+            let grown = lists.remove(&v);
+            let brought = match &grown {
+                Some(runs) => runs.as_slice(),
+                None => rec.crossing_runs(),
+            };
             // a crossing's run is of its point and walls, whichever vertex stands there (#652)
-            for &run in rec.crossing_runs() {
+            for &run in brought {
                 look()?;
-                if run.at() == kept.point {
-                    more.push(run);
+                if run.at() != kept.point {
+                    continue;
                 }
+                let list = match lists.entry(survivor) {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => {
+                        let mut own = CrossingRuns::default();
+                        for &had in kept.crossing_runs() {
+                            look()?;
+                            own.note(had);
+                        }
+                        e.insert(own)
+                    }
+                };
+                list.note(run);
             }
         }
-        let mut runs = None;
-        if !more.is_empty() {
-            let mut all = CrossingRuns::default();
-            for &run in kept.crossing_runs() {
-                look()?;
-                all.note(run);
-            }
-            for run in more {
-                all.note(run);
-            }
-            runs = Some(all);
-        }
-        let records = (absorbed.iter())
-            .filter_map(|&v| self.absorb_vertex(v, survivor))
+        let records = pairs
+            .filter_map(|(v, survivor)| self.absorb_vertex(v, survivor))
             .collect();
-        if let Some(runs) = runs
-            && let Some(s) = self.vertex_mut(survivor)
-        {
-            s.set_crossing_runs(runs);
+        for (survivor, runs) in lists {
+            if let Some(s) = self.vertex_mut(survivor) {
+                s.set_crossing_runs(runs);
+            }
         }
         Ok(Some(records))
     }
