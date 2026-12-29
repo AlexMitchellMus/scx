@@ -4831,6 +4831,53 @@ fn turned_shelf(
     [Vec3; 2],
     impl Fn(f64, f64) -> f64 + use<>,
 ) {
+    turned_shelf_along(s, slope, [9., 24.], far, cx)
+}
+
+/// [`turned_shelf`] with a bar between two other places in y, in units of `s`.
+fn turned_shelf_along(
+    s: f64,
+    slope: f64,
+    [y0, y1]: [f64; 2],
+    far: Vec3,
+    cx: &mut Cx<'_>,
+) -> (
+    Brep,
+    [FaceId; 2],
+    [Vec3; 2],
+    impl Fn(f64, f64) -> f64 + use<>,
+) {
+    let (sn, cs) = scx_num::fmath::sin_cos(slope);
+    let start = |o: Point3, x: Vec3, y: Vec3, z: Vec3| o + (x * 9. + y * y0 + z) * s;
+    let bar = [14., y1 - y0, 3.];
+    let (b, faces, ways) = turned_bar_in_a_block(s, slope, &start, bar, far, cx);
+    // How far the bar lies in the block in y; in the section it lies between its two sides up to the wall.
+    let inside = y1.min(20.) - y0.max(0.);
+    let within = move |wall: f64| {
+        let w = 11. * s - wall;
+        let slab = 3. * s / cs * w;
+        let corner = 9. * s * s * sn / cs / 2.;
+        inside * s * (slab + corner)
+    };
+    let volume = move |floor: f64, wall: f64| {
+        let w = 20. * s;
+        (w - wall) * w * (w - floor) + 14. * (y1 - y0) * 3. * s * s * s - within(wall)
+    };
+    (b, faces, ways, volume)
+}
+
+/// A block of side `20 s` joined with a bar, turned, and `far` away: its floor and its right wall, and
+/// the ways into the block from them. The bar starts at `start` of the block's origin and its x, y and z,
+/// and has the three sizes `bar` along its slope, in y and up, in units of `s`. The start is written out
+/// by the caller since the order of its sums is in the last bits, and they decide some of the rows.
+fn turned_bar_in_a_block(
+    s: f64,
+    slope: f64,
+    start: &dyn Fn(Point3, Vec3, Vec3, Vec3) -> Point3,
+    bar: [f64; 3],
+    far: Vec3,
+    cx: &mut Cx<'_>,
+) -> (Brep, [FaceId; 2], [Vec3; 2]) {
     let turn = |a: f64| scx_num::fmath::sin_cos(a);
     let ((sa, ca), (sb, cb), (sc, cc)) = (turn(0.7), turn(-0.4), turn(1.1));
     let x = Vec3::new(ca * cb, sa * cb, -sb);
@@ -4842,10 +4889,10 @@ fn turned_shelf(
         .body;
     let (sn, cs) = turn(slope);
     let (along, up) = (x * cs + z * sn, z * cs - x * sn);
-    let at = o + (x * 9. + y * 9. + z) * s;
+    let at = start(o, x, y, z);
     let bar = scx_make::block(
         &Frame::new(at, up, along).unwrap(),
-        [mm(14. * s), mm(15. * s), mm(3. * s)],
+        bar.map(|l| mm(l * s)),
         cx,
     )
     .unwrap()
@@ -4861,18 +4908,7 @@ fn turned_shelf(
             .unwrap()
             .id()
     });
-    // The bar's part in the block is 11 long in y, between its lower and upper side up to the wall.
-    let within = move |wall: f64| {
-        let w = 11. * s - wall;
-        let slab = 3. * s / cs * w;
-        let corner = 9. * s * s * sn / cs / 2.;
-        11. * s * (slab + corner)
-    };
-    let volume = move |floor: f64, wall: f64| {
-        let w = 20. * s;
-        (w - wall) * w * (w - floor) + 14. * 15. * 3. * s * s * s - within(wall)
-    };
-    (b, faces, [z, -x], volume)
+    (b, faces, [z, -x])
 }
 
 /// A step of exactly the resolution is a step. The floor of a turned block goes to the tip of a
@@ -5196,50 +5232,151 @@ fn a_floor_back_past_a_shelfs_tip_leaves_no_hollow() {
     }
 }
 
-/// Two ways back by a few times the resolution that are still refused, each by name and never built
-/// wrong. The first is a Boolean that parts at a corner of the tool (row `PF11806`), as a move; the
-/// second an offset far out whose walls would run along each other (row `PF11958`), whichever of the
-/// two faces was picked first. Rounding decides both: a step a little longer or shorter is built.
-#[test]
-fn two_small_ways_back_beside_a_shelfs_tip_are_refused_by_name() {
-    let doc = Document::default();
-    let mut pc = PlainCx::new();
-    let cx = &mut pc.cx(&doc);
-    let (b, [floor, _], ..) = turned_shelf(1., 0.8, Vec3::new(3., -7., 2.), cx);
-    let (mut body, mut face) = (b, floor);
-    let by = 2.1e-5;
-    for step in [-11.042990272593318, -by] {
-        let r = direct::move_faces(&body, &[face], Motion::Offset(mm(step)), cx).unwrap();
-        face = r.changes.faces.kept(face)[0];
-        body = r.body;
-    }
-    let e = direct::move_faces(&body, &[face], Motion::Offset(mm(by)), cx).unwrap_err();
-    assert!(format!("{e:?}").contains("Boolean(Defect(Build"), "{e:?}");
-
-    let far = Vec3::new(1e5, -3.5e4, 1.1e5);
-    let (b, [floor, right], ..) = turned_shelf(10., 0.39479111969976155, far, cx);
-    let by = 1.98e-5;
-    for picks in [[floor, right], [right, floor]] {
-        let mut offset = |b: &Brep, asks: &[(FaceId, Length)]| {
-            scx_offset::offset_faces(b, asks, scx_offset::Join::Extend, cx)
-                .map(|r| (r.body.clone(), r.changes.faces.kept(asks[0].0)))
-        };
-        let (first, _) = offset(&b, &picks.map(|f| (f, mm(-10.00001)))).unwrap();
-        let down = b.face(floor).unwrap().surface().clone();
-        let floor = first
-            .faces()
-            .find(|f| looks_as(f.surface(), &down))
-            .unwrap()
-            .id();
-        let (on, kept) = offset(&first, &[(floor, mm(-by))]).unwrap();
-        let e = offset(&on, &[(kept[0], mm(by))]).unwrap_err();
-        let e = format!("{e:?}");
-        assert!(e.contains("WallsTouch") && e.contains("RunAlong"), "{e}");
+/// A way back that is refused by a known name today. It may be built one day, and then right: `want`
+/// is its volume, and a film of a hundredth of the resolution over the floor is already too much.
+fn refused_by_name_or_right<E: std::fmt::Debug>(
+    back: Result<Brep, E>,
+    name: [&str; 2],
+    (want, floor): (f64, f64),
+    cx: &mut Cx<'_>,
+) {
+    match back {
+        Ok(r) => {
+            let off = valid(&r, cx) - want;
+            assert!(off.abs() < 1e-7 * floor, "{name:?}: {off:e}");
+        }
+        Err(e) => {
+            let e = format!("{e:?}");
+            assert!(name.iter().all(|n| e.contains(n)), "{e}");
+        }
     }
 }
 
-/// Whether two planes look the same way.
-fn looks_as(a: &Surface, b: &Surface) -> bool {
-    matches!((a, b), (Surface::Plane(a), Surface::Plane(b))
-        if a.frame().z().as_vec().dot(b.frame().z().as_vec()) > 0.99999999)
+/// Ways back by a few times the resolution that are still refused, each by name and never built wrong.
+/// Two bodies whose Boolean parts at a corner of the tool (row `PF11806`), as moves: a bar through one
+/// wall, and one that falls towards the right wall and leaves through both side walls. Then an offset
+/// far out whose walls would run along each other (row `PF11958`), whichever of the two faces was picked
+/// first. Rounding decides them all: a step a little longer or shorter, or a corner of the bar summed in
+/// another order, is built.
+#[test]
+fn small_ways_back_beside_a_shelfs_tip_are_refused_by_name() {
+    type Start<'a> = &'a dyn Fn(Point3, Vec3, Vec3, Vec3) -> Point3;
+    type Row<'a> = (f64, f64, Start<'a>, [f64; 3], f64, f64, f64);
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let near = Vec3::new(3., -7., 2.);
+    let (rise, _) = scx_num::fmath::sin_cos(0.8);
+    let rises = |o: Point3, x: Vec3, y: Vec3, z: Vec3| o + (x * 9. + y * 9. + z);
+    let falls =
+        |o: Point3, x: Vec3, y: Vec3, z: Vec3| o + x * 110. + y * -40. + z * (10. + 70. * rise);
+    let bars: [Row<'_>; 2] = [
+        (
+            1.,
+            0.8,
+            &rises,
+            [14., 15., 3.],
+            11.042990272593318,
+            2.1e-5,
+            4. * 42.,
+        ),
+        (
+            10.,
+            -0.8,
+            &falls,
+            [7., 28., 3.],
+            60.214931362966594,
+            2e-5,
+            8. * 21.,
+        ),
+    ];
+    // Both bars end short of the right wall; `aside` is what stands beyond the walls.
+    for (s, slope, start, bar, d, by, aside) in bars {
+        let (b, [floor, _], _) = turned_bar_in_a_block(s, slope, start, bar, near, cx);
+        let area = 400. * s * s;
+        let volume = |d: f64| area * (20. * s - d) + aside * s * s * s;
+        let (mut body, mut face, mut depth) = (b, floor, 0.);
+        for step in [d, by] {
+            let r = direct::move_faces(&body, &[face], Motion::Offset(mm(-step)), cx).unwrap();
+            depth += step;
+            let off = valid(&r.body, cx) - volume(depth);
+            assert!(off.abs() < 1e-7 * area, "{s} {step}: {off:e}");
+            face = r.changes.faces.kept(face)[0];
+            body = r.body;
+        }
+        let back = direct::move_faces(&body, &[face], Motion::Offset(mm(by)), cx).map(|r| r.body);
+        refused_by_name_or_right(back, ["Boolean(Defect(Build", ""], (volume(d), area), cx);
+    }
+
+    let far = Vec3::new(1e5, -3.5e4, 1.1e5);
+    let (b, [floor, right], _, volume) = turned_shelf(10., 0.39479111969976155, far, cx);
+    for picks in [[floor, right], [right, floor]] {
+        let (on, floor) = floor_on_from_a_tip(&b, picks, floor, 10.00001, 1.98e-5, cx);
+        let back = offset_by(&on, floor, 1.98e-5, cx);
+        let want = (volume(10.00001, 10.00001), 4e4);
+        refused_by_name_or_right(back, ["WallsTouch", "contact: RunAlong"], want, cx);
+    }
+}
+
+fn offset_by(
+    b: &Brep,
+    face: FaceId,
+    by: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, scx_offset::OffsetError> {
+    scx_offset::offset_faces(b, &[(face, mm(by))], scx_offset::Join::Extend, cx).map(|r| r.body)
+}
+
+/// Two faces offset inwards by `d` in the order they are picked, then the `floor`, one of them, on by `by`.
+fn floor_on_from_a_tip(
+    b: &Brep,
+    picks: [FaceId; 2],
+    floor: FaceId,
+    d: f64,
+    by: f64,
+    cx: &mut Cx<'_>,
+) -> (Brep, FaceId) {
+    let extend = scx_offset::Join::Extend;
+    let first = scx_offset::offset_faces(b, &picks.map(|f| (f, mm(-d))), extend, cx).unwrap();
+    let [floor] = first.changes.faces.kept(floor)[..] else {
+        panic!("the floor is one face")
+    };
+    let on = scx_offset::offset_faces(&first.body, &[(floor, mm(-by))], extend, cx).unwrap();
+    let [floor] = on.changes.faces.kept(floor)[..] else {
+        panic!("the floor is one face")
+    };
+    (on.body, floor)
+}
+
+/// The floor and the right wall go in together to exactly the resolution past a shelf's near tip, the
+/// floor goes on by 1.05e-5 and back. What is left of the bar's end at the tip is a triangle whose least
+/// altitude is exactly the resolution; it comes out 9.99999999975e-6, not strictly clear, and the way
+/// back is refused as `WallsTouch` (row `PF12123`). From a thousandth further on it is built, whichever
+/// face was picked first.
+#[test]
+fn a_way_back_to_exactly_the_resolution_past_a_shelfs_tip_is_refused_by_name() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let near = Vec3::new(3., -7., 2.);
+    let (b, [floor, right], _, volume) = turned_shelf_along(1., 0.2, [-4., 14.], near, cx);
+    assert!((valid(&b, cx) - volume(0., 0.)).abs() < 1e-7);
+    // The way there and back is 21 half steps of 1e-6, multiplied out: the last bits decide.
+    let by = 21. * 5e-7;
+    for picks in [[floor, right], [right, floor]] {
+        for (past, built) in [(1., false), (1.001, true), (1.1, true)] {
+            let d = 1. + past * 1e-5;
+            let (on, floor) = floor_on_from_a_tip(&b, picks, floor, d, by, cx);
+            assert!((valid(&on, cx) - volume(d + by, d)).abs() < 4e-5, "{past}");
+            let back = offset_by(&on, floor, by, cx);
+            let want = volume(d, d);
+            if built {
+                let off = valid(&back.unwrap(), cx) - want;
+                assert!(off.abs() < 1e-7, "{past}: {off:e}");
+            } else {
+                assert!((want - 7534.67978144).abs() < 1e-8, "{want}");
+                refused_by_name_or_right(back, ["WallsTouch", "contact: Touch"], (want, 400.), cx);
+            }
+        }
+    }
 }
