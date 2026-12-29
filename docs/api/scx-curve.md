@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 2: the analytic curves as plain data (research 63 §3).
 
-**Layer:** 2 · **Path:** `scx_curve` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md) · **Public items:** 627 (627 with a doc comment)
+**Layer:** 2 · **Path:** `scx_curve` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md) · **Public items:** 629 (629 with a doc comment)
 
 ### Entry-point functions
 
@@ -112,6 +112,7 @@
 | `AngleWave2::rational_spans` | `fn rational_spans(&self, lo: f64, hi: f64) -> Option<(Vec<RationalSpan>, f64)>` | [angle_line.rs](../../crates/scx-curve/src/angle_line.rs) | Its exact rational form over `lo < hi`, as homogeneous Bézier spans along `t`, each `([u w, v w], w)` per control point, and one bound of every coordinate's error: per arc of the angle, a rational cubic in the arc parameter (the pin's pcurve of the same section, WR-680, is a rational curve in the azimuth: its trims are its NURBS form's Bézier segments, `contact::trim_segments`). |
 | `AngleWave2::reversed` | `fn reversed(&self) -> Self` | [angle_line.rs](../../crates/scx-curve/src/angle_line.rs) | The same curve run the other way, `C'(t) = C(-t)`: the sense and the sine's amplitude reversed. |
 | `scx_curve::AreaPart` | `struct AreaPart` | [area.rs](../../crates/scx-curve/src/area.rs) | A curve's part of a closed boundary's area vector (`Curve::area_part`). |
+| `scx_curve::AskPass` | `type AskPass<'a> = dyn FnMut(ShapeTest, f64, &mut Budget) -> Result<Pass, PropertyError> + 'a` | [shape_check.rs](../../crates/scx-curve/src/shape_check.rs) | The caller's question of a proved failure, its own work charged to the scan's budget; an error ends the scan. |
 | `scx_curve::AxialExtent` | `struct AxialExtent` | [axial.rs](../../crates/scx-curve/src/axial.rs) | How far a set of curves reaches along an axis (`AxialRange::extent`). |
 | `scx_curve::AxialRange` | `struct AxialRange` | [axial.rs](../../crates/scx-curve/src/axial.rs) | The heights met so far along an axis, and the Bezier pieces still to be read (see the module notes). |
 | `AxialRange::new` | `fn new(origin: Point3, axis: UnitVec3, tol: f64) -> Option<Self>` | [axial.rs](../../crates/scx-curve/src/axial.rs) | Nothing met yet, heights from `origin` along `axis`, read to within `tol`. `None` for an origin that is not finite or a `tol` that is not finite and above zero. |
@@ -467,6 +468,7 @@
 | `ParamShift::then` | `fn then(self, next: Self) -> Option<Self>` | [edit.rs](../../crates/scx-curve/src/edit.rs) | This shift and then `next`: `((t + by) / stretch + next.by) / next.stretch`, as one shift (`by + stretch next.by` over `stretch next.stretch`); `next` itself after `Self::NONE`. |
 | `ParamShift::domain` | `fn domain(self, d: ParamDomain) -> Option<ParamDomain>` | [edit.rs](../../crates/scx-curve/src/edit.rs) | A domain on the original moved onto the image: each end by `Self::apply`, a period divided by `stretch`. `None` where a moved end or period is not finite. |
 | `scx_curve::Part` | `enum Part` | [error.rs](../../crates/scx-curve/src/error.rs) | The part of a curve's data that is not finite. |
+| `scx_curve::Pass` | `enum Pass` | [shape_check.rs](../../crates/scx-curve/src/shape_check.rs) | The caller's answer about a proved failure (`ShapeCheck::run_passing_in`). |
 | `scx_curve::Pick` | `enum Pick` | [point_solve.rs](../../crates/scx-curve/src/point_solve.rs) | Which points of a `PointQuery::Directed` are asked. |
 | `scx_curve::Place` | `struct Place` | [places.rs](../../crates/scx-curve/src/places.rs) | One place where two curves come near each other (`Curve::proved_places`). |
 | `scx_curve::PlanarOffset` | `struct PlanarOffset` | [offset.rs](../../crates/scx-curve/src/offset.rs) | A curve offset in a plane (`Curve::planar_offset`). |
@@ -495,7 +497,7 @@
 | `ShapeCheck::run` | `fn run(&self, budget: &mut Budget, stop: &Stop) -> Result<ShapeVerdict, PropertyError>` | [shape_check.rs](../../crates/scx-curve/src/shape_check.rs) | The tests (module docs), in the pin's order; the first proved failure is the answer, otherwise the first undecided test, otherwise `ShapeVerdict::Passes`. |
 | `ShapeCheck::run_passing` | `fn run_passing(&self, pass: &mut dyn FnMut(ShapeTest, f64) -> bool, budget: &mut Budget, stop: &Stop) -> Result<(ShapeVerdict, Vec<(ShapeTest, f64)>), PropertyError>` | [shape_check.rs](../../crates/scx-curve/src/shape_check.rs) | `run`, where `pass(test, at)` may pass over a proved failure: the reading goes on past it as though it had passed. |
 | `ShapeCheck::failures` | `fn failures(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<(ShapeTest, f64)>, PropertyError>` | [shape_check.rs](../../crates/scx-curve/src/shape_check.rs) | Every failure the tests prove, in the pin's order (`AssertValid` with a report list, which the pin's cusp heal reads for each test 14 parameter, `heal::curve_cusps`): where `run` answers with the first, this goes on past each, so a test read run by run (12, 14) gives one failure per run, and a corner test one per knot. |
-| `ShapeCheck::run_passing_in` | `fn run_passing_in(&self, proofs: Proofs, pass: &mut dyn FnMut(ShapeTest, f64) -> bool, budget: &mut Budget, stop: &Stop) -> Decision<Scanned>` | [shape_check.rs](../../crates/scx-curve/src/shape_check.rs) | `run_passing` in the mode `proofs`: under `Proofs::Prove` and `Proofs::Defer` the certified tests; under `Proofs::Sample` tests 12 and 14 read as the pin reads them, from its sampled minimiser over the whole curve (row PF4439, the site `DecisionSite::SampledCurveMinimum`): each reports at most one failure, and an answer is a sample, not proved (`Owed::SampledCurveMinimum`, which the marked decision carries). |
+| `ShapeCheck::run_passing_in` | `fn run_passing_in(&self, proofs: Proofs, pass: &mut AskPass<'_>, budget: &mut Budget, stop: &Stop) -> Decision<Scanned>` | [shape_check.rs](../../crates/scx-curve/src/shape_check.rs) | `run_passing` in the mode `proofs`: under `Proofs::Prove` and `Proofs::Defer` the certified tests; under `Proofs::Sample` tests 12 and 14 read as the pin reads them, from its sampled minimiser over the whole curve (row PF4439, the site `DecisionSite::SampledCurveMinimum`): each reports at most one failure, and an answer is a sample, not proved (`Owed::SampledCurveMinimum`, which the marked decision carries). |
 | `ShapeCheck::failures_in` | `fn failures_in(&self, proofs: Proofs, budget: &mut Budget, stop: &Stop) -> Decision<Result<Vec<(ShapeTest, f64)>, PropertyError>>` | [shape_check.rs](../../crates/scx-curve/src/shape_check.rs) | `failures` in the mode `proofs`, as `run_passing_in`: under `Proofs::Sample` tests 12 and 14 list one failure each at most, as the pin reports; under `Prove` one a run. |
 | `scx_curve::ShapeTest` | `enum ShapeTest` | [shape_check.rs](../../crates/scx-curve/src/shape_check.rs) | A test of the curve check on a NURBS curve (`ShapeCheck::run`), with the pin's `AssertValid` number. |
 | `ShapeTest::pin_test` | `const fn pin_test(self) -> u8` | [shape_check.rs](../../crates/scx-curve/src/shape_check.rs) | The pin's `AssertValid` test number (a curve in space). |
@@ -684,6 +686,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_curve::AngleLine2` | `AngleLine2` | [angle_line.rs](../../crates/scx-curve/src/angle_line.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
 | `scx_curve::AngleWave2` | `AngleWave2` | [angle_line.rs](../../crates/scx-curve/src/angle_line.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
 | `scx_curve::AreaPart` | `AreaPart` | [area.rs](../../crates/scx-curve/src/area.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
+| `scx_curve::AskPass` | `AskPass` | [shape_check.rs](../../crates/scx-curve/src/shape_check.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
 | `scx_curve::AxialExtent` | `AxialExtent` | [axial.rs](../../crates/scx-curve/src/axial.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
 | `scx_curve::AxialRange` | `AxialRange` | [axial.rs](../../crates/scx-curve/src/axial.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
 | `scx_curve::BOUNDED_SCALE_PARTS` | `BOUNDED_SCALE_PARTS` | [shape_check.rs](../../crates/scx-curve/src/shape_check.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
@@ -750,6 +753,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_curve::Parabola2` | `Parabola2` | [open_conic.rs](../../crates/scx-curve/src/open_conic.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
 | `scx_curve::ParamShift` | `ParamShift` | [edit.rs](../../crates/scx-curve/src/edit.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
 | `scx_curve::Part` | `Part` | [error.rs](../../crates/scx-curve/src/error.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
+| `scx_curve::Pass` | `Pass` | [shape_check.rs](../../crates/scx-curve/src/shape_check.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
 | `scx_curve::Pick` | `Pick` | [point_solve.rs](../../crates/scx-curve/src/point_solve.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
 | `scx_curve::Place` | `Place` | [places.rs](../../crates/scx-curve/src/places.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
 | `scx_curve::PlanarOffset` | `PlanarOffset` | [offset.rs](../../crates/scx-curve/src/offset.rs) | [lib.rs](../../crates/scx-curve/src/lib.rs) |
