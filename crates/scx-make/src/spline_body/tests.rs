@@ -170,7 +170,8 @@ fn each_copy_is_paid_for_as_the_solids_grow_in_number() {
 #[test]
 fn a_budget_that_ends_before_the_first_copy_is_an_exhausted_one() {
     let body = beside(3);
-    let first = copies(&body, 1);
+    // the lining's eight corners are read before it
+    let first = 8 + copies(&body, 1);
     let mut budget = Budget::new(first - 1);
     let e = nest(&body, &mut budget, &Stop::new()).unwrap_err();
     assert_eq!(budget.used(), first);
@@ -243,5 +244,153 @@ fn the_innermost_solid_is_told_by_the_solids_corners() {
         two.cavity(6.0, 1.0);
         let e = spline_body(&two.0, &PlainCx::new().cx(&doc)).unwrap_err();
         assert_eq!(cause(e), CavityCause::Undecided);
+    }
+}
+
+/// `n` solids, each in the cavity of the one before, and a cavity in the last: outermost first or
+/// last.
+fn chain(n: usize, outside_first: bool) -> SplineBody {
+    let mut b = Flats::new();
+    for k in 0..2 * n {
+        let k = if outside_first { k } else { 2 * n - 1 - k };
+        let lo = k as f64;
+        let side = (4 * n - 2 * k) as f64;
+        if k % 2 == 0 {
+            b.solid(lo, side);
+        } else {
+            b.cavity(lo, side);
+        }
+    }
+    b.0
+}
+
+/// Nested solids each get their own cavity in either order, and the last unit of the work is
+/// needed: one less is an exhausted budget.
+#[test]
+fn nested_solids_are_paid_for_in_either_order() {
+    for outside_first in [true, false] {
+        let mut last = 0;
+        for n in [1, 2, 4, 8] {
+            let input = chain(n, outside_first);
+            let mut budget = Budget::unlimited();
+            nest(&input, &mut budget, &Stop::new()).unwrap();
+            assert!(budget.used() > last, "{n}");
+            last = budget.used();
+            let e = nest(&input, &mut Budget::new(last - 1), &Stop::new()).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{n}");
+            nest(&input, &mut Budget::new(last), &Stop::new()).unwrap();
+
+            let made = spline_body(&input, &PlainCx::new().cx(&Document::default())).unwrap();
+            let solids = made.body.regions().filter(|r| r.is_solid());
+            let shells: Vec<usize> = solids.map(|r| r.shells().count()).collect();
+            assert_eq!(shells, vec![2; n], "{outside_first}");
+        }
+    }
+}
+
+/// The linings of `n` nested solids, the `k`th in the first `k + 1` of them, as the search finds
+/// them, and which solid is in which.
+fn found(n: usize, outside_first: bool) -> (Vec<Lining>, BTreeSet<(usize, usize)>) {
+    let id = |k: usize| if outside_first { k } else { n - 1 - k };
+    let (doc, settings, mut scratch) = (Document::default(), Settings::new(), Scratch::new());
+    let clear = Stop::new();
+    let cx = Cx::new(&doc, &settings, &mut scratch, &clear, &NoTrace);
+    let (_, laid) = lay_out(&beside(0), &mut Budget::unlimited(), &cx).unwrap();
+    let linings = (0..n).map(|k| {
+        let mut around: Vec<usize> = (0..=k).map(id).collect();
+        around.sort_unstable();
+        Lining {
+            face: k,
+            side: laid.sides[1],
+            corners: Vec::new(),
+            around,
+            near: Vec::new(),
+        }
+    });
+    let within = (0..n).flat_map(|o| (0..o).map(move |a| (id(o), id(a))));
+    (linings.collect(), within.collect())
+}
+
+/// Among nested solids every pair is visited once to ask and once to choose, and each visit is on
+/// the budget: work by the square of their number, not its cube. A stop ends each of the walks.
+#[test]
+fn pairs_of_nested_solids_are_visited_once() {
+    let (doc, settings, mut scratch) = (Document::default(), Settings::new(), Scratch::new());
+    let (clear, set) = (Stop::new(), Stop::new());
+    set.set();
+    for outside_first in [true, false] {
+        for n in [10, 20, 40, 80] {
+            let (mut linings, within) = found(n, outside_first);
+            let visits = (n * (n + 1) / 2) as u64;
+            let cx = Cx::new(&doc, &settings, &mut scratch, &clear, &NoTrace);
+            let mut budget = Budget::new(2 * visits);
+            nearest(&mut linings, n, &mut budget, &cx).unwrap();
+            assert_eq!(budget.used(), 2 * visits);
+
+            let mut budget = Budget::new(visits);
+            let asked = questions(&linings, &mut budget, &cx).unwrap();
+            assert_eq!(budget.used(), visits);
+            let pairs: usize = asked.values().map(BTreeMap::len).sum();
+            assert_eq!(pairs, n * (n - 1));
+            let e = questions(&linings, &mut Budget::new(visits - 1), &cx).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted);
+
+            let mut budget = Budget::new(visits);
+            for (k, l) in linings.iter().enumerate() {
+                let own = if outside_first { k } else { n - 1 - k };
+                assert_eq!(innermost(l, &within, &mut budget, &cx).unwrap(), Some(own));
+            }
+            assert_eq!(budget.used(), visits);
+            let last = &linings[n - 1];
+            let e = innermost(last, &within, &mut Budget::new(n as u64 - 1), &cx).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted);
+
+            let cx = Cx::new(&doc, &settings, &mut scratch, &set, &NoTrace);
+            let mut none = Budget::new(0);
+            for e in [
+                questions(&linings, &mut none, &cx).unwrap_err(),
+                innermost(last, &within, &mut none, &cx).unwrap_err(),
+                nearest(&mut linings, n, &mut none, &cx).unwrap_err(),
+            ] {
+                assert!(matches!(e, MakeError::Stopped(_)), "{e:?}");
+            }
+            assert_eq!(none.used(), 0);
+        }
+    }
+}
+
+/// A piece's corners are paid for before they are read, a lining's before anything else.
+#[test]
+fn corners_are_paid_for_before_they_are_read() {
+    let input = beside(1);
+    let mut budget = Budget::new(7);
+    let e = nest(&input, &mut budget, &Stop::new()).unwrap_err();
+    assert_eq!((e.kind(), budget.used()), (ErrorKind::Exhausted, 8));
+
+    let (doc, settings, mut scratch) = (Document::default(), Settings::new(), Scratch::new());
+    let clear = Stop::new();
+    let cx = Cx::new(&doc, &settings, &mut scratch, &clear, &NoTrace);
+    let own = Runs {
+        points: (0..8).collect(),
+        ..Runs::default()
+    };
+    let e = corners(&input, &own, 0, &mut Budget::new(7), &cx).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Exhausted);
+    let got = corners(&input, &own, 0, &mut Budget::new(8), &cx).unwrap();
+    assert_eq!(got, input.points[..8]);
+}
+
+/// A solid that fills a part of another one, both around a cavity: the inner one gets it, though
+/// each of them holds one lining. Whether the body is valid is for the full check.
+#[test]
+fn of_solids_that_fill_each_other_the_inner_one_is_nearest() {
+    for turned in [false, true] {
+        let mut two = Flats::new();
+        let (a, b) = ((0.0, 10.0), (2.0, 6.0));
+        let (a, b) = if turned { (b, a) } else { (a, b) };
+        two.solid(a.0, a.1);
+        two.solid(b.0, b.1);
+        two.cavity(4.0, 1.0);
+        nest(&two.0, &mut Budget::unlimited(), &Stop::new()).unwrap();
     }
 }

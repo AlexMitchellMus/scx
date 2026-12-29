@@ -267,13 +267,14 @@ struct Runs {
     points: BTreeSet<usize>,
 }
 
-/// A cavity's lining: its first face, its two sides, its corners, and the solid pieces found to
-/// hold all of them.
+/// A cavity's lining: its first face, its two sides, its corners, the solid pieces found to
+/// hold all of them, and those of them that hold the fewest linings ([`nearest`]).
 struct Lining {
     face: usize,
     side: Side,
     corners: Vec<Point3>,
     around: Vec<usize>,
+    near: Vec<usize>,
 }
 
 /// How many of some points a solid piece holds.
@@ -314,7 +315,9 @@ fn nest_cavities(
     // alone, each from a copy of the draft, and classifies every corner of a cavity against
     // each: work by the solid pieces times all the faces, on the budget before each copy. A
     // solid piece that shares a cavity with another is copied once more. One copy is held at a
-    // time. A solid of one piece does none of this.
+    // time. Which solid is innermost is asked of the nearest of each lining only, so a valid
+    // body's solids are paired once for each lining they hold, on the budget too. A solid of one
+    // piece does none of this.
     let inner: Vec<ShellId> = laid.sides.iter().map(|s| s.inside).collect();
     let cavity: Vec<bool> = draft
         .shells_enclose(&inner)
@@ -356,8 +359,9 @@ fn nest_cavities(
         linings.push(Lining {
             face,
             side,
-            corners: corners(body, own),
+            corners: corners(body, own, face, budget, cx)?,
             around: Vec::new(),
+            near: Vec::new(),
         });
     }
     let Some(first) = linings.first().map(|l| l.face) else {
@@ -379,16 +383,11 @@ fn nest_cavities(
             }
         }
     }
+    nearest(&mut linings, laid.sides.len(), budget, cx)?;
     let within = nested(draft, body, laid, &runs, &linings, budget, cx)?;
     for l in &linings {
-        // Of several solids around the lining, each is in a cavity of the next: the innermost
-        // is in every other, and none of them is in it.
-        let innermost = l.around.iter().find(|&&o| {
-            let mut others = l.around.iter().filter(|&&a| a != o);
-            others.all(|&a| within.contains(&(o, a)) && !within.contains(&(a, o)))
-        });
-        let region = innermost
-            .and_then(|&o| laid.sides.get(o))
+        let region = innermost(l, &within, budget, cx)?
+            .and_then(|o| laid.sides.get(o))
             .map(|s| s.region)
             .ok_or_else(|| {
                 let none = l.around.is_empty();
@@ -411,10 +410,69 @@ fn nest_cavities(
     Ok(())
 }
 
-/// The pairs `(o, a)` of solid pieces around one lining, piece `o` with all its corners in piece
-/// `a`. The shells are asked, not their boxes: a box only encloses, and a loose one, or two as
-/// large as each other, would order the pieces wrongly. Nothing is asked where no lining has
-/// more than one solid around it.
+/// Charges `work` units for the lining of face `face`, after a look at the stop.
+fn pay(work: usize, face: usize, budget: &mut Budget, cx: &Cx<'_>) -> Result<(), MakeError> {
+    cx.stop.check()?;
+    budget
+        .charge(work as u64)
+        .map_err(|e| misplaced(face, CavityCause::Query(e.into())))
+}
+
+/// Finds the solid pieces nearest to each lining: of those around it, the ones that hold the
+/// fewest linings. Of two solids of a valid body around one lining, one stands in a cavity of the
+/// other, and the outer one holds that cavity's lining besides all that the inner one holds: only
+/// the innermost is nearest. Solids that cross or fill each other can be nearest together.
+fn nearest(
+    linings: &mut [Lining],
+    pieces: usize,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(), MakeError> {
+    let mut holds = vec![0_usize; pieces];
+    for l in &*linings {
+        for &o in &l.around {
+            pay(1, l.face, budget, cx)?;
+            if let Some(n) = holds.get_mut(o) {
+                *n += 1;
+            }
+        }
+    }
+    for l in linings {
+        pay(l.around.len(), l.face, budget, cx)?;
+        let held_by = |o: &usize| holds.get(*o).copied();
+        let least = l.around.iter().filter_map(held_by).min();
+        l.near = l.around.clone();
+        l.near.retain(|o| held_by(o) == least);
+    }
+    Ok(())
+}
+
+/// What to ask of each solid piece: the pieces that may be in it, each with the face of a lining
+/// they share. Only the nearest solids of a lining are asked against the others around it.
+fn questions(
+    linings: &[Lining],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<BTreeMap<usize, BTreeMap<usize, usize>>, MakeError> {
+    let mut asked: BTreeMap<usize, BTreeMap<usize, usize>> = BTreeMap::new();
+    for l in linings {
+        for &o in &l.near {
+            for &a in &l.around {
+                pay(1, l.face, budget, cx)?;
+                if a != o {
+                    asked.entry(a).or_default().entry(o).or_insert(l.face);
+                    asked.entry(o).or_default().entry(a).or_insert(l.face);
+                }
+            }
+        }
+    }
+    Ok(asked)
+}
+
+/// The pairs `(o, a)` of [`questions`], piece `o` with all its corners in piece `a`. The shells
+/// are asked, not their boxes: a box only encloses, and a loose one, or two as large as each
+/// other, would order the pieces wrongly. Nothing is asked where no lining has more than one
+/// solid around it.
 fn nested(
     draft: &Draft,
     body: &SplineBody,
@@ -424,16 +482,7 @@ fn nested(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<BTreeSet<(usize, usize)>, MakeError> {
-    // What to ask of each piece: the others around a lining with it, and that lining's face.
-    let mut asked: BTreeMap<usize, BTreeMap<usize, usize>> = BTreeMap::new();
-    for l in linings.iter().filter(|l| l.around.len() > 1) {
-        for &a in &l.around {
-            for &o in l.around.iter().filter(|&&o| o != a) {
-                cx.stop.check()?;
-                asked.entry(a).or_default().entry(o).or_insert(l.face);
-            }
-        }
-    }
+    let asked = questions(linings, budget, cx)?;
     let mut within = BTreeSet::new();
     for (&a, others) in &asked {
         let (Some(side), Some(&face)) = (laid.sides.get(a), others.values().next()) else {
@@ -442,7 +491,8 @@ fn nested(
         let alone = piece_alone(draft, laid, runs, a, face, budget, cx)?;
         for (&o, &face) in others {
             let Some(own) = runs.get(o) else { continue };
-            if held(&alone, side.region, &corners(body, own), face, budget, cx)? == Held::All {
+            let points = corners(body, own, face, budget, cx)?;
+            if held(&alone, side.region, &points, face, budget, cx)? == Held::All {
                 within.insert((o, a));
             }
         }
@@ -450,10 +500,43 @@ fn nested(
     Ok(within)
 }
 
-/// The points `runs` goes through.
-fn corners(body: &SplineBody, runs: &Runs) -> Vec<Point3> {
-    let at = |&v: &usize| body.points.get(v).copied();
-    runs.points.iter().filter_map(at).collect()
+/// The innermost solid piece around `lining` by the pairs `within`: each is in a cavity of the
+/// next, so it is in every other, and none of them is in it. `None` where that is not told.
+fn innermost(
+    lining: &Lining,
+    within: &BTreeSet<(usize, usize)>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<usize>, MakeError> {
+    'next: for &o in &lining.near {
+        for &a in &lining.around {
+            pay(1, lining.face, budget, cx)?;
+            let inside = within.contains(&(o, a)) && !within.contains(&(a, o));
+            if a != o && !inside {
+                continue 'next;
+            }
+        }
+        return Ok(Some(o));
+    }
+    Ok(None)
+}
+
+/// The points `runs` goes through, one unit each on `budget` before they are read, for the lining
+/// of face `face`.
+fn corners(
+    body: &SplineBody,
+    runs: &Runs,
+    face: usize,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<Point3>, MakeError> {
+    pay(runs.points.len(), face, budget, cx)?;
+    let mut at = Vec::new();
+    for &v in &runs.points {
+        cx.stop.check()?;
+        at.extend(body.points.get(v).copied());
+    }
+    Ok(at)
 }
 
 /// How many of `points` lie in region `region` of `alone`, for the lining of face `face`; none
@@ -501,11 +584,8 @@ fn piece_alone(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Brep, MakeError> {
-    cx.stop.check()?;
     let size = laid.sides.len() + laid.faces.len() + laid.edges.len() + laid.vertices.len();
-    budget
-        .charge(size as u64)
-        .map_err(|e| misplaced(face, CavityCause::Query(e.into())))?;
+    pay(size, face, budget, cx)?;
     let mut alone = draft.clone();
     for (&p, &id) in laid.piece.iter().zip(&laid.faces) {
         cx.stop.check()?;
