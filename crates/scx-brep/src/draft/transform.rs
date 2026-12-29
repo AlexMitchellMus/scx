@@ -117,6 +117,7 @@ use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::{Frame2, Sense};
 use scx_num::interval::Ivl;
 use scx_num::math::{Affine, square_and_even, square_range};
@@ -622,9 +623,20 @@ fn on_surfaces(rec: Arc<Recorded>) -> Arc<Recorded> {
     }
 }
 
-/// The sign of the linear part's determinant, for a map proved regular.
+/// Whether the linear part's determinant is negative, for a map proved regular.
+///
+/// The products of its entries leave the range of `f64` where the entries do not: at a scale below
+/// about 1e-108 the determinant was 0, and a mirror no mirror (#1460). So the image of each axis is
+/// first scaled by the power of two that takes its largest entry to 1 or more and below 2: exact
+/// but for entries far below that one, and no change of the sign.
 fn mirrors(a: &Affine) -> bool {
-    let (x, y, z): (Vec3, Vec3, Vec3) = (a.x_axis(), a.y_axis(), a.z_axis());
+    let [x, y, z] = [a.x_axis(), a.y_axis(), a.z_axis()].map(|v| {
+        let largest = v.to_array().iter().fold(0.0_f64, |m, c| m.max(c.abs()));
+        // The exponent as stored, up to 2046. A subnormal's is 0: it is taken to 2^-51 or more.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // 11 bits
+        let stored = (largest.to_bits() >> 52) as i32;
+        v * fmath::powi(2.0, 1023 - stored)
+    });
     x.dot(y.cross(z)) < 0.0
 }
 
@@ -2494,8 +2506,6 @@ mod mended {
 
 #[cfg(test)]
 mod tests {
-    use scx_num::fmath;
-
     use super::*;
 
     /// What a kept certificate reads of the map holds at every size: a map that stretches x by 1.5
