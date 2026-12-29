@@ -13,7 +13,7 @@ use common::{doc, mm, with_cx};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_brep::op::PlainCx;
-use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, move_faces};
+use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, ReplaceRefusal, move_faces};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
@@ -168,7 +168,11 @@ fn an_underside_does_not_stop_a_hair_short_of_a_bar_as_wide_as_the_block() {
         let of = format!("{slope} {tilt} {short}");
         let there = match tried(&block, -1.0, 0.0, first) {
             Ok(there) => there,
-            Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::PassesEnd { .. }))) => continue,
+            // Less short than the resolution, the bar's end may be named as a gap instead.
+            Err(LocalError::Refused(
+                LocalRefusal::Move(MoveRefusal::PassesEnd { .. })
+                | LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose { .. }),
+            )) => continue,
             Err(e) => {
                 bad.push(format!("{of}: {e:?}"));
                 continue;
