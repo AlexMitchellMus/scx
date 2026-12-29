@@ -44,9 +44,10 @@
 //! its floor, holds the ball higher, and such a round is refused. It is told for
 //! a straight edge beside a plane, for strips too (built until this row with the ball standing in the
 //! slot's far side or floor), over the whole sweep out to each end. Beside the foot every end is a
-//! plane; a strip may end on any other surface, whose crossing past its own face is not read. Only
-//! what stands clear of the round's region, past its end, is not in its way; for anything else the
-//! round is refused.
+//! plane, and a plane cuts the sweep; a strip may end on any other surface, which cuts nothing. What
+//! the sweep meets there is out of the ball's way only where it is proved past that end's own surface
+//! ([`crate::end_solid`]) and clear of the round's region on that end's side; for anything else the round is
+//! refused. The one end says nothing of what stands by the other.
 //!
 //! **Ends** (the pin's `end_rail_on_rolled_edge_end`, its ring tab: the rail ends where the
 //! edge rolled on meets the end face, at the side edge's far end, whatever the end face's
@@ -103,7 +104,7 @@ use scx_bodyq::{Lies, curve_lies_on_face};
 use scx_bodyq::{PointClass, classify_point_under};
 use scx_boolean::{BooleanError, BooleanOp, Tool, analytic_reading, boolean, split};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, RegionId, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -124,7 +125,8 @@ use scx_surface::{Cylinder, Plane, Surface, SurfaceError, pcurve_of, same_surfac
 use crate::balance::Share;
 use crate::carry_on::{stopped, stops};
 use crate::chain::{Reading, decide_sides, read};
-use crate::flat::{Halt, read_as, whole_plane};
+use crate::end_solid::PastEnd;
+use crate::flat::{Halt, proved_plane_or_ball, read_as, whole_plane};
 use crate::{
     Bend, BlendAsk, EdgeRoll, InsertError, MadeBlend, MadeCorner, MadeFace, Overflow, Plan,
     RollWhy, TraceError,
@@ -429,6 +431,9 @@ pub(crate) struct Touch {
     /// (module docs: **Ends**), each with its end's place along the edge from the strip's
     /// start (0 or `length`); empty where both are planes square to it.
     pub(crate) cuts: Vec<(EndCut, f64)>,
+    /// Line edges off [`taken`]: every end's cut beside its face in [`Self::ends`], those square to the
+    /// edge too. An end square over the region may not be over the ball beside it ([`at_rest`]).
+    pub(crate) drawn: Vec<(EndCut, f64)>,
     /// How far past an end of the edge the ends' surfaces may cross the region: the farthest
     /// [`EndCut::reach`], 0 with no cuts. Farther than this inside the ends the round and its
     /// foot are the strip's whatever the cuts ([`Touch::foot`]).
@@ -1343,23 +1348,29 @@ fn beside(
     along.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1[0].total_cmp(&b.1[0])));
     let mut from = 0;
     while let Some((wide, _, _, at)) = along.get(from).copied() {
-        let row = along.iter().skip(from).take_while(|x| x.0 - wide <= tol);
         let (need, end) = (t0 + k0 * wide, t1 + k1 * wide);
         let mut reached = need;
+        let mut row = Vec::new();
+        while let Some((_, span, x, _)) = along.get(from).filter(|x| x.0 - wide <= tol) {
+            walk(1, budget, stop)?;
+            row.push((*span, *x));
+            from += 1;
+        }
+        // along the foot: pieces of one line may lie apart from it by a rounding
+        row.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
         let mut pieces = Vec::new();
-        for (_, [lo, hi], x, _) in row.clone() {
+        for ([lo, hi], x) in row {
             walk(1, budget, stop)?;
             // a piece beside the band, or one past a gap in the row
-            if *hi <= need + tol || *lo >= end - tol {
+            if hi <= need + tol || lo >= end - tol {
                 continue;
             }
-            if *lo > reached + tol {
+            if lo > reached + tol {
                 break;
             }
-            reached = reached.max(*hi);
-            pieces.push(*x);
+            reached = reached.max(hi);
+            pieces.push(x);
         }
-        from += row.count();
         if reached < end - tol {
             continue;
         }
@@ -1407,12 +1418,12 @@ fn taken(
     };
     let p3 = ed.start().point();
     // a straight edge of any kind is a line (the pin's `edge_is_curved`, which samples it):
-    // here proved by its control points ([`crate::flat::line_of`]), else left to the routed
+    // here proved by its control points ([`Curve::line_within_paid`]), else left to the routed
     // path, as the pin leaves a curved edge to its sections
     let (spine, over) = match curve {
         Curve::Line(_) | Curve::Circle(_) => (curve.clone(), *interval),
         _ => {
-            let (o, du) = crate::flat::line_of(curve, *interval, tol)?;
+            let (o, du) = step!(curve.line_within_paid(*interval, tol, || walk(1, budget, stop)));
             let length = (ed.end().point() - o).dot(du);
             (
                 Curve::Line(Line::new(o, du).ok()?),
@@ -1708,6 +1719,7 @@ fn taken(
     let v = [sect.lift(f), sect.lift(q)].map(|x| x - sect.frame.origin());
     // both ends planes square to the edge: the region ends on them as swept; else every end
     // cuts it, a square one too (swept past, cut back to it)
+    let drawn = cuts.clone();
     if cuts.iter().all(|(c, _)| c.square(du, v, tol)) {
         cuts.clear();
     }
@@ -1804,6 +1816,7 @@ fn taken(
         length,
         run: None,
         cuts,
+        drawn,
         beside: band.is_some().then_some(onto_too),
         reach,
         past,
@@ -2138,8 +2151,8 @@ pub(crate) fn roll(
 /// Read along a straight edge beside a plane face only; any other roll answers yes, unread: a
 /// circle edge's, and a strip's on a convex cylinder along the edge.
 ///
-/// The part is the ball's segment past the chord from the far edge, swept past both ends as far as any
-/// end's surface may cross it, and cut by the ends that are planes. Beside
+/// The part is the ball's segment past the chord from the far edge, swept past each end as far as the
+/// end's surface may cross it and cut by the ends that are planes ([`rest_ends`]). Beside
 /// the far edge it is outside the body (the ball is in the edge's fan), so where no face reaches
 /// into it nothing of the body is there: the faces' boxes tell that, and where one does reach it the
 /// Boolean does. No end's other surface cuts it, as it may cross it again off its face; what of the
@@ -2202,12 +2215,12 @@ fn at_rest(
     let du: Vec3 = t.sect.frame.z().into();
     let corner = |x: Point2| Point2::new(x.x + low.x - foot.x, x.y + low.y - foot.y);
     let corners = [t.q, q2, corner(t.q), corner(q2)].map(|x| t.sect.lift(x));
-    let Some(past) = past_ends(t, corners, tol) else {
+    body.read_boxes_by(|n| walk(n as u64, budget, cx.stop))?;
+    let Some(ends) = rest_ends(body, t, corners, tol, budget, cx.stop)? else {
         return Ok(false);
     };
-    let to = [-past, t.length + past];
+    let to = [-ends[0].past, t.length + ends[1].past];
     let around = Extent3d::hull(corners.into_iter().flat_map(|x| to.map(|z| x + du * z)));
-    body.read_boxes_by(|n| walk(n as u64, budget, cx.stop))?;
     let mut near = false;
     for f in body.faces().filter(|f| !clear.contains(&f.id())) {
         walk(1, budget, cx.stop)?;
@@ -2250,19 +2263,18 @@ fn at_rest(
         Err(e) => return Ok(refused::<()>(e.kind(), cx)?.is_some()),
     };
     // cut by the ends that are planes, which cross it once
-    let plane = |c: &EndCut| matches!(c.reach, Reach::Plane(_));
     let inside = t
         .sect
         .lift(Point2::new(0.5 * (foot.x + low.x), 0.5 * (foot.y + low.y)))
         + du * (0.5 * t.length);
-    let start = |s: f64| s < 0.5 * t.length;
-    let caps: Vec<(Point3, Vec3)> = (t.cuts.iter().filter(|(c, _)| plane(c)))
-        .map(|(_, s)| (corners[0] + du * if start(*s) { to[0] } else { to[1] }, du))
+    let caps: Vec<(Point3, Vec3)> = (ends.iter().zip(to))
+        .filter(|(e, _)| e.cut.is_some())
+        .map(|(_, z)| (corners[0] + du * z, du))
         .collect();
     let part = if caps.is_empty() {
         Some(part)
     } else {
-        let cuts = t.cuts.iter().map(|(c, _)| c).filter(|c| plane(c));
+        let cuts = ends.iter().filter_map(|e| e.cut.as_ref());
         cut_ends(part, cuts, inside, &caps, Share::One, budget, cx)?
     };
     let Some(part) = part else {
@@ -2282,36 +2294,92 @@ fn at_rest(
     if !met.body.regions().any(scx_brep::Region::is_solid) {
         return Ok(true);
     }
-    if t.cuts.iter().all(|(c, _)| plane(c)) {
-        return Ok(false);
-    }
-    past_the_ends(&met.body, t, w, tol, budget, cx.stop)
+    past_the_ends(&met.body, t, w, &ends, tol, budget, cx.stop)
 }
 
-/// How far past the ends of `t` the part of the ball beyond its far edge, a section with these
-/// `corners`, is swept: as far as any end's surface may cross it ([`swept_past`]), the part standing
-/// farther out than the region does. A round end no wider than the part may miss it, and stands no
-/// farther than its radius from the end either way. `None` where a reach has no bound.
-fn past_ends(t: &Touch, corners: [Point3; 4], tol: f64) -> Option<f64> {
+/// One end of the ball's part beyond the far edge ([`at_rest`]).
+struct RestEnd {
+    /// How far past the end the part is swept.
+    past: f64,
+    /// The plane that cuts it there; none where the end is square to it, or no plane.
+    cut: Option<EndCut>,
+    /// An end that does not cut it, where its surface tells what is past it.
+    solid: Option<PastEnd>,
+}
+
+/// The two ends of the part of the ball of `t` beyond its far edge, a section with these `corners`: the
+/// start's, then the other's. A plane is read on these corners, not on the region's, as the part may stand
+/// farther out: one square to the edge within the resolution over the region may leave the part's section by
+/// more. Past any other surface the part is swept as far as that may cross it
+/// ([`PastEnd::reach`]), and never farther than clear of the body. `None` where an end has no face or
+/// a plane no bound.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn rest_ends(
+    body: &Brep,
+    t: &Touch,
+    corners: [Point3; 4],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[RestEnd; 2]>, Halt> {
     let du: Vec3 = t.sect.frame.z().into();
-    let [a, b, c, d] = corners.map(|x| x - t.sect.frame.origin());
-    let mut past = t.past;
-    for cut in &t.cuts {
-        for v in [[a, b], [c, d]] {
-            let one = swept_past(core::slice::from_ref(cut), du, v, tol);
-            past = past.max(match (one, cut.0.reach) {
-                (Some(s), _) => s.past,
-                (None, Reach::Radial(r)) => r,
-                (None, _) => return None,
+    let o = t.sect.frame.origin();
+    let [a, b, c, d] = corners.map(|x| x - o);
+    let spread = [[a, b], [c, d]];
+    let mut ends = Vec::with_capacity(2);
+    for (z, out) in [(0.0, -du), (t.length, du)] {
+        walk(1, budget, stop)?;
+        // one face at both ends has one cut
+        let start = |s: f64| s < 0.5 * t.length;
+        let Some(((cut, _), face)) = (t.drawn.iter().zip(&t.ends))
+            .find(|((_, s), _)| t.drawn.len() == 1 || start(*s) == start(z))
+        else {
+            return Ok(None);
+        };
+        if matches!(cut.reach, Reach::Plane(_)) {
+            let square = spread.iter().all(|v| cut.square(du, *v, tol));
+            let mut past = 0.0_f64;
+            for v in spread.iter().filter(|_| !square) {
+                let Some(s) = swept_past(&[(cut.clone(), 0.0)], du, *v, tol) else {
+                    return Ok(None);
+                };
+                past = past.max(s.past);
+            }
+            ends.push(RestEnd {
+                past,
+                cut: (!square).then(|| cut.clone()),
+                solid: None,
             });
+            continue;
         }
+        let at = o + du * z;
+        let by = match read_as(body, *face, tol, budget, stop)? {
+            Some(Surface::Nurbs(_)) => proved_plane_or_ball(body, *face, tol, budget, stop)?,
+            by => by,
+        };
+        let solid = by.and_then(|by| PastEnd::new(&by, cut.front, at, out));
+        // past the body's own box, by the ball's radius, nothing is left to meet
+        let Some([_, all]) = body.bounding_box().map(|b| b.span_along(at, out)) else {
+            return Ok(None);
+        };
+        let all = all.max(0.0) + t.r;
+        let reach = (solid.as_ref()).and_then(|s| s.reach(&corners.map(|x| x + du * z)));
+        ends.push(RestEnd {
+            past: reach.map_or(all, |x| x.min(all)),
+            cut: None,
+            solid,
+        });
     }
-    Some(past)
+    Ok(<[RestEnd; 2]>::try_from(ends).ok())
 }
 
-/// Whether every lump of `met`, the material in the way of the ball of `t`, is clear of the round's
-/// region `w` along the edge, by their boxes: it stands past an end, where the round is over. A lump
-/// not clear by its box is in the way, or not told: no.
+/// Whether every face of `met`, the material in the way of the ball of `t`, is past one of the `ends`,
+/// where the round is over: by its box, clear of the round's region `w` along the edge on that end's side,
+/// and past that end's own surface ([`PastEnd::has_past`]). An end that is a plane has cut the ball already,
+/// so what is met by it is in the way, as is anything not told.
 ///
 /// # Errors
 ///
@@ -2320,10 +2388,14 @@ fn past_the_ends(
     met: &Brep,
     t: &Touch,
     w: &Brep,
+    ends: &[RestEnd; 2],
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
+    if ends.iter().all(|e| e.solid.is_none()) {
+        return Ok(false);
+    }
     let du: Vec3 = t.sect.frame.z().into();
     let o = t.sect.frame.origin();
     for b in [w, met] {
@@ -2332,24 +2404,19 @@ fn past_the_ends(
     let Some([w0, w1]) = w.bounding_box().map(|b| b.span_along(o, du)) else {
         return Ok(false);
     };
-    // each lump's stretch along the edge
-    let mut lumps: BTreeMap<RegionId, [f64; 2]> = BTreeMap::new();
     for f in met.faces() {
         walk(1, budget, stop)?;
-        let Some([lo, hi]) = f.bounding_box().map(|b| b.span_along(o, du)) else {
+        let Some(b) = f.bounding_box() else {
             return Ok(false);
         };
-        for side in [FaceSide::Front, FaceSide::Back] {
-            let region = f.shell(side).region();
-            if region.is_solid() {
-                let x = lumps.entry(region.id()).or_insert([lo, hi]);
-                *x = [x[0].min(lo), x[1].max(hi)];
-            }
+        let [lo, hi] = b.span_along(o, du);
+        let [start, end] = ends;
+        let past = |e: &RestEnd| e.solid.as_ref().is_some_and(|s| s.has_past(&b));
+        if !((hi < w0 - tol && past(start)) || (lo > w1 + tol && past(end))) {
+            return Ok(false);
         }
     }
-    Ok(lumps
-        .values()
-        .all(|[lo, hi]| *lo > w1 + tol || *hi < w0 - tol))
+    Ok(true)
 }
 
 /// The refusal of a decided roll that was not built: the edge, the face the ball rolls off.
@@ -3701,6 +3768,36 @@ mod tests {
         let (b, foot) = ribbed([-20.0, 30.0], &[[-21.0, 31.0, 1e-5, 0.0]]);
         let t = off_the_slab(&b, foot, &mut Budget::unlimited(), &Stop::new());
         assert!(t.unwrap().is_none(), "a leaning lip");
+    }
+
+    /// PF12133 (t2 1393Z): an end plane 8e-10 off square is square over the region, so nothing cuts that, but
+    /// not over a ball's part that stands 1.17e5 beyond the edge (`g` 1500, `r` 60000), which it leaves
+    /// by 9.4e-5: the ends' planes are kept for that part and read on its own corners.
+    #[test]
+    fn an_end_square_over_the_region_may_cut_the_ball_beside_it() {
+        let (b, foot) = ribbed([0.0, 8.0], &[[-1.0, 9.0, 0.0, 0.0]]);
+        let (mut spent, stop) = (Budget::unlimited(), Stop::new());
+        let mut t = off_the_slab(&b, foot, &mut spent, &stop).unwrap().unwrap();
+        assert!(t.cuts.is_empty() && t.drawn.len() == 2);
+        let tol = b.resolution().approx().mm();
+        let (g, r) = (1500.0, 60_000.0);
+        let du: Vec3 = t.sect.frame.z().into();
+        let away = sub(t.q, t.p);
+        let l = fmath::hypot(away.x, away.y);
+        let to = |u: f64| Point2::new(t.p.x + away.x / l * u, t.p.y + away.y / l * u);
+        let off = t.sect.lift(to(1.0)) - t.sect.lift(to(0.0));
+        for (cut, s) in &mut t.drawn {
+            if *s > 0.5 * t.length {
+                cut.reach = Reach::Plane(*(du - off * 8e-10).normalized().unwrap());
+            }
+        }
+        let mut cuts_at = |a: f64, c: f64| {
+            let corners = [a, c, a, c].map(|u| t.sect.lift(to(u)));
+            let ends = rest_ends(&b, &t, corners, tol, &mut spent, &stop);
+            ends.unwrap().unwrap().map(|e| e.cut.is_some())
+        };
+        assert_eq!(cuts_at(0.0, g), [false, false]);
+        assert_eq!(cuts_at(g, 2.0 * r - g), [false, true]);
     }
 
     /// PF12133: the ball beside a foot rests on the edge of a plane floor only. On a rod's own round, where

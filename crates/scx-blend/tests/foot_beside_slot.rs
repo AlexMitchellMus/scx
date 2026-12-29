@@ -29,7 +29,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
 use crate::sc::b3;
-use crate::sc::{cut, cylinder, edge_at, extrude_in, frame, mm, rect, sound, union, vol};
+use crate::sc::{cut, cylinder, edge_at, extrude_in, frame, mm, rect, sound, union, vol, with_cx};
 
 /// The floor between the rib and the slot.
 const G: f64 = 1.5;
@@ -470,6 +470,172 @@ fn a_patch_by_a_square_end_on_a_short_run_or_past_a_leaning_plane_holds_the_ball
                 "{what}, {proofs:?}: {e:?}"
             );
         }
+    }
+}
+
+/// The fill over the floor beside the foot, by quadrature, between the ends' surfaces `z(u, y)`.
+fn between(r: f64, lo: impl Fn(f64, f64) -> f64, hi: impl Fn(f64, f64) -> f64) -> f64 {
+    let h = (r * r - (r - G) * (r - G)).sqrt();
+    let (n, m) = (2000, 40);
+    let mut v = 0.0;
+    for i in 0..n {
+        // `u` as a square, the ball's height over the foot being as steep as a root there
+        let s = (f64::from(i) + 0.5) / f64::from(n);
+        let u = G * s * s;
+        let top = h - (r * r - (r - u) * (r - u)).sqrt();
+        for j in 0..m {
+            let y = (f64::from(j) + 0.5) / f64::from(m) * top;
+            v += (hi(u, y) - lo(u, y)) * 2.0 * G * s / f64::from(n) * top / f64::from(m);
+        }
+    }
+    v
+}
+
+/// Under Prove and Sample `clear` takes the round of 3.25 and gains `fill`, and `held` is refused.
+fn told(what: &str, foot: [f64; 3], clear: &Brep, fill: f64, held: &Brep) {
+    let r = 3.25;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let done = asked(clear, vec![edge_at(clear, foot)], r, proofs)
+            .unwrap_or_else(|e| panic!("{what}, {proofs:?}: {e}"));
+        let off = (vol(&done) - vol(clear) - fill).abs();
+        assert!(off < 2e-5, "{what}, {proofs:?}: off by {off:e} of {fill}");
+        sound(what, &done);
+        let e = asked(held, vec![edge_at(held, foot)], r, proofs).map(|d| vol(&d) - vol(held));
+        assert!(
+            matches!(
+                e,
+                Err(InsertError::TooLarge { .. } | InsertError::Unrolled { .. })
+            ),
+            "{what}, {proofs:?}: {e:?}"
+        );
+    }
+}
+
+/// The slab, its slot and its rib all of one length, a patch of the slot's floor `deep` under the lip over
+/// `z` beneath the ball's lowest place.
+fn patched(z: [f64; 2], deep: f64) -> Brep {
+    let slot = Slot {
+        z: [-1.0, 21.0],
+        ..SLOT
+    };
+    union(
+        &part(&HOME, slot, &[1.0], 20.0).0,
+        &HOME.block([6.85, -7.0, z[0]], [7.65, -deep, z[1]]),
+    )
+}
+
+/// A curved end says nothing of what stands by the other end, a plane that leans out one for one: the
+/// patch there is inside the body, past the last section the fill reaches (`z` 13.5) and before the plane
+/// (14.85), and holds the ball where it is 0.3 deep. Either way round.
+#[test]
+fn a_patch_by_a_plane_end_holds_the_ball_whatever_the_other_end_is() {
+    let half = 0.5_f64.sqrt();
+    for back in [false, true] {
+        let at = |z: f64| if back { 20.0 - z } else { z };
+        let sign = if back { -1.0 } else { 1.0 };
+        let plane = frame(
+            [4.0, 0.0, at(12.0)],
+            [-half, 0.0, sign * half],
+            [0.0, 1.0, 0.0],
+        );
+        let beyond = extrude_in(
+            &plane,
+            rect([-60.0, -60.0], [60.0, 60.0]),
+            vec![],
+            0.0,
+            80.0,
+        );
+        // the other end's axis along `y`
+        for z in [40.0, 41.0, 42.0] {
+            let rod = cylinder([4.0, -17.0, at(z)], [0.0, 1.0, 0.0], 39.0, 40.0);
+            let body = |deep: f64| {
+                let (a, b) = (at(14.0), at(14.6));
+                let whole = patched([a.min(b), a.max(b)], deep);
+                b3::op(
+                    &cut(&whole, &beyond),
+                    &rod,
+                    scx_boolean::BooleanOp::Intersect,
+                )
+            };
+            let fill = between(
+                3.25,
+                |u, _| z - (39.0_f64 * 39.0 - u * u).sqrt(),
+                |u, _| 12.0 + u,
+            );
+            told(
+                &format!("rod at {z}, back {back}"),
+                [4.0, 0.0, at(6.0)],
+                &body(0.8),
+                fill,
+                &body(0.3),
+            );
+        }
+    }
+}
+
+/// Ends on a sphere, a cone, a cylinder that leans as the plane above does, and a hollow one: a patch
+/// before the end's own surface holds the ball though it be past the fill's last section, and a tower past
+/// that surface does not.
+#[test]
+fn a_patch_before_any_curved_end_holds_the_ball_and_a_tower_past_it_does_not() {
+    use scx_boolean::BooleanOp::{Intersect, Subtract};
+    type Long = fn(f64, f64) -> f64;
+    let half = 0.5_f64.sqrt();
+    let y = [0.0, 1.0, 0.0];
+    let rod = 36.0 * half;
+    let ends: [(&str, Brep, scx_boolean::BooleanOp, Long); 4] = [
+        (
+            "sphere",
+            with_cx(|cx| {
+                // its pole at the end
+                let at = frame([4.0, 0.0, -20.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+                scx_make::sphere(&at, mm(36.0), cx).unwrap().body
+            }),
+            Intersect,
+            |u, y| -20.0 + (36.0_f64 * 36.0 - u * u - y * y).sqrt(),
+        ),
+        (
+            "cone",
+            with_cx(|cx| {
+                let at = frame([4.0, -17.0, -20.0], y, [1.0, 0.0, 0.0]);
+                let radii = [mm(41.1), mm(29.1)];
+                scx_make::cone(&at, radii, mm(40.0), cx).unwrap().body
+            }),
+            Intersect,
+            |u, y| -20.0 + ((36.0 - 0.3 * y) * (36.0 - 0.3 * y) - u * u).sqrt(),
+        ),
+        (
+            "leaning cylinder",
+            cylinder(
+                [4.0 + rod - 100.0 * half, 0.0, 12.0 - rod - 100.0 * half],
+                [half, 0.0, half],
+                36.0,
+                200.0,
+            ),
+            Intersect,
+            // as far along the lean as across, less what the rod falls away from its top line
+            |u, y| 12.0 + u - (36.0 - (36.0_f64 * 36.0 - y * y).sqrt()) * 2.0_f64.sqrt(),
+        ),
+        (
+            "hollow",
+            cylinder([4.0, -17.0, 26.0], y, 10.0, 40.0),
+            Subtract,
+            |u, _| 26.0 - (100.0 - u * u).sqrt(),
+        ),
+    ];
+    for (what, tool, op, long) in ends {
+        let body = |deep: f64| b3::op(&patched([14.0, 14.6], deep), &tool, op);
+        let tower = |b: &Brep| {
+            union(
+                &union(b, &HOME.block([-4.0, -16.0, 1.0], [20.0, -12.0, 22.0])),
+                &HOME.block([5.0, -13.0, 19.0], [8.0, 3.0, 21.0]),
+            )
+        };
+        let fill = between(3.25, |_, _| 0.0, long);
+        let foot = [4.0, 0.0, 6.0];
+        told(what, foot, &body(0.8), fill, &body(0.3));
+        let what = format!("{what}, a tower past it");
+        told(&what, foot, &tower(&body(0.8)), fill, &tower(&body(0.3)));
     }
 }
 
